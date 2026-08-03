@@ -1,4 +1,8 @@
 /* === 全局状态 + API 封装 === */
+/* API_BASE：默认同源；未来桌面客户端（Electron/Tauri）可指向远程服务地址 */
+const API_BASE = window.API_BASE || '';
+/* APP_MODE：desktop（桌面端工作台） | admin（管理端控制台），由入口页面声明 */
+const APP_MODE = document.documentElement.dataset.app || 'desktop';
 const S = {
   token: localStorage.getItem('token') || null,
   tenantId: localStorage.getItem('tenantId') || null,
@@ -9,7 +13,7 @@ const S = {
 };
 
 const api = async (path, opt = {}) => {
-  const r = await fetch('/v1' + path, {
+  const r = await fetch(API_BASE + '/v1' + path, {
     ...opt,
     headers: {
       'Content-Type': 'application/json',

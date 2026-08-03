@@ -1,0 +1,14 @@
+{
+  "name": "map-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MAP 桌面端（Tauri 壳，加载服务端桌面端页面）",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

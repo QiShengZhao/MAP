@@ -68,18 +68,24 @@ const Auth = (() => {
     location.reload();
   }
 
-  const VIEWS = {chat: null, ops: 'Ops', risk: 'Risk', config: 'Config'};
+  /* 双端架构：desktop = 桌面端工作台（聊天/运行/产物/审批）；
+     admin = 管理端控制台（运维/风控/策略/计费），仅 admin 可用 */
+  const VIEWS = APP_MODE === 'admin'
+    ? {ops: 'Ops', risk: 'Risk', config: 'Config'}
+    : {chat: null, workbench: 'Workbench'};
+  const DEFAULT_VIEW = APP_MODE === 'admin' ? 'ops' : 'chat';
+  const DEFAULT_SUB = APP_MODE === 'admin' ? 'runs' : '';
 
   function route() {
     runCleanup();
     const parts = location.hash.split('/');
-    let view = parts[1] || 'chat', sub = parts[2] || '';
-    if ((view === 'ops' || view === 'risk') && !isAdmin()) {
-      toast('无权限访问该页面', 'error');
-      view = 'chat';
-      location.hash = '#/chat';
+    let view = parts[1] || DEFAULT_VIEW, sub = parts[2] || '';
+    if (APP_MODE === 'admin' && !isAdmin()) {
+      toast('当前账号无管理端权限，已跳转桌面端', 'error');
+      location.href = '/';
+      return;
     }
-    if (!(view in VIEWS)) view = 'chat';
+    if (!(view in VIEWS)) view = DEFAULT_VIEW;
     S.currentView = view;
     document.querySelectorAll('.view').forEach(v => v.classList.add('hidden'));
     $('view-' + view).classList.remove('hidden');
@@ -88,7 +94,8 @@ const Auth = (() => {
     if (view === 'ops') Ops.show(sub || 'runs');
     if (view === 'risk') Risk.show(sub || 'rules');
     if (view === 'config') Config.show(sub || 'policy');
-    if (view === 'chat') Chat.pollSide();
+    if (view === 'workbench') Workbench.show(sub || 'artifacts');
+    if (view === 'chat' && window.Chat) Chat.pollSide();
   }
 
   let pausePoll = null;
@@ -105,16 +112,18 @@ const Auth = (() => {
           `⛔ 租户已被风控暂停：${st.pause_info?.reason || st.pause_info?.rule || ''}` +
           (st.pause_ttl_seconds ? `（${Math.ceil(st.pause_ttl_seconds / 60)} 分钟后自动恢复）` : '（需手动解除）') +
           `　暂停中 Run：${st.paused_run_count}　`);
-        b.appendChild(el('button', {class: 'mini', onclick: Risk.unpauseTenant}, '解除暂停'));
-        b.appendChild(el('a', {href: '#/risk/pause', class: 'banner-link'}, '查看详情'));
-        $('sendBtn').disabled = true;
+        b.appendChild(window.Risk
+          ? el('button', {class: 'mini', onclick: Risk.unpauseTenant}, '解除暂停')
+          : el('a', {href: '/admin/', class: 'banner-link'}, '前往管理端处理'));
+        b.appendChild(el('a', {href: APP_MODE === 'admin' ? '#/risk/pause' : '/admin/#/risk/pause', class: 'banner-link'}, '查看详情'));
+        if ($('sendBtn')) $('sendBtn').disabled = true;
       } else {
         b.className = 'banner';
         if (st.throttle) {
           b.className = 'banner warning show';
           b.textContent = `⚠️ 租户被风控限流：最大并发 ${st.throttle.max_concurrent_runs}`;
         }
-        if (!S.curRun) $('sendBtn').disabled = false;
+        if (!S.curRun && $('sendBtn')) $('sendBtn').disabled = false;
       }
     } catch (_) {}
   }
@@ -126,18 +135,40 @@ const Auth = (() => {
       return;
     }
     document.body.classList.toggle('is-admin', isAdmin());
-    try {
-      const ws = await api('/workspaces');
+    if (APP_MODE === 'admin' && !isAdmin()) {
       $('login').classList.add('hidden');
       showAppShell(true);
-      $('wsSel').innerHTML = ws.length
-        ? ws.map(w => `<option value="${esc(w.id)}" ${w.id === S.workspaceId ? 'selected' : ''}>${esc(w.name)}</option>`).join('')
-        : '<option value="">— 无工作区 —</option>';
-      S.workspaceId = S.workspaceId || ws[0]?.id || null;
-      if (S.workspaceId) localStorage.setItem('workspaceId', S.workspaceId);
+      $('mainNav').classList.add('hidden');
+      $('main').innerHTML = '<div class="chat-empty">' +
+        '<p class="eyebrow">Admin console</p>' +
+        '<h2>无管理端权限</h2>' +
+        '<p>管理控制台仅对租户 owner / admin 开放，当前角色：' + esc(S.userRole) + '。</p>' +
+        '<div class="prompt-hints"><button onclick="location.href=\'/\'">返回桌面端工作台</button></div>' +
+        '</div>';
+      return;
+    }
+    try {
+      if (APP_MODE === 'desktop') {
+        const ws = await api('/workspaces');
+        $('wsSel').innerHTML = ws.length
+          ? ws.map(w => `<option value="${esc(w.id)}" ${w.id === S.workspaceId ? 'selected' : ''}>${esc(w.name)}</option>`).join('')
+          : '<option value="">— 无工作区 —</option>';
+        S.workspaceId = S.workspaceId || ws[0]?.id || null;
+        if (S.workspaceId) localStorage.setItem('workspaceId', S.workspaceId);
+      } else {
+        await api('/policy').catch(() => null);  // 仅验证 token 有效性（401 会由 api() 统一处理）
+      }
+      $('login').classList.add('hidden');
+      showAppShell(true);
 
       $('who').textContent = '';
       $('who').append(`${localStorage.getItem('tenantName') || S.tenantId || ''}（${S.userRole}）`);
+      try {  // 平台管理员标识（JWT padm claim，可创建平台级风控规则）
+        const claims = JSON.parse(atob(S.token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+        if (claims.padm === true) {
+          $('who').appendChild(el('span', {class: 'badge', title: '平台管理员'}, ' 平台管理员'));
+        }
+      } catch (_) {}
       const tenants = JSON.parse(localStorage.getItem('tenants') || '[]');
       if (tenants.length > 1) {
         $('who').appendChild(el('a', {href: '#', class: 'banner-link',
@@ -148,9 +179,9 @@ const Auth = (() => {
       }
 
       window.addEventListener('hashchange', route);
-      if (!location.hash) location.hash = '#/chat';
+      if (!location.hash) location.hash = '#/' + DEFAULT_VIEW + (DEFAULT_SUB ? '/' + DEFAULT_SUB : '');
       route();
-      Chat.init();
+      if (APP_MODE === 'desktop' && window.Chat) Chat.init();
       pollPauseStatus();
       if (pausePoll) clearInterval(pausePoll);
       pausePoll = setInterval(pollPauseStatus, 30000);

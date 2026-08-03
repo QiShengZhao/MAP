@@ -138,7 +138,7 @@ const Chat = (() => {
 
   function subscribe(runId) {
     S.streamEs?.close();
-    const es = new EventSource(`/v1/runs/${runId}/stream?token=${encodeURIComponent(S.token)}`);
+    const es = new EventSource(`${API_BASE}/v1/runs/${runId}/stream?token=${encodeURIComponent(S.token)}`);
     S.streamEs = es;
 
     const evData = e => {
