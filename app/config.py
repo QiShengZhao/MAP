@@ -24,7 +24,12 @@ class Settings(BaseSettings):
     JWT_REFRESH_TTL_SECONDS: int = 86400 * 14
 
     # 网络安全
-    CORS_ORIGINS: list[str] = ["http://localhost:8000", "http://127.0.0.1:8000"]
+    CORS_ORIGINS: list[str] = [
+        "http://localhost:8000", "http://127.0.0.1:8000",
+        # Vite 开发服务器：client=5173 / console=5174（直连后端时需要；走 proxy 则无所谓）
+        "http://localhost:5173", "http://127.0.0.1:5173",
+        "http://localhost:5174", "http://127.0.0.1:5174",
+    ]
     TRUSTED_HOSTS: list[str] = ["*"]
     # 双端运行时配置：前端 API 基址（空=同源）；桌面客户端/独立域名部署时指向 API 网关
     PUBLIC_API_BASE: str = ""
