@@ -190,6 +190,9 @@ border:1px solid rgba(255,255,255,.09);border-radius:24px;background:rgba(15,18,
 .login-field span{display:block;margin-bottom:7px;color:#c6ccda;font-size:12px}.login-primary,.login-secondary{width:100%;justify-content:center}
 .login-divider{display:flex;align-items:center;gap:12px;margin:18px 0;color:var(--dim);font-size:11px}
 .login-divider:before,.login-divider:after{content:"";height:1px;flex:1;background:var(--border)}
+.oauth-btns{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
+.oauth-btns:empty{display:none}
+.oauth-btn{width:100%;justify-content:center}
 #login input{width:100%}
 
 header{height:64px;flex:0 0 64px;gap:18px;padding:0 20px;border-color:#1c2230;background:rgba(15,18,25,.88);backdrop-filter:blur(18px)}

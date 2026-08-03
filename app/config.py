@@ -33,6 +33,12 @@ class Settings(BaseSettings):
     TRUSTED_HOSTS: list[str] = ["*"]
     # 双端运行时配置：前端 API 基址（空=同源）；桌面客户端/独立域名部署时指向 API 网关
     PUBLIC_API_BASE: str = ""
+    # OAuth 社交登录（海外用户注册）：PUBLIC_BASE_URL 用于拼回调与前端跳转地址
+    PUBLIC_BASE_URL: str = "http://localhost:8000"
+    GITHUB_CLIENT_ID: str = ""
+    GITHUB_CLIENT_SECRET: str = ""
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
     MAX_BODY_BYTES: int = 2 * 1024 * 1024
     RATE_LIMIT_DEFAULT: str = "120/minute"
     RATE_LIMIT_AUTH: str = "10/minute"

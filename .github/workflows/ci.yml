@@ -172,6 +172,7 @@ jobs:
           curl -fs http://localhost:8000/desktop/ | grep -q 'data-app="desktop"'
           curl -fs http://localhost:8000/admin/ | grep -q 'data-app="admin"'
           curl -fs http://localhost:8000/client-config.js | grep -q 'window.API_BASE'
+          curl -fs http://localhost:8000/v1/auth/oauth/providers | grep -q '"providers"'
 
       - name: Dump logs on failure
         if: failure()
