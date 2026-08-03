@@ -1,16 +1,20 @@
-"""注册/登录/刷新/登出/建租户。"""
+"""注册/登录/刷新/登出/建租户 + OAuth 社交登录。"""
+import json
 import logging
 import re
 import uuid
 
+import httpx
 import jwt as pyjwt
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, field_validator
 from sqlalchemy import select
 
 from app.api.deps import get_auth
 from app.config import settings
-from app.domain.models import Tenant, TenantMember, TenantPolicy, User
+from app.domain.models import (OAuthIdentity, Tenant, TenantMember,
+                               TenantPolicy, User)
 from app.infra import db as db_mod
 from app.infra.db import get_db
 from app.infra.redis_client import get_redis
@@ -128,7 +132,8 @@ async def login(body: LoginIn, request: Request):
 
     async with db_mod.session_factory() as db:
         user = await db.scalar(select(User).where(User.email == body.email))
-        if not user or not verify_password(body.password, user.password_hash):
+        if not user or not user.password_hash \
+                or not verify_password(body.password, user.password_hash):
             pipe = r.pipeline()
             pipe.incr(lock_key)
             pipe.expire(lock_key, LOCKOUT_SECONDS)
@@ -166,6 +171,193 @@ async def login(body: LoginIn, request: Request):
         "expires_in": settings.JWT_ACCESS_TTL_SECONDS,
         "tenants": [{"id": t[1].id, "name": t[1].name, "role": t[0].role} for t in members],
     }
+
+
+# ---------- OAuth 社交登录/注册（GitHub / Google，海外用户） ----------
+_OAUTH_STATE_TTL = 600
+
+
+def _oauth_provider_cfg(provider: str) -> dict:
+    """各 provider 端点与凭证；读 settings 以便测试/运行时热改。"""
+    cfg = {
+        "github": {
+            "client_id": settings.GITHUB_CLIENT_ID,
+            "client_secret": settings.GITHUB_CLIENT_SECRET,
+            "authorize": "https://github.com/login/oauth/authorize",
+            "token": "https://github.com/login/oauth/access_token",
+            "scope": "read:user user:email",
+        },
+        "google": {
+            "client_id": settings.GOOGLE_CLIENT_ID,
+            "client_secret": settings.GOOGLE_CLIENT_SECRET,
+            "authorize": "https://accounts.google.com/o/oauth2/v2/auth",
+            "token": "https://oauth2.googleapis.com/token",
+            "scope": "openid email profile",
+        },
+    }.get(provider)
+    if not cfg or not cfg["client_id"] or not cfg["client_secret"]:
+        return {}
+    return cfg
+
+
+def _oauth_callback_url(provider: str) -> str:
+    return (settings.PUBLIC_BASE_URL.rstrip("/") +
+            f"/v1/auth/oauth/{provider}/callback")
+
+
+def _oauth_frontend_redirect(access: str = "", refresh: str = "",
+                             tenants: list | None = None, error: str = "") -> RedirectResponse:
+    """登录完成后回跳桌面端；token 放 URL fragment（不会发给服务端/日志）。"""
+    from urllib.parse import urlencode
+    base = settings.PUBLIC_BASE_URL.rstrip("/")
+    if error:
+        return RedirectResponse(f"{base}/desktop/#oauth_error={error}")
+    frag = urlencode({"oauth_token": access, "oauth_refresh": refresh,
+                      "oauth_tenants": json.dumps(tenants or [])})
+    return RedirectResponse(f"{base}/desktop/#{frag}")
+
+
+async def _oauth_fetch_profile(provider: str, token: str) -> dict:
+    """用 provider access_token 换取归一化用户资料 {id,email,name}。"""
+    async with httpx.AsyncClient(timeout=15) as hc:
+        if provider == "github":
+            r = await hc.get("https://api.github.com/user",
+                             headers={"Authorization": f"Bearer {token}",
+                                      "Accept": "application/vnd.github+json"})
+            r.raise_for_status()
+            data = r.json()
+            email = (data.get("email") or "").strip()
+            if not email:  # 非公开邮箱时回退 primary verified / noreply
+                try:
+                    er = await hc.get("https://api.github.com/user/emails",
+                                      headers={"Authorization": f"Bearer {token}"})
+                    if er.status_code == 200:
+                        primary = next((e for e in er.json()
+                                        if e.get("primary") and e.get("verified")), None)
+                        email = (primary or {}).get("email", "")
+                except httpx.HTTPError:
+                    pass
+            if not email:
+                email = f"{data.get('login', '')}@users.noreply.github.com"
+            return {"id": str(data["id"]), "email": email.lower(),
+                    "name": data.get("name") or data.get("login") or ""}
+        r = await hc.get("https://openidconnect.googleapis.com/v1/userinfo",
+                         headers={"Authorization": f"Bearer {token}"})
+        r.raise_for_status()
+        data = r.json()
+        return {"id": str(data["sub"]), "email": (data.get("email") or "").lower(),
+                "name": data.get("name") or data.get("email", "").split("@")[0]}
+
+
+async def _oauth_upsert_user(provider: str, profile: dict):
+    """已绑定→直接登录；同邮箱→绑定已有账号；否则新建用户+自有租户（同 register 语义）。"""
+    async with db_mod.session_factory() as db:
+        ident = await db.scalar(select(OAuthIdentity).where(
+            OAuthIdentity.provider == provider,
+            OAuthIdentity.provider_user_id == profile["id"]))
+        if not ident:
+            user = await db.scalar(select(User).where(User.email == profile["email"]))
+            if user:
+                db.add(OAuthIdentity(provider=provider,
+                                     provider_user_id=profile["id"],
+                                     user_id=user.id, email=profile["email"]))
+                await db.commit()
+            else:
+                display = (profile["name"] or profile["email"].split("@")[0])[:128]
+                user = User(email=profile["email"], password_hash=None,
+                            display_name=display,
+                            is_platform_admin=profile["email"] in _platform_admin_emails())
+                tenant = Tenant(name=display, slug=_slugify(display), plan="free")
+                db.add_all([user, tenant])
+                await db.flush()
+                db.add(TenantMember(tenant_id=tenant.id, user_id=user.id, role="owner"))
+                db.add(TenantPolicy(tenant_id=tenant.id,
+                                    approval_required_tools=["deploy_to_production"]))
+                db.add(OAuthIdentity(provider=provider,
+                                     provider_user_id=profile["id"],
+                                     user_id=user.id, email=profile["email"]))
+                await db.commit()
+                log.info("oauth registered tenant=%s provider=%s",
+                         tenant.id, provider)
+        else:
+            user = await db.get(User, ident.user_id)
+        members = (await db.execute(select(TenantMember, Tenant)
+                    .join(Tenant, Tenant.id == TenantMember.tenant_id)
+                    .where(TenantMember.user_id == user.id))).all()
+        if not members:
+            raise HTTPException(403, "no active tenant membership")
+        return user, members
+
+
+@router.get("/oauth/providers")
+async def oauth_providers():
+    """前端渲染可用的社交登录按钮。"""
+    return {"providers": [p for p in ("github", "google")
+                          if _oauth_provider_cfg(p)]}
+
+
+@router.get("/oauth/{provider}/start", dependencies=[Depends(rl_login)])
+async def oauth_start(provider: str):
+    cfg = _oauth_provider_cfg(provider)
+    if not cfg:
+        raise HTTPException(404, f"oauth provider '{provider}' not configured")
+    from urllib.parse import urlencode
+    state = uuid.uuid4().hex
+    r = await get_redis()
+    await r.set(f"oauth:state:{state}", provider, ex=_OAUTH_STATE_TTL)
+    params = {
+        "client_id": cfg["client_id"],
+        "redirect_uri": _oauth_callback_url(provider),
+        "scope": cfg["scope"],
+        "state": state,
+        "response_type": "code",
+    }
+    return RedirectResponse(f"{cfg['authorize']}?{urlencode(params)}")
+
+
+@router.get("/oauth/{provider}/callback")
+async def oauth_callback(provider: str, code: str = "", state: str = "",
+                         error: str = ""):
+    cfg = _oauth_provider_cfg(provider)
+    if not cfg:
+        raise HTTPException(404, f"oauth provider '{provider}' not configured")
+    if error:
+        return _oauth_frontend_redirect(error="provider_denied")
+    r = await get_redis()
+    expect = await r.get(f"oauth:state:{state}")
+    if not expect or expect != provider:
+        return _oauth_frontend_redirect(error="invalid_state")
+    await r.delete(f"oauth:state:{state}")
+
+    try:
+        async with httpx.AsyncClient(timeout=15) as hc:
+            tr = await hc.post(cfg["token"], data={
+                "client_id": cfg["client_id"],
+                "client_secret": cfg["client_secret"],
+                "code": code,
+                "redirect_uri": _oauth_callback_url(provider),
+                "grant_type": "authorization_code",
+            }, headers={"Accept": "application/json"})
+            tr.raise_for_status()
+            token = (tr.json() or {}).get("access_token", "")
+            if not token:
+                raise ValueError("token exchange failed")
+        profile = await _oauth_fetch_profile(provider, token)
+    except Exception as e:  # noqa: BLE001 —— 统一回前端错误页，不泄露细节
+        log.warning("oauth callback failed provider=%s err=%s", provider, e)
+        return _oauth_frontend_redirect(error="oauth_exchange_failed")
+
+    user, members = await _oauth_upsert_user(provider, profile)
+    member, tenant = members[0][0], members[0][1]
+    padm = bool(user.is_platform_admin)
+    access = issue_access(str(user.id), str(member.tenant_id), member.role,
+                          platform_admin=padm)
+    refresh = issue_refresh(str(user.id), str(member.tenant_id), platform_admin=padm)
+    log.info("oauth login ok email=%s provider=%s tenant=%s",
+             user.email, provider, member.tenant_id)
+    return _oauth_frontend_redirect(
+        access, refresh,
+        [{"id": t[1].id, "name": t[1].name, "role": t[0].role} for t in members])
 
 
 @router.post("/refresh", dependencies=[Depends(rl_refresh)])

@@ -128,6 +128,52 @@ const Auth = (() => {
     } catch (_) {}
   }
 
+  /* OAuth 社交登录：加载可用 provider 按钮（GitHub/Google，未配置时隐藏） */
+  async function loadOAuthButtons() {
+    const box = $('oauthBtns');
+    if (!box) return;
+    try {
+      const r = await api('/auth/oauth/providers');
+      const names = {github: 'GitHub', google: 'Google'};
+      box.innerHTML = '';
+      (r.providers || []).forEach(p => box.appendChild(
+        el('button', {class: 'ghost oauth-btn', onclick: () => {
+          location.href = API_BASE + '/v1/auth/oauth/' + p + '/start';
+        }}, `Continue with ${names[p] || p}`)));
+    } catch (_) {}
+  }
+
+  /* OAuth 回跳：token 经 URL fragment 传入（不落服务端日志） */
+  function handleOAuthReturn() {
+    const raw = location.hash.slice(1);
+    if (!raw.startsWith('oauth_')) return;
+    const p = new URLSearchParams(raw);
+    location.hash = '';
+    const err = p.get('oauth_error');
+    if (err) {
+      document.addEventListener('DOMContentLoaded', () => {
+        const msgs = {provider_denied: '授权被拒绝', invalid_state: '登录状态已过期，请重试',
+                      oauth_exchange_failed: '第三方登录失败，请重试'};
+        if ($('loginErr')) $('loginErr').textContent = msgs[err] || ('社交登录失败：' + err);
+      });
+      return;
+    }
+    const tok = p.get('oauth_token');
+    if (!tok) return;
+    let tenants = [];
+    try { tenants = JSON.parse(p.get('oauth_tenants') || '[]'); } catch (_) {}
+    const t = tenants[0] || {};
+    S.token = tok;
+    S.tenantId = t.id || '';
+    S.userRole = t.role || 'member';
+    localStorage.setItem('token', tok);
+    localStorage.setItem('tenants', JSON.stringify(tenants));
+    localStorage.setItem('tenantId', S.tenantId);
+    localStorage.setItem('userRole', S.userRole);
+    localStorage.setItem('tenantName', t.name || '');
+    if (p.get('oauth_refresh')) localStorage.setItem('refresh', p.get('oauth_refresh'));
+  }
+
   async function boot() {
     if (!S.token) {
       $('login').classList.remove('hidden');
@@ -193,8 +239,10 @@ const Auth = (() => {
   document.addEventListener('DOMContentLoaded', () => {
     ['loginEmail', 'loginPwd'].forEach(id =>
       $(id).addEventListener('keydown', e => { if (e.key === 'Enter') login(); }));
+    loadOAuthButtons();
     boot();
   });
+  handleOAuthReturn();
 
   return {login, register, logout, boot, route, pollPauseStatus};
 })();
