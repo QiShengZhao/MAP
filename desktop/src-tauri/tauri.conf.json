@@ -1,0 +1,31 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MAP Desktop",
+  "version": "0.1.0",
+  "identifier": "com.map.desktop",
+  "build": {
+    "frontendDist": "http://localhost:8000/desktop/",
+    "devUrl": "http://localhost:8000/desktop/"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "MAP 工作台",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 600,
+        "userAgent": "MAP-Desktop/0.1"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "targets": "all",
+    "icon": []
+  }
+}

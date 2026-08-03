@@ -9,3 +9,5 @@ __pycache__
 .env
 .env.*
 tests
+desktop/node_modules
+desktop/src-tauri/target

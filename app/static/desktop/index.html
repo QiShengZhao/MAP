@@ -1,6 +1,6 @@
 <!DOCTYPE html>
-<html lang="zh"><head>
-<meta charset="utf-8"><title>MAP Console</title>
+<html lang="zh" data-app="desktop"><head>
+<meta charset="utf-8"><title>MAP 工作台</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0b0d12">
 <link rel="stylesheet" href="/css/console.css?v=20260615-skills">
@@ -44,15 +44,14 @@
 
 <!-- ═══ Header + 主导航 ═══ -->
 <header class="hidden">
-  <a class="app-brand" href="#/chat" aria-label="MAP Console 首页">
+  <a class="app-brand" href="#/chat" aria-label="MAP 桌面端工作台首页">
     <span class="brand-mark small">M</span>
-    <span><b>MAP</b><small>Console</small></span>
+    <span><b>MAP</b><small>工作台</small></span>
   </a>
   <nav id="mainNav">
     <a href="#/chat" data-view="chat"><span>对话</span></a>
-    <a href="#/ops/runs" data-view="ops" class="admin-only"><span>运维</span></a>
-    <a href="#/risk/rules" data-view="risk" class="admin-only"><span>风控</span></a>
-    <a href="#/config/policy" data-view="config"><span>配置</span></a>
+    <a href="#/workbench/artifacts" data-view="workbench"><span>工作台</span></a>
+    <a href="/admin/" data-view="" class="admin-only"><span>管理控制台 ↗</span></a>
   </nav>
   <div class="spacer"></div>
   <label class="workspace-picker">
@@ -125,10 +124,8 @@
     </div>
   </div>
 
-  <!-- 运维 / 风控 / 配置（模块自渲染） -->
-  <div id="view-ops"    class="view hidden"><div class="subnav" id="opsNav"></div><div class="content" id="opsContent"></div></div>
-  <div id="view-risk"   class="view hidden"><div class="subnav" id="riskNav"></div><div class="content" id="riskContent"></div></div>
-  <div id="view-config" class="view hidden"><div class="subnav" id="cfgNav"></div><div class="content" id="cfgContent"></div></div>
+  <!-- 工作台：工件 / 记忆 / 沙箱 / 用量（模块自渲染） -->
+  <div id="view-workbench" class="view hidden"><div class="subnav" id="wbNav"></div><div class="content" id="wbContent"></div></div>
 </main>
 
 <!-- ═══ 审批弹窗（复用既有样式）═══ -->
@@ -145,12 +142,10 @@
 <div id="modalRoot"></div>
 <div id="toastRoot"></div>
 
-<script src="/js/api.js"></script>
+<script src="/client-config.js"></script>
+<script src="/js/api.js?v=20260803-split"></script>
 <script src="/js/components.js"></script>
-<script src="/js/chat.js?v=20260615-scroll"></script>
-<script src="/js/ops.js"></script>
-<script src="/js/risk.js"></script>
-<script src="/js/billing.js"></script>
-<script src="/js/config.js?v=20260615-skills"></script>
-<script src="/js/auth.js"></script>
+<script src="/js/chat.js?v=20260803-split"></script>
+<script src="/js/workbench.js?v=20260803-split"></script>
+<script src="/js/auth.js?v=20260803-split"></script>
 </body></html>

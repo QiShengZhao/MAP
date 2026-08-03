@@ -151,6 +151,9 @@ async def login(body: LoginIn, request: Request):
             member, tenant = members[0][0], members[0][1]
 
     await r.delete(lock_key)
+    # 审计：记录登录来源客户端（X-Client 优先，否则 UA；Tauri 桌面壳带 MAP-Desktop UA）
+    log.info("login ok email=%s tenant=%s client=%s", body.email, member.tenant_id,
+             request.headers.get("x-client") or request.headers.get("user-agent", "?"))
     padm = bool(user.is_platform_admin)
     access = issue_access(str(user.id), str(member.tenant_id), member.role,
                           platform_admin=padm)

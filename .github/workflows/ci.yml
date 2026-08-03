@@ -166,6 +166,13 @@ jobs:
           docker compose logs --no-color api
           exit 1
 
+      - name: Smoke test dual entries
+        run: |
+          curl -fs -o /dev/null -w "/ -> %{http_code} %{redirect_url}\n" http://localhost:8000/
+          curl -fs http://localhost:8000/desktop/ | grep -q 'data-app="desktop"'
+          curl -fs http://localhost:8000/admin/ | grep -q 'data-app="admin"'
+          curl -fs http://localhost:8000/client-config.js | grep -q 'window.API_BASE'
+
       - name: Dump logs on failure
         if: failure()
         run: docker compose logs --no-color

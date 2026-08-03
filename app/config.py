@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     # 网络安全
     CORS_ORIGINS: list[str] = ["http://localhost:8000", "http://127.0.0.1:8000"]
     TRUSTED_HOSTS: list[str] = ["*"]
+    # 双端运行时配置：前端 API 基址（空=同源）；桌面客户端/独立域名部署时指向 API 网关
+    PUBLIC_API_BASE: str = ""
     MAX_BODY_BYTES: int = 2 * 1024 * 1024
     RATE_LIMIT_DEFAULT: str = "120/minute"
     RATE_LIMIT_AUTH: str = "10/minute"

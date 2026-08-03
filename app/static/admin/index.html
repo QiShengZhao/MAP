@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh" data-app="admin"><head>
+<meta charset="utf-8"><title>MAP 管理控制台</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b0d12">
+<link rel="stylesheet" href="/css/console.css?v=20260803-split">
+</head><body>
+
+<!-- ═══ 登录（与桌面端复用同一认证流程）═══ -->
+<div id="login">
+  <div class="login-shell">
+    <section class="login-intro">
+      <div class="brand-mark" aria-hidden="true">M</div>
+      <p class="eyebrow">Multi-Agent Platform · Admin</p>
+      <h1>平台治理<br>尽在掌握</h1>
+      <p class="login-copy">统一管理运行审计、风控规则与事件、审批、计费用量与租户策略。</p>
+      <div class="login-features">
+        <span><i></i>风控规则与暂停治理</span>
+        <span><i></i>运行审计与成员管理</span>
+        <span><i></i>计费、用量与策略</span>
+      </div>
+    </section>
+    <section class="login-card">
+      <div class="login-card-head">
+        <p class="eyebrow">Admin console</p>
+        <h2>登录管理控制台</h2>
+        <p>仅租户 owner / admin 可访问</p>
+      </div>
+      <label class="login-field">
+        <span>邮箱</span>
+        <input id="loginEmail" type="email" placeholder="name@company.com" autocomplete="username">
+      </label>
+      <label class="login-field">
+        <span>密码</span>
+        <input id="loginPwd" type="password" placeholder="输入密码" autocomplete="current-password">
+      </label>
+      <div id="loginErr" class="err-text"></div>
+      <button class="login-primary" onclick="Auth.login()">登录</button>
+      <div class="login-divider"><span>或</span></div>
+      <button class="ghost login-secondary" onclick="location.href='/'">前往桌面端工作台</button>
+    </section>
+  </div>
+</div>
+
+<!-- ═══ Header + 主导航 ═══ -->
+<header class="hidden">
+  <a class="app-brand" href="#/ops/runs" aria-label="MAP 管理控制台首页">
+    <span class="brand-mark small">M</span>
+    <span><b>MAP</b><small>管理控制台</small></span>
+  </a>
+  <nav id="mainNav">
+    <a href="#/ops/runs" data-view="ops"><span>运维</span></a>
+    <a href="#/risk/rules" data-view="risk"><span>风控</span></a>
+    <a href="#/config/policy" data-view="config"><span>配置</span></a>
+    <a href="/" data-view=""><span>桌面端 ↙</span></a>
+  </nav>
+  <div class="spacer"></div>
+  <div class="account">
+    <span class="account-avatar" aria-hidden="true"></span>
+    <span id="who" class="dim"></span>
+    <button class="icon-btn" aria-label="退出登录" title="退出登录" onclick="Auth.logout()">↗</button>
+  </div>
+</header>
+
+<!-- ═══ 全局 banner（租户暂停 / 限流）═══ -->
+<div id="tenantBanner" class="banner"></div>
+
+<!-- ═══ 视图容器（运维 / 风控 / 配置，模块自渲染）═══ -->
+<main class="hidden">
+  <div id="view-ops"    class="view hidden"><div class="subnav" id="opsNav"></div><div class="content" id="opsContent"></div></div>
+  <div id="view-risk"   class="view hidden"><div class="subnav" id="riskNav"></div><div class="content" id="riskContent"></div></div>
+  <div id="view-config" class="view hidden"><div class="subnav" id="cfgNav"></div><div class="content" id="cfgContent"></div></div>
+</main>
+
+<!-- ═══ 通用 Modal / Toast 容器 ═══ -->
+<div id="modalRoot"></div>
+<div id="toastRoot"></div>
+
+<script src="/client-config.js"></script>
+<script src="/js/api.js?v=20260803-split"></script>
+<script src="/js/components.js"></script>
+<script src="/js/ops.js"></script>
+<script src="/js/risk.js"></script>
+<script src="/js/billing.js"></script>
+<script src="/js/config.js?v=20260615-skills"></script>
+<script src="/js/auth.js?v=20260803-split"></script>
+</body></html>
