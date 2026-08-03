@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import json as _json
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, Response
@@ -86,11 +87,41 @@ async def desktop_entry():
 async def admin_legacy():  # 旧入口兼容（拆分前的单页管理端地址）
     return RedirectResponse("/admin/")
 
+@app.get("/latest-release", include_in_schema=False)
+async def latest_release():
+    """官网下载区数据源：服务端代理 GitHub Release API（同源，满足 CSP
+    connect-src 'self'），结果缓存 10 分钟；失败时返回空 assets 由前端回退。"""
+    import time as _time
+    import httpx as _httpx
+    now = _time.monotonic()
+    cache = getattr(latest_release, "_cache", None)
+    if cache and now - cache[0] < 600:
+        return Response(cache[1], media_type="application/json",
+                        headers={"Cache-Control": "public, max-age=300"})
+    try:
+        async with _httpx.AsyncClient(timeout=8) as cli:
+            r = await cli.get(
+                "https://api.github.com/repos/QiShengZhao/MAP/releases/latest",
+                headers={"Accept": "application/vnd.github+json"})
+            r.raise_for_status()
+            d = r.json()
+            payload = _json.dumps({
+                "tag": d.get("tag_name", ""),
+                "assets": [{"name": a["name"], "url": a["browser_download_url"]}
+                           for a in d.get("assets", [])],
+            })
+            latest_release._cache = (now, payload)
+            return Response(payload, media_type="application/json",
+                            headers={"Cache-Control": "public, max-age=300"})
+    except Exception:
+        return Response(_json.dumps({"tag": "", "assets": []}),
+                        media_type="application/json",
+                        headers={"Cache-Control": "no-store"})
+
 @app.get("/client-config.js", include_in_schema=False)
 async def client_config():
     """运行时注入前端配置（须在 api.js 之前加载）。
     同源服务，符合 CSP script-src 'self'；部署时经 PUBLIC_API_BASE 指向 API 网关。"""
-    import json as _json
     base = settings.PUBLIC_API_BASE.strip().rstrip("/")
     if base and not base.startswith(("http://", "https://")):
         base = ""  # 非法值降级为同源，避免注入风险

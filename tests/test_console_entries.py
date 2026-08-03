@@ -13,12 +13,21 @@ async def test_site_entry_served(client):
     r = await client.get("/site/")
     assert r.status_code == 200
     body = r.text
-    # 官网是纯展示页：产品介绍 + 客户端下载（链接从 Release API 动态填充），
-    # 不含管理后台入口与应用脚本
+    # 官网是纯展示页：产品介绍 + 客户端下载（链接从同源 /latest-release
+    # 服务端代理获取），不含管理后台入口与应用脚本
     assert "下载客户端" in body
-    assert "api.github.com/repos" in body  # 动态获取最新安装包
+    assert "/latest-release" in body
     assert "/admin" not in body
     assert "js/api.js" not in body
+
+
+async def test_latest_release_proxy_shape(client):
+    # 无论 GitHub API 可达与否，均返回含 tag/assets 的 JSON（失败时空 assets 回退）
+    r = await client.get("/latest-release")
+    assert r.status_code == 200
+    d = r.json()
+    assert set(d.keys()) == {"tag", "assets"}
+    assert isinstance(d["assets"], list)
 
 
 async def test_desktop_entry_served(client):

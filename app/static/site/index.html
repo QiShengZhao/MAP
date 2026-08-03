@@ -6,91 +6,139 @@
 <meta name="description" content="MAP（Multi-Agent Platform）多租户 AI Agent 平台：多智能体协作、沙箱执行、风控治理与计费管理。">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b8cff'/%3E%3Ctext x='16' y='22' font-size='18' font-weight='700' fill='white' text-anchor='middle' font-family='sans-serif'%3EM%3C/text%3E%3C/svg%3E">
 <style>
-:root{--bg:#0f1117;--panel:#171a23;--border:#262b38;--text:#e2e6ef;--dim:#8b93a7;
---accent:#5b8cff;--ok:#3fb96f;--purple:#a06cf5}
+:root{--bg:#07080d;--panel:rgba(23,26,35,.66);--border:rgba(255,255,255,.08);
+--text:#e8ecf5;--dim:#8b93a7;--accent:#5b8cff;--purple:#a06cf5;--cyan:#4dd6ff}
 *{box-sizing:border-box;margin:0}
 html{scroll-behavior:smooth}
 body{background:var(--bg);color:var(--text);overflow-x:hidden;
-font:15px/1.6 ui-sans-serif,system-ui,-apple-system,"PingFang SC",sans-serif}
+font:15px/1.65 ui-sans-serif,system-ui,-apple-system,"PingFang SC",sans-serif}
 a{color:inherit}
-.wrap{max-width:1040px;margin:0 auto;padding:0 24px;position:relative;z-index:1}
+::selection{background:rgba(91,140,255,.35)}
 
-/* 背景光晕 */
-body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
-background:radial-gradient(600px 340px at 18% -4%,rgba(91,140,255,.16),transparent 70%),
-radial-gradient(680px 400px at 86% 6%,rgba(160,108,245,.13),transparent 70%)}
+/* ═══ 背景：极光光斑 + 网格 + 噪点 ═══ */
+.aurora{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+.aurora .orb{position:absolute;border-radius:50%;filter:blur(90px);opacity:.5;
+animation:drift 18s ease-in-out infinite alternate}
+.aurora .o1{width:560px;height:560px;top:-180px;left:-120px;
+background:radial-gradient(circle,rgba(91,140,255,.55),transparent 65%)}
+.aurora .o2{width:640px;height:640px;top:-140px;right:-180px;
+background:radial-gradient(circle,rgba(160,108,245,.45),transparent 65%);animation-delay:-6s}
+.aurora .o3{width:520px;height:520px;bottom:-220px;left:32%;
+background:radial-gradient(circle,rgba(77,214,255,.28),transparent 65%);animation-delay:-12s}
+@keyframes drift{from{transform:translate(0,0) scale(1)}to{transform:translate(60px,50px) scale(1.15)}}
+.grid-bg{position:fixed;inset:0;z-index:0;pointer-events:none;
+background-image:linear-gradient(rgba(255,255,255,.035) 1px,transparent 1px),
+linear-gradient(90deg,rgba(255,255,255,.035) 1px,transparent 1px);
+background-size:56px 56px;
+mask-image:radial-gradient(ellipse 90% 60% at 50% 0%,#000 30%,transparent 78%)}
 
-/* 顶栏：官网不放管理后台入口，管理端仅 admin 子域可达 */
-.topbar{display:flex;align-items:center;gap:12px;padding:18px 0}
+.wrap{max-width:1080px;margin:0 auto;padding:0 24px;position:relative;z-index:1}
+
+/* ═══ 顶栏（玻璃拟态，滚动后吸顶）═══ */
+.topbar{position:sticky;top:14px;z-index:50;display:flex;align-items:center;gap:12px;
+padding:12px 20px;margin-top:14px;border-radius:16px;border:1px solid var(--border);
+background:rgba(13,15,22,.55);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
 .brand-mark{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;
-background:linear-gradient(135deg,var(--accent),var(--purple));color:#fff;font-weight:700;
-box-shadow:0 4px 18px rgba(91,140,255,.35)}
-.topbar b{font-size:16px}
-.topbar small{color:var(--dim);margin-left:2px}
+background:linear-gradient(135deg,var(--accent),var(--purple));color:#fff;font-weight:800;
+box-shadow:0 0 22px rgba(91,140,255,.5)}
+.topbar b{font-size:16px;letter-spacing:.02em}
+.topbar small{color:var(--dim);margin-left:6px;font-size:11px;letter-spacing:.08em;text-transform:uppercase}
 .spacer{flex:1}
-a.link{color:var(--dim);text-decoration:none;font-size:13px;padding:6px 12px;border-radius:8px;transition:.15s}
-a.link:hover{color:var(--text);background:var(--panel)}
+a.link{color:var(--dim);text-decoration:none;font-size:13px;padding:7px 14px;border-radius:10px;transition:.2s}
+a.link:hover{color:#fff;background:rgba(255,255,255,.06)}
 
-/* Hero */
-.hero{padding:80px 0 56px;text-align:center}
-.eyebrow{color:var(--accent);font-size:12px;letter-spacing:.22em;text-transform:uppercase;margin-bottom:18px}
-.hero h1{font-size:48px;line-height:1.22;font-weight:700;
-background:linear-gradient(120deg,#fff 25%,var(--accent) 70%,var(--purple));
+/* ═══ Hero ═══ */
+.hero{padding:96px 0 40px;text-align:center}
+.badge{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--cyan);
+padding:6px 16px;border-radius:999px;border:1px solid rgba(77,214,255,.3);
+background:rgba(77,214,255,.07);letter-spacing:.14em;text-transform:uppercase;margin-bottom:26px}
+.badge i{width:7px;height:7px;border-radius:50%;background:var(--cyan);
+box-shadow:0 0 10px var(--cyan);animation:pulse 2s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.35}}
+.hero h1{font-size:clamp(38px,6vw,64px);line-height:1.16;font-weight:800;letter-spacing:-.01em}
+.grad{background:linear-gradient(110deg,#fff 20%,var(--accent) 45%,var(--purple) 62%,var(--cyan) 85%,#fff);
+background-size:220% auto;-webkit-background-clip:text;background-clip:text;color:transparent;
+animation:shine 6s linear infinite}
+@keyframes shine{to{background-position:220% center}}
+.hero p.copy{color:var(--dim);font-size:17px;max-width:640px;margin:24px auto 42px}
+.cta-row{display:flex;gap:16px;justify-content:center;flex-wrap:wrap}
+.btn{position:relative;display:inline-flex;align-items:center;gap:9px;padding:14px 34px;
+border-radius:13px;font-size:15px;font-weight:600;text-decoration:none;transition:.22s;
+border:1px solid transparent}
+.btn.primary{color:#fff;background:linear-gradient(135deg,var(--accent),var(--purple));
+box-shadow:0 8px 32px rgba(91,140,255,.4)}
+.btn.primary:hover{transform:translateY(-3px);box-shadow:0 14px 44px rgba(91,140,255,.55)}
+.btn.ghost{color:var(--text);border-color:rgba(255,255,255,.14);background:rgba(255,255,255,.03)}
+.btn.ghost:hover{transform:translateY(-3px);border-color:rgba(91,140,255,.5);
+background:rgba(91,140,255,.08);box-shadow:0 10px 30px rgba(0,0,0,.4)}
+
+/* ═══ 数据条 ═══ */
+.stats{display:flex;justify-content:center;gap:72px;flex-wrap:wrap;padding:46px 0 10px}
+.stat{text-align:center}
+.stat b{font-size:30px;font-weight:800;letter-spacing:.01em;
+background:linear-gradient(120deg,#fff,var(--accent));
 -webkit-background-clip:text;background-clip:text;color:transparent}
-.hero p.copy{color:var(--dim);font-size:17px;max-width:660px;margin:22px auto 40px}
-.cta-row{display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
-.btn{display:inline-flex;align-items:center;gap:8px;padding:13px 30px;border-radius:11px;
-font-size:15px;text-decoration:none;border:1px solid transparent;transition:.18s}
-.btn.primary{background:linear-gradient(135deg,var(--accent),var(--purple));color:#fff;font-weight:600;
-box-shadow:0 6px 24px rgba(91,140,255,.35)}
-.btn.primary:hover{transform:translateY(-2px);box-shadow:0 10px 30px rgba(91,140,255,.45)}
-.btn.ghost{border-color:var(--border);color:var(--text)}
-.btn.ghost:hover{background:var(--panel);border-color:#39445e;transform:translateY(-2px)}
+.stat span{display:block;color:var(--dim);font-size:12.5px;margin-top:4px}
 
-/* 数据条 */
-.stats{display:flex;justify-content:center;gap:56px;flex-wrap:wrap;padding:8px 0 24px}
-.stat b{font-size:26px;background:linear-gradient(120deg,#fff,var(--accent));
--webkit-background-clip:text;background-clip:text;color:transparent}
-.stat span{display:block;color:var(--dim);font-size:12px;margin-top:2px}
+/* ═══ Section 通用 ═══ */
+.section{padding:56px 0}
+.section h2{font-size:14px;color:var(--accent);text-transform:uppercase;letter-spacing:.22em;
+text-align:center;margin-bottom:14px}
+.section .sub{text-align:center;color:var(--dim);font-size:15px;margin-bottom:38px}
 
-/* 通用 section */
-.section{padding:44px 0}
-.section h2{font-size:13px;color:var(--dim);text-transform:uppercase;
-letter-spacing:.16em;text-align:center;margin-bottom:30px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
-.feat{background:var(--panel);border:1px solid var(--border);border-radius:14px;
-padding:22px;transition:.18s}
-.feat:hover{transform:translateY(-3px);border-color:#39445e;box-shadow:0 10px 28px rgba(0,0,0,.35)}
-.feat .ico{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;
-font-size:17px;margin-bottom:13px;background:#1d2230;color:var(--accent)}
-.feat h3{font-size:15px;margin-bottom:6px}
-.feat p{color:var(--dim);font-size:13px}
+/* ═══ 功能卡片 ═══ */
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+.feat{position:relative;padding:26px 22px;border-radius:18px;border:1px solid var(--border);
+background:var(--panel);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+transition:.25s;overflow:hidden}
+.feat::before{content:"";position:absolute;inset:0;border-radius:18px;padding:1px;
+background:linear-gradient(135deg,rgba(91,140,255,.55),transparent 40%,transparent 60%,rgba(160,108,245,.55));
+-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+-webkit-mask-composite:xor;mask-composite:exclude;opacity:0;transition:.25s}
+.feat:hover{transform:translateY(-6px);box-shadow:0 18px 44px rgba(0,0,0,.5)}
+.feat:hover::before{opacity:1}
+.feat .ico{width:44px;height:44px;border-radius:13px;display:grid;place-items:center;
+font-size:21px;margin-bottom:16px;background:rgba(91,140,255,.12);
+border:1px solid rgba(91,140,255,.25);box-shadow:0 0 18px rgba(91,140,255,.18) inset}
+.feat h3{font-size:16px;margin-bottom:7px}
+.feat p{color:var(--dim);font-size:13.5px}
 
-/* 下载 */
-.dl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
-.dl-card{background:var(--panel);border:1px solid var(--border);border-radius:14px;
-padding:24px;text-align:center;display:flex;flex-direction:column;gap:10px;transition:.18s}
-.dl-card:hover{transform:translateY(-3px);border-color:#39445e;box-shadow:0 10px 28px rgba(0,0,0,.35)}
-.dl-card .os{font-size:28px}
-.dl-card h3{font-size:15px}
-.dl-card .links{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px}
-.dl-card a{font-size:13px;color:var(--accent);text-decoration:none;
-border:1px solid var(--border);border-radius:8px;padding:6px 14px;transition:.15s}
-.dl-card a:hover{border-color:var(--accent);background:rgba(91,140,255,.08)}
-.dl-note{text-align:center;color:var(--dim);font-size:13px;margin-top:20px}
+/* ═══ 下载区 ═══ */
+.dl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+.dl-card{position:relative;padding:30px 22px;border-radius:18px;text-align:center;
+border:1px solid var(--border);background:var(--panel);
+backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+display:flex;flex-direction:column;gap:12px;transition:.25s}
+.dl-card:hover{transform:translateY(-6px);border-color:rgba(91,140,255,.45);
+box-shadow:0 18px 44px rgba(0,0,0,.5),0 0 34px rgba(91,140,255,.14)}
+.dl-card .os{font-size:32px;filter:drop-shadow(0 0 12px rgba(91,140,255,.4))}
+.dl-card h3{font-size:16px}
+.dl-card .links{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:4px}
+.dl-card a{font-size:13px;color:var(--cyan);text-decoration:none;border-radius:9px;
+padding:7px 15px;border:1px solid rgba(77,214,255,.28);background:rgba(77,214,255,.06);transition:.18s}
+.dl-card a:hover{border-color:var(--cyan);background:rgba(77,214,255,.14);
+box-shadow:0 0 16px rgba(77,214,255,.25)}
+.dl-note{text-align:center;color:var(--dim);font-size:13px;margin-top:22px}
 
-footer{border-top:1px solid var(--border);padding:26px 0;margin-top:36px;
+/* ═══ 滚动入场 ═══ */
+.reveal{opacity:0;transform:translateY(26px);transition:opacity .7s ease,transform .7s ease}
+.reveal.in{opacity:1;transform:none}
+
+footer{border-top:1px solid rgba(255,255,255,.06);padding:30px 0;margin-top:40px;
 color:var(--dim);font-size:12px;text-align:center}
 
 @media(max-width:640px){
-.hero{padding-top:52px}.hero h1{font-size:34px}
-.stats{gap:32px}
-.topbar a.link{padding:6px 8px}
+.hero{padding-top:64px}.stats{gap:36px}.topbar small{display:none}
+.topbar{top:8px;margin-top:8px}
 }
 </style>
 </head><body>
 
+<div class="aurora"><div class="orb o1"></div><div class="orb o2"></div><div class="orb o3"></div></div>
+<div class="grid-bg"></div>
+
 <div class="wrap">
+  <!-- 顶栏：官网不放管理后台入口，管理端仅 admin 子域可达 -->
   <nav class="topbar">
     <span class="brand-mark">M</span>
     <span><b>MAP</b><small>Multi-Agent Platform</small></span>
@@ -100,80 +148,89 @@ color:var(--dim);font-size:12px;text-align:center}
   </nav>
 
   <section class="hero">
-    <p class="eyebrow">Multi-Agent Platform</p>
-    <h1>让 AI 智能体<br>为你协同工作</h1>
+    <span class="badge"><i></i>Multi-Agent Platform</span>
+    <h1>让 <span class="grad">AI 智能体</span><br>为你协同工作</h1>
     <p class="copy">MAP 是多租户 AI Agent 平台：对话式驱动任务执行，沙箱隔离保障安全，
       风控与审批全程治理，用量计费一目了然。下载桌面客户端，即刻开始。</p>
     <div class="cta-row">
-      <a class="btn primary" href="#download">下载客户端</a>
-      <a class="btn ghost" href="#features">了解功能</a>
+      <a class="btn primary" href="#download">⤓ 下载客户端</a>
+      <a class="btn ghost" href="#features">了解核心能力</a>
     </div>
   </section>
 
-  <div class="stats">
-    <div class="stat"><b>3 平台</b><span>macOS / Windows / Linux</span></div>
-    <div class="stat"><b>多租户</b><span>数据隔离 · RLS 保障</span></div>
+  <div class="stats reveal">
+    <div class="stat"><b>3 平台</b><span>macOS · Windows · Linux</span></div>
+    <div class="stat"><b>多租户</b><span>数据隔离 · RLS 行级保障</span></div>
     <div class="stat"><b>全程治理</b><span>风控 · 审批 · 审计</span></div>
   </div>
 
   <section class="section" id="features">
-    <h2>核心能力</h2>
+    <h2 class="reveal">核心能力</h2>
+    <p class="sub reveal">从对话到交付，每一步都被安全与治理包裹</p>
     <div class="grid">
-      <div class="feat"><div class="ico">💬</div><h3>多智能体协作</h3>
+      <div class="feat reveal"><div class="ico">💬</div><h3>多智能体协作</h3>
         <p>对话驱动任务运行，工具调用、产物输出、审批流转全程可视。</p></div>
-      <div class="feat"><div class="ico">🛡️</div><h3>沙箱安全执行</h3>
+      <div class="feat reveal"><div class="ico">🛡️</div><h3>沙箱安全执行</h3>
         <p>容器级隔离的代码沙箱，零本地特权，执行可审计可回溯。</p></div>
-      <div class="feat"><div class="ico">⚖️</div><h3>风控与治理</h3>
+      <div class="feat reveal"><div class="ico">⚖️</div><h3>风控与治理</h3>
         <p>规则引擎实时拦截高危操作，暂停与恢复治理尽在掌控。</p></div>
-      <div class="feat"><div class="ico">📊</div><h3>用量与计费</h3>
+      <div class="feat reveal"><div class="ico">📊</div><h3>用量与计费</h3>
         <p>Token 与成本实时计量，预算熔断保护，团队席位灵活管理。</p></div>
     </div>
   </section>
 
   <section class="section" id="download">
-    <h2>下载客户端 <span id="dlVer" style="color:var(--accent)"></span></h2>
+    <h2 class="reveal">下载客户端 <span id="dlVer"></span></h2>
+    <p class="sub reveal">一次安装，全平台畅用</p>
     <div class="dl-grid">
-      <div class="dl-card"><span class="os">🍎</span><h3>macOS</h3>
+      <div class="dl-card reveal"><span class="os">🍎</span><h3>macOS</h3>
         <div class="links" id="dl-mac"></div></div>
-      <div class="dl-card"><span class="os">🪟</span><h3>Windows</h3>
+      <div class="dl-card reveal"><span class="os">🪟</span><h3>Windows</h3>
         <div class="links" id="dl-win"></div></div>
-      <div class="dl-card"><span class="os">🐧</span><h3>Linux</h3>
+      <div class="dl-card reveal"><span class="os">🐧</span><h3>Linux</h3>
         <div class="links" id="dl-linux"></div></div>
     </div>
-    <p class="dl-note">客户端仅用于访问平台服务，不在本地执行任何特权操作。</p>
+    <p class="dl-note reveal">客户端仅用于访问平台服务，不在本地执行任何特权操作。</p>
   </section>
 
   <footer>© 2026 MAP · Multi-Agent Platform</footer>
 </div>
 
 <script>
-/* 从 GitHub Release 动态获取最新安装包链接，版本号不写死；失败则回退到 Release 页 */
+/* 滚动入场动画 */
+const io = new IntersectionObserver(es => es.forEach(e => {
+  if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
+}), {threshold: .12});
+document.querySelectorAll('.reveal').forEach(el => io.observe(el));
+
+/* 下载区：从同源 /latest-release 获取最新安装包（服务端代理，满足 CSP） */
 (async () => {
-  const REPO = 'QiShengZhao/MAP';
-  const RELEASE_PAGE = `https://github.com/${REPO}/releases/latest`;
+  const RELEASE_PAGE = 'https://github.com/QiShengZhao/MAP/releases/latest';
   const GROUPS = {
-    'dl-mac':   n => /(\.dmg|aarch64\.app\.tar\.gz)$/i.test(n) && /\.dmg$/i.test(n),
+    'dl-mac':   n => /\.dmg$/i.test(n),
     'dl-win':   n => /\.exe$|\.msi$/i.test(n),
     'dl-linux': n => /\.deb$|\.AppImage$|\.rpm$/i.test(n),
   };
-  const label = n => /\.dmg$/i.test(n) ? (n.includes('aarch64') ? 'Apple Silicon (.dmg)' : 'Intel (.dmg)')
-    : /\.exe$/i.test(n) ? '安装程序 (.exe)' : n.split('.').slice(-1)[0].toUpperCase();
+  const label = n => /\.dmg$/i.test(n) ? (n.includes('aarch64') ? 'Apple Silicon' : 'Intel')
+    : /\.exe$/i.test(n) ? '安装程序 .exe' : '.' + n.split('.').pop();
+  const fallback = () => { for (const id in GROUPS)
+    document.getElementById(id).innerHTML = '<a href="' + RELEASE_PAGE + '">前往下载页</a>'; };
   try {
-    const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`);
+    const r = await fetch('/latest-release');
     if (!r.ok) throw new Error(r.status);
-    const data = await r.json();
-    document.getElementById('dlVer').textContent = data.tag_name ? `· ${data.tag_name.replace(/^desktop-v/, 'v')}` : '';
+    const d = await r.json();
+    if (d.tag) document.getElementById('dlVer').textContent =
+      '· ' + d.tag.replace(/^desktop-v/, 'v');
+    let filled = false;
     for (const [id, match] of Object.entries(GROUPS)) {
-      const box = document.getElementById(id);
-      const hits = (data.assets || []).filter(a => match(a.name));
-      box.innerHTML = hits.length
-        ? hits.map(a => `<a href="${a.browser_download_url}">${label(a.name)}</a>`).join('')
-        : `<a href="${RELEASE_PAGE}">前往下载页</a>`;
+      const hits = (d.assets || []).filter(a => match(a.name));
+      if (hits.length) filled = true;
+      document.getElementById(id).innerHTML = hits.length
+        ? hits.map(a => '<a href="' + a.url + '">' + label(a.name) + '</a>').join('')
+        : '<a href="' + RELEASE_PAGE + '">前往下载页</a>';
     }
-  } catch (e) {
-    for (const id of Object.keys(GROUPS))
-      document.getElementById(id).innerHTML = `<a href="${RELEASE_PAGE}">前往下载页</a>`;
-  }
+    if (!filled) fallback();
+  } catch (e) { fallback(); }
 })();
 </script>
 
