@@ -27,8 +27,8 @@
         <p>使用你的组织账号继续</p>
       </div>
       <label class="login-field">
-        <span>邮箱</span>
-        <input id="loginEmail" type="email" placeholder="name@company.com" autocomplete="username">
+        <span>邮箱 / 手机号</span>
+        <input id="loginEmail" type="text" placeholder="name@company.com 或 +8613800000000" autocomplete="username">
       </label>
       <label class="login-field">
         <span>密码</span>
@@ -43,7 +43,7 @@
       </label>
       <div id="loginErr" class="err-text"></div>
       <button class="login-primary" onclick="Auth.login()">登录</button>
-      <button class="ghost login-secondary login-mt" onclick="Auth.loginCode()">邮箱验证码登录 / Sign in with code</button>
+      <button class="ghost login-secondary login-mt" onclick="Auth.loginCode()">邮箱/手机号验证码登录 / Sign in with code</button>
       <div class="login-divider"><span>或</span></div>
       <div id="oauthBtns" class="oauth-btns"></div>
       <button class="ghost login-secondary" onclick="Auth.register()">创建新租户</button>

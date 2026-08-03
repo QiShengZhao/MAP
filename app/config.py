@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     SMTP_FROM: str = ""                       # 空则用 SMTP_USER
     EMAIL_CODE_TTL_SECONDS: int = 600
     REQUIRE_EMAIL_CODE: bool = True           # 注册必须邮箱验证码（测试环境可关）
+    # 短信验证码（Twilio 兼容网关：Twilio / Vonage / 阿里云国际版均可）
+    # 未配置时手机号发码返回 503；非生产环境降级为日志输出
+    TWILIO_ACCOUNT_SID: str = ""
+    TWILIO_AUTH_TOKEN: str = ""
+    TWILIO_FROM: str = ""                     # 发送号码，如 +15551234567
     MAX_BODY_BYTES: int = 2 * 1024 * 1024
     RATE_LIMIT_DEFAULT: str = "120/minute"
     RATE_LIMIT_AUTH: str = "10/minute"

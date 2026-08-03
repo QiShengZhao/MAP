@@ -9,7 +9,7 @@ import httpx
 import jwt as pyjwt
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, EmailStr, field_validator
+from pydantic import BaseModel, EmailStr, TypeAdapter, field_validator
 from sqlalchemy import select
 
 from app.api.deps import get_auth
@@ -23,6 +23,7 @@ from app.security.hardening import rate_limit
 from app.security.jwt_keys import issue_access, issue_refresh, revoke, verify
 from app.security.mailer import MailNotConfigured, send_email
 from app.security.passwords import hash_password, verify_password
+from app.security.sms import SmsNotConfigured, send_sms
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 log = logging.getLogger("api.auth")
@@ -107,72 +108,99 @@ def _platform_admin_emails() -> set[str]:
 
 
 class EmailCodeIn(BaseModel):
-    email: EmailStr
+    email: str  # 邮箱或手机号（E.164，如 +8613800000000）
 
 
 class LoginCodeIn(BaseModel):
-    email: EmailStr
+    email: str
     code: str
 
 
-async def _send_email_code(email: str) -> int:
-    """生成/覆盖验证码并发邮件；返回有效期（秒）。"""
+_PHONE_RE = re.compile(r"^\+?[1-9]\d{6,14}$")
+_EMAIL_ADAPTER = TypeAdapter(EmailStr)
+
+
+def _is_phone(target: str) -> bool:
+    return bool(_PHONE_RE.fullmatch(target.replace(" ", "").replace("-", "")))
+
+
+def _normalize_target(raw: str) -> str:
+    """归一化发码目标：邮箱小写；手机号去空格/连字符并校验格式。"""
+    t = (raw or "").strip()
+    if _is_phone(t):
+        return t.replace(" ", "").replace("-", "")
+    try:
+        return _EMAIL_ADAPTER.validate_python(t).lower()
+    except Exception:
+        raise HTTPException(422, "invalid email or phone number")
+
+
+async def _send_email_code(target: str) -> int:
+    """生成/覆盖验证码并经邮件/短信下发；返回有效期（秒）。"""
     r = await get_redis()
     code = f"{secrets.randbelow(10 ** 6):06d}"
-    await r.set(f"auth:otp:{email}", code, ex=settings.EMAIL_CODE_TTL_SECONDS)
-    await r.delete(f"auth:otp:tries:{email}")
-    body = (f"你的 MAP 平台验证码是：{code}\n"
+    await r.set(f"auth:otp:{target}", code, ex=settings.EMAIL_CODE_TTL_SECONDS)
+    await r.delete(f"auth:otp:tries:{target}")
+    body = (f"你的 MAP 平台验证码是：{code}，"
             f"有效期 {settings.EMAIL_CODE_TTL_SECONDS // 60} 分钟，请勿泄露给他人。")
     try:
-        await send_email(email, "MAP 邮箱验证码", body)
-    except MailNotConfigured:
-        raise HTTPException(503, "email service not configured")
-    except Exception as e:  # noqa: BLE001 —— 发信失败不透漏细节
-        log.warning("send email code failed email=%s err=%s", email, e)
-        raise HTTPException(502, "failed to send verification email")
+        if _is_phone(target):
+            await send_sms(target, body)
+        else:
+            await send_email(target, "MAP 验证码", body)
+    except (MailNotConfigured, SmsNotConfigured):
+        raise HTTPException(503, "message service not configured")
+    except Exception as e:  # noqa: BLE001 —— 发送失败不透漏细节
+        log.warning("send otp failed target=%s err=%s", target, e)
+        raise HTTPException(502, "failed to send verification code")
     return settings.EMAIL_CODE_TTL_SECONDS
 
 
-async def _verify_email_code(email: str, code: str) -> None:
+async def _verify_email_code(target: str, code: str) -> None:
     """校验验证码：成功后即失效；错误 5 次锁定，需重新获取。"""
     r = await get_redis()
-    tries_key = f"auth:otp:tries:{email}"
+    tries_key = f"auth:otp:tries:{target}"
     if int(await r.get(tries_key) or 0) >= 5:
         raise HTTPException(429, "too many attempts, request a new code")
-    real = await r.get(f"auth:otp:{email}")
+    real = await r.get(f"auth:otp:{target}")
     if not real or real != (code or "").strip():
         pipe = r.pipeline()
         pipe.incr(tries_key)
         pipe.expire(tries_key, settings.EMAIL_CODE_TTL_SECONDS)
         await pipe.execute()
-        raise HTTPException(400, "invalid email verification code")
-    await r.delete(f"auth:otp:{email}")
+        raise HTTPException(400, "invalid verification code")
+    await r.delete(f"auth:otp:{target}")
     await r.delete(tries_key)
 
 
 @router.post("/email-code", dependencies=[Depends(rl_email_code)])
 async def email_code(body: EmailCodeIn):
-    """发送邮箱验证码（注册/验证码登录共用）。"""
-    ttl = await _send_email_code(str(body.email))
+    """发送验证码（邮箱/手机号，注册与验证码登录共用）。"""
+    target = _normalize_target(body.email)
+    ttl = await _send_email_code(target)
     resp = {"sent": True, "expires_in": ttl}
-    # 仅非生产且未配 SMTP 时回显（本地调试用）
-    if settings.ENV in ("dev", "test") and not settings.SMTP_HOST:
+    # 仅非生产且对应通道未配置时回显（本地调试用）
+    dev_echo = settings.ENV in ("dev", "test") and (
+        (_is_phone(target) and not settings.TWILIO_ACCOUNT_SID)
+        or (not _is_phone(target) and not settings.SMTP_HOST))
+    if dev_echo:
         r = await get_redis()
-        resp["debug_code"] = await r.get(f"auth:otp:{body.email}")
+        resp["debug_code"] = await r.get(f"auth:otp:{target}")
     return resp
 
 
 @router.post("/register", status_code=201, dependencies=[Depends(rl_register)])
 async def register(body: RegisterIn):
+    email = str(body.email).lower()
     if settings.REQUIRE_EMAIL_CODE:
-        await _verify_email_code(str(body.email), body.code)
-    tenant_name = body.tenant_name or body.email.split("@")[0]
+        await _verify_email_code(email, body.code)
+    tenant_name = body.tenant_name or email.split("@")[0]
     async with db_mod.session_factory() as db:
-        if await db.scalar(select(User).where(User.email == body.email)):
+        if await db.scalar(select(User).where(User.email == email)):
             raise HTTPException(409, "email already registered")
-        user = User(email=body.email, password_hash=hash_password(body.password),
+        user = User(email=email, password_hash=hash_password(body.password),
                     display_name=body.display_name,
-                    is_platform_admin=body.email.lower() in _platform_admin_emails())
+                    is_platform_admin=email in _platform_admin_emails())
         slug = _slugify(tenant_name)
         tenant = Tenant(name=tenant_name, slug=slug, plan="free")
         db.add_all([user, tenant])
@@ -240,16 +268,23 @@ async def login(body: LoginIn, request: Request):
 
 @router.post("/login-code", dependencies=[Depends(rl_login)])
 async def login_code(body: LoginCodeIn, request: Request):
-    """邮箱验证码登录：验证码即身份凭证；邮箱未注册时自动创建账号+租户。"""
-    email = str(body.email)
-    await _verify_email_code(email, body.code)
+    """验证码登录（邮箱/手机号）：验证码即身份凭证；未注册时自动创建账号+租户。"""
+    target = _normalize_target(body.email)
+    await _verify_email_code(target, body.code)
+    is_phone = _is_phone(target)
 
     async with db_mod.session_factory() as db:
-        user = await db.scalar(select(User).where(User.email == email))
+        col = User.phone if is_phone else User.email
+        user = await db.scalar(select(User).where(col == target))
         if not user:  # 首次登录即注册（同 register 语义）
-            display = email.split("@")[0]
-            user = User(email=email, password_hash=None, display_name=display,
-                        is_platform_admin=email.lower() in _platform_admin_emails())
+            if is_phone:
+                display = target[:3] + "****" + target[-4:] if len(target) > 7 else target
+            else:
+                display = target.split("@")[0]
+            user = User(email=None if is_phone else target, phone=target if is_phone else None,
+                        password_hash=None, display_name=display,
+                        is_platform_admin=(not is_phone
+                                           and target in _platform_admin_emails()))
             tenant = Tenant(name=display, slug=_slugify(display), plan="free")
             db.add_all([user, tenant])
             await db.flush()
@@ -257,7 +292,7 @@ async def login_code(body: LoginCodeIn, request: Request):
             db.add(TenantPolicy(tenant_id=tenant.id,
                                 approval_required_tools=["deploy_to_production"]))
             await db.commit()
-            log.info("login-code registered tenant=%s email=%s", tenant.id, email)
+            log.info("login-code registered tenant=%s target=%s", tenant.id, target)
         members = (await db.execute(select(TenantMember, Tenant)
                     .join(Tenant, Tenant.id == TenantMember.tenant_id)
                     .where(TenantMember.user_id == user.id))).all()
@@ -265,7 +300,7 @@ async def login_code(body: LoginCodeIn, request: Request):
             raise HTTPException(403, "no active tenant membership")
         member, tenant = members[0][0], members[0][1]
 
-    log.info("login-code ok email=%s tenant=%s client=%s", email, member.tenant_id,
+    log.info("login-code ok target=%s tenant=%s client=%s", target, member.tenant_id,
              request.headers.get("x-client") or request.headers.get("user-agent", "?"))
     padm = bool(user.is_platform_admin)
     return {

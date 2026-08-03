@@ -85,3 +85,31 @@ async def test_email_code_503_when_production_without_smtp(client, monkeypatch):
     monkeypatch.setattr(settings, "SMTP_HOST", "")
     r = await client.post("/v1/auth/email-code", json={"email": "u5@b.com"})
     assert r.status_code == 503
+
+
+async def test_phone_code_and_login_auto_register(client, redis):
+    # 手机号发码（test 环境未配 Twilio → 回显 debug_code）
+    r = await client.post("/v1/auth/email-code", json={"email": "+8613800001111"})
+    assert r.status_code == 200, r.text
+    code = r.json()["debug_code"]
+    assert code == await redis.get("auth:otp:+8613800001111")
+
+    # 手机号验证码登录即注册，签发 owner JWT
+    r = await client.post("/v1/auth/login-code",
+                          json={"email": "+8613800001111", "code": code})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert verify(body["access_token"])["role"] == "owner"
+    assert body["tenants"][0]["role"] == "owner"
+
+
+async def test_email_code_invalid_target(client):
+    r = await client.post("/v1/auth/email-code", json={"email": "not-valid"})
+    assert r.status_code == 422
+
+
+async def test_phone_code_503_when_production_without_sms(client, monkeypatch):
+    monkeypatch.setattr(settings, "ENV", "production")
+    monkeypatch.setattr(settings, "TWILIO_ACCOUNT_SID", "")
+    r = await client.post("/v1/auth/email-code", json={"email": "+14155552671"})
+    assert r.status_code == 503
