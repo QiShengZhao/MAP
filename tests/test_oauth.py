@@ -23,6 +23,9 @@ class _Resp:
 class _FakeHttpxClient:
     """替身：token 交换 + provider profile 拉取。"""
 
+    def __init__(self, *args, **kwargs):
+        pass
+
     async def __aenter__(self):
         return self
 
