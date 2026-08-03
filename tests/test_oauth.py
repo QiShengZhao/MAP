@@ -2,6 +2,8 @@
 import json
 from urllib.parse import parse_qs, urlparse
 
+import pytest
+
 from app.config import settings
 from app.security.jwt_keys import verify
 
