@@ -60,13 +60,13 @@ const Auth = (() => {
     } catch (e) { $('loginErr').textContent = e.message; }
   }
 
-  /* 邮箱验证码登录（海外用户主路径）；邮箱未注册时后端自动创建账号 */
+  /* 验证码登录（邮箱/手机号，海外用户主路径）；未注册时后端自动创建账号 */
   async function loginCode() {
     try {
       const email = $('loginEmail').value.trim();
       const code = $('loginCode') ? $('loginCode').value.trim() : '';
       if (!email || !code) {
-        $('loginErr').textContent = '请输入邮箱和验证码';
+        $('loginErr').textContent = '请输入邮箱/手机号和验证码';
         return;
       }
       let r = await api('/auth/login-code', {method: 'POST',
@@ -83,17 +83,17 @@ const Auth = (() => {
     } catch (e) { $('loginErr').textContent = e.message; }
   }
 
-  /* 发送邮箱验证码（60s 冷却） */
+  /* 发送验证码（邮箱/短信，60s 冷却） */
   let _codeCd = 0;
   async function sendCode() {
     const email = $('loginEmail').value.trim();
-    if (!email) { $('loginErr').textContent = '请先输入邮箱'; return; }
+    if (!email) { $('loginErr').textContent = '请先输入邮箱或手机号'; return; }
     if (_codeCd > 0) return;
     const btn = $('sendCodeBtn');
     try {
       await api('/auth/email-code', {method: 'POST', body: JSON.stringify({email})});
       $('loginErr').textContent = '';
-      toast('验证码已发送，请查收邮件');
+      toast(/^[+\d\s-]+$/.test(email) ? '验证码已发送，请查收短信' : '验证码已发送，请查收邮件');
       if (btn) {
         _codeCd = 60;
         btn.disabled = true;

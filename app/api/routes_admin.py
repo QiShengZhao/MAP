@@ -13,7 +13,7 @@ async def list_members(auth=Depends(require_admin), db=Depends(get_db)):
     rows = (await db.execute(select(TenantMember, User)
         .join(User, User.id == TenantMember.user_id)
         .where(TenantMember.tenant_id == auth.tenant_id))).all()
-    return [{"user_id": r.User.id, "email": r.User.email,
+    return [{"user_id": r.User.id, "email": r.User.email or r.User.phone or "",
              "role": r.TenantMember.role} for r in rows]
 
 class RoleReq(BaseModel):

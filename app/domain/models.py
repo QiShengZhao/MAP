@@ -22,7 +22,9 @@ class Tenant(Base):
 class User(Base):
     __tablename__ = "users"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
-    email: Mapped[str] = mapped_column(String(255), unique=True)
+    # 邮箱与手机号二选一即可（验证码登录可仅手机号注册）；密码注册仍留邮箱
+    email: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True)
     # OAuth 社交注册用户无密码（nullable）；密码注册仍走 bcrypt
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     display_name: Mapped[str] = mapped_column(String(128), default="")
