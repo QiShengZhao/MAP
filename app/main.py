@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -54,6 +54,18 @@ for r in (routes_auth, routes_workspace, routes_run, routes_stream,
 @app.get("/healthz")
 async def healthz():
     return {"ok": True}
+
+# 子域名入口：admin.cabvqfg.kdns.fr 直达管理端（透明改写到 /admin/ 路径），
+# www.cabvqfg.kdns.fr 走官网/桌面端。静态资源均从根路径加载，改写仅限页面路径
+_ADMIN_HOST_PREFIX = "admin."
+
+@app.middleware("http")
+async def admin_host_rewrite(request: Request, call_next):
+    host = (request.headers.get("host") or "").split(":")[0].lower()
+    path = request.scope["path"]
+    if host.startswith(_ADMIN_HOST_PREFIX) and path == "/":
+        request.scope["path"] = "/admin/"
+    return await call_next(request)
 
 # 双端入口：/desktop/（桌面端工作台）与 /admin/（管理端控制台）。
 # 静态目录已拆分：app/static/desktop、app/static/admin，共享资源在 /js、/css。
