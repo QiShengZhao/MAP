@@ -1,10 +1,24 @@
-"""双端架构入口测试：桌面端（/desktop/）与管理端（/admin/）目录拆分、运行时配置注入。"""
+"""三端架构入口测试：官网（/site/）、客户端壳页面（/desktop/）与管理端（/admin/）
+目录拆分、运行时配置注入。"""
+import pytest
 
 
-async def test_root_redirects_to_desktop(client):
+async def test_root_redirects_to_site(client):
     r = await client.get("/")
     assert r.status_code in (302, 307)
-    assert r.headers["location"] == "/desktop/"
+    assert r.headers["location"] == "/site/"
+
+
+async def test_site_entry_served(client):
+    r = await client.get("/site/")
+    assert r.status_code == 200
+    body = r.text
+    # 官网是纯展示页：产品介绍 + 客户端下载（链接从 Release API 动态填充），
+    # 不含管理后台入口与应用脚本
+    assert "下载客户端" in body
+    assert "api.github.com/repos" in body  # 动态获取最新安装包
+    assert "/admin" not in body
+    assert "js/api.js" not in body
 
 
 async def test_desktop_entry_served(client):

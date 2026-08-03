@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh"><head>
+<meta charset="utf-8"><title>MAP · 多智能体协作平台</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b0d12">
+<meta name="description" content="MAP（Multi-Agent Platform）多租户 AI Agent 平台：多智能体协作、沙箱执行、风控治理与计费管理。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b8cff'/%3E%3Ctext x='16' y='22' font-size='18' font-weight='700' fill='white' text-anchor='middle' font-family='sans-serif'%3EM%3C/text%3E%3C/svg%3E">
+<style>
+:root{--bg:#0f1117;--panel:#171a23;--border:#262b38;--text:#e2e6ef;--dim:#8b93a7;
+--accent:#5b8cff;--ok:#3fb96f;--purple:#a06cf5}
+*{box-sizing:border-box;margin:0}
+html{scroll-behavior:smooth}
+body{background:var(--bg);color:var(--text);overflow-x:hidden;
+font:15px/1.6 ui-sans-serif,system-ui,-apple-system,"PingFang SC",sans-serif}
+a{color:inherit}
+.wrap{max-width:1040px;margin:0 auto;padding:0 24px;position:relative;z-index:1}
+
+/* 背景光晕 */
+body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
+background:radial-gradient(600px 340px at 18% -4%,rgba(91,140,255,.16),transparent 70%),
+radial-gradient(680px 400px at 86% 6%,rgba(160,108,245,.13),transparent 70%)}
+
+/* 顶栏：官网不放管理后台入口，管理端仅 admin 子域可达 */
+.topbar{display:flex;align-items:center;gap:12px;padding:18px 0}
+.brand-mark{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;
+background:linear-gradient(135deg,var(--accent),var(--purple));color:#fff;font-weight:700;
+box-shadow:0 4px 18px rgba(91,140,255,.35)}
+.topbar b{font-size:16px}
+.topbar small{color:var(--dim);margin-left:2px}
+.spacer{flex:1}
+a.link{color:var(--dim);text-decoration:none;font-size:13px;padding:6px 12px;border-radius:8px;transition:.15s}
+a.link:hover{color:var(--text);background:var(--panel)}
+
+/* Hero */
+.hero{padding:80px 0 56px;text-align:center}
+.eyebrow{color:var(--accent);font-size:12px;letter-spacing:.22em;text-transform:uppercase;margin-bottom:18px}
+.hero h1{font-size:48px;line-height:1.22;font-weight:700;
+background:linear-gradient(120deg,#fff 25%,var(--accent) 70%,var(--purple));
+-webkit-background-clip:text;background-clip:text;color:transparent}
+.hero p.copy{color:var(--dim);font-size:17px;max-width:660px;margin:22px auto 40px}
+.cta-row{display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:13px 30px;border-radius:11px;
+font-size:15px;text-decoration:none;border:1px solid transparent;transition:.18s}
+.btn.primary{background:linear-gradient(135deg,var(--accent),var(--purple));color:#fff;font-weight:600;
+box-shadow:0 6px 24px rgba(91,140,255,.35)}
+.btn.primary:hover{transform:translateY(-2px);box-shadow:0 10px 30px rgba(91,140,255,.45)}
+.btn.ghost{border-color:var(--border);color:var(--text)}
+.btn.ghost:hover{background:var(--panel);border-color:#39445e;transform:translateY(-2px)}
+
+/* 数据条 */
+.stats{display:flex;justify-content:center;gap:56px;flex-wrap:wrap;padding:8px 0 24px}
+.stat b{font-size:26px;background:linear-gradient(120deg,#fff,var(--accent));
+-webkit-background-clip:text;background-clip:text;color:transparent}
+.stat span{display:block;color:var(--dim);font-size:12px;margin-top:2px}
+
+/* 通用 section */
+.section{padding:44px 0}
+.section h2{font-size:13px;color:var(--dim);text-transform:uppercase;
+letter-spacing:.16em;text-align:center;margin-bottom:30px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
+.feat{background:var(--panel);border:1px solid var(--border);border-radius:14px;
+padding:22px;transition:.18s}
+.feat:hover{transform:translateY(-3px);border-color:#39445e;box-shadow:0 10px 28px rgba(0,0,0,.35)}
+.feat .ico{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;
+font-size:17px;margin-bottom:13px;background:#1d2230;color:var(--accent)}
+.feat h3{font-size:15px;margin-bottom:6px}
+.feat p{color:var(--dim);font-size:13px}
+
+/* 下载 */
+.dl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
+.dl-card{background:var(--panel);border:1px solid var(--border);border-radius:14px;
+padding:24px;text-align:center;display:flex;flex-direction:column;gap:10px;transition:.18s}
+.dl-card:hover{transform:translateY(-3px);border-color:#39445e;box-shadow:0 10px 28px rgba(0,0,0,.35)}
+.dl-card .os{font-size:28px}
+.dl-card h3{font-size:15px}
+.dl-card .links{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px}
+.dl-card a{font-size:13px;color:var(--accent);text-decoration:none;
+border:1px solid var(--border);border-radius:8px;padding:6px 14px;transition:.15s}
+.dl-card a:hover{border-color:var(--accent);background:rgba(91,140,255,.08)}
+.dl-note{text-align:center;color:var(--dim);font-size:13px;margin-top:20px}
+
+footer{border-top:1px solid var(--border);padding:26px 0;margin-top:36px;
+color:var(--dim);font-size:12px;text-align:center}
+
+@media(max-width:640px){
+.hero{padding-top:52px}.hero h1{font-size:34px}
+.stats{gap:32px}
+.topbar a.link{padding:6px 8px}
+}
+</style>
+</head><body>
+
+<div class="wrap">
+  <nav class="topbar">
+    <span class="brand-mark">M</span>
+    <span><b>MAP</b><small>Multi-Agent Platform</small></span>
+    <span class="spacer"></span>
+    <a class="link" href="#features">功能</a>
+    <a class="link" href="#download">下载客户端</a>
+  </nav>
+
+  <section class="hero">
+    <p class="eyebrow">Multi-Agent Platform</p>
+    <h1>让 AI 智能体<br>为你协同工作</h1>
+    <p class="copy">MAP 是多租户 AI Agent 平台：对话式驱动任务执行，沙箱隔离保障安全，
+      风控与审批全程治理，用量计费一目了然。下载桌面客户端，即刻开始。</p>
+    <div class="cta-row">
+      <a class="btn primary" href="#download">下载客户端</a>
+      <a class="btn ghost" href="#features">了解功能</a>
+    </div>
+  </section>
+
+  <div class="stats">
+    <div class="stat"><b>3 平台</b><span>macOS / Windows / Linux</span></div>
+    <div class="stat"><b>多租户</b><span>数据隔离 · RLS 保障</span></div>
+    <div class="stat"><b>全程治理</b><span>风控 · 审批 · 审计</span></div>
+  </div>
+
+  <section class="section" id="features">
+    <h2>核心能力</h2>
+    <div class="grid">
+      <div class="feat"><div class="ico">💬</div><h3>多智能体协作</h3>
+        <p>对话驱动任务运行，工具调用、产物输出、审批流转全程可视。</p></div>
+      <div class="feat"><div class="ico">🛡️</div><h3>沙箱安全执行</h3>
+        <p>容器级隔离的代码沙箱，零本地特权，执行可审计可回溯。</p></div>
+      <div class="feat"><div class="ico">⚖️</div><h3>风控与治理</h3>
+        <p>规则引擎实时拦截高危操作，暂停与恢复治理尽在掌控。</p></div>
+      <div class="feat"><div class="ico">📊</div><h3>用量与计费</h3>
+        <p>Token 与成本实时计量，预算熔断保护，团队席位灵活管理。</p></div>
+    </div>
+  </section>
+
+  <section class="section" id="download">
+    <h2>下载客户端 <span id="dlVer" style="color:var(--accent)"></span></h2>
+    <div class="dl-grid">
+      <div class="dl-card"><span class="os">🍎</span><h3>macOS</h3>
+        <div class="links" id="dl-mac"></div></div>
+      <div class="dl-card"><span class="os">🪟</span><h3>Windows</h3>
+        <div class="links" id="dl-win"></div></div>
+      <div class="dl-card"><span class="os">🐧</span><h3>Linux</h3>
+        <div class="links" id="dl-linux"></div></div>
+    </div>
+    <p class="dl-note">客户端仅用于访问平台服务，不在本地执行任何特权操作。</p>
+  </section>
+
+  <footer>© 2026 MAP · Multi-Agent Platform</footer>
+</div>
+
+<script>
+/* 从 GitHub Release 动态获取最新安装包链接，版本号不写死；失败则回退到 Release 页 */
+(async () => {
+  const REPO = 'QiShengZhao/MAP';
+  const RELEASE_PAGE = `https://github.com/${REPO}/releases/latest`;
+  const GROUPS = {
+    'dl-mac':   n => /(\.dmg|aarch64\.app\.tar\.gz)$/i.test(n) && /\.dmg$/i.test(n),
+    'dl-win':   n => /\.exe$|\.msi$/i.test(n),
+    'dl-linux': n => /\.deb$|\.AppImage$|\.rpm$/i.test(n),
+  };
+  const label = n => /\.dmg$/i.test(n) ? (n.includes('aarch64') ? 'Apple Silicon (.dmg)' : 'Intel (.dmg)')
+    : /\.exe$/i.test(n) ? '安装程序 (.exe)' : n.split('.').slice(-1)[0].toUpperCase();
+  try {
+    const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`);
+    if (!r.ok) throw new Error(r.status);
+    const data = await r.json();
+    document.getElementById('dlVer').textContent = data.tag_name ? `· ${data.tag_name.replace(/^desktop-v/, 'v')}` : '';
+    for (const [id, match] of Object.entries(GROUPS)) {
+      const box = document.getElementById(id);
+      const hits = (data.assets || []).filter(a => match(a.name));
+      box.innerHTML = hits.length
+        ? hits.map(a => `<a href="${a.browser_download_url}">${label(a.name)}</a>`).join('')
+        : `<a href="${RELEASE_PAGE}">前往下载页</a>`;
+    }
+  } catch (e) {
+    for (const id of Object.keys(GROUPS))
+      document.getElementById(id).innerHTML = `<a href="${RELEASE_PAGE}">前往下载页</a>`;
+  }
+})();
+</script>
+
+</body></html>

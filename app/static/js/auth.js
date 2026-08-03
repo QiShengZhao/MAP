@@ -247,7 +247,7 @@ const Auth = (() => {
         '<p class="eyebrow">Admin console</p>' +
         '<h2>无管理端权限</h2>' +
         '<p>管理控制台仅对租户 owner / admin 开放，当前角色：' + esc(S.userRole) + '。</p>' +
-        '<div class="prompt-hints"><button onclick="location.href=\'/\'">返回桌面端工作台</button></div>' +
+        '<div class="prompt-hints"><button onclick="location.href=\'/\'">前往官网下载客户端</button></div>' +
         '</div>';
       return;
     }

@@ -67,12 +67,12 @@ async def admin_host_rewrite(request: Request, call_next):
         request.scope["path"] = "/admin/"
     return await call_next(request)
 
-# 双端入口：/desktop/（桌面端工作台）与 /admin/（管理端控制台）。
-# 静态目录已拆分：app/static/desktop、app/static/admin，共享资源在 /js、/css。
+# 三端分工：官网 /site/（展示 + 客户端下载）、/desktop/（仅安装客户端壳加载）、
+# /admin/（管理端，另经 admin 子域直达）。静态目录已拆分，共享资源在 /js、/css。
 # 权限控制在前端路由 + 后端 API 层双重把关
 @app.get("/", include_in_schema=False)
 async def root_entry():
-    return RedirectResponse("/desktop/")
+    return RedirectResponse("/site/")
 
 @app.get("/admin", include_in_schema=False)
 async def admin_entry():
