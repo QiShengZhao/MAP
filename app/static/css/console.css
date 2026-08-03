@@ -193,6 +193,10 @@ border:1px solid rgba(255,255,255,.09);border-radius:24px;background:rgba(15,18,
 .oauth-btns{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
 .oauth-btns:empty{display:none}
 .oauth-btn{width:100%;justify-content:center}
+.code-row{display:flex;gap:8px}
+.code-row input{flex:1;min-width:0}
+.code-btn{flex:0 0 auto;white-space:nowrap;padding:8px 12px}
+.login-mt{margin-top:8px}
 #login input{width:100%}
 
 header{height:64px;flex:0 0 64px;gap:18px;padding:0 20px;border-color:#1c2230;background:rgba(15,18,25,.88);backdrop-filter:blur(18px)}

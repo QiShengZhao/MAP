@@ -39,6 +39,14 @@ class Settings(BaseSettings):
     GITHUB_CLIENT_SECRET: str = ""
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
+    # 邮箱验证码（真实邮箱校验）：SMTP 发信；未配置且非生产环境时降级为日志输出
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 465
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM: str = ""                       # 空则用 SMTP_USER
+    EMAIL_CODE_TTL_SECONDS: int = 600
+    REQUIRE_EMAIL_CODE: bool = True           # 注册必须邮箱验证码（测试环境可关）
     MAX_BODY_BYTES: int = 2 * 1024 * 1024
     RATE_LIMIT_DEFAULT: str = "120/minute"
     RATE_LIMIT_AUTH: str = "10/minute"

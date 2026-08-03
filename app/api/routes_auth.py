@@ -1,7 +1,8 @@
-"""注册/登录/刷新/登出/建租户 + OAuth 社交登录。"""
+"""注册/登录/刷新/登出/建租户 + OAuth 社交登录 + 邮箱验证码。"""
 import json
 import logging
 import re
+import secrets
 import uuid
 
 import httpx
@@ -20,6 +21,7 @@ from app.infra.db import get_db
 from app.infra.redis_client import get_redis
 from app.security.hardening import rate_limit
 from app.security.jwt_keys import issue_access, issue_refresh, revoke, verify
+from app.security.mailer import MailNotConfigured, send_email
 from app.security.passwords import hash_password, verify_password
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -43,11 +45,16 @@ async def rl_refresh(request: Request):
     await rate_limit(request, rule="30/minute", key_suffix="refresh")
 
 
+async def rl_email_code(request: Request):
+    await rate_limit(request, rule="3/minute", key_suffix="email-code")
+
+
 class RegisterIn(BaseModel):
     email: EmailStr
     password: str
     tenant_name: str | None = None
     display_name: str = ""
+    code: str = ""        # 邮箱验证码（REQUIRE_EMAIL_CODE 时必填）
 
     @field_validator("password")
     @classmethod
@@ -99,8 +106,66 @@ def _platform_admin_emails() -> set[str]:
     return {e.strip().lower() for e in raw.split(",") if e.strip()}
 
 
+class EmailCodeIn(BaseModel):
+    email: EmailStr
+
+
+class LoginCodeIn(BaseModel):
+    email: EmailStr
+    code: str
+
+
+async def _send_email_code(email: str) -> int:
+    """生成/覆盖验证码并发邮件；返回有效期（秒）。"""
+    r = await get_redis()
+    code = f"{secrets.randbelow(10 ** 6):06d}"
+    await r.set(f"auth:otp:{email}", code, ex=settings.EMAIL_CODE_TTL_SECONDS)
+    await r.delete(f"auth:otp:tries:{email}")
+    body = (f"你的 MAP 平台验证码是：{code}\n"
+            f"有效期 {settings.EMAIL_CODE_TTL_SECONDS // 60} 分钟，请勿泄露给他人。")
+    try:
+        await send_email(email, "MAP 邮箱验证码", body)
+    except MailNotConfigured:
+        raise HTTPException(503, "email service not configured")
+    except Exception as e:  # noqa: BLE001 —— 发信失败不透漏细节
+        log.warning("send email code failed email=%s err=%s", email, e)
+        raise HTTPException(502, "failed to send verification email")
+    return settings.EMAIL_CODE_TTL_SECONDS
+
+
+async def _verify_email_code(email: str, code: str) -> None:
+    """校验验证码：成功后即失效；错误 5 次锁定，需重新获取。"""
+    r = await get_redis()
+    tries_key = f"auth:otp:tries:{email}"
+    if int(await r.get(tries_key) or 0) >= 5:
+        raise HTTPException(429, "too many attempts, request a new code")
+    real = await r.get(f"auth:otp:{email}")
+    if not real or real != (code or "").strip():
+        pipe = r.pipeline()
+        pipe.incr(tries_key)
+        pipe.expire(tries_key, settings.EMAIL_CODE_TTL_SECONDS)
+        await pipe.execute()
+        raise HTTPException(400, "invalid email verification code")
+    await r.delete(f"auth:otp:{email}")
+    await r.delete(tries_key)
+
+
+@router.post("/email-code", dependencies=[Depends(rl_email_code)])
+async def email_code(body: EmailCodeIn):
+    """发送邮箱验证码（注册/验证码登录共用）。"""
+    ttl = await _send_email_code(str(body.email))
+    resp = {"sent": True, "expires_in": ttl}
+    # 仅非生产且未配 SMTP 时回显（本地调试用）
+    if settings.ENV in ("dev", "test") and not settings.SMTP_HOST:
+        r = await get_redis()
+        resp["debug_code"] = await r.get(f"auth:otp:{body.email}")
+    return resp
+
+
 @router.post("/register", status_code=201, dependencies=[Depends(rl_register)])
 async def register(body: RegisterIn):
+    if settings.REQUIRE_EMAIL_CODE:
+        await _verify_email_code(str(body.email), body.code)
     tenant_name = body.tenant_name or body.email.split("@")[0]
     async with db_mod.session_factory() as db:
         if await db.scalar(select(User).where(User.email == body.email)):
@@ -170,6 +235,48 @@ async def login(body: LoginIn, request: Request):
         "token_type": "bearer",
         "expires_in": settings.JWT_ACCESS_TTL_SECONDS,
         "tenants": [{"id": t[1].id, "name": t[1].name, "role": t[0].role} for t in members],
+    }
+
+
+@router.post("/login-code", dependencies=[Depends(rl_login)])
+async def login_code(body: LoginCodeIn, request: Request):
+    """邮箱验证码登录：验证码即身份凭证；邮箱未注册时自动创建账号+租户。"""
+    email = str(body.email)
+    await _verify_email_code(email, body.code)
+
+    async with db_mod.session_factory() as db:
+        user = await db.scalar(select(User).where(User.email == email))
+        if not user:  # 首次登录即注册（同 register 语义）
+            display = email.split("@")[0]
+            user = User(email=email, password_hash=None, display_name=display,
+                        is_platform_admin=email.lower() in _platform_admin_emails())
+            tenant = Tenant(name=display, slug=_slugify(display), plan="free")
+            db.add_all([user, tenant])
+            await db.flush()
+            db.add(TenantMember(tenant_id=tenant.id, user_id=user.id, role="owner"))
+            db.add(TenantPolicy(tenant_id=tenant.id,
+                                approval_required_tools=["deploy_to_production"]))
+            await db.commit()
+            log.info("login-code registered tenant=%s email=%s", tenant.id, email)
+        members = (await db.execute(select(TenantMember, Tenant)
+                    .join(Tenant, Tenant.id == TenantMember.tenant_id)
+                    .where(TenantMember.user_id == user.id))).all()
+        if not members:
+            raise HTTPException(403, "no active tenant membership")
+        member, tenant = members[0][0], members[0][1]
+
+    log.info("login-code ok email=%s tenant=%s client=%s", email, member.tenant_id,
+             request.headers.get("x-client") or request.headers.get("user-agent", "?"))
+    padm = bool(user.is_platform_admin)
+    return {
+        "access_token": issue_access(str(user.id), str(member.tenant_id),
+                                     member.role, platform_admin=padm),
+        "refresh_token": issue_refresh(str(user.id), str(member.tenant_id),
+                                       platform_admin=padm),
+        "token_type": "bearer",
+        "expires_in": settings.JWT_ACCESS_TTL_SECONDS,
+        "tenants": [{"id": t[1].id, "name": t[1].name, "role": t[0].role}
+                    for t in members],
     }
 
 

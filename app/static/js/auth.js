@@ -11,51 +11,109 @@ const Auth = (() => {
     });
   }
 
+  /* 登录成功后的公共处理：多租户选择 + 会话落存；repick 用于多租户重新选定 */
+  async function finishLogin(r, repick) {
+    let tenants = Array.isArray(r.tenants) ? r.tenants : [];
+    if (!tenants.length) {
+      try {
+        const claims = JSON.parse(atob((r.access_token || r.token).split('.')[1]
+          .replace(/-/g, '+').replace(/_/g, '/')));
+        tenants = [{id: claims.tid, name: '', role: claims.role || 'member'}];
+      } catch (_) {
+        tenants = [{id: '', name: '', role: 'member'}];
+      }
+    }
+    localStorage.setItem('tenants', JSON.stringify(tenants));
+
+    const picked = tenants.length > 1 ? await pickTenant(tenants) : tenants[0];
+    if (tenants.length > 1 && picked?.id && repick) {
+      const r2 = await repick(picked.id, r);
+      if (r2) {
+        r = r2;
+        if (Array.isArray(r2.tenants)) {
+          tenants = r2.tenants;
+          localStorage.setItem('tenants', JSON.stringify(tenants));
+        }
+      }
+    }
+
+    S.token = r.access_token || r.token;
+    const t = picked || tenants[0] || {};
+    S.tenantId = t.id || '';
+    S.userRole = t.role || 'member';
+    localStorage.setItem('token', S.token);
+    localStorage.setItem('tenantId', S.tenantId);
+    localStorage.setItem('userRole', S.userRole);
+    localStorage.setItem('tenantName', t.name || '');
+    if (r.refresh_token) localStorage.setItem('refresh', r.refresh_token);
+    return r;
+  }
+
   async function login() {
     try {
       const creds = {email: $('loginEmail').value, password: $('loginPwd').value};
       let r = await api('/auth/login', {method: 'POST', body: JSON.stringify(creds)});
-
-      let tenants = Array.isArray(r.tenants) ? r.tenants : [];
-      if (!tenants.length) {
-        try {
-          const claims = JSON.parse(atob(r.access_token.split('.')[1]
-            .replace(/-/g, '+').replace(/_/g, '/')));
-          tenants = [{id: claims.tid, name: '', role: claims.role || 'member'}];
-        } catch (_) {
-          tenants = [{id: '', name: '', role: 'member'}];
-        }
-      }
-      localStorage.setItem('tenants', JSON.stringify(tenants));
-
-      const picked = tenants.length > 1 ? await pickTenant(tenants) : tenants[0];
-      if (tenants.length > 1 && picked?.id) {
-        r = await api('/auth/login', {method: 'POST', body: JSON.stringify({
-          ...creds, tenant_id: picked.id})});
-        tenants = Array.isArray(r.tenants) ? r.tenants : tenants;
-        localStorage.setItem('tenants', JSON.stringify(tenants));
-      }
-
-      S.token = r.access_token || r.token;
-      const t = picked || tenants[0] || {};
-      S.tenantId = t.id || '';
-      S.userRole = t.role || 'member';
-      localStorage.setItem('token', S.token);
-      localStorage.setItem('tenantId', S.tenantId);
-      localStorage.setItem('userRole', S.userRole);
-      localStorage.setItem('tenantName', t.name || '');
-      if (r.refresh_token) localStorage.setItem('refresh', r.refresh_token);
+      await finishLogin(r, tid => api('/auth/login', {method: 'POST',
+        body: JSON.stringify({...creds, tenant_id: tid})}));
       $('loginErr').textContent = '';
       boot();
+    } catch (e) { $('loginErr').textContent = e.message; }
+  }
+
+  /* 邮箱验证码登录（海外用户主路径）；邮箱未注册时后端自动创建账号 */
+  async function loginCode() {
+    try {
+      const email = $('loginEmail').value.trim();
+      const code = $('loginCode') ? $('loginCode').value.trim() : '';
+      if (!email || !code) {
+        $('loginErr').textContent = '请输入邮箱和验证码';
+        return;
+      }
+      let r = await api('/auth/login-code', {method: 'POST',
+        body: JSON.stringify({email, code})});
+      await finishLogin(r, async (tid, cur) => {
+        // 验证码登录无密码，切换租户用 switch-tenant
+        S.token = cur.access_token || cur.token;
+        localStorage.setItem('token', S.token);
+        return api('/auth/switch-tenant', {method: 'POST',
+          body: JSON.stringify({tenant_id: tid})});
+      });
+      $('loginErr').textContent = '';
+      boot();
+    } catch (e) { $('loginErr').textContent = e.message; }
+  }
+
+  /* 发送邮箱验证码（60s 冷却） */
+  let _codeCd = 0;
+  async function sendCode() {
+    const email = $('loginEmail').value.trim();
+    if (!email) { $('loginErr').textContent = '请先输入邮箱'; return; }
+    if (_codeCd > 0) return;
+    const btn = $('sendCodeBtn');
+    try {
+      await api('/auth/email-code', {method: 'POST', body: JSON.stringify({email})});
+      $('loginErr').textContent = '';
+      toast('验证码已发送，请查收邮件');
+      if (btn) {
+        _codeCd = 60;
+        btn.disabled = true;
+        const timer = setInterval(() => {
+          _codeCd--;
+          btn.textContent = _codeCd > 0 ? `重新发送(${_codeCd})` : '发送验证码';
+          if (_codeCd <= 0) { clearInterval(timer); btn.disabled = false; }
+        }, 1000);
+        btn.textContent = `重新发送(${_codeCd})`;
+      }
     } catch (e) { $('loginErr').textContent = e.message; }
   }
 
   async function register() {
     try {
       const email = $('loginEmail').value;
+      const code = $('loginCode') ? $('loginCode').value.trim() : '';
       const name = (email.split('@')[0] || 'tenant').slice(0, 32);
       await api('/auth/register', {method: 'POST', body: JSON.stringify({
-        email, password: $('loginPwd').value,
+        email, password: $('loginPwd').value, code,
         tenant_name: name.length >= 2 ? name : 'mytenant'})});
       await login();
     } catch (e) { $('loginErr').textContent = e.message; }
@@ -244,5 +302,5 @@ const Auth = (() => {
   });
   handleOAuthReturn();
 
-  return {login, register, logout, boot, route, pollPauseStatus};
+  return {login, loginCode, sendCode, register, logout, boot, route, pollPauseStatus};
 })();

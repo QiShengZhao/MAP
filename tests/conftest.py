@@ -5,6 +5,7 @@ os.environ.update(
     JWT_SECRET="test-secret-key-at-least-32-bytes-long!!",
     JWT_ACTIVE_KID="test",
     DATABASE_URL="sqlite+aiosqlite:///:memory:",
+    REQUIRE_EMAIL_CODE="false",   # 存量用例不依赖验证码；OTP 专项测试单独开启
 )
 
 import pytest
