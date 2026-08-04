@@ -1,6 +1,26 @@
 """三端架构入口测试：官网（/site/）、客户端壳页面（/desktop/）与管理端（/admin/）
-目录拆分、运行时配置注入。"""
+目录拆分、运行时配置注入。
+
+静态 js/css 在构建期内容指纹化（auth.js → auth.<hash>.js），故脚本引用断言
+用 _has/_pos 容忍可选哈希段，而非精确匹配文件名。"""
+import re
+
 import pytest
+
+
+def _script(name: str) -> re.Pattern:
+    """匹配 name.js 或指纹化的 name.<hash>.js / name.<hash>.css。"""
+    return re.compile(r"(?:^|/)" + re.escape(name)
+                      + r"(?:\.[0-9a-f]{6,})?\.(?:js|css)")
+
+
+def _has(body: str, name: str) -> bool:
+    return _script(name).search(body) is not None
+
+
+def _pos(body: str, name: str) -> int:
+    m = _script(name).search(body)
+    return m.start() if m else -1
 
 
 async def test_root_redirects_to_site(client):
@@ -18,7 +38,7 @@ async def test_site_entry_served(client):
     assert "下载客户端" in body
     assert "/latest-release" in body
     assert "/admin" not in body
-    assert "js/api.js" not in body
+    assert not _has(body, "api")
 
 
 async def test_latest_release_proxy_shape(client):
@@ -37,16 +57,16 @@ async def test_desktop_entry_served(client):
     assert 'data-app="desktop"' in body
     # 桌面端承载聊天 + 工作台（工件/记忆/沙箱/用量），不应包含管理类视图与脚本
     assert "view-workbench" in body
-    assert "workbench.js" in body
+    assert _has(body, "workbench")
     assert "view-ops" not in body
     assert "view-risk" not in body
     assert "view-config" not in body
-    assert "ops.js" not in body
-    assert "risk.js" not in body
-    assert "chat.js" in body
-    # 运行时配置须在 api.js 之前注入
-    assert "client-config.js" in body
-    assert body.index("client-config.js") < body.index("js/api.js")
+    assert not _has(body, "ops")
+    assert not _has(body, "risk")
+    assert _has(body, "chat")
+    # 运行时配置须在 api.js 之前注入（容忍指纹哈希）
+    assert _has(body, "client-config")
+    assert _pos(body, "client-config") < _pos(body, "api")
 
 
 async def test_admin_entry_served(client):
@@ -58,12 +78,12 @@ async def test_admin_entry_served(client):
     assert "view-overview" in body
     assert "view-tenants" in body
     assert "view-users" in body
-    assert "platform.js" in body
+    assert _has(body, "platform")
     assert "仅平台管理员可访问" in body
     # 不应包含聊天/工作台视图与脚本
-    assert "chat.js" not in body
-    assert "workbench.js" not in body
-    assert "client-config.js" in body
+    assert not _has(body, "chat")
+    assert not _has(body, "workbench")
+    assert _has(body, "client-config")
 
 
 async def test_admin_path_redirects(client):
