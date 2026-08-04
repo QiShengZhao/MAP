@@ -180,9 +180,8 @@ const Shop = (() => {
       if (!s.events?.length) {
         body.appendChild(el('p', {class: 'dim'}, '暂无轨迹信息，稍后刷新查看'));
       }
-    } else if (['paid', 'shipped', 'delivered'].includes(o.status) === false
-               && o.status !== 'paid') {
-      body.appendChild(el('p', {class: 'dim'}, '尚未发货'));
+    } else if (o.status === 'paid') {
+      body.appendChild(el('p', {class: 'dim'}, '商家尚未发货，发货后可在此查看物流轨迹'));
     }
     openModal(`订单 ${o.order_no}`, body, [
       el('button', {class: 'ghost', onclick: closeModal}, '关闭'),

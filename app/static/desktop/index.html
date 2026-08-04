@@ -60,6 +60,8 @@
   <nav id="mainNav">
     <a href="#/chat" data-view="chat"><span>对话</span></a>
     <a href="#/workbench/artifacts" data-view="workbench"><span>工作台</span></a>
+    <a href="#/shop" data-view="shop"><span>商城</span></a>
+    <a href="#/orders" data-view="orders"><span>订单</span></a>
     <a href="/admin/" data-view="" class="admin-only"><span>管理控制台 ↗</span></a>
   </nav>
   <div class="spacer"></div>
@@ -135,6 +137,10 @@
 
   <!-- 工作台：工件 / 记忆 / 沙箱 / 用量（模块自渲染） -->
   <div id="view-workbench" class="view hidden"><div class="subnav" id="wbNav"></div><div class="content" id="wbContent"></div></div>
+
+  <!-- 跨境商城：商品浏览 / 我的订单（Shop 模块自渲染） -->
+  <div id="view-shop" class="view hidden"><div class="content" id="shopContent"></div></div>
+  <div id="view-orders" class="view hidden"><div class="content" id="ordersContent"></div></div>
 </main>
 
 <!-- ═══ 审批弹窗（复用既有样式）═══ -->
@@ -156,5 +162,6 @@
 <script src="/js/components.js"></script>
 <script src="/js/chat.js"></script>
 <script src="/js/workbench.js"></script>
+<script src="/js/shop.js"></script>
 <script src="/js/auth.js"></script>
 </body></html>

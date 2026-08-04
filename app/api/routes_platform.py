@@ -455,6 +455,8 @@ async def list_orders(status: str = "", auth: AuthContext = padm,
         items = (await db.scalars(select(OrderItem).where(
             OrderItem.order_id == o.id))).all()
         buyer = await db.get(User, o.user_id)
+        shipment = await db.scalar(select(Shipment).where(
+            Shipment.order_id == o.id))
         out.append({"id": o.id, "order_no": o.order_no, "status": o.status,
                     "total_cents": o.total_cents, "currency": o.currency,
                     "buyer_email": buyer.email if buyer else "",
@@ -462,6 +464,10 @@ async def list_orders(status: str = "", auth: AuthContext = padm,
                     "items": [{"product_name": i.product_name, "qty": i.qty,
                                "unit_price_cents": i.unit_price_cents}
                               for i in items],
+                    "shipment": None if not shipment else {
+                        "id": shipment.id, "carrier": shipment.carrier,
+                        "tracking_no": shipment.tracking_no,
+                        "status": shipment.status},
                     "created_at": o.created_at.isoformat()})
     return {"orders": out}
 

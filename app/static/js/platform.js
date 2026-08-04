@@ -14,8 +14,11 @@ const Platform = (() => {
 
   function show(view) {
     ({overview: renderOverview, tenants: renderTenants, users: renderUsers,
-      runs: renderRuns, incidents: renderIncidents, gateway: renderGateway}[view] || renderOverview)();
+      runs: renderRuns, incidents: renderIncidents, gateway: renderGateway,
+      products: renderProducts, shoporders: renderShopOrders}[view] || renderOverview)();
   }
+
+  const money = (cents, cur = 'USD') => `${cur} ${(cents / 100).toFixed(2)}`;
 
   /* ---------- 总览 ---------- */
   async function renderOverview() {
@@ -365,6 +368,271 @@ const Platform = (() => {
           loadPolicy(tenantId, holder);
         } catch (e) { toast(e.message, 'error'); }
       }}, '保存策略')));
+  }
+
+  /* ---------- 跨境商城：商品与运费分区 ---------- */
+  let zonesCache = [];
+
+  async function renderProducts() {
+    const c = $('prodContent');
+    c.innerHTML = '';
+    c.appendChild(el('div', {class: 'toolbar'},
+      el('h3', {}, '🛍️ 商品管理'),
+      el('span', {class: 'spacer'}),
+      el('button', {class: 'mini ghost', onclick: zonesDlg}, '运费分区'),
+      el('button', {class: 'mini', onclick: () => productDlg(null)}, '+ 新增商品'),
+      el('button', {class: 'mini ghost', onclick: renderProducts}, '↻ 刷新')));
+    const holder = el('div', {});
+    c.appendChild(holder);
+    holder.appendChild(dataTable({columns: [], rows: null}));
+    try {
+      const [pd, zd] = await Promise.all([
+        api('/platform/products'), api('/platform/shipping-zones')]);
+      zonesCache = zd.zones || [];
+      const zname = id => zonesCache.find(z => z.id === id)?.name || '—';
+      holder.innerHTML = '';
+      holder.appendChild(dataTable({
+        empty: '暂无商品，点右上「新增商品」上架',
+        columns: [
+          {key: 'name', label: '商品', render: p => el('span', {},
+            el('b', {}, p.name),
+            !p.active ? el('span', {class: 'badge failed'}, ' 已下架') : null)},
+          {key: 'price_cents', label: '价格', render: p => money(p.price_cents, p.currency)},
+          {key: 'stock', label: '库存'},
+          {key: 'zone_id', label: '运费分区', render: p => zname(p.zone_id)},
+          {key: 'waffo_product_id', label: 'Waffo 商品', render: p =>
+            p.waffo_product_id ? el('code', {}, p.waffo_product_id)
+              : el('span', {class: 'badge failed'}, '未配置')},
+          {key: 'created_at', label: '创建', render: p => fmtTime(p.created_at)},
+          {key: '_act', label: '操作', sortable: false, render: p => el('span', {class: 'toolbar'},
+            el('button', {class: 'mini ghost', onclick: () => productDlg(p)}, '编辑'),
+            el('button', {class: 'mini danger', onclick: () => delProduct(p)}, '删除'))},
+        ],
+        rows: pd.products,
+      }));
+    } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); }
+  }
+
+  async function delProduct(p) {
+    if (!await confirmDlg(`删除商品「${p.name}」？历史订单持快照不受影响。`)) return;
+    try {
+      await api(`/platform/products/${p.id}`, {method: 'DELETE'});
+      toast('商品已删除', 'success');
+      renderProducts();
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  function productDlg(p) {
+    const v = p || {};
+    const inp = {};
+    const mk = (key, label, val = '', type = 'text', hint = '') => {
+      inp[key] = el('input', {type, value: String(val ?? '')});
+      return field(label, inp[key], hint);
+    };
+    const zoneSel = el('select', {},
+      el('option', {value: ''}, '不限分区（按国家匹配全部分区）'),
+      ...zonesCache.map(z => el('option', {value: z.id,
+        selected: v.zone_id === z.id}, z.name)));
+    const activeCb = el('input', {type: 'checkbox', checked: v.active !== false});
+    openModal(p ? `编辑商品 — ${p.name}` : '新增商品', el('div', {class: 'form'},
+      mk('name', '名称 *', v.name),
+      mk('description', '描述', v.description),
+      mk('image_url', '图片 URL', v.image_url),
+      mk('price', '价格（元） *', ((v.price_cents ?? 0) / 100).toFixed(2), 'number',
+        '单位：元，如 19.99'),
+      mk('currency', '币种', v.currency || 'USD'),
+      mk('stock', '库存 *', v.stock ?? 0, 'number'),
+      mk('weight_g', '重量（克）', v.weight_g ?? 0, 'number'),
+      field('运费分区', zoneSel),
+      mk('waffo_product_id', 'Waffo 商品 ID', v.waffo_product_id || '', 'text',
+        '在 Waffo Dashboard 创建一次性商品后填入 PROD_xxx'),
+      field('上架销售', activeCb)), [
+      el('button', {class: 'ghost', onclick: closeModal}, '取消'),
+      el('button', {onclick: async () => {
+        const body = {
+          name: inp.name.value.trim(),
+          description: inp.description.value.trim(),
+          image_url: inp.image_url.value.trim(),
+          price_cents: Math.round(parseFloat(inp.price.value || '0') * 100),
+          currency: inp.currency.value.trim() || 'USD',
+          stock: parseInt(inp.stock.value || '0', 10),
+          weight_g: parseInt(inp.weight_g.value || '0', 10),
+          zone_id: zoneSel.value || null,
+          waffo_product_id: inp.waffo_product_id.value.trim(),
+          active: activeCb.checked,
+        };
+        if (!body.name) { toast('请填写商品名称', 'error'); return; }
+        try {
+          await api(p ? `/platform/products/${p.id}` : '/platform/products',
+            {method: p ? 'PUT' : 'POST', body: JSON.stringify(body)});
+          closeModal();
+          toast(p ? '商品已更新' : '商品已上架', 'success');
+          renderProducts();
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '保存'),
+    ]);
+  }
+
+  /* 运费分区管理弹窗 */
+  async function zonesDlg() {
+    let zones = [];
+    try { zones = (await api('/platform/shipping-zones')).zones || []; }
+    catch (e) { toast(e.message, 'error'); return; }
+    const list = el('div', {});
+    const renderList = () => {
+      list.innerHTML = '';
+      if (!zones.length) list.appendChild(el('p', {class: 'dim'}, '暂无分区'));
+      for (const z of zones) {
+        list.appendChild(el('div', {style: 'display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)'},
+          el('b', {}, z.name),
+          el('span', {class: 'dim'}, `${(z.countries || []).join(', ')} · 首件 ${money(z.base_fee_cents)} · 加件 ${money(z.addl_item_fee_cents)}`),
+          el('span', {class: 'spacer'}),
+          el('button', {class: 'mini ghost', onclick: () => zoneForm(z)}, '编辑'),
+          el('button', {class: 'mini danger', onclick: async () => {
+            if (!await confirmDlg(`删除分区「${z.name}」？被商品引用时将拒绝删除。`)) return;
+            try {
+              await api(`/platform/shipping-zones/${z.id}`, {method: 'DELETE'});
+              toast('分区已删除', 'success');
+              zonesDlg();
+            } catch (e) { toast(e.message, 'error'); }
+          }}, '删除')));
+      }
+    };
+    renderList();
+    openModal('运费分区', el('div', {}, list,
+      el('div', {class: 'toolbar', style: 'margin-top:12px'},
+        el('button', {class: 'mini', onclick: () => zoneForm(null)}, '+ 新增分区'))), [
+      el('button', {class: 'ghost', onclick: closeModal}, '关闭'),
+    ]);
+  }
+
+  function zoneForm(z) {
+    const v = z || {};
+    const name = el('input', {type: 'text', value: v.name || ''});
+    const countries = el('input', {type: 'text',
+      value: (v.countries || []).join(', '), placeholder: 'US, CA, MX'});
+    const base = el('input', {type: 'number',
+      value: String((v.base_fee_cents ?? 0) / 100)});
+    const addl = el('input', {type: 'number',
+      value: String((v.addl_item_fee_cents ?? 0) / 100)});
+    openModal(z ? `编辑分区 — ${z.name}` : '新增运费分区', el('div', {class: 'form'},
+      field('分区名称 *', name),
+      field('国家代码列表 *', countries, '逗号分隔的 ISO 二字码，如 US, CA'),
+      field('首件运费（元）', base),
+      field('加件运费（元/件）', addl)), [
+      el('button', {class: 'ghost', onclick: zonesDlg}, '返回'),
+      el('button', {onclick: async () => {
+        const body = {
+          name: name.value.trim(),
+          countries: countries.value.split(',').map(s => s.trim().toUpperCase())
+            .filter(Boolean),
+          base_fee_cents: Math.round(parseFloat(base.value || '0') * 100),
+          addl_item_fee_cents: Math.round(parseFloat(addl.value || '0') * 100),
+        };
+        if (!body.name || !body.countries.length) {
+          toast('请填写分区名称与国家列表', 'error');
+          return;
+        }
+        try {
+          await api(z ? `/platform/shipping-zones/${z.id}` : '/platform/shipping-zones',
+            {method: z ? 'PUT' : 'POST', body: JSON.stringify(body)});
+          toast('分区已保存', 'success');
+          zonesDlg();
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '保存'),
+    ]);
+  }
+
+  /* ---------- 跨境商城：订单与发货 ---------- */
+  let shopStatus = '';
+
+  async function renderShopOrders() {
+    const c = $('shopOrdersContent');
+    c.innerHTML = '';
+    const sSel = el('select', {onchange: () => { shopStatus = sSel.value; refresh(); }},
+      ...['', 'pending_payment', 'paid', 'shipped', 'delivered', 'cancelled']
+        .map(s => el('option', {value: s, selected: s === shopStatus}, s || '全部状态')));
+    c.appendChild(el('div', {class: 'toolbar'},
+      el('h3', {}, '📦 商城订单'), sSel,
+      el('button', {class: 'mini ghost', onclick: refresh}, '↻ 刷新')));
+    const holder = el('div', {});
+    c.appendChild(holder);
+
+    async function refresh() {
+      holder.innerHTML = '';
+      holder.appendChild(dataTable({columns: [], rows: null}));
+      try {
+        const q = shopStatus ? `?status=${shopStatus}` : '';
+        const d = await api('/platform/orders' + q);
+        holder.innerHTML = '';
+        holder.appendChild(dataTable({
+          empty: '暂无订单',
+          columns: [
+            {key: 'order_no', label: '订单号', render: o => el('code', {title: o.order_no}, o.order_no)},
+            {key: 'buyer_email', label: '买家', render: o => o.buyer_email || '—'},
+            {key: 'items', label: '商品', sortable: false, render: o =>
+              (o.items || []).map(i => `${i.product_name} ×${i.qty}`).join('、') || '—'},
+            {key: 'total_cents', label: '金额', render: o => money(o.total_cents, o.currency)},
+            {key: 'address', label: '收货地', sortable: false, render: o => {
+              const a = o.address || {};
+              return el('span', {class: 'dim', title: JSON.stringify(a)},
+                `${a.city || ''} ${a.country || ''}`);
+            }},
+            {key: 'status', label: '状态', render: o => statusBadge(o.status)},
+            {key: 'created_at', label: '下单时间', render: o => fmtTime(o.created_at)},
+            {key: '_act', label: '操作', sortable: false, render: o => el('span', {class: 'toolbar'},
+              o.status === 'paid' && !o.shipment
+                ? el('button', {class: 'mini', onclick: () => shipDlg(o)}, '发货') : null,
+              o.shipment
+                ? el('button', {class: 'mini ghost',
+                    onclick: () => trackingDlg(o.shipment)}, '轨迹') : null)},
+          ],
+          rows: d.orders,
+        }));
+      } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); }
+    }
+    refresh();
+  }
+
+  function shipDlg(o) {
+    const carrier = el('input', {type: 'text', placeholder: '如 DHL / YunExpress'});
+    const trackingNo = el('input', {type: 'text', placeholder: '运单号'});
+    openModal(`发货 — ${o.order_no}`, el('div', {class: 'form'},
+      field('承运商 *', carrier),
+      field('运单号 *', trackingNo, '提交后自动注册 17TRACK，失败不阻塞发货')), [
+      el('button', {class: 'ghost', onclick: closeModal}, '取消'),
+      el('button', {onclick: async () => {
+        if (!carrier.value.trim() || !trackingNo.value.trim()) {
+          toast('请填写承运商与运单号', 'error');
+          return;
+        }
+        try {
+          const r = await api(`/platform/orders/${o.id}/ship`, {method: 'POST',
+            body: JSON.stringify({carrier: carrier.value.trim(),
+                                  tracking_no: trackingNo.value.trim()})});
+          closeModal();
+          toast(r.track17_registered ? '已发货并注册轨迹跟踪'
+            : '已发货（17TRACK 注册将由轮询任务重试）', 'success');
+          renderShopOrders();
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '确认发货'),
+    ]);
+  }
+
+  async function trackingDlg(shipment) {
+    let t;
+    try { t = await api(`/platform/shipments/${shipment.id}/tracking`); }
+    catch (e) { toast(e.message, 'error'); return; }
+    openModal(`轨迹 — ${t.carrier} ${t.tracking_no}`,
+      el('div', {},
+        el('p', {}, el('b', {}, '状态：'), statusBadge(t.status),
+          t.track17_registered ? el('span', {class: 'dim'}, ' · 已注册 17TRACK')
+            : el('span', {class: 'badge failed'}, ' 未注册 17TRACK')),
+        ...(t.events || []).map(ev => el('div', {class: 'dim',
+          style: 'padding:4px 0;border-bottom:1px solid rgba(255,255,255,.06)'},
+          `${fmtTime(ev.occurred_at)} · ${ev.location || ''} · ${ev.description}`)),
+        !(t.events || []).length ? el('p', {class: 'dim'}, '暂无轨迹事件') : null),
+      [el('button', {class: 'ghost', onclick: closeModal}, '关闭')]);
   }
 
   /* 简易输入弹窗（暂停原因） */

@@ -146,8 +146,9 @@ const Auth = (() => {
      admin = 平台管理控制台（仅平台管理员可用，跨租户全平台视角） */
   const VIEWS = APP_MODE === 'admin'
     ? {overview: 'Platform', tenants: 'Platform', users: 'Platform',
-       runs: 'Platform', incidents: 'Platform', gateway: 'Platform'}
-    : {chat: null, workbench: 'Workbench'};
+       runs: 'Platform', incidents: 'Platform', gateway: 'Platform',
+       products: 'Platform', shoporders: 'Platform'}
+    : {chat: null, workbench: 'Workbench', shop: 'Shop', orders: 'Shop'};
   const DEFAULT_VIEW = APP_MODE === 'admin' ? 'overview' : 'chat';
   const DEFAULT_SUB = '';
 
@@ -168,6 +169,7 @@ const Auth = (() => {
       a.classList.toggle('active', a.dataset.view === view));
     if (APP_MODE === 'admin') { Platform.show(view); return; }
     if (view === 'workbench') Workbench.show(sub || 'artifacts');
+    if ((view === 'shop' || view === 'orders') && window.Shop) Shop.show(view);
     if (view === 'chat' && window.Chat) Chat.pollSide();
   }
 
