@@ -1,5 +1,8 @@
+import base64
+import logging
+
 import stripe
-from fastapi import APIRouter, Depends, Request, HTTPException
+from fastapi import APIRouter, Depends, Request, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from app.config import settings
@@ -10,6 +13,77 @@ from app.domain.models import User, BillingAccount
 from app.platform_services.billing import BillingService
 
 router = APIRouter(prefix="/v1/billing", tags=["billing"])
+log = logging.getLogger(__name__)
+
+
+def _pem(raw: str) -> bytes:
+    """兼容 .env 中将换行写成 \\n 的 PEM 内容。"""
+    return raw.replace("\\n", "\n").strip().encode()
+
+
+def _waffo_verify(payload: bytes, signature: str) -> bool:
+    """用 Waffo 公钥做 SHA256withRSA 验签（原始请求体，不得重新序列化）。"""
+    if not settings.WAFFO_PUBLIC_KEY or not signature:
+        return False
+    try:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding
+        key = serialization.load_pem_public_key(_pem(settings.WAFFO_PUBLIC_KEY))
+        key.verify(base64.b64decode(signature), payload,
+                   padding.PKCS1v15(), hashes.SHA256())
+        return True
+    except Exception:
+        log.exception("waffo webhook signature verification failed")
+        return False
+
+
+def _waffo_sign(body: str) -> str | None:
+    """用商户私钥签响应体（Waffo 要求响应必带 X-SIGNATURE）。"""
+    if not settings.WAFFO_MERCHANT_PRIVATE_KEY:
+        return None
+    try:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding
+        key = serialization.load_pem_private_key(
+            _pem(settings.WAFFO_MERCHANT_PRIVATE_KEY), password=None)
+        sig = key.sign(body.encode(), padding.PKCS1v15(), hashes.SHA256())
+        return base64.b64encode(sig).decode()
+    except Exception:
+        log.exception("waffo webhook response signing failed")
+        return None
+
+
+@router.post("/waffo-webhook", include_in_schema=False)
+async def waffo_webhook(request: Request):
+    payload = await request.body()
+    signature = request.headers.get("x-signature", "")
+
+    def reply(message: str) -> Response:
+        body = '{"message":"%s"}' % message
+        headers = {"Content-Type": "application/json"}
+        sig = _waffo_sign(body)
+        if sig:
+            headers["X-SIGNATURE"] = sig
+        return Response(content=body, status_code=200, headers=headers)
+
+    if not _waffo_verify(payload, signature):
+        return reply("failed")
+
+    try:
+        event = {}
+        if payload:
+            import json as _json
+            event = _json.loads(payload)
+        etype = event.get("eventType", "")
+        result = event.get("result") or {}
+        # 幂等处理：仅记录事件关键字段；订阅开通逻辑待 Waffo 收银台接入后对接
+        log.info("waffo webhook received: type=%s orderId=%s subscriptionId=%s status=%s",
+                 etype, result.get("orderId", ""), result.get("subscriptionId", ""),
+                 result.get("status") or result.get("subscriptionStatus", ""))
+    except Exception:
+        log.exception("waffo webhook payload parse failed")
+        return reply("failed")
+    return reply("success")
 
 @router.get("")
 async def billing_status(auth=Depends(get_auth), db=Depends(get_db)):

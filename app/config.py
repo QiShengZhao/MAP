@@ -124,6 +124,10 @@ class Settings(BaseSettings):
     STRIPE_PRICE_PRO_BASE: str = ""
     STRIPE_PRICE_TOKENS_TIERED: str = ""
     STRIPE_PRICE_SANDBOX_TIERED: str = ""
+
+    # Waffo 支付 Webhook（RSA 验签：Waffo 公钥验请求，商户私钥签响应）
+    WAFFO_PUBLIC_KEY: str = ""
+    WAFFO_MERCHANT_PRIVATE_KEY: str = ""
     STRIPE_PRICE_BASE_MONTH: str = ""
     STRIPE_PRICE_BASE_YEAR: str = ""
     STRIPE_PRICE_SEAT_MONTH: str = ""
