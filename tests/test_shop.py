@@ -111,11 +111,7 @@ async def test_product_zone_crud_and_quote(client, db_session):
 
 # ---------- 下单与库存 ----------
 async def test_order_flow_and_stock(client, db_session, monkeypatch):
-    _, zone, = None, (await _setup_shop(db_session))[0]
-    zone, product = await _setup_shop(db_session) if False else (zone, None)
-    # 上面仅为占位；实际重建
-    zone, product = zone, await db_session.scalar(select(Product).where(
-        Product.name == "测试杯子"))
+    zone, product = await _setup_shop(db_session)
     _patch_checkout(monkeypatch)
     _, h = await _register(client, "buyer@x.com", "buyer-t")
 
