@@ -25,6 +25,50 @@ class BillingService:
         return acc
 
     @staticmethod
+    async def get_tenant_newapi_token(db, tenant_id) -> str:
+        """租户在 new-api 的调用令牌（sk-xxx）；懒创建并持久化。
+        返回空串 = 网关未配置（回退全局 provider 直连）。"""
+        from app.platform_services.newapi import NewApiError, get_client
+        acc = await BillingService.get_account(db, tenant_id)
+        if acc.newapi_token_key:
+            return acc.newapi_token_key
+        client = get_client()
+        if not client.enabled:
+            return ""
+        try:
+            t = await client.ensure_tenant_token(tenant_id, [])
+            if t.get("key"):
+                acc.newapi_token_id = str(t.get("id", ""))
+                acc.newapi_token_key = t["key"]
+                await db.flush()
+            return acc.newapi_token_key
+        except NewApiError:
+            log.exception("ensure new-api tenant token failed tenant=%s",
+                          tenant_id)
+            return ""
+
+    @staticmethod
+    async def quota_state(db, tenant_id):
+        """月度配额状态：{"quota":0(不限),"used":n,"period_end":ts|None}。"""
+        acc = await BillingService.get_account(db, tenant_id)
+        return {"quota": acc.monthly_token_quota or 0,
+                "used": acc.tokens_used or 0,
+                "period_end": acc.quota_period_end.timestamp()
+                if acc.quota_period_end else None}
+
+    @staticmethod
+    async def check_monthly_quota(db, tenant_id) -> bool:
+        """True=可继续；超配额且周期未结束则拒绝。"""
+        st = await BillingService.quota_state(db, tenant_id)
+        quota = st["quota"]
+        if quota <= 0:
+            return True
+        now = datetime.utcnow().timestamp()
+        if st["period_end"] and now > st["period_end"]:
+            return True  # 周期已过，等待同步任务滚动
+        return st["used"] < quota
+
+    @staticmethod
     async def ensure_customer(db, tenant_id, email) -> BillingAccount:
         acc = await BillingService.get_account(db, tenant_id)
         if not acc.stripe_customer_id:

@@ -14,7 +14,7 @@ const Platform = (() => {
 
   function show(view) {
     ({overview: renderOverview, tenants: renderTenants, users: renderUsers,
-      runs: renderRuns, incidents: renderIncidents}[view] || renderOverview)();
+      runs: renderRuns, incidents: renderIncidents, gateway: renderGateway}[view] || renderOverview)();
   }
 
   /* ---------- 总览 ---------- */
@@ -283,6 +283,88 @@ const Platform = (() => {
       } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); }
     }
     refresh();
+  }
+
+  /* ---------- 模型网关（new-api）与租户模型策略 ---------- */
+  async function renderGateway() {
+    const c = $('gwContent');
+    c.innerHTML = '';
+    await loadTenantNames();
+    c.appendChild(el('div', {class: 'toolbar'},
+      el('h3', {}, '模型网关'),
+      el('span', {class: 'spacer'}),
+      el('button', {class: 'mini ghost', onclick: renderGateway}, '↻ 刷新')));
+    const grid = el('div', {class: 'billing-grid'});
+    c.appendChild(grid);
+    let gw = {};
+    try {
+      gw = await api('/platform/gateway-status');
+    } catch (e) { toast(e.message, 'error'); }
+    const card = (title, v, sub) => el('div', {class: 'card'},
+      el('h3', {}, title),
+      el('div', {style: 'font-size:26px;font-weight:650'}, String(v)),
+      sub ? el('p', {class: 'dim'}, sub) : null);
+    grid.append(
+      card('网关状态', gw.ok ? '在线' : '离线',
+        gw.ok ? (gw.public_url || gw.base_url) : (gw.error || 'NEWAPI_* 未配置')),
+      card('可用模型', (gw.models || []).length, (gw.models || []).slice(0, 6).join(', ')
+        + ((gw.models || []).length > 6 ? '…' : '') || '尚未接入渠道'),
+      card('全平台 Token 消耗', (gw.tokens_used_total || 0).toLocaleString(),
+        '跨租户令牌累计（月度周期内）'));
+    if (gw.public_url) {
+      c.appendChild(el('div', {class: 'toolbar'},
+        el('h3', {}, '网关控制台'),
+        el('a', {class: 'mini ghost', href: gw.public_url,
+          target: '_blank', rel: 'noopener',
+          style: 'text-decoration:none'}, '↗ 新窗口打开')));
+      const frame = el('iframe', {
+        src: gw.public_url,
+        style: 'width:100%;height:640px;border:1px solid #1d2a40;border-radius:12px;background:#fff'});
+      c.appendChild(frame);
+    }
+    /* 租户模型策略 */
+    c.appendChild(el('div', {class: 'toolbar'},
+      el('h3', {}, '租户模型策略')));
+    const tSel = el('select', {},
+      el('option', {value: ''}, '选择租户…'),
+      ...tenantCache.map(t => el('option', {value: t.id}, t.name || shortId(t.id))));
+    const holder = el('div', {});
+    tSel.addEventListener('change', () => {
+      holder.innerHTML = '';
+      if (tSel.value) loadPolicy(tSel.value, holder);
+    });
+    c.appendChild(el('div', {class: 'form'}, field('租户', tSel)));
+    c.appendChild(holder);
+  }
+
+  async function loadPolicy(tenantId, holder) {
+    holder.innerHTML = '';
+    let p;
+    try { p = await api(`/platform/model-policy?tenant_id=${tenantId}`); }
+    catch (e) { toast(e.message, 'error'); return; }
+    const allowed = new Set(p.allowed_models || []);
+    const boxes = (p.available_models || []).map(m => {
+      const cb = el('input', {type: 'checkbox', checked: allowed.has(m)});
+      return {m, cb, label: el('label', {style: 'display:inline-flex;gap:6px;margin:4px 12px 4px 0;align-items:center'}, cb, m)};
+    });
+    const quota = el('input', {type: 'number', min: '0', step: '1000',
+      value: String(p.monthly_token_quota || 0), style: 'width:180px'});
+    holder.appendChild(el('div', {class: 'card'},
+      el('p', {class: 'dim'}, '勾选允许的模型（不勾选 = 不限制）；月配额 0 = 不限量。'
+        + ` 当前已用 ${Number(p.tokens_used || 0).toLocaleString()} tokens，周期至 ${p.quota_period_end ? fmtTime(p.quota_period_end) : '—'}`),
+      el('div', {style: 'margin:8px 0'}, ...boxes.map(b => b.label)),
+      el('div', {class: 'form'}, field('月度 Token 配额', quota)),
+      el('button', {onclick: async () => {
+        try {
+          await api(`/platform/model-policy?tenant_id=${tenantId}`, {method: 'PUT',
+            body: JSON.stringify({
+              allowed_models: boxes.filter(b => b.cb.checked).map(b => b.m),
+              monthly_token_quota: Math.max(0, parseInt(quota.value || '0', 10)),
+            })});
+          toast('租户模型策略已保存', 'success');
+          loadPolicy(tenantId, holder);
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '保存策略')));
   }
 
   /* 简易输入弹窗（暂停原因） */

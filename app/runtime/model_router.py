@@ -59,12 +59,19 @@ class OpenAIAdapter:
     def real_model(self, model):
         return self.cfg.model_map.get(model, model)
 
-    async def chat(self, model, messages, tools, on_delta) -> ModelResult:
+    async def chat(self, model, messages, tools, on_delta, api_key=None) -> ModelResult:
         kwargs = dict(model=self.real_model(model), messages=messages,
                       stream=True, stream_options={"include_usage": True})
         if tools:
             kwargs["tools"] = tools
-        stream = await self.client.chat.completions.create(**kwargs)
+        client = self.client
+        if api_key and api_key != self.cfg.api_key:
+            # 租户令牌：按请求新建客户端（new-api 按令牌计费/限模型）
+            from openai import AsyncOpenAI
+            client = AsyncOpenAI(api_key=api_key,
+                                 base_url=self.cfg.base_url or None,
+                                 timeout=self.cfg.timeout)
+        stream = await client.chat.completions.create(**kwargs)
         result, partial = ModelResult(), {}
         async for chunk in stream:
             if chunk.usage:
@@ -227,8 +234,15 @@ class ModelRouter:
         return result
 
     async def chat(self, model, messages, tools, on_delta=None,
-                   on_provider=None) -> ModelResult:
+                   on_provider=None, tenant_id=None, tenant_token=None) -> ModelResult:
         model = self.aliases.get(model, model)
+        if tenant_id:
+            # 租户模型白名单兜底（管理端策略；配置为空时不限制）
+            from app.api.deps import get_tenant_allowed_models
+            allowed = await get_tenant_allowed_models(tenant_id)
+            if allowed and model not in allowed:
+                raise AllProvidersFailed(
+                    f"model {model} not in tenant allowlist")
         candidates = await self._candidates(model, messages) or \
             [a for a in self.adapters if a.supports(model)]
         errors = []
@@ -249,7 +263,8 @@ class ModelRouter:
                         name, model, *self.estimate_tokens(messages))
                     await on_provider(name, est)
                 result = await asyncio.wait_for(
-                    adapter.chat(model, messages, tools, timed_delta),
+                    adapter.chat(model, messages, tools, timed_delta,
+                                 api_key=tenant_token),
                     timeout=adapter.cfg.timeout + 10)
                 adapter.breaker.record_success()
                 await self.stats[name].record(True, first_ms[0])
@@ -277,3 +292,15 @@ class ModelRouter:
                             a, model, est_p, est_c), 6),
                         **st})
         return sorted(out, key=lambda x: x["score"])
+
+    def supported_models(self) -> list:
+        """全部适配器可服务的模型名（用于客户端模型下拉与白名单编辑）。"""
+        out: list[str] = []
+        for a in self.adapters:
+            for m in (a.cfg.models or []):
+                if m not in out:
+                    out.append(m)
+        for alias in (self.aliases or {}):
+            if alias not in out:
+                out.append(alias)
+        return sorted(out)

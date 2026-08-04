@@ -3,6 +3,7 @@
 覆盖：总览指标、租户管理（查看/暂停/恢复/改套餐）、用户管理
 （查看/禁用/启用/授予平台管理员）、跨租户运行审计、跨租户风控事件。"""
 import json
+import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -10,11 +11,14 @@ from pydantic import BaseModel
 from sqlalchemy import select, func
 
 from app.api.deps import AuthContext, require_platform_admin
+from app.config import settings
 from app.domain.models import (BillingAccount, RiskIncident, Run, RunStatus,
                                Tenant, TenantMember, UsageRecord, User)
 from app.infra.db import get_db
 from app.infra.redis_client import get_redis
+from app.platform_services.billing import BillingService
 
+log = logging.getLogger("api.platform")
 router = APIRouter(prefix="/v1/platform", tags=["platform"])
 padm = Depends(require_platform_admin)
 
@@ -227,3 +231,84 @@ async def list_incidents(tenant_id: str | None = None, limit: int = 100,
              "severity": i.severity, "action": i.action,
              "action_executed": i.action_executed,
              "created_at": i.created_at.isoformat()} for i in rows]
+
+
+# ---------- 模型网关与租户模型策略 ----------
+class ModelPolicyReq(BaseModel):
+    allowed_models: list[str] = []
+    monthly_token_quota: int = 0   # 0=不限量
+
+
+@router.get("/model-policy")
+async def get_model_policy(tenant_id: str, auth: AuthContext = padm,
+                           db=Depends(get_db)):
+    t = await db.get(Tenant, tenant_id)
+    if not t:
+        raise HTTPException(404, "tenant not found")
+    acc = await BillingService.get_account(db, tenant_id)
+    from app.runtime.model_router import ModelRouter
+    return {"tenant_id": tenant_id,
+            "allowed_models": (t.settings or {}).get("allowed_models") or [],
+            "monthly_token_quota": acc.monthly_token_quota or 0,
+            "tokens_used": acc.tokens_used or 0,
+            "quota_period_end": acc.quota_period_end.isoformat()
+            if acc.quota_period_end else None,
+            "available_models": ModelRouter.get().supported_models()}
+
+
+@router.put("/model-policy")
+async def set_model_policy(tenant_id: str, req: ModelPolicyReq,
+                           auth: AuthContext = padm, db=Depends(get_db)):
+    t = await db.get(Tenant, tenant_id)
+    if not t:
+        raise HTTPException(404, "tenant not found")
+    allowed = sorted(set(req.allowed_models))
+    settings_ = dict(t.settings or {})
+    if allowed:
+        settings_["allowed_models"] = allowed
+    else:
+        settings_.pop("allowed_models", None)   # 空 = 不限制
+    t.settings = settings_
+    acc = await BillingService.get_account(db, tenant_id)
+    if req.monthly_token_quota < 0:
+        raise HTTPException(422, "monthly_token_quota must be >= 0")
+    acc.monthly_token_quota = req.monthly_token_quota
+    # 同步 new-api 令牌模型限制（尽力而为，失败不阻塞保存）
+    try:
+        from app.platform_services.newapi import get_client
+        client = get_client()
+        if client.enabled and acc.newapi_token_id:
+            await client.update_token(int(acc.newapi_token_id), allowed)
+    except Exception:
+        log.exception("sync new-api token model limits failed")
+    r = await get_redis()
+    await r.delete(f"model:allowlist:{tenant_id}")
+    await db.commit()
+    return {"ok": True, "allowed_models": allowed,
+            "monthly_token_quota": acc.monthly_token_quota}
+
+
+@router.get("/gateway-status")
+async def gateway_status(auth: AuthContext = padm, db=Depends(get_db)):
+    """new-api 网关连通性、模型与全局用量汇总。"""
+    from app.platform_services.newapi import NewApiError, get_client
+    client = get_client()
+    info = {"enabled": client.enabled,
+            "public_url": settings.NEWAPI_PUBLIC_URL,
+            "base_url": settings.NEWAPI_BASE_URL}
+    if client.enabled:
+        try:
+            models = await client.list_models()
+            info["models"] = models
+            info["ok"] = True
+        except NewApiError as e:
+            info["ok"] = False
+            info["error"] = str(e)
+    else:
+        info["ok"] = False
+        info["error"] = "NEWAPI_* 未配置"
+    # 全局用量汇总（跨租户令牌消耗）
+    used = await db.scalar(select(func.coalesce(
+        func.sum(BillingAccount.tokens_used), 0)))
+    info["tokens_used_total"] = int(used or 0)
+    return info

@@ -37,6 +37,20 @@ services:
     build: .
     env_file: .env
     command: python -m app.platform_services.burn_monitor
+  new-api:
+    image: calciumion/new-api:latest
+    restart: unless-stopped
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      INITIAL_ROOT_PASSWORD: ${NEWAPI_ADMIN_PASSWORD:-MapNewApi@2026}
+      SESSION_SECRET: ${NEWAPI_SESSION_SECRET:-map-newapi-session-secret-0x9f}
+      CRYPTO_SECRET: ${NEWAPI_CRYPTO_SECRET:-map-newapi-crypto-secret-0x7c}
+    volumes: ["newapidata:/data"]
+  newapi-sync:
+    build: .
+    env_file: .env
+    command: python -m app.platform_services.newapi_sync
+    depends_on: [new-api]
   postgres:
     image: postgres:16
     environment:
@@ -190,3 +204,4 @@ volumes:
   pgdata: {}
   miniodata: {}
   flink-checkpoints: {}
+  newapidata: {}

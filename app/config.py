@@ -70,6 +70,14 @@ class Settings(BaseSettings):
     ROUTE_COST_LATENCY_WEIGHT: float = 0.3
     ROUTE_EXPLORATION_RATE: float = 0.05
 
+    # New-API 模型网关：大模型接入 + 按令牌计费，管理端 iframe 嵌入后台
+    NEWAPI_BASE_URL: str = ""               # 容器内地址，如 http://new-api:3000
+    NEWAPI_PUBLIC_URL: str = ""             # 公网地址（管理端 iframe 嵌入），如 https://newapi.cabvqfg.kdns.fr
+    NEWAPI_ADMIN_USERNAME: str = "root"
+    NEWAPI_ADMIN_PASSWORD: str = ""         # 初始向导创建的管理员密码
+    NEWAPI_SYNC_MINUTES: int = 5            # 用量同步周期
+    DEFAULT_MONTHLY_TOKEN_QUOTA: int = 0    # 0=不限量；新租户默认月 token 配额
+
     # 对象存储
     S3_ENDPOINT: str = "http://localhost:9000"
     S3_ACCESS_KEY: str = "minioadmin"

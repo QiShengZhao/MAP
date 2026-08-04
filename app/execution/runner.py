@@ -16,6 +16,7 @@ from app.observability.tracing import tracer
 from app.platform_services.cost_timeseries import CostTimeseries
 from app.platform_services.policy import PolicyService
 from app.platform_services.usage import UsageMeter
+from app.platform_services.billing import BillingService
 from app.runtime.agents import AgentRegistry
 from app.runtime.approval import ApprovalService
 from app.runtime.budget import BudgetExceeded, BudgetGuard
@@ -191,6 +192,8 @@ class Runner:
     async def _agent_loop(self, db, run, agents, current, tools,
                           policy, usage, history, start_turn=0) -> str:
         router = ModelRouter.get()
+        tenant_token = await BillingService.get_tenant_newapi_token(
+            db, self.tenant_id)
         paused_from = "running"
         self._loop_ctx = {"current": current, "turn": start_turn, "history": history, "usage": usage}
         for turn in range(start_turn, settings.MAX_AGENT_TURNS):
@@ -234,8 +237,15 @@ class Runner:
                                     {"provider": name, "model": current.model,
                                      "est_cost_usd": round(est, 6)})
 
+                if not await BillingService.check_monthly_quota(
+                        db, self.tenant_id):
+                    raise GuardrailBlocked(
+                        "monthly model token quota exceeded")
                 result = await router.chat(current.model, history, schemas,
-                                           on_delta=on_delta, on_provider=on_provider)
+                                           on_delta=on_delta,
+                                           on_provider=on_provider,
+                                           tenant_id=self.tenant_id,
+                                           tenant_token=tenant_token)
             usage.add_tokens(result.usage, model=current.model,
                              provider=result.provider, cost_usd=result.cost_usd)
             await usage.check_token_quota(policy)
@@ -417,9 +427,17 @@ class Runner:
         sub_history = [{"role": "system", "content": agent.instructions},
                        {"role": "user", "content": question}]
         router = ModelRouter.get()
+        tenant_token = await BillingService.get_tenant_newapi_token(
+            db, self.tenant_id)
         for _ in range(max_turns):
+            if not await BillingService.check_monthly_quota(
+                    db, self.tenant_id):
+                raise GuardrailBlocked(
+                    "monthly model token quota exceeded")
             result = await router.chat(agent.model, sub_history,
-                                       tools.schemas(only=agent.tool_names))
+                                       tools.schemas(only=agent.tool_names),
+                                       tenant_id=self.tenant_id,
+                                       tenant_token=tenant_token)
             usage.add_tokens(result.usage, model=agent.model,
                              provider=result.provider, cost_usd=result.cost_usd)
             if not result.tool_calls:

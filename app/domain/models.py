@@ -284,6 +284,12 @@ class BillingAccount(Base):
     plan: Mapped[str] = mapped_column(String(32), default="free")
     status: Mapped[str] = mapped_column(String(32), default="none")
     current_period_end: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # New-API 模型网关：租户调用令牌 + 月度 token 配额（0=不限量）
+    newapi_token_id: Mapped[str] = mapped_column(String(64), default="")
+    newapi_token_key: Mapped[str] = mapped_column(String(128), default="")
+    monthly_token_quota: Mapped[int] = mapped_column(Integer, default=0)
+    tokens_used: Mapped[int] = mapped_column(Integer, default=0)
+    quota_period_end: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 class UsageReportCursor(Base):
     __tablename__ = "usage_report_cursors"

@@ -8,14 +8,21 @@ from starlette.responses import JSONResponse, Response
 from app.config import settings
 from app.infra.redis_client import get_redis
 
+def _csp() -> str:
+    """CSP：管理端 iframe 嵌入 new-api 网关时需 frame-src 放行。"""
+    base = ("default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; "
+            "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+    frame = settings.NEWAPI_PUBLIC_URL.strip().rstrip("/")
+    return f"{base}; frame-src 'self' {frame}" if frame else base
+
+
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
-    "Content-Security-Policy":
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-        "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'",
+    "Content-Security-Policy": _csp(),
     "Cross-Origin-Opener-Policy": "same-origin",
 }
 

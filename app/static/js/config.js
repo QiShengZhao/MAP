@@ -89,12 +89,19 @@ const Config = (() => {
     } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); }
   }
 
-  function agentForm(a) {
+  async function agentForm(a) {
+    /* 模型下拉：按管理端白名单渲染（GET /v1/models；失败/空则回退文本输入） */
+    let models = [];
+    try { models = (await api('/models')).models || []; } catch (_) {}
+    const modelField = models.length
+      ? el('select', {}, ...models.map(m =>
+          el('option', {value: m, selected: m === (a?.model || 'gpt-4o')}, m)))
+      : el('input', {value: a?.model || 'gpt-4o', placeholder: 'gpt-4o'});
     const f = {
       name: el('input', {value: a?.name || ''}),
       description: el('input', {value: a?.description || ''}),
       instructions: el('textarea', {rows: 5}, a?.instructions || ''),
-      model: el('input', {value: a?.model || 'gpt-4o', placeholder: 'gpt-4o'}),
+      model: modelField,
       tools: el('input', {value: toStr(a?.tools)}),
       handoffs: el('input', {value: toStr(a?.handoffs)}),
       as_tool: el('input', {type: 'checkbox', checked: a?.as_tool ?? false}),

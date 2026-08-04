@@ -146,7 +146,7 @@ const Auth = (() => {
      admin = 平台管理控制台（仅平台管理员可用，跨租户全平台视角） */
   const VIEWS = APP_MODE === 'admin'
     ? {overview: 'Platform', tenants: 'Platform', users: 'Platform',
-       runs: 'Platform', incidents: 'Platform'}
+       runs: 'Platform', incidents: 'Platform', gateway: 'Platform'}
     : {chat: null, workbench: 'Workbench'};
   const DEFAULT_VIEW = APP_MODE === 'admin' ? 'overview' : 'chat';
   const DEFAULT_SUB = '';

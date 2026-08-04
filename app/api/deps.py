@@ -1,4 +1,5 @@
 """依赖链：①JWT(kid 轮换) → ②TenantMember 校验 → ③Workspace 校验（RLS 兜底）。"""
+import json
 import logging
 from dataclasses import dataclass
 
@@ -120,6 +121,24 @@ def require_platform_admin(auth: AuthContext = Depends(get_auth)) -> AuthContext
     if not auth.is_platform_admin:
         raise HTTPException(403, "platform admin required")
     return auth
+
+
+async def get_tenant_allowed_models(tenant_id: str) -> list:
+    """租户模型白名单（Tenant.settings.allowed_models），Redis 30s 缓存；
+    未配置/为空列表视为不限制。供 ModelRouter 运行期兜底校验。"""
+    from app.domain.models import Tenant
+    from app.infra.db import SessionLocal
+    r = await get_redis()
+    key = f"model:allowlist:{tenant_id}"
+    cached = await r.get(key)
+    if cached is not None:
+        return json.loads(cached)
+    async with SessionLocal() as db:
+        t = await db.get(Tenant, tenant_id)
+        allowed = (t.settings or {}).get("allowed_models") if t else None
+        allowed = list(allowed) if allowed else []
+    await r.set(key, json.dumps(allowed), ex=30)
+    return allowed
 
 
 async def check_workspace(workspace_id: str, auth: AuthContext,

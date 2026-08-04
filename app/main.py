@@ -72,6 +72,7 @@ for r in (routes_auth, routes_workspace, routes_run, routes_stream,
           routes_billing, routes_risk, routes_internal, routes_ws,
           routes_memory, routes_platform):
     app.include_router(r.router)
+app.include_router(routes_agent.models_router)
 
 @app.get("/healthz")
 async def healthz():
