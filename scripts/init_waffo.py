@@ -46,8 +46,9 @@ async def ensure_store(client: PancakeClient) -> dict:
 
 
 async def ensure_products(client: PancakeClient, store_id: str) -> dict:
-    existing = {p["name"]: p for p in
-                await client.list_subscription_products(store_id)}
+    prods = await client.list_subscription_products(store_id)
+    # 仅认 active 商品，避免历史重名/已停用商品干扰
+    existing = {p["name"]: p for p in prods if p.get("status") == "active"}
     out = {}
     for env_key, name, period, amount, plan in PRODUCTS:
         configured = getattr(settings, env_key, "")

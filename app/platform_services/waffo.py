@@ -75,6 +75,16 @@ class PancakeClient:
         }
 
     # ---------- 基础调用 ----------
+    @staticmethod
+    def _unwrap(payload: dict, key: str) -> dict:
+        """Action 响应可能为 {key: ...} 或 {data: {key: ...}}，统一解包。"""
+        if isinstance(payload.get(key), dict):
+            return payload[key]
+        data = payload.get("data")
+        if isinstance(data, dict) and isinstance(data.get(key), dict):
+            return data[key]
+        return {}
+
     async def action(self, path: str, body: dict | None = None) -> dict:
         """POST /v1/actions/... 并返回 JSON 响应。"""
         body = body or {}
@@ -107,20 +117,20 @@ class PancakeClient:
         return data.get("stores") or []
 
     async def create_store(self, name: str) -> dict:
-        return (await self.action(
-            "/v1/actions/store/create-store", {"name": name})).get("store", {})
+        return self._unwrap(await self.action(
+            "/v1/actions/store/create-store", {"name": name}), "store")
 
     async def update_store(self, store_id: str, **fields) -> dict:
-        return (await self.action(
+        return self._unwrap(await self.action(
             "/v1/actions/store/update-store",
-            {"id": store_id, **fields})).get("store", {})
+            {"id": store_id, **fields}), "store")
 
     # ---------- 订阅商品 ----------
     async def list_subscription_products(self, store_id: str) -> list:
-        q = ("query($storeId: String!) { subscriptionProducts("
-             "filter: { storeId: { eq: $storeId } }) "
-             "{ id name billingPeriod status prices metadata } }")
-        data = await self.graphql(q, {"storeId": store_id})
+        # storeId 为顶层查询参数（非 filter）
+        q = ("query($s: String!) { subscriptionProducts(storeId: $s) "
+             "{ id name billingPeriod status } }")
+        data = await self.graphql(q, {"s": store_id})
         return data.get("subscriptionProducts") or []
 
     async def create_subscription_product(self, store_id: str, name: str,
@@ -136,9 +146,9 @@ class PancakeClient:
         }
         if metadata:
             body["metadata"] = metadata
-        return (await self.action(
+        return self._unwrap(await self.action(
             "/v1/actions/subscription-product/create-product",
-            body)).get("product", {})
+            body), "product")
 
     # ---------- 收银台 ----------
     async def create_checkout_session(self, product_id: str, currency: str,
@@ -159,14 +169,20 @@ class PancakeClient:
             body["metadata"] = metadata
         if external_order_id:
             body["orderMerchantExternalId"] = external_order_id
-        return await self.action(
+        result = await self.action(
             "/v1/actions/checkout/create-session", body)
+        # 响应可能包 {data: {...}} 信封；外层直接返回 checkoutUrl 也兼容
+        return result.get("data") if isinstance(result.get("data"), dict) \
+            else result
 
     # ---------- 订阅订单 ----------
     async def cancel_subscription(self, order_id: str) -> dict:
-        return await self.action(
+        result = await self.action(
             "/v1/actions/subscription-order/cancel-order",
             {"orderId": order_id})
+        # 响应可能包 {data: {...}} 信封
+        return result.get("data") if isinstance(result.get("data"), dict) \
+            else result
 
     # ---------- Webhooks ----------
     async def list_webhooks(self, store_id: str) -> list:
@@ -177,7 +193,7 @@ class PancakeClient:
 
     async def add_webhook(self, store_id: str, url: str, events: list,
                           test_mode: bool = True) -> dict:
-        return (await self.action(
+        return self._unwrap(await self.action(
             "/v1/actions/store/add-webhook",
             {"storeId": store_id, "channel": "http", "url": url,
-             "events": events, "testMode": test_mode})).get("webhook", {})
+             "events": events, "testMode": test_mode}), "webhook")
