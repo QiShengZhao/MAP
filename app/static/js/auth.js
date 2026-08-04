@@ -49,15 +49,31 @@ const Auth = (() => {
     return r;
   }
 
+  /* 后端错误文案 → 中文提示 */
+  const ERR_ZH = m => ({
+    'invalid credentials': '邮箱或密码错误',
+    'invalid verification code': '验证码错误',
+    'too many attempts, request a new code': '尝试次数过多，请重新获取验证码',
+    'account disabled': '账号已被禁用',
+    'account temporarily locked, try later': '失败次数过多，账号暂时锁定，请稍后再试',
+    'no active tenant membership': '账号无可用租户',
+  }[m] || m);
+
   async function login() {
     try {
-      const creds = {email: $('loginEmail').value, password: $('loginPwd').value};
+      const email = $('loginEmail').value.trim();
+      const pwd = $('loginPwd').value;
+      if (!email || !pwd) {
+        $('loginErr').textContent = '请输入邮箱和密码（未设置过密码请用验证码登录）';
+        return;
+      }
+      const creds = {email, password: pwd};
       let r = await api('/auth/login', {method: 'POST', body: JSON.stringify(creds)});
       await finishLogin(r, tid => api('/auth/login', {method: 'POST',
         body: JSON.stringify({...creds, tenant_id: tid})}));
       $('loginErr').textContent = '';
       boot();
-    } catch (e) { $('loginErr').textContent = e.message; }
+    } catch (e) { $('loginErr').textContent = ERR_ZH(e.message); }
   }
 
   /* 验证码登录（邮箱/手机号，海外用户主路径）；未注册时后端自动创建账号 */
@@ -80,7 +96,7 @@ const Auth = (() => {
       });
       $('loginErr').textContent = '';
       boot();
-    } catch (e) { $('loginErr').textContent = e.message; }
+    } catch (e) { $('loginErr').textContent = ERR_ZH(e.message); }
   }
 
   /* 发送验证码（邮箱/短信，60s 冷却） */

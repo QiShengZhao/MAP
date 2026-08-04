@@ -22,8 +22,12 @@ const api = async (path, opt = {}) => {
     },
   });
   if (r.status === 401) {
-    Auth.logout();
-    throw Object.assign(new Error('登录已过期'), {status: 401});
+    // 认证接口自身的 401（密码/验证码错误）不触发 logout，
+    // 避免登录失败时页面刷新丢失已输入内容
+    if (!path.startsWith('/auth/')) {
+      Auth.logout();
+      throw Object.assign(new Error('登录已过期'), {status: 401});
+    }
   }
   if (r.status === 429) {
     const ra = r.headers.get('Retry-After');
