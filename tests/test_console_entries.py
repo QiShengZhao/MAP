@@ -39,6 +39,17 @@ async def test_site_entry_served(client):
     assert "/latest-release" in body
     assert "/admin" not in body
     assert not _has(body, "api")
+    # 商城免登录浏览视图在官网内联渲染（不加载应用脚本）
+    assert "shopView" in body
+
+
+async def test_shop_orders_aliases_redirect(client):
+    r = await client.get("/shop")
+    assert r.status_code in (302, 307)
+    assert r.headers["location"] == "/site/#/shop"
+    r = await client.get("/orders")
+    assert r.status_code in (302, 307)
+    assert r.headers["location"] == "/desktop/#/orders"
 
 
 async def test_latest_release_proxy_shape(client):

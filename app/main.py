@@ -134,6 +134,14 @@ async def desktop_entry():
 async def admin_legacy():  # 旧入口兼容（拆分前的单页管理端地址）
     return RedirectResponse("/admin/")
 
+@app.get("/shop", include_in_schema=False)
+async def shop_entry():  # 商城：免登录浏览在官网，结算/订单在客户端
+    return RedirectResponse("/site/#/shop")
+
+@app.get("/orders", include_in_schema=False)
+async def orders_entry():
+    return RedirectResponse("/desktop/#/orders")
+
 @app.get("/latest-release", include_in_schema=False)
 async def latest_release():
     """官网下载区数据源：服务端代理 GitHub Release API（同源，满足 CSP

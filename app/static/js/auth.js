@@ -154,6 +154,12 @@ const Auth = (() => {
 
   function route() {
     runCleanup();
+    // 官网商城「购买」回跳：登录后（无论 hash 在哪）直达商城结算
+    const shopRet = sessionStorage.getItem('shopReturn');
+    if (shopRet && S.token && APP_MODE !== 'admin') {
+      sessionStorage.removeItem('shopReturn');
+      if (location.hash !== '#/' + shopRet) { location.hash = '#/' + shopRet; return; }
+    }
     const parts = location.hash.split('/');
     let view = parts[1] || DEFAULT_VIEW, sub = parts[2] || '';
     if (APP_MODE === 'admin' && !isPlatformAdmin()) {

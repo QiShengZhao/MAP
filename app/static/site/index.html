@@ -148,7 +148,7 @@ footer nav a:hover{color:#fff}
     <span class="spacer"></span>
     <a class="link" href="#features">功能</a>
     <a class="link" href="/pricing/">定价</a>
-    <a class="link" href="/desktop/#/shop">商城</a>
+    <a class="link" href="#/shop">商城</a>
     <a class="link" href="#download">下载客户端</a>
   </nav>
 
@@ -198,10 +198,18 @@ footer nav a:hover{color:#fff}
     <p class="dl-note reveal">客户端仅用于访问平台服务，不在本地执行任何特权操作。</p>
   </section>
 
+  <!-- 跨境商城：免登录浏览（#/shop），下单结算跳客户端登录 -->
+  <section class="section" id="shopView" style="display:none">
+    <h2>跨境商城</h2>
+    <p class="sub">平台自营 · 直邮美国 / 加拿大 · 17TRACK 轨迹可查</p>
+    <div class="grid" id="shopGrid"><p class="sub">加载中…</p></div>
+    <p class="dl-note">下单需登录账号；支付由 Waffo 安全收银台完成，30 分钟未支付自动取消。</p>
+  </section>
+
   <footer>
     <nav>
       <a href="/pricing/">产品定价</a>
-      <a href="/desktop/#/shop">跨境商城</a>
+      <a href="#/shop">跨境商城</a>
       <a href="/desktop/#/orders">订单与物流</a>
       <a href="/terms/">服务条款</a>
       <a href="/privacy/">隐私政策</a>
@@ -246,6 +254,54 @@ document.querySelectorAll('.reveal').forEach(el => io.observe(el));
     }
     if (!filled) fallback();
   } catch (e) { fallback(); }
+})();
+
+/* 商城视图：#/shop 免登录浏览商品，点购买跳客户端（登录后直达结算） */
+(() => {
+  const shopView = document.getElementById('shopView');
+  const others = [...document.querySelectorAll('.wrap > *')].filter(n => n !== shopView);
+  const escH = s => String(s ?? '').replace(/[&<>"]/g,
+    c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  let loaded = false;
+  async function loadProducts() {
+    if (loaded) return;
+    const grid = document.getElementById('shopGrid');
+    try {
+      const d = await (await fetch('/v1/shop/products')).json();
+      grid.innerHTML = '';
+      if (!d.products.length) { grid.innerHTML = '<p class="sub">暂无上架商品</p>'; return; }
+      for (const p of d.products) {
+        const card = document.createElement('div');
+        card.className = 'feat';
+        card.innerHTML =
+          (p.image_url
+            ? `<img src="${escH(p.image_url)}" alt="" style="width:100%;height:150px;object-fit:cover;border-radius:12px;margin-bottom:12px">`
+            : '<div class="ico">🧳</div>') +
+          `<h3>${escH(p.name)}</h3><p>${escH(p.description || '')}</p>` +
+          '<div style="display:flex;align-items:center;gap:10px;margin-top:14px">' +
+          `<b style="font-size:19px">$${(p.price_cents / 100).toFixed(2)}</b>` +
+          '<span style="flex:1"></span>' +
+          (p.in_stock
+            ? '<button class="btn primary" style="padding:9px 22px;font-size:13px">购买</button>'
+            : '<span style="color:var(--dim)">已售罄</span>') + '</div>';
+        card.querySelector('button')?.addEventListener('click', () => {
+          sessionStorage.setItem('shopReturn', 'shop');
+          location.href = '/desktop/#/shop';
+        });
+        grid.appendChild(card);
+      }
+      loaded = true;
+    } catch (_) { grid.innerHTML = '<p class="sub">加载失败，请稍后重试</p>'; }
+  }
+  function routeSite() {
+    const isShop = location.hash.startsWith('#/shop');
+    shopView.style.display = isShop ? '' : 'none';
+    others.forEach(n => n.style.display = isShop ? 'none' : '');
+    document.title = isShop ? 'MAP · 跨境商城' : 'MAP · 多智能体协作平台';
+    if (isShop) { loadProducts(); window.scrollTo(0, 0); }
+  }
+  window.addEventListener('hashchange', routeSite);
+  routeSite();
 })();
 </script>
 
