@@ -93,6 +93,26 @@
 
 ---
 
+## ☁️ 免费云服务映射
+
+架构组件全部可映射到免费额度云服务，零成本即可跑起完整平台：
+
+| 组件 | 免费云服务方案 | 免费额度 |
+|------|--------------|---------|
+| 🗄 数据库 | Neon / Turso / Postgres | 每月 10 亿读写免费 |
+| 📦 对象存储 | Cloudflare R2 / S3 / MinIO | 10GB 存储 + 100 万次读免费 |
+| 📡 消息队列 | Redpanda / Kafka | 免费层 100MB/s 吞吐 |
+| 📈 监控日志 | Axiom / Logtail | 每月 100GB 免费写入 |
+| 👤 用户认证 | Supabase / Clerk | 月活 1 万内免费 |
+| ⚡ 缓存 | Upstash | 每天 10k 请求免费 |
+
+> 对应关系：PostgreSQL(RLS) → Supabase/Neon，Redis 事件总线与缓存 → Upstash，
+> 产物存储 → Cloudflare R2，官网/静态页 → Cloudflare Pages。
+> API / Worker / Scheduler 等常驻进程仍需一个容器宿主（任意免费 VPS 或
+> 容器服务即可，见 `docker-compose.yml`）。
+
+---
+
 ## 🔄 核心执行链路（8 步）
 
 ```
