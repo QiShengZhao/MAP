@@ -150,6 +150,8 @@ class Settings(BaseSettings):
     RISK_DEFAULT_WEBHOOK: str = ""
     RISK_WEBHOOK_SECRET: str = "dev-webhook-secret"
     OTEL_EXPORTER_OTLP_ENDPOINT: str = ""
+    # OTLP 附加头（如 Axiom：Authorization=Bearer <token>），格式 k1=v1,k2=v2
+    OTEL_EXPORTER_HEADERS: str = ""
     MAX_AGENT_TURNS: int = 25
     RUN_LOCK_TTL: int = 900
     PAUSED_RUN_MAX_DAYS: int = 7
