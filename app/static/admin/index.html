@@ -3,7 +3,7 @@
 <meta charset="utf-8"><title>MAP 管理控制台</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0b0d12">
-<link rel="stylesheet" href="/css/console.css?v=20260803-split">
+<link rel="stylesheet" href="/css/console.css?v=20260804-platform">
 </head><body>
 
 <!-- ═══ 登录（与桌面端复用同一认证流程）═══ -->
@@ -13,18 +13,18 @@
       <div class="brand-mark" aria-hidden="true">M</div>
       <p class="eyebrow">Multi-Agent Platform · Admin</p>
       <h1>平台治理<br>尽在掌握</h1>
-      <p class="login-copy">统一管理运行审计、风控规则与事件、审批、计费用量与租户策略。</p>
+      <p class="login-copy">跨租户全平台视角：租户与用户管理、运行审计、风控事件处置。</p>
       <div class="login-features">
-        <span><i></i>风控规则与暂停治理</span>
-        <span><i></i>运行审计与成员管理</span>
-        <span><i></i>计费、用量与策略</span>
+        <span><i></i>租户暂停 / 恢复 / 套餐</span>
+        <span><i></i>用户禁用 / 启用 / 授权</span>
+        <span><i></i>跨租户运行与风控审计</span>
       </div>
     </section>
     <section class="login-card">
       <div class="login-card-head">
         <p class="eyebrow">Admin console</p>
         <h2>登录管理控制台</h2>
-        <p>仅租户 owner / admin 可访问</p>
+        <p>仅平台管理员可访问</p>
       </div>
       <label class="login-field">
         <span>邮箱 / 手机号</span>
@@ -52,14 +52,16 @@
 
 <!-- ═══ Header + 主导航 ═══ -->
 <header class="hidden">
-  <a class="app-brand" href="#/ops/runs" aria-label="MAP 管理控制台首页">
+  <a class="app-brand" href="#/overview" aria-label="MAP 管理控制台首页">
     <span class="brand-mark small">M</span>
-    <span><b>MAP</b><small>管理控制台</small></span>
+    <span><b>MAP</b><small>平台管理控制台</small></span>
   </a>
   <nav id="mainNav">
-    <a href="#/ops/runs" data-view="ops"><span>运维</span></a>
-    <a href="#/risk/rules" data-view="risk"><span>风控</span></a>
-    <a href="#/config/policy" data-view="config"><span>配置</span></a>
+    <a href="#/overview" data-view="overview"><span>总览</span></a>
+    <a href="#/tenants" data-view="tenants"><span>租户</span></a>
+    <a href="#/users" data-view="users"><span>用户</span></a>
+    <a href="#/runs" data-view="runs"><span>运行审计</span></a>
+    <a href="#/incidents" data-view="incidents"><span>风控事件</span></a>
   </nav>
   <div class="spacer"></div>
   <div class="account">
@@ -72,11 +74,13 @@
 <!-- ═══ 全局 banner（租户暂停 / 限流）═══ -->
 <div id="tenantBanner" class="banner"></div>
 
-<!-- ═══ 视图容器（运维 / 风控 / 配置，模块自渲染）═══ -->
+<!-- ═══ 视图容器（平台级：总览/租户/用户/运行/风控，模块自渲染）═══ -->
 <main class="hidden">
-  <div id="view-ops"    class="view hidden"><div class="subnav" id="opsNav"></div><div class="content" id="opsContent"></div></div>
-  <div id="view-risk"   class="view hidden"><div class="subnav" id="riskNav"></div><div class="content" id="riskContent"></div></div>
-  <div id="view-config" class="view hidden"><div class="subnav" id="cfgNav"></div><div class="content" id="cfgContent"></div></div>
+  <div id="view-overview"  class="view hidden"><div class="content" id="ovContent"></div></div>
+  <div id="view-tenants"   class="view hidden"><div class="content" id="tenantContent"></div></div>
+  <div id="view-users"     class="view hidden"><div class="content" id="userContent"></div></div>
+  <div id="view-runs"      class="view hidden"><div class="content" id="pRunsContent"></div></div>
+  <div id="view-incidents" class="view hidden"><div class="content" id="incContent"></div></div>
 </main>
 
 <!-- ═══ 通用 Modal / Toast 容器 ═══ -->
@@ -84,11 +88,8 @@
 <div id="toastRoot"></div>
 
 <script src="/client-config.js"></script>
-<script src="/js/api.js?v=20260803-split"></script>
+<script src="/js/api.js?v=20260804-platform"></script>
 <script src="/js/components.js"></script>
-<script src="/js/ops.js"></script>
-<script src="/js/risk.js"></script>
-<script src="/js/billing.js"></script>
-<script src="/js/config.js?v=20260615-skills"></script>
-<script src="/js/auth.js?v=20260803-split"></script>
+<script src="/js/platform.js?v=20260804-platform"></script>
+<script src="/js/auth.js?v=20260804-platform"></script>
 </body></html>

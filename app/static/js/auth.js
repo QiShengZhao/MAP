@@ -127,19 +127,20 @@ const Auth = (() => {
   }
 
   /* 双端架构：desktop = 桌面端工作台（聊天/运行/产物/审批）；
-     admin = 管理端控制台（运维/风控/策略/计费），仅 admin 可用 */
+     admin = 平台管理控制台（仅平台管理员可用，跨租户全平台视角） */
   const VIEWS = APP_MODE === 'admin'
-    ? {ops: 'Ops', risk: 'Risk', config: 'Config'}
+    ? {overview: 'Platform', tenants: 'Platform', users: 'Platform',
+       runs: 'Platform', incidents: 'Platform'}
     : {chat: null, workbench: 'Workbench'};
-  const DEFAULT_VIEW = APP_MODE === 'admin' ? 'ops' : 'chat';
-  const DEFAULT_SUB = APP_MODE === 'admin' ? 'runs' : '';
+  const DEFAULT_VIEW = APP_MODE === 'admin' ? 'overview' : 'chat';
+  const DEFAULT_SUB = '';
 
   function route() {
     runCleanup();
     const parts = location.hash.split('/');
     let view = parts[1] || DEFAULT_VIEW, sub = parts[2] || '';
-    if (APP_MODE === 'admin' && !isAdmin()) {
-      toast('当前账号无管理端权限，已跳转桌面端', 'error');
+    if (APP_MODE === 'admin' && !isPlatformAdmin()) {
+      toast('当前账号不是平台管理员，已跳转官网', 'error');
       location.href = '/';
       return;
     }
@@ -149,9 +150,7 @@ const Auth = (() => {
     $('view-' + view).classList.remove('hidden');
     document.querySelectorAll('#mainNav a').forEach(a =>
       a.classList.toggle('active', a.dataset.view === view));
-    if (view === 'ops') Ops.show(sub || 'runs');
-    if (view === 'risk') Risk.show(sub || 'rules');
-    if (view === 'config') Config.show(sub || 'policy');
+    if (APP_MODE === 'admin') { Platform.show(view); return; }
     if (view === 'workbench') Workbench.show(sub || 'artifacts');
     if (view === 'chat' && window.Chat) Chat.pollSide();
   }
@@ -159,7 +158,7 @@ const Auth = (() => {
   let pausePoll = null;
 
   async function pollPauseStatus() {
-    if (!isAdmin()) return;
+    if (APP_MODE === 'admin' || !isAdmin()) return;
     try {
       const st = await api('/risk/pause/status');
       const b = $('tenantBanner');
@@ -239,14 +238,14 @@ const Auth = (() => {
       return;
     }
     document.body.classList.toggle('is-admin', isAdmin());
-    if (APP_MODE === 'admin' && !isAdmin()) {
+    if (APP_MODE === 'admin' && !isPlatformAdmin()) {
       $('login').classList.add('hidden');
       showAppShell(true);
       $('mainNav').classList.add('hidden');
       $('main').innerHTML = '<div class="chat-empty">' +
         '<p class="eyebrow">Admin console</p>' +
-        '<h2>无管理端权限</h2>' +
-        '<p>管理控制台仅对租户 owner / admin 开放，当前角色：' + esc(S.userRole) + '。</p>' +
+        '<h2>无平台管理权限</h2>' +
+        '<p>管理控制台仅对平台管理员开放，当前账号不具备平台管理员身份。</p>' +
         '<div class="prompt-hints"><button onclick="location.href=\'/\'">前往官网下载客户端</button></div>' +
         '</div>';
       return;
@@ -260,7 +259,7 @@ const Auth = (() => {
         S.workspaceId = S.workspaceId || ws[0]?.id || null;
         if (S.workspaceId) localStorage.setItem('workspaceId', S.workspaceId);
       } else {
-        await api('/policy').catch(() => null);  // 仅验证 token 有效性（401 会由 api() 统一处理）
+        await api('/platform/overview').catch(() => null);  // 验证 token + 平台管理员身份（401/403 由路由拦截兼底）
       }
       $('login').classList.add('hidden');
       showAppShell(true);

@@ -235,6 +235,9 @@ async def login(body: LoginIn, request: Request):
                         request.client.host if request.client else "?")
             raise HTTPException(401, "invalid credentials")
 
+        if user.disabled_at is not None:
+            raise HTTPException(403, "account disabled")
+
         members = (await db.execute(select(TenantMember, Tenant)
                     .join(Tenant, Tenant.id == TenantMember.tenant_id)
                     .where(TenantMember.user_id == user.id))).all()
@@ -276,6 +279,8 @@ async def login_code(body: LoginCodeIn, request: Request):
     async with db_mod.session_factory() as db:
         col = User.phone if is_phone else User.email
         user = await db.scalar(select(User).where(col == target))
+        if user and user.disabled_at is not None:
+            raise HTTPException(403, "account disabled")
         if not user:  # 首次登录即注册（同 register 语义）
             if is_phone:
                 display = target[:3] + "****" + target[-4:] if len(target) > 7 else target
@@ -490,6 +495,8 @@ async def oauth_callback(provider: str, code: str = "", state: str = "",
         return _oauth_frontend_redirect(error="oauth_exchange_failed")
 
     user, members = await _oauth_upsert_user(provider, profile)
+    if user.disabled_at is not None:
+        return _oauth_frontend_redirect(error="account_disabled")
     member, tenant = members[0][0], members[0][1]
     padm = bool(user.is_platform_admin)
     access = issue_access(str(user.id), str(member.tenant_id), member.role,
@@ -524,6 +531,8 @@ async def refresh(body: RefreshIn):
         if not member:
             raise HTTPException(403, "membership no longer active")
         user = await db.get(User, claims["sub"])
+        if user and user.disabled_at is not None:
+            raise HTTPException(403, "account disabled")
         padm = bool(user and user.is_platform_admin)
 
     return {

@@ -14,13 +14,34 @@ from app.api import (routes_auth, routes_workspace, routes_run, routes_stream,
                      routes_approval, routes_artifact, routes_usage,
                      routes_skill, routes_agent, routes_policy,
                      routes_sandbox, routes_admin, routes_billing,
-                     routes_risk, routes_internal, routes_ws, routes_memory)
+                     routes_risk, routes_internal, routes_ws, routes_memory,
+                     routes_platform)
+
+
+async def bootstrap_platform_admins():
+    """启动时将 PLATFORM_ADMIN_EMAILS 白名单内的已存在账号提权为平台管理员
+    （新注册账号在 register/OAuth 路径自动获得）。失败不影响启动。"""
+    raw = settings.PLATFORM_ADMIN_EMAILS.strip()
+    if not raw:
+        return
+    emails = {e.strip().lower() for e in raw.split(",") if e.strip()}
+    try:
+        from sqlalchemy import update
+        from app.domain.models import User
+        from app.infra.db import session_factory
+        async with session_factory() as db:
+            await db.execute(update(User).where(User.email.in_(emails))
+                             .values(is_platform_admin=True))
+            await db.commit()
+    except Exception:
+        pass
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_tracing("agent-api")
     await object_storage.ensure_bucket()
+    await bootstrap_platform_admins()
     if settings.EVENT_BUS == "kafka":
         from app.eventbus.kafka_client import ensure_topics
         await ensure_topics()
@@ -49,7 +70,7 @@ for r in (routes_auth, routes_workspace, routes_run, routes_stream,
           routes_approval, routes_artifact, routes_usage, routes_skill,
           routes_agent, routes_policy, routes_sandbox, routes_admin,
           routes_billing, routes_risk, routes_internal, routes_ws,
-          routes_memory):
+          routes_memory, routes_platform):
     app.include_router(r.router)
 
 @app.get("/healthz")

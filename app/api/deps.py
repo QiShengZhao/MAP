@@ -8,7 +8,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.models import TenantMember, Workspace, WorkspaceMember
+from app.domain.models import TenantMember, User, Workspace, WorkspaceMember
 from app.infra.db import get_db, set_tenant_context, tenant_session
 from app.infra.redis_client import get_redis
 from app.security.jwt_keys import verify
@@ -62,6 +62,11 @@ async def get_auth(request: Request,
     if not member:
         raise HTTPException(403, "not a member of this tenant")
 
+    # 被平台管理员禁用的用户：所有 API 一律拒绝
+    user = await db.get(User, claims["sub"])
+    if user and user.disabled_at is not None:
+        raise HTTPException(403, "account disabled")
+
     ctx = AuthContext(user_id=claims["sub"], tenant_id=claims["tid"],
                       role=member.role, jti=claims["jti"],
                       is_platform_admin=bool(claims.get("padm")))
@@ -107,6 +112,13 @@ def require_role(*roles: str):
 def require_admin(auth: AuthContext = Depends(get_auth)) -> AuthContext:
     if not auth.is_admin:
         raise HTTPException(403, "admin role required")
+    return auth
+
+
+def require_platform_admin(auth: AuthContext = Depends(get_auth)) -> AuthContext:
+    """平台级管理接口准入：仅 JWT 带 padm 声明的平台管理员（跨租户数据）"""
+    if not auth.is_platform_admin:
+        raise HTTPException(403, "platform admin required")
     return auth
 
 

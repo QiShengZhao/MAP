@@ -29,6 +29,8 @@ class User(Base):
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     display_name: Mapped[str] = mapped_column(String(128), default="")
     is_platform_admin: Mapped[bool] = mapped_column(default=False)
+    # 平台管理员可禁用用户（disabled_at 非空即禁用：登录与 API 均拒绝）
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 class TenantMember(Base):

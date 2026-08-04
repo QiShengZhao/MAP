@@ -49,6 +49,13 @@ const fmtTime = t => t ? new Date(t).toLocaleString('zh-CN', {hour12: false}) : 
 const shortId = id => (id || '').slice(0, 8);
 const fmtSize = n => n > 1048576 ? (n / 1048576).toFixed(1) + 'MB' : n > 1024 ? (n / 1024).toFixed(1) + 'KB' : n + 'B';
 const isAdmin = () => ['owner', 'admin'].includes(S.userRole);
+/* 平台管理员：JWT padm claim（管理端唯一准入条件，与租户角色无关） */
+const isPlatformAdmin = () => {
+  try {
+    const claims = JSON.parse(atob(S.token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return claims.padm === true;
+  } catch (_) { return false; }
+};
 
 const Cleanup = [];
 function runCleanup() {

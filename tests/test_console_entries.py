@@ -54,12 +54,13 @@ async def test_admin_entry_served(client):
     assert r.status_code == 200
     body = r.text
     assert 'data-app="admin"' in body
-    # 管理端承载运维/风控/配置，不应包含聊天视图与脚本
-    assert "view-ops" in body
-    assert "view-risk" in body
-    assert "view-config" in body
-    assert "ops.js" in body
-    assert "risk.js" in body
+    # 管理端是平台管理员专属控制台（总览/租户/用户/运行/风控）
+    assert "view-overview" in body
+    assert "view-tenants" in body
+    assert "view-users" in body
+    assert "platform.js" in body
+    assert "仅平台管理员可访问" in body
+    # 不应包含聊天/工作台视图与脚本
     assert "chat.js" not in body
     assert "workbench.js" not in body
     assert "client-config.js" in body
