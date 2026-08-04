@@ -4,31 +4,38 @@ Revision ID: 0009
 Revises: 0008
 Create Date: 2026-08-04
 """
-from alembic import op
-import sqlalchemy as sa
+from typing import Sequence, Union
 
-revision = "0009"
-down_revision = "0008"
-branch_labels = None
-depends_on = None
+import sqlalchemy as sa
+from alembic import op
+from sqlalchemy import inspect
+
+revision: str = "0009"
+down_revision: Union[str, None] = "0008"
+branch_labels: Union[str, Sequence[str], None] = None
+depends_on: Union[str, Sequence[str], None] = None
+
+_COLUMNS = [
+    ("newapi_token_id", sa.String(64), ""),
+    ("newapi_token_key", sa.String(128), ""),
+    ("monthly_token_quota", sa.Integer(), "0"),
+    ("tokens_used", sa.Integer(), "0"),
+    ("quota_period_end", sa.DateTime(), None),
+]
 
 
 def upgrade() -> None:
-    op.add_column("billing_accounts", sa.Column("newapi_token_id", sa.String(64),
-                                                nullable=False, server_default=""))
-    op.add_column("billing_accounts", sa.Column("newapi_token_key", sa.String(128),
-                                                nullable=False, server_default=""))
-    op.add_column("billing_accounts", sa.Column("monthly_token_quota", sa.Integer(),
-                                                nullable=False, server_default="0"))
-    op.add_column("billing_accounts", sa.Column("tokens_used", sa.Integer(),
-                                                nullable=False, server_default="0"))
-    op.add_column("billing_accounts", sa.Column("quota_period_end", sa.DateTime(),
-                                                nullable=True))
+    # 0001 用 create_all 建表（含当前模型全部字段），新库无需 ALTER；
+    # 存量库逐列幂等补齐
+    bind = op.get_bind()
+    existing = {c["name"] for c in inspect(bind).get_columns("billing_accounts")}
+    for name, typ, default in _COLUMNS:
+        if name not in existing:
+            op.add_column("billing_accounts", sa.Column(
+                name, typ, nullable=default is None,
+                server_default=default))
 
 
 def downgrade() -> None:
-    op.drop_column("billing_accounts", "quota_period_end")
-    op.drop_column("billing_accounts", "tokens_used")
-    op.drop_column("billing_accounts", "monthly_token_quota")
-    op.drop_column("billing_accounts", "newapi_token_key")
-    op.drop_column("billing_accounts", "newapi_token_id")
+    for name, _, _ in reversed(_COLUMNS):
+        op.drop_column("billing_accounts", name)

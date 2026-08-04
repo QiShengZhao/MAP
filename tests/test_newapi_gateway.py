@@ -41,6 +41,7 @@ async def test_router_empty_allowlist_does_not_block(monkeypatch):
 
     monkeypatch.setattr(deps, "get_tenant_allowed_models", fake_allow)
     router = ModelRouter()
+    router.adapters = []   # 避免 fallback 到真实适配器发起网络调用
     monkeypatch.setattr(router, "_candidates", fake_candidates)
     with pytest.raises(AllProvidersFailed):
         # 无适配器时抛 AllProvidersFailed——关键是没有在白名单阶段被拦下
