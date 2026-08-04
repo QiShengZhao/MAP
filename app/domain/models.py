@@ -336,3 +336,86 @@ class RiskIncident(Base):
     metrics: Mapped[dict] = mapped_column(JSON, default=dict)
     actions_taken: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+# ---------- 跨境商城（平台自营） ----------
+# 平台租户：承载自营商品与运费模板的专用租户（启动时 bootstrap，slug=platform）
+PLATFORM_TENANT_SLUG = "platform"
+
+class ShippingZone(Base):
+    __tablename__ = "shipping_zones"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    countries: Mapped[list] = mapped_column(JSON, default=list)  # ISO 二字码列表
+    base_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
+    addl_item_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+class Product(Base):
+    __tablename__ = "products"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    description: Mapped[str] = mapped_column(Text, default="")
+    image_url: Mapped[str] = mapped_column(String(512), default="")
+    price_cents: Mapped[int] = mapped_column(Integer, default=0)
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    stock: Mapped[int] = mapped_column(Integer, default=0)
+    weight_g: Mapped[int] = mapped_column(Integer, default=0)
+    zone_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    active: Mapped[bool] = mapped_column(default=True)
+    # Waffo 一次性商品 ID（PROD_xxx，在 Waffo Dashboard 创建后填入）
+    waffo_product_id: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+class Order(Base):
+    __tablename__ = "orders"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)  # 买家租户
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    order_no: Mapped[str] = mapped_column(String(32), unique=True)   # SHOP- 前缀
+    status: Mapped[str] = mapped_column(String(32), default="pending_payment", index=True)
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    subtotal_cents: Mapped[int] = mapped_column(Integer, default=0)
+    shipping_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
+    total_cents: Mapped[int] = mapped_column(Integer, default=0)
+    address: Mapped[dict] = mapped_column(JSON, default=dict)        # 收货地址快照
+    waffo_session_id: Mapped[str] = mapped_column(String(64), default="")
+    waffo_order_id: Mapped[str] = mapped_column(String(64), default="")
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+class OrderItem(Base):
+    __tablename__ = "order_items"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), index=True)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
+    product_name: Mapped[str] = mapped_column(String(255), default="")  # 快照
+    unit_price_cents: Mapped[int] = mapped_column(Integer, default=0)   # 快照
+    qty: Mapped[int] = mapped_column(Integer, default=1)
+
+class Shipment(Base):
+    __tablename__ = "shipments"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), unique=True)
+    carrier: Mapped[str] = mapped_column(String(64), default="")
+    tracking_no: Mapped[str] = mapped_column(String(128), default="", index=True)
+    track17_num: Mapped[str] = mapped_column(String(64), default="")  # 17TRACK 注册号
+    track17_registered: Mapped[bool] = mapped_column(default=False)
+    status: Mapped[str] = mapped_column(String(32), default="shipped", index=True)
+    shipped_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+class TrackingEvent(Base):
+    __tablename__ = "tracking_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    shipment_id: Mapped[str] = mapped_column(ForeignKey("shipments.id"), index=True)
+    occurred_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    location: Mapped[str] = mapped_column(String(255), default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

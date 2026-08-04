@@ -157,7 +157,8 @@ class PancakeClient:
                                       metadata: dict | None = None,
                                       external_order_id: str | None = None,
                                       language: str = "zh-Hans",
-                                      expires_in_seconds: int = 3600) -> dict:
+                                      expires_in_seconds: int = 3600,
+                                      price_snapshot: dict | None = None) -> dict:
         body: dict = {"productId": product_id, "currency": currency,
                       "expiresInSeconds": expires_in_seconds,
                       "language": language}
@@ -169,6 +170,8 @@ class PancakeClient:
             body["metadata"] = metadata
         if external_order_id:
             body["orderMerchantExternalId"] = external_order_id
+        if price_snapshot:  # 动态定价：{"amount": "19.99", "taxCategory": ...}
+            body["priceSnapshot"] = price_snapshot
         result = await self.action(
             "/v1/actions/checkout/create-session", body)
         # 响应可能包 {data: {...}} 信封；外层直接返回 checkoutUrl 也兼容

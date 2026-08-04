@@ -84,6 +84,14 @@ async def _handle_waffo_event(db, event: dict) -> None:
     if not tenant_id:
         # 非本平台发起的订单（如控制台直接测试），仅记录
         return
+    if tenant_id.startswith("SHOP-"):
+        # 商城实体订单：下单时 external_order_id 写的是订单号，与租户订阅分流
+        if etype == "order.completed":
+            from app.api.routes_shop import confirm_shop_order
+            found = await confirm_shop_order(db, tenant_id, order_id)
+            if not found:
+                log.warning("waffo shop order not found: %s", tenant_id)
+        return
     acc = await BillingService.get_account(db, tenant_id)
     if etype in ("subscription.activated", "subscription.payment_succeeded"):
         plan = _waffo_plan_for(data.get("productName", ""),

@@ -15,7 +15,7 @@ from app.api import (routes_auth, routes_workspace, routes_run, routes_stream,
                      routes_skill, routes_agent, routes_policy,
                      routes_sandbox, routes_admin, routes_billing,
                      routes_risk, routes_internal, routes_ws, routes_memory,
-                     routes_platform)
+                     routes_platform, routes_shop)
 
 
 async def bootstrap_platform_admins():
@@ -37,11 +37,29 @@ async def bootstrap_platform_admins():
         pass
 
 
+async def bootstrap_platform_tenant():
+    """确保平台租户存在（承载自营商城商品与运费模板）。失败不影响启动。"""
+    try:
+        from sqlalchemy import select
+        from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+        from app.infra.db import session_factory
+        async with session_factory() as db:
+            t = await db.scalar(select(Tenant).where(
+                Tenant.slug == PLATFORM_TENANT_SLUG))
+            if not t:
+                db.add(Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
+                              plan="enterprise"))
+                await db.commit()
+    except Exception:
+        pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_tracing("agent-api")
     await object_storage.ensure_bucket()
     await bootstrap_platform_admins()
+    await bootstrap_platform_tenant()
     if settings.EVENT_BUS == "kafka":
         from app.eventbus.kafka_client import ensure_topics
         await ensure_topics()
@@ -70,7 +88,7 @@ for r in (routes_auth, routes_workspace, routes_run, routes_stream,
           routes_approval, routes_artifact, routes_usage, routes_skill,
           routes_agent, routes_policy, routes_sandbox, routes_admin,
           routes_billing, routes_risk, routes_internal, routes_ws,
-          routes_memory, routes_platform):
+          routes_memory, routes_platform, routes_shop):
     app.include_router(r.router)
 app.include_router(routes_agent.models_router)
 

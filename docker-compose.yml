@@ -4,11 +4,13 @@ services:
     env_file: .env
     ports: ["127.0.0.1:8000:8000"]
     depends_on: [postgres, redis, minio]
+    volumes: ["newapidata:/newapi-data:ro"]
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
   worker:
     build: .
     env_file: .env
     depends_on: [postgres, redis, minio]
+    volumes: ["newapidata:/newapi-data:ro"]
     command: python -m app.execution.worker
     deploy: { replicas: 3 }
   scheduler:
@@ -49,6 +51,7 @@ services:
   newapi-sync:
     build: .
     env_file: .env
+    volumes: ["newapidata:/newapi-data:ro"]
     command: python -m app.platform_services.newapi_sync
     depends_on: [new-api]
   postgres:

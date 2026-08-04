@@ -5,7 +5,9 @@ from datetime import datetime, timedelta
 from sqlalchemy import select, update
 
 from app.config import settings
-from app.domain.models import ApprovalRequest, ApprovalStatus, Run, RunStatus
+from app.domain.models import (ApprovalRequest, ApprovalStatus, Order,
+                               OrderItem, Product, Run, RunStatus, Shipment,
+                               TrackingEvent)
 from app.execution.run_statemachine import InvalidTransition, StaleTransition, transition
 from app.infra import db as db_mod
 from app.infra.redis_client import get_redis, redis_client
@@ -14,6 +16,7 @@ from app.scheduling.queue import RunQueue
 
 log = logging.getLogger("scheduler")
 STUCK_RUN_MINUTES, APPROVAL_EXPIRE_HOURS = 30, 24
+SHOP_PAYMENT_TIMEOUT_MINUTES = 30  # 商城订单未支付超时
 
 
 async def recover_stuck_runs():
@@ -117,6 +120,106 @@ async def stale_paused_scanner_loop():
         await asyncio.sleep(3600)
 
 
+# ==================== 跨境商城 ====================
+
+async def cancel_unpaid_shop_orders() -> int:
+    """超时未支付的商城订单自动取消并回补库存。"""
+    cutoff = datetime.utcnow() - timedelta(minutes=SHOP_PAYMENT_TIMEOUT_MINUTES)
+    cancelled = 0
+    async with db_mod.session_factory() as db:
+        rows = (await db.scalars(select(Order).where(
+            Order.status == "pending_payment",
+            Order.created_at < cutoff))).all()
+        for order in rows:
+            order.status = "cancelled"
+            items = (await db.scalars(select(OrderItem).where(
+                OrderItem.order_id == order.id))).all()
+            for it in items:
+                await db.execute(update(Product)
+                    .where(Product.id == it.product_id)
+                    .values(stock=Product.stock + it.qty))
+            cancelled += 1
+        if cancelled:
+            await db.commit()
+            log.info("cancelled %d unpaid shop orders", cancelled)
+    return cancelled
+
+
+def _parse_iso(ts: str):
+    try:
+        d = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        return d.replace(tzinfo=None) if d.tzinfo else d
+    except Exception:
+        return None
+
+
+async def poll_shop_tracking() -> int:
+    """轮询 17TRACK 拉取未妥投运单轨迹，增量入库；终态同步订单。返回更新运单数。"""
+    from app.platform_services.tracking17 import Track17Client
+    client = Track17Client()
+    if not client.enabled:
+        return 0
+    updated = 0
+    async with db_mod.session_factory() as db:
+        shipments = (await db.scalars(select(Shipment).where(
+            Shipment.status.in_(["shipped", "in_transit"])))).all()
+        # 未注册的先补注册（发货时注册失败的重试）
+        for s in shipments:
+            if not s.track17_registered and s.tracking_no:
+                num = await client.register(s.tracking_no)
+                if num:
+                    s.track17_num = num
+                    s.track17_registered = True
+        numbers = [s.tracking_no for s in shipments if s.tracking_no]
+        info: dict = {}
+        for i in range(0, len(numbers), client.BATCH_LIMIT):
+            info.update(await client.get_track_info(numbers[i:i + client.BATCH_LIMIT]))
+        for s in shipments:
+            data = info.get(s.tracking_no)
+            if not data:
+                continue
+            updated += 1
+            status = data.get("status", "")
+            if s.status == "shipped" and data.get("events"):
+                s.status = "in_transit"
+            if status == "delivered":
+                s.status = "delivered"
+                s.delivered_at = s.delivered_at or datetime.utcnow()
+                order = await db.get(Order, s.order_id)
+                if order and order.status == "shipped":
+                    order.status = "delivered"
+            elif status == "exception":
+                s.status = "exception"
+            # 增量去重：同 (occurred_at, description) 不重复入库
+            seen = {(e.occurred_at.isoformat() if e.occurred_at else "",
+                     e.description) for e in (await db.scalars(
+                select(TrackingEvent).where(
+                    TrackingEvent.shipment_id == s.id))).all()}
+            for ev in data.get("events") or []:
+                key = (ev.get("occurred_at") or "", ev.get("description") or "")
+                if key in seen:
+                    continue
+                seen.add(key)
+                db.add(TrackingEvent(tenant_id=s.tenant_id, shipment_id=s.id,
+                                     occurred_at=_parse_iso(ev.get("occurred_at") or ""),
+                                     location=ev.get("location") or "",
+                                     description=ev.get("description") or ""))
+        if updated:
+            await db.commit()
+            log.info("track17 poll updated %d shipments", updated)
+    return updated
+
+
+async def shop_tracking_loop():
+    interval = max(settings.TRACK17_POLL_MINUTES, 5) * 60
+    while True:
+        try:
+            await poll_shop_tracking()
+        except Exception:
+            log.exception("shop tracking poll error")
+        await asyncio.sleep(interval)
+
+
 async def resume_scanner_loop():
     """每 30s：paused 且租户/Run 未再被暂停 → 重新入队。"""
     while True:
@@ -142,10 +245,12 @@ async def main():
     await RunQueue.ensure_group()
     asyncio.create_task(resume_scanner_loop())
     asyncio.create_task(stale_paused_scanner_loop())
+    asyncio.create_task(shop_tracking_loop())
     while True:
         try:
             await recover_stuck_runs()
             await expire_stale_approvals()
+            await cancel_unpaid_shop_orders()
             recovered = await recover_unqueued_runs()
             if recovered:
                 log.warning("re-dispatched %d queued runs", recovered)

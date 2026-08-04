@@ -143,6 +143,11 @@ class Settings(BaseSettings):
     WAFFO_PRODUCT_TEAM_MONTH: str = ""        # 团队版月订阅商品 ID（PROD_xxx）
     WAFFO_CURRENCY: str = "USD"               # CNY 暂不支持作商品定价币种
     WAFFO_WEBHOOK_TOLERANCE_MS: int = 300_000  # 验签时间戳容差（5 分钟）
+
+    # 17TRACK 跨境物流轨迹（免费版 100 单/月实时查询；未配 key 时轨迹功能降级）
+    TRACK17_API_KEY: str = ""
+    TRACK17_API_BASE: str = "https://api.17track.net/track/v2.2"
+    TRACK17_POLL_MINUTES: int = 30
     STRIPE_PRICE_BASE_MONTH: str = ""
     STRIPE_PRICE_BASE_YEAR: str = ""
     STRIPE_PRICE_SEAT_MONTH: str = ""

@@ -2,15 +2,20 @@
 
 New-API（one-api 衍生）管理 API：
 - POST /api/user/login  {username,password} -> access_token
-- GET  /api/token/             令牌列表（含真实 key）
-- POST /api/token/             创建令牌
-- PUT  /api/token/             更新令牌（模型限制等）
+- GET  /api/token/             令牌列表（key 为掩码）
+- POST /api/token/             创建令牌（响应不含 key，服务端自行生成）
+- PUT  /api/token/             更新令牌（model_limits 为逗号分隔字符串）
 - GET  /api/log/?p=&page_size=&start_timestamp=&end_timestamp=&token_name=
       用量日志（created_at 为毫秒时间戳）
 - GET  /api/models             渠道模型列表
+
+完整令牌 key 仅存于 new-api 数据库（sqlite 明文）：通过只读挂载的
+/data 卷直读（NEWAPI_DB_PATH，默认 /newapi-data/one-api.db）。
 """
 import asyncio
 import logging
+import os
+import sqlite3
 import time
 
 import httpx
@@ -92,29 +97,45 @@ class NewApiClient:
 
     async def update_token(self, token_id: int, model_limits: list[str]) -> dict:
         body = {"id": token_id, "model_limits_enabled": bool(model_limits),
-                "model_limits": model_limits or None}
+                "model_limits": ",".join(model_limits) if model_limits else ""}
         return await self._req("PUT", f"/api/token/", json=body)
+
+    def _db_full_key(self, name: str) -> str:
+        """从只读挂载的 new-api sqlite 库读完整令牌 key（列表接口仅返掩码）。"""
+        path = os.getenv("NEWAPI_DB_PATH", "/newapi-data/one-api.db")
+        if not os.path.exists(path):
+            return ""
+        try:
+            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+            row = conn.execute(
+                "SELECT key FROM tokens WHERE name = ? AND deleted_at IS NULL",
+                (name,)).fetchone()
+            conn.close()
+            return row[0] if row else ""
+        except Exception:
+            log.exception("read new-api sqlite token key failed")
+            return ""
 
     async def ensure_tenant_token(self, tenant_id: str,
                                   model_limits: list[str]) -> dict:
-        """按 name 查租户令牌，不存在则创建；返回 {"id","key"}。"""
+        """按 name 查租户令牌，不存在则创建；返回 {"id","key"}。
+        key 优先从 sqlite 直读（API 列表仅返掩码）。"""
         name = f"MAP-TENANT:{tenant_id}"
+        token_id = ""
         for t in await self.list_tokens():
             if t.get("name") == name:
-                key = t.get("key") or t.get("token") or ""
-                return {"id": str(t.get("id", "")), "key": key}
-        created = await self.create_token(name, model_limits)
-        # 创建接口返回 data: {id, key, ...}；key 可能为 sk- 前缀
-        key = created.get("key") or created.get("token") or ""
-        if not key:
-            # 创建响应不含 key 时，回查列表补齐
-            for t in await self.list_tokens():
-                if t.get("name") == name:
-                    key = t.get("key") or ""
-                    created = {**created, "id": t.get("id"),
-                               "key": key}
-                    break
-        return {"id": str(created.get("id", "")), "key": key}
+                token_id = str(t.get("id", ""))
+                break
+        if not token_id:
+            created = await self.create_token(name, model_limits) or {}
+            token_id = str(created.get("id", ""))
+            if not token_id:   # 创建响应不含 id 时回查
+                for t in await self.list_tokens():
+                    if t.get("name") == name:
+                        token_id = str(t.get("id", ""))
+                        break
+        key = self._db_full_key(name)
+        return {"id": token_id, "key": key}
 
     # ---------- 用量日志 ----------
     async def list_logs(self, start_ts_ms: int, end_ts_ms: int,

@@ -12,8 +12,10 @@ from sqlalchemy import select, func
 
 from app.api.deps import AuthContext, require_platform_admin
 from app.config import settings
-from app.domain.models import (BillingAccount, RiskIncident, Run, RunStatus,
-                               Tenant, TenantMember, UsageRecord, User)
+from app.domain.models import (BillingAccount, Order, OrderItem, Product,
+                               RiskIncident, Run, RunStatus, Shipment,
+                               ShippingZone, Tenant, TenantMember,
+                               TrackingEvent, UsageRecord, User)
 from app.infra.db import get_db
 from app.infra.redis_client import get_redis
 from app.platform_services.billing import BillingService
@@ -312,3 +314,205 @@ async def gateway_status(auth: AuthContext = padm, db=Depends(get_db)):
         func.sum(BillingAccount.tokens_used), 0)))
     info["tokens_used_total"] = int(used or 0)
     return info
+
+
+# ==================== 跨境商城（平台自营） ====================
+
+def _product_public(p: Product) -> dict:
+    return {"id": p.id, "name": p.name, "description": p.description,
+            "image_url": p.image_url, "price_cents": p.price_cents,
+            "currency": p.currency, "stock": p.stock, "weight_g": p.weight_g,
+            "zone_id": p.zone_id, "active": p.active,
+            "waffo_product_id": p.waffo_product_id,
+            "created_at": p.created_at.isoformat()}
+
+
+class ProductIn(BaseModel):
+    name: str
+    description: str = ""
+    image_url: str = ""
+    price_cents: int = 0
+    currency: str = "USD"
+    stock: int = 0
+    weight_g: int = 0
+    zone_id: str | None = None
+    active: bool = True
+    waffo_product_id: str = ""
+
+
+@router.get("/products")
+async def list_products(auth: AuthContext = padm, db=Depends(get_db)):
+    from app.api.routes_shop import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    rows = (await db.scalars(select(Product).where(Product.tenant_id == ptid)
+                             .order_by(Product.created_at.desc()))).all()
+    return {"products": [_product_public(p) for p in rows]}
+
+
+@router.post("/products")
+async def create_product(req: ProductIn, auth: AuthContext = padm,
+                         db=Depends(get_db)):
+    from app.api.routes_shop import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    p = Product(tenant_id=ptid, **req.model_dump())
+    db.add(p)
+    await db.commit()
+    return _product_public(p)
+
+
+@router.put("/products/{product_id}")
+async def update_product(product_id: str, req: ProductIn,
+                         auth: AuthContext = padm, db=Depends(get_db)):
+    from app.api.routes_shop import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    p = await db.get(Product, product_id)
+    if not p or p.tenant_id != ptid:
+        raise HTTPException(404, "product not found")
+    for k, v in req.model_dump().items():
+        setattr(p, k, v)
+    await db.commit()
+    return _product_public(p)
+
+
+@router.delete("/products/{product_id}")
+async def delete_product(product_id: str, auth: AuthContext = padm,
+                         db=Depends(get_db)):
+    p = await db.get(Product, product_id)
+    if not p:
+        raise HTTPException(404, "product not found")
+    await db.delete(p)  # 历史订单持快照，删商品不影响已成交订单
+    await db.commit()
+    return {"ok": True}
+
+
+class ZoneIn(BaseModel):
+    name: str
+    countries: list = []
+    base_fee_cents: int = 0
+    addl_item_fee_cents: int = 0
+
+
+def _zone_public(z: ShippingZone) -> dict:
+    return {"id": z.id, "name": z.name, "countries": z.countries,
+            "base_fee_cents": z.base_fee_cents,
+            "addl_item_fee_cents": z.addl_item_fee_cents}
+
+
+@router.get("/shipping-zones")
+async def list_zones(auth: AuthContext = padm, db=Depends(get_db)):
+    from app.api.routes_shop import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    rows = (await db.scalars(select(ShippingZone).where(
+        ShippingZone.tenant_id == ptid))).all()
+    return {"zones": [_zone_public(z) for z in rows]}
+
+
+@router.post("/shipping-zones")
+async def create_zone(req: ZoneIn, auth: AuthContext = padm, db=Depends(get_db)):
+    from app.api.routes_shop import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    z = ShippingZone(tenant_id=ptid, **req.model_dump())
+    db.add(z)
+    await db.commit()
+    return _zone_public(z)
+
+
+@router.put("/shipping-zones/{zone_id}")
+async def update_zone(zone_id: str, req: ZoneIn, auth: AuthContext = padm,
+                      db=Depends(get_db)):
+    z = await db.get(ShippingZone, zone_id)
+    if not z:
+        raise HTTPException(404, "zone not found")
+    for k, v in req.model_dump().items():
+        setattr(z, k, v)
+    await db.commit()
+    return _zone_public(z)
+
+
+@router.delete("/shipping-zones/{zone_id}")
+async def delete_zone(zone_id: str, auth: AuthContext = padm, db=Depends(get_db)):
+    z = await db.get(ShippingZone, zone_id)
+    if not z:
+        raise HTTPException(404, "zone not found")
+    ref = await db.scalar(select(func.count()).select_from(Product).where(
+        Product.zone_id == zone_id))
+    if ref:
+        raise HTTPException(409, "zone is referenced by products")
+    await db.delete(z)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.get("/orders")
+async def list_orders(status: str = "", auth: AuthContext = padm,
+                      db=Depends(get_db)):
+    q = select(Order).order_by(Order.created_at.desc())
+    if status:
+        q = q.where(Order.status == status)
+    rows = (await db.scalars(q.limit(200))).all()
+    out = []
+    for o in rows:
+        items = (await db.scalars(select(OrderItem).where(
+            OrderItem.order_id == o.id))).all()
+        buyer = await db.get(User, o.user_id)
+        out.append({"id": o.id, "order_no": o.order_no, "status": o.status,
+                    "total_cents": o.total_cents, "currency": o.currency,
+                    "buyer_email": buyer.email if buyer else "",
+                    "address": o.address,
+                    "items": [{"product_name": i.product_name, "qty": i.qty,
+                               "unit_price_cents": i.unit_price_cents}
+                              for i in items],
+                    "created_at": o.created_at.isoformat()})
+    return {"orders": out}
+
+
+class ShipIn(BaseModel):
+    carrier: str
+    tracking_no: str
+
+
+@router.post("/orders/{order_id}/ship")
+async def ship_order(order_id: str, req: ShipIn, auth: AuthContext = padm,
+                     db=Depends(get_db)):
+    order = await db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, "order not found")
+    if order.status != "paid":
+        raise HTTPException(409, f"order not shippable in status '{order.status}'")
+    existing = await db.scalar(select(Shipment).where(
+        Shipment.order_id == order.id))
+    if existing:
+        raise HTTPException(409, "already shipped")
+    shipment = Shipment(tenant_id=order.tenant_id, order_id=order.id,
+                        carrier=req.carrier, tracking_no=req.tracking_no)
+    # 注册 17TRACK（失败不阻塞发货，轮询任务会重试）
+    from app.platform_services.tracking17 import Track17Client
+    client = Track17Client()
+    if client.enabled:
+        num = await client.register(req.tracking_no)
+        if num:
+            shipment.track17_num = num
+            shipment.track17_registered = True
+    db.add(shipment)
+    order.status = "shipped"
+    await db.commit()
+    return {"shipment_id": shipment.id, "status": order.status,
+            "track17_registered": shipment.track17_registered}
+
+
+@router.get("/shipments/{shipment_id}/tracking")
+async def shipment_tracking(shipment_id: str, auth: AuthContext = padm,
+                            db=Depends(get_db)):
+    shipment = await db.get(Shipment, shipment_id)
+    if not shipment:
+        raise HTTPException(404, "shipment not found")
+    events = (await db.scalars(select(TrackingEvent).where(
+        TrackingEvent.shipment_id == shipment.id)
+        .order_by(TrackingEvent.occurred_at.desc()))).all()
+    return {"carrier": shipment.carrier, "tracking_no": shipment.tracking_no,
+            "status": shipment.status,
+            "track17_registered": shipment.track17_registered,
+            "events": [{"occurred_at": e.occurred_at.isoformat()
+                        if e.occurred_at else "",
+                        "location": e.location, "description": e.description}
+                       for e in events]}
