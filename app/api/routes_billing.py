@@ -337,10 +337,11 @@ async def stripe_webhook(request: Request):
 
 @router.post("/stripe-shop-webhook", include_in_schema=False)
 async def stripe_shop_webhook(request: Request):
-    """商城 Stripe Checkout 回调：checkout.session.completed 确认实体订单。
+    """商城 Stripe 回调：确认收款 / Stripe 侧退款与争议对账。
 
-    与订阅账单的 /webhook 分离：独立验签密钥（STRIPE_SHOP_WEBHOOK_SECRET），
-    订单号从 session.metadata.order_no 取（SHOP- 前缀）。"""
+    与订阅账单的 /webhook 分离：独立验签密钥（STRIPE_SHOP_WEBHOOK_SECRET）。
+    事件：checkout.session.completed（确认订单）、charge.refunded（退款对账）、
+    charge.dispute.created（争议告警）。"""
     from app.platform_services.stripe_shop import verify_webhook_signature
     payload = await request.body()
     if not verify_webhook_signature(
@@ -350,25 +351,53 @@ async def stripe_shop_webhook(request: Request):
         event = json.loads(payload) if payload else {}
     except Exception:
         return Response("OK", status_code=200)  # 报文损坏不重试
-    if event.get("type") != "checkout.session.completed":
-        return Response("OK", status_code=200)
+    etype = event.get("type", "")
     obj = event.get("data", {}).get("object", {})
-    if obj.get("mode") != "payment":  # 只处理一次性付款（防混入订阅事件）
+
+    if etype == "checkout.session.completed":
+        if obj.get("mode") != "payment":  # 只处理一次性付款（防混入订阅事件）
+            return Response("OK", status_code=200)
+        order_no = (obj.get("metadata") or {}).get("order_no", "")
+        pay_id = obj.get("payment_intent") or obj.get("id") or ""
+        log.info("stripe shop webhook: order=%s payment=%s amount=%s",
+                 order_no, pay_id, obj.get("amount_total"))
+        if not order_no.startswith("SHOP-"):
+            return Response("OK", status_code=200)
+        try:
+            async with db_mod.session_factory() as db:
+                from app.api.routes_shop import confirm_shop_order
+                found = await confirm_shop_order(db, order_no, pay_id)
+                if not found:
+                    log.warning("stripe shop order not found: %s", order_no)
+                await db.commit()
+        except Exception:
+            log.exception("stripe shop webhook handling failed")
+            return Response("Processing failed", status_code=500)
         return Response("OK", status_code=200)
-    order_no = (obj.get("metadata") or {}).get("order_no", "")
-    pay_id = obj.get("payment_intent") or obj.get("id") or ""
-    log.info("stripe shop webhook: order=%s payment=%s amount=%s",
-             order_no, pay_id, obj.get("amount_total"))
-    if not order_no.startswith("SHOP-"):
+
+    if etype in ("charge.refunded", "charge.dispute.created"):
+        pi = obj.get("payment_intent") or ""
+        try:
+            async with db_mod.session_factory() as db:
+                if etype == "charge.refunded":
+                    from app.api.routes_shop import reconcile_stripe_refund
+                    hit = await reconcile_stripe_refund(
+                        db, pi, obj.get("amount_refunded") or 0,
+                        obj.get("amount") or 0)
+                    if not hit:
+                        log.info("charge.refunded not matched to shop order: "
+                                 "%s", pi)
+                else:
+                    from app.api.routes_shop import notify_stripe_dispute
+                    hit = await notify_stripe_dispute(
+                        db, pi, obj.get("id") or "",
+                        obj.get("reason") or "")
+                    if not hit:
+                        log.info("dispute not matched to shop order: %s", pi)
+                await db.commit()
+        except Exception:
+            log.exception("stripe shop webhook handling failed")
+            return Response("Processing failed", status_code=500)
         return Response("OK", status_code=200)
-    try:
-        async with db_mod.session_factory() as db:
-            from app.api.routes_shop import confirm_shop_order
-            found = await confirm_shop_order(db, order_no, pay_id)
-            if not found:
-                log.warning("stripe shop order not found: %s", order_no)
-            await db.commit()
-    except Exception:
-        log.exception("stripe shop webhook handling failed")
-        return Response("Processing failed", status_code=500)
+
     return Response("OK", status_code=200)

@@ -348,7 +348,8 @@ async def list_products(auth: AuthContext = padm, db=Depends(get_db)):
     ptid = await platform_tenant_id(db)
     rows = (await db.scalars(select(Product).where(Product.tenant_id == ptid)
                              .order_by(Product.created_at.desc()))).all()
-    return {"products": [_product_public(p) for p in rows]}
+    return {"products": [_product_public(p) for p in rows],
+            "low_stock_threshold": settings.SHOP_LOW_STOCK_THRESHOLD}
 
 
 @router.post("/products")
@@ -477,6 +478,44 @@ async def list_orders(status: str = "", auth: AuthContext = padm,
 class ShipIn(BaseModel):
     carrier: str
     tracking_no: str
+
+
+@router.get("/orders/export.csv")
+async def export_orders_csv(auth: AuthContext = padm, db=Depends(get_db)):
+    """全平台商城订单 CSV 导出（财务对账/批量打单），UTF-8 BOM 兼容 Excel。"""
+    import csv, io
+    from fastapi import Response
+    rows = (await db.scalars(
+        select(Order).order_by(Order.created_at.desc()).limit(10000))).all()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["订单号", "状态", "币种", "小计(元)", "运费(元)", "总额(元)",
+                "下单时间", "支付时间", "商品清单", "买家邮箱",
+                "收件人", "电话", "国家", "详细地址"])
+    for o in rows:
+        items = (await db.scalars(select(OrderItem).where(
+            OrderItem.order_id == o.id))).all()
+        buyer = await db.get(User, o.user_id)
+        addr = o.address or {}
+        w.writerow([
+            o.order_no, o.status, o.currency,
+            f"{o.subtotal_cents / 100:.2f}",
+            f"{o.shipping_fee_cents / 100:.2f}",
+            f"{o.total_cents / 100:.2f}",
+            o.created_at.isoformat() if o.created_at else "",
+            o.paid_at.isoformat() if o.paid_at else "",
+            " | ".join(f"{i.product_name} x{i.qty}" for i in items),
+            buyer.email if buyer else "",
+            addr.get("name", ""), addr.get("phone", ""),
+            addr.get("country", ""),
+            ", ".join(x for x in [addr.get("line1"), addr.get("line2"),
+                                   addr.get("city"), addr.get("state"),
+                                   addr.get("zip")] if x),
+        ])
+    data = "\ufeff" + buf.getvalue()  # BOM：Excel 中文不乱码
+    return Response(content=data.encode("utf-8"), media_type="text/csv",
+                    headers={"Content-Disposition":
+                             "attachment; filename=orders_export.csv"})
 
 
 @router.post("/orders/{order_id}/ship")

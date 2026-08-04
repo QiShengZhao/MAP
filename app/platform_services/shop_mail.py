@@ -1,9 +1,10 @@
-"""商城买家邮件通知（支付成功 / 发货提醒）。
+"""商城邮件通知：买家侧（下单/支付/发货）+ 平台管理员侧（低库存/争议告警）。
 
 复用 SMTP mailer；未配置或发送失败仅记日志，不阻塞支付/发货主流程。
 """
 import logging
 
+from app.config import settings
 from app.security.mailer import send_email
 
 log = logging.getLogger(__name__)
@@ -46,6 +47,66 @@ async def notify_paid(db, order, items: list) -> None:
     except Exception:
         log.warning("notify_paid mail failed order=%s", order.order_no,
                     exc_info=True)
+
+
+def _admin_emails() -> list[str]:
+    return [e.strip() for e in (settings.PLATFORM_ADMIN_EMAILS or "").split(",")
+            if e.strip()]
+
+
+async def _send_admin(subject: str, body: str) -> None:
+    for to in _admin_emails():
+        try:
+            await send_email(to, subject, body)
+        except Exception:
+            log.warning("admin notify mail failed to=%s", to, exc_info=True)
+
+
+async def notify_placed(db, order, items: list) -> None:
+    """下单确认通知：订单号、商品清单、应付金额与支付指引。"""
+    to = await _buyer_email(db, order)
+    if not to:
+        return
+    lines = [f"{i.product_name} ×{i.qty} — "
+             f"{_money(i.unit_price_cents * i.qty, order.currency)}"
+             for i in items]
+    body = (
+        f"您好，您的订单已创建成功，请尽快完成支付。\n\n"
+        f"订单号：{order.order_no}\n"
+        f"应付金额：{_money(order.total_cents, order.currency)}"
+        f"（含运费 {_money(order.shipping_fee_cents, order.currency)}）\n\n"
+        f"商品清单：\n" + "\n".join(lines) + "\n\n"
+        f"若支付页面已关闭，可在客户端「我的订单」中点击「继续支付」。\n"
+        f"超时未支付的订单将自动取消并回补库存。\n"
+        f"— MAP 商城"
+    )
+    try:
+        await send_email(to, f"【MAP 商城】订单 {order.order_no} 已创建，等待支付", body)
+    except Exception:
+        log.warning("notify_placed mail failed order=%s", order.order_no,
+                    exc_info=True)
+
+
+async def notify_low_stock(product_name: str, stock: int, threshold: int) -> None:
+    """低库存预警：库存穿越阈值时通知平台管理员补货。"""
+    if not _admin_emails():
+        return
+    body = (f"商品「{product_name}」当前库存 {stock}，"
+            f"已低于预警阈值 {threshold}，请及时补货。\n— MAP 商城系统")
+    await _send_admin(f"【MAP 商城】低库存预警：{product_name}（剩 {stock}）", body)
+
+
+async def notify_dispute(order, dispute_id: str, reason: str) -> None:
+    """Stripe 争议告警：通知平台管理员人工介入（不改订单状态）。"""
+    if not _admin_emails():
+        return
+    body = (f"订单 {order.order_no} 收到买家支付争议（dispute）。\n\n"
+            f"争议 ID：{dispute_id}\n"
+            f"争议原因：{reason or '未知'}\n"
+            f"订单金额：{_money(order.total_cents, order.currency)}\n\n"
+            f"请登录 Stripe Dashboard 查看并提交申辩材料，"
+            f"争议期间建议暂停该订单发货。\n— MAP 商城系统")
+    await _send_admin(f"【MAP 商城】支付争议告警：订单 {order.order_no}", body)
 
 
 async def notify_shipped(db, order, shipment) -> None:

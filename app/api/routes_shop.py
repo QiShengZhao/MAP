@@ -1,7 +1,8 @@
 """跨境商城买家侧 API：商品浏览、运费试算、下单、订单与轨迹查询。
 
 平台自营单商家模式：商品与运费分区挂在平台租户（slug=platform）下，
-订单归属买家租户；买家只能看到自己的订单。MVP 仅支持单商品下单（qty>=1）。"""
+订单归属买家租户；买家只能看到自己的订单。
+支持单商品直购与购物车多商品合并下单（多行仅限 Stripe 渠道实体商品）。"""
 import logging
 import random
 import time
@@ -53,6 +54,8 @@ async def _find_zone(db, pid: str, country: str) -> ShippingZone | None:
     """按商品所属分区匹配国家；商品未绑定分区时在全部分区里找。"""
     cc = (country or "").strip().upper()
     product = await db.get(Product, pid)
+    if not product:
+        return None
     q = select(ShippingZone).where(ShippingZone.tenant_id == product.tenant_id)
     if product.zone_id:
         q = q.where(ShippingZone.id == product.zone_id)
@@ -60,6 +63,28 @@ async def _find_zone(db, pid: str, country: str) -> ShippingZone | None:
         if cc in [c.upper() for c in (z.countries or [])]:
             return z
     return None
+
+
+async def _resolve_zone_for_products(db, products: list, country: str
+                                     ) -> ShippingZone | None:
+    """多商品合并下单的分区判定：
+
+    每个商品都必须能配送到目标国家；绑定分区的商品必须同属一个分区，
+    未绑定分区的商品跟随绑定分区；全部未绑定时取首个商品的匹配分区。"""
+    zone: ShippingZone | None = None
+    bound_id: str | None = None
+    for p in products:
+        z = await _find_zone(db, p.id, country)
+        if not z:
+            return None
+        if p.zone_id:
+            if bound_id and bound_id != p.zone_id:
+                return None  # 绑定分区冲突
+            bound_id = p.zone_id
+            zone = z
+        elif zone is None:
+            zone = z
+    return zone
 
 
 # ---------- 浏览（免登录） ----------
@@ -78,19 +103,49 @@ async def list_products(db=Depends(get_db)):
 
 
 @router.get("/quote")
-async def shipping_quote(product_id: str = Query(...), country: str = Query(...),
-                         qty: int = Query(1, ge=1, le=99), db=Depends(get_db)):
-    product = await db.get(Product, product_id)
-    if not product or not product.active:
-        raise HTTPException(404, "product not found")
-    zone = await _find_zone(db, product_id, country)
+async def shipping_quote(country: str = Query(...),
+                         product_id: str | None = Query(None),
+                         qty: int = Query(1, ge=1, le=99),
+                         items: str | None = Query(None),
+                         db=Depends(get_db)):
+    """运费试算：单商品用 product_id+qty；购物车用 items="pidA:2,pidB:1"。"""
+    lines: list[tuple[str, int]] = []
+    if items:
+        for part in items.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            pid, _, q = part.partition(":")
+            try:
+                n = int(q) if q else 1
+            except ValueError:
+                raise HTTPException(422, "invalid items format")
+            if not pid or not 1 <= n <= 99:
+                raise HTTPException(422, "invalid items format")
+            lines.append((pid, n))
+    elif product_id:
+        lines = [(product_id, qty)]
+    if not lines:
+        raise HTTPException(422, "product_id or items required")
+    # 同商品合并
+    merged: dict[str, int] = {}
+    for pid, n in lines:
+        merged[pid] = min(merged.get(pid, 0) + n, 99)
+    products = []
+    for pid in merged:
+        product = await db.get(Product, pid)
+        if not product or not product.active:
+            raise HTTPException(404, f"product not found: {pid}")
+        products.append(product)
+    zone = await _resolve_zone_for_products(db, products, country)
     if not zone:
         raise HTTPException(422, "shipping not available for this region")
-    fee = _quote_fee(zone, qty)
-    return {"currency": product.currency, "shipping_fee_cents": fee,
-            "subtotal_cents": product.price_cents * qty,
-            "total_cents": product.price_cents * qty + fee,
-            "zone": zone.name}
+    total_qty = sum(merged.values())
+    fee = _quote_fee(zone, total_qty)
+    subtotal = sum(p.price_cents * merged[p.id] for p in products)
+    return {"currency": products[0].currency,
+            "shipping_fee_cents": fee, "subtotal_cents": subtotal,
+            "total_cents": subtotal + fee, "zone": zone.name}
 
 
 @router.get("/zones")
@@ -117,9 +172,16 @@ class AddressIn(BaseModel):
     zip: str = Field("", max_length=16)
 
 
-class CreateOrderIn(BaseModel):
+class OrderLineIn(BaseModel):
     product_id: str
     qty: int = Field(1, ge=1, le=99)
+
+
+class CreateOrderIn(BaseModel):
+    # 单商品直购（product_id+qty）与购物车（items）二选一
+    product_id: str | None = None
+    qty: int = Field(1, ge=1, le=99)
+    items: list[OrderLineIn] | None = None
     address: AddressIn
 
 
@@ -127,53 +189,87 @@ class CreateOrderIn(BaseModel):
 async def create_order(req: CreateOrderIn,
                        auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
     ptid = await platform_tenant_id(db)
-    product = await db.get(Product, req.product_id)
-    if not product or not product.active or product.tenant_id != ptid:
-        raise HTTPException(404, "product not found")
-    provider = getattr(product, "payment_provider", "waffo") or "waffo"
-    if provider == "waffo" and not product.waffo_product_id:
-        raise HTTPException(400, "product payment not configured")
+    # 归一化订单行：同商品合并，数量封顶 99
+    raw = ([OrderLineIn(product_id=req.product_id, qty=req.qty)]
+           if req.product_id else (req.items or []))
+    merged: dict[str, int] = {}
+    for ln in raw:
+        merged[ln.product_id] = min(merged.get(ln.product_id, 0) + ln.qty, 99)
+    if not merged:
+        raise HTTPException(422, "empty order items")
 
-    zone = await _find_zone(db, product.id, req.address.country)
+    lines: list[tuple[Product, int]] = []
+    for pid, n in merged.items():
+        product = await db.get(Product, pid)
+        if not product or not product.active or product.tenant_id != ptid:
+            raise HTTPException(404, f"product not found: {pid}")
+        provider = getattr(product, "payment_provider", "waffo") or "waffo"
+        if provider == "waffo" and not product.waffo_product_id:
+            raise HTTPException(400, "product payment not configured")
+        lines.append((product, n))
+    if len(lines) > 1 and any(
+            (getattr(p, "payment_provider", "waffo") or "waffo") != "stripe"
+            for p, _ in lines):
+        raise HTTPException(
+            400, "multi-item orders currently support physical products only")
+    if len({p.currency for p, _ in lines}) > 1:
+        raise HTTPException(400, "cannot mix products with different currencies")
+
+    zone = await _resolve_zone_for_products(
+        db, [p for p, _ in lines], req.address.country)
     if not zone:
         raise HTTPException(422, "shipping not available for this region")
 
-    # 原子扣库存（防超卖）：影响行数为 0 即库存不足
-    res = await db.execute(update(Product).where(
-        Product.id == product.id, Product.stock >= req.qty)
-        .values(stock=Product.stock - req.qty))
-    if res.rowcount == 0:
-        raise HTTPException(409, "out of stock")
+    # 逐行原子扣库存（防超卖）；任一行不足则回补已扣部分
+    threshold = settings.SHOP_LOW_STOCK_THRESHOLD
+    low_stock_hits: list[tuple[str, int]] = []
+    deducted: list[tuple[str, int]] = []
+    for product, n in lines:
+        before = product.stock
+        res = await db.execute(update(Product).where(
+            Product.id == product.id, Product.stock >= n)
+            .values(stock=Product.stock - n))
+        if res.rowcount == 0:
+            for pid2, q2 in deducted:
+                await db.execute(update(Product).where(Product.id == pid2)
+                                 .values(stock=Product.stock + q2))
+            raise HTTPException(409, f"out of stock: {product.name}")
+        deducted.append((product.id, n))
+        if before >= threshold > before - n:
+            low_stock_hits.append((product.name, before - n))
 
-    subtotal = product.price_cents * req.qty
-    fee = _quote_fee(zone, req.qty)
+    total_qty = sum(n for _, n in lines)
+    subtotal = sum(p.price_cents * n for p, n in lines)
+    fee = _quote_fee(zone, total_qty)
     total = subtotal + fee
+    currency = lines[0][0].currency
     order_no = f"SHOP-{int(time.time() * 1000)}-{random.randint(100, 999)}"
     order = Order(tenant_id=auth.tenant_id, user_id=auth.user_id,
-                  order_no=order_no, currency=product.currency,
+                  order_no=order_no, currency=currency,
                   subtotal_cents=subtotal, shipping_fee_cents=fee,
                   total_cents=total,
                   address=req.address.model_dump())
     db.add(order)
     await db.flush()
-    db.add(OrderItem(tenant_id=auth.tenant_id, order_id=order.id,
-                     product_id=product.id, product_name=product.name,
-                     unit_price_cents=product.price_cents, qty=req.qty))
+    for product, n in lines:
+        db.add(OrderItem(tenant_id=auth.tenant_id, order_id=order.id,
+                         product_id=product.id, product_name=product.name,
+                         unit_price_cents=product.price_cents, qty=n))
 
     # 收银台：实体商品走 Stripe Checkout（Waffo 税类不含实体商品），
-    # 数字商品保留 Waffo priceSnapshot 动态定价
+    # 数字商品保留 Waffo priceSnapshot 动态定价（仅单行）
     user = await db.get(User, auth.user_id)
     success_url = f"{settings.BILLING_PUBLIC_URL}/desktop/#/orders"
+    provider = getattr(lines[0][0], "payment_provider", "waffo") or "waffo"
     if provider == "stripe":
         from app.platform_services.stripe_shop import (StripeShopClient,
                                                        StripeShopError)
         try:
             client = StripeShopClient()
             session = await client.create_checkout_session(
-                order_no, product.currency,
-                items=[{"name": product.name,
-                        "unit_amount": product.price_cents,
-                        "quantity": req.qty}],
+                order_no, currency,
+                items=[{"name": p.name, "unit_amount": p.price_cents,
+                        "quantity": n} for p, n in lines],
                 shipping_fee_cents=fee,
                 allowed_countries=[c.upper() for c in (zone.countries or [])],
                 customer_email=user.email if user else None,
@@ -186,11 +282,12 @@ async def create_order(req: CreateOrderIn,
         checkout_url, expires_at = session.get("url"), None
     else:
         # Waffo 收银台：priceSnapshot 按订单实付总额动态定价（含运费）
+        product = lines[0][0]
         from app.platform_services.waffo import PancakeClient, WaffoError
         try:
             client = PancakeClient()
             session = await client.create_checkout_session(
-                product.waffo_product_id, product.currency,
+                product.waffo_product_id, currency,
                 buyer_email=user.email if user else None,
                 success_url=success_url,
                 metadata={"tenant_id": auth.tenant_id, "order_no": order_no,
@@ -206,6 +303,17 @@ async def create_order(req: CreateOrderIn,
         checkout_url = session.get("checkoutUrl")
         expires_at = session.get("expiresAt")
     await db.commit()
+
+    # 通知类（失败仅日志，不影响下单结果）
+    from app.platform_services.shop_mail import (notify_low_stock,
+                                                 notify_placed)
+    await notify_placed(db, order,
+                        [OrderItem(product_name=p.name, qty=n,
+                                   unit_price_cents=p.price_cents)
+                         for p, n in lines])
+    for name, stock in low_stock_hits:
+        await notify_low_stock(name, stock, threshold)
+
     return {"order_id": order.id, "order_no": order_no,
             "total_cents": total,
             "checkout_url": checkout_url,
@@ -275,14 +383,14 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
     if session.get("status") == "open" and session.get("url"):
         return {"order_no": order.order_no,
                 "checkout_url": session["url"], "paid": False}
-    # 会话已失效 → 重建（沿用下单时的商品行/运费/分区国家）
+    # 会话已失效 → 重建（沿用下单时的商品行/运费/分区国家，支持多行）
     items = (await db.scalars(select(OrderItem).where(
         OrderItem.order_id == order.id))).all()
-    if len(items) != 1:
+    if not items:
         raise HTTPException(409, "order items mismatch")
-    it = items[0]
-    zone = await _find_zone(db, it.product_id,
-                            (order.address or {}).get("country", ""))
+    zone = await _resolve_zone_for_products(
+        db, [p for p in [await db.get(Product, it.product_id) for it in items]
+             if p], (order.address or {}).get("country", ""))
     if not zone:
         raise HTTPException(422, "shipping zone no longer available")
     user = await db.get(User, auth.user_id)
@@ -290,7 +398,8 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
         new_session = await client.create_checkout_session(
             order.order_no, order.currency,
             items=[{"name": it.product_name,
-                    "unit_amount": it.unit_price_cents, "quantity": it.qty}],
+                    "unit_amount": it.unit_price_cents, "quantity": it.qty}
+                   for it in items],
             shipping_fee_cents=order.shipping_fee_cents,
             allowed_countries=[c.upper() for c in (zone.countries or [])],
             customer_email=user.email if user else None,
@@ -379,6 +488,50 @@ async def order_detail(order_id: str,
 
 
 # ---------- webhook 分流入口（routes_billing 调用） ----------
+async def reconcile_stripe_refund(db, payment_intent: str,
+                                   amount_refunded: int = 0,
+                                   amount_total: int = 0) -> str:
+    """Stripe 侧退款对账：按 payment_intent 反查订单并置 refunded。
+
+    未发货（paid）回补库存；部分退款同样置 refunded 并记 warning。
+    返回命中订单号，未命中返回空串。"""
+    if not payment_intent:
+        return ""
+    order = await db.scalar(select(Order).where(
+        Order.waffo_order_id == payment_intent))
+    if not order:
+        return ""
+    if order.status not in ("paid", "shipped", "delivered"):
+        return order.order_no
+    if amount_total and amount_refunded and amount_refunded < amount_total:
+        log.warning("partial refund on shop order %s (%s/%s), "
+                    "marking refunded anyway", order.order_no,
+                    amount_refunded, amount_total)
+    was_unshipped = order.status == "paid"
+    order.status = "refunded"
+    if was_unshipped:
+        await _restock_order(db, order)
+    log.warning("shop order refunded via stripe side: %s (unshipped=%s)",
+                order.order_no, was_unshipped)
+    return order.order_no
+
+
+async def notify_stripe_dispute(db, payment_intent: str, dispute_id: str,
+                                reason: str) -> bool:
+    """Stripe 争议告警：反查订单并通知平台管理员（不改订单状态）。"""
+    if not payment_intent:
+        return False
+    order = await db.scalar(select(Order).where(
+        Order.waffo_order_id == payment_intent))
+    if not order:
+        return False
+    log.error("payment dispute on shop order %s dispute=%s reason=%s",
+              order.order_no, dispute_id, reason)
+    from app.platform_services.shop_mail import notify_dispute
+    await notify_dispute(order, dispute_id, reason)
+    return True
+
+
 async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
     """SHOP- 前缀订单支付确认（Waffo / Stripe 共用）。返回 True 表示命中。
 

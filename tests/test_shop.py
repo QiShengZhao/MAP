@@ -612,3 +612,201 @@ async def test_admin_refund(client, db_session, monkeypatch):
     assert r.json()["restocked"] is False
     await db_session.refresh(product)
     assert product.stock == 3
+
+# ---------- 购物车多商品合并下单 ----------
+async def test_multi_item_order_and_quote(client, db_session, monkeypatch):
+    from app.platform_services import stripe_shop
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    # 第二个 stripe 商品（同分区，不同价格）
+    pt = await db_session.scalar(select(Tenant).where(
+        Tenant.slug == PLATFORM_TENANT_SLUG))
+    p2 = Product(tenant_id=pt.id, name="测试贴纸", price_cents=500, stock=10,
+                 zone_id=zone.id, payment_provider="stripe")
+    db_session.add(p2)
+    await db_session.commit()
+
+    # quote items 参数：2 件杯子 + 1 件贴纸，运费 = 首件 + 2 加件
+    q = (await client.get(
+        f"/v1/shop/quote?country=US&items={product.id}:2,{p2.id}:1")).json()
+    assert q["shipping_fee_cents"] == 500 + 100 * 2
+    assert q["subtotal_cents"] == 1999 * 2 + 500
+
+    # 下单（记录传给 Stripe 的 line items）
+    seen = []
+
+    def fake_init(self, api_key="", base_url="", timeout=20.0):
+        self.api_key = "sk_test_x"
+
+    async def fake_session(self, order_no, currency, items,
+                           shipping_fee_cents, **kw):
+        seen.append(items)
+        return {"id": "cs_test_m", "url": "https://checkout.stripe.test/m"}
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__", fake_init)
+    monkeypatch.setattr(stripe_shop.StripeShopClient,
+                        "create_checkout_session", fake_session)
+    _, h = await _register(client, "mbuyer@x.com", "mbuyer-t")
+    r = await client.post("/v1/shop/orders", headers=h,
+                          json={"items": [{"product_id": product.id, "qty": 2},
+                                          {"product_id": p2.id, "qty": 1}],
+                                "address": ADDR})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["total_cents"] == 1999 * 2 + 500 + 500 + 100 * 2
+    assert len(seen[0]) == 2
+    await db_session.refresh(product)
+    await db_session.refresh(p2)
+    assert product.stock == 1 and p2.stock == 9
+    # 订单两行
+    from app.domain.models import OrderItem
+    order = await db_session.scalar(select(Order).where(
+        Order.order_no == d["order_no"]))
+    items = (await db_session.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id))).all()
+    assert len(items) == 2
+
+    # waffo 商品混入多行订单 → 400
+    p3 = Product(tenant_id=pt.id, name="数字卡", price_cents=100, stock=5,
+                 zone_id=zone.id, payment_provider="waffo",
+                 waffo_product_id="PROD_d")
+    db_session.add(p3)
+    await db_session.commit()
+    r = await client.post("/v1/shop/orders", headers=h,
+                          json={"items": [{"product_id": product.id, "qty": 1},
+                                          {"product_id": p3.id, "qty": 1}],
+                                "address": ADDR})
+    assert r.status_code == 400
+
+
+async def test_multi_item_zone_conflict(client, db_session, monkeypatch):
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    pt = await db_session.scalar(select(Tenant).where(
+        Tenant.slug == PLATFORM_TENANT_SLUG))
+    z2 = ShippingZone(tenant_id=pt.id, name="欧洲", countries=["DE"],
+                      base_fee_cents=900, addl_item_fee_cents=300)
+    db_session.add(z2)
+    await db_session.flush()
+    p2 = Product(tenant_id=pt.id, name="欧洲杯", price_cents=800, stock=5,
+                 zone_id=z2.id, payment_provider="stripe")
+    db_session.add(p2)
+    await db_session.commit()
+    _patch_stripe(monkeypatch)
+    _, h = await _register(client, "zb@x.com", "zb-t")
+    # 两个商品绑定不同分区 → 422
+    r = await client.post("/v1/shop/orders", headers=h,
+                          json={"items": [{"product_id": product.id, "qty": 1},
+                                          {"product_id": p2.id, "qty": 1}],
+                                "address": {**ADDR, "country": "DE"}})
+    assert r.status_code == 422
+
+
+# ---------- 下单邮件与低库存预警 ----------
+async def test_placed_mail_and_low_stock(client, db_session, monkeypatch):
+    from app.platform_services import shop_mail
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    placed, lows = [], []
+
+    async def fake_placed(db, order, items):
+        placed.append((order.order_no, len(items)))
+
+    async def fake_low(name, stock, threshold):
+        lows.append((name, stock, threshold))
+    monkeypatch.setattr(shop_mail, "notify_placed", fake_placed)
+    monkeypatch.setattr(shop_mail, "notify_low_stock", fake_low)
+
+    _, h = await _register(client, "mail@x.com", "mail-t")
+    # stock=3 已低于阈值 5：下单不穿越阈值 → 不预警，但下单邮件照发
+    await client.post("/v1/shop/orders", headers=h,
+                      json={"product_id": product.id, "qty": 1,
+                            "address": ADDR})
+    assert placed == [(placed[0][0], 1)] and lows == []
+
+    # 新商品 stock=6，买 2 件 → 6→4 穿越阈值 5 → 预警一次
+    pt = await db_session.scalar(select(Tenant).where(
+        Tenant.slug == PLATFORM_TENANT_SLUG))
+    p2 = Product(tenant_id=pt.id, name="库存预警杯", price_cents=100,
+                 stock=6, zone_id=zone.id, payment_provider="stripe")
+    db_session.add(p2)
+    await db_session.commit()
+    await client.post("/v1/shop/orders", headers=h,
+                      json={"product_id": p2.id, "qty": 2, "address": ADDR})
+    assert lows == [("库存预警杯", 4, 5)]
+
+
+# ---------- Stripe 侧退款 / 争议对账 ----------
+async def test_webhook_charge_refunded_and_dispute(client, db_session,
+                                                   monkeypatch):
+    from app.config import settings
+    from app.platform_services import shop_mail
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    pt = await db_session.scalar(select(Tenant).where(
+        Tenant.slug == PLATFORM_TENANT_SLUG))
+    buyer = User(email="wf@x.com", display_name="wf")
+    db_session.add(buyer)
+    await db_session.flush()
+    order = Order(tenant_id=pt.id, user_id=buyer.id, order_no="SHOP-WF1",
+                  status="paid", currency="USD", subtotal_cents=1999,
+                  shipping_fee_cents=500, total_cents=2499, address=ADDR,
+                  waffo_order_id="pi_wf1")
+    db_session.add(order)
+    await db_session.flush()
+    from app.domain.models import OrderItem
+    db_session.add(OrderItem(tenant_id=pt.id, order_id=order.id,
+                             product_id=product.id, product_name=product.name,
+                             unit_price_cents=1999, qty=1))
+    await db_session.commit()
+    await db_session.refresh(product)
+    stock_before = product.stock
+
+    secret = "whsec_test_secret"
+    monkeypatch.setattr(settings, "STRIPE_SHOP_WEBHOOK_SECRET", secret)
+    disputes = []
+
+    async def fake_dispute(o, did, reason):
+        disputes.append((o.order_no, did, reason))
+    monkeypatch.setattr(shop_mail, "notify_dispute", fake_dispute)
+
+    # charge.refunded → 订单 refunded + 未发货回补库存
+    payload = json.dumps({"type": "charge.refunded",
+                          "data": {"object": {"payment_intent": "pi_wf1",
+                                              "amount": 2499,
+                                              "amount_refunded": 2499}}}).encode()
+    r = await client.post("/v1/billing/stripe-shop-webhook", content=payload,
+                          headers={"Stripe-Signature":
+                                   _stripe_sig(secret, payload)})
+    assert r.status_code == 200
+    await db_session.refresh(order)
+    await db_session.refresh(product)
+    assert order.status == "refunded"
+    assert product.stock == stock_before + 1
+
+    # charge.dispute.created → 告警通知（不改订单状态）
+    payload = json.dumps({"type": "charge.dispute.created",
+                          "data": {"object": {"id": "dp_1",
+                                              "payment_intent": "pi_wf1",
+                                              "reason": "fraudulent"}}}).encode()
+    r = await client.post("/v1/billing/stripe-shop-webhook", content=payload,
+                          headers={"Stripe-Signature":
+                                   _stripe_sig(secret, payload)})
+    assert r.status_code == 200
+    assert disputes == [("SHOP-WF1", "dp_1", "fraudulent")]
+
+
+# ---------- 订单 CSV 导出 ----------
+async def test_export_orders_csv(client, db_session, monkeypatch):
+    h = await _make_admin(client, db_session)
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, bh = await _register(client, "csv@x.com", "csv-t")
+    d = (await client.post("/v1/shop/orders", headers=bh,
+                           json={"product_id": product.id, "qty": 1,
+                                 "address": ADDR})).json()
+    r = await client.get("/v1/platform/orders/export.csv", headers=h)
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/csv")
+    text = r.content.decode("utf-8-sig")  # BOM 剥离后应为纯中文表头
+    assert "订单号" in text.splitlines()[0]
+    assert d["order_no"] in text
+    # 普通用户拒绝
+    assert (await client.get("/v1/platform/orders/export.csv",
+                             headers=bh)).status_code == 403

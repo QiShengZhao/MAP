@@ -21,6 +21,39 @@ const Shop = (() => {
   };
   const badge = s => el('span', {class: `badge ${s}`}, STATUS_ZH[s] || s);
 
+  /* ---------- 购物车（localStorage 持久化） ---------- */
+  const CART_KEY = 'shop_cart';
+  const loadCart = () => {
+    try { return JSON.parse(localStorage.getItem(CART_KEY)) || []; }
+    catch (_) { return []; }
+  };
+  const saveCart = c => localStorage.setItem(CART_KEY, JSON.stringify(c));
+  const cartCount = () => loadCart().reduce((s, i) => s + i.qty, 0);
+
+  function addToCart(p) {
+    const cart = loadCart();
+    const hit = cart.find(i => i.product_id === p.id);
+    if (hit) {
+      if (hit.qty >= Math.min(99, p.stock || 99)) {
+        toast('该商品已达可购上限', 'error'); return;
+      }
+      hit.qty += 1;
+    } else {
+      if (!p.in_stock) { toast('商品缺货', 'error'); return; }
+      cart.push({product_id: p.id, name: p.name,
+        price_cents: p.price_cents, currency: p.currency,
+        qty: 1, max: Math.min(99, p.stock || 99)});
+    }
+    saveCart(cart);
+    toast(`已加入购物车：${p.name}`, 'success');
+    updateCartBtn();
+  }
+
+  function updateCartBtn() {
+    const b = $('shopCartBtn');
+    if (b) b.textContent = `🛒 购物车（${cartCount()}）`;
+  }
+
   function show(view) {
     (view === 'orders' ? renderOrders : renderCatalog)();
   }
@@ -34,6 +67,8 @@ const Shop = (() => {
       el('h3', {}, '🛍️ 跨境商城'),
       el('span', {class: 'dim'}, '平台自营 · 全球配送 · 轨迹可查'),
       el('span', {class: 'spacer'}),
+      el('button', {class: 'mini ghost', id: 'shopCartBtn',
+        onclick: cartDlg}, `🛒 购物车（${cartCount()}）`),
       el('a', {class: 'mini ghost', href: '#/orders',
         style: 'text-decoration:none'}, '我的订单'),
       el('button', {class: 'mini ghost', onclick: renderCatalog}, '↻ 刷新')));
@@ -58,33 +93,22 @@ const Shop = (() => {
             el('b', {style: 'font-size:18px'}, money(p.price_cents, p.currency)),
             el('span', {class: 'spacer'}),
             p.in_stock
-              ? el('button', {class: 'mini', onclick: () => checkout(p)}, '购买')
+              ? el('span', {style: 'display:flex;gap:6px'},
+                  el('button', {class: 'mini', onclick: () => checkout(p)}, '购买'),
+                  el('button', {class: 'mini ghost',
+                    onclick: () => addToCart(p)}, '加入购物车'))
               : el('span', {class: 'badge failed'}, '缺货'))));
       }
     } catch (e) { grid.innerHTML = ''; toast(e.message, 'error'); }
   }
 
-  /* ---------- 结算弹窗：数量 + 地址 + 运费试算 ---------- */
-  function checkout(p) {
-    const qty = el('input', {type: 'number', min: '1', max: '99', value: '1',
-      style: 'width:90px'});
-    const inp = {};
+  /* ---------- 收货地址表单（单商品结算 / 购物车结算共用） ---------- */
+  function addrForm(inp, onCountry) {
     const mk = (key, label, ph = '', required = true) => {
       inp[key] = el('input', {type: 'text', placeholder: ph});
       return field(label + (required ? '' : '（选填）'), inp[key]);
     };
-    const quoteBox = el('p', {class: 'dim'}, '填写国家后自动试算运费');
-
-    async function quote() {
-      const cc = (inp.country.value || '').trim();
-      if (cc.length !== 2) { quoteBox.textContent = '选择收货国家后自动试算运费'; return; }
-      try {
-        const q = await api(`/shop/quote?product_id=${p.id}&country=${encodeURIComponent(cc)}&qty=${qty.value || 1}`);
-        quoteBox.textContent = `运费 ${money(q.shipping_fee_cents, q.currency)}（${q.zone}）· ` +
-          `小计 ${money(q.subtotal_cents, q.currency)} · 合计 ${money(q.total_cents, q.currency)}`;
-      } catch (e) { quoteBox.textContent = '该地区暂不支持配送：' + e.message; }
-    }
-    inp.country = el('select', {onchange: quote},
+    inp.country = el('select', {onchange: onCountry},
       el('option', {value: ''}, '选择收货国家'));
     // 免登录拉取配送分区国家清单填充下拉
     api('/shop/zones').then(d => {
@@ -98,10 +122,7 @@ const Shop = (() => {
         }
       }
     }).catch(() => {});
-    qty.addEventListener('change', quote);
-
-    openModal(`结算 — ${p.name}`, el('div', {class: 'form'},
-      field('数量', qty),
+    return [
       field('收货国家 *', inp.country),
       mk('name', '收件人 *'),
       mk('phone', '联系电话 *'),
@@ -110,16 +131,41 @@ const Shop = (() => {
       mk('line1', '地址行 1 *', '街道门牌'),
       mk('line2', '地址行 2'),
       mk('zip', '邮编'),
+    ];
+  }
+  const addrValue = inp => ({
+    name: inp.name.value.trim(), phone: inp.phone.value.trim(),
+    country: (inp.country.value || '').trim().toUpperCase(),
+    state: inp.state.value.trim(), city: inp.city.value.trim(),
+    line1: inp.line1.value.trim(), line2: inp.line2.value.trim(),
+    zip: inp.zip.value.trim(),
+  });
+
+  /* ---------- 结算弹窗：数量 + 地址 + 运费试算 ---------- */
+  function checkout(p) {
+    const qty = el('input', {type: 'number', min: '1', max: '99', value: '1',
+      style: 'width:90px'});
+    const inp = {};
+    const quoteBox = el('p', {class: 'dim'}, '填写国家后自动试算运费');
+
+    async function quote() {
+      const cc = (inp.country.value || '').trim();
+      if (cc.length !== 2) { quoteBox.textContent = '选择收货国家后自动试算运费'; return; }
+      try {
+        const q = await api(`/shop/quote?product_id=${p.id}&country=${encodeURIComponent(cc)}&qty=${qty.value || 1}`);
+        quoteBox.textContent = `运费 ${money(q.shipping_fee_cents, q.currency)}（${q.zone}）· ` +
+          `小计 ${money(q.subtotal_cents, q.currency)} · 合计 ${money(q.total_cents, q.currency)}`;
+      } catch (e) { quoteBox.textContent = '该地区暂不支持配送：' + e.message; }
+    }
+    qty.addEventListener('change', quote);
+
+    openModal(`结算 — ${p.name}`, el('div', {class: 'form'},
+      field('数量', qty),
+      ...addrForm(inp, quote),
       quoteBox), [
       el('button', {class: 'ghost', onclick: closeModal}, '取消'),
       el('button', {onclick: async () => {
-        const address = {
-          name: inp.name.value.trim(), phone: inp.phone.value.trim(),
-          country: (inp.country.value || '').trim().toUpperCase(),
-          state: inp.state.value.trim(), city: inp.city.value.trim(),
-          line1: inp.line1.value.trim(), line2: inp.line2.value.trim(),
-          zip: inp.zip.value.trim(),
-        };
+        const address = addrValue(inp);
         if (!address.name || !address.phone || !address.country
             || !address.city || !address.line1) {
           toast('请完整填写带 * 的收货信息', 'error');
@@ -129,6 +175,99 @@ const Shop = (() => {
           const d = await api('/shop/orders', {method: 'POST',
             body: JSON.stringify({product_id: p.id,
               qty: Math.max(1, parseInt(qty.value || '1', 10)), address})});
+          closeModal();
+          toast(`订单 ${d.order_no} 已创建，应付 ${money(d.total_cents)}`, 'success');
+          window.open(d.checkout_url, '_blank', 'noopener');
+          location.hash = '#/orders';
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '提交订单并支付'),
+    ]);
+  }
+
+  /* ---------- 购物车弹窗 ---------- */
+  function cartDlg() {
+    const cart = loadCart();
+    if (!cart.length) { toast('购物车是空的，先去商城挑选商品吧', 'error'); return; }
+    const subtotal = cart.reduce((s, i) => s + i.price_cents * i.qty, 0);
+    const rows = cart.map(i =>
+      el('div', {style: 'display:flex;align-items:center;gap:8px;padding:6px 0;' +
+        'border-bottom:1px solid rgba(255,255,255,.06)'},
+        el('span', {style: 'flex:1'}, i.name),
+        el('span', {class: 'dim'}, money(i.price_cents, i.currency)),
+        el('button', {class: 'mini ghost',
+          onclick: () => chQty(i.product_id, -1)}, '−'),
+        el('span', {style: 'min-width:24px;text-align:center'}, String(i.qty)),
+        el('button', {class: 'mini ghost',
+          onclick: () => chQty(i.product_id, 1)}, '+'),
+        el('button', {class: 'mini danger',
+          onclick: () => rmItem(i.product_id)}, '删除')));
+    openModal(`🛒 购物车（${cartCount()} 件）`, el('div', {},
+      ...rows,
+      el('p', {style: 'margin-top:10px;text-align:right'},
+        '商品小计：', el('b', {}, money(subtotal))),
+      el('p', {class: 'dim'}, '运费在结算时按收货国家试算；多件合并只收一份首件运费')),
+      [
+        el('button', {class: 'ghost', onclick: closeModal}, '继续购物'),
+        el('button', {onclick: checkoutCart}, '去结算'),
+      ]);
+  }
+
+  function chQty(pid, d) {
+    const cart = loadCart();
+    const hit = cart.find(i => i.product_id === pid);
+    if (!hit) return;
+    hit.qty = Math.min(hit.max || 99, Math.max(1, hit.qty + d));
+    saveCart(cart);
+    closeModal(); cartDlg(); updateCartBtn();
+  }
+
+  function rmItem(pid) {
+    saveCart(loadCart().filter(i => i.product_id !== pid));
+    closeModal();
+    if (cartCount()) cartDlg();
+    updateCartBtn();
+  }
+
+  /* ---------- 购物车合并结算 ---------- */
+  function checkoutCart() {
+    const cart = loadCart();
+    if (!cart.length) { toast('购物车是空的', 'error'); return; }
+    closeModal();
+    const inp = {};
+    const quoteBox = el('p', {class: 'dim'}, '选择国家后自动试算运费');
+    const itemsParam = () =>
+      cart.map(i => `${i.product_id}:${i.qty}`).join(',');
+
+    async function quote() {
+      const cc = (inp.country.value || '').trim();
+      if (cc.length !== 2) { quoteBox.textContent = '选择收货国家后自动试算运费'; return; }
+      try {
+        const q = await api(`/shop/quote?country=${encodeURIComponent(cc)}` +
+          `&items=${encodeURIComponent(itemsParam())}`);
+        quoteBox.textContent = `运费 ${money(q.shipping_fee_cents, q.currency)}（${q.zone}）· ` +
+          `小计 ${money(q.subtotal_cents, q.currency)} · 合计 ${money(q.total_cents, q.currency)}`;
+      } catch (e) { quoteBox.textContent = '该地区暂不支持配送（或商品分区冲突）：' + e.message; }
+    }
+
+    openModal('购物车结算', el('div', {class: 'form'},
+      el('p', {class: 'dim'},
+        cart.map(i => `${i.name} ×${i.qty}`).join('、')),
+      ...addrForm(inp, quote),
+      quoteBox), [
+      el('button', {class: 'ghost', onclick: closeModal}, '取消'),
+      el('button', {onclick: async () => {
+        const address = addrValue(inp);
+        if (!address.name || !address.phone || !address.country
+            || !address.city || !address.line1) {
+          toast('请完整填写带 * 的收货信息', 'error');
+          return;
+        }
+        try {
+          const d = await api('/shop/orders', {method: 'POST',
+            body: JSON.stringify({
+              items: cart.map(i => ({product_id: i.product_id, qty: i.qty})),
+              address})});
+          saveCart([]); updateCartBtn();
           closeModal();
           toast(`订单 ${d.order_no} 已创建，应付 ${money(d.total_cents)}`, 'success');
           window.open(d.checkout_url, '_blank', 'noopener');

@@ -389,6 +389,7 @@ const Platform = (() => {
       const [pd, zd] = await Promise.all([
         api('/platform/products'), api('/platform/shipping-zones')]);
       zonesCache = zd.zones || [];
+      const lowThr = pd.low_stock_threshold ?? 5;
       const zname = id => zonesCache.find(z => z.id === id)?.name || '—';
       holder.innerHTML = '';
       holder.appendChild(dataTable({
@@ -398,7 +399,11 @@ const Platform = (() => {
             el('b', {}, p.name),
             !p.active ? el('span', {class: 'badge failed'}, ' 已下架') : null)},
           {key: 'price_cents', label: '价格', render: p => money(p.price_cents, p.currency)},
-          {key: 'stock', label: '库存'},
+          {key: 'stock', label: '库存', render: p =>
+            p.stock <= lowThr
+              ? el('span', {}, String(p.stock), ' ',
+                  el('span', {class: 'badge failed'}, '低库存'))
+              : String(p.stock)},
           {key: 'zone_id', label: '运费分区', render: p => zname(p.zone_id)},
           {key: 'payment_provider', label: '收款渠道', render: p =>
             (p.payment_provider || 'waffo') === 'stripe'
@@ -557,14 +562,31 @@ const Platform = (() => {
   /* ---------- 跨境商城：订单与发货 ---------- */
   let shopStatus = '';
 
+  async function exportOrdersCsv() {
+    try {
+      const r = await fetch(API_BASE + '/v1/platform/orders/export.csv',
+        {headers: {'Authorization': 'Bearer ' + S.token}});
+      if (!r.ok) throw new Error('导出失败：' + r.status);
+      const blob = await r.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'orders_export.csv';
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast('订单已导出', 'success');
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
   async function renderShopOrders() {
     const c = $('shopOrdersContent');
     c.innerHTML = '';
     const sSel = el('select', {onchange: () => { shopStatus = sSel.value; refresh(); }},
-      ...['', 'pending_payment', 'paid', 'shipped', 'delivered', 'cancelled']
+      ...['', 'pending_payment', 'paid', 'shipped', 'delivered',
+          'cancelled', 'refunded']
         .map(s => el('option', {value: s, selected: s === shopStatus}, s || '全部状态')));
     c.appendChild(el('div', {class: 'toolbar'},
       el('h3', {}, '📦 商城订单'), sSel,
+      el('button', {class: 'mini ghost', onclick: exportOrdersCsv}, '⬇ 导出 CSV'),
       el('button', {class: 'mini ghost', onclick: refresh}, '↻ 刷新')));
     const holder = el('div', {});
     c.appendChild(holder);
