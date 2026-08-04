@@ -23,7 +23,7 @@ from app.security.hardening import rate_limit
 from app.security.jwt_keys import issue_access, issue_refresh, revoke, verify
 from app.security.mailer import MailNotConfigured, send_email
 from app.security.passwords import hash_password, verify_password
-from app.security.sms import SmsNotConfigured, send_sms
+from app.security.sms import SmsNotConfigured, active_provider, send_sms
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 log = logging.getLogger("api.auth")
@@ -181,7 +181,7 @@ async def email_code(body: EmailCodeIn):
     resp = {"sent": True, "expires_in": ttl}
     # 仅非生产且对应通道未配置时回显（本地调试用）
     dev_echo = settings.ENV in ("dev", "test") and (
-        (_is_phone(target) and not settings.TWILIO_ACCOUNT_SID)
+        (_is_phone(target) and not active_provider())
         or (not _is_phone(target) and not settings.SMTP_HOST))
     if dev_echo:
         r = await get_redis()
