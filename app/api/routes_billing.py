@@ -1,4 +1,5 @@
 import base64
+import json
 import logging
 import time
 from collections import OrderedDict
@@ -332,3 +333,42 @@ async def stripe_webhook(request: Request):
                         db, acc.tenant_id, "free")
                     await db.commit()
     return {"received": True}
+
+
+@router.post("/stripe-shop-webhook", include_in_schema=False)
+async def stripe_shop_webhook(request: Request):
+    """商城 Stripe Checkout 回调：checkout.session.completed 确认实体订单。
+
+    与订阅账单的 /webhook 分离：独立验签密钥（STRIPE_SHOP_WEBHOOK_SECRET），
+    订单号从 session.metadata.order_no 取（SHOP- 前缀）。"""
+    from app.platform_services.stripe_shop import verify_webhook_signature
+    payload = await request.body()
+    if not verify_webhook_signature(
+            payload, request.headers.get("stripe-signature", "")):
+        return Response("Invalid signature", status_code=400)
+    try:
+        event = json.loads(payload) if payload else {}
+    except Exception:
+        return Response("OK", status_code=200)  # 报文损坏不重试
+    if event.get("type") != "checkout.session.completed":
+        return Response("OK", status_code=200)
+    obj = event.get("data", {}).get("object", {})
+    if obj.get("mode") != "payment":  # 只处理一次性付款（防混入订阅事件）
+        return Response("OK", status_code=200)
+    order_no = (obj.get("metadata") or {}).get("order_no", "")
+    pay_id = obj.get("payment_intent") or obj.get("id") or ""
+    log.info("stripe shop webhook: order=%s payment=%s amount=%s",
+             order_no, pay_id, obj.get("amount_total"))
+    if not order_no.startswith("SHOP-"):
+        return Response("OK", status_code=200)
+    try:
+        async with db_mod.session_factory() as db:
+            from app.api.routes_shop import confirm_shop_order
+            found = await confirm_shop_order(db, order_no, pay_id)
+            if not found:
+                log.warning("stripe shop order not found: %s", order_no)
+            await db.commit()
+    except Exception:
+        log.exception("stripe shop webhook handling failed")
+        return Response("Processing failed", status_code=500)
+    return Response("OK", status_code=200)

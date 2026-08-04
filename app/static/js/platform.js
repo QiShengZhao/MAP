@@ -400,9 +400,11 @@ const Platform = (() => {
           {key: 'price_cents', label: '价格', render: p => money(p.price_cents, p.currency)},
           {key: 'stock', label: '库存'},
           {key: 'zone_id', label: '运费分区', render: p => zname(p.zone_id)},
-          {key: 'waffo_product_id', label: 'Waffo 商品', render: p =>
-            p.waffo_product_id ? el('code', {}, p.waffo_product_id)
-              : el('span', {class: 'badge failed'}, '未配置')},
+          {key: 'payment_provider', label: '收款渠道', render: p =>
+            (p.payment_provider || 'waffo') === 'stripe'
+              ? el('span', {class: 'badge success'}, 'Stripe')
+              : (p.waffo_product_id ? el('span', {class: 'badge'}, 'Waffo')
+                 : el('span', {class: 'badge failed'}, '未配置'))},
           {key: 'created_at', label: '创建', render: p => fmtTime(p.created_at)},
           {key: '_act', label: '操作', sortable: false, render: p => el('span', {class: 'toolbar'},
             el('button', {class: 'mini ghost', onclick: () => productDlg(p)}, '编辑'),
@@ -433,6 +435,12 @@ const Platform = (() => {
       el('option', {value: ''}, '不限分区（按国家匹配全部分区）'),
       ...zonesCache.map(z => el('option', {value: z.id,
         selected: v.zone_id === z.id}, z.name)));
+    const prov = v.payment_provider || 'waffo';
+    const providerSel = el('select', {},
+      el('option', {value: 'stripe', selected: prov === 'stripe'},
+        'Stripe（实体商品，推荐）'),
+      el('option', {value: 'waffo', selected: prov === 'waffo'},
+        'Waffo（仅数字商品）'));
     const activeCb = el('input', {type: 'checkbox', checked: v.active !== false});
     openModal(p ? `编辑商品 — ${p.name}` : '新增商品', el('div', {class: 'form'},
       mk('name', '名称 *', v.name),
@@ -444,8 +452,10 @@ const Platform = (() => {
       mk('stock', '库存 *', v.stock ?? 0, 'number'),
       mk('weight_g', '重量（克）', v.weight_g ?? 0, 'number'),
       field('运费分区', zoneSel),
+      field('收款渠道', providerSel,
+        '实体商品走 Stripe；Waffo 税类白名单不含实体商品'),
       mk('waffo_product_id', 'Waffo 商品 ID', v.waffo_product_id || '', 'text',
-        '在 Waffo Dashboard 创建一次性商品后填入 PROD_xxx'),
+        '仅 Waffo 渠道需要：在 Waffo Dashboard 创建一次性商品后填入 PROD_xxx'),
       field('上架销售', activeCb)), [
       el('button', {class: 'ghost', onclick: closeModal}, '取消'),
       el('button', {onclick: async () => {
@@ -458,6 +468,7 @@ const Platform = (() => {
           stock: parseInt(inp.stock.value || '0', 10),
           weight_g: parseInt(inp.weight_g.value || '0', 10),
           zone_id: zoneSel.value || null,
+          payment_provider: providerSel.value,
           waffo_product_id: inp.waffo_product_id.value.trim(),
           active: activeCb.checked,
         };

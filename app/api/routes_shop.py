@@ -118,7 +118,8 @@ async def create_order(req: CreateOrderIn,
     product = await db.get(Product, req.product_id)
     if not product or not product.active or product.tenant_id != ptid:
         raise HTTPException(404, "product not found")
-    if not product.waffo_product_id:
+    provider = getattr(product, "payment_provider", "waffo") or "waffo"
+    if provider == "waffo" and not product.waffo_product_id:
         raise HTTPException(400, "product payment not configured")
 
     zone = await _find_zone(db, product.id, req.address.country)
@@ -147,30 +148,56 @@ async def create_order(req: CreateOrderIn,
                      product_id=product.id, product_name=product.name,
                      unit_price_cents=product.price_cents, qty=req.qty))
 
-    # Waffo 收银台：priceSnapshot 按订单实付总额动态定价（含运费）
-    from app.platform_services.waffo import PancakeClient, WaffoError
+    # 收银台：实体商品走 Stripe Checkout（Waffo 税类不含实体商品），
+    # 数字商品保留 Waffo priceSnapshot 动态定价
     user = await db.get(User, auth.user_id)
-    client = PancakeClient()
-    try:
-        session = await client.create_checkout_session(
-            product.waffo_product_id, product.currency,
-            buyer_email=user.email if user else None,
-            success_url=f"{settings.BILLING_PUBLIC_URL}/site/#/orders",
-            metadata={"tenant_id": auth.tenant_id, "order_no": order_no,
-                      "kind": "shop"},
-            external_order_id=order_no,
-            expires_in_seconds=1800,
-            price_snapshot={"amount": f"{total / 100:.2f}",
-                            "taxCategory": "retail"})
-    except WaffoError as e:
-        await db.rollback()
-        raise HTTPException(502, f"checkout unavailable: {e}")
-    order.waffo_session_id = session.get("sessionId", "")
+    success_url = f"{settings.BILLING_PUBLIC_URL}/desktop/#/orders"
+    if provider == "stripe":
+        from app.platform_services.stripe_shop import (StripeShopClient,
+                                                       StripeShopError)
+        try:
+            client = StripeShopClient()
+            session = await client.create_checkout_session(
+                order_no, product.currency,
+                items=[{"name": product.name,
+                        "unit_amount": product.price_cents,
+                        "quantity": req.qty}],
+                shipping_fee_cents=fee,
+                allowed_countries=[c.upper() for c in (zone.countries or [])],
+                customer_email=user.email if user else None,
+                success_url=success_url,
+                metadata={"tenant_id": auth.tenant_id, "kind": "shop"})
+        except StripeShopError as e:
+            await db.rollback()
+            raise HTTPException(502, f"checkout unavailable: {e}")
+        order.stripe_session_id = session.get("id", "")
+        checkout_url, expires_at = session.get("url"), None
+    else:
+        # Waffo 收银台：priceSnapshot 按订单实付总额动态定价（含运费）
+        from app.platform_services.waffo import PancakeClient, WaffoError
+        try:
+            client = PancakeClient()
+            session = await client.create_checkout_session(
+                product.waffo_product_id, product.currency,
+                buyer_email=user.email if user else None,
+                success_url=success_url,
+                metadata={"tenant_id": auth.tenant_id, "order_no": order_no,
+                          "kind": "shop"},
+                external_order_id=order_no,
+                expires_in_seconds=1800,
+                price_snapshot={"amount": f"{total / 100:.2f}",
+                                "taxCategory": "digital_goods"})
+        except WaffoError as e:
+            await db.rollback()
+            raise HTTPException(502, f"checkout unavailable: {e}")
+        order.waffo_session_id = session.get("sessionId", "")
+        checkout_url = session.get("checkoutUrl")
+        expires_at = session.get("expiresAt")
     await db.commit()
     return {"order_id": order.id, "order_no": order_no,
             "total_cents": total,
-            "checkout_url": session.get("checkoutUrl"),
-            "expires_at": session.get("expiresAt")}
+            "checkout_url": checkout_url,
+            "expires_at": expires_at}
 
 
 # ---------- 我的订单 ----------
@@ -233,14 +260,14 @@ async def order_detail(order_id: str,
 
 
 # ---------- webhook 分流入口（routes_billing 调用） ----------
-async def confirm_shop_order(db, order_no: str, waffo_order_id: str) -> bool:
-    """SHOP- 前缀订单支付确认。返回 True 表示命中商城订单。"""
+async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
+    """SHOP- 前缀订单支付确认（Waffo / Stripe 共用）。返回 True 表示命中。"""
     order = await db.scalar(select(Order).where(Order.order_no == order_no))
     if not order:
         return False
     if order.status == "pending_payment":
         order.status = "paid"
         order.paid_at = datetime.utcnow()
-        order.waffo_order_id = waffo_order_id
+        order.waffo_order_id = pay_order_id  # 通用支付单号字段
         log.info("shop order paid: %s", order_no)
     return True

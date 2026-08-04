@@ -148,6 +148,10 @@ class Settings(BaseSettings):
     TRACK17_API_KEY: str = ""
     TRACK17_API_BASE: str = "https://api.17track.net/track/v2.2"
     TRACK17_POLL_MINUTES: int = 30
+
+    # 跨境商城 Stripe 收款（Waffo 税类白名单不含实体商品，实体商品走 Stripe）
+    STRIPE_SHOP_KEY: str = ""                 # sk_test_ / sk_live_
+    STRIPE_SHOP_WEBHOOK_SECRET: str = ""      # whsec_（商城专用 webhook 端点）
     STRIPE_PRICE_BASE_MONTH: str = ""
     STRIPE_PRICE_BASE_YEAR: str = ""
     STRIPE_PRICE_SEAT_MONTH: str = ""

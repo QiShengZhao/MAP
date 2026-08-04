@@ -46,7 +46,7 @@ async def _ensure_platform_tenant(db_session):
     return pt
 
 
-async def _setup_shop(db_session):
+async def _setup_shop(db_session, payment_provider="waffo"):
     """建平台租户 + 运费分区 + 商品，返回 (zone, product)。"""
     pt = await _ensure_platform_tenant(db_session)
     zone = ShippingZone(tenant_id=pt.id, name="北美", countries=["US", "CA"],
@@ -54,7 +54,8 @@ async def _setup_shop(db_session):
     db_session.add(zone)
     await db_session.flush()
     product = Product(tenant_id=pt.id, name="测试杯子", price_cents=1999,
-                      stock=3, zone_id=zone.id, waffo_product_id="PROD_test")
+                      stock=3, zone_id=zone.id, waffo_product_id="PROD_test",
+                      payment_provider=payment_provider)
     db_session.add(product)
     await db_session.commit()
     return zone, product
@@ -80,6 +81,23 @@ def _patch_checkout(monkeypatch):
                 "sessionId": "sess-1", "expiresAt": "2026-08-05T00:00:00Z"}
     monkeypatch.setattr(waffo.PancakeClient, "__init__", fake_init)
     monkeypatch.setattr(waffo.PancakeClient, "create_checkout_session", fake)
+
+
+def _patch_stripe(monkeypatch):
+    """拦截 Stripe Checkout：返回伪会话，避免真实外呼。"""
+    from app.platform_services import stripe_shop
+
+    def fake_init(self, api_key="", base_url="", timeout=20.0):
+        self.api_key = api_key or "sk_test_x"
+        self.base_url = base_url or "https://api.stripe.com"
+        self.timeout = timeout
+
+    async def fake(self, order_no, currency, items, shipping_fee_cents,
+                   **kw):
+        return {"id": "cs_test_1", "url": "https://checkout.stripe.test/c"}
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__", fake_init)
+    monkeypatch.setattr(stripe_shop.StripeShopClient,
+                        "create_checkout_session", fake)
 
 
 # ---------- 权限 ----------
@@ -152,6 +170,72 @@ async def test_order_flow_and_stock(client, db_session, monkeypatch):
     _, h2 = await _register(client, "other@x.com", "other-t")
     assert (await client.get(
         f"/v1/shop/orders/{orders[0]['id']}", headers=h2)).status_code == 404
+
+
+# ---------- Stripe 渠道（实体商品） ----------
+async def test_stripe_order_flow(client, db_session, monkeypatch):
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, h = await _register(client, "sbuyer@x.com", "sbuyer-t")
+    r = await client.post("/v1/shop/orders", headers=h,
+                          json={"product_id": product.id, "qty": 1,
+                                "address": ADDR})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["checkout_url"] == "https://checkout.stripe.test/c"
+    assert d["total_cents"] == 1999 + 500
+    order = await db_session.scalar(select(Order).where(
+        Order.order_no == d["order_no"]))
+    assert order.stripe_session_id == "cs_test_1"
+
+
+def _stripe_sig(secret: str, payload: bytes) -> str:
+    import hashlib
+    import hmac
+    t = str(int(time.time()))
+    v1 = hmac.new(secret.encode(), f"{t}.".encode() + payload,
+                  hashlib.sha256).hexdigest()
+    return f"t={t},v1={v1}"
+
+
+async def test_stripe_webhook_confirms_order(client, db_session, monkeypatch):
+    from app.config import settings
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, h = await _register(client, "spay@x.com", "spay-t")
+    d = (await client.post("/v1/shop/orders", headers=h,
+                           json={"product_id": product.id, "qty": 1,
+                                 "address": ADDR})).json()
+    order_no = d["order_no"]
+
+    secret = "whsec_test_secret"
+    monkeypatch.setattr(settings, "STRIPE_SHOP_WEBHOOK_SECRET", secret)
+    payload = json.dumps({"type": "checkout.session.completed",
+                          "data": {"object": {
+                              "mode": "payment", "id": "cs_test_1",
+                              "payment_intent": "pi_1",
+                              "amount_total": d["total_cents"],
+                              "metadata": {"order_no": order_no}}}}).encode()
+    # 验签失败拒绝
+    r = await client.post("/v1/billing/stripe-shop-webhook", content=payload,
+                          headers={"Stripe-Signature": "t=1,v1=bad"})
+    assert r.status_code == 400
+    # 合法签名确认订单
+    r = await client.post("/v1/billing/stripe-shop-webhook", content=payload,
+                          headers={"Stripe-Signature":
+                                   _stripe_sig(secret, payload)})
+    assert r.status_code == 200
+    order = await db_session.scalar(select(Order).where(
+        Order.order_no == order_no))
+    await db_session.refresh(order)
+    assert order.status == "paid" and order.waffo_order_id == "pi_1"
+    # 幂等重放
+    r = await client.post("/v1/billing/stripe-shop-webhook", content=payload,
+                          headers={"Stripe-Signature":
+                                   _stripe_sig(secret, payload)})
+    assert r.status_code == 200
+    await db_session.refresh(order)
+    assert order.status == "paid"
 
 
 # ---------- webhook SHOP- 分流 ----------

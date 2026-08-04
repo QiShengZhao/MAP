@@ -1,0 +1,108 @@
+"""Stripe Checkout 客户端（跨境商城实体商品收款通道）。
+
+Waffo Pancake 税类白名单不含实体商品（仅 digital_goods/saas 等），
+商城实体商品改走 Stripe Checkout：按订单实付总额动态建 Checkout Session
+（mode=payment，line_items 动态定价），webhook checkout.session.completed
+确认订单。官方 stripe SDK 为同步实现，这里用 httpx 异步直调 REST API。
+"""
+import hashlib
+import hmac
+import logging
+import time
+
+import httpx
+
+from app.config import settings
+
+log = logging.getLogger(__name__)
+
+DEFAULT_BASE_URL = "https://api.stripe.com"
+
+
+class StripeShopError(RuntimeError):
+    """Stripe API 返回错误或未配置。"""
+
+
+class StripeShopClient:
+    def __init__(self, api_key: str = "", base_url: str = "",
+                 timeout: float = 20.0):
+        self.api_key = api_key or settings.STRIPE_SHOP_KEY
+        self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
+        self.timeout = timeout
+        if not self.api_key:
+            raise StripeShopError("STRIPE_SHOP_KEY not configured")
+
+    async def create_checkout_session(
+            self, order_no: str, currency: str, items: list[dict],
+            shipping_fee_cents: int, shipping_name: str = "国际运费",
+            allowed_countries: list[str] | None = None,
+            customer_email: str | None = None,
+            success_url: str = "", cancel_url: str = "",
+            metadata: dict | None = None) -> dict:
+        """创建一次性付款 Checkout Session。
+
+        items: [{"name": 商品名, "unit_amount": 分, "quantity": n}]
+        """
+        data: dict = {
+            "mode": "payment",
+            "success_url": success_url,
+            "cancel_url": cancel_url or success_url,
+            "payment_intent_data[metadata][order_no]": order_no,
+            "metadata[order_no]": order_no,
+        }
+        for idx, cc in enumerate((allowed_countries or [])[:20]):
+            data[f"shipping_address_collection[allowed_countries][{idx}]"] = cc
+        for key, val in (metadata or {}).items():
+            data[f"metadata[{key}]"] = val
+        if customer_email:
+            data["customer_email"] = customer_email
+        i = 0
+        for it in items:
+            p = f"line_items[{i}]"
+            data[f"{p}[quantity]"] = str(it["quantity"])
+            data[f"{p}[price_data][currency]"] = currency.lower()
+            data[f"{p}[price_data][unit_amount]"] = str(it["unit_amount"])
+            data[f"{p}[price_data][product_data][name]"] = it["name"]
+            i += 1
+        if shipping_fee_cents > 0:
+            p = f"line_items[{i}]"
+            data[f"{p}[quantity]"] = "1"
+            data[f"{p}[price_data][currency]"] = currency.lower()
+            data[f"{p}[price_data][unit_amount]"] = str(shipping_fee_cents)
+            data[f"{p}[price_data][product_data][name]"] = shipping_name
+        async with httpx.AsyncClient(timeout=self.timeout) as http:
+            resp = await http.post(
+                f"{self.base_url}/v1/checkout/sessions", data=data,
+                auth=(self.api_key, ""))
+        try:
+            body = resp.json()
+        except Exception:
+            body = {}
+        if resp.status_code >= 300 or "error" in body:
+            msg = (body.get("error") or {}).get("message", resp.text[:200])
+            raise StripeShopError(f"stripe api error {resp.status_code}: {msg}")
+        return body
+
+
+def verify_webhook_signature(payload: bytes, sig_header: str,
+                             secret: str = "", tolerance: int = 300) -> bool:
+    """Stripe-Signature 头验签（t=...,v1=...），HMAC-SHA256 + 防重放窗口。"""
+    secret = secret or settings.STRIPE_SHOP_WEBHOOK_SECRET
+    if not secret or not sig_header:
+        return False
+    parts = dict(p.split("=", 1) for p in sig_header.split(",")
+                 if "=" in p)
+    t, v1 = parts.get("t", "").strip(), parts.get("v1", "").strip()
+    if not t or not v1:
+        return False
+    try:
+        if abs(time.time() - int(t)) > tolerance:
+            return False
+        expected = hmac.new(
+            secret.encode(), f"{t}.".encode() + payload,
+            hashlib.sha256).hexdigest()
+        return any(hmac.compare_digest(expected, v)
+                   for v in v1.split(" "))
+    except Exception:
+        log.exception("stripe webhook signature verification failed")
+        return False

@@ -364,7 +364,9 @@ class Product(Base):
     weight_g: Mapped[int] = mapped_column(Integer, default=0)
     zone_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     active: Mapped[bool] = mapped_column(default=True)
-    # Waffo 一次性商品 ID（PROD_xxx，在 Waffo Dashboard 创建后填入）
+    # 收款渠道：stripe（实体商品）/ waffo（数字商品动态定价）
+    payment_provider: Mapped[str] = mapped_column(String(16), default="waffo")
+    # Waffo 一次性商品 ID（PROD_xxx，仅 waffo 渠道需要）
     waffo_product_id: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
@@ -383,6 +385,7 @@ class Order(Base):
     address: Mapped[dict] = mapped_column(JSON, default=dict)        # 收货地址快照
     waffo_session_id: Mapped[str] = mapped_column(String(64), default="")
     waffo_order_id: Mapped[str] = mapped_column(String(64), default="")
+    stripe_session_id: Mapped[str] = mapped_column(String(128), default="")
     paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)

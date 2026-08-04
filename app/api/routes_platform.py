@@ -323,6 +323,7 @@ def _product_public(p: Product) -> dict:
             "image_url": p.image_url, "price_cents": p.price_cents,
             "currency": p.currency, "stock": p.stock, "weight_g": p.weight_g,
             "zone_id": p.zone_id, "active": p.active,
+            "payment_provider": getattr(p, "payment_provider", "waffo"),
             "waffo_product_id": p.waffo_product_id,
             "created_at": p.created_at.isoformat()}
 
@@ -337,6 +338,7 @@ class ProductIn(BaseModel):
     weight_g: int = 0
     zone_id: str | None = None
     active: bool = True
+    payment_provider: str = "waffo"  # stripe（实体商品）/ waffo（数字商品）
     waffo_product_id: str = ""
 
 
