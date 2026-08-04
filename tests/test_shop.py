@@ -379,3 +379,236 @@ async def test_tracking_poll_dedupe_and_delivered(client, db_session, monkeypatc
     await db_session.refresh(shipment)
     await db_session.refresh(order)
     assert shipment.status == "delivered" and order.status == "delivered"
+
+
+# ---------- 免登录配送国家清单 ----------
+async def test_zones_public_endpoint(client, db_session):
+    await _setup_shop(db_session)
+    r = await client.get("/v1/shop/zones")
+    assert r.status_code == 200
+    zones = r.json()["zones"]
+    assert zones[0]["countries"] == ["US", "CA"]
+    assert zones[0]["base_fee_cents"] == 500
+
+
+# ---------- 买家取消与继续支付 ----------
+async def test_buyer_cancel_restores_stock(client, db_session, monkeypatch):
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, h = await _register(client, "cbuyer@x.com", "cbuyer-t")
+    d = (await client.post("/v1/shop/orders", headers=h,
+                           json={"product_id": product.id, "qty": 2,
+                                 "address": ADDR})).json()
+    await db_session.refresh(product)
+    assert product.stock == 1
+    oid = (await db_session.scalar(select(Order).where(
+        Order.order_no == d["order_no"]))).id
+
+    # 他人不可取消
+    _, h2 = await _register(client, "cbuyer2@x.com", "cbuyer2-t")
+    assert (await client.post(
+        f"/v1/shop/orders/{oid}/cancel", headers=h2)).status_code == 404
+    # 本人取消 → 回补库存
+    r = await client.post(f"/v1/shop/orders/{oid}/cancel", headers=h)
+    assert r.status_code == 200
+    await db_session.refresh(product)
+    assert product.stock == 3
+    # 重复取消 409
+    assert (await client.post(
+        f"/v1/shop/orders/{oid}/cancel", headers=h)).status_code == 409
+
+
+async def test_resume_pay_reuse_and_rebuild(client, db_session, monkeypatch):
+    from app.platform_services import stripe_shop
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, h = await _register(client, "rbuyer@x.com", "rbuyer-t")
+    d = (await client.post("/v1/shop/orders", headers=h,
+                           json={"product_id": product.id, "qty": 1,
+                                 "address": ADDR})).json()
+    oid = (await db_session.scalar(select(Order).where(
+        Order.order_no == d["order_no"]))).id
+
+    # 会话仍 open → 复用原 url
+    async def open_session(self, sid):
+        return {"status": "open", "url": "https://checkout.stripe.test/c"}
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "get_session",
+                        open_session)
+    r = await client.post(f"/v1/shop/orders/{oid}/pay", headers=h)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["checkout_url"] == "https://checkout.stripe.test/c"
+    assert body["paid"] is False
+
+    # 会话已失效 → 重建新会话
+    async def expired_session(self, sid):
+        return {"status": "expired"}
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "get_session",
+                        expired_session)
+    r = await client.post(f"/v1/shop/orders/{oid}/pay", headers=h)
+    assert r.status_code == 200
+    assert r.json()["checkout_url"] == "https://checkout.stripe.test/c"
+    order = await db_session.get(Order, oid)
+    await db_session.refresh(order)
+    assert order.stripe_session_id == "cs_test_1"
+
+    # Stripe 已收款但 webhook 未落地 → 直接对账置 paid
+    async def paid_session(self, sid):
+        return {"payment_status": "paid", "payment_intent": "pi_r1"}
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "get_session",
+                        paid_session)
+    r = await client.post(f"/v1/shop/orders/{oid}/pay", headers=h)
+    assert r.json()["paid"] is True
+    await db_session.refresh(order)
+    assert order.status == "paid" and order.waffo_order_id == "pi_r1"
+
+
+# ---------- webhook 复活（已取消订单又收到付款） ----------
+async def test_webhook_revive_cancelled_order(db_session, monkeypatch):
+    from app.api.routes_shop import confirm_shop_order
+    from app.platform_services import stripe_shop
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    pt = await db_session.scalar(select(Tenant).where(
+        Tenant.slug == PLATFORM_TENANT_SLUG))
+    buyer = User(email="rev@x.com", display_name="rev")
+    db_session.add(buyer)
+    await db_session.flush()
+    order = Order(tenant_id=pt.id, user_id=buyer.id, order_no="SHOP-REV1",
+                  status="cancelled", currency="USD", subtotal_cents=1999,
+                  shipping_fee_cents=500, total_cents=2499, address=ADDR)
+    db_session.add(order)
+    await db_session.flush()
+    from app.domain.models import OrderItem
+    db_session.add(OrderItem(tenant_id=pt.id, order_id=order.id,
+                             product_id=product.id, product_name=product.name,
+                             unit_price_cents=1999, qty=1))
+    await db_session.commit()
+
+    # 库存充足 → 复活为 paid 并重新扣库存
+    assert await confirm_shop_order(db_session, "SHOP-REV1", "pi_rev")
+    await db_session.commit()
+    await db_session.refresh(order)
+    await db_session.refresh(product)
+    assert order.status == "paid" and product.stock == 2
+
+    # 库存不足（买光）→ 自动退款置 refunded
+    product.stock = 0
+    order.status = "cancelled"
+    await db_session.commit()
+    calls = []
+
+    def fake_init(self, api_key="", base_url="", timeout=20.0):
+        self.api_key = "sk_test_x"
+
+    async def fake_refund(self, pi, **kw):
+        calls.append(pi)
+        return {"id": "re_1"}
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__", fake_init)
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
+                        fake_refund)
+    assert await confirm_shop_order(db_session, "SHOP-REV1", "pi_rev2")
+    await db_session.commit()
+    await db_session.refresh(order)
+    assert order.status == "refunded" and calls == ["pi_rev2"]
+
+
+# ---------- 超时取消预检（Stripe 已支付不取消） ----------
+async def test_cancel_unpaid_precheck(client, db_session, monkeypatch):
+    from app.platform_services import stripe_shop
+    from app.scheduling.scheduler import cancel_unpaid_shop_orders
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    pt = await db_session.scalar(select(Tenant).where(
+        Tenant.slug == PLATFORM_TENANT_SLUG))
+    buyer = User(email="pre@x.com", display_name="pre")
+    db_session.add(buyer)
+    await db_session.flush()
+    old = datetime.utcnow() - timedelta(minutes=31)
+    o_paid = Order(tenant_id=pt.id, user_id=buyer.id, order_no="SHOP-PRE1",
+                   status="pending_payment", currency="USD",
+                   subtotal_cents=1999, shipping_fee_cents=500,
+                   total_cents=2499, address=ADDR, created_at=old,
+                   stripe_session_id="cs_paid")
+    o_skip = Order(tenant_id=pt.id, user_id=buyer.id, order_no="SHOP-PRE2",
+                   status="pending_payment", currency="USD",
+                   subtotal_cents=1999, shipping_fee_cents=500,
+                   total_cents=2499, address=ADDR, created_at=old,
+                   stripe_session_id="cs_err")
+    db_session.add_all([o_paid, o_skip])
+    await db_session.flush()
+    from app.domain.models import OrderItem
+    db_session.add(OrderItem(tenant_id=pt.id, order_id=o_paid.id,
+                             product_id=product.id, product_name=product.name,
+                             unit_price_cents=1999, qty=1))
+    await db_session.commit()
+
+    def fake_init(self, api_key="", base_url="", timeout=20.0):
+        self.api_key = "sk_test_x"
+
+    async def fake_get_session(self, sid):
+        if sid == "cs_paid":
+            return {"payment_status": "paid", "payment_intent": "pi_pre"}
+        raise stripe_shop.StripeShopError("network down")
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__", fake_init)
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "get_session",
+                        fake_get_session)
+
+    await cancel_unpaid_shop_orders()
+    await db_session.refresh(o_paid)
+    await db_session.refresh(o_skip)
+    # 已支付的确认收款，查询失败的下轮重试（均不取消）
+    assert o_paid.status == "paid" and o_paid.waffo_order_id == "pi_pre"
+    assert o_skip.status == "pending_payment"
+
+
+# ---------- 管理端退款 ----------
+async def test_admin_refund(client, db_session, monkeypatch):
+    from app.platform_services import stripe_shop
+    h = await _make_admin(client, db_session)
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, bh = await _register(client, "refbuyer@x.com", "refbuyer-t")
+    d = (await client.post("/v1/shop/orders", headers=bh,
+                           json={"product_id": product.id, "qty": 2,
+                                 "address": ADDR})).json()
+    order = await db_session.scalar(select(Order).where(
+        Order.order_no == d["order_no"]))
+    oid = order.id
+    await db_session.refresh(product)
+    assert product.stock == 1
+
+    # 待支付不可退
+    r = await client.post(f"/v1/platform/orders/{oid}/refund", headers=h)
+    assert r.status_code == 409
+
+    # 置为已支付（非 Stripe 支付单号）→ 400
+    order.status = "paid"
+    order.waffo_order_id = "ORD_waffo_x"
+    await db_session.commit()
+    r = await client.post(f"/v1/platform/orders/{oid}/refund", headers=h)
+    assert r.status_code == 400
+
+    # Stripe 已支付 → 退款成功并回补库存
+    order.waffo_order_id = "pi_ref1"
+    await db_session.commit()
+    calls = []
+
+    async def fake_refund(self, pi, **kw):
+        calls.append(pi)
+        return {"id": "re_admin"}
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
+                        fake_refund)
+    r = await client.post(f"/v1/platform/orders/{oid}/refund", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["restocked"] is True and calls == ["pi_ref1"]
+    await db_session.refresh(order)
+    await db_session.refresh(product)
+    assert order.status == "refunded" and product.stock == 3
+
+    # 已发货退款不回补库存
+    order.status = "shipped"
+    await db_session.commit()
+    r = await client.post(f"/v1/platform/orders/{oid}/refund", headers=h)
+    assert r.status_code == 200
+    assert r.json()["restocked"] is False
+    await db_session.refresh(product)
+    assert product.stock == 3

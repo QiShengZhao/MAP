@@ -123,25 +123,43 @@ async def stale_paused_scanner_loop():
 # ==================== 跨境商城 ====================
 
 async def cancel_unpaid_shop_orders() -> int:
-    """超时未支付的商城订单自动取消并回补库存。"""
+    """超时未支付的商城订单自动取消并回补库存。
+
+    资损防护：Stripe 会话有效期（~24h）长于订单超时（30min），
+    取消前先查会话真实状态；已支付则确认收款，查询失败则下轮重试。
+    """
+    from app.api.routes_shop import _restock_order, confirm_shop_order
     cutoff = datetime.utcnow() - timedelta(minutes=SHOP_PAYMENT_TIMEOUT_MINUTES)
     cancelled = 0
+    confirmed = 0
     async with db_mod.session_factory() as db:
         rows = (await db.scalars(select(Order).where(
             Order.status == "pending_payment",
             Order.created_at < cutoff))).all()
         for order in rows:
+            if order.stripe_session_id:
+                from app.platform_services.stripe_shop import (
+                    StripeShopClient, StripeShopError)
+                try:
+                    session = await StripeShopClient().get_session(
+                        order.stripe_session_id)
+                except StripeShopError:
+                    log.warning("stripe pre-check failed, retry next tick: %s",
+                                order.order_no)
+                    continue
+                if session.get("payment_status") == "paid":
+                    await confirm_shop_order(
+                        db, order.order_no,
+                        session.get("payment_intent") or "")
+                    confirmed += 1
+                    continue
             order.status = "cancelled"
-            items = (await db.scalars(select(OrderItem).where(
-                OrderItem.order_id == order.id))).all()
-            for it in items:
-                await db.execute(update(Product)
-                    .where(Product.id == it.product_id)
-                    .values(stock=Product.stock + it.qty))
+            await _restock_order(db, order)
             cancelled += 1
-        if cancelled:
+        if cancelled or confirmed:
             await db.commit()
-            log.info("cancelled %d unpaid shop orders", cancelled)
+            log.info("cancelled %d unpaid shop orders (pre-check confirmed %d)",
+                     cancelled, confirmed)
     return cancelled
 
 

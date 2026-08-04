@@ -1,0 +1,68 @@
+"""商城买家邮件通知（支付成功 / 发货提醒）。
+
+复用 SMTP mailer；未配置或发送失败仅记日志，不阻塞支付/发货主流程。
+"""
+import logging
+
+from app.security.mailer import send_email
+
+log = logging.getLogger(__name__)
+
+
+def _money(cents: int, currency: str) -> str:
+    return f"{currency} {cents / 100:.2f}"
+
+
+async def _buyer_email(db, order) -> str:
+    from app.domain.models import User
+    user = await db.get(User, order.user_id)
+    return (user.email or "") if user else ""
+
+
+async def notify_paid(db, order, items: list) -> None:
+    """支付成功通知：订单号、金额、商品清单、收货地址摘要。"""
+    to = await _buyer_email(db, order)
+    if not to:
+        return
+    addr = order.address or {}
+    lines = [f"{i.product_name} ×{i.qty} — "
+             f"{_money(i.unit_price_cents * i.qty, order.currency)}"
+             for i in items]
+    body = (
+        f"您好，您的订单已支付成功。\n\n"
+        f"订单号：{order.order_no}\n"
+        f"支付金额：{_money(order.total_cents, order.currency)}"
+        f"（含运费 {_money(order.shipping_fee_cents, order.currency)}）\n\n"
+        f"商品清单：\n" + "\n".join(lines) + "\n\n"
+        f"收货地址：{addr.get('name', '')} "
+        f"{addr.get('line1', '')} {addr.get('line2', '')}, "
+        f"{addr.get('city', '')} {addr.get('state', '')} "
+        f"{addr.get('zip', '')}, {addr.get('country', '')}\n\n"
+        f"商家发货后您可在客户端「我的订单」中查看物流轨迹。\n"
+        f"— MAP 商城"
+    )
+    try:
+        await send_email(to, f"【MAP 商城】订单 {order.order_no} 支付成功", body)
+    except Exception:
+        log.warning("notify_paid mail failed order=%s", order.order_no,
+                    exc_info=True)
+
+
+async def notify_shipped(db, order, shipment) -> None:
+    """发货通知：承运商 + 运单号。"""
+    to = await _buyer_email(db, order)
+    if not to:
+        return
+    body = (
+        f"您好，您的订单已发货。\n\n"
+        f"订单号：{order.order_no}\n"
+        f"承运商：{shipment.carrier or '—'}\n"
+        f"运单号：{shipment.tracking_no or '—'}\n\n"
+        f"物流轨迹将持续更新，您可在客户端「我的订单」中查看。\n"
+        f"— MAP 商城"
+    )
+    try:
+        await send_email(to, f"【MAP 商城】订单 {order.order_no} 已发货", body)
+    except Exception:
+        log.warning("notify_shipped mail failed order=%s", order.order_no,
+                    exc_info=True)

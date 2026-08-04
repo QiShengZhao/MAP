@@ -596,13 +596,28 @@ const Platform = (() => {
                 ? el('button', {class: 'mini', onclick: () => shipDlg(o)}, '发货') : null,
               o.shipment
                 ? el('button', {class: 'mini ghost',
-                    onclick: () => trackingDlg(o.shipment)}, '轨迹') : null)},
+                    onclick: () => trackingDlg(o.shipment)}, '轨迹') : null,
+              ['paid', 'shipped', 'delivered'].includes(o.status)
+                ? el('button', {class: 'mini ghost',
+                    onclick: () => refundOrder(o)}, '退款') : null)},
           ],
           rows: d.orders,
         }));
       } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); }
     }
     refresh();
+  }
+
+  async function refundOrder(o) {
+    const tip = o.status === 'paid'
+      ? '该订单尚未发货，退款后库存将自动回补。'
+      : '该订单已发货，退款不会回补库存。';
+    if (!await confirmDlg(`对订单 ${o.order_no}（${money(o.total_cents, o.currency)}）发起全额退款？\n${tip}`)) return;
+    try {
+      const r = await api(`/platform/orders/${o.id}/refund`, {method: 'POST'});
+      toast(`已退款${r.restocked ? '并回补库存' : ''}`, 'success');
+      renderShopOrders();
+    } catch (e) { toast(e.message, 'error'); }
   }
 
   function shipDlg(o) {

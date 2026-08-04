@@ -3,6 +3,17 @@
 const Shop = (() => {
 
   const money = (cents, cur = 'USD') => `${cur} ${(cents / 100).toFixed(2)}`;
+  // 常用国家代码 → 中文名（结算下拉用，未知代码直接显示代码）
+  const COUNTRY_ZH = {
+    US: '美国', CA: '加拿大', MX: '墨西哥', GB: '英国', DE: '德国',
+    FR: '法国', IT: '意大利', ES: '西班牙', NL: '荷兰', BE: '比利时',
+    CH: '瑞士', AT: '奥地利', SE: '瑞典', NO: '挪威', DK: '丹麦',
+    FI: '芬兰', IE: '爱尔兰', PT: '葡萄牙', PL: '波兰', AU: '澳大利亚',
+    NZ: '新西兰', JP: '日本', KR: '韩国', SG: '新加坡', MY: '马来西亚',
+    TH: '泰国', VN: '越南', PH: '菲律宾', ID: '印度尼西亚', IN: '印度',
+    AE: '阿联酋', SA: '沙特阿拉伯', BR: '巴西', CN: '中国', HK: '中国香港',
+    TW: '中国台湾',
+  };
   const STATUS_ZH = {
     pending_payment: '待支付', paid: '已支付', shipped: '已发货',
     delivered: '已妥投', cancelled: '已取消', refunded: '已退款',
@@ -66,15 +77,27 @@ const Shop = (() => {
 
     async function quote() {
       const cc = (inp.country.value || '').trim();
-      if (cc.length !== 2) { quoteBox.textContent = '填写两位国家代码（如 US）后试算运费'; return; }
+      if (cc.length !== 2) { quoteBox.textContent = '选择收货国家后自动试算运费'; return; }
       try {
         const q = await api(`/shop/quote?product_id=${p.id}&country=${encodeURIComponent(cc)}&qty=${qty.value || 1}`);
         quoteBox.textContent = `运费 ${money(q.shipping_fee_cents, q.currency)}（${q.zone}）· ` +
           `小计 ${money(q.subtotal_cents, q.currency)} · 合计 ${money(q.total_cents, q.currency)}`;
       } catch (e) { quoteBox.textContent = '该地区暂不支持配送：' + e.message; }
     }
-    inp.country = el('input', {type: 'text', placeholder: '两位国家代码，如 US / DE',
-      maxlength: '2', onchange: quote});
+    inp.country = el('select', {onchange: quote},
+      el('option', {value: ''}, '选择收货国家'));
+    // 免登录拉取配送分区国家清单填充下拉
+    api('/shop/zones').then(d => {
+      const seen = new Set();
+      for (const z of d.zones || []) for (const cc of z.countries || []) {
+        const u = (cc || '').toUpperCase();
+        if (u && !seen.has(u)) {
+          seen.add(u);
+          inp.country.appendChild(el('option', {value: u},
+            `${COUNTRY_ZH[u] || u}（${u}）`));
+        }
+      }
+    }).catch(() => {});
     qty.addEventListener('change', quote);
 
     openModal(`结算 — ${p.name}`, el('div', {class: 'form'},
@@ -144,11 +167,35 @@ const Shop = (() => {
           {key: 'status', label: '状态', render: o => badge(o.status)},
           {key: 'created_at', label: '下单时间', render: o => fmtTime(o.created_at)},
           {key: '_act', label: '操作', sortable: false, render: o =>
-            el('button', {class: 'mini ghost', onclick: () => orderDetail(o.id)}, '详情 / 物流')},
+            el('span', {class: 'toolbar'},
+              o.status === 'pending_payment'
+                ? el('button', {class: 'mini', onclick: () => resumePay(o)}, '继续支付') : null,
+              o.status === 'pending_payment'
+                ? el('button', {class: 'mini ghost', onclick: () => cancelOrder(o)}, '取消') : null,
+              el('button', {class: 'mini ghost', onclick: () => orderDetail(o.id)}, '详情 / 物流'))},
         ],
         rows: d.orders,
       }));
     } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); }
+  }
+
+  /* ---------- 继续支付 / 取消订单 ---------- */
+  async function resumePay(o) {
+    try {
+      const d = await api(`/shop/orders/${o.id}/pay`, {method: 'POST'});
+      if (d.paid) { toast('检测到该订单已完成支付', 'success'); renderOrders(); return; }
+      if (!d.checkout_url) { toast('获取收银台失败，请稍后重试', 'error'); return; }
+      window.open(d.checkout_url, '_blank', 'noopener');
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  async function cancelOrder(o) {
+    if (!await confirmDlg(`取消订单 ${o.order_no}？库存将自动回补。`)) return;
+    try {
+      await api(`/shop/orders/${o.id}/cancel`, {method: 'POST'});
+      toast('订单已取消', 'success');
+      renderOrders();
+    } catch (e) { toast(e.message, 'error'); }
   }
 
   /* ---------- 订单详情 + 物流轨迹 ---------- */

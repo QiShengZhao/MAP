@@ -76,6 +76,10 @@ class StripeShopClient:
             resp = await http.post(
                 f"{self.base_url}/v1/checkout/sessions", data=data,
                 auth=(self.api_key, ""))
+        return self._check(resp)
+
+    @staticmethod
+    def _check(resp: httpx.Response) -> dict:
         try:
             body = resp.json()
         except Exception:
@@ -84,6 +88,28 @@ class StripeShopClient:
             msg = (body.get("error") or {}).get("message", resp.text[:200])
             raise StripeShopError(f"stripe api error {resp.status_code}: {msg}")
         return body
+
+    async def get_session(self, session_id: str) -> dict:
+        """查询 Checkout Session 真实状态（对账/继续支付用）。"""
+        if not session_id:
+            raise StripeShopError("empty session id")
+        async with httpx.AsyncClient(timeout=self.timeout) as http:
+            resp = await http.get(
+                f"{self.base_url}/v1/checkout/sessions/{session_id}",
+                auth=(self.api_key, ""))
+        return self._check(resp)
+
+    async def create_refund(self, payment_intent: str,
+                            reason: str = "requested_by_customer") -> dict:
+        """按 payment_intent 全额退款。"""
+        if not payment_intent:
+            raise StripeShopError("empty payment intent")
+        async with httpx.AsyncClient(timeout=self.timeout) as http:
+            resp = await http.post(
+                f"{self.base_url}/v1/refunds",
+                data={"payment_intent": payment_intent, "reason": reason},
+                auth=(self.api_key, ""))
+        return self._check(resp)
 
 
 def verify_webhook_signature(payload: bytes, sig_header: str,

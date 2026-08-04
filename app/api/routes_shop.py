@@ -93,6 +93,18 @@ async def shipping_quote(product_id: str = Query(...), country: str = Query(...)
             "zone": zone.name}
 
 
+@router.get("/zones")
+async def list_shipping_zones(db=Depends(get_db)):
+    """免登录：返回可配送国家清单（前端结算国家下拉用）。"""
+    ptid = await platform_tenant_id(db)
+    rows = (await db.scalars(select(ShippingZone).where(
+        ShippingZone.tenant_id == ptid))).all()
+    return {"zones": [{"name": z.name, "countries": z.countries,
+                       "base_fee_cents": z.base_fee_cents,
+                       "addl_item_fee_cents": z.addl_item_fee_cents}
+                      for z in rows]}
+
+
 # ---------- 下单（需登录） ----------
 class AddressIn(BaseModel):
     name: str = Field(..., max_length=128)
@@ -201,6 +213,113 @@ async def create_order(req: CreateOrderIn,
 
 
 # ---------- 我的订单 ----------
+async def _restock_order(db, order) -> None:
+    """按订单行回补库存（买家取消 / 超时取消 / 未发货退款共用）。"""
+    items = (await db.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id))).all()
+    for it in items:
+        await db.execute(update(Product).where(Product.id == it.product_id)
+                         .values(stock=Product.stock + it.qty))
+
+
+async def _rededuct_stock(db, order) -> bool:
+    """原子重新扣库存（已取消订单复活用）；任一行不足则回滚已扣部分并返回 False。"""
+    items = (await db.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id))).all()
+    deducted: list = []
+    for it in items:
+        res = await db.execute(update(Product).where(
+            Product.id == it.product_id, Product.stock >= it.qty)
+            .values(stock=Product.stock - it.qty))
+        if res.rowcount == 0:
+            for pid, qty in deducted:
+                await db.execute(update(Product).where(Product.id == pid)
+                                 .values(stock=Product.stock + qty))
+            return False
+        deducted.append((it.product_id, it.qty))
+    return True
+
+
+async def _notify_paid(db, order) -> None:
+    from app.platform_services.shop_mail import notify_paid
+    items = (await db.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id))).all()
+    await notify_paid(db, order, items)
+
+
+@router.post("/orders/{order_id}/pay")
+async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
+                    db=Depends(get_db)):
+    """继续支付：复用仍有效的 Stripe 会话，失效则重建。"""
+    order = await db.get(Order, order_id)
+    if not order or order.user_id != auth.user_id:
+        raise HTTPException(404, "order not found")
+    if order.status != "pending_payment":
+        raise HTTPException(409, f"order not payable in status '{order.status}'")
+    if not order.stripe_session_id:
+        raise HTTPException(400, "order payment channel unavailable")
+    from app.platform_services.stripe_shop import (StripeShopClient,
+                                                   StripeShopError)
+    client = StripeShopClient()
+    session: dict = {}
+    try:
+        session = await client.get_session(order.stripe_session_id)
+    except StripeShopError:
+        session = {}
+    if session.get("payment_status") == "paid":
+        # Stripe 已收款但 webhook 未落地 → 直接对账确认
+        await confirm_shop_order(db, order.order_no,
+                                 session.get("payment_intent") or "")
+        await db.commit()
+        return {"order_no": order.order_no, "checkout_url": "", "paid": True}
+    if session.get("status") == "open" and session.get("url"):
+        return {"order_no": order.order_no,
+                "checkout_url": session["url"], "paid": False}
+    # 会话已失效 → 重建（沿用下单时的商品行/运费/分区国家）
+    items = (await db.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id))).all()
+    if len(items) != 1:
+        raise HTTPException(409, "order items mismatch")
+    it = items[0]
+    zone = await _find_zone(db, it.product_id,
+                            (order.address or {}).get("country", ""))
+    if not zone:
+        raise HTTPException(422, "shipping zone no longer available")
+    user = await db.get(User, auth.user_id)
+    try:
+        new_session = await client.create_checkout_session(
+            order.order_no, order.currency,
+            items=[{"name": it.product_name,
+                    "unit_amount": it.unit_price_cents, "quantity": it.qty}],
+            shipping_fee_cents=order.shipping_fee_cents,
+            allowed_countries=[c.upper() for c in (zone.countries or [])],
+            customer_email=user.email if user else None,
+            success_url=f"{settings.BILLING_PUBLIC_URL}/desktop/#/orders",
+            metadata={"tenant_id": order.tenant_id, "kind": "shop"})
+    except StripeShopError as e:
+        raise HTTPException(502, f"checkout unavailable: {e}")
+    order.stripe_session_id = new_session.get("id", "")
+    await db.commit()
+    return {"order_no": order.order_no,
+            "checkout_url": new_session.get("url"), "paid": False}
+
+
+@router.post("/orders/{order_id}/cancel")
+async def cancel_order(order_id: str, auth: AuthContext = Depends(get_auth),
+                       db=Depends(get_db)):
+    """买家主动取消未支付订单并回补库存（取消后仍付款由 webhook 复活/退款兜底）。"""
+    order = await db.get(Order, order_id)
+    if not order or order.user_id != auth.user_id:
+        raise HTTPException(404, "order not found")
+    if order.status != "pending_payment":
+        raise HTTPException(
+            409, f"order not cancellable in status '{order.status}'")
+    order.status = "cancelled"
+    await _restock_order(db, order)
+    await db.commit()
+    return {"ok": True, "status": "cancelled"}
+
+
 def _order_public(o: Order) -> dict:
     return {"id": o.id, "order_no": o.order_no, "status": o.status,
             "currency": o.currency, "subtotal_cents": o.subtotal_cents,
@@ -261,7 +380,11 @@ async def order_detail(order_id: str,
 
 # ---------- webhook 分流入口（routes_billing 调用） ----------
 async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
-    """SHOP- 前缀订单支付确认（Waffo / Stripe 共用）。返回 True 表示命中。"""
+    """SHOP- 前缀订单支付确认（Waffo / Stripe 共用）。返回 True 表示命中。
+
+    资损兜底：订单已被超时取消但买家仍完成支付时，尝试复活（重新扣库存），
+    库存不足则自动全额退款。
+    """
     order = await db.scalar(select(Order).where(Order.order_no == order_no))
     if not order:
         return False
@@ -270,4 +393,22 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
         order.paid_at = datetime.utcnow()
         order.waffo_order_id = pay_order_id  # 通用支付单号字段
         log.info("shop order paid: %s", order_no)
+        await _notify_paid(db, order)
+    elif order.status == "cancelled":
+        order.waffo_order_id = pay_order_id
+        if await _rededuct_stock(db, order):
+            order.status = "paid"
+            order.paid_at = datetime.utcnow()
+            log.info("shop order revived after cancel: %s", order_no)
+            await _notify_paid(db, order)
+        else:
+            order.status = "refunded"
+            log.warning("shop order paid but out of stock, auto-refund: %s",
+                        order_no)
+            try:
+                from app.platform_services.stripe_shop import StripeShopClient
+                await StripeShopClient().create_refund(pay_order_id)
+            except Exception:
+                log.exception("auto refund failed order=%s pi=%s",
+                              order_no, pay_order_id)
     return True

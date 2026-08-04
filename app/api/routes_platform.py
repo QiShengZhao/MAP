@@ -504,8 +504,40 @@ async def ship_order(order_id: str, req: ShipIn, auth: AuthContext = padm,
     db.add(shipment)
     order.status = "shipped"
     await db.commit()
+    from app.platform_services.shop_mail import notify_shipped
+    await notify_shipped(db, order, shipment)
     return {"shipment_id": shipment.id, "status": order.status,
             "track17_registered": shipment.track17_registered}
+
+
+@router.post("/orders/{order_id}/refund")
+async def refund_order(order_id: str, auth: AuthContext = padm,
+                      db=Depends(get_db)):
+    """全额退款（仅 Stripe 通道）；未发货顺带回补库存。"""
+    from app.platform_services.stripe_shop import (StripeShopClient,
+                                                   StripeShopError)
+    order = await db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, "order not found")
+    if order.status not in ("paid", "shipped", "delivered"):
+        raise HTTPException(
+            409, f"order not refundable in status '{order.status}'")
+    pay_id = order.waffo_order_id or ""  # Stripe 通道存 pi_*
+    if not pay_id.startswith("pi_"):
+        raise HTTPException(400, "payment channel does not support online refund")
+    try:
+        refund = await StripeShopClient().create_refund(pay_id)
+    except StripeShopError as e:
+        raise HTTPException(502, f"refund failed: {e}")
+    was_unshipped = order.status == "paid"
+    order.status = "refunded"
+    if was_unshipped:
+        from app.api.routes_shop import _restock_order
+        await _restock_order(db, order)
+    await db.commit()
+    return {"ok": True, "status": "refunded",
+            "refund_id": refund.get("id", ""),
+            "restocked": was_unshipped}
 
 
 @router.get("/shipments/{shipment_id}/tracking")
