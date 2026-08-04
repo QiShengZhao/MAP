@@ -34,15 +34,21 @@ async def _make_admin(client, db_session):
     return {"Authorization": f"Bearer {tok}"}
 
 
-async def _setup_shop(db_session):
-    """建平台租户 + 运费分区 + 商品，返回 (zone, product)。"""
-    if not await db_session.scalar(select(Tenant).where(
-            Tenant.slug == PLATFORM_TENANT_SLUG)):
-        db_session.add(Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
-                              plan="enterprise"))
-        await db_session.flush()
+async def _ensure_platform_tenant(db_session):
     pt = await db_session.scalar(select(Tenant).where(
         Tenant.slug == PLATFORM_TENANT_SLUG))
+    if not pt:
+        pt = Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
+                    plan="enterprise")
+        db_session.add(pt)
+        await db_session.flush()
+        await db_session.commit()
+    return pt
+
+
+async def _setup_shop(db_session):
+    """建平台租户 + 运费分区 + 商品，返回 (zone, product)。"""
+    pt = await _ensure_platform_tenant(db_session)
     zone = ShippingZone(tenant_id=pt.id, name="北美", countries=["US", "CA"],
                         base_fee_cents=500, addl_item_fee_cents=100)
     db_session.add(zone)
@@ -59,12 +65,20 @@ ADDR = {"name": "John", "phone": "123", "country": "US", "state": "CA",
 
 
 def _patch_checkout(monkeypatch):
-    """拦截 Waffo 收银台：返回伪会话，避免真实外呼。"""
+    """拦截 Waffo 收银台：返回伪会话，避免真实外呼与未配置报错。"""
     from app.platform_services import waffo
+
+    def fake_init(self, merchant_id="", private_key_pem="", base_url="",
+                  timeout=20.0):
+        self.merchant_id = merchant_id or "M_test"
+        self.private_key_pem = private_key_pem or "pem"
+        self.base_url = base_url or "https://api.waffo.ai"
+        self.timeout = timeout
 
     async def fake(self, product_id, currency, **kw):
         return {"checkoutUrl": "https://pay.example/c",
                 "sessionId": "sess-1", "expiresAt": "2026-08-05T00:00:00Z"}
+    monkeypatch.setattr(waffo.PancakeClient, "__init__", fake_init)
     monkeypatch.setattr(waffo.PancakeClient, "create_checkout_session", fake)
 
 
@@ -78,6 +92,7 @@ async def test_admin_shop_endpoints_require_padm(client, db_session):
 # ---------- 商品/分区 CRUD 与运费 ----------
 async def test_product_zone_crud_and_quote(client, db_session):
     h = await _make_admin(client, db_session)
+    await _ensure_platform_tenant(db_session)
     z = (await client.post("/v1/platform/shipping-zones", headers=h,
                            json={"name": "欧洲", "countries": ["DE", "FR"],
                                  "base_fee_cents": 800,
@@ -124,8 +139,8 @@ async def test_order_flow_and_stock(client, db_session, monkeypatch):
     assert d["total_cents"] == 1999 * 2 + 500 + 100  # 小计 + 首件 + 加件
 
     # 库存原子扣减：3 - 2 = 1，再买 2 件 → 409
-    p = await db_session.get(Product, product.id)
-    assert p.stock == 1
+    await db_session.refresh(product)
+    assert product.stock == 1
     r = await client.post("/v1/shop/orders", headers=h,
                           json={"product_id": product.id, "qty": 2,
                                 "address": ADDR})

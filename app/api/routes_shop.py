@@ -26,6 +26,19 @@ ADDRESS_FIELDS = ("name", "phone", "country", "state", "city", "line1", "zip")
 
 async def platform_tenant_id(db) -> str:
     t = await db.scalar(select(Tenant).where(Tenant.slug == PLATFORM_TENANT_SLUG))
+    return t.id if t else await ensure_platform_tenant(db)
+
+
+async def ensure_platform_tenant(db) -> str:
+    """平台自营租户惰性创建（首次管理端操作或种子缺失时兜底）。"""
+    db.add(Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
+                  plan="enterprise"))
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+    t = await db.scalar(select(Tenant).where(
+        Tenant.slug == PLATFORM_TENANT_SLUG))
     if not t:
         raise HTTPException(503, "platform tenant not ready")
     return t.id

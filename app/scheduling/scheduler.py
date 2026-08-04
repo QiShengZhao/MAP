@@ -190,18 +190,18 @@ async def poll_shop_tracking() -> int:
                     order.status = "delivered"
             elif status == "exception":
                 s.status = "exception"
-            # 增量去重：同 (occurred_at, description) 不重复入库
-            seen = {(e.occurred_at.isoformat() if e.occurred_at else "",
-                     e.description) for e in (await db.scalars(
+            # 增量去重：同 (occurred_at, description) 不重复入库（统一解析后比较）
+            seen = {(e.occurred_at, e.description) for e in (await db.scalars(
                 select(TrackingEvent).where(
                     TrackingEvent.shipment_id == s.id))).all()}
             for ev in data.get("events") or []:
-                key = (ev.get("occurred_at") or "", ev.get("description") or "")
+                occurred = _parse_iso(ev.get("occurred_at") or "")
+                key = (occurred, ev.get("description") or "")
                 if key in seen:
                     continue
                 seen.add(key)
                 db.add(TrackingEvent(tenant_id=s.tenant_id, shipment_id=s.id,
-                                     occurred_at=_parse_iso(ev.get("occurred_at") or ""),
+                                     occurred_at=occurred,
                                      location=ev.get("location") or "",
                                      description=ev.get("description") or ""))
         if updated:
