@@ -22,7 +22,10 @@ target_metadata = Base.metadata
 def get_sync_url() -> str:
     url = os.getenv("DATABASE_URL", settings.DATABASE_URL)
     if url.startswith("postgresql+asyncpg://"):
-        return url.replace("postgresql+asyncpg://", "postgresql+psycopg2://", 1)
+        url = url.replace("postgresql+asyncpg://", "postgresql+psycopg2://", 1)
+        # asyncpg 的 ssl=require 需转为 psycopg2 的 sslmode=require
+        url = url.replace("ssl=require", "sslmode=require")
+        return url
     if url.startswith("sqlite+aiosqlite://"):
         return url.replace("sqlite+aiosqlite://", "sqlite://", 1)
     return url
