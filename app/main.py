@@ -87,7 +87,14 @@ async def admin_host_rewrite(request: Request, call_next):
     path = request.scope["path"]
     if host.startswith(_ADMIN_HOST_PREFIX) and path == "/":
         request.scope["path"] = "/admin/"
-    return await call_next(request)
+    response = await call_next(request)
+    # 静态页面/脚本强制再验证：浏览器每次访问都向服务端确认（ETag 304，
+    # 开销极小），彻底避免缓存旧版 JS 导致功能异常（如登录流程）。
+    # API 响应各自管理缓存策略（如 /latest-release），不受影响
+    if (path.endswith((".html", ".js", ".css")) or path.endswith("/")) \
+            and "Cache-Control" not in response.headers:
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
 
 # 三端分工：官网 /site/（展示 + 客户端下载）、/desktop/（仅安装客户端壳加载）、
 # /admin/（管理端，另经 admin 子域直达）。静态目录已拆分，共享资源在 /js、/css。

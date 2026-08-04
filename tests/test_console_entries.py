@@ -85,6 +85,16 @@ async def test_legacy_admin_html_redirects(client):
     assert r.headers["location"] == "/admin/"
 
 
+async def test_static_entries_disable_heuristic_cache(client):
+    # HTML 入口与 JS/CSS 必须 no-cache：浏览器每次访问都再验证，
+    # 避免缓存旧版脚本导致功能异常（旧 HTML 会引用旧版 ?v= 脚本）
+    for path in ("/admin/", "/desktop/", "/site/",
+                 "/js/auth.js?v=20260804-fix", "/css/console.css?v=20260804-platform"):
+        r = await client.get(path)
+        assert r.status_code == 200, path
+        assert "no-cache" in r.headers.get("cache-control", ""), path
+
+
 async def test_client_config_default_same_origin(client):
     r = await client.get("/client-config.js")
     assert r.status_code == 200
