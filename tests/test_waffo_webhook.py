@@ -1,5 +1,6 @@
 import base64
 import json
+import time
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -20,34 +21,35 @@ def _keypair():
     return key, priv, pub
 
 
-def _sign(key, data: bytes) -> str:
-    return base64.b64encode(
-        key.sign(data, padding.PKCS1v15(), hashes.SHA256())).decode()
+def _sig_header(key, payload: bytes, ts_ms: int | None = None) -> str:
+    """构造 Pancake http 通道签名头：t=<ms>,v1=<sign(t.rawBody)>"""
+    t = str(ts_ms if ts_ms is not None else int(time.time() * 1000))
+    sig = base64.b64encode(
+        key.sign(f"{t}.{payload.decode()}".encode(),
+                 padding.PKCS1v15(), hashes.SHA256())).decode()
+    return f"t={t},v1={sig}"
+
+
+@pytest.fixture(autouse=True)
+def _clear_seen():
+    from app.api.routes_billing import _SEEN_EVENTS
+    _SEEN_EVENTS.clear()
+    yield
+    _SEEN_EVENTS.clear()
 
 
 async def test_waffo_webhook_valid_signature(client, monkeypatch):
     from app.config import settings
     waffo_key, _, waffo_pub = _keypair()
-    _, merchant_priv, merchant_pub = _keypair()
     monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", waffo_pub)
-    monkeypatch.setattr(settings, "WAFFO_MERCHANT_PRIVATE_KEY", merchant_priv)
 
-    payload = json.dumps({
-        "eventType": "PAYMENT_NOTIFICATION",
-        "result": {"orderId": "ord-1", "status": "SUCCESS"},
-    }).encode()
+    payload = json.dumps({"id": "dlv-1", "eventType": "order.completed",
+                          "data": {"orderId": "ord-1"}}).encode()
     r = await client.post("/v1/billing/waffo-webhook", content=payload,
-                          headers={"X-SIGNATURE": _sign(waffo_key, payload),
+                          headers={"X-Waffo-Signature": _sig_header(waffo_key, payload),
                                    "Content-Type": "application/json"})
     assert r.status_code == 200
-    assert r.text == '{"message":"success"}'
-
-    # 响应必须带 X-SIGNATURE，且能用商户公钥验证
-    resp_sig = r.headers.get("x-signature")
-    assert resp_sig
-    pub = serialization.load_pem_public_key(merchant_pub.encode())
-    pub.verify(base64.b64decode(resp_sig), r.text.encode(),
-               padding.PKCS1v15(), hashes.SHA256())
+    assert r.text == "OK"
 
 
 async def test_waffo_webhook_bad_signature(client, monkeypatch):
@@ -55,17 +57,113 @@ async def test_waffo_webhook_bad_signature(client, monkeypatch):
     _, _, waffo_pub = _keypair()
     monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", waffo_pub)
 
-    payload = json.dumps({"eventType": "PAYMENT_NOTIFICATION"}).encode()
+    payload = json.dumps({"eventType": "order.completed"}).encode()
+    t = str(int(time.time() * 1000))
     r = await client.post("/v1/billing/waffo-webhook", content=payload,
-                          headers={"X-SIGNATURE": base64.b64encode(b"junk").decode()})
-    assert r.status_code == 200
-    assert r.text == '{"message":"failed"}'
+                          headers={"X-Waffo-Signature":
+                                   f"t={t},v1={base64.b64encode(b'junk').decode()}"})
+    assert r.status_code == 401
 
 
 async def test_waffo_webhook_missing_key(client, monkeypatch):
     from app.config import settings
     monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", "")
     r = await client.post("/v1/billing/waffo-webhook", content=b"{}",
-                          headers={"X-SIGNATURE": "x"})
+                          headers={"X-Waffo-Signature": "t=1,v1=x"})
+    assert r.status_code == 401
+
+
+async def test_waffo_webhook_replay_rejected(client, monkeypatch):
+    from app.config import settings
+    waffo_key, _, waffo_pub = _keypair()
+    monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", waffo_pub)
+
+    payload = json.dumps({"eventType": "order.completed"}).encode()
+    old_ts = int(time.time() * 1000) - 10 * 60 * 1000  # 10 分钟前
+    r = await client.post("/v1/billing/waffo-webhook", content=payload,
+                          headers={"X-Waffo-Signature":
+                                   _sig_header(waffo_key, payload, old_ts)})
+    assert r.status_code == 401
+
+
+async def test_waffo_subscription_lifecycle(client, monkeypatch):
+    """subscription.activated 开通 pro；subscription.canceled 降回 free。"""
+    from sqlalchemy import select
+    from app.config import settings
+    from app.infra import db as db_mod
+    from app.domain.models import BillingAccount
+
+    waffo_key, _, waffo_pub = _keypair()
+    monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", waffo_pub)
+    monkeypatch.setattr(settings, "WAFFO_PRODUCT_TEAM_MONTH", "PROD_team")
+
+    def event(dlv, etype, product="MAP Pro Monthly", pid="PROD_pro"):
+        return json.dumps({
+            "id": dlv, "eventType": etype, "mode": "test",
+            "data": {"orderId": "ORD_1", "productName": product,
+                     "productId": pid, "amount": 14.99, "currency": "USD",
+                     "orderMerchantExternalId": "tenant-waffo"},
+        }).encode()
+
+    payload = event("dlv-a", "subscription.activated")
+    r = await client.post("/v1/billing/waffo-webhook", content=payload,
+                          headers={"X-Waffo-Signature": _sig_header(waffo_key, payload)})
     assert r.status_code == 200
-    assert r.text == '{"message":"failed"}'
+
+    async with db_mod.session_factory() as db:
+        acc = (await db.execute(select(BillingAccount).where(
+            BillingAccount.tenant_id == "tenant-waffo"))).scalar_one()
+        assert acc.plan == "pro"
+        assert acc.status == "active"
+        assert acc.waffo_order_id == "ORD_1"
+
+    # 重复投递（同 delivery id）幂等返回 OK
+    r = await client.post("/v1/billing/waffo-webhook", content=payload,
+                          headers={"X-Waffo-Signature": _sig_header(waffo_key, payload)})
+    assert r.status_code == 200
+
+    # 团队版商品映射到 enterprise 配额档
+    payload = event("dlv-b", "subscription.payment_succeeded",
+                    product="MAP Team Monthly", pid="PROD_team")
+    r = await client.post("/v1/billing/waffo-webhook", content=payload,
+                          headers={"X-Waffo-Signature": _sig_header(waffo_key, payload)})
+    assert r.status_code == 200
+    async with db_mod.session_factory() as db:
+        acc = (await db.execute(select(BillingAccount).where(
+            BillingAccount.tenant_id == "tenant-waffo"))).scalar_one()
+        assert acc.plan == "enterprise"
+
+    payload = event("dlv-c", "subscription.canceled")
+    r = await client.post("/v1/billing/waffo-webhook", content=payload,
+                          headers={"X-Waffo-Signature": _sig_header(waffo_key, payload)})
+    assert r.status_code == 200
+    async with db_mod.session_factory() as db:
+        acc = (await db.execute(select(BillingAccount).where(
+            BillingAccount.tenant_id == "tenant-waffo"))).scalar_one()
+        assert acc.plan == "free"
+        assert acc.status == "canceled"
+
+
+async def test_pancake_client_sign_headers(monkeypatch):
+    """客户端请求签名可被商户公钥按 canonical 格式验证。"""
+    from app.config import settings
+    from app.platform_services.waffo import PancakeClient
+
+    key, priv, _ = _keypair()
+    monkeypatch.setattr(settings, "WAFFO_MERCHANT_ID", "MER_test")
+    monkeypatch.setattr(settings, "WAFFO_MERCHANT_PRIVATE_KEY", priv)
+    monkeypatch.setattr(settings, "WAFFO_API_BASE", "https://api.waffo.ai")
+
+    cli = PancakeClient()
+    body = json.dumps({"name": "My Store"}, separators=(",", ":"))
+    path = "/v1/actions/store/create-store"
+    headers = cli.sign_headers("POST", path, body)
+
+    import hashlib
+    body_hash = base64.b64encode(
+        hashlib.sha256(body.encode()).digest()).decode()
+    canonical = f"POST\n{path}\n{headers['X-Timestamp']}\n{body_hash}"
+    key.public_key().verify(base64.b64decode(headers["X-Signature"]),
+                            canonical.encode(),
+                            padding.PKCS1v15(), hashes.SHA256())
+    assert headers["X-Merchant-Id"] == "MER_test"

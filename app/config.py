@@ -125,9 +125,16 @@ class Settings(BaseSettings):
     STRIPE_PRICE_TOKENS_TIERED: str = ""
     STRIPE_PRICE_SANDBOX_TIERED: str = ""
 
-    # Waffo 支付 Webhook（RSA 验签：Waffo 公钥验请求，商户私钥签响应）
-    WAFFO_PUBLIC_KEY: str = ""
-    WAFFO_MERCHANT_PRIVATE_KEY: str = ""
+    # Waffo Pancake 跨境支付（RSA-SHA256 请求签名；webhook 用平台公钥验签）
+    WAFFO_API_BASE: str = "https://api.waffo.ai"
+    WAFFO_MERCHANT_ID: str = ""
+    WAFFO_MERCHANT_PRIVATE_KEY: str = ""      # 商户私钥（签 API 请求）
+    WAFFO_PUBLIC_KEY: str = ""                # Webhook 验签公钥（Dashboard 复制）
+    WAFFO_STORE_ID: str = ""                  # 店铺 ID（STO_xxx）
+    WAFFO_PRODUCT_PRO_MONTH: str = ""         # 专业版月订阅商品 ID（PROD_xxx）
+    WAFFO_PRODUCT_TEAM_MONTH: str = ""        # 团队版月订阅商品 ID（PROD_xxx）
+    WAFFO_CURRENCY: str = "USD"               # CNY 暂不支持作商品定价币种
+    WAFFO_WEBHOOK_TOLERANCE_MS: int = 300_000  # 验签时间戳容差（5 分钟）
     STRIPE_PRICE_BASE_MONTH: str = ""
     STRIPE_PRICE_BASE_YEAR: str = ""
     STRIPE_PRICE_SEAT_MONTH: str = ""

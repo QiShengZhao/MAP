@@ -278,6 +278,9 @@ class BillingAccount(Base):
     si_seats: Mapped[str] = mapped_column(String(64), default="")
     billing_interval: Mapped[str] = mapped_column(String(16), default="month")
     seats_purchased: Mapped[int] = mapped_column(Integer, default=0)
+    # Waffo Pancake 订阅：waffo_order_id 为平台侧订阅订单号（ORD_xxx）
+    waffo_order_id: Mapped[str] = mapped_column(String(64), default="")
+    waffo_product_id: Mapped[str] = mapped_column(String(64), default="")
     plan: Mapped[str] = mapped_column(String(32), default="free")
     status: Mapped[str] = mapped_column(String(32), default="none")
     current_period_end: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

@@ -3,5 +3,8 @@ WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
+# 静态资源指纹化：js/css 按内容哈希重命名并改写 HTML 引用，
+# 绕过 CDN 按 URL 缓存导致的旧脚本滞留问题
+RUN bash scripts/fingerprint_static.sh
 ENV PYTHONUNBUFFERED=1
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

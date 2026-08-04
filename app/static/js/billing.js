@@ -10,7 +10,7 @@ const Billing = (() => {
     c.innerHTML = '';
     const grid = el('div', {class: 'billing-grid'});
     c.appendChild(grid);
-    await Promise.all([account(grid), plans(grid), coupon(grid), invoices(grid)]);
+    await Promise.all([account(grid), plans(grid), waffo(grid), coupon(grid), invoices(grid)]);
   }
 
   async function account(grid) {
@@ -55,6 +55,33 @@ const Billing = (() => {
           else toast('checkout 已创建', 'success');
         } catch (e) { toast(e.message, 'error'); }
       }}, '前往支付')));
+  }
+
+  async function waffo(grid) {
+    if (!isAdmin()) return;
+    const planSel = el('select', {},
+      el('option', {value: 'pro'}, '专业版 Pro（$14.99/月 ≈ ¥99）'),
+      el('option', {value: 'team'}, '团队版 Team（$42.99/月 ≈ ¥299）'));
+    grid.appendChild(card('国际卡支付（Waffo）',
+      field('选择套餐', planSel),
+      el('p', {class: 'dim'}, '支持 Visa / Mastercard / Apple Pay / Google Pay，新窗口打开收银台'),
+      el('button', {onclick: async () => {
+        if (!await confirmDlg(`发起 ${planSel.value === 'team' ? '团队版' : '专业版'} 订阅？将打开 Waffo 收银台。`)) return;
+        try {
+          const r = await api('/billing/waffo/checkout', {method: 'POST',
+            body: JSON.stringify({plan: planSel.value})});
+          if (r.checkout_url) window.open(r.checkout_url, '_blank', 'noopener,noreferrer');
+          else toast('收银台会话已创建', 'success');
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '前往支付'),
+      el('button', {class: 'ghost', onclick: async () => {
+        if (!await confirmDlg('取消 Waffo 订阅？已生效订阅将在当前计费期末停止续费。')) return;
+        try {
+          const r = await api('/billing/waffo/cancel', {method: 'POST'});
+          toast(`订阅状态：${r.status || '已提交'}`, 'success');
+          render();
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '取消订阅')));
   }
 
   async function coupon(grid) {

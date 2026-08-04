@@ -1,5 +1,8 @@
 import base64
 import logging
+import time
+from collections import OrderedDict
+from datetime import datetime, timedelta
 
 import stripe
 from fastapi import APIRouter, Depends, Request, HTTPException, Response
@@ -15,21 +18,32 @@ from app.platform_services.billing import BillingService
 router = APIRouter(prefix="/v1/billing", tags=["billing"])
 log = logging.getLogger(__name__)
 
+# ==================== Waffo Pancake ====================
 
 def _pem(raw: str) -> bytes:
     """兼容 .env 中将换行写成 \\n 的 PEM 内容。"""
     return raw.replace("\\n", "\n").strip().encode()
 
 
-def _waffo_verify(payload: bytes, signature: str) -> bool:
-    """用 Waffo 公钥做 SHA256withRSA 验签（原始请求体，不得重新序列化）。"""
-    if not settings.WAFFO_PUBLIC_KEY or not signature:
+def _waffo_verify(payload: bytes, signature_header: str) -> bool:
+    """Pancake http 通道验签：X-Waffo-Signature: t=<ms>,v1=<base64>，
+    签名输入为 ``{t}.{原始请求体}``（原始体，不得重新序列化）。"""
+    if not settings.WAFFO_PUBLIC_KEY or not signature_header:
         return False
     try:
+        parts = dict(p.split("=", 1) for p in signature_header.split(",")
+                     if "=" in p)
+        t, v1 = parts.get("t", "").strip(), parts.get("v1", "").strip()
+        if not t or not v1:
+            return False
+        # 防重放：时间戳容差（默认 5 分钟）
+        if abs(int(time.time() * 1000) - int(t)) > settings.WAFFO_WEBHOOK_TOLERANCE_MS:
+            log.warning("waffo webhook timestamp out of tolerance: %s", t)
+            return False
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import padding
         key = serialization.load_pem_public_key(_pem(settings.WAFFO_PUBLIC_KEY))
-        key.verify(base64.b64decode(signature), payload,
+        key.verify(base64.b64decode(v1), f"{t}.{payload.decode('utf-8')}".encode(),
                    padding.PKCS1v15(), hashes.SHA256())
         return True
     except Exception:
@@ -37,53 +51,149 @@ def _waffo_verify(payload: bytes, signature: str) -> bool:
         return False
 
 
-def _waffo_sign(body: str) -> str | None:
-    """用商户私钥签响应体（Waffo 要求响应必带 X-SIGNATURE）。"""
-    if not settings.WAFFO_MERCHANT_PRIVATE_KEY:
-        return None
-    try:
-        from cryptography.hazmat.primitives import hashes, serialization
-        from cryptography.hazmat.primitives.asymmetric import padding
-        key = serialization.load_pem_private_key(
-            _pem(settings.WAFFO_MERCHANT_PRIVATE_KEY), password=None)
-        sig = key.sign(body.encode(), padding.PKCS1v15(), hashes.SHA256())
-        return base64.b64encode(sig).decode()
-    except Exception:
-        log.exception("waffo webhook response signing failed")
-        return None
+# 事件幂等去重（delivery id）：内存 LRU，处理本身幂等，重启重复投递无副作用
+_SEEN_EVENTS: "OrderedDict[str, None]" = OrderedDict()
+
+# 商品 → 平台套餐：专业版→pro，团队版→enterprise 配额档
+WAFFO_EVENTS = [
+    "order.completed", "subscription.activated",
+    "subscription.payment_succeeded", "subscription.canceling",
+    "subscription.uncanceled", "subscription.updated",
+    "subscription.canceled", "subscription.past_due",
+    "refund.succeeded", "refund.failed",
+]
+
+
+def _waffo_plan_for(product_name: str, product_id: str) -> str:
+    if product_id and product_id == settings.WAFFO_PRODUCT_TEAM_MONTH:
+        return "enterprise"
+    name = (product_name or "").lower()
+    return "enterprise" if "team" in name else "pro"
+
+
+async def _handle_waffo_event(db, event: dict) -> None:
+    etype = event.get("eventType", "")
+    data = event.get("data") or {}
+    order_id = data.get("orderId", "")
+    # 租户定位：下单时写入的 orderMerchantExternalId / metadata.tenant_id
+    tenant_id = (data.get("orderMerchantExternalId")
+                 or (data.get("metadata") or {}).get("tenant_id") or "")
+    log.info("waffo webhook: type=%s order=%s tenant=%s amount=%s %s",
+             etype, order_id, tenant_id, data.get("amount"),
+             data.get("currency"))
+    if not tenant_id:
+        # 非本平台发起的订单（如控制台直接测试），仅记录
+        return
+    acc = await BillingService.get_account(db, tenant_id)
+    if etype in ("subscription.activated", "subscription.payment_succeeded"):
+        plan = _waffo_plan_for(data.get("productName", ""),
+                               data.get("productId", ""))
+        acc.plan = plan
+        acc.status = "active"
+        acc.billing_interval = "month"
+        acc.waffo_order_id = order_id
+        if data.get("productId"):
+            acc.waffo_product_id = data["productId"]
+        acc.current_period_end = datetime.utcnow() + timedelta(days=31)
+        await BillingService._apply_plan_quota(db, tenant_id, plan)
+    elif etype == "subscription.canceling":
+        acc.status = "canceling"  # 期末生效，保留套餐
+    elif etype == "subscription.uncanceled":
+        acc.status = "active"
+    elif etype == "subscription.canceled":
+        acc.plan = "free"
+        acc.status = "canceled"
+        acc.waffo_order_id = ""
+        await BillingService._apply_plan_quota(db, tenant_id, "free")
+    elif etype == "subscription.past_due":
+        acc.status = "past_due"
+        acc.plan = "free"
+        await BillingService._apply_plan_quota(db, tenant_id, "free")
+    await db.flush()
 
 
 @router.post("/waffo-webhook", include_in_schema=False)
 async def waffo_webhook(request: Request):
     payload = await request.body()
-    signature = request.headers.get("x-signature", "")
-
-    def reply(message: str) -> Response:
-        body = '{"message":"%s"}' % message
-        headers = {"Content-Type": "application/json"}
-        sig = _waffo_sign(body)
-        if sig:
-            headers["X-SIGNATURE"] = sig
-        return Response(content=body, status_code=200, headers=headers)
-
-    if not _waffo_verify(payload, signature):
-        return reply("failed")
-
+    sig_header = request.headers.get("x-waffo-signature", "")
+    if not _waffo_verify(payload, sig_header):
+        return Response("Invalid signature", status_code=401)
+    import json as _json
     try:
-        event = {}
-        if payload:
-            import json as _json
-            event = _json.loads(payload)
-        etype = event.get("eventType", "")
-        result = event.get("result") or {}
-        # 幂等处理：仅记录事件关键字段；订阅开通逻辑待 Waffo 收银台接入后对接
-        log.info("waffo webhook received: type=%s orderId=%s subscriptionId=%s status=%s",
-                 etype, result.get("orderId", ""), result.get("subscriptionId", ""),
-                 result.get("status") or result.get("subscriptionStatus", ""))
+        event = _json.loads(payload) if payload else {}
     except Exception:
         log.exception("waffo webhook payload parse failed")
-        return reply("failed")
-    return reply("success")
+        return Response("OK", status_code=200)  # 报文损坏不重试
+    delivery_id = event.get("id", "")
+    if delivery_id:
+        if delivery_id in _SEEN_EVENTS:
+            return Response("OK", status_code=200)
+        _SEEN_EVENTS[delivery_id] = None
+        while len(_SEEN_EVENTS) > 2000:
+            _SEEN_EVENTS.popitem(last=False)
+    try:
+        async with db_mod.session_factory() as db:
+            await _handle_waffo_event(db, event)
+            await db.commit()
+    except Exception:
+        log.exception("waffo webhook event handling failed")
+        # 返回 500 触发平台重试（验签已过，重投会被去重跳过，需先移除标记）
+        _SEEN_EVENTS.pop(delivery_id, None)
+        return Response("Processing failed", status_code=500)
+    return Response("OK", status_code=200)
+
+
+class WaffoCheckoutReq(BaseModel):
+    plan: str = "pro"            # pro | team
+
+
+@router.post("/waffo/checkout")
+async def waffo_checkout(req: WaffoCheckoutReq,
+                         auth=Depends(require_admin), db=Depends(get_db)):
+    from app.platform_services.waffo import PancakeClient, WaffoError
+    product_id = {"pro": settings.WAFFO_PRODUCT_PRO_MONTH,
+                  "team": settings.WAFFO_PRODUCT_TEAM_MONTH}.get(req.plan)
+    if not product_id:
+        raise HTTPException(400, f"waffo product not configured for plan '{req.plan}'")
+    user = await db.get(User, auth.user_id)
+    client = PancakeClient()
+    try:
+        session = await client.create_checkout_session(
+            product_id, settings.WAFFO_CURRENCY,
+            buyer_email=user.email if user else None,
+            success_url=f"{settings.BILLING_PUBLIC_URL}/billing/success",
+            metadata={"tenant_id": auth.tenant_id, "plan": req.plan},
+            external_order_id=auth.tenant_id)
+    except WaffoError as e:
+        raise HTTPException(502, str(e))
+    acc = await BillingService.get_account(db, auth.tenant_id)
+    acc.waffo_product_id = product_id
+    await db.commit()
+    return {"checkout_url": session.get("checkoutUrl"),
+            "session_id": session.get("sessionId"),
+            "expires_at": session.get("expiresAt")}
+
+
+@router.post("/waffo/cancel")
+async def waffo_cancel(auth=Depends(require_admin), db=Depends(get_db)):
+    from app.platform_services.waffo import PancakeClient, WaffoError
+    acc = await BillingService.get_account(db, auth.tenant_id)
+    if not acc.waffo_order_id:
+        raise HTTPException(400, "no waffo subscription")
+    client = PancakeClient()
+    try:
+        result = await client.cancel_subscription(acc.waffo_order_id)
+    except WaffoError as e:
+        raise HTTPException(502, str(e))
+    status = result.get("status", "")
+    if status:
+        acc.status = status
+    if status == "canceled":
+        acc.plan = "free"
+        await BillingService._apply_plan_quota(db, auth.tenant_id, "free")
+    await db.commit()
+    return {"order_id": result.get("orderId", acc.waffo_order_id),
+            "status": status}
 
 @router.get("")
 async def billing_status(auth=Depends(get_auth), db=Depends(get_db)):
