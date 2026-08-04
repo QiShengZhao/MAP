@@ -47,6 +47,8 @@ class StripeShopClient:
             "mode": "payment",
             "success_url": success_url,
             "cancel_url": cancel_url or success_url,
+            # 新账户默认启用 Managed Payments，与 shipping 参数互斥，需显式关闭
+            "managed_payments[enabled]": "false",
             "payment_intent_data[metadata][order_no]": order_no,
             "metadata[order_no]": order_no,
         }
