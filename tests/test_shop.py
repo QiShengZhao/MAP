@@ -35,6 +35,27 @@ async def test_carrier_adapter_selection_and_status_mapping():
     assert normalize_carrier_status(None) == ""
 
 
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("InfoReceived", "shipped"),
+    ("Pending", "shipped"),
+    ("PickedUp", "in_transit"),
+    ("AvailableForPickup", "out_for_delivery"),
+    ("AttemptFail", "out_for_delivery"),
+    ("Undelivered", "exception"),
+    ("Alert", "exception"),
+    ("Expired", "exception"),
+    ("intransit", "in_transit"),
+    ("out_for_delivery", "out_for_delivery"),
+    ("Delivered", "delivered"),
+    ("exception", "exception"),
+    ("returned", "returned"),
+])
+async def test_17track_official_status_aliases(raw, expected):
+    from app.platform_services.carriers import normalize_carrier_status
+
+    assert normalize_carrier_status(raw) == expected
+
+
 async def test_tracking_event_key_distinguishes_location():
     from app.scheduling.scheduler import _tracking_event_key
 

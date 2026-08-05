@@ -37,10 +37,21 @@ class CarrierAdapter(Protocol):
 
 
 _STATUS_ALIASES = {
+    # 17TRACK 官方状态：注册/揽收前置阶段
+    "info_received": "shipped",
+    "inforeceived": "shipped",
+    "pending": "shipped",
+    "picked_up": "in_transit",
+    "pickedup": "in_transit",
     "in_transit": "in_transit",
     "intransit": "in_transit",
     "transit": "in_transit",
     "in_transit_status": "in_transit",
+    # 17TRACK 官方状态：待取件/派送尝试
+    "available_for_pickup": "out_for_delivery",
+    "availableforpickup": "out_for_delivery",
+    "attempt_fail": "out_for_delivery",
+    "attemptfail": "out_for_delivery",
     "out_for_delivery": "out_for_delivery",
     "outfordelivery": "out_for_delivery",
     "delivered": "delivered",
@@ -52,6 +63,9 @@ _STATUS_ALIASES = {
     "delivery_failed": "exception",
     "deliveryfailed": "exception",
     "failed": "exception",
+    "undelivered": "exception",
+    "alert": "exception",
+    "expired": "exception",
     "returned": "returned",
     "return_to_sender": "returned",
     "returntosender": "returned",
