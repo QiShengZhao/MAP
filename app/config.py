@@ -162,6 +162,8 @@ class Settings(BaseSettings):
     STRIPE_DEFAULT_CURRENCY: str = "usd"
     BILLING_TRIAL_DAYS: int = 14
     BILLING_PUBLIC_URL: str = "http://localhost:8000"
+    # 商城独立站门面（如 https://shop.cabvqfg.kdns.fr）；为空则回跳客户端订单页
+    SHOP_PUBLIC_URL: str = ""
     SEATS_INCLUDED_IN_BASE: int = 3
 
     PLATFORM_DAILY_BUDGET_USD: float = 10000.0

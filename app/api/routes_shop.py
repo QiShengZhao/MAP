@@ -51,6 +51,14 @@ def _quote_fee(zone: ShippingZone, qty: int) -> int:
     return zone.base_fee_cents + max(qty - 1, 0) * zone.addl_item_fee_cents
 
 
+def _orders_page_url() -> str:
+    """支付成功回跳地址：配置了独立站门面则回子域，否则回客户端订单页。"""
+    base = settings.SHOP_PUBLIC_URL.strip().rstrip("/")
+    if base:
+        return f"{base}/#/orders"
+    return f"{settings.BILLING_PUBLIC_URL}/desktop/#/orders"
+
+
 async def _find_zone(db, pid: str, country: str) -> ShippingZone | None:
     """按商品所属分区匹配国家；商品未绑定分区时在全部分区里找。"""
     cc = (country or "").strip().upper()
@@ -352,7 +360,7 @@ async def create_order(req: CreateOrderIn,
     # 收银台：实体商品走 Stripe Checkout（Waffo 税类不含实体商品），
     # 数字商品保留 Waffo priceSnapshot 动态定价（仅单行）
     user = await db.get(User, auth.user_id)
-    success_url = f"{settings.BILLING_PUBLIC_URL}/desktop/#/orders"
+    success_url = _orders_page_url()
     if provider == "stripe":
         from app.platform_services.stripe_shop import (StripeShopClient,
                                                        StripeShopError)
@@ -497,7 +505,7 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
             shipping_fee_cents=order.shipping_fee_cents,
             allowed_countries=[c.upper() for c in (zone.countries or [])],
             customer_email=user.email if user else None,
-            success_url=f"{settings.BILLING_PUBLIC_URL}/desktop/#/orders",
+            success_url=_orders_page_url(),
             metadata={"tenant_id": order.tenant_id, "kind": "shop"})
     except StripeShopError as e:
         raise HTTPException(502, f"checkout unavailable: {e}")
