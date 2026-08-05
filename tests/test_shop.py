@@ -691,6 +691,10 @@ async def test_tracking_status_is_normalized_and_never_rolls_back_delivery(
     assert shipment.status == "exception" and order.status == "shipped"
     _apply_tracking_status(shipment, order, "delivered")
     assert shipment.status == "exception" and order.status == "shipped"
+    # exception 是终态；妥投响应不得修改运单或订单。
+    shipment.status = "shipped"
+    shipment.delivered_at = None
+    order.status = "shipped"
     _apply_tracking_status(shipment, order, "Delivered")
     delivered_at = shipment.delivered_at
     assert shipment.status == "delivered"
