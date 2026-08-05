@@ -8,7 +8,8 @@ import random
 import time
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import (APIRouter, Depends, HTTPException, Query, Request,
+                     Response)
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 
@@ -59,16 +60,13 @@ def _orders_page_url() -> str:
     return f"{settings.BILLING_PUBLIC_URL}/desktop/#/orders"
 
 
-async def _find_zone(db, pid: str, country: str) -> ShippingZone | None:
+def _match_zone(zones: list, product: Product, cc: str) -> ShippingZone | None:
     """按商品所属分区匹配国家；商品未绑定分区时在全部分区里找。"""
-    cc = (country or "").strip().upper()
-    product = await db.get(Product, pid)
-    if not product:
-        return None
-    q = select(ShippingZone).where(ShippingZone.tenant_id == product.tenant_id)
-    if product.zone_id:
-        q = q.where(ShippingZone.id == product.zone_id)
-    for z in (await db.scalars(q)).all():
+    for z in zones:
+        if product.zone_id and z.id != product.zone_id:
+            continue
+        if z.tenant_id != product.tenant_id:
+            continue
         if cc in [c.upper() for c in (z.countries or [])]:
             return z
     return None
@@ -80,10 +78,15 @@ async def _resolve_zone_for_products(db, products: list, country: str
 
     每个商品都必须能配送到目标国家；绑定分区的商品必须同属一个分区，
     未绑定分区的商品跟随绑定分区；全部未绑定时取首个商品的匹配分区。"""
+    if not products:
+        return None
+    cc = (country or "").strip().upper()
+    zones = (await db.scalars(select(ShippingZone).where(
+        ShippingZone.tenant_id.in_({p.tenant_id for p in products})))).all()
     zone: ShippingZone | None = None
     bound_id: str | None = None
     for p in products:
-        z = await _find_zone(db, p.id, country)
+        z = _match_zone(zones, p, cc)
         if not z:
             return None
         if p.zone_id:
@@ -94,6 +97,15 @@ async def _resolve_zone_for_products(db, products: list, country: str
         elif zone is None:
             zone = z
     return zone
+
+
+async def _load_products(db, ids: list[str]) -> dict[str, Product]:
+    """按 ID 批量加载商品，返回 {id: Product}。"""
+    if not ids:
+        return {}
+    rows = (await db.scalars(select(Product).where(
+        Product.id.in_(ids)))).all()
+    return {p.id: p for p in rows}
 
 
 # ---------- 优惠券 ----------
@@ -211,9 +223,10 @@ async def shipping_quote(country: str = Query(...),
     merged: dict[str, int] = {}
     for pid, n in lines:
         merged[pid] = min(merged.get(pid, 0) + n, 99)
+    loaded = await _load_products(db, list(merged))
     products = []
     for pid in merged:
-        product = await db.get(Product, pid)
+        product = loaded.get(pid)
         if not product or not product.active:
             raise HTTPException(404, f"product not found: {pid}")
         products.append(product)
@@ -279,9 +292,10 @@ async def create_order(req: CreateOrderIn,
     if not merged:
         raise HTTPException(422, "empty order items")
 
+    loaded = await _load_products(db, list(merged))
     lines: list[tuple[Product, int]] = []
     for pid, n in merged.items():
-        product = await db.get(Product, pid)
+        product = loaded.get(pid)
         if not product or not product.active or product.tenant_id != ptid:
             raise HTTPException(404, f"product not found: {pid}")
         provider = getattr(product, "payment_provider", "waffo") or "waffo"
@@ -489,9 +503,10 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
         OrderItem.order_id == order.id))).all()
     if not items:
         raise HTTPException(409, "order items mismatch")
+    loaded = await _load_products(db, [it.product_id for it in items])
     zone = await _resolve_zone_for_products(
-        db, [p for p in [await db.get(Product, it.product_id) for it in items]
-             if p], (order.address or {}).get("country", ""))
+        db, [loaded[it.product_id] for it in items if it.product_id in loaded],
+        (order.address or {}).get("country", ""))
     if not zone:
         raise HTTPException(422, "shipping zone no longer available")
     user = await db.get(User, auth.user_id)
@@ -546,18 +561,25 @@ def _order_public(o: Order) -> dict:
 async def my_orders(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
     rows = (await db.scalars(select(Order).where(Order.user_id == auth.user_id)
                              .order_by(Order.created_at.desc()))).all()
+    order_ids = [o.id for o in rows]
+    items_by_order: dict[str, list] = {}
+    refund_by_order: dict[str, str] = {}
+    if order_ids:
+        for it in (await db.scalars(select(OrderItem).where(
+                OrderItem.order_id.in_(order_ids)))).all():
+            items_by_order.setdefault(it.order_id, []).append(it)
+        # 升序遍历，后写覆盖 → 留下每单最新一条退款申请的状态
+        for rr in (await db.scalars(select(RefundRequest).where(
+                RefundRequest.order_id.in_(order_ids))
+                .order_by(RefundRequest.created_at.asc()))).all():
+            refund_by_order[rr.order_id] = rr.status
     out = []
     for o in rows:
         d = _order_public(o)
-        items = (await db.scalars(select(OrderItem).where(
-            OrderItem.order_id == o.id))).all()
         d["items"] = [{"product_name": i.product_name,
                        "unit_price_cents": i.unit_price_cents, "qty": i.qty}
-                      for i in items]
-        rr = await db.scalar(select(RefundRequest).where(
-            RefundRequest.order_id == o.id)
-            .order_by(RefundRequest.created_at.desc()))
-        d["refund_request"] = rr.status if rr else None
+                      for i in items_by_order.get(o.id, [])]
+        d["refund_request"] = refund_by_order.get(o.id)
         out.append(d)
     return {"orders": out}
 
@@ -588,12 +610,14 @@ async def order_detail(order_id: str,
         d["shipment"] = {
             "carrier": shipment.carrier, "tracking_no": shipment.tracking_no,
             "status": shipment.status,
-            "shipped_at": shipment.shipped_at.isoformat(),
+            "shipped_at": (shipment.shipped_at.isoformat()
+                           if shipment.shipped_at else None),
             "delivered_at": (shipment.delivered_at.isoformat()
                              if shipment.delivered_at else None),
-            "events": [{"occurred_at": e.occurred_at.isoformat()
-                        if e.occurred_at else "",
-                        "location": e.location, "description": e.description}
+            "events": [{"occurred_at": (e.occurred_at.isoformat()
+                                        if e.occurred_at else None),
+                        "location": e.location or "",
+                        "description": e.description or ""}
                        for e in events],
         }
     return d
@@ -627,6 +651,24 @@ async def request_refund(order_id: str, req: RefundRequestIn,
     from app.platform_services.shop_mail import notify_refund_request
     await notify_refund_request(db, order, req.reason)
     return {"ok": True, "refund_request_id": rr.id, "status": "pending"}
+
+
+@router.post("/orders/{order_id}/refund-request/cancel")
+async def cancel_refund_request(order_id: str,
+                                auth: AuthContext = Depends(get_auth),
+                                db=Depends(get_db)):
+    """买家撤销待审批的退款申请；撤销后可重新发起。"""
+    order = await db.get(Order, order_id)
+    if not order or order.user_id != auth.user_id:
+        raise HTTPException(404, "order not found")
+    rr = await db.scalar(select(RefundRequest).where(
+        RefundRequest.order_id == order.id,
+        RefundRequest.status == "pending"))
+    if not rr:
+        raise HTTPException(409, "no pending refund request")
+    rr.status = "withdrawn"
+    await db.commit()
+    return {"ok": True, "status": "withdrawn"}
 
 
 @router.post("/orders/{order_id}/confirm-receipt")
@@ -819,10 +861,17 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
 
 # ---------- 商品图片（公开访问） ----------
 @router.get("/images/{image_id}")
-async def get_shop_image(image_id: str, db=Depends(get_db)):
-    """商品图片免登录访问，供商品卡片/详情直接引用。"""
+async def get_shop_image(image_id: str, request: Request, db=Depends(get_db)):
+    """商品图片免登录访问，供商品卡片/详情直接引用。
+
+    图片内容按 ID 不可变（重新上传即新 ID），长缓存 + ETag；
+    命中 If-None-Match 直接 304，不读 DB 大字段。"""
+    etag = f'"{image_id}"'
+    cache = {"Cache-Control": "public, max-age=31536000, immutable",
+             "ETag": etag}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=cache)
     img = await db.get(ShopImage, image_id)
     if not img or not img.data:
         raise HTTPException(404, "image not found")
-    return Response(content=img.data, media_type=img.mime,
-                    headers={"Cache-Control": "public, max-age=86400"})
+    return Response(content=img.data, media_type=img.mime, headers=cache)

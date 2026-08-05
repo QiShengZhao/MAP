@@ -15,7 +15,7 @@ from app.execution.run_statemachine import InvalidTransition, StaleTransition, t
 from app.infra import db as db_mod
 from app.infra.redis_client import get_redis, redis_client
 from app.platform_services.carriers import (
-    RegistrationResult, get_carrier_adapter)
+    RegistrationResult, get_carrier_adapter, normalize_carrier_status)
 from app.platform_services.notifications import send_webhook
 from app.scheduling.queue import RunQueue
 
@@ -168,7 +168,11 @@ async def cancel_unpaid_shop_orders() -> int:
     return cancelled
 
 
-def _parse_iso(ts: str):
+def _parse_iso(ts):
+    if isinstance(ts, datetime):
+        return ts.replace(tzinfo=None) if ts.tzinfo else ts
+    if not isinstance(ts, str):
+        return None
     try:
         d = datetime.fromisoformat(ts.replace("Z", "+00:00"))
         return d.replace(tzinfo=None) if d.tzinfo else d
@@ -189,7 +193,25 @@ class _ShipmentSnapshot:
 
 def _tracking_event_key(occurred_at, location: str, description: str) -> tuple:
     """返回轮询内/库内去重键；并发轮询仍需数据库唯一约束才能完全防重。"""
-    return occurred_at, location, description
+    return occurred_at, str(location or "").strip(), str(description or "").strip()
+
+
+def _apply_tracking_status(shipment: Shipment, order: Order | None,
+                           raw_status) -> str:
+    """单向应用承运商状态；异常只影响运单，不关闭订单。"""
+    status = normalize_carrier_status(raw_status)
+    if shipment.status == "delivered":
+        return "delivered"
+    if status == "delivered":
+        shipment.status = "delivered"
+        shipment.delivered_at = shipment.delivered_at or datetime.utcnow()
+        if order:
+            order.status = "delivered"
+    elif status == "exception":
+        shipment.status = "exception"
+    elif status in {"in_transit", "out_for_delivery"}:
+        shipment.status = "in_transit"
+    return status
 
 
 async def _append_tracking_events(db, shipment: Shipment,
@@ -200,26 +222,28 @@ async def _append_tracking_events(db, shipment: Shipment,
                 TrackingEvent.shipment_id == shipment.id))).all()}
     added = False
     for event in events or []:
-        occurred = _parse_iso(event.get("occurred_at") or "")
-        location = event.get("location") or ""
-        key = _tracking_event_key(
-            occurred, location, event.get("description") or "")
-        if key in seen:
-            continue
-        seen.add(key)
         try:
+            if not isinstance(event, dict):
+                continue
+            occurred = _parse_iso(event.get("occurred_at"))
+            location = str(event.get("location") or "").strip()
+            description = str(event.get("description") or "").strip()
+            key = _tracking_event_key(occurred, location, description)
+            if key in seen:
+                continue
+            seen.add(key)
             async with db.begin_nested():
                 db.add(TrackingEvent(
                     tenant_id=shipment.tenant_id,
                     shipment_id=shipment.id,
                     occurred_at=occurred,
                     location=location,
-                    description=event.get("description") or "",
+                    description=description,
                     event_fingerprint=tracking_event_fingerprint(
-                        occurred, location, event.get("description") or "")))
+                        occurred, location, description)))
                 await db.flush()
             added = True
-        except IntegrityError:
+        except Exception:
             # 并发轮询可能已写入同一指纹；保存点回滚后继续其他事件。
             continue
     return added
@@ -307,19 +331,15 @@ async def poll_shop_tracking() -> int:
                 continue
             updated += 1
             if hasattr(data, "status"):
-                status, events = data.status, data.events
+                status, events = getattr(data, "status", ""), getattr(
+                    data, "events", [])
             else:
-                status, events = data.get("status", ""), data.get("events")
+                status = data.get("status", "") if isinstance(data, dict) else ""
+                events = data.get("events", []) if isinstance(data, dict) else []
+            order = await db.get(Order, shipment.order_id)
+            _apply_tracking_status(shipment, order, status)
             if shipment.status == "shipped" and events:
                 shipment.status = "in_transit"
-            if status == "delivered":
-                shipment.status = "delivered"
-                shipment.delivered_at = shipment.delivered_at or datetime.utcnow()
-                order = await db.get(Order, shipment.order_id)
-                if order and order.status == "shipped":
-                    order.status = "delivered"
-            elif status == "exception":
-                shipment.status = "exception"
             changed = (await _append_tracking_events(db, shipment, events)
                        or changed)
         if updated or changed:

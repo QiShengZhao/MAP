@@ -922,10 +922,11 @@ async def shipment_tracking(shipment_id: str, auth: AuthContext = padm,
     events = (await db.scalars(select(TrackingEvent).where(
         TrackingEvent.shipment_id == shipment.id)
         .order_by(TrackingEvent.occurred_at.desc()))).all()
-    return {"carrier": shipment.carrier, "tracking_no": shipment.tracking_no,
-            "status": shipment.status,
-            "track17_registered": shipment.track17_registered,
-            "events": [{"occurred_at": e.occurred_at.isoformat()
-                        if e.occurred_at else "",
-                        "location": e.location, "description": e.description}
+    return {"carrier": shipment.carrier or "", "tracking_no": shipment.tracking_no or "",
+            "status": shipment.status or "",
+            "track17_registered": bool(shipment.track17_registered),
+            "events": [{"occurred_at": (e.occurred_at.isoformat()
+                                        if e.occurred_at else None),
+                        "location": e.location or "",
+                        "description": e.description or ""}
                        for e in events]}

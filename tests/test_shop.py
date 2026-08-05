@@ -3,6 +3,7 @@ import base64
 import json
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -636,6 +637,103 @@ async def test_tracking_poll_dedupe_and_delivered(client, db_session, monkeypatc
     await db_session.refresh(shipment)
     await db_session.refresh(order)
     assert shipment.status == "delivered" and order.status == "delivered"
+
+
+async def test_tracking_status_is_normalized_and_never_rolls_back_delivery(
+        db_session):
+    from app.scheduling.scheduler import _apply_tracking_status
+
+    order = Order(tenant_id="tenant", user_id="buyer",
+                  order_no="SHOP-STATUS", status="shipped", total_cents=100)
+    db_session.add(order)
+    await db_session.flush()
+    shipment = Shipment(tenant_id="tenant", order_id=order.id,
+                        carrier="17TRACK", tracking_no="STATUS-1",
+                        status="shipped")
+    db_session.add(shipment)
+    await db_session.flush()
+
+    _apply_tracking_status(shipment, order, "InTransit")
+    assert shipment.status == "in_transit" and order.status == "shipped"
+    _apply_tracking_status(shipment, order, "delivery_failed")
+    assert shipment.status == "exception" and order.status == "shipped"
+    _apply_tracking_status(shipment, order, "Delivered")
+    delivered_at = shipment.delivered_at
+    assert shipment.status == "delivered"
+    assert order.status == "delivered" and delivered_at is not None
+    _apply_tracking_status(shipment, order, "intransit")
+    assert shipment.status == "delivered" and order.status == "delivered"
+
+
+async def test_tracking_poll_skips_bad_event_without_blocking_batch(
+        db_session, monkeypatch):
+    from app.scheduling.scheduler import _append_tracking_events
+
+    order = Order(tenant_id="tenant", user_id="buyer",
+                  order_no="SHOP-BAD-EVENT", status="shipped", total_cents=100)
+    db_session.add(order)
+    await db_session.flush()
+    shipment = Shipment(tenant_id="tenant", order_id=order.id,
+                        carrier="17TRACK", tracking_no="BAD-EVENT",
+                        status="shipped")
+    db_session.add(shipment)
+    await db_session.flush()
+
+    assert await _append_tracking_events(db_session, shipment, [
+        None,
+        {"occurred_at": "not-a-time", "location": "SZ"},
+        {"occurred_at": "2026-08-05T10:00:00Z",
+         "description": "arrived"},
+    ])
+    await db_session.commit()
+    events = (await db_session.scalars(select(TrackingEvent).where(
+        TrackingEvent.shipment_id == shipment.id))).all()
+    assert len(events) == 2
+    assert events[0].occurred_at is None
+
+
+async def test_order_detail_and_admin_tracking_allow_missing_values(
+        client, db_session):
+    await _setup_shop(db_session)
+    _, buyer_headers = await _register(client, "nulls@x.com", "nulls")
+    order = Order(tenant_id=(await db_session.scalar(
+        select(Tenant).where(Tenant.slug == PLATFORM_TENANT_SLUG))).id,
+        user_id=(await db_session.scalar(
+            select(User).where(User.email == "nulls@x.com"))).id,
+        order_no="SHOP-NULLS", status="shipped", total_cents=100)
+    db_session.add(order)
+    await db_session.flush()
+    shipment = Shipment(tenant_id=order.tenant_id, order_id=order.id,
+                        carrier="", tracking_no="", status="shipped",
+                        shipped_at=None)
+    db_session.add(shipment)
+    await db_session.flush()
+    db_session.add(TrackingEvent(tenant_id=order.tenant_id,
+                                 shipment_id=shipment.id,
+                                 occurred_at=None, location="",
+                                 description="",
+                                 event_fingerprint="null-event"))
+    await db_session.commit()
+
+    detail = await client.get(f"/v1/shop/orders/{order.id}",
+                               headers=buyer_headers)
+    assert detail.status_code == 200
+    assert detail.json()["shipment"]["shipped_at"] is None
+    assert detail.json()["shipment"]["events"][0]["occurred_at"] is None
+
+    admin_headers = await _make_admin(client, db_session)
+    tracking = await client.get(
+        f"/v1/platform/shipments/{shipment.id}/tracking",
+        headers=admin_headers)
+    assert tracking.status_code == 200
+    assert tracking.json()["events"][0]["occurred_at"] is None
+
+
+def test_shop_status_copy_and_empty_tracking_copy():
+    source = Path("app/static/js/shop.js").read_text(encoding="utf-8")
+    assert "in_transit: '运输中'" in source
+    assert "exception: '物流异常'" in source
+    assert "暂无轨迹信息，稍后刷新查看" in source
 
 
 # ---------- 免登录配送国家清单 ----------

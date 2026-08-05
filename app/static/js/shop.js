@@ -17,9 +17,16 @@ const Shop = (() => {
   const STATUS_ZH = {
     pending_payment: '待支付', paid: '已支付', shipped: '已发货',
     delivered: '已妥投', cancelled: '已取消', refunded: '已退款',
-    in_transit: '运输中', exception: '物流异常',
+    in_transit: '运输中', out_for_delivery: '派送中',
+    exception: '物流异常', returned: '已退回',
   };
   const badge = s => el('span', {class: `badge ${s}`}, STATUS_ZH[s] || s);
+
+  /* 配送分区仅管理端低频变更：会话内缓存，避免每次打开表单重复请求 */
+  let zonesPromise = null;
+  const fetchZones = () => zonesPromise ||
+    (zonesPromise = api('/shop/zones')
+      .catch(e => { zonesPromise = null; throw e; }));
 
   /* ---------- 购物车（localStorage 持久化） ---------- */
   const CART_KEY = 'shop_cart';
@@ -63,10 +70,13 @@ const Shop = (() => {
     const c = $('shopContent');
     if (!c) return;
     c.innerHTML = '';
+    const searchInp = el('input', {type: 'search', placeholder: '🔍 搜索商品',
+      style: 'max-width:200px'});
     c.appendChild(el('div', {class: 'toolbar'},
       el('h3', {}, '🛍️ 跨境商城'),
       el('span', {class: 'dim'}, '平台自营 · 全球配送 · 轨迹可查'),
       el('span', {class: 'spacer'}),
+      searchInp,
       el('button', {class: 'mini ghost', id: 'shopCartBtn',
         onclick: cartDlg}, `🛒 购物车（${cartCount()}）`),
       el('a', {class: 'mini ghost', href: '#/orders',
@@ -75,30 +85,44 @@ const Shop = (() => {
     const grid = el('div', {class: 'billing-grid'});
     c.appendChild(grid);
     grid.appendChild(el('div', {class: 'skeleton'}));
-    try {
-      const d = await api('/shop/products');
+    const productCard = p => el('div', {class: 'card'},
+      p.image_url ? el('img', {src: p.image_url, alt: p.name,
+        loading: 'lazy', decoding: 'async',
+        style: 'width:100%;height:140px;object-fit:cover;border-radius:10px;margin-bottom:8px'})
+        : null,
+      el('h3', {}, p.name),
+      p.description ? el('p', {class: 'dim'}, p.description) : null,
+      el('div', {style: 'display:flex;align-items:center;gap:10px;margin-top:10px'},
+        el('b', {style: 'font-size:18px'}, money(p.price_cents, p.currency)),
+        p.in_stock && p.stock <= 5
+          ? el('span', {class: 'badge pending_payment'}, `仅剩 ${p.stock} 件`)
+          : null,
+        el('span', {class: 'spacer'}),
+        p.in_stock
+          ? el('span', {style: 'display:flex;gap:6px'},
+              el('button', {class: 'mini', onclick: () => checkout(p)}, '购买'),
+              el('button', {class: 'mini ghost',
+                onclick: () => addToCart(p)}, '加入购物车'))
+          : el('span', {class: 'badge failed'}, '缺货')));
+    const fillGrid = list => {
       grid.innerHTML = '';
-      if (!d.products.length) {
-        grid.appendChild(el('div', {class: 'empty'}, '商城暂无上架商品'));
+      if (!list.length) {
+        grid.appendChild(el('div', {class: 'empty'},
+          searchInp.value.trim() ? '没有匹配的商品' : '商城暂无上架商品'));
         return;
       }
-      for (const p of d.products) {
-        grid.appendChild(el('div', {class: 'card'},
-          p.image_url ? el('img', {src: p.image_url, alt: p.name,
-            style: 'width:100%;height:140px;object-fit:cover;border-radius:10px;margin-bottom:8px'})
-            : null,
-          el('h3', {}, p.name),
-          p.description ? el('p', {class: 'dim'}, p.description) : null,
-          el('div', {style: 'display:flex;align-items:center;gap:10px;margin-top:10px'},
-            el('b', {style: 'font-size:18px'}, money(p.price_cents, p.currency)),
-            el('span', {class: 'spacer'}),
-            p.in_stock
-              ? el('span', {style: 'display:flex;gap:6px'},
-                  el('button', {class: 'mini', onclick: () => checkout(p)}, '购买'),
-                  el('button', {class: 'mini ghost',
-                    onclick: () => addToCart(p)}, '加入购物车'))
-              : el('span', {class: 'badge failed'}, '缺货'))));
-      }
+      for (const p of list) grid.appendChild(productCard(p));
+    };
+    try {
+      const d = await api('/shop/products');
+      const all = d.products || [];
+      searchInp.addEventListener('input', () => {
+        const kw = searchInp.value.trim().toLowerCase();
+        fillGrid(!kw ? all : all.filter(p =>
+          (p.name || '').toLowerCase().includes(kw) ||
+          (p.description || '').toLowerCase().includes(kw)));
+      });
+      fillGrid(all);
     } catch (e) { grid.innerHTML = ''; toast(e.message, 'error'); }
   }
 
@@ -110,8 +134,8 @@ const Shop = (() => {
     };
     inp.country = el('select', {onchange: onCountry},
       el('option', {value: ''}, '选择收货国家'));
-    // 免登录拉取配送分区国家清单填充下拉
-    api('/shop/zones').then(d => {
+    // 免登录拉取配送分区国家清单填充下拉（会话内缓存）
+    fetchZones().then(d => {
       const seen = new Set();
       for (const z of d.zones || []) for (const cc of z.countries || []) {
         const u = (cc || '').toUpperCase();
@@ -147,6 +171,13 @@ const Shop = (() => {
   function addrPicker(inp, onCountry) {
     const sel = el('select', {},
       el('option', {value: ''}, '从地址簿选择（可选）'));
+    const fill = a => {
+      inp.name.value = a.name; inp.phone.value = a.phone;
+      inp.country.value = a.country; inp.state.value = a.state || '';
+      inp.city.value = a.city; inp.line1.value = a.line1;
+      inp.line2.value = a.line2 || ''; inp.zip.value = a.zip || '';
+      if (onCountry) onCountry();
+    };
     api('/shop/addresses').then(d => {
       addrCache = d.addresses || [];
       for (const a of addrCache) {
@@ -154,15 +185,13 @@ const Shop = (() => {
           `${a.name} · ${a.city || ''} ${a.country || ''}` +
           (a.is_default ? '（默认）' : '')));
       }
+      // 有默认地址且表单还没填写时自动带入，减少一次手动选择
+      const def = addrCache.find(a => a.is_default);
+      if (def && !inp.name.value.trim()) { sel.value = def.id; fill(def); }
     }).catch(() => {});
     sel.addEventListener('change', () => {
       const a = addrCache.find(x => x.id === sel.value);
-      if (!a) return;
-      inp.name.value = a.name; inp.phone.value = a.phone;
-      inp.country.value = a.country; inp.state.value = a.state || '';
-      inp.city.value = a.city; inp.line1.value = a.line1;
-      inp.line2.value = a.line2 || ''; inp.zip.value = a.zip || '';
-      if (onCountry) onCountry();
+      if (a) fill(a);
     });
     return field('地址簿', sel);
   }
@@ -180,6 +209,8 @@ const Shop = (() => {
         a.is_default ? el('span', {class: 'badge'}, '默认') : null,
         el('span', {class: 'dim', style: 'flex:1'},
           `${a.line1} ${a.line2 || ''}, ${a.city} ${a.state || ''}, ${a.country}`),
+        el('button', {class: 'mini ghost',
+          onclick: () => { closeModal(); addrFormDlg(a); }}, '编辑'),
         el('button', {class: 'mini danger', onclick: async () => {
           if (!await confirmDlg(`删除地址「${a.name}」？`)) return;
           try {
@@ -420,9 +451,16 @@ const Shop = (() => {
     const c = $('ordersContent');
     if (!c) return;
     c.innerHTML = '';
+    const statusSel = el('select', {},
+      el('option', {value: ''}, '全部状态'),
+      ...['pending_payment', 'paid', 'shipped', 'in_transit',
+          'out_for_delivery', 'exception', 'delivered', 'returned',
+          'cancelled', 'refunded'].map(s =>
+        el('option', {value: s}, STATUS_ZH[s])));
     c.appendChild(el('div', {class: 'toolbar'},
       el('h3', {}, '📦 我的订单'),
       el('span', {class: 'spacer'}),
+      statusSel,
       el('button', {class: 'mini ghost', onclick: addrBookDlg}, '📇 地址簿'),
       el('a', {class: 'mini ghost', href: '#/shop',
         style: 'text-decoration:none'}, '返回商城'),
@@ -430,40 +468,50 @@ const Shop = (() => {
     const holder = el('div', {});
     c.appendChild(holder);
     holder.appendChild(dataTable({columns: [], rows: null}));
+    const buildTable = rows => dataTable({
+      empty: statusSel.value ? '该状态下暂无订单' : '暂无订单，去商城逛逛吧',
+      columns: [
+        {key: 'order_no', label: '订单号', render: o =>
+          el('code', {title: o.order_no}, o.order_no)},
+        {key: 'items', label: '商品', sortable: false, render: o =>
+          (o.items || []).map(i => `${i.product_name} ×${i.qty}`).join('、') || '—'},
+        {key: 'total_cents', label: '金额', render: o =>
+          money(o.total_cents, o.currency)},
+        {key: 'status', label: '状态', render: o => el('span', {},
+          badge(o.status),
+          o.refund_request ? el('span', {class: 'badge failed',
+            style: 'margin-left:4px'},
+            {pending: '售后审批中', approved: '售后已退款',
+             rejected: '售后已拒绝', withdrawn: '售后已撤销'
+            }[o.refund_request] || o.refund_request)
+            : null)},
+        {key: 'created_at', label: '下单时间', render: o => fmtTime(o.created_at)},
+        {key: '_act', label: '操作', sortable: false, render: o =>
+          el('span', {class: 'toolbar'},
+            o.status === 'pending_payment'
+              ? el('button', {class: 'mini', onclick: () => resumePay(o)}, '继续支付') : null,
+            o.status === 'pending_payment'
+              ? el('button', {class: 'mini ghost', onclick: () => cancelOrder(o)}, '取消') : null,
+            o.status === 'shipped'
+              ? el('button', {class: 'mini', onclick: () => confirmReceipt(o)}, '确认收货') : null,
+            o.status === 'paid' && o.refund_request !== 'pending'
+              ? el('button', {class: 'mini danger', onclick: () => requestRefund(o)}, '申请退款') : null,
+            o.refund_request === 'pending'
+              ? el('button', {class: 'mini ghost', onclick: () => cancelRefund(o)}, '撤销退款') : null,
+            el('button', {class: 'mini ghost', onclick: () => orderDetail(o.id)}, '详情 / 物流'))},
+      ],
+      rows,
+    });
     try {
       const d = await api('/shop/orders');
-      holder.innerHTML = '';
-      holder.appendChild(dataTable({
-        empty: '暂无订单，去商城逛逛吧',
-        columns: [
-          {key: 'order_no', label: '订单号', render: o =>
-            el('code', {title: o.order_no}, o.order_no)},
-          {key: 'items', label: '商品', sortable: false, render: o =>
-            (o.items || []).map(i => `${i.product_name} ×${i.qty}`).join('、') || '—'},
-          {key: 'total_cents', label: '金额', render: o =>
-            money(o.total_cents, o.currency)},
-          {key: 'status', label: '状态', render: o => el('span', {},
-            badge(o.status),
-            o.refund_request ? el('span', {class: 'badge failed',
-              style: 'margin-left:4px'},
-              {pending: '售后审批中', approved: '售后已退款',
-               rejected: '售后已拒绝'}[o.refund_request] || o.refund_request)
-              : null)},
-          {key: 'created_at', label: '下单时间', render: o => fmtTime(o.created_at)},
-          {key: '_act', label: '操作', sortable: false, render: o =>
-            el('span', {class: 'toolbar'},
-              o.status === 'pending_payment'
-                ? el('button', {class: 'mini', onclick: () => resumePay(o)}, '继续支付') : null,
-              o.status === 'pending_payment'
-                ? el('button', {class: 'mini ghost', onclick: () => cancelOrder(o)}, '取消') : null,
-              o.status === 'shipped'
-                ? el('button', {class: 'mini', onclick: () => confirmReceipt(o)}, '确认收货') : null,
-              o.status === 'paid' && o.refund_request !== 'pending'
-                ? el('button', {class: 'mini danger', onclick: () => requestRefund(o)}, '申请退款') : null,
-              el('button', {class: 'mini ghost', onclick: () => orderDetail(o.id)}, '详情 / 物流'))},
-        ],
-        rows: d.orders,
-      }));
+      const all = d.orders || [];
+      const refresh = () => {
+        holder.innerHTML = '';
+        holder.appendChild(buildTable(statusSel.value
+          ? all.filter(o => o.status === statusSel.value) : all));
+      };
+      statusSel.addEventListener('change', refresh);
+      refresh();
     } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); }
   }
 
@@ -492,6 +540,15 @@ const Shop = (() => {
     try {
       await api(`/shop/orders/${o.id}/confirm-receipt`, {method: 'POST'});
       toast('已确认收货，感谢购买', 'success');
+      renderOrders();
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  async function cancelRefund(o) {
+    if (!await confirmDlg(`撤销订单 ${o.order_no} 的退款申请？撤销后可重新发起。`)) return;
+    try {
+      await api(`/shop/orders/${o.id}/refund-request/cancel`, {method: 'POST'});
+      toast('退款申请已撤销', 'success');
       renderOrders();
     } catch (e) { toast(e.message, 'error'); }
   }
@@ -540,7 +597,7 @@ const Shop = (() => {
     if (o.shipment) {
       const s = o.shipment;
       body.appendChild(el('h4', {style: 'margin:12px 0 6px'},
-        `物流（${s.carrier || '—'} · ${s.tracking_no || '—'}）`), badge(s.status));
+        `物流（${s.carrier || '—'} · ${s.tracking_no || '—'}）`, badge(s.status)));
       body.appendChild(el('div', {style: 'margin-top:8px'},
         ...(s.events || []).map(ev => el('div', {class: 'dim',
           style: 'padding:3px 0;border-bottom:1px solid rgba(255,255,255,.05)'},
@@ -565,6 +622,11 @@ const Shop = (() => {
       actions.unshift(el('button', {class: 'danger', onclick: async () => {
         closeModal(); requestRefund(o);
       }}, '申请退款'));
+    }
+    if (o.refund_request === 'pending') {
+      actions.unshift(el('button', {class: 'ghost', onclick: async () => {
+        closeModal(); cancelRefund(o);
+      }}, '撤销退款申请'));
     }
     openModal(`订单 ${o.order_no}`, body, actions);
   }
