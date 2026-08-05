@@ -832,7 +832,8 @@ async def test_buyer_detail_serializes_historical_null_shipped_at():
         total_cents=100, address={}, paid_at=None,
         created_at=datetime(2026, 8, 5, 10))
     shipment = SimpleNamespace(
-        carrier="17TRACK", tracking_no="HIST-1", status="shipped",
+        id="shipment-historical", carrier="17TRACK",
+        tracking_no="HIST-1", status="shipped",
         shipped_at=None, delivered_at=None)
 
     class Result:
