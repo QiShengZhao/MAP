@@ -4,6 +4,7 @@ import json
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -664,13 +665,31 @@ async def test_tracking_status_is_normalized_and_never_rolls_back_delivery(
     _apply_tracking_status(shipment, order, "intransit")
     assert shipment.status == "delivered" and order.status == "delivered"
 
+    for order_status in ("cancelled", "refunded"):
+        order.status = order_status
+        shipment.status = "shipped"
+        shipment.delivered_at = None
+        _apply_tracking_status(shipment, order, "delivered")
+        assert order.status == order_status
+        assert shipment.status == "delivered"
+
+    shipment.status = "exception"
+    _apply_tracking_status(shipment, order, "in_transit")
+    assert shipment.status == "exception"
+    shipment.status = "shipped"
+    _apply_tracking_status(shipment, order, "returned")
+    assert shipment.status == "returned"
+    _apply_tracking_status(shipment, order, "shipped")
+    assert shipment.status == "returned"
+
 
 async def test_tracking_poll_skips_bad_event_without_blocking_batch(
         db_session, monkeypatch):
-    from app.scheduling.scheduler import _append_tracking_events
+    from app.scheduling import scheduler
+    from app.platform_services.carriers import RegistrationResult, TrackInfo
 
-    order = Order(tenant_id="tenant", user_id="buyer",
-                  order_no="SHOP-BAD-EVENT", status="shipped", total_cents=100)
+    order = Order(tenant_id="tenant", user_id="buyer", order_no="SHOP-BAD-EVENT",
+                  status="shipped", total_cents=100)
     db_session.add(order)
     await db_session.flush()
     shipment = Shipment(tenant_id="tenant", order_id=order.id,
@@ -679,17 +698,27 @@ async def test_tracking_poll_skips_bad_event_without_blocking_batch(
     db_session.add(shipment)
     await db_session.flush()
 
-    assert await _append_tracking_events(db_session, shipment, [
-        None,
-        {"occurred_at": "not-a-time", "location": "SZ"},
-        {"occurred_at": "2026-08-05T10:00:00Z",
-         "description": "arrived"},
-    ])
-    await db_session.commit()
+    class Adapter:
+        enabled = True
+        BATCH_LIMIT = 40
+
+        async def register(self, tracking_no):
+            return RegistrationResult(registered=True)
+
+        async def get_track_info(self, numbers):
+            return {numbers[0]: TrackInfo(
+                status="in_transit",
+                events=[None, {"occurred_at": "not-a-time", "location": "SZ"},
+                        {"occurred_at": "2026-08-05T10:00:00Z",
+                         "description": "arrived"}])}
+
+    monkeypatch.setattr(scheduler, "get_carrier_adapter",
+                        lambda carrier: Adapter())
+    assert await scheduler.poll_shop_tracking() == 1
     events = (await db_session.scalars(select(TrackingEvent).where(
         TrackingEvent.shipment_id == shipment.id))).all()
     assert len(events) == 2
-    assert events[0].occurred_at is None
+    assert any(event.occurred_at is None for event in events)
 
 
 async def test_order_detail_and_admin_tracking_allow_missing_values(
@@ -727,6 +756,31 @@ async def test_order_detail_and_admin_tracking_allow_missing_values(
         headers=admin_headers)
     assert tracking.status_code == 200
     assert tracking.json()["events"][0]["occurred_at"] is None
+
+
+async def test_admin_tracking_serializes_nullable_shipment_times():
+    from app.api.routes_platform import shipment_tracking
+
+    shipment = SimpleNamespace(
+        id="shipment-1", carrier=None, tracking_no=None, status=None,
+        track17_registered=None, shipped_at=None, delivered_at=None)
+    event = SimpleNamespace(occurred_at=None, location=None, description=None)
+
+    class Result:
+        def all(self):
+            return [event]
+
+    class DB:
+        async def get(self, model, object_id):
+            return shipment
+
+        async def scalars(self, query):
+            return Result()
+
+    result = await shipment_tracking("shipment-1", auth=None, db=DB())
+    assert result["shipped_at"] is None
+    assert result["delivered_at"] is None
+    assert result["events"][0]["occurred_at"] is None
 
 
 def test_shop_status_copy_and_empty_tracking_copy():

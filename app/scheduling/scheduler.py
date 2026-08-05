@@ -22,6 +22,8 @@ from app.scheduling.queue import RunQueue
 log = logging.getLogger("scheduler")
 STUCK_RUN_MINUTES, APPROVAL_EXPIRE_HOURS = 30, 24
 SHOP_PAYMENT_TIMEOUT_MINUTES = 30  # 商城订单未支付超时
+_TRACKING_TERMINAL_STATUSES = {"delivered", "exception", "returned"}
+_TRACKING_PROGRESS_STATUSES = {"shipped", "in_transit", "out_for_delivery"}
 
 
 async def recover_stuck_runs():
@@ -200,13 +202,19 @@ def _apply_tracking_status(shipment: Shipment, order: Order | None,
                            raw_status) -> str:
     """单向应用承运商状态；异常只影响运单，不关闭订单。"""
     status = normalize_carrier_status(raw_status)
-    if shipment.status == "delivered":
-        return "delivered"
+    current = normalize_carrier_status(shipment.status)
+    if current == "delivered":
+        return current
+    if current in (_TRACKING_TERMINAL_STATUSES - {"delivered"}) and status in (
+            _TRACKING_PROGRESS_STATUSES | {"exception", "returned"}):
+        return current
     if status == "delivered":
         shipment.status = "delivered"
         shipment.delivered_at = shipment.delivered_at or datetime.utcnow()
-        if order:
+        if order and order.status == "shipped":
             order.status = "delivered"
+    elif status == "returned":
+        shipment.status = "returned"
     elif status == "exception":
         shipment.status = "exception"
     elif status in {"in_transit", "out_for_delivery"}:

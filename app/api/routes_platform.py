@@ -925,6 +925,10 @@ async def shipment_tracking(shipment_id: str, auth: AuthContext = padm,
     return {"carrier": shipment.carrier or "", "tracking_no": shipment.tracking_no or "",
             "status": shipment.status or "",
             "track17_registered": bool(shipment.track17_registered),
+            "shipped_at": (shipment.shipped_at.isoformat()
+                           if shipment.shipped_at else None),
+            "delivered_at": (shipment.delivered_at.isoformat()
+                             if shipment.delivered_at else None),
             "events": [{"occurred_at": (e.occurred_at.isoformat()
                                         if e.occurred_at else None),
                         "location": e.location or "",
