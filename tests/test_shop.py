@@ -23,11 +23,52 @@ async def test_carrier_adapter_selection_and_status_mapping(monkeypatch):
     assert get_carrier_adapter("DHL") is None
     assert get_carrier_adapter("17TRACK") is not None
     assert get_carrier_adapter("track17") is not None
+    assert get_carrier_adapter("17 track") is not None
     assert normalize_carrier_status("intransit") == "in_transit"
     assert normalize_carrier_status("Delivered") == "delivered"
     assert normalize_carrier_status("exception") == "exception"
     assert normalize_carrier_status("some-new-status") == "some_new_status"
     assert normalize_carrier_status(None) == ""
+
+
+async def test_track17_adapter_compatibility_without_database():
+    from app.platform_services.carriers import TrackInfo
+    from app.platform_services.tracking17 import Track17Adapter, Track17Client
+
+    class FakeClient:
+        enabled = True
+
+        def __init__(self):
+            self.registered = []
+            self.numbers = None
+
+        async def register(self, tracking_no):
+            self.registered.append(tracking_no)
+            return None if tracking_no == "already-registered" else "T17-1"
+
+        async def get_track_info(self, numbers):
+            self.numbers = numbers
+            return {"LN123": {
+                "status": "Delivered",
+                "events": [{"occurred_at": "2026-08-04T09:00:00Z"}],
+            }}
+
+    fake = FakeClient()
+    adapter = Track17Adapter(fake)
+    assert adapter.BATCH_LIMIT == 40
+    assert await adapter.register("LN123") == "T17-1"
+    assert await adapter.register("already-registered") is None
+    assert fake.registered == ["LN123", "already-registered"]
+    result = await adapter.get_track_info(["LN123"])
+    assert fake.numbers == ["LN123"]
+    assert isinstance(result["LN123"], TrackInfo)
+    assert result["LN123"].status == "delivered"
+    assert result["LN123"].events[0]["occurred_at"] == "2026-08-04T09:00:00Z"
+
+    no_key = Track17Adapter(Track17Client(api_key=""))
+    assert no_key.enabled is False
+    assert await no_key.register("LN123") is None
+    assert await no_key.get_track_info(["LN123"]) == {}
 
 
 async def _register(client, email, tenant_name):
