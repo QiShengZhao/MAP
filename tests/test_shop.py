@@ -413,8 +413,10 @@ class FakeTrack17:
     BATCH_LIMIT = 40
     responses = {}
     last_register_result = {"registered": True}
+    register_calls = []
 
     async def register(self, tracking_no):
+        self.register_calls.append(tracking_no)
         return None
 
     async def get_track_info(self, numbers):
@@ -494,22 +496,34 @@ async def test_tracking_poll_dedupe_and_delivered(client, db_session, monkeypatc
     monkeypatch.setattr(scheduler, "get_carrier_adapter",
                         lambda carrier: FakeTrack17() if carrier == "17TRACK"
                         else None)
+    FakeTrack17.register_calls = []
     FakeTrack17.responses = {"LN123": {
         "status": "intransit",
         "events": [{"occurred_at": "2026-08-01T10:00:00Z",
-                    "location": "SZ", "description": "picked up"}]}}
+                    "location": "SZ", "description": "picked up"},
+                   {"occurred_at": "2026-08-02T10:00:00Z",
+                    "location": "LA", "description": "in transit"}]}}
     assert await scheduler.poll_shop_tracking() == 1
     await db_session.refresh(shipment)
     assert shipment.status == "in_transit" and shipment.track17_registered
+    assert FakeTrack17.register_calls == ["LN123"]
     evs = (await db_session.scalars(select(TrackingEvent).where(
         TrackingEvent.shipment_id == shipment.id))).all()
-    assert len(evs) == 1
+    assert len(evs) == 2
 
     # 重复轮询不产生重复事件
     assert await scheduler.poll_shop_tracking() == 1
+    assert FakeTrack17.register_calls == ["LN123"]
     evs = (await db_session.scalars(select(TrackingEvent).where(
         TrackingEvent.shipment_id == shipment.id))).all()
-    assert len(evs) == 1
+    assert len(evs) == 2
+
+    # 空事件也应安全处理，不复用未绑定的 ev。
+    FakeTrack17.responses = {"LN123": {"status": "intransit", "events": []}}
+    assert await scheduler.poll_shop_tracking() == 1
+    evs = (await db_session.scalars(select(TrackingEvent).where(
+        TrackingEvent.shipment_id == shipment.id))).all()
+    assert len(evs) == 2
 
     # 妥投：订单与运单状态同步
     FakeTrack17.responses = {"LN123": {

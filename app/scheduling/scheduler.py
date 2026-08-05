@@ -250,10 +250,10 @@ async def poll_shop_tracking() -> int:
                     if key in seen:
                         continue
                     seen.add(key)
-                db.add(TrackingEvent(tenant_id=s.tenant_id, shipment_id=s.id,
-                                     occurred_at=occurred,
-                                     location=ev.get("location") or "",
-                                     description=ev.get("description") or ""))
+                    db.add(TrackingEvent(tenant_id=s.tenant_id, shipment_id=s.id,
+                                         occurred_at=occurred,
+                                         location=ev.get("location") or "",
+                                         description=ev.get("description") or ""))
         if updated or changed:
             await db.commit()
             log.info("track17 poll updated %d shipments", updated)
