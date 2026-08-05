@@ -92,7 +92,7 @@ async def _resolve_zone_for_products(db, products: list, country: str
 def _coupon_discount(coupon: ShopCoupon, subtotal_cents: int) -> int:
     if coupon.kind == "percent":
         return subtotal_cents * coupon.value // 100
-    return min(coupon.value, subtotal_cents)
+    return coupon.value  # 超出小计由调用方拒绝下单
 
 
 async def _validate_coupon(db, code: str, subtotal_cents: int):
@@ -129,6 +129,9 @@ async def validate_coupon(req: CouponValidateIn,
     _, discount, msg = await _validate_coupon(db, req.code, req.subtotal_cents)
     if msg:
         return {"ok": False, "discount_cents": 0, "message": msg}
+    if discount > req.subtotal_cents:
+        return {"ok": False, "discount_cents": 0,
+                "message": "优惠券面额超过订单金额"}
     return {"ok": True, "discount_cents": discount, "message": ""}
 
 
@@ -299,6 +302,9 @@ async def create_order(req: CreateOrderIn,
             db, req.coupon_code, subtotal)
         if msg:
             raise HTTPException(400, msg)
+        if discount > subtotal:
+            raise HTTPException(
+                400, "coupon discount exceeds order subtotal")
         coupon_code_used = coupon.code
     total = subtotal + fee - discount
     if total < 50:
