@@ -44,6 +44,8 @@ async def test_carrier_adapter_selection_and_status_mapping():
     ("Undelivered", "exception"),
     ("Alert", "exception"),
     ("Expired", "exception"),
+    ("NotFound", "exception"),
+    ("DeliveryFailure", "exception"),
     ("intransit", "in_transit"),
     ("out_for_delivery", "out_for_delivery"),
     ("Delivered", "delivered"),
