@@ -4,6 +4,7 @@
 （enabled=False），调用方据此跳过注册/轮询，仅保留手工运单号展示。
 """
 import logging
+from typing import Protocol, runtime_checkable
 
 import httpx
 
@@ -11,6 +12,19 @@ from app.config import settings
 from app.platform_services.carriers import TrackInfo, normalize_carrier_status
 
 log = logging.getLogger(__name__)
+
+
+@runtime_checkable
+class Track17ClientProtocol(Protocol):
+    """17TRACK 客户端的最小可替换接口。"""
+
+    enabled: bool
+
+    async def register(self, tracking_no: str) -> str | None:
+        ...
+
+    async def get_track_info(self, numbers: list[str]) -> dict:
+        ...
 
 
 class Track17Error(Exception):
@@ -95,7 +109,7 @@ class Track17Adapter:
 
     BATCH_LIMIT = Track17Client.BATCH_LIMIT
 
-    def __init__(self, client: Track17Client | None = None):
+    def __init__(self, client: Track17ClientProtocol | None = None):
         self.client = client or Track17Client()
 
     @property

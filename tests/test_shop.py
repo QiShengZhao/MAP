@@ -16,7 +16,7 @@ from app.domain.models import (Order, Product, Shipment, ShippingZone,
 pytestmark = pytest.mark.asyncio
 
 
-async def test_carrier_adapter_selection_and_status_mapping(monkeypatch):
+async def test_carrier_adapter_selection_and_status_mapping():
     from app.platform_services.carriers import (
         get_carrier_adapter, normalize_carrier_status)
 
@@ -31,9 +31,13 @@ async def test_carrier_adapter_selection_and_status_mapping(monkeypatch):
     assert normalize_carrier_status(None) == ""
 
 
-async def test_track17_adapter_compatibility_without_database():
+async def test_track17_adapter_compatibility_without_database(monkeypatch):
+    from app.config import settings
     from app.platform_services.carriers import TrackInfo
-    from app.platform_services.tracking17 import Track17Adapter, Track17Client
+    from app.platform_services.tracking17 import (
+        Track17Adapter, Track17Client, Track17ClientProtocol)
+
+    monkeypatch.setattr(settings, "TRACK17_API_KEY", "")
 
     class FakeClient:
         enabled = True
@@ -54,6 +58,7 @@ async def test_track17_adapter_compatibility_without_database():
             }}
 
     fake = FakeClient()
+    assert isinstance(fake, Track17ClientProtocol)
     adapter = Track17Adapter(fake)
     assert adapter.BATCH_LIMIT == 40
     assert await adapter.register("LN123") == "T17-1"
@@ -69,6 +74,20 @@ async def test_track17_adapter_compatibility_without_database():
     assert no_key.enabled is False
     assert await no_key.register("LN123") is None
     assert await no_key.get_track_info(["LN123"]) == {}
+
+    class DisabledFakeClient:
+        enabled = False
+
+        async def register(self, tracking_no):
+            return None
+
+        async def get_track_info(self, numbers):
+            return {}
+
+    disabled = Track17Adapter(DisabledFakeClient())
+    assert disabled.enabled is False
+    assert await disabled.register("LN123") is None
+    assert await disabled.get_track_info(["LN123"]) == {}
 
 
 async def _register(client, email, tenant_name):
