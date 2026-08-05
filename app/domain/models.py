@@ -386,6 +386,8 @@ class Order(Base):
     waffo_session_id: Mapped[str] = mapped_column(String(64), default="")
     waffo_order_id: Mapped[str] = mapped_column(String(64), default="")
     stripe_session_id: Mapped[str] = mapped_column(String(128), default="")
+    discount_cents: Mapped[int] = mapped_column(Integer, default=0)
+    coupon_code: Mapped[str] = mapped_column(String(64), default="")
     paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
@@ -422,3 +424,53 @@ class TrackingEvent(Base):
     location: Mapped[str] = mapped_column(String(255), default="")
     description: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class ShopCoupon(Base):
+    __tablename__ = "shop_coupons"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    # percent: value 为 1-100 的折扣百分比；fixed: value 为固定减额（分）
+    kind: Mapped[str] = mapped_column(String(16), default="percent")
+    value: Mapped[int] = mapped_column(Integer, default=0)
+    min_subtotal_cents: Mapped[int] = mapped_column(Integer, default=0)
+    max_uses: Mapped[int] = mapped_column(Integer, default=0)  # 0 = 不限次
+    used_count: Mapped[int] = mapped_column(Integer, default=0)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class BuyerAddress(Base):
+    """买家地址簿（结算时可选用，下单时仍写订单地址快照）。"""
+    __tablename__ = "buyer_addresses"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    phone: Mapped[str] = mapped_column(String(32), default="")
+    country: Mapped[str] = mapped_column(String(8), default="")
+    state: Mapped[str] = mapped_column(String(64), default="")
+    city: Mapped[str] = mapped_column(String(64), default="")
+    line1: Mapped[str] = mapped_column(String(255), default="")
+    line2: Mapped[str] = mapped_column(String(255), default="")
+    zip: Mapped[str] = mapped_column(String(16), default="")
+    is_default: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class RefundRequest(Base):
+    """买家售后退款申请：管理端审批后走 Stripe 退款。"""
+    __tablename__ = "refund_requests"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), index=True)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
+    reviewed_by: Mapped[str] = mapped_column(String(36), default="")
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    refund_id: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)

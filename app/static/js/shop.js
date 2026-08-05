@@ -141,27 +141,147 @@ const Shop = (() => {
     zip: inp.zip.value.trim(),
   });
 
+  /* ---------- 地址簿 ---------- */
+  let addrCache = [];
+
+  function addrPicker(inp, onCountry) {
+    const sel = el('select', {},
+      el('option', {value: ''}, '从地址簿选择（可选）'));
+    api('/shop/addresses').then(d => {
+      addrCache = d.addresses || [];
+      for (const a of addrCache) {
+        sel.appendChild(el('option', {value: a.id},
+          `${a.name} · ${a.city || ''} ${a.country || ''}` +
+          (a.is_default ? '（默认）' : '')));
+      }
+    }).catch(() => {});
+    sel.addEventListener('change', () => {
+      const a = addrCache.find(x => x.id === sel.value);
+      if (!a) return;
+      inp.name.value = a.name; inp.phone.value = a.phone;
+      inp.country.value = a.country; inp.state.value = a.state || '';
+      inp.city.value = a.city; inp.line1.value = a.line1;
+      inp.line2.value = a.line2 || ''; inp.zip.value = a.zip || '';
+      if (onCountry) onCountry();
+    });
+    return field('地址簿', sel);
+  }
+
+  async function addrBookDlg() {
+    let addrs = [];
+    try { addrs = (await api('/shop/addresses')).addresses || []; }
+    catch (e) { toast(e.message, 'error'); return; }
+    const list = el('div', {});
+    if (!addrs.length) list.appendChild(el('p', {class: 'dim'}, '暂无保存的地址'));
+    for (const a of addrs) {
+      list.appendChild(el('div', {style: 'display:flex;gap:8px;align-items:center;' +
+        'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)'},
+        el('b', {}, a.name),
+        a.is_default ? el('span', {class: 'badge'}, '默认') : null,
+        el('span', {class: 'dim', style: 'flex:1'},
+          `${a.line1} ${a.line2 || ''}, ${a.city} ${a.state || ''}, ${a.country}`),
+        el('button', {class: 'mini danger', onclick: async () => {
+          if (!await confirmDlg(`删除地址「${a.name}」？`)) return;
+          try {
+            await api(`/shop/addresses/${a.id}`, {method: 'DELETE'});
+            toast('地址已删除', 'success');
+            closeModal(); addrBookDlg();
+          } catch (e) { toast(e.message, 'error'); }
+        }}, '删除')));
+    }
+    openModal('📇 我的地址簿', el('div', {}, list,
+      el('div', {class: 'toolbar', style: 'margin-top:12px'},
+        el('button', {class: 'mini', onclick: addrFormDlg}, '+ 新增地址'))), [
+      el('button', {class: 'ghost', onclick: closeModal}, '关闭'),
+    ]);
+  }
+
+  function addrFormDlg(a) {
+    const inp = {};
+    const defCb = el('input', {type: 'checkbox', checked: !!(a && a.is_default)});
+    const fields = addrForm(inp, null);
+    openModal(a ? '编辑地址' : '新增收货地址', el('div', {class: 'form'},
+      ...fields, field('设为默认', defCb)), [
+      el('button', {class: 'ghost', onclick: () => { closeModal(); addrBookDlg(); }}, '返回'),
+      el('button', {onclick: async () => {
+        const address = addrValue(inp);
+        if (!address.name || !address.country || !address.city || !address.line1) {
+          toast('请完整填写带 * 的字段', 'error'); return;
+        }
+        try {
+          await api(a ? `/shop/addresses/${a.id}` : '/shop/addresses',
+            {method: a ? 'PUT' : 'POST',
+             body: JSON.stringify({...address, is_default: defCb.checked})});
+          toast('地址已保存', 'success');
+          closeModal(); addrBookDlg();
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '保存'),
+    ]);
+    if (a) {
+      setTimeout(() => {
+        inp.name.value = a.name; inp.phone.value = a.phone || '';
+        inp.country.value = a.country; inp.state.value = a.state || '';
+        inp.city.value = a.city; inp.line1.value = a.line1;
+        inp.line2.value = a.line2 || ''; inp.zip.value = a.zip || '';
+      }, 0);
+    }
+  }
+
+  /* ---------- 优惠券输入框（结算弹窗共用） ---------- */
+  function couponField(state) {
+    const box = el('span', {style: 'display:flex;gap:6px;align-items:center'});
+    const inp = el('input', {type: 'text', placeholder: '优惠码（可选）',
+      style: 'flex:1'});
+    state.inp = inp;
+    box.append(inp, el('button', {class: 'mini ghost', onclick: async () => {
+      const code = inp.value.trim();
+      if (!code) { state.msg.textContent = '请输入优惠码'; return; }
+      try {
+        const r = await api('/shop/coupons/validate', {method: 'POST',
+          body: JSON.stringify({code, subtotal_cents: state.subtotal})});
+        if (r.ok) {
+          state.discount = r.discount_cents;
+          state.msg.textContent = `✓ 已优惠 ${money(r.discount_cents)}`;
+        } else {
+          state.discount = 0;
+          state.msg.textContent = '✗ ' + r.message;
+        }
+      } catch (e) { state.msg.textContent = '✗ ' + e.message; }
+    }}, '应用'));
+    state.msg = el('span', {class: 'dim', style: 'font-size:12px'}, '');
+    return field('优惠券', el('div', {}, box, state.msg),
+      '仅实体商品订单可用；下单时会重新校验');
+  }
+
   /* ---------- 结算弹窗：数量 + 地址 + 运费试算 ---------- */
   function checkout(p) {
     const qty = el('input', {type: 'number', min: '1', max: '99', value: '1',
       style: 'width:90px'});
     const inp = {};
+    const cpState = {subtotal: p.price_cents, discount: 0};
+    const saveAddrCb = el('input', {type: 'checkbox'});
     const quoteBox = el('p', {class: 'dim'}, '填写国家后自动试算运费');
 
     async function quote() {
       const cc = (inp.country.value || '').trim();
+      const n = Math.max(1, parseInt(qty.value || '1', 10));
+      cpState.subtotal = p.price_cents * n;
       if (cc.length !== 2) { quoteBox.textContent = '选择收货国家后自动试算运费'; return; }
       try {
-        const q = await api(`/shop/quote?product_id=${p.id}&country=${encodeURIComponent(cc)}&qty=${qty.value || 1}`);
+        const q = await api(`/shop/quote?product_id=${p.id}&country=${encodeURIComponent(cc)}&qty=${n}`);
         quoteBox.textContent = `运费 ${money(q.shipping_fee_cents, q.currency)}（${q.zone}）· ` +
-          `小计 ${money(q.subtotal_cents, q.currency)} · 合计 ${money(q.total_cents, q.currency)}`;
+          `小计 ${money(q.subtotal_cents, q.currency)} · 合计 ${money(q.total_cents, q.currency)}` +
+          (cpState.discount ? ` · 优惠券 −${money(cpState.discount)}` : '');
       } catch (e) { quoteBox.textContent = '该地区暂不支持配送：' + e.message; }
     }
     qty.addEventListener('change', quote);
 
     openModal(`结算 — ${p.name}`, el('div', {class: 'form'},
       field('数量', qty),
+      addrPicker(inp, quote),
       ...addrForm(inp, quote),
+      couponField(cpState),
+      field('保存到地址簿', saveAddrCb),
       quoteBox), [
       el('button', {class: 'ghost', onclick: closeModal}, '取消'),
       el('button', {onclick: async () => {
@@ -174,7 +294,12 @@ const Shop = (() => {
         try {
           const d = await api('/shop/orders', {method: 'POST',
             body: JSON.stringify({product_id: p.id,
-              qty: Math.max(1, parseInt(qty.value || '1', 10)), address})});
+              qty: Math.max(1, parseInt(qty.value || '1', 10)), address,
+              coupon_code: (cpState.inp.value || '').trim() || null})});
+          if (saveAddrCb.checked) {
+            api('/shop/addresses', {method: 'POST',
+              body: JSON.stringify(address)}).catch(() => {});
+          }
           closeModal();
           toast(`订单 ${d.order_no} 已创建，应付 ${money(d.total_cents)}`, 'success');
           window.open(d.checkout_url, '_blank', 'noopener');
@@ -234,6 +359,10 @@ const Shop = (() => {
     if (!cart.length) { toast('购物车是空的', 'error'); return; }
     closeModal();
     const inp = {};
+    const cpState = {
+      subtotal: cart.reduce((s, i) => s + i.price_cents * i.qty, 0),
+      discount: 0};
+    const saveAddrCb = el('input', {type: 'checkbox'});
     const quoteBox = el('p', {class: 'dim'}, '选择国家后自动试算运费');
     const itemsParam = () =>
       cart.map(i => `${i.product_id}:${i.qty}`).join(',');
@@ -245,14 +374,18 @@ const Shop = (() => {
         const q = await api(`/shop/quote?country=${encodeURIComponent(cc)}` +
           `&items=${encodeURIComponent(itemsParam())}`);
         quoteBox.textContent = `运费 ${money(q.shipping_fee_cents, q.currency)}（${q.zone}）· ` +
-          `小计 ${money(q.subtotal_cents, q.currency)} · 合计 ${money(q.total_cents, q.currency)}`;
+          `小计 ${money(q.subtotal_cents, q.currency)} · 合计 ${money(q.total_cents, q.currency)}` +
+          (cpState.discount ? ` · 优惠券 −${money(cpState.discount)}` : '');
       } catch (e) { quoteBox.textContent = '该地区暂不支持配送（或商品分区冲突）：' + e.message; }
     }
 
     openModal('购物车结算', el('div', {class: 'form'},
       el('p', {class: 'dim'},
         cart.map(i => `${i.name} ×${i.qty}`).join('、')),
+      addrPicker(inp, quote),
       ...addrForm(inp, quote),
+      couponField(cpState),
+      field('保存到地址簿', saveAddrCb),
       quoteBox), [
       el('button', {class: 'ghost', onclick: closeModal}, '取消'),
       el('button', {onclick: async () => {
@@ -266,7 +399,12 @@ const Shop = (() => {
           const d = await api('/shop/orders', {method: 'POST',
             body: JSON.stringify({
               items: cart.map(i => ({product_id: i.product_id, qty: i.qty})),
-              address})});
+              address,
+              coupon_code: (cpState.inp.value || '').trim() || null})});
+          if (saveAddrCb.checked) {
+            api('/shop/addresses', {method: 'POST',
+              body: JSON.stringify(address)}).catch(() => {});
+          }
           saveCart([]); updateCartBtn();
           closeModal();
           toast(`订单 ${d.order_no} 已创建，应付 ${money(d.total_cents)}`, 'success');
@@ -285,6 +423,7 @@ const Shop = (() => {
     c.appendChild(el('div', {class: 'toolbar'},
       el('h3', {}, '📦 我的订单'),
       el('span', {class: 'spacer'}),
+      el('button', {class: 'mini ghost', onclick: addrBookDlg}, '📇 地址簿'),
       el('a', {class: 'mini ghost', href: '#/shop',
         style: 'text-decoration:none'}, '返回商城'),
       el('button', {class: 'mini ghost', onclick: renderOrders}, '↻ 刷新')));
@@ -303,7 +442,13 @@ const Shop = (() => {
             (o.items || []).map(i => `${i.product_name} ×${i.qty}`).join('、') || '—'},
           {key: 'total_cents', label: '金额', render: o =>
             money(o.total_cents, o.currency)},
-          {key: 'status', label: '状态', render: o => badge(o.status)},
+          {key: 'status', label: '状态', render: o => el('span', {},
+            badge(o.status),
+            o.refund_request ? el('span', {class: 'badge failed',
+              style: 'margin-left:4px'},
+              {pending: '售后审批中', approved: '售后已退款',
+               rejected: '售后已拒绝'}[o.refund_request] || o.refund_request)
+              : null)},
           {key: 'created_at', label: '下单时间', render: o => fmtTime(o.created_at)},
           {key: '_act', label: '操作', sortable: false, render: o =>
             el('span', {class: 'toolbar'},
@@ -311,6 +456,10 @@ const Shop = (() => {
                 ? el('button', {class: 'mini', onclick: () => resumePay(o)}, '继续支付') : null,
               o.status === 'pending_payment'
                 ? el('button', {class: 'mini ghost', onclick: () => cancelOrder(o)}, '取消') : null,
+              o.status === 'shipped'
+                ? el('button', {class: 'mini', onclick: () => confirmReceipt(o)}, '确认收货') : null,
+              o.status === 'paid' && o.refund_request !== 'pending'
+                ? el('button', {class: 'mini danger', onclick: () => requestRefund(o)}, '申请退款') : null,
               el('button', {class: 'mini ghost', onclick: () => orderDetail(o.id)}, '详情 / 物流'))},
         ],
         rows: d.orders,
@@ -337,6 +486,38 @@ const Shop = (() => {
     } catch (e) { toast(e.message, 'error'); }
   }
 
+  /* ---------- 确认收货 / 申请退款 ---------- */
+  async function confirmReceipt(o) {
+    if (!await confirmDlg(`确认收到订单 ${o.order_no} 的商品？`)) return;
+    try {
+      await api(`/shop/orders/${o.id}/confirm-receipt`, {method: 'POST'});
+      toast('已确认收货，感谢购买', 'success');
+      renderOrders();
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  async function requestRefund(o) {
+    const reason = await promptDlg(`申请退款 — ${o.order_no}（${money(o.total_cents, o.currency)}）\n退款将原路退回，未发货订单审批通过后自动回补库存。\n请填写退款理由：`);
+    if (reason === null) return;
+    try {
+      await api(`/shop/orders/${o.id}/refund-request`, {method: 'POST',
+        body: JSON.stringify({reason})});
+      toast('退款申请已提交，请等待平台审批', 'success');
+      renderOrders();
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  function promptDlg(title, def = '') {
+    return new Promise(resolve => {
+      const inp = el('input', {type: 'text', value: def,
+        placeholder: '如：不想要了 / 地址填错'});
+      openModal(title, el('div', {class: 'form'}, inp), [
+        el('button', {class: 'ghost', onclick: () => { closeModal(); resolve(null); }}, '取消'),
+        el('button', {onclick: () => { closeModal(); resolve(inp.value.trim()); }}, '提交'),
+      ]);
+    });
+  }
+
   /* ---------- 订单详情 + 物流轨迹 ---------- */
   async function orderDetail(id) {
     let o;
@@ -347,8 +528,9 @@ const Shop = (() => {
       el('p', {}, el('b', {}, '状态：'), badge(o.status),
         o.paid_at ? el('span', {class: 'dim'}, ` 支付于 ${fmtTime(o.paid_at)}`) : ''),
       el('p', {}, el('b', {}, '金额：'),
-        `${money(o.subtotal_cents, o.currency)} + 运费 ${money(o.shipping_fee_cents, o.currency)} = ` +
-        el('b', {}, money(o.total_cents, o.currency))),
+        `${money(o.subtotal_cents, o.currency)} + 运费 ${money(o.shipping_fee_cents, o.currency)}` +
+        (o.discount_cents ? ` − 优惠 ${money(o.discount_cents, o.currency)}（${o.coupon_code || ''}）` : '') +
+        ' = ' + el('b', {}, money(o.total_cents, o.currency))),
       el('p', {}, el('b', {}, '收货：'),
         `${addr.name || ''} ${addr.phone || ''} · ${addr.line1 || ''} ${addr.line2 || ''}, ` +
         `${addr.city || ''} ${addr.state || ''} ${addr.zip || ''}, ${addr.country || ''}`),
@@ -369,9 +551,22 @@ const Shop = (() => {
     } else if (o.status === 'paid') {
       body.appendChild(el('p', {class: 'dim'}, '商家尚未发货，发货后可在此查看物流轨迹'));
     }
-    openModal(`订单 ${o.order_no}`, body, [
-      el('button', {class: 'ghost', onclick: closeModal}, '关闭'),
-    ]);
+    const actions = [el('button', {class: 'ghost', onclick: closeModal}, '关闭')];
+    if (o.status === 'shipped') {
+      actions.unshift(el('button', {onclick: async () => {
+        try {
+          await api(`/shop/orders/${o.id}/confirm-receipt`, {method: 'POST'});
+          toast('已确认收货', 'success');
+          closeModal(); renderOrders();
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '确认收货'));
+    }
+    if (o.status === 'paid' && o.refund_request !== 'pending') {
+      actions.unshift(el('button', {class: 'danger', onclick: async () => {
+        closeModal(); requestRefund(o);
+      }}, '申请退款'));
+    }
+    openModal(`订单 ${o.order_no}`, body, actions);
   }
 
   return {show};

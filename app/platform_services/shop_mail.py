@@ -109,6 +109,41 @@ async def notify_dispute(order, dispute_id: str, reason: str) -> None:
     await _send_admin(f"【MAP 商城】支付争议告警：订单 {order.order_no}", body)
 
 
+async def notify_refund_request(db, order, reason: str) -> None:
+    """买家退款申请：通知平台管理员到后台审批。"""
+    if not _admin_emails():
+        return
+    email = await _buyer_email(db, order)
+    body = (f"订单 {order.order_no} 收到买家退款申请，请前往管理后台审批。\n\n"
+            f"买家：{email or '未知'}\n"
+            f"订单金额：{_money(order.total_cents, order.currency)}\n"
+            f"申请理由：{reason or '未填写'}\n— MAP 商城系统")
+    await _send_admin(f"【MAP 商城】退款申请待审批：订单 {order.order_no}", body)
+
+
+async def notify_refund_result(db, order, approved: bool) -> None:
+    """售后审批结果通知买家。"""
+    to = await _buyer_email(db, order)
+    if not to:
+        return
+    if approved:
+        subject = f"【MAP 商城】订单 {order.order_no} 退款成功"
+        body = (f"您好，您的退款申请已通过，"
+                f"{_money(order.total_cents, order.currency)} 将原路退回，"
+                f"到账时间以支付渠道为准（通常 3-7 个工作日）。\n\n"
+                f"订单号：{order.order_no}\n— MAP 商城")
+    else:
+        subject = f"【MAP 商城】订单 {order.order_no} 退款申请未通过"
+        body = (f"您好，很抱歉您的退款申请未通过。\n\n"
+                f"订单号：{order.order_no}\n"
+                f"如有疑问请联系客服。\n— MAP 商城")
+    try:
+        await send_email(to, subject, body)
+    except Exception:
+        log.warning("notify_refund_result mail failed order=%s",
+                    order.order_no, exc_info=True)
+
+
 async def notify_shipped(db, order, shipment) -> None:
     """发货通知：承运商 + 运单号。"""
     to = await _buyer_email(db, order)

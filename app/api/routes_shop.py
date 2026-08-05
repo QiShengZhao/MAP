@@ -14,8 +14,9 @@ from sqlalchemy import select, update
 
 from app.api.deps import AuthContext, get_auth
 from app.config import settings
-from app.domain.models import (Order, OrderItem, Product, ShippingZone,
-                               Shipment, Tenant, TrackingEvent, User,
+from app.domain.models import (BuyerAddress, Order, OrderItem, Product,
+                               RefundRequest, ShippingZone, Shipment,
+                               ShopCoupon, Tenant, TrackingEvent, User,
                                PLATFORM_TENANT_SLUG)
 from app.infra.db import get_db
 
@@ -85,6 +86,50 @@ async def _resolve_zone_for_products(db, products: list, country: str
         elif zone is None:
             zone = z
     return zone
+
+
+# ---------- 优惠券 ----------
+def _coupon_discount(coupon: ShopCoupon, subtotal_cents: int) -> int:
+    if coupon.kind == "percent":
+        return subtotal_cents * coupon.value // 100
+    return min(coupon.value, subtotal_cents)
+
+
+async def _validate_coupon(db, code: str, subtotal_cents: int):
+    """返回 (coupon, discount_cents, message)；message 非空即不可用。"""
+    code = (code or "").strip().upper()
+    if not code:
+        return None, 0, ""
+    c = await db.scalar(select(ShopCoupon).where(ShopCoupon.code == code))
+    if not c or not c.active:
+        return None, 0, "优惠券不存在或已停用"
+    if c.expires_at and c.expires_at < datetime.utcnow():
+        return None, 0, "优惠券已过期"
+    if c.max_uses and c.used_count >= c.max_uses:
+        return None, 0, "优惠券已被领完"
+    if subtotal_cents < c.min_subtotal_cents:
+        return None, 0, (f"需满 {_money_str(c.min_subtotal_cents)} 才可使用")
+    return c, _coupon_discount(c, subtotal_cents), ""
+
+
+def _money_str(cents: int) -> str:
+    return f"{cents / 100:.2f}"
+
+
+class CouponValidateIn(BaseModel):
+    code: str = Field(..., max_length=64)
+    subtotal_cents: int = Field(..., ge=0)
+
+
+@router.post("/coupons/validate")
+async def validate_coupon(req: CouponValidateIn,
+                          auth: AuthContext = Depends(get_auth),
+                          db=Depends(get_db)):
+    """结算前校验优惠券，返回可用性与折扣金额。"""
+    _, discount, msg = await _validate_coupon(db, req.code, req.subtotal_cents)
+    if msg:
+        return {"ok": False, "discount_cents": 0, "message": msg}
+    return {"ok": True, "discount_cents": discount, "message": ""}
 
 
 # ---------- 浏览（免登录） ----------
@@ -183,6 +228,7 @@ class CreateOrderIn(BaseModel):
     qty: int = Field(1, ge=1, le=99)
     items: list[OrderLineIn] | None = None
     address: AddressIn
+    coupon_code: str | None = None
 
 
 @router.post("/orders")
@@ -241,13 +287,30 @@ async def create_order(req: CreateOrderIn,
     total_qty = sum(n for _, n in lines)
     subtotal = sum(p.price_cents * n for p, n in lines)
     fee = _quote_fee(zone, total_qty)
-    total = subtotal + fee
+    provider = getattr(lines[0][0], "payment_provider", "waffo") or "waffo"
+    # 优惠券：下单时重新校验，折扣快照进订单（仅 Stripe 实体商品）
+    discount = 0
+    coupon_code_used = ""
+    if req.coupon_code:
+        if provider != "stripe":
+            raise HTTPException(
+                400, "coupons currently support physical products only")
+        coupon, discount, msg = await _validate_coupon(
+            db, req.coupon_code, subtotal)
+        if msg:
+            raise HTTPException(400, msg)
+        coupon_code_used = coupon.code
+    total = subtotal + fee - discount
+    if total < 50:
+        raise HTTPException(
+            400, "order total too small after discount, adjust items/coupon")
     currency = lines[0][0].currency
     order_no = f"SHOP-{int(time.time() * 1000)}-{random.randint(100, 999)}"
     order = Order(tenant_id=auth.tenant_id, user_id=auth.user_id,
                   order_no=order_no, currency=currency,
                   subtotal_cents=subtotal, shipping_fee_cents=fee,
-                  total_cents=total,
+                  total_cents=total, discount_cents=discount,
+                  coupon_code=coupon_code_used,
                   address=req.address.model_dump())
     db.add(order)
     await db.flush()
@@ -260,16 +323,19 @@ async def create_order(req: CreateOrderIn,
     # 数字商品保留 Waffo priceSnapshot 动态定价（仅单行）
     user = await db.get(User, auth.user_id)
     success_url = f"{settings.BILLING_PUBLIC_URL}/desktop/#/orders"
-    provider = getattr(lines[0][0], "payment_provider", "waffo") or "waffo"
     if provider == "stripe":
         from app.platform_services.stripe_shop import (StripeShopClient,
                                                        StripeShopError)
+        stripe_items = [{"name": p.name, "unit_amount": p.price_cents,
+                         "quantity": n} for p, n in lines]
+        if discount > 0:
+            stripe_items.append({"name": f"优惠券 {coupon_code_used}",
+                                 "unit_amount": -discount, "quantity": 1})
         try:
             client = StripeShopClient()
             session = await client.create_checkout_session(
                 order_no, currency,
-                items=[{"name": p.name, "unit_amount": p.price_cents,
-                        "quantity": n} for p, n in lines],
+                items=stripe_items,
                 shipping_fee_cents=fee,
                 allowed_countries=[c.upper() for c in (zone.countries or [])],
                 customer_email=user.email if user else None,
@@ -394,12 +460,17 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
     if not zone:
         raise HTTPException(422, "shipping zone no longer available")
     user = await db.get(User, auth.user_id)
+    stripe_items = [{"name": it.product_name,
+                     "unit_amount": it.unit_price_cents, "quantity": it.qty}
+                    for it in items]
+    if order.discount_cents > 0 and order.coupon_code:
+        stripe_items.append({"name": f"优惠券 {order.coupon_code}",
+                             "unit_amount": -order.discount_cents,
+                             "quantity": 1})
     try:
         new_session = await client.create_checkout_session(
             order.order_no, order.currency,
-            items=[{"name": it.product_name,
-                    "unit_amount": it.unit_price_cents, "quantity": it.qty}
-                   for it in items],
+            items=stripe_items,
             shipping_fee_cents=order.shipping_fee_cents,
             allowed_countries=[c.upper() for c in (zone.countries or [])],
             customer_email=user.email if user else None,
@@ -433,6 +504,8 @@ def _order_public(o: Order) -> dict:
     return {"id": o.id, "order_no": o.order_no, "status": o.status,
             "currency": o.currency, "subtotal_cents": o.subtotal_cents,
             "shipping_fee_cents": o.shipping_fee_cents,
+            "discount_cents": o.discount_cents,
+            "coupon_code": o.coupon_code,
             "total_cents": o.total_cents, "address": o.address,
             "paid_at": o.paid_at.isoformat() if o.paid_at else None,
             "created_at": o.created_at.isoformat()}
@@ -450,6 +523,10 @@ async def my_orders(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
         d["items"] = [{"product_name": i.product_name,
                        "unit_price_cents": i.unit_price_cents, "qty": i.qty}
                       for i in items]
+        rr = await db.scalar(select(RefundRequest).where(
+            RefundRequest.order_id == o.id)
+            .order_by(RefundRequest.created_at.desc()))
+        d["refund_request"] = rr.status if rr else None
         out.append(d)
     return {"orders": out}
 
@@ -468,6 +545,10 @@ async def order_detail(order_id: str,
                   for i in items]
     shipment = await db.scalar(select(Shipment).where(
         Shipment.order_id == order.id))
+    rr = await db.scalar(select(RefundRequest).where(
+        RefundRequest.order_id == order.id)
+        .order_by(RefundRequest.created_at.desc()))
+    d["refund_request"] = rr.status if rr else None
     d["shipment"] = None
     if shipment:
         events = (await db.scalars(select(TrackingEvent).where(
@@ -485,6 +566,133 @@ async def order_detail(order_id: str,
                        for e in events],
         }
     return d
+
+
+# ---------- 售后与收货 ----------
+class RefundRequestIn(BaseModel):
+    reason: str = Field("", max_length=500)
+
+
+@router.post("/orders/{order_id}/refund-request")
+async def request_refund(order_id: str, req: RefundRequestIn,
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    """买家对已支付未发货订单发起退款申请，管理端审批后原路退款。"""
+    order = await db.get(Order, order_id)
+    if not order or order.user_id != auth.user_id:
+        raise HTTPException(404, "order not found")
+    if order.status != "paid":
+        raise HTTPException(
+            409, f"order not refundable in status '{order.status}'")
+    existing = await db.scalar(select(RefundRequest).where(
+        RefundRequest.order_id == order.id,
+        RefundRequest.status == "pending"))
+    if existing:
+        raise HTTPException(409, "refund request already pending")
+    rr = RefundRequest(tenant_id=auth.tenant_id, user_id=auth.user_id,
+                       order_id=order.id, reason=req.reason)
+    db.add(rr)
+    await db.commit()
+    from app.platform_services.shop_mail import notify_refund_request
+    await notify_refund_request(db, order, req.reason)
+    return {"ok": True, "refund_request_id": rr.id, "status": "pending"}
+
+
+@router.post("/orders/{order_id}/confirm-receipt")
+async def confirm_receipt(order_id: str,
+                          auth: AuthContext = Depends(get_auth),
+                          db=Depends(get_db)):
+    """买家确认收货：shipped → delivered（不依赖物流轨迹自动妥投）。"""
+    order = await db.get(Order, order_id)
+    if not order or order.user_id != auth.user_id:
+        raise HTTPException(404, "order not found")
+    if order.status != "shipped":
+        raise HTTPException(
+            409, f"order not confirmable in status '{order.status}'")
+    order.status = "delivered"
+    shipment = await db.scalar(select(Shipment).where(
+        Shipment.order_id == order.id))
+    if shipment and shipment.status != "delivered":
+        shipment.status = "delivered"
+        shipment.delivered_at = datetime.utcnow()
+    await db.commit()
+    return {"ok": True, "status": "delivered"}
+
+
+# ---------- 地址簿 ----------
+class AddressBookIn(BaseModel):
+    name: str = Field(..., max_length=128)
+    phone: str = Field("", max_length=32)
+    country: str = Field(..., min_length=2, max_length=2)
+    state: str = Field("", max_length=64)
+    city: str = Field(..., max_length=64)
+    line1: str = Field(..., max_length=255)
+    line2: str = Field("", max_length=255)
+    zip: str = Field("", max_length=16)
+    is_default: bool = False
+
+
+def _addr_public(a: BuyerAddress) -> dict:
+    return {"id": a.id, "name": a.name, "phone": a.phone,
+            "country": a.country, "state": a.state, "city": a.city,
+            "line1": a.line1, "line2": a.line2, "zip": a.zip,
+            "is_default": a.is_default}
+
+
+@router.get("/addresses")
+async def list_addresses(auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    rows = (await db.scalars(select(BuyerAddress).where(
+        BuyerAddress.user_id == auth.user_id)
+        .order_by(BuyerAddress.is_default.desc(),
+                  BuyerAddress.updated_at.desc()))).all()
+    return {"addresses": [_addr_public(a) for a in rows]}
+
+
+async def _clear_default(db, user_id: str) -> None:
+    await db.execute(update(BuyerAddress).where(
+        BuyerAddress.user_id == user_id, BuyerAddress.is_default.is_(True))
+        .values(is_default=False))
+
+
+@router.post("/addresses")
+async def create_address(req: AddressBookIn,
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    if req.is_default:
+        await _clear_default(db, auth.user_id)
+    addr = BuyerAddress(user_id=auth.user_id, tenant_id=auth.tenant_id,
+                        **req.model_dump())
+    db.add(addr)
+    await db.commit()
+    return _addr_public(addr)
+
+
+@router.put("/addresses/{address_id}")
+async def update_address(address_id: str, req: AddressBookIn,
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    addr = await db.get(BuyerAddress, address_id)
+    if not addr or addr.user_id != auth.user_id:
+        raise HTTPException(404, "address not found")
+    if req.is_default and not addr.is_default:
+        await _clear_default(db, auth.user_id)
+    for k, v in req.model_dump().items():
+        setattr(addr, k, v)
+    await db.commit()
+    return _addr_public(addr)
+
+
+@router.delete("/addresses/{address_id}")
+async def delete_address(address_id: str,
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    addr = await db.get(BuyerAddress, address_id)
+    if not addr or addr.user_id != auth.user_id:
+        raise HTTPException(404, "address not found")
+    await db.delete(addr)
+    await db.commit()
+    return {"ok": True}
 
 
 # ---------- webhook 分流入口（routes_billing 调用） ----------
@@ -532,6 +740,15 @@ async def notify_stripe_dispute(db, payment_intent: str, dispute_id: str,
     return True
 
 
+async def _bump_coupon_usage(db, order) -> None:
+    """支付确认时优惠券使用次数 +1（仅首次 pending/cancelled→paid 调用）。"""
+    if not order.coupon_code:
+        return
+    await db.execute(update(ShopCoupon).where(
+        ShopCoupon.code == order.coupon_code)
+        .values(used_count=ShopCoupon.used_count + 1))
+
+
 async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
     """SHOP- 前缀订单支付确认（Waffo / Stripe 共用）。返回 True 表示命中。
 
@@ -545,6 +762,7 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
         order.status = "paid"
         order.paid_at = datetime.utcnow()
         order.waffo_order_id = pay_order_id  # 通用支付单号字段
+        await _bump_coupon_usage(db, order)
         log.info("shop order paid: %s", order_no)
         await _notify_paid(db, order)
     elif order.status == "cancelled":
@@ -552,6 +770,7 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
         if await _rededuct_stock(db, order):
             order.status = "paid"
             order.paid_at = datetime.utcnow()
+            await _bump_coupon_usage(db, order)
             log.info("shop order revived after cancel: %s", order_no)
             await _notify_paid(db, order)
         else:

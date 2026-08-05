@@ -13,9 +13,9 @@ from sqlalchemy import select, func
 from app.api.deps import AuthContext, require_platform_admin
 from app.config import settings
 from app.domain.models import (BillingAccount, Order, OrderItem, Product,
-                               RiskIncident, Run, RunStatus, Shipment,
-                               ShippingZone, Tenant, TenantMember,
-                               TrackingEvent, UsageRecord, User)
+                               RefundRequest, RiskIncident, Run, RunStatus,
+                               Shipment, ShippingZone, ShopCoupon, Tenant,
+                               TenantMember, TrackingEvent, UsageRecord, User)
 from app.infra.db import get_db
 from app.infra.redis_client import get_redis
 from app.platform_services.billing import BillingService
@@ -42,9 +42,30 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
     paused_tenants = 0
     async for _ in r.scan_iter("risk:paused:*", count=200):
         paused_tenants += 1
+    # 商城运营指标
+    gmv = await db.scalar(select(func.coalesce(
+        func.sum(Order.total_cents), 0)).where(
+        Order.status.in_(["paid", "shipped", "delivered"])))
+    today_start = datetime.utcnow().replace(
+        hour=0, minute=0, second=0, microsecond=0)
+    orders_today = await db.scalar(select(func.count()).select_from(Order)
+                                   .where(Order.created_at >= today_start))
+    pending_ship = await db.scalar(select(func.count()).select_from(Order)
+                                   .where(Order.status == "paid"))
+    open_refunds = await db.scalar(select(func.count()).select_from(
+        RefundRequest).where(RefundRequest.status == "pending"))
+    low_stock = await db.scalar(select(func.count()).select_from(Product)
+                                .where(Product.active.is_(True),
+                                       Product.stock <=
+                                       settings.SHOP_LOW_STOCK_THRESHOLD))
     return {"tenants": tenants, "users": users, "disabled_users": disabled,
             "active_runs": active_runs, "total_runs": total_runs,
-            "total_tokens": int(tokens or 0), "paused_tenants": paused_tenants}
+            "total_tokens": int(tokens or 0), "paused_tenants": paused_tenants,
+            "shop": {"gmv_cents": int(gmv or 0),
+                     "orders_today": int(orders_today or 0),
+                     "pending_ship": int(pending_ship or 0),
+                     "open_refunds": int(open_refunds or 0),
+                     "low_stock": int(low_stock or 0)}}
 
 
 # ---------- 租户管理 ----------
@@ -553,30 +574,215 @@ async def ship_order(order_id: str, req: ShipIn, auth: AuthContext = padm,
 async def refund_order(order_id: str, auth: AuthContext = padm,
                       db=Depends(get_db)):
     """全额退款（仅 Stripe 通道）；未发货顺带回补库存。"""
-    from app.platform_services.stripe_shop import (StripeShopClient,
-                                                   StripeShopError)
+    from app.platform_services.stripe_shop import StripeShopError
     order = await db.get(Order, order_id)
     if not order:
         raise HTTPException(404, "order not found")
     if order.status not in ("paid", "shipped", "delivered"):
         raise HTTPException(
             409, f"order not refundable in status '{order.status}'")
+    try:
+        refund, was_unshipped = await _execute_order_refund(db, order)
+    except StripeShopError as e:
+        raise HTTPException(502, f"refund failed: {e}")
+    await db.commit()
+    return {"ok": True, "status": "refunded",
+            "refund_id": refund.get("id", ""),
+            "restocked": was_unshipped}
+
+async def _execute_order_refund(db, order) -> tuple[dict, bool]:
+    """共享退款执行：Stripe 全额退款 + 订单置 refunded + 未发货回补库存。
+
+    管理端直接退款与售后审批通过共用；失败抛 StripeShopError。"""
+    from app.platform_services.stripe_shop import (StripeShopClient,
+                                                   StripeShopError)
     pay_id = order.waffo_order_id or ""  # Stripe 通道存 pi_*
     if not pay_id.startswith("pi_"):
         raise HTTPException(400, "payment channel does not support online refund")
     try:
         refund = await StripeShopClient().create_refund(pay_id)
-    except StripeShopError as e:
-        raise HTTPException(502, f"refund failed: {e}")
+    except StripeShopError:
+        raise
     was_unshipped = order.status == "paid"
     order.status = "refunded"
     if was_unshipped:
         from app.api.routes_shop import _restock_order
         await _restock_order(db, order)
+    return refund, was_unshipped
+
+
+# ---------- 售后退款审批 ----------
+@router.get("/refund-requests")
+async def list_refund_requests(status: str = "", auth: AuthContext = padm,
+                               db=Depends(get_db)):
+    q = select(RefundRequest).order_by(
+        RefundRequest.created_at.desc()).limit(200)
+    if status:
+        q = q.where(RefundRequest.status == status)
+    rows = (await db.scalars(q)).all()
+    out = []
+    for rr in rows:
+        order = await db.get(Order, rr.order_id)
+        user = await db.get(User, rr.user_id)
+        out.append({"id": rr.id, "order_id": rr.order_id,
+                    "order_no": order.order_no if order else "",
+                    "total_cents": order.total_cents if order else 0,
+                    "currency": order.currency if order else "",
+                    "order_status": order.status if order else "",
+                    "buyer_email": user.email if user else "",
+                    "reason": rr.reason, "status": rr.status,
+                    "refund_id": rr.refund_id,
+                    "reviewed_at": (rr.reviewed_at.isoformat()
+                                    if rr.reviewed_at else None),
+                    "created_at": rr.created_at.isoformat()})
+    return {"refund_requests": out}
+
+
+@router.post("/refund-requests/{rr_id}/approve")
+async def approve_refund_request(rr_id: str, auth: AuthContext = padm,
+                                 db=Depends(get_db)):
+    """审批通过：走 Stripe 全额退款（未发货回补库存）并通知买家。"""
+    from app.platform_services.stripe_shop import StripeShopError
+    rr = await db.get(RefundRequest, rr_id)
+    if not rr:
+        raise HTTPException(404, "refund request not found")
+    if rr.status != "pending":
+        raise HTTPException(409, f"request already {rr.status}")
+    order = await db.get(Order, rr.order_id)
+    if not order or order.status not in ("paid", "shipped", "delivered"):
+        raise HTTPException(409, "order not refundable")
+    try:
+        refund, _ = await _execute_order_refund(db, order)
+    except StripeShopError as e:
+        raise HTTPException(502, f"refund failed: {e}")
+    rr.status = "approved"
+    rr.reviewed_by = auth.user_id
+    rr.reviewed_at = datetime.utcnow()
+    rr.refund_id = refund.get("id", "")
     await db.commit()
-    return {"ok": True, "status": "refunded",
-            "refund_id": refund.get("id", ""),
-            "restocked": was_unshipped}
+    from app.platform_services.shop_mail import notify_refund_result
+    await notify_refund_result(db, order, True)
+    return {"ok": True, "status": "approved", "refund_id": rr.refund_id}
+
+
+@router.post("/refund-requests/{rr_id}/reject")
+async def reject_refund_request(rr_id: str, auth: AuthContext = padm,
+                                db=Depends(get_db)):
+    rr = await db.get(RefundRequest, rr_id)
+    if not rr:
+        raise HTTPException(404, "refund request not found")
+    if rr.status != "pending":
+        raise HTTPException(409, f"request already {rr.status}")
+    rr.status = "rejected"
+    rr.reviewed_by = auth.user_id
+    rr.reviewed_at = datetime.utcnow()
+    await db.commit()
+    order = await db.get(Order, rr.order_id)
+    if order:
+        from app.platform_services.shop_mail import notify_refund_result
+        await notify_refund_result(db, order, False)
+    return {"ok": True, "status": "rejected"}
+
+
+# ---------- 优惠券 ----------
+class CouponIn(BaseModel):
+    code: str
+    kind: str = "percent"       # percent | fixed
+    value: int = 0
+    min_subtotal_cents: int = 0
+    max_uses: int = 0           # 0 = 不限次
+    expires_at: str | None = None  # ISO 格式
+    active: bool = True
+
+
+def _coupon_public(c) -> dict:
+    return {"id": c.id, "code": c.code, "kind": c.kind, "value": c.value,
+            "min_subtotal_cents": c.min_subtotal_cents,
+            "max_uses": c.max_uses, "used_count": c.used_count,
+            "expires_at": c.expires_at.isoformat() if c.expires_at else None,
+            "active": c.active}
+
+
+def _check_coupon_fields(req: CouponIn) -> None:
+    code = req.code.strip().upper()
+    if not code or len(code) > 64:
+        raise HTTPException(422, "invalid coupon code")
+    if req.kind not in ("percent", "fixed"):
+        raise HTTPException(422, "kind must be percent or fixed")
+    if req.kind == "percent" and not 1 <= req.value <= 100:
+        raise HTTPException(422, "percent value must be 1-100")
+    if req.kind == "fixed" and req.value <= 0:
+        raise HTTPException(422, "fixed value must be positive cents")
+    if req.min_subtotal_cents < 0 or req.max_uses < 0:
+        raise HTTPException(422, "negative fields")
+
+
+def _parse_expires(v: str | None):
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(v.replace("Z", "+00:00")).replace(
+            tzinfo=None)
+    except ValueError:
+        raise HTTPException(422, "expires_at must be ISO format")
+
+
+@router.get("/coupons")
+async def list_coupons(auth: AuthContext = padm, db=Depends(get_db)):
+    rows = (await db.scalars(select(ShopCoupon).order_by(
+        ShopCoupon.created_at.desc()).limit(200))).all()
+    return {"coupons": [_coupon_public(c) for c in rows]}
+
+
+@router.post("/coupons")
+async def create_coupon(req: CouponIn, auth: AuthContext = padm,
+                        db=Depends(get_db)):
+    _check_coupon_fields(req)
+    code = req.code.strip().upper()
+    dup = await db.scalar(select(ShopCoupon).where(ShopCoupon.code == code))
+    if dup:
+        raise HTTPException(409, f"coupon code exists: {code}")
+    c = ShopCoupon(code=code, kind=req.kind, value=req.value,
+                   min_subtotal_cents=req.min_subtotal_cents,
+                   max_uses=req.max_uses, active=req.active,
+                   expires_at=_parse_expires(req.expires_at))
+    db.add(c)
+    await db.commit()
+    return _coupon_public(c)
+
+
+@router.put("/coupons/{coupon_id}")
+async def update_coupon(coupon_id: str, req: CouponIn,
+                        auth: AuthContext = padm, db=Depends(get_db)):
+    c = await db.get(ShopCoupon, coupon_id)
+    if not c:
+        raise HTTPException(404, "coupon not found")
+    _check_coupon_fields(req)
+    code = req.code.strip().upper()
+    dup = await db.scalar(select(ShopCoupon).where(
+        ShopCoupon.code == code, ShopCoupon.id != coupon_id))
+    if dup:
+        raise HTTPException(409, f"coupon code exists: {code}")
+    c.code = code
+    c.kind = req.kind
+    c.value = req.value
+    c.min_subtotal_cents = req.min_subtotal_cents
+    c.max_uses = req.max_uses
+    c.active = req.active
+    c.expires_at = _parse_expires(req.expires_at)
+    await db.commit()
+    return _coupon_public(c)
+
+
+@router.delete("/coupons/{coupon_id}")
+async def delete_coupon(coupon_id: str, auth: AuthContext = padm,
+                        db=Depends(get_db)):
+    c = await db.get(ShopCoupon, coupon_id)
+    if not c:
+        raise HTTPException(404, "coupon not found")
+    await db.delete(c)
+    await db.commit()
+    return {"ok": True}
 
 
 @router.get("/shipments/{shipment_id}/tracking")

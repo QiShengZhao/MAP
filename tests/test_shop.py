@@ -810,3 +810,267 @@ async def test_export_orders_csv(client, db_session, monkeypatch):
     # 普通用户拒绝
     assert (await client.get("/v1/platform/orders/export.csv",
                              headers=bh)).status_code == 403
+
+
+# ---------- 优惠券 ----------
+async def test_coupon_crud_and_constraints(client, db_session):
+    h = await _make_admin(client, db_session)
+    await _ensure_platform_tenant(db_session)
+    body = {"code": "summer20", "kind": "percent", "value": 20,
+            "min_subtotal_cents": 1000, "max_uses": 5}
+    c = (await client.post("/v1/platform/coupons", headers=h, json=body)).json()
+    assert c["code"] == "SUMMER20"  # 自动大写
+    # 重复 code → 409；非法值 → 422
+    r = await client.post("/v1/platform/coupons", headers=h, json=body)
+    assert r.status_code == 409
+    r = await client.post("/v1/platform/coupons", headers=h,
+                          json={"code": "BAD", "kind": "percent", "value": 150})
+    assert r.status_code == 422
+    # 更新与列表
+    r = await client.put(f"/v1/platform/coupons/{c['id']}", headers=h,
+                         json={**body, "code": "summer30", "value": 30})
+    assert r.status_code == 200 and r.json()["code"] == "SUMMER30"
+    lst = (await client.get("/v1/platform/coupons", headers=h)).json()["coupons"]
+    assert any(x["code"] == "SUMMER30" for x in lst)
+    # 删除；普通用户 403
+    assert (await client.delete(f"/v1/platform/coupons/{c['id']}",
+                                headers=h)).status_code == 200
+    _, bh = await _register(client, "cp@x.com", "cp-t")
+    assert (await client.get("/v1/platform/coupons", headers=bh)).status_code == 403
+
+
+async def test_coupon_order_discount_and_usage(client, db_session, monkeypatch):
+    from app.domain.models import ShopCoupon
+    from app.platform_services import stripe_shop
+    h = await _make_admin(client, db_session)
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    seen = []
+
+    def fake_init(self, api_key="", base_url="", timeout=20.0):
+        self.api_key = api_key or "sk_test_x"
+        self.base_url = base_url or "https://api.stripe.com"
+        self.timeout = timeout
+
+    async def fake_session(self, order_no, currency, items,
+                           shipping_fee_cents, **kw):
+        seen.append(items)
+        return {"id": "cs_test_1", "url": "https://checkout.stripe.test/c"}
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__", fake_init)
+    monkeypatch.setattr(stripe_shop.StripeShopClient,
+                        "create_checkout_session", fake_session)
+    c = (await client.post("/v1/platform/coupons", headers=h,
+                           json={"code": "SAVE10", "kind": "percent",
+                                 "value": 10, "min_subtotal_cents": 1000})).json()
+
+    _, bh = await _register(client, "cubuyer@x.com", "cubuyer-t")
+    # validate：不存在 / 未满门槛 / 可用
+    r = await client.post("/v1/shop/coupons/validate", headers=bh,
+                          json={"code": "NOPE", "subtotal_cents": 2000})
+    assert r.json()["ok"] is False
+    r = await client.post("/v1/shop/coupons/validate", headers=bh,
+                          json={"code": "SAVE10", "subtotal_cents": 900})
+    assert r.json()["ok"] is False
+    r = await client.post("/v1/shop/coupons/validate", headers=bh,
+                          json={"code": "save10", "subtotal_cents": 2000})
+    assert r.json() == {"ok": True, "discount_cents": 200, "message": ""}
+
+    # 下单带优惠券：折扣进订单 + Stripe 负数行
+    d = (await client.post("/v1/shop/orders", headers=bh,
+                           json={"product_id": product.id, "qty": 1,
+                                 "address": ADDR,
+                                 "coupon_code": "save10"})).json()
+    assert d["total_cents"] == 1999 + 500 - 199  # 1999*10% 向下取整
+    order = await db_session.scalar(select(Order).where(
+        Order.order_no == d["order_no"]))
+    assert order.discount_cents == 199 and order.coupon_code == "SAVE10"
+    assert seen[-1][-1] == {"name": "优惠券 SAVE10",
+                            "unit_amount": -199, "quantity": 1}
+
+    # 支付确认 → used_count +1
+    from app.api.routes_shop import confirm_shop_order
+    assert await confirm_shop_order(db_session, d["order_no"], "pi_cp1")
+    await db_session.commit()
+    coupon = await db_session.scalar(select(ShopCoupon).where(
+        ShopCoupon.code == "SAVE10"))
+    assert coupon.used_count == 1
+
+    # 折扣后总额过低 → 400（fixed 大额券）
+    await client.post("/v1/platform/coupons", headers=h,
+                      json={"code": "HUGE", "kind": "fixed", "value": 2400})
+    r = await client.post("/v1/shop/orders", headers=bh,
+                          json={"product_id": product.id, "qty": 1,
+                                "address": ADDR, "coupon_code": "HUGE"})
+    assert r.status_code == 400
+
+
+async def test_coupon_rejected_for_waffo(client, db_session, monkeypatch):
+    h = await _make_admin(client, db_session)
+    zone, product = await _setup_shop(db_session)  # waffo 渠道
+    _patch_checkout(monkeypatch)
+    await client.post("/v1/platform/coupons", headers=h,
+                      json={"code": "W1", "kind": "percent", "value": 10})
+    _, bh = await _register(client, "waf@x.com", "waf-t")
+    r = await client.post("/v1/shop/orders", headers=bh,
+                          json={"product_id": product.id, "qty": 1,
+                                "address": ADDR, "coupon_code": "W1"})
+    assert r.status_code == 400
+
+
+# ---------- 售后退款申请 ----------
+async def test_refund_request_flow(client, db_session, monkeypatch):
+    from app.platform_services import stripe_shop
+    from app.platform_services import shop_mail
+    h = await _make_admin(client, db_session)
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    mails = []
+
+    async def fake_result(db, order, approved):
+        mails.append((order.order_no, approved))
+    monkeypatch.setattr(shop_mail, "notify_refund_result", fake_result)
+
+    async def fake_refund(self, pi, **kw):
+        return {"id": "re_rr"}
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
+                        fake_refund)
+
+    _, bh = await _register(client, "rrbuyer@x.com", "rrbuyer-t")
+    d = (await client.post("/v1/shop/orders", headers=bh,
+                           json={"product_id": product.id, "qty": 1,
+                                 "address": ADDR})).json()
+    oid = d["order_id"]
+    await db_session.refresh(product)
+    assert product.stock == 2
+
+    # 待支付不可申请
+    r = await client.post(f"/v1/shop/orders/{oid}/refund-request", headers=bh,
+                          json={"reason": "不想要了"})
+    assert r.status_code == 409
+
+    # 置为已支付 → 申请成功
+    order = await db_session.get(Order, oid)
+    order.status = "paid"
+    order.waffo_order_id = "pi_rr1"
+    await db_session.commit()
+    r = await client.post(f"/v1/shop/orders/{oid}/refund-request", headers=bh,
+                          json={"reason": "不想要了"})
+    assert r.status_code == 200, r.text
+    rrid = r.json()["refund_request_id"]
+    # 重复申请 409
+    r = await client.post(f"/v1/shop/orders/{oid}/refund-request", headers=bh,
+                          json={})
+    assert r.status_code == 409
+
+    # 管理端列表可见 + 买家订单附 refund_request 状态
+    lst = (await client.get("/v1/platform/refund-requests",
+                            headers=h)).json()["refund_requests"]
+    assert any(x["id"] == rrid and x["order_no"] == d["order_no"]
+               for x in lst)
+    mine = (await client.get("/v1/shop/orders", headers=bh)).json()["orders"]
+    assert [o for o in mine if o["id"] == oid][0]["refund_request"] == "pending"
+
+    # 审批通过 → 退款 + 回补库存 + 通知
+    r = await client.post(f"/v1/platform/refund-requests/{rrid}/approve",
+                          headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["refund_id"] == "re_rr"
+    await db_session.refresh(order)
+    await db_session.refresh(product)
+    assert order.status == "refunded" and product.stock == 3
+    assert mails == [(d["order_no"], True)]
+
+    # 拒绝路径：另一个订单
+    d2 = (await client.post("/v1/shop/orders", headers=bh,
+                            json={"product_id": product.id, "qty": 1,
+                                  "address": ADDR})).json()
+    order2 = await db_session.get(Order, d2["order_id"])
+    order2.status = "paid"
+    order2.waffo_order_id = "pi_rr2"
+    await db_session.commit()
+    rrid2 = (await client.post(f"/v1/shop/orders/{d2['order_id']}/refund-request",
+                               headers=bh, json={"reason": "x"})).json()["refund_request_id"]
+    r = await client.post(f"/v1/platform/refund-requests/{rrid2}/reject",
+                          headers=h)
+    assert r.status_code == 200
+    await db_session.refresh(order2)
+    assert order2.status == "paid"  # 拒绝不退款
+    assert (d2["order_no"], False) in mails
+    # 已审批不可重复操作
+    r = await client.post(f"/v1/platform/refund-requests/{rrid2}/approve",
+                          headers=h)
+    assert r.status_code == 409
+
+
+# ---------- 确认收货 ----------
+async def test_confirm_receipt(client, db_session, monkeypatch):
+    h = await _make_admin(client, db_session)
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, bh = await _register(client, "rcv@x.com", "rcv-t")
+    d = (await client.post("/v1/shop/orders", headers=bh,
+                           json={"product_id": product.id, "qty": 1,
+                                 "address": ADDR})).json()
+    oid = d["order_id"]
+    # 未发货不可确认
+    r = await client.post(f"/v1/shop/orders/{oid}/confirm-receipt", headers=bh)
+    assert r.status_code == 409
+    # 置 paid → 管理端发货 → 买家确认收货
+    order = await db_session.get(Order, oid)
+    order.status = "paid"
+    await db_session.commit()
+    r = await client.post(f"/v1/platform/orders/{oid}/ship", headers=h,
+                          json={"carrier": "DHL", "tracking_no": "TRK123"})
+    assert r.status_code == 200, r.text
+    r = await client.post(f"/v1/shop/orders/{oid}/confirm-receipt", headers=bh)
+    assert r.status_code == 200
+    await db_session.refresh(order)
+    assert order.status == "delivered"
+    shipment = await db_session.scalar(select(Shipment).where(
+        Shipment.order_id == oid))
+    assert shipment.status == "delivered" and shipment.delivered_at
+
+
+# ---------- 地址簿 ----------
+async def test_address_book_crud(client, db_session):
+    _, bh = await _register(client, "addr@x.com", "addr-t")
+    _, oh = await _register(client, "other@x.com", "other-t")
+    a1 = (await client.post("/v1/shop/addresses", headers=bh,
+                            json={**ADDR, "is_default": True})).json()
+    a2 = (await client.post("/v1/shop/addresses", headers=bh,
+                            json={**ADDR, "name": "Mary", "city": "NY"})).json()
+    lst = (await client.get("/v1/shop/addresses", headers=bh)).json()["addresses"]
+    assert len(lst) == 2 and lst[0]["is_default"] is True
+    # 更新为新默认 → 旧默认自动清除
+    r = await client.put(f"/v1/shop/addresses/{a2['id']}", headers=bh,
+                         json={**ADDR, "name": "Mary", "city": "NY",
+                               "is_default": True})
+    assert r.status_code == 200
+    lst = (await client.get("/v1/shop/addresses", headers=bh)).json()["addresses"]
+    assert [x["is_default"] for x in lst].count(True) == 1
+    # 隔离：他人地址 404
+    assert (await client.delete(f"/v1/shop/addresses/{a1['id']}",
+                                headers=oh)).status_code == 404
+    # 删除
+    assert (await client.delete(f"/v1/shop/addresses/{a1['id']}",
+                                headers=bh)).status_code == 200
+    lst = (await client.get("/v1/shop/addresses", headers=bh)).json()["addresses"]
+    assert len(lst) == 1
+
+
+# ---------- 商城看板 ----------
+async def test_overview_shop_stats(client, db_session, monkeypatch):
+    h = await _make_admin(client, db_session)
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, bh = await _register(client, "ov@x.com", "ov-t")
+    d = (await client.post("/v1/shop/orders", headers=bh,
+                           json={"product_id": product.id, "qty": 2,
+                                 "address": ADDR})).json()
+    order = await db_session.get(Order, d["order_id"])
+    order.status = "paid"
+    await db_session.commit()
+    o = (await client.get("/v1/platform/overview", headers=h)).json()
+    assert "shop" in o
+    assert o["shop"]["gmv_cents"] == d["total_cents"]
+    assert o["shop"]["orders_today"] >= 1
+    assert o["shop"]["pending_ship"] >= 1

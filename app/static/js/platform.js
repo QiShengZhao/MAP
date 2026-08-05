@@ -15,7 +15,8 @@ const Platform = (() => {
   function show(view) {
     ({overview: renderOverview, tenants: renderTenants, users: renderUsers,
       runs: renderRuns, incidents: renderIncidents, gateway: renderGateway,
-      products: renderProducts, shoporders: renderShopOrders}[view] || renderOverview)();
+      products: renderProducts, shoporders: renderShopOrders,
+      aftersale: renderAftersale, coupons: renderCoupons}[view] || renderOverview)();
   }
 
   const money = (cents, cur = 'USD') => `${cur} ${(cents / 100).toFixed(2)}`;
@@ -41,6 +42,17 @@ const Platform = (() => {
         card('用户总数', o.users, o.disabled_users ? `其中 ${o.disabled_users} 个已禁用` : '无禁用用户'),
         card('活跃 Run', o.active_runs, `历史总计 ${o.total_runs}`),
         card('平台总 Token 消耗', (o.total_tokens || 0).toLocaleString(), '全部租户累计'));
+      if (o.shop) {
+        c.appendChild(el('div', {class: 'toolbar'}, el('h3', {}, '🛍️ 商城')));
+        const g2 = el('div', {class: 'billing-grid'});
+        c.appendChild(g2);
+        g2.append(
+          card('累计 GMV', money(o.shop.gmv_cents), '已支付订单（含履约中）'),
+          card('今日订单', o.shop.orders_today, '按 UTC 自然日'),
+          card('待发货', o.shop.pending_ship, o.shop.pending_ship ? '请尽快处理' : '无积压'),
+          card('售后待处理', o.shop.open_refunds, o.shop.open_refunds ? '前往售后审批处理' : '无待处理'),
+          card('低库存商品', o.shop.low_stock, `阈值 ≤ ${5} 件`));
+      }
     } catch (e) { toast(e.message, 'error'); }
   }
 
@@ -681,6 +693,163 @@ const Platform = (() => {
           `${fmtTime(ev.occurred_at)} · ${ev.location || ''} · ${ev.description}`)),
         !(t.events || []).length ? el('p', {class: 'dim'}, '暂无轨迹事件') : null),
       [el('button', {class: 'ghost', onclick: closeModal}, '关闭')]);
+  }
+
+  /* ---------- 售后审批 ---------- */
+  let rrStatus = '';
+
+  async function renderAftersale() {
+    const c = $('aftersaleContent');
+    c.innerHTML = '';
+    const sSel = el('select', {onchange: () => { rrStatus = sSel.value; refresh(); }},
+      ...['', 'pending', 'approved', 'rejected']
+        .map(s => el('option', {value: s, selected: s === rrStatus}, s || '全部状态')));
+    c.appendChild(el('div', {class: 'toolbar'},
+      el('h3', {}, '🛟 售后退款审批'), sSel,
+      el('button', {class: 'mini ghost', onclick: refresh}, '↻ 刷新')));
+    const holder = el('div', {});
+    c.appendChild(holder);
+
+    async function refresh() {
+      holder.innerHTML = '';
+      holder.appendChild(dataTable({columns: [], rows: null}));
+      try {
+        const q = rrStatus ? `?status=${rrStatus}` : '';
+        const d = await api('/platform/refund-requests' + q);
+        holder.innerHTML = '';
+        holder.appendChild(dataTable({
+          empty: '暂无售后申请',
+          columns: [
+            {key: 'order_no', label: '订单号', render: r => el('code', {title: r.order_no}, r.order_no)},
+            {key: 'buyer_email', label: '买家', render: r => r.buyer_email || '—'},
+            {key: 'total_cents', label: '金额', render: r => money(r.total_cents, r.currency)},
+            {key: 'order_status', label: '订单状态', render: r => statusBadge(r.order_status)},
+            {key: 'reason', label: '理由', sortable: false, render: r =>
+              el('span', {class: 'dim', title: r.reason || ''},
+                (r.reason || '未填写').slice(0, 30) + ((r.reason || '').length > 30 ? '…' : ''))},
+            {key: 'status', label: '审批状态', render: r => statusBadge(
+              {pending: 'awaiting_approval', approved: 'completed',
+               rejected: 'failed'}[r.status] || r.status)},
+            {key: 'created_at', label: '申请时间', render: r => fmtTime(r.created_at)},
+            {key: '_act', label: '操作', sortable: false, render: r =>
+              r.status === 'pending' ? el('span', {class: 'toolbar'},
+                el('button', {class: 'mini', onclick: () => reviewRR(r, true)}, '通过退款'),
+                el('button', {class: 'mini danger', onclick: () => reviewRR(r, false)}, '拒绝'))
+              : (r.refund_id ? el('code', {class: 'dim', title: r.refund_id}, r.refund_id) : '—')},
+          ],
+          rows: d.refund_requests,
+        }));
+      } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); }
+    }
+    refresh();
+
+    async function reviewRR(r, approve) {
+      const msg = approve
+        ? `通过订单 ${r.order_no} 的退款申请？将全额退款 ${money(r.total_cents, r.currency)}，未发货订单自动回补库存。`
+        : `拒绝订单 ${r.order_no} 的退款申请？买家将收到通知。`;
+      if (!await confirmDlg(msg)) return;
+      try {
+        await api(`/platform/refund-requests/${r.id}/${approve ? 'approve' : 'reject'}`,
+          {method: 'POST'});
+        toast(approve ? '已退款并通知买家' : '已拒绝并通知买家', 'success');
+        refresh();
+      } catch (e) { toast(e.message, 'error'); }
+    }
+  }
+
+  /* ---------- 优惠券 ---------- */
+  async function renderCoupons() {
+    const c = $('couponsContent');
+    c.innerHTML = '';
+    c.appendChild(el('div', {class: 'toolbar'},
+      el('h3', {}, '🎫 优惠券'),
+      el('span', {class: 'spacer'}),
+      el('button', {class: 'mini', onclick: () => couponDlg(null)}, '+ 新增优惠券'),
+      el('button', {class: 'mini ghost', onclick: renderCoupons}, '↻ 刷新')));
+    const holder = el('div', {});
+    c.appendChild(holder);
+    holder.appendChild(dataTable({columns: [], rows: null}));
+    try {
+      const d = await api('/platform/coupons');
+      holder.innerHTML = '';
+      holder.appendChild(dataTable({
+        empty: '暂无优惠券',
+        columns: [
+          {key: 'code', label: '优惠码', render: cp => el('code', {}, cp.code)},
+          {key: 'value', label: '优惠', render: cp => cp.kind === 'percent'
+            ? `${cp.value}% OFF` : money(cp.value)},
+          {key: 'min_subtotal_cents', label: '门槛', render: cp =>
+            cp.min_subtotal_cents ? `满 ${money(cp.min_subtotal_cents)}` : '无门槛'},
+          {key: 'used', label: '用量', sortable: false, render: cp =>
+            `${cp.used_count}${cp.max_uses ? ' / ' + cp.max_uses : ''}`},
+          {key: 'expires_at', label: '有效期', render: cp =>
+            cp.expires_at ? fmtTime(cp.expires_at) : '长期有效'},
+          {key: 'active', label: '状态', render: cp => cp.active
+            ? el('span', {class: 'badge completed'}, '生效中')
+            : el('span', {class: 'badge failed'}, '已停用')},
+          {key: '_act', label: '操作', sortable: false, render: cp => el('span', {class: 'toolbar'},
+            el('button', {class: 'mini ghost', onclick: () => couponDlg(cp)}, '编辑'),
+            el('button', {class: 'mini danger', onclick: async () => {
+              if (!await confirmDlg(`删除优惠券 ${cp.code}？已下单的订单不受影响。`)) return;
+              try {
+                await api(`/platform/coupons/${cp.id}`, {method: 'DELETE'});
+                toast('优惠券已删除', 'success');
+                renderCoupons();
+              } catch (e) { toast(e.message, 'error'); }
+            }}, '删除'))},
+        ],
+        rows: d.coupons,
+      }));
+    } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); }
+  }
+
+  function couponDlg(cp) {
+    const v = cp || {};
+    const code = el('input', {type: 'text', value: v.code || '',
+      placeholder: '如 SUMMER20'});
+    const kind = el('select', {},
+      el('option', {value: 'percent', selected: (v.kind || 'percent') === 'percent'}, '百分比折扣'),
+      el('option', {value: 'fixed', selected: v.kind === 'fixed'}, '固定减额'));
+    const value = el('input', {type: 'number',
+      value: v.kind === 'fixed' ? String((v.value ?? 0) / 100) : String(v.value ?? 10)});
+    const minSub = el('input', {type: 'number',
+      value: String(((v.min_subtotal_cents ?? 0) / 100))});
+    const maxUses = el('input', {type: 'number', value: String(v.max_uses ?? 0)});
+    const expires = el('input', {type: 'text',
+      value: v.expires_at ? v.expires_at.slice(0, 19) : '',
+      placeholder: '如 2026-12-31T23:59:59，留空=长期'});
+    const active = el('input', {type: 'checkbox', checked: v.active !== false});
+    openModal(cp ? `编辑优惠券 — ${cp.code}` : '新增优惠券', el('div', {class: 'form'},
+      field('优惠码 *', code, '不区分大小写，自动转大写'),
+      field('类型', kind),
+      field('优惠值 *', value, '百分比为 1-100；固定减额单位为元'),
+      field('最低消费（元）', minSub, '0 = 无门槛'),
+      field('限用次数', maxUses, '0 = 不限次'),
+      field('过期时间', expires, 'ISO 格式，留空为长期有效'),
+      field('启用', active)), [
+      el('button', {class: 'ghost', onclick: closeModal}, '取消'),
+      el('button', {onclick: async () => {
+        const body = {
+          code: code.value.trim(),
+          kind: kind.value,
+          value: kind.value === 'fixed'
+            ? Math.round(parseFloat(value.value || '0') * 100)
+            : parseInt(value.value || '0', 10),
+          min_subtotal_cents: Math.round(parseFloat(minSub.value || '0') * 100),
+          max_uses: parseInt(maxUses.value || '0', 10),
+          expires_at: expires.value.trim() || null,
+          active: active.checked,
+        };
+        if (!body.code) { toast('请填写优惠码', 'error'); return; }
+        try {
+          await api(cp ? `/platform/coupons/${cp.id}` : '/platform/coupons',
+            {method: cp ? 'PUT' : 'POST', body: JSON.stringify(body)});
+          closeModal();
+          toast(cp ? '优惠券已更新' : '优惠券已创建', 'success');
+          renderCoupons();
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '保存'),
+    ]);
   }
 
   /* 简易输入弹窗（暂停原因） */
