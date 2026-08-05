@@ -35,16 +35,22 @@ function openModal(title, body, footerBtns = []) {
 
 function closeModal() { $('curModal')?.remove(); }
 
+/* 门面页加载 i18n 后按当前语种取词；管理端未加载 i18n 时保持中文原文案 */
+const uiText = (key, zh) =>
+  (typeof I18n !== 'undefined' && I18n.t(key) !== key) ? I18n.t(key) : zh;
+
 function confirmDlg(msg) {
   return new Promise(resolve => {
-    openModal('确认操作', el('p', {}, msg), [
-      el('button', {class: 'ghost', onclick: () => { closeModal(); resolve(false); }}, '取消'),
-      el('button', {class: 'danger', onclick: () => { closeModal(); resolve(true); }}, '确认'),
+    openModal(uiText('common.confirmTitle', '确认操作'), el('p', {}, msg), [
+      el('button', {class: 'ghost', onclick: () => { closeModal(); resolve(false); }},
+        uiText('common.cancel', '取消')),
+      el('button', {class: 'danger', onclick: () => { closeModal(); resolve(true); }},
+        uiText('common.confirm', '确认')),
     ]);
   });
 }
 
-function dataTable({columns, rows, empty = '暂无数据'}) {
+function dataTable({columns, rows, empty = uiText('common.noData', '暂无数据')}) {
   const wrap = el('div', {class: 'table-wrap'});
   if (rows === null) {
     wrap.append(...[1, 2, 3].map(() => el('div', {class: 'skeleton'})));

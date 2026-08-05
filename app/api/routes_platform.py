@@ -7,7 +7,7 @@ import logging
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select, func, or_
 from sqlalchemy.exc import IntegrityError
 
@@ -436,12 +436,17 @@ class ZoneIn(BaseModel):
     countries: list = []
     base_fee_cents: int = 0
     addl_item_fee_cents: int = 0
+    # 计重运费：超出 free_weight_g 的部分按每千克 per_kg_fee_cents 加收（0 = 不计重）
+    per_kg_fee_cents: int = 0
+    free_weight_g: int = 0
 
 
 def _zone_public(z: ShippingZone) -> dict:
     return {"id": z.id, "name": z.name, "countries": z.countries,
             "base_fee_cents": z.base_fee_cents,
-            "addl_item_fee_cents": z.addl_item_fee_cents}
+            "addl_item_fee_cents": z.addl_item_fee_cents,
+            "per_kg_fee_cents": getattr(z, "per_kg_fee_cents", 0) or 0,
+            "free_weight_g": getattr(z, "free_weight_g", 0) or 0}
 
 
 @router.get("/shipping-zones")
@@ -651,10 +656,16 @@ async def ship_order(order_id: str, req: ShipIn, auth: AuthContext = padm,
             "track17_registered": shipment.track17_registered}
 
 
+class RefundIn(BaseModel):
+    # 部分退款金额（分）；省略表示退剩余全部
+    amount_cents: int | None = Field(None, ge=1)
+
+
 @router.post("/orders/{order_id}/refund")
-async def refund_order(order_id: str, auth: AuthContext = padm,
-                      db=Depends(get_db)):
-    """全额退款（仅 Stripe 通道）；未发货顺带回补库存。"""
+async def refund_order(order_id: str, req: RefundIn | None = None,
+                       auth: AuthContext = padm, db=Depends(get_db)):
+    """退款（仅 Stripe 通道）：默认退剩余全额，可指定金额部分退；
+    全额退且未发货时回补库存。"""
     from app.platform_services.stripe_shop import StripeShopError
     order = await db.get(Order, order_id)
     if not order:
@@ -663,28 +674,44 @@ async def refund_order(order_id: str, auth: AuthContext = padm,
         raise HTTPException(
             409, f"order not refundable in status '{order.status}'")
     try:
-        refund, was_unshipped = await _execute_order_refund(db, order)
+        refund, was_unshipped = await _execute_order_refund(
+            db, order, (req.amount_cents or 0) if req else 0)
     except StripeShopError as e:
         raise HTTPException(502, f"refund failed: {e}")
     await db.commit()
-    return {"ok": True, "status": "refunded",
+    return {"ok": True, "status": order.status,
             "refund_id": refund.get("id", ""),
+            "refunded_cents": order.refunded_cents,
             "restocked": was_unshipped}
 
-async def _execute_order_refund(db, order) -> tuple[dict, bool]:
-    """共享退款执行：Stripe 全额退款 + 订单置 refunded + 未发货回补库存。
+async def _execute_order_refund(db, order,
+                                amount_cents: int = 0) -> tuple[dict, bool]:
+    """共享退款执行：Stripe 退款 + 订单状态流转 + 未发货回补库存。
 
+    amount_cents > 0 且小于订单总额时为部分退款：订单保留原状态并累计已退金额，
+    不置 refunded、不回补库存（货通常已发出）；全额退款才走 refunded。
     管理端直接退款与售后审批通过共用；失败抛 StripeShopError。"""
     from app.platform_services.stripe_shop import (StripeShopClient,
                                                    StripeShopError)
     pay_id = order.waffo_order_id or ""  # Stripe 通道存 pi_*
     if not pay_id.startswith("pi_"):
         raise HTTPException(400, "payment channel does not support online refund")
+    already = getattr(order, "refunded_cents", 0) or 0
+    remaining = order.total_cents - already
+    if remaining <= 0:
+        raise HTTPException(409, "order already fully refunded")
+    partial = bool(amount_cents and amount_cents < remaining)
+    if amount_cents and amount_cents > remaining:
+        raise HTTPException(400, "refund amount exceeds refundable balance")
     try:
-        refund = await StripeShopClient().create_refund(pay_id)
+        refund = await StripeShopClient().create_refund(
+            pay_id, amount_cents=amount_cents if partial else 0)
     except StripeShopError:
         raise
     was_unshipped = order.status == "paid"
+    order.refunded_cents = already + (amount_cents if partial else remaining)
+    if partial:
+        return refund, False
     order.status = "refunded"
     if was_unshipped:
         from app.api.routes_shop import _restock_order
@@ -712,6 +739,12 @@ async def list_refund_requests(status: str = "", auth: AuthContext = padm,
                     "order_status": order.status if order else "",
                     "buyer_email": user.email if user else "",
                     "reason": rr.reason, "status": rr.status,
+                    # 0 表示全额；展示时回落订单总额
+                    "amount_cents": (getattr(rr, "amount_cents", 0)
+                                     or (order.total_cents if order else 0)),
+                    "partial": bool(getattr(rr, "amount_cents", 0)
+                                    and order
+                                    and rr.amount_cents < order.total_cents),
                     "refund_id": rr.refund_id,
                     "reviewed_at": (rr.reviewed_at.isoformat()
                                     if rr.reviewed_at else None),
@@ -722,7 +755,7 @@ async def list_refund_requests(status: str = "", auth: AuthContext = padm,
 @router.post("/refund-requests/{rr_id}/approve")
 async def approve_refund_request(rr_id: str, auth: AuthContext = padm,
                                  db=Depends(get_db)):
-    """审批通过：走 Stripe 全额退款（未发货回补库存）并通知买家。"""
+    """审批通过：按申请金额走 Stripe 退款（未发货全退时回补库存）并通知买家。"""
     from app.platform_services.stripe_shop import StripeShopError
     rr = await db.get(RefundRequest, rr_id)
     if not rr:
@@ -733,7 +766,8 @@ async def approve_refund_request(rr_id: str, auth: AuthContext = padm,
     if not order or order.status not in ("paid", "shipped", "delivered"):
         raise HTTPException(409, "order not refundable")
     try:
-        refund, _ = await _execute_order_refund(db, order)
+        refund, _ = await _execute_order_refund(
+            db, order, getattr(rr, "amount_cents", 0) or 0)
     except StripeShopError as e:
         raise HTTPException(502, f"refund failed: {e}")
     rr.status = "approved"

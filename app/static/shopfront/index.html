@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh" data-app="shopfront"><head>
-<meta charset="utf-8"><title>MAP Shop · 跨境商城</title>
+<html lang="en" data-app="shopfront"><head>
+<meta charset="utf-8"><title>MAP Shop · Cross-Border Store</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0b0d12">
-<meta name="description" content="MAP 跨境商城：平台自营实体商品，全球配送，物流轨迹可查，安全支付。">
+<meta name="description" content="MAP cross-border store: first-party physical goods, worldwide shipping, live tracking and secure payment.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b8cff'/%3E%3Ctext x='16' y='22' font-size='16' fill='white' text-anchor='middle' font-family='sans-serif'%3E🛍%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="/css/console.css">
 <style>
@@ -38,16 +38,17 @@ body{margin:0;min-height:100vh}
 <header class="sf-topbar">
   <a class="sf-brand" href="#/"><span class="mk">M</span>MAP Shop</a>
   <nav class="sf-nav">
-    <a href="#/" id="navShop">商城</a>
-    <a href="#/orders" id="navOrders">我的订单</a>
+    <a href="#/" id="navShop"></a>
+    <a href="#/orders" id="navOrders"></a>
   </nav>
   <span style="flex:1"></span>
+  <div class="sf-user" id="sfLang"></div>
   <div class="sf-user" id="sfUser"></div>
 </header>
 
 <section class="sf-hero">
-  <h1>跨境商城</h1>
-  <p>平台自营 · 全球配送 · 物流轨迹可查 · 安全支付</p>
+  <h1 id="sfHeroTitle"></h1>
+  <p id="sfHeroSub"></p>
 </section>
 
 <main class="sf-main">
@@ -57,11 +58,11 @@ body{margin:0;min-height:100vh}
 
 <footer class="sf-footer">
   <nav>
-    <a href="#/">全部商品</a>
-    <a href="#/orders">订单与物流</a>
-    <a href="https://cabvqfg.kdns.fr/terms/">服务条款</a>
-    <a href="https://cabvqfg.kdns.fr/privacy/">隐私政策</a>
-    <a href="mailto:support@cabvqfg.kdns.fr">客服邮箱</a>
+    <a href="#/" id="sfFootProducts"></a>
+    <a href="#/orders" id="sfFootOrders"></a>
+    <a href="https://cabvqfg.kdns.fr/terms/" id="sfFootTerms"></a>
+    <a href="https://cabvqfg.kdns.fr/privacy/" id="sfFootPrivacy"></a>
+    <a href="mailto:support@cabvqfg.kdns.fr" id="sfFootSupport"></a>
   </nav>
   © 2026 MAP · Multi-Agent Platform
 </footer>
@@ -69,6 +70,7 @@ body{margin:0;min-height:100vh}
 <div id="toastRoot"></div>
 <div id="modalRoot"></div>
 
+<script src="/js/i18n.js"></script>
 <script src="/js/components.js"></script>
 <script>
 /* === shopfront 壳层：$ / 状态 / api / 登录注册（独立于桌面客户端框架） === */
@@ -85,10 +87,10 @@ const api = async (path, opt = {}) => {
   if (r.status === 401 && !path.startsWith('/auth/')) {
     S.token = null; localStorage.removeItem('sf_token'); renderUser();
     authModal();
-    throw Object.assign(new Error('请先登录'), {status: 401});
+    throw Object.assign(new Error(t('common.loginRequired')), {status: 401});
   }
   if (r.status === 429) {
-    let d = '请求过于频繁';
+    let d = t('common.rateLimited');
     try { d = (await r.json()).detail || d; } catch (_) {}
     throw Object.assign(new Error(d), {status: 429});
   }
@@ -109,17 +111,38 @@ function renderUser() {
   box.innerHTML = '';
   if (S.token) {
     box.append(
-      el('span', {}, S.email || '已登录'),
+      el('span', {}, S.email || t('auth.signedIn')),
       el('button', {class: 'mini ghost', onclick: () => {
         S.token = null; S.email = '';
         localStorage.removeItem('sf_token'); localStorage.removeItem('sf_email');
         renderUser(); route();
-      }}, '退出'));
+      }}, t('auth.signOut')));
   } else {
     box.append(
-      el('button', {class: 'mini ghost', onclick: () => authModal('login')}, '登录'),
-      el('button', {class: 'mini', onclick: () => authModal('register')}, '注册'));
+      el('button', {class: 'mini ghost', onclick: () => authModal('login')},
+        t('auth.signIn')),
+      el('button', {class: 'mini', onclick: () => authModal('register')},
+        t('auth.signUp')));
   }
+}
+
+/* ---------- 静态文案与语言选择器 ---------- */
+function renderChrome() {
+  document.title = t('meta.title');
+  document.querySelector('meta[name="description"]')
+    ?.setAttribute('content', t('meta.description'));
+  $('navShop').textContent = t('nav.shop');
+  $('navOrders').textContent = t('nav.orders');
+  $('sfHeroTitle').textContent = t('hero.title');
+  $('sfHeroSub').textContent = t('hero.subtitle');
+  $('sfFootProducts').textContent = t('footer.products');
+  $('sfFootOrders').textContent = t('footer.orders');
+  $('sfFootTerms').textContent = t('footer.terms');
+  $('sfFootPrivacy').textContent = t('footer.privacy');
+  $('sfFootSupport').textContent = t('footer.support');
+  const lang = $('sfLang');
+  lang.innerHTML = '';
+  lang.appendChild(I18n.selector());
 }
 
 /* ---------- 登录 / 注册弹窗 ---------- */
@@ -127,29 +150,32 @@ function authModal(mode = 'login') {
   closeModal();
   const isReg = mode === 'register';
   const email = el('input', {type: 'email', placeholder: 'you@example.com', autocomplete: 'email'});
-  const pwd = el('input', {type: 'password', placeholder: '密码', autocomplete: 'current-password'});
-  const code = el('input', {type: 'text', placeholder: '邮箱验证码', maxlength: 8});
+  const pwd = el('input', {type: 'password', placeholder: t('auth.password'),
+    autocomplete: 'current-password'});
+  const code = el('input', {type: 'text', placeholder: t('auth.codePlaceholder'),
+    maxlength: 8});
   const sendBtn = el('button', {class: 'mini ghost', onclick: async () => {
-    if (!email.value.includes('@')) { toast('请先填写邮箱', 'error'); return; }
+    if (!email.value.includes('@')) { toast(t('auth.needEmailFirst'), 'error'); return; }
     sendBtn.disabled = true;
     try {
       const d = await api('/auth/email-code', {method: 'POST',
         body: JSON.stringify({email: email.value.trim()})});
-      toast(`验证码已发送（${Math.floor((d.expires_in || 300) / 60)} 分钟内有效）`, 'success');
+      toast(t('auth.codeSent',
+        {minutes: Math.floor((d.expires_in || 300) / 60)}), 'success');
     } catch (e) { toast(e.message, 'error'); }
     finally { sendBtn.disabled = false; }
-  }}, '获取验证码');
-  const title = isReg ? '注册账号' : '登录';
+  }}, t('auth.sendCode'));
+  const title = isReg ? t('auth.registerTitle') : t('auth.signIn');
   const submit = el('button', {onclick: async () => {
     const em = email.value.trim(), pw = pwd.value;
-    if (!em || !pw) { toast('请填写邮箱与密码', 'error'); return; }
+    if (!em || !pw) { toast(t('auth.needEmailPassword'), 'error'); return; }
     submit.disabled = true;
     try {
       if (isReg) {
         await api('/auth/register', {method: 'POST', body: JSON.stringify({
           email: em, password: pw, code: code.value.trim(),
           display_name: em.split('@')[0]})});
-        toast('注册成功，已自动登录', 'success');
+        toast(t('auth.registered'), 'success');
       }
       const d = await api('/auth/login', {method: 'POST',
         body: JSON.stringify({email: em, password: pw})});
@@ -159,14 +185,15 @@ function authModal(mode = 'login') {
       closeModal(); renderUser(); route();
     } catch (e) { toast(e.message, 'error'); }
     finally { submit.disabled = false; }
-  }}, isReg ? '注册并登录' : '登 录');
+  }}, isReg ? t('auth.registerSubmit') : t('auth.signIn'));
   const switchBtn = el('button', {class: 'ghost', onclick: () =>
-    authModal(isReg ? 'login' : 'register')}, isReg ? '已有账号？去登录' : '没有账号？去注册');
+    authModal(isReg ? 'login' : 'register')},
+    isReg ? t('auth.toSignIn') : t('auth.toSignUp'));
   openModal(title, el('div', {class: 'form'},
-    field('邮箱', email),
-    field('密码', pwd),
-    isReg ? field('验证码', el('div', {class: 'code-row'}, code, sendBtn),
-      '注册需邮箱验证码') : null,
+    field(t('auth.email'), email),
+    field(t('auth.password'), pwd),
+    isReg ? field(t('auth.code'), el('div', {class: 'code-row'}, code, sendBtn),
+      t('auth.codeHint')) : null,
   ), [switchBtn, submit]);
 }
 </script>
@@ -187,8 +214,10 @@ function route() {
   }
 }
 window.addEventListener('hashchange', route);
-renderUser();
-route();
+
+/* 语言就绪后再首绘；切换语言时整页重渲染（含已打开的列表） */
+I18n.onChange(() => { renderChrome(); renderUser(); route(); });
+I18n.init().then(() => { renderChrome(); renderUser(); route(); });
 </script>
 
 </body></html>

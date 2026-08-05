@@ -9,15 +9,31 @@ import stripe
 from fastapi import APIRouter, Depends, Request, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from app.config import settings
 from app.infra import db as db_mod
 from app.infra.db import get_db
 from app.api.deps import get_auth, require_admin
-from app.domain.models import User, BillingAccount
+from app.domain.models import User, BillingAccount, ProcessedWebhookEvent
 from app.platform_services.billing import BillingService
 
 router = APIRouter(prefix="/v1/billing", tags=["billing"])
 log = logging.getLogger(__name__)
+
+
+async def claim_webhook_event(db, provider: str, event_id: str,
+                              event_type: str = "") -> bool:
+    """抢占事件处理权：首次返回 True，重复投递返回 False。
+
+    依赖 (provider, event_id) 主键唯一约束，并发重投由数据库裁决。"""
+    db.add(ProcessedWebhookEvent(provider=provider, event_id=event_id,
+                                 event_type=event_type))
+    try:
+        await db.commit()
+        return True
+    except IntegrityError:
+        await db.rollback()
+        return False
 
 # ==================== Waffo Pancake ====================
 
@@ -353,6 +369,19 @@ async def stripe_shop_webhook(request: Request):
         return Response("OK", status_code=200)  # 报文损坏不重试
     etype = event.get("type", "")
     obj = event.get("data", {}).get("object", {})
+
+    # 事件级幂等：Stripe 会重投，先落唯一键把重复事件直接短路
+    event_id = event.get("id") or ""
+    if event_id:
+        try:
+            async with db_mod.session_factory() as db:
+                if not await claim_webhook_event(db, "stripe_shop",
+                                                 event_id, etype):
+                    log.info("duplicate stripe shop webhook ignored: %s",
+                             event_id)
+                    return Response("OK", status_code=200)
+        except Exception:
+            log.exception("webhook idempotency check failed, processing anyway")
 
     if etype == "checkout.session.completed":
         if obj.get("mode") != "payment":  # 只处理一次性付款（防混入订阅事件）

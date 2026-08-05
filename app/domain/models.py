@@ -363,6 +363,9 @@ class ShippingZone(Base):
     countries: Mapped[list] = mapped_column(JSON, default=list)  # ISO 二字码列表
     base_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
     addl_item_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
+    # 计重运费：首重克数内只收 base_fee，超出部分按每千克费率加收（0 = 不计重）
+    per_kg_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
+    free_weight_g: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 class Product(Base):
@@ -404,6 +407,8 @@ class Order(Base):
     stripe_session_id: Mapped[str] = mapped_column(String(128), default="")
     discount_cents: Mapped[int] = mapped_column(Integer, default=0)
     coupon_code: Mapped[str] = mapped_column(String(64), default="")
+    # 已退金额（分）：支持多次部分退款累计，等于 total_cents 即全额退完
+    refunded_cents: Mapped[int] = mapped_column(Integer, default=0)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # 列表页排序 / 仪表盘趋势窗口过滤走此索引
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
@@ -491,12 +496,27 @@ class RefundRequest(Base):
     user_id: Mapped[str] = mapped_column(String(36), index=True)
     order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), index=True)
     reason: Mapped[str] = mapped_column(Text, default="")
+    # 申请退款金额（分）；0 表示全额，审批时按订单总额处理
+    amount_cents: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
     reviewed_by: Mapped[str] = mapped_column(String(36), default="")
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     refund_id: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class ProcessedWebhookEvent(Base):
+    """支付网关 webhook 事件级幂等：同一 (provider, event_id) 只处理一次。
+
+    状态守卫（订单状态机）能挡住绝大多数重放，但并发重投仍有竞态窗口；
+    这里用唯一主键把去重下沉到数据库。"""
+    __tablename__ = "processed_webhook_events"
+    provider: Mapped[str] = mapped_column(String(32), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 index=True)
 
 
 class ShopImage(Base):

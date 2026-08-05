@@ -47,9 +47,24 @@ async def ensure_platform_tenant(db) -> str:
     return t.id
 
 
-def _quote_fee(zone: ShippingZone, qty: int) -> int:
-    """运费公式：首件 base + (件数-1) × 加件费。"""
-    return zone.base_fee_cents + max(qty - 1, 0) * zone.addl_item_fee_cents
+def _quote_fee(zone: ShippingZone, qty: int, weight_g: int = 0) -> int:
+    """运费公式：首件 base + (件数-1) × 加件费 + 超出免重部分的计重费。
+
+    计重段仅在分区配置了 per_kg_fee_cents 时启用；不足 1kg 按比例进位到分，
+    使一个杯子与一台显示器不再收同样的跨境运费。
+    """
+    fee = zone.base_fee_cents + max(qty - 1, 0) * zone.addl_item_fee_cents
+    rate = getattr(zone, "per_kg_fee_cents", 0) or 0
+    if rate > 0:
+        billable = max(0, (weight_g or 0) - (getattr(zone, "free_weight_g", 0) or 0))
+        if billable > 0:
+            fee += -(-billable * rate // 1000)  # 向上取整到分
+    return fee
+
+
+def _total_weight(lines) -> int:
+    """订单行总重量（克）；lines 为 [(Product, qty)]。"""
+    return sum((getattr(p, "weight_g", 0) or 0) * n for p, n in lines)
 
 
 def _orders_page_url() -> str:
@@ -194,6 +209,19 @@ async def list_products(db=Depends(get_db)):
     } for p in rows]}
 
 
+@router.get("/products/{product_id}")
+async def product_detail(product_id: str, db=Depends(get_db)):
+    """单品详情（免登录）：供商品详情页与分享链接使用。"""
+    ptid = await platform_tenant_id(db)
+    p = await db.get(Product, product_id)
+    if not p or p.tenant_id != ptid or not p.active:
+        raise HTTPException(404, "product not found")
+    return {"id": p.id, "name": p.name, "description": p.description,
+            "image_url": p.image_url, "price_cents": p.price_cents,
+            "currency": p.currency, "stock": p.stock,
+            "in_stock": p.stock > 0, "weight_g": p.weight_g}
+
+
 @router.get("/quote")
 async def shipping_quote(country: str = Query(...),
                          product_id: str | None = Query(None),
@@ -234,11 +262,13 @@ async def shipping_quote(country: str = Query(...),
     if not zone:
         raise HTTPException(422, "shipping not available for this region")
     total_qty = sum(merged.values())
-    fee = _quote_fee(zone, total_qty)
+    weight_g = _total_weight([(p, merged[p.id]) for p in products])
+    fee = _quote_fee(zone, total_qty, weight_g)
     subtotal = sum(p.price_cents * merged[p.id] for p in products)
     return {"currency": products[0].currency,
             "shipping_fee_cents": fee, "subtotal_cents": subtotal,
-            "total_cents": subtotal + fee, "zone": zone.name}
+            "total_cents": subtotal + fee, "zone": zone.name,
+            "total_weight_g": weight_g}
 
 
 @router.get("/zones")
@@ -335,7 +365,7 @@ async def create_order(req: CreateOrderIn,
 
     total_qty = sum(n for _, n in lines)
     subtotal = sum(p.price_cents * n for p, n in lines)
-    fee = _quote_fee(zone, total_qty)
+    fee = _quote_fee(zone, total_qty, _total_weight(lines))
     provider = getattr(lines[0][0], "payment_provider", "waffo") or "waffo"
     # 优惠券：下单时重新校验，折扣快照进订单（仅 Stripe 实体商品）
     discount = 0
@@ -553,6 +583,7 @@ def _order_public(o: Order) -> dict:
             "discount_cents": o.discount_cents,
             "coupon_code": o.coupon_code,
             "total_cents": o.total_cents, "address": o.address,
+            "refunded_cents": getattr(o, "refunded_cents", 0) or 0,
             "paid_at": o.paid_at.isoformat() if o.paid_at else None,
             "created_at": o.created_at.isoformat()}
 
@@ -631,31 +662,43 @@ async def order_detail(order_id: str,
 # ---------- 售后与收货 ----------
 class RefundRequestIn(BaseModel):
     reason: str = Field("", max_length=500)
+    # 部分退款金额（分）；省略或 null 表示全额退款
+    amount_cents: int | None = Field(None, ge=1)
+
+
+# 已付款、已发货、已妥投均可申请售后（跨境商品多在收货后才发现问题）
+REFUNDABLE_STATUSES = ("paid", "shipped", "delivered")
 
 
 @router.post("/orders/{order_id}/refund-request")
 async def request_refund(order_id: str, req: RefundRequestIn,
                          auth: AuthContext = Depends(get_auth),
                          db=Depends(get_db)):
-    """买家对已支付未发货订单发起退款申请，管理端审批后原路退款。"""
+    """买家发起退款申请（含已发货/已妥投），管理端审批后原路退款。"""
     order = await db.get(Order, order_id)
     if not order or order.user_id != auth.user_id:
         raise HTTPException(404, "order not found")
-    if order.status != "paid":
+    if order.status not in REFUNDABLE_STATUSES:
         raise HTTPException(
             409, f"order not refundable in status '{order.status}'")
+    amount = req.amount_cents or 0
+    if amount and amount > order.total_cents:
+        raise HTTPException(400, "refund amount exceeds order total")
     existing = await db.scalar(select(RefundRequest).where(
         RefundRequest.order_id == order.id,
         RefundRequest.status == "pending"))
     if existing:
         raise HTTPException(409, "refund request already pending")
     rr = RefundRequest(tenant_id=auth.tenant_id, user_id=auth.user_id,
-                       order_id=order.id, reason=req.reason)
+                       order_id=order.id, reason=req.reason,
+                       amount_cents=amount)
     db.add(rr)
     await db.commit()
     from app.platform_services.shop_mail import notify_refund_request
     await notify_refund_request(db, order, req.reason)
-    return {"ok": True, "refund_request_id": rr.id, "status": "pending"}
+    return {"ok": True, "refund_request_id": rr.id, "status": "pending",
+            "amount_cents": amount or order.total_cents,
+            "partial": bool(amount and amount < order.total_cents)}
 
 
 @router.post("/orders/{order_id}/refund-request/cancel")

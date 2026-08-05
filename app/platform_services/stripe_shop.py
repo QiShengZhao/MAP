@@ -100,15 +100,17 @@ class StripeShopClient:
         return self._check(resp)
 
     async def create_refund(self, payment_intent: str,
-                            reason: str = "requested_by_customer") -> dict:
-        """按 payment_intent 全额退款。"""
+                            reason: str = "requested_by_customer",
+                            amount_cents: int = 0) -> dict:
+        """按 payment_intent 退款；amount_cents > 0 时为部分退款，否则全额。"""
         if not payment_intent:
             raise StripeShopError("empty payment intent")
+        data = {"payment_intent": payment_intent, "reason": reason}
+        if amount_cents and amount_cents > 0:
+            data["amount"] = str(int(amount_cents))
         async with httpx.AsyncClient(timeout=self.timeout) as http:
-            resp = await http.post(
-                f"{self.base_url}/v1/refunds",
-                data={"payment_intent": payment_intent, "reason": reason},
-                auth=(self.api_key, ""))
+            resp = await http.post(f"{self.base_url}/v1/refunds",
+                                   data=data, auth=(self.api_key, ""))
         return self._check(resp)
 
 

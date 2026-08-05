@@ -930,14 +930,19 @@ async def test_buyer_detail_serializes_historical_null_shipped_at():
 
 
 def test_shop_status_copy_and_empty_tracking_copy():
+    """文案已迁到 i18n：shop.js 只保留取词与筛选接线，中文落在 zh-CN 词条。"""
     source = Path("app/static/js/shop.js").read_text(encoding="utf-8")
-    assert "in_transit: '运输中'" in source
-    assert "exception: '物流异常'" in source
+    assert "status.${s}" in source          # 状态文案统一走 i18n key
+    assert "detail.noEvents" in source      # 空轨迹提示取词
     assert "shipment_status" in source
     assert "shipmentStatusSel" in source
     assert "o.shipment_status === shipmentStatus" in source
     assert "o.status === orderStatus" in source
-    assert "暂无轨迹信息，稍后刷新查看" in source
+
+    zh = Path("app/static/js/locales/zh-CN.js").read_text(encoding="utf-8")
+    assert "'status.in_transit'" in zh and "运输中" in zh
+    assert "'status.exception'" in zh
+    assert "'detail.noEvents'" in zh
 
 
 # ---------- 免登录配送国家清单 ----------
@@ -1163,14 +1168,28 @@ async def test_admin_refund(client, db_session, monkeypatch):
     await db_session.refresh(product)
     assert order.status == "refunded" and product.stock == 3
 
-    # 已发货退款不回补库存
+    # 已全额退完的订单不可再退（防重复退款造成资损）
     order.status = "shipped"
     await db_session.commit()
     r = await client.post(f"/v1/platform/orders/{oid}/refund", headers=h)
-    assert r.status_code == 200
+    assert r.status_code == 409
+
+    # 另一笔已发货订单退款：成功但不回补库存
+    d2 = (await client.post("/v1/shop/orders", headers=bh,
+                            json={"product_id": product.id, "qty": 1,
+                                  "address": ADDR})).json()
+    o2 = await db_session.scalar(select(Order).where(
+        Order.order_no == d2["order_no"]))
+    o2.status = "shipped"
+    o2.waffo_order_id = "pi_ref2"
+    await db_session.commit()
+    await db_session.refresh(product)
+    stock_before = product.stock
+    r = await client.post(f"/v1/platform/orders/{o2.id}/refund", headers=h)
+    assert r.status_code == 200, r.text
     assert r.json()["restocked"] is False
     await db_session.refresh(product)
-    assert product.stock == 3
+    assert product.stock == stock_before
 
 # ---------- 购物车多商品合并下单 ----------
 async def test_multi_item_order_and_quote(client, db_session, monkeypatch):
