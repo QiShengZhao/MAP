@@ -1,0 +1,71 @@
+"""承运商适配器边界与通用轨迹状态处理。"""
+from dataclasses import dataclass, field
+from typing import Protocol, runtime_checkable
+
+
+@dataclass
+class TrackInfo:
+    """承运商返回的标准轨迹结果。"""
+
+    status: str = ""
+    events: list[dict[str, str]] = field(default_factory=list)
+
+
+@runtime_checkable
+class CarrierAdapter(Protocol):
+    """承运商适配器的最小异步接口，不包含数据库操作。"""
+
+    BATCH_LIMIT: int
+
+    @property
+    def enabled(self) -> bool:
+        ...
+
+    async def register(self, tracking_no: str) -> str | None:
+        ...
+
+    async def get_track_info(self, numbers: list[str]) -> dict[str, TrackInfo]:
+        ...
+
+
+_STATUS_ALIASES = {
+    "in_transit": "in_transit",
+    "intransit": "in_transit",
+    "transit": "in_transit",
+    "in_transit_status": "in_transit",
+    "out_for_delivery": "out_for_delivery",
+    "outfordelivery": "out_for_delivery",
+    "delivered": "delivered",
+    "delivery": "delivered",
+    "completed": "delivered",
+    "signed": "delivered",
+    "exception": "exception",
+    "abnormal": "exception",
+    "delivery_failed": "exception",
+    "deliveryfailed": "exception",
+    "failed": "exception",
+    "returned": "returned",
+    "return_to_sender": "returned",
+    "returntosender": "returned",
+}
+
+
+def normalize_carrier_status(status: object) -> str:
+    """将承运商状态转换为稳定的 snake_case 值。"""
+    if status is None:
+        return ""
+    value = str(status).strip().lower()
+    if not value:
+        return ""
+    normalized = value.replace("-", "_").replace(" ", "_")
+    return _STATUS_ALIASES.get(normalized, normalized)
+
+
+def get_carrier_adapter(carrier: str | None) -> CarrierAdapter | None:
+    """返回已支持承运商的适配器；未知承运商保持手工物流模式。"""
+    key = str(carrier or "").strip().lower().replace("_", "").replace("-", "")
+    if key in {"17track", "track17"}:
+        from app.platform_services.tracking17 import Track17Adapter
+
+        return Track17Adapter()
+    return None

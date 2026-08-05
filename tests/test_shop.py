@@ -16,6 +16,20 @@ from app.domain.models import (Order, Product, Shipment, ShippingZone,
 pytestmark = pytest.mark.asyncio
 
 
+async def test_carrier_adapter_selection_and_status_mapping(monkeypatch):
+    from app.platform_services.carriers import (
+        get_carrier_adapter, normalize_carrier_status)
+
+    assert get_carrier_adapter("DHL") is None
+    assert get_carrier_adapter("17TRACK") is not None
+    assert get_carrier_adapter("track17") is not None
+    assert normalize_carrier_status("intransit") == "in_transit"
+    assert normalize_carrier_status("Delivered") == "delivered"
+    assert normalize_carrier_status("exception") == "exception"
+    assert normalize_carrier_status("some-new-status") == "some_new_status"
+    assert normalize_carrier_status(None) == ""
+
+
 async def _register(client, email, tenant_name):
     cred = {"email": email, "password": "Str0ng!Passw0rd"}
     await client.post("/v1/auth/register",
