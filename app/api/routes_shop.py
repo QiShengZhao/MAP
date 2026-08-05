@@ -17,8 +17,9 @@ from app.api.deps import AuthContext, get_auth
 from app.config import settings
 from app.domain.models import (BuyerAddress, Order, OrderItem, Product,
                                RefundRequest, ShippingZone, Shipment,
-                               ShopCoupon, ShopImage, TaxRule, Tenant,
-                               TrackingEvent, User, PLATFORM_TENANT_SLUG)
+                               ProductVariant, ShopCoupon, ShopImage,
+                               TaxRule, Tenant, TrackingEvent, User,
+                               PLATFORM_TENANT_SLUG)
 from app.infra.db import get_db
 
 log = logging.getLogger("api.shop")
@@ -63,8 +64,20 @@ def _quote_fee(zone: ShippingZone, qty: int, weight_g: int = 0) -> int:
 
 
 def _total_weight(lines) -> int:
-    """订单行总重量（克）；lines 为 [(Product, qty)]。"""
-    return sum((getattr(p, "weight_g", 0) or 0) * n for p, n in lines)
+    """订单行总重量（克）。
+
+    兼容两种行结构：[(Product, qty)] 与带规格的 [(Product, Variant|None, qty)]；
+    有规格且规格自带重量时按规格算（同款不同尺码重量可能差很多）。
+    """
+    total = 0
+    for line in lines:
+        if len(line) == 3:
+            product, variant, n = line
+            total += _variant_weight(product, variant) * n
+        else:
+            product, n = line
+            total += (getattr(product, "weight_g", 0) or 0) * n
+    return total
 
 
 def _orders_page_url() -> str:
@@ -145,6 +158,71 @@ async def _load_products(db, ids: list[str]) -> dict[str, Product]:
     return {p.id: p for p in rows}
 
 
+# ---------- 商品规格（SKU） ----------
+def _variant_label(variant) -> str:
+    """把规格组合渲染成可读文案，如 "Size: M / Color: Black"。"""
+    opts = getattr(variant, "options", None) or {}
+    if not isinstance(opts, dict):
+        return ""
+    return " / ".join(f"{k}: {v}" for k, v in opts.items() if v not in (None, ""))
+
+
+def _variant_price(product, variant) -> int:
+    """规格价，0 表示继承主档。"""
+    if variant is not None and (getattr(variant, "price_cents", 0) or 0) > 0:
+        return variant.price_cents
+    return product.price_cents
+
+
+def _variant_weight(product, variant) -> int:
+    if variant is not None and (getattr(variant, "weight_g", 0) or 0) > 0:
+        return variant.weight_g
+    return getattr(product, "weight_g", 0) or 0
+
+
+def _variant_public(product, v) -> dict:
+    return {"id": v.id, "sku": v.sku, "options": v.options or {},
+            "label": _variant_label(v),
+            "price_cents": _variant_price(product, v),
+            "stock": v.stock, "in_stock": v.stock > 0,
+            "weight_g": _variant_weight(product, v),
+            "image_url": v.image_url or product.image_url}
+
+
+async def _load_variants(db, product_ids: list[str]) -> dict[str, list]:
+    """批量加载在售规格，按 {product_id: [variant...]} 归组并排序。"""
+    if not product_ids:
+        return {}
+    rows = (await db.scalars(select(ProductVariant).where(
+        ProductVariant.product_id.in_(product_ids),
+        ProductVariant.active.is_(True))
+        .order_by(ProductVariant.sort_order, ProductVariant.sku))).all()
+    out: dict[str, list] = {}
+    for v in rows:
+        out.setdefault(v.product_id, []).append(v)
+    return out
+
+
+async def _resolve_variant(db, product, variant_id: str | None):
+    """校验并返回订单行使用的规格。
+
+    有规格的商品必须指定 variant_id（否则无法确定扣哪个 SKU 的库存），
+    无规格商品不允许传 variant_id（避免脏数据混入订单）。
+    """
+    has_variants = bool((await _load_variants(db, [product.id])).get(product.id))
+    vid = (variant_id or "").strip()
+    if not has_variants:
+        if vid:
+            raise HTTPException(400, f"product has no variants: {product.name}")
+        return None
+    if not vid:
+        raise HTTPException(400, f"variant required for: {product.name}")
+    v = await db.get(ProductVariant, vid)
+    if not v or v.product_id != product.id or not v.active:
+        raise HTTPException(404, f"variant not found: {vid}")
+    return v
+
+
 # ---------- 优惠券 ----------
 def _stripe_items_with_discount(rows: list, discount_cents: int) -> list:
     """构造 Stripe 行项目；折扣按比例分摊到单价（Stripe 不允许负数行）。
@@ -223,12 +301,25 @@ async def list_products(db=Depends(get_db)):
     rows = (await db.scalars(select(Product).where(
         Product.tenant_id == ptid, Product.active.is_(True))
         .order_by(Product.created_at.desc()))).all()
-    return {"products": [{
+    variants = await _load_variants(db, [p.id for p in rows])
+    return {"products": [_product_public(p, variants.get(p.id, []))
+                         for p in rows]}
+
+
+def _product_public(p: Product, variants: list) -> dict:
+    """商品公开视图；有规格时价格取最低价、库存取各 SKU 之和。"""
+    prices = [_variant_price(p, v) for v in variants] or [p.price_cents]
+    stock = sum(v.stock for v in variants) if variants else p.stock
+    return {
         "id": p.id, "name": p.name, "description": p.description,
-        "image_url": p.image_url, "price_cents": p.price_cents,
-        "currency": p.currency, "stock": p.stock,
-        "in_stock": p.stock > 0,
-    } for p in rows]}
+        "image_url": p.image_url,
+        "price_cents": min(prices),
+        "price_from": bool(variants) and len(set(prices)) > 1,
+        "currency": p.currency, "stock": stock, "in_stock": stock > 0,
+        "weight_g": p.weight_g,
+        "option_names": getattr(p, "option_names", None) or [],
+        "variants": [_variant_public(p, v) for v in variants],
+    }
 
 
 @router.get("/products/{product_id}")
@@ -238,55 +329,61 @@ async def product_detail(product_id: str, db=Depends(get_db)):
     p = await db.get(Product, product_id)
     if not p or p.tenant_id != ptid or not p.active:
         raise HTTPException(404, "product not found")
-    return {"id": p.id, "name": p.name, "description": p.description,
-            "image_url": p.image_url, "price_cents": p.price_cents,
-            "currency": p.currency, "stock": p.stock,
-            "in_stock": p.stock > 0, "weight_g": p.weight_g}
+    variants = (await _load_variants(db, [p.id])).get(p.id, [])
+    return _product_public(p, variants)
 
 
 @router.get("/quote")
 async def shipping_quote(country: str = Query(...),
                          product_id: str | None = Query(None),
+                         variant_id: str | None = Query(None),
                          qty: int = Query(1, ge=1, le=99),
                          items: str | None = Query(None),
                          db=Depends(get_db)):
-    """运费试算：单商品用 product_id+qty；购物车用 items="pidA:2,pidB:1"。"""
-    lines: list[tuple[str, int]] = []
+    """运费试算。
+
+    单商品：product_id[+variant_id]+qty
+    购物车：items="pidA:2,pidB:1"，带规格时写成 "pid~variantId:2"
+    （同款不同尺码重量可能不同，必须按规格分别计重）。
+    """
+    lines: list[tuple[str, str, int]] = []
     if items:
         for part in items.split(","):
             part = part.strip()
             if not part:
                 continue
-            pid, _, q = part.partition(":")
+            ident, _, q = part.partition(":")
+            pid, _, vid = ident.partition("~")
             try:
                 n = int(q) if q else 1
             except ValueError:
                 raise HTTPException(422, "invalid items format")
             if not pid or not 1 <= n <= 99:
                 raise HTTPException(422, "invalid items format")
-            lines.append((pid, n))
+            lines.append((pid, vid, n))
     elif product_id:
-        lines = [(product_id, qty)]
+        lines = [(product_id, (variant_id or "").strip(), qty)]
     if not lines:
         raise HTTPException(422, "product_id or items required")
-    # 同商品合并
-    merged: dict[str, int] = {}
-    for pid, n in lines:
-        merged[pid] = min(merged.get(pid, 0) + n, 99)
-    loaded = await _load_products(db, list(merged))
-    products = []
-    for pid in merged:
+    # 同「商品+规格」合并
+    merged: dict[tuple[str, str], int] = {}
+    for pid, vid, n in lines:
+        merged[(pid, vid)] = min(merged.get((pid, vid), 0) + n, 99)
+    loaded = await _load_products(db, [pid for pid, _ in merged])
+    quoted: list[tuple[Product, object, int]] = []
+    for (pid, vid), n in merged.items():
         product = loaded.get(pid)
         if not product or not product.active:
             raise HTTPException(404, f"product not found: {pid}")
-        products.append(product)
+        quoted.append((product, await _resolve_variant(db, product, vid), n))
+    products = [p for p, _, _ in quoted]
     zone = await _resolve_zone_for_products(db, products, country)
     if not zone:
         raise HTTPException(422, "shipping not available for this region")
-    total_qty = sum(merged.values())
-    weight_g = _total_weight([(p, merged[p.id]) for p in products])
+    total_qty = sum(n for _, _, n in quoted)
+    weight_g = _total_weight(quoted)
     fee = _quote_fee(zone, total_qty, weight_g)
-    subtotal = sum(p.price_cents * merged[p.id] for p in products)
+    subtotal = sum(_variant_price(p, v) * n for p, v, n in quoted)
     from app.platform_services.shop_tax import compute_tax
     rule = await _resolve_tax_rule(db, products[0].tenant_id, country)
     tax = compute_tax(rule, subtotal, fee)
@@ -323,12 +420,14 @@ class AddressIn(BaseModel):
 
 class OrderLineIn(BaseModel):
     product_id: str
+    variant_id: str | None = None
     qty: int = Field(1, ge=1, le=99)
 
 
 class CreateOrderIn(BaseModel):
     # 单商品直购（product_id+qty）与购物车（items）二选一
     product_id: str | None = None
+    variant_id: str | None = None
     qty: int = Field(1, ge=1, le=99)
     items: list[OrderLineIn] | None = None
     address: AddressIn
@@ -339,58 +438,73 @@ class CreateOrderIn(BaseModel):
 async def create_order(req: CreateOrderIn,
                        auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
     ptid = await platform_tenant_id(db)
-    # 归一化订单行：同商品合并，数量封顶 99
-    raw = ([OrderLineIn(product_id=req.product_id, qty=req.qty)]
+    # 归一化订单行：同「商品+规格」合并，数量封顶 99
+    raw = ([OrderLineIn(product_id=req.product_id, variant_id=req.variant_id,
+                        qty=req.qty)]
            if req.product_id else (req.items or []))
-    merged: dict[str, int] = {}
+    merged: dict[tuple[str, str], int] = {}
     for ln in raw:
-        merged[ln.product_id] = min(merged.get(ln.product_id, 0) + ln.qty, 99)
+        key = (ln.product_id, (ln.variant_id or "").strip())
+        merged[key] = min(merged.get(key, 0) + ln.qty, 99)
     if not merged:
         raise HTTPException(422, "empty order items")
 
-    loaded = await _load_products(db, list(merged))
-    lines: list[tuple[Product, int]] = []
-    for pid, n in merged.items():
+    loaded = await _load_products(db, [pid for pid, _ in merged])
+    # lines: [(商品, 规格或 None, 数量)]
+    lines: list[tuple[Product, object, int]] = []
+    for (pid, vid), n in merged.items():
         product = loaded.get(pid)
         if not product or not product.active or product.tenant_id != ptid:
             raise HTTPException(404, f"product not found: {pid}")
         provider = getattr(product, "payment_provider", "waffo") or "waffo"
         if provider == "waffo" and not product.waffo_product_id:
             raise HTTPException(400, "product payment not configured")
-        lines.append((product, n))
+        variant = await _resolve_variant(db, product, vid)
+        lines.append((product, variant, n))
     if len(lines) > 1 and any(
             (getattr(p, "payment_provider", "waffo") or "waffo") != "stripe"
-            for p, _ in lines):
+            for p, _, _ in lines):
         raise HTTPException(
             400, "multi-item orders currently support physical products only")
-    if len({p.currency for p, _ in lines}) > 1:
+    if len({p.currency for p, _, _ in lines}) > 1:
         raise HTTPException(400, "cannot mix products with different currencies")
 
     zone = await _resolve_zone_for_products(
-        db, [p for p, _ in lines], req.address.country)
+        db, [p for p, _, _ in lines], req.address.country)
     if not zone:
         raise HTTPException(422, "shipping not available for this region")
 
-    # 逐行原子扣库存（防超卖）；任一行不足则回补已扣部分
+    # 逐行原子扣库存（防超卖）：有规格扣 SKU 库存，无规格扣商品库存；
+    # 任一行不足则回补已扣部分
     threshold = settings.SHOP_LOW_STOCK_THRESHOLD
     low_stock_hits: list[tuple[str, int]] = []
-    deducted: list[tuple[str, int]] = []
-    for product, n in lines:
-        before = product.stock
-        res = await db.execute(update(Product).where(
-            Product.id == product.id, Product.stock >= n)
-            .values(stock=Product.stock - n))
-        if res.rowcount == 0:
-            for pid2, q2 in deducted:
-                await db.execute(update(Product).where(Product.id == pid2)
-                                 .values(stock=Product.stock + q2))
-            raise HTTPException(409, f"out of stock: {product.name}")
-        deducted.append((product.id, n))
-        if before >= threshold > before - n:
-            low_stock_hits.append((product.name, before - n))
+    deducted: list[tuple[object, str, int]] = []   # (模型, id, 数量)
 
-    total_qty = sum(n for _, n in lines)
-    subtotal = sum(p.price_cents * n for p, n in lines)
+    async def _rollback_deductions():
+        for model, rid, q in deducted:
+            await db.execute(update(model).where(model.id == rid)
+                             .values(stock=model.stock + q))
+
+    for product, variant, n in lines:
+        model = ProductVariant if variant is not None else Product
+        rid = variant.id if variant is not None else product.id
+        before = variant.stock if variant is not None else product.stock
+        res = await db.execute(update(model).where(
+            model.id == rid, model.stock >= n)
+            .values(stock=model.stock - n))
+        if res.rowcount == 0:
+            await _rollback_deductions()
+            label = product.name + (f" ({_variant_label(variant)})"
+                                    if variant is not None else "")
+            raise HTTPException(409, f"out of stock: {label}")
+        deducted.append((model, rid, n))
+        if before >= threshold > before - n:
+            name = product.name + (f" ({_variant_label(variant)})"
+                                   if variant is not None else "")
+            low_stock_hits.append((name, before - n))
+
+    total_qty = sum(n for _, _, n in lines)
+    subtotal = sum(_variant_price(p, v) * n for p, v, n in lines)
     fee = _quote_fee(zone, total_qty, _total_weight(lines))
     provider = getattr(lines[0][0], "payment_provider", "waffo") or "waffo"
     # 优惠券：下单时重新校验，折扣快照进订单（仅 Stripe 实体商品）
@@ -428,10 +542,14 @@ async def create_order(req: CreateOrderIn,
                   address=req.address.model_dump())
     db.add(order)
     await db.flush()
-    for product, n in lines:
-        db.add(OrderItem(tenant_id=auth.tenant_id, order_id=order.id,
-                         product_id=product.id, product_name=product.name,
-                         unit_price_cents=product.price_cents, qty=n))
+    for product, variant, n in lines:
+        db.add(OrderItem(
+            tenant_id=auth.tenant_id, order_id=order.id,
+            product_id=product.id, product_name=product.name,
+            unit_price_cents=_variant_price(product, variant), qty=n,
+            variant_id=variant.id if variant is not None else "",
+            variant_sku=variant.sku if variant is not None else "",
+            variant_label=_variant_label(variant) if variant is not None else ""))
 
     # 收银台：实体商品走 Stripe Checkout（Waffo 税类不含实体商品），
     # 数字商品保留 Waffo priceSnapshot 动态定价（仅单行）
@@ -440,8 +558,10 @@ async def create_order(req: CreateOrderIn,
     if provider == "stripe":
         from app.platform_services.stripe_shop import (StripeShopClient,
                                                        StripeShopError)
+        # 行项目名带规格，买家在 Stripe 收银台能看清买的是哪个 SKU
         stripe_items = _stripe_items_with_discount(
-            [(p.name, p.price_cents, n) for p, n in lines], discount)
+            [(p.name + (f" — {_variant_label(v)}" if v is not None else ""),
+              _variant_price(p, v), n) for p, v, n in lines], discount)
         try:
             client = StripeShopClient()
             session = await client.create_checkout_session(
@@ -487,8 +607,10 @@ async def create_order(req: CreateOrderIn,
                                                  notify_placed)
     await notify_placed(db, order,
                         [OrderItem(product_name=p.name, qty=n,
-                                   unit_price_cents=p.price_cents)
-                         for p, n in lines])
+                                   unit_price_cents=_variant_price(p, v),
+                                   variant_label=(_variant_label(v)
+                                                  if v is not None else ""))
+                         for p, v, n in lines])
     for name, stock in low_stock_hits:
         await notify_low_stock(name, stock, threshold)
 
@@ -499,13 +621,20 @@ async def create_order(req: CreateOrderIn,
 
 
 # ---------- 我的订单 ----------
+def _stock_target(item) -> tuple[object, str]:
+    """订单行对应的库存归属：有规格算 SKU，无规格算商品主档。"""
+    vid = getattr(item, "variant_id", "") or ""
+    return (ProductVariant, vid) if vid else (Product, item.product_id)
+
+
 async def _restock_order(db, order) -> None:
     """按订单行回补库存（买家取消 / 超时取消 / 未发货退款共用）。"""
     items = (await db.scalars(select(OrderItem).where(
         OrderItem.order_id == order.id))).all()
     for it in items:
-        await db.execute(update(Product).where(Product.id == it.product_id)
-                         .values(stock=Product.stock + it.qty))
+        model, rid = _stock_target(it)
+        await db.execute(update(model).where(model.id == rid)
+                         .values(stock=model.stock + it.qty))
 
 
 async def _rededuct_stock(db, order) -> bool:
@@ -514,15 +643,16 @@ async def _rededuct_stock(db, order) -> bool:
         OrderItem.order_id == order.id))).all()
     deducted: list = []
     for it in items:
-        res = await db.execute(update(Product).where(
-            Product.id == it.product_id, Product.stock >= it.qty)
-            .values(stock=Product.stock - it.qty))
+        model, rid = _stock_target(it)
+        res = await db.execute(update(model).where(
+            model.id == rid, model.stock >= it.qty)
+            .values(stock=model.stock - it.qty))
         if res.rowcount == 0:
-            for pid, qty in deducted:
-                await db.execute(update(Product).where(Product.id == pid)
-                                 .values(stock=Product.stock + qty))
+            for m2, rid2, qty in deducted:
+                await db.execute(update(m2).where(m2.id == rid2)
+                                 .values(stock=m2.stock + qty))
             return False
-        deducted.append((it.product_id, it.qty))
+        deducted.append((model, rid, it.qty))
     return True
 
 
@@ -574,7 +704,9 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
         raise HTTPException(422, "shipping zone no longer available")
     user = await db.get(User, auth.user_id)
     stripe_items = _stripe_items_with_discount(
-        [(it.product_name, it.unit_price_cents, it.qty) for it in items],
+        [(it.product_name + (f" — {it.variant_label}"
+                             if getattr(it, 'variant_label', '') else ''),
+          it.unit_price_cents, it.qty) for it in items],
         order.discount_cents if order.coupon_code else 0)
     try:
         new_session = await client.create_checkout_session(
@@ -609,6 +741,14 @@ async def cancel_order(order_id: str, auth: AuthContext = Depends(get_auth),
     await _restock_order(db, order)
     await db.commit()
     return {"ok": True, "status": "cancelled"}
+
+
+def _order_item_public(i) -> dict:
+    """订单行公开视图；规格取下单时的快照，不回查当前 SKU。"""
+    return {"product_name": i.product_name,
+            "unit_price_cents": i.unit_price_cents, "qty": i.qty,
+            "variant_sku": getattr(i, "variant_sku", "") or "",
+            "variant_label": getattr(i, "variant_label", "") or ""}
 
 
 def _order_public(o: Order) -> dict:
@@ -649,8 +789,7 @@ async def my_orders(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
     out = []
     for o in rows:
         d = _order_public(o)
-        d["items"] = [{"product_name": i.product_name,
-                       "unit_price_cents": i.unit_price_cents, "qty": i.qty}
+        d["items"] = [_order_item_public(i)
                       for i in items_by_order.get(o.id, [])]
         d["refund_request"] = refund_by_order.get(o.id)
         shipment = shipment_by_order.get(o.id)
@@ -668,9 +807,7 @@ async def order_detail(order_id: str,
     d = _order_public(order)
     items = (await db.scalars(select(OrderItem).where(
         OrderItem.order_id == order.id))).all()
-    d["items"] = [{"product_name": i.product_name,
-                   "unit_price_cents": i.unit_price_cents, "qty": i.qty}
-                  for i in items]
+    d["items"] = [_order_item_public(i) for i in items]
     shipment = await db.scalar(select(Shipment).where(
         Shipment.order_id == order.id))
     rr = await db.scalar(select(RefundRequest).where(

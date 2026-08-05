@@ -379,6 +379,8 @@ class Product(Base):
     currency: Mapped[str] = mapped_column(String(8), default="USD")
     stock: Mapped[int] = mapped_column(Integer, default=0)
     weight_g: Mapped[int] = mapped_column(Integer, default=0)
+    # 规格维度名及顺序，如 ["Size", "Color"]；为空即无规格商品
+    option_names: Mapped[list] = mapped_column(JSON, default=list)
     zone_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     active: Mapped[bool] = mapped_column(default=True)
     # 收款渠道：stripe（实体商品）/ waffo（数字商品动态定价）
@@ -387,6 +389,33 @@ class Product(Base):
     waffo_product_id: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+class ProductVariant(Base):
+    """商品规格（SKU）：尺码 / 颜色等组合，库存与价格下沉到此层。
+
+    商品可以没有任何 variant（无规格商品，库存与价格仍在 Product 上），
+    一旦建了 variant，下单必须指定 variant_id，库存从 variant 扣减。
+    price_cents / weight_g 为 0 表示继承商品主档，避免重复维护。
+    """
+    __tablename__ = "product_variants"
+    __table_args__ = (UniqueConstraint("tenant_id", "sku"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    product_id: Mapped[str] = mapped_column(ForeignKey("products.id"),
+                                            index=True)
+    sku: Mapped[str] = mapped_column(String(64))
+    # 规格组合，如 {"Size": "M", "Color": "Black"}
+    options: Mapped[dict] = mapped_column(JSON, default=dict)
+    price_cents: Mapped[int] = mapped_column(Integer, default=0)  # 0=随主档
+    stock: Mapped[int] = mapped_column(Integer, default=0)
+    weight_g: Mapped[int] = mapped_column(Integer, default=0)     # 0=随主档
+    image_url: Mapped[str] = mapped_column(String(512), default="")
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
 
 class Order(Base):
     __tablename__ = "orders"
@@ -429,6 +458,10 @@ class OrderItem(Base):
     product_name: Mapped[str] = mapped_column(String(255), default="")  # 快照
     unit_price_cents: Mapped[int] = mapped_column(Integer, default=0)   # 快照
     qty: Mapped[int] = mapped_column(Integer, default=1)
+    # 规格快照：variant 可能被改名或下架，订单必须留存下单时的样子
+    variant_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    variant_sku: Mapped[str] = mapped_column(String(64), default="")
+    variant_label: Mapped[str] = mapped_column(String(255), default="")
 
 class Shipment(Base):
     __tablename__ = "shipments"

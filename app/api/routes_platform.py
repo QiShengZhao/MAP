@@ -16,7 +16,8 @@ from app.config import settings
 from app.domain.models import (BillingAccount, Order, OrderItem, Product,
                                RefundRequest, RiskIncident, Run, RunStatus,
                                Shipment, ShippingZone, ShopCoupon, ShopImage,
-                               TaxRule, Tenant, TenantMember, TrackingEvent,
+                               ProductVariant, TaxRule, Tenant,
+                               TenantMember, TrackingEvent,
                                UsageRecord, User)
 from app.infra.db import get_db
 from app.infra.redis_client import get_redis
@@ -365,6 +366,7 @@ def _product_public(p: Product) -> dict:
     return {"id": p.id, "name": p.name, "description": p.description,
             "image_url": p.image_url, "price_cents": p.price_cents,
             "currency": p.currency, "stock": p.stock, "weight_g": p.weight_g,
+            "option_names": getattr(p, "option_names", None) or [],
             "zone_id": p.zone_id, "active": p.active,
             "payment_provider": getattr(p, "payment_provider", "waffo"),
             "waffo_product_id": p.waffo_product_id,
@@ -379,6 +381,8 @@ class ProductIn(BaseModel):
     currency: str = "USD"
     stock: int = 0
     weight_g: int = 0
+    # 规格维度名及顺序，如 ["Size", "Color"]；为空即无规格商品
+    option_names: list = Field(default_factory=list)
     zone_id: str | None = None
     active: bool = True
     payment_provider: str = "waffo"  # stripe（实体商品）/ waffo（数字商品）
@@ -426,7 +430,97 @@ async def delete_product(product_id: str, auth: AuthContext = padm,
     p = await db.get(Product, product_id)
     if not p:
         raise HTTPException(404, "product not found")
-    await db.delete(p)  # 历史订单持快照，删商品不影响已成交订单
+    # 先清规格，避免外键悬挂；历史订单持快照，删商品不影响已成交订单
+    for v in (await db.scalars(select(ProductVariant).where(
+            ProductVariant.product_id == product_id))).all():
+        await db.delete(v)
+    await db.delete(p)
+    await db.commit()
+    return {"ok": True}
+
+
+# ---------- 商品规格（SKU） ----------
+class VariantIn(BaseModel):
+    sku: str = Field(..., min_length=1, max_length=64)
+    options: dict = Field(default_factory=dict)
+    price_cents: int = Field(0, ge=0)   # 0 = 继承商品主档
+    stock: int = Field(0, ge=0)
+    weight_g: int = Field(0, ge=0)      # 0 = 继承商品主档
+    image_url: str = Field("", max_length=512)
+    sort_order: int = 0
+    active: bool = True
+
+
+def _variant_admin(v: ProductVariant) -> dict:
+    return {"id": v.id, "product_id": v.product_id, "sku": v.sku,
+            "options": v.options or {}, "price_cents": v.price_cents,
+            "stock": v.stock, "weight_g": v.weight_g,
+            "image_url": v.image_url, "sort_order": v.sort_order,
+            "active": v.active}
+
+
+@router.get("/products/{product_id}/variants")
+async def list_variants(product_id: str, auth: AuthContext = padm,
+                        db=Depends(get_db)):
+    rows = (await db.scalars(select(ProductVariant).where(
+        ProductVariant.product_id == product_id)
+        .order_by(ProductVariant.sort_order, ProductVariant.sku))).all()
+    return {"variants": [_variant_admin(v) for v in rows]}
+
+
+@router.post("/products/{product_id}/variants")
+async def create_variant(product_id: str, req: VariantIn,
+                         auth: AuthContext = padm, db=Depends(get_db)):
+    product = await db.get(Product, product_id)
+    if not product:
+        raise HTTPException(404, "product not found")
+    sku = req.sku.strip()
+    dup = await db.scalar(select(ProductVariant).where(
+        ProductVariant.tenant_id == product.tenant_id,
+        ProductVariant.sku == sku))
+    if dup:
+        raise HTTPException(409, "sku already exists")
+    v = ProductVariant(tenant_id=product.tenant_id, product_id=product_id,
+                       **{**req.model_dump(), "sku": sku})
+    db.add(v)
+    await db.commit()
+    return _variant_admin(v)
+
+
+@router.put("/variants/{variant_id}")
+async def update_variant(variant_id: str, req: VariantIn,
+                         auth: AuthContext = padm, db=Depends(get_db)):
+    v = await db.get(ProductVariant, variant_id)
+    if not v:
+        raise HTTPException(404, "variant not found")
+    sku = req.sku.strip()
+    dup = await db.scalar(select(ProductVariant).where(
+        ProductVariant.tenant_id == v.tenant_id, ProductVariant.sku == sku,
+        ProductVariant.id != variant_id))
+    if dup:
+        raise HTTPException(409, "sku already exists")
+    for k, val in req.model_dump().items():
+        setattr(v, k, sku if k == "sku" else val)
+    await db.commit()
+    return _variant_admin(v)
+
+
+@router.delete("/variants/{variant_id}")
+async def delete_variant(variant_id: str, auth: AuthContext = padm,
+                         db=Depends(get_db)):
+    v = await db.get(ProductVariant, variant_id)
+    if not v:
+        raise HTTPException(404, "variant not found")
+    # 有未完结订单引用时禁止硬删，避免退款回补库存找不到归属
+    live = await db.scalar(select(func.count()).select_from(OrderItem)
+                           .join(Order, Order.id == OrderItem.order_id)
+                           .where(OrderItem.variant_id == variant_id,
+                                  Order.status.in_(["pending_payment", "paid",
+                                                    "shipped"])))
+    if live:
+        raise HTTPException(
+            409, "variant referenced by open orders; deactivate it instead")
+    await db.delete(v)
     await db.commit()
     return {"ok": True}
 
