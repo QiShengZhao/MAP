@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import select                                    # noqa: E402
 
 from app.domain.models import (PLATFORM_TENANT_SLUG, Product,    # noqa: E402
-                               ShippingZone, TaxRule, Tenant)
+                               ShippingZone, ShopCategory, TaxRule, Tenant)
 from app.infra.db import session_factory                         # noqa: E402
 
 # 覆盖北美 / 欧洲 / 亚太三大市场；费率单位为分
@@ -63,19 +63,28 @@ TAX_RULES = [
      "incoterm": "DDP", "price_includes_tax": True, "shipping_taxable": True},
 ]
 
+CATEGORIES = [
+    {"slug": "drinkware", "name": "Drinkware", "sort_order": 10,
+     "description": "Mugs and bottles."},
+    {"slug": "bags", "name": "Bags", "sort_order": 20,
+     "description": "Totes and carriers."},
+    {"slug": "accessories", "name": "Accessories", "sort_order": 30,
+     "description": "Stickers and small goods."},
+]
+
 PRODUCTS = [
     {"name": "MAP Ceramic Mug",
      "description": "Matte-glazed 350 ml ceramic mug with the MAP monogram.",
      "price_cents": 1699, "stock": 120, "weight_g": 420,
-     "zone": None},
+     "zone": None, "category": "drinkware"},
     {"name": "MAP Canvas Tote",
      "description": "Heavyweight 12 oz cotton tote, reinforced handles.",
      "price_cents": 2299, "stock": 80, "weight_g": 300,
-     "zone": None},
+     "zone": None, "category": "bags"},
     {"name": "MAP Sticker Pack",
      "description": "Twelve die-cut vinyl stickers, weatherproof.",
      "price_cents": 899, "stock": 300, "weight_g": 60,
-     "zone": None},
+     "zone": None, "category": "accessories"},
 ]
 
 
@@ -120,12 +129,32 @@ async def seed() -> None:
                 db.add(TaxRule(tenant_id=tenant.id, **spec))
                 print(f"created tax rule: {spec['country'] or '<default>'}")
 
+        cat_by_slug = {}
+        for spec in CATEGORIES:
+            c = await db.scalar(select(ShopCategory).where(
+                ShopCategory.tenant_id == tenant.id,
+                ShopCategory.slug == spec["slug"]))
+            if c:
+                for k, v in spec.items():
+                    setattr(c, k, v)
+                print(f"updated category: {spec['slug']}")
+            else:
+                c = ShopCategory(tenant_id=tenant.id, **spec)
+                db.add(c)
+                await db.flush()
+                print(f"created category: {spec['slug']}")
+            cat_by_slug[spec["slug"]] = c
+
         for spec in PRODUCTS:
+            spec = dict(spec)
             zone_name = spec.pop("zone", None)
+            cat_slug = spec.pop("category", None)
             p = await db.scalar(select(Product).where(
                 Product.tenant_id == tenant.id, Product.name == spec["name"]))
             fields = dict(spec, payment_provider="stripe", active=True,
                           currency="USD",
+                          category_id=(cat_by_slug[cat_slug].id
+                                       if cat_slug else ""),
                           zone_id=(zone_by_name[zone_name].id
                                    if zone_name else None))
             if p:
