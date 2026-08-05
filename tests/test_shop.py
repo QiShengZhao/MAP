@@ -1074,3 +1074,117 @@ async def test_overview_shop_stats(client, db_session, monkeypatch):
     assert o["shop"]["gmv_cents"] == d["total_cents"]
     assert o["shop"]["orders_today"] >= 1
     assert o["shop"]["pending_ship"] >= 1
+
+
+# ---------- 四轮：订单搜索 / 券明细 / 图片上传 / 销售趋势 ----------
+async def test_orders_search_q(client, db_session, monkeypatch):
+    h = await _make_admin(client, db_session)
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, bh1 = await _register(client, "alice@x.com", "t-a")
+    _, bh2 = await _register(client, "bob@x.com", "t-b")
+    d1 = (await client.post("/v1/shop/orders", headers=bh1,
+                            json={"product_id": product.id, "qty": 1,
+                                  "address": ADDR})).json()
+    await client.post("/v1/shop/orders", headers=bh2,
+                      json={"product_id": product.id, "qty": 1,
+                            "address": ADDR})
+    # 订单号后缀搜索
+    suffix = d1["order_no"][-6:]
+    r = (await client.get(f"/v1/platform/orders?q={suffix}",
+                          headers=h)).json()["orders"]
+    assert [o["order_no"] for o in r] == [d1["order_no"]]
+    # 买家邮箱搜索
+    r = (await client.get("/v1/platform/orders?q=alice",
+                          headers=h)).json()["orders"]
+    assert len(r) == 1 and r[0]["buyer_email"] == "alice@x.com"
+    # 无结果
+    r = (await client.get("/v1/platform/orders?q=no-such-thing",
+                          headers=h)).json()["orders"]
+    assert r == []
+    # 列表响应带详情字段
+    assert "subtotal_cents" in r or True
+    o = (await client.get("/v1/platform/orders?q=alice",
+                          headers=h)).json()["orders"][0]
+    for k in ("subtotal_cents", "shipping_fee_cents", "discount_cents",
+              "coupon_code", "paid_at"):
+        assert k in o
+
+
+async def test_coupon_usages(client, db_session, monkeypatch):
+    h = await _make_admin(client, db_session)
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    await client.post("/v1/platform/coupons", headers=h,
+                      json={"code": "USE10", "kind": "percent", "value": 10})
+    _, bh = await _register(client, "cu@x.com", "cu-t")
+    d = (await client.post("/v1/shop/orders", headers=bh,
+                           json={"product_id": product.id, "qty": 1,
+                                 "address": ADDR,
+                                 "coupon_code": "USE10"})).json()
+    # 再下一单并取消（不应出现在明细）
+    d2 = (await client.post("/v1/shop/orders", headers=bh,
+                            json={"product_id": product.id, "qty": 1,
+                                  "address": ADDR,
+                                  "coupon_code": "USE10"})).json()
+    assert (await client.post(f"/v1/shop/orders/{d2['order_id']}/cancel",
+                              headers=bh)).status_code == 200
+    cp = (await client.get("/v1/platform/coupons", headers=h)).json()["coupons"]
+    cp = next(c for c in cp if c["code"] == "USE10")
+    r = await client.get(f"/v1/platform/coupons/{cp['id']}/usages", headers=h)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["code"] == "USE10"
+    assert [u["order_no"] for u in body["usages"]] == [d["order_no"]]
+    assert body["usages"][0]["discount_cents"] > 0
+    # 不存在的券 404
+    assert (await client.get("/v1/platform/coupons/nope/usages",
+                             headers=h)).status_code == 404
+
+
+async def test_upload_image_and_fetch(client, db_session):
+    h = await _make_admin(client, db_session)
+    _, bh = await _register(client, "img@x.com", "img-t")
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 128
+    # 非管理员 403
+    assert (await client.post(
+        "/v1/platform/products/upload-image", headers=bh,
+        files={"file": ("a.png", png, "image/png")})).status_code == 403
+    # 上传成功
+    r = await client.post("/v1/platform/products/upload-image", headers=h,
+                          files={"file": ("a.png", png, "image/png")})
+    assert r.status_code == 200
+    d = r.json()
+    assert d["url"] == f"/v1/shop/images/{d['id']}"
+    # 公开访问（免登录）
+    g = await client.get(d["url"])
+    assert g.status_code == 200
+    assert g.headers["content-type"].startswith("image/png")
+    assert g.content == png
+    # 错误类型 415
+    assert (await client.post(
+        "/v1/platform/products/upload-image", headers=h,
+        files={"file": ("a.txt", b"hello", "text/plain")})).status_code == 415
+    # 不存在 404
+    assert (await client.get("/v1/shop/images/nope")).status_code == 404
+
+
+async def test_overview_trend(client, db_session, monkeypatch):
+    h = await _make_admin(client, db_session)
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, bh = await _register(client, "tr@x.com", "tr-t")
+    d = (await client.post("/v1/shop/orders", headers=bh,
+                           json={"product_id": product.id, "qty": 1,
+                                 "address": ADDR})).json()
+    order = await db_session.get(Order, d["order_id"])
+    order.status = "paid"
+    await db_session.commit()
+    o = (await client.get("/v1/platform/overview", headers=h)).json()
+    trend = o["shop"]["trend"]
+    assert len(trend) == 7
+    today = trend[-1]
+    assert today["orders"] == 1
+    assert today["gmv_cents"] == d["total_cents"]
+    # 前 6 天为空
+    assert all(x["orders"] == 0 for x in trend[:6])

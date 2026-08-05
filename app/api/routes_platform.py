@@ -4,18 +4,19 @@
 （查看/禁用/启用/授予平台管理员）、跨租户运行审计、跨租户风控事件。"""
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from pydantic import BaseModel
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 
 from app.api.deps import AuthContext, require_platform_admin
 from app.config import settings
 from app.domain.models import (BillingAccount, Order, OrderItem, Product,
                                RefundRequest, RiskIncident, Run, RunStatus,
-                               Shipment, ShippingZone, ShopCoupon, Tenant,
-                               TenantMember, TrackingEvent, UsageRecord, User)
+                               Shipment, ShippingZone, ShopCoupon, ShopImage,
+                               Tenant, TenantMember, TrackingEvent,
+                               UsageRecord, User)
 from app.infra.db import get_db
 from app.infra.redis_client import get_redis
 from app.platform_services.billing import BillingService
@@ -58,6 +59,19 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
                                 .where(Product.active.is_(True),
                                        Product.stock <=
                                        settings.SHOP_LOW_STOCK_THRESHOLD))
+    # 近 7 日销售趋势（含当日）
+    trend = []
+    paid_statuses = ["paid", "shipped", "delivered"]
+    for i in range(6, -1, -1):
+        day = (datetime.utcnow() - timedelta(days=i)).replace(
+            hour=0, minute=0, second=0, microsecond=0)
+        day_end = day + timedelta(days=1)
+        rows = (await db.scalars(select(Order).where(
+            Order.created_at >= day, Order.created_at < day_end,
+            Order.status.in_(paid_statuses)))).all()
+        trend.append({"date": day.strftime("%m-%d"),
+                      "orders": len(rows),
+                      "gmv_cents": sum(o.total_cents for o in rows)})
     return {"tenants": tenants, "users": users, "disabled_users": disabled,
             "active_runs": active_runs, "total_runs": total_runs,
             "total_tokens": int(tokens or 0), "paused_tenants": paused_tenants,
@@ -65,7 +79,8 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
                      "orders_today": int(orders_today or 0),
                      "pending_ship": int(pending_ship or 0),
                      "open_refunds": int(open_refunds or 0),
-                     "low_stock": int(low_stock or 0)}}
+                     "low_stock": int(low_stock or 0),
+                     "trend": trend}}
 
 
 # ---------- 租户管理 ----------
@@ -468,12 +483,21 @@ async def delete_zone(zone_id: str, auth: AuthContext = padm, db=Depends(get_db)
 
 
 @router.get("/orders")
-async def list_orders(status: str = "", auth: AuthContext = padm,
-                      db=Depends(get_db)):
-    q = select(Order).order_by(Order.created_at.desc())
+async def list_orders(status: str = "", q: str = "",
+                      auth: AuthContext = padm, db=Depends(get_db)):
+    query = select(Order).order_by(Order.created_at.desc())
     if status:
-        q = q.where(Order.status == status)
-    rows = (await db.scalars(q.limit(200))).all()
+        query = query.where(Order.status == status)
+    kw = q.strip()
+    if kw:
+        # 订单号模糊匹配 或 买家邮箱匹配（先查 user_id 集合）
+        uids = (await db.scalars(select(User.id).where(
+            User.email.like(f"%{kw}%")))).all()
+        conds = [Order.order_no.like(f"%{kw.upper()}%")]
+        if uids:
+            conds.append(Order.user_id.in_(uids))
+        query = query.where(or_(*conds))
+    rows = (await db.scalars(query.limit(200))).all()
     out = []
     for o in rows:
         items = (await db.scalars(select(OrderItem).where(
@@ -482,6 +506,10 @@ async def list_orders(status: str = "", auth: AuthContext = padm,
         shipment = await db.scalar(select(Shipment).where(
             Shipment.order_id == o.id))
         out.append({"id": o.id, "order_no": o.order_no, "status": o.status,
+                    "subtotal_cents": o.subtotal_cents,
+                    "shipping_fee_cents": o.shipping_fee_cents,
+                    "discount_cents": o.discount_cents,
+                    "coupon_code": o.coupon_code,
                     "total_cents": o.total_cents, "currency": o.currency,
                     "buyer_email": buyer.email if buyer else "",
                     "address": o.address,
@@ -492,6 +520,7 @@ async def list_orders(status: str = "", auth: AuthContext = padm,
                         "id": shipment.id, "carrier": shipment.carrier,
                         "tracking_no": shipment.tracking_no,
                         "status": shipment.status},
+                    "paid_at": o.paid_at.isoformat() if o.paid_at else None,
                     "created_at": o.created_at.isoformat()})
     return {"orders": out}
 
@@ -783,6 +812,51 @@ async def delete_coupon(coupon_id: str, auth: AuthContext = padm,
     await db.delete(c)
     await db.commit()
     return {"ok": True}
+
+
+@router.get("/coupons/{coupon_id}/usages")
+async def coupon_usages(coupon_id: str, auth: AuthContext = padm,
+                        db=Depends(get_db)):
+    """优惠券使用明细：按 code 反查用券订单（排除已取消）。"""
+    c = await db.get(ShopCoupon, coupon_id)
+    if not c:
+        raise HTTPException(404, "coupon not found")
+    rows = (await db.scalars(select(Order).where(
+        Order.coupon_code == c.code,
+        Order.status != "cancelled").order_by(
+        Order.created_at.desc()).limit(200))).all()
+    out = []
+    for o in rows:
+        buyer = await db.get(User, o.user_id)
+        out.append({"order_no": o.order_no, "status": o.status,
+                    "total_cents": o.total_cents,
+                    "discount_cents": o.discount_cents,
+                    "currency": o.currency,
+                    "buyer_email": buyer.email if buyer else "",
+                    "created_at": o.created_at.isoformat()})
+    return {"code": c.code, "usages": out}
+
+
+# ---------- 商品图片上传（存 DB，容器重建不丢图） ----------
+_IMAGE_MIME = {"image/png": ".png", "image/jpeg": ".jpg",
+               "image/webp": ".webp", "image/gif": ".gif"}
+_IMAGE_MAX = 2 * 1024 * 1024
+
+
+@router.post("/products/upload-image")
+async def upload_product_image(file: UploadFile,
+                               auth: AuthContext = padm, db=Depends(get_db)):
+    data = await file.read()
+    if len(data) > _IMAGE_MAX:
+        raise HTTPException(413, "image too large (max 2MB)")
+    mime = (file.content_type or "").split(";")[0].strip().lower()
+    if mime not in _IMAGE_MIME:
+        raise HTTPException(
+            415, "only png/jpeg/webp/gif images are supported")
+    img = ShopImage(mime=mime, size=len(data), data=data)
+    db.add(img)
+    await db.commit()
+    return {"id": img.id, "url": f"/v1/shop/images/{img.id}"}
 
 
 @router.get("/shipments/{shipment_id}/tracking")

@@ -8,7 +8,7 @@ import random
 import time
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 
@@ -16,8 +16,8 @@ from app.api.deps import AuthContext, get_auth
 from app.config import settings
 from app.domain.models import (BuyerAddress, Order, OrderItem, Product,
                                RefundRequest, ShippingZone, Shipment,
-                               ShopCoupon, Tenant, TrackingEvent, User,
-                               PLATFORM_TENANT_SLUG)
+                               ShopCoupon, ShopImage, Tenant, TrackingEvent,
+                               User, PLATFORM_TENANT_SLUG)
 from app.infra.db import get_db
 
 log = logging.getLogger("api.shop")
@@ -807,3 +807,14 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
                 log.exception("auto refund failed order=%s pi=%s",
                               order_no, pay_order_id)
     return True
+
+
+# ---------- 商品图片（公开访问） ----------
+@router.get("/images/{image_id}")
+async def get_shop_image(image_id: str, db=Depends(get_db)):
+    """商品图片免登录访问，供商品卡片/详情直接引用。"""
+    img = await db.get(ShopImage, image_id)
+    if not img or not img.data:
+        raise HTTPException(404, "image not found")
+    return Response(content=img.data, media_type=img.mime,
+                    headers={"Cache-Control": "public, max-age=86400"})

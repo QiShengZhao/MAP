@@ -1,7 +1,8 @@
 import uuid, enum
 from datetime import datetime
 from sqlalchemy import (String, ForeignKey, JSON, Enum, Index, Integer,
-                        DateTime, UniqueConstraint, Text, BigInteger, Float)
+                        DateTime, UniqueConstraint, Text, BigInteger, Float,
+                        LargeBinary)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 def uid(): return str(uuid.uuid4())
@@ -474,3 +475,13 @@ class RefundRequest(Base):
     refund_id: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class ShopImage(Base):
+    """商品图片（存 DB：api 容器无持久卷，重建不丢图）。"""
+    __tablename__ = "shop_images"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    mime: Mapped[str] = mapped_column(String(64), default="image/png")
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    data: Mapped[bytes] = mapped_column(LargeBinary, default=b"")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

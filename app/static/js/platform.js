@@ -52,6 +52,21 @@ const Platform = (() => {
           card('待发货', o.shop.pending_ship, o.shop.pending_ship ? '请尽快处理' : '无积压'),
           card('售后待处理', o.shop.open_refunds, o.shop.open_refunds ? '前往售后审批处理' : '无待处理'),
           card('低库存商品', o.shop.low_stock, `阈值 ≤ ${5} 件`));
+        // 近 7 日 GMV 趋势（纯 CSS 柱状图）
+        const trend = o.shop.trend || [];
+        if (trend.length) {
+          const max = Math.max(...trend.map(d => d.gmv_cents), 1);
+          const chart = el('div', {style: 'display:flex;align-items:flex-end;gap:10px;height:130px;padding:14px 12px 6px;border:1px solid rgba(128,128,128,.25);border-radius:8px'});
+          trend.forEach(d => {
+            const h = Math.max(4, Math.round(d.gmv_cents / max * 100));
+            chart.appendChild(el('div', {style: 'flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;height:100%'},
+              el('div', {title: `${d.date}：${d.orders} 单 / ${money(d.gmv_cents)}`,
+                         style: `width:55%;height:${h}px;background:linear-gradient(180deg,#5b8def,#3f6fd8);border-radius:3px 3px 0 0;cursor:default`}),
+              el('span', {class: 'dim', style: 'font-size:11px'}, d.date)));
+          });
+          c.appendChild(el('div', {class: 'toolbar'}, el('h3', {}, '📈 近 7 日 GMV 趋势')));
+          c.appendChild(chart);
+        }
       }
     } catch (e) { toast(e.message, 'error'); }
   }
@@ -463,6 +478,9 @@ const Platform = (() => {
       mk('name', '名称 *', v.name),
       mk('description', '描述', v.description),
       mk('image_url', '图片 URL', v.image_url),
+      el('div', {style: 'margin:-6px 0 8px'},
+        el('button', {class: 'mini ghost', onclick: () => uploadProductImage(inp.image_url)},
+          '🖼 上传图片（≤2MB png/jpeg/webp/gif）')),
       mk('price', '价格（元） *', ((v.price_cents ?? 0) / 100).toFixed(2), 'number',
         '单位：元，如 19.99'),
       mk('currency', '币种', v.currency || 'USD'),
@@ -573,6 +591,7 @@ const Platform = (() => {
 
   /* ---------- 跨境商城：订单与发货 ---------- */
   let shopStatus = '';
+  let shopQuery = '';
 
   async function exportOrdersCsv() {
     try {
@@ -596,8 +615,12 @@ const Platform = (() => {
       ...['', 'pending_payment', 'paid', 'shipped', 'delivered',
           'cancelled', 'refunded']
         .map(s => el('option', {value: s, selected: s === shopStatus}, s || '全部状态')));
+    const qInp = el('input', {type: 'text', placeholder: '搜订单号 / 买家邮箱',
+                              value: shopQuery, style: 'width:200px',
+                              onkeydown: e => { if (e.key === 'Enter') { shopQuery = qInp.value.trim(); refresh(); } }});
     c.appendChild(el('div', {class: 'toolbar'},
-      el('h3', {}, '📦 商城订单'), sSel,
+      el('h3', {}, '📦 商城订单'), sSel, qInp,
+      el('button', {class: 'mini ghost', onclick: () => { shopQuery = qInp.value.trim(); refresh(); }}, '🔍 搜索'),
       el('button', {class: 'mini ghost', onclick: exportOrdersCsv}, '⬇ 导出 CSV'),
       el('button', {class: 'mini ghost', onclick: refresh}, '↻ 刷新')));
     const holder = el('div', {});
@@ -607,8 +630,11 @@ const Platform = (() => {
       holder.innerHTML = '';
       holder.appendChild(dataTable({columns: [], rows: null}));
       try {
-        const q = shopStatus ? `?status=${shopStatus}` : '';
-        const d = await api('/platform/orders' + q);
+        const params = new URLSearchParams();
+        if (shopStatus) params.set('status', shopStatus);
+        if (shopQuery) params.set('q', shopQuery);
+        const qs = params.toString();
+        const d = await api('/platform/orders' + (qs ? `?${qs}` : ''));
         holder.innerHTML = '';
         holder.appendChild(dataTable({
           empty: '暂无订单',
@@ -626,6 +652,8 @@ const Platform = (() => {
             {key: 'status', label: '状态', render: o => statusBadge(o.status)},
             {key: 'created_at', label: '下单时间', render: o => fmtTime(o.created_at)},
             {key: '_act', label: '操作', sortable: false, render: o => el('span', {class: 'toolbar'},
+              el('button', {class: 'mini ghost',
+                  onclick: () => orderDetailDlg(o)}, '详情'),
               o.status === 'paid' && !o.shipment
                 ? el('button', {class: 'mini', onclick: () => shipDlg(o)}, '发货') : null,
               o.shipment
@@ -640,6 +668,34 @@ const Platform = (() => {
       } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); }
     }
     refresh();
+  }
+
+  function orderDetailDlg(o) {
+    const a = o.address || {};
+    const row = (k, v) => el('div', {style: 'display:flex;gap:8px;padding:3px 0'},
+      el('span', {class: 'dim', style: 'min-width:90px'}, k),
+      el('span', {}, v ?? '—'));
+    const body = el('div', {},
+      row('订单号', el('code', {}, o.order_no)),
+      row('状态', statusBadge(o.status)),
+      row('买家', o.buyer_email || '—'),
+      row('下单时间', fmtTime(o.created_at)),
+      row('支付时间', o.paid_at ? fmtTime(o.paid_at) : '未支付'),
+      el('hr', {style: 'margin:8px 0;opacity:.3'}),
+      ...(o.items || []).map(i => row('商品', `${i.product_name} ×${i.qty}（单价 ${money(i.unit_price_cents, o.currency)}）`)),
+      row('小计', money(o.subtotal_cents ?? 0, o.currency)),
+      row('运费', money(o.shipping_fee_cents ?? 0, o.currency)),
+      o.discount_cents ? row('优惠券折扣', `-${money(o.discount_cents, o.currency)}${o.coupon_code ? `（${o.coupon_code}）` : ''}`) : null,
+      row('实付总额', el('b', {}, money(o.total_cents, o.currency))),
+      el('hr', {style: 'margin:8px 0;opacity:.3'}),
+      row('收件人', `${a.name || ''} ${a.phone || ''}`.trim()),
+      row('收货地址', [a.line1, a.line2, a.city, a.state, a.zip, a.country]
+        .filter(Boolean).join(', ') || '—'),
+      o.shipment ? el('div', {},
+        el('hr', {style: 'margin:8px 0;opacity:.3'}),
+        row('物流', `${o.shipment.carrier} / ${o.shipment.tracking_no}（${o.shipment.status}）`)) : null);
+    openModal(`订单详情 — ${o.order_no}`, body,
+      el('button', {class: 'ghost', onclick: closeModal}, '关闭'));
   }
 
   async function refundOrder(o) {
@@ -788,6 +844,7 @@ const Platform = (() => {
             ? el('span', {class: 'badge completed'}, '生效中')
             : el('span', {class: 'badge failed'}, '已停用')},
           {key: '_act', label: '操作', sortable: false, render: cp => el('span', {class: 'toolbar'},
+            el('button', {class: 'mini ghost', onclick: () => couponUsagesDlg(cp)}, '明细'),
             el('button', {class: 'mini ghost', onclick: () => couponDlg(cp)}, '编辑'),
             el('button', {class: 'mini danger', onclick: async () => {
               if (!await confirmDlg(`删除优惠券 ${cp.code}？已下单的订单不受影响。`)) return;
@@ -801,6 +858,56 @@ const Platform = (() => {
         rows: d.coupons,
       }));
     } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); }
+  }
+
+  async function couponUsagesDlg(cp) {
+    const holder = el('div', {}, el('p', {class: 'dim'}, '加载中…'));
+    openModal(`优惠券明细 — ${cp.code}`, holder,
+      el('button', {class: 'ghost', onclick: closeModal}, '关闭'));
+    try {
+      const d = await api(`/platform/coupons/${cp.id}/usages`);
+      holder.innerHTML = '';
+      if (!d.usages.length) {
+        holder.appendChild(el('p', {class: 'dim'}, '暂无使用记录'));
+        return;
+      }
+      holder.appendChild(dataTable({
+        empty: '暂无使用记录',
+        columns: [
+          {key: 'order_no', label: '订单号', render: u => el('code', {}, u.order_no)},
+          {key: 'status', label: '状态', render: u => statusBadge(u.status)},
+          {key: 'discount_cents', label: '折扣',
+           render: u => '-' + money(u.discount_cents, u.currency)},
+          {key: 'total_cents', label: '实付',
+           render: u => money(u.total_cents, u.currency)},
+          {key: 'buyer_email', label: '买家', render: u => u.buyer_email || '—'},
+          {key: 'created_at', label: '下单时间', render: u => fmtTime(u.created_at)},
+        ],
+        rows: d.usages,
+      }));
+    } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); }
+  }
+
+  function uploadProductImage(urlInp) {
+    const fileInp = el('input', {type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif'});
+    fileInp.onchange = async () => {
+      const f = fileInp.files && fileInp.files[0];
+      if (!f) return;
+      if (f.size > 2 * 1024 * 1024) { toast('图片超过 2MB', 'error'); return; }
+      try {
+        const fd = new FormData();
+        fd.append('file', f);
+        const resp = await fetch('/v1/platform/products/upload-image', {
+          method: 'POST',
+          headers: {'Authorization': 'Bearer ' + localStorage.getItem('token')},
+          body: fd});
+        const d = await resp.json();
+        if (!resp.ok) throw new Error(d.detail || resp.statusText);
+        urlInp.value = d.url;
+        toast('图片已上传，保存商品后生效', 'success');
+      } catch (e) { toast(e.message, 'error'); }
+    };
+    fileInp.click();
   }
 
   function couponDlg(cp) {
