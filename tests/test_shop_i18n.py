@@ -129,51 +129,26 @@ def test_shopfront_loads_i18n_before_shop():
 # 译文原样照抄英文，键集测试是发现不了的：键在、占位符也在，页面照样渲染英文。
 # 下面这道棘轮把「已知未译」显式登记成清单，新增词条只要没翻译就会红。
 
-# 门面改版（hero/gallery/offer/stats/team/news/…）落地时以英文占位补齐键集，
-# 本地化尚未跟上。top.support 是邮箱地址，本来就不翻译。
-UNTRANSLATED_BACKLOG = frozenset({
-    'about.body', 'about.emergency', 'about.hint', 'about.point1',
-    'about.point2', 'about.point3', 'banner.body', 'banner.eyebrow',
-    'banner.title', 'brand.tagline', 'call.title', 'feature.eng.body',
-    'feature.eng.title', 'feature.pay.body', 'feature.pay.title',
-    'feature.ship.body', 'feature.ship.title', 'feature.support.body',
-    'feature.support.title', 'feature.track.body', 'feature.track.title',
-    'feature.trust.body', 'feature.trust.title', 'features.eyebrow',
-    'footer.blurb', 'footer.contact', 'footer.explore', 'footer.hours',
-    'gallery.1.body', 'gallery.1.title', 'gallery.2.body',
-    'gallery.2.title', 'gallery.3.body', 'gallery.3.title',
-    'gallery.4.body', 'gallery.4.title', 'gallery.eyebrow',
-    'gallery.title', 'hero.cta', 'hero.ctaAbout', 'hero.ctaOrders',
-    'hero.ctaService', 'hero.eyebrow', 'hero.quote', 'hero2.eyebrow',
-    'hero2.subtitle', 'hero2.title', 'inquiry.hint', 'inquiry.sent',
-    'inquiry.submit', 'inquiry.title', 'nav.about', 'nav.home',
-    'news.1.body', 'news.1.title', 'news.2.body', 'news.2.title',
-    'news.3.body', 'news.3.title', 'news.eyebrow', 'news.title',
-    'offer.bar1', 'offer.bar2', 'offer.body', 'offer.cta', 'offer.eyebrow',
-    'offer.title', 'products.subtitle', 'products.title', 'projects.1',
-    'projects.2', 'projects.3', 'projects.4', 'projects.eyebrow',
-    'projects.title', 'stats.awards', 'stats.clients', 'stats.designers',
-    'stats.duty', 'stats.orders', 'stats.payment', 'stats.projects',
-    'stats.regions', 'stats.tracking', 'team.1.role', 'team.2.role',
-    'team.3.role', 'team.eyebrow', 'team.title', 'testi.1.body',
-    'testi.2.body', 'testi.3.body', 'testi.eyebrow', 'testi.role',
-    'testi.title', 'top.support'
-})
+# top.support 是邮箱地址，19 个语种都保持原样——这是清单里唯一一条。
+UNTRANSLATED_BACKLOG = frozenset({'top.support'})
 
-# 同形词：这些语种的正确译法与英文逐字相同（Details / Status / RMA / Email），
-# 不是漏译，单独放行。
+# 同形词：这些语种的正确译法与英文逐字相同（Details / Status / RMA / Email /
+# Support / Options），不是漏译，单独放行。
 SAME_AS_ENGLISH_OK = {
-    'de': {'catalog.details', 'common.optional', 'detail.status', 'orders.status'},
-    'fr': {'orders.actions', 'variant.pick'},
+    'de': {'about.emergency', 'catalog.details', 'common.optional',
+           'detail.status', 'inquiry.name', 'orders.status'},
+    'fr': {'inquiry.message', 'orders.actions', 'variant.pick'},
     'hi': {'rma.rmaNo'},
-    'id': {'auth.email', 'cart.checkout', 'checkout.title', 'detail.status', 'orders.status', 'review.rating'},
-    'it': {'auth.password'},
-    'nl': {'catalog.details', 'detail.status', 'detail.tracking', 'orders.detail', 'orders.status'},
+    'id': {'auth.email', 'cart.checkout', 'checkout.title', 'detail.status',
+           'inquiry.email', 'orders.status', 'review.rating'},
+    'it': {'auth.password', 'nav.home'},
+    'nl': {'about.emergency', 'catalog.details', 'detail.status',
+           'detail.tracking', 'nav.home', 'orders.detail', 'orders.status'},
     'pl': {'detail.status', 'orders.status', 'rma.rmaNo'},
     'ru': {'rma.rmaNo'},
     'sv': {'detail.status', 'orders.status', 'rma.rmaNo'},
     'tr': {'rma.rmaNo'},
-    'vi': {'auth.email'},
+    'vi': {'auth.email', 'inquiry.email'},
 }
 
 
@@ -189,6 +164,41 @@ def test_locale_values_are_actually_translated(path):
     assert not unexpected, (
         f"{path.stem} 有 {len(unexpected)} 个词条原样照抄英文："
         f"{sorted(unexpected)[:10]}；确实无需翻译请登记到 SAME_AS_ENGLISH_OK")
+
+
+def test_shopfront_bindings_match_dom_and_dictionary():
+    """setTxt/setPh 的两端都要对得上：id 必须在 DOM 里，词条必须在英文基准里。
+
+    删区块时最容易只删一半——留下的绑定静默失效，或者留下的 DOM 永远是英文。
+    """
+    html = Path("app/static/shopfront/index.html").read_text(encoding="utf-8")
+    en = _english()
+    bindings = re.findall(r"set(?:Txt|Ph)\('([\w-]+)',\s*'([\w.]+)'\)", html)
+    assert len(bindings) > 50, f"绑定数异常偏少：{len(bindings)}"
+
+    ids = set(re.findall(r'id="([\w-]+)"', html))
+    dangling = sorted({i for i, _ in bindings} - ids)
+    assert not dangling, f"绑定指向不存在的元素：{dangling}"
+
+    missing = sorted({k for _, k in bindings} - set(en))
+    assert not missing, f"绑定引用了英文基准里没有的词条：{missing}"
+
+
+def test_no_fabricated_credentials_on_storefront():
+    """门面不得摆出无法兑现的经营数据或杜撰的客户证言。
+
+    模板自带的 "50K+ happy clients" / "65+ awards" / 署名推荐语一旦上线，
+    对真实买家就是误导；这里挡住它们被重新引入。
+    """
+    html = Path("app/static/shopfront/index.html").read_text(encoding="utf-8")
+    for pattern, why in [
+        (r"\b\d+K\+?\s*</b>", "杜撰的客户/订单数量"),
+        (r"Awards winner", "杜撰的获奖数"),
+        (r"Years of experience", "杜撰的从业年限"),
+        (r"sf-testi", "杜撰的客户证言区块"),
+        (r"Creative designers", "与商城无关的模板残留"),
+    ]:
+        assert not re.search(pattern, html), f"门面出现{why}：{pattern}"
 
 
 def test_backlog_entries_still_exist():
