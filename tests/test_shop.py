@@ -33,7 +33,7 @@ async def test_carrier_adapter_selection_and_status_mapping():
 
 async def test_track17_adapter_compatibility_without_database(monkeypatch):
     from app.config import settings
-    from app.platform_services.carriers import TrackInfo
+    from app.platform_services.carriers import CarrierAdapter, TrackInfo
     from app.platform_services.tracking17 import (
         Track17Adapter, Track17Client, Track17ClientProtocol)
 
@@ -59,6 +59,7 @@ async def test_track17_adapter_compatibility_without_database(monkeypatch):
 
     fake = FakeClient()
     assert isinstance(fake, Track17ClientProtocol)
+    assert CarrierAdapter.BATCH_LIMIT == 40
     adapter = Track17Adapter(fake)
     assert adapter.BATCH_LIMIT == 40
     assert await adapter.register("LN123") == "T17-1"

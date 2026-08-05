@@ -15,7 +15,7 @@ class TrackInfo:
 class CarrierAdapter(Protocol):
     """承运商适配器的最小异步接口，不包含数据库操作。"""
 
-    BATCH_LIMIT: int
+    BATCH_LIMIT: int = 40
 
     @property
     def enabled(self) -> bool:

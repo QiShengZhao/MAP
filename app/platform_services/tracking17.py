@@ -9,7 +9,8 @@ from typing import Protocol, runtime_checkable
 import httpx
 
 from app.config import settings
-from app.platform_services.carriers import TrackInfo, normalize_carrier_status
+from app.platform_services.carriers import (
+    CarrierAdapter, TrackInfo, normalize_carrier_status)
 
 log = logging.getLogger(__name__)
 
@@ -107,7 +108,7 @@ class Track17Client:
 class Track17Adapter:
     """将 17TRACK 客户端接入统一承运商适配器边界。"""
 
-    BATCH_LIMIT = Track17Client.BATCH_LIMIT
+    BATCH_LIMIT = CarrierAdapter.BATCH_LIMIT
 
     def __init__(self, client: Track17ClientProtocol | None = None):
         self.client = client or Track17Client()
