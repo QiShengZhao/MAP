@@ -31,6 +31,13 @@ async def test_carrier_adapter_selection_and_status_mapping():
     assert normalize_carrier_status(None) == ""
 
 
+async def test_tracking_event_key_distinguishes_location():
+    from app.scheduling.scheduler import _tracking_event_key
+
+    assert _tracking_event_key("2026-08-05T10:00:00", "arrived", "SZ") != (
+        _tracking_event_key("2026-08-05T10:00:00", "arrived", "LA"))
+
+
 async def test_track17_adapter_compatibility_without_database(monkeypatch):
     from app.config import settings
     from app.platform_services.carriers import (
@@ -1170,7 +1177,50 @@ async def test_refund_request_flow(client, db_session, monkeypatch):
     assert r.status_code == 409
 
 
-# ---------- 确认收货 ----------
+# ---------- 发货与确认收货 ----------
+async def test_ship_order_registers_before_persisting_shipment(
+        client, db_session, monkeypatch):
+    from app.api import routes_platform
+    from app.platform_services.carriers import RegistrationResult
+
+    calls = []
+
+    class Adapter:
+        enabled = True
+
+        async def register(self, tracking_no):
+            calls.append(tracking_no)
+            return RegistrationResult(
+                registered=True, tracking_number="REG-123")
+
+    adapter = Adapter()
+    monkeypatch.setattr(routes_platform, "get_carrier_adapter",
+                        lambda carrier: adapter if carrier == "17TRACK" else None)
+    h = await _make_admin(client, db_session)
+    zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, bh = await _register(client, "ship-test@x.com", "ship-test-t")
+    d = (await client.post("/v1/shop/orders", headers=bh,
+                           json={"product_id": product.id, "qty": 1,
+                                 "address": ADDR})).json()
+    oid = d["order_id"]
+    order = await db_session.get(Order, oid)
+    order.status = "paid"
+    await db_session.commit()
+
+    response = await client.post(
+        f"/v1/platform/orders/{oid}/ship", headers=h,
+        json={"carrier": "17TRACK", "tracking_no": "LN-123"})
+    assert response.status_code == 200, response.text
+    shipment = await db_session.scalar(select(Shipment).where(
+        Shipment.order_id == oid))
+    assert calls == ["LN-123"]
+    assert shipment.track17_num == "REG-123"
+    assert shipment.track17_registered is True
+    await db_session.refresh(order)
+    assert order.status == "shipped"
+
+
 async def test_confirm_receipt(client, db_session, monkeypatch):
     from app.api import routes_platform
     from app.platform_services import tracking17

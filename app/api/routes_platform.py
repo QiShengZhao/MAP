@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import select, func, or_
+from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import AuthContext, require_platform_admin
 from app.config import settings
@@ -605,25 +606,45 @@ async def ship_order(order_id: str, req: ShipIn, auth: AuthContext = padm,
         Shipment.order_id == order.id))
     if existing:
         raise HTTPException(409, "already shipped")
-    shipment = Shipment(tenant_id=order.tenant_id, order_id=order.id,
-                        carrier=req.carrier, tracking_no=req.tracking_no)
+    # 结束读取事务，避免外部网络调用期间持有数据库连接。
+    await db.rollback()
+
     # 仅对已支持承运商调用外部适配器；未知承运商保留手工发货。
     adapter = get_carrier_adapter(req.carrier)
+    registration = RegistrationResult()
     if adapter is not None and adapter.enabled:
         try:
             result = await adapter.register(req.tracking_no)
             if not isinstance(result, RegistrationResult):
                 raise TypeError("carrier returned invalid registration result")
-            if result.tracking_number:
-                shipment.track17_num = result.tracking_number
-                shipment.track17_registered = True
-            elif result.registered:
-                shipment.track17_registered = True
+            registration = result
         except Exception:
             log.exception("carrier registration failed: %s", req.tracking_no)
+
+    # 重新读取并在短事务内确认状态，抵御注册期间的并发发货请求。
+    order = await db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, "order not found")
+    if order.status != "paid":
+        raise HTTPException(409, f"order not shippable in status '{order.status}'")
+    existing = await db.scalar(select(Shipment).where(
+        Shipment.order_id == order.id))
+    if existing:
+        raise HTTPException(409, "already shipped")
+    shipment = Shipment(tenant_id=order.tenant_id, order_id=order.id,
+                        carrier=req.carrier, tracking_no=req.tracking_no)
+    if registration.tracking_number:
+        shipment.track17_num = registration.tracking_number
+        shipment.track17_registered = True
+    elif registration.registered:
+        shipment.track17_registered = True
     db.add(shipment)
     order.status = "shipped"
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "already shipped")
     from app.platform_services.shop_mail import notify_shipped
     await notify_shipped(db, order, shipment)
     return {"shipment_id": shipment.id, "status": order.status,

@@ -185,21 +185,23 @@ class _ShipmentSnapshot:
     track17_registered: bool
 
 
-def _tracking_event_key(occurred_at, description: str) -> tuple:
+def _tracking_event_key(occurred_at, location: str, description: str) -> tuple:
     """返回轮询内/库内去重键；并发轮询仍需数据库唯一约束才能完全防重。"""
-    return occurred_at, description
+    return occurred_at, location, description
 
 
 async def _append_tracking_events(db, shipment: Shipment,
                                   events: list[dict]) -> bool:
     """按规范化时间和描述增量写入事件，返回是否新增事件。"""
-    seen = {_tracking_event_key(e.occurred_at, e.description)
+    seen = {_tracking_event_key(e.occurred_at, e.location, e.description)
             for e in (await db.scalars(select(TrackingEvent).where(
                 TrackingEvent.shipment_id == shipment.id))).all()}
     added = False
     for event in events or []:
         occurred = _parse_iso(event.get("occurred_at") or "")
-        key = _tracking_event_key(occurred, event.get("description") or "")
+        location = event.get("location") or ""
+        key = _tracking_event_key(
+            occurred, location, event.get("description") or "")
         if key in seen:
             continue
         seen.add(key)
@@ -207,7 +209,7 @@ async def _append_tracking_events(db, shipment: Shipment,
             tenant_id=shipment.tenant_id,
             shipment_id=shipment.id,
             occurred_at=occurred,
-            location=event.get("location") or "",
+            location=location,
             description=event.get("description") or ""))
         added = True
     return added
