@@ -18,7 +18,7 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 INDEX_NAME = "uq_tracking_events_event_fingerprint"
-OWNERSHIP_TABLE = "_alembic_owned_objects"
+OWNERSHIP_TABLE = "_alembic_owned_objects_0015"
 
 
 def _ensure_ownership_table(bind) -> None:

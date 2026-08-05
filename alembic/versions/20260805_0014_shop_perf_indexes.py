@@ -19,7 +19,7 @@ INDEXES = (
     ("ix_orders_waffo_order_id", "waffo_order_id"),
     ("ix_orders_created_at", "created_at"),
 )
-OWNERSHIP_TABLE = "_alembic_owned_objects"
+OWNERSHIP_TABLE = "_alembic_owned_objects_0014"
 
 
 def _ensure_ownership_table(bind) -> None:
