@@ -482,6 +482,42 @@ async def test_tracking_event_duplicate_is_rejected_by_database(
         TrackingEvent.shipment_id == shipment.id)) is None
 
 
+async def test_scheduler_persists_events_differing_by_time_location_description(
+        db_session):
+    from app.scheduling.scheduler import _append_tracking_events
+
+    zone, product = await _setup_shop(db_session)
+    pt = await db_session.scalar(select(Tenant).where(
+        Tenant.slug == PLATFORM_TENANT_SLUG))
+    buyer = User(email="event-components@x.com", display_name="event")
+    db_session.add(buyer)
+    await db_session.flush()
+    order = Order(tenant_id=pt.id, user_id=buyer.id,
+                  order_no="SHOP-EVENT-COMPONENTS",
+                  status="shipped", total_cents=100)
+    db_session.add(order)
+    await db_session.flush()
+    shipment = Shipment(tenant_id=pt.id, order_id=order.id,
+                        carrier="17TRACK", tracking_no="EVT-2",
+                        status="shipped")
+    db_session.add(shipment)
+    await db_session.flush()
+
+    events = [
+        {"occurred_at": "2026-08-05T10:00:00Z",
+         "location": "SZ", "description": "arrived"},
+        {"occurred_at": "2026-08-05T10:00:00Z",
+         "location": "LA", "description": "arrived"},
+        {"occurred_at": "2026-08-05T11:00:00Z",
+         "location": "SZ", "description": "departed"},
+    ]
+    assert await _append_tracking_events(db_session, shipment, events)
+    await db_session.commit()
+    rows = (await db_session.scalars(select(TrackingEvent).where(
+        TrackingEvent.shipment_id == shipment.id))).all()
+    assert len(rows) == 3
+
+
 async def test_tracking_poll_prefers_registered_number_and_continues_after_batch_error(
         client, db_session, monkeypatch):
     from app.scheduling import scheduler
