@@ -564,6 +564,7 @@ async def my_orders(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
     order_ids = [o.id for o in rows]
     items_by_order: dict[str, list] = {}
     refund_by_order: dict[str, str] = {}
+    shipment_by_order: dict[str, Shipment] = {}
     if order_ids:
         for it in (await db.scalars(select(OrderItem).where(
                 OrderItem.order_id.in_(order_ids)))).all():
@@ -573,6 +574,8 @@ async def my_orders(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
                 RefundRequest.order_id.in_(order_ids))
                 .order_by(RefundRequest.created_at.asc()))).all():
             refund_by_order[rr.order_id] = rr.status
+        shipment_by_order = {s.order_id: s for s in (await db.scalars(
+            select(Shipment).where(Shipment.order_id.in_(order_ids)))).all()}
     out = []
     for o in rows:
         d = _order_public(o)
@@ -580,6 +583,8 @@ async def my_orders(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
                        "unit_price_cents": i.unit_price_cents, "qty": i.qty}
                       for i in items_by_order.get(o.id, [])]
         d["refund_request"] = refund_by_order.get(o.id)
+        shipment = shipment_by_order.get(o.id)
+        d["shipment_status"] = shipment.status if shipment else None
         out.append(d)
     return {"orders": out}
 

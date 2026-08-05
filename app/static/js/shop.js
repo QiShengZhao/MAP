@@ -20,6 +20,8 @@ const Shop = (() => {
     in_transit: '运输中', out_for_delivery: '派送中',
     exception: '物流异常', returned: '已退回',
   };
+  const SHIPMENT_FILTER_STATUSES = new Set(
+    ['in_transit', 'out_for_delivery', 'exception', 'returned']);
   const badge = s => el('span', {class: `badge ${s}`}, STATUS_ZH[s] || s);
 
   /* 配送分区仅管理端低频变更：会话内缓存，避免每次打开表单重复请求 */
@@ -479,6 +481,10 @@ const Shop = (() => {
           money(o.total_cents, o.currency)},
         {key: 'status', label: '状态', render: o => el('span', {},
           badge(o.status),
+          o.shipment_status
+            ? el('span', {class: 'dim', style: 'margin-left:4px'},
+                '物流：', badge(o.shipment_status))
+            : null,
           o.refund_request ? el('span', {class: 'badge failed',
             style: 'margin-left:4px'},
             {pending: '售后审批中', approved: '售后已退款',
@@ -507,8 +513,11 @@ const Shop = (() => {
       const all = d.orders || [];
       const refresh = () => {
         holder.innerHTML = '';
-        holder.appendChild(buildTable(statusSel.value
-          ? all.filter(o => o.status === statusSel.value) : all));
+        const status = statusSel.value;
+        const rows = !status ? all : all.filter(o =>
+          SHIPMENT_FILTER_STATUSES.has(status)
+            ? o.shipment_status === status : o.status === status);
+        holder.appendChild(buildTable(rows));
       };
       statusSel.addEventListener('change', refresh);
       refresh();

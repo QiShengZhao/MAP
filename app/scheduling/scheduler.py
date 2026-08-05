@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -172,12 +172,14 @@ async def cancel_unpaid_shop_orders() -> int:
 
 def _parse_iso(ts):
     if isinstance(ts, datetime):
-        return ts.replace(tzinfo=None) if ts.tzinfo else ts
+        return (ts.astimezone(timezone.utc).replace(tzinfo=None)
+                if ts.tzinfo else ts)
     if not isinstance(ts, str):
         return None
     try:
         d = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-        return d.replace(tzinfo=None) if d.tzinfo else d
+        return (d.astimezone(timezone.utc).replace(tzinfo=None)
+                if d.tzinfo else d)
     except Exception:
         return None
 
@@ -240,6 +242,9 @@ async def _append_tracking_events(db, shipment: Shipment,
             if key in seen:
                 continue
             seen.add(key)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        try:
             async with db.begin_nested():
                 db.add(TrackingEvent(
                     tenant_id=shipment.tenant_id,
@@ -251,7 +256,7 @@ async def _append_tracking_events(db, shipment: Shipment,
                         occurred, location, description)))
                 await db.flush()
             added = True
-        except Exception:
+        except IntegrityError:
             # 并发轮询可能已写入同一指纹；保存点回滚后继续其他事件。
             continue
     return added

@@ -42,6 +42,17 @@ async def test_tracking_event_key_distinguishes_location():
         _tracking_event_key("2026-08-05T10:00:00", "arrived", "LA"))
 
 
+def test_parse_iso_normalizes_timezone_to_utc_naive():
+    from app.scheduling.scheduler import _parse_iso
+
+    assert _parse_iso("2026-08-05T10:00:00Z") == datetime(
+        2026, 8, 5, 10)
+    assert _parse_iso("2026-08-05T10:00:00+08:00") == datetime(
+        2026, 8, 5, 2)
+    assert _parse_iso("2026-08-05T10:00:00Z") != _parse_iso(
+        "2026-08-05T10:00:00+08:00")
+
+
 async def test_tracking_event_fingerprint_includes_all_components():
     base = tracking_event_fingerprint(None, "SZ", "arrived")
     assert base == tracking_event_fingerprint(None, "SZ", "arrived")
@@ -282,6 +293,7 @@ async def test_order_flow_and_stock(client, db_session, monkeypatch):
     # 我的订单可见，他人不可见
     orders = (await client.get("/v1/shop/orders", headers=h)).json()["orders"]
     assert len(orders) == 1 and orders[0]["status"] == "pending_payment"
+    assert orders[0]["shipment_status"] is None
     _, h2 = await _register(client, "other@x.com", "other-t")
     assert (await client.get(
         f"/v1/shop/orders/{orders[0]['id']}", headers=h2)).status_code == 404
@@ -564,7 +576,10 @@ async def test_tracking_poll_prefers_registered_number_and_continues_after_batch
             self.queries.append(numbers)
             if numbers == ["REG1"]:
                 raise RuntimeError("one batch failed")
-            return {numbers[0]: TrackInfo(status="intransit", events=[])}
+            return {numbers[0]: TrackInfo(
+                status="intransit",
+                events=[None, {"occurred_at": "2026-08-05T10:00:00Z",
+                               "location": "SZ", "description": "arrived"}])}
 
     adapter = BatchAdapter()
     factory_calls = []
@@ -576,6 +591,9 @@ async def test_tracking_poll_prefers_registered_number_and_continues_after_batch
     assert factory_calls == ["17TRACK"]
     assert adapter.queries == [["REG1"], ["REG2"]]
     assert adapter.registrations == ["LN2"]
+    events = (await db_session.scalars(select(TrackingEvent).where(
+        TrackingEvent.shipment_id == second.id))).all()
+    assert len(events) == 1
 
 
 async def test_tracking_poll_dedupe_and_delivered(client, db_session, monkeypatch):
@@ -787,6 +805,8 @@ def test_shop_status_copy_and_empty_tracking_copy():
     source = Path("app/static/js/shop.js").read_text(encoding="utf-8")
     assert "in_transit: '运输中'" in source
     assert "exception: '物流异常'" in source
+    assert "shipment_status" in source
+    assert "o.shipment_status === status" in source
     assert "暂无轨迹信息，稍后刷新查看" in source
 
 
