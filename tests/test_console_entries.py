@@ -46,7 +46,7 @@ async def test_site_entry_served(client):
 async def test_shop_orders_aliases_redirect(client):
     r = await client.get("/shop")
     assert r.status_code in (302, 307)
-    assert r.headers["location"] == "/site/#/shop"
+    assert r.headers["location"] == "/shopfront/"
     r = await client.get("/orders")
     assert r.status_code in (302, 307)
     assert r.headers["location"] == "/desktop/#/orders"
