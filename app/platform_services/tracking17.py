@@ -10,7 +10,7 @@ import httpx
 
 from app.config import settings
 from app.platform_services.carriers import (
-    CarrierAdapter, TrackInfo, normalize_carrier_status)
+    CarrierAdapter, RegistrationResult, TrackInfo, normalize_carrier_status)
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +40,6 @@ class Track17Client:
     def __init__(self, api_key: str = "", base_url: str = ""):
         self.api_key = api_key or settings.TRACK17_API_KEY
         self.base_url = (base_url or settings.TRACK17_API_BASE).rstrip("/")
-        self.last_register_result: dict = {}
 
     @property
     def enabled(self) -> bool:
@@ -59,27 +58,27 @@ class Track17Client:
 
     async def register(self, tracking_no: str) -> str | None:
         """注册运单，返回 17track_num；已注册/无效运单返回 None。"""
-        self.last_register_result = {}
+        return (await self.register_with_result(tracking_no)).tracking_number
+
+    async def register_with_result(self, tracking_no: str) -> RegistrationResult:
+        """返回结构化注册结果，保留 register 的旧字符串 API。"""
         if not self.enabled:
-            return None
+            return RegistrationResult()
         try:
             data = await self._post("/register", [{"number": tracking_no}])
         except Track17Error as e:
             # -18019904=已注册（视为成功前置）；其余记录日志人工核对
             if e.code == -18019904:
-                self.last_register_result = {"registered": True}
-                return None
+                return RegistrationResult(registered=True)
             log.warning("track17 register failed %s: %s", tracking_no, e)
-            return None
+            return RegistrationResult()
         except Exception:
             log.exception("track17 register transport error %s", tracking_no)
-            return None
+            return RegistrationResult()
         accepted = (data.get("accepted") or [{}])
         number = (accepted[0] or {}).get("track17_num") if accepted else None
-        if number:
-            self.last_register_result = {
-                "registered": True, "track17_num": number}
-        return number
+        return RegistrationResult(registered=bool(number),
+                                 tracking_number=number)
 
     async def get_track_info(self, numbers: list[str]) -> dict:
         """批量查询轨迹。返回 {运单号: {"status": str, "events": [
@@ -124,14 +123,13 @@ class Track17Adapter:
     def enabled(self) -> bool:
         return self.client.enabled
 
-    async def register(self, tracking_no: str) -> str | None:
+    async def register(self, tracking_no: str) -> RegistrationResult:
+        register_with_result = getattr(self.client, "register_with_result", None)
+        if register_with_result is not None:
+            return await register_with_result(tracking_no)
         result = await self.client.register(tracking_no)
-        self.last_register_result = getattr(
-            self.client, "last_register_result", None) or {}
-        if result:
-            self.last_register_result = {
-                "registered": True, "track17_num": result}
-        return result
+        return RegistrationResult(registered=bool(result),
+                                  tracking_number=result)
 
     async def get_track_info(self, numbers: list[str]) -> dict[str, TrackInfo]:
         result = await self.client.get_track_info(numbers)

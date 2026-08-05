@@ -11,6 +11,14 @@ class TrackInfo:
     events: list[dict[str, str]] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class RegistrationResult:
+    """承运商注册的标准结果；兼容无查询号但已幂等成功的响应。"""
+
+    registered: bool = False
+    tracking_number: str | None = None
+
+
 @runtime_checkable
 class CarrierAdapter(Protocol):
     """承运商适配器的最小异步接口，不包含数据库操作。"""
@@ -21,7 +29,7 @@ class CarrierAdapter(Protocol):
     def enabled(self) -> bool:
         ...
 
-    async def register(self, tracking_no: str) -> str | None:
+    async def register(self, tracking_no: str) -> RegistrationResult:
         ...
 
     async def get_track_info(self, numbers: list[str]) -> dict[str, TrackInfo]:

@@ -20,7 +20,8 @@ from app.domain.models import (BillingAccount, Order, OrderItem, Product,
 from app.infra.db import get_db
 from app.infra.redis_client import get_redis
 from app.platform_services.billing import BillingService
-from app.platform_services.carriers import get_carrier_adapter
+from app.platform_services.carriers import (
+    RegistrationResult, get_carrier_adapter)
 
 log = logging.getLogger("api.platform")
 router = APIRouter(prefix="/v1/platform", tags=["platform"])
@@ -610,12 +611,13 @@ async def ship_order(order_id: str, req: ShipIn, auth: AuthContext = padm,
     adapter = get_carrier_adapter(req.carrier)
     if adapter is not None and adapter.enabled:
         try:
-            num = await adapter.register(req.tracking_no)
-            if num:
-                shipment.track17_num = num
+            result = await adapter.register(req.tracking_no)
+            if not isinstance(result, RegistrationResult):
+                raise TypeError("carrier returned invalid registration result")
+            if result.tracking_number:
+                shipment.track17_num = result.tracking_number
                 shipment.track17_registered = True
-            elif (getattr(adapter, "last_register_result", None) or
-                  {}).get("registered"):
+            elif result.registered:
                 shipment.track17_registered = True
         except Exception:
             log.exception("carrier registration failed: %s", req.tracking_no)

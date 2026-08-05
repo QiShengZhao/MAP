@@ -33,7 +33,8 @@ async def test_carrier_adapter_selection_and_status_mapping():
 
 async def test_track17_adapter_compatibility_without_database(monkeypatch):
     from app.config import settings
-    from app.platform_services.carriers import CarrierAdapter, TrackInfo
+    from app.platform_services.carriers import (
+        CarrierAdapter, RegistrationResult, TrackInfo)
     from app.platform_services.tracking17 import (
         Track17Adapter, Track17Client, Track17ClientProtocol)
 
@@ -62,8 +63,11 @@ async def test_track17_adapter_compatibility_without_database(monkeypatch):
     assert CarrierAdapter.BATCH_LIMIT == 40
     adapter = Track17Adapter(fake)
     assert adapter.BATCH_LIMIT == 40
-    assert await adapter.register("LN123") == "T17-1"
-    assert await adapter.register("already-registered") is None
+    registered = await adapter.register("LN123")
+    assert registered == RegistrationResult(
+        registered=True, tracking_number="T17-1")
+    idempotent = await adapter.register("already-registered")
+    assert idempotent == RegistrationResult()
     assert fake.registered == ["LN123", "already-registered"]
     result = await adapter.get_track_info(["LN123"])
     assert fake.numbers == ["LN123"]
@@ -73,7 +77,7 @@ async def test_track17_adapter_compatibility_without_database(monkeypatch):
 
     no_key = Track17Adapter(Track17Client(api_key=""))
     assert no_key.enabled is False
-    assert await no_key.register("LN123") is None
+    assert await no_key.register("LN123") == RegistrationResult()
     assert await no_key.get_track_info(["LN123"]) == {}
 
     class DisabledFakeClient:
@@ -87,11 +91,12 @@ async def test_track17_adapter_compatibility_without_database(monkeypatch):
 
     disabled = Track17Adapter(DisabledFakeClient())
     assert disabled.enabled is False
-    assert await disabled.register("LN123") is None
+    assert await disabled.register("LN123") == RegistrationResult()
     assert await disabled.get_track_info(["LN123"]) == {}
 
 
 async def test_track17_adapter_exposes_idempotent_registration(monkeypatch):
+    from app.platform_services.carriers import RegistrationResult
     from app.platform_services.tracking17 import (
         Track17Adapter, Track17Client, Track17Error)
 
@@ -102,8 +107,7 @@ async def test_track17_adapter_exposes_idempotent_registration(monkeypatch):
 
     monkeypatch.setattr(client, "_post", already_registered)
     adapter = Track17Adapter(client)
-    assert await adapter.register("LN123") is None
-    assert adapter.last_register_result == {"registered": True}
+    assert await adapter.register("LN123") == RegistrationResult(registered=True)
 
 
 async def _register(client, email, tenant_name):
@@ -411,13 +415,15 @@ async def test_cancel_unpaid_restores_stock(client, db_session, monkeypatch):
 class FakeTrack17:
     enabled = True
     BATCH_LIMIT = 40
-    responses = {}
-    last_register_result = {"registered": True}
-    register_calls = []
+
+    def __init__(self):
+        self.responses = {}
+        self.register_calls = []
 
     async def register(self, tracking_no):
         self.register_calls.append(tracking_no)
-        return None
+        from app.platform_services.carriers import RegistrationResult
+        return RegistrationResult(registered=True)
 
     async def get_track_info(self, numbers):
         return {n: self.responses.get(n, {"status": "", "events": []})
@@ -427,7 +433,7 @@ class FakeTrack17:
 async def test_tracking_poll_prefers_registered_number_and_continues_after_batch_error(
         client, db_session, monkeypatch):
     from app.scheduling import scheduler
-    from app.platform_services.carriers import TrackInfo
+    from app.platform_services.carriers import RegistrationResult, TrackInfo
 
     zone, product = await _setup_shop(db_session)
     pt = await db_session.scalar(select(Tenant).where(
@@ -448,18 +454,21 @@ async def test_tracking_poll_prefers_registered_number_and_continues_after_batch
                      track17_registered=True, status="shipped")
     second = Shipment(tenant_id=pt.id, order_id=order2.id,
                       carrier="17TRACK", tracking_no="LN2", status="shipped")
-    db_session.add(first)
+    db_session.add_all([first, second])
     await db_session.commit()
 
     class BatchAdapter:
         enabled = True
         BATCH_LIMIT = 1
-        queries = []
-        registrations = []
+
+        def __init__(self):
+            self.queries = []
+            self.registrations = []
 
         async def register(self, tracking_no):
             self.registrations.append(tracking_no)
-            return "REG2"
+            return RegistrationResult(registered=True,
+                                      tracking_number="REG2")
 
         async def get_track_info(self, numbers):
             self.queries.append(numbers)
@@ -468,10 +477,13 @@ async def test_tracking_poll_prefers_registered_number_and_continues_after_batch
             return {numbers[0]: TrackInfo(status="intransit", events=[])}
 
     adapter = BatchAdapter()
+    factory_calls = []
     monkeypatch.setattr(scheduler, "get_carrier_adapter",
-                        lambda carrier: adapter if carrier == "17TRACK" else None,
+                        lambda carrier: (factory_calls.append(carrier) or adapter)
+                        if carrier == "17TRACK" else None,
                         raising=False)
     assert await scheduler.poll_shop_tracking() == 1
+    assert factory_calls == ["17TRACK"]
     assert adapter.queries == [["REG1"], ["REG2"]]
     assert adapter.registrations == ["LN2"]
 
@@ -493,11 +505,11 @@ async def test_tracking_poll_dedupe_and_delivered(client, db_session, monkeypatc
     db_session.add(shipment)
     await db_session.commit()
 
+    adapter = FakeTrack17()
     monkeypatch.setattr(scheduler, "get_carrier_adapter",
-                        lambda carrier: FakeTrack17() if carrier == "17TRACK"
+                        lambda carrier: adapter if carrier == "17TRACK"
                         else None)
-    FakeTrack17.register_calls = []
-    FakeTrack17.responses = {"LN123": {
+    adapter.responses = {"LN123": {
         "status": "intransit",
         "events": [{"occurred_at": "2026-08-01T10:00:00Z",
                     "location": "SZ", "description": "picked up"},
@@ -506,27 +518,27 @@ async def test_tracking_poll_dedupe_and_delivered(client, db_session, monkeypatc
     assert await scheduler.poll_shop_tracking() == 1
     await db_session.refresh(shipment)
     assert shipment.status == "in_transit" and shipment.track17_registered
-    assert FakeTrack17.register_calls == ["LN123"]
+    assert adapter.register_calls == ["LN123"]
     evs = (await db_session.scalars(select(TrackingEvent).where(
         TrackingEvent.shipment_id == shipment.id))).all()
     assert len(evs) == 2
 
     # 重复轮询不产生重复事件
     assert await scheduler.poll_shop_tracking() == 1
-    assert FakeTrack17.register_calls == ["LN123"]
+    assert adapter.register_calls == ["LN123"]
     evs = (await db_session.scalars(select(TrackingEvent).where(
         TrackingEvent.shipment_id == shipment.id))).all()
     assert len(evs) == 2
 
     # 空事件也应安全处理，不复用未绑定的 ev。
-    FakeTrack17.responses = {"LN123": {"status": "intransit", "events": []}}
+    adapter.responses = {"LN123": {"status": "intransit", "events": []}}
     assert await scheduler.poll_shop_tracking() == 1
     evs = (await db_session.scalars(select(TrackingEvent).where(
         TrackingEvent.shipment_id == shipment.id))).all()
     assert len(evs) == 2
 
     # 妥投：订单与运单状态同步
-    FakeTrack17.responses = {"LN123": {
+    adapter.responses = {"LN123": {
         "status": "delivered",
         "events": [{"occurred_at": "2026-08-01T10:00:00Z",
                     "location": "SZ", "description": "picked up"},
