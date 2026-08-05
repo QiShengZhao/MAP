@@ -1,3 +1,4 @@
+import hashlib
 import uuid, enum
 from datetime import datetime
 from sqlalchemy import (String, ForeignKey, JSON, Enum, Index, Integer,
@@ -7,6 +8,18 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 def uid(): return str(uuid.uuid4())
 def now(): return datetime.utcnow()
+
+
+def tracking_event_fingerprint(occurred_at, location, description) -> str:
+    """生成事件唯一指纹；空时间使用空字符串，避免 NULL 绕过唯一性。"""
+    if isinstance(occurred_at, datetime):
+        occurred_at = occurred_at.isoformat()
+    parts = [
+        str(occurred_at or "").strip(),
+        str(location or "").strip(),
+        str(description or "").strip(),
+    ]
+    return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
 
 class Base(DeclarativeBase): pass
 
@@ -418,12 +431,17 @@ class Shipment(Base):
 
 class TrackingEvent(Base):
     __tablename__ = "tracking_events"
+    __table_args__ = (
+        Index("uq_tracking_events_event_fingerprint",
+              "shipment_id", "event_fingerprint", unique=True),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     shipment_id: Mapped[str] = mapped_column(ForeignKey("shipments.id"), index=True)
     occurred_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     location: Mapped[str] = mapped_column(String(255), default="")
     description: Mapped[str] = mapped_column(Text, default="")
+    event_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 

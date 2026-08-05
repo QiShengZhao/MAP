@@ -4,11 +4,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.domain.models import (ApprovalRequest, ApprovalStatus, Order,
                                OrderItem, Product, Run, RunStatus, Shipment,
                                TrackingEvent)
+from app.domain.models import tracking_event_fingerprint
 from app.execution.run_statemachine import InvalidTransition, StaleTransition, transition
 from app.infra import db as db_mod
 from app.infra.redis_client import get_redis, redis_client
@@ -205,13 +207,21 @@ async def _append_tracking_events(db, shipment: Shipment,
         if key in seen:
             continue
         seen.add(key)
-        db.add(TrackingEvent(
-            tenant_id=shipment.tenant_id,
-            shipment_id=shipment.id,
-            occurred_at=occurred,
-            location=location,
-            description=event.get("description") or ""))
-        added = True
+        try:
+            async with db.begin_nested():
+                db.add(TrackingEvent(
+                    tenant_id=shipment.tenant_id,
+                    shipment_id=shipment.id,
+                    occurred_at=occurred,
+                    location=location,
+                    description=event.get("description") or "",
+                    event_fingerprint=tracking_event_fingerprint(
+                        occurred, location, event.get("description") or "")))
+                await db.flush()
+            added = True
+        except IntegrityError:
+            # 并发轮询可能已写入同一指纹；保存点回滚后继续其他事件。
+            continue
     return added
 
 

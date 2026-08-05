@@ -8,10 +8,12 @@ import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.domain.models import (Order, Product, Shipment, ShippingZone,
                                Tenant, TrackingEvent, User,
-                               PLATFORM_TENANT_SLUG)
+                               PLATFORM_TENANT_SLUG,
+                               tracking_event_fingerprint)
 
 pytestmark = pytest.mark.asyncio
 
@@ -36,6 +38,16 @@ async def test_tracking_event_key_distinguishes_location():
 
     assert _tracking_event_key("2026-08-05T10:00:00", "arrived", "SZ") != (
         _tracking_event_key("2026-08-05T10:00:00", "arrived", "LA"))
+
+
+async def test_tracking_event_fingerprint_includes_all_components():
+    base = tracking_event_fingerprint(None, "SZ", "arrived")
+    assert base == tracking_event_fingerprint(None, "SZ", "arrived")
+    assert base == tracking_event_fingerprint("", "SZ", "arrived")
+    assert base != tracking_event_fingerprint(None, "LA", "arrived")
+    assert base != tracking_event_fingerprint(None, "SZ", "departed")
+    assert base != tracking_event_fingerprint(
+        "2026-08-05T10:00:00", "SZ", "arrived")
 
 
 async def test_track17_adapter_compatibility_without_database(monkeypatch):
@@ -435,6 +447,39 @@ class FakeTrack17:
     async def get_track_info(self, numbers):
         return {n: self.responses.get(n, {"status": "", "events": []})
                 for n in numbers}
+
+
+async def test_tracking_event_duplicate_is_rejected_by_database(
+        db_session):
+    zone, product = await _setup_shop(db_session)
+    pt = await db_session.scalar(select(Tenant).where(
+        Tenant.slug == PLATFORM_TENANT_SLUG))
+    buyer = User(email="event-unique@x.com", display_name="event")
+    db_session.add(buyer)
+    await db_session.flush()
+    order = Order(tenant_id=pt.id, user_id=buyer.id, order_no="SHOP-EVENT",
+                  status="shipped", total_cents=100)
+    db_session.add(order)
+    await db_session.flush()
+    shipment = Shipment(tenant_id=pt.id, order_id=order.id,
+                        carrier="17TRACK", tracking_no="EVT-1",
+                        status="shipped")
+    db_session.add(shipment)
+    await db_session.flush()
+    fingerprint = tracking_event_fingerprint(
+        None, "SZ", "arrived")
+    db_session.add_all([
+        TrackingEvent(tenant_id=pt.id, shipment_id=shipment.id,
+                      occurred_at=None, location="SZ", description="arrived",
+                      event_fingerprint=fingerprint),
+        TrackingEvent(tenant_id=pt.id, shipment_id=shipment.id,
+                      occurred_at=None, location="SZ", description="arrived",
+                      event_fingerprint=fingerprint)])
+    with pytest.raises(IntegrityError):
+        await db_session.commit()
+    await db_session.rollback()
+    assert await db_session.scalar(select(TrackingEvent.id).where(
+        TrackingEvent.shipment_id == shipment.id)) is None
 
 
 async def test_tracking_poll_prefers_registered_number_and_continues_after_batch_error(
