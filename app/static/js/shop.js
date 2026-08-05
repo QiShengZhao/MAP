@@ -20,8 +20,6 @@ const Shop = (() => {
     in_transit: '运输中', out_for_delivery: '派送中',
     exception: '物流异常', returned: '已退回',
   };
-  const SHIPMENT_FILTER_STATUSES = new Set(
-    ['in_transit', 'out_for_delivery', 'exception', 'returned']);
   const badge = s => el('span', {class: `badge ${s}`}, STATUS_ZH[s] || s);
 
   /* 配送分区仅管理端低频变更：会话内缓存，避免每次打开表单重复请求 */
@@ -453,16 +451,20 @@ const Shop = (() => {
     const c = $('ordersContent');
     if (!c) return;
     c.innerHTML = '';
-    const statusSel = el('select', {},
+    const orderStatusSel = el('select', {},
       el('option', {value: ''}, '全部状态'),
-      ...['pending_payment', 'paid', 'shipped', 'in_transit',
-          'out_for_delivery', 'exception', 'delivered', 'returned',
+      ...['pending_payment', 'paid', 'shipped', 'delivered',
           'cancelled', 'refunded'].map(s =>
+        el('option', {value: s}, STATUS_ZH[s])));
+    const shipmentStatusSel = el('select', {},
+      el('option', {value: ''}, '全部物流'),
+      ...['shipped', 'in_transit', 'out_for_delivery', 'delivered',
+          'exception', 'returned'].map(s =>
         el('option', {value: s}, STATUS_ZH[s])));
     c.appendChild(el('div', {class: 'toolbar'},
       el('h3', {}, '📦 我的订单'),
       el('span', {class: 'spacer'}),
-      statusSel,
+      orderStatusSel, shipmentStatusSel,
       el('button', {class: 'mini ghost', onclick: addrBookDlg}, '📇 地址簿'),
       el('a', {class: 'mini ghost', href: '#/shop',
         style: 'text-decoration:none'}, '返回商城'),
@@ -471,7 +473,8 @@ const Shop = (() => {
     c.appendChild(holder);
     holder.appendChild(dataTable({columns: [], rows: null}));
     const buildTable = rows => dataTable({
-      empty: statusSel.value ? '该状态下暂无订单' : '暂无订单，去商城逛逛吧',
+      empty: orderStatusSel.value || shipmentStatusSel.value
+        ? '该筛选条件下暂无订单' : '暂无订单，去商城逛逛吧',
       columns: [
         {key: 'order_no', label: '订单号', render: o =>
           el('code', {title: o.order_no}, o.order_no)},
@@ -513,13 +516,17 @@ const Shop = (() => {
       const all = d.orders || [];
       const refresh = () => {
         holder.innerHTML = '';
-        const status = statusSel.value;
-        const rows = !status ? all : all.filter(o =>
-          SHIPMENT_FILTER_STATUSES.has(status)
-            ? o.shipment_status === status : o.status === status);
+        const orderStatus = orderStatusSel.value;
+        const shipmentStatus = shipmentStatusSel.value;
+        const orderRows = orderStatus
+          ? all.filter(o => o.status === orderStatus) : all;
+        const rows = shipmentStatus
+          ? orderRows.filter(o => o.shipment_status === shipmentStatus)
+          : orderRows;
         holder.appendChild(buildTable(rows));
       };
-      statusSel.addEventListener('change', refresh);
+      orderStatusSel.addEventListener('change', refresh);
+      shipmentStatusSel.addEventListener('change', refresh);
       refresh();
     } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); }
   }

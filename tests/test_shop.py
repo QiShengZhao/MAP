@@ -702,7 +702,7 @@ async def test_tracking_status_is_normalized_and_never_rolls_back_delivery(
 
 
 async def test_tracking_poll_skips_bad_event_without_blocking_batch(
-        db_session, monkeypatch):
+        client, db_session, monkeypatch):
     from app.scheduling import scheduler
     from app.platform_services.carriers import RegistrationResult, TrackInfo
 
@@ -751,8 +751,7 @@ async def test_order_detail_and_admin_tracking_allow_missing_values(
     db_session.add(order)
     await db_session.flush()
     shipment = Shipment(tenant_id=order.tenant_id, order_id=order.id,
-                        carrier="", tracking_no="", status="shipped",
-                        shipped_at=None)
+                        carrier="", tracking_no="", status="shipped")
     db_session.add(shipment)
     await db_session.flush()
     db_session.add(TrackingEvent(tenant_id=order.tenant_id,
@@ -765,7 +764,7 @@ async def test_order_detail_and_admin_tracking_allow_missing_values(
     detail = await client.get(f"/v1/shop/orders/{order.id}",
                                headers=buyer_headers)
     assert detail.status_code == 200
-    assert detail.json()["shipment"]["shipped_at"] is None
+    assert detail.json()["shipment"]["shipped_at"] is not None
     assert detail.json()["shipment"]["events"][0]["occurred_at"] is None
 
     admin_headers = await _make_admin(client, db_session)
@@ -801,12 +800,56 @@ async def test_admin_tracking_serializes_nullable_shipment_times():
     assert result["events"][0]["occurred_at"] is None
 
 
+async def test_buyer_detail_serializes_historical_null_shipped_at():
+    from app.api.routes_shop import order_detail
+
+    order = SimpleNamespace(
+        id="order-1", user_id="buyer-1", order_no="SHOP-HISTORICAL",
+        status="shipped", currency="USD", subtotal_cents=100,
+        shipping_fee_cents=0, discount_cents=0, coupon_code="",
+        total_cents=100, address={}, paid_at=None,
+        created_at=datetime(2026, 8, 5, 10))
+    shipment = SimpleNamespace(
+        carrier="17TRACK", tracking_no="HIST-1", status="shipped",
+        shipped_at=None, delivered_at=None)
+
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def all(self):
+            return self.rows
+
+    class DB:
+        def __init__(self):
+            self.scalar_calls = 0
+            self.scalars_calls = 0
+
+        async def get(self, model, object_id):
+            return order
+
+        async def scalars(self, query):
+            self.scalars_calls += 1
+            return Result([] if self.scalars_calls == 1 else [])
+
+        async def scalar(self, query):
+            self.scalar_calls += 1
+            return shipment if self.scalar_calls == 1 else None
+
+    result = await order_detail(
+        "order-1", auth=SimpleNamespace(user_id="buyer-1"), db=DB())
+    assert result["shipment"]["shipped_at"] is None
+    assert result["shipment"]["delivered_at"] is None
+
+
 def test_shop_status_copy_and_empty_tracking_copy():
     source = Path("app/static/js/shop.js").read_text(encoding="utf-8")
     assert "in_transit: '运输中'" in source
     assert "exception: '物流异常'" in source
     assert "shipment_status" in source
-    assert "o.shipment_status === status" in source
+    assert "shipmentStatusSel" in source
+    assert "o.shipment_status === shipmentStatus" in source
+    assert "o.status === orderStatus" in source
     assert "暂无轨迹信息，稍后刷新查看" in source
 
 
