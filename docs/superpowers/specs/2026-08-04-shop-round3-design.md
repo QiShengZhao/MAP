@@ -30,8 +30,8 @@
 - 管理端 CRUD：`GET/POST /v1/platform/coupons`、`PUT/DELETE /v1/platform/coupons/{id}`（code 唯一大写校验）
 - 买家校验：`POST /v1/shop/coupons/validate` {code, subtotal_cents} → {ok, discount_cents, message}；校验 active/未过期/未用尽/满额
 - 下单：CreateOrderIn 增 `coupon_code`；下单时重新校验计算 discount（percent 对 subtotal 向下取整；fixed 不超过 subtotal）；total = subtotal+fee-discount；total < 50 分时 400（Stripe 最低收款额）
-- orders 快照 discount_cents/coupon_code；Stripe session 追加负数行「优惠券 {code}」；waffo 渠道不支持优惠券（400）
-- pay_order 重建会话时同样带负数行
+- orders 快照 discount_cents/coupon_code；Stripe 不允许负数行，折扣按比例分摊到各行单价（多件展开为独立行）；waffo 渠道不支持优惠券（400）
+- pay_order 重建会话时同样按分摊后单价重建
 - confirm_shop_order 支付确认后 coupon.used_count += 1（幂等：仅 pending→paid 路径）
 
 ## 5. 确认收货

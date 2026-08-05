@@ -89,6 +89,30 @@ async def _resolve_zone_for_products(db, products: list, country: str
 
 
 # ---------- 优惠券 ----------
+def _stripe_items_with_discount(rows: list, discount_cents: int) -> list:
+    """构造 Stripe 行项目；折扣按比例分摊到单价（Stripe 不允许负数行）。
+
+    rows: [(name, unit_price_cents, qty)]；多件展开为独立行避免除不尽。
+    """
+    if discount_cents <= 0:
+        return [{"name": nm, "unit_amount": up, "quantity": q}
+                for nm, up, q in rows]
+    subtotal = sum(up * q for _, up, q in rows)
+    items, remaining = [], discount_cents
+    for i, (nm, up, q) in enumerate(rows):
+        line_total = up * q
+        cut = remaining if i == len(rows) - 1 \
+            else line_total * discount_cents // subtotal
+        cut = max(0, min(cut, line_total, remaining))
+        remaining -= cut
+        base, extra = divmod(cut, q)
+        for j in range(q):
+            items.append({"name": nm,
+                          "unit_amount": up - base - (1 if j < extra else 0),
+                          "quantity": 1})
+    return items
+
+
 def _coupon_discount(coupon: ShopCoupon, subtotal_cents: int) -> int:
     if coupon.kind == "percent":
         return subtotal_cents * coupon.value // 100
@@ -332,11 +356,8 @@ async def create_order(req: CreateOrderIn,
     if provider == "stripe":
         from app.platform_services.stripe_shop import (StripeShopClient,
                                                        StripeShopError)
-        stripe_items = [{"name": p.name, "unit_amount": p.price_cents,
-                         "quantity": n} for p, n in lines]
-        if discount > 0:
-            stripe_items.append({"name": f"优惠券 {coupon_code_used}",
-                                 "unit_amount": -discount, "quantity": 1})
+        stripe_items = _stripe_items_with_discount(
+            [(p.name, p.price_cents, n) for p, n in lines], discount)
         try:
             client = StripeShopClient()
             session = await client.create_checkout_session(
@@ -466,13 +487,9 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
     if not zone:
         raise HTTPException(422, "shipping zone no longer available")
     user = await db.get(User, auth.user_id)
-    stripe_items = [{"name": it.product_name,
-                     "unit_amount": it.unit_price_cents, "quantity": it.qty}
-                    for it in items]
-    if order.discount_cents > 0 and order.coupon_code:
-        stripe_items.append({"name": f"优惠券 {order.coupon_code}",
-                             "unit_amount": -order.discount_cents,
-                             "quantity": 1})
+    stripe_items = _stripe_items_with_discount(
+        [(it.product_name, it.unit_price_cents, it.qty) for it in items],
+        order.discount_cents if order.coupon_code else 0)
     try:
         new_session = await client.create_checkout_session(
             order.order_no, order.currency,

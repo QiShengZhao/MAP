@@ -874,7 +874,7 @@ async def test_coupon_order_discount_and_usage(client, db_session, monkeypatch):
                           json={"code": "save10", "subtotal_cents": 2000})
     assert r.json() == {"ok": True, "discount_cents": 200, "message": ""}
 
-    # 下单带优惠券：折扣进订单 + Stripe 负数行
+    # 下单带优惠券：折扣进订单 + 分摊到 Stripe 行单价（Stripe 不允许负数行）
     d = (await client.post("/v1/shop/orders", headers=bh,
                            json={"product_id": product.id, "qty": 1,
                                  "address": ADDR,
@@ -883,8 +883,8 @@ async def test_coupon_order_discount_and_usage(client, db_session, monkeypatch):
     order = await db_session.scalar(select(Order).where(
         Order.order_no == d["order_no"]))
     assert order.discount_cents == 199 and order.coupon_code == "SAVE10"
-    assert seen[-1][-1] == {"name": "优惠券 SAVE10",
-                            "unit_amount": -199, "quantity": 1}
+    assert seen[-1] == [{"name": "测试杯子", "unit_amount": 1800,
+                         "quantity": 1}]
 
     # 支付确认 → used_count +1
     from app.api.routes_shop import confirm_shop_order
