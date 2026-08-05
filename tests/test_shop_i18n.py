@@ -123,3 +123,76 @@ def test_shopfront_loads_i18n_before_shop():
     html = Path("app/static/shopfront/index.html").read_text(encoding="utf-8")
     assert html.index("/js/i18n.js") < html.index("/js/shop.js")
     assert 'lang="en"' in html, "门面默认语言应为英文（跨境站默认受众）"
+
+
+# ---------------------------------------------------------------------------
+# 译文原样照抄英文，键集测试是发现不了的：键在、占位符也在，页面照样渲染英文。
+# 下面这道棘轮把「已知未译」显式登记成清单，新增词条只要没翻译就会红。
+
+# 门面改版（hero/gallery/offer/stats/team/news/…）落地时以英文占位补齐键集，
+# 本地化尚未跟上。top.support 是邮箱地址，本来就不翻译。
+UNTRANSLATED_BACKLOG = frozenset({
+    'about.body', 'about.emergency', 'about.hint', 'about.point1',
+    'about.point2', 'about.point3', 'banner.body', 'banner.eyebrow',
+    'banner.title', 'brand.tagline', 'call.title', 'feature.eng.body',
+    'feature.eng.title', 'feature.pay.body', 'feature.pay.title',
+    'feature.ship.body', 'feature.ship.title', 'feature.support.body',
+    'feature.support.title', 'feature.track.body', 'feature.track.title',
+    'feature.trust.body', 'feature.trust.title', 'features.eyebrow',
+    'footer.blurb', 'footer.contact', 'footer.explore', 'footer.hours',
+    'gallery.1.body', 'gallery.1.title', 'gallery.2.body',
+    'gallery.2.title', 'gallery.3.body', 'gallery.3.title',
+    'gallery.4.body', 'gallery.4.title', 'gallery.eyebrow',
+    'gallery.title', 'hero.cta', 'hero.ctaAbout', 'hero.ctaOrders',
+    'hero.ctaService', 'hero.eyebrow', 'hero.quote', 'hero2.eyebrow',
+    'hero2.subtitle', 'hero2.title', 'inquiry.hint', 'inquiry.sent',
+    'inquiry.submit', 'inquiry.title', 'nav.about', 'nav.home',
+    'news.1.body', 'news.1.title', 'news.2.body', 'news.2.title',
+    'news.3.body', 'news.3.title', 'news.eyebrow', 'news.title',
+    'offer.bar1', 'offer.bar2', 'offer.body', 'offer.cta', 'offer.eyebrow',
+    'offer.title', 'products.subtitle', 'products.title', 'projects.1',
+    'projects.2', 'projects.3', 'projects.4', 'projects.eyebrow',
+    'projects.title', 'stats.awards', 'stats.clients', 'stats.designers',
+    'stats.duty', 'stats.orders', 'stats.payment', 'stats.projects',
+    'stats.regions', 'stats.tracking', 'team.1.role', 'team.2.role',
+    'team.3.role', 'team.eyebrow', 'team.title', 'testi.1.body',
+    'testi.2.body', 'testi.3.body', 'testi.eyebrow', 'testi.role',
+    'testi.title', 'top.support'
+})
+
+# 同形词：这些语种的正确译法与英文逐字相同（Details / Status / RMA / Email），
+# 不是漏译，单独放行。
+SAME_AS_ENGLISH_OK = {
+    'de': {'catalog.details', 'common.optional', 'detail.status', 'orders.status'},
+    'fr': {'orders.actions', 'variant.pick'},
+    'hi': {'rma.rmaNo'},
+    'id': {'auth.email', 'cart.checkout', 'checkout.title', 'detail.status', 'orders.status', 'review.rating'},
+    'it': {'auth.password'},
+    'nl': {'catalog.details', 'detail.status', 'detail.tracking', 'orders.detail', 'orders.status'},
+    'pl': {'detail.status', 'orders.status', 'rma.rmaNo'},
+    'ru': {'rma.rmaNo'},
+    'sv': {'detail.status', 'orders.status', 'rma.rmaNo'},
+    'tr': {'rma.rmaNo'},
+    'vi': {'auth.email'},
+}
+
+
+@pytest.mark.parametrize("path", _locale_files(), ids=lambda p: p.stem)
+def test_locale_values_are_actually_translated(path):
+    """新增词条必须真翻译；要留英文就得显式登记，不能悄悄混过去。"""
+    en = _english()
+    loc = _parse_dict(path.read_text(encoding="utf-8"))
+    same = {k for k, v in loc.items()
+            if k != "brand.name" and en.get(k) == v}
+    unexpected = same - UNTRANSLATED_BACKLOG - SAME_AS_ENGLISH_OK.get(
+        path.stem, set())
+    assert not unexpected, (
+        f"{path.stem} 有 {len(unexpected)} 个词条原样照抄英文："
+        f"{sorted(unexpected)[:10]}；确实无需翻译请登记到 SAME_AS_ENGLISH_OK")
+
+
+def test_backlog_entries_still_exist():
+    """积压清单会随词条改名而腐烂，这里保证它指向的键都还在。"""
+    en = _english()
+    stale = sorted(UNTRANSLATED_BACKLOG - set(en))
+    assert not stale, f"积压清单里的词条已不存在，请清理：{stale}"
