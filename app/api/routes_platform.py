@@ -17,7 +17,8 @@ from app.domain.models import (BillingAccount, Order, OrderItem, Product,
                                RefundRequest, RiskIncident, Run, RunStatus,
                                Shipment, ShippingZone, ShopCoupon, ShopImage,
                                ProductReview, ProductVariant,
-                               ShopCategory, TaxRule, Tenant,
+                               ReturnRequest, ShopCategory, TaxRule,
+                               Tenant,
                                TenantMember, TrackingEvent,
                                UsageRecord, User)
 from app.infra.db import get_db
@@ -440,6 +441,168 @@ async def delete_product(product_id: str, auth: AuthContext = padm,
     await db.delete(p)
     await db.commit()
     return {"ok": True}
+
+
+# ---------- 退货单（RMA） ----------
+class ReturnApproveIn(BaseModel):
+    return_address: dict = Field(default_factory=dict)
+    refund_amount_cents: int | None = Field(None, ge=0)
+    restock: bool = True
+    note: str = Field("", max_length=1000)
+
+
+class ReturnRejectIn(BaseModel):
+    note: str = Field("", max_length=1000)
+
+
+def _return_admin(r: ReturnRequest, order=None, buyer=None) -> dict:
+    return {"id": r.id, "rma_no": r.rma_no, "order_id": r.order_id,
+            "order_no": order.order_no if order else "",
+            "buyer_email": (buyer.email if buyer else "")
+                           or (getattr(order, "guest_email", "") or ""),
+            "status": r.status, "reason": r.reason, "items": r.items or [],
+            "refund_amount_cents": r.refund_amount_cents,
+            "restock": r.restock, "return_address": r.return_address or {},
+            "carrier": r.carrier, "tracking_no": r.tracking_no,
+            "note": r.note, "refund_id": r.refund_id,
+            "created_at": r.created_at.isoformat(),
+            "received_at": r.received_at.isoformat() if r.received_at else None,
+            "refunded_at": (r.refunded_at.isoformat()
+                            if r.refunded_at else None)}
+
+
+@router.get("/returns")
+async def list_returns(status: str = "", limit: int = 200,
+                       auth: AuthContext = padm, db=Depends(get_db)):
+    q = select(ReturnRequest).order_by(
+        ReturnRequest.created_at.desc()).limit(limit)
+    if status:
+        q = q.where(ReturnRequest.status == status)
+    rows = (await db.scalars(q)).all()
+    orders = {o.id: o for o in (await db.scalars(select(Order).where(
+        Order.id.in_({r.order_id for r in rows})))).all()} if rows else {}
+    users = {u.id: u for u in (await db.scalars(select(User).where(
+        User.id.in_({r.user_id for r in rows if r.user_id})))).all()} \
+        if rows else {}
+    return {"returns": [
+        _return_admin(r, orders.get(r.order_id), users.get(r.user_id))
+        for r in rows]}
+
+
+async def _get_return(db, return_id: str) -> ReturnRequest:
+    r = await db.get(ReturnRequest, return_id)
+    if not r:
+        raise HTTPException(404, "return not found")
+    return r
+
+
+def _guard_transition(current: str, target: str) -> None:
+    from app.platform_services.shop_rma import (InvalidReturnTransition,
+                                                ensure_transition)
+    try:
+        ensure_transition(current, target)
+    except InvalidReturnTransition as e:
+        raise HTTPException(409, str(e))
+
+
+@router.post("/returns/{return_id}/approve")
+async def approve_return(return_id: str, req: ReturnApproveIn,
+                         auth: AuthContext = padm, db=Depends(get_db)):
+    """批准退货：下发退货地址与 RMA 号，等买家寄回。此时不退款、不动库存。"""
+    from app.platform_services.shop_rma import APPROVED
+    r = await _get_return(db, return_id)
+    _guard_transition(r.status, APPROVED)
+    if not req.return_address:
+        raise HTTPException(400, "return_address required so the buyer knows "
+                                 "where to ship the goods back")
+    r.status = APPROVED
+    r.return_address = req.return_address
+    r.restock = req.restock
+    if req.refund_amount_cents is not None:
+        order = await db.get(Order, r.order_id)
+        cap = order.total_cents if order else req.refund_amount_cents
+        if req.refund_amount_cents > cap:
+            raise HTTPException(400, "refund amount exceeds order total")
+        r.refund_amount_cents = req.refund_amount_cents
+    if req.note:
+        r.note = req.note.strip()
+    r.reviewed_by = auth.user_id
+    r.approved_at = datetime.utcnow()
+    await db.commit()
+    return _return_admin(r)
+
+
+@router.post("/returns/{return_id}/reject")
+async def reject_return(return_id: str, req: ReturnRejectIn,
+                        auth: AuthContext = padm, db=Depends(get_db)):
+    from app.platform_services.shop_rma import REJECTED
+    r = await _get_return(db, return_id)
+    _guard_transition(r.status, REJECTED)
+    r.status = REJECTED
+    r.note = req.note.strip()
+    r.reviewed_by = auth.user_id
+    await db.commit()
+    return _return_admin(r)
+
+
+@router.post("/returns/{return_id}/receive")
+async def receive_return(return_id: str, auth: AuthContext = padm,
+                         db=Depends(get_db)):
+    """仓库确认收到退货：此时才回补库存（钱与货必须都到位才动库存）。"""
+    from app.platform_services.shop_rma import RECEIVED
+    r = await _get_return(db, return_id)
+    _guard_transition(r.status, RECEIVED)
+    r.status = RECEIVED
+    r.received_at = datetime.utcnow()
+    restocked = 0
+    if r.restock:
+        restocked = await _restock_return_items(db, r)
+    await db.commit()
+    return {**_return_admin(r), "restocked_units": restocked}
+
+
+async def _restock_return_items(db, r: ReturnRequest) -> int:
+    """按退货明细回补库存，有规格补到 SKU，无规格补到商品主档。"""
+    total = 0
+    for line in (r.items or []):
+        item = await db.get(OrderItem, line.get("order_item_id") or "")
+        if not item:
+            continue
+        qty = int(line.get("qty") or 0)
+        if qty <= 0:
+            continue
+        vid = getattr(item, "variant_id", "") or ""
+        model, rid = (ProductVariant, vid) if vid else (Product,
+                                                        item.product_id)
+        await db.execute(update(model).where(model.id == rid)
+                         .values(stock=model.stock + qty))
+        total += qty
+    return total
+
+
+@router.post("/returns/{return_id}/refund")
+async def refund_return(return_id: str, auth: AuthContext = padm,
+                        db=Depends(get_db)):
+    """收货后执行退款，完成整条退货闭环。"""
+    from app.platform_services.shop_rma import REFUNDED
+    from app.platform_services.stripe_shop import StripeShopError
+    r = await _get_return(db, return_id)
+    _guard_transition(r.status, REFUNDED)
+    order = await db.get(Order, r.order_id)
+    if not order:
+        raise HTTPException(404, "order not found")
+    try:
+        # 退货已收到，库存在 receive 阶段回补过，这里只走退款
+        refund, _ = await _execute_order_refund(db, order,
+                                                r.refund_amount_cents,
+                                                restock=False)
+    except StripeShopError as e:
+        raise HTTPException(502, f"refund failed: {e}")
+    r.status = REFUNDED
+    r.refund_id = refund.get("id", "")
+    r.refunded_at = datetime.utcnow()
+    await db.commit()
+    return {**_return_admin(r), "refunded_cents": order.refunded_cents}
 
 
 # ---------- 商品分类 ----------
@@ -1032,12 +1195,14 @@ async def refund_order(order_id: str, req: RefundIn | None = None,
             "refunded_cents": order.refunded_cents,
             "restocked": was_unshipped}
 
-async def _execute_order_refund(db, order,
-                                amount_cents: int = 0) -> tuple[dict, bool]:
+async def _execute_order_refund(db, order, amount_cents: int = 0,
+                                restock: bool = True) -> tuple[dict, bool]:
     """共享退款执行：Stripe 退款 + 订单状态流转 + 未发货回补库存。
 
     amount_cents > 0 且小于订单总额时为部分退款：订单保留原状态并累计已退金额，
     不置 refunded、不回补库存（货通常已发出）；全额退款才走 refunded。
+    restock=False 用于退货流程——库存已在仓库确认收货时补过，
+    这里再补一次会虚增库存。
     管理端直接退款与售后审批通过共用；失败抛 StripeShopError。"""
     from app.platform_services.stripe_shop import (StripeShopClient,
                                                    StripeShopError)
@@ -1061,10 +1226,11 @@ async def _execute_order_refund(db, order,
     if partial:
         return refund, False
     order.status = "refunded"
-    if was_unshipped:
+    if was_unshipped and restock:
         from app.api.routes_shop import _restock_order
         await _restock_order(db, order)
-    return refund, was_unshipped
+        return refund, True
+    return refund, False
 
 
 # ---------- 售后退款审批 ----------

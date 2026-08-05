@@ -20,7 +20,8 @@ from app.config import settings
 from app.domain.models import (BuyerAddress, Order, OrderItem, Product,
                                RefundRequest, ShippingZone, Shipment,
                                ProductReview, ProductVariant,
-                               ShopCategory, ShopCoupon, ShopImage,
+                               ReturnRequest, ShopCategory, ShopCoupon,
+                               ShopImage,
                                TaxRule, Tenant, TrackingEvent, User,
                                PLATFORM_TENANT_SLUG)
 from app.infra.db import get_db
@@ -1170,6 +1171,139 @@ async def my_reviews(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
         .order_by(ProductReview.created_at.desc()))).all()
     return {"reviews": [{**_review_public(r), "status": r.status,
                          "product_id": r.product_id} for r in rows]}
+
+
+# ---------- 退货（RMA） ----------
+class ReturnItemIn(BaseModel):
+    order_item_id: str
+    qty: int = Field(..., ge=1, le=99)
+
+
+class ReturnRequestIn(BaseModel):
+    reason: str = Field("", max_length=500)
+    # 留空表示整单退货
+    items: list[ReturnItemIn] | None = None
+
+
+class ReturnShipIn(BaseModel):
+    carrier: str = Field(..., max_length=64)
+    tracking_no: str = Field(..., max_length=128)
+
+
+# 已发货 / 已妥投的订单才谈得上退货（未发货直接走退款即可）
+RETURNABLE_STATUSES = ("shipped", "delivered")
+
+
+def _return_public(r: ReturnRequest) -> dict:
+    return {"id": r.id, "rma_no": r.rma_no, "order_id": r.order_id,
+            "status": r.status, "reason": r.reason, "items": r.items or [],
+            "refund_amount_cents": r.refund_amount_cents,
+            "return_address": r.return_address or {},
+            "carrier": r.carrier, "tracking_no": r.tracking_no,
+            "note": r.note,
+            "created_at": r.created_at.isoformat(),
+            "approved_at": r.approved_at.isoformat() if r.approved_at else None,
+            "shipped_at": r.shipped_at.isoformat() if r.shipped_at else None,
+            "received_at": r.received_at.isoformat() if r.received_at else None,
+            "refunded_at": (r.refunded_at.isoformat()
+                            if r.refunded_at else None)}
+
+
+async def _owned_order(db, order_id: str, auth: AuthContext) -> Order:
+    order = await db.get(Order, order_id)
+    if not order or not order.user_id or order.user_id != auth.user_id:
+        raise HTTPException(404, "order not found")
+    return order
+
+
+@router.post("/orders/{order_id}/returns")
+async def create_return(order_id: str, req: ReturnRequestIn,
+                        auth: AuthContext = Depends(get_auth),
+                        db=Depends(get_db)):
+    """买家发起退货申请；可整单退，也可指定行与数量部分退。"""
+    from app.platform_services.shop_rma import (build_return_items,
+                                                is_terminal,
+                                                suggested_refund_cents)
+    order = await _owned_order(db, order_id, auth)
+    if order.status not in RETURNABLE_STATUSES:
+        raise HTTPException(
+            409, f"order not returnable in status '{order.status}'")
+    existing = (await db.scalars(select(ReturnRequest).where(
+        ReturnRequest.order_id == order.id))).all()
+    if any(not is_terminal(r.status) for r in existing):
+        raise HTTPException(409, "an open return already exists for this order")
+
+    order_items = (await db.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id))).all()
+    try:
+        items = build_return_items(
+            order_items, [i.model_dump() for i in (req.items or [])])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    rma = ReturnRequest(
+        tenant_id=auth.tenant_id, user_id=auth.user_id, order_id=order.id,
+        rma_no=f"RMA-{int(time.time() * 1000)}-{random.randint(100, 999)}",
+        reason=req.reason.strip(), items=items,
+        refund_amount_cents=min(suggested_refund_cents(items),
+                                order.total_cents))
+    db.add(rma)
+    await db.commit()
+    return _return_public(rma)
+
+
+@router.get("/returns")
+async def my_returns(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
+    rows = (await db.scalars(select(ReturnRequest).where(
+        ReturnRequest.user_id == auth.user_id)
+        .order_by(ReturnRequest.created_at.desc()))).all()
+    return {"returns": [_return_public(r) for r in rows]}
+
+
+async def _owned_return(db, return_id: str, auth: AuthContext
+                        ) -> ReturnRequest:
+    r = await db.get(ReturnRequest, return_id)
+    if not r or r.user_id != auth.user_id:
+        raise HTTPException(404, "return not found")
+    return r
+
+
+@router.post("/returns/{return_id}/ship")
+async def ship_return(return_id: str, req: ReturnShipIn,
+                      auth: AuthContext = Depends(get_auth),
+                      db=Depends(get_db)):
+    """买家回寄后填运单号，仓库据此核对收货。"""
+    from app.platform_services.shop_rma import (SHIPPED,
+                                                InvalidReturnTransition,
+                                                ensure_transition)
+    r = await _owned_return(db, return_id, auth)
+    try:
+        ensure_transition(r.status, SHIPPED)
+    except InvalidReturnTransition as e:
+        raise HTTPException(409, str(e))
+    r.carrier = req.carrier.strip()
+    r.tracking_no = req.tracking_no.strip()
+    r.status = SHIPPED
+    r.shipped_at = datetime.utcnow()
+    await db.commit()
+    return _return_public(r)
+
+
+@router.post("/returns/{return_id}/cancel")
+async def cancel_return(return_id: str, auth: AuthContext = Depends(get_auth),
+                        db=Depends(get_db)):
+    """买家在寄出前撤销退货申请。"""
+    from app.platform_services.shop_rma import (CANCELLED,
+                                                InvalidReturnTransition,
+                                                ensure_transition)
+    r = await _owned_return(db, return_id, auth)
+    try:
+        ensure_transition(r.status, CANCELLED)
+    except InvalidReturnTransition as e:
+        raise HTTPException(409, str(e))
+    r.status = CANCELLED
+    await db.commit()
+    return _return_public(r)
 
 
 # ---------- 地址簿 ----------

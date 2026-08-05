@@ -637,6 +637,52 @@ class ProcessedWebhookEvent(Base):
                                                  index=True)
 
 
+class ReturnRequest(Base):
+    """退货单（RMA）：把"退款"与"退货"这两件事接起来。
+
+    此前批准退款和收回货物之间是断开的——钱退了，货怎么回来没人管。
+    状态机（单向推进，不回退）：
+        requested  买家提交，等待审核
+        approved   已批准，已下发 RMA 号与退货地址，等买家寄回
+        shipped    买家已回寄并填了运单号
+        received   仓库已收到（此时才回补库存）
+        refunded   已完成退款
+        rejected   审核不通过（终态）
+        cancelled  买家在寄出前撤销（终态）
+    """
+    __tablename__ = "return_requests"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    user_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), index=True)
+    rma_no: Mapped[str] = mapped_column(String(32), unique=True)
+    status: Mapped[str] = mapped_column(String(16), default="requested",
+                                        index=True)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    # 退货明细快照：[{"order_item_id","product_name","variant_sku","qty"}]
+    items: Mapped[list] = mapped_column(JSON, default=list)
+    refund_amount_cents: Mapped[int] = mapped_column(Integer, default=0)
+    restock: Mapped[bool] = mapped_column(default=True)  # 收货后是否回补库存
+    return_address: Mapped[dict] = mapped_column(JSON, default=dict)
+    carrier: Mapped[str] = mapped_column(String(64), default="")
+    tracking_no: Mapped[str] = mapped_column(String(128), default="")
+    note: Mapped[str] = mapped_column(Text, default="")       # 管理端备注
+    refund_id: Mapped[str] = mapped_column(String(64), default="")
+    reviewed_by: Mapped[str] = mapped_column(String(36), default="")
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                         nullable=True)
+    shipped_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                        nullable=True)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                         nullable=True)
+    refunded_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                         nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
 class ShopImage(Base):
     """商品图片（存 DB：api 容器无持久卷，重建不丢图）。"""
     __tablename__ = "shop_images"
