@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, or_, update
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import AuthContext, require_platform_admin
@@ -16,7 +16,8 @@ from app.config import settings
 from app.domain.models import (BillingAccount, Order, OrderItem, Product,
                                RefundRequest, RiskIncident, Run, RunStatus,
                                Shipment, ShippingZone, ShopCoupon, ShopImage,
-                               ProductVariant, TaxRule, Tenant,
+                               ProductReview, ProductVariant,
+                               ShopCategory, TaxRule, Tenant,
                                TenantMember, TrackingEvent,
                                UsageRecord, User)
 from app.infra.db import get_db
@@ -367,6 +368,7 @@ def _product_public(p: Product) -> dict:
             "image_url": p.image_url, "price_cents": p.price_cents,
             "currency": p.currency, "stock": p.stock, "weight_g": p.weight_g,
             "option_names": getattr(p, "option_names", None) or [],
+            "category_id": getattr(p, "category_id", "") or "",
             "zone_id": p.zone_id, "active": p.active,
             "payment_provider": getattr(p, "payment_provider", "waffo"),
             "waffo_product_id": p.waffo_product_id,
@@ -383,6 +385,7 @@ class ProductIn(BaseModel):
     weight_g: int = 0
     # 规格维度名及顺序，如 ["Size", "Color"]；为空即无规格商品
     option_names: list = Field(default_factory=list)
+    category_id: str = ""
     zone_id: str | None = None
     active: bool = True
     payment_provider: str = "waffo"  # stripe（实体商品）/ waffo（数字商品）
@@ -435,6 +438,157 @@ async def delete_product(product_id: str, auth: AuthContext = padm,
             ProductVariant.product_id == product_id))).all():
         await db.delete(v)
     await db.delete(p)
+    await db.commit()
+    return {"ok": True}
+
+
+# ---------- 商品分类 ----------
+class CategoryIn(BaseModel):
+    slug: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=128)
+    description: str = Field("", max_length=1000)
+    parent_id: str = ""
+    sort_order: int = 0
+    active: bool = True
+
+
+def _category_admin(c: ShopCategory) -> dict:
+    return {"id": c.id, "slug": c.slug, "name": c.name,
+            "description": c.description, "parent_id": c.parent_id,
+            "sort_order": c.sort_order, "active": c.active}
+
+
+@router.get("/categories")
+async def admin_list_categories(auth: AuthContext = padm, db=Depends(get_db)):
+    from app.api.routes_shop import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    rows = (await db.scalars(select(ShopCategory).where(
+        ShopCategory.tenant_id == ptid)
+        .order_by(ShopCategory.sort_order, ShopCategory.name))).all()
+    return {"categories": [_category_admin(c) for c in rows]}
+
+
+async def _check_category_parent(db, tenant_id: str, parent_id: str,
+                                 self_id: str = "") -> None:
+    """父分类必须存在且本身是一级；只允许两层，避免导航失控。"""
+    if not parent_id:
+        return
+    if parent_id == self_id:
+        raise HTTPException(400, "category cannot be its own parent")
+    parent = await db.get(ShopCategory, parent_id)
+    if not parent or parent.tenant_id != tenant_id:
+        raise HTTPException(404, "parent category not found")
+    if parent.parent_id:
+        raise HTTPException(400, "only two levels of categories are supported")
+
+
+@router.post("/categories")
+async def create_category(req: CategoryIn, auth: AuthContext = padm,
+                          db=Depends(get_db)):
+    from app.api.routes_shop import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    slug = req.slug.strip().lower()
+    dup = await db.scalar(select(ShopCategory).where(
+        ShopCategory.tenant_id == ptid, ShopCategory.slug == slug))
+    if dup:
+        raise HTTPException(409, "slug already exists")
+    await _check_category_parent(db, ptid, req.parent_id)
+    c = ShopCategory(tenant_id=ptid, **{**req.model_dump(), "slug": slug})
+    db.add(c)
+    await db.commit()
+    return _category_admin(c)
+
+
+@router.put("/categories/{category_id}")
+async def update_category(category_id: str, req: CategoryIn,
+                          auth: AuthContext = padm, db=Depends(get_db)):
+    c = await db.get(ShopCategory, category_id)
+    if not c:
+        raise HTTPException(404, "category not found")
+    slug = req.slug.strip().lower()
+    dup = await db.scalar(select(ShopCategory).where(
+        ShopCategory.tenant_id == c.tenant_id, ShopCategory.slug == slug,
+        ShopCategory.id != category_id))
+    if dup:
+        raise HTTPException(409, "slug already exists")
+    await _check_category_parent(db, c.tenant_id, req.parent_id, category_id)
+    for k, v in req.model_dump().items():
+        setattr(c, k, slug if k == "slug" else v)
+    await db.commit()
+    return _category_admin(c)
+
+
+@router.delete("/categories/{category_id}")
+async def delete_category(category_id: str, auth: AuthContext = padm,
+                          db=Depends(get_db)):
+    c = await db.get(ShopCategory, category_id)
+    if not c:
+        raise HTTPException(404, "category not found")
+    kids = await db.scalar(select(func.count()).select_from(ShopCategory)
+                           .where(ShopCategory.parent_id == category_id))
+    if kids:
+        raise HTTPException(409, "category has sub-categories")
+    # 商品不阻塞删除，改为解绑（分类是组织方式，不是商品的必要属性）
+    await db.execute(update(Product).where(Product.category_id == category_id)
+                     .values(category_id=""))
+    await db.delete(c)
+    await db.commit()
+    return {"ok": True}
+
+
+# ---------- 商品评价审核 ----------
+class ReviewModerationIn(BaseModel):
+    status: str = "published"          # published | rejected | pending
+    reply: str = Field("", max_length=2000)
+
+
+@router.get("/reviews")
+async def admin_list_reviews(status: str = "", limit: int = 200,
+                             auth: AuthContext = padm, db=Depends(get_db)):
+    q = select(ProductReview).order_by(
+        ProductReview.created_at.desc()).limit(limit)
+    if status:
+        q = q.where(ProductReview.status == status)
+    rows = (await db.scalars(q)).all()
+    products = {p.id: p for p in (await db.scalars(select(Product).where(
+        Product.id.in_({r.product_id for r in rows})))).all()} if rows else {}
+    users = {u.id: u for u in (await db.scalars(select(User).where(
+        User.id.in_({r.user_id for r in rows})))).all()} if rows else {}
+    return {"reviews": [{
+        "id": r.id, "product_id": r.product_id,
+        "product_name": products[r.product_id].name
+        if r.product_id in products else "",
+        "variant_sku": r.variant_sku, "rating": r.rating, "title": r.title,
+        "body": r.body, "display_name": r.display_name,
+        "buyer_email": users[r.user_id].email if r.user_id in users else "",
+        "status": r.status, "reply": r.reply, "order_id": r.order_id,
+        "created_at": r.created_at.isoformat()} for r in rows]}
+
+
+@router.post("/reviews/{review_id}/moderate")
+async def moderate_review(review_id: str, req: ReviewModerationIn,
+                          auth: AuthContext = padm, db=Depends(get_db)):
+    """审核评价：发布 / 拒绝，并可附商家回复。"""
+    if req.status not in ("published", "rejected", "pending"):
+        raise HTTPException(400, "invalid status")
+    r = await db.get(ProductReview, review_id)
+    if not r:
+        raise HTTPException(404, "review not found")
+    r.status = req.status
+    if req.reply:
+        r.reply = req.reply.strip()
+    r.reviewed_by = auth.user_id
+    await db.commit()
+    return {"ok": True, "status": r.status}
+
+
+@router.delete("/reviews/{review_id}")
+async def delete_review(review_id: str, auth: AuthContext = padm,
+                        db=Depends(get_db)):
+    r = await db.get(ProductReview, review_id)
+    if not r:
+        raise HTTPException(404, "review not found")
+    await db.delete(r)
     await db.commit()
     return {"ok": True}
 

@@ -381,6 +381,7 @@ class Product(Base):
     weight_g: Mapped[int] = mapped_column(Integer, default=0)
     # 规格维度名及顺序，如 ["Size", "Color"]；为空即无规格商品
     option_names: Mapped[list] = mapped_column(JSON, default=list)
+    category_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     zone_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     active: Mapped[bool] = mapped_column(default=True)
     # 收款渠道：stripe（实体商品）/ waffo（数字商品动态定价）
@@ -389,6 +390,52 @@ class Product(Base):
     waffo_product_id: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+class ShopCategory(Base):
+    """商品分类：单层为主，parent_id 支持二级（够用且不至于让导航失控）。"""
+    __tablename__ = "shop_categories"
+    __table_args__ = (UniqueConstraint("tenant_id", "slug"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    slug: Mapped[str] = mapped_column(String(64))       # URL 友好标识
+    name: Mapped[str] = mapped_column(String(128))
+    description: Mapped[str] = mapped_column(Text, default="")
+    parent_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ProductReview(Base):
+    """商品评价：仅已妥投订单的买家可评，一个订单行一条。
+
+    status: pending（待审核）/ published（已发布）/ rejected（已拒绝）。
+    审核默认开启，避免刷评与不当内容直接上线。
+    """
+    __tablename__ = "product_reviews"
+    __table_args__ = (UniqueConstraint("order_item_id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
+    variant_sku: Mapped[str] = mapped_column(String(64), default="")
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    order_id: Mapped[str] = mapped_column(String(36), index=True)
+    order_item_id: Mapped[str] = mapped_column(String(36))
+    rating: Mapped[int] = mapped_column(Integer, default=5)   # 1-5
+    title: Mapped[str] = mapped_column(String(128), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    display_name: Mapped[str] = mapped_column(String(64), default="")
+    status: Mapped[str] = mapped_column(String(16), default="pending",
+                                        index=True)
+    reply: Mapped[str] = mapped_column(Text, default="")      # 商家回复
+    reviewed_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
 
 class ProductVariant(Base):
     """商品规格（SKU）：尺码 / 颜色等组合，库存与价格下沉到此层。
