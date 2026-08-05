@@ -20,6 +20,7 @@ from app.domain.models import (BillingAccount, Order, OrderItem, Product,
 from app.infra.db import get_db
 from app.infra.redis_client import get_redis
 from app.platform_services.billing import BillingService
+from app.platform_services.carriers import get_carrier_adapter
 
 log = logging.getLogger("api.platform")
 router = APIRouter(prefix="/v1/platform", tags=["platform"])
@@ -59,19 +60,23 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
                                 .where(Product.active.is_(True),
                                        Product.stock <=
                                        settings.SHOP_LOW_STOCK_THRESHOLD))
-    # 近 7 日销售趋势（含当日）
-    trend = []
+    # 近 7 日销售趋势（含当日）：单次窗口查询，内存按日聚合
     paid_statuses = ["paid", "shipped", "delivered"]
+    day0 = today_start - timedelta(days=6)
+    agg: dict = {}
+    for created_at, total_cents in (await db.execute(
+            select(Order.created_at, Order.total_cents).where(
+                Order.created_at >= day0,
+                Order.status.in_(paid_statuses)))).all():
+        key = created_at.date()
+        cnt, gmv_c = agg.get(key, (0, 0))
+        agg[key] = (cnt + 1, gmv_c + total_cents)
+    trend = []
     for i in range(6, -1, -1):
-        day = (datetime.utcnow() - timedelta(days=i)).replace(
-            hour=0, minute=0, second=0, microsecond=0)
-        day_end = day + timedelta(days=1)
-        rows = (await db.scalars(select(Order).where(
-            Order.created_at >= day, Order.created_at < day_end,
-            Order.status.in_(paid_statuses)))).all()
+        day = today_start - timedelta(days=i)
+        cnt, gmv_c = agg.get(day.date(), (0, 0))
         trend.append({"date": day.strftime("%m-%d"),
-                      "orders": len(rows),
-                      "gmv_cents": sum(o.total_cents for o in rows)})
+                      "orders": cnt, "gmv_cents": gmv_c})
     return {"tenants": tenants, "users": users, "disabled_users": disabled,
             "active_runs": active_runs, "total_runs": total_runs,
             "total_tokens": int(tokens or 0), "paused_tenants": paused_tenants,
@@ -482,6 +487,26 @@ async def delete_zone(zone_id: str, auth: AuthContext = padm, db=Depends(get_db)
     return {"ok": True}
 
 
+async def _batch_order_context(db, orders: list):
+    """订单列表页/导出共用：一次性批量加载订单行、买家、运单，消除 N+1。
+
+    返回 (items_by_order, user_by_id, shipment_by_order)。"""
+    items_by_order: dict[str, list] = {}
+    user_by_id: dict[str, User] = {}
+    shipment_by_order: dict[str, Shipment] = {}
+    if not orders:
+        return items_by_order, user_by_id, shipment_by_order
+    order_ids = [o.id for o in orders]
+    for it in (await db.scalars(select(OrderItem).where(
+            OrderItem.order_id.in_(order_ids)))).all():
+        items_by_order.setdefault(it.order_id, []).append(it)
+    user_by_id = {u.id: u for u in (await db.scalars(select(User).where(
+        User.id.in_({o.user_id for o in orders})))).all()}
+    shipment_by_order = {s.order_id: s for s in (await db.scalars(
+        select(Shipment).where(Shipment.order_id.in_(order_ids)))).all()}
+    return items_by_order, user_by_id, shipment_by_order
+
+
 @router.get("/orders")
 async def list_orders(status: str = "", q: str = "",
                       auth: AuthContext = padm, db=Depends(get_db)):
@@ -498,13 +523,12 @@ async def list_orders(status: str = "", q: str = "",
             conds.append(Order.user_id.in_(uids))
         query = query.where(or_(*conds))
     rows = (await db.scalars(query.limit(200))).all()
+    items_map, user_map, shipment_map = await _batch_order_context(db, rows)
     out = []
     for o in rows:
-        items = (await db.scalars(select(OrderItem).where(
-            OrderItem.order_id == o.id))).all()
-        buyer = await db.get(User, o.user_id)
-        shipment = await db.scalar(select(Shipment).where(
-            Shipment.order_id == o.id))
+        items = items_map.get(o.id, [])
+        buyer = user_map.get(o.user_id)
+        shipment = shipment_map.get(o.id)
         out.append({"id": o.id, "order_no": o.order_no, "status": o.status,
                     "subtotal_cents": o.subtotal_cents,
                     "shipping_fee_cents": o.shipping_fee_cents,
@@ -537,15 +561,15 @@ async def export_orders_csv(auth: AuthContext = padm, db=Depends(get_db)):
     from fastapi import Response
     rows = (await db.scalars(
         select(Order).order_by(Order.created_at.desc()).limit(10000))).all()
+    items_map, user_map, _ = await _batch_order_context(db, rows)
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["订单号", "状态", "币种", "小计(元)", "运费(元)", "总额(元)",
                 "下单时间", "支付时间", "商品清单", "买家邮箱",
                 "收件人", "电话", "国家", "详细地址"])
     for o in rows:
-        items = (await db.scalars(select(OrderItem).where(
-            OrderItem.order_id == o.id))).all()
-        buyer = await db.get(User, o.user_id)
+        items = items_map.get(o.id, [])
+        buyer = user_map.get(o.user_id)
         addr = o.address or {}
         w.writerow([
             o.order_no, o.status, o.currency,
@@ -582,14 +606,19 @@ async def ship_order(order_id: str, req: ShipIn, auth: AuthContext = padm,
         raise HTTPException(409, "already shipped")
     shipment = Shipment(tenant_id=order.tenant_id, order_id=order.id,
                         carrier=req.carrier, tracking_no=req.tracking_no)
-    # 注册 17TRACK（失败不阻塞发货，轮询任务会重试）
-    from app.platform_services.tracking17 import Track17Client
-    client = Track17Client()
-    if client.enabled:
-        num = await client.register(req.tracking_no)
-        if num:
-            shipment.track17_num = num
-            shipment.track17_registered = True
+    # 仅对已支持承运商调用外部适配器；未知承运商保留手工发货。
+    adapter = get_carrier_adapter(req.carrier)
+    if adapter is not None and adapter.enabled:
+        try:
+            num = await adapter.register(req.tracking_no)
+            if num:
+                shipment.track17_num = num
+                shipment.track17_registered = True
+            elif (getattr(adapter, "last_register_result", None) or
+                  {}).get("registered"):
+                shipment.track17_registered = True
+        except Exception:
+            log.exception("carrier registration failed: %s", req.tracking_no)
     db.add(shipment)
     order.status = "shipped"
     await db.commit()
@@ -825,9 +854,11 @@ async def coupon_usages(coupon_id: str, auth: AuthContext = padm,
         Order.coupon_code == c.code,
         Order.status != "cancelled").order_by(
         Order.created_at.desc()).limit(200))).all()
+    user_map = {u.id: u for u in (await db.scalars(select(User).where(
+        User.id.in_({o.user_id for o in rows})))).all()} if rows else {}
     out = []
     for o in rows:
-        buyer = await db.get(User, o.user_id)
+        buyer = user_map.get(o.user_id)
         out.append({"order_no": o.order_no, "status": o.status,
                     "total_cents": o.total_cents,
                     "discount_cents": o.discount_cents,

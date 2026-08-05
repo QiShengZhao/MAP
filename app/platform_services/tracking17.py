@@ -40,6 +40,7 @@ class Track17Client:
     def __init__(self, api_key: str = "", base_url: str = ""):
         self.api_key = api_key or settings.TRACK17_API_KEY
         self.base_url = (base_url or settings.TRACK17_API_BASE).rstrip("/")
+        self.last_register_result: dict = {}
 
     @property
     def enabled(self) -> bool:
@@ -58,6 +59,7 @@ class Track17Client:
 
     async def register(self, tracking_no: str) -> str | None:
         """注册运单，返回 17track_num；已注册/无效运单返回 None。"""
+        self.last_register_result = {}
         if not self.enabled:
             return None
         try:
@@ -65,6 +67,7 @@ class Track17Client:
         except Track17Error as e:
             # -18019904=已注册（视为成功前置）；其余记录日志人工核对
             if e.code == -18019904:
+                self.last_register_result = {"registered": True}
                 return None
             log.warning("track17 register failed %s: %s", tracking_no, e)
             return None
@@ -72,7 +75,11 @@ class Track17Client:
             log.exception("track17 register transport error %s", tracking_no)
             return None
         accepted = (data.get("accepted") or [{}])
-        return (accepted[0] or {}).get("track17_num") if accepted else None
+        number = (accepted[0] or {}).get("track17_num") if accepted else None
+        if number:
+            self.last_register_result = {
+                "registered": True, "track17_num": number}
+        return number
 
     async def get_track_info(self, numbers: list[str]) -> dict:
         """批量查询轨迹。返回 {运单号: {"status": str, "events": [
@@ -118,7 +125,13 @@ class Track17Adapter:
         return self.client.enabled
 
     async def register(self, tracking_no: str) -> str | None:
-        return await self.client.register(tracking_no)
+        result = await self.client.register(tracking_no)
+        self.last_register_result = getattr(
+            self.client, "last_register_result", None) or {}
+        if result:
+            self.last_register_result = {
+                "registered": True, "track17_num": result}
+        return result
 
     async def get_track_info(self, numbers: list[str]) -> dict[str, TrackInfo]:
         result = await self.client.get_track_info(numbers)

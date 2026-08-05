@@ -91,6 +91,21 @@ async def test_track17_adapter_compatibility_without_database(monkeypatch):
     assert await disabled.get_track_info(["LN123"]) == {}
 
 
+async def test_track17_adapter_exposes_idempotent_registration(monkeypatch):
+    from app.platform_services.tracking17 import (
+        Track17Adapter, Track17Client, Track17Error)
+
+    client = Track17Client(api_key="test-key")
+
+    async def already_registered(path, body):
+        raise Track17Error(-18019904, "already registered")
+
+    monkeypatch.setattr(client, "_post", already_registered)
+    adapter = Track17Adapter(client)
+    assert await adapter.register("LN123") is None
+    assert adapter.last_register_result == {"registered": True}
+
+
 async def _register(client, email, tenant_name):
     cred = {"email": email, "password": "Str0ng!Passw0rd"}
     await client.post("/v1/auth/register",
@@ -397,13 +412,66 @@ class FakeTrack17:
     enabled = True
     BATCH_LIMIT = 40
     responses = {}
+    last_register_result = {"registered": True}
 
     async def register(self, tracking_no):
-        return "T17-1"
+        return None
 
     async def get_track_info(self, numbers):
         return {n: self.responses.get(n, {"status": "", "events": []})
                 for n in numbers}
+
+
+async def test_tracking_poll_prefers_registered_number_and_continues_after_batch_error(
+        client, db_session, monkeypatch):
+    from app.scheduling import scheduler
+    from app.platform_services.carriers import TrackInfo
+
+    zone, product = await _setup_shop(db_session)
+    pt = await db_session.scalar(select(Tenant).where(
+        Tenant.slug == PLATFORM_TENANT_SLUG))
+    buyer = User(email="batch@x.com", display_name="batch")
+    db_session.add(buyer)
+    await db_session.flush()
+    order = Order(tenant_id=pt.id, user_id=buyer.id, order_no="SHOP-BATCH",
+                  status="shipped", total_cents=100)
+    db_session.add(order)
+    await db_session.flush()
+    order2 = Order(tenant_id=pt.id, user_id=buyer.id, order_no="SHOP-BATCH-2",
+                   status="shipped", total_cents=100)
+    db_session.add(order2)
+    await db_session.flush()
+    first = Shipment(tenant_id=pt.id, order_id=order.id, carrier="17TRACK",
+                     tracking_no="LN1", track17_num="REG1",
+                     track17_registered=True, status="shipped")
+    second = Shipment(tenant_id=pt.id, order_id=order2.id,
+                      carrier="17TRACK", tracking_no="LN2", status="shipped")
+    db_session.add(first)
+    await db_session.commit()
+
+    class BatchAdapter:
+        enabled = True
+        BATCH_LIMIT = 1
+        queries = []
+        registrations = []
+
+        async def register(self, tracking_no):
+            self.registrations.append(tracking_no)
+            return "REG2"
+
+        async def get_track_info(self, numbers):
+            self.queries.append(numbers)
+            if numbers == ["REG1"]:
+                raise RuntimeError("one batch failed")
+            return {numbers[0]: TrackInfo(status="intransit", events=[])}
+
+    adapter = BatchAdapter()
+    monkeypatch.setattr(scheduler, "get_carrier_adapter",
+                        lambda carrier: adapter if carrier == "17TRACK" else None,
+                        raising=False)
+    assert await scheduler.poll_shop_tracking() == 1
+    assert adapter.queries == [["REG1"], ["REG2"]]
+    assert adapter.registrations == ["LN2"]
 
 
 async def test_tracking_poll_dedupe_and_delivered(client, db_session, monkeypatch):
@@ -419,13 +487,13 @@ async def test_tracking_poll_dedupe_and_delivered(client, db_session, monkeypatc
     db_session.add(order)
     await db_session.flush()
     shipment = Shipment(tenant_id=pt.id, order_id=order.id,
-                        carrier="DHL", tracking_no="LN123", status="shipped")
+                        carrier="17TRACK", tracking_no="LN123", status="shipped")
     db_session.add(shipment)
     await db_session.commit()
 
-    monkeypatch.setattr(scheduler, "Track17Client", FakeTrack17, raising=False)
-    monkeypatch.setattr("app.platform_services.tracking17.Track17Client",
-                        FakeTrack17)
+    monkeypatch.setattr(scheduler, "get_carrier_adapter",
+                        lambda carrier: FakeTrack17() if carrier == "17TRACK"
+                        else None)
     FakeTrack17.responses = {"LN123": {
         "status": "intransit",
         "events": [{"occurred_at": "2026-08-01T10:00:00Z",
@@ -1078,6 +1146,16 @@ async def test_refund_request_flow(client, db_session, monkeypatch):
 
 # ---------- 确认收货 ----------
 async def test_confirm_receipt(client, db_session, monkeypatch):
+    from app.api import routes_platform
+    from app.platform_services import tracking17
+
+    def unexpected_track17_client(*args, **kwargs):
+        raise AssertionError("unknown carrier must not call Track17Client")
+
+    monkeypatch.setattr(tracking17, "Track17Client",
+                        unexpected_track17_client)
+    monkeypatch.setattr(routes_platform, "get_carrier_adapter",
+                        lambda carrier: None)
     h = await _make_admin(client, db_session)
     zone, product = await _setup_shop(db_session, payment_provider="stripe")
     _patch_stripe(monkeypatch)

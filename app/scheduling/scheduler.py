@@ -11,6 +11,7 @@ from app.domain.models import (ApprovalRequest, ApprovalStatus, Order,
 from app.execution.run_statemachine import InvalidTransition, StaleTransition, transition
 from app.infra import db as db_mod
 from app.infra.redis_client import get_redis, redis_client
+from app.platform_services.carriers import get_carrier_adapter
 from app.platform_services.notifications import send_webhook
 from app.scheduling.queue import RunQueue
 
@@ -172,57 +173,88 @@ def _parse_iso(ts: str):
 
 
 async def poll_shop_tracking() -> int:
-    """轮询 17TRACK 拉取未妥投运单轨迹，增量入库；终态同步订单。返回更新运单数。"""
-    from app.platform_services.tracking17 import Track17Client
-    client = Track17Client()
-    if not client.enabled:
-        return 0
+    """按承运商轮询轨迹，增量入库；终态同步订单。返回更新运单数。"""
     updated = 0
+    changed = False
     async with db_mod.session_factory() as db:
         shipments = (await db.scalars(select(Shipment).where(
             Shipment.status.in_(["shipped", "in_transit"])))).all()
-        # 未注册的先补注册（发货时注册失败的重试）
+        adapters = {}
+        grouped: dict[object, list[Shipment]] = {}
         for s in shipments:
-            if not s.track17_registered and s.tracking_no:
-                num = await client.register(s.tracking_no)
-                if num:
-                    s.track17_num = num
-                    s.track17_registered = True
-        numbers = [s.tracking_no for s in shipments if s.tracking_no]
-        info: dict = {}
-        for i in range(0, len(numbers), client.BATCH_LIMIT):
-            info.update(await client.get_track_info(numbers[i:i + client.BATCH_LIMIT]))
-        for s in shipments:
-            data = info.get(s.tracking_no)
-            if not data:
+            adapter = adapters.setdefault(s.carrier,
+                                          get_carrier_adapter(s.carrier))
+            if adapter is None or not adapter.enabled:
                 continue
-            updated += 1
-            status = data.get("status", "")
-            if s.status == "shipped" and data.get("events"):
-                s.status = "in_transit"
-            if status == "delivered":
-                s.status = "delivered"
-                s.delivered_at = s.delivered_at or datetime.utcnow()
-                order = await db.get(Order, s.order_id)
-                if order and order.status == "shipped":
-                    order.status = "delivered"
-            elif status == "exception":
-                s.status = "exception"
-            # 增量去重：同 (occurred_at, description) 不重复入库（统一解析后比较）
-            seen = {(e.occurred_at, e.description) for e in (await db.scalars(
-                select(TrackingEvent).where(
-                    TrackingEvent.shipment_id == s.id))).all()}
-            for ev in data.get("events") or []:
-                occurred = _parse_iso(ev.get("occurred_at") or "")
-                key = (occurred, ev.get("description") or "")
-                if key in seen:
+            grouped.setdefault(adapter, []).append(s)
+
+        for adapter, carrier_shipments in grouped.items():
+            # 未注册的先补注册（发货时注册失败的重试）。
+            for s in carrier_shipments:
+                if s.track17_registered or not s.tracking_no:
                     continue
-                seen.add(key)
+                try:
+                    result = await adapter.register(s.tracking_no)
+                except Exception:
+                    log.exception("carrier registration failed: %s",
+                                  s.tracking_no)
+                    continue
+                if result:
+                    s.track17_num = result
+                    s.track17_registered = True
+                    changed = True
+                elif (getattr(adapter, "last_register_result", None) or
+                      {}).get("registered"):
+                    s.track17_registered = True
+                    changed = True
+
+            numbers = [s.track17_num or s.tracking_no
+                       for s in carrier_shipments if s.tracking_no]
+            info: dict = {}
+            limit = max(int(getattr(adapter, "BATCH_LIMIT", 40)), 1)
+            for i in range(0, len(numbers), limit):
+                batch = numbers[i:i + limit]
+                try:
+                    info.update(await adapter.get_track_info(batch))
+                except Exception:
+                    log.exception("carrier tracking batch failed: %s", batch)
+                    continue
+
+            for s in carrier_shipments:
+                query_number = s.track17_num or s.tracking_no
+                data = info.get(query_number)
+                if not data:
+                    continue
+                if hasattr(data, "status"):
+                    status, events = data.status, data.events
+                else:
+                    status, events = data.get("status", ""), data.get("events")
+                updated += 1
+                if s.status == "shipped" and events:
+                    s.status = "in_transit"
+                if status == "delivered":
+                    s.status = "delivered"
+                    s.delivered_at = s.delivered_at or datetime.utcnow()
+                    order = await db.get(Order, s.order_id)
+                    if order and order.status == "shipped":
+                        order.status = "delivered"
+                elif status == "exception":
+                    s.status = "exception"
+                # 增量去重：同 (occurred_at, description) 不重复入库（统一解析后比较）
+                seen = {(e.occurred_at, e.description) for e in (await db.scalars(
+                    select(TrackingEvent).where(
+                        TrackingEvent.shipment_id == s.id))).all()}
+                for ev in events or []:
+                    occurred = _parse_iso(ev.get("occurred_at") or "")
+                    key = (occurred, ev.get("description") or "")
+                    if key in seen:
+                        continue
+                    seen.add(key)
                 db.add(TrackingEvent(tenant_id=s.tenant_id, shipment_id=s.id,
                                      occurred_at=occurred,
                                      location=ev.get("location") or "",
                                      description=ev.get("description") or ""))
-        if updated:
+        if updated or changed:
             await db.commit()
             log.info("track17 poll updated %d shipments", updated)
     return updated
