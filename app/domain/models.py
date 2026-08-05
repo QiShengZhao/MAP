@@ -398,12 +398,16 @@ class Order(Base):
     total_cents: Mapped[int] = mapped_column(Integer, default=0)
     address: Mapped[dict] = mapped_column(JSON, default=dict)        # 收货地址快照
     waffo_session_id: Mapped[str] = mapped_column(String(64), default="")
-    waffo_order_id: Mapped[str] = mapped_column(String(64), default="")
+    # 支付单号（Stripe 存 pi_*）：webhook 退款/争议按此反查，需索引
+    waffo_order_id: Mapped[str] = mapped_column(String(64), default="",
+                                                index=True)
     stripe_session_id: Mapped[str] = mapped_column(String(128), default="")
     discount_cents: Mapped[int] = mapped_column(Integer, default=0)
     coupon_code: Mapped[str] = mapped_column(String(64), default="")
     paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    # 列表页排序 / 仪表盘趋势窗口过滤走此索引
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
 
 class OrderItem(Base):
