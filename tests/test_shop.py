@@ -746,6 +746,37 @@ async def test_tracking_status_is_normalized_and_never_rolls_back_delivery(
     assert shipment.status == "returned"
 
 
+async def test_stale_tracking_response_preserves_terminal_rows(db_session):
+    from app.scheduling.scheduler import _apply_tracking_status
+
+    order = Order(tenant_id="tenant", user_id="buyer",
+                  order_no="SHOP-STALE", status="delivered", total_cents=100)
+    db_session.add(order)
+    await db_session.flush()
+    shipment = Shipment(tenant_id="tenant", order_id=order.id,
+                        carrier="17TRACK", tracking_no="STALE-1",
+                        status="delivered")
+    db_session.add(shipment)
+    await db_session.flush()
+
+    # 模拟旧轮询响应在新妥投结果之后写回。
+    _apply_tracking_status(shipment, order, "out_for_delivery")
+    assert shipment.status == "delivered"
+    assert order.status == "delivered"
+
+    for terminal in ("exception", "returned"):
+        shipment.status = terminal
+        order.status = "delivered"
+        _apply_tracking_status(shipment, order, "delivered")
+        assert shipment.status == terminal
+        assert order.status == "delivered"
+
+
+def test_tracking_writeback_uses_row_locks():
+    source = Path("app/scheduling/scheduler.py").read_text(encoding="utf-8")
+    assert source.count(".with_for_update()") >= 2
+
+
 async def test_tracking_poll_skips_bad_event_without_blocking_batch(
         client, db_session, monkeypatch):
     from app.config import settings

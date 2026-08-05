@@ -339,8 +339,16 @@ async def poll_shop_tracking() -> int:
     updated = 0
     changed = False
     async with db_mod.session_factory() as db:
-        rows = {s.id: s for s in (await db.scalars(select(Shipment).where(
-            Shipment.id.in_([item[0].id for item in work])))).all()}
+        shipment_rows = (await db.scalars(
+            select(Shipment).where(
+                Shipment.id.in_([item[0].id for item in work]))
+            .with_for_update())).all()
+        rows = {s.id: s for s in shipment_rows}
+        order_rows = (await db.scalars(
+            select(Order).where(
+                Order.id.in_({s.order_id for s in shipment_rows}))
+            .with_for_update())).all()
+        orders = {o.id: o for o in order_rows}
         for snapshot, registration, number, data in work:
             shipment = rows.get(snapshot.id)
             if shipment is None:
@@ -360,7 +368,7 @@ async def poll_shop_tracking() -> int:
             else:
                 status = data.get("status", "") if isinstance(data, dict) else ""
                 events = data.get("events", []) if isinstance(data, dict) else []
-            order = await db.get(Order, shipment.order_id)
+            order = orders.get(shipment.order_id)
             _apply_tracking_status(shipment, order, status)
             if shipment.status == "shipped" and events:
                 shipment.status = "in_transit"
