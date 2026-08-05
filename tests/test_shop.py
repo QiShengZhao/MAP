@@ -674,6 +674,12 @@ async def test_tracking_status_is_normalized_and_never_rolls_back_delivery(
 
     _apply_tracking_status(shipment, order, "InTransit")
     assert shipment.status == "in_transit" and order.status == "shipped"
+    _apply_tracking_status(shipment, order, "out_for_delivery")
+    assert shipment.status == "out_for_delivery"
+    _apply_tracking_status(shipment, order, "in_transit")
+    assert shipment.status == "out_for_delivery"
+    _apply_tracking_status(shipment, order, "shipped")
+    assert shipment.status == "out_for_delivery"
     _apply_tracking_status(shipment, order, "delivery_failed")
     assert shipment.status == "exception" and order.status == "shipped"
     _apply_tracking_status(shipment, order, "Delivered")

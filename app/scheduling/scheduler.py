@@ -24,6 +24,12 @@ STUCK_RUN_MINUTES, APPROVAL_EXPIRE_HOURS = 30, 24
 SHOP_PAYMENT_TIMEOUT_MINUTES = 30  # 商城订单未支付超时
 _TRACKING_TERMINAL_STATUSES = {"delivered", "exception", "returned"}
 _TRACKING_PROGRESS_STATUSES = {"shipped", "in_transit", "out_for_delivery"}
+_TRACKING_STATUS_PRIORITY = {
+    "shipped": 1,
+    "in_transit": 2,
+    "out_for_delivery": 3,
+    "delivered": 4,
+}
 
 
 async def recover_stuck_runs():
@@ -210,6 +216,11 @@ def _apply_tracking_status(shipment: Shipment, order: Order | None,
     if current in (_TRACKING_TERMINAL_STATUSES - {"delivered"}) and status in (
             _TRACKING_PROGRESS_STATUSES | {"exception", "returned"}):
         return current
+    if (current in _TRACKING_STATUS_PRIORITY
+            and status in _TRACKING_STATUS_PRIORITY
+            and _TRACKING_STATUS_PRIORITY[status]
+            <= _TRACKING_STATUS_PRIORITY[current]):
+        return current
     if status == "delivered":
         shipment.status = "delivered"
         shipment.delivered_at = shipment.delivered_at or datetime.utcnow()
@@ -219,8 +230,8 @@ def _apply_tracking_status(shipment: Shipment, order: Order | None,
         shipment.status = "returned"
     elif status == "exception":
         shipment.status = "exception"
-    elif status in {"in_transit", "out_for_delivery"}:
-        shipment.status = "in_transit"
+    elif status in _TRACKING_PROGRESS_STATUSES:
+        shipment.status = status
     return status
 
 
