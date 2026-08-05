@@ -16,7 +16,7 @@ from app.config import settings
 from app.domain.models import (BillingAccount, Order, OrderItem, Product,
                                RefundRequest, RiskIncident, Run, RunStatus,
                                Shipment, ShippingZone, ShopCoupon, ShopImage,
-                               Tenant, TenantMember, TrackingEvent,
+                               TaxRule, Tenant, TenantMember, TrackingEvent,
                                UsageRecord, User)
 from app.infra.db import get_db
 from app.infra.redis_client import get_redis
@@ -494,6 +494,98 @@ async def delete_zone(zone_id: str, auth: AuthContext = padm, db=Depends(get_db)
     return {"ok": True}
 
 
+# ---------- 税规（增值税 / 关税 / 贸易术语） ----------
+class TaxRuleIn(BaseModel):
+    country: str = Field("", max_length=2)   # 空串 = 兜底规则
+    name: str = Field("", max_length=128)
+    kind: str = "vat"                        # vat | gst | sales_tax
+    rate_bps: int = Field(0, ge=0, le=10_000)
+    duty_rate_bps: int = Field(0, ge=0, le=10_000)
+    de_minimis_cents: int = Field(0, ge=0)
+    de_minimis_waives_tax: bool = False
+    incoterm: str = "DDP"                    # DDP 代收 | DDU 买家收货时付
+    price_includes_tax: bool = False
+    shipping_taxable: bool = True
+    tax_id: str = Field("", max_length=64)
+    active: bool = True
+
+
+def _tax_rule_public(r: TaxRule) -> dict:
+    return {"id": r.id, "country": r.country, "name": r.name, "kind": r.kind,
+            "rate_bps": r.rate_bps, "duty_rate_bps": r.duty_rate_bps,
+            "de_minimis_cents": r.de_minimis_cents,
+            "de_minimis_waives_tax": r.de_minimis_waives_tax,
+            "incoterm": r.incoterm,
+            "price_includes_tax": r.price_includes_tax,
+            "shipping_taxable": r.shipping_taxable,
+            "tax_id": r.tax_id, "active": r.active}
+
+
+def _normalize_tax_rule(req: TaxRuleIn) -> dict:
+    from app.platform_services.shop_tax import INCOTERMS
+    data = req.model_dump()
+    data["country"] = (data["country"] or "").strip().upper()
+    if data["incoterm"] not in INCOTERMS:
+        raise HTTPException(400, f"incoterm must be one of {list(INCOTERMS)}")
+    if data["kind"] not in ("vat", "gst", "sales_tax"):
+        raise HTTPException(400, "kind must be vat / gst / sales_tax")
+    return data
+
+
+@router.get("/tax-rules")
+async def list_tax_rules(auth: AuthContext = padm, db=Depends(get_db)):
+    from app.api.routes_shop import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    rows = (await db.scalars(select(TaxRule).where(
+        TaxRule.tenant_id == ptid).order_by(TaxRule.country))).all()
+    return {"tax_rules": [_tax_rule_public(r) for r in rows]}
+
+
+@router.post("/tax-rules")
+async def create_tax_rule(req: TaxRuleIn, auth: AuthContext = padm,
+                          db=Depends(get_db)):
+    from app.api.routes_shop import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    data = _normalize_tax_rule(req)
+    dup = await db.scalar(select(TaxRule).where(
+        TaxRule.tenant_id == ptid, TaxRule.country == data["country"]))
+    if dup:
+        raise HTTPException(409, "tax rule for this country already exists")
+    r = TaxRule(tenant_id=ptid, **data)
+    db.add(r)
+    await db.commit()
+    return _tax_rule_public(r)
+
+
+@router.put("/tax-rules/{rule_id}")
+async def update_tax_rule(rule_id: str, req: TaxRuleIn,
+                          auth: AuthContext = padm, db=Depends(get_db)):
+    r = await db.get(TaxRule, rule_id)
+    if not r:
+        raise HTTPException(404, "tax rule not found")
+    data = _normalize_tax_rule(req)
+    dup = await db.scalar(select(TaxRule).where(
+        TaxRule.tenant_id == r.tenant_id, TaxRule.country == data["country"],
+        TaxRule.id != rule_id))
+    if dup:
+        raise HTTPException(409, "tax rule for this country already exists")
+    for k, v in data.items():
+        setattr(r, k, v)
+    await db.commit()
+    return _tax_rule_public(r)
+
+
+@router.delete("/tax-rules/{rule_id}")
+async def delete_tax_rule(rule_id: str, auth: AuthContext = padm,
+                          db=Depends(get_db)):
+    r = await db.get(TaxRule, rule_id)
+    if not r:
+        raise HTTPException(404, "tax rule not found")
+    await db.delete(r)
+    await db.commit()
+    return {"ok": True}
+
+
 async def _batch_order_context(db, orders: list):
     """订单列表页/导出共用：一次性批量加载订单行、买家、运单，消除 N+1。
 
@@ -571,7 +663,8 @@ async def export_orders_csv(auth: AuthContext = padm, db=Depends(get_db)):
     items_map, user_map, _ = await _batch_order_context(db, rows)
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["订单号", "状态", "币种", "小计(元)", "运费(元)", "总额(元)",
+    w.writerow(["订单号", "状态", "币种", "小计(元)", "运费(元)",
+                "税费(元)", "关税(元)", "贸易术语", "总额(元)",
                 "下单时间", "支付时间", "商品清单", "买家邮箱",
                 "收件人", "电话", "国家", "详细地址"])
     for o in rows:
@@ -582,6 +675,9 @@ async def export_orders_csv(auth: AuthContext = padm, db=Depends(get_db)):
             o.order_no, o.status, o.currency,
             f"{o.subtotal_cents / 100:.2f}",
             f"{o.shipping_fee_cents / 100:.2f}",
+            f"{(getattr(o, 'tax_cents', 0) or 0) / 100:.2f}",
+            f"{(getattr(o, 'duty_cents', 0) or 0) / 100:.2f}",
+            getattr(o, "incoterm", "DDP") or "DDP",
             f"{o.total_cents / 100:.2f}",
             o.created_at.isoformat() if o.created_at else "",
             o.paid_at.isoformat() if o.paid_at else "",

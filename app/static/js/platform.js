@@ -407,6 +407,7 @@ const Platform = (() => {
       el('h3', {}, '🛍️ 商品管理'),
       el('span', {class: 'spacer'}),
       el('button', {class: 'mini ghost', onclick: zonesDlg}, '运费分区'),
+      el('button', {class: 'mini ghost', onclick: taxRulesDlg}, '税费与关税'),
       el('button', {class: 'mini', onclick: () => productDlg(null)}, '+ 新增商品'),
       el('button', {class: 'mini ghost', onclick: renderProducts}, '↻ 刷新')));
     const holder = el('div', {});
@@ -596,6 +597,114 @@ const Platform = (() => {
             {method: z ? 'PUT' : 'POST', body: JSON.stringify(body)});
           toast('分区已保存', 'success');
           zonesDlg();
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '保存'),
+    ]);
+  }
+
+  /* ---------- 跨境商城：税费与关税 ---------- */
+  const pct = bps => `${(bps / 100).toFixed(2)}%`;
+
+  async function taxRulesDlg() {
+    let rules = [];
+    try { rules = (await api('/platform/tax-rules')).tax_rules || []; }
+    catch (e) { toast(e.message, 'error'); return; }
+    const list = el('div', {});
+    if (!rules.length) {
+      list.appendChild(el('p', {class: 'dim'},
+        '暂无税规。未配置的目的国不计税，跨境合规请至少配置一条兜底规则。'));
+    }
+    for (const r of rules) {
+      list.appendChild(el('div', {style: 'display:flex;gap:8px;align-items:center;' +
+        'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)'},
+        el('b', {}, r.country || '兜底'),
+        el('span', {class: 'badge ' + (r.incoterm === 'DDP' ? 'paid' : 'pending_payment')},
+          r.incoterm),
+        el('span', {class: 'dim', style: 'flex:1'},
+          `${r.name || r.kind} · 税率 ${pct(r.rate_bps)}` +
+          (r.duty_rate_bps ? ` · 关税 ${pct(r.duty_rate_bps)}` : '') +
+          (r.de_minimis_cents ? ` · 起征 ${money(r.de_minimis_cents)}` : '') +
+          (r.price_includes_tax ? ' · 标价含税' : '')),
+        r.active ? null : el('span', {class: 'badge failed'}, '已停用'),
+        el('button', {class: 'mini ghost', onclick: () => taxRuleForm(r)}, '编辑'),
+        el('button', {class: 'mini danger', onclick: async () => {
+          if (!await confirmDlg(`删除「${r.country || '兜底'}」税规？`)) return;
+          try {
+            await api(`/platform/tax-rules/${r.id}`, {method: 'DELETE'});
+            toast('税规已删除', 'success');
+            taxRulesDlg();
+          } catch (e) { toast(e.message, 'error'); }
+        }}, '删除')));
+    }
+    openModal('税费与关税', el('div', {}, list,
+      el('p', {class: 'dim', style: 'margin-top:10px;font-size:12px'},
+        'DDP = 结算时代收税费并申报，买家收货无需再付；' +
+        'DDU = 不代收，承运商派送时向买家收取（仅作预估展示）。'),
+      el('div', {class: 'toolbar', style: 'margin-top:8px'},
+        el('button', {class: 'mini', onclick: () => taxRuleForm(null)},
+          '+ 新增税规'))), [
+      el('button', {class: 'ghost', onclick: closeModal}, '关闭'),
+    ]);
+  }
+
+  function taxRuleForm(r) {
+    const v = r || {};
+    const country = el('input', {type: 'text', maxlength: 2,
+      value: v.country || '', placeholder: '留空 = 兜底规则'});
+    const name = el('input', {type: 'text', value: v.name || ''});
+    const kind = el('select', {}, ...['vat', 'gst', 'sales_tax'].map(k =>
+      el('option', {value: k, selected: (v.kind || 'vat') === k}, k)));
+    const rate = el('input', {type: 'number', step: '0.01',
+      value: String((v.rate_bps ?? 0) / 100)});
+    const duty = el('input', {type: 'number', step: '0.01',
+      value: String((v.duty_rate_bps ?? 0) / 100)});
+    const deMin = el('input', {type: 'number', step: '0.01',
+      value: String((v.de_minimis_cents ?? 0) / 100)});
+    const waives = el('input', {type: 'checkbox',
+      checked: !!v.de_minimis_waives_tax});
+    const incoterm = el('select', {}, ...['DDP', 'DDU'].map(k =>
+      el('option', {value: k, selected: (v.incoterm || 'DDP') === k}, k)));
+    const inclusive = el('input', {type: 'checkbox',
+      checked: !!v.price_includes_tax});
+    const shipTax = el('input', {type: 'checkbox',
+      checked: v.shipping_taxable !== false});
+    const taxId = el('input', {type: 'text', value: v.tax_id || ''});
+    const active = el('input', {type: 'checkbox', checked: v.active !== false});
+
+    openModal(r ? `编辑税规 — ${r.country || '兜底'}` : '新增税规',
+      el('div', {class: 'form'},
+        field('目的国代码', country, 'ISO 二字码；留空作为未单独配置国家的兜底'),
+        field('规则名称', name),
+        field('税种', kind),
+        field('税率（%）', rate),
+        field('关税率（%）', duty, '按商品申报价值计，不含运费'),
+        field('起征点（元）', deMin, '商品价值不超过该金额时免征关税'),
+        field('起征点同时免税', waives, '美国式：低于起征额连进口税一并免；欧盟不免'),
+        field('贸易术语', incoterm, 'DDP 代收并申报；DDU 由买家收货时付给承运商'),
+        field('标价已含税', inclusive, '欧盟 B2C 法定含税标价；勾选后税额从价内倒推'),
+        field('运费计税', shipTax),
+        field('税务登记号', taxId, 'IOSS / VAT 号，用于申报与发票'),
+        field('启用', active)), [
+      el('button', {class: 'ghost', onclick: taxRulesDlg}, '返回'),
+      el('button', {onclick: async () => {
+        const body = {
+          country: country.value.trim().toUpperCase(),
+          name: name.value.trim(), kind: kind.value,
+          rate_bps: Math.round(parseFloat(rate.value || '0') * 100),
+          duty_rate_bps: Math.round(parseFloat(duty.value || '0') * 100),
+          de_minimis_cents: Math.round(parseFloat(deMin.value || '0') * 100),
+          de_minimis_waives_tax: waives.checked,
+          incoterm: incoterm.value,
+          price_includes_tax: inclusive.checked,
+          shipping_taxable: shipTax.checked,
+          tax_id: taxId.value.trim(),
+          active: active.checked,
+        };
+        try {
+          await api(r ? `/platform/tax-rules/${r.id}` : '/platform/tax-rules',
+            {method: r ? 'PUT' : 'POST', body: JSON.stringify(body)});
+          toast('税规已保存', 'success');
+          taxRulesDlg();
         } catch (e) { toast(e.message, 'error'); }
       }}, '保存'),
     ]);

@@ -291,15 +291,37 @@ const Shop = (() => {
       t('coupon.hint'));
   }
 
-  /** 运费试算结果文案（单品与购物车共用）。 */
+  /** 运费试算结果文案（单品与购物车共用），含税费与关税明细。 */
   function quoteText(q, discount) {
-    return t('checkout.quote', {
-      fee: money(q.shipping_fee_cents, q.currency), zone: q.zone,
-      subtotal: money(q.subtotal_cents, q.currency),
-      total: money(q.total_cents, q.currency),
-    }) + (discount
-      ? t('checkout.quoteDiscount', {amount: money(discount, q.currency)})
-      : '');
+    const cur = q.currency;
+    let s = t('checkout.quote', {
+      fee: money(q.shipping_fee_cents, cur), zone: q.zone,
+      subtotal: money(q.subtotal_cents, cur),
+      total: money(q.total_cents, cur),
+    });
+    if (discount) {
+      s += t('checkout.quoteDiscount', {amount: money(discount, cur)});
+    }
+    const tx = q.tax || {};
+    if (tx.tax_cents && tx.collected) {
+      // 含税报价下税额已在商品价里，措辞需区分，避免被当成额外加收
+      s += t(tx.tax_included_in_price ? 'checkout.taxIncluded' : 'checkout.tax',
+        {amount: money(tx.tax_cents, cur)});
+    }
+    if (tx.duty_cents && tx.collected) {
+      s += t('checkout.duty', {amount: money(tx.duty_cents, cur)});
+    }
+    return s;
+  }
+
+  /** DDU 订单需明确告知买家收货时还要付关税，否则会有拒收纠纷。 */
+  function dutyNotice(q) {
+    const tx = q.tax || {};
+    if (!tx.rate_bps && !tx.duty_rate_bps) return '';
+    return tx.collected
+      ? t('checkout.dutyPrepaid')
+      : t('checkout.dutyOnDelivery',
+          {amount: money(tx.due_on_delivery_cents || 0, q.currency)});
   }
 
   /* ---------- 结算弹窗：数量 + 地址 + 运费试算 ---------- */
@@ -311,6 +333,9 @@ const Shop = (() => {
                      currency: p.currency};
     const saveAddrCb = el('input', {type: 'checkbox'});
     const quoteBox = el('p', {class: 'dim'}, t('checkout.quoteHint'));
+    // 关税提示单独一行：DDU 下必须让买家知道收货还要付钱
+    const dutyBox = el('p', {class: 'dim',
+      style: 'font-size:12px;opacity:.85'}, '');
 
     async function quote() {
       const cc = (inp.country.value || '').trim();
@@ -320,6 +345,7 @@ const Shop = (() => {
       try {
         const q = await api(`/shop/quote?product_id=${p.id}&country=${encodeURIComponent(cc)}&qty=${n}`);
         quoteBox.textContent = quoteText(q, cpState.discount);
+        dutyBox.textContent = dutyNotice(q);
       } catch (e) {
         quoteBox.textContent = t('checkout.unavailable', {error: e.message});
       }
@@ -332,7 +358,7 @@ const Shop = (() => {
       ...addrForm(inp, quote),
       couponField(cpState),
       field(t('addr.saveToBook'), saveAddrCb),
-      quoteBox), [
+      quoteBox, dutyBox), [
       el('button', {class: 'ghost', onclick: closeModal}, t('common.cancel')),
       el('button', {onclick: async () => {
         const address = addrValue(inp);
@@ -417,6 +443,9 @@ const Shop = (() => {
       discount: 0, currency: cart[0].currency};
     const saveAddrCb = el('input', {type: 'checkbox'});
     const quoteBox = el('p', {class: 'dim'}, t('checkout.quoteHint'));
+    // 关税提示单独一行：DDU 下必须让买家知道收货还要付钱
+    const dutyBox = el('p', {class: 'dim',
+      style: 'font-size:12px;opacity:.85'}, '');
     const itemsParam = () =>
       cart.map(i => `${i.product_id}:${i.qty}`).join(',');
 
@@ -427,6 +456,7 @@ const Shop = (() => {
         const q = await api(`/shop/quote?country=${encodeURIComponent(cc)}` +
           `&items=${encodeURIComponent(itemsParam())}`);
         quoteBox.textContent = quoteText(q, cpState.discount);
+        dutyBox.textContent = dutyNotice(q);
       } catch (e) {
         quoteBox.textContent = t('checkout.unavailableCart', {error: e.message});
       }
@@ -439,7 +469,7 @@ const Shop = (() => {
       ...addrForm(inp, quote),
       couponField(cpState),
       field(t('addr.saveToBook'), saveAddrCb),
-      quoteBox), [
+      quoteBox, dutyBox), [
       el('button', {class: 'ghost', onclick: closeModal}, t('common.cancel')),
       el('button', {onclick: async () => {
         const address = addrValue(inp);
@@ -658,11 +688,16 @@ const Shop = (() => {
     try { o = await api(`/shop/orders/${id}`); }
     catch (e) { toast(e.message, 'error'); return; }
     const addr = o.address || {};
+    const collected = o.tax_collected_cents || 0;
     const amountLine = `${money(o.subtotal_cents, o.currency)} + ` +
       `${t('detail.shippingFee')} ${money(o.shipping_fee_cents, o.currency)}` +
       (o.discount_cents
         ? ` − ${t('detail.discount')} ${money(o.discount_cents, o.currency)}` +
           ` (${o.coupon_code || ''})`
+        : '') +
+      // 只列已代收的税费；DDU 与含税报价不在应付里，另行提示
+      (collected
+        ? ` + ${t('detail.tax')} ${money(collected, o.currency)}`
         : '') + ' = ';
     const body = el('div', {},
       el('p', {}, el('b', {}, t('detail.status') + ' '), badge(o.status),
@@ -678,6 +713,15 @@ const Shop = (() => {
       el('ul', {}, ...(o.items || []).map(i =>
         el('li', {}, `${i.product_name} ×${i.qty} — ` +
           money(i.unit_price_cents * i.qty, o.currency)))));
+    // 关税归属提示：DDU 订单收货时还要付钱，必须写清楚
+    const dueOnDelivery = (o.incoterm === 'DDU')
+      ? (o.tax_cents || 0) + (o.duty_cents || 0) : 0;
+    if (dueOnDelivery) {
+      body.appendChild(el('p', {class: 'dim'},
+        t('detail.dutyNote', {amount: money(dueOnDelivery, o.currency)})));
+    } else if (collected) {
+      body.appendChild(el('p', {class: 'dim'}, t('detail.taxNote')));
+    }
     if (o.shipment) {
       const s = o.shipment;
       body.appendChild(el('h4', {style: 'margin:12px 0 6px'},

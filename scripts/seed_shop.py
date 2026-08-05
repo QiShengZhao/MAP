@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import select                                    # noqa: E402
 
 from app.domain.models import (PLATFORM_TENANT_SLUG, Product,    # noqa: E402
-                               ShippingZone, Tenant)
+                               ShippingZone, TaxRule, Tenant)
 from app.infra.db import session_factory                         # noqa: E402
 
 # 覆盖北美 / 欧洲 / 亚太三大市场；费率单位为分
@@ -34,6 +34,33 @@ ZONES = [
                    "AU", "NZ", "HK", "TW", "AE", "SA"],
      "base_fee_cents": 699, "addl_item_fee_cents": 199,
      "per_kg_fee_cents": 400, "free_weight_g": 500},
+]
+
+# 税规：税率与起征点会随各国政策变动，上线前务必核对当期口径。
+# 这里给的是一份保守的起步配置，欧盟按 IOSS（≤150 欧元代收增值税）设计。
+TAX_RULES = [
+    # 兜底：未单独配置的国家不代收，改由承运商向买家收取
+    {"country": "", "name": "Default (duties on delivery)", "kind": "vat",
+     "rate_bps": 0, "duty_rate_bps": 0, "incoterm": "DDU",
+     "price_includes_tax": False},
+    # 美国：Section 321 低值豁免，800 美元以下免税免关税
+    {"country": "US", "name": "US import (Section 321)", "kind": "sales_tax",
+     "rate_bps": 0, "duty_rate_bps": 0, "de_minimis_cents": 80_000,
+     "de_minimis_waives_tax": True, "incoterm": "DDP",
+     "price_includes_tax": False},
+    # 欧盟主要市场：B2C 法定含税标价，IOSS 下代收增值税
+    {"country": "DE", "name": "Germany VAT", "kind": "vat", "rate_bps": 1900,
+     "incoterm": "DDP", "price_includes_tax": True, "shipping_taxable": True},
+    {"country": "FR", "name": "France TVA", "kind": "vat", "rate_bps": 2000,
+     "incoterm": "DDP", "price_includes_tax": True, "shipping_taxable": True},
+    {"country": "NL", "name": "Netherlands BTW", "kind": "vat",
+     "rate_bps": 2100, "incoterm": "DDP", "price_includes_tax": True,
+     "shipping_taxable": True},
+    {"country": "GB", "name": "UK VAT", "kind": "vat", "rate_bps": 2000,
+     "incoterm": "DDP", "price_includes_tax": True, "shipping_taxable": True},
+    # 澳大利亚 GST：低值进口商品由卖家代收
+    {"country": "AU", "name": "Australia GST", "kind": "gst", "rate_bps": 1000,
+     "incoterm": "DDP", "price_includes_tax": True, "shipping_taxable": True},
 ]
 
 PRODUCTS = [
@@ -80,6 +107,18 @@ async def seed() -> None:
                 await db.flush()
                 print(f"created zone: {spec['name']} -> {z.id}")
             zone_by_name[spec["name"]] = z
+
+        for spec in TAX_RULES:
+            r = await db.scalar(select(TaxRule).where(
+                TaxRule.tenant_id == tenant.id,
+                TaxRule.country == spec["country"]))
+            if r:
+                for k, v in spec.items():
+                    setattr(r, k, v)
+                print(f"updated tax rule: {spec['country'] or '<default>'}")
+            else:
+                db.add(TaxRule(tenant_id=tenant.id, **spec))
+                print(f"created tax rule: {spec['country'] or '<default>'}")
 
         for spec in PRODUCTS:
             zone_name = spec.pop("zone", None)

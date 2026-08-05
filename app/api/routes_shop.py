@@ -17,8 +17,8 @@ from app.api.deps import AuthContext, get_auth
 from app.config import settings
 from app.domain.models import (BuyerAddress, Order, OrderItem, Product,
                                RefundRequest, ShippingZone, Shipment,
-                               ShopCoupon, ShopImage, Tenant, TrackingEvent,
-                               User, PLATFORM_TENANT_SLUG)
+                               ShopCoupon, ShopImage, TaxRule, Tenant,
+                               TrackingEvent, User, PLATFORM_TENANT_SLUG)
 from app.infra.db import get_db
 
 log = logging.getLogger("api.shop")
@@ -112,6 +112,28 @@ async def _resolve_zone_for_products(db, products: list, country: str
         elif zone is None:
             zone = z
     return zone
+
+
+async def _resolve_tax_rule(db, tenant_id: str, country: str):
+    """按目的国取税规；没有专属规则时回落到兜底规则（country=""）。"""
+    cc = (country or "").strip().upper()
+    rows = (await db.scalars(select(TaxRule).where(
+        TaxRule.tenant_id == tenant_id, TaxRule.active.is_(True),
+        TaxRule.country.in_([cc, ""])))).all()
+    exact = next((r for r in rows if (r.country or "").upper() == cc), None)
+    return exact or next((r for r in rows if not r.country), None)
+
+
+def _order_collected_tax(order) -> int:
+    """订单实际代收的税费（超出"商品+运费−折扣"的部分）。
+
+    直接用 tax_cents + duty_cents 会出错：含税报价下税额已在商品价里、
+    DDU 下税费根本不代收，两种情况都不该再向买家收一次。
+    从订单总额反推可同时覆盖这三种模式。
+    """
+    base = (order.subtotal_cents + order.shipping_fee_cents
+            - order.discount_cents)
+    return max(0, order.total_cents - base)
 
 
 async def _load_products(db, ids: list[str]) -> dict[str, Product]:
@@ -265,10 +287,14 @@ async def shipping_quote(country: str = Query(...),
     weight_g = _total_weight([(p, merged[p.id]) for p in products])
     fee = _quote_fee(zone, total_qty, weight_g)
     subtotal = sum(p.price_cents * merged[p.id] for p in products)
+    from app.platform_services.shop_tax import compute_tax
+    rule = await _resolve_tax_rule(db, products[0].tenant_id, country)
+    tax = compute_tax(rule, subtotal, fee)
     return {"currency": products[0].currency,
             "shipping_fee_cents": fee, "subtotal_cents": subtotal,
-            "total_cents": subtotal + fee, "zone": zone.name,
-            "total_weight_g": weight_g}
+            "total_cents": subtotal + fee + tax.payable_cents,
+            "zone": zone.name, "total_weight_g": weight_g,
+            "tax": tax.as_dict()}
 
 
 @router.get("/zones")
@@ -382,7 +408,11 @@ async def create_order(req: CreateOrderIn,
             raise HTTPException(
                 400, "coupon discount exceeds order subtotal")
         coupon_code_used = coupon.code
-    total = subtotal + fee - discount
+    # 税费：按目的国税规计算并快照进订单（DDP 计入应付，DDU 仅记录预估）
+    from app.platform_services.shop_tax import compute_tax
+    tax = compute_tax(await _resolve_tax_rule(db, ptid, req.address.country),
+                      subtotal, fee, discount)
+    total = subtotal + fee - discount + tax.payable_cents
     if total < 50:
         raise HTTPException(
             400, "order total too small after discount, adjust items/coupon")
@@ -393,6 +423,8 @@ async def create_order(req: CreateOrderIn,
                   subtotal_cents=subtotal, shipping_fee_cents=fee,
                   total_cents=total, discount_cents=discount,
                   coupon_code=coupon_code_used,
+                  tax_cents=tax.tax_cents, duty_cents=tax.duty_cents,
+                  tax_rate_bps=tax.rate_bps, incoterm=tax.incoterm,
                   address=req.address.model_dump())
     db.add(order)
     await db.flush()
@@ -416,6 +448,7 @@ async def create_order(req: CreateOrderIn,
                 order_no, currency,
                 items=stripe_items,
                 shipping_fee_cents=fee,
+                tax_cents=tax.payable_cents,
                 allowed_countries=[c.upper() for c in (zone.countries or [])],
                 customer_email=user.email if user else None,
                 success_url=success_url,
@@ -548,6 +581,8 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
             order.order_no, order.currency,
             items=stripe_items,
             shipping_fee_cents=order.shipping_fee_cents,
+            # 沿用下单时的税费快照，重建会话不能少收
+            tax_cents=_order_collected_tax(order),
             allowed_countries=[c.upper() for c in (zone.countries or [])],
             customer_email=user.email if user else None,
             success_url=_orders_page_url(),
@@ -584,6 +619,10 @@ def _order_public(o: Order) -> dict:
             "coupon_code": o.coupon_code,
             "total_cents": o.total_cents, "address": o.address,
             "refunded_cents": getattr(o, "refunded_cents", 0) or 0,
+            "tax_cents": getattr(o, "tax_cents", 0) or 0,
+            "duty_cents": getattr(o, "duty_cents", 0) or 0,
+            "incoterm": getattr(o, "incoterm", "DDP") or "DDP",
+            "tax_collected_cents": _order_collected_tax(o),
             "paid_at": o.paid_at.isoformat() if o.paid_at else None,
             "created_at": o.created_at.isoformat()}
 

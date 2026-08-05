@@ -409,6 +409,11 @@ class Order(Base):
     coupon_code: Mapped[str] = mapped_column(String(64), default="")
     # 已退金额（分）：支持多次部分退款累计，等于 total_cents 即全额退完
     refunded_cents: Mapped[int] = mapped_column(Integer, default=0)
+    # 税费快照：DDP 时已计入 total_cents；DDU 时仅记录预估，买家收货另付
+    tax_cents: Mapped[int] = mapped_column(Integer, default=0)
+    duty_cents: Mapped[int] = mapped_column(Integer, default=0)
+    tax_rate_bps: Mapped[int] = mapped_column(Integer, default=0)
+    incoterm: Mapped[str] = mapped_column(String(8), default="DDP")
     paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # 列表页排序 / 仪表盘趋势窗口过滤走此索引
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
@@ -504,6 +509,33 @@ class RefundRequest(Base):
     refund_id: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class TaxRule(Base):
+    """目的国税规：增值税/GST 税率、关税率、起征点与贸易术语。
+
+    country 为空串表示兜底规则（未单独配置的国家走它）。"""
+    __tablename__ = "tax_rules"
+    __table_args__ = (UniqueConstraint("tenant_id", "country"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    country: Mapped[str] = mapped_column(String(2), default="")  # ISO，""=兜底
+    name: Mapped[str] = mapped_column(String(128), default="")
+    kind: Mapped[str] = mapped_column(String(16), default="vat")  # vat|gst|sales_tax
+    rate_bps: Mapped[int] = mapped_column(Integer, default=0)      # 2000 = 20%
+    duty_rate_bps: Mapped[int] = mapped_column(Integer, default=0)
+    de_minimis_cents: Mapped[int] = mapped_column(Integer, default=0)
+    # 低于起征点时是否连进口增值税一并免征（美国是，欧盟 2021 起不是）
+    de_minimis_waives_tax: Mapped[bool] = mapped_column(default=False)
+    incoterm: Mapped[str] = mapped_column(String(8), default="DDP")  # DDP|DDU
+    # 标价是否已含税（欧盟 B2C 法定含税展示；美国习惯不含税）
+    price_includes_tax: Mapped[bool] = mapped_column(default=False)
+    shipping_taxable: Mapped[bool] = mapped_column(default=True)
+    tax_id: Mapped[str] = mapped_column(String(64), default="")  # IOSS/VAT 号
+    active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
 
 
 class ProcessedWebhookEvent(Base):

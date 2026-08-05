@@ -38,10 +38,12 @@ class StripeShopClient:
             allowed_countries: list[str] | None = None,
             customer_email: str | None = None,
             success_url: str = "", cancel_url: str = "",
-            metadata: dict | None = None) -> dict:
+            metadata: dict | None = None,
+            tax_cents: int = 0, tax_name: str = "Tax & duties") -> dict:
         """创建一次性付款 Checkout Session。
 
         items: [{"name": 商品名, "unit_amount": 分, "quantity": n}]
+        tax_cents: DDP 代收的税费与关税合计，作为独立行项目收取（0 则不加）。
         """
         data: dict = {
             "mode": "payment",
@@ -72,6 +74,13 @@ class StripeShopClient:
             data[f"{p}[price_data][currency]"] = currency.lower()
             data[f"{p}[price_data][unit_amount]"] = str(shipping_fee_cents)
             data[f"{p}[price_data][product_data][name]"] = shipping_name
+            i += 1
+        if tax_cents > 0:
+            p = f"line_items[{i}]"
+            data[f"{p}[quantity]"] = "1"
+            data[f"{p}[price_data][currency]"] = currency.lower()
+            data[f"{p}[price_data][unit_amount]"] = str(int(tax_cents))
+            data[f"{p}[price_data][product_data][name]"] = tax_name
         async with httpx.AsyncClient(timeout=self.timeout) as http:
             resp = await http.post(
                 f"{self.base_url}/v1/checkout/sessions", data=data,
