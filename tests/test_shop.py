@@ -725,6 +725,7 @@ async def test_tracking_status_is_normalized_and_never_rolls_back_delivery(
 
 async def test_tracking_poll_skips_bad_event_without_blocking_batch(
         client, db_session, monkeypatch):
+    from app.config import settings
     from app.scheduling import scheduler
     from app.platform_services.carriers import RegistrationResult, TrackInfo
 
@@ -742,19 +743,28 @@ async def test_tracking_poll_skips_bad_event_without_blocking_batch(
         enabled = True
         BATCH_LIMIT = 40
 
+        def __init__(self):
+            self.queries = []
+
         async def register(self, tracking_no):
             return RegistrationResult(registered=True)
 
         async def get_track_info(self, numbers):
+            self.queries.append(numbers)
             return {numbers[0]: TrackInfo(
                 status="in_transit",
                 events=[None, {"occurred_at": "not-a-time", "location": "SZ"},
                         {"occurred_at": "2026-08-05T10:00:00Z",
                          "description": "arrived"}])}
 
+    adapter = Adapter()
+    monkeypatch.setattr(settings, "TRACK17_API_KEY", "")
     monkeypatch.setattr(scheduler, "get_carrier_adapter",
-                        lambda carrier: Adapter())
+                        lambda carrier: adapter)
+    # poll_shop_tracking 使用独立会话，先提交待轮询运单。
+    await db_session.commit()
     assert await scheduler.poll_shop_tracking() == 1
+    assert adapter.queries == [["BAD-EVENT"]]
     events = (await db_session.scalars(select(TrackingEvent).where(
         TrackingEvent.shipment_id == shipment.id))).all()
     assert len(events) == 2
