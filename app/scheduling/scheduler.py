@@ -213,8 +213,7 @@ def _apply_tracking_status(shipment: Shipment, order: Order | None,
     current = normalize_carrier_status(shipment.status)
     if current == "delivered":
         return current
-    if current in (_TRACKING_TERMINAL_STATUSES - {"delivered"}) and status in (
-            _TRACKING_PROGRESS_STATUSES | {"exception", "returned"}):
+    if current in (_TRACKING_TERMINAL_STATUSES - {"delivered"}):
         return current
     if (current in _TRACKING_STATUS_PRIORITY
             and status in _TRACKING_STATUS_PRIORITY
@@ -278,7 +277,8 @@ async def poll_shop_tracking() -> int:
     # 只在这里读取快照，退出会话后再进行外部网络调用。
     async with db_mod.session_factory() as db:
         shipments = (await db.scalars(select(Shipment).where(
-            Shipment.status.in_(["shipped", "in_transit"])))).all()
+            Shipment.status.in_(["shipped", "in_transit",
+                                 "out_for_delivery"])))).all()
         snapshots = [
             _ShipmentSnapshot(
                 id=s.id, tenant_id=s.tenant_id, order_id=s.order_id,

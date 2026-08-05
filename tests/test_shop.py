@@ -631,6 +631,13 @@ async def test_tracking_poll_dedupe_and_delivered(client, db_session, monkeypatc
         TrackingEvent.shipment_id == shipment.id))).all()
     assert len(evs) == 2
 
+    # out_for_delivery 仍需继续轮询，直到后续妥投。
+    adapter.responses = {"LN123": {
+        "status": "out_for_delivery", "events": []}}
+    assert await scheduler.poll_shop_tracking() == 1
+    await db_session.refresh(shipment)
+    assert shipment.status == "out_for_delivery"
+
     # 重复轮询不产生重复事件
     assert await scheduler.poll_shop_tracking() == 1
     assert adapter.register_calls == ["LN123"]
@@ -682,6 +689,8 @@ async def test_tracking_status_is_normalized_and_never_rolls_back_delivery(
     assert shipment.status == "out_for_delivery"
     _apply_tracking_status(shipment, order, "delivery_failed")
     assert shipment.status == "exception" and order.status == "shipped"
+    _apply_tracking_status(shipment, order, "delivered")
+    assert shipment.status == "exception" and order.status == "shipped"
     _apply_tracking_status(shipment, order, "Delivered")
     delivered_at = shipment.delivered_at
     assert shipment.status == "delivered"
@@ -700,9 +709,12 @@ async def test_tracking_status_is_normalized_and_never_rolls_back_delivery(
     shipment.status = "exception"
     _apply_tracking_status(shipment, order, "in_transit")
     assert shipment.status == "exception"
+    order.status = "shipped"
     shipment.status = "shipped"
     _apply_tracking_status(shipment, order, "returned")
     assert shipment.status == "returned"
+    _apply_tracking_status(shipment, order, "delivered")
+    assert shipment.status == "returned" and order.status == "shipped"
     _apply_tracking_status(shipment, order, "shipped")
     assert shipment.status == "returned"
 
