@@ -3,8 +3,10 @@
 平台自营单商家模式：商品与运费分区挂在平台租户（slug=platform）下，
 订单归属买家租户；买家只能看到自己的订单。
 支持单商品直购与购物车多商品合并下单（多行仅限 Stripe 渠道实体商品）。"""
+import hashlib
 import logging
 import random
+import secrets
 import time
 from datetime import datetime
 
@@ -13,7 +15,7 @@ from fastapi import (APIRouter, Depends, HTTPException, Query, Request,
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 
-from app.api.deps import AuthContext, get_auth
+from app.api.deps import AuthContext, get_auth, get_auth_optional
 from app.config import settings
 from app.domain.models import (BuyerAddress, Order, OrderItem, Product,
                                RefundRequest, ShippingZone, Shipment,
@@ -148,6 +150,11 @@ def _order_collected_tax(order) -> int:
     base = (order.subtotal_cents + order.shipping_fee_cents
             - order.discount_cents)
     return max(0, order.total_cents - base)
+
+
+def _hash_token(token: str) -> str:
+    """访客查询令牌只存哈希：库被读走也无法反推出可用令牌。"""
+    return hashlib.sha256(token.encode()).hexdigest() if token else ""
 
 
 async def _load_products(db, ids: list[str]) -> dict[str, Product]:
@@ -478,7 +485,7 @@ async def list_shipping_zones(db=Depends(get_db)):
                       for z in rows]}
 
 
-# ---------- 下单（需登录） ----------
+# ---------- 下单（支持已登录与访客） ----------
 class AddressIn(BaseModel):
     name: str = Field(..., max_length=128)
     phone: str = Field("", max_length=32)
@@ -504,12 +511,24 @@ class CreateOrderIn(BaseModel):
     items: list[OrderLineIn] | None = None
     address: AddressIn
     coupon_code: str | None = None
+    # 访客下单必填：订单凭此邮箱送达与查询（已登录时忽略）
+    guest_email: str | None = Field(None, max_length=255)
 
 
 @router.post("/orders")
 async def create_order(req: CreateOrderIn,
-                       auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
+                       auth: AuthContext | None = Depends(get_auth_optional),
+                       db=Depends(get_db)):
+    """下单：已登录归属其租户；未登录走访客流程，凭邮箱 + 查询令牌访问订单。"""
     ptid = await platform_tenant_id(db)
+    guest_email, guest_token = "", ""
+    if auth is None:
+        guest_email = (req.guest_email or "").strip().lower()
+        if "@" not in guest_email or len(guest_email) < 5:
+            raise HTTPException(400, "guest_email required for guest checkout")
+        guest_token = secrets.token_urlsafe(32)
+    owner_tenant = auth.tenant_id if auth else ptid
+    owner_user = auth.user_id if auth else ""
     # 归一化订单行：同「商品+规格」合并，数量封顶 99
     raw = ([OrderLineIn(product_id=req.product_id, variant_id=req.variant_id,
                         qty=req.qty)]
@@ -604,7 +623,9 @@ async def create_order(req: CreateOrderIn,
             400, "order total too small after discount, adjust items/coupon")
     currency = lines[0][0].currency
     order_no = f"SHOP-{int(time.time() * 1000)}-{random.randint(100, 999)}"
-    order = Order(tenant_id=auth.tenant_id, user_id=auth.user_id,
+    order = Order(tenant_id=owner_tenant, user_id=owner_user,
+                  guest_email=guest_email,
+                  guest_token_hash=_hash_token(guest_token),
                   order_no=order_no, currency=currency,
                   subtotal_cents=subtotal, shipping_fee_cents=fee,
                   total_cents=total, discount_cents=discount,
@@ -616,7 +637,7 @@ async def create_order(req: CreateOrderIn,
     await db.flush()
     for product, variant, n in lines:
         db.add(OrderItem(
-            tenant_id=auth.tenant_id, order_id=order.id,
+            tenant_id=owner_tenant, order_id=order.id,
             product_id=product.id, product_name=product.name,
             unit_price_cents=_variant_price(product, variant), qty=n,
             variant_id=variant.id if variant is not None else "",
@@ -625,7 +646,8 @@ async def create_order(req: CreateOrderIn,
 
     # 收银台：实体商品走 Stripe Checkout（Waffo 税类不含实体商品），
     # 数字商品保留 Waffo priceSnapshot 动态定价（仅单行）
-    user = await db.get(User, auth.user_id)
+    user = await db.get(User, auth.user_id) if auth else None
+    buyer_email = (user.email if user else None) or (guest_email or None)
     success_url = _orders_page_url()
     if provider == "stripe":
         from app.platform_services.stripe_shop import (StripeShopClient,
@@ -642,9 +664,9 @@ async def create_order(req: CreateOrderIn,
                 shipping_fee_cents=fee,
                 tax_cents=tax.payable_cents,
                 allowed_countries=[c.upper() for c in (zone.countries or [])],
-                customer_email=user.email if user else None,
+                customer_email=buyer_email,
                 success_url=success_url,
-                metadata={"tenant_id": auth.tenant_id, "kind": "shop"})
+                metadata={"tenant_id": owner_tenant, "kind": "shop"})
         except StripeShopError as e:
             await db.rollback()
             raise HTTPException(502, f"checkout unavailable: {e}")
@@ -658,9 +680,9 @@ async def create_order(req: CreateOrderIn,
             client = PancakeClient()
             session = await client.create_checkout_session(
                 product.waffo_product_id, currency,
-                buyer_email=user.email if user else None,
+                buyer_email=buyer_email,
                 success_url=success_url,
-                metadata={"tenant_id": auth.tenant_id, "order_no": order_no,
+                metadata={"tenant_id": owner_tenant, "order_no": order_no,
                           "kind": "shop"},
                 external_order_id=order_no,
                 expires_in_seconds=1800,
@@ -689,7 +711,9 @@ async def create_order(req: CreateOrderIn,
     return {"order_id": order.id, "order_no": order_no,
             "total_cents": total,
             "checkout_url": checkout_url,
-            "expires_at": expires_at}
+            "expires_at": expires_at,
+            # 访客令牌只在此返回一次；库里只存哈希，丢失需凭邮箱找回
+            "guest_token": guest_token or None}
 
 
 # ---------- 我的订单 ----------
@@ -874,8 +898,13 @@ async def my_orders(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
 async def order_detail(order_id: str,
                        auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
     order = await db.get(Order, order_id)
-    if not order or order.user_id != auth.user_id:
+    if not order or not order.user_id or order.user_id != auth.user_id:
         raise HTTPException(404, "order not found")
+    return await _order_detail_payload(db, order)
+
+
+async def _order_detail_payload(db, order) -> dict:
+    """订单详情载荷（登录用户与访客查询共用，避免两处渲染逻辑漂移）。"""
     d = _order_public(order)
     items = (await db.scalars(select(OrderItem).where(
         OrderItem.order_id == order.id))).all()
@@ -986,6 +1015,64 @@ async def confirm_receipt(order_id: str,
         shipment.delivered_at = datetime.utcnow()
     await db.commit()
     return {"ok": True, "status": "delivered"}
+
+
+# ---------- 访客订单查询与认领 ----------
+class GuestLookupIn(BaseModel):
+    order_no: str = Field(..., max_length=32)
+    token: str = Field(..., max_length=128)
+
+
+async def _guest_order(db, order_no: str, token: str) -> Order:
+    """按订单号 + 令牌取访客订单；两者都对才放行。
+
+    只有订单号不足以访问——订单号含时间戳可被枚举，令牌才是凭据。
+    """
+    order = await db.scalar(select(Order).where(
+        Order.order_no == (order_no or "").strip()))
+    digest = _hash_token((token or "").strip())
+    stored = getattr(order, "guest_token_hash", "") if order else ""
+    if not order or not stored or not digest:
+        raise HTTPException(404, "order not found")
+    if not secrets.compare_digest(stored, digest):
+        raise HTTPException(404, "order not found")
+    return order
+
+
+@router.post("/guest/orders/lookup")
+async def guest_order_lookup(req: GuestLookupIn, db=Depends(get_db)):
+    """访客凭订单号 + 令牌查订单详情与物流（免登录）。"""
+    order = await _guest_order(db, req.order_no, req.token)
+    return await _order_detail_payload(db, order)
+
+
+@router.post("/guest/orders/cancel")
+async def guest_cancel_order(req: GuestLookupIn, db=Depends(get_db)):
+    order = await _guest_order(db, req.order_no, req.token)
+    if order.status != "pending_payment":
+        raise HTTPException(
+            409, f"order not cancellable in status '{order.status}'")
+    order.status = "cancelled"
+    await _restock_order(db, order)
+    await db.commit()
+    return {"ok": True, "status": "cancelled"}
+
+
+@router.post("/orders/claim")
+async def claim_guest_order(req: GuestLookupIn,
+                            auth: AuthContext = Depends(get_auth),
+                            db=Depends(get_db)):
+    """已登录用户认领自己此前的访客订单，之后可在「我的订单」里管理。"""
+    order = await _guest_order(db, req.order_no, req.token)
+    if order.user_id:
+        raise HTTPException(409, "order already belongs to an account")
+    order.user_id = auth.user_id
+    order.tenant_id = auth.tenant_id
+    order.guest_token_hash = ""      # 认领后令牌作废，避免旧链接继续可用
+    await db.execute(update(OrderItem).where(
+        OrderItem.order_id == order.id).values(tenant_id=auth.tenant_id))
+    await db.commit()
+    return {"ok": True, "order_id": order.id, "order_no": order.order_no}
 
 
 # ---------- 商品评价 ----------

@@ -476,6 +476,12 @@ class Order(Base):
     shipping_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
     total_cents: Mapped[int] = mapped_column(Integer, default=0)
     address: Mapped[dict] = mapped_column(JSON, default=dict)        # 收货地址快照
+    # 访客下单：无账号时 user_id 为空，靠邮箱 + 查询令牌访问订单
+    guest_email: Mapped[str] = mapped_column(String(255), default="",
+                                             index=True)
+    # 查询令牌的 SHA-256（明文只在下单响应里返回一次，不落库）
+    guest_token_hash: Mapped[str] = mapped_column(String(64), default="",
+                                                  index=True)
     waffo_session_id: Mapped[str] = mapped_column(String(64), default="")
     # 支付单号（Stripe 存 pi_*）：webhook 退款/争议按此反查，需索引
     waffo_order_id: Mapped[str] = mapped_column(String(64), default="",

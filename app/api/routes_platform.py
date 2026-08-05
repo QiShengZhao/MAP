@@ -882,7 +882,10 @@ async def list_orders(status: str = "", q: str = "",
                     "discount_cents": o.discount_cents,
                     "coupon_code": o.coupon_code,
                     "total_cents": o.total_cents, "currency": o.currency,
-                    "buyer_email": buyer.email if buyer else "",
+                    # 访客订单没有账号，联系方式取下单时填的邮箱
+                    "buyer_email": (buyer.email if buyer else "")
+                                   or (getattr(o, "guest_email", "") or ""),
+                    "is_guest": not o.user_id,
                     "address": o.address,
                     "items": [{"product_name": i.product_name, "qty": i.qty,
                                "unit_price_cents": i.unit_price_cents}
@@ -930,7 +933,8 @@ async def export_orders_csv(auth: AuthContext = padm, db=Depends(get_db)):
             o.created_at.isoformat() if o.created_at else "",
             o.paid_at.isoformat() if o.paid_at else "",
             " | ".join(f"{i.product_name} x{i.qty}" for i in items),
-            buyer.email if buyer else "",
+            (buyer.email if buyer else "")
+            or (getattr(o, "guest_email", "") or ""),
             addr.get("name", ""), addr.get("phone", ""),
             addr.get("country", ""),
             ", ".join(x for x in [addr.get("line1"), addr.get("line2"),
@@ -1264,7 +1268,10 @@ async def coupon_usages(coupon_id: str, auth: AuthContext = padm,
                     "total_cents": o.total_cents,
                     "discount_cents": o.discount_cents,
                     "currency": o.currency,
-                    "buyer_email": buyer.email if buyer else "",
+                    # 访客订单没有账号，联系方式取下单时填的邮箱
+                    "buyer_email": (buyer.email if buyer else "")
+                                   or (getattr(o, "guest_email", "") or ""),
+                    "is_guest": not o.user_id,
                     "created_at": o.created_at.isoformat()})
     return {"code": c.code, "usages": out}
 

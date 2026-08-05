@@ -157,6 +157,19 @@ async def check_workspace(workspace_id: str, auth: AuthContext,
     return ws
 
 
+async def get_auth_optional(
+        request: Request,
+        cred: HTTPAuthorizationCredentials = Depends(_bearer),
+        db: AsyncSession = Depends(get_db)) -> AuthContext | None:
+    """已登录返回 AuthContext，未带凭据返回 None（访客下单等公开入口用）。
+
+    带了凭据但无效仍然拒绝——不能让过期 token 被当成访客悄悄放行。
+    """
+    if cred is None:
+        return None
+    return await get_auth(request, cred, db)
+
+
 # 兼容旧代码
 def create_token(user_id: str) -> str:
     from app.security.jwt_keys import issue_access
