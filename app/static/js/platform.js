@@ -408,6 +408,9 @@ const Platform = (() => {
       el('span', {class: 'spacer'}),
       el('button', {class: 'mini ghost', onclick: zonesDlg}, '运费分区'),
       el('button', {class: 'mini ghost', onclick: taxRulesDlg}, '税费与关税'),
+      el('button', {class: 'mini ghost', onclick: categoriesDlg}, '商品分类'),
+      el('button', {class: 'mini ghost', onclick: reviewsDlg}, '评价审核'),
+      el('button', {class: 'mini ghost', onclick: returnsDlg}, '退货管理'),
       el('button', {class: 'mini', onclick: () => productDlg(null)}, '+ 新增商品'),
       el('button', {class: 'mini ghost', onclick: renderProducts}, '↻ 刷新')));
     const holder = el('div', {});
@@ -441,6 +444,7 @@ const Platform = (() => {
           {key: 'created_at', label: '创建', render: p => fmtTime(p.created_at)},
           {key: '_act', label: '操作', sortable: false, render: p => el('span', {class: 'toolbar'},
             el('button', {class: 'mini ghost', onclick: () => productDlg(p)}, '编辑'),
+            el('button', {class: 'mini ghost', onclick: () => variantsDlg(p)}, '规格'),
             el('button', {class: 'mini danger', onclick: () => delProduct(p)}, '删除'))},
         ],
         rows: pd.products,
@@ -599,6 +603,356 @@ const Platform = (() => {
           zonesDlg();
         } catch (e) { toast(e.message, 'error'); }
       }}, '保存'),
+    ]);
+  }
+
+  /* ---------- 跨境商城：商品规格（SKU） ---------- */
+  async function variantsDlg(product) {
+    let rows = [];
+    try {
+      rows = (await api(`/platform/products/${product.id}/variants`)).variants || [];
+    } catch (e) { toast(e.message, 'error'); return; }
+    const list = el('div', {});
+    if (!rows.length) {
+      list.appendChild(el('p', {class: 'dim'},
+        '暂无规格。建了规格后，库存与价格由规格决定，商品主档的库存不再参与扣减。'));
+    }
+    for (const v of rows) {
+      const opts = Object.entries(v.options || {})
+        .map(([k, val]) => `${k}: ${val}`).join(' / ') || '—';
+      list.appendChild(el('div', {style: 'display:flex;gap:8px;align-items:center;' +
+        'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)'},
+        el('code', {}, v.sku),
+        el('span', {class: 'dim', style: 'flex:1'}, opts),
+        el('span', {class: 'dim'},
+          v.price_cents ? money(v.price_cents) : '随主档'),
+        el('span', {class: v.stock ? 'badge' : 'badge failed'}, `库存 ${v.stock}`),
+        v.active ? null : el('span', {class: 'badge failed'}, '已停用'),
+        el('button', {class: 'mini ghost',
+          onclick: () => variantForm(product, v)}, '编辑'),
+        el('button', {class: 'mini danger', onclick: async () => {
+          if (!await confirmDlg(`删除规格「${v.sku}」？有未完结订单时会被拒绝。`)) return;
+          try {
+            await api(`/platform/variants/${v.id}`, {method: 'DELETE'});
+            toast('规格已删除', 'success');
+            variantsDlg(product);
+          } catch (e) { toast(e.message, 'error'); }
+        }}, '删除')));
+    }
+    openModal(`规格管理 — ${product.name}`, el('div', {}, list,
+      el('p', {class: 'dim', style: 'margin-top:10px;font-size:12px'},
+        '价格 / 重量填 0 表示继承商品主档，避免同款重复维护。'),
+      el('div', {class: 'toolbar', style: 'margin-top:8px'},
+        el('button', {class: 'mini',
+          onclick: () => variantForm(product, null)}, '+ 新增规格'))), [
+      el('button', {class: 'ghost', onclick: closeModal}, '关闭'),
+    ]);
+  }
+
+  function variantForm(product, v) {
+    const cur = v || {};
+    const sku = el('input', {type: 'text', value: cur.sku || ''});
+    const opts = el('input', {type: 'text',
+      value: Object.entries(cur.options || {})
+        .map(([k, val]) => `${k}=${val}`).join(', '),
+      placeholder: 'Size=M, Color=Black'});
+    const price = el('input', {type: 'number', step: '0.01',
+      value: String((cur.price_cents ?? 0) / 100)});
+    const stock = el('input', {type: 'number', value: String(cur.stock ?? 0)});
+    const weight = el('input', {type: 'number', value: String(cur.weight_g ?? 0)});
+    const sort = el('input', {type: 'number', value: String(cur.sort_order ?? 0)});
+    const active = el('input', {type: 'checkbox', checked: cur.active !== false});
+    openModal(v ? `编辑规格 — ${v.sku}` : '新增规格', el('div', {class: 'form'},
+      field('SKU *', sku, '租户内唯一'),
+      field('规格组合 *', opts, '形如 Size=M, Color=Black'),
+      field('规格价（元）', price, '0 = 继承商品主档价'),
+      field('库存', stock),
+      field('重量（克）', weight, '0 = 继承商品主档重量'),
+      field('排序', sort),
+      field('启用', active)), [
+      el('button', {class: 'ghost',
+        onclick: () => variantsDlg(product)}, '返回'),
+      el('button', {onclick: async () => {
+        const options = {};
+        for (const pair of opts.value.split(',')) {
+          const [k, ...rest] = pair.split('=');
+          if (k && k.trim() && rest.length) {
+            options[k.trim()] = rest.join('=').trim();
+          }
+        }
+        if (!sku.value.trim() || !Object.keys(options).length) {
+          toast('请填写 SKU 与规格组合', 'error'); return;
+        }
+        const body = {
+          sku: sku.value.trim(), options,
+          price_cents: Math.round(parseFloat(price.value || '0') * 100),
+          stock: parseInt(stock.value || '0', 10) || 0,
+          weight_g: parseInt(weight.value || '0', 10) || 0,
+          sort_order: parseInt(sort.value || '0', 10) || 0,
+          active: active.checked,
+        };
+        try {
+          await api(v ? `/platform/variants/${v.id}`
+                      : `/platform/products/${product.id}/variants`,
+            {method: v ? 'PUT' : 'POST', body: JSON.stringify(body)});
+          toast('规格已保存', 'success');
+          variantsDlg(product);
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '保存'),
+    ]);
+  }
+
+  /* ---------- 跨境商城：商品分类 ---------- */
+  async function categoriesDlg() {
+    let rows = [];
+    try { rows = (await api('/platform/categories')).categories || []; }
+    catch (e) { toast(e.message, 'error'); return; }
+    const nameOf = id => rows.find(c => c.id === id)?.name || '';
+    const list = el('div', {});
+    if (!rows.length) list.appendChild(el('p', {class: 'dim'}, '暂无分类'));
+    for (const c of rows) {
+      list.appendChild(el('div', {style: 'display:flex;gap:8px;align-items:center;' +
+        'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)'},
+        el('b', {}, (c.parent_id ? '· ' : '') + c.name),
+        el('code', {class: 'dim'}, c.slug),
+        el('span', {class: 'dim', style: 'flex:1'},
+          c.parent_id ? `属于 ${nameOf(c.parent_id)}` : (c.description || '')),
+        c.active ? null : el('span', {class: 'badge failed'}, '已停用'),
+        el('button', {class: 'mini ghost',
+          onclick: () => categoryForm(rows, c)}, '编辑'),
+        el('button', {class: 'mini danger', onclick: async () => {
+          if (!await confirmDlg(`删除分类「${c.name}」？其下商品会解绑但不会被删除。`)) return;
+          try {
+            await api(`/platform/categories/${c.id}`, {method: 'DELETE'});
+            toast('分类已删除', 'success');
+            categoriesDlg();
+          } catch (e) { toast(e.message, 'error'); }
+        }}, '删除')));
+    }
+    openModal('商品分类', el('div', {}, list,
+      el('div', {class: 'toolbar', style: 'margin-top:10px'},
+        el('button', {class: 'mini',
+          onclick: () => categoryForm(rows, null)}, '+ 新增分类'))), [
+      el('button', {class: 'ghost', onclick: closeModal}, '关闭'),
+    ]);
+  }
+
+  function categoryForm(all, c) {
+    const cur = c || {};
+    const slug = el('input', {type: 'text', value: cur.slug || '',
+      placeholder: 'apparel'});
+    const name = el('input', {type: 'text', value: cur.name || ''});
+    const desc = el('input', {type: 'text', value: cur.description || ''});
+    // 只有一级分类能当父级（系统仅支持两层）
+    const tops = all.filter(x => !x.parent_id && x.id !== cur.id);
+    const parent = el('select', {},
+      el('option', {value: ''}, '（一级分类）'),
+      ...tops.map(x => el('option',
+        {value: x.id, selected: x.id === cur.parent_id}, x.name)));
+    const sort = el('input', {type: 'number', value: String(cur.sort_order ?? 0)});
+    const active = el('input', {type: 'checkbox', checked: cur.active !== false});
+    openModal(c ? `编辑分类 — ${c.name}` : '新增分类', el('div', {class: 'form'},
+      field('标识 slug *', slug, '用于 URL，租户内唯一'),
+      field('名称 *', name),
+      field('描述', desc),
+      field('上级分类', parent, '仅支持两层'),
+      field('排序', sort),
+      field('启用', active)), [
+      el('button', {class: 'ghost', onclick: categoriesDlg}, '返回'),
+      el('button', {onclick: async () => {
+        if (!slug.value.trim() || !name.value.trim()) {
+          toast('请填写 slug 与名称', 'error'); return;
+        }
+        const body = {slug: slug.value.trim(), name: name.value.trim(),
+          description: desc.value.trim(), parent_id: parent.value,
+          sort_order: parseInt(sort.value || '0', 10) || 0,
+          active: active.checked};
+        try {
+          await api(c ? `/platform/categories/${c.id}` : '/platform/categories',
+            {method: c ? 'PUT' : 'POST', body: JSON.stringify(body)});
+          toast('分类已保存', 'success');
+          categoriesDlg();
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '保存'),
+    ]);
+  }
+
+  /* ---------- 跨境商城：评价审核 ---------- */
+  let reviewFilter = 'pending';
+
+  async function reviewsDlg() {
+    let rows = [];
+    try {
+      rows = (await api('/platform/reviews' +
+        (reviewFilter ? `?status=${reviewFilter}` : ''))).reviews || [];
+    } catch (e) { toast(e.message, 'error'); return; }
+    const tabs = el('div', {class: 'toolbar', style: 'gap:6px'},
+      ...[['pending', '待审核'], ['published', '已发布'],
+          ['rejected', '已拒绝'], ['', '全部']].map(([v, label]) =>
+        el('button', {class: 'mini' + (reviewFilter === v ? '' : ' ghost'),
+          onclick: () => { reviewFilter = v; closeModal(); reviewsDlg(); }},
+          label)));
+    const list = el('div', {});
+    if (!rows.length) list.appendChild(el('p', {class: 'dim'}, '暂无评价'));
+    for (const r of rows) {
+      const reply = el('input', {type: 'text', value: r.reply || '',
+        placeholder: '商家回复（可选）', style: 'flex:1'});
+      list.appendChild(el('div', {
+        style: 'padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06)'},
+        el('div', {style: 'display:flex;gap:8px;align-items:center'},
+          el('b', {}, '★'.repeat(r.rating) + '☆'.repeat(5 - r.rating)),
+          el('span', {class: 'dim'},
+            `${r.product_name}${r.variant_sku ? ' · ' + r.variant_sku : ''}`),
+          el('span', {class: 'spacer', style: 'flex:1'}),
+          el('span', {class: 'dim'}, r.buyer_email),
+          el('span', {class: 'badge'}, r.status)),
+        r.title ? el('div', {}, el('b', {}, r.title)) : null,
+        r.body ? el('p', {class: 'dim', style: 'margin:4px 0'}, r.body) : null,
+        el('div', {style: 'display:flex;gap:6px;align-items:center;margin-top:6px'},
+          reply,
+          el('button', {class: 'mini', onclick: () =>
+            moderateReview(r.id, 'published', reply.value)}, '发布'),
+          el('button', {class: 'mini ghost', onclick: () =>
+            moderateReview(r.id, 'rejected', reply.value)}, '拒绝'),
+          el('button', {class: 'mini danger', onclick: async () => {
+            if (!await confirmDlg('删除这条评价？')) return;
+            try {
+              await api(`/platform/reviews/${r.id}`, {method: 'DELETE'});
+              toast('评价已删除', 'success');
+              closeModal(); reviewsDlg();
+            } catch (e) { toast(e.message, 'error'); }
+          }}, '删除'))));
+    }
+    openModal('评价审核', el('div', {}, tabs, list), [
+      el('button', {class: 'ghost', onclick: closeModal}, '关闭'),
+    ]);
+  }
+
+  async function moderateReview(id, status, reply) {
+    try {
+      await api(`/platform/reviews/${id}/moderate`, {method: 'POST',
+        body: JSON.stringify({status, reply: reply || ''})});
+      toast(status === 'published' ? '评价已发布' : '评价已拒绝', 'success');
+      closeModal(); reviewsDlg();
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  /* ---------- 跨境商城：退货管理（RMA） ---------- */
+  const RMA_ZH = {requested: '待审核', approved: '已批准待寄回',
+                  shipped: '买家已寄回', received: '已收货',
+                  refunded: '已退款', rejected: '已拒绝', cancelled: '已取消'};
+  let returnFilter = 'requested';
+
+  async function returnsDlg() {
+    let rows = [];
+    try {
+      rows = (await api('/platform/returns' +
+        (returnFilter ? `?status=${returnFilter}` : ''))).returns || [];
+    } catch (e) { toast(e.message, 'error'); return; }
+    const tabs = el('div', {class: 'toolbar', style: 'gap:6px;flex-wrap:wrap'},
+      ...[['requested', '待审核'], ['approved', '待寄回'],
+          ['shipped', '在途'], ['received', '待退款'],
+          ['refunded', '已完成'], ['', '全部']].map(([v, label]) =>
+        el('button', {class: 'mini' + (returnFilter === v ? '' : ' ghost'),
+          onclick: () => { returnFilter = v; closeModal(); returnsDlg(); }},
+          label)));
+    const list = el('div', {});
+    if (!rows.length) list.appendChild(el('p', {class: 'dim'}, '暂无退货单'));
+    for (const r of rows) {
+      list.appendChild(el('div', {
+        style: 'padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06)'},
+        el('div', {style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap'},
+          el('code', {}, r.rma_no),
+          el('span', {class: 'badge'}, RMA_ZH[r.status] || r.status),
+          el('span', {class: 'dim'}, r.order_no),
+          el('span', {class: 'spacer', style: 'flex:1'}),
+          el('span', {class: 'dim'}, r.buyer_email),
+          el('span', {class: 'dim'}, `退款 ${money(r.refund_amount_cents)}`)),
+        el('p', {class: 'dim', style: 'margin:4px 0'},
+          (r.items || []).map(i => `${i.product_name} ×${i.qty}`).join(' · ')),
+        r.reason ? el('p', {class: 'dim'}, `理由：${r.reason}`) : null,
+        r.tracking_no
+          ? el('p', {class: 'dim'}, `回寄：${r.carrier} · ${r.tracking_no}`)
+          : null,
+        el('div', {class: 'toolbar', style: 'margin-top:6px'},
+          r.status === 'requested'
+            ? el('button', {class: 'mini',
+                onclick: () => approveReturnForm(r)}, '批准并下发退货地址')
+            : null,
+          r.status === 'requested'
+            ? el('button', {class: 'mini ghost', onclick: async () => {
+                const note = await promptDlg(`拒绝退货 ${r.rma_no} 的理由：`);
+                if (note === null) return;
+                await rmaAction(r.id, 'reject', {note});
+              }}, '拒绝') : null,
+          r.status === 'shipped'
+            ? el('button', {class: 'mini', onclick: async () => {
+                if (!await confirmDlg(
+                  `确认已收到 ${r.rma_no} 的退货？${r.restock ? '库存将回补。' : '（不回补库存）'}`)) return;
+                await rmaAction(r.id, 'receive');
+              }}, '确认收货') : null,
+          r.status === 'received'
+            ? el('button', {class: 'mini danger', onclick: async () => {
+                if (!await confirmDlg(
+                  `对 ${r.rma_no} 执行退款 ${money(r.refund_amount_cents)}？`)) return;
+                await rmaAction(r.id, 'refund');
+              }}, '执行退款') : null)));
+    }
+    openModal('退货管理', el('div', {}, tabs, list,
+      el('p', {class: 'dim', style: 'margin-top:10px;font-size:12px'},
+        '库存在「确认收货」时回补，不在退款时回补——避免钱退了货没回来却先加库存。')), [
+      el('button', {class: 'ghost', onclick: closeModal}, '关闭'),
+    ]);
+  }
+
+  async function rmaAction(id, action, body) {
+    try {
+      await api(`/platform/returns/${id}/${action}`, {method: 'POST',
+        body: body ? JSON.stringify(body) : undefined});
+      toast('已处理', 'success');
+      closeModal(); returnsDlg();
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  function approveReturnForm(r) {
+    const mk = (ph, v = '') => el('input', {type: 'text', value: v,
+      placeholder: ph});
+    const name = mk('收件人 / 仓库名');
+    const line1 = mk('街道门牌');
+    const city = mk('城市');
+    const state = mk('州 / 省');
+    const zip = mk('邮编');
+    const country = el('input', {type: 'text', maxlength: 2,
+      placeholder: 'US'});
+    const amount = el('input', {type: 'number', step: '0.01',
+      value: String((r.refund_amount_cents || 0) / 100)});
+    const restock = el('input', {type: 'checkbox', checked: r.restock !== false});
+    const note = mk('备注（可选）');
+    openModal(`批准退货 — ${r.rma_no}`, el('div', {class: 'form'},
+      el('p', {class: 'dim'}, '退货地址会展示给买家，必须填写，否则买家不知道往哪寄。'),
+      field('收件人 *', name),
+      field('地址 *', line1),
+      field('城市 *', city),
+      field('州 / 省', state),
+      field('邮编', zip),
+      field('国家代码 *', country),
+      field('收货后退款金额（元）', amount),
+      field('收货后回补库存', restock, '残损件退回可不勾选'),
+      field('备注', note)), [
+      el('button', {class: 'ghost', onclick: returnsDlg}, '返回'),
+      el('button', {onclick: async () => {
+        if (!name.value.trim() || !line1.value.trim() ||
+            !city.value.trim() || !country.value.trim()) {
+          toast('请填写完整退货地址', 'error'); return;
+        }
+        await rmaAction(r.id, 'approve', {
+          return_address: {name: name.value.trim(), line1: line1.value.trim(),
+            city: city.value.trim(), state: state.value.trim(),
+            zip: zip.value.trim(),
+            country: country.value.trim().toUpperCase()},
+          refund_amount_cents: Math.round(parseFloat(amount.value || '0') * 100),
+          restock: restock.checked, note: note.value.trim()});
+      }}, '批准'),
     ]);
   }
 

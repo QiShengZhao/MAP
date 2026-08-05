@@ -93,6 +93,31 @@ def test_brand_name_kept_untranslated():
             f"{path.stem} 改动了品牌名")
 
 
+def test_shop_js_uses_i18n_for_new_features():
+    """新增的 SKU / 分类 / 评价 / 访客 / RMA 前端必须走取词，不能硬编码中文。"""
+    src = Path("app/static/js/shop.js").read_text(encoding="utf-8")
+    for key in ["variant.pick", "variant.required", "catalog.allCategories",
+                "catalog.priceFrom", "review.write", "review.submitted",
+                "guest.email", "guest.lookup", "rma.request", "rma.shipBack"]:
+        assert f"'{key}'" in src, f"shop.js 未使用词条 {key}"
+
+
+def test_rma_status_labels_cover_every_backend_state():
+    """后端状态机的每个状态都要有对应词条，否则 badge 会显示裸英文。"""
+    from app.platform_services.shop_rma import TRANSITIONS
+    en = _english()
+    for status in TRANSITIONS:
+        assert f"rma.status.{status}" in en, f"缺少 rma.status.{status}"
+
+
+def test_order_and_shipment_statuses_have_labels():
+    en = _english()
+    for s in ["pending_payment", "paid", "shipped", "delivered", "cancelled",
+              "refunded", "in_transit", "out_for_delivery", "exception",
+              "returned"]:
+        assert f"status.{s}" in en, f"缺少 status.{s}"
+
+
 def test_shopfront_loads_i18n_before_shop():
     """i18n.js 必须先于 shop.js 加载，否则 t() 未定义直接白屏。"""
     html = Path("app/static/shopfront/index.html").read_text(encoding="utf-8")

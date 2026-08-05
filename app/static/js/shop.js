@@ -29,29 +29,100 @@ const Shop = (() => {
   };
   const saveCart = c => localStorage.setItem(CART_KEY, JSON.stringify(c));
   const cartCount = () => loadCart().reduce((s, i) => s + i.qty, 0);
+  const isShopfront = () =>
+    document.documentElement?.dataset?.app === 'shopfront';
 
-  function addToCart(p) {
+  const isLoggedIn = () => Boolean(
+    typeof S !== 'undefined' && S && S.token);
+
+  /* ---------- 商品规格（SKU） ---------- */
+  const hasVariants = p => Boolean((p.variants || []).length);
+
+  /** 规格下拉；无规格商品返回 null。选中项通过 state.value 读取。 */
+  function variantSelect(p, state, onPick) {
+    if (!hasVariants(p)) return null;
+    const sel = el('select', {},
+      el('option', {value: ''}, t('variant.choose')),
+      ...p.variants.map(v => el('option',
+        {value: v.id, disabled: !v.in_stock},
+        `${v.label || v.sku} — ${money(v.price_cents, p.currency)}` +
+        (v.in_stock ? '' : ` (${t('variant.soldOut')})`))));
+    // 只有一个在售规格时直接选中，省一次点击
+    const inStock = p.variants.filter(v => v.in_stock);
+    if (inStock.length === 1) sel.value = inStock[0].id;
+    const sync = () => {
+      state.value = p.variants.find(v => v.id === sel.value) || null;
+      if (onPick) onPick();
+    };
+    sel.addEventListener('change', sync);
+    sync();
+    return field(t('variant.pick') + ' *', sel);
+  }
+
+  /** 下单/加购前解析出实际使用的规格；未选规格时返回 undefined 表示中断。 */
+  function resolveVariant(p, state) {
+    if (!hasVariants(p)) return null;
+    if (!state.value) { toast(t('variant.required'), 'error'); return undefined; }
+    return state.value;
+  }
+
+  function addToCart(p, variant = null) {
+    // 有规格但未指定时，先让买家选
+    if (hasVariants(p) && !variant) { variantDlg(p, 'cart'); return; }
     const cart = loadCart();
-    const hit = cart.find(i => i.product_id === p.id);
+    const vid = variant ? variant.id : '';
+    const unit = variant ? variant.price_cents : p.price_cents;
+    const cap = Math.min(99, (variant ? variant.stock : p.stock) || 99);
+    const hit = cart.find(i => i.product_id === p.id &&
+                               (i.variant_id || '') === vid);
     if (hit) {
-      if (hit.qty >= Math.min(99, p.stock || 99)) {
-        toast(t('cart.maxReached'), 'error'); return;
-      }
+      if (hit.qty >= cap) { toast(t('cart.maxReached'), 'error'); return; }
       hit.qty += 1;
     } else {
-      if (!p.in_stock) { toast(t('cart.outOfStock'), 'error'); return; }
+      const available = variant ? variant.in_stock : p.in_stock;
+      if (!available) { toast(t('cart.outOfStock'), 'error'); return; }
       cart.push({product_id: p.id, name: p.name,
-        price_cents: p.price_cents, currency: p.currency,
-        qty: 1, max: Math.min(99, p.stock || 99)});
+        variant_id: vid, variant_label: variant ? variant.label : '',
+        price_cents: unit, currency: p.currency, qty: 1, max: cap});
     }
     saveCart(cart);
-    toast(t('cart.added', {name: p.name}), 'success');
+    toast(t('cart.added', {name: cartItemName({name: p.name,
+      variant_label: variant ? variant.label : ''})}), 'success');
     updateCartBtn();
+  }
+
+  const cartItemName = i =>
+    i.variant_label ? `${i.name} — ${i.variant_label}` : i.name;
+
+  /** 规格选择弹窗：从商品卡片进入购买或加购时使用。 */
+  function variantDlg(p, mode) {
+    const state = {value: null};
+    const priceBox = el('p', {class: 'dim'}, '');
+    const sync = () => {
+      const v = state.value;
+      priceBox.textContent = v
+        ? `${money(v.price_cents, p.currency)} · ${v.sku}` +
+          (v.stock <= 5 ? ` · ${t('catalog.lowStock', {n: v.stock})}` : '')
+        : '';
+    };
+    openModal(`${p.name} — ${t('variant.pick')}`, el('div', {class: 'form'},
+      variantSelect(p, state, sync), priceBox), [
+      el('button', {class: 'ghost', onclick: closeModal}, t('common.cancel')),
+      el('button', {onclick: () => {
+        const v = resolveVariant(p, state);
+        if (v === undefined) return;
+        closeModal();
+        if (mode === 'cart') addToCart(p, v);
+        else checkout(p, v);
+      }}, mode === 'cart' ? t('catalog.addToCart') : t('catalog.buy')),
+    ]);
   }
 
   function updateCartBtn() {
     const b = $('shopCartBtn');
-    if (b) b.textContent = `🛒 ${t('cart.button', {n: cartCount()})}`;
+    if (!b) return;
+    const label = t('cart.button', {n: cartCount()});
+    b.textContent = isShopfront() ? label : `🛒 ${label}`;
   }
 
   function show(view) {
@@ -59,47 +130,130 @@ const Shop = (() => {
   }
 
   /* ---------- 商城首页：商品卡片 ---------- */
+  let curCategory = '';            // 当前分类筛选（slug），空串为全部
+
+  /** 价格展示：多档规格显示"XX 起"。 */
+  const priceLabel = p => p.price_from
+    ? t('catalog.priceFrom', {amount: money(p.price_cents, p.currency)})
+    : money(p.price_cents, p.currency);
+
+  /** 星级：实心到最近整数，附条数。无评价返回 null 以免占位。 */
+  function ratingBadge(p) {
+    const r = p.rating || {};
+    if (!r.count) return null;
+    const full = Math.round(r.average);
+    return el('span', {class: 'dim', style: 'font-size:12px',
+      title: t('review.count', {n: r.count})},
+      '★'.repeat(full) + '☆'.repeat(Math.max(0, 5 - full)) +
+      ` ${r.average} (${r.count})`);
+  }
+
   async function renderCatalog() {
     const c = $('shopContent');
     if (!c) return;
     c.innerHTML = '';
+    const front = isShopfront();
     const searchInp = el('input', {type: 'search',
-      placeholder: '🔍 ' + t('catalog.search'), style: 'max-width:200px'});
-    c.appendChild(el('div', {class: 'toolbar'},
-      el('h3', {}, '🛍️ ' + t('catalog.title')),
-      el('span', {class: 'dim'}, t('catalog.subtitle')),
-      el('span', {class: 'spacer'}),
-      searchInp,
-      el('button', {class: 'mini ghost', id: 'shopCartBtn',
-        onclick: cartDlg}, `🛒 ${t('cart.button', {n: cartCount()})}`),
-      el('a', {class: 'mini ghost', href: '#/orders',
-        style: 'text-decoration:none'}, t('nav.orders')),
-      el('button', {class: 'mini ghost', onclick: renderCatalog},
-        '↻ ' + t('common.refresh'))));
-    const grid = el('div', {class: 'billing-grid'});
+      placeholder: t('catalog.search'), style: 'max-width:260px'});
+    if (front) {
+      c.appendChild(el('div', {class: 'sf-catalog-bar'},
+        searchInp,
+        el('span', {class: 'spacer', style: 'flex:1'}),
+        el('button', {class: 'mini ghost', id: 'shopCartBtn',
+          onclick: cartDlg}, t('cart.button', {n: cartCount()})),
+        el('button', {class: 'mini ghost', onclick: renderCatalog},
+          t('common.refresh'))));
+    } else {
+      c.appendChild(el('div', {class: 'toolbar'},
+        el('h3', {}, '🛍️ ' + t('catalog.title')),
+        el('span', {class: 'dim'}, t('catalog.subtitle')),
+        el('span', {class: 'spacer'}),
+        searchInp,
+        el('button', {class: 'mini ghost', id: 'shopCartBtn',
+          onclick: cartDlg}, `🛒 ${t('cart.button', {n: cartCount()})}`),
+        el('a', {class: 'mini ghost', href: '#/orders',
+          style: 'text-decoration:none'}, t('nav.orders')),
+        el('button', {class: 'mini ghost', onclick: renderCatalog},
+          '↻ ' + t('common.refresh'))));
+    }
+    // 分类导航：只有配置了分类才渲染，避免空栏占位
+    const catBar = el('div', {class: 'toolbar',
+      style: 'gap:6px;flex-wrap:wrap;margin:6px 0'});
+    c.appendChild(catBar);
+    api('/shop/categories').then(d => {
+      const cats = d.categories || [];
+      if (!cats.length) return;
+      const chip = (slug, label) => el('button', {
+        class: 'mini' + (curCategory === slug ? '' : ' ghost'),
+        onclick: () => { curCategory = slug; renderCatalog(); }}, label);
+      catBar.appendChild(chip('', t('catalog.allCategories')));
+      for (const cc of cats) {
+        catBar.appendChild(chip(cc.slug,
+          `${cc.name}${cc.product_count ? ` (${cc.product_count})` : ''}`));
+        for (const kid of (cc.children || [])) {
+          catBar.appendChild(chip(kid.slug, `· ${kid.name}`));
+        }
+      }
+    }).catch(() => {});
+
+    const grid = el('div', {class: front ? 'sf-product-grid' : 'billing-grid'});
     c.appendChild(grid);
     grid.appendChild(el('div', {class: 'skeleton'}));
-    const productCard = p => el('div', {class: 'card'},
-      p.image_url ? el('img', {src: p.image_url, alt: p.name,
-        loading: 'lazy', decoding: 'async',
-        style: 'width:100%;height:140px;object-fit:cover;border-radius:10px;margin-bottom:8px'})
-        : null,
-      el('h3', {}, p.name),
-      p.description ? el('p', {class: 'dim'}, p.description) : null,
-      el('div', {style: 'display:flex;align-items:center;gap:10px;margin-top:10px'},
-        el('b', {style: 'font-size:18px'}, money(p.price_cents, p.currency)),
-        p.in_stock && p.stock <= 5
-          ? el('span', {class: 'badge pending_payment'},
-              t('catalog.lowStock', {n: p.stock}))
-          : null,
-        el('span', {class: 'spacer'}),
-        p.in_stock
-          ? el('span', {style: 'display:flex;gap:6px'},
-              el('button', {class: 'mini', onclick: () => checkout(p)},
-                t('catalog.buy')),
-              el('button', {class: 'mini ghost',
-                onclick: () => addToCart(p)}, t('catalog.addToCart')))
-          : el('span', {class: 'badge failed'}, t('catalog.outOfStock'))));
+    const productCard = p => {
+      if (!front) {
+        return el('div', {class: 'card'},
+          p.image_url ? el('img', {src: p.image_url, alt: p.name,
+            loading: 'lazy', decoding: 'async',
+            style: 'width:100%;height:140px;object-fit:cover;border-radius:10px;margin-bottom:8px'})
+            : null,
+          el('h3', {}, p.name),
+          ratingBadge(p),
+          p.description ? el('p', {class: 'dim'}, p.description) : null,
+          el('div', {style: 'display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap'},
+            el('b', {style: 'font-size:18px'}, priceLabel(p)),
+            p.in_stock && p.stock <= 5
+              ? el('span', {class: 'badge pending_payment'},
+                  t('catalog.lowStock', {n: p.stock}))
+              : null,
+            el('span', {class: 'spacer'}),
+            el('button', {class: 'mini ghost',
+              onclick: () => productDetailDlg(p.id)}, t('catalog.details')),
+            p.in_stock
+              ? el('span', {style: 'display:flex;gap:6px'},
+                  el('button', {class: 'mini', onclick: () => buyNow(p)},
+                    t('catalog.buy')),
+                  el('button', {class: 'mini ghost',
+                    onclick: () => addToCart(p)}, t('catalog.addToCart')))
+              : el('span', {class: 'badge failed'}, t('catalog.outOfStock'))));
+      }
+      const media = el('div', {class: 'sf-product-media'});
+      if (p.image_url) {
+        media.appendChild(el('img', {src: p.image_url, alt: p.name,
+          loading: 'lazy', decoding: 'async'}));
+      }
+      return el('article', {class: 'sf-product'},
+        media,
+        el('div', {class: 'sf-product-body'},
+          el('h3', {}, p.name),
+          ratingBadge(p),
+          p.description ? el('p', {}, p.description) : null,
+          el('div', {class: 'sf-product-foot'},
+            el('span', {class: 'price'}, priceLabel(p)),
+            p.in_stock && p.stock <= 5
+              ? el('span', {class: 'badge pending_payment'},
+                  t('catalog.lowStock', {n: p.stock}))
+              : null,
+            el('span', {class: 'spacer'}),
+            el('button', {class: 'mini ghost',
+              onclick: () => productDetailDlg(p.id)}, t('catalog.details')),
+            p.in_stock
+              ? el('span', {style: 'display:flex;gap:6px;flex-wrap:wrap'},
+                  el('button', {class: 'mini', onclick: () => buyNow(p)},
+                    t('catalog.buy')),
+                  el('button', {class: 'mini ghost',
+                    onclick: () => addToCart(p)}, t('catalog.addToCart')))
+              : el('span', {class: 'badge failed'}, t('catalog.outOfStock')))));
+    };
     const fillGrid = list => {
       grid.innerHTML = '';
       if (!list.length) {
@@ -110,7 +264,8 @@ const Shop = (() => {
       for (const p of list) grid.appendChild(productCard(p));
     };
     try {
-      const d = await api('/shop/products');
+      const d = await api('/shop/products' +
+        (curCategory ? `?category=${encodeURIComponent(curCategory)}` : ''));
       const all = d.products || [];
       searchInp.addEventListener('input', () => {
         const kw = searchInp.value.trim().toLowerCase();
@@ -120,6 +275,197 @@ const Shop = (() => {
       });
       fillGrid(all);
     } catch (e) { grid.innerHTML = ''; toast(e.message, 'error'); }
+  }
+
+  /* ---------- 访客结算 ---------- */
+  /** 未登录时在结算表单插入邮箱字段；已登录返回空节点与空值。
+   *  value() 返回 undefined 表示校验未过、应中断提交。 */
+  function guestEmailInput() {
+    if (isLoggedIn()) return {node: null, value: () => ''};
+    const inp = el('input', {type: 'email', placeholder: 'you@example.com',
+      autocomplete: 'email'});
+    return {
+      node: field(t('guest.email') + ' *', inp, t('guest.emailHint')),
+      value() {
+        const v = inp.value.trim().toLowerCase();
+        if (!v.includes('@') || v.length < 5) {
+          toast(t('guest.emailRequired'), 'error');
+          return undefined;
+        }
+        return v;
+      },
+    };
+  }
+
+  /** 下单成功后的处理：访客展示一次性查询令牌，会员直接跳订单页。 */
+  function afterOrderPlaced(d, currency) {
+    toast(t('checkout.created', {orderNo: d.order_no,
+      amount: money(d.total_cents, currency)}), 'success');
+    if (d.checkout_url) window.open(d.checkout_url, '_blank', 'noopener');
+    if (!d.guest_token) { location.hash = '#/orders'; return; }
+    guestTokenDlg(d.order_no, d.guest_token);
+  }
+
+  /** 令牌只返回一次，必须让买家显式保存，否则再也查不到订单。 */
+  function guestTokenDlg(orderNo, token) {
+    const box = el('textarea', {readonly: true, rows: 3,
+      style: 'width:100%;font-family:monospace;font-size:12px'});
+    box.value = `${t('guest.orderNo')}: ${orderNo}\n${t('guest.token')}: ${token}`;
+    openModal(t('guest.saveLink'), el('div', {class: 'form'},
+      el('p', {class: 'dim'}, t('guest.tokenNote')),
+      box), [
+      el('button', {class: 'ghost', onclick: () => {
+        box.select();
+        try {
+          navigator.clipboard.writeText(box.value);
+          toast(t('guest.copied'), 'success');
+        } catch (_) { document.execCommand('copy'); }
+      }}, t('guest.copyLink')),
+      el('button', {onclick: () => {
+        closeModal();
+        guestLookupDlg(orderNo, token);
+      }}, t('common.confirm')),
+    ]);
+  }
+
+  /** 访客查单：订单号 + 令牌；已登录时额外提供认领入口。 */
+  function guestLookupDlg(orderNo = '', token = '') {
+    const noInp = el('input', {type: 'text', value: orderNo,
+      placeholder: 'SHOP-...'});
+    const tkInp = el('input', {type: 'text', value: token});
+    const result = el('div', {});
+
+    async function lookup() {
+      const payload = {order_no: noInp.value.trim(),
+                       token: tkInp.value.trim()};
+      if (!payload.order_no || !payload.token) return;
+      try {
+        const o = await api('/shop/guest/orders/lookup',
+          {method: 'POST', body: JSON.stringify(payload)});
+        result.innerHTML = '';
+        result.appendChild(orderSummaryNode(o));
+        if (isLoggedIn()) {
+          result.appendChild(el('div', {class: 'toolbar',
+            style: 'margin-top:10px'},
+            el('button', {class: 'mini', onclick: async () => {
+              try {
+                await api('/shop/orders/claim', {method: 'POST',
+                  body: JSON.stringify(payload)});
+                toast(t('guest.claimed'), 'success');
+                closeModal(); renderOrders();
+              } catch (e) { toast(e.message, 'error'); }
+            }}, t('guest.claim'))));
+        } else {
+          result.appendChild(el('p', {class: 'dim'},
+            t('guest.signInToClaim')));
+        }
+      } catch (e) {
+        result.innerHTML = '';
+        result.appendChild(el('p', {class: 'dim'}, e.message));
+      }
+    }
+
+    openModal(t('guest.lookup'), el('div', {class: 'form'},
+      el('p', {class: 'dim'}, t('guest.lookupHint')),
+      field(t('guest.orderNo'), noInp),
+      field(t('guest.token'), tkInp),
+      result), [
+      el('button', {class: 'ghost', onclick: closeModal}, t('common.close')),
+      el('button', {onclick: lookup}, t('guest.lookupSubmit')),
+    ]);
+    if (orderNo && token) lookup();
+  }
+
+  /** 订单摘要节点（访客查单与详情弹窗共用的金额/物流片段）。 */
+  function orderSummaryNode(o) {
+    const box = el('div', {});
+    box.appendChild(el('p', {}, el('b', {}, t('detail.status') + ' '),
+      badge(o.status)));
+    box.appendChild(el('p', {}, el('b', {}, t('detail.amount') + ' '),
+      money(o.total_cents, o.currency)));
+    box.appendChild(el('ul', {}, ...(o.items || []).map(i =>
+      el('li', {}, `${i.product_name}` +
+        (i.variant_label ? ` — ${i.variant_label}` : '') +
+        ` ×${i.qty} — ` + money(i.unit_price_cents * i.qty, o.currency)))));
+    if (o.shipment) {
+      box.appendChild(el('p', {class: 'dim'},
+        t('detail.tracking', {carrier: o.shipment.carrier || '—',
+                              trackingNo: o.shipment.tracking_no || '—'})));
+    }
+    return box;
+  }
+
+  /** 立即购买：有规格先选规格，无规格直接进结算。 */
+  function buyNow(p) {
+    if (hasVariants(p)) { variantDlg(p, 'buy'); return; }
+    checkout(p, null);
+  }
+
+  /* ---------- 商品详情弹窗（规格 + 评价） ---------- */
+  async function productDetailDlg(productId) {
+    let p, rv = {summary: {}, reviews: []};
+    try {
+      [p, rv] = await Promise.all([
+        api(`/shop/products/${productId}`),
+        api(`/shop/products/${productId}/reviews`).catch(
+          () => ({summary: {average: 0, count: 0}, reviews: []})),
+      ]);
+    } catch (e) { toast(e.message, 'error'); return; }
+
+    const body = el('div', {});
+    if (p.image_url) {
+      body.appendChild(el('img', {src: p.image_url, alt: p.name,
+        loading: 'lazy',
+        style: 'width:100%;max-height:240px;object-fit:cover;border-radius:10px'}));
+    }
+    body.appendChild(el('p', {},
+      el('b', {style: 'font-size:18px'}, priceLabel(p)),
+      p.in_stock ? null : el('span', {class: 'badge failed',
+        style: 'margin-left:8px'}, t('catalog.outOfStock'))));
+    if (p.description) body.appendChild(el('p', {class: 'dim'}, p.description));
+
+    if (hasVariants(p)) {
+      body.appendChild(el('h4', {style: 'margin:12px 0 6px'},
+        t('variant.pick')));
+      body.appendChild(el('div', {style: 'display:flex;flex-wrap:wrap;gap:6px'},
+        ...p.variants.map(v => el('span',
+          {class: 'badge ' + (v.in_stock ? 'paid' : 'failed')},
+          `${v.label || v.sku} · ${money(v.price_cents, p.currency)}`))));
+    }
+
+    // 评价区
+    const sum = rv.summary || {};
+    body.appendChild(el('h4', {style: 'margin:14px 0 6px'},
+      t('review.title') + (sum.count
+        ? ` — ★ ${sum.average} (${t('review.count', {n: sum.count})})` : '')));
+    if (!(rv.reviews || []).length) {
+      body.appendChild(el('p', {class: 'dim'}, t('review.none')));
+    }
+    for (const r of (rv.reviews || [])) {
+      body.appendChild(el('div', {
+        style: 'padding:8px 0;border-bottom:1px solid rgba(128,128,128,.18)'},
+        el('div', {},
+          el('b', {}, '★'.repeat(r.rating) + '☆'.repeat(5 - r.rating)),
+          el('span', {class: 'dim', style: 'margin-left:8px'},
+            `${r.display_name} · ${when(r.created_at)}` +
+            (r.variant_sku ? ` · ${r.variant_sku}` : ''))),
+        r.title ? el('div', {}, el('b', {}, r.title)) : null,
+        r.body ? el('p', {class: 'dim', style: 'margin:4px 0'}, r.body) : null,
+        r.reply ? el('p', {class: 'dim', style: 'margin:4px 0 0 12px'},
+          `${t('review.sellerReply')}: ${r.reply}`) : null));
+    }
+
+    const actions = [el('button', {class: 'ghost', onclick: closeModal},
+      t('common.close'))];
+    if (p.in_stock) {
+      actions.unshift(el('button', {class: 'ghost', onclick: () => {
+        closeModal(); addToCart(p);
+      }}, t('catalog.addToCart')));
+      actions.unshift(el('button', {onclick: () => {
+        closeModal(); buyNow(p);
+      }}, t('catalog.buy')));
+    }
+    openModal(p.name, body, actions);
   }
 
   /* ---------- 收货地址表单（单商品结算 / 购物车结算共用） ---------- */
@@ -325,13 +671,15 @@ const Shop = (() => {
   }
 
   /* ---------- 结算弹窗：数量 + 地址 + 运费试算 ---------- */
-  function checkout(p) {
-    const qty = el('input', {type: 'number', min: '1', max: '99', value: '1',
-      style: 'width:90px'});
+  function checkout(p, variant = null) {
+    const unitPrice = variant ? variant.price_cents : p.price_cents;
+    const maxQty = Math.min(99, (variant ? variant.stock : p.stock) || 99);
+    const qty = el('input', {type: 'number', min: '1', max: String(maxQty),
+      value: '1', style: 'width:90px'});
     const inp = {};
-    const cpState = {subtotal: p.price_cents, discount: 0,
-                     currency: p.currency};
+    const cpState = {subtotal: unitPrice, discount: 0, currency: p.currency};
     const saveAddrCb = el('input', {type: 'checkbox'});
+    const guestInp = guestEmailInput();
     const quoteBox = el('p', {class: 'dim'}, t('checkout.quoteHint'));
     // 关税提示单独一行：DDU 下必须让买家知道收货还要付钱
     const dutyBox = el('p', {class: 'dim',
@@ -340,10 +688,12 @@ const Shop = (() => {
     async function quote() {
       const cc = (inp.country.value || '').trim();
       const n = Math.max(1, parseInt(qty.value || '1', 10));
-      cpState.subtotal = p.price_cents * n;
+      cpState.subtotal = unitPrice * n;
       if (cc.length !== 2) { quoteBox.textContent = t('checkout.quoteHint'); return; }
       try {
-        const q = await api(`/shop/quote?product_id=${p.id}&country=${encodeURIComponent(cc)}&qty=${n}`);
+        const q = await api(`/shop/quote?product_id=${p.id}` +
+          (variant ? `&variant_id=${variant.id}` : '') +
+          `&country=${encodeURIComponent(cc)}&qty=${n}`);
         quoteBox.textContent = quoteText(q, cpState.discount);
         dutyBox.textContent = dutyNotice(q);
       } catch (e) {
@@ -352,8 +702,11 @@ const Shop = (() => {
     }
     qty.addEventListener('change', quote);
 
-    openModal(t('checkout.title', {name: p.name}), el('div', {class: 'form'},
+    openModal(t('checkout.title', {
+      name: p.name + (variant ? ` — ${variant.label}` : '')}),
+      el('div', {class: 'form'},
       field(t('checkout.qty'), qty),
+      guestInp.node,
       addrPicker(inp, quote),
       ...addrForm(inp, quote),
       couponField(cpState),
@@ -367,20 +720,21 @@ const Shop = (() => {
           toast(t('addr.requiredShipping'), 'error');
           return;
         }
+        const guestEmail = guestInp.value();
+        if (guestEmail === undefined) return;
         try {
           const d = await api('/shop/orders', {method: 'POST',
             body: JSON.stringify({product_id: p.id,
+              variant_id: variant ? variant.id : null,
               qty: Math.max(1, parseInt(qty.value || '1', 10)), address,
-              coupon_code: (cpState.inp.value || '').trim() || null})});
+              coupon_code: (cpState.inp.value || '').trim() || null,
+              guest_email: guestEmail || null})});
           if (saveAddrCb.checked) {
             api('/shop/addresses', {method: 'POST',
               body: JSON.stringify(address)}).catch(() => {});
           }
           closeModal();
-          toast(t('checkout.created', {orderNo: d.order_no,
-            amount: money(d.total_cents, p.currency)}), 'success');
-          window.open(d.checkout_url, '_blank', 'noopener');
-          location.hash = '#/orders';
+          afterOrderPlaced(d, p.currency);
         } catch (e) { toast(e.message, 'error'); }
       }}, t('checkout.submit')),
     ]);
@@ -395,7 +749,7 @@ const Shop = (() => {
     const rows = cart.map(i =>
       el('div', {style: 'display:flex;align-items:center;gap:8px;padding:6px 0;' +
         'border-bottom:1px solid rgba(255,255,255,.06)'},
-        el('span', {style: 'flex:1'}, i.name),
+        el('span', {style: 'flex:1'}, cartItemName(i)),
         el('span', {class: 'dim'}, money(i.price_cents, i.currency)),
         el('button', {class: 'mini ghost',
           onclick: () => chQty(i.product_id, -1)}, '−'),
@@ -442,12 +796,15 @@ const Shop = (() => {
       subtotal: cart.reduce((s, i) => s + i.price_cents * i.qty, 0),
       discount: 0, currency: cart[0].currency};
     const saveAddrCb = el('input', {type: 'checkbox'});
+    const cartGuest = guestEmailInput();
     const quoteBox = el('p', {class: 'dim'}, t('checkout.quoteHint'));
     // 关税提示单独一行：DDU 下必须让买家知道收货还要付钱
     const dutyBox = el('p', {class: 'dim',
       style: 'font-size:12px;opacity:.85'}, '');
-    const itemsParam = () =>
-      cart.map(i => `${i.product_id}:${i.qty}`).join(',');
+    // 带规格的行用 pid~variantId 语法，后端按规格分别计重计价
+    const itemsParam = () => cart.map(i =>
+      `${i.product_id}${i.variant_id ? '~' + i.variant_id : ''}:${i.qty}`)
+      .join(',');
 
     async function quote() {
       const cc = (inp.country.value || '').trim();
@@ -464,7 +821,8 @@ const Shop = (() => {
 
     openModal(t('cart.checkoutTitle'), el('div', {class: 'form'},
       el('p', {class: 'dim'},
-        cart.map(i => `${i.name} ×${i.qty}`).join(' · ')),
+        cart.map(i => `${cartItemName(i)} ×${i.qty}`).join(' · ')),
+      cartGuest.node,
       addrPicker(inp, quote),
       ...addrForm(inp, quote),
       couponField(cpState),
@@ -478,22 +836,24 @@ const Shop = (() => {
           toast(t('addr.requiredShipping'), 'error');
           return;
         }
+        const guestEmail = cartGuest.value();
+        if (guestEmail === undefined) return;
         try {
           const d = await api('/shop/orders', {method: 'POST',
             body: JSON.stringify({
-              items: cart.map(i => ({product_id: i.product_id, qty: i.qty})),
+              items: cart.map(i => ({product_id: i.product_id,
+                                     variant_id: i.variant_id || null,
+                                     qty: i.qty})),
               address,
-              coupon_code: (cpState.inp.value || '').trim() || null})});
+              coupon_code: (cpState.inp.value || '').trim() || null,
+              guest_email: guestEmail || null})});
           if (saveAddrCb.checked) {
             api('/shop/addresses', {method: 'POST',
               body: JSON.stringify(address)}).catch(() => {});
           }
           saveCart([]); updateCartBtn();
           closeModal();
-          toast(t('checkout.created', {orderNo: d.order_no,
-            amount: money(d.total_cents, cpState.currency)}), 'success');
-          window.open(d.checkout_url, '_blank', 'noopener');
-          location.hash = '#/orders';
+          afterOrderPlaced(d, cpState.currency);
         } catch (e) { toast(e.message, 'error'); }
       }}, t('checkout.submit')),
     ]);
@@ -514,6 +874,14 @@ const Shop = (() => {
       el('h3', {}, '📦 ' + t('orders.title')),
       el('span', {class: 'spacer'}),
       orderStatusSel, shipmentStatusSel,
+      el('button', {class: 'mini ghost', onclick: reviewableDlg},
+        t('review.write')),
+      el('button', {class: 'mini ghost', onclick: myReviewsDlg},
+        t('review.myReviews')),
+      el('button', {class: 'mini ghost', onclick: myReturnsDlg},
+        t('rma.myReturns')),
+      el('button', {class: 'mini ghost', onclick: () => guestLookupDlg()},
+        t('guest.lookup')),
       el('button', {class: 'mini ghost', onclick: addrBookDlg},
         '📇 ' + t('addr.book')),
       el('a', {class: 'mini ghost', href: '#/shop',
@@ -530,7 +898,9 @@ const Shop = (() => {
         {key: 'order_no', label: t('orders.no'), render: o =>
           el('code', {title: o.order_no}, o.order_no)},
         {key: 'items', label: t('orders.items'), sortable: false, render: o =>
-          (o.items || []).map(i => `${i.product_name} ×${i.qty}`).join(' · ') || '—'},
+          (o.items || []).map(i => i.product_name +
+            (i.variant_label ? ` — ${i.variant_label}` : '') +
+            ` ×${i.qty}`).join(' · ') || '—'},
         {key: 'total_cents', label: t('orders.amount'), render: o =>
           money(o.total_cents, o.currency)},
         {key: 'status', label: t('orders.status'), render: o => el('span', {},
@@ -560,6 +930,10 @@ const Shop = (() => {
             canRefund(o)
               ? el('button', {class: 'mini danger', onclick: () => requestRefund(o)},
                   t('orders.requestRefund')) : null,
+            canReturn(o)
+              ? el('button', {class: 'mini ghost',
+                  onclick: () => orderDetail(o.id, 'return')},
+                  t('rma.request')) : null,
             o.refund_request === 'pending'
               ? el('button', {class: 'mini ghost', onclick: () => cancelRefund(o)},
                   t('orders.withdrawRefund')) : null,
@@ -587,6 +961,9 @@ const Shop = (() => {
       refresh();
     } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); }
   }
+
+  /** 已发货 / 已妥投才谈得上退货（未发货直接走退款即可）。 */
+  const canReturn = o => ['shipped', 'delivered'].includes(o.status);
 
   /** 已付款、已发货、已妥投均可申请退款；已有待审批申请时不再重复入口。 */
   const canRefund = o =>
@@ -682,11 +1059,233 @@ const Shop = (() => {
     ]);
   }
 
+  /* ---------- 商品评价（买家侧） ---------- */
+  async function reviewableDlg() {
+    let items = [];
+    try { items = (await api('/shop/reviewable')).items || []; }
+    catch (e) { toast(e.message, 'error'); return; }
+    const list = el('div', {});
+    if (!items.length) {
+      list.appendChild(el('p', {class: 'dim'}, t('review.nothingToReview')));
+    }
+    for (const i of items) {
+      list.appendChild(el('div', {style: 'display:flex;gap:8px;' +
+        'align-items:center;padding:6px 0;' +
+        'border-bottom:1px solid rgba(128,128,128,.18)'},
+        el('span', {style: 'flex:1'},
+          i.product_name + (i.variant_label ? ` — ${i.variant_label}` : '')),
+        el('code', {class: 'dim'}, i.order_no),
+        el('button', {class: 'mini', onclick: () => {
+          closeModal(); writeReviewDlg(i);
+        }}, t('review.write'))));
+    }
+    openModal(t('review.write'), el('div', {}, list), [
+      el('button', {class: 'ghost', onclick: closeModal}, t('common.close')),
+    ]);
+  }
+
+  function writeReviewDlg(item) {
+    const rating = el('select', {}, ...[5, 4, 3, 2, 1].map(n =>
+      el('option', {value: String(n)}, '★'.repeat(n) + '☆'.repeat(5 - n))));
+    const title = el('input', {type: 'text', maxlength: 128});
+    const bodyInp = el('textarea', {rows: 4,
+      placeholder: t('review.bodyPlaceholder'), style: 'width:100%'});
+    const name = el('input', {type: 'text', maxlength: 64});
+    openModal(t('review.writeFor', {name: item.product_name}),
+      el('div', {class: 'form'},
+        field(t('review.rating'), rating),
+        field(t('review.headline'), title),
+        field(t('review.body'), bodyInp),
+        field(t('review.displayName'), name, t('review.displayNameHint'))), [
+      el('button', {class: 'ghost', onclick: () => {
+        closeModal(); reviewableDlg();
+      }}, t('common.back')),
+      el('button', {onclick: async () => {
+        try {
+          await api('/shop/reviews', {method: 'POST', body: JSON.stringify({
+            order_item_id: item.order_item_id,
+            rating: parseInt(rating.value, 10),
+            title: title.value.trim(), body: bodyInp.value.trim(),
+            display_name: name.value.trim()})});
+          closeModal();
+          toast(t('review.submitted'), 'success');
+        } catch (e) { toast(e.message, 'error'); }
+      }}, t('common.submit')),
+    ]);
+  }
+
+  async function myReviewsDlg() {
+    let rows = [];
+    try { rows = (await api('/shop/my-reviews')).reviews || []; }
+    catch (e) { toast(e.message, 'error'); return; }
+    const NOTE = {pending: 'review.pendingNote', rejected: 'review.rejectedNote'};
+    const list = el('div', {});
+    if (!rows.length) list.appendChild(el('p', {class: 'dim'}, t('review.none')));
+    for (const r of rows) {
+      list.appendChild(el('div', {
+        style: 'padding:8px 0;border-bottom:1px solid rgba(128,128,128,.18)'},
+        el('div', {},
+          el('b', {}, '★'.repeat(r.rating) + '☆'.repeat(5 - r.rating)),
+          NOTE[r.status]
+            ? el('span', {class: 'badge failed', style: 'margin-left:8px'},
+                t(NOTE[r.status]))
+            : null,
+          el('span', {class: 'dim', style: 'margin-left:8px'},
+            when(r.created_at))),
+        r.title ? el('div', {}, el('b', {}, r.title)) : null,
+        r.body ? el('p', {class: 'dim', style: 'margin:4px 0'}, r.body) : null,
+        r.reply ? el('p', {class: 'dim', style: 'margin:4px 0 0 12px'},
+          `${t('review.sellerReply')}: ${r.reply}`) : null));
+    }
+    openModal(t('review.myReviews'), el('div', {}, list), [
+      el('button', {class: 'ghost', onclick: closeModal}, t('common.close')),
+    ]);
+  }
+
+  /* ---------- 退货（RMA） ---------- */
+  const RMA_LABEL = s => t(`rma.status.${s}`) === `rma.status.${s}`
+    ? s : t(`rma.status.${s}`);
+
+  /** 发起退货：可整单退，也可勾选部分行与数量。 */
+  function returnDlg(order) {
+    const reason = el('input', {type: 'text',
+      placeholder: t('rma.reasonPlaceholder')});
+    const wholeRadio = el('input', {type: 'radio', name: 'rmaScope',
+      checked: true});
+    const partRadio = el('input', {type: 'radio', name: 'rmaScope'});
+    const rows = (order.items || []).map(i => {
+      const cb = el('input', {type: 'checkbox', disabled: true});
+      const qty = el('input', {type: 'number', min: '1', max: String(i.qty),
+        value: String(i.qty), disabled: true, style: 'width:70px'});
+      return {item: i, cb, qty, node: el('div', {
+        style: 'display:flex;gap:8px;align-items:center;padding:3px 0'},
+        cb, el('span', {style: 'flex:1'},
+          i.product_name + (i.variant_label ? ` — ${i.variant_label}` : '')),
+        el('span', {class: 'dim'}, t('rma.qty')), qty)};
+    });
+    const setPart = on => rows.forEach(r => {
+      r.cb.disabled = !on;
+      r.qty.disabled = !on || !r.cb.checked;
+    });
+    rows.forEach(r => r.cb.addEventListener('change', () => {
+      r.qty.disabled = !r.cb.checked;
+    }));
+    wholeRadio.addEventListener('change', () => setPart(false));
+    partRadio.addEventListener('change', () => setPart(true));
+    const scope = (radio, label) =>
+      el('label', {style: 'display:flex;align-items:center;gap:6px'},
+        radio, el('span', {}, label));
+
+    openModal(t('rma.title', {orderNo: order.order_no}),
+      el('div', {class: 'form'},
+        field(t('rma.reason'), reason),
+        field(t('rma.whichItems'), el('div', {
+          style: 'display:flex;flex-direction:column;gap:6px'},
+          scope(wholeRadio, t('rma.wholeOrder')),
+          scope(partRadio, t('rma.pickItems')),
+          ...rows.map(r => r.node)))), [
+      el('button', {class: 'ghost', onclick: closeModal}, t('common.cancel')),
+      el('button', {onclick: async () => {
+        const body = {reason: reason.value.trim()};
+        if (partRadio.checked) {
+          const picked = rows.filter(r => r.cb.checked).map(r => ({
+            order_item_id: r.item.order_item_id || r.item.id,
+            qty: Math.max(1, parseInt(r.qty.value || '1', 10))}));
+          if (!picked.length) { toast(t('variant.required'), 'error'); return; }
+          body.items = picked;
+        }
+        try {
+          await api(`/shop/orders/${order.id}/returns`,
+            {method: 'POST', body: JSON.stringify(body)});
+          closeModal();
+          toast(t('rma.submitted'), 'success');
+          renderOrders();
+        } catch (e) { toast(e.message, 'error'); }
+      }}, t('common.submit')),
+    ]);
+  }
+
+  async function myReturnsDlg() {
+    let rows = [];
+    try { rows = (await api('/shop/returns')).returns || []; }
+    catch (e) { toast(e.message, 'error'); return; }
+    const list = el('div', {});
+    if (!rows.length) list.appendChild(el('p', {class: 'dim'}, t('rma.none')));
+    for (const r of rows) {
+      const addr = r.return_address || {};
+      const hasAddr = Boolean(addr.line1);
+      list.appendChild(el('div', {
+        style: 'padding:8px 0;border-bottom:1px solid rgba(128,128,128,.18)'},
+        el('div', {style: 'display:flex;gap:8px;align-items:center'},
+          el('code', {}, `${t('rma.rmaNo')} ${r.rma_no}`),
+          el('span', {class: 'badge'}, RMA_LABEL(r.status)),
+          el('span', {class: 'spacer', style: 'flex:1'}),
+          el('span', {class: 'dim'},
+            `${t('rma.refundAmount')} ${money(r.refund_amount_cents)}`)),
+        el('p', {class: 'dim', style: 'margin:4px 0'},
+          (r.items || []).map(i =>
+            `${i.product_name} ×${i.qty}`).join(' · ')),
+        // 批准后才有退货地址，此前明确告知买家先别寄
+        hasAddr
+          ? el('p', {class: 'dim', style: 'margin:4px 0'},
+              `${t('rma.returnAddress')}: ${addr.name || ''} ${addr.line1 || ''}, ` +
+              `${addr.city || ''} ${addr.zip || ''}, ` +
+              I18n.country(addr.country || ''))
+          : (r.status === 'requested'
+              ? el('p', {class: 'dim'}, t('rma.awaitingAddress')) : null),
+        r.tracking_no
+          ? el('p', {class: 'dim'}, `${r.carrier} · ${r.tracking_no}`) : null,
+        el('div', {class: 'toolbar', style: 'margin-top:6px'},
+          r.status === 'approved'
+            ? el('button', {class: 'mini', onclick: () => {
+                closeModal(); shipReturnDlg(r);
+              }}, t('rma.shipBack')) : null,
+          ['requested', 'approved'].includes(r.status)
+            ? el('button', {class: 'mini ghost', onclick: async () => {
+                if (!await confirmDlg(
+                  t('rma.cancelConfirm', {rmaNo: r.rma_no}))) return;
+                try {
+                  await api(`/shop/returns/${r.id}/cancel`, {method: 'POST'});
+                  toast(t('rma.cancelled'), 'success');
+                  closeModal(); myReturnsDlg();
+                } catch (e) { toast(e.message, 'error'); }
+              }}, t('rma.cancel')) : null)));
+    }
+    openModal(t('rma.myReturns'), el('div', {}, list), [
+      el('button', {class: 'ghost', onclick: closeModal}, t('common.close')),
+    ]);
+  }
+
+  function shipReturnDlg(r) {
+    const carrier = el('input', {type: 'text', placeholder: 'USPS / DHL ...'});
+    const trackingNo = el('input', {type: 'text'});
+    openModal(t('rma.shipBack'), el('div', {class: 'form'},
+      field(t('rma.carrier') + ' *', carrier),
+      field(t('rma.trackingNo') + ' *', trackingNo)), [
+      el('button', {class: 'ghost', onclick: () => {
+        closeModal(); myReturnsDlg();
+      }}, t('common.back')),
+      el('button', {onclick: async () => {
+        if (!carrier.value.trim() || !trackingNo.value.trim()) {
+          toast(t('addr.requiredFields'), 'error'); return;
+        }
+        try {
+          await api(`/shop/returns/${r.id}/ship`, {method: 'POST',
+            body: JSON.stringify({carrier: carrier.value.trim(),
+                                  tracking_no: trackingNo.value.trim()})});
+          toast(t('rma.shipped'), 'success');
+          closeModal(); myReturnsDlg();
+        } catch (e) { toast(e.message, 'error'); }
+      }}, t('common.submit')),
+    ]);
+  }
+
   /* ---------- 订单详情 + 物流轨迹 ---------- */
-  async function orderDetail(id) {
+  async function orderDetail(id, intent = '') {
     let o;
     try { o = await api(`/shop/orders/${id}`); }
     catch (e) { toast(e.message, 'error'); return; }
+    if (intent === 'return') { returnDlg(o); return; }
     const addr = o.address || {};
     const collected = o.tax_collected_cents || 0;
     const amountLine = `${money(o.subtotal_cents, o.currency)} + ` +
@@ -711,8 +1310,9 @@ const Shop = (() => {
         I18n.country(addr.country)),
       el('h4', {style: 'margin:12px 0 6px'}, t('detail.items')),
       el('ul', {}, ...(o.items || []).map(i =>
-        el('li', {}, `${i.product_name} ×${i.qty} — ` +
-          money(i.unit_price_cents * i.qty, o.currency)))));
+        el('li', {}, i.product_name +
+          (i.variant_label ? ` — ${i.variant_label}` : '') +
+          ` ×${i.qty} — ` + money(i.unit_price_cents * i.qty, o.currency)))));
     // 关税归属提示：DDU 订单收货时还要付钱，必须写清楚
     const dueOnDelivery = (o.incoterm === 'DDU')
       ? (o.tax_cents || 0) + (o.duty_cents || 0) : 0;
@@ -758,6 +1358,11 @@ const Shop = (() => {
       actions.unshift(el('button', {class: 'ghost', onclick: () => {
         closeModal(); cancelRefund(o);
       }}, t('orders.withdrawRefund')));
+    }
+    if (canReturn(o)) {
+      actions.unshift(el('button', {class: 'ghost', onclick: () => {
+        closeModal(); returnDlg(o);
+      }}, t('rma.request')));
     }
     openModal(t('detail.title', {orderNo: o.order_no}), body, actions);
   }
