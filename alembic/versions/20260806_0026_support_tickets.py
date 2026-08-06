@@ -8,6 +8,7 @@ from typing import Sequence, Union
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy import inspect
 
 
 revision: str = "0026"
@@ -17,6 +18,12 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    # 0001 用 Base.metadata.create_all 建当前模型的全部表，全新库跑到这里时
+    # support_tickets 已经存在，无判断的 create_table 会直接炸掉整条迁移链
+    # （CI 的 "Apply migrations" 就是这样红的）。仓库其余迁移都带这个判断。
+    if "support_tickets" in inspect(op.get_bind()).get_table_names():
+        return
+
     op.create_table(
         "support_tickets",
         sa.Column("id", sa.String(36), primary_key=True),
@@ -40,6 +47,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if "support_tickets" not in inspect(op.get_bind()).get_table_names():
+        return
     op.drop_index("ix_support_tickets_status", table_name="support_tickets")
     op.drop_index("ix_support_tickets_user_id", table_name="support_tickets")
     op.drop_index("ix_support_tickets_tenant_id", table_name="support_tickets")

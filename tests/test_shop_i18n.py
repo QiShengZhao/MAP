@@ -98,7 +98,9 @@ def test_shop_js_uses_i18n_for_new_features():
     src = Path("app/static/js/shop.js").read_text(encoding="utf-8")
     for key in ["variant.pick", "variant.required", "catalog.allCategories",
                 "catalog.priceFrom", "review.write", "review.submitted",
-                "guest.email", "guest.lookup", "rma.request", "rma.shipBack"]:
+                "guest.email", "guest.lookup", "rma.request", "rma.shipBack",
+                "support.title", "support.newTicket", "support.reply",
+                "support.guestLookup", "support.closedHint"]:
         assert f"'{key}'" in src, f"shop.js 未使用词条 {key}"
 
 
@@ -108,6 +110,16 @@ def test_rma_status_labels_cover_every_backend_state():
     en = _english()
     for status in TRANSITIONS:
         assert f"rma.status.{status}" in en, f"缺少 rma.status.{status}"
+
+
+def test_support_status_labels_cover_every_backend_state():
+    """工单状态机的每个状态都要有词条，否则 badge 会显示裸英文。"""
+    from app.platform_services.support_flow import ALL_STATUSES, PRIORITIES
+    en = _english()
+    for status in ALL_STATUSES:
+        assert f"support.status.{status}" in en, f"缺少 support.status.{status}"
+    for p in PRIORITIES:
+        assert f"support.priority.{p}" in en, f"缺少 support.priority.{p}"
 
 
 def test_order_and_shipment_statuses_have_labels():
@@ -136,18 +148,25 @@ UNTRANSLATED_BACKLOG = frozenset({'top.support'})
 # Support / Options），不是漏译，单独放行。
 SAME_AS_ENGLISH_OK = {
     'de': {'about.emergency', 'catalog.details', 'common.optional',
-           'detail.status', 'inquiry.name', 'orders.status'},
-    'fr': {'inquiry.message', 'orders.actions', 'variant.pick'},
+           'detail.status', 'inquiry.name', 'orders.status', 'support.agent',
+           'support.priority.normal', 'support.title'},
+    'es': {'support.priority.normal'},
+    'fr': {'inquiry.message', 'orders.actions', 'support.message',
+           'support.messages', 'variant.pick'},
     'hi': {'rma.rmaNo'},
     'id': {'auth.email', 'cart.checkout', 'checkout.title', 'detail.status',
-           'inquiry.email', 'orders.status', 'review.rating'},
+           'inquiry.email', 'orders.status', 'review.rating',
+           'support.priority.normal'},
     'it': {'auth.password', 'nav.home'},
     'nl': {'about.emergency', 'catalog.details', 'detail.status',
-           'detail.tracking', 'nav.home', 'orders.detail', 'orders.status'},
+           'detail.tracking', 'nav.home', 'orders.detail', 'orders.status',
+           'support.agent', 'support.priority.urgent', 'support.title'},
     'pl': {'detail.status', 'orders.status', 'rma.rmaNo'},
+    'pt': {'support.priority.normal'},
     'ru': {'rma.rmaNo'},
-    'sv': {'detail.status', 'orders.status', 'rma.rmaNo'},
-    'tr': {'rma.rmaNo'},
+    'sv': {'detail.status', 'orders.status', 'rma.rmaNo', 'support.agent',
+           'support.priority.normal', 'support.title'},
+    'tr': {'rma.rmaNo', 'support.priority.normal'},
     'vi': {'auth.email', 'inquiry.email'},
 }
 

@@ -902,6 +902,10 @@ const Shop = (() => {
         t('rma.myReturns')),
       el('button', {class: 'mini ghost', onclick: () => guestLookupDlg()},
         t('guest.lookup')),
+      // 未登录的访客走订单号+令牌，登录用户走工单列表
+      el('button', {class: 'mini ghost',
+        onclick: () => (isLoggedIn() ? supportDlg() : guestSupportDlg())},
+        '💬 ' + t('support.title')),
       el('button', {class: 'mini ghost', onclick: addrBookDlg},
         '📇 ' + t('addr.book')),
       el('a', {class: 'mini ghost', href: '#/shop',
@@ -1387,5 +1391,228 @@ const Shop = (() => {
     openModal(t('detail.title', {orderNo: o.order_no}), body, actions);
   }
 
-  return {show, openProduct};
+  // ---------------------------------------------------------------- 客服工单
+  const TICKET_LABEL = s => {
+    const k = `support.status.${s}`;
+    return t(k) === k ? s : t(k);
+  };
+  const PRIORITY_LABEL = p => {
+    const k = `support.priority.${p}`;
+    return t(k) === k ? p : t(k);
+  };
+
+  function messageList(msgs) {
+    const box = el('div', {style: 'max-height:46vh;overflow:auto'});
+    for (const m of msgs || []) {
+      const mine = m.author_kind !== 'agent';
+      box.appendChild(el('div', {
+        style: 'padding:8px 0;border-bottom:1px solid rgba(128,128,128,.14)'},
+        el('div', {style: 'display:flex;gap:8px;align-items:center'},
+          el('strong', {}, mine ? t('support.you')
+            : (m.author_name || t('support.agent'))),
+          el('span', {class: 'spacer', style: 'flex:1'}),
+          el('span', {class: 'dim'}, I18n.dateTime(m.created_at))),
+        el('p', {style: 'margin:4px 0;white-space:pre-wrap'}, m.body)));
+    }
+    return box;
+  }
+
+  async function supportDlg() {
+    let data = {tickets: []};
+    try { data = await api('/support/tickets?limit=50'); }
+    catch (e) { toast(e.message, 'error'); return; }
+    const list = el('div', {});
+    if (!data.tickets.length) {
+      list.appendChild(el('p', {class: 'dim'}, t('support.empty')));
+    }
+    for (const tk of data.tickets) {
+      list.appendChild(el('div', {
+        style: 'padding:8px 0;border-bottom:1px solid rgba(128,128,128,.18);' +
+               'cursor:pointer',
+        onclick: () => { closeModal(); ticketThreadDlg(tk.id); }},
+        el('div', {style: 'display:flex;gap:8px;align-items:center'},
+          el('strong', {}, tk.subject),
+          el('span', {class: 'badge'}, TICKET_LABEL(tk.status)),
+          tk.priority !== 'normal'
+            ? el('span', {class: 'badge'}, PRIORITY_LABEL(tk.priority)) : null,
+          el('span', {class: 'spacer', style: 'flex:1'}),
+          el('span', {class: 'dim'},
+            t('support.messages', {n: tk.message_count}))),
+        el('p', {class: 'dim', style: 'margin:4px 0'},
+          (tk.order_no ? `${t('support.relatedOrder')}: ${tk.order_no} · ` : '') +
+          t('support.lastReply', {time: I18n.dateTime(tk.last_reply_at)}))));
+    }
+    openModal(t('support.myTickets'), el('div', {}, list), [
+      el('button', {class: 'ghost', onclick: closeModal}, t('common.close')),
+      el('button', {onclick: () => { closeModal(); newTicketDlg(); }},
+        t('support.newTicket')),
+    ]);
+  }
+
+  async function newTicketDlg(order = null) {
+    const subject = el('input', {type: 'text',
+      placeholder: t('support.subjectPh')});
+    const body = el('textarea', {rows: '5',
+      placeholder: t('support.messagePh')});
+    const priority = el('select', {},
+      ...['low', 'normal', 'high', 'urgent'].map(p =>
+        el('option', {value: p, selected: p === 'normal'},
+          PRIORITY_LABEL(p))));
+
+    // 关联订单：跨境客服绝大多数问题都是「我的包裹在哪」，让买家直接选
+    const orderSel = el('select', {},
+      el('option', {value: ''}, t('support.noOrder')));
+    if (!order) {
+      try {
+        for (const o of ((await api('/shop/orders')).orders || []).slice(0, 30)) {
+          orderSel.appendChild(el('option', {value: o.id}, o.order_no));
+        }
+      } catch (_) { /* 订单拉不到不该挡住报修 */ }
+    } else {
+      orderSel.appendChild(el('option', {value: order.id, selected: true},
+        order.order_no));
+    }
+
+    openModal(t('support.newTicket'), el('div', {class: 'form'},
+      field(t('support.subject') + ' *', subject),
+      field(t('support.relatedOrder'), orderSel),
+      field(t('support.priority'), priority),
+      field(t('support.message') + ' *', body)), [
+      el('button', {class: 'ghost', onclick: closeModal}, t('common.cancel')),
+      el('button', {onclick: async () => {
+        if (!subject.value.trim() || !body.value.trim()) {
+          toast(t('addr.requiredFields'), 'error'); return;
+        }
+        try {
+          const tk = await api('/support/tickets', {method: 'POST',
+            body: JSON.stringify({
+              subject: subject.value.trim(), body: body.value.trim(),
+              priority: priority.value,
+              order_id: orderSel.value || null})});
+          toast(t('support.created'), 'success');
+          closeModal(); ticketThreadDlg(tk.id);
+        } catch (e) { toast(e.message, 'error'); }
+      }}, t('support.submit')),
+    ]);
+  }
+
+  async function ticketThreadDlg(ticketId) {
+    let tk;
+    try { tk = await api(`/support/tickets/${ticketId}`); }
+    catch (e) { toast(e.message, 'error'); return; }
+    const reply = el('textarea', {rows: '3',
+      placeholder: t('support.replyPh')});
+    const isClosed = tk.status === 'closed';
+
+    const actions = [
+      el('button', {class: 'ghost', onclick: () => {
+        closeModal(); supportDlg();
+      }}, t('common.back')),
+    ];
+    if (isClosed) {
+      actions.push(el('button', {onclick: async () => {
+        try {
+          await api(`/support/tickets/${tk.id}/status`, {method: 'POST',
+            body: JSON.stringify({status: 'open'})});
+          toast(t('support.reopened'), 'success');
+          closeModal(); ticketThreadDlg(tk.id);
+        } catch (e) { toast(e.message, 'error'); }
+      }}, t('support.reopen')));
+    } else {
+      actions.push(el('button', {class: 'ghost', onclick: async () => {
+        if (!await confirmDlg(t('support.closeConfirm'))) return;
+        try {
+          await api(`/support/tickets/${tk.id}/close`, {method: 'POST'});
+          toast(t('support.closed'), 'success');
+          closeModal(); supportDlg();
+        } catch (e) { toast(e.message, 'error'); }
+      }}, t('support.close')));
+      actions.push(el('button', {onclick: async () => {
+        if (!reply.value.trim()) return;
+        try {
+          await api(`/support/tickets/${tk.id}/messages`, {method: 'POST',
+            body: JSON.stringify({body: reply.value.trim()})});
+          toast(t('support.replySent'), 'success');
+          closeModal(); ticketThreadDlg(tk.id);
+        } catch (e) { toast(e.message, 'error'); }
+      }}, t('support.reply')));
+    }
+
+    openModal(tk.subject, el('div', {},
+      el('div', {class: 'toolbar', style: 'margin-bottom:6px'},
+        el('span', {class: 'badge'}, TICKET_LABEL(tk.status)),
+        tk.order_no
+          ? el('code', {}, `${t('support.relatedOrder')} ${tk.order_no}`) : null),
+      messageList(tk.messages),
+      // 关单后仍显示输入框却发不出去，会让人以为消息已经送达
+      isClosed ? el('p', {class: 'dim'}, t('support.closedHint'))
+               : el('div', {class: 'form'}, field(t('support.reply'), reply))),
+      actions);
+  }
+
+  function guestSupportDlg(orderNo = '', token = '') {
+    const noInp = el('input', {type: 'text', value: orderNo,
+      placeholder: 'SHOP-...'});
+    const tkInp = el('input', {type: 'text', value: token});
+    const subject = el('input', {type: 'text',
+      placeholder: t('support.subjectPh')});
+    const body = el('textarea', {rows: '4',
+      placeholder: t('support.messagePh')});
+    const result = el('div', {});
+
+    const creds = () => ({order_no: noInp.value.trim(),
+                          token: tkInp.value.trim()});
+
+    async function render(tk) {
+      result.replaceChildren(
+        el('div', {class: 'toolbar', style: 'margin:6px 0'},
+          el('strong', {}, tk.subject),
+          el('span', {class: 'badge'}, TICKET_LABEL(tk.status))),
+        messageList(tk.messages));
+      subject.parentElement && (subject.parentElement.style.display = 'none');
+    }
+
+    async function lookup() {
+      const c = creds();
+      if (!c.order_no || !c.token) return;
+      try {
+        render(await api('/support/guest/tickets/lookup',
+          {method: 'POST', body: JSON.stringify(c)}));
+      } catch (e) {
+        result.replaceChildren(el('p', {class: 'dim'},
+          e.status === 404 ? t('support.guestNoTicket') : e.message));
+      }
+    }
+
+    openModal(t('support.guestLookup'), el('div', {class: 'form'},
+      el('p', {class: 'dim'}, t('support.guestHint')),
+      field(t('support.orderNo') + ' *', noInp),
+      field(t('support.token') + ' *', tkInp),
+      field(t('support.subject'), subject),
+      field(t('support.message'), body),
+      result), [
+      el('button', {class: 'ghost', onclick: closeModal}, t('common.close')),
+      el('button', {class: 'ghost', onclick: lookup}, t('support.guestLookup')),
+      el('button', {onclick: async () => {
+        const c = creds();
+        if (!c.order_no || !c.token) {
+          toast(t('addr.requiredFields'), 'error'); return;
+        }
+        // 有主题正文就开新单，否则当成对既有工单追问
+        const hasNew = subject.value.trim() && body.value.trim();
+        try {
+          const tk = hasNew
+            ? await api('/support/guest/tickets', {method: 'POST',
+                body: JSON.stringify({...c, subject: subject.value.trim(),
+                                      body: body.value.trim()})})
+            : await api('/support/guest/tickets/reply', {method: 'POST',
+                body: JSON.stringify({...c, body: body.value.trim()})});
+          toast(t('support.created'), 'success');
+          render(tk);
+        } catch (e) { toast(e.message, 'error'); }
+      }}, t('support.submit')),
+    ]);
+  }
+
+  return {show, openProduct, support: supportDlg, guestSupport: guestSupportDlg};
 })();

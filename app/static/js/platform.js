@@ -411,6 +411,7 @@ const Platform = (() => {
       el('button', {class: 'mini ghost', onclick: categoriesDlg}, '商品分类'),
       el('button', {class: 'mini ghost', onclick: reviewsDlg}, '评价审核'),
       el('button', {class: 'mini ghost', onclick: returnsDlg}, '退货管理'),
+      el('button', {class: 'mini ghost', onclick: ticketsDlg}, '客服工单'),
       el('button', {class: 'mini', onclick: () => productDlg(null)}, '+ 新增商品'),
       el('button', {class: 'mini ghost', onclick: renderProducts}, '↻ 刷新')));
     const holder = el('div', {});
@@ -835,6 +836,109 @@ const Platform = (() => {
       toast(status === 'published' ? '评价已发布' : '评价已拒绝', 'success');
       closeModal(); reviewsDlg();
     } catch (e) { toast(e.message, 'error'); }
+  }
+
+  /* ---------- 客服工单台 ---------- */
+  const TICKET_ZH = {open: '待回复', pending_customer: '等客户',
+                     resolved: '已解决', closed: '已关闭'};
+  const PRIO_ZH = {low: '低', normal: '普通', high: '高', urgent: '紧急'};
+  let ticketFilter = 'open';
+
+  async function ticketsDlg() {
+    let data = {tickets: [], total: 0};
+    try {
+      data = await api('/support/tickets?limit=50' +
+        (ticketFilter ? `&status=${ticketFilter}` : ''));
+    } catch (e) { toast(e.message, 'error'); return; }
+    const tabs = el('div', {class: 'toolbar', style: 'gap:6px;flex-wrap:wrap'},
+      ...[['open', '待回复'], ['pending_customer', '等客户'],
+          ['resolved', '已解决'], ['closed', '已关闭'], ['', '全部']]
+        .map(([v, label]) =>
+          el('button', {class: 'mini' + (ticketFilter === v ? '' : ' ghost'),
+            onclick: () => { ticketFilter = v; closeModal(); ticketsDlg(); }},
+            label)));
+    const list = el('div', {});
+    if (!data.tickets.length) list.appendChild(el('p', {class: 'dim'}, '暂无工单'));
+    for (const tk of data.tickets) {
+      list.appendChild(el('div', {
+        style: 'padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06);' +
+               'cursor:pointer',
+        onclick: () => { closeModal(); ticketThread(tk.id); }},
+        el('div', {style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap'},
+          el('strong', {}, tk.subject),
+          el('span', {class: 'badge'}, TICKET_ZH[tk.status] || tk.status),
+          tk.priority !== 'normal'
+            ? el('span', {class: 'badge'}, PRIO_ZH[tk.priority] || tk.priority)
+            : null,
+          tk.is_guest ? el('span', {class: 'badge'}, '访客') : null,
+          el('span', {class: 'spacer', style: 'flex:1'}),
+          el('span', {class: 'dim'}, `${tk.message_count} 条`)),
+        el('p', {class: 'dim', style: 'margin:4px 0'},
+          (tk.order_no ? `订单 ${tk.order_no} · ` : '') +
+          `最后回复 ${fmtTime(tk.last_reply_at)}`)));
+    }
+    openModal(`客服工单（${data.total}）`, el('div', {}, tabs, list), [
+      el('button', {class: 'ghost', onclick: closeModal}, '关闭'),
+    ]);
+  }
+
+  async function ticketThread(id) {
+    let tk;
+    try { tk = await api(`/support/tickets/${id}`); }
+    catch (e) { toast(e.message, 'error'); return; }
+    const reply = el('textarea', {rows: '4', placeholder: '回复客户…'});
+    const box = el('div', {style: 'max-height:44vh;overflow:auto'});
+    for (const m of tk.messages || []) {
+      const agent = m.author_kind === 'agent';
+      box.appendChild(el('div', {
+        style: 'padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06)'},
+        el('div', {style: 'display:flex;gap:8px;align-items:center'},
+          el('strong', {}, agent ? (m.author_name || '客服') : '客户'),
+          el('span', {class: 'spacer', style: 'flex:1'}),
+          el('span', {class: 'dim'}, fmtTime(m.created_at))),
+        el('p', {style: 'margin:4px 0;white-space:pre-wrap'}, m.body)));
+    }
+
+    const act = async (status) => {
+      try {
+        await api(`/support/tickets/${tk.id}/status`, {method: 'POST',
+          body: JSON.stringify({status})});
+        toast('已更新', 'success'); closeModal(); ticketsDlg();
+      } catch (e) { toast(e.message, 'error'); }
+    };
+    const actions = [
+      el('button', {class: 'ghost', onclick: () => {
+        closeModal(); ticketsDlg();
+      }}, '返回'),
+    ];
+    if (tk.status === 'closed') {
+      actions.push(el('button', {onclick: () => act('open')}, '重开'));
+    } else {
+      actions.push(el('button', {class: 'ghost', onclick: () => act('resolved')},
+        '标记已解决'));
+      actions.push(el('button', {class: 'ghost', onclick: () => act('closed')},
+        '关闭工单'));
+      actions.push(el('button', {onclick: async () => {
+        if (!reply.value.trim()) return;
+        try {
+          await api(`/support/tickets/${tk.id}/messages`, {method: 'POST',
+            body: JSON.stringify({body: reply.value.trim()})});
+          toast('已回复', 'success'); closeModal(); ticketThread(tk.id);
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '回复'));
+    }
+
+    openModal(tk.subject, el('div', {},
+      el('div', {class: 'toolbar', style: 'margin-bottom:6px'},
+        el('span', {class: 'badge'}, TICKET_ZH[tk.status] || tk.status),
+        tk.order_no ? el('code', {}, `订单 ${tk.order_no}`) : null,
+        tk.is_guest ? el('span', {class: 'badge'}, '访客工单') : null),
+      box,
+      // 关单后仍摆着输入框会让客服以为回复能发出去
+      tk.status === 'closed'
+        ? el('p', {class: 'dim'}, '工单已关闭，重开后才能继续回复。')
+        : el('div', {class: 'form'}, field('回复', reply))),
+      actions);
   }
 
   /* ---------- 跨境商城：退货管理（RMA） ---------- */
