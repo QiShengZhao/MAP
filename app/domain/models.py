@@ -1,7 +1,7 @@
 import hashlib
 import uuid, enum
 from datetime import datetime
-from sqlalchemy import (String, ForeignKey, JSON, Enum, Index, Integer,
+from sqlalchemy import (String, ForeignKey, JSON, Enum, Index, Integer, Boolean,
                         DateTime, UniqueConstraint, Text, BigInteger, Float,
                         LargeBinary)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -378,6 +378,7 @@ class Product(Base):
     price_cents: Mapped[int] = mapped_column(Integer, default=0)
     currency: Mapped[str] = mapped_column(String(8), default="USD")
     stock: Mapped[int] = mapped_column(Integer, default=0)
+    safety_stock: Mapped[int] = mapped_column(Integer, default=5)
     weight_g: Mapped[int] = mapped_column(Integer, default=0)
     # 规格维度名及顺序，如 ["Size", "Color"]；为空即无规格商品
     option_names: Mapped[list] = mapped_column(JSON, default=list)
@@ -387,6 +388,9 @@ class Product(Base):
     category_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     zone_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     active: Mapped[bool] = mapped_column(default=True)
+    compliance_required: Mapped[bool] = mapped_column(default=False)
+    battery: Mapped[bool] = mapped_column(default=False)
+    certifications: Mapped[list] = mapped_column(JSON, default=list)
     # 收款渠道：stripe（实体商品）/ waffo（数字商品动态定价）
     payment_provider: Mapped[str] = mapped_column(String(16), default="waffo")
     # Waffo 一次性商品 ID（PROD_xxx，仅 waffo 渠道需要）
@@ -458,6 +462,7 @@ class ProductVariant(Base):
     options: Mapped[dict] = mapped_column(JSON, default=dict)
     price_cents: Mapped[int] = mapped_column(Integer, default=0)  # 0=随主档
     stock: Mapped[int] = mapped_column(Integer, default=0)
+    safety_stock: Mapped[int] = mapped_column(Integer, default=5)
     weight_g: Mapped[int] = mapped_column(Integer, default=0)     # 0=随主档
     image_url: Mapped[str] = mapped_column(String(512), default="")
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
@@ -474,6 +479,7 @@ class Order(Base):
     user_id: Mapped[str] = mapped_column(String(36), index=True)
     order_no: Mapped[str] = mapped_column(String(32), unique=True)   # SHOP- 前缀
     status: Mapped[str] = mapped_column(String(32), default="pending_payment", index=True)
+    is_test: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     currency: Mapped[str] = mapped_column(String(8), default="USD")
     subtotal_cents: Mapped[int] = mapped_column(Integer, default=0)
     shipping_fee_cents: Mapped[int] = mapped_column(Integer, default=0)

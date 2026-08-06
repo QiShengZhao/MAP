@@ -1299,16 +1299,17 @@ async def test_placed_mail_and_low_stock(client, db_session, monkeypatch):
                             "address": ADDR})
     assert placed == [(placed[0][0], 1)] and lows == []
 
-    # 新商品 stock=6，买 2 件 → 6→4 穿越阈值 5 → 预警一次
+    # 新商品 stock=6，安全库存=6，买 2 件 → 6→4 穿越安全库存 → 预警一次
     pt = await db_session.scalar(select(Tenant).where(
         Tenant.slug == PLATFORM_TENANT_SLUG))
     p2 = Product(tenant_id=pt.id, name="库存预警杯", price_cents=100,
-                 stock=6, zone_id=zone.id, payment_provider="stripe")
+                 stock=6, safety_stock=6, zone_id=zone.id,
+                 payment_provider="stripe")
     db_session.add(p2)
     await db_session.commit()
     await client.post("/v1/shop/orders", headers=h,
                       json={"product_id": p2.id, "qty": 2, "address": ADDR})
-    assert lows == [("库存预警杯", 4, 5)]
+    assert lows == [("库存预警杯", 4, 6)]
 
 
 # ---------- Stripe 侧退款 / 争议对账 ----------
@@ -1819,3 +1820,43 @@ async def test_overview_trend(client, db_session, monkeypatch):
     assert today["gmv_cents"] == d["total_cents"]
     # 前 6 天为空
     assert all(x["orders"] == 0 for x in trend[:6])
+
+
+async def test_overview_excludes_test_and_cancelled_orders(
+        client, db_session, monkeypatch):
+    h = await _make_admin(client, db_session)
+    _, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, buyer_headers = await _register(client, "metrics@x.com", "metrics-t")
+
+    normal = (await client.post(
+        "/v1/shop/orders", headers=buyer_headers,
+        json={"product_id": product.id, "qty": 1, "address": ADDR},
+    )).json()
+    test_order = (await client.post(
+        "/v1/shop/orders",
+        json={
+            "product_id": product.id,
+            "qty": 1,
+            "guest_email": "verify+@guest.test",
+            "address": ADDR,
+        },
+    )).json()
+    cancelled = (await client.post(
+        "/v1/shop/orders", headers=buyer_headers,
+        json={"product_id": product.id, "qty": 1, "address": ADDR},
+    )).json()
+
+    normal_row = await db_session.get(Order, normal["order_id"])
+    test_row = await db_session.get(Order, test_order["order_id"])
+    cancelled_row = await db_session.get(Order, cancelled["order_id"])
+    normal_row.status = "paid"
+    test_row.status = "paid"
+    cancelled_row.status = "cancelled"
+    await db_session.commit()
+
+    overview = (await client.get(
+        "/v1/platform/overview", headers=h)).json()["shop"]
+    assert overview["gmv_cents"] == normal["total_cents"]
+    assert overview["orders_today"] == 1
+    assert overview["trend"][-1]["orders"] == 1

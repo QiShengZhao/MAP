@@ -52,19 +52,26 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
     # 商城运营指标
     gmv = await db.scalar(select(func.coalesce(
         func.sum(Order.total_cents), 0)).where(
+        Order.is_test.is_(False),
         Order.status.in_(["paid", "shipped", "delivered"])))
     today_start = datetime.utcnow().replace(
         hour=0, minute=0, second=0, microsecond=0)
     orders_today = await db.scalar(select(func.count()).select_from(Order)
-                                   .where(Order.created_at >= today_start))
+                                   .where(Order.created_at >= today_start,
+                                          Order.is_test.is_(False),
+                                          Order.status != "cancelled"))
     pending_ship = await db.scalar(select(func.count()).select_from(Order)
-                                   .where(Order.status == "paid"))
+                                   .where(Order.status == "paid",
+                                          Order.is_test.is_(False)))
     open_refunds = await db.scalar(select(func.count()).select_from(
         RefundRequest).where(RefundRequest.status == "pending"))
     low_stock = await db.scalar(select(func.count()).select_from(Product)
                                 .where(Product.active.is_(True),
-                                       Product.stock <=
-                                       settings.SHOP_LOW_STOCK_THRESHOLD))
+                                       Product.stock <= Product.safety_stock))
+    low_stock_variants = await db.scalar(
+        select(func.count()).select_from(ProductVariant).where(
+            ProductVariant.active.is_(True),
+            ProductVariant.stock <= ProductVariant.safety_stock))
     # 近 7 日销售趋势（含当日）：单次窗口查询，内存按日聚合
     paid_statuses = ["paid", "shipped", "delivered"]
     day0 = today_start - timedelta(days=6)
@@ -72,6 +79,7 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
     for created_at, total_cents in (await db.execute(
             select(Order.created_at, Order.total_cents).where(
                 Order.created_at >= day0,
+                Order.is_test.is_(False),
                 Order.status.in_(paid_statuses)))).all():
         key = created_at.date()
         cnt, gmv_c = agg.get(key, (0, 0))
@@ -89,7 +97,8 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
                      "orders_today": int(orders_today or 0),
                      "pending_ship": int(pending_ship or 0),
                      "open_refunds": int(open_refunds or 0),
-                     "low_stock": int(low_stock or 0),
+                     "low_stock": int((low_stock or 0) +
+                                     (low_stock_variants or 0)),
                      "trend": trend}}
 
 
@@ -367,10 +376,14 @@ async def gateway_status(auth: AuthContext = padm, db=Depends(get_db)):
 def _product_public(p: Product) -> dict:
     return {"id": p.id, "name": p.name, "description": p.description,
             "image_url": p.image_url, "price_cents": p.price_cents,
-            "currency": p.currency, "stock": p.stock, "weight_g": p.weight_g,
+            "currency": p.currency, "stock": p.stock,
+            "safety_stock": p.safety_stock, "weight_g": p.weight_g,
             "option_names": getattr(p, "option_names", None) or [],
             "category_id": getattr(p, "category_id", "") or "",
             "zone_id": p.zone_id, "active": p.active,
+            "compliance_required": p.compliance_required,
+            "battery": p.battery,
+            "certifications": p.certifications or [],
             "payment_provider": getattr(p, "payment_provider", "waffo"),
             "waffo_product_id": p.waffo_product_id,
             "created_at": p.created_at.isoformat()}
@@ -383,6 +396,7 @@ class ProductIn(BaseModel):
     price_cents: int = 0
     currency: str = "USD"
     stock: int = 0
+    safety_stock: int = Field(5, ge=0)
     weight_g: int = 0
     # 规格维度名及顺序，如 ["Size", "Color"]；为空即无规格商品
     option_names: list = Field(default_factory=list)
@@ -391,8 +405,31 @@ class ProductIn(BaseModel):
     category_id: str = ""
     zone_id: str | None = None
     active: bool = True
+    compliance_required: bool = False
+    battery: bool = False
+    certifications: list[dict] = Field(default_factory=list)
     payment_provider: str = "waffo"  # stripe（实体商品）/ waffo（数字商品）
     waffo_product_id: str = ""
+
+
+def _validate_product_compliance(req: ProductIn) -> None:
+    if not req.active or not req.compliance_required:
+        return
+    certifications = req.certifications
+    for cert in certifications:
+        if (not isinstance(cert, dict)
+                or not cert.get("type")
+                or not cert.get("number")
+                or not isinstance(cert.get("markets"), list)
+                or not cert["markets"]):
+            raise HTTPException(
+                400, "each certification requires type, number and markets")
+    if req.battery and not any(
+            str(cert.get("type", "")).upper() == "UN38.3"
+            for cert in certifications):
+        raise HTTPException(400, "battery product requires UN38.3 certification")
+    if not certifications:
+        raise HTTPException(400, "active compliant product requires certifications")
 
 
 @router.get("/products")
@@ -408,6 +445,7 @@ async def list_products(auth: AuthContext = padm, db=Depends(get_db)):
 @router.post("/products")
 async def create_product(req: ProductIn, auth: AuthContext = padm,
                          db=Depends(get_db)):
+    _validate_product_compliance(req)
     from app.api.routes_shop import platform_tenant_id
     ptid = await platform_tenant_id(db)
     p = Product(tenant_id=ptid, **req.model_dump())
@@ -419,6 +457,7 @@ async def create_product(req: ProductIn, auth: AuthContext = padm,
 @router.put("/products/{product_id}")
 async def update_product(product_id: str, req: ProductIn,
                          auth: AuthContext = padm, db=Depends(get_db)):
+    _validate_product_compliance(req)
     from app.api.routes_shop import platform_tenant_id
     ptid = await platform_tenant_id(db)
     p = await db.get(Product, product_id)
@@ -764,6 +803,7 @@ class VariantIn(BaseModel):
     options: dict = Field(default_factory=dict)
     price_cents: int = Field(0, ge=0)   # 0 = 继承商品主档
     stock: int = Field(0, ge=0)
+    safety_stock: int = Field(5, ge=0)
     weight_g: int = Field(0, ge=0)      # 0 = 继承商品主档
     image_url: str = Field("", max_length=512)
     sort_order: int = 0
@@ -773,7 +813,8 @@ class VariantIn(BaseModel):
 def _variant_admin(v: ProductVariant) -> dict:
     return {"id": v.id, "product_id": v.product_id, "sku": v.sku,
             "options": v.options or {}, "price_cents": v.price_cents,
-            "stock": v.stock, "weight_g": v.weight_g,
+            "stock": v.stock, "safety_stock": v.safety_stock,
+            "weight_g": v.weight_g,
             "image_url": v.image_url, "sort_order": v.sort_order,
             "active": v.active}
 

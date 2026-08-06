@@ -1,18 +1,19 @@
 import { NavLink, Outlet } from "react-router-dom";
-import { useAuth } from "@map/shared";
+import { useAuth, useI18n } from "@map/shared";
 
 const NAV = [
-  { to: "/", label: "概览", end: true },
-  { to: "/runs", label: "运行" },
-  { to: "/members", label: "成员" },
-  { to: "/risk", label: "风控" },
-  { to: "/billing", label: "计费" },
-  { to: "/sandboxes", label: "沙箱" },
-  { to: "/config", label: "配置" },
+  { to: "/", key: "nav_overview", end: true },
+  { to: "/runs", key: "nav_runs" },
+  { to: "/members", key: "nav_members" },
+  { to: "/risk", key: "nav_risk" },
+  { to: "/billing", key: "nav_billing" },
+  { to: "/sandboxes", key: "nav_sandboxes" },
+  { to: "/config", key: "nav_config" },
 ];
 
 function Header() {
   const { session, isPlatformAdmin, logout } = useAuth();
+  const { locale, setLocale, t } = useI18n();
   const tenant = session?.tenants.find((t) => t.id === session.tenantId);
   return (
     <header className="flex items-center gap-4 border-b border-border bg-panel px-4 py-2.5">
@@ -21,7 +22,7 @@ function Header() {
           M
         </span>
         <b className="text-[15px]">MAP</b>
-        <small className="text-dim">管理后台</small>
+        <small className="text-dim">{t("console_title")}</small>
         {isPlatformAdmin && (
           <span className="rounded-full border border-purple px-2 py-0.5 text-[11px] text-purple">
             平台管理员
@@ -40,11 +41,17 @@ function Header() {
               }`
             }
           >
-            {n.label}
+            {t(n.key)}
           </NavLink>
         ))}
       </nav>
       <div className="flex-1" />
+      <button
+        onClick={() => setLocale(locale === "zh-CN" ? "en-US" : "zh-CN")}
+        className="rounded-md border border-border px-2 py-1 text-xs text-dim hover:text-text"
+      >
+        {t("language")}
+      </button>
       <div className="flex items-center gap-2 text-sm">
         {tenant && <span className="text-text">{tenant.name}</span>}
         <span className="h-6 w-6 rounded-full bg-gradient-to-br from-accent to-purple" />
@@ -54,7 +61,7 @@ function Header() {
           title="退出登录"
           className="rounded-md border border-border px-2 py-1 text-dim hover:text-text"
         >
-          退出
+          {t("logout")}
         </button>
       </div>
     </header>

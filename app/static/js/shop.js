@@ -235,7 +235,7 @@ const Shop = (() => {
               : null,
             el('span', {class: 'spacer'}),
             el('button', {class: 'mini ghost',
-              onclick: () => productDetailDlg(p.id)}, t('catalog.details')),
+              onclick: () => openProduct(p.id)}, t('catalog.details')),
             p.in_stock
               ? el('span', {style: 'display:flex;gap:6px'},
                   el('button', {class: 'mini', onclick: () => buyNow(p)},
@@ -263,7 +263,7 @@ const Shop = (() => {
               : null,
             el('span', {class: 'spacer'}),
             el('button', {class: 'mini ghost',
-              onclick: () => productDetailDlg(p.id)}, t('catalog.details')),
+              onclick: () => openProduct(p.id)}, t('catalog.details')),
             p.in_stock
               ? el('span', {style: 'display:flex;gap:6px;flex-wrap:wrap'},
                   el('button', {class: 'mini', onclick: () => buyNow(p)},
@@ -285,6 +285,20 @@ const Shop = (() => {
       const d = await api('/shop/products' +
         (curCategory ? `?category=${encodeURIComponent(curCategory)}` : ''));
       const all = d.products || [];
+      const productImages = all.filter(p => p.image_url);
+      document.querySelectorAll('[data-product-image]').forEach((node, i) => {
+        const product = productImages[i % Math.max(productImages.length, 1)];
+        if (!product) {
+          node.style.display = 'none';
+          return;
+        }
+        node.src = product.image_url;
+        node.alt = product.name || '';
+      });
+      document.querySelectorAll('.sf-product-visual').forEach((node, i) => {
+        const product = productImages[i % Math.max(productImages.length, 1)];
+        if (product) node.style.backgroundImage = `url("${product.image_url}")`;
+      });
       searchInp.addEventListener('input', () => {
         const kw = searchInp.value.trim().toLowerCase();
         fillGrid(!kw ? all : all.filter(p =>
@@ -484,6 +498,12 @@ const Shop = (() => {
       }}, t('catalog.buy')));
     }
     openModal(locName(p), body, actions);
+  }
+
+  function openProduct(productId) {
+    const target = `#/product/${encodeURIComponent(productId)}`;
+    if (location.hash === target) productDetailDlg(productId);
+    else location.hash = target;
   }
 
   /* ---------- 收货地址表单（单商品结算 / 购物车结算共用） ---------- */
@@ -1385,5 +1405,5 @@ const Shop = (() => {
     openModal(t('detail.title', {orderNo: o.order_no}), body, actions);
   }
 
-  return {show};
+  return {show, openProduct};
 })();

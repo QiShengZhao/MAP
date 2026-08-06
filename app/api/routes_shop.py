@@ -518,6 +518,11 @@ class CreateOrderIn(BaseModel):
     guest_email: str | None = Field(None, max_length=255)
 
 
+def _is_test_order(guest_email: str) -> bool:
+    email = guest_email.strip().lower()
+    return email.startswith("verify+") or email.endswith(".test")
+
+
 @router.post("/orders")
 async def create_order(req: CreateOrderIn,
                        auth: AuthContext | None = Depends(get_auth_optional),
@@ -570,8 +575,7 @@ async def create_order(req: CreateOrderIn,
 
     # 逐行原子扣库存（防超卖）：有规格扣 SKU 库存，无规格扣商品库存；
     # 任一行不足则回补已扣部分
-    threshold = settings.SHOP_LOW_STOCK_THRESHOLD
-    low_stock_hits: list[tuple[str, int]] = []
+    low_stock_hits: list[tuple[str, int, int]] = []
     deducted: list[tuple[object, str, int]] = []   # (模型, id, 数量)
 
     async def _rollback_deductions():
@@ -583,6 +587,8 @@ async def create_order(req: CreateOrderIn,
         model = ProductVariant if variant is not None else Product
         rid = variant.id if variant is not None else product.id
         before = variant.stock if variant is not None else product.stock
+        threshold = (variant.safety_stock if variant is not None
+                     else product.safety_stock)
         res = await db.execute(update(model).where(
             model.id == rid, model.stock >= n)
             .values(stock=model.stock - n))
@@ -595,7 +601,7 @@ async def create_order(req: CreateOrderIn,
         if before >= threshold > before - n:
             name = product.name + (f" ({_variant_label(variant)})"
                                    if variant is not None else "")
-            low_stock_hits.append((name, before - n))
+            low_stock_hits.append((name, before - n, threshold))
 
     total_qty = sum(n for _, _, n in lines)
     subtotal = sum(_variant_price(p, v) * n for p, v, n in lines)
@@ -627,6 +633,7 @@ async def create_order(req: CreateOrderIn,
     currency = lines[0][0].currency
     order_no = f"SHOP-{int(time.time() * 1000)}-{random.randint(100, 999)}"
     order = Order(tenant_id=owner_tenant, user_id=owner_user,
+                  is_test=_is_test_order(guest_email),
                   guest_email=guest_email,
                   guest_token_hash=_hash_token(guest_token),
                   order_no=order_no, currency=currency,
@@ -708,7 +715,7 @@ async def create_order(req: CreateOrderIn,
                                    variant_label=(_variant_label(v)
                                                   if v is not None else ""))
                          for p, v, n in lines])
-    for name, stock in low_stock_hits:
+    for name, stock, threshold in low_stock_hits:
         await notify_low_stock(name, stock, threshold)
 
     return {"order_id": order.id, "order_no": order_no,
