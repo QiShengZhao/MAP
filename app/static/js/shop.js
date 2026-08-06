@@ -217,7 +217,7 @@ const Shop = (() => {
               : null,
             el('span', {class: 'spacer'}),
             el('button', {class: 'mini ghost',
-              onclick: () => productDetailDlg(p.id)}, t('catalog.details')),
+              onclick: () => openProduct(p.id)}, t('catalog.details')),
             p.in_stock
               ? el('span', {style: 'display:flex;gap:6px'},
                   el('button', {class: 'mini', onclick: () => buyNow(p)},
@@ -245,7 +245,7 @@ const Shop = (() => {
               : null,
             el('span', {class: 'spacer'}),
             el('button', {class: 'mini ghost',
-              onclick: () => productDetailDlg(p.id)}, t('catalog.details')),
+              onclick: () => openProduct(p.id)}, t('catalog.details')),
             p.in_stock
               ? el('span', {style: 'display:flex;gap:6px;flex-wrap:wrap'},
                   el('button', {class: 'mini', onclick: () => buyNow(p)},
@@ -466,6 +466,12 @@ const Shop = (() => {
       }}, t('catalog.buy')));
     }
     openModal(p.name, body, actions);
+  }
+
+  function openProduct(productId) {
+    const target = `#/product/${encodeURIComponent(productId)}`;
+    if (location.hash === target) productDetailDlg(productId);
+    else location.hash = target;
   }
 
   /* ---------- 收货地址表单（单商品结算 / 购物车结算共用） ---------- */
@@ -1367,5 +1373,5 @@ const Shop = (() => {
     openModal(t('detail.title', {orderNo: o.order_no}), body, actions);
   }
 
-  return {show};
+  return {show, openProduct};
 })();

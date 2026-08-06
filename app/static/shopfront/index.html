@@ -551,6 +551,11 @@ function route() {
   } else {
     Shop.show('shop');
     const id = (location.hash || '').replace(/^#/, '');
+    const productMatch = id.match(/^\/product\/([^/]+)$/);
+    if (productMatch) {
+      Shop.openProduct(decodeURIComponent(productMatch[1]));
+      return;
+    }
     if (id && id !== '/' && !id.startsWith('/')) {
       requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({behavior: 'smooth'}));
     }
