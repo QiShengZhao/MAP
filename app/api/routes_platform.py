@@ -386,6 +386,8 @@ class ProductIn(BaseModel):
     weight_g: int = 0
     # 规格维度名及顺序，如 ["Size", "Color"]；为空即无规格商品
     option_names: list = Field(default_factory=list)
+    # 商品内容多语言：{"zh-CN": {"name": ..., "description": ...}, ...}
+    translations: dict = Field(default_factory=dict)
     category_id: str = ""
     zone_id: str | None = None
     active: bool = True

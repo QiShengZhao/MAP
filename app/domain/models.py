@@ -381,6 +381,9 @@ class Product(Base):
     weight_g: Mapped[int] = mapped_column(Integer, default=0)
     # 规格维度名及顺序，如 ["Size", "Color"]；为空即无规格商品
     option_names: Mapped[list] = mapped_column(JSON, default=list)
+    # 商品内容多语言：{"zh-CN": {"name": ..., "description": ...}, ...}
+    # 缺省语种回落英文主档；词条按语种懒加载，不强制全覆盖
+    translations: Mapped[dict] = mapped_column(JSON, default=dict)
     category_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     zone_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     active: Mapped[bool] = mapped_column(default=True)
