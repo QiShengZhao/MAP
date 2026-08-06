@@ -412,6 +412,15 @@ class ProductIn(BaseModel):
     waffo_product_id: str = ""
 
 
+class ProductBatchItem(BaseModel):
+    product_id: str
+    data: dict
+
+
+class ProductBatchIn(BaseModel):
+    items: list[ProductBatchItem] = Field(min_length=1, max_length=500)
+
+
 def _validate_product_compliance(req: ProductIn) -> None:
     if not req.active or not req.compliance_required:
         return
@@ -452,6 +461,33 @@ async def create_product(req: ProductIn, auth: AuthContext = padm,
     db.add(p)
     await db.commit()
     return _product_public(p)
+
+
+@router.post("/products/batch")
+async def update_products_batch(req: ProductBatchIn,
+                                auth: AuthContext = padm,
+                                db=Depends(get_db)):
+    from app.api.routes_shop import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    results = []
+    for item in req.items:
+        try:
+            product_req = ProductIn(**item.data)
+            _validate_product_compliance(product_req)
+            product = await db.scalar(select(Product).where(
+                Product.id == item.product_id, Product.tenant_id == ptid))
+            if not product:
+                raise HTTPException(404, "product not found")
+            for key, value in product_req.model_dump().items():
+                setattr(product, key, value)
+            results.append({"product_id": item.product_id, "ok": True,
+                            "product": _product_public(product)})
+        except (HTTPException, ValueError) as exc:
+            detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            results.append({"product_id": item.product_id, "ok": False,
+                            "error": detail})
+    await db.commit()
+    return {"results": results}
 
 
 @router.put("/products/{product_id}")
