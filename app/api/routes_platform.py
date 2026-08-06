@@ -381,6 +381,9 @@ def _product_public(p: Product) -> dict:
             "option_names": getattr(p, "option_names", None) or [],
             "category_id": getattr(p, "category_id", "") or "",
             "zone_id": p.zone_id, "active": p.active,
+            "compliance_required": p.compliance_required,
+            "battery": p.battery,
+            "certifications": p.certifications or [],
             "payment_provider": getattr(p, "payment_provider", "waffo"),
             "waffo_product_id": p.waffo_product_id,
             "created_at": p.created_at.isoformat()}
@@ -400,8 +403,31 @@ class ProductIn(BaseModel):
     category_id: str = ""
     zone_id: str | None = None
     active: bool = True
+    compliance_required: bool = False
+    battery: bool = False
+    certifications: list[dict] = Field(default_factory=list)
     payment_provider: str = "waffo"  # stripe（实体商品）/ waffo（数字商品）
     waffo_product_id: str = ""
+
+
+def _validate_product_compliance(req: ProductIn) -> None:
+    if not req.active or not req.compliance_required:
+        return
+    certifications = req.certifications
+    for cert in certifications:
+        if (not isinstance(cert, dict)
+                or not cert.get("type")
+                or not cert.get("number")
+                or not isinstance(cert.get("markets"), list)
+                or not cert["markets"]):
+            raise HTTPException(
+                400, "each certification requires type, number and markets")
+    if req.battery and not any(
+            str(cert.get("type", "")).upper() == "UN38.3"
+            for cert in certifications):
+        raise HTTPException(400, "battery product requires UN38.3 certification")
+    if not certifications:
+        raise HTTPException(400, "active compliant product requires certifications")
 
 
 @router.get("/products")
@@ -417,6 +443,7 @@ async def list_products(auth: AuthContext = padm, db=Depends(get_db)):
 @router.post("/products")
 async def create_product(req: ProductIn, auth: AuthContext = padm,
                          db=Depends(get_db)):
+    _validate_product_compliance(req)
     from app.api.routes_shop import platform_tenant_id
     ptid = await platform_tenant_id(db)
     p = Product(tenant_id=ptid, **req.model_dump())
@@ -428,6 +455,7 @@ async def create_product(req: ProductIn, auth: AuthContext = padm,
 @router.put("/products/{product_id}")
 async def update_product(product_id: str, req: ProductIn,
                          auth: AuthContext = padm, db=Depends(get_db)):
+    _validate_product_compliance(req)
     from app.api.routes_shop import platform_tenant_id
     ptid = await platform_tenant_id(db)
     p = await db.get(Product, product_id)

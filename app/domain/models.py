@@ -385,6 +385,9 @@ class Product(Base):
     category_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     zone_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     active: Mapped[bool] = mapped_column(default=True)
+    compliance_required: Mapped[bool] = mapped_column(default=False)
+    battery: Mapped[bool] = mapped_column(default=False)
+    certifications: Mapped[list] = mapped_column(JSON, default=list)
     # 收款渠道：stripe（实体商品）/ waffo（数字商品动态定价）
     payment_provider: Mapped[str] = mapped_column(String(16), default="waffo")
     # Waffo 一次性商品 ID（PROD_xxx，仅 waffo 渠道需要）
