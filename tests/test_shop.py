@@ -1299,16 +1299,17 @@ async def test_placed_mail_and_low_stock(client, db_session, monkeypatch):
                             "address": ADDR})
     assert placed == [(placed[0][0], 1)] and lows == []
 
-    # 新商品 stock=6，买 2 件 → 6→4 穿越阈值 5 → 预警一次
+    # 新商品 stock=6，安全库存=6，买 2 件 → 6→4 穿越安全库存 → 预警一次
     pt = await db_session.scalar(select(Tenant).where(
         Tenant.slug == PLATFORM_TENANT_SLUG))
     p2 = Product(tenant_id=pt.id, name="库存预警杯", price_cents=100,
-                 stock=6, zone_id=zone.id, payment_provider="stripe")
+                 stock=6, safety_stock=6, zone_id=zone.id,
+                 payment_provider="stripe")
     db_session.add(p2)
     await db_session.commit()
     await client.post("/v1/shop/orders", headers=h,
                       json={"product_id": p2.id, "qty": 2, "address": ADDR})
-    assert lows == [("库存预警杯", 4, 5)]
+    assert lows == [("库存预警杯", 4, 6)]
 
 
 # ---------- Stripe 侧退款 / 争议对账 ----------

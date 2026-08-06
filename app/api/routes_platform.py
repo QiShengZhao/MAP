@@ -67,8 +67,11 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
         RefundRequest).where(RefundRequest.status == "pending"))
     low_stock = await db.scalar(select(func.count()).select_from(Product)
                                 .where(Product.active.is_(True),
-                                       Product.stock <=
-                                       settings.SHOP_LOW_STOCK_THRESHOLD))
+                                       Product.stock <= Product.safety_stock))
+    low_stock_variants = await db.scalar(
+        select(func.count()).select_from(ProductVariant).where(
+            ProductVariant.active.is_(True),
+            ProductVariant.stock <= ProductVariant.safety_stock))
     # 近 7 日销售趋势（含当日）：单次窗口查询，内存按日聚合
     paid_statuses = ["paid", "shipped", "delivered"]
     day0 = today_start - timedelta(days=6)
@@ -94,7 +97,8 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
                      "orders_today": int(orders_today or 0),
                      "pending_ship": int(pending_ship or 0),
                      "open_refunds": int(open_refunds or 0),
-                     "low_stock": int(low_stock or 0),
+                     "low_stock": int((low_stock or 0) +
+                                     (low_stock_variants or 0)),
                      "trend": trend}}
 
 
@@ -372,7 +376,8 @@ async def gateway_status(auth: AuthContext = padm, db=Depends(get_db)):
 def _product_public(p: Product) -> dict:
     return {"id": p.id, "name": p.name, "description": p.description,
             "image_url": p.image_url, "price_cents": p.price_cents,
-            "currency": p.currency, "stock": p.stock, "weight_g": p.weight_g,
+            "currency": p.currency, "stock": p.stock,
+            "safety_stock": p.safety_stock, "weight_g": p.weight_g,
             "option_names": getattr(p, "option_names", None) or [],
             "category_id": getattr(p, "category_id", "") or "",
             "zone_id": p.zone_id, "active": p.active,
@@ -388,6 +393,7 @@ class ProductIn(BaseModel):
     price_cents: int = 0
     currency: str = "USD"
     stock: int = 0
+    safety_stock: int = Field(5, ge=0)
     weight_g: int = 0
     # 规格维度名及顺序，如 ["Size", "Color"]；为空即无规格商品
     option_names: list = Field(default_factory=list)
@@ -767,6 +773,7 @@ class VariantIn(BaseModel):
     options: dict = Field(default_factory=dict)
     price_cents: int = Field(0, ge=0)   # 0 = 继承商品主档
     stock: int = Field(0, ge=0)
+    safety_stock: int = Field(5, ge=0)
     weight_g: int = Field(0, ge=0)      # 0 = 继承商品主档
     image_url: str = Field("", max_length=512)
     sort_order: int = 0
@@ -776,7 +783,8 @@ class VariantIn(BaseModel):
 def _variant_admin(v: ProductVariant) -> dict:
     return {"id": v.id, "product_id": v.product_id, "sku": v.sku,
             "options": v.options or {}, "price_cents": v.price_cents,
-            "stock": v.stock, "weight_g": v.weight_g,
+            "stock": v.stock, "safety_stock": v.safety_stock,
+            "weight_g": v.weight_g,
             "image_url": v.image_url, "sort_order": v.sort_order,
             "active": v.active}
 
