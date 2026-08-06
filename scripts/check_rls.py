@@ -59,6 +59,34 @@ def main() -> None:
                 "AND relnamespace = 'public'::regnamespace")
             assert cur.fetchone()[0] == 0, "RLS is enabled but not forced"
 
+            # 上面那条只看「开了 RLS 但没 FORCE」的表——完全没开 RLS 的表
+            # 压根不进这个计数，于是漏配的新租户表能一路绿灯。这里正面点名：
+            # 凡是带 tenant_id 的表，都必须 enabled + forced + 有隔离策略。
+            cur.execute("""
+                SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
+                       (SELECT count(*) FROM pg_policy p
+                        WHERE p.polrelid = c.oid AND p.polname = 'tenant_isolation')
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public' AND c.relkind = 'r'
+                  AND EXISTS (SELECT 1 FROM information_schema.columns col
+                              WHERE col.table_schema = 'public'
+                                AND col.table_name = c.relname
+                                AND col.column_name = 'tenant_id')
+                ORDER BY c.relname
+            """)
+            rows = cur.fetchall()
+            assert rows, "no tenant tables found — schema did not migrate"
+            unprotected = [
+                f"{name}(enabled={enabled}, forced={forced}, policies={policies})"
+                for name, enabled, forced, policies in rows
+                if not (enabled and forced and policies)
+            ]
+            assert not unprotected, (
+                "tenant tables without forced RLS: " + ", ".join(unprotected)
+                + " — 新建租户表后需要重跑 RLS_SQL（见 migration 0027）")
+            print(f"checked {len(rows)} tenant tables")
+
     print("PostgreSQL RLS isolation verified")
 
 
