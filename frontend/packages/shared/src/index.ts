@@ -7,3 +7,4 @@ export * from "./auth/AuthProvider";
 export * from "./realtime/sse";
 export * from "./realtime/ws";
 export * from "./ui";
+export * from "./i18n";

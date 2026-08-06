@@ -1,18 +1,19 @@
 import { NavLink, Outlet } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { useAuth } from "@map/shared";
+import { useAuth, useI18n } from "@map/shared";
 import { WorkspaceProvider, useWorkspace } from "./WorkspaceContext";
 import { BudgetBanner } from "./BudgetBanner";
 
 const NAV = [
-  { to: "/", label: "对话", end: true },
-  { to: "/usage", label: "用量" },
-  { to: "/memory", label: "记忆" },
-  { to: "/skills", label: "技能" },
+  { to: "/", key: "nav_chat", end: true },
+  { to: "/usage", key: "nav_usage" },
+  { to: "/memory", key: "nav_memory" },
+  { to: "/skills", key: "nav_skills" },
 ];
 
 function WorkspacePicker() {
   const { user } = useAuth();
+  const { t } = useI18n();
   const qc = useQueryClient();
   const { workspaces, workspaceId, setWorkspaceId } = useWorkspace();
 
@@ -26,7 +27,7 @@ function WorkspacePicker() {
 
   return (
     <label className="flex items-center gap-2 text-xs text-dim">
-      工作区
+      {t("workspace")}
       {workspaces.length > 0 && (
         <select
           value={workspaceId ?? ""}
@@ -42,10 +43,10 @@ function WorkspacePicker() {
       )}
       <button
         onClick={create}
-        title="新建工作区"
+        title={t("new_workspace")}
         className="rounded-md border border-border px-2 py-1 text-dim hover:bg-surface hover:text-text"
       >
-        + 新建
+        + {t("new_workspace")}
       </button>
     </label>
   );
@@ -53,6 +54,7 @@ function WorkspacePicker() {
 
 function Header() {
   const { session, logout } = useAuth();
+  const { locale, setLocale, t } = useI18n();
   return (
     <header className="flex items-center gap-4 border-b border-border bg-panel px-4 py-2.5">
       <div className="flex items-center gap-2">
@@ -60,7 +62,7 @@ function Header() {
           M
         </span>
         <b className="text-[15px]">MAP</b>
-        <small className="text-dim">工作台</small>
+        <small className="text-dim">{t("client_title")}</small>
       </div>
       <nav className="flex gap-1">
         {NAV.map((n) => (
@@ -74,18 +76,24 @@ function Header() {
               }`
             }
           >
-            {n.label}
+            {t(n.key)}
           </NavLink>
         ))}
       </nav>
       <div className="flex-1" />
       <WorkspacePicker />
+      <button
+        onClick={() => setLocale(locale === "zh-CN" ? "en-US" : "zh-CN")}
+        className="rounded-md border border-border px-2 py-1 text-xs text-dim hover:text-text"
+      >
+        {t("language")}
+      </button>
       <div className="flex items-center gap-2 text-sm">
         <span className="h-6 w-6 rounded-full bg-gradient-to-br from-accent to-purple" />
         <span className="text-dim">{session?.userEmail}</span>
         <button
           onClick={logout}
-          title="退出登录"
+          title={t("logout")}
           className="rounded-md border border-border px-2 py-1 text-dim hover:text-text"
         >
           ↗
