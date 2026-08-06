@@ -516,6 +516,11 @@ class CreateOrderIn(BaseModel):
     guest_email: str | None = Field(None, max_length=255)
 
 
+def _is_test_order(guest_email: str) -> bool:
+    email = guest_email.strip().lower()
+    return email.startswith("verify+") or email.endswith(".test")
+
+
 @router.post("/orders")
 async def create_order(req: CreateOrderIn,
                        auth: AuthContext | None = Depends(get_auth_optional),
@@ -625,6 +630,7 @@ async def create_order(req: CreateOrderIn,
     currency = lines[0][0].currency
     order_no = f"SHOP-{int(time.time() * 1000)}-{random.randint(100, 999)}"
     order = Order(tenant_id=owner_tenant, user_id=owner_user,
+                  is_test=_is_test_order(guest_email),
                   guest_email=guest_email,
                   guest_token_hash=_hash_token(guest_token),
                   order_no=order_no, currency=currency,

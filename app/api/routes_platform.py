@@ -52,13 +52,17 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
     # 商城运营指标
     gmv = await db.scalar(select(func.coalesce(
         func.sum(Order.total_cents), 0)).where(
+        Order.is_test.is_(False),
         Order.status.in_(["paid", "shipped", "delivered"])))
     today_start = datetime.utcnow().replace(
         hour=0, minute=0, second=0, microsecond=0)
     orders_today = await db.scalar(select(func.count()).select_from(Order)
-                                   .where(Order.created_at >= today_start))
+                                   .where(Order.created_at >= today_start,
+                                          Order.is_test.is_(False),
+                                          Order.status != "cancelled"))
     pending_ship = await db.scalar(select(func.count()).select_from(Order)
-                                   .where(Order.status == "paid"))
+                                   .where(Order.status == "paid",
+                                          Order.is_test.is_(False)))
     open_refunds = await db.scalar(select(func.count()).select_from(
         RefundRequest).where(RefundRequest.status == "pending"))
     low_stock = await db.scalar(select(func.count()).select_from(Product)
@@ -72,6 +76,7 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
     for created_at, total_cents in (await db.execute(
             select(Order.created_at, Order.total_cents).where(
                 Order.created_at >= day0,
+                Order.is_test.is_(False),
                 Order.status.in_(paid_statuses)))).all():
         key = created_at.date()
         cnt, gmv_c = agg.get(key, (0, 0))

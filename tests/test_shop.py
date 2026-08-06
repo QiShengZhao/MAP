@@ -1819,3 +1819,43 @@ async def test_overview_trend(client, db_session, monkeypatch):
     assert today["gmv_cents"] == d["total_cents"]
     # 前 6 天为空
     assert all(x["orders"] == 0 for x in trend[:6])
+
+
+async def test_overview_excludes_test_and_cancelled_orders(
+        client, db_session, monkeypatch):
+    h = await _make_admin(client, db_session)
+    _, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, buyer_headers = await _register(client, "metrics@x.com", "metrics-t")
+
+    normal = (await client.post(
+        "/v1/shop/orders", headers=buyer_headers,
+        json={"product_id": product.id, "qty": 1, "address": ADDR},
+    )).json()
+    test_order = (await client.post(
+        "/v1/shop/orders",
+        json={
+            "product_id": product.id,
+            "qty": 1,
+            "guest_email": "verify+@guest.test",
+            "address": ADDR,
+        },
+    )).json()
+    cancelled = (await client.post(
+        "/v1/shop/orders", headers=buyer_headers,
+        json={"product_id": product.id, "qty": 1, "address": ADDR},
+    )).json()
+
+    normal_row = await db_session.get(Order, normal["order_id"])
+    test_row = await db_session.get(Order, test_order["order_id"])
+    cancelled_row = await db_session.get(Order, cancelled["order_id"])
+    normal_row.status = "paid"
+    test_row.status = "paid"
+    cancelled_row.status = "cancelled"
+    await db_session.commit()
+
+    overview = (await client.get(
+        "/v1/platform/overview", headers=h)).json()["shop"]
+    assert overview["gmv_cents"] == normal["total_cents"]
+    assert overview["orders_today"] == 1
+    assert overview["trend"][-1]["orders"] == 1

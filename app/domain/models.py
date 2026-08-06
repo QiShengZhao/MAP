@@ -1,7 +1,7 @@
 import hashlib
 import uuid, enum
 from datetime import datetime
-from sqlalchemy import (String, ForeignKey, JSON, Enum, Index, Integer,
+from sqlalchemy import (String, ForeignKey, JSON, Enum, Index, Integer, Boolean,
                         DateTime, UniqueConstraint, Text, BigInteger, Float,
                         LargeBinary)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -471,6 +471,7 @@ class Order(Base):
     user_id: Mapped[str] = mapped_column(String(36), index=True)
     order_no: Mapped[str] = mapped_column(String(32), unique=True)   # SHOP- 前缀
     status: Mapped[str] = mapped_column(String(32), default="pending_payment", index=True)
+    is_test: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     currency: Mapped[str] = mapped_column(String(8), default="USD")
     subtotal_cents: Mapped[int] = mapped_column(Integer, default=0)
     shipping_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
