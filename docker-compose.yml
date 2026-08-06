@@ -1,13 +1,20 @@
 services:
   api:
     build: .
+    restart: unless-stopped
     env_file: .env
     ports: ["127.0.0.1:8000:8000"]
     depends_on: [postgres, redis, minio]
     volumes: ["newapidata:/newapi-data:ro"]
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
   worker:
     build: .
+    restart: unless-stopped
     env_file: .env
     depends_on: [postgres, redis, minio]
     volumes: ["newapidata:/newapi-data:ro"]
@@ -15,6 +22,7 @@ services:
     deploy: { replicas: 3 }
   scheduler:
     build: .
+    restart: unless-stopped
     env_file: .env
     depends_on: [redis]
     command: python -m app.scheduling.scheduler
@@ -50,12 +58,14 @@ services:
     volumes: ["newapidata:/data"]
   newapi-sync:
     build: .
+    restart: unless-stopped
     env_file: .env
     volumes: ["newapidata:/newapi-data:ro"]
     command: python -m app.platform_services.newapi_sync
     depends_on: [new-api]
   postgres:
     image: postgres:16
+    restart: unless-stopped
     environment:
       POSTGRES_USER: agent_admin
       POSTGRES_PASSWORD: agent_admin
@@ -71,22 +81,37 @@ services:
       retries: 12
   redis:
     image: redis:7
+    restart: unless-stopped
     ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
   minio:
     image: minio/minio
+    restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
     ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
     volumes: ["miniodata:/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
   zookeeper:
     image: confluentinc/cp-zookeeper:7.5.0
+    restart: unless-stopped
     environment:
       ZOOKEEPER_CLIENT_PORT: 2181
       ZOOKEEPER_TICK_TIME: 2000
   kafka:
     image: confluentinc/cp-kafka:7.5.0
+    restart: unless-stopped
+    mem_limit: 1g
     depends_on: [zookeeper]
     ports: ["9092:9092"]
     environment:
@@ -96,15 +121,28 @@ services:
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_HEAP_OPTS: "-Xms512M -Xmx512M"
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
   schema-registry:
     image: confluentinc/cp-schema-registry:7.5.0
+    restart: unless-stopped
     depends_on: [kafka]
     ports: ["8081:8081"]
     environment:
       SCHEMA_REGISTRY_HOST_NAME: schema-registry
       SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:29092
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8081/subjects >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
   event-relay:
     build: .
+    restart: unless-stopped
     env_file: .env
     environment:
       EVENT_BUS: kafka
@@ -116,6 +154,7 @@ services:
     deploy: { replicas: 2 }
   audit-writer:
     build: .
+    restart: unless-stopped
     env_file: .env
     environment:
       EVENT_BUS: kafka
@@ -125,6 +164,7 @@ services:
     deploy: { replicas: 2 }
   risk-consumer:
     build: .
+    restart: unless-stopped
     env_file: .env
     environment:
       EVENT_BUS: kafka
@@ -133,6 +173,8 @@ services:
     depends_on: [kafka, redis, postgres]
   flink-jobmanager:
     build: { context: ., dockerfile: flink/Dockerfile }
+    restart: unless-stopped
+    mem_limit: 1g
     entrypoint: ["/opt/flink/configure-flink.sh"]
     command: jobmanager
     ports: ["8082:8081"]
@@ -141,6 +183,7 @@ services:
       FLINK_DEPLOYMENT_TARGET: ${FLINK_DEPLOYMENT_TARGET:-local}
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: flink-jobmanager
+        jobmanager.memory.process.size: 768m
         restart-strategy.type: exponential-delay
         restart-strategy.exponential-delay.max-backoff: 60s
     volumes:
@@ -153,6 +196,8 @@ services:
       retries: 12
   flink-taskmanager:
     build: { context: ., dockerfile: flink/Dockerfile }
+    restart: unless-stopped
+    mem_limit: 1g
     entrypoint: ["/opt/flink/configure-flink.sh"]
     command: taskmanager
     environment:
@@ -160,7 +205,14 @@ services:
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: flink-jobmanager
         taskmanager.numberOfTaskSlots: 4
-        taskmanager.memory.process.size: 1728m
+        taskmanager.memory.process.size: 768m
+        taskmanager.memory.flink.size: 576m
+        taskmanager.memory.managed.size: 64m
+        taskmanager.memory.framework.heap.size: 64m
+        taskmanager.memory.framework.off-heap.size: 64m
+        taskmanager.memory.jvm-metaspace.size: 128m
+        taskmanager.memory.jvm-overhead.min: 64m
+        taskmanager.memory.jvm-overhead.max: 64m
     volumes:
       - flink-checkpoints:/opt/flink/checkpoints
     depends_on: [flink-jobmanager]
@@ -179,7 +231,7 @@ services:
           echo "job already running, skip submit"; exit 0
         fi
         TARGET="${FLINK_DEPLOYMENT_TARGET:-local}"
-        if [ "$TARGET" = "application" ]; then
+        if [ "$${TARGET}" = "application" ]; then
           flink run-application -t local \
             --detached \
             --jobmanager flink-jobmanager:8081 \
@@ -191,7 +243,7 @@ services:
             --python /opt/jobs/risk_job.py \
             -- --kafka-bootstrap kafka:29092 --source-topic run-events-json
         fi
-        echo "risk job submitted (target=$TARGET)"
+        echo "risk job submitted (target=$${TARGET})"
     restart: "no"
   tests:
     build: .
