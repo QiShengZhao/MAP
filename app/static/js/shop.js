@@ -38,21 +38,6 @@ const Shop = (() => {
   /* ---------- 商品规格（SKU） ---------- */
   const hasVariants = p => Boolean((p.variants || []).length);
 
-  /* ---------- 商品内容多语言：translations 缺失时回落英文主档 ---------- */
-  const pLoc = (p, fld) => {
-    const tr = p.translations || {};
-    const cur = I18n.locale() || 'en';
-    const base = cur.split('-')[0];
-    let hit = tr[cur];
-    if (!hit) {
-      const k = Object.keys(tr).find(k => k.split('-')[0] === base);
-      if (k) hit = tr[k];
-    }
-    return (hit && hit[fld]) || '';
-  };
-  const locName = p => pLoc(p, 'name') || p.name;
-  const locDesc = p => pLoc(p, 'description') || p.description;
-
   /** 规格下拉；无规格商品返回 null。选中项通过 state.value 读取。 */
   function variantSelect(p, state, onPick) {
     if (!hasVariants(p)) return null;
@@ -97,20 +82,17 @@ const Shop = (() => {
       const available = variant ? variant.in_stock : p.in_stock;
       if (!available) { toast(t('cart.outOfStock'), 'error'); return; }
       cart.push({product_id: p.id, name: p.name,
-        translations: p.translations || {},
         variant_id: vid, variant_label: variant ? variant.label : '',
         price_cents: unit, currency: p.currency, qty: 1, max: cap});
     }
     saveCart(cart);
-    toast(t('cart.added', {name: cartItemName({name: locName(p),
+    toast(t('cart.added', {name: cartItemName({name: p.name,
       variant_label: variant ? variant.label : ''})}), 'success');
     updateCartBtn();
   }
 
-  const cartItemName = i => {
-    const nm = pLoc(i, 'name') || i.name;
-    return i.variant_label ? `${nm} — ${i.variant_label}` : nm;
-  };
+  const cartItemName = i =>
+    i.variant_label ? `${i.name} — ${i.variant_label}` : i.name;
 
   /** 规格选择弹窗：从商品卡片进入购买或加购时使用。 */
   function variantDlg(p, mode) {
@@ -123,7 +105,7 @@ const Shop = (() => {
           (v.stock <= 5 ? ` · ${t('catalog.lowStock', {n: v.stock})}` : '')
         : '';
     };
-    openModal(`${locName(p)} — ${t('variant.pick')}`, el('div', {class: 'form'},
+    openModal(`${p.name} — ${t('variant.pick')}`, el('div', {class: 'form'},
       variantSelect(p, state, sync), priceBox), [
       el('button', {class: 'ghost', onclick: closeModal}, t('common.cancel')),
       el('button', {onclick: () => {
@@ -220,13 +202,13 @@ const Shop = (() => {
     const productCard = p => {
       if (!front) {
         return el('div', {class: 'card'},
-          p.image_url ? el('img', {src: p.image_url, alt: locName(p),
+          p.image_url ? el('img', {src: p.image_url, alt: p.name,
             loading: 'lazy', decoding: 'async',
             style: 'width:100%;height:140px;object-fit:cover;border-radius:10px;margin-bottom:8px'})
             : null,
-          el('h3', {}, locName(p)),
+          el('h3', {}, p.name),
           ratingBadge(p),
-          locDesc(p) ? el('p', {class: 'dim'}, locDesc(p)) : null,
+          p.description ? el('p', {class: 'dim'}, p.description) : null,
           el('div', {style: 'display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap'},
             el('b', {style: 'font-size:18px'}, priceLabel(p)),
             p.in_stock && p.stock <= 5
@@ -246,15 +228,15 @@ const Shop = (() => {
       }
       const media = el('div', {class: 'sf-product-media'});
       if (p.image_url) {
-        media.appendChild(el('img', {src: p.image_url, alt: locName(p),
+        media.appendChild(el('img', {src: p.image_url, alt: p.name,
           loading: 'lazy', decoding: 'async'}));
       }
       return el('article', {class: 'sf-product'},
         media,
         el('div', {class: 'sf-product-body'},
-          el('h3', {}, locName(p)),
+          el('h3', {}, p.name),
           ratingBadge(p),
-          locDesc(p) ? el('p', {}, locDesc(p)) : null,
+          p.description ? el('p', {}, p.description) : null,
           el('div', {class: 'sf-product-foot'},
             el('span', {class: 'price'}, priceLabel(p)),
             p.in_stock && p.stock <= 5
@@ -302,8 +284,8 @@ const Shop = (() => {
       searchInp.addEventListener('input', () => {
         const kw = searchInp.value.trim().toLowerCase();
         fillGrid(!kw ? all : all.filter(p =>
-          (locName(p) || '').toLowerCase().includes(kw) ||
-          (locDesc(p) || '').toLowerCase().includes(kw)));
+          (p.name || '').toLowerCase().includes(kw) ||
+          (p.description || '').toLowerCase().includes(kw)));
       });
       fillGrid(all);
     } catch (e) { grid.innerHTML = ''; toast(e.message, 'error'); }
@@ -446,7 +428,7 @@ const Shop = (() => {
 
     const body = el('div', {});
     if (p.image_url) {
-      body.appendChild(el('img', {src: p.image_url, alt: locName(p),
+      body.appendChild(el('img', {src: p.image_url, alt: p.name,
         loading: 'lazy',
         style: 'width:100%;max-height:240px;object-fit:cover;border-radius:10px'}));
     }
@@ -454,7 +436,7 @@ const Shop = (() => {
       el('b', {style: 'font-size:18px'}, priceLabel(p)),
       p.in_stock ? null : el('span', {class: 'badge failed',
         style: 'margin-left:8px'}, t('catalog.outOfStock'))));
-    if (locDesc(p)) body.appendChild(el('p', {class: 'dim'}, locDesc(p)));
+    if (p.description) body.appendChild(el('p', {class: 'dim'}, p.description));
 
     if (hasVariants(p)) {
       body.appendChild(el('h4', {style: 'margin:12px 0 6px'},
@@ -497,7 +479,7 @@ const Shop = (() => {
         closeModal(); buyNow(p);
       }}, t('catalog.buy')));
     }
-    openModal(locName(p), body, actions);
+    openModal(p.name, body, actions);
   }
 
   function openProduct(productId) {

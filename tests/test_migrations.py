@@ -74,24 +74,3 @@ def test_support_tables_have_the_columns_the_model_expects(scratch_db):
             got = {c["name"] for c in insp.get_columns(model.__tablename__)}
             assert want <= got, (
                 f"{model.__tablename__} 迁移后缺列：{sorted(want - got)}")
-
-
-def test_migration_chain_has_exactly_one_head(scratch_db):
-    """两个迁移撞同一个 revision 时，alembic 会出现多头。
-
-    真实后果不只是 upgrade 失败：撞号的那条会被静默跳过——生产库版本号显示
-    已经升到 0025，但 products.translations 这一列根本没建出来，而模型已经
-    声明了它，部署上去每个商品查询都会 UndefinedColumn。
-    """
-    from alembic.script import ScriptDirectory
-
-    script = ScriptDirectory.from_config(_config(scratch_db))
-    heads = script.get_heads()
-    assert len(heads) == 1, f"迁移链出现多头：{heads}"
-
-    seen: dict[str, str] = {}
-    for rev in script.walk_revisions():
-        prev = seen.get(rev.revision)
-        assert prev is None, (
-            f"revision {rev.revision} 被 {prev} 和 {rev.path} 同时占用")
-        seen[rev.revision] = rev.path

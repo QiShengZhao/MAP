@@ -400,8 +400,6 @@ class ProductIn(BaseModel):
     weight_g: int = 0
     # 规格维度名及顺序，如 ["Size", "Color"]；为空即无规格商品
     option_names: list = Field(default_factory=list)
-    # 商品内容多语言：{"zh-CN": {"name": ..., "description": ...}, ...}
-    translations: dict = Field(default_factory=dict)
     category_id: str = ""
     zone_id: str | None = None
     active: bool = True
@@ -467,6 +465,7 @@ async def create_product(req: ProductIn, auth: AuthContext = padm,
 async def update_products_batch(req: ProductBatchIn,
                                 auth: AuthContext = padm,
                                 db=Depends(get_db)):
+    """一次提交多条商品更新，逐条返回结果，失败项不影响其他项。"""
     from app.api.routes_shop import platform_tenant_id
     ptid = await platform_tenant_id(db)
     results = []

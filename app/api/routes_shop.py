@@ -390,8 +390,6 @@ def _product_public(p: Product, variants: list, rating: dict | None = None
     return {
         "id": p.id, "name": p.name, "description": p.description,
         "image_url": p.image_url,
-        # 商品内容多语言：前端按当前语种取 name/description，缺失回落英文
-        "translations": getattr(p, "translations", None) or {},
         "price_cents": min(prices),
         "price_from": bool(variants) and len(set(prices)) > 1,
         "currency": p.currency, "stock": stock, "in_stock": stock > 0,
