@@ -46,12 +46,38 @@ PASSWORD = os.environ.get("WB_PASSWORD", "")
 _client: "httpx.Client | None" = None
 
 
+def _do_login(c: httpx.Client) -> None:
+    """账密登录拿新 token，写入全局 TOKEN 与 client header（供 401 时自愈）。"""
+    global TOKEN
+    if not EMAIL or not PASSWORD:
+        raise SystemExit(json.dumps(
+            {"ok": False,
+             "error": "set WB_TOKEN or WB_EMAIL / WB_PASSWORD first"}))
+    rr = c.request("POST", f"{BASE_URL}/v1/auth/login",
+                   json={"email": EMAIL, "password": PASSWORD})
+    if rr.status_code >= 400:
+        raise SystemExit(json.dumps({"ok": False, "error": "login failed",
+                                     "detail": rr.text[:500]}))
+    TOKEN = rr.json().get("access_token", "")
+    if not TOKEN:
+        raise SystemExit(json.dumps({"ok": False, "error": "login failed",
+                                     "detail": rr.text[:500]}))
+    c.headers["Authorization"] = f"Bearer {TOKEN}"
+
+
 def _retry(client: httpx.Client, method: str, path: str, **kw) -> httpx.Response:
-    """带重试的请求：应对线上容器瞬时重启/连接抖动。"""
+    """带重试的请求：应对线上容器瞬时重启/连接抖动；401 自动重登录。"""
     last = None
     for i in range(3):
         try:
             r = client.request(method, f"{BASE_URL}{path}", **kw)
+            if r.status_code == 401 and i < 2:
+                # token 过期：重登录拿新 token 后重试一次
+                try:
+                    _do_login(client)
+                    continue
+                except SystemExit:
+                    return r  # 重登录失败，原样返回 401 错误
             if r.status_code >= 500:
                 raise httpx.HTTPStatusError("server error", request=r.request,
                                             response=r)
@@ -71,20 +97,9 @@ def client() -> httpx.Client:
         return _client
     c = httpx.Client(timeout=30, verify=True)
     if not TOKEN:
-        if not EMAIL or not PASSWORD:
-            raise SystemExit(json.dumps(
-                {"ok": False,
-                 "error": "set WB_TOKEN or WB_EMAIL / WB_PASSWORD first"}))
-        r = _retry(c, "POST", "/v1/auth/login",
-                   json={"email": EMAIL, "password": PASSWORD})
-        if r.status_code >= 400:
-            raise SystemExit(json.dumps({"ok": False, "error": "login failed",
-                                         "detail": r.text[:500]}))
-        TOKEN = r.json().get("access_token", "")
-        if not TOKEN:
-            raise SystemExit(json.dumps({"ok": False, "error": "login failed",
-                                         "detail": r.text[:500]}))
-    c.headers["Authorization"] = f"Bearer {TOKEN}"
+        _do_login(c)
+    else:
+        c.headers["Authorization"] = f"Bearer {TOKEN}"
     _client = c
     return c
 
