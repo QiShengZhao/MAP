@@ -16,6 +16,7 @@ from app.api import (routes_auth, routes_workspace, routes_run, routes_stream,
                      routes_sandbox, routes_admin, routes_billing,
                      routes_risk, routes_internal, routes_ws, routes_memory,
                      routes_platform, routes_shop)
+from app.api import routes_support
 
 
 async def bootstrap_platform_admins():
@@ -90,6 +91,7 @@ for r in (routes_auth, routes_workspace, routes_run, routes_stream,
           routes_billing, routes_risk, routes_internal, routes_ws,
           routes_memory, routes_platform, routes_shop):
     app.include_router(r.router)
+app.include_router(routes_support.router)
 app.include_router(routes_agent.models_router)
 
 @app.get("/healthz")
