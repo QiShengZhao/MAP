@@ -1,7 +1,7 @@
 """product content translations (i18n)
 
-Revision ID: 0022
-Revises: 0021
+Revision ID: 0029
+Revises: 0028
 Create Date: 2026-08-06
 
 商品内容多语言：在 products 表新增 translations JSON 列，
@@ -14,8 +14,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy import inspect
 
-revision: str = "0022"
-down_revision: Union[str, None] = "0021"
+revision: str = "0029"
+down_revision: Union[str, None] = "0028"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
