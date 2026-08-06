@@ -267,6 +267,20 @@ const Shop = (() => {
       const d = await api('/shop/products' +
         (curCategory ? `?category=${encodeURIComponent(curCategory)}` : ''));
       const all = d.products || [];
+      const productImages = all.filter(p => p.image_url);
+      document.querySelectorAll('[data-product-image]').forEach((node, i) => {
+        const product = productImages[i % Math.max(productImages.length, 1)];
+        if (!product) {
+          node.style.display = 'none';
+          return;
+        }
+        node.src = product.image_url;
+        node.alt = product.name || '';
+      });
+      document.querySelectorAll('.sf-product-visual').forEach((node, i) => {
+        const product = productImages[i % Math.max(productImages.length, 1)];
+        if (product) node.style.backgroundImage = `url("${product.image_url}")`;
+      });
       searchInp.addEventListener('input', () => {
         const kw = searchInp.value.trim().toLowerCase();
         fillGrid(!kw ? all : all.filter(p =>

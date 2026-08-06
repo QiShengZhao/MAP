@@ -25,6 +25,7 @@ html[data-app="shopfront"],html[data-app="shopfront"] body{
 }
 html[data-app="shopfront"] ::selection{background:rgba(230,58,39,.22)}
 html[data-app="shopfront"] img{max-width:100%;display:block}
+.sf-product-visual{background:linear-gradient(135deg,#182b42,#2e6078);background-size:cover;background-position:center}
 .sf-wrap{max-width:var(--max);margin:0 auto;padding:0 20px}
 
 /* ===== Topbar ===== */
