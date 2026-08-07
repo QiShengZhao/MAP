@@ -106,6 +106,12 @@ for r in (routes_auth, routes_workspace, routes_run, routes_stream,
 app.include_router(micro_catalog.router)
 app.include_router(micro_order.router)
 app.include_router(micro_support.router)
+# 电商域内部端点也聚合进来：混合拓扑（部分服务已拆出、其余留在单体）时，
+# 拆出去的服务经 *_SERVICE_URL 指回单体即可取数
+from services.shop_catalog import internal_api as catalog_internal  # noqa: E402
+from services.shop_order import internal_api as order_internal  # noqa: E402
+app.include_router(catalog_internal.router)
+app.include_router(order_internal.router)
 app.include_router(routes_agent.models_router)
 
 @app.get("/healthz")
