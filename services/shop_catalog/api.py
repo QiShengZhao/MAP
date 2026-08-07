@@ -9,18 +9,18 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 
-from app.api.deps import AuthContext, get_auth, get_auth_optional
+from app.api.deps import AuthContext, get_auth
 from app.config import settings
 from app.domain.models import (
-    Order, OrderItem, Product, ProductReview, ProductVariant, ShopCategory,
-    ShopImage, Tenant, User, PLATFORM_TENANT_SLUG,
+    Product, ProductReview, ProductVariant, ShopCategory, ShopImage,
 )
 from app.infra.db import get_db_for
 from app.infra.db_bindings import CATALOG
+from app.infra.service_client import order_client, platform_client
 from services.shop_common import (
     _load_products, _load_variants, _orders_page_url, _variant_label,
     _variant_price, _variant_public, _variant_weight, platform_tenant_id,
-    ensure_platform_tenant, _resolve_variant,
+    _resolve_variant, resolve_product_pricing,
 )
 
 # 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表
@@ -67,8 +67,13 @@ async def list_categories(db=Depends(get_db)):
 
 @router.get("/products")
 async def list_products(category: str | None = Query(None),
+                        country: str | None = Query(None),
+                        zone_id: str | None = Query(None),
                         db=Depends(get_db)):
-    """商品列表；category 可传分类 id 或 slug，含其下子分类的商品。"""
+    """商品列表；category 可传分类 id 或 slug，含其下子分类的商品。
+
+    country / zone_id 用于返回对应市场币种与折算价。
+    """
     ptid = await platform_tenant_id(db)
     q = select(Product).where(Product.tenant_id == ptid,
                               Product.active.is_(True))
@@ -80,9 +85,15 @@ async def list_products(category: str | None = Query(None),
     rows = (await db.scalars(q.order_by(Product.created_at.desc()))).all()
     variants = await _load_variants(db, [p.id for p in rows])
     ratings = await _rating_summary(db, [p.id for p in rows])
-    return {"products": [
-        _product_public(p, variants.get(p.id, []), ratings.get(p.id))
-        for p in rows]}
+    out = []
+    for p in rows:
+        vs = variants.get(p.id, [])
+        pricing = None
+        if country or zone_id:
+            pricing = await resolve_product_pricing(
+                db, p, vs, country=country, zone_id=zone_id)
+        out.append(_product_public(p, vs, ratings.get(p.id), pricing))
+    return {"products": out}
 
 
 
@@ -125,17 +136,38 @@ async def _rating_summary(db, product_ids: list[str]) -> dict:
 
 
 
-def _product_public(p: Product, variants: list, rating: dict | None = None
-                   ) -> dict:
+def _product_public(p: Product, variants: list, rating: dict | None = None,
+                    pricing: dict | None = None) -> dict:
     """商品公开视图；有规格时价格取最低价、库存取各 SKU 之和。"""
-    prices = [_variant_price(p, v) for v in variants] or [p.price_cents]
     stock = sum(v.stock for v in variants) if variants else p.stock
+    if pricing:
+        return {
+            "id": p.id, "name": p.name, "description": p.description,
+            "image_url": p.image_url,
+            "price_cents": pricing["price_cents"],
+            "price_from": pricing.get("price_from", False),
+            "currency": pricing["currency"],
+            "pricing_source": pricing.get("pricing_source", "base"),
+            "zone_id": pricing.get("zone_id"),
+            "zone_name": pricing.get("zone_name"),
+            "warehouse": pricing.get("warehouse") or "",
+            "stock": stock, "in_stock": stock > 0,
+            "weight_g": p.weight_g,
+            "category_id": getattr(p, "category_id", "") or "",
+            "option_names": getattr(p, "option_names", None) or [],
+            "variants": pricing.get("variants") or [
+                _variant_public(p, v) for v in variants],
+            "rating": rating or {"average": 0, "count": 0},
+        }
+    prices = [_variant_price(p, v) for v in variants] or [p.price_cents]
     return {
         "id": p.id, "name": p.name, "description": p.description,
         "image_url": p.image_url,
         "price_cents": min(prices),
         "price_from": bool(variants) and len(set(prices)) > 1,
         "currency": p.currency, "stock": stock, "in_stock": stock > 0,
+        "pricing_source": "base",
+        "zone_id": None,
         "weight_g": p.weight_g,
         "category_id": getattr(p, "category_id", "") or "",
         "option_names": getattr(p, "option_names", None) or [],
@@ -144,21 +176,24 @@ def _product_public(p: Product, variants: list, rating: dict | None = None
     }
 
 
-
-
-
-
 @router.get("/products/{product_id}")
-async def product_detail(product_id: str, db=Depends(get_db)):
-    """单品详情（免登录）：供商品详情页与分享链接使用。"""
+async def product_detail(product_id: str,
+                         country: str | None = Query(None),
+                         zone_id: str | None = Query(None),
+                         db=Depends(get_db)):
+    """单品详情（免登录）：供商品详情页与分享链接使用。
+
+    传 country 或 zone_id 时返回对应市场币种与折算价。
+    """
     ptid = await platform_tenant_id(db)
     p = await db.get(Product, product_id)
     if not p or p.tenant_id != ptid or not p.active:
         raise HTTPException(404, "product not found")
     variants = (await _load_variants(db, [p.id])).get(p.id, [])
     rating = (await _rating_summary(db, [p.id])).get(p.id)
-    return _product_public(p, variants, rating)
-
+    pricing = await resolve_product_pricing(
+        db, p, variants, country=country, zone_id=zone_id)
+    return _product_public(p, variants, rating, pricing)
 
 
 
@@ -217,23 +252,22 @@ async def list_product_reviews(product_id: str, limit: int = Query(50, le=200),
 @router.get("/reviewable")
 async def list_reviewable_items(auth: AuthContext = Depends(get_auth),
                                 db=Depends(get_db)):
-    """待评价清单：已妥投订单里尚未评价的行。"""
-    orders = (await db.scalars(select(Order).where(
-        Order.user_id == auth.user_id, Order.status == "delivered"))).all()
-    if not orders:
+    """待评价清单：已妥投订单里尚未评价的行。
+
+    订单数据归 order 域——经 service_client 取（单库直查 / 分库 RPC），
+    本服务只掌握「哪些行已经评过」。
+    """
+    items = await order_client.delivered_items(auth.user_id, db=db)
+    if not items:
         return {"items": []}
-    order_ids = [o.id for o in orders]
-    items = (await db.scalars(select(OrderItem).where(
-        OrderItem.order_id.in_(order_ids)))).all()
     done = {r.order_item_id for r in (await db.scalars(select(ProductReview)
             .where(ProductReview.user_id == auth.user_id))).all()}
-    by_order = {o.id: o for o in orders}
     return {"items": [{
-        "order_item_id": i.id, "order_id": i.order_id,
-        "order_no": by_order[i.order_id].order_no,
-        "product_id": i.product_id, "product_name": i.product_name,
-        "variant_label": getattr(i, "variant_label", "") or "",
-    } for i in items if i.id not in done]}
+        "order_item_id": i["order_item_id"], "order_id": i["order_id"],
+        "order_no": i["order_no"],
+        "product_id": i["product_id"], "product_name": i["product_name"],
+        "variant_label": i["variant_label"],
+    } for i in items if i["order_item_id"] not in done]}
 
 
 
@@ -247,25 +281,24 @@ async def create_review(req: ReviewIn, auth: AuthContext = Depends(get_auth),
 
     先入 pending 由管理端审核，避免刷评与不当内容直接上线。
     """
-    item = await db.get(OrderItem, req.order_item_id)
+    # 归属与妥投状态由 order 域校验；不属于本人的行返回 None（对外统一 404）
+    item = await order_client.review_item(
+        req.order_item_id, auth.user_id, db=db)
     if not item:
         raise HTTPException(404, "order item not found")
-    order = await db.get(Order, item.order_id)
-    if not order or order.user_id != auth.user_id:
-        raise HTTPException(404, "order item not found")
-    if order.status != "delivered":
+    if not item["delivered"]:
         raise HTTPException(409, "only delivered orders can be reviewed")
     dup = await db.scalar(select(ProductReview).where(
-        ProductReview.order_item_id == item.id))
+        ProductReview.order_item_id == req.order_item_id))
     if dup:
         raise HTTPException(409, "this item has already been reviewed")
-    user = await db.get(User, auth.user_id)
-    name = req.display_name.strip() or (
-        (user.email or "").split("@")[0] if user else "")
+    user = await platform_client.user_brief(auth.user_id, db=db)
+    name = req.display_name.strip() or user["email"].split("@")[0]
     review = ProductReview(
-        tenant_id=auth.tenant_id, product_id=item.product_id,
-        variant_sku=getattr(item, "variant_sku", "") or "",
-        user_id=auth.user_id, order_id=order.id, order_item_id=item.id,
+        tenant_id=auth.tenant_id, product_id=item["product_id"],
+        variant_sku=item["variant_sku"],
+        user_id=auth.user_id, order_id=item["order_id"],
+        order_item_id=req.order_item_id,
         rating=req.rating, title=req.title.strip(), body=req.body.strip(),
         display_name=name)
     db.add(review)

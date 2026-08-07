@@ -130,6 +130,10 @@ class Settings(BaseSettings):
     KUBE_IN_CLUSTER: bool = False
     INTERNAL_API_URL: str = "http://api:8000"
     INTERNAL_TOKEN: str = "internal-secret"
+    # 微服务部署时的跨服务寻址（留空 = 单体/同库直查，见 infra/service_client.py）
+    PLATFORM_SERVICE_URL: str = ""
+    CATALOG_SERVICE_URL: str = ""
+    ORDER_SERVICE_URL: str = ""
 
     # Kafka / Schema Registry
     KAFKA_BOOTSTRAP: str = "kafka:9092"

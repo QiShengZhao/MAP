@@ -149,7 +149,8 @@ const Auth = (() => {
   const VIEWS = APP_MODE === 'admin'
     ? {overview: 'Platform', tenants: 'Platform', users: 'Platform',
        runs: 'Platform', incidents: 'Platform', gateway: 'Platform',
-       products: 'Platform', shoporders: 'Platform', aftersale: 'Platform',
+       products: 'Platform', purchaseorders: 'Platform',
+       shoporders: 'Platform', aftersale: 'Platform',
        support: 'Platform', coupons: 'Platform'}
     : {chat: null, workbench: 'Workbench', shop: 'Shop', orders: 'Shop'};
   const DEFAULT_VIEW = APP_MODE === 'admin' ? 'overview' : 'chat';

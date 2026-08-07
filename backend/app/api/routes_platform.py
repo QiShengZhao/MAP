@@ -14,7 +14,9 @@ from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import AuthContext, require_platform_admin
 from app.config import settings
-from app.domain.models import (BillingAccount, Order, OrderItem, Product,
+from app.domain.models import (BillingAccount, FxRate, Order, OrderItem, Product,
+                               OpsAutomationRun, ProductZonePrice,
+                               PurchaseOrder, PurchaseOrderLine,
                                RefundRequest, RiskIncident, Run, RunStatus,
                                Shipment, ShippingZone, ShopCoupon, ShopFunnelEvent,
                                ShopImage,
@@ -102,8 +104,22 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
             .group_by(ShopFunnelEvent.event))).all():
         if name in funnel:
             funnel[name] = int(cnt or 0)
+    auto_active = await db.scalar(select(func.count()).select_from(
+        OpsAutomationRun).where(OpsAutomationRun.status == "running"))
+    auto_total = await db.scalar(select(func.count()).select_from(
+        OpsAutomationRun))
+    actions_today = 0
+    for actions in (await db.scalars(
+            select(OpsAutomationRun.actions).where(
+                OpsAutomationRun.created_at >= today_start))).all():
+        actions_today += len(actions or [])
+    # 运营自动化也计入 Run 可见性，避免 overview 长期 Runs=0 无法反映自动任务
+    visible_active = int(active_runs or 0) + int(auto_active or 0)
+    visible_total = int(total_runs or 0) + int(auto_total or 0)
     return {"tenants": tenants, "users": users, "disabled_users": disabled,
-            "active_runs": active_runs, "total_runs": total_runs,
+            "active_runs": visible_active, "total_runs": visible_total,
+            "agent_active_runs": int(active_runs or 0),
+            "agent_total_runs": int(total_runs or 0),
             "total_tokens": int(tokens or 0), "paused_tenants": paused_tenants,
             "shop": {"gmv_cents": int(gmv or 0),
                      "orders_today": int(orders_today or 0),
@@ -112,7 +128,12 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
                      "low_stock": int((low_stock or 0) +
                                      (low_stock_variants or 0)),
                      "trend": trend,
-                     "funnel": funnel}}
+                     "funnel": funnel,
+                     "automation": {
+                         "active_runs": int(auto_active or 0),
+                         "total_runs": int(auto_total or 0),
+                         "actions_today": actions_today,
+                     }}}
 
 
 # ---------- 租户管理 ----------
@@ -995,6 +1016,8 @@ class ZoneIn(BaseModel):
     # 计重运费：超出 free_weight_g 的部分按每千克 per_kg_fee_cents 加收（0 = 不计重）
     per_kg_fee_cents: int = 0
     free_weight_g: int = 0
+    currency: str = "USD"
+    warehouse: str = ""
 
 
 def _zone_public(z: ShippingZone) -> dict:
@@ -1002,7 +1025,9 @@ def _zone_public(z: ShippingZone) -> dict:
             "base_fee_cents": z.base_fee_cents,
             "addl_item_fee_cents": z.addl_item_fee_cents,
             "per_kg_fee_cents": getattr(z, "per_kg_fee_cents", 0) or 0,
-            "free_weight_g": getattr(z, "free_weight_g", 0) or 0}
+            "free_weight_g": getattr(z, "free_weight_g", 0) or 0,
+            "currency": getattr(z, "currency", None) or "USD",
+            "warehouse": getattr(z, "warehouse", None) or ""}
 
 
 @router.get("/shipping-zones")
@@ -1631,3 +1656,297 @@ async def shipment_tracking(shipment_id: str, auth: AuthContext = padm,
                         "location": e.location or "",
                         "description": e.description or ""}
                        for e in events]}
+
+
+# ---------- 采购单（PO）：建单 → 下单 → 到仓校准库存 ----------
+class PoLineIn(BaseModel):
+    product_id: str
+    variant_id: str = ""
+    qty: int = Field(..., gt=0)
+    unit_cost_cents: int = Field(0, ge=0)
+
+
+class PurchaseOrderIn(BaseModel):
+    supplier: str = ""
+    expected_at: str | None = None
+    note: str = ""
+    lines: list[PoLineIn] = Field(..., min_length=1)
+
+
+class PoReceiveLineIn(BaseModel):
+    line_id: str
+    qty: int = Field(..., gt=0)
+
+
+class PoReceiveIn(BaseModel):
+    lines: list[PoReceiveLineIn] = Field(..., min_length=1)
+
+
+def _parse_iso_dt(value: str | None):
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(
+            tzinfo=None)
+    except ValueError as exc:
+        raise HTTPException(400, f"invalid datetime: {value}") from exc
+
+
+def _po_line_public(line: PurchaseOrderLine) -> dict:
+    return {
+        "id": line.id,
+        "product_id": line.product_id,
+        "variant_id": line.variant_id or "",
+        "qty": line.qty,
+        "received_qty": line.received_qty,
+        "unit_cost_cents": line.unit_cost_cents,
+    }
+
+
+async def _po_public(db, po: PurchaseOrder) -> dict:
+    lines = (await db.scalars(select(PurchaseOrderLine).where(
+        PurchaseOrderLine.po_id == po.id)
+        .order_by(PurchaseOrderLine.created_at))).all()
+    return {
+        "id": po.id,
+        "po_no": po.po_no,
+        "supplier": po.supplier or "",
+        "status": po.status,
+        "expected_at": po.expected_at.isoformat() if po.expected_at else None,
+        "received_at": po.received_at.isoformat() if po.received_at else None,
+        "note": po.note or "",
+        "created_at": po.created_at.isoformat() if po.created_at else None,
+        "lines": [_po_line_public(ln) for ln in lines],
+    }
+
+
+async def _get_po(db, po_id: str) -> PurchaseOrder:
+    po = await db.get(PurchaseOrder, po_id)
+    if not po:
+        raise HTTPException(404, "purchase order not found")
+    return po
+
+
+def _new_po_no() -> str:
+    import random
+    import time
+    return f"PO-{int(time.time() * 1000)}-{random.randint(100, 999)}"
+
+
+@router.get("/purchase-orders")
+async def list_purchase_orders(status: str = "", limit: int = 100,
+                               auth: AuthContext = padm, db=Depends(get_db)):
+    q = select(PurchaseOrder).order_by(PurchaseOrder.created_at.desc()).limit(
+        min(max(limit, 1), 500))
+    if status:
+        q = q.where(PurchaseOrder.status == status)
+    rows = (await db.scalars(q)).all()
+    return {"purchase_orders": [await _po_public(db, po) for po in rows]}
+
+
+@router.post("/purchase-orders")
+async def create_purchase_order(req: PurchaseOrderIn, auth: AuthContext = padm,
+                                db=Depends(get_db)):
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    for line in req.lines:
+        product = await db.get(Product, line.product_id)
+        if not product or product.tenant_id != ptid:
+            raise HTTPException(400, f"product not found: {line.product_id}")
+        if line.variant_id:
+            variant = await db.get(ProductVariant, line.variant_id)
+            if (not variant or variant.product_id != product.id
+                    or variant.tenant_id != ptid):
+                raise HTTPException(
+                    400, f"variant not found: {line.variant_id}")
+    po = PurchaseOrder(
+        tenant_id=ptid,
+        po_no=_new_po_no(),
+        supplier=(req.supplier or "").strip(),
+        status="draft",
+        expected_at=_parse_iso_dt(req.expected_at),
+        note=(req.note or "").strip(),
+    )
+    db.add(po)
+    await db.flush()
+    for line in req.lines:
+        db.add(PurchaseOrderLine(
+            po_id=po.id,
+            product_id=line.product_id,
+            variant_id=(line.variant_id or "").strip(),
+            qty=line.qty,
+            unit_cost_cents=line.unit_cost_cents,
+        ))
+    await db.commit()
+    return await _po_public(db, po)
+
+
+@router.post("/purchase-orders/{po_id}/submit")
+async def submit_purchase_order(po_id: str, auth: AuthContext = padm,
+                                db=Depends(get_db)):
+    po = await _get_po(db, po_id)
+    if po.status != "draft":
+        raise HTTPException(400, f"cannot submit from status {po.status}")
+    po.status = "ordered"
+    await db.commit()
+    return await _po_public(db, po)
+
+
+@router.post("/purchase-orders/{po_id}/cancel")
+async def cancel_purchase_order(po_id: str, auth: AuthContext = padm,
+                                db=Depends(get_db)):
+    po = await _get_po(db, po_id)
+    if po.status not in ("draft", "ordered"):
+        raise HTTPException(400, f"cannot cancel from status {po.status}")
+    po.status = "cancelled"
+    await db.commit()
+    return await _po_public(db, po)
+
+
+@router.post("/purchase-orders/{po_id}/receive")
+async def receive_purchase_order(po_id: str, req: PoReceiveIn,
+                                 auth: AuthContext = padm, db=Depends(get_db)):
+    """到仓收货：按行增量入库，自动校准 Product / ProductVariant.stock。"""
+    po = await _get_po(db, po_id)
+    if po.status not in ("ordered", "partial"):
+        raise HTTPException(400, f"cannot receive from status {po.status}")
+    lines = {ln.id: ln for ln in (await db.scalars(
+        select(PurchaseOrderLine).where(PurchaseOrderLine.po_id == po.id))).all()}
+    for item in req.lines:
+        line = lines.get(item.line_id)
+        if not line:
+            raise HTTPException(400, f"line not found: {item.line_id}")
+        remaining = line.qty - line.received_qty
+        if item.qty > remaining:
+            raise HTTPException(
+                400, f"receive qty {item.qty} exceeds remaining {remaining}")
+        line.received_qty += item.qty
+        if line.variant_id:
+            await db.execute(
+                update(ProductVariant)
+                .where(ProductVariant.id == line.variant_id)
+                .values(stock=ProductVariant.stock + item.qty))
+        else:
+            await db.execute(
+                update(Product)
+                .where(Product.id == line.product_id)
+                .values(stock=Product.stock + item.qty))
+    all_done = all(ln.received_qty >= ln.qty for ln in lines.values())
+    any_recv = any(ln.received_qty > 0 for ln in lines.values())
+    if all_done:
+        po.status = "received"
+        po.received_at = datetime.utcnow()
+    elif any_recv:
+        po.status = "partial"
+    await db.commit()
+    return await _po_public(db, po)
+
+
+# ---------- 运营自动化（低库存 / 汇率） ----------
+class AutomationRunIn(BaseModel):
+    kinds: list[str] = Field(default_factory=lambda: ["low_stock_patrol",
+                                                       "fx_reprice"])
+
+
+@router.post("/automation/run")
+async def trigger_automation(req: AutomationRunIn, auth: AuthContext = padm,
+                             db=Depends(get_db)):
+    from app.platform_services import shop_automation as auto
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    try:
+        runs = await auto.run_kinds(db, ptid, req.kinds)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"runs": [auto._run_public(r) for r in runs]}
+
+
+@router.get("/automation/runs")
+async def list_automation_runs(limit: int = 50, auth: AuthContext = padm,
+                               db=Depends(get_db)):
+    from app.platform_services import shop_automation as auto
+    rows = (await db.scalars(
+        select(OpsAutomationRun).order_by(OpsAutomationRun.created_at.desc())
+        .limit(min(max(limit, 1), 200)))).all()
+    return {"runs": [auto._run_public(r) for r in rows]}
+
+
+@router.get("/fx-rates")
+async def list_fx_rates(auth: AuthContext = padm, db=Depends(get_db)):
+    rows = (await db.scalars(select(FxRate).order_by(FxRate.currency))).all()
+    return {"rates": [{"currency": r.currency, "rate_to_usd": r.rate_to_usd,
+                       "source": r.source,
+                       "updated_at": (r.updated_at.isoformat()
+                                      if r.updated_at else None)}
+                      for r in rows]}
+
+
+class ZonePriceIn(BaseModel):
+    price_cents: int = Field(..., gt=0)
+    currency: str = ""
+
+
+@router.get("/products/{product_id}/zone-prices")
+async def list_product_zone_prices(product_id: str, auth: AuthContext = padm,
+                                   db=Depends(get_db)):
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    p = await db.get(Product, product_id)
+    if not p or p.tenant_id != ptid:
+        raise HTTPException(404, "product not found")
+    rows = (await db.scalars(select(ProductZonePrice).where(
+        ProductZonePrice.product_id == product_id))).all()
+    return {"prices": [{"id": r.id, "product_id": r.product_id,
+                        "zone_id": r.zone_id, "price_cents": r.price_cents,
+                        "currency": r.currency} for r in rows]}
+
+
+@router.put("/products/{product_id}/zone-prices/{zone_id}")
+async def upsert_product_zone_price(product_id: str, zone_id: str,
+                                    req: ZonePriceIn,
+                                    auth: AuthContext = padm,
+                                    db=Depends(get_db)):
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    p = await db.get(Product, product_id)
+    if not p or p.tenant_id != ptid:
+        raise HTTPException(404, "product not found")
+    z = await db.get(ShippingZone, zone_id)
+    if not z or z.tenant_id != ptid:
+        raise HTTPException(404, "zone not found")
+    row = await db.scalar(select(ProductZonePrice).where(
+        ProductZonePrice.product_id == product_id,
+        ProductZonePrice.zone_id == zone_id))
+    currency = (req.currency or getattr(z, "currency", None) or "USD").upper()
+    if row:
+        row.price_cents = req.price_cents
+        row.currency = currency
+    else:
+        row = ProductZonePrice(product_id=product_id, zone_id=zone_id,
+                               price_cents=req.price_cents, currency=currency)
+        db.add(row)
+    await db.commit()
+    return {"id": row.id, "product_id": row.product_id, "zone_id": row.zone_id,
+            "price_cents": row.price_cents, "currency": row.currency}
+
+
+@router.post("/products/sync-waffo")
+async def sync_products_waffo(auth: AuthContext = padm, db=Depends(get_db)):
+    """为尚未映射的 waffo 渠道商品创建远端一次性商品并回写 waffo_product_id。"""
+    from app.platform_services import shop_waffo_sync as sync
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    return await sync.sync_waffo_products(db, ptid)
+
+
+@router.get("/products/{product_id}/waffo")
+async def get_product_waffo(product_id: str, auth: AuthContext = padm,
+                            db=Depends(get_db)):
+    """本地商品 ↔ Waffo 商品互查。"""
+    from app.platform_services import shop_waffo_sync as sync
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    p = await db.get(Product, product_id)
+    if not p or p.tenant_id != ptid:
+        raise HTTPException(404, "product not found")
+    return await sync.lookup_waffo_product(db, p)

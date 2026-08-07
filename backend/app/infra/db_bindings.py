@@ -48,9 +48,14 @@ TABLE_DB: dict[str, str] = {
     # ---------------- catalog ----------------
     "products": CATALOG,
     "product_variants": CATALOG,
+    "product_zone_prices": CATALOG,    # 按市场 zone 的本地标价
     "shop_categories": CATALOG,
     "product_reviews": CATALOG,        # 评价挂在商品上，写入前的已购校验走 RPC
     "shop_images": CATALOG,
+    "purchase_orders": CATALOG,         # 采购到仓校准商品/SKU 库存
+    "purchase_order_lines": CATALOG,
+    "ops_automation_runs": CATALOG,     # 低库存/汇率等运营自动化记录
+    "fx_rates": CATALOG,
 
     # ---------------- order ----------------
     "orders": ORDER,
@@ -69,6 +74,7 @@ TABLE_DB: dict[str, str] = {
     # ---------------- support ----------------
     "support_tickets": SUPPORT,
     "support_messages": SUPPORT,
+    "support_reply_templates": SUPPORT,
 }
 
 

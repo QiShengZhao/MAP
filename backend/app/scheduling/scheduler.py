@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from app.config import settings
 from app.domain.models import (ApprovalRequest, ApprovalStatus, Order,
                                OrderItem, Product, Run, RunStatus, Shipment,
-                               TrackingEvent)
+                               SupportTicket, TrackingEvent)
 from app.domain.models import tracking_event_fingerprint
 from app.execution.run_statemachine import InvalidTransition, StaleTransition, transition
 from app.infra import db as db_mod
@@ -134,6 +134,64 @@ async def stale_paused_scanner_loop():
 
 
 # ==================== 跨境商城 ====================
+
+async def scan_support_sla_breaches() -> int:
+    """扫描首响超时的工单：未回复且已过 sla_due_at → sla_breached。
+
+    只标记，不自动关单；告警靠邮件通知运营，避免误伤还在跟进的单。
+    """
+    from services.shop_support import support_flow as flow
+    from app.platform_services import shop_mail
+
+    now = datetime.utcnow()
+    marked = 0
+    async with db_mod.session_factory() as db:
+        rows = (await db.scalars(select(SupportTicket).where(
+            SupportTicket.status.in_(list(flow.ACTIVE_STATUSES)),
+            SupportTicket.first_reply_at.is_(None),
+            SupportTicket.sla_due_at.is_not(None),
+            SupportTicket.sla_due_at < now,
+            SupportTicket.sla_breached.is_(False),
+        ).limit(200))).all()
+        for ticket in rows:
+            ticket.sla_breached = True
+            ticket.updated_at = now
+            marked += 1
+            try:
+                await shop_mail._send_admin(
+                    f"[MAP Shop] SLA 超时：{ticket.subject}",
+                    f"工单 {ticket.id} 已超过首响时限（{ticket.sla_due_at}），"
+                    f"优先级 {ticket.priority}，时区 {ticket.timezone}。")
+            except Exception:
+                log.exception("sla breach mail failed for %s", ticket.id)
+        if marked:
+            await db.commit()
+            log.warning("marked %d support tickets as SLA breached", marked)
+    return marked
+
+
+async def run_shop_ops_automations() -> int:
+    """定时触发商城运营自动化（低库存巡检 + 汇率登记）。
+
+    用 Redis 节流：低库存每 30 分钟、汇率每 6 小时最多跑一次，避免刷屏。
+    """
+    from app.platform_services import shop_automation as auto
+    from services.shop_common import platform_tenant_id
+
+    r = await get_redis()
+    kinds = []
+    if await r.set("ops:throttle:low_stock", "1", nx=True, ex=1800):
+        kinds.append(auto.KIND_LOW_STOCK)
+    if await r.set("ops:throttle:fx", "1", nx=True, ex=21600):
+        kinds.append(auto.KIND_FX)
+    if not kinds:
+        return 0
+    async with db_mod.session_factory() as db:
+        ptid = await platform_tenant_id(db)
+        runs = await auto.run_kinds(db, ptid, kinds)
+        log.info("shop ops automation finished kinds=%s actions=%s",
+                 kinds, sum(len(x.actions or []) for x in runs))
+        return len(runs)
 
 async def cancel_unpaid_shop_orders() -> int:
     """超时未支付的商城订单自动取消并回补库存。
@@ -421,6 +479,8 @@ async def main():
             await recover_stuck_runs()
             await expire_stale_approvals()
             await cancel_unpaid_shop_orders()
+            await scan_support_sla_breaches()
+            await run_shop_ops_automations()
             recovered = await recover_unqueued_runs()
             if recovered:
                 log.warning("re-dispatched %d queued runs", recovered)
