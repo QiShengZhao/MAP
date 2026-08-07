@@ -27,6 +27,8 @@ const Platform = (() => {
   const money = (cents, cur = 'USD') => `${cur} ${(cents / 100).toFixed(2)}`;
 
   /* ---------- 总览 ---------- */
+  let ovTenantFilter = '';
+
   async function renderOverview() {
     const c = $('ovContent');
     c.innerHTML = '';
@@ -37,7 +39,9 @@ const Platform = (() => {
       el('button', {class: 'mini ghost', onclick: renderOverview}, '↻ 刷新')));
     c.appendChild(grid);
     try {
-      const o = await api('/platform/overview');
+      const qs = new URLSearchParams({by_tenant: '1'});
+      if (ovTenantFilter) qs.set('tenant_id', ovTenantFilter);
+      const o = await api('/platform/overview?' + qs);
       const card = (title, v, sub) => el('div', {class: 'card'},
         el('h3', {}, title),
         el('div', {style: 'font-size:26px;font-weight:650'}, String(v)),
@@ -48,15 +52,57 @@ const Platform = (() => {
         card('活跃 Run', o.active_runs, `历史总计 ${o.total_runs}`),
         card('平台总 Token 消耗', (o.total_tokens || 0).toLocaleString(), '全部租户累计'));
       if (o.shop) {
-        c.appendChild(el('div', {class: 'toolbar'}, el('h3', {}, '🛍️ 商城')));
+        const st = o.shop.store_status || 'greenfield';
+        const stLabel = o.shop.store_status_label
+          || (st === 'active' ? '营业中' : '未开张');
+        c.appendChild(el('div', {class: 'toolbar'},
+          el('h3', {}, '🛍️ 商城'),
+          el('span', {class: st === 'greenfield' ? 'badge' : 'badge completed',
+            title: st === 'greenfield'
+              ? '尚无真实成交，trend 全 0 属正常未开张，非故障'
+              : '已有真实成交'}, stLabel)));
         const g2 = el('div', {class: 'billing-grid'});
         c.appendChild(g2);
         g2.append(
-          card('累计 GMV', money(o.shop.gmv_cents), '已支付订单（含履约中）'),
+          card('累计 GMV', money(o.shop.gmv_cents),
+            st === 'greenfield' ? '未开张 · 非故障零单' : '已支付订单（含履约中）'),
           card('今日订单', o.shop.orders_today, '按 UTC 自然日'),
           card('待发货', o.shop.pending_ship, o.shop.pending_ship ? '请尽快处理' : '无积压'),
           card('售后待处理', o.shop.open_refunds, o.shop.open_refunds ? '前往售后审批处理' : '无待处理'),
           card('低库存商品', o.shop.low_stock, `阈值 ≤ ${5} 件`));
+        const byTenant = o.shop.by_tenant || [];
+        if (byTenant.length) {
+          c.appendChild(el('div', {class: 'toolbar'},
+            el('h3', {}, '分租户市场'),
+            el('span', {class: 'spacer'}),
+            el('button', {
+              class: 'mini' + (ovTenantFilter ? ' ghost' : ''),
+              onclick: () => { ovTenantFilter = ''; renderOverview(); },
+            }, '全部')));
+          const holder = el('div', {});
+          c.appendChild(holder);
+          holder.appendChild(dataTable({
+            empty: '暂无租户',
+            columns: [
+              {key: 'tenant_name', label: '租户',
+               render: r => el('span', {}, r.tenant_name,
+                 el('code', {class: 'dim'}, ' ' + (r.slug || '')))},
+              {key: 'store_status', label: '状态', render: r =>
+                el('span', {class: r.store_status === 'greenfield'
+                  ? 'badge' : 'badge completed'},
+                  r.store_status === 'greenfield' ? '未开张' : '营业中')},
+              {key: 'gmv_cents', label: 'GMV',
+               render: r => money(r.gmv_cents)},
+              {key: 'orders', label: '成交单'},
+              {key: 'low_stock', label: '低库存'},
+              {key: '_act', label: '下钻', sortable: false, render: r =>
+                el('button', {class: 'mini ghost', onclick: () => {
+                  ovTenantFilter = r.tenant_id; renderOverview();
+                }}, ovTenantFilter === r.tenant_id ? '当前' : '查看')},
+            ],
+            rows: byTenant,
+          }));
+        }
         const auto = o.shop.automation || {};
         const gAuto = el('div', {class: 'billing-grid'});
         c.appendChild(el('div', {class: 'toolbar'},

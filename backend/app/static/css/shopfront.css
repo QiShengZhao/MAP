@@ -311,19 +311,24 @@ html[data-app="shopfront"]:not(.sf-orders-mode) .sf-main-orders-only{display:non
   .sf-header.is-open .sf-nav{display:flex}
   .sf-header .sf-wrap{position:relative;flex-wrap:wrap;padding-left:20px}
   .sf-logo-block{clip-path:none;min-width:0;padding:12px 16px;border-radius:4px;margin:8px 0}
-  .sf-header-actions{width:100%;justify-content:flex-start;order:3;padding-bottom:10px}
+  .sf-header-actions{width:100%;justify-content:flex-start;order:3;padding-bottom:10px;flex-wrap:wrap}
+  .sf-header-actions #sfHeaderCta{display:none} /* 窄屏避免 CTA 撑破顶栏 */
   .sf-hero-slide{grid-template-columns:1fr;min-height:auto}
   .sf-hero-copy{padding:48px 22px 100px;}.sf-hero-copy::after{display:none}
   .sf-hero-media{min-height:240px}
   .sf-hero-arrows{right:14px;top:auto;bottom:110px;flex-direction:row}
-  .sf-inquiry-wrap{margin-top:-40px}.sf-inquiry{margin:0 auto}
+  .sf-inquiry-wrap{margin-top:-40px}.sf-inquiry{margin:0 auto;max-width:100%}
   .sf-about,.sf-offer{grid-template-columns:1fr}
   .sf-counters,.sf-team,.sf-testi,.sf-news{grid-template-columns:1fr 1fr}
   .sf-footer-grid{grid-template-columns:1fr}
+  .sf-main,.sf-wrap{max-width:100%;overflow-x:hidden}
 }
 @media(max-width:560px){
   .sf-gallery,.sf-projects,.sf-counters,.sf-team,.sf-testi,.sf-news,.sf-choose{grid-template-columns:1fr}
   .sf-top-contacts{display:none}
+  .sf-hero h1,.sf-hero h2{font-size:clamp(26px,8vw,36px)}
+  .sf-pay-marks{gap:6px}
+  .sf-btn{padding:10px 16px}
 }
 
 

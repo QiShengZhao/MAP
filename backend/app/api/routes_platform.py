@@ -38,7 +38,8 @@ padm = Depends(require_platform_admin)
 
 # ---------- 总览 ----------
 @router.get("/overview")
-async def overview(auth: AuthContext = padm, db=Depends(get_db)):
+async def overview(tenant_id: str = "", by_tenant: int = 0,
+                   auth: AuthContext = padm, db=Depends(get_db)):
     tenants = await db.scalar(select(func.count()).select_from(Tenant))
     users = await db.scalar(select(func.count()).select_from(User))
     disabled = await db.scalar(select(func.count()).select_from(User).where(
@@ -53,38 +54,52 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
     paused_tenants = 0
     async for _ in r.scan_iter("risk:paused:*", count=200):
         paused_tenants += 1
-    # 商城运营指标
+
+    paid_statuses = ["paid", "shipped", "delivered"]
+    filter_tid = (tenant_id or "").strip() or None
+
+    def _order_scope(*extra):
+        conds = [Order.is_test.is_(False), *extra]
+        if filter_tid:
+            conds.append(Order.tenant_id == filter_tid)
+        return conds
+
+    # 商城运营指标（可按 tenant_id 下钻）
     gmv = await db.scalar(select(func.coalesce(
         func.sum(Order.total_cents), 0)).where(
-        Order.is_test.is_(False),
-        Order.status.in_(["paid", "shipped", "delivered"])))
+        *_order_scope(Order.status.in_(paid_statuses))))
     today_start = datetime.utcnow().replace(
         hour=0, minute=0, second=0, microsecond=0)
     orders_today = await db.scalar(select(func.count()).select_from(Order)
-                                   .where(Order.created_at >= today_start,
-                                          Order.is_test.is_(False),
-                                          Order.status != "cancelled"))
+                                   .where(*_order_scope(
+                                       Order.created_at >= today_start,
+                                       Order.status != "cancelled")))
     pending_ship = await db.scalar(select(func.count()).select_from(Order)
-                                   .where(Order.status == "paid",
-                                          Order.is_test.is_(False)))
-    open_refunds = await db.scalar(select(func.count()).select_from(
-        RefundRequest).where(RefundRequest.status == "pending"))
-    low_stock = await db.scalar(select(func.count()).select_from(Product)
-                                .where(Product.active.is_(True),
-                                       Product.stock <= Product.safety_stock))
-    low_stock_variants = await db.scalar(
-        select(func.count()).select_from(ProductVariant).where(
-            ProductVariant.active.is_(True),
-            ProductVariant.stock <= ProductVariant.safety_stock))
+                                   .where(*_order_scope(
+                                       Order.status == "paid")))
+    open_refunds_q = select(func.count()).select_from(RefundRequest).where(
+        RefundRequest.status == "pending")
+    if filter_tid:
+        open_refunds_q = open_refunds_q.where(
+            RefundRequest.tenant_id == filter_tid)
+    open_refunds = await db.scalar(open_refunds_q)
+    low_stock_q = select(func.count()).select_from(Product).where(
+        Product.active.is_(True), Product.stock <= Product.safety_stock)
+    low_var_q = select(func.count()).select_from(ProductVariant).where(
+        ProductVariant.active.is_(True),
+        ProductVariant.stock <= ProductVariant.safety_stock)
+    if filter_tid:
+        low_stock_q = low_stock_q.where(Product.tenant_id == filter_tid)
+        low_var_q = low_var_q.where(ProductVariant.tenant_id == filter_tid)
+    low_stock = await db.scalar(low_stock_q)
+    low_stock_variants = await db.scalar(low_var_q)
     # 近 7 日销售趋势（含当日）：单次窗口查询，内存按日聚合
-    paid_statuses = ["paid", "shipped", "delivered"]
     day0 = today_start - timedelta(days=6)
     agg: dict = {}
     for created_at, total_cents in (await db.execute(
             select(Order.created_at, Order.total_cents).where(
-                Order.created_at >= day0,
-                Order.is_test.is_(False),
-                Order.status.in_(paid_statuses)))).all():
+                *_order_scope(Order.created_at >= day0,
+                              Order.status.in_(paid_statuses))))).all():
         key = created_at.date()
         cnt, gmv_c = agg.get(key, (0, 0))
         agg[key] = (cnt + 1, gmv_c + total_cents)
@@ -116,24 +131,64 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
     # 运营自动化也计入 Run 可见性，避免 overview 长期 Runs=0 无法反映自动任务
     visible_active = int(active_runs or 0) + int(auto_active or 0)
     visible_total = int(total_runs or 0) + int(auto_total or 0)
+
+    # #30：绿地 vs 正常营业——有过真实成交才算 active，否则标注未开张
+    lifetime_paid = await db.scalar(select(func.count()).select_from(Order)
+                                    .where(*_order_scope(
+                                        Order.status.in_(paid_statuses))))
+    store_status = "active" if int(lifetime_paid or 0) > 0 else "greenfield"
+    store_label = "营业中" if store_status == "active" else "未开张"
+
+    shop = {"gmv_cents": int(gmv or 0),
+            "orders_today": int(orders_today or 0),
+            "pending_ship": int(pending_ship or 0),
+            "open_refunds": int(open_refunds or 0),
+            "low_stock": int((low_stock or 0) + (low_stock_variants or 0)),
+            "trend": trend,
+            "funnel": funnel,
+            "store_status": store_status,
+            "store_status_label": store_label,
+            "automation": {
+                "active_runs": int(auto_active or 0),
+                "total_runs": int(auto_total or 0),
+                "actions_today": actions_today,
+            }}
+    if filter_tid:
+        shop["filter_tenant_id"] = filter_tid
+
+    # #32：按租户拆分 GMV / 订单 / 低库存
+    if by_tenant:
+        tenant_rows = (await db.scalars(select(Tenant))).all()
+        gmv_rows = dict((await db.execute(
+            select(Order.tenant_id, func.coalesce(func.sum(Order.total_cents), 0))
+            .where(Order.is_test.is_(False), Order.status.in_(paid_statuses))
+            .group_by(Order.tenant_id))).all())
+        order_rows = dict((await db.execute(
+            select(Order.tenant_id, func.count())
+            .where(Order.is_test.is_(False), Order.status.in_(paid_statuses))
+            .group_by(Order.tenant_id))).all())
+        stock_rows = dict((await db.execute(
+            select(Product.tenant_id, func.count())
+            .where(Product.active.is_(True),
+                   Product.stock <= Product.safety_stock)
+            .group_by(Product.tenant_id))).all())
+        shop["by_tenant"] = [{
+            "tenant_id": t.id,
+            "tenant_name": t.name,
+            "slug": t.slug,
+            "gmv_cents": int(gmv_rows.get(t.id, 0) or 0),
+            "orders": int(order_rows.get(t.id, 0) or 0),
+            "low_stock": int(stock_rows.get(t.id, 0) or 0),
+            "store_status": ("active" if int(order_rows.get(t.id, 0) or 0) > 0
+                             else "greenfield"),
+        } for t in tenant_rows]
+
     return {"tenants": tenants, "users": users, "disabled_users": disabled,
             "active_runs": visible_active, "total_runs": visible_total,
             "agent_active_runs": int(active_runs or 0),
             "agent_total_runs": int(total_runs or 0),
             "total_tokens": int(tokens or 0), "paused_tenants": paused_tenants,
-            "shop": {"gmv_cents": int(gmv or 0),
-                     "orders_today": int(orders_today or 0),
-                     "pending_ship": int(pending_ship or 0),
-                     "open_refunds": int(open_refunds or 0),
-                     "low_stock": int((low_stock or 0) +
-                                     (low_stock_variants or 0)),
-                     "trend": trend,
-                     "funnel": funnel,
-                     "automation": {
-                         "active_runs": int(auto_active or 0),
-                         "total_runs": int(auto_total or 0),
-                         "actions_today": actions_today,
-                     }}}
+            "shop": shop}
 
 
 # ---------- 租户管理 ----------
@@ -1950,3 +2005,52 @@ async def get_product_waffo(product_id: str, auth: AuthContext = padm,
     if not p or p.tenant_id != ptid:
         raise HTTPException(404, "product not found")
     return await sync.lookup_waffo_product(db, p)
+
+
+@router.get("/inventory")
+async def list_inventory(sku_level: int = 1, auth: AuthContext = padm,
+                         db=Depends(get_db)):
+    """库存台账：默认 SKU 粒度（有规格看 variant，无规格看商品主档）。"""
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    products = (await db.scalars(select(Product).where(
+        Product.tenant_id == ptid).order_by(Product.name))).all()
+    variants = (await db.scalars(select(ProductVariant).where(
+        ProductVariant.tenant_id == ptid,
+        ProductVariant.active.is_(True)))).all()
+    by_pid: dict[str, list] = {}
+    for v in variants:
+        by_pid.setdefault(v.product_id, []).append(v)
+    rows = []
+    for p in products:
+        vs = by_pid.get(p.id) or []
+        if sku_level and vs:
+            for v in vs:
+                rows.append({
+                    "product_id": p.id, "product_name": p.name,
+                    "variant_id": v.id, "sku": v.sku,
+                    "options": v.options or {},
+                    "price_cents": v.price_cents or p.price_cents,
+                    "currency": p.currency,
+                    "stock": v.stock,
+                    "safety_stock": v.safety_stock,
+                    "low_stock": v.stock <= v.safety_stock,
+                    "level": "sku",
+                })
+        else:
+            stock = sum(v.stock for v in vs) if vs else p.stock
+            rows.append({
+                "product_id": p.id, "product_name": p.name,
+                "variant_id": None, "sku": "",
+                "options": {},
+                "price_cents": p.price_cents,
+                "currency": p.currency,
+                "stock": stock,
+                "safety_stock": p.safety_stock,
+                "low_stock": (stock <= p.safety_stock) if not vs
+                else any(v.stock <= v.safety_stock for v in vs),
+                "level": "product",
+            })
+    return {"items": rows,
+            "sku_count": sum(1 for r in rows if r["level"] == "sku"),
+            "low_stock_count": sum(1 for r in rows if r["low_stock"])}
