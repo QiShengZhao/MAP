@@ -183,15 +183,20 @@ const Shop = (() => {
     api('/shop/categories').then(d => {
       const cats = d.categories || [];
       if (!cats.length) return;
+      const catLabel = cc => {
+        const k = 'cat.' + cc.slug;
+        const v = t(k);
+        return v === k ? cc.name : v;   // 无翻译键时回退 DB 原名
+      };
       const chip = (slug, label) => el('button', {
         class: 'mini' + (curCategory === slug ? '' : ' ghost'),
         onclick: () => { curCategory = slug; renderCatalog(); }}, label);
       catBar.appendChild(chip('', t('catalog.allCategories')));
       for (const cc of cats) {
         catBar.appendChild(chip(cc.slug,
-          `${cc.name}${cc.product_count ? ` (${cc.product_count})` : ''}`));
+          `${catLabel(cc)}${cc.product_count ? ` (${cc.product_count})` : ''}`));
         for (const kid of (cc.children || [])) {
-          catBar.appendChild(chip(kid.slug, `· ${kid.name}`));
+          catBar.appendChild(chip(kid.slug, `· ${catLabel(kid)}`));
         }
       }
     }).catch(() => {});
@@ -264,8 +269,10 @@ const Shop = (() => {
       for (const p of list) grid.appendChild(productCard(p));
     };
     try {
+      const langQ = `lang=${I18n.locale()}`;
       const d = await api('/shop/products' +
-        (curCategory ? `?category=${encodeURIComponent(curCategory)}` : ''));
+        (curCategory ? `?category=${encodeURIComponent(curCategory)}&${langQ}`
+                     : `?${langQ}`));
       const all = d.products || [];
       const productImages = all.filter(p => p.image_url);
       document.querySelectorAll('[data-product-image]').forEach((node, i) => {
@@ -420,7 +427,7 @@ const Shop = (() => {
     let p, rv = {summary: {}, reviews: []};
     try {
       [p, rv] = await Promise.all([
-        api(`/shop/products/${productId}`),
+        api(`/shop/products/${productId}?lang=${I18n.locale()}`),
         api(`/shop/products/${productId}/reviews`).catch(
           () => ({summary: {average: 0, count: 0}, reviews: []})),
       ]);
@@ -1414,6 +1421,8 @@ const Shop = (() => {
           el('span', {class: 'dim'}, I18n.dateTime(m.created_at))),
         el('p', {style: 'margin:4px 0;white-space:pre-wrap'}, m.body)));
     }
+    // 挂载后滚到底部，长对话直接停在最新消息
+    requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
     return box;
   }
 
@@ -1559,17 +1568,21 @@ const Shop = (() => {
     const body = el('textarea', {rows: '4',
       placeholder: t('support.messagePh')});
     const result = el('div', {});
+    // 已查到的工单：查到之后提交=追问，避免主题残留被误判成开新单
+    let current = null;
 
     const creds = () => ({order_no: noInp.value.trim(),
                           token: tkInp.value.trim()});
 
     async function render(tk) {
+      current = tk;
       result.replaceChildren(
         el('div', {class: 'toolbar', style: 'margin:6px 0'},
           el('strong', {}, tk.subject),
           el('span', {class: 'badge'}, TICKET_LABEL(tk.status))),
         messageList(tk.messages));
-      subject.parentElement && (subject.parentElement.style.display = 'none');
+      subject.value = '';
+      if (subject.parentElement) subject.parentElement.style.display = 'none';
     }
 
     async function lookup() {
@@ -1588,6 +1601,7 @@ const Shop = (() => {
       el('p', {class: 'dim'}, t('support.guestHint')),
       field(t('support.orderNo') + ' *', noInp),
       field(t('support.token') + ' *', tkInp),
+      el('p', {class: 'dim'}, t('support.guestNewHint')),
       field(t('support.subject'), subject),
       field(t('support.message'), body),
       result), [
@@ -1595,11 +1609,12 @@ const Shop = (() => {
       el('button', {class: 'ghost', onclick: lookup}, t('support.guestLookup')),
       el('button', {onclick: async () => {
         const c = creds();
-        if (!c.order_no || !c.token) {
+        if (!c.order_no || !c.token || !body.value.trim()) {
           toast(t('addr.requiredFields'), 'error'); return;
         }
-        // 有主题正文就开新单，否则当成对既有工单追问
-        const hasNew = subject.value.trim() && body.value.trim();
+        // 已查到工单一律追问；未查到时有主题开新单、无主题按追问处理
+        // （后端会在无工单时返回 404，提示该订单下没有工单）
+        const hasNew = !current && subject.value.trim();
         try {
           const tk = hasNew
             ? await api('/support/guest/tickets', {method: 'POST',
@@ -1607,7 +1622,8 @@ const Shop = (() => {
                                       body: body.value.trim()})})
             : await api('/support/guest/tickets/reply', {method: 'POST',
                 body: JSON.stringify({...c, body: body.value.trim()})});
-          toast(t('support.created'), 'success');
+          toast(t(hasNew ? 'support.created' : 'support.replySent'), 'success');
+          body.value = '';
           render(tk);
         } catch (e) { toast(e.message, 'error'); }
       }}, t('support.submit')),

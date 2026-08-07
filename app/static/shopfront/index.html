@@ -47,7 +47,7 @@
     </nav>
     <div class="sf-header-actions">
       <button type="button" class="sf-search-btn" id="sfSearchBtn" aria-label="Search" title="Search">⌕</button>
-      <button type="button" class="sf-btn" id="sfHeaderCta">Get a Quote →</button>
+      <button type="button" class="sf-btn" id="sfSupportBtn">💬 <span id="sfSupportBtnTxt">Support</span></button>
       <div class="sf-user" id="sfUser"></div>
     </div>
   </div>
@@ -88,19 +88,6 @@
       <button type="button" class="prev" id="sfHeroPrev" aria-label="Prev">←</button>
     </div>
   </section>
-
-  <!-- Inquiry -->
-  <div class="sf-wrap sf-inquiry-wrap">
-    <form class="sf-inquiry" id="sfInquiry" onsubmit="return false">
-      <h2 id="sfInquiryTitle">Get a Free Quote</h2>
-      <p class="hint" id="sfInquiryHint">Our representative will contact you soon.</p>
-      <div class="field"><label id="inqEmailL">* Email</label><input id="inqEmail" type="email" required placeholder="Please enter your email address" maxlength="100"></div>
-      <div class="field"><label id="inqNameL">Name</label><input id="inqName" type="text" placeholder="Please enter your name" maxlength="100"></div>
-      <div class="field"><label id="inqCompanyL">Company Name</label><input id="inqCompany" type="text" placeholder="Please enter your company name" maxlength="200"></div>
-      <div class="field"><label id="inqMsgL">Message</label><textarea id="inqMsg" placeholder="Please enter your message" maxlength="1000"></textarea></div>
-      <button type="submit" class="sf-btn" id="sfInquirySubmit">Submit</button>
-    </form>
-  </div>
 
   <!-- About -->
   <section class="sf-sec" id="about">
@@ -267,6 +254,7 @@
       </div>
       <div>
         <h4 id="sfFootContact">Get in touch</h4>
+        <a href="#support" id="sfFootSupportChat">Support</a>
         <a href="mailto:support@cabvqfg.kdns.fr" id="sfFootSupport">support@cabvqfg.kdns.fr</a>
         <a href="https://cabvqfg.kdns.fr/terms/" id="sfFootTerms">Terms of Service</a>
         <a href="https://cabvqfg.kdns.fr/privacy/" id="sfFootPrivacy">Privacy Policy</a>
@@ -442,6 +430,8 @@ function renderChrome() {
   setTxt('sfFootTerms', 'footer.terms');
   setTxt('sfFootPrivacy', 'footer.privacy');
   setTxt('sfFootSupport', 'footer.support');
+  setTxt('sfFootSupportChat', 'support.title');
+  setTxt('sfSupportBtnTxt', 'support.title');
   setTxt('sfFootLangLabel', 'footer.language');
   const lang = $('sfLang');
   lang.innerHTML = '';
@@ -562,7 +552,114 @@ function route() {
   }
 }
 window.addEventListener('hashchange', route);
+/* 客服入口：头部按钮 + 页脚链接。已登录进「我的工单」，访客走订单号+令牌 */
+function openSupport() {
+  if (S.token) { Shop.support(); } else { Shop.guestSupport(); }
+}
+$('sfSupportBtn')?.addEventListener('click', openSupport);
+$('sfFootSupportChat')?.addEventListener('click', e => {
+  e.preventDefault(); openSupport();
+});
 I18n.onChange(() => { renderChrome(); renderUser(); route(); });
 I18n.init().then(() => { renderChrome(); renderUser(); route(); });
 </script>
 </body></html>
+
+<!-- AI 采购助手：对话框（FAB 已移除，由其他入口触发或页面内嵌） -->
+<div id="sfAiPanel" class="sf-ai-panel" hidden aria-live="polite">
+  <header class="sf-ai-head">
+    <div class="sf-ai-head-info">
+      <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+        <defs>
+          <linearGradient id="sfAiHeadG" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#ff5fa8"/>
+            <stop offset="100%" stop-color="#7a3cff"/>
+          </linearGradient>
+        </defs>
+        <circle cx="16" cy="16" r="14" fill="url(#sfAiHeadG)"/>
+        <text x="16" y="20" text-anchor="middle"
+              font-family="system-ui,-apple-system,sans-serif"
+              font-size="11" font-weight="700" fill="#fff">AI</text>
+      </svg>
+      <div>
+        <div class="sf-ai-title" data-i18n="ai.title">AI 采购管家</div>
+        <div class="sf-ai-sub" data-i18n="ai.subtitle">一站式智能服务 · 懂你所想 有问必答</div>
+      </div>
+    </div>
+    <div class="sf-ai-head-actions">
+      <button id="sfAiMin" class="sf-ai-head-btn" type="button" aria-label="Minimize" title="最小化">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+          <path d="M5 12h14"/>
+        </svg>
+      </button>
+      <button id="sfAiClose" class="sf-ai-head-btn sf-ai-close" type="button" aria-label="Close" title="关闭（清空对话）">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+          <path d="M6 6l12 12M18 6L6 18"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="sf-ai-greeting" data-i18n="ai.greeting">让采购变得简单高效</div>
+  <div class="sf-ai-greeting-sub" data-i18n="ai.tagline">一站式智能服务 · 懂你所想 有问必答</div>
+
+  <div class="sf-ai-quick-actions">
+    <button class="sf-ai-qa" data-action="image" type="button">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+        <rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="1.5"/><path d="M3 17l5-5 4 4 3-3 6 6"/>
+      </svg>
+      <span data-i18n="ai.qa.image">商品图找品</span>
+    </button>
+    <button class="sf-ai-qa" data-action="list" type="button">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+        <rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/>
+      </svg>
+      <span data-i18n="ai.qa.list">清单选品</span>
+    </button>
+    <button class="sf-ai-qa" data-action="compare" type="button">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M4 4v16M20 4v16M4 8h6M4 12h6M4 16h6M14 8h6M14 12h6M14 16h6"/>
+      </svg>
+      <span data-i18n="ai.qa.compare">商品对比</span>
+    </button>
+    <button class="sf-ai-qa" data-action="trend" type="button">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M3 17l6-6 4 4 8-9"/><path d="M14 6h7v7"/>
+      </svg>
+      <span data-i18n="ai.qa.trend">价格趋势</span>
+    </button>
+  </div>
+
+  <div class="sf-ai-suggest-label" data-i18n="ai.tryAsk">试试这样问我</div>
+  <div class="sf-ai-suggestions">
+    <button class="sf-ai-sg" data-suggest="screen" type="button"
+            data-i18n="ai.sg.screen">MAC 电脑屏幕是什么材质</button>
+    <button class="sf-ai-sg" data-suggest="list" type="button"
+            data-i18n="ai.sg.list">行政人采购清单推荐</button>
+    <button class="sf-ai-sg" data-suggest="ai" type="button"
+            data-i18n="ai.sg.ai">AI 算力建设物资清单</button>
+  </div>
+
+  <div id="sfAiMsgs" class="sf-ai-msgs"></div>
+
+  <footer class="sf-ai-foot">
+    <div class="sf-ai-foot-chips">
+      <button class="sf-ai-fc" data-action="image" type="button" data-i18n="ai.qa.image">商品图找品</button>
+      <button class="sf-ai-fc" data-action="list" type="button" data-i18n="ai.qa.list">清单选品</button>
+      <button class="sf-ai-fc" data-action="compare" type="button" data-i18n="ai.qa.compare">商品对比</button>
+      <button class="sf-ai-fc" data-action="trend" type="button" data-i18n="ai.qa.trend">价格趋势</button>
+    </div>
+    <div class="sf-ai-input-row">
+      <textarea id="sfAiInput" class="sf-ai-input" rows="1"
+                data-i18n-ph="ai.placeholder"
+                placeholder="请输入您的问题/采购需求"></textarea>
+      <button id="sfAiSend" class="sf-ai-send" type="button" aria-label="Send">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 19V5M5 12l7-7 7 7"/>
+        </svg>
+      </button>
+    </div>
+  </footer>
+</div>
+
+<script src="/js/ai-chat.js"></script>

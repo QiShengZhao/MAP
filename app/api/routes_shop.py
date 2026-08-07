@@ -25,6 +25,9 @@ from app.domain.models import (BuyerAddress, Order, OrderItem, Product,
                                TaxRule, Tenant, TrackingEvent, User,
                                PLATFORM_TENANT_SLUG)
 from app.infra.db import get_db
+from app.infra.object_storage import object_storage
+from app.platform_services.newapi import NewApiClient
+from app.security.hardening import rate_limit
 
 log = logging.getLogger("api.shop")
 router = APIRouter(prefix="/v1/shop", tags=["shop"])
@@ -189,13 +192,44 @@ def _variant_weight(product, variant) -> int:
     return getattr(product, "weight_g", 0) or 0
 
 
+def _resolve_image_url(raw: str | None) -> str:
+    """图片地址归一化：minio 对象键 → 同源代理 URL；外部 URL 原样透传。
+
+    商品图统一以 products/ 前缀键存储在 minio（方案 A），对浏览器输出同源
+    /v1/shop/media/... 代理地址，天然满足 CSP img-src 'self'，无需放行外域。
+    """
+    raw = (raw or "").strip()
+    if not raw or raw.startswith(("http://", "https://", "data:", "//")):
+        return raw
+    return f"/v1/shop/media/{raw}"
+
+
+def _resolve_lang(request: Request, lang: str | None = None) -> str:
+    """确定请求语言：优先 ?lang=，其次 Accept-Language 首个标签。"""
+    if lang and lang.strip():
+        return lang.strip()
+    header = request.headers.get("accept-language", "")
+    return header.split(",")[0].split(";")[0].strip()
+
+
+def _localized(d: dict | None, lang: str, fallback: str) -> str:
+    """JSONB 多语言查找：精确 locale → 主语言 → en → 原值。"""
+    if not lang or not isinstance(d, dict) or not d:
+        return fallback
+    for cand in (lang, lang.split("-")[0], "en"):
+        v = d.get(cand)
+        if v:
+            return v
+    return fallback
+
+
 def _variant_public(product, v) -> dict:
     return {"id": v.id, "sku": v.sku, "options": v.options or {},
             "label": _variant_label(v),
             "price_cents": _variant_price(product, v),
             "stock": v.stock, "in_stock": v.stock > 0,
             "weight_g": _variant_weight(product, v),
-            "image_url": v.image_url or product.image_url}
+            "image_url": _resolve_image_url(v.image_url or product.image_url)}
 
 
 async def _load_variants(db, product_ids: list[str]) -> dict[str, list]:
@@ -336,9 +370,12 @@ async def list_categories(db=Depends(get_db)):
 
 @router.get("/products")
 async def list_products(category: str | None = Query(None),
+                        lang: str | None = Query(None),
+                        request: Request = None,
                         db=Depends(get_db)):
     """商品列表；category 可传分类 id 或 slug，含其下子分类的商品。"""
     ptid = await platform_tenant_id(db)
+    lng = _resolve_lang(request, lang)
     q = select(Product).where(Product.tenant_id == ptid,
                               Product.active.is_(True))
     if category:
@@ -350,7 +387,7 @@ async def list_products(category: str | None = Query(None),
     variants = await _load_variants(db, [p.id for p in rows])
     ratings = await _rating_summary(db, [p.id for p in rows])
     return {"products": [
-        _product_public(p, variants.get(p.id, []), ratings.get(p.id))
+        _product_public(p, variants.get(p.id, []), ratings.get(p.id), lng)
         for p in rows]}
 
 
@@ -382,14 +419,17 @@ async def _rating_summary(db, product_ids: list[str]) -> dict:
             for pid, avg, cnt in rows}
 
 
-def _product_public(p: Product, variants: list, rating: dict | None = None
-                   ) -> dict:
+def _product_public(p: Product, variants: list, rating: dict | None = None,
+                   lang: str = "") -> dict:
     """商品公开视图；有规格时价格取最低价、库存取各 SKU 之和。"""
     prices = [_variant_price(p, v) for v in variants] or [p.price_cents]
     stock = sum(v.stock for v in variants) if variants else p.stock
     return {
-        "id": p.id, "name": p.name, "description": p.description,
-        "image_url": p.image_url,
+        "id": p.id,
+        "name": _localized(getattr(p, "names", None), lang, p.name),
+        "description": _localized(getattr(p, "descriptions", None), lang,
+                                  p.description or ""),
+        "image_url": _resolve_image_url(p.image_url),
         "price_cents": min(prices),
         "price_from": bool(variants) and len(set(prices)) > 1,
         "currency": p.currency, "stock": stock, "in_stock": stock > 0,
@@ -402,15 +442,19 @@ def _product_public(p: Product, variants: list, rating: dict | None = None
 
 
 @router.get("/products/{product_id}")
-async def product_detail(product_id: str, db=Depends(get_db)):
+async def product_detail(product_id: str,
+                         lang: str | None = Query(None),
+                         request: Request = None,
+                         db=Depends(get_db)):
     """单品详情（免登录）：供商品详情页与分享链接使用。"""
     ptid = await platform_tenant_id(db)
+    lng = _resolve_lang(request, lang)
     p = await db.get(Product, product_id)
     if not p or p.tenant_id != ptid or not p.active:
         raise HTTPException(404, "product not found")
     variants = (await _load_variants(db, [p.id])).get(p.id, [])
     rating = (await _rating_summary(db, [p.id])).get(p.id)
-    return _product_public(p, variants, rating)
+    return _product_public(p, variants, rating, lng)
 
 
 @router.get("/quote")
@@ -1496,3 +1540,267 @@ async def get_shop_image(image_id: str, request: Request, db=Depends(get_db)):
     if not img or not img.data:
         raise HTTPException(404, "image not found")
     return Response(content=img.data, media_type=img.mime, headers=cache)
+
+
+_IMAGE_EXT_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                   ".png": "image/png", ".webp": "image/webp",
+                   ".gif": "image/gif", ".svg": "image/svg+xml"}
+
+
+@router.get("/media/{key:path}")
+async def shop_media(key: str, request: Request):
+    """minio 商品图片同源代理（免登录，供 <img> 直接引用）。
+
+    仅放行 products/ 前缀对象，避免暴露 runs/checkpoints 等内部对象；
+    键不可变，24h 缓存 + ETag 支持 304。"""
+    key = key.strip("/")
+    if not key.startswith("products/"):
+        raise HTTPException(404, "image not found")
+    etag = f'"{key}"'
+    cache = {"Cache-Control": "public, max-age=86400", "ETag": etag}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=cache)
+    try:
+        data = await object_storage.get(key)
+    except Exception:
+        raise HTTPException(404, "image not found")
+    mime = next((m for ext, m in _IMAGE_EXT_MIME.items()
+                 if key.lower().endswith(ext)), "application/octet-stream")
+    return Response(content=data, media_type=mime, headers=cache)
+
+
+# ---------- AI 采购助手（对话，经 new-api 网关调用 LLM + 工具） ----------
+class AiChatIn(BaseModel):
+    messages: list[dict] = Field(default_factory=list)
+    lang: str | None = None
+
+
+_AI_TOKEN = {"key": "", "until": 0.0}
+_AI_TOKEN_TTL = 600          # 网关令牌缓存 10 分钟
+_AI_MAX_TURNS = 5            # agent 工具循环最大轮数
+
+
+async def _ai_token() -> str:
+    """经 new-api 网关取商城 AI 专用令牌（缓存 + 自动续期）。"""
+    import time as _time
+    if _AI_TOKEN["key"] and _time.monotonic() < _AI_TOKEN["until"]:
+        return _AI_TOKEN["key"]
+    cli = NewApiClient()
+    tk = await cli.ensure_tenant_token("MAP-SHOP-AI", ["deepseek-chat"])
+    if not tk.get("key"):
+        raise RuntimeError("new-api tenant token unavailable")
+    _AI_TOKEN.update(key=tk["key"], until=_time.monotonic() + _AI_TOKEN_TTL)
+    return tk["key"]
+
+
+def _ai_system(lang: str) -> str:
+    base = "zh-CN" if lang.startswith("zh") else \
+           ("en" if lang == "en" else lang)
+    return f"""你是「MAP Shop」跨境商城的 AI 采购管家。用户语言为 {base}，请始终用该语言回答。
+
+能力与规则：
+1. 优先调用工具获取真实数据（商品搜索、运费试算、商品对比），不要编造商品名/价格/库存。
+2. 推荐商品时给出名称、价格与一句话理由，数量精炼（3-5 个为宜）。
+3. 用户问物流/订单时，引导到「我的订单」页查看实时轨迹。
+4. 涉及支付，说明支持 Stripe 与 Waffo。
+5. 回答简洁友好，可用短列表；不要长篇大论。
+6. 如果工具结果为空，如实说明并给出替代建议（如换个关键词）。"""
+
+
+_AI_TOOLS = [
+    {"type": "function", "function": {
+        "name": "search_products",
+        "description": "在商品库按关键词/分类/价格上限搜索在售商品",
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string",
+                      "description": "商品名称或描述关键词（可留空）"},
+            "category": {"type": "string",
+                         "description": "分类 slug，如 consumer-electronics"},
+            "max_price_cents": {"type": "integer",
+                                "description": "价格上限（分），如 2000=20 元"},
+            "limit": {"type": "integer",
+                      "description": "返回条数，默认 5，最多 8"},
+        }, "required": []}}},
+    {"type": "function", "function": {
+        "name": "shipping_quote",
+        "description": "按国家计算单件商品运费",
+        "parameters": {"type": "object", "properties": {
+            "product_id": {"type": "string"},
+            "country": {"type": "string", "description": "ISO 二字码，如 US"},
+            "qty": {"type": "integer", "default": 1},
+        }, "required": ["product_id", "country"]}}},
+    {"type": "function", "function": {
+        "name": "product_compare",
+        "description": "对比多款商品的规格与价格",
+        "parameters": {"type": "object", "properties": {
+            "product_ids": {"type": "array", "items": {"type": "string"},
+                            "description": "2-3 个商品 id"},
+        }, "required": ["product_ids"]}}},
+]
+
+
+def _ai_product_public(p: Product, lang: str) -> dict:
+    return {
+        "id": p.id,
+        "name": _localized(getattr(p, "names", None), lang, p.name),
+        "price_cents": p.price_cents,
+        "currency": p.currency,
+        "stock": p.stock,
+        "weight_g": p.weight_g or 0,
+        "description": (_localized(getattr(p, "descriptions", None), lang,
+                                   p.description or ""))[:160],
+        "image_url": _resolve_image_url(p.image_url),
+        "in_stock": p.stock > 0,
+    }
+
+
+async def _ai_tool_search(db, args: dict, lang: str) -> dict:
+    ptid = await platform_tenant_id(db)
+    q = select(Product).where(Product.tenant_id == ptid,
+                              Product.active.is_(True))
+    query = (args.get("query") or "").strip()
+    if query:
+        like = f"%{query}%"
+        q = q.where(Product.name.ilike(like) | Product.description.ilike(like))
+    if args.get("category"):
+        ids = await _category_subtree_ids(db, ptid, args["category"])
+        if ids:
+            q = q.where(Product.category_id.in_(ids))
+    if args.get("max_price_cents"):
+        q = q.where(Product.price_cents <= int(args["max_price_cents"]))
+    limit = max(1, min(int(args.get("limit") or 5), 8))
+    rows = (await db.scalars(q.order_by(Product.price_cents.asc())
+                             .limit(limit))).all()
+    return {"products": [_ai_product_public(p, lang) for p in rows]}
+
+
+async def _ai_tool_quote(db, args: dict, lang: str) -> dict:
+    p = await db.get(Product, args.get("product_id", ""))
+    if not p or not p.active:
+        return {"error": "product not found"}
+    qty = max(1, int(args.get("qty") or 1))
+    country = (args.get("country") or "US").upper()
+    zones = (await db.scalars(select(ShippingZone).where(
+        ShippingZone.tenant_id == p.tenant_id))).all()
+    hit = next((z for z in zones if country in (z.countries or [])), None)
+    fee = 0
+    if hit:
+        fee = _quote_fee(hit, qty, (p.weight_g or 0))
+    return {
+        "product_name": _localized(getattr(p, "names", None), lang, p.name),
+        "country": country,
+        "qty": qty,
+        "shipping_fee_cents": fee,
+        "currency": p.currency,
+    }
+
+
+async def _ai_tool_compare(db, args: dict, lang: str) -> dict:
+    ids = (args.get("product_ids") or [])[:3]
+    rows = []
+    for pid in ids:
+        p = await db.get(Product, pid)
+        if p and p.active:
+            rows.append(_ai_product_public(p, lang))
+    return {"products": rows}
+
+
+async def _ai_tool_dispatch(db, name: str, args: dict, lang: str) -> dict:
+    if name == "search_products":
+        return await _ai_tool_search(db, args, lang)
+    if name == "shipping_quote":
+        return await _ai_tool_quote(db, args, lang)
+    if name == "product_compare":
+        return await _ai_tool_compare(db, args, lang)
+    return {"error": f"unknown tool {name}"}
+
+
+async def _ai_agent(messages: list[dict], lang: str, db) -> dict:
+    """工具调用的 agent 循环；经 new-api 网关调用 DeepSeek。
+
+    返回 {"reply": 文本, "products": [推荐商品卡片]}。
+    """
+    import json as _json
+    import time as _time
+    import httpx
+
+    key = await _ai_token()
+    base = settings.NEWAPI_BASE_URL or "http://new-api:3000"
+    history = [{"role": "system", "content": _ai_system(lang)}] + list(messages)
+    seen: dict[str, dict] = {}
+
+    async with httpx.AsyncClient(timeout=90) as client:
+        for _turn in range(_AI_MAX_TURNS):
+            payload = {"model": "deepseek-chat", "messages": history,
+                       "tools": _AI_TOOLS, "temperature": 0.3,
+                       "max_tokens": 800}
+            r = await client.post(f"{base}/v1/chat/completions",
+                                  json=payload,
+                                  headers={"Authorization": f"Bearer {key}"})
+            if r.status_code != 200:
+                raise RuntimeError(f"LLM error {r.status_code}: "
+                                   f"{r.text[:200]}")
+            msg = r.json()["choices"][0]["message"]
+            tool_calls = msg.get("tool_calls") or []
+            if not tool_calls:
+                return {"reply": msg.get("content") or "",
+                        "products": list(seen.values())}
+
+            # 记录 assistant tool_calls 消息
+            hist_msg = {"role": "assistant", "content": msg.get("content"),
+                        "tool_calls": [{
+                            "id": tc["id"],
+                            "type": "function",
+                            "function": {
+                                "name": tc["function"]["name"],
+                                "arguments": tc["function"]["arguments"],
+                            }} for tc in tool_calls]}
+            history.append(hist_msg)
+
+            for tc in tool_calls:
+                fn = tc["function"]["name"]
+                try:
+                    args = _json.loads(tc["function"]["arguments"] or "{}")
+                except Exception:
+                    args = {}
+                result = await _ai_tool_dispatch(db, fn, args, lang)
+                if fn == "search_products" or fn == "product_compare":
+                    for prod in result.get("products") or []:
+                        seen.setdefault(prod["id"], prod)
+                history.append({
+                    "role": "tool", "tool_call_id": tc["id"],
+                    "content": _json.dumps(result, ensure_ascii=False),
+                })
+
+    return {"reply": "处理超时，请换个问法再试。",
+            "products": list(seen.values())}
+
+
+@router.post("/ai-chat")
+async def ai_chat(req: AiChatIn, request: Request,
+                  auth: AuthContext | None = Depends(get_auth_optional),
+                  db=Depends(get_db)):
+    """AI 采购助手对话端点：经 new-api 网关调用 DeepSeek + 工具检索。
+
+    入参：messages（对话历史，末尾为当前问题）+ 可选 lang。
+    限流：20 次/分钟（按 IP）。
+    返回：{"reply": 文本, "products": [商品卡片], "lang", "ts"}。
+    """
+    await rate_limit(request, "20/minute", "ai-chat")
+    msgs = req.messages or []
+    if not msgs:
+        raise HTTPException(400, "messages required")
+    last = msgs[-1]
+    content = (last.get("content") or "").strip()
+    if not content or len(content) > 500:
+        raise HTTPException(400, "message content empty or too long (>500 chars)")
+    lng = req.lang or _resolve_lang(request, None)
+    try:
+        out = await _ai_agent(msgs[-8:], lng, db)
+    except Exception as e:
+        log.warning("ai-chat failed: %s", e)
+        raise HTTPException(502, "AI service temporarily unavailable")
+    return {"reply": out["reply"],
+            "products": out["products"],
+            "lang": lng,
+            "ts": datetime.utcnow().isoformat()}

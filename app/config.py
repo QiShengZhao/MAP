@@ -1,4 +1,5 @@
 import json
+import os
 from typing import Any
 
 from pydantic import field_validator, model_validator
@@ -192,6 +193,26 @@ class Settings(BaseSettings):
         return v
 
     @model_validator(mode="after")
+    def model_post_init(self, __context):
+        """运行时凭据覆盖：容器内 /srv/.env.local（docker cp 进去，不随容器重建丢失）。
+
+        仅当对应字段在环境变量/镜像 .env 中为空时读取覆盖；避免重建容器丢 key。
+        也用于给 SHOP_AI_MODEL 等新增配置提供默认值。
+        """
+        p = os.environ.get("ENV_LOCAL_FILE", "/srv/.env.local")
+        try:
+            with open(p, encoding="utf-8") as f:
+                for ln in f:
+                    ln = ln.strip()
+                    if not ln or ln.startswith("#") or "=" not in ln:
+                        continue
+                    k, _, v = ln.partition("=")
+                    k, v = k.strip(), v.strip().strip('"').strip("'")
+                    if hasattr(self, k) and not getattr(self, k):
+                        object.__setattr__(self, k, v)
+        except FileNotFoundError:
+            pass
+
     def _production_hardening(self):
         if self.ENV != "production":
             return self

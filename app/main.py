@@ -4,6 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import settings
@@ -73,8 +74,23 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Multi-Tenant Distributed AI Agent Platform",
               version="1.0.0", lifespan=lifespan)
 
+
+class JsCssRevalidateMiddleware(BaseHTTPMiddleware):
+    """js/css 强制每次重新校验（no-cache），避免浏览器长期磁盘缓存老版本
+    引发 i18n / 商品 fetch 等改动不生效的诡异问题。hash 名文件不受影响。"""
+
+    async def dispatch(self, request, call_next):
+        resp = await call_next(request)
+        if request.url.path.endswith((".js", ".css")):
+            cur = resp.headers.get("cache-control", "")
+            if "no-store" not in cur:
+                resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return resp
+
+
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BodySizeLimitMiddleware)
+app.add_middleware(JsCssRevalidateMiddleware)
 if settings.ENV == "production":
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.TRUSTED_HOSTS)
 app.add_middleware(

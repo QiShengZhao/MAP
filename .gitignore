@@ -29,3 +29,11 @@ workbuddy/.issues/
 # IDE
 .idea/
 .vscode/
+
+# WorkBuddy workspace memory (local only)
+.workbuddy/
+
+# Local verification artifacts (keep SKILL.md only)
+workbuddy/*.png
+workbuddy/*.py
+workbuddy/__pycache__/

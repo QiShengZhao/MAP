@@ -52,9 +52,9 @@ services:
     restart: unless-stopped
     ports: ["127.0.0.1:3000:3000"]
     environment:
-      INITIAL_ROOT_PASSWORD: ${NEWAPI_ADMIN_PASSWORD:-MapNewApi@2026}
-      SESSION_SECRET: ${NEWAPI_SESSION_SECRET:-map-newapi-session-secret-0x9f}
-      CRYPTO_SECRET: ${NEWAPI_CRYPTO_SECRET:-map-newapi-crypto-secret-0x7c}
+      INITIAL_ROOT_PASSWORD: ${NEWAPI_ADMIN_PASSWORD:?NEWAPI_ADMIN_PASSWORD required in .env}
+      SESSION_SECRET: ${NEWAPI_SESSION_SECRET:?NEWAPI_SESSION_SECRET required in .env}
+      CRYPTO_SECRET: ${NEWAPI_CRYPTO_SECRET:?NEWAPI_CRYPTO_SECRET required in .env}
     volumes: ["newapidata:/data"]
   newapi-sync:
     build: .

@@ -22,6 +22,11 @@ class ObjectStorage:
     def make_key(tenant_id, run_id, name):
         return f"tenants/{tenant_id}/runs/{run_id}/{name}"
 
+    @staticmethod
+    def product_image_key(name: str) -> str:
+        """商品图片对象键：products/<name>（name 建议为产品 id 或 uuid+扩展名）。"""
+        return f"products/{name}"
+
     async def get(self, key: str) -> bytes:
         async with self._client() as s3:
             resp = await s3.get_object(Bucket=settings.S3_BUCKET, Key=key)

@@ -898,6 +898,8 @@ const Platform = (() => {
           el('span', {class: 'dim'}, fmtTime(m.created_at))),
         el('p', {style: 'margin:4px 0;white-space:pre-wrap'}, m.body)));
     }
+    // 挂载后滚到底部，直接停在最新消息
+    requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
 
     const act = async (status) => {
       try {

@@ -4,6 +4,7 @@
 （查看/禁用/启用/授予平台管理员）、跨租户运行审计、跨租户风控事件。"""
 import json
 import logging
+import secrets
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
@@ -22,6 +23,7 @@ from app.domain.models import (BillingAccount, Order, OrderItem, Product,
                                TenantMember, TrackingEvent,
                                UsageRecord, User)
 from app.infra.db import get_db
+from app.infra.object_storage import object_storage
 from app.infra.redis_client import get_redis
 from app.platform_services.billing import BillingService
 from app.platform_services.carriers import (
@@ -374,8 +376,10 @@ async def gateway_status(auth: AuthContext = padm, db=Depends(get_db)):
 # ==================== 跨境商城（平台自营） ====================
 
 def _product_public(p: Product) -> dict:
+    from app.api.routes_shop import _resolve_image_url
     return {"id": p.id, "name": p.name, "description": p.description,
-            "image_url": p.image_url, "price_cents": p.price_cents,
+            "image_url": _resolve_image_url(p.image_url),
+            "price_cents": p.price_cents,
             "currency": p.currency, "stock": p.stock,
             "safety_stock": p.safety_stock, "weight_g": p.weight_g,
             "option_names": getattr(p, "option_names", None) or [],
@@ -1520,7 +1524,7 @@ async def coupon_usages(coupon_id: str, auth: AuthContext = padm,
     return {"code": c.code, "usages": out}
 
 
-# ---------- 商品图片上传（存 DB，容器重建不丢图） ----------
+# ---------- 商品图片上传（存 minio，容器重建不丢图） ----------
 _IMAGE_MIME = {"image/png": ".png", "image/jpeg": ".jpg",
                "image/webp": ".webp", "image/gif": ".gif"}
 _IMAGE_MAX = 2 * 1024 * 1024
@@ -1533,13 +1537,13 @@ async def upload_product_image(file: UploadFile,
     if len(data) > _IMAGE_MAX:
         raise HTTPException(413, "image too large (max 2MB)")
     mime = (file.content_type or "").split(";")[0].strip().lower()
-    if mime not in _IMAGE_MIME:
+    ext = _IMAGE_MIME.get(mime)
+    if not ext:
         raise HTTPException(
             415, "only png/jpeg/webp/gif images are supported")
-    img = ShopImage(mime=mime, size=len(data), data=data)
-    db.add(img)
-    await db.commit()
-    return {"id": img.id, "url": f"/v1/shop/images/{img.id}"}
+    key = object_storage.product_image_key(f"{secrets.token_hex(8)}{ext}")
+    await object_storage.put(key, data, mime=mime)
+    return {"id": key, "url": f"/v1/shop/media/{key}"}
 
 
 @router.get("/shipments/{shipment_id}/tracking")
