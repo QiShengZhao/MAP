@@ -28,6 +28,11 @@ class Settings(BaseSettings):
         "postgresql+asyncpg://agent_runtime:agent_runtime"
         "@localhost:5432/agent_platform"
     )
+    # 垂直分库：留空即回落到 DATABASE_URL（物理上仍是一个库，行为不变），
+    # 逐个指向独立实例即可分批切库。表归属见 app/infra/db_bindings.py。
+    CATALOG_DATABASE_URL: str = ""
+    ORDER_DATABASE_URL: str = ""
+    SUPPORT_DATABASE_URL: str = ""
     REDIS_URL: str = "redis://localhost:6379/0"
 
     # JWT（兼容旧字段 + kid 轮换）

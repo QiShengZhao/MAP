@@ -4,6 +4,7 @@
 （查看/禁用/启用/授予平台管理员）、跨租户运行审计、跨租户风控事件。"""
 import json
 import logging
+import re
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
@@ -15,7 +16,8 @@ from app.api.deps import AuthContext, require_platform_admin
 from app.config import settings
 from app.domain.models import (BillingAccount, Order, OrderItem, Product,
                                RefundRequest, RiskIncident, Run, RunStatus,
-                               Shipment, ShippingZone, ShopCoupon, ShopImage,
+                               Shipment, ShippingZone, ShopCoupon, ShopFunnelEvent,
+                               ShopImage,
                                ProductReview, ProductVariant,
                                ReturnRequest, ShopCategory, TaxRule,
                                Tenant,
@@ -90,6 +92,16 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
         cnt, gmv_c = agg.get(day.date(), (0, 0))
         trend.append({"date": day.strftime("%m-%d"),
                       "orders": cnt, "gmv_cents": gmv_c})
+    # 近 7 日转化漏斗（与物流 tracking_events 无关）
+    funnel_names = ("product_view", "add_to_cart", "begin_checkout",
+                    "payment_redirect", "payment_success", "payment_fail")
+    funnel = {name: 0 for name in funnel_names}
+    for name, cnt in (await db.execute(
+            select(ShopFunnelEvent.event, func.count())
+            .where(ShopFunnelEvent.created_at >= day0)
+            .group_by(ShopFunnelEvent.event))).all():
+        if name in funnel:
+            funnel[name] = int(cnt or 0)
     return {"tenants": tenants, "users": users, "disabled_users": disabled,
             "active_runs": active_runs, "total_runs": total_runs,
             "total_tokens": int(tokens or 0), "paused_tenants": paused_tenants,
@@ -99,7 +111,8 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
                      "open_refunds": int(open_refunds or 0),
                      "low_stock": int((low_stock or 0) +
                                      (low_stock_variants or 0)),
-                     "trend": trend}}
+                     "trend": trend,
+                     "funnel": funnel}}
 
 
 # ---------- 租户管理 ----------
@@ -419,7 +432,59 @@ class ProductBatchIn(BaseModel):
     items: list[ProductBatchItem] = Field(min_length=1, max_length=500)
 
 
+# 商品文案里出现这些认证标志，就必须有对应证书兜底，否则属于虚假宣传。
+# 各语种译文都保留了拉丁字母缩写（「CE/FCC 认证」「CE/FCC-zertifiziert」），
+# 所以按标志本身匹配即可覆盖全部 20 个语种，不必逐语种维护关键词表。
+_CERT_CLAIM_RULES: tuple[tuple[str, re.Pattern], ...] = (
+    ("UN38.3", re.compile(r"UN\s?38[.\-\s]?3", re.I)),
+    ("FCC", re.compile(r"\bFCC\b")),
+    # CE 是两个字母，必须排除 ICE/PIECE 这类词内命中；大小写敏感只认标志写法
+    ("CE", re.compile(r"(?<![A-Za-z])CE(?![A-Za-z])")),
+    ("ROHS", re.compile(r"\bRoHS\b", re.I)),
+    ("EN71", re.compile(r"\bEN\s?71\b", re.I)),
+    ("UKCA", re.compile(r"\bUKCA\b", re.I)),
+    ("PSE", re.compile(r"\bPSE\b")),
+    ("CCC", re.compile(r"\bCCC\b")),
+    ("REACH", re.compile(r"\bREACH\b")),
+)
+
+
+def _norm_cert_type(raw) -> str:
+    """证书类型归一：UN 38.3 / un38-3 / RoHS 都要能和文案里的写法对上。"""
+    s = str(raw or "").upper().replace(" ", "").replace("_", "")
+    if re.fullmatch(r"UN38[.\-]?3", s):
+        return "UN38.3"
+    return s.replace("-", "")
+
+
+def _held_cert_types(certifications) -> set[str]:
+    return {_norm_cert_type(c.get("type")) for c in certifications
+            if isinstance(c, dict) and c.get("type")}
+
+
+def _validate_certification_claims(req: ProductIn) -> None:
+    """文案声称的认证必须有证书支撑。
+
+    合规守卫原本只在 compliance_required=true 时才生效，而没证书的商品恰恰
+    只能保持 compliance_required=false——于是「描述写 CE/FCC certified、
+    certifications 为空」这种虚假宣传反而是唯一走得通的路径。所以这条校验
+    与 compliance_required 无关，只要商品在售就必须成立。
+    """
+    if not req.active:
+        return
+    text = f"{req.name}\n{req.description}"
+    held = _held_cert_types(req.certifications)
+    missing = [claim for claim, pat in _CERT_CLAIM_RULES
+               if pat.search(text) and claim not in held]
+    if missing:
+        raise HTTPException(
+            400, "product text claims uncertified marks: "
+                 + ", ".join(missing)
+                 + "; add the matching certifications or remove the claim")
+
+
 def _validate_product_compliance(req: ProductIn) -> None:
+    _validate_certification_claims(req)
     if not req.active or not req.compliance_required:
         return
     certifications = req.certifications
@@ -431,9 +496,11 @@ def _validate_product_compliance(req: ProductIn) -> None:
                 or not cert["markets"]):
             raise HTTPException(
                 400, "each certification requires type, number and markets")
-    if req.battery and not any(
-            str(cert.get("type", "")).upper() == "UN38.3"
-            for cert in certifications):
+        expires = str(cert.get("expires_at") or "")[:10]
+        if expires and expires < datetime.utcnow().date().isoformat():
+            raise HTTPException(
+                400, f"certification {cert['type']} expired at {expires}")
+    if req.battery and "UN38.3" not in _held_cert_types(certifications):
         raise HTTPException(400, "battery product requires UN38.3 certification")
     if not certifications:
         raise HTTPException(400, "active compliant product requires certifications")
@@ -1118,6 +1185,7 @@ async def list_orders(status: str = "", q: str = "",
         buyer = user_map.get(o.user_id)
         shipment = shipment_map.get(o.id)
         out.append({"id": o.id, "order_no": o.order_no, "status": o.status,
+                    "is_test": bool(getattr(o, "is_test", False)),
                     "subtotal_cents": o.subtotal_cents,
                     "shipping_fee_cents": o.shipping_fee_cents,
                     "discount_cents": o.discount_cents,

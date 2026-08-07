@@ -15,6 +15,42 @@ const Shop = (() => {
   const statusText = s => t(`status.${s}`) === `status.${s}` ? s : t(`status.${s}`);
   const badge = s => el('span', {class: `badge ${s}`}, statusText(s));
 
+  /* ---------- 转化漏斗埋点（#11）----------
+     写入 /v1/shop/track → shop_funnel_events；与物流 tracking_events 无关。
+     失败静默：埋点绝不能阻断下单主路径。 */
+  const FUNNEL_SID_KEY = 'sf_funnel_sid';
+  function funnelSessionId() {
+    let sid = localStorage.getItem(FUNNEL_SID_KEY);
+    if (!sid) {
+      sid = (crypto.randomUUID && crypto.randomUUID()) ||
+            (`s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`);
+      localStorage.setItem(FUNNEL_SID_KEY, sid);
+    }
+    return sid;
+  }
+  function trackFunnel(event, extra = {}) {
+    const body = JSON.stringify({
+      event,
+      session_id: funnelSessionId(),
+      product_id: extra.product_id || '',
+      order_id: extra.order_id || '',
+      path: location.pathname + (location.hash || ''),
+      meta: extra.meta || {},
+    });
+    try {
+      fetch('/v1/shop/track', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body,
+        keepalive: true,
+        credentials: 'same-origin',
+      }).catch(() => {});
+    } catch (_) {}
+    if (typeof gtag === 'function') {
+      try { gtag('event', event, extra.meta || {}); } catch (_) {}
+    }
+  }
+
   /* 配送分区仅管理端低频变更：会话内缓存，避免每次打开表单重复请求 */
   let zonesPromise = null;
   const fetchZones = () => zonesPromise ||
@@ -89,6 +125,8 @@ const Shop = (() => {
     toast(t('cart.added', {name: cartItemName({name: p.name,
       variant_label: variant ? variant.label : ''})}), 'success');
     updateCartBtn();
+    trackFunnel('add_to_cart', {product_id: p.id,
+      meta: {variant_id: vid || null}});
   }
 
   const cartItemName = i =>
@@ -322,7 +360,11 @@ const Shop = (() => {
   function afterOrderPlaced(d, currency) {
     toast(t('checkout.created', {orderNo: d.order_no,
       amount: money(d.total_cents, currency)}), 'success');
-    if (d.checkout_url) window.open(d.checkout_url, '_blank', 'noopener');
+    if (d.checkout_url) {
+      trackFunnel('payment_redirect', {order_id: d.order_id || '',
+        meta: {order_no: d.order_no || ''}});
+      window.open(d.checkout_url, '_blank', 'noopener');
+    }
     if (!d.guest_token) { location.hash = '#/orders'; return; }
     guestTokenDlg(d.order_no, d.guest_token);
   }
@@ -432,6 +474,7 @@ const Shop = (() => {
           () => ({summary: {average: 0, count: 0}, reviews: []})),
       ]);
     } catch (e) { toast(e.message, 'error'); return; }
+    trackFunnel('product_view', {product_id: p.id || productId});
 
     const body = el('div', {});
     if (p.image_url) {
@@ -704,6 +747,8 @@ const Shop = (() => {
 
   /* ---------- 结算弹窗：数量 + 地址 + 运费试算 ---------- */
   function checkout(p, variant = null) {
+    trackFunnel('begin_checkout', {product_id: p.id,
+      meta: {variant_id: variant ? variant.id : null, source: 'buy_now'}});
     const unitPrice = variant ? variant.price_cents : p.price_cents;
     const maxQty = Math.min(99, (variant ? variant.stock : p.stock) || 99);
     const qty = el('input', {type: 'number', min: '1', max: String(maxQty),
@@ -820,6 +865,8 @@ const Shop = (() => {
 
   /* ---------- 购物车合并结算 ---------- */
   function checkoutCart() {
+    trackFunnel('begin_checkout', {meta: {source: 'cart',
+      items: cartCount()}});
     const cart = loadCart();
     if (!cart.length) { toast(t('cart.emptyShort'), 'error'); return; }
     closeModal();
@@ -1010,10 +1057,24 @@ const Shop = (() => {
   async function resumePay(o) {
     try {
       const d = await api(`/shop/orders/${o.id}/pay`, {method: 'POST'});
-      if (d.paid) { toast(t('orders.alreadyPaid'), 'success'); renderOrders(); return; }
-      if (!d.checkout_url) { toast(t('orders.checkoutFailed'), 'error'); return; }
+      if (d.paid) {
+        trackFunnel('payment_success', {order_id: o.id,
+          meta: {order_no: o.order_no || ''}});
+        toast(t('orders.alreadyPaid'), 'success'); renderOrders(); return;
+      }
+      if (!d.checkout_url) {
+        trackFunnel('payment_fail', {order_id: o.id,
+          meta: {reason: 'no_checkout_url'}});
+        toast(t('orders.checkoutFailed'), 'error'); return;
+      }
+      trackFunnel('payment_redirect', {order_id: o.id,
+        meta: {order_no: o.order_no || '', source: 'resume'}});
       window.open(d.checkout_url, '_blank', 'noopener');
-    } catch (e) { toast(e.message, 'error'); }
+    } catch (e) {
+      trackFunnel('payment_fail', {order_id: o.id,
+        meta: {reason: String(e.message || 'error').slice(0, 80)}});
+      toast(e.message, 'error');
+    }
   }
 
   async function cancelOrder(o) {

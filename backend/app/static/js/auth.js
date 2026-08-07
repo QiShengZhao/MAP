@@ -144,10 +144,13 @@ const Auth = (() => {
 
   /* 双端架构：desktop = 桌面端工作台（聊天/运行/产物/审批）；
      admin = 平台管理控制台（仅平台管理员可用，跨租户全平台视角） */
+  // 未登记的 view 会被回退到 overview，导航链接等于失效——每加一个 #/xxx
+  // 导航项都必须在这里登记
   const VIEWS = APP_MODE === 'admin'
     ? {overview: 'Platform', tenants: 'Platform', users: 'Platform',
        runs: 'Platform', incidents: 'Platform', gateway: 'Platform',
-       products: 'Platform', shoporders: 'Platform'}
+       products: 'Platform', shoporders: 'Platform', aftersale: 'Platform',
+       support: 'Platform', coupons: 'Platform'}
     : {chat: null, workbench: 'Workbench', shop: 'Shop', orders: 'Shop'};
   const DEFAULT_VIEW = APP_MODE === 'admin' ? 'overview' : 'chat';
   const DEFAULT_SUB = '';

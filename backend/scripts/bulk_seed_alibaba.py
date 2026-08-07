@@ -77,8 +77,9 @@ PRODUCTS = [
      "variants": _colors("TWS-EB", [("BK", "Black"), ("WH", "White"),
                                      ("BL", "Blue")], 200)},
     {"name": "Portable Power Bank 10000mAh 22.5W",
+     # 认证标志只能由录入的证书支撑，种子数据没有证书就不写认证声明
      "description": "Slim 10000mAh power bank with PD fast charging and "
-                    "dual USB output. CE/FCC certified.",
+                    "dual USB output. Over-charge and short-circuit protection.",
      "price_cents": 999, "stock": 0, "weight_g": 220,
      "category": "consumer-electronics", "option_names": ["Color"],
      "variants": _colors("PB-10K", [("BK", "Black"), ("WH", "White"),
@@ -290,7 +291,7 @@ PRODUCTS = [
     # ---------------- Toys & Hobbies ----------------
     {"name": "Micro Building Blocks Set 1000pcs",
      "description": "Compatible micro-brick set in assorted themes, "
-                    "develops focus and creativity. EN71 certified.",
+                    "develops focus and creativity. Smooth burr-free edges.",
      "price_cents": 1799, "stock": 180, "weight_g": 700,
      "category": "toys-hobbies"},
     {"name": "RC Off-Road Car 4WD 2.4GHz",

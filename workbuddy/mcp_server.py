@@ -404,14 +404,18 @@ def business_report() -> str:
 
     status_dist: dict = {}
     gmv_by_day: dict = {}
+    paid_statuses = {"paid", "shipped", "delivered"}
     for o in orders:
+        if o.get("is_test"):
+            continue
         status_dist[o["status"]] = status_dist.get(o["status"], 0) + 1
         day = (o.get("created_at") or "")[:10]
-        if day:
+        # GMV 只计已支付履约态，排除 cancelled / unpaid 测试单污染
+        if day and o.get("status") in paid_statuses:
             c, g = gmv_by_day.get(day, (0, 0))
-            gmv_by_day[day] = (c + 1, g + o["total_cents"])
+            gmv_by_day[day] = (c + 1, g + int(o.get("total_cents") or 0))
     paid_cnt = sum(v for k, v in status_dist.items()
-                   if k in ("paid", "shipped", "delivered"))
+                   if k in paid_statuses)
     refund_cnt = status_dist.get("refunded", 0)
     products_list = prods.get("products", [])
     threshold = prods.get("low_stock_threshold", 5)

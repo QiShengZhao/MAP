@@ -15,12 +15,16 @@ from app.domain.models import (
     Order, OrderItem, Product, ProductReview, ProductVariant, ShopCategory,
     ShopImage, Tenant, User, PLATFORM_TENANT_SLUG,
 )
-from app.infra.db import get_db
+from app.infra.db import get_db_for
+from app.infra.db_bindings import CATALOG
 from services.shop_common import (
     _load_products, _load_variants, _orders_page_url, _variant_label,
     _variant_price, _variant_public, _variant_weight, platform_tenant_id,
     ensure_platform_tenant, _resolve_variant,
 )
+
+# 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表
+get_db = get_db_for(CATALOG)
 
 log = logging.getLogger("api.shop.catalog")
 router = APIRouter(prefix="/v1/shop", tags=["shop-catalog"])

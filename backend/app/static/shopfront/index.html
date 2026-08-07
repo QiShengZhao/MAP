@@ -34,7 +34,7 @@
 <header class="sf-header" id="sfHeader">
   <div class="sf-wrap">
     <a class="sf-logo-block" href="#/">
-      <img src="/shopfront/assets/logo-theme.png" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'">
+      <img src="/shopfront/assets/logo-theme.png" alt="MAP Shop" width="38" height="38" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'">
       <span class="mk" style="display:none">M</span>
       <span>
         <strong id="sfBrandName">MAP Shop</strong>
@@ -50,7 +50,9 @@
     </nav>
     <div class="sf-header-actions">
       <button type="button" class="sf-search-btn" id="sfSearchBtn" aria-label="Search" title="Search">⌕</button>
-      <button type="button" class="sf-btn" id="sfHeaderCta">Get a Quote →</button>
+      <!-- 客服入口必须常驻：工单原本只挂在需要登录的订单页里，访客买家无从提交 -->
+      <a class="sf-btn" href="#/support" id="sfSupportBtn" data-support-link>Support</a>
+      <button type="button" class="sf-btn" id="sfHeaderCta">Get 10% OFF →</button>
       <div class="sf-user" id="sfUser"></div>
     </div>
   </div>
@@ -69,6 +71,18 @@
           <div class="sf-hero-cta">
             <a class="sf-btn" href="#products" id="sfHeroCta">Our Service →</a>
             <a class="sf-btn ghost" href="#about" id="sfHeroCta2">Learn more</a>
+          </div>
+          <div class="sf-trust" id="sfTrust" aria-labelledby="sfTrustPayments">
+            <div class="sf-pay-marks" id="sfTrustPayments" role="img">
+              <span class="sf-pay" title="Visa">Visa</span>
+              <span class="sf-pay" title="Mastercard">Mastercard</span>
+              <span class="sf-pay" title="Amex">Amex</span>
+              <span class="sf-pay" title="Stripe">Stripe</span>
+            </div>
+            <ul class="sf-trust-copy">
+              <li id="sfTrustSecure">Secure Stripe checkout</li>
+              <li id="sfTrustReturns">Easy returns on eligible orders</li>
+            </ul>
           </div>
         </div>
         <div class="sf-hero-media sf-product-visual"></div>
@@ -92,16 +106,14 @@
     </div>
   </section>
 
-  <!-- Inquiry -->
+  <!-- First-order coupon capture (B2C email → code; not a B2B quote form) -->
   <div class="sf-wrap sf-inquiry-wrap">
     <form class="sf-inquiry" id="sfInquiry" onsubmit="return false">
-      <h2 id="sfInquiryTitle">Get a Free Quote</h2>
-      <p class="hint" id="sfInquiryHint">Our representative will contact you soon.</p>
-      <div class="field"><label id="inqEmailL">* Email</label><input id="inqEmail" type="email" required placeholder="Please enter your email address" maxlength="100"></div>
-      <div class="field"><label id="inqNameL">Name</label><input id="inqName" type="text" placeholder="Please enter your name" maxlength="100"></div>
-      <div class="field"><label id="inqCompanyL">Company Name</label><input id="inqCompany" type="text" placeholder="Please enter your company name" maxlength="200"></div>
-      <div class="field"><label id="inqMsgL">Message</label><textarea id="inqMsg" placeholder="Please enter your message" maxlength="1000"></textarea></div>
-      <button type="submit" class="sf-btn" id="sfInquirySubmit">Submit</button>
+      <h2 id="sfInquiryTitle">First order 10% OFF</h2>
+      <p class="hint" id="sfInquiryHint">Enter your email to unlock welcome coupon WELCOME10.</p>
+      <div class="field"><label id="inqEmailL">* Email</label><input id="inqEmail" type="email" required placeholder="Please enter your email address" maxlength="100" autocomplete="email"></div>
+      <p class="sf-coupon-code" id="sfInquiryCodeHint" hidden></p>
+      <button type="submit" class="sf-btn" id="sfInquirySubmit">Get my coupon</button>
     </form>
   </div>
 
@@ -140,10 +152,10 @@
         <h2 id="sfGalTitle">Built for cross-border buyers</h2>
       </div>
       <div class="sf-gallery">
-        <article class="sf-gal-card"><img data-product-image alt=""><div class="cap"><h3 id="sfGal1T">Global shipping</h3><p id="sfGal1B">Zone-based rates worldwide</p></div></article>
-        <article class="sf-gal-card"><img data-product-image alt=""><div class="cap"><h3 id="sfGal2T">Secure checkout</h3><p id="sfGal2B">Stripe & Waffo payments</p></div></article>
-        <article class="sf-gal-card"><img data-product-image alt=""><div class="cap"><h3 id="sfGal3T">Live tracking</h3><p id="sfGal3B">Carrier events to your door</p></div></article>
-        <article class="sf-gal-card"><img data-product-image alt=""><div class="cap"><h3 id="sfGal4T">Buyer support</h3><p id="sfGal4B">Refunds & address book</p></div></article>
+        <article class="sf-gal-card"><img data-product-image alt="MAP Shop product — global shipping" width="640" height="420" loading="lazy" decoding="async"><div class="cap"><h3 id="sfGal1T">Global shipping</h3><p id="sfGal1B">Zone-based rates worldwide</p></div></article>
+        <article class="sf-gal-card"><img data-product-image alt="MAP Shop product — secure checkout" width="640" height="420" loading="lazy" decoding="async"><div class="cap"><h3 id="sfGal2T">Secure checkout</h3><p id="sfGal2B">Stripe & Waffo payments</p></div></article>
+        <article class="sf-gal-card"><img data-product-image alt="MAP Shop product — live tracking" width="640" height="420" loading="lazy" decoding="async"><div class="cap"><h3 id="sfGal3T">Live tracking</h3><p id="sfGal3B">Carrier events to your door</p></div></article>
+        <article class="sf-gal-card"><img data-product-image alt="MAP Shop product — buyer support" width="640" height="420" loading="lazy" decoding="async"><div class="cap"><h3 id="sfGal4T">Buyer support</h3><p id="sfGal4B">Refunds & address book</p></div></article>
       </div>
     </div>
   </section>
@@ -184,12 +196,12 @@
         <p id="sfFeatSub">Built for cross-border shopping — from browse to delivery.</p>
       </div>
       <div class="sf-choose">
-        <div class="sf-choose-item"><img src="/shopfront/assets/icon1.png" alt=""><div><h3 id="sfFeat1T">Global shipping zones</h3><p id="sfFeat1B">Destination-based quotes with first-item, add-on, and weight tiers.</p></div></div>
-        <div class="sf-choose-item"><img src="/shopfront/assets/icon2.png" alt=""><div><h3 id="sfFeat2T">Live tracking</h3><p id="sfFeat2B">Follow carrier events from shipped to delivered on your order page.</p></div></div>
-        <div class="sf-choose-item"><img src="/shopfront/assets/icon3.png" alt=""><div><h3 id="sfFeat3T">Secure payment</h3><p id="sfFeat3B">Physical goods via Stripe Checkout; digital goods via Waffo.</p></div></div>
-        <div class="sf-choose-item"><img src="/shopfront/assets/icon4.png" alt=""><div><h3 id="sfFeat4T">Buyer support</h3><p id="sfFeat4B">Refund requests, address book, and order history in one place.</p></div></div>
-        <div class="sf-choose-item"><img src="/shopfront/assets/icon1.png" alt=""><div><h3 id="sfFeat5T">Quality controlled</h3><p id="sfFeat5B">First-party catalog with quality control and stock visibility.</p></div></div>
-        <div class="sf-choose-item"><img src="/shopfront/assets/icon2.png" alt=""><div><h3 id="sfFeat6T">Reliable at scale</h3><p id="sfFeat6B">Platform logistics adapters keep tracking reliable at scale.</p></div></div>
+        <div class="sf-choose-item"><img src="/shopfront/assets/icon1.png" alt="Global shipping zones icon" width="56" height="56" loading="lazy" decoding="async"><div><h3 id="sfFeat1T">Global shipping zones</h3><p id="sfFeat1B">Destination-based quotes with first-item, add-on, and weight tiers.</p></div></div>
+        <div class="sf-choose-item"><img src="/shopfront/assets/icon2.png" alt="Live tracking icon" width="56" height="56" loading="lazy" decoding="async"><div><h3 id="sfFeat2T">Live tracking</h3><p id="sfFeat2B">Follow carrier events from shipped to delivered on your order page.</p></div></div>
+        <div class="sf-choose-item"><img src="/shopfront/assets/icon3.png" alt="Secure payment icon" width="56" height="56" loading="lazy" decoding="async"><div><h3 id="sfFeat3T">Secure payment</h3><p id="sfFeat3B">Physical goods via Stripe Checkout; digital goods via Waffo.</p></div></div>
+        <div class="sf-choose-item"><img src="/shopfront/assets/icon4.png" alt="Buyer support icon" width="56" height="56" loading="lazy" decoding="async"><div><h3 id="sfFeat4T">Buyer support</h3><p id="sfFeat4B">Refund requests, address book, and order history in one place.</p></div></div>
+        <div class="sf-choose-item"><img src="/shopfront/assets/icon1.png" alt="Quality controlled icon" width="56" height="56" loading="lazy" decoding="async"><div><h3 id="sfFeat5T">Quality controlled</h3><p id="sfFeat5B">First-party catalog with quality control and stock visibility.</p></div></div>
+        <div class="sf-choose-item"><img src="/shopfront/assets/icon2.png" alt="Reliable logistics icon" width="56" height="56" loading="lazy" decoding="async"><div><h3 id="sfFeat6T">Reliable at scale</h3><p id="sfFeat6B">Platform logistics adapters keep tracking reliable at scale.</p></div></div>
       </div>
     </div>
   </section>
@@ -198,7 +210,10 @@
   <section class="sf-call">
     <div class="sf-wrap">
       <h3 id="sfCallTitle">Questions about an order? Email us.</h3>
-      <a class="sf-btn white" href="mailto:support@cabvqfg.kdns.fr" id="sfCallCta">support@cabvqfg.kdns.fr</a>
+      <span class="sf-call-actions">
+        <a class="sf-btn white" href="#/support" id="sfCallTicket" data-support-link>Open a ticket</a>
+        <a class="sf-btn ghost" href="mailto:support@cabvqfg.kdns.fr" id="sfCallCta">support@cabvqfg.kdns.fr</a>
+      </span>
     </div>
   </section>
 
@@ -210,10 +225,10 @@
         <h2 id="sfProjTitle">Where we ship and what we support</h2>
       </div>
       <div class="sf-projects">
-        <article class="sf-proj"><img data-product-image alt=""><div class="cap" id="sfProj1">North America shipping lanes</div></article>
-        <article class="sf-proj"><img data-product-image alt=""><div class="cap" id="sfProj2">Europe duty-aware checkout</div></article>
-        <article class="sf-proj"><img data-product-image alt=""><div class="cap" id="sfProj3">APAC last-mile tracking</div></article>
-        <article class="sf-proj"><img data-product-image alt=""><div class="cap" id="sfProj4">Digital goods via Waffo</div></article>
+        <article class="sf-proj"><img data-product-image alt="Product for North America shipping" width="480" height="320" loading="lazy" decoding="async"><div class="cap" id="sfProj1">North America shipping lanes</div></article>
+        <article class="sf-proj"><img data-product-image alt="Product for Europe duty-aware checkout" width="480" height="320" loading="lazy" decoding="async"><div class="cap" id="sfProj2">Europe duty-aware checkout</div></article>
+        <article class="sf-proj"><img data-product-image alt="Product for APAC last-mile tracking" width="480" height="320" loading="lazy" decoding="async"><div class="cap" id="sfProj3">APAC last-mile tracking</div></article>
+        <article class="sf-proj"><img data-product-image alt="Digital goods via Waffo" width="480" height="320" loading="lazy" decoding="async"><div class="cap" id="sfProj4">Digital goods via Waffo</div></article>
       </div>
     </div>
   </section>
@@ -226,9 +241,9 @@
         <h2 id="sfNewsTitle">How it works</h2>
       </div>
       <div class="sf-news">
-        <article class="sf-news-card"><img data-product-image alt=""><div class="body"><h3 id="sfNews1T">How zone-based shipping keeps quotes fair</h3><p id="sfNews1B">Weight tiers and destination zones mean a mug and a display no longer share the same freight.</p></div></article>
-        <article class="sf-news-card"><img data-product-image alt=""><div class="body"><h3 id="sfNews2T">Live tracking from warehouse to doorstep</h3><p id="sfNews2B">Carrier events surface on your order timeline as soon as a shipment is dispatched.</p></div></article>
-        <article class="sf-news-card"><img data-product-image alt=""><div class="body"><h3 id="sfNews3T">Secure checkout for physical & digital goods</h3><p id="sfNews3B">Stripe powers physical checkout; Waffo handles digital goods with dynamic pricing.</p></div></article>
+        <article class="sf-news-card"><img data-product-image alt="Guide cover — zone-based shipping" width="480" height="280" loading="lazy" decoding="async"><div class="body"><h3 id="sfNews1T">How zone-based shipping keeps quotes fair</h3><p id="sfNews1B">Weight tiers and destination zones mean a mug and a display no longer share the same freight.</p></div></article>
+        <article class="sf-news-card"><img data-product-image alt="Guide cover — live tracking" width="480" height="280" loading="lazy" decoding="async"><div class="body"><h3 id="sfNews2T">Live tracking from warehouse to doorstep</h3><p id="sfNews2B">Carrier events surface on your order timeline as soon as a shipment is dispatched.</p></div></article>
+        <article class="sf-news-card"><img data-product-image alt="Guide cover — secure checkout" width="480" height="280" loading="lazy" decoding="async"><div class="body"><h3 id="sfNews3T">Secure checkout for physical & digital goods</h3><p id="sfNews3B">Stripe powers physical checkout; Waffo handles digital goods with dynamic pricing.</p></div></article>
       </div>
     </div>
   </section>
@@ -267,6 +282,7 @@
         <a href="#about" id="sfFootAbout">About</a>
         <a href="#products" id="sfFootProducts">Products</a>
         <a href="#/orders" id="sfFootOrders">Orders</a>
+        <a href="#/support" id="sfFootTickets" data-support-link>Support</a>
       </div>
       <div>
         <h4 id="sfFootContact">Get in touch</h4>
@@ -388,6 +404,8 @@ function renderChrome() {
   setTxt('navAbout', 'nav.about');
   setTxt('navShop', 'nav.shop');
   setTxt('navOrders', 'nav.orders');
+  setTxt('sfSupportBtn', 'support.title');
+  setTxt('sfCallTicket', 'support.newTicket');
   setTxt('sfHeaderCta', 'hero.quote');
   setTxt('sfHeroEyebrow', 'hero.eyebrow');
   setTxt('sfHeroTitle', 'hero.title');
@@ -399,17 +417,15 @@ function renderChrome() {
   setTxt('sfHero2Eyebrow', 'hero2.eyebrow');
   setTxt('sfHero2Title', 'hero2.title');
   setTxt('sfHero2Sub', 'hero2.subtitle');
+  setTxt('sfTrustSecure', 'trust.secure');
+  setTxt('sfTrustReturns', 'trust.returns');
+  const trustPay = $('sfTrustPayments');
+  if (trustPay) trustPay.setAttribute('aria-label', t('trust.payments'));
   setTxt('sfInquiryTitle', 'inquiry.title');
   setTxt('sfInquiryHint', 'inquiry.hint');
   setTxt('sfInquirySubmit', 'inquiry.submit');
   setTxt('inqEmailL', 'inquiry.email');
-  setTxt('inqNameL', 'inquiry.name');
-  setTxt('inqCompanyL', 'inquiry.company');
-  setTxt('inqMsgL', 'inquiry.message');
   setPh('inqEmail', 'inquiry.emailPh');
-  setPh('inqName', 'inquiry.namePh');
-  setPh('inqCompany', 'inquiry.companyPh');
-  setPh('inqMsg', 'inquiry.messagePh');
   setTxt('sfAboutEyebrow', 'about.eyebrow');
   setTxt('sfAboutTitle', 'about.title');
   setTxt('sfAboutBody', 'about.body');
@@ -464,6 +480,7 @@ function renderChrome() {
   setTxt('sfFootAbout', 'nav.about');
   setTxt('sfFootProducts', 'footer.products');
   setTxt('sfFootOrders', 'footer.orders');
+  setTxt('sfFootTickets', 'support.title');
   setTxt('sfFootTerms', 'footer.terms');
   setTxt('sfFootPrivacy', 'footer.privacy');
   setTxt('sfFootSupport', 'footer.support');
@@ -553,24 +570,42 @@ $('sfBackTop')?.addEventListener('click', () => window.scrollTo({top: 0, behavio
 $('sfInquiry')?.addEventListener('submit', () => {
   const email = $('inqEmail').value.trim();
   if (!email.includes('@')) { toast(t('auth.needEmailFirst'), 'error'); return; }
-  const name = $('inqName').value.trim();
-  const company = $('inqCompany').value.trim();
-  const msg = $('inqMsg').value.trim();
-  const body = encodeURIComponent(
-    `Name: ${name}\nCompany: ${company}\n\n${msg || '(no message)'}`);
-  location.href = `mailto:support@cabvqfg.kdns.fr?subject=${encodeURIComponent('MAP Shop Quote')}&body=${body}`;
-  toast(t('inquiry.sent'), 'success');
+  localStorage.setItem('sf_coupon_email', email);
+  localStorage.setItem('sf_coupon_code', 'WELCOME10');
+  const hint = $('sfInquiryCodeHint');
+  if (hint) {
+    hint.hidden = false;
+    hint.textContent = t('inquiry.codeHint', {code: 'WELCOME10'});
+  }
+  toast(t('inquiry.sent', {code: 'WELCOME10'}), 'success');
 });
 </script>
 <script src="/js/shop.js"></script>
 <script>
+/* 登录买家看自己的工单列表；访客用订单号 + 令牌走免登录工单流。
+   两条路径都不要求先登录，否则访客买家在商城里根本没有提交入口。 */
+function openSupport() {
+  (S.token ? Shop.support : Shop.guestSupport)();
+}
+// 已经停在 #/support 时再点入口不会触发 hashchange，直接开弹窗兜底
+document.querySelectorAll('[data-support-link]').forEach(a =>
+  a.addEventListener('click', () => {
+    if (location.hash === '#/support') openSupport();
+  }));
+
 function route() {
   window.SFTrackPageView && window.SFTrackPageView();   // 真人流量 GA 埋点（每次路由切换上报）
   const orders = location.hash.startsWith('#/orders');
+  const support = location.hash.startsWith('#/support');
   document.documentElement.classList.toggle('sf-orders-mode', orders);
   $('navHome')?.classList.toggle('active', !orders && !location.hash.startsWith('#/'));
   $('navShop')?.classList.toggle('active', !orders && (location.hash === '#products' || location.hash === '#/' || !location.hash || location.hash === '#'));
   $('navOrders')?.classList.toggle('active', orders);
+  if (support) {
+    Shop.show('shop');
+    openSupport();
+    return;
+  }
   if (orders) {
     if (!S.token) { authModal(); return; }
     Shop.show('orders');

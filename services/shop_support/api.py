@@ -4,12 +4,16 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 
 from app.api.deps import AuthContext, get_auth
 from app.domain.models import Order, SupportMessage, SupportTicket, User
-from app.infra.db import get_db
+from app.infra.db import get_db_for
+from app.infra.db_bindings import SUPPORT
 from services.shop_support import support_flow as flow
+
+# 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表
+get_db = get_db_for(SUPPORT)
 
 router = APIRouter(prefix="/v1/support", tags=["support"])
 
@@ -178,6 +182,25 @@ def _visible(q, auth: AuthContext):
     return q
 
 
+def _order_by(sort: str):
+    """列表排序。
+
+    `sort=priority` 是工单台的队列序，等价于 support_flow.sort_key，但必须在
+    SQL 里做：客服台是分页的，只对当前这一页重排会把 urgent 留在第二页。
+    """
+    recent = (SupportTicket.last_reply_at.desc().nullslast(),
+              SupportTicket.created_at.desc())
+    if sort != "priority":
+        return recent
+    # 活跃单永远排在 resolved / closed 之前，避免高优先级死单压住新问题
+    active_first = case(
+        (SupportTicket.status.in_(flow.ACTIVE_STATUSES), 0), else_=1)
+    rank = case({p: flow.priority_rank(p) for p in flow.PRIORITIES},
+                value=SupportTicket.priority,
+                else_=flow.priority_rank("normal"))
+    return (active_first.asc(), rank.desc(), *recent)
+
+
 async def _get_owned(db, ticket_id: str, auth: AuthContext) -> SupportTicket:
     ticket = await db.scalar(_visible(
         select(SupportTicket).where(SupportTicket.id == ticket_id), auth))
@@ -255,6 +278,7 @@ async def create_ticket(req: TicketIn, auth: AuthContext = Depends(get_auth),
 
 @router.get("/tickets")
 async def list_tickets(status: str | None = Query(None),
+                       sort: str = Query("recent", pattern="^(recent|priority)$"),
                        limit: int = Query(20, ge=1, le=MAX_PAGE),
                        offset: int = Query(0, ge=0),
                        auth: AuthContext = Depends(get_auth),
@@ -268,9 +292,7 @@ async def list_tickets(status: str | None = Query(None),
     total = await db.scalar(
         select(func.count()).select_from(q.subquery())) or 0
     rows = (await db.scalars(
-        q.order_by(SupportTicket.last_reply_at.desc().nullslast(),
-                   SupportTicket.created_at.desc())
-        .limit(limit).offset(offset))).all()
+        q.order_by(*_order_by(sort)).limit(limit).offset(offset))).all()
 
     # 订单号批量取，避免每张工单一次查询
     order_ids = [t.order_id for t in rows if t.order_id]
@@ -282,7 +304,7 @@ async def list_tickets(status: str | None = Query(None),
     return {
         "tickets": [_ticket_row(t, order_nos.get(t.order_id or "", ""))
                     for t in rows],
-        "total": total, "limit": limit, "offset": offset,
+        "total": total, "limit": limit, "offset": offset, "sort": sort,
     }
 
 

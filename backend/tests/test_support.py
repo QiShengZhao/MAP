@@ -214,3 +214,49 @@ async def test_unknown_status_filter_is_rejected(client, db_session):
     agent = await _make_agent(client, db_session)
     r = await client.get("/v1/support/tickets?status=whatever", headers=agent)
     assert r.status_code == 400
+
+
+async def _subjects(client, headers, query=""):
+    r = await client.get("/v1/support/tickets?limit=50" + query, headers=headers)
+    assert r.status_code == 200, r.text
+    return [t["subject"] for t in r.json()["tickets"]]
+
+
+async def test_priority_sort_puts_urgent_first(client, db_session):
+    """工单台的队列序必须在 SQL 里排。
+
+    客服台是分页的，只对当前页做 sort_key 重排会把 urgent 留在第二页。
+    """
+    agent = await _make_agent(client, db_session)
+    await _open_ticket(client, agent, subject="低优先", priority="low")
+    await _open_ticket(client, agent, subject="紧急", priority="urgent")
+    await _open_ticket(client, agent, subject="普通", priority="normal")
+
+    assert await _subjects(client, agent, "&sort=priority") == [
+        "紧急", "普通", "低优先"]
+    # 默认仍按最后回复时间，不改变既有调用方的行为
+    assert await _subjects(client, agent) == ["普通", "紧急", "低优先"]
+    assert await _subjects(client, agent, "&sort=recent") == [
+        "普通", "紧急", "低优先"]
+
+
+async def test_priority_sort_keeps_active_tickets_above_dead_ones(
+        client, db_session):
+    """优先级由客户自己选，紧急的死单不能压住新问题。"""
+    agent = await _make_agent(client, db_session)
+    dead = await _open_ticket(client, agent, subject="已解决的紧急单",
+                              priority="urgent")
+    await _open_ticket(client, agent, subject="新来的低优先", priority="low")
+
+    done = await client.post(f"/v1/support/tickets/{dead['id']}/status",
+                             headers=agent, json={"status": flow.RESOLVED})
+    assert done.status_code == 200
+
+    assert await _subjects(client, agent, "&sort=priority") == [
+        "新来的低优先", "已解决的紧急单"]
+
+
+async def test_unknown_sort_is_rejected(client, db_session):
+    agent = await _make_agent(client, db_session)
+    r = await client.get("/v1/support/tickets?sort=whatever", headers=agent)
+    assert r.status_code == 422

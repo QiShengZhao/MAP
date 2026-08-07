@@ -21,18 +21,64 @@ from app.domain.models import (BuyerAddress, Order, OrderItem, Product,
                                RefundRequest, ShippingZone, Shipment,
                                ProductReview, ProductVariant,
                                ReturnRequest, ShopCategory, ShopCoupon,
-                               ShopImage,
+                               ShopFunnelEvent, ShopImage,
                                TaxRule, Tenant, TrackingEvent, User,
                                PLATFORM_TENANT_SLUG)
-from app.infra.db import get_db
+from app.infra.db import get_db_for
+from app.infra.db_bindings import ORDER
 from app.infra.object_storage import object_storage
 from app.platform_services.newapi import NewApiClient
 from app.security.hardening import rate_limit
+
+# 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表
+get_db = get_db_for(ORDER)
 
 log = logging.getLogger("api.shop")
 router = APIRouter(prefix="/v1/shop", tags=["shop"])
 
 ADDRESS_FIELDS = ("name", "phone", "country", "state", "city", "line1", "zip")
+
+# 转化漏斗事件白名单：前端只能上报这些，避免任意字符串污染 overview
+FUNNEL_EVENTS = frozenset({
+    "product_view", "add_to_cart", "begin_checkout",
+    "payment_redirect", "payment_success", "payment_fail",
+})
+
+
+class FunnelTrackIn(BaseModel):
+    event: str = Field(min_length=1, max_length=32)
+    session_id: str = Field(default="", max_length=64)
+    product_id: str = Field(default="", max_length=36)
+    order_id: str = Field(default="", max_length=36)
+    path: str = Field(default="", max_length=255)
+    meta: dict = Field(default_factory=dict)
+
+
+@router.post("/track", status_code=204)
+async def track_funnel(req: FunnelTrackIn, request: Request,
+                       db=Depends(get_db)):
+    """商城转化漏斗埋点（免登录）。
+
+    与物流 tracking_events 无关——那是承运商轨迹；这里只记前端关键节点。
+    """
+    await rate_limit(request, "120/minute", "funnel")
+    if req.event not in FUNNEL_EVENTS:
+        raise HTTPException(400, f"unknown funnel event: {req.event}")
+    meta = req.meta if isinstance(req.meta, dict) else {}
+    if len(meta) > 20:
+        raise HTTPException(400, "meta too large")
+    ptid = await platform_tenant_id(db)
+    db.add(ShopFunnelEvent(
+        tenant_id=ptid,
+        event=req.event,
+        session_id=(req.session_id or "")[:64],
+        product_id=(req.product_id or "")[:36],
+        order_id=(req.order_id or "")[:36],
+        path=(req.path or "")[:255],
+        meta=meta,
+    ))
+    await db.commit()
+    return Response(status_code=204)
 
 
 async def platform_tenant_id(db) -> str:

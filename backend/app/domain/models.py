@@ -603,6 +603,23 @@ class TrackingEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
+class ShopFunnelEvent(Base):
+    """商城转化漏斗埋点（与物流 tracking_events 无关）。
+
+    前端关键节点（商品详情/加购/结算/支付跳转）上报；overview 聚合计数。
+    """
+    __tablename__ = "shop_funnel_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    event: Mapped[str] = mapped_column(String(32), index=True)
+    session_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    product_id: Mapped[str] = mapped_column(String(36), default="")
+    order_id: Mapped[str] = mapped_column(String(36), default="")
+    path: Mapped[str] = mapped_column(String(255), default="")
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+
+
 class ShopCoupon(Base):
     __tablename__ = "shop_coupons"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
