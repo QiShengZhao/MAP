@@ -9,12 +9,21 @@ from app.config import settings
 from app.infra.redis_client import get_redis
 
 def _csp() -> str:
-    """CSP：管理端 iframe 嵌入 new-api 网关时需 frame-src 放行。"""
+    """CSP：管理端 iframe 嵌入 new-api 网关时需 frame-src 放行；
+    配置 GA_MEASUREMENT_ID 时为 shopfront gtag 埋点放行 Google 统计域名。"""
     base = ("default-src 'self'; script-src 'self' 'unsafe-inline'; "
             "style-src 'self' 'unsafe-inline'; "
             "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
     frame = settings.NEWAPI_PUBLIC_URL.strip().rstrip("/")
-    return f"{base}; frame-src 'self' {frame}" if frame else base
+    if frame:
+        base += f"; frame-src 'self' {frame}"
+    if (settings.GA_MEASUREMENT_ID or "").strip():
+        # gtag.js 由 googletagmanager.com 加载，命中上报 google-analytics.com
+        base += ("; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com; "
+                 "connect-src 'self' https://www.google-analytics.com "
+                 "https://stats.g.doubleclick.net; "
+                 "img-src 'self' data: https://www.google-analytics.com")
+    return base
 
 
 SECURITY_HEADERS = {

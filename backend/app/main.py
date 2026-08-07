@@ -10,7 +10,7 @@ from app.config import settings
 from app.infra.object_storage import object_storage
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
-from app.infra.ai_crawler import AICrawlerMiddleware
+from app.infra.ai_crawler import AICrawlerMiddleware, ga_ai_crawler_gtag_snippet
 from app.api import (routes_auth, routes_workspace, routes_run, routes_stream,
                      routes_approval, routes_artifact, routes_usage,
                      routes_skill, routes_agent, routes_policy,
@@ -192,11 +192,20 @@ async def latest_release():
 @app.get("/client-config.js", include_in_schema=False)
 async def client_config():
     """运行时注入前端配置（须在 api.js 之前加载）。
-    同源服务，符合 CSP script-src 'self'；部署时经 PUBLIC_API_BASE 指向 API 网关。"""
+    同源服务，符合 CSP script-src 'self'；部署时经 PUBLIC_API_BASE 指向 API 网关。
+    配置 GA_MEASUREMENT_ID 时注入 shopfront 真人流量 gtag 埋点片段
+    （ga_ai_crawler_gtag_snippet 输出，label=Human，与爬虫 MP 事件同维度）。"""
     base = settings.PUBLIC_API_BASE.strip().rstrip("/")
     if base and not base.startswith(("http://", "https://")):
         base = ""  # 非法值降级为同源，避免注入风险
-    js = f"window.API_BASE = {_json.dumps(base)};\n"
+    ga_id = (settings.GA_MEASUREMENT_ID or "").strip()
+    lines = [f"window.API_BASE = {_json.dumps(base)};",
+             f"window.GA_MEASUREMENT_ID = {_json.dumps(ga_id)};"]
+    if ga_id:
+        # 注入 ga_ai_crawler_gtag_snippet() 的输出；shopfront 每次路由切换调用
+        lines.append(f"window.SF_PAGEVIEW_EVENT = function () {{ "
+                     f"{ga_ai_crawler_gtag_snippet('Human')} }};")
+    js = "\n".join(lines) + "\n"
     return Response(js, media_type="application/javascript",
                     headers={"Cache-Control": "no-store"})
 

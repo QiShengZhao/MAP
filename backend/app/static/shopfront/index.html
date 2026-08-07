@@ -293,6 +293,28 @@
 <div id="toastRoot"></div>
 <div id="modalRoot"></div>
 
+<script src="/client-config.js"></script>
+<script>
+/* GA4 真人流量埋点：gtag 初始化；未配置 GA_MEASUREMENT_ID 时零影响 */
+(function () {
+  const GA_ID = window.GA_MEASUREMENT_ID || '';
+  if (!GA_ID) return;
+  window.dataLayer = window.dataLayer || [];
+  window.gtag = function () { dataLayer.push(arguments); };
+  gtag('js', new Date());
+  gtag('config', GA_ID, {send_page_view: false});   // 手动控制 page_view，避免重复计数
+  const s = document.createElement('script');
+  s.async = true;
+  s.src = 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(GA_ID);
+  document.head.appendChild(s);
+  window.SFTrackPageView = function () {
+    if (typeof gtag !== 'function') return;
+    // 注入的 AICrawler 同构事件（client-config.js 由 ga_ai_crawler_gtag_snippet 生成）
+    if (typeof window.SF_PAGEVIEW_EVENT === 'function') window.SF_PAGEVIEW_EVENT();
+    gtag('event', 'page_view', {page_path: location.pathname + (location.hash || '')});
+  };
+})();
+</script>
 <script src="/js/i18n.js"></script>
 <script src="/js/components.js"></script>
 <script>
@@ -543,6 +565,7 @@ $('sfInquiry')?.addEventListener('submit', () => {
 <script src="/js/shop.js"></script>
 <script>
 function route() {
+  window.SFTrackPageView && window.SFTrackPageView();   // 真人流量 GA 埋点（每次路由切换上报）
   const orders = location.hash.startsWith('#/orders');
   document.documentElement.classList.toggle('sf-orders-mode', orders);
   $('navHome')?.classList.toggle('active', !orders && !location.hash.startsWith('#/'));
