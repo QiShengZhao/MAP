@@ -10,12 +10,13 @@ from app.config import settings
 from app.infra.object_storage import object_storage
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from app.infra.ai_crawler import AICrawlerMiddleware
 from app.api import (routes_auth, routes_workspace, routes_run, routes_stream,
                      routes_approval, routes_artifact, routes_usage,
                      routes_skill, routes_agent, routes_policy,
                      routes_sandbox, routes_admin, routes_billing,
                      routes_risk, routes_internal, routes_ws, routes_memory,
-                     routes_platform)
+                     routes_platform, routes_seo)
 # 电商微服务路由（应用层拆分：代码在 services/ 独立目录；
 # 单进程部署时经此聚合兼容，独立部署时由各微服务进程承载）
 from services.shop_catalog import api as micro_catalog
@@ -92,12 +93,14 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["Authorization", "Content-Type", "X-Tenant-Id", "Last-Event-ID", "X-Client"],
 )
+# AI 爬虫监控埋点：标记请求来源 + X-AI-Crawler-Detected 响应头 + 访问日志 + 可选 GA
+app.add_middleware(AICrawlerMiddleware)
 
 for r in (routes_auth, routes_workspace, routes_run, routes_stream,
           routes_approval, routes_artifact, routes_usage, routes_skill,
           routes_agent, routes_policy, routes_sandbox, routes_admin,
           routes_billing, routes_risk, routes_internal, routes_ws,
-          routes_memory, routes_platform):
+          routes_memory, routes_platform, routes_seo):
     app.include_router(r.router)
 # 电商微服务路由聚合（兼容单进程部署与现有测试）
 app.include_router(micro_catalog.router)

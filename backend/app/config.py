@@ -50,6 +50,12 @@ class Settings(BaseSettings):
     PUBLIC_API_BASE: str = ""
     # OAuth 社交登录（海外用户注册）：PUBLIC_BASE_URL 用于拼回调与前端跳转地址
     PUBLIC_BASE_URL: str = "http://localhost:8000"
+    # SEO 结构化数据：Organization.sameAs 社交链接（JSON 数组，留空则不输出 sameAs）
+    SEO_SOCIAL_LINKS: list[str] = []
+    # AI 爬虫监控埋点：GA4 Measurement Protocol 上报（服务端，爬虫不执行 JS）。
+    # 两者均配置才上报；留空则仅记录访问日志 + 响应头，不发 GA 事件。
+    GA_MEASUREMENT_ID: str = ""                  # 如 G-XXXXXXXXXX
+    GA_API_SECRET: str = ""                      # GA4 Data Stream API secret（MP 上报用）
     GITHUB_CLIENT_ID: str = ""
     GITHUB_CLIENT_SECRET: str = ""
     GOOGLE_CLIENT_ID: str = ""

@@ -486,6 +486,11 @@ const Shop = (() => {
         closeModal(); buyNow(p);
       }}, t('catalog.buy')));
     }
+    // SEO 体验：详情弹窗期间页面标题显示商品名（≤60 字符），关闭后恢复默认
+    const _prevTitle = document.title;
+    document.title = `${(p.name || '').slice(0, 48)} | MAP Shop`;
+    const _origClose = closeModal;
+    closeModal = () => { _origClose(); document.title = _prevTitle; closeModal = _origClose; };
     openModal(p.name, body, actions);
   }
 

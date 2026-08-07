@@ -95,7 +95,7 @@ html[data-app="shopfront"] img{max-width:100%;display:block}
 .sf-hero-media{background-size:cover;background-position:center;position:relative}
 .sf-hero-media::before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(25,20,45,.35),transparent 40%)}
 .sf-eyebrow{font-size:15px;font-weight:600;margin-bottom:12px;opacity:.92}
-.sf-hero h1{margin:0 0 16px;font-size:clamp(32px,4.2vw,52px);line-height:1.15;letter-spacing:-.02em;font-weight:800;max-width:12em}
+.sf-hero h1,.sf-hero h2{margin:0 0 16px;font-size:clamp(32px,4.2vw,52px);line-height:1.15;letter-spacing:-.02em;font-weight:800;max-width:12em}
 .sf-hero p{margin:0 0 28px;font-size:15px;line-height:1.7;color:rgba(255,255,255,.78);max-width:34em}
 .sf-hero-cta{display:flex;flex-wrap:wrap;gap:12px}
 .sf-hero-arrows{position:absolute;right:28px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:10px;z-index:3}

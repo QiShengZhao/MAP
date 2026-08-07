@@ -5,8 +5,11 @@
 <meta name="theme-color" content="#19142D">
 <meta name="description" content="MAP cross-border store: first-party physical goods, worldwide shipping, live tracking and secure payment.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='3' fill='%23E63A27'/%3E%3Ctext x='16' y='22' font-size='15' font-weight='700' fill='white' text-anchor='middle' font-family='sans-serif'%3EM%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="/css/console.css">
 <link rel="stylesheet" href="/css/shopfront.css">
+<!-- 非关键共用样式异步加载（不阻塞首屏渲染） -->
+<link rel="stylesheet" href="/css/console.css" media="print" onload="this.media='all'">
+<noscript><link rel="stylesheet" href="/css/console.css"></noscript>
+<!--SEO_JSON_LD-->
 </head><body>
 
 <!-- Topbar -->
@@ -73,7 +76,7 @@
       <div class="sf-hero-slide">
         <div class="sf-hero-copy">
           <div class="sf-eyebrow" id="sfHero2Eyebrow">From catalog to doorstep</div>
-          <h1 id="sfHero2Title">Shop worldwide with confidence</h1>
+          <h2 id="sfHero2Title">Shop worldwide with confidence</h2>
           <p id="sfHero2Sub">Transparent shipping quotes, prepaid taxes where available, and live tracking from dispatch to doorstep.</p>
           <div class="sf-hero-cta">
             <a class="sf-btn" href="#products" id="sfHero2Cta">Shop now</a>
