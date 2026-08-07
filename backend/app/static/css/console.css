@@ -49,7 +49,7 @@ main{flex:1;min-height:0;display:flex;flex-direction:column}
 .tool pre{padding:8px 10px;color:var(--dim);max-height:180px;overflow:auto;display:none}
 .tool.open pre{display:block}
 .tool.fail .hd{color:var(--err)}
-.cursor::after{content:"‚ñ?;animation:b 1s infinite}@keyframes b{50%{opacity:0}}
+.cursor::after{content:"‚ñç";animation:b 1s infinite}@keyframes b{50%{opacity:0}}
 
 .badge{font-size:11px;padding:1px 8px;border-radius:10px;border:1px solid var(--border);color:var(--dim)}
 .badge.queued{color:var(--bluegrey);border-color:var(--bluegrey)}

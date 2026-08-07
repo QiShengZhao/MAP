@@ -1,4 +1,4 @@
-/* MAP Shop �?Roof 主题完整复刻（配�?/ 版式 / 分区对齐参考站�?*/
+/* MAP Shop — Roof 主题完整复刻（配色 / 版式 / 分区对齐参考站） */
 html[data-app="shopfront"]{
   color-scheme:light;
   --primary:#E63A27;
@@ -73,7 +73,7 @@ html[data-app="shopfront"] img{max-width:100%;display:block}
 .sf-btn.ghost:hover{background:rgba(255,255,255,.1);border-color:#fff}
 .sf-btn.white{background:#fff;color:var(--primary)!important}
 .sf-btn.white:hover{background:#fff5f3}
-/* 头部客服入口：浅色描边按钮，与红色主 CTA 区分�?sf-btn 基类强制白字，需 !important 覆盖�?*/
+/* 头部客服入口：浅色描边按钮，与红色主 CTA 区分（.sf-btn 基类强制白字，需 !important 覆盖） */
 #sfSupportBtn{background:#fff;color:var(--ink)!important;border:1px solid var(--line);
   white-space:nowrap;padding:10px 16px}
 #sfSupportBtn:hover{background:#fff5f3;border-color:var(--primary);color:var(--primary)!important}
@@ -112,7 +112,7 @@ html[data-app="shopfront"] img{max-width:100%;display:block}
 .sf-hero-arrows .next{background:var(--primary);color:#fff}
 .sf-hero-arrows .prev{background:#fff;color:var(--primary)}
 
-/* ===== Coupon capture (overlaps hero, B2C email �?code) ===== */
+/* ===== Coupon capture (overlaps hero, B2C email → code) ===== */
 .sf-inquiry-wrap{position:relative;z-index:5;margin-top:-72px;margin-bottom:20px}
 .sf-inquiry{background:#fff;border-radius:4px;box-shadow:0 18px 50px rgba(25,20,45,.14);padding:28px 28px 24px;
   max-width:420px;margin-left:auto}
@@ -152,7 +152,7 @@ html[data-app="shopfront"] img{max-width:100%;display:block}
 .sf-about-copy > p{color:var(--body);line-height:1.7;margin:0 0 16px}
 .sf-check{list-style:none;padding:0;margin:0 0 22px;display:grid;gap:10px}
 .sf-check li{display:flex;gap:10px;align-items:flex-start;font-weight:600;font-size:14.5px}
-.sf-check li::before{content:"�?;color:var(--primary);font-weight:800}
+.sf-check li::before{content:"✓";color:var(--primary);font-weight:800}
 .sf-about-phone{display:flex;align-items:center;gap:14px;margin-top:8px}
 .sf-about-phone .ring{width:52px;height:52px;border-radius:50%;background:rgba(230,58,39,.1);color:var(--primary);
   display:grid;place-items:center;font-size:20px}
@@ -332,7 +332,7 @@ html[data-app="shopfront"]:not(.sf-orders-mode) .sf-main-orders-only{display:non
 }
 
 
-/* ========== AI 采购助手对话�?========== */
+/* ========== AI 采购助手对话框 ========== */
 .sf-ai-panel {
   position: fixed;
   left: 24px;
@@ -360,7 +360,7 @@ html[data-app="shopfront"]:not(.sf-orders-mode) .sf-main-orders-only{display:non
 .sf-ai-head-info { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .sf-ai-title { font-weight: 700; font-size: 16px; line-height: 1.2; color: #1a1a1f; }
 .sf-ai-sub   { font-size: 12px; color: #8a8a96; line-height: 1.2; margin-top: 2px; }
-/* 关闭按钮：普通状态就有红�?hint，区别于 �?最小化的中性按�?*/
+/* 关闭按钮：普通状态就有红色 hint，区别于 − 最小化的中性按钮 */
 .sf-ai-close {
   border-color: #ffb4be; background: #fff5f6; color: #c0392b;
 }
@@ -459,7 +459,7 @@ html[data-app="shopfront"]:not(.sf-orders-mode) .sf-main-orders-only{display:non
   .sf-ai-panel { left: 12px; right: 12px; bottom: 12px; width: auto; max-width: none; }
 }
 
-/* RTL 适配：面板位置镜�?*/
+/* RTL 适配：面板位置镜像 */
 [dir="rtl"] .sf-ai-panel { left: auto; right: 24px; }
 @media (max-width: 640px) {
   [dir="rtl"] .sf-ai-panel { right: 12px; left: 12px; }
@@ -491,7 +491,7 @@ html[data-app="shopfront"]:not(.sf-orders-mode) .sf-main-orders-only{display:non
 }
 .sf-ai-pprice { font-size: 12px; font-weight: 700; color: #7a3cff; }
 
-/* AI 助手头部按钮组（最小化 + 关闭�?*/
+/* AI 助手头部按钮组（最小化 + 关闭） */
 .sf-ai-head-actions {
   display: flex; gap: 6px; align-items: center;
 }

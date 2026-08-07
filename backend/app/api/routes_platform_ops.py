@@ -6,7 +6,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
 
 from app.api.deps import AuthContext, require_platform_admin
 from app.domain.models import (FxRate, OpsAutomationRun, Product,

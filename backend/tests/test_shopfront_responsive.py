@@ -10,10 +10,10 @@ def test_shopfront_css_has_responsive_breakpoints():
     css = CSS.read_text(encoding="utf-8")
     medias = re.findall(r"@media[^{]+\{", css)
     assert len(medias) >= 3, f"media_queries too few: {len(medias)}"
-    # 统一标尺：手机 / 平板 / 桌面收窄（与 #37 对齐）
+    # 统一标尺（#37）：平板 1024 / 手机 640 两级，CSS 与 HTML critical-mq 同源
     joined = " ".join(medias)
-    assert "560px" in joined or "480px" in joined
-    assert "900px" in joined
+    assert "640px" in joined
+    assert "1024px" in joined
     assert "overflow-x:hidden" in css.replace(" ", "")
 
 
