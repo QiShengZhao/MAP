@@ -1,0 +1,22 @@
+# 电商微服务通用镜像（shop-catalog / shop-order / shop-support）
+# 构建：docker build --build-arg SERVICE=shop_catalog -f Dockerfile.microservice .
+# 运行：uvicorn services.<SERVICE>.main:app
+FROM python:3.12-slim
+
+ARG SERVICE=shop_catalog
+ENV SERVICE=${SERVICE}
+
+WORKDIR /srv
+COPY backend/requirements.txt backend/requirements.txt
+RUN pip install --no-cache-dir -r backend/requirements.txt
+COPY backend backend
+COPY services services
+COPY . .
+
+# backend/app 与根目录 services 包都进入 sys.path
+ENV PYTHONPATH=/srv/backend:/srv
+ENV PYTHONUNBUFFERED=1
+
+WORKDIR /srv/backend
+EXPOSE 8000
+CMD ["sh", "-c", "uvicorn services.${SERVICE}.main:app --host 0.0.0.0 --port 8000"]

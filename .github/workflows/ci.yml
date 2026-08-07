@@ -29,14 +29,14 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: |
-            requirements.txt
-            requirements-dev.txt
+            backend/requirements.txt
+            backend/requirements-dev.txt
 
       - name: Install dependencies
-        run: pip install -r requirements.txt -r requirements-dev.txt
+        run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 
       - name: Run unit tests
-        run: python -m pytest tests/ -q --cov=app --cov-report=term-missing --cov-fail-under=40
+        run: cd backend && python -m pytest tests/ -q --cov=app --cov-report=term-missing --cov-fail-under=40
 
   postgres-security:
     name: PostgreSQL RLS
@@ -64,19 +64,19 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: backend/requirements.txt
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r backend/requirements.txt
       - name: Create non-privileged runtime role
         env:
           PGPASSWORD: agent_admin
         run: >-
           psql -h localhost -U agent_admin -d agent_platform
-          -v ON_ERROR_STOP=1 -f deploy/postgres-init.sql
+          -v ON_ERROR_STOP=1 -f backend/deploy/postgres-init.sql
       - name: Apply migrations
-        run: python scripts/init_db.py
+        run: cd backend && python scripts/init_db.py
       - name: Verify forced tenant isolation
-        run: python scripts/check_rls.py
+        run: cd backend && python scripts/check_rls.py
 
   image:
     name: Container image

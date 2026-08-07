@@ -39,24 +39,24 @@ jobs:
 
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: desktop/src-tauri -> target
+          workspaces: client/desktop/src-tauri -> target
 
       - uses: actions/setup-node@v4
         with:
           node-version: 20
 
       - name: Install Tauri CLI
-        run: cd desktop && npm install
+        run: cd client/desktop && npm install
 
       - name: Generate icons from source
-        run: cd desktop && npx tauri icon app-icon.png
+        run: cd client/desktop && npx tauri icon app-icon.png
 
       - name: Build & publish release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          projectPath: desktop
+          projectPath: client/desktop
           args: ${{ matrix.args }}
           tagName: ${{ github.ref_name }}
           releaseName: "MAP Desktop __VERSION__"

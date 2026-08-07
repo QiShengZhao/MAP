@@ -294,22 +294,25 @@ docker compose --profile tools run --rm db-migrate
 
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt -r requirements-dev.txt
+pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 cp .env.example .env
 
 # 改 DATABASE_URL / REDIS_URL / S3_ENDPOINT 为 localhost
 docker compose up -d postgres redis minio
+cd backend
 DATABASE_URL=postgresql+asyncpg://agent_admin:agent_admin@localhost:5432/agent_platform \
   python scripts/init_db.py
 
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload   # 终端 1
-python -m app.execution.worker                            # 终端 2
-python -m app.scheduling.scheduler                        # 终端 3
+# 后端代码在 backend/ 下运行，根目录 agent 包通过 PYTHONPATH 注入
+PYTHONPATH=.. uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload   # 终端 1
+PYTHONPATH=.. python -m app.execution.worker                            # 终端 2
+PYTHONPATH=.. python -m app.scheduling.scheduler                        # 终端 3
 ```
 
 ### 数据库迁移
 
 ```bash
+cd backend
 alembic current                    # 当前 head：0003
 alembic history                    # 0001 初始 schema → 0002 RLS → 0003 记忆表
 alembic revision --autogenerate -m "describe change"
@@ -317,7 +320,7 @@ alembic upgrade head
 ```
 
 > 迁移使用同步 `psycopg2`；应用运行时仍用 `asyncpg`，`DATABASE_URL` 在 `alembic/env.py` 中自动转换。
-> 生产环境需为运行时角色执行 `deploy/postgres-init.sql`（CI 与 compose 已包含）；可用 `python scripts/check_rls.py` 验证 RLS 不可绕过。
+> 生产环境需为运行时角色执行 `backend/deploy/postgres-init.sql`（CI 与 compose 已包含）；可用 `python scripts/check_rls.py` 验证 RLS 不可绕过。
 
 ---
 
@@ -327,108 +330,144 @@ alembic upgrade head
 <summary><b>点击展开完整目录树</b></summary>
 
 ```
-MAP/
-├── app/
-│   ├── main.py                    # FastAPI 入口 + 静态控制台
-│   ├── config.py                  # 全配置 + 生产环境强校验
+MAP/                                # Monorepo 根（部署编排与文档）
+├── backend/                        # 🖥 总后端（FastAPI API / Worker / Scheduler / 基础设施）
+│   ├── app/
+│   │   ├── main.py                    # FastAPI 入口 + 静态控制台
+│   │   ├── config.py                  # 全配置 + 生产环境强校验
+│   │   │
+│   │   ├── infra/                     # 基础设施层
+│   │   │   ├── db.py                  #   Postgres + tenant_session(RLS)
+│   │   │   ├── redis_client.py
+│   │   │   └── object_storage.py
+│   │   │
+│   │   ├── domain/models.py           # 业务域：全表 tenant_id
+│   │   │
+│   │   ├── api/                       # 接入层
+│   │   │   ├── deps.py                #   JWT → Tenant → Workspace
+│   │   │   ├── routes_auth.py         #   注册/登录/刷新/登出（限流+锁定）
+│   │   │   ├── routes_run.py          #   创建 Run + 并发配额 + 风控闸门
+│   │   │   ├── routes_stream.py       #   SSE 断点续传
+│   │   │   ├── routes_ws.py           #   WebSocket
+│   │   │   ├── routes_approval.py · routes_artifact.py · routes_usage.py
+│   │   │   ├── routes_skill.py · routes_agent.py · routes_policy.py
+│   │   │   ├── routes_memory.py       #   长期记忆 CRUD + 检索
+│   │   │   ├── routes_sandbox.py · routes_billing.py
+│   │   │   ├── routes_admin.py        #   Run 监控/审计回放/路由观测
+│   │   │   ├── routes_risk.py         #   规则 CRUD + dry-run + 暂停管理
+│   │   │   └── routes_internal.py     #   Sidecar 回调
+│   │   │
+│   │   ├── scheduling/                # 调度层
+│   │   │   ├── queue.py               #   Redis Stream / Kafka 双实现
+│   │   │   ├── lock.py                #   分布式锁（Lua 续期/安全释放）
+│   │   │   └── scheduler.py           #   僵尸恢复 + Paused Resume 扫描
+│   │   │
+│   │   ├── execution/                 # 执行层
+│   │   │   ├── worker.py              #   消费 + 锁 + 并发 + 接管
+│   │   │   ├── runner.py              #   Agent Loop（含 pause/resume）
+│   │   │   ├── run_statemachine.py    #   CAS 状态机
+│   │   │   └── pause.py               #   PauseController 安全点截停
+│   │   │
+│   │   ├── runtime/                   # 运行时支撑（模型路由/预算/沙箱/防护）
+│   │   │   ├── model_router.py · model_stats.py · model_provider.py
+│   │   │   ├── budget.py              #   三级预算 Lua 原子
+│   │   │   ├── guardrails.py · approval.py
+│   │   │   ├── sandbox_base.py        #   后端抽象接口
+│   │   │   ├── sandbox.py             #   K8s + gVisor
+│   │   │   ├── sandbox_docker.py      #   Docker（单机）
+│   │   │   ├── sandbox_local.py       #   Local（开发/CI）
+│   │   │   └── sandbox_factory.py · sandbox_reaper.py
+│   │   │
+│   │   ├── eventbus/                  # Kafka 事件总线
+│   │   │   ├── kafka_client.py        #   幂等 Producer + Topic 管理
+│   │   │   ├── schemas.py · avro_serde.py
+│   │   │   ├── bus.py                 #   统一发布（avro/json 灰度）
+│   │   │   ├── relay_consumer.py      #   Kafka→Redis（SSE/WS 桥）
+│   │   │   ├── audit_consumer.py      #   Kafka→PG 批量幂等
+│   │   │   ├── risk_consumer.py       #   指标桶 → 规则引擎
+│   │   │   └── dlq.py · dlq_replayer.py
+│   │   │
+│   │   ├── risk/                      # 风控规则引擎
+│   │   │   ├── expression.py          #   AST 白名单 DSL
+│   │   │   └── engine.py              #   热更新/cooldown/动作执行
+│   │   │
+│   │   ├── platform_services/         # 平台服务层
+│   │   │   ├── policy.py · usage.py · artifact_service.py
+│   │   │   ├── billing.py · billing_reporter.py · seats.py
+│   │   │   └── cost_timeseries.py · burn_monitor.py
+│   │   │
+│   │   ├── security/
+│   │   │   ├── jwt_keys.py            #   kid 轮换 + 吊销
+│   │   │   ├── hardening.py           #   安全 headers + 滑窗限流
+│   │   │   └── passwords.py
+│   │   │
+│   │   ├── observability/tracing.py
+│   │   │
+│   │   └── static/                    # 前端控制台（纯静态）
+│   │       ├── index.html
+│   │       ├── css/console.css
+│   │       └── js/  api · components · auth · chat · ops · risk · config · billing
 │   │
-│   ├── infra/                     # 基础设施层
-│   │   ├── db.py                  #   Postgres + tenant_session(RLS)
-│   │   ├── redis_client.py
-│   │   └── object_storage.py
-│   │
-│   ├── domain/models.py           # 业务域：全表 tenant_id
-│   │
-│   ├── api/                       # 接入层
-│   │   ├── deps.py                #   JWT → Tenant → Workspace
-│   │   ├── routes_auth.py         #   注册/登录/刷新/登出（限流+锁定）
-│   │   ├── routes_run.py          #   创建 Run + 并发配额 + 风控闸门
-│   │   ├── routes_stream.py       #   SSE 断点续传
-│   │   ├── routes_ws.py           #   WebSocket
-│   │   ├── routes_approval.py · routes_artifact.py · routes_usage.py
-│   │   ├── routes_skill.py · routes_agent.py · routes_policy.py
-│   │   ├── routes_memory.py       #   长期记忆 CRUD + 检索
-│   │   ├── routes_sandbox.py · routes_billing.py
-│   │   ├── routes_admin.py        #   Run 监控/审计回放/路由观测
-│   │   ├── routes_risk.py         #   规则 CRUD + dry-run + 暂停管理
-│   │   └── routes_internal.py     #   Sidecar 回调
-│   │
-│   ├── scheduling/                # 调度层
-│   │   ├── queue.py               #   Redis Stream / Kafka 双实现
-│   │   ├── lock.py                #   分布式锁（Lua 续期/安全释放）
-│   │   └── scheduler.py           #   僵尸恢复 + Paused Resume 扫描
-│   │
-│   ├── execution/                 # 执行层
-│   │   ├── worker.py              #   消费 + 锁 + 并发 + 接管
-│   │   ├── runner.py              #   Agent Loop（含 pause/resume）
-│   │   ├── run_statemachine.py    #   CAS 状态机
-│   │   └── pause.py               #   PauseController 安全点截停
-│   │
-│   ├── runtime/                   # Agent Runtime 层
-│   │   ├── model_router.py · model_stats.py · model_provider.py
-│   │   ├── budget.py              #   三级预算 Lua 原子
-│   │   ├── agents.py              #   Handoff / Agent-as-Tool
-│   │   ├── state.py               #   RunState 检查点
-│   │   ├── tools.py · guardrails.py · approval.py
-│   │   ├── sandbox_base.py        #   后端抽象接口
-│   │   ├── sandbox.py             #   K8s + gVisor
-│   │   ├── sandbox_docker.py      #   Docker（单机）
-│   │   ├── sandbox_local.py       #   Local（开发/CI）
-│   │   ├── sandbox_factory.py · sandbox_reaper.py
-│   │
-│   ├── eventbus/                  # Kafka 事件总线
-│   │   ├── kafka_client.py        #   幂等 Producer + Topic 管理
-│   │   ├── schemas.py · avro_serde.py
-│   │   ├── bus.py                 #   统一发布（avro/json 灰度）
-│   │   ├── relay_consumer.py      #   Kafka→Redis（SSE/WS 桥）
-│   │   ├── audit_consumer.py      #   Kafka→PG 批量幂等
-│   │   ├── risk_consumer.py       #   指标桶 → 规则引擎
-│   │   └── dlq.py · dlq_replayer.py
-│   │
-│   ├── risk/                      # 风控规则引擎
-│   │   ├── expression.py          #   AST 白名单 DSL
-│   │   └── engine.py              #   热更新/cooldown/动作执行
-│   │
-│   ├── memory/                    # Agent 记忆
-│   │   └── service.py             #   摘要 / 检索 / 写入 / 软删除
-│   │
-│   ├── skills/                    # Skill 目录与导入
-│   │   ├── catalog.py             #   精选目录
-│   │   └── importer.py            #   HTTPS SKILL.md 安全拉取
-│   │
-│   ├── platform_services/         # 平台服务层
-│   │   ├── policy.py · usage.py · artifact_service.py
-│   │   ├── billing.py · billing_reporter.py · seats.py
-│   │   ├── cost_timeseries.py · burn_monitor.py
-│   │
-│   ├── security/
-│   │   ├── jwt_keys.py            #   kid 轮换 + 吊销
-│   │   ├── hardening.py           #   安全 headers + 滑窗限流
-│   │   └── passwords.py
-│   │
-│   ├── observability/tracing.py
-│   │
-│   └── static/                    # 前端控制台（纯静态）
-│       ├── index.html
-│       ├── css/console.css
-│       └── js/  api · components · auth · chat · ops · risk · config · billing
+│   ├── alembic/                       # 数据库迁移
+│   │   ├── env.py
+│   │   └── versions/
+│   │       ├── 20250611_0001_initial_schema.py
+│   │       ├── 20260614_0002_force_tenant_rls.py
+│   │       └── 20260616_0003_agent_memory.py
+│   ├── sidecar/watcher.py             # Artifact 自动上传 + 回调
+│   ├── browser/Dockerfile             # Headless Chromium
+│   ├── sandbox/Dockerfile             # 沙箱主镜像
+│   ├── flink/ (Dockerfile · risk_job.py)
+│   ├── scripts/ (init_db.py · init_stripe.py · check_rls.py)
+│   ├── deploy/ (k8s.yaml · gvisor-runtimeclass.yaml · postgres-init.sql)
+│   ├── tests/                         # pytest + fakeredis + aiosqlite
+│   ├── requirements.txt · requirements-dev.txt
+│   └── alembic.ini · pytest.ini
 │
-├── alembic/                       # 数据库迁移
-│   ├── env.py
-│   └── versions/
-│       ├── 20250611_0001_initial_schema.py
-│       ├── 20260614_0002_force_tenant_rls.py
-│       └── 20260616_0003_agent_memory.py
-├── sidecar/watcher.py             # Artifact 自动上传 + 回调
-├── browser/Dockerfile             # Headless Chromium
-├── sandbox/Dockerfile             # 沙箱主镜像
-├── flink/ (Dockerfile · risk_job.py)
-├── scripts/ (init_db.py · init_stripe.py · check_rls.py)
-├── deploy/ (k8s.yaml · gvisor-runtimeclass.yaml · postgres-init.sql)
-├── tests/                         # pytest + fakeredis + aiosqlite
+├── agent/                         # 🤖 智能体微服务（独立自治，对外只提供 Agent 能力）
+│   ├── main.py                        # agent 微服务入口（/v1/agents · /v1/models · /v1/memories · /v1/skills）
+│   ├── __init__.py                    # 对外能力入口（AgentRegistry / ToolRegistry / MemoryService ...）
+│   ├── runtime/
+│   │   ├── agents.py                  #   Handoff / Agent-as-Tool（AgentRegistry）
+│   │   ├── state.py                   #   RunState 检查点（StateService）
+│   │   └── tools.py                   #   工具注册表（ToolRegistry / ToolContext）
+│   ├── memory/
+│   │   └── service.py                 #   会话摘要 + 长期记忆（MemoryService）
+│   └── skills/
+│       ├── catalog.py                 #   精选 Skill 目录
+│       └── importer.py                #   HTTPS SKILL.md 安全拉取
+│
+├── services/                      # 🛒 电商微服务（应用层拆分，共享数据库）
+│   ├── shop_common.py                 #   catalog / order 共享辅助（运费/税费/规格/商品加载）
+│   ├── Dockerfile.microservice        #   电商微服务通用镜像
+│   ├── shop_catalog/                  #   商品目录服务（分类/商品/规格/评价/图片）
+│   │   ├── main.py                    #     入口：uvicorn services.shop_catalog.main:app
+│   │   ├── api.py                     #     /v1/shop/products · categories · reviews · images
+│   │   └── requirements.txt
+│   ├── shop_order/                    #   订单服务（下单/支付/退款/退货/地址/优惠券）
+│   │   ├── main.py                    #     入口：uvicorn services.shop_order.main:app
+│   │   ├── api.py                     #     /v1/shop/orders · coupons · quote · returns · addresses
+│   │   └── requirements.txt
+│   └── shop_support/                  #   客服服务（工单台）
+│       ├── main.py                    #     入口：uvicorn services.shop_support.main:app
+│       ├── api.py                     #     /v1/support/tickets · guest/tickets
+│       ├── support_flow.py            #     工单状态机（纯函数）
+│       └── requirements.txt
+│
+├── client/                        # 💻 客户端
+│   └── desktop/                       # Tauri 桌面端（壳，加载服务端 /desktop/ 页面）
+│
+├── webfront/                      # 🌐 Web 前端（npm workspaces monorepo）
+│   ├── apps/
+│   │   ├── client/                    #   终端用户客户端（Vite + React）
+│   │   └── console/                   #   管理员控制台（Vite + React）
+│   └── packages/shared/               #   共享包（i18n / UI / 类型）
+│
 ├── docker-compose.yml
-├── requirements.txt · requirements-dev.txt
-└── .env.example · .env.production.example
+├── Dockerfile
+├── .github/workflows/ (ci.yml · desktop.yml)
+├── .env.example · .env.production.example
+└── README.md
 ```
 
 </details>
@@ -447,6 +486,30 @@ MAP/
 | `ROUTE_STRATEGY` | `cost` / `round_robin` / `manual` | `cost` | 模型路由策略 |
 | `SANDBOX_RUNTIME_FALLBACK` | `true` / `false` | `true` | 模型 failover |
 | `RELAY_MIRROR_JSON` | `true` / `false` | compose 内 `true` | 镜像 JSON 流给 Flink |
+| `NACOS_ENABLED` | `true` / `false` | **`false`** | Nacos 配置中心 + 注册中心开关 |
+
+### 🌀 Nacos（配置中心 + 注册中心）
+
+`NACOS_ENABLED=true` 时启用：
+
+1. **配置中心**：启动时从 `NACOS_DATA_ID`（默认 `map-config`，JSON 格式）拉取配置覆盖本地 `.env`——所有配置项统一在 Nacos 管理，`.env` 只保留 Nacos 连接信息与 `NACOS_ENABLED`。
+2. **注册中心**：五个服务（`api` / `agent` / `shop-catalog` / `shop-order` / `shop-support`）启动时自动注册到 Nacos 并维护心跳（5s），支持服务发现。
+
+```bash
+# 1. 启动基础设施（含 nacos）
+docker compose up -d postgres redis minio nacos
+
+# 2. 首次发布初始配置到 Nacos（后续在 Nacos 控制台 http://localhost:8848/nacos 修改）
+docker compose --profile tools run --rm nacos-init
+
+# 3. 启用 Nacos 后启动服务
+# .env 中设 NACOS_ENABLED=true
+docker compose up -d api agent shop-catalog shop-order shop-support
+```
+
+- Nacos 控制台：http://localhost:8848/nacos（默认账号 `nacos` / `nacos`）
+- `NACOS_ENABLED=false`（默认）时行为与拆分前完全一致，全部走本地 `.env`
+- Nacos 不可达时**静默降级**：服务仍按本地配置启动（注册失败不阻塞，心跳失败自动忽略）
 
 > 完整配置见 [`.env.example`](.env.example)；生产模板见 [`.env.production.example`](.env.production.example)。
 
@@ -566,8 +629,9 @@ kubectl apply -f deploy/k8s.yaml
 ## 🧪 测试
 
 ```bash
-pip install -r requirements.txt -r requirements-dev.txt
-pytest tests/ -q --no-cov              # 91 项，fakeredis + aiosqlite，无需外部依赖
+pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+cd backend
+pytest tests/ -q --no-cov              # fakeredis + aiosqlite，无需外部依赖
 pytest tests/ -q --cov=app --cov-fail-under=40   # 与 CI 一致
 docker compose --profile test run --rm tests
 pytest --cov=app --cov-report=html     # 覆盖率报告
@@ -683,7 +747,7 @@ docker compose logs -f risk-consumer flink-jobmanager
 
 欢迎 Issue / PR。提交前请确保：
 
-1. ✅ `pytest tests/ -q --cov=app --cov-fail-under=40` 全绿（或 `--no-cov` 快速本地跑）
+1. ✅ `cd backend && pytest tests/ -q --cov=app --cov-fail-under=40` 全绿（或 `--no-cov` 快速本地跑）
 2. ✅ 重大功能附带**灰度开关**
 3. ✅ 数据模型变更附 **Alembic 迁移**
 4. ✅ 安全相关变更附**测试用例**
