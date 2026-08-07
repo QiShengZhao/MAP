@@ -68,8 +68,10 @@ def upgrade() -> None:
         ("sla_due_at", sa.Column("sla_due_at", sa.DateTime(), nullable=True)),
         ("first_reply_at", sa.Column("first_reply_at", sa.DateTime(),
                                      nullable=True)),
+        # 布尔默认值必须用 sa.false()/sa.true()：字面量 0/1 在 SQLite 能跑，
+        # Postgres 会 DatatypeMismatch（本地测试全走 SQLite，CI 才暴露）
         ("sla_breached", sa.Column("sla_breached", sa.Boolean(),
-                                   nullable=False, server_default=sa.text("0"))),
+                                   nullable=False, server_default=sa.false())),
         ("assignee_id", sa.Column("assignee_id", sa.String(36), nullable=True)),
     ]
     for name, col in adds:
@@ -96,7 +98,7 @@ def upgrade() -> None:
                       server_default=""),
             sa.Column("body", sa.Text(), nullable=False),
             sa.Column("active", sa.Boolean(), nullable=False,
-                      server_default=sa.text("1")),
+                      server_default=sa.true()),
             sa.Column("created_at", sa.DateTime(), nullable=False),
         )
         op.create_index("ix_support_reply_templates_locale_cat",
@@ -110,13 +112,18 @@ def upgrade() -> None:
         import uuid
         from datetime import datetime
         now = datetime.utcnow()
+        # active 走绑定参数：字面量 1 对 Postgres 的 boolean 列是类型错误
+        insert = sa.text(
+            "INSERT INTO support_reply_templates "
+            "(id, locale, category, title, body, active, created_at) "
+            "VALUES (:id, :locale, :category, :title, :body, :active, "
+            ":created_at)"
+        ).bindparams(sa.bindparam("active", type_=sa.Boolean()))
         for locale, category, title, body in _SEED:
-            conn.execute(sa.text(
-                "INSERT INTO support_reply_templates "
-                "(id, locale, category, title, body, active, created_at) "
-                "VALUES (:id, :locale, :category, :title, :body, 1, :created_at)"
-            ), {"id": str(uuid.uuid4()), "locale": locale, "category": category,
-                "title": title, "body": body, "created_at": now})
+            conn.execute(insert, {
+                "id": str(uuid.uuid4()), "locale": locale,
+                "category": category, "title": title, "body": body,
+                "active": True, "created_at": now})
 
 
 def downgrade() -> None:
