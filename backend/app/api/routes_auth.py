@@ -208,6 +208,9 @@ async def register(body: RegisterIn):
         db.add(TenantMember(tenant_id=tenant.id, user_id=user.id, role="owner"))
         db.add(TenantPolicy(tenant_id=tenant.id,
                             approval_required_tools=["deploy_to_production"]))
+        # #42：注册即 seed 计费账户，避免 billing_accounts 长期为 0
+        from app.platform_services.billing import BillingService
+        await BillingService.get_account(db, tenant.id)
         await db.commit()
         log.info("tenant registered tenant=%s", tenant.id)
         return {"user_id": str(user.id), "tenant_id": str(tenant.id)}

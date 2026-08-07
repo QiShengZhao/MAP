@@ -481,6 +481,8 @@ async def main():
             await cancel_unpaid_shop_orders()
             await scan_support_sla_breaches()
             await run_shop_ops_automations()
+            from app.platform_services.pipeline_health import beat
+            await beat("scheduler")
             recovered = await recover_unqueued_runs()
             if recovered:
                 log.warning("re-dispatched %d queued runs", recovered)

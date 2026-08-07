@@ -28,8 +28,14 @@ async def run_relay() -> None:
     await consumer.start()
     r = await get_redis()
     log.info("relay consumer started")
+    last_beat = 0.0
     try:
         while True:
+            now = asyncio.get_event_loop().time()
+            if now - last_beat > 30:
+                from app.platform_services.pipeline_health import beat
+                await beat("event-relay", r)
+                last_beat = now
             batch = await consumer.getmany(timeout_ms=500)
             if not batch:
                 continue

@@ -69,9 +69,15 @@ async def run_risk_consumer() -> None:
     await consumer.start()
     log.info("risk consumer started")
     buckets = WindowBuckets()
+    last_beat = 0.0
 
     try:
         while True:
+            now_mono = time.monotonic()
+            if now_mono - last_beat > 30:
+                from app.platform_services.pipeline_health import beat
+                await beat("risk-consumer")
+                last_beat = now_mono
             batch = await consumer.getmany(timeout_ms=1000)
             ready: list[dict] = []
             for _tp, msgs in batch.items():

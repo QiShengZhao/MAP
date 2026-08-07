@@ -34,8 +34,14 @@ async def run_audit_writer() -> None:
     log.info("audit writer started")
     buffer: list[dict] = []
     last_flush = asyncio.get_event_loop().time()
+    last_beat = 0.0
     try:
         while True:
+            now_mono = asyncio.get_event_loop().time()
+            if now_mono - last_beat > 30:
+                from app.platform_services.pipeline_health import beat
+                await beat("audit-writer")
+                last_beat = now_mono
             batch = await consumer.getmany(timeout_ms=500, max_records=BATCH_SIZE)
             for _tp, msgs in batch.items():
                 for m in msgs:
