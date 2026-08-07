@@ -205,6 +205,21 @@ const I18n = (() => {
     'catalog.allCategories': 'All products',
     'catalog.priceFrom': 'from {amount}',
     'catalog.details': 'Details',
+    'cat.drinkware': 'Drinkware',
+    'cat.bags': 'Bags',
+    'cat.accessories': 'Accessories',
+    'cat.consumer-electronics': 'Consumer Electronics',
+    'cat.home-garden': 'Home & Garden',
+    'cat.apparel': 'Apparel & Accessories',
+    'cat.bags-cases': 'Bags & Cases',
+    'cat.beauty-care': 'Beauty & Personal Care',
+    'cat.sports-outdoors': 'Sports & Outdoors',
+    'cat.toys-hobbies': 'Toys & Hobbies',
+    'cat.auto-accessories': 'Vehicle Parts & Accessories',
+    'cat.jewelry-watches': 'Jewelry & Watches',
+    'cat.office-school': 'Office & School Supplies',
+    'cat.tools-hardware': 'Tools & Hardware',
+    'cat.pet-supplies': 'Pet Supplies',
 
     'variant.choose': 'Choose an option',
     'variant.required': 'Please choose an option first',
@@ -406,6 +421,7 @@ const I18n = (() => {
     'support.lastReply': 'Last reply {time}',
     'support.guestLookup': 'Find my ticket',
     'support.guestHint': 'Ordered without an account? Use your order number and lookup token.',
+    'support.guestNewHint': 'No ticket yet? Fill in the subject and message, then submit to create one.',
     'support.guestNoTicket': 'No ticket found for that order',
     'support.orderNo': 'Order number',
     'support.token': 'Lookup token',
@@ -433,6 +449,27 @@ const I18n = (() => {
     'detail.tracking': 'Tracking ({carrier} · {trackingNo})',
     'detail.noEvents': 'No tracking events yet — check back later',
     'detail.notShipped': 'Not shipped yet; tracking will appear here once dispatched',
+
+    /* AI 采购助手 */
+    'ai.title': 'AI Procurement Assistant',
+    'ai.subtitle': 'One-stop smart service · Always here to help',
+    'ai.greeting': 'Make procurement simple',
+    'ai.tagline': 'One-stop smart service · Always here to help',
+    'ai.qa.image': 'Image search',
+    'ai.qa.list': 'List pick',
+    'ai.qa.compare': 'Compare',
+    'ai.qa.trend': 'Price trend',
+    'ai.tryAsk': 'Try asking',
+    'ai.sg.screen': 'What is a Mac screen made of?',
+    'ai.sg.list': 'Recommended list for office admins',
+    'ai.sg.ai': 'Hardware list for AI compute setup',
+    'ai.placeholder': 'Type your question / procurement needs…',
+    'ai.prompt.image': 'I have a product image — please help me find similar items',
+    'ai.prompt.list': 'Help me draft a recommended procurement list',
+    'ai.prompt.compare': 'Compare the differences between two products',
+    'ai.prompt.trend': 'Show me the historical price trend',
+    'ai.errorGeneric': 'Service temporarily unavailable, please retry.',
+    'ai.errorNetwork': 'Network error, please check your connection.',
   };
 
   const dicts = {en: EN};
@@ -442,12 +479,16 @@ const I18n = (() => {
 
   const base = code => (code || '').split('-')[0];
 
-  /** 把 navigator 语言映射到已支持的语种（先精确匹配，再按主语言匹配）。 */
+  /** 把 navigator 语言映射到已支持的语种（先精确匹配，再按主语言匹配）。
+   * 仅跳过中文浏览器：商品描述全英文，中文 UI 与之冲突更难看；
+   * 日韩（ja/ko）有完整翻译，应该用本地语言；ja/ko/zh-TW 不在跳过列表。
+   * zh-CN 等语种仍在下拉里可选，用户可手动切回。*/
   function detect() {
     const saved = localStorage.getItem(STORE_KEY);
     if (saved && codes.has(saved)) return saved;
+    const skip = c => /^zh(-|_|$)/i.test(c);
     for (const raw of (navigator.languages || [navigator.language || 'en'])) {
-      if (!raw) continue;
+      if (!raw || skip(raw)) continue;
       const tag = raw.replace('_', '-');
       if (codes.has(tag)) return tag;
       const hit = LOCALES.find(l => base(l.code) === base(tag));

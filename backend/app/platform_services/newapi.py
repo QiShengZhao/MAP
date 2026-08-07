@@ -91,7 +91,8 @@ class NewApiClient:
                            unlimited: bool = True) -> dict:
         body = {"name": name, "unlimited_quota": unlimited,
                 "model_limits_enabled": bool(model_limits),
-                "model_limits": model_limits or None,
+                "model_limits": ",".join(model_limits)
+                    if model_limits else "",
                 "expired_time": -1}
         return await self._req("POST", "/api/token/", json=body)
 

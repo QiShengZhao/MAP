@@ -192,6 +192,24 @@ python wb_admin.py incidents                   # 风控事件
 python wb_admin.py model-policy <tenant_id>    # 租户模型配额
 ```
 
+## 静态文件修复 → 部署 → 复验（前端 UI 改动适用）
+
+线上容器代码打进镜像（无源码挂载），改完本地 `app/static/**` 后这样上线，无需重启：
+
+```bash
+cd app/static && tar czf /tmp/fix.tgz <改动文件相对路径...>
+sshpass -p "$WB_SSH_PASS" scp -o StrictHostKeyChecking=no /tmp/fix.tgz "$WB_SSH_HOST":/tmp/
+sshpass -p "$WB_SSH_PASS" ssh "$WB_SSH_HOST" \
+  "cd /opt/map/app/static && tar xzf /tmp/fix.tgz && \
+   docker cp /tmp/fix.tgz map-api-1:/tmp/ && \
+   docker exec map-api-1 sh -c 'cd /srv/app/static && tar xzf /tmp/fix.tgz'"
+```
+
+- 宿主 `/opt/map`（下次构建生效）+ 运行容器（立即生效）必须双同步。
+- 复验截图：`uv run --with playwright python <脚本>`（参考本目录 `audit_support_ui.py` / `verify_support_ui.py`）。
+- 登录接口慢（bcrypt >2.5s），等弹窗关闭至少 20s；管理端多租户账号登录后会弹「选择租户」需点击。
+- i18n 新键要同步进 `js/i18n.js` 内嵌 EN + `js/locales/*.js` 全部语种（tests/test_shop_i18n.py 棘轮会挡漏键/照抄英文）。
+
 ## 操作红线（必须遵守）
 
 1. **退款前先核对**：`refund-approve` / `refund` 前先查订单金额与申请理由；金额超过 100 美元（10000 分）的申请，先汇总给用户确认再执行。

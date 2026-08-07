@@ -12,14 +12,15 @@ I18N = Path("app/static/js/i18n.js")
 LOCALES_DIR = Path("app/static/js/locales")
 
 KEY_RE = re.compile(r"^\s*'([\w.]+)':\s*'(.*)',?\s*$")
+KEY_RE_DQ = re.compile(r"^\s*'([\w.]+)':\s*\"(.*)\",?\s*$")   # 含撇号译文用双引号
 PLACEHOLDER_RE = re.compile(r"\{(\w+)\}")
 
 
 def _parse_dict(text: str) -> dict:
-    """从 JS 字典字面量里抽 key -> value（词条均为单引号单行）。"""
+    """从 JS 字典字面量里抽 key -> value（词条为单行，值可单引号或双引号）。"""
     out = {}
     for line in text.splitlines():
-        m = KEY_RE.match(line)
+        m = KEY_RE.match(line) or KEY_RE_DQ.match(line)
         if m:
             out[m.group(1)] = m.group(2)
     return out

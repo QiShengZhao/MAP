@@ -1,7 +1,8 @@
-"""shop-order 微服务 —— 订单 / 支付 / 退款 / 退货 / 地址 / 优惠券。
+"""跨境商城买家侧 API：商品浏览、运费试算、下单、订单与轨迹查询。
 
-独立 FastAPI 应用，对外提供 /v1/shop/* 下的交易链路能力。
-"""
+平台自营单商家模式：商品与运费分区挂在平台租户（slug=platform）下，
+订单归属买家租户；买家只能看到自己的订单。
+支持单商品直购与购物车多商品合并下单（多行仅限 Stripe 渠道实体商品）。"""
 import hashlib
 import logging
 import random
@@ -9,43 +10,317 @@ import secrets
 import time
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import (APIRouter, Depends, HTTPException, Query, Request,
+                     Response)
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 
 from app.api.deps import AuthContext, get_auth, get_auth_optional
 from app.config import settings
-from app.domain.models import (
-    BuyerAddress, Order, OrderItem, Product, RefundRequest, ShippingZone,
-    Shipment, ProductVariant, ReturnRequest, ShopCoupon, TaxRule, Tenant,
-    TrackingEvent, User, PLATFORM_TENANT_SLUG,
-)
+from app.domain.models import (BuyerAddress, Order, OrderItem, Product,
+                               RefundRequest, ShippingZone, Shipment,
+                               ProductReview, ProductVariant,
+                               ReturnRequest, ShopCategory, ShopCoupon,
+                               ShopImage,
+                               TaxRule, Tenant, TrackingEvent, User,
+                               PLATFORM_TENANT_SLUG)
 from app.infra.db import get_db
-from services.shop_common import (
-    _coupon_discount, _hash_token, _load_products, _load_variants,
-    _match_zone, _money_str, _order_collected_tax, _orders_page_url,
-    _quote_fee, _resolve_tax_rule, _resolve_variant,
-    _resolve_zone_for_products, _stripe_items_with_discount, _total_weight,
-    _validate_coupon, _variant_label, _variant_price, _variant_weight,
-    platform_tenant_id, ensure_platform_tenant,
-)
+from app.infra.object_storage import object_storage
+from app.platform_services.newapi import NewApiClient
+from app.security.hardening import rate_limit
 
-log = logging.getLogger("api.shop.order")
-router = APIRouter(prefix="/v1/shop", tags=["shop-order"])
+log = logging.getLogger("api.shop")
+router = APIRouter(prefix="/v1/shop", tags=["shop"])
+
+ADDRESS_FIELDS = ("name", "phone", "country", "state", "city", "line1", "zip")
 
 
+async def platform_tenant_id(db) -> str:
+    t = await db.scalar(select(Tenant).where(Tenant.slug == PLATFORM_TENANT_SLUG))
+    return t.id if t else await ensure_platform_tenant(db)
 
 
+async def ensure_platform_tenant(db) -> str:
+    """平台自营租户惰性创建（首次管理端操作或种子缺失时兜底）。"""
+    db.add(Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
+                  plan="enterprise"))
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+    t = await db.scalar(select(Tenant).where(
+        Tenant.slug == PLATFORM_TENANT_SLUG))
+    if not t:
+        raise HTTPException(503, "platform tenant not ready")
+    return t.id
 
+
+def _quote_fee(zone: ShippingZone, qty: int, weight_g: int = 0) -> int:
+    """运费公式：首件 base + (件数-1) × 加件费 + 超出免重部分的计重费。
+
+    计重段仅在分区配置了 per_kg_fee_cents 时启用；不足 1kg 按比例进位到分，
+    使一个杯子与一台显示器不再收同样的跨境运费。
+    """
+    fee = zone.base_fee_cents + max(qty - 1, 0) * zone.addl_item_fee_cents
+    rate = getattr(zone, "per_kg_fee_cents", 0) or 0
+    if rate > 0:
+        billable = max(0, (weight_g or 0) - (getattr(zone, "free_weight_g", 0) or 0))
+        if billable > 0:
+            fee += -(-billable * rate // 1000)  # 向上取整到分
+    return fee
+
+
+def _total_weight(lines) -> int:
+    """订单行总重量（克）。
+
+    兼容两种行结构：[(Product, qty)] 与带规格的 [(Product, Variant|None, qty)]；
+    有规格且规格自带重量时按规格算（同款不同尺码重量可能差很多）。
+    """
+    total = 0
+    for line in lines:
+        if len(line) == 3:
+            product, variant, n = line
+            total += _variant_weight(product, variant) * n
+        else:
+            product, n = line
+            total += (getattr(product, "weight_g", 0) or 0) * n
+    return total
+
+
+def _orders_page_url() -> str:
+    """支付成功回跳地址：配置了独立站门面则回子域，否则回客户端订单页。"""
+    base = settings.SHOP_PUBLIC_URL.strip().rstrip("/")
+    if base:
+        return f"{base}/#/orders"
+    return f"{settings.BILLING_PUBLIC_URL}/desktop/#/orders"
+
+
+def _match_zone(zones: list, product: Product, cc: str) -> ShippingZone | None:
+    """按商品所属分区匹配国家；商品未绑定分区时在全部分区里找。"""
+    for z in zones:
+        if product.zone_id and z.id != product.zone_id:
+            continue
+        if z.tenant_id != product.tenant_id:
+            continue
+        if cc in [c.upper() for c in (z.countries or [])]:
+            return z
+    return None
+
+
+async def _resolve_zone_for_products(db, products: list, country: str
+                                     ) -> ShippingZone | None:
+    """多商品合并下单的分区判定：
+
+    每个商品都必须能配送到目标国家；绑定分区的商品必须同属一个分区，
+    未绑定分区的商品跟随绑定分区；全部未绑定时取首个商品的匹配分区。"""
+    if not products:
+        return None
+    cc = (country or "").strip().upper()
+    zones = (await db.scalars(select(ShippingZone).where(
+        ShippingZone.tenant_id.in_({p.tenant_id for p in products})))).all()
+    zone: ShippingZone | None = None
+    bound_id: str | None = None
+    for p in products:
+        z = _match_zone(zones, p, cc)
+        if not z:
+            return None
+        if p.zone_id:
+            if bound_id and bound_id != p.zone_id:
+                return None  # 绑定分区冲突
+            bound_id = p.zone_id
+            zone = z
+        elif zone is None:
+            zone = z
+    return zone
+
+
+async def _resolve_tax_rule(db, tenant_id: str, country: str):
+    """按目的国取税规；没有专属规则时回落到兜底规则（country=""）。"""
+    cc = (country or "").strip().upper()
+    rows = (await db.scalars(select(TaxRule).where(
+        TaxRule.tenant_id == tenant_id, TaxRule.active.is_(True),
+        TaxRule.country.in_([cc, ""])))).all()
+    exact = next((r for r in rows if (r.country or "").upper() == cc), None)
+    return exact or next((r for r in rows if not r.country), None)
+
+
+def _order_collected_tax(order) -> int:
+    """订单实际代收的税费（超出"商品+运费−折扣"的部分）。
+
+    直接用 tax_cents + duty_cents 会出错：含税报价下税额已在商品价里、
+    DDU 下税费根本不代收，两种情况都不该再向买家收一次。
+    从订单总额反推可同时覆盖这三种模式。
+    """
+    base = (order.subtotal_cents + order.shipping_fee_cents
+            - order.discount_cents)
+    return max(0, order.total_cents - base)
+
+
+def _hash_token(token: str) -> str:
+    """访客查询令牌只存哈希：库被读走也无法反推出可用令牌。"""
+    return hashlib.sha256(token.encode()).hexdigest() if token else ""
+
+
+async def _load_products(db, ids: list[str]) -> dict[str, Product]:
+    """按 ID 批量加载商品，返回 {id: Product}。"""
+    if not ids:
+        return {}
+    rows = (await db.scalars(select(Product).where(
+        Product.id.in_(ids)))).all()
+    return {p.id: p for p in rows}
+
+
+# ---------- 商品规格（SKU） ----------
+def _variant_label(variant) -> str:
+    """把规格组合渲染成可读文案，如 "Size: M / Color: Black"。"""
+    opts = getattr(variant, "options", None) or {}
+    if not isinstance(opts, dict):
+        return ""
+    return " / ".join(f"{k}: {v}" for k, v in opts.items() if v not in (None, ""))
+
+
+def _variant_price(product, variant) -> int:
+    """规格价，0 表示继承主档。"""
+    if variant is not None and (getattr(variant, "price_cents", 0) or 0) > 0:
+        return variant.price_cents
+    return product.price_cents
+
+
+def _variant_weight(product, variant) -> int:
+    if variant is not None and (getattr(variant, "weight_g", 0) or 0) > 0:
+        return variant.weight_g
+    return getattr(product, "weight_g", 0) or 0
+
+
+def _resolve_image_url(raw: str | None) -> str:
+    """图片地址归一化：minio 对象键 → 同源代理 URL；外部 URL 原样透传。
+
+    商品图统一以 products/ 前缀键存储在 minio（方案 A），对浏览器输出同源
+    /v1/shop/media/... 代理地址，天然满足 CSP img-src 'self'，无需放行外域。
+    """
+    raw = (raw or "").strip()
+    if not raw or raw.startswith(("http://", "https://", "data:", "//")):
+        return raw
+    return f"/v1/shop/media/{raw}"
+
+
+def _resolve_lang(request: Request, lang: str | None = None) -> str:
+    """确定请求语言：优先 ?lang=，其次 Accept-Language 首个标签。"""
+    if lang and lang.strip():
+        return lang.strip()
+    header = request.headers.get("accept-language", "")
+    return header.split(",")[0].split(";")[0].strip()
+
+
+def _localized(d: dict | None, lang: str, fallback: str) -> str:
+    """JSONB 多语言查找：精确 locale → 主语言 → en → 原值。"""
+    if not lang or not isinstance(d, dict) or not d:
+        return fallback
+    for cand in (lang, lang.split("-")[0], "en"):
+        v = d.get(cand)
+        if v:
+            return v
+    return fallback
+
+
+def _variant_public(product, v) -> dict:
+    return {"id": v.id, "sku": v.sku, "options": v.options or {},
+            "label": _variant_label(v),
+            "price_cents": _variant_price(product, v),
+            "stock": v.stock, "in_stock": v.stock > 0,
+            "weight_g": _variant_weight(product, v),
+            "image_url": _resolve_image_url(v.image_url or product.image_url)}
+
+
+async def _load_variants(db, product_ids: list[str]) -> dict[str, list]:
+    """批量加载在售规格，按 {product_id: [variant...]} 归组并排序。"""
+    if not product_ids:
+        return {}
+    rows = (await db.scalars(select(ProductVariant).where(
+        ProductVariant.product_id.in_(product_ids),
+        ProductVariant.active.is_(True))
+        .order_by(ProductVariant.sort_order, ProductVariant.sku))).all()
+    out: dict[str, list] = {}
+    for v in rows:
+        out.setdefault(v.product_id, []).append(v)
+    return out
+
+
+async def _resolve_variant(db, product, variant_id: str | None):
+    """校验并返回订单行使用的规格。
+
+    有规格的商品必须指定 variant_id（否则无法确定扣哪个 SKU 的库存），
+    无规格商品不允许传 variant_id（避免脏数据混入订单）。
+    """
+    has_variants = bool((await _load_variants(db, [product.id])).get(product.id))
+    vid = (variant_id or "").strip()
+    if not has_variants:
+        if vid:
+            raise HTTPException(400, f"product has no variants: {product.name}")
+        return None
+    if not vid:
+        raise HTTPException(400, f"variant required for: {product.name}")
+    v = await db.get(ProductVariant, vid)
+    if not v or v.product_id != product.id or not v.active:
+        raise HTTPException(404, f"variant not found: {vid}")
+    return v
+
+
+# ---------- 优惠券 ----------
+def _stripe_items_with_discount(rows: list, discount_cents: int) -> list:
+    """构造 Stripe 行项目；折扣按比例分摊到单价（Stripe 不允许负数行）。
+
+    rows: [(name, unit_price_cents, qty)]；多件展开为独立行避免除不尽。
+    """
+    if discount_cents <= 0:
+        return [{"name": nm, "unit_amount": up, "quantity": q}
+                for nm, up, q in rows]
+    subtotal = sum(up * q for _, up, q in rows)
+    items, remaining = [], discount_cents
+    for i, (nm, up, q) in enumerate(rows):
+        line_total = up * q
+        cut = remaining if i == len(rows) - 1 \
+            else line_total * discount_cents // subtotal
+        cut = max(0, min(cut, line_total, remaining))
+        remaining -= cut
+        base, extra = divmod(cut, q)
+        for j in range(q):
+            items.append({"name": nm,
+                          "unit_amount": up - base - (1 if j < extra else 0),
+                          "quantity": 1})
+    return items
+
+
+def _coupon_discount(coupon: ShopCoupon, subtotal_cents: int) -> int:
+    if coupon.kind == "percent":
+        return subtotal_cents * coupon.value // 100
+    return coupon.value  # 超出小计由调用方拒绝下单
+
+
+async def _validate_coupon(db, code: str, subtotal_cents: int):
+    """返回 (coupon, discount_cents, message)；message 非空即不可用。"""
+    code = (code or "").strip().upper()
+    if not code:
+        return None, 0, ""
+    c = await db.scalar(select(ShopCoupon).where(ShopCoupon.code == code))
+    if not c or not c.active:
+        return None, 0, "优惠券不存在或已停用"
+    if c.expires_at and c.expires_at < datetime.utcnow():
+        return None, 0, "优惠券已过期"
+    if c.max_uses and c.used_count >= c.max_uses:
+        return None, 0, "优惠券已被领完"
+    if subtotal_cents < c.min_subtotal_cents:
+        return None, 0, (f"需满 {_money_str(c.min_subtotal_cents)} 才可使用")
+    return c, _coupon_discount(c, subtotal_cents), ""
+
+
+def _money_str(cents: int) -> str:
+    return f"{cents / 100:.2f}"
 
 
 class CouponValidateIn(BaseModel):
     code: str = Field(..., max_length=64)
     subtotal_cents: int = Field(..., ge=0)
-
-
-
-
 
 
 @router.post("/coupons/validate")
@@ -63,13 +338,54 @@ async def validate_coupon(req: CouponValidateIn,
 
 
 # ---------- 浏览（免登录） ----------
+async def _category_subtree_ids(db, tenant_id: str, ident: str) -> list[str]:
+    """按 id 或 slug 定位分类，返回它与其子分类的 id 集合。"""
+    key = (ident or "").strip()
+    if not key:
+        return []
+    rows = (await db.scalars(select(ShopCategory).where(
+        ShopCategory.tenant_id == tenant_id,
+        ShopCategory.active.is_(True)))).all()
+    root = next((c for c in rows if c.id == key or c.slug == key), None)
+    if not root:
+        return []
+    return [root.id] + [c.id for c in rows if c.parent_id == root.id]
 
 
+async def _rating_summary(db, product_ids: list[str]) -> dict:
+    """已发布评价的评分聚合：{product_id: {"average", "count"}}。"""
+    if not product_ids:
+        return {}
+    rows = (await db.execute(
+        select(ProductReview.product_id, func.avg(ProductReview.rating),
+               func.count()).where(
+            ProductReview.product_id.in_(product_ids),
+            ProductReview.status == "published")
+        .group_by(ProductReview.product_id))).all()
+    return {pid: {"average": round(float(avg or 0), 2), "count": int(cnt)}
+            for pid, avg, cnt in rows}
 
 
-# ---------- 浏览（免登录） ----------
-
-
+def _product_public(p: Product, variants: list, rating: dict | None = None,
+                   lang: str = "") -> dict:
+    """商品公开视图；有规格时价格取最低价、库存取各 SKU 之和。"""
+    prices = [_variant_price(p, v) for v in variants] or [p.price_cents]
+    stock = sum(v.stock for v in variants) if variants else p.stock
+    return {
+        "id": p.id,
+        "name": _localized(getattr(p, "names", None), lang, p.name),
+        "description": _localized(getattr(p, "descriptions", None), lang,
+                                  p.description or ""),
+        "image_url": _resolve_image_url(p.image_url),
+        "price_cents": min(prices),
+        "price_from": bool(variants) and len(set(prices)) > 1,
+        "currency": p.currency, "stock": stock, "in_stock": stock > 0,
+        "weight_g": p.weight_g,
+        "category_id": getattr(p, "category_id", "") or "",
+        "option_names": getattr(p, "option_names", None) or [],
+        "variants": [_variant_public(p, v) for v in variants],
+        "rating": rating or {"average": 0, "count": 0},
+    }
 
 
 @router.get("/quote")
@@ -133,10 +449,6 @@ async def shipping_quote(country: str = Query(...),
             "tax": tax.as_dict()}
 
 
-
-
-
-
 @router.get("/zones")
 async def list_shipping_zones(db=Depends(get_db)):
     """免登录：返回可配送国家清单（前端结算国家下拉用）。"""
@@ -147,21 +459,6 @@ async def list_shipping_zones(db=Depends(get_db)):
                        "base_fee_cents": z.base_fee_cents,
                        "addl_item_fee_cents": z.addl_item_fee_cents}
                       for z in rows]}
-
-
-# ---------- 下单（支持已登录与访客） ----------
-
-
-
-
-# ---------- 下单（支持已登录与访客） ----------
-
-
-
-
-# ---------- 下单（支持已登录与访客） ----------
-
-
 
 
 # ---------- 下单（支持已登录与访客） ----------
@@ -176,18 +473,10 @@ class AddressIn(BaseModel):
     zip: str = Field("", max_length=16)
 
 
-
-
-
-
 class OrderLineIn(BaseModel):
     product_id: str
     variant_id: str | None = None
     qty: int = Field(1, ge=1, le=99)
-
-
-
-
 
 
 class CreateOrderIn(BaseModel):
@@ -202,17 +491,9 @@ class CreateOrderIn(BaseModel):
     guest_email: str | None = Field(None, max_length=255)
 
 
-
-
-
-
 def _is_test_order(guest_email: str) -> bool:
     email = guest_email.strip().lower()
     return email.startswith("verify+") or email.endswith(".test")
-
-
-
-
 
 
 @router.post("/orders")
@@ -419,29 +700,10 @@ async def create_order(req: CreateOrderIn,
 
 
 # ---------- 我的订单 ----------
-
-
-
-
-# ---------- 我的订单 ----------
-
-
-
-
-# ---------- 我的订单 ----------
-
-
-
-
-# ---------- 我的订单 ----------
 def _stock_target(item) -> tuple[object, str]:
     """订单行对应的库存归属：有规格算 SKU，无规格算商品主档。"""
     vid = getattr(item, "variant_id", "") or ""
     return (ProductVariant, vid) if vid else (Product, item.product_id)
-
-
-
-
 
 
 async def _restock_order(db, order) -> None:
@@ -452,10 +714,6 @@ async def _restock_order(db, order) -> None:
         model, rid = _stock_target(it)
         await db.execute(update(model).where(model.id == rid)
                          .values(stock=model.stock + it.qty))
-
-
-
-
 
 
 async def _rededuct_stock(db, order) -> bool:
@@ -477,19 +735,11 @@ async def _rededuct_stock(db, order) -> bool:
     return True
 
 
-
-
-
-
 async def _notify_paid(db, order) -> None:
     from app.platform_services.shop_mail import notify_paid
     items = (await db.scalars(select(OrderItem).where(
         OrderItem.order_id == order.id))).all()
     await notify_paid(db, order, items)
-
-
-
-
 
 
 @router.post("/orders/{order_id}/pay")
@@ -556,10 +806,6 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
             "checkout_url": new_session.get("url"), "paid": False}
 
 
-
-
-
-
 @router.post("/orders/{order_id}/cancel")
 async def cancel_order(order_id: str, auth: AuthContext = Depends(get_auth),
                        db=Depends(get_db)):
@@ -576,20 +822,12 @@ async def cancel_order(order_id: str, auth: AuthContext = Depends(get_auth),
     return {"ok": True, "status": "cancelled"}
 
 
-
-
-
-
 def _order_item_public(i) -> dict:
     """订单行公开视图；规格取下单时的快照，不回查当前 SKU。"""
     return {"product_name": i.product_name,
             "unit_price_cents": i.unit_price_cents, "qty": i.qty,
             "variant_sku": getattr(i, "variant_sku", "") or "",
             "variant_label": getattr(i, "variant_label", "") or ""}
-
-
-
-
 
 
 def _order_public(o: Order) -> dict:
@@ -606,10 +844,6 @@ def _order_public(o: Order) -> dict:
             "tax_collected_cents": _order_collected_tax(o),
             "paid_at": o.paid_at.isoformat() if o.paid_at else None,
             "created_at": o.created_at.isoformat()}
-
-
-
-
 
 
 @router.get("/orders")
@@ -643,10 +877,6 @@ async def my_orders(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
     return {"orders": out}
 
 
-
-
-
-
 @router.get("/orders/{order_id}")
 async def order_detail(order_id: str,
                        auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
@@ -654,10 +884,6 @@ async def order_detail(order_id: str,
     if not order or not order.user_id or order.user_id != auth.user_id:
         raise HTTPException(404, "order not found")
     return await _order_detail_payload(db, order)
-
-
-
-
 
 
 async def _order_detail_payload(db, order) -> dict:
@@ -694,21 +920,6 @@ async def _order_detail_payload(db, order) -> dict:
 
 
 # ---------- 售后与收货 ----------
-
-
-
-
-# ---------- 售后与收货 ----------
-
-
-
-
-# ---------- 售后与收货 ----------
-
-
-
-
-# ---------- 售后与收货 ----------
 class RefundRequestIn(BaseModel):
     reason: str = Field("", max_length=500)
     # 部分退款金额（分）；省略或 null 表示全额退款
@@ -717,10 +928,6 @@ class RefundRequestIn(BaseModel):
 
 # 已付款、已发货、已妥投均可申请售后（跨境商品多在收货后才发现问题）
 REFUNDABLE_STATUSES = ("paid", "shipped", "delivered")
-
-
-
-
 
 
 @router.post("/orders/{order_id}/refund-request")
@@ -754,10 +961,6 @@ async def request_refund(order_id: str, req: RefundRequestIn,
             "partial": bool(amount and amount < order.total_cents)}
 
 
-
-
-
-
 @router.post("/orders/{order_id}/refund-request/cancel")
 async def cancel_refund_request(order_id: str,
                                 auth: AuthContext = Depends(get_auth),
@@ -774,10 +977,6 @@ async def cancel_refund_request(order_id: str,
     rr.status = "withdrawn"
     await db.commit()
     return {"ok": True, "status": "withdrawn"}
-
-
-
-
 
 
 @router.post("/orders/{order_id}/confirm-receipt")
@@ -802,28 +1001,9 @@ async def confirm_receipt(order_id: str,
 
 
 # ---------- 访客订单查询与认领 ----------
-
-
-
-
-# ---------- 访客订单查询与认领 ----------
-
-
-
-
-# ---------- 访客订单查询与认领 ----------
-
-
-
-
-# ---------- 访客订单查询与认领 ----------
 class GuestLookupIn(BaseModel):
     order_no: str = Field(..., max_length=32)
     token: str = Field(..., max_length=128)
-
-
-
-
 
 
 async def _guest_order(db, order_no: str, token: str) -> Order:
@@ -842,19 +1022,11 @@ async def _guest_order(db, order_no: str, token: str) -> Order:
     return order
 
 
-
-
-
-
 @router.post("/guest/orders/lookup")
 async def guest_order_lookup(req: GuestLookupIn, db=Depends(get_db)):
     """访客凭订单号 + 令牌查订单详情与物流（免登录）。"""
     order = await _guest_order(db, req.order_no, req.token)
     return await _order_detail_payload(db, order)
-
-
-
-
 
 
 @router.post("/guest/orders/cancel")
@@ -867,10 +1039,6 @@ async def guest_cancel_order(req: GuestLookupIn, db=Depends(get_db)):
     await _restock_order(db, order)
     await db.commit()
     return {"ok": True, "status": "cancelled"}
-
-
-
-
 
 
 @router.post("/orders/claim")
@@ -891,38 +1059,30 @@ async def claim_guest_order(req: GuestLookupIn,
 
 
 # ---------- 商品评价 ----------
+class ReviewIn(BaseModel):
+    order_item_id: str
+    rating: int = Field(..., ge=1, le=5)
+    title: str = Field("", max_length=128)
+    body: str = Field("", max_length=2000)
+    display_name: str = Field("", max_length=64)
 
 
+def _review_public(r: ProductReview) -> dict:
+    return {"id": r.id, "rating": r.rating, "title": r.title, "body": r.body,
+            "display_name": r.display_name or "Anonymous",
+            "variant_sku": r.variant_sku, "reply": r.reply,
+            "created_at": r.created_at.isoformat()}
 
 
-# ---------- 退货（RMA） ----------
-
-
-
-
-# ---------- 商品评价 ----------
-
-
-
-
-# ---------- 退货（RMA） ----------
 class ReturnItemIn(BaseModel):
     order_item_id: str
     qty: int = Field(..., ge=1, le=99)
-
-
-
-
 
 
 class ReturnRequestIn(BaseModel):
     reason: str = Field("", max_length=500)
     # 留空表示整单退货
     items: list[ReturnItemIn] | None = None
-
-
-
-
 
 
 class ReturnShipIn(BaseModel):
@@ -932,10 +1092,6 @@ class ReturnShipIn(BaseModel):
 
 # 已发货 / 已妥投的订单才谈得上退货（未发货直接走退款即可）
 RETURNABLE_STATUSES = ("shipped", "delivered")
-
-
-
-
 
 
 def _return_public(r: ReturnRequest) -> dict:
@@ -953,19 +1109,11 @@ def _return_public(r: ReturnRequest) -> dict:
                             if r.refunded_at else None)}
 
 
-
-
-
-
 async def _owned_order(db, order_id: str, auth: AuthContext) -> Order:
     order = await db.get(Order, order_id)
     if not order or not order.user_id or order.user_id != auth.user_id:
         raise HTTPException(404, "order not found")
     return order
-
-
-
-
 
 
 @router.post("/orders/{order_id}/returns")
@@ -1004,10 +1152,6 @@ async def create_return(order_id: str, req: ReturnRequestIn,
     return _return_public(rma)
 
 
-
-
-
-
 @router.get("/returns")
 async def my_returns(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
     rows = (await db.scalars(select(ReturnRequest).where(
@@ -1016,20 +1160,12 @@ async def my_returns(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
     return {"returns": [_return_public(r) for r in rows]}
 
 
-
-
-
-
 async def _owned_return(db, return_id: str, auth: AuthContext
                         ) -> ReturnRequest:
     r = await db.get(ReturnRequest, return_id)
     if not r or r.user_id != auth.user_id:
         raise HTTPException(404, "return not found")
     return r
-
-
-
-
 
 
 @router.post("/returns/{return_id}/ship")
@@ -1053,10 +1189,6 @@ async def ship_return(return_id: str, req: ReturnShipIn,
     return _return_public(r)
 
 
-
-
-
-
 @router.post("/returns/{return_id}/cancel")
 async def cancel_return(return_id: str, auth: AuthContext = Depends(get_auth),
                         db=Depends(get_db)):
@@ -1075,21 +1207,6 @@ async def cancel_return(return_id: str, auth: AuthContext = Depends(get_auth),
 
 
 # ---------- 地址簿 ----------
-
-
-
-
-# ---------- 地址簿 ----------
-
-
-
-
-# ---------- 地址簿 ----------
-
-
-
-
-# ---------- 地址簿 ----------
 class AddressBookIn(BaseModel):
     name: str = Field(..., max_length=128)
     phone: str = Field("", max_length=32)
@@ -1102,19 +1219,11 @@ class AddressBookIn(BaseModel):
     is_default: bool = False
 
 
-
-
-
-
 def _addr_public(a: BuyerAddress) -> dict:
     return {"id": a.id, "name": a.name, "phone": a.phone,
             "country": a.country, "state": a.state, "city": a.city,
             "line1": a.line1, "line2": a.line2, "zip": a.zip,
             "is_default": a.is_default}
-
-
-
-
 
 
 @router.get("/addresses")
@@ -1127,18 +1236,10 @@ async def list_addresses(auth: AuthContext = Depends(get_auth),
     return {"addresses": [_addr_public(a) for a in rows]}
 
 
-
-
-
-
 async def _clear_default(db, user_id: str) -> None:
     await db.execute(update(BuyerAddress).where(
         BuyerAddress.user_id == user_id, BuyerAddress.is_default.is_(True))
         .values(is_default=False))
-
-
-
-
 
 
 @router.post("/addresses")
@@ -1152,10 +1253,6 @@ async def create_address(req: AddressBookIn,
     db.add(addr)
     await db.commit()
     return _addr_public(addr)
-
-
-
-
 
 
 @router.put("/addresses/{address_id}")
@@ -1173,10 +1270,6 @@ async def update_address(address_id: str, req: AddressBookIn,
     return _addr_public(addr)
 
 
-
-
-
-
 @router.delete("/addresses/{address_id}")
 async def delete_address(address_id: str,
                          auth: AuthContext = Depends(get_auth),
@@ -1187,21 +1280,6 @@ async def delete_address(address_id: str,
     await db.delete(addr)
     await db.commit()
     return {"ok": True}
-
-
-# ---------- webhook 分流入口（routes_billing 调用） ----------
-
-
-
-
-# ---------- webhook 分流入口（routes_billing 调用） ----------
-
-
-
-
-# ---------- webhook 分流入口（routes_billing 调用） ----------
-
-
 
 
 # ---------- webhook 分流入口（routes_billing 调用） ----------
@@ -1233,10 +1311,6 @@ async def reconcile_stripe_refund(db, payment_intent: str,
     return order.order_no
 
 
-
-
-
-
 async def notify_stripe_dispute(db, payment_intent: str, dispute_id: str,
                                 reason: str) -> bool:
     """Stripe 争议告警：反查订单并通知平台管理员（不改订单状态）。"""
@@ -1253,10 +1327,6 @@ async def notify_stripe_dispute(db, payment_intent: str, dispute_id: str,
     return True
 
 
-
-
-
-
 async def _bump_coupon_usage(db, order) -> None:
     """支付确认时优惠券使用次数 +1（仅首次 pending/cancelled→paid 调用）。"""
     if not order.coupon_code:
@@ -1264,10 +1334,6 @@ async def _bump_coupon_usage(db, order) -> None:
     await db.execute(update(ShopCoupon).where(
         ShopCoupon.code == order.coupon_code)
         .values(used_count=ShopCoupon.used_count + 1))
-
-
-
-
 
 
 async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
@@ -1308,3 +1374,260 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
 
 
 # ---------- 商品图片（公开访问） ----------
+@router.get("/media/{key:path}")
+async def shop_media(key: str, request: Request):
+    """minio 商品图片同源代理（免登录，供 <img> 直接引用）。
+
+    仅放行 products/ 前缀对象，避免暴露 runs/checkpoints 等内部对象；
+    键不可变，24h 缓存 + ETag 支持 304。"""
+    key = key.strip("/")
+    if not key.startswith("products/"):
+        raise HTTPException(404, "image not found")
+    etag = f'"{key}"'
+    cache = {"Cache-Control": "public, max-age=86400", "ETag": etag}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=cache)
+    try:
+        data = await object_storage.get(key)
+    except Exception:
+        raise HTTPException(404, "image not found")
+    mime = next((m for ext, m in _IMAGE_EXT_MIME.items()
+                 if key.lower().endswith(ext)), "application/octet-stream")
+    return Response(content=data, media_type=mime, headers=cache)
+
+
+# ---------- AI 采购助手（对话，经 new-api 网关调用 LLM + 工具） ----------
+class AiChatIn(BaseModel):
+    messages: list[dict] = Field(default_factory=list)
+    lang: str | None = None
+
+
+_AI_TOKEN = {"key": "", "until": 0.0}
+_AI_TOKEN_TTL = 600          # 网关令牌缓存 10 分钟
+_AI_MAX_TURNS = 5            # agent 工具循环最大轮数
+
+
+async def _ai_token() -> str:
+    """经 new-api 网关取商城 AI 专用令牌（缓存 + 自动续期）。"""
+    import time as _time
+    if _AI_TOKEN["key"] and _time.monotonic() < _AI_TOKEN["until"]:
+        return _AI_TOKEN["key"]
+    cli = NewApiClient()
+    tk = await cli.ensure_tenant_token("MAP-SHOP-AI", ["deepseek-chat"])
+    if not tk.get("key"):
+        raise RuntimeError("new-api tenant token unavailable")
+    _AI_TOKEN.update(key=tk["key"], until=_time.monotonic() + _AI_TOKEN_TTL)
+    return tk["key"]
+
+
+def _ai_system(lang: str) -> str:
+    base = "zh-CN" if lang.startswith("zh") else \
+           ("en" if lang == "en" else lang)
+    return f"""你是「MAP Shop」跨境商城的 AI 采购管家。用户语言为 {base}，请始终用该语言回答。
+
+能力与规则：
+1. 优先调用工具获取真实数据（商品搜索、运费试算、商品对比），不要编造商品名/价格/库存。
+2. 推荐商品时给出名称、价格与一句话理由，数量精炼（3-5 个为宜）。
+3. 用户问物流/订单时，引导到「我的订单」页查看实时轨迹。
+4. 涉及支付，说明支持 Stripe 与 Waffo。
+5. 回答简洁友好，可用短列表；不要长篇大论。
+6. 如果工具结果为空，如实说明并给出替代建议（如换个关键词）。"""
+
+
+_AI_TOOLS = [
+    {"type": "function", "function": {
+        "name": "search_products",
+        "description": "在商品库按关键词/分类/价格上限搜索在售商品",
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string",
+                      "description": "商品名称或描述关键词（可留空）"},
+            "category": {"type": "string",
+                         "description": "分类 slug，如 consumer-electronics"},
+            "max_price_cents": {"type": "integer",
+                                "description": "价格上限（分），如 2000=20 元"},
+            "limit": {"type": "integer",
+                      "description": "返回条数，默认 5，最多 8"},
+        }, "required": []}}},
+    {"type": "function", "function": {
+        "name": "shipping_quote",
+        "description": "按国家计算单件商品运费",
+        "parameters": {"type": "object", "properties": {
+            "product_id": {"type": "string"},
+            "country": {"type": "string", "description": "ISO 二字码，如 US"},
+            "qty": {"type": "integer", "default": 1},
+        }, "required": ["product_id", "country"]}}},
+    {"type": "function", "function": {
+        "name": "product_compare",
+        "description": "对比多款商品的规格与价格",
+        "parameters": {"type": "object", "properties": {
+            "product_ids": {"type": "array", "items": {"type": "string"},
+                            "description": "2-3 个商品 id"},
+        }, "required": ["product_ids"]}}},
+]
+
+
+def _ai_product_public(p: Product, lang: str) -> dict:
+    return {
+        "id": p.id,
+        "name": _localized(getattr(p, "names", None), lang, p.name),
+        "price_cents": p.price_cents,
+        "currency": p.currency,
+        "stock": p.stock,
+        "weight_g": p.weight_g or 0,
+        "description": (_localized(getattr(p, "descriptions", None), lang,
+                                   p.description or ""))[:160],
+        "image_url": _resolve_image_url(p.image_url),
+        "in_stock": p.stock > 0,
+    }
+
+
+async def _ai_tool_search(db, args: dict, lang: str) -> dict:
+    ptid = await platform_tenant_id(db)
+    q = select(Product).where(Product.tenant_id == ptid,
+                              Product.active.is_(True))
+    query = (args.get("query") or "").strip()
+    if query:
+        like = f"%{query}%"
+        q = q.where(Product.name.ilike(like) | Product.description.ilike(like))
+    if args.get("category"):
+        ids = await _category_subtree_ids(db, ptid, args["category"])
+        if ids:
+            q = q.where(Product.category_id.in_(ids))
+    if args.get("max_price_cents"):
+        q = q.where(Product.price_cents <= int(args["max_price_cents"]))
+    limit = max(1, min(int(args.get("limit") or 5), 8))
+    rows = (await db.scalars(q.order_by(Product.price_cents.asc())
+                             .limit(limit))).all()
+    return {"products": [_ai_product_public(p, lang) for p in rows]}
+
+
+async def _ai_tool_quote(db, args: dict, lang: str) -> dict:
+    p = await db.get(Product, args.get("product_id", ""))
+    if not p or not p.active:
+        return {"error": "product not found"}
+    qty = max(1, int(args.get("qty") or 1))
+    country = (args.get("country") or "US").upper()
+    zones = (await db.scalars(select(ShippingZone).where(
+        ShippingZone.tenant_id == p.tenant_id))).all()
+    hit = next((z for z in zones if country in (z.countries or [])), None)
+    fee = 0
+    if hit:
+        fee = _quote_fee(hit, qty, (p.weight_g or 0))
+    return {
+        "product_name": _localized(getattr(p, "names", None), lang, p.name),
+        "country": country,
+        "qty": qty,
+        "shipping_fee_cents": fee,
+        "currency": p.currency,
+    }
+
+
+async def _ai_tool_compare(db, args: dict, lang: str) -> dict:
+    ids = (args.get("product_ids") or [])[:3]
+    rows = []
+    for pid in ids:
+        p = await db.get(Product, pid)
+        if p and p.active:
+            rows.append(_ai_product_public(p, lang))
+    return {"products": rows}
+
+
+async def _ai_tool_dispatch(db, name: str, args: dict, lang: str) -> dict:
+    if name == "search_products":
+        return await _ai_tool_search(db, args, lang)
+    if name == "shipping_quote":
+        return await _ai_tool_quote(db, args, lang)
+    if name == "product_compare":
+        return await _ai_tool_compare(db, args, lang)
+    return {"error": f"unknown tool {name}"}
+
+
+async def _ai_agent(messages: list[dict], lang: str, db) -> dict:
+    """工具调用的 agent 循环；经 new-api 网关调用 DeepSeek。
+
+    返回 {"reply": 文本, "products": [推荐商品卡片]}。
+    """
+    import json as _json
+    import time as _time
+    import httpx
+
+    key = await _ai_token()
+    base = settings.NEWAPI_BASE_URL or "http://new-api:3000"
+    history = [{"role": "system", "content": _ai_system(lang)}] + list(messages)
+    seen: dict[str, dict] = {}
+
+    async with httpx.AsyncClient(timeout=90) as client:
+        for _turn in range(_AI_MAX_TURNS):
+            payload = {"model": "deepseek-chat", "messages": history,
+                       "tools": _AI_TOOLS, "temperature": 0.3,
+                       "max_tokens": 800}
+            r = await client.post(f"{base}/v1/chat/completions",
+                                  json=payload,
+                                  headers={"Authorization": f"Bearer {key}"})
+            if r.status_code != 200:
+                raise RuntimeError(f"LLM error {r.status_code}: "
+                                   f"{r.text[:200]}")
+            msg = r.json()["choices"][0]["message"]
+            tool_calls = msg.get("tool_calls") or []
+            if not tool_calls:
+                return {"reply": msg.get("content") or "",
+                        "products": list(seen.values())}
+
+            # 记录 assistant tool_calls 消息
+            hist_msg = {"role": "assistant", "content": msg.get("content"),
+                        "tool_calls": [{
+                            "id": tc["id"],
+                            "type": "function",
+                            "function": {
+                                "name": tc["function"]["name"],
+                                "arguments": tc["function"]["arguments"],
+                            }} for tc in tool_calls]}
+            history.append(hist_msg)
+
+            for tc in tool_calls:
+                fn = tc["function"]["name"]
+                try:
+                    args = _json.loads(tc["function"]["arguments"] or "{}")
+                except Exception:
+                    args = {}
+                result = await _ai_tool_dispatch(db, fn, args, lang)
+                if fn == "search_products" or fn == "product_compare":
+                    for prod in result.get("products") or []:
+                        seen.setdefault(prod["id"], prod)
+                history.append({
+                    "role": "tool", "tool_call_id": tc["id"],
+                    "content": _json.dumps(result, ensure_ascii=False),
+                })
+
+    return {"reply": "处理超时，请换个问法再试。",
+            "products": list(seen.values())}
+
+
+@router.post("/ai-chat")
+async def ai_chat(req: AiChatIn, request: Request,
+                  auth: AuthContext | None = Depends(get_auth_optional),
+                  db=Depends(get_db)):
+    """AI 采购助手对话端点：经 new-api 网关调用 DeepSeek + 工具检索。
+
+    入参：messages（对话历史，末尾为当前问题）+ 可选 lang。
+    限流：20 次/分钟（按 IP）。
+    返回：{"reply": 文本, "products": [商品卡片], "lang", "ts"}。
+    """
+    await rate_limit(request, "20/minute", "ai-chat")
+    msgs = req.messages or []
+    if not msgs:
+        raise HTTPException(400, "messages required")
+    last = msgs[-1]
+    content = (last.get("content") or "").strip()
+    if not content or len(content) > 500:
+        raise HTTPException(400, "message content empty or too long (>500 chars)")
+    lng = req.lang or _resolve_lang(request, None)
+    try:
+        out = await _ai_agent(msgs[-8:], lng, db)
+    except Exception as e:
+        log.warning("ai-chat failed: %s", e)
+        raise HTTPException(502, "AI service temporarily unavailable")
+    return {"reply": out["reply"],
+            "products": out["products"],
+            "lang": lng,
+            "ts": datetime.utcnow().isoformat()}
