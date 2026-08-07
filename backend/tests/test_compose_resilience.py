@@ -1,7 +1,6 @@
 from pathlib import Path
 
 
-# docker-compose.yml 保留在 monorepo 根目录（backend 的上一级）
 COMPOSE = Path(__file__).parents[2] / "docker-compose.yml"
 
 

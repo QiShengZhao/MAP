@@ -22,6 +22,10 @@ htmlcov/
 # OS
 .DS_Store
 
+# WorkBuddy MCP 诊断产物（截图/临时 issue 正文，不入库）
+workbuddy/screenshots/
+workbuddy/.issues/
+
 # IDE
 .idea/
 .vscode/

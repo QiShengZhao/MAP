@@ -62,8 +62,14 @@ DO $$
 DECLARE t RECORD;
 BEGIN
   FOR t IN
-    SELECT table_name FROM information_schema.columns
-    WHERE column_name = 'tenant_id' AND table_schema = 'public'
+    -- 只对基表生效：agent_memory 这类兼容视图同样带 tenant_id 列，
+    -- 对视图执行 ALTER TABLE ... ENABLE ROW LEVEL SECURITY 会直接报
+    -- WrongObjectType，整条迁移链就断在这里。
+    SELECT c.table_name FROM information_schema.columns c
+    JOIN information_schema.tables tb
+      ON tb.table_schema = c.table_schema AND tb.table_name = c.table_name
+    WHERE c.column_name = 'tenant_id' AND c.table_schema = 'public'
+      AND tb.table_type = 'BASE TABLE'
   LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t.table_name);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t.table_name);
