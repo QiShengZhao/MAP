@@ -41,13 +41,18 @@ async def derive_expected_at(db, po) -> datetime:
 
 
 async def _escalate_overdue(db, po, now: datetime) -> bool:
-    """把单张逾期采购单升级为 Agent 跟进任务；已有待审任务则跳过。"""
-    key = f"purchase-delivery-overdue:{po.id}"
-    existing = await db.scalar(select(ErpAgentRun).where(
+    """把单张逾期采购单升级为 Agent 跟进任务；已有待审任务则跳过。
+
+    幂等键带升级序号：待审任务存在时跳过；审批完成/驳回后可再次升级。
+    """
+    prefix = f"purchase-delivery-overdue:{po.id}"
+    existing_runs = (await db.scalars(select(ErpAgentRun).where(
         ErpAgentRun.tenant_id == po.tenant_id,
-        ErpAgentRun.idempotency_key == key))
-    if existing and existing.status == "awaiting_approval":
+        ErpAgentRun.agent_type == "purchase_delivery_escalation",
+        ErpAgentRun.idempotency_key.like(f"{prefix}:%")))).all()
+    if any(r.status == "awaiting_approval" for r in existing_runs):
         return False
+    key = f"{prefix}:{len(existing_runs) + 1}"
     days_late = max(0, int((now - po.expected_at).total_seconds() // 86400))
     run = ErpAgentRun(
         tenant_id=po.tenant_id, agent_type="purchase_delivery_escalation",

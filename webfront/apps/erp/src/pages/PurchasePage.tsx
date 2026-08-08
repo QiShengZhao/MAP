@@ -1,20 +1,30 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, useAuth } from "@map/shared";
-import { erpApi, type POrder, type PurchaseSuggestion, type ReplenishmentPlan } from "../api";
+import { erpApi, type POrder, type PurchaseReconciliation, type PurchaseSuggestion, type ReplenishmentPlan, type SupplierFollowUpTask, type SupplierPerformance } from "../api";
 import { Badge, Card, Modal, PageHeader, Pagination, Table, fmtMoney, fmtTime, statusTone, useToast } from "../components/ui";
+
+const isOverdue = (o: POrder) =>
+  ["issued", "partial"].includes(o.status) &&
+  !!o.expected_at && new Date(o.expected_at).getTime() < Date.now();
 
 export function PurchasePage() {
   const { api } = useAuth();
   const qc = useQueryClient();
   const toast = useToast();
   const [poItems, setPoItems] = useState<Record<string, number>>({});
+  const [receiveQty, setReceiveQty] = useState<Record<string, number>>({});
+  const [invoiceNo, setInvoiceNo] = useState("");
+  const [invoiceAmount, setInvoiceAmount] = useState("");
   const [detailId, setDetailId] = useState<string | null>(null);
   const [poPage, setPoPage] = useState(1);
 
   const { data: sug, isLoading: sugLoading } = useQuery({ queryKey: ["erp", "suggestions"], queryFn: () => erpApi(api).suggestions() });
   const { data: plans } = useQuery({ queryKey: ["erp", "replenishment-plans"], queryFn: () => erpApi(api).replenishmentPlans() });
   const { data: pos, isLoading: posLoading } = useQuery({ queryKey: ["erp", "pos", poPage], queryFn: () => erpApi(api).purchaseOrders({ page: poPage, page_size: 20 }) });
+  const { data: performance } = useQuery({ queryKey: ["erp", "supplier-performance"], queryFn: () => erpApi(api).supplierPerformance() });
+  const { data: followUps } = useQuery({ queryKey: ["erp", "supplier-follow-ups"], queryFn: () => erpApi(api).supplierFollowUps() });
+  const { data: reconciliations } = useQuery({ queryKey: ["erp", "purchase-reconciliations"], queryFn: () => erpApi(api).purchaseReconciliations() });
   const { data: detail, isLoading: detailLoading } = useQuery({
     queryKey: ["erp", "po", detailId],
     queryFn: () => erpApi(api).purchaseOrderDetail(detailId!),
@@ -36,8 +46,9 @@ export function PurchasePage() {
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "创建失败"),
   });
   const receive = useMutation({
-    mutationFn: (poId: string) => erpApi(api).receivePurchase(poId),
-    onSuccess: (r) => { invalidate(); toast.ok(`已收货入库（${r.status}）`); },
+    mutationFn: (input: { id: string; items?: Array<{ item_id: string; qty: number }> }) =>
+      erpApi(api).receivePurchase(input.id, input.items ? { items: input.items } : {}),
+    onSuccess: (r) => { invalidate(); setReceiveQty({}); toast.ok(`已收货入库（${r.status}）`); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "收货失败"),
   });
   const issue = useMutation({
@@ -54,6 +65,25 @@ export function PurchasePage() {
     mutationFn: (id: string) => erpApi(api).cancelPurchase(id),
     onSuccess: () => { invalidate(); toast.ok("采购单已取消"); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "取消失败"),
+  });
+  const reconcile = useMutation({
+    mutationFn: (input: { poId: string; invoiceNo: string; amount: number }) =>
+      erpApi(api).reconcilePurchase(input.poId, {
+        invoice_no: input.invoiceNo, invoice_amount_cents: input.amount, currency: "USD",
+      }),
+    onSuccess: (r) => { invalidate(); setInvoiceNo(""); setInvoiceAmount(""); toast.ok(r.status === "matched" ? "发票已匹配" : `发票存在差异（${r.variance_cents} 分）`); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "对账失败"),
+  });
+  const approveReconciliation = useMutation({
+    mutationFn: (input: { id: string; acceptVariance?: boolean }) =>
+      erpApi(api).approvePurchaseReconciliation(input.id, input.acceptVariance),
+    onSuccess: () => { invalidate(); toast.ok("对账已审批"); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "审批失败"),
+  });
+  const payReconciliation = useMutation({
+    mutationFn: (id: string) => erpApi(api).payPurchaseReconciliation(id),
+    onSuccess: () => { invalidate(); toast.ok("采购发票已登记付款"); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "付款登记失败"),
   });
   const generatePlans = useMutation({
     mutationFn: () => erpApi(api).generatePlans(),
@@ -82,6 +112,56 @@ export function PurchasePage() {
     <div className="space-y-4">
       <PageHeader title="智能采购" desc="AI 补货建议 → 采购单 → 收货入库联动库存"
         actions={sug?.agent_note ? <span className="text-xs text-dim">🤖 建议由 Agent 生成</span> : undefined} />
+
+      <Card title="供应商绩效" desc="基于实际收货记录评估交付稳定性">
+        <Table<SupplierPerformance>
+          rowKey={(s) => s.supplier_id}
+          cols={[
+            { key: "supplier", label: "供应商", render: (s) => <span className="font-medium">{s.supplier_name || "未命名供应商"}</span> },
+            { key: "orders", label: "订单", render: (s) => s.orders },
+            { key: "on_time", label: "准时率", render: (s) => <span className={s.on_time_rate < 0.8 ? "text-err" : "text-accent"}>{(s.on_time_rate * 100).toFixed(1)}%</span> },
+            { key: "lead", label: "平均交期", render: (s) => `${s.avg_lead_time_days.toFixed(1)} 天` },
+            { key: "overdue", label: "当前逾期", render: (s) => s.overdue ? <Badge tone="err">{s.overdue}</Badge> : "0" },
+          ]}
+          rows={performance?.suppliers ?? []}
+          empty="暂无供应商履约数据"
+        />
+      </Card>
+
+      <Card title="供应商跟进队列" desc="审批后的催交任务会等待对应连接器发送">
+        <Table<SupplierFollowUpTask>
+          rowKey={(task) => task.id}
+          cols={[
+            { key: "po", label: "采购单", render: (task) => task.purchase_order_id.slice(0, 8) },
+            { key: "provider", label: "渠道", render: (task) => task.provider },
+            { key: "status", label: "状态", render: (task) => <Badge tone={statusTone(task.status)}>{task.status}</Badge> },
+            { key: "attempts", label: "尝试", render: (task) => `${task.attempts}/${task.max_attempts}` },
+            { key: "error", label: "错误", render: (task) => task.last_error || "—" },
+          ]}
+          rows={followUps?.tasks ?? []}
+          empty="暂无供应商跟进任务"
+        />
+      </Card>
+
+      <Card title="采购对账" desc="采购订单金额与供应商发票金额匹配">
+        <Table<PurchaseReconciliation>
+          rowKey={(row) => row.id}
+          cols={[
+            { key: "invoice", label: "发票号", render: (row) => row.invoice_no },
+            { key: "po", label: "采购单", render: (row) => row.purchase_order_id.slice(0, 8) },
+            { key: "amount", label: "订单 / 发票", render: (row) => `${fmtMoney(row.order_amount_cents)} / ${fmtMoney(row.invoice_amount_cents)}` },
+            { key: "status", label: "状态", render: (row) => <Badge tone={row.status === "matched" ? "accent" : "err"}>{row.status}</Badge> },
+            { key: "variance", label: "差异", render: (row) => row.variance_cents ? fmtMoney(row.variance_cents) : "—" },
+            { key: "op", label: "操作", render: (row) => <div className="flex gap-2">
+              {row.status === "matched" && <Button variant="ghost" onClick={() => approveReconciliation.mutate({ id: row.id })}>审批</Button>}
+              {row.status === "variance" && <Button variant="ghost" onClick={() => approveReconciliation.mutate({ id: row.id, acceptVariance: true })}>接受差异</Button>}
+              {row.status === "approved" && <Button variant="ghost" onClick={() => payReconciliation.mutate(row.id)}>付款</Button>}
+            </div> },
+          ]}
+          rows={reconciliations?.reconciliations ?? []}
+          empty="暂无采购发票对账记录"
+        />
+      </Card>
 
       <Card title="补货建议" desc="近 30 日销量 + 库存 + 安全库存"
         actions={<div className="flex gap-2"><Button variant="ghost" onClick={() => qc.invalidateQueries({ queryKey: ["erp", "suggestions"] })}>刷新</Button><Button variant="ghost" onClick={() => generatePlans.mutate()}>固化为计划</Button></div>}>
@@ -142,7 +222,8 @@ export function PurchasePage() {
             { key: "po_no", label: "单号", render: (o) => <span className="font-medium">{o.po_no}</span> },
             { key: "supplier", label: "供应商", render: (o) => o.supplier_name || "—" },
             { key: "total", label: "金额", render: (o) => fmtMoney(o.total_cents) },
-             { key: "status", label: "状态", render: (o) => <div><Badge tone={statusTone(o.status)}>{o.status}</Badge><span className="ml-1 text-xs text-dim">{o.supplier_status}</span></div> },
+             { key: "status", label: "状态", render: (o) => <div><Badge tone={statusTone(o.status)}>{o.status}</Badge><span className="ml-1 text-xs text-dim">{o.supplier_status}</span>{isOverdue(o) && <span className="ml-1"><Badge tone="err">逾期</Badge></span>}</div> },
+            { key: "expected", label: "预计到货", render: (o) => o.expected_at ? fmtTime(o.expected_at) : "—" },
             { key: "created", label: "创建时间", render: (o) => fmtTime(o.created_at) },
             { key: "op", label: "操作", render: (o) => (
               <div className="flex gap-2">
@@ -150,7 +231,7 @@ export function PurchasePage() {
                  {o.status === "draft" && <Button variant="ghost" onClick={() => issue.mutate(o.id)}>下发</Button>}
                  {o.status === "issued" && o.supplier_status === "submitted" && <Button variant="ghost" onClick={() => confirm.mutate(o.id)}>供应商确认</Button>}
                  {["draft", "issued", "partial"].includes(o.status) && (
-                   <Button variant="ghost" onClick={() => receive.mutate(o.id)}>收货入库</Button>
+                    <Button variant="ghost" onClick={() => receive.mutate({ id: o.id })}>收货入库</Button>
                  )}
                  {["draft", "issued", "partial"].includes(o.status) && <Button variant="ghost" onClick={() => cancel.mutate(o.id)}>取消</Button>}
               </div>
@@ -180,6 +261,19 @@ export function PurchasePage() {
                 <p className="mt-1"><Badge tone={statusTone(detail.order.status)}>{detail.order.status}</Badge></p>
               </div>
             </div>
+            {detail.order.shipments.length > 0 && (
+              <div className="mb-4 rounded-lg bg-surface p-3">
+                <p className="mb-2 text-xs font-medium text-dim">供应商发货</p>
+                <div className="space-y-2">
+                  {detail.order.shipments.map((shipment) => (
+                    <div key={shipment.id} className="flex items-center justify-between text-sm">
+                      <span>{shipment.carrier || "—"} · {shipment.tracking_no}</span>
+                      <span><Badge tone={statusTone(shipment.status)}>{shipment.status}</Badge><span className="ml-2 text-xs text-dim">{fmtTime(shipment.delivered_at || shipment.shipped_at)}</span></span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border text-left text-xs text-dim">
@@ -188,18 +282,47 @@ export function PurchasePage() {
                 </tr>
               </thead>
               <tbody>
-                {detail.order.items.map((i, idx) => (
-                  <tr key={idx} className="border-b border-border last:border-0">
+                 {detail.order.items.map((i) => (
+                   <tr key={i.id} className="border-b border-border last:border-0">
                     <td className="px-2 py-2">{i.product_name || i.product_id.slice(0, 8)}</td>
                     <td className="px-2 py-2">{i.qty}</td>
                     <td className="px-2 py-2">{fmtMoney(i.unit_price_cents)}</td>
-                    <td className="px-2 py-2">
-                      <Badge tone={i.received_qty >= i.qty ? "accent" : "warn"}>{i.received_qty}/{i.qty}</Badge>
-                    </td>
+                     <td className="px-2 py-2">
+                       <Badge tone={i.received_qty >= i.qty ? "accent" : "warn"}>{i.received_qty}/{i.qty}</Badge>
+                       {i.received_qty < i.qty && (
+                         <input type="number" min={1} max={i.qty - i.received_qty}
+                           className="ml-2 w-16 rounded-md border border-border bg-surface px-1 py-0.5 text-xs"
+                           placeholder={String(i.qty - i.received_qty)}
+                           value={receiveQty[i.id] ?? ""}
+                           onChange={(e) => setReceiveQty({ ...receiveQty, [i.id]: Number(e.target.value) })} />
+                       )}
+                     </td>
                   </tr>
-                ))}
+               ))}
               </tbody>
             </table>
+            {detail.order.items.some((i) => i.received_qty < i.qty) && (
+              <div className="mt-4 flex justify-end">
+                <Button variant="ghost" onClick={() => receive.mutate({
+                  id: detail.order.id,
+                  items: Object.entries(receiveQty)
+                    .filter(([, qty]) => qty > 0)
+                    .map(([item_id, qty]) => ({ item_id, qty })),
+                })}>提交分批收货</Button>
+              </div>
+            )}
+            <div className="mt-4 rounded-lg bg-surface p-3">
+              <p className="mb-2 text-xs font-medium text-dim">录入供应商发票</p>
+              <div className="flex gap-2">
+                <input className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-sm"
+                  placeholder="发票号" value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} />
+                <input className="w-32 rounded-md border border-border bg-background px-2 py-1 text-sm"
+                  type="number" min={0} placeholder="金额（分）" value={invoiceAmount}
+                  onChange={(e) => setInvoiceAmount(e.target.value)} />
+                <Button variant="ghost" disabled={!invoiceNo || invoiceAmount === ""}
+                  onClick={() => reconcile.mutate({ poId: detail.order.id, invoiceNo, amount: Number(invoiceAmount) })}>对账</Button>
+              </div>
+            </div>
           </>
         )}
       </Modal>

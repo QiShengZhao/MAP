@@ -33,8 +33,11 @@ export interface FOrder { id: string; order_no: string; total_cents: number; cur
 export interface BatchRow { id: string; name: string; carrier: string; carrier_name: string; status: string; order_count: number; print_count: number; created_at: string }
 export interface BatchDetailOrder { order_id: string; order_no: string; status: string; tracking_no: string; carrier: string; carrier_name: string; address: Record<string, string>; items: Array<{ product_name: string; qty: number; variant_label: string }> }
 export interface BatchDetail { batch: BatchRow; orders: BatchDetailOrder[] }
-export interface POrder { id: string; po_no: string; supplier_name: string; status: string; supplier_status: string; total_cents: number; issued_at?: string | null; created_at: string }
-export interface POrderDetail { order: { id: string; po_no: string; supplier_name: string; status: string; total_cents: number; note: string; expected_at: string | null; created_at: string; items: Array<{ product_id: string; product_name: string; variant_id: string; qty: number; unit_price_cents: number; received_qty: number }> } }
+export interface POrder { id: string; po_no: string; supplier_name: string; status: string; supplier_status: string; total_cents: number; issued_at?: string | null; expected_at?: string | null; created_at: string }
+export interface POrderDetail { order: { id: string; po_no: string; supplier_name: string; status: string; total_cents: number; note: string; expected_at: string | null; received_at: string | null; created_at: string; items: Array<{ id: string; product_id: string; product_name: string; variant_id: string; qty: number; unit_price_cents: number; received_qty: number }>; shipments: Array<{ id: string; carrier: string; tracking_no: string; status: string; shipped_at: string; delivered_at: string | null; note: string }> } }
+export interface SupplierPerformance { supplier_id: string; supplier_name: string; orders: number; received: number; partial: number; overdue: number; on_time: number; on_time_rate: number; avg_lead_time_days: number }
+export interface SupplierFollowUpTask { id: string; run_id: string; purchase_order_id: string; supplier_id: string; provider: string; status: string; attempts: number; max_attempts: number; request: Record<string, unknown>; result: Record<string, unknown>; last_error: string; available_at: string; created_at: string }
+export interface PurchaseReconciliation { id: string; purchase_order_id: string; invoice_no: string; currency: string; order_amount_cents: number; invoice_amount_cents: number; variance_cents: number; status: string; note: string; matched_at: string | null; created_at: string }
 export interface TrendPoint { date: string; orders: number; gmv_cents: number }
 export interface CategoryRow { id: string; name: string; slug: string; parent_id: string }
 export interface ChannelConnection { channel: string; provider: string; display_name: string; status: string; capabilities: Record<string, boolean>; last_sync_at: string | null; last_error: string }
@@ -119,6 +122,12 @@ export function erpApi(api: ApiClient) {
     orderPlan: (id: string, body: Record<string, unknown>) => api.post(`/v1/erp/purchase/plans/${id}/order`, body),
     purchaseOrders: (p: { status?: string; page?: number; page_size?: number }) =>
       api.get<{ total: number; page: number; page_size: number; orders: POrder[] }>("/v1/erp/purchase/orders", q(p)),
+    supplierPerformance: () => api.get<{ suppliers: SupplierPerformance[] }>("/v1/erp/purchase/supplier-performance"),
+    supplierFollowUps: () => api.get<{ tasks: SupplierFollowUpTask[] }>("/v1/erp/purchase/follow-ups"),
+    purchaseReconciliations: () => api.get<{ reconciliations: PurchaseReconciliation[] }>("/v1/erp/purchase/reconciliations"),
+    reconcilePurchase: (poId: string, body: Record<string, unknown>) => api.post<{ id: string; status: string; variance_cents: number; order_amount_cents: number; invoice_amount_cents: number }>(`/v1/erp/purchase/orders/${poId}/reconcile`, body),
+    approvePurchaseReconciliation: (id: string, acceptVariance = false) => api.post<{ id: string; status: string }>(`/v1/erp/purchase/reconciliations/${id}/approve`, { accept_variance: acceptVariance }),
+    payPurchaseReconciliation: (id: string) => api.post<{ id: string; status: string }>(`/v1/erp/purchase/reconciliations/${id}/pay`, {}),
     purchaseOrderDetail: (poId: string) => api.get<POrderDetail>(`/v1/erp/purchase/orders/${poId}`),
     createPurchaseOrder: (body: Record<string, unknown>) => api.post<{ ok: boolean; po_no: string; id: string }>("/v1/erp/purchase/orders", body),
     receivePurchase: (poId: string, body: Record<string, unknown> = {}) => api.post<{ ok: boolean; status: string }>(`/v1/erp/purchase/orders/${poId}/receive`, body),

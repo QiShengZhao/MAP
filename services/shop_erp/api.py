@@ -42,8 +42,10 @@ from app.domain.erp_models import (
     ErpFulfillmentBatch, ErpFulfillmentItem, ErpCarrier,
     ErpChannelListing, ErpInventory, ErpListingTask, ErpMigrationTask,
     ErpAuditEvent, ErpChannelConnection, ErpOutboxEvent,
-    ErpProductExtra, ErpReplenishmentPlan, ErpSourceSnapshot,
-    ErpSupplierOffer, ErpSupplierOfferPrice,
+    ErpProductExtra, ErpPurchaseReconciliation, ErpPurchaseShipment,
+    ErpReplenishmentPlan,
+    ErpSourceSnapshot,
+    ErpSupplierFollowUpTask, ErpSupplierOffer, ErpSupplierOfferPrice,
     ErpProductImage, ErpPurchaseItem, ErpPurchaseOrder, ErpStockMovement,
     ErpSupplier, ErpWarehouse,
 )
@@ -87,7 +89,7 @@ async def _extra(db, tid: str, product_id: str) -> ErpProductExtra | None:
 
 async def _best_supplier_offer(db, tid: str, product_id: str,
                                variant_id: str = ""):
-    """按成本、交期和可供量选择报价；不同币种不混排。"""
+    """按成本、交期、质量和历史准时率选择报价。"""
     rows = (await db.scalars(select(ErpSupplierOffer).where(
         ErpSupplierOffer.tenant_id == tid,
         ErpSupplierOffer.product_id == product_id,
@@ -97,17 +99,41 @@ async def _best_supplier_offer(db, tid: str, product_id: str,
                   ErpSupplierOffer.lead_time_days))).all()
     if not rows:
         return None, 0.0, "no active supplier offer"
+
+    supplier_ids = {row.supplier_id for row in rows if row.supplier_id}
+    history = []
+    if supplier_ids:
+        history = (await db.scalars(select(ErpPurchaseOrder).where(
+            ErpPurchaseOrder.tenant_id == tid,
+            ErpPurchaseOrder.supplier_id.in_(supplier_ids),
+            ErpPurchaseOrder.status == "received",
+            ErpPurchaseOrder.received_at.is_not(None)))).all()
+    reliability: dict[str, list[int]] = {}
+    for po in history:
+        stats = reliability.setdefault(po.supplier_id, [0, 0])
+        stats[0] += 1
+        if not po.expected_at or po.received_at <= po.expected_at:
+            stats[1] += 1
+
+    def weighted_cost(item):
+        base = ((item.landed_cost_cents or item.unit_cost_cents)
+                * max(item.fx_rate_to_usd, 0.0001)
+                * (1 + min(item.lead_time_days, 365) / 1000)
+                * (1 + max(0, 3 - item.quality_score) / 100))
+        total, on_time = reliability.get(item.supplier_id, [0, 0])
+        return base * (1 + (1 - on_time / total) * 0.2 if total else 1)
+
     offer = min(rows, key=lambda item: (
-        (item.landed_cost_cents or item.unit_cost_cents)
-        * max(item.fx_rate_to_usd, 0.0001)
-        * (1 + min(item.lead_time_days, 365) / 1000)
-        * (1 + max(0, 3 - item.quality_score) / 100),
+        weighted_cost(item),
         item.moq))
     score = ((offer.landed_cost_cents or offer.unit_cost_cents)
              * max(offer.fx_rate_to_usd, 0.0001))
+    total, on_time = reliability.get(offer.supplier_id, [0, 0])
+    reliability_note = (f" on_time={on_time}/{total}" if total
+                        else " on_time=unrated")
     reason = (f"{offer.source_channel}; landed={offer.landed_cost_cents}"
               f" {offer.currency}; lead_time={offer.lead_time_days}d;"
-              f" quality={offer.quality_score}/5")
+              f" quality={offer.quality_score}/5;{reliability_note}")
     return offer, round(score, 4), reason
 
 
@@ -269,6 +295,15 @@ async def upsert_channel_connection(channel: str, body: ChannelConnectionIn,
                                     "client_secret"}}
     row.status = "connected" if row.provider else "not_configured"
     row.last_error = "" if row.provider else "provider is required"
+    if row.status == "connected":
+        waiting = (await db.scalars(select(ErpSupplierFollowUpTask).where(
+            ErpSupplierFollowUpTask.tenant_id == auth.tenant_id,
+            ErpSupplierFollowUpTask.provider == channel,
+            ErpSupplierFollowUpTask.status == "awaiting_connector"))).all()
+        for task in waiting:
+            task.status = "queued"
+            task.available_at = _now()
+            task.last_error = ""
     record_audit(db, auth, action="channel.connection.updated",
                  entity_type="channel", entity_id=channel,
                  after={"provider": row.provider, "status": row.status})
@@ -623,6 +658,7 @@ async def approve_agent_run(run_id: str,
         run.completed_at = _now()
         run.output_json = {**(run.output_json or {}),
                            "approved_for_follow_up": True}
+        follow_up_payload = {"run_id": run.id, "po_id": po_id}
         if po_id:
             po = await db.scalar(select(ErpPurchaseOrder).where(
                 ErpPurchaseOrder.tenant_id == auth.tenant_id,
@@ -630,6 +666,20 @@ async def approve_agent_run(run_id: str,
             if po:
                 po.note = (f"{po.note}\n[agent] supplier follow-up approved"
                            ).strip()
+                follow_up_payload.update({"po_no": po.po_no,
+                                          "supplier_id": po.supplier_id})
+        await enqueue_event(
+            db, tenant_id=auth.tenant_id,
+            event_type="purchase.delivery_follow_up.requested",
+            idempotency_key=f"purchase-follow-up:{run.id}",
+            aggregate_type="purchase_order", aggregate_id=po_id,
+            payload=follow_up_payload)
+        from services.shop_erp.supplier_follow_up import ensure_follow_up_task
+        await ensure_follow_up_task(
+            db, tenant_id=auth.tenant_id, run_id=run.id,
+            purchase_order_id=po_id,
+            supplier_id=follow_up_payload.get("supplier_id", ""),
+            request_json=follow_up_payload)
         record_audit(db, auth, action="agent.purchase.follow_up.approved",
                      entity_type="agent_run", entity_id=run.id,
                      after={"po_id": po_id})
@@ -2100,6 +2150,27 @@ class PurchaseOrderCreate(BaseModel):
     items: list[PurchaseItemCreate] = Field(default_factory=list)
 
 
+class PurchaseReconcileIn(BaseModel):
+    invoice_no: str = Field(min_length=1, max_length=128)
+    invoice_amount_cents: int = Field(ge=0)
+    currency: str = Field(default="USD", min_length=3, max_length=8)
+    note: str = ""
+
+
+class PurchaseReconcileApproveIn(BaseModel):
+    accept_variance: bool = False
+
+
+class PurchaseShipmentCreate(BaseModel):
+    carrier: str = ""
+    tracking_no: str = Field(min_length=1, max_length=128)
+    note: str = ""
+
+
+class PurchaseShipmentStatusIn(BaseModel):
+    status: str
+
+
 @router.get("/purchase/orders")
 async def list_purchase_orders(status: str | None = Query(None),
                                page: int = Query(1, ge=1),
@@ -2139,7 +2210,11 @@ async def purchase_order_detail(po_id: str,
         raise HTTPException(404, "purchase order not found")
     items = (await db.scalars(select(ErpPurchaseItem).where(
         ErpPurchaseItem.tenant_id == tid,
-        ErpPurchaseItem.purchase_order_id == po_id))).all()
+                  ErpPurchaseItem.purchase_order_id == po_id))).all()
+    shipments = (await db.scalars(select(ErpPurchaseShipment).where(
+        ErpPurchaseShipment.tenant_id == tid,
+        ErpPurchaseShipment.purchase_order_id == po_id)
+        .order_by(ErpPurchaseShipment.created_at))).all()
     supplier = await db.scalar(select(ErpSupplier).where(
         ErpSupplier.tenant_id == tid,
         ErpSupplier.id == po.supplier_id)) if po.supplier_id else None
@@ -2155,14 +2230,225 @@ async def purchase_order_detail(po_id: str,
         "supplier_offer_id": po.supplier_offer_id,
         "issued_at": po.issued_at.isoformat() if po.issued_at else None,
         "confirmed_at": po.confirmed_at.isoformat() if po.confirmed_at else None,
+        "received_at": po.received_at.isoformat() if po.received_at else None,
         "note": po.note,
         "expected_at": po.expected_at.isoformat() if po.expected_at else None,
         "created_at": po.created_at.isoformat(),
         "items": [{
-            "product_id": i.product_id, "product_name": names.get(
+            "id": i.id, "product_id": i.product_id, "product_name": names.get(
                 i.product_id, ""), "variant_id": i.variant_id,
-            "qty": i.qty, "unit_price_cents": i.unit_price_cents,
-            "received_qty": i.received_qty} for i in items]}}
+             "qty": i.qty, "unit_price_cents": i.unit_price_cents,
+             "received_qty": i.received_qty} for i in items],
+         "shipments": [{
+             "id": s.id, "carrier": s.carrier, "tracking_no": s.tracking_no,
+             "status": s.status,
+             "shipped_at": s.shipped_at.isoformat(),
+             "delivered_at": s.delivered_at.isoformat()
+             if s.delivered_at else None,
+             "note": s.note,
+         } for s in shipments]}}
+
+
+@router.post("/purchase/orders/{po_id}/shipments")
+async def create_purchase_shipment(
+        po_id: str, body: PurchaseShipmentCreate,
+        auth: AuthContext = Depends(_erp_operator), db=Depends(get_db)):
+    po = await db.scalar(select(ErpPurchaseOrder).where(
+        ErpPurchaseOrder.tenant_id == auth.tenant_id,
+        ErpPurchaseOrder.id == po_id))
+    if not po:
+        raise HTTPException(404, "purchase order not found")
+    if po.status in ("draft", "cancelled", "received"):
+        raise HTTPException(409, "purchase order cannot be shipped")
+    duplicate = await db.scalar(select(ErpPurchaseShipment).where(
+        ErpPurchaseShipment.tenant_id == auth.tenant_id,
+        ErpPurchaseShipment.tracking_no == body.tracking_no))
+    if duplicate:
+        raise HTTPException(409, "tracking number already exists")
+    shipment = ErpPurchaseShipment(
+        tenant_id=auth.tenant_id, purchase_order_id=po.id,
+        carrier=body.carrier, tracking_no=body.tracking_no, note=body.note)
+    db.add(shipment)
+    po.supplier_status = "shipped"
+    await db.flush()
+    record_audit(db, auth, action="purchase_shipment.created",
+                 entity_type="purchase_shipment", entity_id=shipment.id,
+                 after={"po_id": po.id, "tracking_no": shipment.tracking_no})
+    await enqueue_event(
+        db, tenant_id=auth.tenant_id,
+        event_type="purchase.shipment.in_transit",
+        idempotency_key=f"purchase-shipment:{shipment.id}:in_transit",
+        aggregate_type="purchase_shipment", aggregate_id=shipment.id,
+        payload={"po_id": po.id, "shipment_id": shipment.id,
+                 "tracking_no": shipment.tracking_no,
+                 "carrier": shipment.carrier})
+    await db.commit()
+    return {"id": shipment.id, "status": shipment.status,
+            "tracking_no": shipment.tracking_no}
+
+
+@router.post("/purchase/shipments/{shipment_id}/status")
+async def update_purchase_shipment_status(
+        shipment_id: str, body: PurchaseShipmentStatusIn,
+        auth: AuthContext = Depends(_erp_operator), db=Depends(get_db)):
+    shipment = await db.scalar(select(ErpPurchaseShipment).where(
+        ErpPurchaseShipment.tenant_id == auth.tenant_id,
+        ErpPurchaseShipment.id == shipment_id))
+    if not shipment:
+        raise HTTPException(404, "shipment not found")
+    if body.status not in ("delivered", "cancelled"):
+        raise HTTPException(422, "unsupported shipment status")
+    if shipment.status != "in_transit":
+        raise HTTPException(409, "shipment status cannot move backwards")
+    po = await db.scalar(select(ErpPurchaseOrder).where(
+        ErpPurchaseOrder.tenant_id == auth.tenant_id,
+        ErpPurchaseOrder.id == shipment.purchase_order_id))
+    shipment.status = body.status
+    if body.status == "delivered":
+        shipment.delivered_at = _now()
+        if po and po.supplier_status == "shipped":
+            po.supplier_status = "delivered"
+    record_audit(db, auth, action="purchase_shipment.status_updated",
+                 entity_type="purchase_shipment", entity_id=shipment.id,
+                 after={"status": shipment.status})
+    await enqueue_event(
+        db, tenant_id=auth.tenant_id,
+        event_type=f"purchase.shipment.{shipment.status}",
+        idempotency_key=f"purchase-shipment:{shipment.id}:{shipment.status}",
+        aggregate_type="purchase_shipment", aggregate_id=shipment.id,
+        payload={"po_id": shipment.purchase_order_id,
+                 "shipment_id": shipment.id,
+                 "tracking_no": shipment.tracking_no,
+                 "status": shipment.status})
+    await db.commit()
+    return {"id": shipment.id, "status": shipment.status}
+
+
+@router.post("/purchase/orders/{po_id}/reconcile")
+async def reconcile_purchase_invoice(po_id: str, body: PurchaseReconcileIn,
+                                     auth: AuthContext = Depends(_erp_operator),
+                                     db=Depends(get_db)):
+    po = await db.scalar(select(ErpPurchaseOrder).where(
+        ErpPurchaseOrder.tenant_id == auth.tenant_id,
+        ErpPurchaseOrder.id == po_id))
+    if not po:
+        raise HTTPException(404, "purchase order not found")
+    existing = await db.scalar(select(ErpPurchaseReconciliation).where(
+        ErpPurchaseReconciliation.tenant_id == auth.tenant_id,
+        ErpPurchaseReconciliation.invoice_no == body.invoice_no))
+    if existing:
+        raise HTTPException(409, "invoice already reconciled")
+    variance = body.invoice_amount_cents - po.total_cents
+    status = "matched" if variance == 0 else "variance"
+    row = ErpPurchaseReconciliation(
+        tenant_id=auth.tenant_id, purchase_order_id=po.id,
+        invoice_no=body.invoice_no, currency=body.currency.upper(),
+        order_amount_cents=po.total_cents,
+        invoice_amount_cents=body.invoice_amount_cents,
+        variance_cents=variance, status=status, note=body.note,
+        matched_at=_now() if status == "matched" else None)
+    db.add(row)
+    await db.flush()
+    record_audit(db, auth, action="purchase_invoice.reconciled",
+                 entity_type="purchase_order", entity_id=po.id,
+                 after={"invoice_no": row.invoice_no, "status": status,
+                        "variance_cents": variance})
+    await enqueue_event(
+        db, tenant_id=auth.tenant_id,
+        event_type="purchase.invoice.reconciled",
+        idempotency_key=f"purchase-invoice:{row.id}:reconciled",
+        aggregate_type="purchase_order", aggregate_id=po.id,
+        payload={"reconciliation_id": row.id, "po_id": po.id,
+                 "invoice_no": row.invoice_no, "status": status,
+                 "variance_cents": variance})
+    await db.commit()
+    return {"id": row.id, "status": row.status,
+            "variance_cents": row.variance_cents,
+            "order_amount_cents": row.order_amount_cents,
+            "invoice_amount_cents": row.invoice_amount_cents}
+
+
+@router.get("/purchase/reconciliations")
+async def list_purchase_reconciliations(status: str | None = Query(None),
+                                        auth: AuthContext = Depends(get_auth),
+                                        db=Depends(get_db)):
+    q = select(ErpPurchaseReconciliation).where(
+        ErpPurchaseReconciliation.tenant_id == auth.tenant_id)
+    if status:
+        q = q.where(ErpPurchaseReconciliation.status == status)
+    rows = (await db.scalars(q.order_by(
+        ErpPurchaseReconciliation.created_at.desc()))).all()
+    return {"reconciliations": [{
+        "id": row.id, "purchase_order_id": row.purchase_order_id,
+        "invoice_no": row.invoice_no, "currency": row.currency,
+        "order_amount_cents": row.order_amount_cents,
+        "invoice_amount_cents": row.invoice_amount_cents,
+        "variance_cents": row.variance_cents, "status": row.status,
+        "note": row.note,
+        "matched_at": row.matched_at.isoformat()
+        if row.matched_at else None,
+        "created_at": row.created_at.isoformat(),
+    } for row in rows]}
+
+
+@router.post("/purchase/reconciliations/{reconciliation_id}/approve")
+async def approve_purchase_reconciliation(
+        reconciliation_id: str, body: PurchaseReconcileApproveIn | None = None,
+        auth: AuthContext = Depends(_erp_admin), db=Depends(get_db)):
+    row = await db.scalar(select(ErpPurchaseReconciliation).where(
+        ErpPurchaseReconciliation.tenant_id == auth.tenant_id,
+        ErpPurchaseReconciliation.id == reconciliation_id))
+    if not row:
+        raise HTTPException(404, "reconciliation not found")
+    if row.status not in ("matched", "variance"):
+        raise HTTPException(409, "reconciliation is not approvable")
+    if row.status == "variance" and not (body and body.accept_variance):
+        raise HTTPException(409, "variance must be explicitly accepted")
+    row.status = "approved"
+    row.approved_by = auth.user_id
+    row.approved_at = _now()
+    record_audit(db, auth, action="purchase_invoice.approved",
+                 entity_type="purchase_reconciliation", entity_id=row.id,
+                 after={"status": row.status,
+                        "accept_variance": bool(body and body.accept_variance)})
+    await enqueue_event(
+        db, tenant_id=auth.tenant_id, event_type="purchase.invoice.approved",
+        idempotency_key=f"purchase-invoice:{row.id}:approved",
+        aggregate_type="purchase_reconciliation", aggregate_id=row.id,
+        payload={"reconciliation_id": row.id,
+                 "purchase_order_id": row.purchase_order_id,
+                 "variance_cents": row.variance_cents})
+    await db.commit()
+    return {"id": row.id, "status": row.status}
+
+
+@router.post("/purchase/reconciliations/{reconciliation_id}/pay")
+async def pay_purchase_reconciliation(
+        reconciliation_id: str, auth: AuthContext = Depends(_erp_admin),
+        db=Depends(get_db)):
+    row = await db.scalar(select(ErpPurchaseReconciliation).where(
+        ErpPurchaseReconciliation.tenant_id == auth.tenant_id,
+        ErpPurchaseReconciliation.id == reconciliation_id))
+    if not row:
+        raise HTTPException(404, "reconciliation not found")
+    if row.status != "approved":
+        raise HTTPException(409, "reconciliation must be approved before payment")
+    row.status = "paid"
+    row.paid_by = auth.user_id
+    row.paid_at = _now()
+    record_audit(db, auth, action="purchase_invoice.paid",
+                 entity_type="purchase_reconciliation", entity_id=row.id,
+                 after={"status": row.status})
+    await enqueue_event(
+        db, tenant_id=auth.tenant_id, event_type="purchase.invoice.paid",
+        idempotency_key=f"purchase-invoice:{row.id}:paid",
+        aggregate_type="purchase_reconciliation", aggregate_id=row.id,
+        payload={"reconciliation_id": row.id,
+                 "purchase_order_id": row.purchase_order_id,
+                 "amount_cents": row.invoice_amount_cents,
+                 "currency": row.currency})
+    await db.commit()
+    return {"id": row.id, "status": row.status}
 
 
 @router.post("/purchase/orders")
@@ -2238,8 +2524,14 @@ async def create_purchase_order(body: PurchaseOrderCreate,
     return {"ok": True, "po_no": po.po_no, "id": po.id}
 
 
+class ReceiveItemIn(BaseModel):
+    item_id: str
+    qty: int = Field(gt=0)
+
+
 class ReceiveIn(BaseModel):
     warehouse_id: str | None = None
+    items: list[ReceiveItemIn] | None = None
 
 
 @router.post("/purchase/orders/{po_id}/receive")
@@ -2257,28 +2549,54 @@ async def receive_purchase(po_id: str, body: ReceiveIn,
     items = (await db.scalars(select(ErpPurchaseItem).where(
         ErpPurchaseItem.tenant_id == tid,
         ErpPurchaseItem.purchase_order_id == po_id))).all()
+    requested: dict[str, int] | None = None
+    if body.items is not None:
+        if not body.items:
+            raise HTTPException(400, "empty receive items")
+        requested = {}
+        for entry in body.items:
+            item_id = entry.item_id.strip()
+            qty = entry.qty
+            if not item_id:
+                raise HTTPException(422, "item_id is required")
+            if item_id in requested:
+                raise HTTPException(400, "duplicate receive item")
+            requested[item_id] = qty
+        known_ids = {item.id for item in items}
+        if set(requested) - known_ids:
+            raise HTTPException(404, "purchase item not found")
     wid = body.warehouse_id or await _default_warehouse(db, tid)
     await _require_active_warehouse(db, tid, wid)
+    received_items = []
     for it in items:
         remain = it.qty - it.received_qty
         if remain <= 0:
             continue
+        receive_qty = (remain if requested is None else requested.get(it.id, 0))
+        if receive_qty <= 0:
+            continue
+        if receive_qty > remain:
+            raise HTTPException(409, "receive quantity exceeds remaining quantity")
         # CAS 更新已收数量：并发重复收货只会有一个成功
         res = await db.execute(
             update(ErpPurchaseItem)
             .where(ErpPurchaseItem.tenant_id == tid,
                    ErpPurchaseItem.id == it.id,
-                   (ErpPurchaseItem.received_qty + remain)
+                   (ErpPurchaseItem.received_qty + receive_qty)
                    <= ErpPurchaseItem.qty)
-            .values(received_qty=ErpPurchaseItem.received_qty + remain))
+            .values(received_qty=ErpPurchaseItem.received_qty + receive_qty))
         if res.rowcount == 0:
             await db.rollback()
             raise HTTPException(409, "duplicate receive")
         await atomic_adjust_stock(db, tid, wid, it.product_id, it.variant_id,
-                                  remain, "purchase_in", "采购收货",
+                                  receive_qty, "purchase_in", "采购收货",
                                   ref_id=po.po_no, by=auth.user_id)
+        received_items.append({"item_id": it.id, "qty": receive_qty})
+    was_received = po.status == "received"
     po.status = "received" if all(
         it.received_qty >= it.qty for it in items) else "partial"
+    if po.status == "received" and not was_received:
+        po.received_at = _now()
     po.updated_at = _now()
     record_audit(db, auth, action="purchase_order.received",
                  entity_type="purchase_order", entity_id=po.id,
@@ -2288,9 +2606,85 @@ async def receive_purchase(po_id: str, body: ReceiveIn,
         idempotency_key=f"purchase-order:{po.id}:received",
         aggregate_type="purchase_order", aggregate_id=po.id,
         payload={"po_id": po.id, "po_no": po.po_no, "supplier_id": po.supplier_id,
-                 "status": po.status, "warehouse_id": wid})
+                 "status": po.status, "warehouse_id": wid,
+                 "received_items": received_items,
+                 "received_at": po.received_at.isoformat()
+                 if po.received_at else None})
     await db.commit()
     return {"ok": True, "status": po.status}
+
+
+@router.get("/purchase/supplier-performance")
+async def supplier_performance(auth: AuthContext = Depends(get_auth),
+                               db=Depends(get_db)):
+    """供应商履约看板：准时率、平均交期和当前逾期采购单。"""
+    tid = auth.tenant_id
+    suppliers = {s.id: s.name for s in
+                 (await db.scalars(select(ErpSupplier).where(
+                     ErpSupplier.tenant_id == tid))).all()}
+    orders = (await db.scalars(select(ErpPurchaseOrder).where(
+        ErpPurchaseOrder.tenant_id == tid,
+        ErpPurchaseOrder.status != "cancelled",
+        ErpPurchaseOrder.supplier_id != ""))).all()
+    now = _now()
+    metrics: dict[str, dict] = {}
+    for po in orders:
+        row = metrics.setdefault(po.supplier_id, {
+            "supplier_id": po.supplier_id,
+            "supplier_name": suppliers.get(po.supplier_id, ""),
+            "orders": 0, "received": 0, "partial": 0, "overdue": 0,
+            "on_time": 0, "lead_time_total_days": 0.0,
+        })
+        row["orders"] += 1
+        if po.status == "received" and po.received_at:
+            row["received"] += 1
+            if po.expected_at and po.received_at <= po.expected_at:
+                row["on_time"] += 1
+            if po.confirmed_at:
+                row["lead_time_total_days"] += (
+                    po.received_at - po.confirmed_at).total_seconds() / 86400
+        elif po.status == "partial":
+            row["partial"] += 1
+        if po.status in ("issued", "partial") and po.expected_at and po.expected_at < now:
+            row["overdue"] += 1
+    result = []
+    for row in metrics.values():
+        received = row.pop("received")
+        on_time = row.pop("on_time")
+        lead_total = row.pop("lead_time_total_days")
+        row.update({
+            "received": received,
+            "on_time": on_time,
+            "on_time_rate": round(on_time / received, 4) if received else 0.0,
+            "avg_lead_time_days": round(lead_total / received, 2)
+            if received else 0.0,
+        })
+        result.append(row)
+    result.sort(key=lambda row: (-row["overdue"], -row["orders"],
+                                 row["supplier_name"]))
+    return {"suppliers": result}
+
+
+@router.get("/purchase/follow-ups")
+async def list_supplier_follow_ups(status: str | None = Query(None),
+                                   auth: AuthContext = Depends(get_auth),
+                                   db=Depends(get_db)):
+    q = select(ErpSupplierFollowUpTask).where(
+        ErpSupplierFollowUpTask.tenant_id == auth.tenant_id)
+    if status:
+        q = q.where(ErpSupplierFollowUpTask.status == status)
+    rows = (await db.scalars(q.order_by(
+        ErpSupplierFollowUpTask.created_at.desc()))).all()
+    return {"tasks": [{
+        "id": task.id, "run_id": task.run_id,
+        "purchase_order_id": task.purchase_order_id,
+        "supplier_id": task.supplier_id, "provider": task.provider,
+        "status": task.status, "attempts": task.attempts,
+        "max_attempts": task.max_attempts, "request": task.request_json,
+        "result": task.result_json, "last_error": task.last_error,
+        "available_at": task.available_at.isoformat(),
+        "created_at": task.created_at.isoformat(),
+    } for task in rows]}
 
 
 @router.post("/purchase/patrol")

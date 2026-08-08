@@ -161,6 +161,98 @@ async def test_erp_purchase_suggestion_po_and_receive(client):
         assert p.stock == 12
 
 
+async def test_erp_purchase_invoice_reconciliation(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp-reconcile@x.com", "erp-reconcile")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=0)
+
+    created = await client.post("/v1/erp/purchase/orders", headers=h, json={
+        "items": [{"product_id": pid, "qty": 2,
+                   "unit_price_cents": 1000}]})
+    assert created.status_code == 200
+    po_id = created.json()["id"]
+
+    matched = await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/reconcile", headers=h, json={
+            "invoice_no": "INV-EXACT-1", "invoice_amount_cents": 2000,
+            "currency": "USD"})
+    assert matched.status_code == 200
+    assert matched.json()["status"] == "matched"
+    assert matched.json()["variance_cents"] == 0
+    reconciliation_id = matched.json()["id"]
+    duplicate = await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/reconcile", headers=h, json={
+            "invoice_no": "INV-EXACT-1", "invoice_amount_cents": 2000,
+            "currency": "USD"})
+    assert duplicate.status_code == 409
+    approved = await client.post(
+        f"/v1/erp/purchase/reconciliations/{reconciliation_id}/approve",
+        headers=h)
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved"
+    paid = await client.post(
+        f"/v1/erp/purchase/reconciliations/{reconciliation_id}/pay",
+        headers=h)
+    assert paid.status_code == 200
+    assert paid.json()["status"] == "paid"
+
+    variance = await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/reconcile", headers=h, json={
+            "invoice_no": "INV-DIFF-1", "invoice_amount_cents": 2150,
+            "currency": "USD"})
+    assert variance.status_code == 200
+    assert variance.json()["status"] == "variance"
+    assert variance.json()["variance_cents"] == 150
+    variance_id = variance.json()["id"]
+    blocked = await client.post(
+        f"/v1/erp/purchase/reconciliations/{variance_id}/approve",
+        headers=h)
+    assert blocked.status_code == 409
+    accepted = await client.post(
+        f"/v1/erp/purchase/reconciliations/{variance_id}/approve",
+        headers=h, json={"accept_variance": True})
+    assert accepted.status_code == 200
+    assert accepted.json()["status"] == "approved"
+
+    rows = await client.get("/v1/erp/purchase/reconciliations", headers=h)
+    assert rows.status_code == 200
+    assert len(rows.json()["reconciliations"]) == 2
+
+
+async def test_erp_purchase_shipment_tracks_supplier_delivery(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp-shipment@x.com", "erp-shipment")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=0)
+    created = await client.post("/v1/erp/purchase/orders", headers=h, json={
+        "items": [{"product_id": pid, "qty": 2,
+                   "unit_price_cents": 1000}]})
+    po_id = created.json()["id"]
+    await client.post(f"/v1/erp/purchase/orders/{po_id}/issue", headers=h)
+    await client.post(f"/v1/erp/purchase/orders/{po_id}/confirm", headers=h)
+
+    shipment = await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/shipments", headers=h, json={
+            "carrier": "DHL", "tracking_no": "DHL-TRACK-1"})
+    assert shipment.status_code == 200
+    assert shipment.json()["status"] == "in_transit"
+    shipment_id = shipment.json()["id"]
+
+    detail = (await client.get(
+        f"/v1/erp/purchase/orders/{po_id}", headers=h)).json()["order"]
+    assert detail["shipments"][0]["tracking_no"] == "DHL-TRACK-1"
+    assert detail["supplier_status"] == "shipped"
+
+    delivered = await client.post(
+        f"/v1/erp/purchase/shipments/{shipment_id}/status", headers=h,
+        json={"status": "delivered"})
+    assert delivered.status_code == 200
+    assert delivered.json()["status"] == "delivered"
+    invalid = await client.post(
+        f"/v1/erp/purchase/shipments/{shipment_id}/status", headers=h,
+        json={"status": "delivered"})
+    assert invalid.status_code == 409
+
+
 async def test_purchase_order_rejects_unknown_product(client):
     reg, h = await _register(client, "erp-invalid-po@x.com", "erp-invalid-po")
     r = await client.post("/v1/erp/purchase/orders", headers=h,

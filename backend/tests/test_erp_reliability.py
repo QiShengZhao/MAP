@@ -274,6 +274,47 @@ async def test_duplicate_receive_rejected(client):
         assert n == 1
 
 
+async def test_purchase_receive_supports_partial_line_quantities(client):
+    """采购到货允许按明细分批入库，最终收齐才进入 received。"""
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "rel-partial-receive@x.com", "rel-partial")
+    tid = reg["tenant_id"]
+    pid = await _make_product(client, db_mod, tid, stock=0)
+
+    created = await client.post("/v1/erp/purchase/orders", headers=h, json={
+        "items": [{"product_id": pid, "qty": 10, "unit_price_cents": 100}]})
+    assert created.status_code == 200
+    po_id = created.json()["id"]
+    detail = (await client.get(
+        f"/v1/erp/purchase/orders/{po_id}", headers=h)).json()["order"]
+    item_id = detail["items"][0]["id"]
+
+    first = await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/receive", headers=h,
+        json={"items": [{"item_id": item_id, "qty": 3}]})
+    assert first.status_code == 200
+    assert first.json()["status"] == "partial"
+
+    second = await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/receive", headers=h,
+        json={"items": [{"item_id": item_id, "qty": 4}]})
+    assert second.status_code == 200
+    assert second.json()["status"] == "partial"
+
+    third = await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/receive", headers=h,
+        json={"items": [{"item_id": item_id, "qty": 3}]})
+    assert third.status_code == 200
+    assert third.json()["status"] == "received"
+
+    async with db_mod.SessionLocal() as db:
+        product = await db.scalar(select(Product).where(Product.id == pid))
+        item = await db.scalar(select(ErpPurchaseItem).where(
+            ErpPurchaseItem.id == item_id))
+        assert product.stock == 10
+        assert item.received_qty == 10
+
+
 async def test_duplicate_collection_rejected(client, monkeypatch):
     """重复采集同 URL：409 且不重复建商品（失败任务可重试）。"""
     from app.infra import db as db_mod

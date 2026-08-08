@@ -537,6 +537,63 @@ class ErpPurchaseOrder(Base):
                                                           nullable=True)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime,
                                                           nullable=True)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                         nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpPurchaseReconciliation(Base):
+    """采购订单与供应商发票的金额对账记录。"""
+    __tablename__ = "erp_purchase_reconciliations"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "invoice_no"),
+        Index("ix_erp_purchase_reconciliations_tenant_status",
+              "tenant_id", "status", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    purchase_order_id: Mapped[str] = mapped_column(String(36), index=True)
+    invoice_no: Mapped[str] = mapped_column(String(128))
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    order_amount_cents: Mapped[int] = mapped_column(Integer, default=0)
+    invoice_amount_cents: Mapped[int] = mapped_column(Integer, default=0)
+    variance_cents: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(24), default="pending",
+                                        index=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    matched_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                        nullable=True)
+    approved_by: Mapped[str] = mapped_column(String(36), default="")
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                          nullable=True)
+    paid_by: Mapped[str] = mapped_column(String(36), default="")
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpPurchaseShipment(Base):
+    """供应商采购发货单与物流轨迹。"""
+    __tablename__ = "erp_purchase_shipments"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "tracking_no"),
+        Index("ix_erp_purchase_shipments_tenant_status",
+              "tenant_id", "status", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    purchase_order_id: Mapped[str] = mapped_column(String(36), index=True)
+    carrier: Mapped[str] = mapped_column(String(64), default="")
+    tracking_no: Mapped[str] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(24), default="in_transit",
+                                        index=True)
+    shipped_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                           nullable=True)
+    note: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
@@ -554,6 +611,33 @@ class ErpPurchaseItem(Base):
     qty: Mapped[int] = mapped_column(Integer, default=0)
     unit_price_cents: Mapped[int] = mapped_column(Integer, default=0)
     received_qty: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ErpSupplierFollowUpTask(Base):
+    """供应商跟进任务：连接未配置时停在 awaiting_connector。"""
+    __tablename__ = "erp_supplier_follow_up_tasks"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "run_id"),
+        Index("ix_erp_supplier_follow_up_tasks_tenant_status",
+              "tenant_id", "status", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    run_id: Mapped[str] = mapped_column(String(36), index=True)
+    purchase_order_id: Mapped[str] = mapped_column(String(36), index=True)
+    supplier_id: Mapped[str] = mapped_column(String(36), default="")
+    provider: Mapped[str] = mapped_column(String(32), default="manual")
+    status: Mapped[str] = mapped_column(String(24), default="queued",
+                                        index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=5)
+    available_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    request_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    result_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
 
 
 class ErpFulfillmentBatch(Base):
