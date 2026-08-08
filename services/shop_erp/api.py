@@ -38,7 +38,7 @@ from app.api.deps import AuthContext, get_auth, require_role
 from app.config import settings
 from app.domain.erp_models import (
     ErpAgentAction, ErpAgentApproval, ErpAgentRun, ErpCollectionTask,
-    ErpFulfillmentBatch, ErpFulfillmentItem,
+    ErpFulfillmentBatch, ErpFulfillmentItem, ErpCarrier,
     ErpChannelListing, ErpInventory, ErpListingTask, ErpMigrationTask,
     ErpAuditEvent, ErpChannelConnection, ErpOutboxEvent,
     ErpProductExtra, ErpReplenishmentPlan, ErpSourceSnapshot,
@@ -2484,8 +2484,9 @@ async def fulfillment_orders(auth: AuthContext = Depends(get_auth),
 
 
 class BatchCreate(BaseModel):
-    order_ids: list[str]
-    carrier: str = ""
+    order_ids: list[str] = []          # 整批默认承运商时使用的订单列表
+    carrier: str = ""                  # 整批默认承运商 id（items 未提供时生效）
+    items: list[dict] = []             # 订单级承运商：[{order_id, carrier(id)}]
     name: str = ""
     note: str = ""
 
@@ -2494,44 +2495,179 @@ class BatchCreate(BaseModel):
 async def create_fulfillment_batch(body: BatchCreate,
                                    auth: AuthContext = Depends(_erp_operator),
                                    db=Depends(get_db)):
-    if not body.order_ids:
+    # 归一化：优先用 items（订单级承运商），否则用 order_ids + 整批 carrier
+    if body.items:
+        items_in = [{"order_id": it.get("order_id"),
+                     "carrier": (it.get("carrier") or "")} for it in body.items]
+    else:
+        items_in = [{"order_id": oid, "carrier": body.carrier}
+                    for oid in body.order_ids]
+    items_in = [it for it in items_in if it["order_id"]]
+    if not items_in:
         raise HTTPException(400, "empty orders")
-    if len(set(body.order_ids)) != len(body.order_ids):
+    order_ids_in = [it["order_id"] for it in items_in]
+    if len(set(order_ids_in)) != len(order_ids_in):
         raise HTTPException(400, "duplicate orders")
     async with session_factory() as s:
         orders = await _merchant_orders(s, auth.tenant_id)
-        valid = {o.id: o for o in orders if o.id in body.order_ids}
-        missing = [i for i in body.order_ids if i not in valid]
+        valid = {o.id: o for o in orders if o.id in order_ids_in}
+        missing = [i for i in order_ids_in if i not in valid]
         if missing:
             raise HTTPException(400, f"orders not shippable: {missing}")
         # 锁住订单行，把“检查未入批次”和“创建批次”放在同一事务，
         # 避免两个并发请求同时通过应用层查重。
         await s.execute(select(Order.id).where(
-            Order.id.in_(body.order_ids)).with_for_update())
+            Order.id.in_(order_ids_in)).with_for_update())
         existing = (await s.scalars(select(ErpFulfillmentItem).where(
             ErpFulfillmentItem.tenant_id == auth.tenant_id,
-            ErpFulfillmentItem.order_id.in_(body.order_ids),
+            ErpFulfillmentItem.order_id.in_(order_ids_in),
             ErpFulfillmentItem.status.in_(["pending", "printed"])))).all()
         if existing:
             raise HTTPException(409, "order already in a batch")
+        # 批次级承运商：全同则取该值，否则标记混合（__mixed__）
+        carriers_seen = {it["carrier"] for it in items_in}
+        batch_carrier = carriers_seen.pop() if len(carriers_seen) == 1 else "__mixed__"
         batch = ErpFulfillmentBatch(
             tenant_id=auth.tenant_id,
             name=body.name or f"批次 {_now():%m-%d %H:%M}",
-            carrier=body.carrier, note=body.note,
-            order_count=len(body.order_ids))
+            carrier=batch_carrier, note=body.note,
+            order_count=len(order_ids_in))
         s.add(batch)
         await s.flush()
-        for oid in body.order_ids:
+        for it in items_in:
+            oid = it["order_id"]
             s.add(ErpFulfillmentItem(
                 tenant_id=auth.tenant_id, batch_id=batch.id,
-                order_id=oid, order_no=valid[oid].order_no))
+                order_id=oid, order_no=valid[oid].order_no,
+                carrier=it["carrier"]))
         record_audit(s, auth, action="fulfillment_batch.created",
                      entity_type="fulfillment_batch", entity_id=batch.id,
-                     after={"order_count": len(body.order_ids),
-                            "carrier": body.carrier})
+                     after={"order_count": len(order_ids_in),
+                            "mixed_carrier": batch_carrier == "__mixed__"})
         await s.commit()
         batch_id = batch.id
-    return {"ok": True, "id": batch_id, "order_count": len(body.order_ids)}
+    return {"ok": True, "id": batch_id, "order_count": len(order_ids_in)}
+
+
+# ============================================================
+# 8.5 物流承运商主数据（支持多家，打单时订单级分派不同物流商）
+# ============================================================
+
+class CarrierCreate(BaseModel):
+    code: str = ""
+    name: str
+    type: str = "express"          # express/line/rail/sea/air
+    api_type: str = "manual"       # manual/4px/yuntu/sf/...
+    tracking_url: str = ""
+    is_active: bool = True
+    sort_order: int = 0
+    config: str = ""
+
+
+class CarrierUpdate(BaseModel):
+    code: str | None = None
+    name: str | None = None
+    type: str | None = None
+    api_type: str | None = None
+    tracking_url: str | None = None
+    is_active: bool | None = None
+    sort_order: int | None = None
+    config: str | None = None
+
+
+@router.get("/carriers")
+async def list_carriers(auth: AuthContext = Depends(get_auth),
+                        db=Depends(get_db)):
+    rows = (await db.scalars(select(ErpCarrier).where(
+        ErpCarrier.tenant_id == auth.tenant_id)
+        .order_by(ErpCarrier.is_active.desc(), ErpCarrier.sort_order,
+                  ErpCarrier.created_at))).all()
+    return {"carriers": [{
+        "id": c.id, "code": c.code, "name": c.name, "type": c.type,
+        "api_type": c.api_type, "tracking_url": c.tracking_url,
+        "is_active": c.is_active, "sort_order": c.sort_order,
+        "config": c.config} for c in rows]}
+
+
+@router.post("/carriers")
+async def create_carrier(body: CarrierCreate,
+                         auth: AuthContext = Depends(_erp_operator),
+                         db=Depends(get_db)):
+    if not body.name or not body.name.strip():
+        raise HTTPException(400, "name required")
+    code = body.code.strip()
+    if not code:
+        code = f"CARRIER_{_uuid.uuid4().hex[:8].upper()}"
+    clash = await db.scalar(select(ErpCarrier).where(
+        ErpCarrier.tenant_id == auth.tenant_id, ErpCarrier.code == code))
+    if clash:
+        raise HTTPException(409, f"carrier code exists: {code}")
+    c = ErpCarrier(
+        tenant_id=auth.tenant_id, code=code, name=body.name.strip(),
+        type=body.type, api_type=body.api_type,
+        tracking_url=body.tracking_url, is_active=body.is_active,
+        sort_order=body.sort_order, config=body.config)
+    db.add(c)
+    await db.flush()
+    cid = c.id
+    record_audit(db, auth, action="carrier.created",
+                 entity_type="carrier", entity_id=cid,
+                 after={"code": code, "name": body.name})
+    await db.commit()
+    return {"ok": True, "id": cid, "code": code}
+
+
+@router.patch("/carriers/{carrier_id}")
+async def update_carrier(carrier_id: str, body: CarrierUpdate,
+                         auth: AuthContext = Depends(_erp_operator),
+                         db=Depends(get_db)):
+    c = await db.scalar(select(ErpCarrier).where(
+        ErpCarrier.tenant_id == auth.tenant_id, ErpCarrier.id == carrier_id))
+    if not c:
+        raise HTTPException(404, "carrier not found")
+    data = body.model_dump(exclude_unset=True)
+    if "name" in data and (not data["name"] or not data["name"].strip()):
+        raise HTTPException(400, "name required")
+    if "code" in data and data["code"]:
+        nc = data["code"].strip()
+        if nc != c.code:
+            clash = await db.scalar(select(ErpCarrier).where(
+                ErpCarrier.tenant_id == auth.tenant_id,
+                ErpCarrier.code == nc, ErpCarrier.id != carrier_id))
+            if clash:
+                raise HTTPException(409, f"carrier code exists: {nc}")
+            data["code"] = nc
+    if "name" in data:
+        data["name"] = data["name"].strip()
+    for k, v in data.items():
+        setattr(c, k, v)
+    c.updated_at = _now()
+    record_audit(db, auth, action="carrier.updated",
+                 entity_type="carrier", entity_id=carrier_id,
+                 after={"fields": list(data.keys())})
+    await db.commit()
+    return {"ok": True}
+
+
+@router.delete("/carriers/{carrier_id}")
+async def delete_carrier(carrier_id: str,
+                         auth: AuthContext = Depends(_erp_operator),
+                         db=Depends(get_db)):
+    c = await db.scalar(select(ErpCarrier).where(
+        ErpCarrier.tenant_id == auth.tenant_id, ErpCarrier.id == carrier_id))
+    if not c:
+        raise HTTPException(404, "carrier not found")
+    used = await db.scalar(select(ErpFulfillmentItem).where(
+        ErpFulfillmentItem.tenant_id == auth.tenant_id,
+        ErpFulfillmentItem.carrier == c.id,
+        ErpFulfillmentItem.status.in_(["pending", "printed"])).limit(1))
+    if used:
+        raise HTTPException(409, "carrier in use by pending batches")
+    await db.delete(c)
+    record_audit(db, auth, action="carrier.deleted",
+                 entity_type="carrier", entity_id=carrier_id, after={})
+    await db.commit()
+    return {"ok": True}
 
 
 @router.get("/fulfillment/batches")
@@ -2540,8 +2676,13 @@ async def list_fulfillment_batches(auth: AuthContext = Depends(get_auth),
     rows = (await db.scalars(select(ErpFulfillmentBatch).where(
         ErpFulfillmentBatch.tenant_id == auth.tenant_id)
         .order_by(ErpFulfillmentBatch.created_at.desc()).limit(100))).all()
+    carriers = {c.id: c.name for c in (await db.scalars(select(ErpCarrier).where(
+        ErpCarrier.tenant_id == auth.tenant_id))).all()}
     return {"batches": [{
-        "id": b.id, "name": b.name, "carrier": b.carrier, "status": b.status,
+        "id": b.id, "name": b.name, "carrier": b.carrier,
+        "carrier_name": ("多家" if b.carrier == "__mixed__"
+                         else carriers.get(b.carrier, b.carrier or "—")),
+        "status": b.status,
         "order_count": b.order_count, "print_count": b.print_count,
         "created_at": b.created_at.isoformat()} for b in rows]}
 
@@ -2559,6 +2700,8 @@ async def fulfillment_batch_detail(batch_id: str,
     items = (await db.scalars(select(ErpFulfillmentItem).where(
         ErpFulfillmentItem.tenant_id == tid,
         ErpFulfillmentItem.batch_id == batch_id))).all()
+    carriers = {c.id: c.name for c in (await db.scalars(select(ErpCarrier).where(
+        ErpCarrier.tenant_id == tid))).all()}
     async with session_factory() as s:
         orders = {o.id: o for o in (await s.scalars(select(Order).where(
             Order.id.in_([i.order_id for i in items])))).all()}
@@ -2576,11 +2719,15 @@ async def fulfillment_batch_detail(batch_id: str,
         detail.append({
             "order_id": i.order_id, "order_no": i.order_no,
             "status": i.status, "tracking_no": i.tracking_no,
+            "carrier": i.carrier,
+            "carrier_name": carriers.get(i.carrier, i.carrier or "—"),
             "address": o.address if o else {},
             "items": order_items.get(i.order_id, []),
             "total_cents": o.total_cents if o else 0,
         })
     return {"batch": {"id": b.id, "name": b.name, "carrier": b.carrier,
+                      "carrier_name": ("多家" if b.carrier == "__mixed__"
+                                       else carriers.get(b.carrier, b.carrier or "—")),
                       "status": b.status, "order_count": b.order_count,
                       "print_count": b.print_count},
             "orders": detail}
@@ -2663,15 +2810,16 @@ async def ship_batch(batch_id: str, body: ShipIn,
                 o = orders.get(i.order_id)
                 if not o:
                     continue
+                item_carrier = i.carrier or batch.carrier
                 ship = await s.scalar(select(Shipment).where(
                     Shipment.order_id == o.id))
                 if not ship:
                     s.add(Shipment(tenant_id=o.tenant_id, order_id=o.id,
-                                   carrier=batch.carrier,
+                                   carrier=item_carrier,
                                    tracking_no=body.tracking.get(o.id, ""),
                                    shipped_at=now))
                 else:
-                    ship.carrier = batch.carrier or ship.carrier
+                    ship.carrier = item_carrier or ship.carrier
                     ship.tracking_no = body.tracking.get(o.id, "") \
                         or ship.tracking_no
                 o.status = "shipped"

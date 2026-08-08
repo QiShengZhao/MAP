@@ -11,6 +11,7 @@ from app.domain.erp_models import (
 )
 from app.domain.models import Product, ProductVariant
 from services.shop_erp.agent_tools import get_tool, safe_plan
+from services.shop_erp.agent_executor import execute_tool
 from services.shop_erp.audit import record_audit
 from services.shop_erp import erp_ai
 from services.shop_erp.events import enqueue_event
@@ -124,18 +125,20 @@ async def start_source_import(db, auth, payload: dict) -> dict:
     checks = _checks(normalized)
     model_plan = await erp_ai.plan_source_import(normalized, checks)
     plan = safe_plan(model_plan)
-    _action(db, auth, run.id, "source.snapshot.capture", status="succeeded",
-            input_json={"source_channel": channel,
-                        "external_product_id": external_id},
-            output_json={"snapshot_hash": snapshot_hash})
-    _action(db, auth, run.id, "product.normalize", status="succeeded",
-            input_json=payload, output_json=normalized)
-    _action(db, auth, run.id, "compliance.check", status="succeeded",
-            input_json=normalized, output_json=checks)
-    _action(db, auth, run.id, "pricing.calculate", status="succeeded",
-            input_json=normalized,
-            output_json={"margin": checks["estimated_margin"],
-                         "warnings": checks["warnings"]})
+    await execute_tool(
+        db, auth, run.id, "source.snapshot.capture",
+        {"source_channel": channel, "external_product_id": external_id},
+        lambda _: {"snapshot_hash": snapshot_hash})
+    normalized = await execute_tool(
+        db, auth, run.id, "product.normalize", payload,
+        lambda _: _normalize(payload, channel))
+    checks = await execute_tool(
+        db, auth, run.id, "compliance.check", normalized,
+        lambda _: _checks(normalized))
+    await execute_tool(
+        db, auth, run.id, "pricing.calculate", normalized,
+        lambda _: {"margin": checks["estimated_margin"],
+                    "warnings": checks["warnings"]})
 
     previous_snapshot = await db.scalar(select(ErpSourceSnapshot).where(
         ErpSourceSnapshot.tenant_id == auth.tenant_id,

@@ -1,5 +1,6 @@
 from services.shop_erp.source_adapters import get_source_adapter
 from services.shop_erp.agent_tools import safe_plan
+from services.shop_erp.agent_executor import execute_tool
 
 
 def test_1688_adapter_normalizes_supplier_fields():
