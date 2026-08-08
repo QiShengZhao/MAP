@@ -1,0 +1,102 @@
+// ERP 工作台 API 封装（/v1/erp/* 九大模块）
+import type { ApiClient } from "@map/shared";
+
+export interface ErpProduct {
+  id: string; name: string; category_id: string;
+  price_cents: number; currency: string; stock: number; safety_stock: number;
+  active: boolean; image_url: string; barcode: string;
+  purchase_price_cents: number; supplier_name: string; source_channel: string;
+}
+export interface ErpVariant {
+  id: string; sku: string; options: Record<string, string>;
+  price_cents: number; stock: number; safety_stock: number;
+  weight_g: number; image_url: string; active: boolean;
+}
+export interface ErpImageRow { id: string; url: string; sort_order: number; is_primary: boolean }
+export interface ErpProductDetail {
+  product: Record<string, unknown> & { option_names?: string[]; name?: string; image_url?: string };
+  variants: ErpVariant[];
+  images: ErpImageRow[];
+}
+export interface ErpWarehouse { id: string; name: string; code: string; region: string; is_default: boolean; active: boolean }
+export interface ErpInventoryRow { id: string; product_id: string; product_name: string; variant_id: string; warehouse: string; qty: number; locked_qty: number; safety_stock: number }
+export interface ErpSupplier { id: string; name: string; contact_person: string; phone: string; email: string; country: string; payment_terms: string; rating: number; active: boolean; note: string }
+export interface PurchaseSuggestion { product_id: string; variant_id?: string; sku?: string; name: string; stock: number; safety_stock: number; sold_30d: number; velocity_daily?: number; reorder_point?: number; on_order?: number; suggest_qty: number; urgency?: "urgent" | "soon" | "ok" }
+export interface TaskRow { id: string; status: string; created_at: string; error?: string; source_channel?: string; source_url?: string; product_id?: string; name?: string; migrated_count?: number; action?: string; target_channel?: string; plan_time?: string | null; result_json?: Record<string, unknown>; published?: boolean; target?: string | null }
+export interface TopProduct { name: string; sold: number; gmv_cents: number; profit_cents: number }
+export interface FOrder { id: string; order_no: string; total_cents: number; currency: string; address: Record<string, string>; created_at: string; items: Array<{ product_name: string; qty: number; variant_label: string }> }
+export interface BatchRow { id: string; name: string; carrier: string; status: string; order_count: number; print_count: number; created_at: string }
+export interface BatchDetail { batch: BatchRow; orders: Array<{ order_id: string; order_no: string; status: string; tracking_no: string; address: Record<string, string>; items: Array<{ product_name: string; qty: number; variant_label: string }> }> }
+export interface POrder { id: string; po_no: string; supplier_name: string; status: string; total_cents: number; created_at: string }
+export interface POrderDetail { order: { id: string; po_no: string; supplier_name: string; status: string; total_cents: number; note: string; expected_at: string | null; created_at: string; items: Array<{ product_id: string; product_name: string; variant_id: string; qty: number; unit_price_cents: number; received_qty: number }> } }
+export interface TrendPoint { date: string; orders: number; gmv_cents: number }
+export interface CategoryRow { id: string; name: string; slug: string; parent_id: string }
+
+export function erpApi(api: ApiClient) {
+  const q = (v?: Record<string, string | number | boolean | undefined>) => v;
+  return {
+    // 产品管理
+    categories: () => api.get<{ categories: CategoryRow[] }>("/v1/erp/categories"),
+    products: (p: { keyword?: string; category_id?: string; low_stock_only?: boolean; page?: number; page_size?: number }) =>
+      api.get<{ total: number; items: ErpProduct[] }>("/v1/erp/products", q(p)),
+    product: (id: string) => api.get<ErpProductDetail>(`/v1/erp/products/${id}`),
+    createProduct: (body: Record<string, unknown>) => api.post<{ ok: boolean; id: string }>("/v1/erp/products", body),
+    updateProduct: (id: string, body: Record<string, unknown>) => api.put<{ ok: boolean }>(`/v1/erp/products/${id}`, body),
+    updateProductExtra: (id: string, body: Record<string, unknown>) => api.put(`/v1/erp/products/${id}/extra`, body),
+    // SKU 规格
+    createVariant: (pid: string, body: Record<string, unknown>) => api.post<{ ok: boolean; id: string }>(`/v1/erp/products/${pid}/variants`, body),
+    updateVariant: (pid: string, vid: string, body: Record<string, unknown>) => api.put(`/v1/erp/products/${pid}/variants/${vid}`, body),
+    deleteVariant: (pid: string, vid: string) => api.del<{ ok: boolean }>(`/v1/erp/products/${pid}/variants/${vid}`),
+    // 商品图册
+    productImages: (pid: string) => api.get<{ images: ErpImageRow[] }>(`/v1/erp/products/${pid}/images`),
+    deleteProductImage: (pid: string, iid: string) => api.del<{ ok: boolean }>(`/v1/erp/products/${pid}/images/${iid}`),
+    setPrimaryImage: (pid: string, iid: string) => api.post<{ ok: boolean }>(`/v1/erp/products/${pid}/images/${iid}/primary`, {}),
+    reorderImages: (pid: string, ids: string[]) => api.post<{ ok: boolean }>(`/v1/erp/products/${pid}/images/reorder`, { image_ids: ids }),
+    // 库存管理
+    warehouses: () => api.get<{ warehouses: ErpWarehouse[] }>("/v1/erp/warehouses"),
+    createWarehouse: (body: Record<string, unknown>) => api.post("/v1/erp/warehouses", body),
+    updateWarehouse: (id: string, body: Record<string, unknown>) => api.put<{ ok: boolean }>(`/v1/erp/warehouses/${id}`, body),
+    inventory: (p: { product_id?: string; warehouse_id?: string; low_stock_only?: boolean; keyword?: string; page?: number; page_size?: number }) =>
+      api.get<{ total: number; page: number; page_size: number; items: ErpInventoryRow[] }>("/v1/erp/inventory", q(p)),
+    movement: (body: Record<string, unknown>) => api.post("/v1/erp/inventory/movement", body),
+    transfer: (body: Record<string, unknown>) => api.post("/v1/erp/inventory/transfer", body),
+    movements: (p: { product_id?: string; page?: number; page_size?: number }) =>
+      api.get<{ total: number; page: number; page_size: number; items: Array<{ id: string; type: string; qty: number; reason: string; ref_id: string; created_at: string }> }>("/v1/erp/inventory/movements", q(p)),
+    lowStock: () => api.get<{ products: Array<{ name: string; stock: number; safety_stock: number }>; variants: unknown[] }>("/v1/erp/inventory/low-stock"),
+    // 供应商
+    suppliers: (p: { keyword?: string; page?: number; page_size?: number }) =>
+      api.get<{ total: number; page: number; page_size: number; suppliers: ErpSupplier[] }>("/v1/erp/suppliers", q(p)),
+    createSupplier: (body: Record<string, unknown>) => api.post("/v1/erp/suppliers", body),
+    updateSupplier: (id: string, body: Record<string, unknown>) => api.put<{ ok: boolean }>(`/v1/erp/suppliers/${id}`, body),
+    // 智能采购
+    suggestions: () => api.get<{ suggestions: PurchaseSuggestion[]; agent_note: string; window_days: number }>("/v1/erp/purchase/suggestions"),
+    purchaseOrders: (p: { status?: string; page?: number; page_size?: number }) =>
+      api.get<{ total: number; page: number; page_size: number; orders: POrder[] }>("/v1/erp/purchase/orders", q(p)),
+    purchaseOrderDetail: (poId: string) => api.get<POrderDetail>(`/v1/erp/purchase/orders/${poId}`),
+    createPurchaseOrder: (body: Record<string, unknown>) => api.post<{ ok: boolean; po_no: string; id: string }>("/v1/erp/purchase/orders", body),
+    receivePurchase: (poId: string, body: Record<string, unknown> = {}) => api.post<{ ok: boolean; status: string }>(`/v1/erp/purchase/orders/${poId}/receive`, body),
+    // 数据采集
+    collectionTasks: (p: { status?: string; page?: number; page_size?: number }) =>
+      api.get<{ total: number; page: number; page_size: number; tasks: TaskRow[] }>("/v1/erp/collection/tasks", q(p)),
+    createCollection: (body: Record<string, unknown>) => api.post<{ ok: boolean; id: string; status: string; product_id: string }>("/v1/erp/collection/tasks", body),
+    // 数据搬家
+    migrationTasks: (p: { page?: number; page_size?: number } = {}) =>
+      api.get<{ total: number; page: number; page_size: number; tasks: TaskRow[] }>("/v1/erp/migration/tasks", q(p)),
+    createMigration: (body: Record<string, unknown>) => api.post<{ ok: boolean; id: string; migrated_count: number }>("/v1/erp/migration/tasks", body),
+    // 刊登上货
+    listingTasks: (p: { status?: string; page?: number; page_size?: number }) =>
+      api.get<{ total: number; page: number; page_size: number; tasks: TaskRow[] }>("/v1/erp/listing/tasks", q(p)),
+    createListing: (body: Record<string, unknown>) => api.post<{ ok: boolean; id: string; status: string; listing: { title?: string; bullets?: string[] }; languages?: string[] }>("/v1/erp/listing/tasks", body),
+    // 打单发货
+    fulfillmentOrders: () => api.get<{ orders: FOrder[] }>("/v1/erp/fulfillment/orders"),
+    batches: () => api.get<{ batches: BatchRow[] }>("/v1/erp/fulfillment/batches"),
+    createBatch: (body: Record<string, unknown>) => api.post<{ ok: boolean; id: string; order_count: number }>("/v1/erp/fulfillment/batches", body),
+    batchDetail: (id: string) => api.get<BatchDetail>(`/v1/erp/fulfillment/batches/${id}`),
+    cancelBatch: (id: string) => api.post<{ ok: boolean }>(`/v1/erp/fulfillment/batches/${id}/cancel`, {}),
+    shipBatch: (id: string, tracking: Record<string, string>) => api.post<{ ok: boolean; status: string; shipped: number }>(`/v1/erp/fulfillment/batches/${id}/ship`, { tracking }),
+    // 数据统计
+    statsOverview: () => api.get<{ sold_30d: number; gmv_cents: number; profit_cents: number; pending_listing_tasks: number; top_products: TopProduct[] }>("/v1/erp/stats/overview"),
+    statsTrend: (days = 7) => api.get<{ trend: TrendPoint[] }>("/v1/erp/stats/trend", q({ days })),
+    statsAsk: (question: string) => api.post<{ question: string; answer: string; insights: string[] }>("/v1/erp/stats/ask", { question }),
+  };
+}

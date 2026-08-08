@@ -10,10 +10,12 @@
   "scripts": {
     "dev:client": "npm run dev --workspace @map/client",
     "dev:console": "npm run dev --workspace @map/console",
+    "dev:erp": "npm run dev --workspace @map/erp",
     "dev": "npm run dev:client & npm run dev:console",
-    "build": "npm run build --workspace @map/client && npm run build --workspace @map/console",
+    "build": "npm run build --workspace @map/client && npm run build --workspace @map/console && npm run build --workspace @map/erp",
     "build:client": "npm run build --workspace @map/client",
     "build:console": "npm run build --workspace @map/console",
+    "build:erp": "npm run build --workspace @map/erp",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present"
   },

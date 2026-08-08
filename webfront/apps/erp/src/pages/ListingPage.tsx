@@ -1,0 +1,133 @@
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ApiClientError, Button, useAuth } from "@map/shared";
+import { erpApi, type ErpProduct, type TaskRow } from "../api";
+import { Badge, Card, Field, PageHeader, Pagination, Table, fmtTime, selectCls, statusTone, useToast } from "../components/ui";
+
+const LANGS: Array<[string, string]> = [
+  ["en", "English"], ["ja", "日本語"], ["ko", "한국어"],
+  ["vi", "Tiếng Việt"], ["ar", "العربية"], ["zh-TW", "繁體中文"],
+];
+type Texts = Record<string, { title?: string; bullets?: string[] }>;
+
+export function ListingPage() {
+  const { api } = useAuth();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [productId, setProductId] = useState("");
+  const [action, setAction] = useState("publish");
+  const [langs, setLangs] = useState<Set<string>>(new Set(["en"]));
+  const [preview, setPreview] = useState<{ texts: Texts; active: string } | null>(null);
+  const [page, setPage] = useState(1);
+
+  const { data: products } = useQuery({ queryKey: ["erp", "products"], queryFn: () => erpApi(api).products({ page_size: 100 }) });
+  const { data: tasks, isLoading: tLoading } = useQuery({ queryKey: ["erp", "listing", page], queryFn: () => erpApi(api).listingTasks({ page, page_size: 20 }) });
+
+  const create = useMutation({
+    mutationFn: () => erpApi(api).createListing({ product_id: productId, action, languages: [...langs] }),
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ["erp"] });
+      const texts: Texts = {};
+      if (r.listing?.title) texts[String(r.languages?.[0] ?? "en")] = r.listing;
+      setPreview({ texts, active: String(r.languages?.[0] ?? "en") });
+      toast.ok(`刊登完成（${r.status}）· ${r.languages?.length ?? 1} 语种`);
+    },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "刊登失败"),
+  });
+
+  const toggle = (l: string) => {
+    const n = new Set(langs);
+    n.has(l) ? n.delete(l) : n.add(l);
+    if (n.size === 0) n.add("en");
+    setLangs(n);
+  };
+  const rows = tasks?.tasks ?? [];
+
+  return (
+    <div className="space-y-4">
+      <PageHeader title="刊登上货" desc="AI 批量生成多语种 Listing 标题与卖点（每语种独立生成）" />
+      <Card title="新建刊登任务" desc="勾选语种，Agent 逐语种生成；不可用时自动回退商品名">
+        <div className="flex flex-wrap items-end gap-3">
+          <Field label="商品 *" className="mb-0 min-w-[240px]">
+            <select className={selectCls} value={productId} onChange={(e) => setProductId(e.target.value)}>
+              <option value="">选择商品…</option>
+              {(products?.items ?? []).map((p: ErpProduct) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="动作" className="mb-0">
+            <select className={selectCls} value={action} onChange={(e) => setAction(e.target.value)}>
+              <option value="publish">上架（AI 文案）</option>
+              <option value="update">更新</option>
+              <option value="unpublish">下架</option>
+            </select>
+          </Field>
+          <Field label="语种（可多选）" className="mb-0">
+            <div className="flex flex-wrap gap-1.5">
+              {LANGS.map(([code, name]) => (
+                <button key={code} type="button" onClick={() => toggle(code)}
+                  className={`rounded-full px-2.5 py-1 text-xs transition ${
+                    langs.has(code) ? "bg-accent text-white" : "bg-surface text-dim hover:text-text"}`}>
+                  {name}
+                </button>
+              ))}
+            </div>
+          </Field>
+          <Button disabled={!productId || create.isPending} onClick={() => create.mutate()}>
+            {create.isPending ? "生成中…" : `执行刊登（${langs.size} 语种）`}
+          </Button>
+        </div>
+
+        {preview && (
+          <div className="mt-4 rounded-lg bg-accent/10 p-4">
+            <div className="mb-2 flex items-center gap-1.5">
+              <span className="text-xs text-dim">🤖 AI 生成预览</span>
+              {Object.keys(preview.texts).map((l) => (
+                <button key={l} onClick={() => setPreview({ ...preview, active: l })}
+                  className={`rounded-full px-2 py-0.5 text-[11px] ${preview.active === l ? "bg-accent text-white" : "bg-surface text-dim"}`}>
+                  {l}
+                </button>
+              ))}
+            </div>
+            {preview.texts[preview.active]?.title && (
+              <>
+                <p className="mb-2 text-sm font-semibold">{preview.texts[preview.active]!.title}</p>
+                <ul className="list-inside list-disc text-xs text-dim">
+                  {(preview.texts[preview.active]!.bullets ?? []).map((b, i) => <li key={i}>{b}</li>)}
+                </ul>
+              </>
+            )}
+          </div>
+        )}
+      </Card>
+
+      <Table<TaskRow>
+        rowKey={(t) => t.id}
+        cols={[
+          { key: "product", label: "商品 ID", render: (t) => <span className="text-dim">{t.product_id?.slice(0, 8)}…</span> },
+          { key: "action", label: "动作", render: (t) => <Badge tone="neutral">{t.action}</Badge> },
+          { key: "status", label: "状态", render: (t) => <Badge tone={statusTone(t.status)}>{t.status}</Badge> },
+          { key: "published", label: "上架", render: (t) => t.published
+            ? <Badge tone="accent">已上架 {t.target === "own_shop" ? "自有 shop" : (t.target ?? "")}</Badge>
+            : <span className="text-dim">—</span> },
+          { key: "langs", label: "语种", render: (t) => {
+            const res = t.result_json as Texts | undefined;
+            const ls = Object.keys(res ?? {});
+            return ls.length > 1 ? <span className="text-dim">{ls.join(", ")}</span> : <span className="text-dim">—</span>;
+          } },
+          { key: "title", label: "生成标题（首语种）", render: (t) => {
+            const res = t.result_json as Texts | undefined;
+            const first = res && Object.values(res)[0] as { title?: string } | undefined;
+            return <span className="max-w-[240px] truncate text-dim">{first?.title ?? "—"}</span>;
+          } },
+          { key: "created", label: "时间", render: (t) => fmtTime(t.created_at) },
+        ]}
+        rows={rows}
+        loading={tLoading}
+        empty="暂无刊登任务"
+      />
+      <Pagination page={page} pageSize={20} total={tasks?.total ?? 0} onPage={setPage} />
+    </div>
+  );
+}

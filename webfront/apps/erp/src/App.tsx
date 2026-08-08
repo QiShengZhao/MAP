@@ -1,0 +1,46 @@
+import { Navigate, Route, Routes } from "react-router-dom";
+import { useAuth } from "@map/shared";
+import { Layout } from "./components/Layout";
+import { LoginPage } from "./pages/LoginPage";
+import { DashboardPage } from "./pages/DashboardPage";
+import { ProductsPage } from "./pages/ProductsPage";
+import { InventoryPage } from "./pages/InventoryPage";
+import { SuppliersPage } from "./pages/SuppliersPage";
+import { PurchasePage } from "./pages/PurchasePage";
+import { CollectionPage } from "./pages/CollectionPage";
+import { MigrationPage } from "./pages/MigrationPage";
+import { ListingPage } from "./pages/ListingPage";
+import { FulfillmentPage } from "./pages/FulfillmentPage";
+import { StatsPage } from "./pages/StatsPage";
+
+export function App() {
+  const { session } = useAuth();
+
+  if (!session) {
+    return (
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      </Routes>
+    );
+  }
+
+  return (
+    <Routes>
+      <Route path="/login" element={<Navigate to="/" replace />} />
+      <Route element={<Layout />}>
+        <Route path="/" element={<DashboardPage />} />
+        <Route path="/products" element={<ProductsPage />} />
+        <Route path="/inventory" element={<InventoryPage />} />
+        <Route path="/suppliers" element={<SuppliersPage />} />
+        <Route path="/purchase" element={<PurchasePage />} />
+        <Route path="/collection" element={<CollectionPage />} />
+        <Route path="/migration" element={<MigrationPage />} />
+        <Route path="/listing" element={<ListingPage />} />
+        <Route path="/fulfillment" element={<FulfillmentPage />} />
+        <Route path="/stats" element={<StatsPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  );
+}
