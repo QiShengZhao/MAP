@@ -274,7 +274,9 @@ const Auth = (() => {
         '<p class="eyebrow">Admin console</p>' +
         '<h2>无平台管理权限</h2>' +
         '<p>管理控制台仅对平台管理员开放，当前账号不具备平台管理员身份。</p>' +
-        '<div class="prompt-hints"><button onclick="location.href=\'/\'">前往官网下载客户端</button></div>' +
+        '<div class="prompt-hints">' +
+        '<button class="login-primary" onclick="Auth.logout()">切换账号 / 重新登录</button>' +
+        '<button onclick="location.href=\'/\'">前往官网下载客户端</button></div>' +
         '</div>';
       return;
     }
