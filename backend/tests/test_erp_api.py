@@ -429,6 +429,35 @@ async def test_agent_source_refresh_updates_existing_draft(client):
         assert count == 1
 
 
+async def test_agent_source_refresh_of_published_product_requires_approval(client):
+    from app.infra import db as db_mod
+    from sqlalchemy import select
+    reg, h = await _register(client, "erp-agent-published-refresh@x.com",
+                             "erp-agent-published-refresh")
+    base = {"source_channel": "1688", "external_product_id": "p-10",
+            "title": "Published v1", "price_cents": 1999,
+            "supplier_cost_cents": 500, "idempotency_key": "p-10:v1"}
+    first = await client.post("/v1/erp/agent/source-import", headers=h,
+                              json=base)
+    await client.post(f"/v1/erp/agent/runs/{first.json()['run_id']}/approve",
+                      headers=h)
+    second = await client.post("/v1/erp/agent/source-import", headers=h,
+                               json={**base, "title": "Published v2",
+                                     "idempotency_key": "p-10:v2"})
+    assert second.json()["operation"] == "proposed_update"
+    async with db_mod.SessionLocal() as s:
+        product = await s.scalar(select(Product).where(
+            Product.id == first.json()["product_id"]))
+        assert product.name == "Published v1"
+    approved = await client.post(
+        f"/v1/erp/agent/runs/{second.json()['run_id']}/approve", headers=h)
+    assert approved.status_code == 200
+    async with db_mod.SessionLocal() as s:
+        product = await s.scalar(select(Product).where(
+            Product.id == first.json()["product_id"]))
+        assert product.name == "Published v2"
+
+
 async def test_erp_create_product_and_categories(client):
     from app.domain.models import ShopCategory
     from app.infra import db as db_mod

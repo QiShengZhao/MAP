@@ -10,7 +10,7 @@
 """
 from datetime import datetime
 
-from sqlalchemy import (DateTime, Index, Integer, JSON, String, Text,
+from sqlalchemy import (Boolean, DateTime, Index, Integer, JSON, String, Text,
                         UniqueConstraint, text)
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -391,10 +391,15 @@ class ErpSupplierOffer(Base):
     variant_id: Mapped[str] = mapped_column(String(36), default="")
     title: Mapped[str] = mapped_column(String(255), default="")
     unit_cost_cents: Mapped[int] = mapped_column(Integer, default=0)
+    shipping_cost_cents: Mapped[int] = mapped_column(Integer, default=0)
+    tax_cost_cents: Mapped[int] = mapped_column(Integer, default=0)
+    landed_cost_cents: Mapped[int] = mapped_column(Integer, default=0)
+    fx_rate_to_usd: Mapped[float] = mapped_column(default=1)
     currency: Mapped[str] = mapped_column(String(8), default="USD")
     moq: Mapped[int] = mapped_column(Integer, default=1)
     lead_time_days: Mapped[int] = mapped_column(Integer, default=0)
     available_qty: Mapped[int] = mapped_column(Integer, default=0)
+    quality_score: Mapped[float] = mapped_column(default=0)
     source_url: Mapped[str] = mapped_column(String(1024), default="")
     status: Mapped[str] = mapped_column(String(24), default="active",
                                         index=True)
@@ -553,4 +558,24 @@ class ErpFulfillmentItem(Base):
     status: Mapped[str] = mapped_column(String(24), default="pending")
     # pending/printed/shipped
     tracking_no: Mapped[str] = mapped_column(String(128), default="")
+    carrier: Mapped[str] = mapped_column(String(64), default="")  # 订单级承运商
     shipped_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class ErpCarrier(Base):
+    """物流承运商/渠道主数据：支持多家，打单时订单级分派不同物流商。"""
+    __tablename__ = "erp_carriers"
+    __table_args__ = (UniqueConstraint("tenant_id", "code",
+                                       name="uq_erp_carriers_tenant_code"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    code: Mapped[str] = mapped_column(String(32), default="")  # 业务码（如 SF_INTL）
+    name: Mapped[str] = mapped_column(String(128))
+    type: Mapped[str] = mapped_column(String(24), default="express")  # express/line/rail/sea/air
+    api_type: Mapped[str] = mapped_column(String(32), default="manual")  # manual/4px/yuntu/sf...
+    tracking_url: Mapped[str] = mapped_column(Text, default="")  # 查询URL模板，{tracking} 占位
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    config: Mapped[str] = mapped_column(Text, default="")  # JSON 扩展配置
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)

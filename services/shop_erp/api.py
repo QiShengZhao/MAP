@@ -55,7 +55,7 @@ from app.infra.redis_client import redis_client
 from services.shop_common import platform_tenant_id
 from services.shop_erp import erp_ai
 from services.shop_erp.audit import record_audit
-from services.shop_erp.agent_runtime import start_source_import
+from services.shop_erp.agent_runtime import apply_source_update, start_source_import
 from services.shop_erp.events import enqueue_event
 from services.shop_erp.stock_ops import InsufficientStockError, atomic_adjust_stock
 from services.shop_erp.source_adapters import list_source_adapters
@@ -91,15 +91,21 @@ async def _best_supplier_offer(db, tid: str, product_id: str,
         ErpSupplierOffer.product_id == product_id,
         ErpSupplierOffer.variant_id == variant_id,
         ErpSupplierOffer.status == "active")
-        .order_by(ErpSupplierOffer.unit_cost_cents,
+        .order_by(ErpSupplierOffer.landed_cost_cents,
                   ErpSupplierOffer.lead_time_days))).all()
     if not rows:
         return None, 0.0, "no active supplier offer"
-    offer = rows[0]
-    score = float(offer.unit_cost_cents) * (
-        1 + min(offer.lead_time_days, 365) / 1000)
-    reason = (f"{offer.source_channel}; cost={offer.unit_cost_cents}"
-              f" {offer.currency}; lead_time={offer.lead_time_days}d")
+    offer = min(rows, key=lambda item: (
+        (item.landed_cost_cents or item.unit_cost_cents)
+        * max(item.fx_rate_to_usd, 0.0001)
+        * (1 + min(item.lead_time_days, 365) / 1000)
+        * (1 + max(0, 3 - item.quality_score) / 100),
+        item.moq))
+    score = ((offer.landed_cost_cents or offer.unit_cost_cents)
+             * max(offer.fx_rate_to_usd, 0.0001))
+    reason = (f"{offer.source_channel}; landed={offer.landed_cost_cents}"
+              f" {offer.currency}; lead_time={offer.lead_time_days}d;"
+              f" quality={offer.quality_score}/5")
     return offer, round(score, 4), reason
 
 
@@ -316,6 +322,9 @@ class SourceImportIn(BaseModel):
     price_cents: int = Field(default=0, ge=0)
     supplier_cost_cents: int = Field(default=0, ge=0)
     shipping_cost_cents: int = Field(default=0, ge=0)
+    tax_cost_cents: int = Field(default=0, ge=0)
+    fx_rate_to_usd: float = Field(default=1, gt=0)
+    quality_score: float = Field(default=0, ge=0, le=5)
     moq: int = Field(default=1, ge=1)
     lead_time_days: int = Field(default=0, ge=0)
     available_qty: int = Field(default=0, ge=0)
@@ -374,9 +383,14 @@ async def list_agent_source_offers(source_channel: str | None = Query(None),
         "offer_id": o.offer_id, "external_sku": o.external_sku,
         "product_id": o.product_id, "variant_id": o.variant_id,
         "title": o.title, "unit_cost_cents": o.unit_cost_cents,
+        "shipping_cost_cents": o.shipping_cost_cents,
+        "tax_cost_cents": o.tax_cost_cents,
+        "landed_cost_cents": o.landed_cost_cents,
+        "fx_rate_to_usd": o.fx_rate_to_usd,
         "currency": o.currency, "moq": o.moq,
         "lead_time_days": o.lead_time_days,
-        "available_qty": o.available_qty, "source_url": o.source_url,
+        "available_qty": o.available_qty, "quality_score": o.quality_score,
+        "source_url": o.source_url,
         "last_seen_at": o.last_seen_at.isoformat()} for o in rows]}
 
 
@@ -494,10 +508,18 @@ async def approve_agent_run(run_id: str,
     approval.reviewed_at = _now()
     action.status = "approved"
     run.status = "executing"
+    if str((run.output_json or {}).get("operation", "")) == "proposed_update":
+        try:
+            await apply_source_update(db, auth, run)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
     await db.commit()
     try:
+        listing_action = ("update" if str((run.output_json or {}).get(
+            "operation", "")) == "proposed_update" else "publish")
         result = await _create_listing_task(
-            ListingCreate(product_id=product_id, action="publish"), auth, db)
+            ListingCreate(product_id=product_id, action=listing_action),
+            auth, db)
     except Exception as exc:  # noqa: BLE001
         run = await db.scalar(select(ErpAgentRun).where(
             ErpAgentRun.tenant_id == auth.tenant_id,

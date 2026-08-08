@@ -62,6 +62,9 @@ def _normalize(payload: dict, channel: str) -> dict:
         "price_cents": int(payload.get("price_cents") or 0),
         "supplier_cost_cents": int(payload.get("supplier_cost_cents") or 0),
         "shipping_cost_cents": int(payload.get("shipping_cost_cents") or 0),
+        "tax_cost_cents": int(payload.get("tax_cost_cents") or 0),
+        "fx_rate_to_usd": float(payload.get("fx_rate_to_usd") or 1),
+        "quality_score": float(payload.get("quality_score") or 0),
         "moq": max(1, int(payload.get("moq") or 1)),
         "lead_time_days": max(0, int(payload.get("lead_time_days") or 0)),
         "available_qty": max(0, int(payload.get("available_qty") or 0)),
@@ -144,17 +147,17 @@ async def start_source_import(db, auth, payload: dict) -> dict:
     if previous_snapshot and previous_snapshot.product_id:
         product = await db.scalar(select(Product).where(
             Product.tenant_id == auth.tenant_id,
-            Product.id == previous_snapshot.product_id,
-            Product.active.is_(False)))
+            Product.id == previous_snapshot.product_id))
         if product:
-            operation = "updated"
-            product.name = normalized["name"] or external_id
-            product.description = normalized["description"]
-            product.price_cents = normalized["price_cents"]
-            product.currency = normalized["currency"]
-            product.category_id = normalized["category_id"]
-            product.image_url = (normalized["images"][0]
-                                 if normalized["images"] else product.image_url)
+            operation = "updated" if not product.active else "proposed_update"
+            if operation == "updated":
+                product.name = normalized["name"] or external_id
+                product.description = normalized["description"]
+                product.price_cents = normalized["price_cents"]
+                product.currency = normalized["currency"]
+                product.category_id = normalized["category_id"]
+                product.image_url = (normalized["images"][0]
+                                     if normalized["images"] else product.image_url)
     if product is None:
         product = Product(
             tenant_id=auth.tenant_id, name=normalized["name"] or external_id,
@@ -172,19 +175,23 @@ async def start_source_import(db, auth, payload: dict) -> dict:
         extra = ErpProductExtra(tenant_id=auth.tenant_id,
                                 product_id=product.id)
         db.add(extra)
-    extra.source_channel = channel
-    extra.source_url = str(payload.get("source_url") or "")
-    extra.purchase_price_cents = normalized["supplier_cost_cents"]
-    extra.tags = ["agent-import", channel]
+    if operation != "proposed_update":
+        extra.source_channel = channel
+        extra.source_url = str(payload.get("source_url") or "")
+        extra.purchase_price_cents = normalized["supplier_cost_cents"]
+        extra.tags = ["agent-import", channel]
     variant_rows = []
     existing_variants = {}
-    if operation == "updated":
+    if operation in ("updated", "proposed_update"):
         existing_variants = {v.sku: v for v in (await db.scalars(
             select(ProductVariant).where(
                 ProductVariant.tenant_id == auth.tenant_id,
                 ProductVariant.product_id == product.id))).all()}
     for variant in normalized["variants"]:
         row = existing_variants.get(variant["sku"])
+        if row is None and operation == "proposed_update":
+            variant_rows.append(None)
+            continue
         if row is None:
             row = ProductVariant(tenant_id=auth.tenant_id,
                                  product_id=product.id, **variant)
@@ -221,10 +228,16 @@ async def start_source_import(db, auth, payload: dict) -> dict:
         offer.variant_id = variant_row.id if variant_row else ""
         offer.title = normalized["name"]
         offer.unit_cost_cents = cost
+        offer.shipping_cost_cents = normalized["shipping_cost_cents"]
+        offer.tax_cost_cents = normalized["tax_cost_cents"]
+        offer.landed_cost_cents = (cost + offer.shipping_cost_cents
+                                   + offer.tax_cost_cents)
+        offer.fx_rate_to_usd = normalized["fx_rate_to_usd"]
         offer.currency = normalized["currency"]
         offer.moq = normalized["moq"]
         offer.lead_time_days = normalized["lead_time_days"]
         offer.available_qty = normalized["available_qty"]
+        offer.quality_score = normalized["quality_score"]
         offer.source_url = str(payload.get("source_url") or "")
         offer.payload = payload
         await db.flush()
@@ -265,6 +278,7 @@ async def start_source_import(db, auth, payload: dict) -> dict:
     run.plan_json = {**plan,
                      "approval_action_id": publish_action.id}
     run.output_json = {"product_id": product.id, "snapshot_id": snapshot.id,
+                       "operation": operation,
                        "offer_ids": offer_ids,
                        "warnings": checks["warnings"],
                        "estimated_margin": checks["estimated_margin"]}
@@ -278,3 +292,37 @@ async def start_source_import(db, auth, payload: dict) -> dict:
         payload=run.output_json)
     await db.commit()
     return {"run_id": run.id, "status": run.status, **run.output_json}
+
+
+async def apply_source_update(db, auth, run: ErpAgentRun) -> dict:
+    """审批后把 proposed_update 的源数据应用到现有主档。"""
+    product_id = (run.output_json or {}).get("product_id", "")
+    product = await db.scalar(select(Product).where(
+        Product.tenant_id == auth.tenant_id, Product.id == product_id))
+    if not product:
+        raise ValueError("agent target product not found")
+    channel = str((run.input_json or {}).get("source_channel") or "unknown")
+    normalized = _normalize(run.input_json or {}, channel)
+    product.name = normalized["name"] or product.name
+    product.description = normalized["description"]
+    product.price_cents = normalized["price_cents"]
+    product.currency = normalized["currency"]
+    if normalized["images"]:
+        product.image_url = normalized["images"][0]
+    extra = await db.scalar(select(ErpProductExtra).where(
+        ErpProductExtra.tenant_id == auth.tenant_id,
+        ErpProductExtra.product_id == product.id))
+    if extra:
+        extra.purchase_price_cents = normalized["supplier_cost_cents"]
+        extra.source_url = str((run.input_json or {}).get("source_url") or "")
+    existing = {v.sku: v for v in (await db.scalars(select(ProductVariant).where(
+        ProductVariant.tenant_id == auth.tenant_id,
+        ProductVariant.product_id == product.id))).all()}
+    for variant in normalized["variants"]:
+        row = existing.get(variant["sku"])
+        if row:
+            row.options = variant["options"]
+            row.price_cents = variant["price_cents"]
+            row.weight_g = variant["weight_g"]
+    await db.flush()
+    return {"product_id": product.id, "updated_variants": len(normalized["variants"])}
