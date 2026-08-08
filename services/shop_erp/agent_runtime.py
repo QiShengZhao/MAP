@@ -13,6 +13,7 @@ from app.domain.models import Product, ProductVariant
 from services.shop_erp.agent_tools import get_tool
 from services.shop_erp.audit import record_audit
 from services.shop_erp.events import enqueue_event
+from services.shop_erp.source_adapters import get_source_adapter
 
 
 def _now() -> datetime:
@@ -39,7 +40,8 @@ def _action(db, auth, run_id: str, name: str, *, status: str,
     return action
 
 
-def _normalize(payload: dict) -> dict:
+def _normalize(payload: dict, channel: str) -> dict:
+    payload = get_source_adapter(channel).normalize(payload)
     variants = []
     for index, raw in enumerate(payload.get("variants") or []):
         sku = str(raw.get("sku") or raw.get("external_sku") or
@@ -105,7 +107,13 @@ async def start_source_import(db, auth, payload: dict) -> dict:
         input_json=payload, started_at=_now())
     db.add(run)
     await db.flush()
-    normalized = _normalize(payload)
+    try:
+        normalized = _normalize(payload, channel)
+    except ValueError:
+        run.status = "failed"
+        run.error = f"unsupported source channel: {channel}"
+        await db.commit()
+        raise
     checks = _checks(normalized)
     _action(db, auth, run.id, "source.snapshot.capture", status="succeeded",
             input_json={"source_channel": channel,

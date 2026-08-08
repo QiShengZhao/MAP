@@ -17,6 +17,10 @@ export function AgentPage() {
     queryKey: ["erp", "agent-runs"],
     queryFn: () => erpApi(api).agentRuns(),
   });
+  const { data: adapterData } = useQuery({
+    queryKey: ["erp", "agent-source-adapters"],
+    queryFn: () => erpApi(api).agentSourceAdapters(),
+  });
   const importProduct = useMutation({
     mutationFn: () => erpApi(api).agentSourceImport({
       ...form,
@@ -41,7 +45,7 @@ export function AgentPage() {
       <PageHeader title="Agent 工作台" desc="供应源商品标准化 → 合规/利润检查 → 自有 Shop 审批发布" />
       <Card title="导入供应源商品" desc="支持 1688、Alibaba、工厂和批发商；导入后不会自动上架">
         <div className="grid gap-x-3 md:grid-cols-2">
-          <Field label="供应源"><select className={inputCls} value={form.source_channel} onChange={(e) => set("source_channel", e.target.value)}><option>1688</option><option>alibaba</option><option>factory</option><option>wholesaler</option></select></Field>
+          <Field label="供应源"><select className={inputCls} value={form.source_channel} onChange={(e) => set("source_channel", e.target.value)}>{(adapterData?.adapters ?? []).map((a) => <option key={a.channel} value={a.channel}>{a.label}</option>)}</select></Field>
           <Field label="外部商品 ID *"><input className={inputCls} value={form.external_product_id} onChange={(e) => set("external_product_id", e.target.value)} placeholder="offer / product ID" /></Field>
           <Field label="供应商 ID"><input className={inputCls} value={form.seller_id} onChange={(e) => set("seller_id", e.target.value)} /></Field>
           <Field label="来源链接"><input className={inputCls} value={form.source_url} onChange={(e) => set("source_url", e.target.value)} placeholder="https://..." /></Field>

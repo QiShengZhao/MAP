@@ -57,6 +57,7 @@ from services.shop_erp.audit import record_audit
 from services.shop_erp.agent_runtime import start_source_import
 from services.shop_erp.events import enqueue_event
 from services.shop_erp.stock_ops import InsufficientStockError, atomic_adjust_stock
+from services.shop_erp.source_adapters import list_source_adapters
 
 log = logging.getLogger("api.shop.erp")
 router = APIRouter(prefix="/v1/erp", tags=["shop-erp"])
@@ -321,6 +322,11 @@ async def agent_source_import(body: SourceImportIn,
         return await start_source_import(db, auth, body.model_dump())
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+
+
+@router.get("/agent/source-adapters")
+async def agent_source_adapters(auth: AuthContext = Depends(get_auth)):
+    return {"adapters": list_source_adapters()}
 
 
 @router.get("/agent/runs")

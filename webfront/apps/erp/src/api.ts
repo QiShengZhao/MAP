@@ -38,6 +38,7 @@ export interface CategoryRow { id: string; name: string; slug: string; parent_id
 export interface ChannelConnection { channel: string; provider: string; display_name: string; status: string; capabilities: Record<string, boolean>; last_sync_at: string | null; last_error: string }
 export interface ReplenishmentPlan { id: string; product_id: string; product_name: string; variant_id: string; status: string; recommended_qty: number; available_stock: number; reserved_stock: number; on_order: number; forecast_daily: number; reorder_point: number; confidence: number; reason: string; purchase_order_id: string; created_at: string }
 export interface AgentRun { id: string; agent_type: string; status: string; intent: string; plan: Record<string, unknown>; output: Record<string, unknown>; error: string; created_at: string; completed_at: string | null }
+export interface SourceAdapter { channel: string; label: string; kind: string; capabilities: string[] }
 export interface CommerceOverview {
   channel: "own_store"; channel_state: string;
   products: { active: number };
@@ -56,6 +57,7 @@ export function erpApi(api: ApiClient) {
     saveChannelConnection: (channel: string, body: Record<string, unknown>) => api.put(`/v1/erp/channels/connections/${channel}`, body),
     syncChannel: (channel: string) => api.post(`/v1/erp/channels/connections/${channel}/sync`, {}),
     agentSourceImport: (body: Record<string, unknown>) => api.post<{ run_id: string; status: string; product_id: string; warnings: string[] }>("/v1/erp/agent/source-import", body),
+    agentSourceAdapters: () => api.get<{ adapters: SourceAdapter[] }>("/v1/erp/agent/source-adapters"),
     agentRuns: (status?: string) => api.get<{ total: number; runs: AgentRun[] }>("/v1/erp/agent/runs", q(status ? { status } : undefined)),
     approveAgentRun: (id: string) => api.post<AgentRun>(`/v1/erp/agent/runs/${id}/approve`, {}),
     rejectAgentRun: (id: string, reason: string) => api.post<AgentRun>(`/v1/erp/agent/runs/${id}/reject`, {}, q({ reason })),
