@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import asyncio
 import json as _json
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,6 +24,7 @@ from services.shop_catalog import api as micro_catalog
 from services.shop_order import api as micro_order
 from services.shop_support import api as micro_support
 from services.shop_erp import api as micro_erp
+from services.shop_erp.events import outbox_loop
 
 
 async def bootstrap_platform_admins():
@@ -70,11 +72,16 @@ async def lifespan(app: FastAPI):
     await object_storage.ensure_bucket()
     await bootstrap_platform_admins()
     await bootstrap_platform_tenant()
+    erp_outbox_worker = asyncio.create_task(outbox_loop())
     if settings.EVENT_BUS == "kafka":
         from app.eventbus.kafka_client import ensure_topics
         await ensure_topics()
-    yield
-    deregister_app(nacos_handle)
+    try:
+        yield
+    finally:
+        erp_outbox_worker.cancel()
+        await asyncio.gather(erp_outbox_worker, return_exceptions=True)
+        deregister_app(nacos_handle)
     if settings.EVENT_BUS == "kafka":
         from app.eventbus.kafka_client import KafkaProducerHolder
         await KafkaProducerHolder.close()
