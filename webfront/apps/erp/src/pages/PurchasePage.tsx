@@ -85,6 +85,11 @@ export function PurchasePage() {
     onSuccess: () => { invalidate(); toast.ok("采购发票已登记付款"); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "付款登记失败"),
   });
+  const pollShipment = useMutation({
+    mutationFn: (id: string) => erpApi(api).pollPurchaseShipment(id),
+    onSuccess: (r) => { invalidate(); toast.ok(r.tracking_status ? `轨迹已更新：${r.tracking_status}` : "轨迹暂不可用"); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "轨迹更新失败"),
+  });
   const generatePlans = useMutation({
     mutationFn: () => erpApi(api).generatePlans(),
     onSuccess: (r) => { invalidate(); toast.ok(`已生成 ${r.created} 条补货计划`); },
@@ -268,7 +273,7 @@ export function PurchasePage() {
                   {detail.order.shipments.map((shipment) => (
                     <div key={shipment.id} className="flex items-center justify-between text-sm">
                       <span>{shipment.carrier || "—"} · {shipment.tracking_no}</span>
-                      <span><Badge tone={statusTone(shipment.status)}>{shipment.status}</Badge><span className="ml-2 text-xs text-dim">{fmtTime(shipment.delivered_at || shipment.shipped_at)}</span></span>
+                      <span className="flex items-center gap-2"><Badge tone={statusTone(shipment.status)}>{shipment.status}</Badge>{shipment.tracking_status && <span className="text-xs text-dim">{shipment.tracking_status}</span>}<Button variant="ghost" onClick={() => pollShipment.mutate(shipment.id)}>刷新轨迹</Button><span className="text-xs text-dim">{fmtTime(shipment.delivered_at || shipment.shipped_at)}</span></span>
                     </div>
                   ))}
                 </div>

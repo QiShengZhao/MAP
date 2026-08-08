@@ -119,6 +119,7 @@ html[data-app="shopfront"]{overflow-x:hidden}
       <button type="button" class="next" id="sfHeroNext" aria-label="Next">→</button>
       <button type="button" class="prev" id="sfHeroPrev" aria-label="Prev">←</button>
     </div>
+    <div class="sf-hero-dots" id="sfHeroDots"></div>
   </section>
 
   <!-- First-order coupon capture (B2C email → code; not a B2B quote form) -->
@@ -131,6 +132,42 @@ html[data-app="shopfront"]{overflow-x:hidden}
       <button type="submit" class="sf-btn" id="sfInquirySubmit">Get my coupon</button>
     </form>
   </div>
+
+  <!-- Shop by category -->
+  <section class="sf-sec" id="catShowcaseWrap">
+    <div class="sf-wrap">
+      <div class="sf-sec-title center">
+        <div class="sub lines" id="homeCatEyebrow">Browse the catalog</div>
+        <h2 id="homeCatTitle">Shop by category</h2>
+        <p id="homeCatSub">Find what you need across our first-party categories</p>
+      </div>
+      <div class="sf-cat-showcase" id="catShowcase"></div>
+    </div>
+  </section>
+
+  <!-- Promotions -->
+  <section class="sf-sec soft" id="promosWrap">
+    <div class="sf-wrap">
+      <div class="sf-sec-title center">
+        <div class="sub lines" id="homePromoEyebrow">Limited-time deals</div>
+        <h2 id="homePromoTitle">Promotions</h2>
+        <p id="homePromoSub">Limited-time deals and member perks</p>
+      </div>
+      <div class="sf-promos" id="promos"></div>
+    </div>
+  </section>
+
+  <!-- Trending now -->
+  <section class="sf-sec" id="trendingWrap">
+    <div class="sf-wrap">
+      <div class="sf-sec-title center">
+        <div class="sub lines" id="homeTrendEyebrow">Best-sellers</div>
+        <h2 id="homeTrendTitle">Trending now</h2>
+        <p id="homeTrendSub">Best-sellers loved by shoppers worldwide</p>
+      </div>
+      <div class="sf-product-grid" id="trending"></div>
+    </div>
+  </section>
 
   <!-- About -->
   <section class="sf-sec" id="about">
@@ -459,6 +496,15 @@ function renderChrome() {
   setTxt('sfProductsEyebrow', 'products.eyebrow');
   setTxt('sfProductsTitle', 'products.title');
   setTxt('sfProductsSub', 'products.subtitle');
+  setTxt('homeCatEyebrow', 'home.categoryEyebrow');
+  setTxt('homeCatTitle', 'home.categoryTitle');
+  setTxt('homeCatSub', 'home.categorySub');
+  setTxt('homePromoEyebrow', 'home.promoEyebrow');
+  setTxt('homePromoTitle', 'home.promoTitle');
+  setTxt('homePromoSub', 'home.promoSub');
+  setTxt('homeTrendEyebrow', 'home.trendingEyebrow');
+  setTxt('homeTrendTitle', 'home.trendingTitle');
+  setTxt('homeTrendSub', 'home.trendingSub');
   setTxt('sfOfferEyebrow', 'offer.eyebrow');
   setTxt('sfOfferTitle', 'offer.title');
   setTxt('sfOfferBody', 'offer.body');
@@ -559,11 +605,28 @@ function authModal(mode = 'login') {
 
 /* Hero slider */
 let heroIdx = 0;
+const heroTrack = $('sfHeroTrack');
+const heroDots = $('sfHeroDots');
+const heroN = heroTrack ? heroTrack.children.length : 0;
+function heroRender() {
+  if (heroTrack) heroTrack.style.transform = `translateX(-${heroIdx * 100}%)`;
+  if (heroDots) [...heroDots.children].forEach((d, i) => d.classList.toggle('active', i === heroIdx));
+}
 function heroGo(dir) {
-  const track = $('sfHeroTrack');
-  const n = track.children.length;
+  if (!heroTrack) return;
+  const n = heroTrack.children.length;
   heroIdx = (heroIdx + dir + n) % n;
-  track.style.transform = `translateX(-${heroIdx * 100}%)`;
+  heroRender();
+}
+if (heroDots) {
+  for (let i = 0; i < heroN; i++) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'sf-hero-dot' + (i === 0 ? ' active' : '');
+    b.setAttribute('aria-label', 'Slide ' + (i + 1));
+    b.addEventListener('click', () => { heroIdx = i; heroRender(); });
+    heroDots.appendChild(b);
+  }
 }
 $('sfHeroNext')?.addEventListener('click', () => heroGo(1));
 $('sfHeroPrev')?.addEventListener('click', () => heroGo(-1));

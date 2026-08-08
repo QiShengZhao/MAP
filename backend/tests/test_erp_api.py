@@ -122,11 +122,14 @@ async def test_erp_suppliers(client):
     reg, h = await _register(client, "erp4@x.com", "erp4")
     r = await client.post("/v1/erp/suppliers", headers=h, json={
         "name": "深圳工品供应商", "contact_person": "王工",
-        "payment_terms": "Net30", "rating": 4, "country": "CN"})
+        "payment_terms": "Net30", "rating": 4, "country": "CN",
+        "source_channel": "1688", "external_id": "seller-erp4"})
     assert r.status_code == 200
     r = await client.get("/v1/erp/suppliers", headers=h)
     assert len(r.json()["suppliers"]) == 1
     assert r.json()["suppliers"][0]["name"] == "深圳工品供应商"
+    assert r.json()["suppliers"][0]["source_channel"] == "1688"
+    assert r.json()["suppliers"][0]["external_id"] == "seller-erp4"
 
 
 async def test_erp_purchase_suggestion_po_and_receive(client):
@@ -251,6 +254,95 @@ async def test_erp_purchase_shipment_tracks_supplier_delivery(client):
         f"/v1/erp/purchase/shipments/{shipment_id}/status", headers=h,
         json={"status": "delivered"})
     assert invalid.status_code == 409
+
+
+async def test_supplier_shipment_webhook_is_signed_and_idempotent(client,
+                                                                  monkeypatch):
+    import hashlib
+    import hmac
+    import json
+    import time
+    from app.config import settings
+    from app.infra import db as db_mod
+
+    secret = "supplier-webhook-test-secret-32-bytes-long"
+    monkeypatch.setattr(settings, "ERP_SUPPLIER_WEBHOOK_SECRET", secret)
+    reg, h = await _register(client, "erp-webhook@x.com", "erp-webhook")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=0)
+    await client.post("/v1/erp/suppliers", headers=h, json={
+        "name": "Webhook Factory"})
+    supplier = (await client.get("/v1/erp/suppliers", headers=h)).json()[
+        "suppliers"][0]
+    created = await client.post("/v1/erp/purchase/orders", headers=h, json={
+        "supplier_id": supplier["id"],
+        "items": [{"product_id": pid, "qty": 2}]})
+    po_id = created.json()["id"]
+    await client.post(f"/v1/erp/purchase/orders/{po_id}/issue", headers=h)
+    await client.post(f"/v1/erp/purchase/orders/{po_id}/confirm", headers=h)
+    shipment = (await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/shipments", headers=h, json={
+            "carrier": "DHL", "tracking_no": "DHL-WEBHOOK-1"})).json()
+    payload = {"event_id": "supplier-event-1", "tenant_id": reg["tenant_id"],
+               "shipment_id": shipment["id"], "status": "delivered"}
+    raw = json.dumps(payload, separators=(",", ":")).encode()
+    timestamp = str(int(time.time()))
+    digest = hmac.new(secret.encode(), timestamp.encode() + b"." + raw,
+                      hashlib.sha256).hexdigest()
+    headers = {"X-Supplier-Signature": f"t={timestamp},v1={digest}"}
+
+    bad = await client.post(
+        f"/v1/erp/webhooks/suppliers/{supplier['id']}", content=raw,
+        headers={"X-Supplier-Signature": "t=1,v1=bad"})
+    assert bad.status_code == 401
+    first = await client.post(
+        f"/v1/erp/webhooks/suppliers/{supplier['id']}", content=raw,
+        headers=headers)
+    assert first.status_code == 200
+    assert first.json()["status"] == "processed"
+    duplicate = await client.post(
+        f"/v1/erp/webhooks/suppliers/{supplier['id']}", content=raw,
+        headers=headers)
+    assert duplicate.status_code == 200
+    assert duplicate.json()["duplicate"] is True
+
+
+async def test_purchase_tracking_poll_updates_delivered_once(client,
+                                                             db_session):
+    from datetime import datetime
+    from sqlalchemy import select
+    from app.infra import db as db_mod
+    from services.shop_erp.purchase_tracking import poll_purchase_shipment
+
+    reg, h = await _register(client, "erp-track-poll@x.com", "erp-track-poll")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=0)
+    created = await client.post("/v1/erp/purchase/orders", headers=h, json={
+        "items": [{"product_id": pid, "qty": 1}]})
+    po_id = created.json()["id"]
+    await client.post(f"/v1/erp/purchase/orders/{po_id}/issue", headers=h)
+    await client.post(f"/v1/erp/purchase/orders/{po_id}/confirm", headers=h)
+    shipment = (await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/shipments", headers=h, json={
+            "carrier": "DHL", "tracking_no": "DHL-POLL-1"})).json()
+
+    class FakeTrackingAdapter:
+        enabled = True
+
+        async def get_track_info(self, numbers):
+            return {numbers[0]: {"status": "delivered", "events": [{
+                "occurred_at": datetime.utcnow().isoformat(),
+                "location": "CN", "description": "Delivered"}]}}
+
+    result = await poll_purchase_shipment(
+        db_session, shipment["id"], adapter=FakeTrackingAdapter())
+    assert result["status"] == "delivered"
+    db_session.expire_all()
+    row = await db_session.scalar(select(erp_models.ErpPurchaseShipment).where(
+        erp_models.ErpPurchaseShipment.id == shipment["id"]))
+    assert row.status == "delivered"
+    assert row.tracking_events[0]["description"] == "Delivered"
+    second = await poll_purchase_shipment(
+        db_session, shipment["id"], adapter=FakeTrackingAdapter())
+    assert second["skipped"] is True
 
 
 async def test_purchase_order_rejects_unknown_product(client):

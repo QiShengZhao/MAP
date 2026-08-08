@@ -164,7 +164,8 @@ const Shop = (() => {
   }
 
   function show(view) {
-    (view === 'orders' ? renderOrders : renderCatalog)();
+    if (view === 'orders') { renderOrders(); }
+    else { renderCatalog(); renderHome(); }
   }
 
   /* ---------- 商城首页：商品卡片 ---------- */
@@ -242,7 +243,8 @@ const Shop = (() => {
     const grid = el('div', {class: front ? 'sf-product-grid' : 'billing-grid'});
     c.appendChild(grid);
     grid.appendChild(el('div', {class: 'skeleton'}));
-    const productCard = p => {
+    const productCard = (p) => productCardImpl(p, front);
+    function productCardImpl(p, front) {
       if (!front) {
         return el('div', {class: 'card'},
           p.image_url ? el('img', {src: p.image_url, alt: p.name,
@@ -296,7 +298,7 @@ const Shop = (() => {
                   el('button', {class: 'mini ghost',
                     onclick: () => addToCart(p)}, t('catalog.addToCart')))
               : el('span', {class: 'badge failed'}, t('catalog.outOfStock')))));
-    };
+    }
     const fillGrid = list => {
       grid.innerHTML = '';
       if (!list.length) {
@@ -334,6 +336,92 @@ const Shop = (() => {
       });
       fillGrid(all);
     } catch (e) { grid.innerHTML = ''; toast(e.message, 'error'); }
+  }
+
+  /* ---------- 首页扩展模块：分类展示 / 促销活动 / 热门商品 ---------- */
+  let _homeCats = null, _homeProducts = null, _countTimers = [];
+
+  function catLabel(cc) {
+    const k = 'cat.' + cc.slug;
+    const v = t(k);
+    return v === k ? cc.name : v;   // 无翻译键时回退 DB 原名
+  }
+
+  async function renderHome() {
+    if (!$('catShowcase') && !$('promos') && !$('trending')) return;
+    if (_homeCats === null) {
+      try { const d = await api('/shop/categories'); _homeCats = d.categories || []; }
+      catch (e) { _homeCats = []; }
+    }
+    if (_homeProducts === null) {
+      try { const d = await api('/shop/products?lang=' + I18n.locale()); _homeProducts = d.products || []; }
+      catch (e) { _homeProducts = []; }
+    }
+    renderCatShowcase(_homeCats);
+    renderPromos();
+    renderTrending(_homeProducts);
+  }
+
+  function renderCatShowcase(cats) {
+    const box = $('catShowcase'); if (!box) return;
+    box.innerHTML = '';
+    if (!cats.length) { box.innerHTML = '<p class="sf-empty-hint">' + t('home.emptyHint') + '</p>'; return; }
+    const palette = ['#E63A27', '#19142D', '#2e6078', '#d9892b', '#2f9e5f', '#7b4dff', '#0f8a8a', '#c92f1f'];
+    cats.forEach((c, i) => {
+      box.appendChild(el('button', {class: 'sf-cat-card', type: 'button',
+        onclick: () => {
+          curCategory = c.slug; renderCatalog();
+          document.getElementById('products')?.scrollIntoView({behavior: 'smooth'});
+        }},
+        el('span', {class: 'sf-cat-ico', style: `background:${palette[i % palette.length]}`},
+          (c.icon || c.name || '?').slice(0, 1).toUpperCase()),
+        el('span', {class: 'sf-cat-name'}, catLabel(c)),
+        c.product_count ? el('span', {class: 'sf-cat-count'}, String(c.product_count)) : null));
+    });
+  }
+
+  function startPromoCountdowns() {
+    _countTimers.forEach(clearInterval); _countTimers = [];
+    document.querySelectorAll('[data-countdown]').forEach(node => {
+      const end = Date.now() + (2 * 3600 + 13 * 60) * 1000;   // 演示：2 小时 13 分倒计时
+      const pad = n => String(n).padStart(2, '0');
+      const tick = () => {
+        const s = Math.max(0, Math.floor((end - Date.now()) / 1000));
+        node.textContent = `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
+      };
+      tick(); _countTimers.push(setInterval(tick, 1000));
+    });
+  }
+
+  function renderPromos() {
+    const box = $('promos'); if (!box) return;
+    box.innerHTML = '';
+    const cards = [
+      {cls: 'flash',  title: t('home.flashTitle'),  body: t('home.flashBody'),  countdown: true},
+      {cls: 'new',    title: t('home.newTitle'),    body: t('home.newBody')},
+      {cls: 'brand',  title: t('home.brandTitle'),  body: t('home.brandBody')},
+    ];
+    cards.forEach(c => {
+      const children = [
+        el('span', {class: 'sf-promo-tag'}, t('home.endsIn')),
+        el('h3', {}, c.title),
+        el('p', {}, c.body),
+      ];
+      if (c.countdown) children.push(el('div', {class: 'sf-promo-count', 'data-countdown': ''}, '00:00:00'));
+      children.push(el('a', {class: 'sf-promo-cta', href: '#products'}, t('home.viewAll') + ' →'));
+      box.appendChild(el('article', {class: 'sf-promo ' + c.cls}, ...children));
+    });
+    startPromoCountdowns();
+  }
+
+  function renderTrending(products) {
+    const box = $('trending'); if (!box) return;
+    box.innerHTML = '';
+    const list = [...products]
+      .sort((a, b) => ((b.rating && b.rating.average) || 0) - ((a.rating && a.rating.average) || 0))
+      .slice(0, 8);
+    if (!list.length) { box.innerHTML = '<p class="sf-empty-hint">' + t('home.emptyHint') + '</p>'; return; }
+    for (const p of list) box.appendChild(productCard(p));
   }
 
   /* ---------- 访客结算 ---------- */

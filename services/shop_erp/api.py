@@ -21,15 +21,19 @@
   无需公开对象存储域名，稳定可控；未来配 CDN 可平滑切换。
 """
 import csv
+import hashlib
+import hmac
 import io
 import json
 import logging
 import math
+import time
 import uuid as _uuid
 from datetime import datetime, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
+from fastapi import (APIRouter, Depends, Header, HTTPException, Query, Request,
+                     UploadFile)
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import Integer, delete, func, select, update
@@ -46,6 +50,7 @@ from app.domain.erp_models import (
     ErpReplenishmentPlan,
     ErpSourceSnapshot,
     ErpSupplierFollowUpTask, ErpSupplierOffer, ErpSupplierOfferPrice,
+    ErpSupplierWebhookEvent,
     ErpProductImage, ErpPurchaseItem, ErpPurchaseOrder, ErpStockMovement,
     ErpSupplier, ErpWarehouse,
 )
@@ -1728,6 +1733,8 @@ class SupplierCreate(BaseModel):
     payment_terms: str = "Net30"
     rating: int = 0
     note: str = ""
+    source_channel: str = "manual"
+    external_id: str = ""
 
 
 @router.get("/suppliers")
@@ -1746,6 +1753,7 @@ async def list_suppliers(keyword: str | None = Query(None),
     return {"total": total, "page": page, "page_size": page_size, "suppliers": [{
         "id": s.id, "name": s.name, "contact_person": s.contact_person,
         "phone": s.phone, "email": s.email, "country": s.country,
+        "source_channel": s.source_channel, "external_id": s.external_id,
         "payment_terms": s.payment_terms, "rating": s.rating,
         "active": s.active, "note": s.note} for s in rows]}
 
@@ -1759,7 +1767,9 @@ async def create_supplier(body: SupplierCreate,
         ErpSupplier.tenant_id == tid, ErpSupplier.name == body.name))
     if dup:
         raise HTTPException(409, "supplier exists")
-    db.add(ErpSupplier(tenant_id=tid, **body.model_dump()))
+    data = body.model_dump()
+    data["source_channel"] = data["source_channel"].strip().lower() or "manual"
+    db.add(ErpSupplier(tenant_id=tid, **data))
     await db.commit()
     return {"ok": True}
 
@@ -1774,6 +1784,8 @@ class SupplierUpdate(BaseModel):
     rating: int | None = None
     note: str | None = None
     active: bool | None = None
+    source_channel: str | None = None
+    external_id: str | None = None
 
 
 @router.put("/suppliers/{supplier_id}")
@@ -1787,6 +1799,8 @@ async def update_supplier(supplier_id: str, body: SupplierUpdate,
     if not s:
         raise HTTPException(404, "supplier not found")
     data = body.model_dump(exclude_unset=True)
+    if "source_channel" in data and data["source_channel"] is not None:
+        data["source_channel"] = data["source_channel"].strip().lower() or "manual"
     if "name" in data and data["name"]:
         dup = await db.scalar(select(ErpSupplier).where(
             ErpSupplier.tenant_id == tid, ErpSupplier.name == data["name"],
@@ -2242,9 +2256,14 @@ async def purchase_order_detail(po_id: str,
          "shipments": [{
              "id": s.id, "carrier": s.carrier, "tracking_no": s.tracking_no,
              "status": s.status,
+             "tracking_status": s.tracking_status,
+             "tracking_events": s.tracking_events,
              "shipped_at": s.shipped_at.isoformat(),
              "delivered_at": s.delivered_at.isoformat()
              if s.delivered_at else None,
+             "last_polled_at": s.last_polled_at.isoformat()
+             if s.last_polled_at else None,
+             "last_error": s.last_error,
              "note": s.note,
          } for s in shipments]}}
 
@@ -2322,6 +2341,101 @@ async def update_purchase_shipment_status(
                  "status": shipment.status})
     await db.commit()
     return {"id": shipment.id, "status": shipment.status}
+
+
+@router.post("/purchase/shipments/{shipment_id}/poll")
+async def poll_purchase_shipment_now(
+        shipment_id: str, auth: AuthContext = Depends(_erp_operator),
+        db=Depends(get_db)):
+    shipment = await db.scalar(select(ErpPurchaseShipment).where(
+        ErpPurchaseShipment.tenant_id == auth.tenant_id,
+        ErpPurchaseShipment.id == shipment_id))
+    if not shipment:
+        raise HTTPException(404, "shipment not found")
+    from services.shop_erp.purchase_tracking import poll_purchase_shipment
+    return await poll_purchase_shipment(db, shipment_id)
+
+
+def _verify_supplier_webhook(raw: bytes, signature: str) -> bool:
+    secret = settings.ERP_SUPPLIER_WEBHOOK_SECRET or ""
+    if not secret or not signature:
+        return False
+    try:
+        parts = dict(item.split("=", 1) for item in signature.split(","))
+        timestamp = int(parts["t"])
+        provided = parts["v1"]
+    except (KeyError, ValueError):
+        return False
+    if abs(int(time.time()) - timestamp) > 300:
+        return False
+    expected = hmac.new(
+        secret.encode(), f"{timestamp}.".encode() + raw,
+        hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, provided)
+
+
+@router.post("/webhooks/suppliers/{supplier_id}")
+async def receive_supplier_webhook(
+        supplier_id: str, request: Request,
+        x_supplier_signature: str = Header(default=""), db=Depends(get_db)):
+    raw = await request.body()
+    if not _verify_supplier_webhook(raw, x_supplier_signature):
+        raise HTTPException(401, "invalid supplier webhook signature")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, "invalid webhook payload") from exc
+    tenant_id = str(payload.get("tenant_id") or "")
+    event_id = str(payload.get("event_id") or "")
+    shipment_id = str(payload.get("shipment_id") or "")
+    status = str(payload.get("status") or "")
+    if not tenant_id or not event_id or not shipment_id:
+        raise HTTPException(422, "tenant_id, event_id and shipment_id are required")
+    if status not in ("in_transit", "delivered", "cancelled"):
+        raise HTTPException(422, "unsupported shipment status")
+    supplier = await db.scalar(select(ErpSupplier).where(
+        ErpSupplier.tenant_id == tenant_id, ErpSupplier.id == supplier_id))
+    if not supplier:
+        raise HTTPException(404, "supplier not found")
+    existing = await db.scalar(select(ErpSupplierWebhookEvent).where(
+        ErpSupplierWebhookEvent.tenant_id == tenant_id,
+        ErpSupplierWebhookEvent.supplier_id == supplier_id,
+        ErpSupplierWebhookEvent.event_id == event_id))
+    if existing:
+        return {"ok": True, "status": existing.status, "duplicate": True}
+    shipment = await db.scalar(select(ErpPurchaseShipment).where(
+        ErpPurchaseShipment.tenant_id == tenant_id,
+        ErpPurchaseShipment.id == shipment_id))
+    po = await db.scalar(select(ErpPurchaseOrder).where(
+        ErpPurchaseOrder.tenant_id == tenant_id,
+        ErpPurchaseOrder.id == shipment.purchase_order_id,
+        ErpPurchaseOrder.supplier_id == supplier_id)) if shipment else None
+    if not shipment or not po:
+        raise HTTPException(404, "shipment not found")
+    if shipment.status != "in_transit":
+        raise HTTPException(409, "shipment status cannot move backwards")
+    event = ErpSupplierWebhookEvent(
+        tenant_id=tenant_id, supplier_id=supplier_id, event_id=event_id,
+        event_type="shipment.status", payload_json=payload, status="received")
+    db.add(event)
+    shipment.status = status
+    if status == "delivered":
+        shipment.delivered_at = _now()
+        po.supplier_status = "delivered"
+    elif status == "cancelled":
+        po.supplier_status = "cancelled"
+    event.status = "processed"
+    event.processed_at = _now()
+    await enqueue_event(
+        db, tenant_id=tenant_id,
+        event_type=f"purchase.shipment.{status}",
+        idempotency_key=f"purchase-shipment:{shipment.id}:{status}",
+        aggregate_type="purchase_shipment", aggregate_id=shipment.id,
+        payload={"po_id": po.id, "shipment_id": shipment.id,
+                 "tracking_no": shipment.tracking_no, "status": status,
+                 "source": "supplier_webhook", "event_id": event_id})
+    await db.commit()
+    return {"ok": True, "status": event.status, "shipment_status": status}
 
 
 @router.post("/purchase/orders/{po_id}/reconcile")

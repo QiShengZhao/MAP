@@ -1444,6 +1444,12 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
 
 
 # ---------- 商品图片（公开访问） ----------
+_IMAGE_EXT_MIME = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".webp": "image/webp", ".gif": "image/gif", ".svg": "image/svg+xml",
+}
+
+
 @router.get("/media/{key:path}")
 async def shop_media(key: str, request: Request):
     """minio 商品图片同源代理（免登录，供 <img> 直接引用）。

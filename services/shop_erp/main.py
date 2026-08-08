@@ -20,6 +20,7 @@ from services.shop_erp import api as erp_api
 from services.shop_erp.events import outbox_loop
 from services.shop_erp.purchase_patrol import patrol_loop
 from services.shop_erp.supplier_follow_up import follow_up_loop
+from services.shop_erp.purchase_tracking import purchase_tracking_loop
 
 
 @asynccontextmanager
@@ -31,13 +32,15 @@ async def lifespan(app: FastAPI):
     worker = asyncio.create_task(outbox_loop())
     patrol = asyncio.create_task(patrol_loop())
     follow_up = asyncio.create_task(follow_up_loop())
+    tracking = asyncio.create_task(purchase_tracking_loop())
     try:
         yield
     finally:
         worker.cancel()
         patrol.cancel()
         follow_up.cancel()
-        await asyncio.gather(worker, patrol, follow_up,
+        tracking.cancel()
+        await asyncio.gather(worker, patrol, follow_up, tracking,
                              return_exceptions=True)
         deregister_app(nacos_handle)
 

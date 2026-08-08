@@ -187,6 +187,7 @@ class Settings(BaseSettings):
     TRACK17_API_KEY: str = ""
     TRACK17_API_BASE: str = "https://api.17track.net/track/v2.2"
     TRACK17_POLL_MINUTES: int = 30
+    ERP_SUPPLIER_WEBHOOK_SECRET: str = ""
 
     # 跨境商城 Stripe 收款（Waffo 税类白名单不含实体商品，实体商品走 Stripe）
     STRIPE_SHOP_KEY: str = ""                 # sk_test_ / sk_live_
@@ -253,6 +254,8 @@ class Settings(BaseSettings):
             problems.append("SECURE_COOKIES must be true")
         if len(self.RISK_WEBHOOK_SECRET) < 32:
             problems.append("RISK_WEBHOOK_SECRET must be >=32 bytes in production")
+        if len(self.ERP_SUPPLIER_WEBHOOK_SECRET) < 32:
+            problems.append("ERP_SUPPLIER_WEBHOOK_SECRET must be >=32 bytes in production")
         if problems:
             raise RuntimeError("PRODUCTION CONFIG REFUSED:\n- " + "\n- ".join(problems))
         return self

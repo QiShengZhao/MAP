@@ -4,8 +4,8 @@ import { ApiClientError, Button, useAuth } from "@map/shared";
 import { erpApi, type ErpSupplier } from "../api";
 import { Badge, Field, Modal, PageHeader, Pagination, Table, inputCls, selectCls, useToast } from "../components/ui";
 
-interface Form { name: string; contact_person: string; phone: string; email: string; country: string; payment_terms: string; rating: number; note: string; active: boolean }
-const empty: Form = { name: "", contact_person: "", phone: "", email: "", country: "", payment_terms: "Net30", rating: 0, note: "", active: true };
+interface Form { name: string; contact_person: string; phone: string; email: string; country: string; source_channel: string; external_id: string; payment_terms: string; rating: number; note: string; active: boolean }
+const empty: Form = { name: "", contact_person: "", phone: "", email: "", country: "", source_channel: "manual", external_id: "", payment_terms: "Net30", rating: 0, note: "", active: true };
 
 export function SuppliersPage() {
   const { api } = useAuth();
@@ -37,7 +37,7 @@ export function SuppliersPage() {
 
   const openEdit = (s: ErpSupplier) => {
     setEditing(s);
-    setForm({ name: s.name, contact_person: s.contact_person, phone: s.phone, email: s.email, country: s.country, payment_terms: s.payment_terms, rating: s.rating, note: s.note, active: s.active });
+    setForm({ name: s.name, contact_person: s.contact_person, phone: s.phone, email: s.email, country: s.country, source_channel: s.source_channel, external_id: s.external_id, payment_terms: s.payment_terms, rating: s.rating, note: s.note, active: s.active });
     setOpen(true);
   };
 
@@ -59,6 +59,7 @@ export function SuppliersPage() {
           { key: "contact", label: "联系人", render: (s) => <span className="text-dim">{s.contact_person || "—"}</span> },
           { key: "phone", label: "电话", render: (s) => s.phone || "—" },
           { key: "country", label: "国家", render: (s) => s.country || "—" },
+          { key: "source", label: "供应源", render: (s) => <span>{s.source_channel}{s.external_id ? ` · ${s.external_id}` : ""}</span> },
           { key: "terms", label: "账期", render: (s) => <Badge tone="neutral">{s.payment_terms}</Badge> },
           { key: "rating", label: "评级", render: (s) => <span className="text-yellow-500">{"★".repeat(s.rating)}{"☆".repeat(5 - s.rating)}</span> },
           { key: "active", label: "状态", render: (s) => <Badge tone={s.active ? "accent" : "err"}>{s.active ? "合作中" : "已停用"}</Badge> },
@@ -84,6 +85,12 @@ export function SuppliersPage() {
             onChange={(e) => setForm({ ...form, email: e.target.value })} /></Field>
           <Field label="国家"><input className={inputCls} value={form.country} placeholder="CN / DE / JP…"
             onChange={(e) => setForm({ ...form, country: e.target.value })} /></Field>
+          <Field label="供应源"><select className={selectCls} value={form.source_channel}
+            onChange={(e) => setForm({ ...form, source_channel: e.target.value })}>
+            {[["manual", "手工"], ["1688", "1688"], ["alibaba", "Alibaba"], ["factory", "工厂"], ["wholesaler", "批发商"]].map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select></Field>
+          <Field label="外部卖家 ID"><input className={inputCls} value={form.external_id}
+            onChange={(e) => setForm({ ...form, external_id: e.target.value })} /></Field>
           <Field label="账期"><select className={selectCls} value={form.payment_terms}
             onChange={(e) => setForm({ ...form, payment_terms: e.target.value })}>
             {["Net30", "Net60", "预付", "货到付款"].map((t) => <option key={t}>{t}</option>)}

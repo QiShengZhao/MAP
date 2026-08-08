@@ -593,10 +593,37 @@ class ErpPurchaseShipment(Base):
     shipped_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime,
                                                            nullable=True)
+    track17_number: Mapped[str] = mapped_column(String(128), default="")
+    tracking_status: Mapped[str] = mapped_column(String(32), default="")
+    tracking_events: Mapped[list] = mapped_column(JSON, default=list)
+    last_polled_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                             nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, default="")
     note: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
+
+
+class ErpSupplierWebhookEvent(Base):
+    """供应商 webhook 事件幂等记录。"""
+    __tablename__ = "erp_supplier_webhook_events"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "supplier_id", "event_id"),
+        Index("ix_erp_supplier_webhook_events_tenant_status",
+              "tenant_id", "status", "received_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    supplier_id: Mapped[str] = mapped_column(String(36), index=True)
+    event_id: Mapped[str] = mapped_column(String(128))
+    event_type: Mapped[str] = mapped_column(String(64), default="")
+    payload_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(24), default="received",
+                                        index=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                           nullable=True)
 
 
 class ErpPurchaseItem(Base):
