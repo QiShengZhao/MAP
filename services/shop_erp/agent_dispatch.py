@@ -47,6 +47,43 @@ async def dispatch_event(db, event) -> str | None:
             input_json=payload, output_json=run.output_json,
             started_at=_now(), completed_at=_now()))
         return run.id
+    if event.event_type == "fulfillment.failed":
+        payload = event.payload or {}
+        batch_id = str(payload.get("batch_id") or "")
+        if not batch_id:
+            return None
+        key = f"fulfillment-exception:{batch_id}"
+        existing = await db.scalar(select(ErpAgentRun).where(
+            ErpAgentRun.tenant_id == event.tenant_id,
+            ErpAgentRun.idempotency_key == key))
+        if existing:
+            return existing.id
+        run = ErpAgentRun(
+            tenant_id=event.tenant_id, agent_type="fulfillment_exception",
+            status="awaiting_approval",
+            intent="Analyze failed fulfillment and prepare a safe recovery plan",
+            idempotency_key=key, requested_by="system:fulfillment-agent",
+            input_json=payload,
+            plan_json={"steps": ["fulfillment.recover", "inventory.get_available"]},
+            output_json={"batch_id": batch_id,
+                         "recommendation": "review stock, then retry shipment",
+                         "error": payload.get("error", "")},
+            started_at=_now())
+        db.add(run)
+        await db.flush()
+        spec = get_tool("fulfillment.recover")
+        action = ErpAgentAction(
+            tenant_id=event.tenant_id, run_id=run.id, tool_name=spec.name,
+            risk_level=spec.risk, status="proposed",
+            requires_approval=True, idempotency_key=f"{run.id}:{spec.name}",
+            input_json=payload, output_json={}, started_at=_now())
+        db.add(action)
+        await db.flush()
+        db.add(ErpAgentApproval(
+            tenant_id=event.tenant_id, run_id=run.id, action_id=action.id,
+            status="pending", requested_by="system:fulfillment-agent"))
+        run.plan_json["approval_action_id"] = action.id
+        return run.id
     if event.event_type == "supplier.offer.changed":
         payload = event.payload or {}
         product_id = str(payload.get("product_id") or "")

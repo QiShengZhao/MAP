@@ -346,6 +346,10 @@ async def test_ship_rolls_back_on_failure(client, monkeypatch):
         ship = await s.scalar(select(Shipment).where(
             Shipment.order_id == oid))
         assert ship is None
+        failure_event = await s.scalar(select(ErpOutboxEvent).where(
+            ErpOutboxEvent.tenant_id == tid,
+            ErpOutboxEvent.event_type == "fulfillment.failed"))
+        assert failure_event.payload["batch_id"] == batch_id
 
 
 # ---------- 任务失败可见性 ----------

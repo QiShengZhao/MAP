@@ -35,6 +35,8 @@ TOOL_SPECS = {
                  "调整实物库存"),
         ToolSpec("fulfillment.prepare", "medium", False,
                  "分析已支付订单并准备履约建议"),
+        ToolSpec("fulfillment.recover", "high", True,
+                 "为履约失败生成恢复方案"),
     )
 }
 
