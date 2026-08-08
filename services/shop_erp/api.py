@@ -41,7 +41,8 @@ from app.domain.erp_models import (
     ErpFulfillmentBatch, ErpFulfillmentItem,
     ErpChannelListing, ErpInventory, ErpListingTask, ErpMigrationTask,
     ErpAuditEvent, ErpChannelConnection, ErpOutboxEvent,
-    ErpProductExtra, ErpReplenishmentPlan, ErpSupplierOffer,
+    ErpProductExtra, ErpReplenishmentPlan, ErpSourceSnapshot,
+    ErpSupplierOffer,
     ErpProductImage, ErpPurchaseItem, ErpPurchaseOrder, ErpStockMovement,
     ErpSupplier, ErpWarehouse,
 )
@@ -80,6 +81,26 @@ async def _extra(db, tid: str, product_id: str) -> ErpProductExtra | None:
     return await db.scalar(select(ErpProductExtra).where(
         ErpProductExtra.tenant_id == tid,
         ErpProductExtra.product_id == product_id))
+
+
+async def _best_supplier_offer(db, tid: str, product_id: str,
+                               variant_id: str = ""):
+    """按成本、交期和可供量选择报价；不同币种不混排。"""
+    rows = (await db.scalars(select(ErpSupplierOffer).where(
+        ErpSupplierOffer.tenant_id == tid,
+        ErpSupplierOffer.product_id == product_id,
+        ErpSupplierOffer.variant_id == variant_id,
+        ErpSupplierOffer.status == "active")
+        .order_by(ErpSupplierOffer.unit_cost_cents,
+                  ErpSupplierOffer.lead_time_days))).all()
+    if not rows:
+        return None, 0.0, "no active supplier offer"
+    offer = rows[0]
+    score = float(offer.unit_cost_cents) * (
+        1 + min(offer.lead_time_days, 365) / 1000)
+    reason = (f"{offer.source_channel}; cost={offer.unit_cost_cents}"
+              f" {offer.currency}; lead_time={offer.lead_time_days}d")
+    return offer, round(score, 4), reason
 
 
 async def _require_supplier(db, tid: str, supplier_id: str) -> None:
@@ -357,6 +378,54 @@ async def list_agent_source_offers(source_channel: str | None = Query(None),
         "lead_time_days": o.lead_time_days,
         "available_qty": o.available_qty, "source_url": o.source_url,
         "last_seen_at": o.last_seen_at.isoformat()} for o in rows]}
+
+
+@router.get("/agent/source-snapshots")
+async def list_agent_source_snapshots(source_channel: str | None = Query(None),
+                                      auth: AuthContext = Depends(get_auth),
+                                      db=Depends(get_db)):
+    q = select(ErpSourceSnapshot).where(
+        ErpSourceSnapshot.tenant_id == auth.tenant_id)
+    if source_channel:
+        q = q.where(ErpSourceSnapshot.source_channel == source_channel)
+    rows = (await db.scalars(q.order_by(ErpSourceSnapshot.captured_at.desc())
+                             .limit(200))).all()
+    return {"snapshots": [{
+        "id": s.id, "source_channel": s.source_channel,
+        "external_product_id": s.external_product_id,
+        "offer_id": s.offer_id, "seller_id": s.seller_id,
+        "source_url": s.source_url, "status": s.status,
+        "product_id": s.product_id, "snapshot_hash": s.snapshot_hash,
+        "captured_at": s.captured_at.isoformat()} for s in rows]}
+
+
+@router.get("/agent/source-snapshots/{snapshot_id}/diff")
+async def source_snapshot_diff(snapshot_id: str,
+                               auth: AuthContext = Depends(get_auth),
+                               db=Depends(get_db)):
+    current = await db.scalar(select(ErpSourceSnapshot).where(
+        ErpSourceSnapshot.tenant_id == auth.tenant_id,
+        ErpSourceSnapshot.id == snapshot_id))
+    if not current:
+        raise HTTPException(404, "source snapshot not found")
+    previous = await db.scalar(select(ErpSourceSnapshot).where(
+        ErpSourceSnapshot.tenant_id == auth.tenant_id,
+        ErpSourceSnapshot.source_channel == current.source_channel,
+        ErpSourceSnapshot.external_product_id == current.external_product_id,
+        ErpSourceSnapshot.id != current.id)
+        .order_by(ErpSourceSnapshot.captured_at.desc()))
+    if not previous:
+        return {"snapshot_id": current.id, "previous_id": None, "changes": {}}
+    keys = ("title", "description", "price_cents", "supplier_cost_cents",
+            "moq", "lead_time_days", "available_qty", "variants", "images")
+    changes = {}
+    for key in keys:
+        before = previous.payload.get(key)
+        after = current.payload.get(key)
+        if before != after:
+            changes[key] = {"before": before, "after": after}
+    return {"snapshot_id": current.id, "previous_id": previous.id,
+            "changes": changes}
 
 
 @router.get("/agent/runs")
@@ -1664,6 +1733,11 @@ async def generate_replenishment_plans(auth: AuthContext = Depends(_erp_operator
             urgency, 0.5)
         plan.reason = (f"{urgency}; 近30日销量 {item['sold_30d']}，"
                        f"库存 {item['stock']}，在途 {item.get('on_order', 0)}")
+        offer, score, supplier_reason = await _best_supplier_offer(
+            db, auth.tenant_id, item["product_id"], item.get("variant_id", ""))
+        plan.supplier_offer_id = offer.id if offer else ""
+        plan.supplier_score = score
+        plan.supplier_reason = supplier_reason
         plan.source_json = item
     record_audit(db, auth, action="replenishment_plans.generated",
                  entity_type="replenishment_plan", after={"created": created})
@@ -1705,6 +1779,9 @@ async def list_replenishment_plans(status: str | None = Query(None),
                 "forecast_daily": r.forecast_daily,
                 "reorder_point": r.reorder_point,
                 "confidence": r.confidence, "reason": r.reason,
+                "supplier_offer_id": r.supplier_offer_id,
+                "supplier_score": r.supplier_score,
+                "supplier_reason": r.supplier_reason,
                 "purchase_order_id": r.purchase_order_id,
                 "created_at": r.created_at.isoformat()} for r in rows]}
 
@@ -1732,6 +1809,7 @@ async def approve_replenishment_plan(plan_id: str,
 
 class ReplenishmentOrderIn(BaseModel):
     supplier_id: str = ""
+    offer_id: str = ""
     qty: int | None = Field(default=None, gt=0)
 
 
@@ -1755,10 +1833,25 @@ async def order_replenishment_plan(plan_id: str, body: ReplenishmentOrderIn,
         Product.id == plan.product_id))
     if not product:
         raise HTTPException(404, "product not found")
+    offer_id = body.offer_id or plan.supplier_offer_id
+    offer = None
+    if offer_id:
+        offer = await db.scalar(select(ErpSupplierOffer).where(
+            ErpSupplierOffer.tenant_id == auth.tenant_id,
+            ErpSupplierOffer.id == offer_id,
+            ErpSupplierOffer.product_id == plan.product_id,
+            ErpSupplierOffer.variant_id == plan.variant_id,
+            ErpSupplierOffer.status == "active"))
+        if not offer:
+            raise HTTPException(404, "supplier offer not found")
     extra = await _extra(db, auth.tenant_id, plan.product_id)
-    unit = extra.purchase_price_cents if extra else 0
+    unit = offer.unit_cost_cents if offer else (
+        extra.purchase_price_cents if extra else 0)
+    supplier_id = body.supplier_id or (
+        offer.supplier_id if offer and offer.supplier_id else
+        offer.seller_id if offer else "")
     po = ErpPurchaseOrder(tenant_id=auth.tenant_id, po_no=_po_no(_now()),
-                          supplier_id=body.supplier_id,
+                          supplier_id=supplier_id,
                           total_cents=unit * qty)
     db.add(po)
     await db.flush()
@@ -1769,6 +1862,7 @@ async def order_replenishment_plan(plan_id: str, body: ReplenishmentOrderIn,
                            unit_price_cents=unit))
     plan.status = "ordered"
     plan.purchase_order_id = po.id
+    plan.supplier_offer_id = offer.id if offer else plan.supplier_offer_id
     record_audit(db, auth, action="replenishment_plan.ordered",
                  entity_type="replenishment_plan", entity_id=plan.id,
                  after={"purchase_order_id": po.id, "qty": qty})

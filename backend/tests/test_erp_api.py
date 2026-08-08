@@ -409,6 +409,26 @@ async def test_agent_source_import_requires_approval_before_shop_publish(client)
     assert duplicate.json()["run_id"] == data["run_id"]
 
 
+async def test_agent_source_refresh_updates_existing_draft(client):
+    from app.infra import db as db_mod
+    from sqlalchemy import func, select
+    reg, h = await _register(client, "erp-agent-refresh@x.com", "erp-agent-refresh")
+    base = {"source_channel": "alibaba", "external_product_id": "p-9",
+            "title": "Cable v1", "price_cents": 1999,
+            "supplier_cost_cents": 500, "idempotency_key": "p-9:v1"}
+    first = await client.post("/v1/erp/agent/source-import", headers=h,
+                              json=base)
+    second = await client.post("/v1/erp/agent/source-import", headers=h,
+                               json={**base, "title": "Cable v2",
+                                     "idempotency_key": "p-9:v2"})
+    assert first.status_code == 200 and second.status_code == 200
+    assert first.json()["product_id"] == second.json()["product_id"]
+    async with db_mod.SessionLocal() as s:
+        count = await s.scalar(select(func.count()).select_from(Product).where(
+            Product.tenant_id == reg["tenant_id"]))
+        assert count == 1
+
+
 async def test_erp_create_product_and_categories(client):
     from app.domain.models import ShopCategory
     from app.infra import db as db_mod

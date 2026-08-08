@@ -334,6 +334,9 @@ class ErpReplenishmentPlan(Base):
     reason: Mapped[str] = mapped_column(Text, default="")
     source_json: Mapped[dict] = mapped_column(JSON, default=dict)
     purchase_order_id: Mapped[str] = mapped_column(String(36), default="")
+    supplier_offer_id: Mapped[str] = mapped_column(String(36), default="")
+    supplier_score: Mapped[float] = mapped_column(default=0)
+    supplier_reason: Mapped[str] = mapped_column(Text, default="")
     approved_by: Mapped[str] = mapped_column(String(36), default="")
     approved_at: Mapped[datetime | None] = mapped_column(DateTime,
                                                           nullable=True)

@@ -131,26 +131,64 @@ async def start_source_import(db, auth, payload: dict) -> dict:
             output_json={"margin": checks["estimated_margin"],
                          "warnings": checks["warnings"]})
 
-    product = Product(
-        tenant_id=auth.tenant_id, name=normalized["name"] or external_id,
-        description=normalized["description"],
-        price_cents=normalized["price_cents"], currency=normalized["currency"],
-        category_id=normalized["category_id"], image_url=(
-            normalized["images"][0] if normalized["images"] else ""),
-        stock=0, active=False)
-    db.add(product)
+    previous_snapshot = await db.scalar(select(ErpSourceSnapshot).where(
+        ErpSourceSnapshot.tenant_id == auth.tenant_id,
+        ErpSourceSnapshot.source_channel == channel,
+        ErpSourceSnapshot.external_product_id == external_id)
+        .order_by(ErpSourceSnapshot.captured_at.desc()))
+    product = None
+    operation = "created"
+    if previous_snapshot and previous_snapshot.product_id:
+        product = await db.scalar(select(Product).where(
+            Product.tenant_id == auth.tenant_id,
+            Product.id == previous_snapshot.product_id,
+            Product.active.is_(False)))
+        if product:
+            operation = "updated"
+            product.name = normalized["name"] or external_id
+            product.description = normalized["description"]
+            product.price_cents = normalized["price_cents"]
+            product.currency = normalized["currency"]
+            product.category_id = normalized["category_id"]
+            product.image_url = (normalized["images"][0]
+                                 if normalized["images"] else product.image_url)
+    if product is None:
+        product = Product(
+            tenant_id=auth.tenant_id, name=normalized["name"] or external_id,
+            description=normalized["description"],
+            price_cents=normalized["price_cents"], currency=normalized["currency"],
+            category_id=normalized["category_id"], image_url=(
+                normalized["images"][0] if normalized["images"] else ""),
+            stock=0, active=False)
+        db.add(product)
     await db.flush()
-    extra = ErpProductExtra(
-        tenant_id=auth.tenant_id, product_id=product.id,
-        source_channel=channel, source_url=str(payload.get("source_url") or ""),
-        purchase_price_cents=normalized["supplier_cost_cents"],
-        tags=["agent-import", channel])
-    db.add(extra)
+    extra = await db.scalar(select(ErpProductExtra).where(
+        ErpProductExtra.tenant_id == auth.tenant_id,
+        ErpProductExtra.product_id == product.id))
+    if extra is None:
+        extra = ErpProductExtra(tenant_id=auth.tenant_id,
+                                product_id=product.id)
+        db.add(extra)
+    extra.source_channel = channel
+    extra.source_url = str(payload.get("source_url") or "")
+    extra.purchase_price_cents = normalized["supplier_cost_cents"]
+    extra.tags = ["agent-import", channel]
     variant_rows = []
+    existing_variants = {}
+    if operation == "updated":
+        existing_variants = {v.sku: v for v in (await db.scalars(
+            select(ProductVariant).where(
+                ProductVariant.tenant_id == auth.tenant_id,
+                ProductVariant.product_id == product.id))).all()}
     for variant in normalized["variants"]:
-        row = ProductVariant(tenant_id=auth.tenant_id, product_id=product.id,
-                             **variant)
-        db.add(row)
+        row = existing_variants.get(variant["sku"])
+        if row is None:
+            row = ProductVariant(tenant_id=auth.tenant_id,
+                                 product_id=product.id, **variant)
+            db.add(row)
+        else:
+            for key, value in variant.items():
+                setattr(row, key, value)
         variant_rows.append(row)
     await db.flush()
     offer_inputs = list(zip(normalized["variants"], variant_rows)) or [
@@ -201,7 +239,8 @@ async def start_source_import(db, auth, payload: dict) -> dict:
         offer_ids.append(offer.id)
     _action(db, auth, run.id, "product.create_draft", status="succeeded",
             input_json=normalized,
-            output_json={"product_id": product.id, "active": False})
+            output_json={"product_id": product.id, "active": False,
+                         "operation": operation})
     publish_action = _action(
         db, auth, run.id, "listing.publish", status="proposed",
         input_json={"product_id": product.id, "channel": "self"})
@@ -218,15 +257,16 @@ async def start_source_import(db, auth, payload: dict) -> dict:
         snapshot_hash=snapshot_hash, payload=payload,
         status="normalized", product_id=product.id)
     db.add(snapshot)
+    await db.flush()
     run.status = "awaiting_approval"
     run.plan_json = {"steps": ["capture", "normalize", "check", "draft",
                                  "approve", "publish"],
                      "approval_action_id": publish_action.id}
-    run.output_json = {"product_id": product.id,
+    run.output_json = {"product_id": product.id, "snapshot_id": snapshot.id,
                        "offer_ids": offer_ids,
                        "warnings": checks["warnings"],
                        "estimated_margin": checks["estimated_margin"]}
-    record_audit(db, auth, action="agent.source_import.created",
+    record_audit(db, auth, action=f"agent.source_import.{operation}",
                  entity_type="agent_run", entity_id=run.id,
                  after=run.output_json)
     await enqueue_event(
