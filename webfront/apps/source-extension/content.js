@@ -26,6 +26,15 @@
     const description = ld.description || text('meta[name="description"]') || "";
     const image = ld.image || text('meta[property="og:image"]');
     const offers = ld.offers || {};
+    const variants = Array.from(document.querySelectorAll(
+      '[data-sku], [data-sku-id], [class*="sku-item"], [class*="skuItem"]'))
+      .map((node) => ({
+        external_sku: node.getAttribute("data-sku") ||
+          node.getAttribute("data-sku-id") || "",
+        options: {label: (node.textContent || "").trim().slice(0, 128)},
+      }))
+      .filter((item) => item.external_sku || item.options.label)
+      .slice(0, 200);
     const price = Number(offers.price || 0);
     return {
       source_channel: channel,
@@ -39,7 +48,7 @@
       supplier_cost_cents: Number.isFinite(price) ? Math.round(price * 100) : 0,
       price_cents: 0,
       images: image ? [String(image)] : [],
-      variants: []
+      variants
     };
   }
 

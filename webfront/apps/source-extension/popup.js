@@ -12,6 +12,54 @@ function fill(data) {
   }
 }
 
+function currentBody() {
+  return {
+    source_channel: $("channel").value,
+    external_product_id: $("externalId").value,
+    source_url: $("url").value,
+    title: $("title").value,
+    description: $("description").value,
+    price_cents: Number($("price").value || 0),
+    supplier_cost_cents: Number($("cost").value || 0),
+    idempotency_key: `${$("channel").value}:${$("externalId").value}`
+  };
+}
+
+async function enqueue(body) {
+  const saved = await chrome.storage.local.get({pending_imports: []});
+  const queue = saved.pending_imports.filter((item) =>
+    item.body.idempotency_key !== body.idempotency_key);
+  queue.push({body, queued_at: new Date().toISOString()});
+  await chrome.storage.local.set({pending_imports: queue});
+  return queue.length;
+}
+
+async function sendBody(body) {
+  const saved = await chrome.storage.local.get(["api", "token"]);
+  const api = (saved.api || "").replace(/\/$/, "");
+  if (!api || !saved.token) throw new Error("API 或 Token 未配置");
+  const response = await fetch(`${api}/v1/erp/agent/source-import`, {
+    method: "POST",
+    headers: {"Authorization": `Bearer ${saved.token}`, "Content-Type": "application/json"},
+    body: JSON.stringify(body)
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+  return data;
+}
+
+async function retryQueue() {
+  const saved = await chrome.storage.local.get({pending_imports: []});
+  if (!saved.pending_imports.length) { setStatus("本地队列为空"); return; }
+  const remain = [];
+  for (const item of saved.pending_imports) {
+    try { await sendBody(item.body); }
+    catch (_) { remain.push(item); }
+  }
+  await chrome.storage.local.set({pending_imports: remain});
+  setStatus(remain.length ? `仍有 ${remain.length} 条待重试` : "本地队列已全部提交");
+}
+
 async function extract() {
   const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
   try {
@@ -44,16 +92,7 @@ $("extract").addEventListener("click", () => extract().catch((e) => setStatus(St
 $("import").addEventListener("click", async () => {
   const api = $("api").value.replace(/\/$/, "");
   const token = $("token").value;
-  const body = {
-    source_channel: $("channel").value,
-    external_product_id: $("externalId").value,
-    source_url: $("url").value,
-    title: $("title").value,
-    description: $("description").value,
-    price_cents: Number($("price").value || 0),
-    supplier_cost_cents: Number($("cost").value || 0),
-    idempotency_key: `${$("channel").value}:${$("externalId").value}`
-  };
+  const body = currentBody();
   if (!api || !token || !body.external_product_id || !body.title) {
     setStatus("请填写 API、Token、商品 ID 和标题", true);
     return;
@@ -61,17 +100,14 @@ $("import").addEventListener("click", async () => {
   await chrome.storage.local.set({api, token});
   setStatus("提交中…");
   try {
-    const response = await fetch(`${api}/v1/erp/agent/source-import`, {
-      method: "POST",
-      headers: {"Authorization": `Bearer ${token}`, "Content-Type": "application/json"},
-      body: JSON.stringify(body)
-    });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+    const data = await sendBody(body);
     setStatus(`已创建 Agent Run：${data.run_id}\n状态：${data.status}`);
   } catch (e) {
-    setStatus(`提交失败：${e}`, true);
+    const count = await enqueue(body);
+    setStatus(`提交失败，已保存到本地队列（${count} 条）：${e}`, true);
   }
 });
+
+$("retry").addEventListener("click", () => retryQueue().catch((e) => setStatus(String(e), true)));
 
 loadSettings().catch((e) => setStatus(String(e), true));
