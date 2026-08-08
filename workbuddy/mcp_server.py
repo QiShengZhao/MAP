@@ -69,6 +69,26 @@ def _api(method: str, path: str, **kw):
     return _safe(wb_admin.api, method, path, **kw)
 
 
+# 上品多语言：目标国家 → 语种映射（见 wb_admin.COUNTRY_TO_LANG）
+country_langs = wb_admin.COUNTRY_TO_LANG
+
+
+def _attach_warning(resp: str, warning: str) -> str:
+    """把多语言覆盖提示附加到工具返回 JSON 的 lang_warnings 字段。"""
+    if not warning:
+        return resp
+    try:
+        obj = json.loads(resp)
+    except (ValueError, TypeError):
+        return resp
+    if isinstance(obj, dict):
+        obj.setdefault("lang_warnings", [])
+        if warning not in obj["lang_warnings"]:
+            obj["lang_warnings"].append(warning)
+        return json.dumps(obj, ensure_ascii=False)
+    return resp
+
+
 # ---------- 巡检与总览 ----------
 @mcp.tool()
 def patrol() -> str:
@@ -223,21 +243,132 @@ def products() -> str:
 
 
 @mcp.tool()
+def product_get(product_id: str) -> str:
+    """单个商品详情。"""
+    return _api("GET", f"/v1/platform/products/{product_id}")
+
+
+@mcp.tool()
+def country_lang(countries_json: str = "") -> str:
+    """国家/语言匹配表：目标国家 → 多语言文案应使用的语种。
+    不带参数返回全部映射；传国家 ISO 二字码列表
+    （如 '["JP","FR","DE"]'）返回对应建议语种，未收录国家建议用英文。
+    上品时按此生成 names/descriptions。"""
+    if countries_json:
+        codes = [str(c).strip().upper() for c in json.loads(countries_json)]
+        return json.dumps({c: country_langs.get(c, "en") for c in codes},
+                          ensure_ascii=False)
+    return json.dumps(country_langs, ensure_ascii=False)
+
+
+@mcp.tool()
+def product_create(name: str, price_cents: int, stock: int = 0,
+                   description: str = "", image_url: str = "",
+                   currency: str = "USD", weight_g: int = 0,
+                   category_id: str = "", zone_id: str = "",
+                   option_names_json: str = "",
+                   payment_provider: str = "stripe",
+                   waffo_product_id: str = "", active: bool = True,
+                   names_json: str = "", descriptions_json: str = "",
+                   countries_json: str = "") -> str:
+    """创建单个商品（上品）。
+    option_names_json 为规格维度 JSON 数组（如 '["Color","Size"]'），
+    有规格的商品请再调 variant_create 添加 SKU；
+    names_json / descriptions_json 为多语言文案，形如
+    '{"ja": "无线充电器", "fr": "Chargeur sans fil"}'，缺失语种自动回落英文；
+    countries_json 为目标国家 ISO 二字码列表（如 '["JP","FR"]'）：
+    上品按国家/语言匹配——JP→ja、FR→fr、DE→de，工具会校验
+    names/descriptions 是否覆盖目标国家语种，缺失时在返回附 lang_warnings；
+    完整映射用 country_lang 工具查询；
+    payment_provider：stripe=实体商品 / waffo=数字商品。"""
+    body = {
+        "name": name, "price_cents": price_cents, "stock": stock,
+        "description": description, "image_url": image_url,
+        "currency": currency or "USD", "weight_g": weight_g,
+        "category_id": category_id, "zone_id": zone_id or None,
+        "option_names": json.loads(option_names_json)
+        if option_names_json else [],
+        "payment_provider": payment_provider,
+        "waffo_product_id": waffo_product_id, "active": active,
+        "names": json.loads(names_json) if names_json else {},
+        "descriptions": json.loads(descriptions_json)
+        if descriptions_json else {},
+    }
+    resp = _api("POST", "/v1/platform/products", json=body)
+    return _attach_warning(resp, wb_admin.missing_lang_hint(
+        json.loads(countries_json) if countries_json else [],
+        body["names"], body["descriptions"]))
+
+
+@mcp.tool()
+def products_batch_create(items_json: str) -> str:
+    """批量创建商品（一次最多 100 条，逐条返回结果，失败项不影响其他项）。
+    items_json 形如：
+    {"items": [{"data": {"name": "A", "price_cents": 1999,
+      "stock": 50, "weight_g": 200, "category_id": "...",
+      "payment_provider": "stripe",
+      "countries": ["JP", "FR"],
+      "names": {"ja": "…", "fr": "…"},
+      "descriptions": {"ja": "…", "fr": "…"}},
+      "variants": [{"sku": "A-BK", "options": {"Color": "Black"},
+        "price_cents": 1999, "stock": 30}]}]}
+    data 里的 names/descriptions 为多语言文案（缺失语种自动回落英文）；
+    data.countries 为目标国家 ISO 列表，按国家/语言匹配校验覆盖
+    （JP→ja、FR→fr，完整映射用 country_lang 查询），
+    缺失语种在对应结果附 lang_warnings；有规格的商品主档 stock 自动置 0，
+    库存下沉到规格层；sku 租户内唯一，重复会整条失败并回滚。"""
+    data = json.loads(items_json)
+    resp = _api("POST", "/v1/platform/products/batch-create", json=data)
+    warnings = []
+    for item in data.get("items", []):
+        d = item.get("data") or {}
+        hint = wb_admin.missing_lang_hint(
+            d.get("countries") or [], d.get("names") or {},
+            d.get("descriptions") or {})
+        if hint:
+            warnings.append(f"{d.get('name', '?')}: {hint}")
+    return _attach_warning(resp, "；".join(warnings))
+
+
+@mcp.tool()
 def product_update(product_id: str, patch_json: str) -> str:
     """局部更新商品字段（读-改-写，幂等）。patch_json 形如
-    '{"stock": 50}' 或 '{"active": false, "price_cents": 1999}'。"""
+    '{"stock": 50}' 或 '{"active": false, "price_cents": 1999}'；
+    也可传 names/descriptions 更新多语言文案。"""
     patch = json.loads(patch_json)
-    cur_list = wb_admin.api("GET", "/v1/platform/products").get("products", [])
-    cur = next((p for p in cur_list if p["id"] == product_id), None)
-    if not cur:
-        return json.dumps({"ok": False,
-                           "error": f"product not found: {product_id}"})
+    cur = wb_admin.api("GET", f"/v1/platform/products/{product_id}")
     payload = {k: cur.get(k) for k in (
         "name", "description", "price_cents", "currency", "stock",
         "weight_g", "option_names", "category_id", "zone_id", "active",
-        "payment_provider", "waffo_product_id", "image_url")}
+        "payment_provider", "waffo_product_id", "image_url",
+        "names", "descriptions")}
     payload.update(patch)
     return _api("PUT", f"/v1/platform/products/{product_id}", json=payload)
+
+
+@mcp.tool()
+def variants(product_id: str) -> str:
+    """商品规格（SKU）列表。"""
+    return _api("GET", f"/v1/platform/products/{product_id}/variants")
+
+
+@mcp.tool()
+def variant_create(product_id: str, sku: str, options_json: str = "",
+                   price_cents: int = 0, stock: int = 0,
+                   weight_g: int = 0, image_url: str = "",
+                   sort_order: int = 0, active: bool = True) -> str:
+    """给商品添加规格（SKU）。options_json 为 JSON 对象，如
+    '{"Color": "Black", "Size": "M"}'；price_cents/weight_g 为 0 时
+    继承商品主档；sku 租户内唯一（重复会 409）。"""
+    body = {
+        "sku": sku,
+        "options": json.loads(options_json) if options_json else {},
+        "price_cents": price_cents, "stock": stock,
+        "weight_g": weight_g, "image_url": image_url,
+        "sort_order": sort_order, "active": active,
+    }
+    return _api("POST", f"/v1/platform/products/{product_id}/variants",
+                json=body)
 
 
 @mcp.tool()

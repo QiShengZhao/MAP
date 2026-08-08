@@ -307,6 +307,38 @@ def build_parser() -> argparse.ArgumentParser:
     # 商品 / 分类
     add("products", lambda a: out(api("GET", "/v1/platform/products")),
         "商品列表（含低库存阈值）")
+    sp = add("product-get", lambda a: out(api(
+        "GET", f"/v1/platform/products/{a.product_id}")), "商品详情")
+    sp.add_argument("product_id")
+    sp = add("product-create", lambda a: out(_product_create(a)),
+            "创建商品（单条）")
+    sp.add_argument("name")
+    sp.add_argument("--price", type=int, required=True, help="价格（分）")
+    sp.add_argument("--desc", default="")
+    sp.add_argument("--image", default="", help="商品图 URL")
+    sp.add_argument("--currency", default="USD")
+    sp.add_argument("--stock", type=int, default=0)
+    sp.add_argument("--weight", type=int, default=0, help="重量（克）")
+    sp.add_argument("--category", default="", help="分类 id")
+    sp.add_argument("--zone", default="", help="运费分区 id")
+    sp.add_argument("--provider", choices=["stripe", "waffo"],
+                    default="waffo", help="stripe=实体商品 / waffo=数字商品")
+    sp.add_argument("--waffo-id", default="", help="Waffo 商品 ID（waffo 渠道）")
+    sp.add_argument("--options", default="",
+                    help='JSON 数组，如 ["Color","Size"]')
+    sp.add_argument("--names", default="",
+                    help='多语言名称 JSON，如 \'{"ja":"…","fr":"…"}\'')
+    sp.add_argument("--descriptions", default="",
+                    help='多语言描述 JSON，如 \'{"ja":"…"}\'')
+    sp.add_argument("--countries", default="",
+                    help='目标国家 ISO 列表，如 \'["JP","FR"]\'；'
+                         '按国家/语言匹配校验多语言文案覆盖，缺失时提示')
+    sp.add_argument("--inactive", action="store_true", help="创建后不上架")
+    sp = add("products-batch-create", lambda a: out(_products_batch_create(a)),
+            "批量创建商品（每条可带 variants），逐条返回结果")
+    sp.add_argument("--json", dest="payload", default="",
+                    help='JSON，如 \'{"items": [{"data": {...}, "variants": [..]}]}\'')
+    sp.add_argument("--file", default="", help="JSON 文件路径（与 --json 二选一）")
     sp = add("product-update", lambda a: out(_product_update(a)),
             "局部更新商品字段（先读后改，幂等）")
     sp.add_argument("product_id")
@@ -324,6 +356,27 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--desc", default="")
     sp.add_argument("--parent", default="")
     sp.add_argument("--sort", type=int, default=0)
+    sp = add("variants", lambda a: out(api(
+        "GET", f"/v1/platform/products/{a.product_id}/variants")),
+        "商品规格（SKU）列表")
+    sp.add_argument("product_id")
+    sp = add("variant-create", lambda a: out(api(
+        "POST", f"/v1/platform/products/{a.product_id}/variants",
+        json={"sku": a.sku, "options": json.loads(a.options) if a.options else {},
+              "price_cents": a.price, "stock": a.stock,
+              "weight_g": a.weight, "image_url": a.image,
+              "sort_order": a.sort, "active": not a.inactive})),
+        "给商品添加规格（SKU）")
+    sp.add_argument("product_id")
+    sp.add_argument("sku")
+    sp.add_argument("--options", default="",
+                    help='JSON 对象，如 \'{"Color":"Black"}\'')
+    sp.add_argument("--price", type=int, default=0, help="价格（分），0=继承主档")
+    sp.add_argument("--stock", type=int, default=0)
+    sp.add_argument("--weight", type=int, default=0, help="0=继承主档")
+    sp.add_argument("--image", default="")
+    sp.add_argument("--sort", type=int, default=0)
+    sp.add_argument("--inactive", action="store_true")
 
     # 评价审核
     sp = add("reviews", lambda a: out(api(
@@ -356,18 +409,99 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _product_update(args) -> dict:
-    """读-改-写：GET 现有商品 -> 应用补丁 -> PUT 全量字段。"""
-    patch = json.loads(args.patch)
-    products = api("GET", "/v1/platform/products").get("products", [])
-    cur = next((p for p in products if p["id"] == args.product_id), None)
-    if not cur:
+# 上品多语言：目标国家（ISO 二字码）→ 建议语种。
+# 公开商城按买家语言匹配 names/descriptions，缺失逐级回落英文主档；
+# 多语国家（CH/BE/SG/CA 等）取主语言，可再覆盖其余主要语种。
+COUNTRY_TO_LANG = {
+    "US": "en", "GB": "en", "CA": "en", "AU": "en", "NZ": "en",
+    "IE": "en", "SG": "en",
+    "JP": "ja", "KR": "ko",
+    "CN": "zh-CN", "TW": "zh-TW", "HK": "zh-TW",
+    "DE": "de", "AT": "de", "CH": "de",
+    "FR": "fr", "BE": "fr",
+    "ES": "es", "MX": "es", "AR": "es", "CL": "es", "CO": "es",
+    "PE": "es",
+    "PT": "pt", "BR": "pt",
+    "IT": "it", "NL": "nl", "RU": "ru", "PL": "pl", "SE": "sv",
+    "TR": "tr",
+    "SA": "ar", "AE": "ar", "EG": "ar",
+    "TH": "th", "VN": "vi", "ID": "id", "IN": "hi",
+}
+
+
+def missing_lang_hint(countries, names, descriptions) -> str:
+    """按目标国家核对多语言文案覆盖：返回缺失语种提示，空串表示已覆盖。
+
+    国家传 ISO 二字码列表（大小写不敏感）；未收录国家不提示（英文回落兜底）。
+    """
+    if not countries:
+        return ""
+    wanted = sorted({COUNTRY_TO_LANG.get((c or "").strip().upper(), "")
+                     for c in countries} - {""})
+    if not wanted:
+        return ""
+    have = {**({} if not names else names),
+            **({} if not descriptions else descriptions)}
+    missing = [lng for lng in wanted if not have.get(lng)]
+    if not missing:
+        return ""
+    return (f"目标国家对应语种 {missing} 缺少 names/descriptions 文案，"
+            "将回落英文主档；请按国家/语言匹配补齐")
+
+
+def _product_create(args) -> dict:
+    """创建单个商品；option_names 传 JSON 数组，names/descriptions 传多语言文案。"""
+    body = {
+        "name": args.name,
+        "description": args.desc,
+        "image_url": args.image,
+        "price_cents": args.price,
+        "currency": args.currency or "USD",
+        "stock": args.stock,
+        "weight_g": args.weight,
+        "option_names": json.loads(args.options) if args.options else [],
+        "category_id": args.category,
+        "zone_id": args.zone or None,
+        "active": not args.inactive,
+        "payment_provider": args.provider,
+        "waffo_product_id": args.waffo_id,
+        "names": json.loads(args.names) if args.names else {},
+        "descriptions": json.loads(args.descriptions)
+        if args.descriptions else {},
+    }
+    resp = api("POST", "/v1/platform/products", json=body)
+    if isinstance(resp, dict):
+        hint = missing_lang_hint(
+            json.loads(args.countries) if args.countries else [],
+            body["names"], body["descriptions"])
+        if hint:
+            resp.setdefault("lang_warnings", []).append(hint)
+    return resp
+
+
+def _products_batch_create(args) -> dict:
+    """批量创建商品：--json 内联或 --file 指定 JSON 文件。
+    格式：{"items": [{"data": {...}, "variants": [{"sku": ..., "options": {...}, "stock": ...}]}]}"""
+    payload = args.payload
+    if args.file:
+        with open(args.file, encoding="utf-8") as f:
+            payload = f.read()
+    if not payload.strip():
         raise SystemExit(json.dumps(
-            {"ok": False, "error": f"product not found: {args.product_id}"}))
+            {"ok": False, "error": "need --json or --file"}))
+    data = json.loads(payload)
+    return api("POST", "/v1/platform/products/batch-create", json=data)
+
+
+def _product_update(args) -> dict:
+    """读-改-写：GET 单商品 -> 应用补丁 -> PUT 全量字段。"""
+    patch = json.loads(args.patch)
+    cur = api("GET", f"/v1/platform/products/{args.product_id}")
     payload = {k: cur.get(k) for k in (
         "name", "description", "price_cents", "currency", "stock",
         "weight_g", "option_names", "category_id", "zone_id", "active",
-        "payment_provider", "waffo_product_id", "image_url")}
+        "payment_provider", "waffo_product_id", "image_url",
+        "names", "descriptions")}
     payload.update(patch)
     return api("PUT", f"/v1/platform/products/{args.product_id}", json=payload)
 

@@ -9,7 +9,7 @@ description: 代替管理员运营 MAP 平台：商城订单发货/退款、售�
 
 ## 方式一：MCP 连接器（首选）
 
-已配置自定义 MCP Server `map-admin`（见 `~/.workbuddy/mcp.json`），共 51 个工具可直接调用：
+已配置自定义 MCP Server `map-admin`（见 `~/.workbuddy/mcp.json`），共 56 个工具可直接调用：
 
 | 场景 | 工具 |
 |---|---|
@@ -17,7 +17,7 @@ description: 代替管理员运营 MAP 平台：商城订单发货/退款、售�
 | 订单 | `orders`、`ship`、`refund`、`tracking`、`orders_export_csv` |
 | 售后退款 | `refund_requests`、`refund_approve`、`refund_reject` |
 | 退货 RMA | `returns`、`return_approve`、`return_reject`、`return_receive`、`return_refund` |
-| 商品 | `products`、`product_update`、`categories`、`category_create` |
+| 商品 | `products`、`product_get`、`product_create`、`products_batch_create`、`product_update`、`variants`、`variant_create`、`categories`、`category_create` |
 | 评价 | `reviews`、`review_moderate` |
 | 营销 | `coupons`、`coupon_create` |
 | 平台治理 | `tenants`、`tenant_pause`、`tenant_resume`、`tenant_plan`、`users`、`user_disable`、`user_enable`、`runs`、`incidents`、`model_policy`、`gateway_status` |
@@ -168,16 +168,69 @@ python wb_admin.py review-moderate <id> published --reply "感谢反馈"
 python wb_admin.py review-moderate <id> rejected
 ```
 
-### 商品与营销
+### 商品与营销（上品）
 ```bash
 python wb_admin.py products                    # 商品列表
+python wb_admin.py product-get <id>            # 商品详情
+# 创建单个商品（上品）：实体商品走 stripe，数字商品走 waffo
+python wb_admin.py product-create "无线充电器" --price 1999 \
+    --stock 100 --weight 180 --provider stripe \
+    --category <category_id> --image <url>
+# 多语言上品：按国家/语言匹配名称与描述（缺失语种自动回落英文）
+python wb_admin.py product-create "Wireless Charger" --price 1999 \
+    --names '{"ja":"ワイヤレス充電器","fr":"Chargeur sans fil"}' \
+    --descriptions '{"ja":"急速充電パッド"}' \
+    --countries '["JP","FR"]'   # 目标国家：校验多语言覆盖，缺失时返回 lang_warnings
+# 批量创建（推荐一次 ≤100 条；data 里可带 names/descriptions 多语言字段）
+# 格式：{"items": [{"data": {"name": ..., "names": {...}, "descriptions": {...}},
+#        "variants": [{"sku": ..., "options": {...}, "stock": ...}]}]}
+python wb_admin.py products-batch-create --file products.json
+python wb_admin.py products-batch-create --json '{"items": [...]}'
 python wb_admin.py product-update <id> --json '{"stock": 50}'
-python wb_admin.py categories
+python wb_admin.py categories                 # 分类列表（上品前先确认分类）
+python wb_admin.py category-create slug "名称"
+python wb_admin.py variants <product_id>      # 商品规格列表
+python wb_admin.py variant-create <product_id> SKU-01 \
+    --options '{"Color":"Black"}' --stock 50 --price 1999
 python wb_admin.py coupons
 python wb_admin.py coupon-create SALE20 --kind percent --value 20
 ```
 
-批量上架商品时直接运行仓库根目录的 `python scripts/bulk_upload_api.py`（同一套账密环境变量）。
+上品流程：先 `categories` 确认分类（没有则 `category-create`）→ `product-create`（无规格）
+或 `products-batch-create --file`（多商品/多规格）→ `variant-create` 补 SKU（有规格商品）
+→ `product-update` 调库存/上下架。有规格的商品主档 stock 会自动置 0，
+库存下沉到规格层；sku 租户内唯一，重复会整条失败并回滚。
+
+**多语言（按国家/语言匹配）**：`names`/`descriptions` 传 `{语种码: 文案}`，
+如 `{"ja": ..., "fr": ..., "de": ...}`；公开商城按买家语言精确匹配 →
+主语言（zh-TW→zh）→ en → 英文主档逐级回落，覆盖 19 个语种
+（en/zh-CN/zh-TW/ja/ko/de/fr/es/pt/it/nl/ru/pl/sv/tr/ar/th/vi/id/hi）。
+
+**上品必须按目标国家匹配语言**：先确定商品面向的国家/市场，
+再用对应国家的语言生成 `names`/`descriptions`（目标国家列表通过
+`product-create --countries` 或批量 data 的 `countries` 传入，
+工具会校验覆盖，缺失语种在返回 `lang_warnings` 中提示）。
+国家 → 语言映射：
+
+| 国家（ISO 二字码） | 语种 | 国家（ISO 二字码） | 语种 |
+|---|---|---|---|
+| US/GB/CA/AU/NZ/IE/SG | en | JP | ja |
+| KR | ko | CN | zh-CN |
+| TW/HK | zh-TW | DE/AT/CH | de |
+| FR/BE | fr | ES/MX/AR/CL/CO/PE | es |
+| PT/BR | pt | IT | it |
+| NL | nl | RU | ru |
+| PL | pl | SE | sv |
+| TR | tr | SA/AE/EG | ar |
+| TH | th | VN | vi |
+| ID | id | IN | hi |
+
+多语国家（CH/BE/SG/CA 等）取主语言即可，建议同时覆盖其余主要语种；
+未收录国家用英文。MCP 可用 `country_lang` 工具随时查询映射。
+更新多语言用 `product-update <id> --json '{"names": {...}}'`。
+
+旧的 `scripts/bulk_upload_api.py`（数据写死）仍可用，但新上品应优先用
+`products-batch-create`，让 agent 按需求动态生成商品数据。
 
 ### 平台治理
 ```bash
