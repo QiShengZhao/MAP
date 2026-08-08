@@ -34,7 +34,7 @@ router = APIRouter(tags=["seo"])
 CORE_PAGES = [
     ("/shopfront/", "MAP Shop · Cross-Border Store"),
     ("/products", "All Products"),
-    ("/site/", "MAP · Multi-Agent Platform"),
+    ("/site/", "MAP · AI Product Family"),
     ("/pricing/", "Pricing"),
     ("/privacy/", "Privacy Policy"),
     ("/terms/", "Terms of Service"),

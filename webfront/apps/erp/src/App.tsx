@@ -14,6 +14,10 @@ import { FulfillmentPage } from "./pages/FulfillmentPage";
 import { CarriersPage } from "./pages/CarriersPage";
 import { StatsPage } from "./pages/StatsPage";
 import { AgentPage } from "./pages/AgentPage";
+import { ShopOrdersPage } from "./pages/ShopOrdersPage";
+import { AfterSalePage } from "./pages/AfterSalePage";
+import { SupportPage } from "./pages/SupportPage";
+import { CouponsPage } from "./pages/CouponsPage";
 
 export function App() {
   const { session } = useAuth();
@@ -43,6 +47,10 @@ export function App() {
         <Route path="/fulfillment" element={<FulfillmentPage />} />
         <Route path="/stats" element={<StatsPage />} />
         <Route path="/agent" element={<AgentPage />} />
+        <Route path="/shop-orders" element={<ShopOrdersPage />} />
+        <Route path="/after-sale" element={<AfterSalePage />} />
+        <Route path="/support" element={<SupportPage />} />
+        <Route path="/coupons" element={<CouponsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

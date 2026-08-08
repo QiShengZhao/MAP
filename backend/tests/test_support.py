@@ -112,6 +112,30 @@ async def test_customer_reply_to_own_ticket_is_not_recorded_as_agent(
     assert body["status"] == flow.OPEN
 
 
+async def test_tenant_admin_can_work_other_buyers_tickets(client, db_session):
+    """ERP 客服由租户 owner/admin 处理本店铺其他买家的工单。"""
+    cred, admin = await _register(client, "shop-admin@x.com", "shop-admin")
+    admin_user = await db_session.scalar(select(User).where(
+        User.email == cred["email"]))
+    from app.domain.models import TenantMember
+    membership = await db_session.scalar(select(TenantMember).where(
+        TenantMember.user_id == admin_user.id))
+    ticket = SupportTicket(
+        tenant_id=membership.tenant_id,
+        user_id="buyer-in-the-same-shop", subject="订单问题", status=flow.OPEN,
+        priority="normal", messages=[])
+    db_session.add(ticket)
+    await db_session.commit()
+
+    resolved = await client.post(
+        f"/v1/support/tickets/{ticket.id}/status", headers=admin,
+        json={"status": flow.RESOLVED})
+    assert resolved.status_code == 200
+    templates = await client.get("/v1/support/templates?locale=en",
+                                 headers=admin)
+    assert templates.status_code == 200
+
+
 async def test_platform_agent_sees_buyer_tickets_across_tenants(client,
                                                                 db_session):
     """买家各自在自己的租户里；按 auth.tenant_id 过滤的话运营者永远看不到他们。"""

@@ -188,6 +188,13 @@ async def test_erp_purchase_invoice_reconciliation(client):
             "invoice_no": "INV-EXACT-1", "invoice_amount_cents": 2000,
             "currency": "USD"})
     assert duplicate.status_code == 409
+    blocked_before_receipt = await client.post(
+        f"/v1/erp/purchase/reconciliations/{reconciliation_id}/approve",
+        headers=h)
+    assert blocked_before_receipt.status_code == 409
+    received = await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/receive", headers=h, json={})
+    assert received.status_code == 200
     approved = await client.post(
         f"/v1/erp/purchase/reconciliations/{reconciliation_id}/approve",
         headers=h)
@@ -220,6 +227,32 @@ async def test_erp_purchase_invoice_reconciliation(client):
     rows = await client.get("/v1/erp/purchase/reconciliations", headers=h)
     assert rows.status_code == 200
     assert len(rows.json()["reconciliations"]) == 2
+
+
+async def test_purchase_reconciliation_uses_supplier_payment_terms(client):
+    from datetime import datetime, timedelta
+    from app.infra import db as db_mod
+
+    reg, h = await _register(client, "erp-due-date@x.com", "erp-due-date")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=0)
+    await client.post("/v1/erp/suppliers", headers=h, json={
+        "name": "Net 30 Factory", "payment_terms": "Net30"})
+    supplier = (await client.get("/v1/erp/suppliers", headers=h)).json()[
+        "suppliers"][0]
+    created = await client.post("/v1/erp/purchase/orders", headers=h, json={
+        "supplier_id": supplier["id"],
+        "items": [{"product_id": pid, "qty": 1,
+                   "unit_price_cents": 500}]})
+    po_id = created.json()["id"]
+    await client.post(f"/v1/erp/purchase/orders/{po_id}/receive",
+                      headers=h, json={})
+    reconciled = await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/reconcile", headers=h, json={
+            "invoice_no": "INV-NET30-1", "invoice_amount_cents": 500,
+            "currency": "USD"})
+    assert reconciled.status_code == 200
+    due_at = datetime.fromisoformat(reconciled.json()["due_at"])
+    assert due_at >= datetime.utcnow() + timedelta(days=29)
 
 
 async def test_erp_purchase_shipment_tracks_supplier_delivery(client):
@@ -528,6 +561,17 @@ async def test_channel_connection_and_replenishment_plan(client):
                           headers=h)
     assert r.status_code == 200
     assert r.json()["status"] == "sync_requested"
+
+    supplier_connection = await client.put(
+        "/v1/erp/channels/connections/1688", headers=h, json={
+            "provider": "webhook", "config": {
+                "follow_up_url": "https://supplier.example/follow-up"},
+            "capabilities": {}})
+    assert supplier_connection.status_code == 200
+    connections = (await client.get("/v1/erp/channels/connections",
+                                    headers=h)).json()["connections"]
+    supplier_row = next(c for c in connections if c["channel"] == "1688")
+    assert supplier_row["capabilities"]["supplier_follow_up"] is True
 
     r = await client.post("/v1/erp/purchase/plans/generate", headers=h)
     assert r.status_code == 200

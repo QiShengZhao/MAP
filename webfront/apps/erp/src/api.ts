@@ -34,10 +34,10 @@ export interface BatchRow { id: string; name: string; carrier: string; carrier_n
 export interface BatchDetailOrder { order_id: string; order_no: string; status: string; tracking_no: string; carrier: string; carrier_name: string; address: Record<string, string>; items: Array<{ product_name: string; qty: number; variant_label: string }> }
 export interface BatchDetail { batch: BatchRow; orders: BatchDetailOrder[] }
 export interface POrder { id: string; po_no: string; supplier_name: string; status: string; supplier_status: string; total_cents: number; issued_at?: string | null; expected_at?: string | null; created_at: string }
-export interface POrderDetail { order: { id: string; po_no: string; supplier_name: string; status: string; total_cents: number; note: string; expected_at: string | null; received_at: string | null; created_at: string; items: Array<{ id: string; product_id: string; product_name: string; variant_id: string; qty: number; unit_price_cents: number; received_qty: number }>; shipments: Array<{ id: string; carrier: string; tracking_no: string; status: string; tracking_status: string; tracking_events: Array<Record<string, string>>; shipped_at: string; delivered_at: string | null; last_polled_at: string | null; last_error: string; note: string }> } }
+export interface POrderDetail { order: { id: string; po_no: string; supplier_name: string; status: string; total_cents: number; note: string; expected_at: string | null; received_at: string | null; created_at: string; items: Array<{ id: string; product_id: string; product_name: string; variant_id: string; qty: number; unit_price_cents: number; received_qty: number; returned_qty: number }>; shipments: Array<{ id: string; carrier: string; tracking_no: string; status: string; tracking_status: string; tracking_events: Array<Record<string, string>>; shipped_at: string; delivered_at: string | null; last_polled_at: string | null; last_error: string; note: string }>; returns: Array<{ id: string; return_no: string; status: string; reason: string; items: Array<{ item_id: string; qty: number }>; total_cents: number; created_at: string }> } }
 export interface SupplierPerformance { supplier_id: string; supplier_name: string; orders: number; received: number; partial: number; overdue: number; on_time: number; on_time_rate: number; avg_lead_time_days: number }
 export interface SupplierFollowUpTask { id: string; run_id: string; purchase_order_id: string; supplier_id: string; provider: string; status: string; attempts: number; max_attempts: number; request: Record<string, unknown>; result: Record<string, unknown>; last_error: string; available_at: string; created_at: string }
-export interface PurchaseReconciliation { id: string; purchase_order_id: string; invoice_no: string; currency: string; order_amount_cents: number; invoice_amount_cents: number; variance_cents: number; status: string; note: string; matched_at: string | null; created_at: string }
+export interface PurchaseReconciliation { id: string; purchase_order_id: string; purchase_order_status: string; invoice_no: string; currency: string; order_amount_cents: number; invoice_amount_cents: number; variance_cents: number; status: string; note: string; due_at: string | null; matched_at: string | null; created_at: string }
 export interface TrendPoint { date: string; orders: number; gmv_cents: number }
 export interface CategoryRow { id: string; name: string; slug: string; parent_id: string }
 export interface ChannelConnection { channel: string; provider: string; display_name: string; status: string; capabilities: Record<string, boolean>; last_sync_at: string | null; last_error: string }
@@ -59,6 +59,46 @@ export interface CommerceOverview {
   exceptions: { failed_listing: number; failed_collection: number };
   last_order_at: string | null;
 }
+
+export interface ShopOrder {
+  id: string; order_no: string; status: string; is_guest: boolean;
+  buyer_email: string; subtotal_cents: number; shipping_fee_cents: number;
+  discount_cents: number; coupon_code: string; tax_cents: number;
+  duty_cents: number; total_cents: number; currency: string;
+  address: Record<string, string>; created_at: string; paid_at: string | null;
+  items: Array<{ id: string; product_id: string; product_name: string; variant_id: string;
+    variant_sku: string; variant_label: string; unit_price_cents: number; qty: number }>;
+  shipment: { id: string; carrier: string; tracking_no: string; status: string } | null;
+}
+export interface ShopRefundRequest {
+  id: string; order_id: string; order_no: string; total_cents: number;
+  amount_cents: number; currency: string; order_status: string;
+  buyer_email: string; reason: string; status: string; partial: boolean;
+  refund_id: string; reviewed_at: string | null; created_at: string;
+}
+export interface ShopCoupon {
+  id: string; code: string; kind: "percent" | "fixed"; value: number;
+  min_subtotal_cents: number; max_uses: number; used_count: number;
+  expires_at: string | null; active: boolean;
+}
+export interface ShopTracking {
+  carrier: string; tracking_no: string; status: string;
+  track17_registered: boolean; shipped_at: string | null; delivered_at: string | null;
+  events: Array<{ occurred_at: string | null; location: string; description: string }>;
+}
+export interface SupportTicketRow {
+  id: string; subject: string; status: string; priority: string; timezone: string;
+  sla_due_at: string | null; first_reply_at: string | null; sla_breached: boolean;
+  assignee_id: string | null; order_id: string | null; order_no: string;
+  message_count: number; is_guest: boolean; created_at: string;
+  last_reply_at: string; updated_at: string;
+}
+export interface SupportMessage {
+  id: string; author_kind: "agent" | "customer"; author_name: string;
+  body: string; created_at: string;
+}
+export interface SupportTicketDetail extends SupportTicketRow { messages: SupportMessage[] }
+export interface SupportTemplate { id: string; locale: string; category: string; title: string; body: string }
 
 export function erpApi(api: ApiClient) {
   const q = (v?: Record<string, string | number | boolean | undefined>) => v;
@@ -124,11 +164,14 @@ export function erpApi(api: ApiClient) {
       api.get<{ total: number; page: number; page_size: number; orders: POrder[] }>("/v1/erp/purchase/orders", q(p)),
     supplierPerformance: () => api.get<{ suppliers: SupplierPerformance[] }>("/v1/erp/purchase/supplier-performance"),
     supplierFollowUps: () => api.get<{ tasks: SupplierFollowUpTask[] }>("/v1/erp/purchase/follow-ups"),
+    retrySupplierFollowUp: (id: string) => api.post<{ id: string; status: string; attempts: number }>(`/v1/erp/purchase/follow-ups/${id}/retry`, {}),
     purchaseReconciliations: () => api.get<{ reconciliations: PurchaseReconciliation[] }>("/v1/erp/purchase/reconciliations"),
     reconcilePurchase: (poId: string, body: Record<string, unknown>) => api.post<{ id: string; status: string; variance_cents: number; order_amount_cents: number; invoice_amount_cents: number }>(`/v1/erp/purchase/orders/${poId}/reconcile`, body),
     approvePurchaseReconciliation: (id: string, acceptVariance = false) => api.post<{ id: string; status: string }>(`/v1/erp/purchase/reconciliations/${id}/approve`, { accept_variance: acceptVariance }),
     payPurchaseReconciliation: (id: string) => api.post<{ id: string; status: string }>(`/v1/erp/purchase/reconciliations/${id}/pay`, {}),
     pollPurchaseShipment: (id: string) => api.post<{ status: string; tracking_status?: string; events_added?: number }>(`/v1/erp/purchase/shipments/${id}/poll`, {}),
+    createPurchaseShipment: (poId: string, body: Record<string, unknown>) => api.post<{ id: string; status: string; tracking_no: string }>(`/v1/erp/purchase/orders/${poId}/shipments`, body),
+    returnPurchase: (poId: string, body: Record<string, unknown>) => api.post<{ id: string; return_no: string; status: string; items: Array<{ item_id: string; qty: number }>; total_cents: number }>(`/v1/erp/purchase/orders/${poId}/return`, body),
     purchaseOrderDetail: (poId: string) => api.get<POrderDetail>(`/v1/erp/purchase/orders/${poId}`),
     createPurchaseOrder: (body: Record<string, unknown>) => api.post<{ ok: boolean; po_no: string; id: string }>("/v1/erp/purchase/orders", body),
     receivePurchase: (poId: string, body: Record<string, unknown> = {}) => api.post<{ ok: boolean; status: string }>(`/v1/erp/purchase/orders/${poId}/receive`, body),
@@ -163,6 +206,25 @@ export function erpApi(api: ApiClient) {
     batchDetail: (id: string) => api.get<BatchDetail>(`/v1/erp/fulfillment/batches/${id}`),
     cancelBatch: (id: string) => api.post<{ ok: boolean }>(`/v1/erp/fulfillment/batches/${id}/cancel`, {}),
     shipBatch: (id: string, tracking: Record<string, string>) => api.post<{ ok: boolean; status: string; shipped: number }>(`/v1/erp/fulfillment/batches/${id}/ship`, { tracking }),
+    // 商城运营补充：不重复实现 ERP 已有商品/采购/履约页面
+    shopOrders: (p?: { status?: string; q?: string }) => api.get<{ orders: ShopOrder[] }>("/v1/erp/shop/orders", q(p)),
+    shopOrder: (id: string) => api.get<{ order: ShopOrder }>(`/v1/erp/shop/orders/${id}`),
+    shopShipmentTracking: (id: string) => api.get<ShopTracking>(`/v1/erp/shop/shipments/${id}/tracking`),
+    refundShopOrder: (id: string, body?: { amount_cents?: number }) => api.post<{ ok: boolean; status: string; refund_id: string; refunded_cents: number; restocked: boolean }>(`/v1/erp/shop/orders/${id}/refund`, body ?? {}),
+    shopRefundRequests: (status?: string) => api.get<{ refund_requests: ShopRefundRequest[] }>("/v1/erp/shop/refund-requests", q(status ? { status } : undefined)),
+    approveShopRefund: (id: string) => api.post<{ ok: boolean; status: string; refund_id: string }>(`/v1/erp/shop/refund-requests/${id}/approve`, {}),
+    rejectShopRefund: (id: string) => api.post<{ ok: boolean; status: string }>(`/v1/erp/shop/refund-requests/${id}/reject`, {}),
+    shopCoupons: () => api.get<{ coupons: ShopCoupon[] }>("/v1/erp/shop/coupons"),
+    createShopCoupon: (body: Record<string, unknown>) => api.post<ShopCoupon>("/v1/erp/shop/coupons", body),
+    updateShopCoupon: (id: string, body: Record<string, unknown>) => api.put<ShopCoupon>(`/v1/erp/shop/coupons/${id}`, body),
+    deleteShopCoupon: (id: string) => api.del<{ ok: boolean }>(`/v1/erp/shop/coupons/${id}`),
+    shopCouponUsages: (id: string) => api.get<{ code: string; usages: Array<{ order_no: string; status: string; discount_cents: number; total_cents: number; currency: string; buyer_email: string; created_at: string }> }>(`/v1/erp/shop/coupons/${id}/usages`),
+    supportTickets: (p?: { status?: string; sort?: "recent" | "priority"; limit?: number; offset?: number }) => api.get<{ tickets: SupportTicketRow[]; total: number }>("/v1/support/tickets", q(p)),
+    supportTicket: (id: string) => api.get<SupportTicketDetail>(`/v1/support/tickets/${id}`),
+    claimSupportTicket: (id: string) => api.post<SupportTicketDetail>(`/v1/support/tickets/${id}/assign`, {}),
+    replySupportTicket: (id: string, body: string) => api.post<SupportTicketDetail>(`/v1/support/tickets/${id}/messages`, { body }),
+    setSupportTicketStatus: (id: string, status: string) => api.post<SupportTicketDetail>(`/v1/support/tickets/${id}/status`, { status }),
+    supportTemplates: (locale = "en") => api.get<{ templates: SupportTemplate[] }>("/v1/support/templates", { locale }),
     // 数据统计
     statsOverview: () => api.get<{ sold_30d: number; gmv_cents: number; profit_cents: number; pending_listing_tasks: number; top_products: TopProduct[] }>("/v1/erp/stats/overview"),
     statsTrend: (days = 7) => api.get<{ trend: TrendPoint[] }>("/v1/erp/stats/trend", q({ days })),

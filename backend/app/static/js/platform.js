@@ -14,11 +14,8 @@ const Platform = (() => {
 
   function show(view) {
     ({overview: renderOverview, tenants: renderTenants, users: renderUsers,
-      runs: renderRuns, incidents: renderIncidents, gateway: renderGateway,
-      products: renderProducts, purchaseorders: renderPurchaseOrders,
-      shoporders: renderShopOrders,
-      aftersale: renderAftersale, support: renderSupport,
-      coupons: renderCoupons}[view] || renderOverview)();
+       runs: renderRuns, incidents: renderIncidents, gateway: renderGateway
+       }[view] || renderOverview)();
   }
 
   const PO_ZH = {draft: '草稿', ordered: '已下单', partial: '部分到仓',
@@ -498,8 +495,6 @@ const Platform = (() => {
       el('button', {class: 'mini ghost', onclick: categoriesDlg}, '商品分类'),
       el('button', {class: 'mini ghost', onclick: reviewsDlg}, '评价审核'),
       el('button', {class: 'mini ghost', onclick: returnsDlg}, '退货管理'),
-      el('button', {class: 'mini ghost',
-        onclick: () => { location.hash = '#/support'; }}, '客服工单'),
       el('button', {class: 'mini', onclick: () => productDlg(null)}, '+ 新增商品'),
       el('button', {class: 'mini ghost', onclick: renderProducts}, '↻ 刷新')));
     const holder = el('div', {});

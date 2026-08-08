@@ -16,6 +16,10 @@ export function PurchasePage() {
   const [receiveQty, setReceiveQty] = useState<Record<string, number>>({});
   const [invoiceNo, setInvoiceNo] = useState("");
   const [invoiceAmount, setInvoiceAmount] = useState("");
+  const [shipmentCarrier, setShipmentCarrier] = useState("");
+  const [shipmentTrackingNo, setShipmentTrackingNo] = useState("");
+  const [returnQty, setReturnQty] = useState<Record<string, number>>({});
+  const [returnReason, setReturnReason] = useState("");
   const [detailId, setDetailId] = useState<string | null>(null);
   const [poPage, setPoPage] = useState(1);
 
@@ -90,6 +94,25 @@ export function PurchasePage() {
     onSuccess: (r) => { invalidate(); toast.ok(r.tracking_status ? `轨迹已更新：${r.tracking_status}` : "轨迹暂不可用"); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "轨迹更新失败"),
   });
+  const createShipment = useMutation({
+    mutationFn: (input: { poId: string; carrier: string; trackingNo: string }) =>
+      erpApi(api).createPurchaseShipment(input.poId, {
+        carrier: input.carrier, tracking_no: input.trackingNo,
+      }),
+    onSuccess: () => { invalidate(); setShipmentCarrier(""); setShipmentTrackingNo(""); toast.ok("供应商发货已登记"); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "发货登记失败"),
+  });
+  const returnPurchase = useMutation({
+    mutationFn: (input: { poId: string; reason: string; items: Array<{ item_id: string; qty: number }> }) =>
+      erpApi(api).returnPurchase(input.poId, { reason: input.reason, items: input.items }),
+    onSuccess: () => { invalidate(); setReturnQty({}); setReturnReason(""); toast.ok("采购退供已完成"); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "退供失败"),
+  });
+  const retryFollowUp = useMutation({
+    mutationFn: (id: string) => erpApi(api).retrySupplierFollowUp(id),
+    onSuccess: () => { invalidate(); toast.ok("跟进任务已重新排队"); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "重试失败"),
+  });
   const generatePlans = useMutation({
     mutationFn: () => erpApi(api).generatePlans(),
     onSuccess: (r) => { invalidate(); toast.ok(`已生成 ${r.created} 条补货计划`); },
@@ -142,6 +165,7 @@ export function PurchasePage() {
             { key: "status", label: "状态", render: (task) => <Badge tone={statusTone(task.status)}>{task.status}</Badge> },
             { key: "attempts", label: "尝试", render: (task) => `${task.attempts}/${task.max_attempts}` },
             { key: "error", label: "错误", render: (task) => task.last_error || "—" },
+            { key: "op", label: "操作", render: (task) => ["failed", "awaiting_connector"].includes(task.status) ? <Button variant="ghost" onClick={() => retryFollowUp.mutate(task.id)}>重试</Button> : null },
           ]}
           rows={followUps?.tasks ?? []}
           empty="暂无供应商跟进任务"
@@ -157,9 +181,11 @@ export function PurchasePage() {
             { key: "amount", label: "订单 / 发票", render: (row) => `${fmtMoney(row.order_amount_cents)} / ${fmtMoney(row.invoice_amount_cents)}` },
             { key: "status", label: "状态", render: (row) => <Badge tone={row.status === "matched" ? "accent" : "err"}>{row.status}</Badge> },
             { key: "variance", label: "差异", render: (row) => row.variance_cents ? fmtMoney(row.variance_cents) : "—" },
+            { key: "due", label: "到期日", render: (row) => row.due_at ? fmtTime(row.due_at) : "—" },
             { key: "op", label: "操作", render: (row) => <div className="flex gap-2">
-              {row.status === "matched" && <Button variant="ghost" onClick={() => approveReconciliation.mutate({ id: row.id })}>审批</Button>}
-              {row.status === "variance" && <Button variant="ghost" onClick={() => approveReconciliation.mutate({ id: row.id, acceptVariance: true })}>接受差异</Button>}
+              {row.status === "matched" && row.purchase_order_status === "received" && <Button variant="ghost" onClick={() => approveReconciliation.mutate({ id: row.id })}>审批</Button>}
+              {row.status === "variance" && row.purchase_order_status === "received" && <Button variant="ghost" onClick={() => approveReconciliation.mutate({ id: row.id, acceptVariance: true })}>接受差异</Button>}
+              {row.status !== "approved" && ["matched", "variance"].includes(row.status) && row.purchase_order_status !== "received" && <span className="text-xs text-dim">待收货</span>}
               {row.status === "approved" && <Button variant="ghost" onClick={() => payReconciliation.mutate(row.id)}>付款</Button>}
             </div> },
           ]}
@@ -279,6 +305,21 @@ export function PurchasePage() {
                 </div>
               </div>
             )}
+            {["issued", "partial"].includes(detail.order.status) && detail.order.shipments.length === 0 && (
+              <div className="mb-4 rounded-lg bg-surface p-3">
+                <p className="mb-2 text-xs font-medium text-dim">登记供应商发货</p>
+                <div className="flex gap-2">
+                  <input className="w-32 rounded-md border border-border bg-background px-2 py-1 text-sm"
+                    placeholder="承运商" value={shipmentCarrier}
+                    onChange={(e) => setShipmentCarrier(e.target.value)} />
+                  <input className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-sm"
+                    placeholder="物流跟踪号" value={shipmentTrackingNo}
+                    onChange={(e) => setShipmentTrackingNo(e.target.value)} />
+                  <Button variant="ghost" disabled={!shipmentTrackingNo.trim()}
+                    onClick={() => createShipment.mutate({ poId: detail.order.id, carrier: shipmentCarrier, trackingNo: shipmentTrackingNo.trim() })}>登记发货</Button>
+                </div>
+              </div>
+            )}
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border text-left text-xs text-dim">
@@ -293,7 +334,7 @@ export function PurchasePage() {
                     <td className="px-2 py-2">{i.qty}</td>
                     <td className="px-2 py-2">{fmtMoney(i.unit_price_cents)}</td>
                      <td className="px-2 py-2">
-                       <Badge tone={i.received_qty >= i.qty ? "accent" : "warn"}>{i.received_qty}/{i.qty}</Badge>
+                       <Badge tone={i.received_qty >= i.qty ? "accent" : "warn"}>{i.received_qty}/{i.qty}</Badge><span className="ml-1 text-xs text-dim">退 {i.returned_qty}</span>
                        {i.received_qty < i.qty && (
                          <input type="number" min={1} max={i.qty - i.received_qty}
                            className="ml-2 w-16 rounded-md border border-border bg-surface px-1 py-0.5 text-xs"
@@ -314,6 +355,28 @@ export function PurchasePage() {
                     .filter(([, qty]) => qty > 0)
                     .map(([item_id, qty]) => ({ item_id, qty })),
                 })}>提交分批收货</Button>
+              </div>
+            )}
+            {detail.order.items.some((i) => i.received_qty > i.returned_qty) && (
+              <div className="mt-4 rounded-lg bg-surface p-3">
+                <p className="mb-2 text-xs font-medium text-dim">采购退供</p>
+                <div className="mb-2 flex gap-2">
+                  <input className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-sm"
+                    placeholder="退供原因" value={returnReason} onChange={(e) => setReturnReason(e.target.value)} />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {detail.order.items.filter((i) => i.received_qty > i.returned_qty).map((i) => (
+                    <input key={i.id} type="number" min={0} max={i.received_qty - i.returned_qty}
+                      className="w-24 rounded-md border border-border bg-background px-2 py-1 text-xs"
+                      placeholder={`${i.product_name.slice(0, 8)} 数量`}
+                      value={returnQty[i.id] ?? ""}
+                      onChange={(e) => setReturnQty({ ...returnQty, [i.id]: Number(e.target.value) })} />
+                  ))}
+                  <Button variant="ghost" onClick={() => returnPurchase.mutate({
+                    poId: detail.order.id, reason: returnReason,
+                    items: Object.entries(returnQty).filter(([, qty]) => qty > 0).map(([item_id, qty]) => ({ item_id, qty })),
+                  })}>提交退供</Button>
+                </div>
               </div>
             )}
             <div className="mt-4 rounded-lg bg-surface p-3">

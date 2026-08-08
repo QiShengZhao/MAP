@@ -36,7 +36,7 @@ from fastapi import (APIRouter, Depends, Header, HTTPException, Query, Request,
                      UploadFile)
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import Integer, delete, func, select, update
+from sqlalchemy import Integer, delete, func, or_, select, update
 
 from app.api.deps import AuthContext, get_auth, require_role
 from app.config import settings
@@ -46,7 +46,8 @@ from app.domain.erp_models import (
     ErpFulfillmentBatch, ErpFulfillmentItem, ErpCarrier,
     ErpChannelListing, ErpInventory, ErpListingTask, ErpMigrationTask,
     ErpAuditEvent, ErpChannelConnection, ErpOutboxEvent,
-    ErpProductExtra, ErpPurchaseReconciliation, ErpPurchaseShipment,
+    ErpProductExtra, ErpPurchaseReconciliation, ErpPurchaseReturn,
+    ErpPurchaseShipment,
     ErpReplenishmentPlan,
     ErpSourceSnapshot,
     ErpSupplierFollowUpTask, ErpSupplierOffer, ErpSupplierOfferPrice,
@@ -55,7 +56,8 @@ from app.domain.erp_models import (
     ErpSupplier, ErpWarehouse,
 )
 from app.domain.models import (
-    Order, OrderItem, Product, ProductVariant, Shipment, ShopCategory,
+    Order, OrderItem, Product, ProductVariant, RefundRequest, Shipment,
+    ShopCategory, ShopCoupon, TrackingEvent, User,
 )
 from app.infra.db import get_db, session_factory
 from app.infra.object_storage import object_storage
@@ -73,6 +75,7 @@ log = logging.getLogger("api.shop.erp")
 router = APIRouter(prefix="/v1/erp", tags=["shop-erp"])
 _erp_operator = require_role("owner", "admin", "operator", "manager")
 _erp_admin = require_role("owner", "admin")
+_SUPPLIER_CHANNELS = {"1688", "alibaba", "factory", "wholesaler"}
 
 _IMAGE_MIME = {"image/png": ".png", "image/jpeg": ".jpg",
                "image/webp": ".webp", "image/gif": ".gif"}
@@ -81,6 +84,19 @@ _IMAGE_MAX = 2 * 1024 * 1024
 
 def _now():
     return datetime.utcnow()
+
+
+def _payment_due_at(terms: str) -> datetime | None:
+    normalized = (terms or "").strip().lower()
+    if not normalized:
+        return None
+    if "预付" in terms or "货到" in terms or "prepaid" in normalized:
+        return _now()
+    if normalized.startswith("net"):
+        digits = "".join(char for char in normalized if char.isdigit())
+        if digits:
+            return _now() + timedelta(days=int(digits))
+    return _now() + timedelta(days=30)
 
 
 # ============================================================
@@ -293,13 +309,17 @@ async def upsert_channel_connection(channel: str, body: ChannelConnectionIn,
         db.add(row)
     row.provider = body.provider.strip()
     row.display_name = body.display_name.strip() or channel
-    row.capabilities = body.capabilities
     # 密钥必须进入专用 secret manager，不接受普通 ERP JSON 持久化。
     row.config_json = {k: v for k, v in body.config.items()
                        if k not in {"token", "secret", "access_token",
-                                    "client_secret"}}
+                     "client_secret"}}
     row.status = "connected" if row.provider else "not_configured"
     row.last_error = "" if row.provider else "provider is required"
+    capabilities = dict(body.capabilities)
+    if channel in _SUPPLIER_CHANNELS:
+        capabilities["supplier_follow_up"] = bool(
+            row.status == "connected" and row.config_json.get("follow_up_url"))
+    row.capabilities = capabilities
     if row.status == "connected":
         waiting = (await db.scalars(select(ErpSupplierFollowUpTask).where(
             ErpSupplierFollowUpTask.tenant_id == auth.tenant_id,
@@ -2185,6 +2205,16 @@ class PurchaseShipmentStatusIn(BaseModel):
     status: str
 
 
+class PurchaseReturnItemIn(BaseModel):
+    item_id: str
+    qty: int = Field(gt=0)
+
+
+class PurchaseReturnIn(BaseModel):
+    reason: str = ""
+    items: list[PurchaseReturnItemIn] = Field(min_length=1)
+
+
 @router.get("/purchase/orders")
 async def list_purchase_orders(status: str | None = Query(None),
                                page: int = Query(1, ge=1),
@@ -2229,6 +2259,10 @@ async def purchase_order_detail(po_id: str,
         ErpPurchaseShipment.tenant_id == tid,
         ErpPurchaseShipment.purchase_order_id == po_id)
         .order_by(ErpPurchaseShipment.created_at))).all()
+    returns = (await db.scalars(select(ErpPurchaseReturn).where(
+        ErpPurchaseReturn.tenant_id == tid,
+        ErpPurchaseReturn.purchase_order_id == po_id)
+        .order_by(ErpPurchaseReturn.created_at))).all()
     supplier = await db.scalar(select(ErpSupplier).where(
         ErpSupplier.tenant_id == tid,
         ErpSupplier.id == po.supplier_id)) if po.supplier_id else None
@@ -2252,7 +2286,8 @@ async def purchase_order_detail(po_id: str,
             "id": i.id, "product_id": i.product_id, "product_name": names.get(
                 i.product_id, ""), "variant_id": i.variant_id,
              "qty": i.qty, "unit_price_cents": i.unit_price_cents,
-             "received_qty": i.received_qty} for i in items],
+             "received_qty": i.received_qty, "returned_qty": i.returned_qty}
+         for i in items],
          "shipments": [{
              "id": s.id, "carrier": s.carrier, "tracking_no": s.tracking_no,
              "status": s.status,
@@ -2265,7 +2300,13 @@ async def purchase_order_detail(po_id: str,
              if s.last_polled_at else None,
              "last_error": s.last_error,
              "note": s.note,
-         } for s in shipments]}}
+         } for s in shipments],
+         "returns": [{
+             "id": r.id, "return_no": r.return_no, "status": r.status,
+             "reason": r.reason, "items": r.items_json,
+             "total_cents": r.total_cents,
+             "created_at": r.created_at.isoformat(),
+         } for r in returns]}}
 
 
 @router.post("/purchase/orders/{po_id}/shipments")
@@ -2452,6 +2493,9 @@ async def reconcile_purchase_invoice(po_id: str, body: PurchaseReconcileIn,
         ErpPurchaseReconciliation.invoice_no == body.invoice_no))
     if existing:
         raise HTTPException(409, "invoice already reconciled")
+    supplier = await db.scalar(select(ErpSupplier).where(
+        ErpSupplier.tenant_id == auth.tenant_id,
+        ErpSupplier.id == po.supplier_id)) if po.supplier_id else None
     variance = body.invoice_amount_cents - po.total_cents
     status = "matched" if variance == 0 else "variance"
     row = ErpPurchaseReconciliation(
@@ -2460,6 +2504,7 @@ async def reconcile_purchase_invoice(po_id: str, body: PurchaseReconcileIn,
         order_amount_cents=po.total_cents,
         invoice_amount_cents=body.invoice_amount_cents,
         variance_cents=variance, status=status, note=body.note,
+        due_at=_payment_due_at(supplier.payment_terms) if supplier else None,
         matched_at=_now() if status == "matched" else None)
     db.add(row)
     await db.flush()
@@ -2479,7 +2524,8 @@ async def reconcile_purchase_invoice(po_id: str, body: PurchaseReconcileIn,
     return {"id": row.id, "status": row.status,
             "variance_cents": row.variance_cents,
             "order_amount_cents": row.order_amount_cents,
-            "invoice_amount_cents": row.invoice_amount_cents}
+            "invoice_amount_cents": row.invoice_amount_cents,
+            "due_at": row.due_at.isoformat() if row.due_at else None}
 
 
 @router.get("/purchase/reconciliations")
@@ -2492,13 +2538,20 @@ async def list_purchase_reconciliations(status: str | None = Query(None),
         q = q.where(ErpPurchaseReconciliation.status == status)
     rows = (await db.scalars(q.order_by(
         ErpPurchaseReconciliation.created_at.desc()))).all()
+    po_statuses = {po.id: po.status for po in
+                   (await db.scalars(select(ErpPurchaseOrder).where(
+                       ErpPurchaseOrder.tenant_id == auth.tenant_id,
+                       ErpPurchaseOrder.id.in_({row.purchase_order_id
+                                                for row in rows})))).all()}
     return {"reconciliations": [{
         "id": row.id, "purchase_order_id": row.purchase_order_id,
+        "purchase_order_status": po_statuses.get(row.purchase_order_id, ""),
         "invoice_no": row.invoice_no, "currency": row.currency,
         "order_amount_cents": row.order_amount_cents,
         "invoice_amount_cents": row.invoice_amount_cents,
         "variance_cents": row.variance_cents, "status": row.status,
         "note": row.note,
+        "due_at": row.due_at.isoformat() if row.due_at else None,
         "matched_at": row.matched_at.isoformat()
         if row.matched_at else None,
         "created_at": row.created_at.isoformat(),
@@ -2518,6 +2571,11 @@ async def approve_purchase_reconciliation(
         raise HTTPException(409, "reconciliation is not approvable")
     if row.status == "variance" and not (body and body.accept_variance):
         raise HTTPException(409, "variance must be explicitly accepted")
+    po = await db.scalar(select(ErpPurchaseOrder).where(
+        ErpPurchaseOrder.tenant_id == auth.tenant_id,
+        ErpPurchaseOrder.id == row.purchase_order_id))
+    if not po or po.status != "received":
+        raise HTTPException(409, "purchase order must be fully received first")
     row.status = "approved"
     row.approved_by = auth.user_id
     row.approved_at = _now()
@@ -2779,6 +2837,80 @@ async def supplier_performance(auth: AuthContext = Depends(get_auth),
     return {"suppliers": result}
 
 
+@router.post("/purchase/orders/{po_id}/return")
+async def return_purchase_items(
+        po_id: str, body: PurchaseReturnIn,
+        auth: AuthContext = Depends(_erp_operator), db=Depends(get_db)):
+    tid = auth.tenant_id
+    po = await db.scalar(select(ErpPurchaseOrder).where(
+        ErpPurchaseOrder.tenant_id == tid, ErpPurchaseOrder.id == po_id))
+    if not po:
+        raise HTTPException(404, "purchase order not found")
+    if po.status not in ("partial", "received"):
+        raise HTTPException(409, "purchase order has no received goods")
+    purchase_items = (await db.scalars(select(ErpPurchaseItem).where(
+        ErpPurchaseItem.tenant_id == tid,
+        ErpPurchaseItem.purchase_order_id == po_id))).all()
+    by_id = {item.id: item for item in purchase_items}
+    requested = {}
+    for entry in body.items:
+        item_id = entry.item_id.strip()
+        if not item_id or item_id in requested:
+            raise HTTPException(400, "duplicate or empty return item")
+        if item_id not in by_id:
+            raise HTTPException(404, "purchase item not found")
+        requested[item_id] = entry.qty
+    warehouse_id = await _default_warehouse(db, tid)
+    await _require_active_warehouse(db, tid, warehouse_id)
+    returned_items = []
+    total = 0
+    for item_id, qty in requested.items():
+        item = by_id[item_id]
+        available = item.received_qty - item.returned_qty
+        if qty > available:
+            raise HTTPException(409, "return quantity exceeds received quantity")
+        updated = await db.execute(
+            update(ErpPurchaseItem)
+            .where(ErpPurchaseItem.tenant_id == tid,
+                   ErpPurchaseItem.id == item_id,
+                   (ErpPurchaseItem.returned_qty + qty)
+                   <= ErpPurchaseItem.received_qty)
+            .values(returned_qty=ErpPurchaseItem.returned_qty + qty))
+        if updated.rowcount == 0:
+            await db.rollback()
+            raise HTTPException(409, "return quantity changed concurrently")
+        try:
+            await atomic_adjust_stock(
+                db, tid, warehouse_id, item.product_id, item.variant_id,
+                -qty, "purchase_return", "采购退供", ref_id=po.po_no,
+                by=auth.user_id)
+        except InsufficientStockError as exc:
+            await db.rollback()
+            raise HTTPException(409, str(exc)) from exc
+        returned_items.append({"item_id": item_id, "qty": qty})
+        total += item.unit_price_cents * qty
+    return_no = f"PR-{_now().strftime('%Y%m%d%H%M%S')}-{_uuid.uuid4().hex[:6]}"
+    record = ErpPurchaseReturn(
+        tenant_id=tid, purchase_order_id=po.id, return_no=return_no,
+        reason=body.reason, items_json=returned_items, total_cents=total,
+        created_by=auth.user_id)
+    db.add(record)
+    await db.flush()
+    record_audit(db, auth, action="purchase_return.completed",
+                 entity_type="purchase_return", entity_id=record.id,
+                 after={"return_no": return_no, "total_cents": total})
+    await enqueue_event(
+        db, tenant_id=tid, event_type="purchase.return.completed",
+        idempotency_key=f"purchase-return:{record.id}:completed",
+        aggregate_type="purchase_order", aggregate_id=po.id,
+        payload={"return_id": record.id, "return_no": return_no,
+                 "po_id": po.id, "items": returned_items,
+                 "total_cents": total})
+    await db.commit()
+    return {"id": record.id, "return_no": return_no, "status": record.status,
+            "items": returned_items, "total_cents": total}
+
+
 @router.get("/purchase/follow-ups")
 async def list_supplier_follow_ups(status: str | None = Query(None),
                                    auth: AuthContext = Depends(get_auth),
@@ -2799,6 +2931,28 @@ async def list_supplier_follow_ups(status: str | None = Query(None),
         "available_at": task.available_at.isoformat(),
         "created_at": task.created_at.isoformat(),
     } for task in rows]}
+
+
+@router.post("/purchase/follow-ups/{task_id}/retry")
+async def retry_supplier_follow_up(task_id: str,
+                                   auth: AuthContext = Depends(_erp_operator),
+                                   db=Depends(get_db)):
+    task = await db.scalar(select(ErpSupplierFollowUpTask).where(
+        ErpSupplierFollowUpTask.tenant_id == auth.tenant_id,
+        ErpSupplierFollowUpTask.id == task_id))
+    if not task:
+        raise HTTPException(404, "follow-up task not found")
+    if task.status not in ("failed", "awaiting_connector"):
+        raise HTTPException(409, "follow-up task is not retryable")
+    task.status = "queued"
+    task.attempts = 0
+    task.available_at = _now()
+    task.last_error = ""
+    record_audit(db, auth, action="supplier_follow_up.retried",
+                 entity_type="supplier_follow_up_task", entity_id=task.id,
+                 after={"status": task.status})
+    await db.commit()
+    return {"id": task.id, "status": task.status, "attempts": task.attempts}
 
 
 @router.post("/purchase/patrol")
@@ -3884,3 +4038,446 @@ async def stats_ask(body: AskIn, auth: AuthContext = Depends(get_auth),
         result = {"answer": "数据已准备好。可尝试问:近 30 日哪个商品销量最高?",
                   "insights": ["Agent 不可用,已降级"]}
     return {"question": body.question, **result}
+
+
+# ============================================================
+# 商城运营补充能力：订单、售后、优惠券（已有 ERP 商品/采购不重复实现）
+# ============================================================
+def _shop_order_stmt(tid: str):
+    return (select(Order)
+            .join(OrderItem, OrderItem.order_id == Order.id)
+            .join(Product, Product.id == OrderItem.product_id)
+            .where(Product.tenant_id == tid, Order.is_test.is_(False))
+            .distinct())
+
+
+async def _shop_order_for_tenant(db, tid: str, order_id: str):
+    return await db.scalar(_shop_order_stmt(tid).where(Order.id == order_id))
+
+
+async def _shop_order_context(db, orders: list[Order]):
+    ids = [o.id for o in orders]
+    if not ids:
+        return {}, {}, {}
+    items = (await db.scalars(select(OrderItem).where(
+        OrderItem.order_id.in_(ids)))).all()
+    users = (await db.scalars(select(User).where(
+        User.id.in_({o.user_id for o in orders if o.user_id})))).all()
+    shipments = (await db.scalars(select(Shipment).where(
+        Shipment.order_id.in_(ids)))).all()
+    by_order: dict[str, list] = {}
+    for item in items:
+        by_order.setdefault(item.order_id, []).append(item)
+    return by_order, {u.id: u for u in users}, {
+        s.order_id: s for s in shipments}
+
+
+def _shop_order_public(order: Order, items: list, buyer: User | None,
+                       shipment: Shipment | None) -> dict:
+    return {
+        "id": order.id,
+        "order_no": order.order_no,
+        "status": order.status,
+        "is_guest": not order.user_id,
+        "buyer_email": (buyer.email if buyer else "")
+                       or (getattr(order, "guest_email", "") or ""),
+        "subtotal_cents": order.subtotal_cents,
+        "shipping_fee_cents": order.shipping_fee_cents,
+        "discount_cents": order.discount_cents,
+        "coupon_code": order.coupon_code,
+        "tax_cents": getattr(order, "tax_cents", 0) or 0,
+        "duty_cents": getattr(order, "duty_cents", 0) or 0,
+        "total_cents": order.total_cents,
+        "currency": order.currency,
+        "address": order.address or {},
+        "items": [{
+            "id": item.id,
+            "product_id": item.product_id,
+            "product_name": item.product_name,
+            "variant_id": item.variant_id,
+            "variant_sku": item.variant_sku,
+            "variant_label": item.variant_label,
+            "unit_price_cents": item.unit_price_cents,
+            "qty": item.qty,
+        } for item in items],
+        "shipment": None if not shipment else {
+            "id": shipment.id,
+            "carrier": shipment.carrier,
+            "tracking_no": shipment.tracking_no,
+            "status": shipment.status,
+        },
+        "paid_at": order.paid_at.isoformat() if order.paid_at else None,
+        "created_at": order.created_at.isoformat(),
+    }
+
+
+@router.get("/shop/orders")
+async def list_shop_orders(status: str = "", q: str = "",
+                           auth: AuthContext = Depends(get_auth)):
+    """当前租户店铺的全状态订单，不按买家租户泄露数据。"""
+    stmt = _shop_order_stmt(auth.tenant_id)
+    if status:
+        stmt = stmt.where(Order.status == status)
+    keyword = q.strip()
+    if keyword:
+        stmt = stmt.outerjoin(User, User.id == Order.user_id).where(or_(
+            Order.order_no.ilike(f"%{keyword}%"),
+            Order.guest_email.ilike(f"%{keyword}%"),
+            User.email.ilike(f"%{keyword}%")))
+    stmt = stmt.order_by(Order.created_at.desc()).limit(200)
+    async with session_factory() as db:
+        orders = (await db.scalars(stmt)).all()
+        by_order, users, shipments = await _shop_order_context(db, orders)
+        return {"orders": [_shop_order_public(
+            order, by_order.get(order.id, []), users.get(order.user_id),
+            shipments.get(order.id)) for order in orders]}
+
+
+@router.get("/shop/orders/export.csv")
+async def export_shop_orders(auth: AuthContext = Depends(get_auth)):
+    import csv
+
+    async with session_factory() as db:
+        orders = (await db.scalars(_shop_order_stmt(auth.tenant_id)
+                                   .order_by(Order.created_at.desc())
+                                   .limit(10_000))).all()
+        by_order, users, _ = await _shop_order_context(db, orders)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["订单号", "状态", "币种", "小计(元)", "运费(元)",
+                     "折扣(元)", "总额(元)", "下单时间", "支付时间",
+                     "商品清单", "买家邮箱", "收件人", "电话", "国家",
+                     "详细地址"])
+    for order in orders:
+        address = order.address or {}
+        writer.writerow([
+            order.order_no, order.status, order.currency,
+            f"{order.subtotal_cents / 100:.2f}",
+            f"{order.shipping_fee_cents / 100:.2f}",
+            f"{order.discount_cents / 100:.2f}",
+            f"{order.total_cents / 100:.2f}",
+            order.created_at.isoformat(),
+            order.paid_at.isoformat() if order.paid_at else "",
+            " | ".join(f"{item.product_name} x{item.qty}"
+                       for item in by_order.get(order.id, [])),
+            (users.get(order.user_id).email if users.get(order.user_id)
+             else "") or getattr(order, "guest_email", ""),
+            address.get("name", ""), address.get("phone", ""),
+            address.get("country", ""),
+            ", ".join(x for x in [address.get("line1"), address.get("line2"),
+                                   address.get("city"), address.get("state"),
+                                   address.get("zip")] if x),
+        ])
+    return Response(content="\ufeff" + buf.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition":
+                             "attachment; filename=orders_export.csv"})
+
+
+@router.get("/shop/orders/{order_id}")
+async def shop_order_detail(order_id: str,
+                            auth: AuthContext = Depends(get_auth)):
+    async with session_factory() as db:
+        order = await _shop_order_for_tenant(db, auth.tenant_id, order_id)
+        if not order:
+            raise HTTPException(404, "order not found")
+        by_order, users, shipments = await _shop_order_context(db, [order])
+        return {"order": _shop_order_public(
+            order, by_order.get(order.id, []), users.get(order.user_id),
+            shipments.get(order.id))}
+
+
+@router.get("/shop/shipments/{shipment_id}/tracking")
+async def shop_shipment_tracking(shipment_id: str,
+                                 auth: AuthContext = Depends(get_auth)):
+    async with session_factory() as db:
+        shipment = await db.scalar(
+            select(Shipment)
+            .join(Order, Order.id == Shipment.order_id)
+            .join(OrderItem, OrderItem.order_id == Order.id)
+            .join(Product, Product.id == OrderItem.product_id)
+            .where(Shipment.id == shipment_id,
+                   Product.tenant_id == auth.tenant_id)
+            .distinct())
+        if not shipment:
+            raise HTTPException(404, "shipment not found")
+        events = (await db.scalars(select(TrackingEvent).where(
+            TrackingEvent.shipment_id == shipment.id)
+            .order_by(TrackingEvent.occurred_at.desc()))).all()
+        return {"carrier": shipment.carrier or "",
+                "tracking_no": shipment.tracking_no or "",
+                "status": shipment.status or "",
+                "track17_registered": bool(shipment.track17_registered),
+                "shipped_at": shipment.shipped_at.isoformat()
+                if shipment.shipped_at else None,
+                "delivered_at": shipment.delivered_at.isoformat()
+                if shipment.delivered_at else None,
+                "events": [{
+                    "occurred_at": event.occurred_at.isoformat()
+                    if event.occurred_at else None,
+                    "location": event.location or "",
+                    "description": event.description or "",
+                } for event in events]}
+
+
+class ShopOrderRefundIn(BaseModel):
+    amount_cents: int | None = Field(None, ge=1)
+
+
+@router.post("/shop/orders/{order_id}/refund")
+async def refund_shop_order(order_id: str, req: ShopOrderRefundIn | None = None,
+                            auth: AuthContext = Depends(_erp_operator)):
+    from app.platform_services.stripe_shop import StripeShopError
+    from app.api.routes_platform import _execute_order_refund
+
+    async with session_factory() as db:
+        order = await _shop_order_for_tenant(db, auth.tenant_id, order_id)
+        if not order:
+            raise HTTPException(404, "order not found")
+        if order.status not in ("paid", "shipped", "delivered"):
+            raise HTTPException(409,
+                                f"order not refundable in status '{order.status}'")
+        try:
+            refund, restocked = await _execute_order_refund(
+                db, order, (req.amount_cents or 0) if req else 0)
+        except StripeShopError as exc:
+            raise HTTPException(502, f"refund failed: {exc}") from exc
+        await db.commit()
+        return {"ok": True, "status": order.status,
+                "refund_id": refund.get("id", ""),
+                "refunded_cents": order.refunded_cents,
+                "restocked": restocked}
+
+
+def _shop_refund_public(rr: RefundRequest, order: Order,
+                        buyer: User | None) -> dict:
+    amount = getattr(rr, "amount_cents", 0) or order.total_cents
+    return {"id": rr.id, "order_id": rr.order_id,
+            "order_no": order.order_no, "total_cents": order.total_cents,
+            "amount_cents": amount, "currency": order.currency,
+            "order_status": order.status,
+            "buyer_email": (buyer.email if buyer else "")
+                           or getattr(order, "guest_email", ""),
+            "reason": rr.reason, "status": rr.status,
+            "partial": bool(getattr(rr, "amount_cents", 0)
+                             and rr.amount_cents < order.total_cents),
+            "refund_id": rr.refund_id,
+            "reviewed_at": rr.reviewed_at.isoformat()
+            if rr.reviewed_at else None,
+            "created_at": rr.created_at.isoformat()}
+
+
+async def _shop_refund_for_tenant(db, tid: str, request_id: str):
+    return await db.scalar(
+        select(RefundRequest)
+        .join(Order, Order.id == RefundRequest.order_id)
+        .join(OrderItem, OrderItem.order_id == Order.id)
+        .join(Product, Product.id == OrderItem.product_id)
+        .where(RefundRequest.id == request_id, Product.tenant_id == tid)
+        .distinct())
+
+
+@router.get("/shop/refund-requests")
+async def list_shop_refund_requests(status: str = "",
+                                    auth: AuthContext = Depends(get_auth)):
+    stmt = (select(RefundRequest)
+            .join(Order, Order.id == RefundRequest.order_id)
+            .join(OrderItem, OrderItem.order_id == Order.id)
+            .join(Product, Product.id == OrderItem.product_id)
+            .where(Product.tenant_id == auth.tenant_id)
+            .distinct().order_by(RefundRequest.created_at.desc()).limit(200))
+    if status:
+        stmt = stmt.where(RefundRequest.status == status)
+    async with session_factory() as db:
+        rows = (await db.scalars(stmt)).all()
+        orders = {o.id: o for o in (await db.scalars(select(Order).where(
+            Order.id.in_({r.order_id for r in rows})))).all()} if rows else {}
+        users = {u.id: u for u in (await db.scalars(select(User).where(
+            User.id.in_({r.user_id for r in rows if r.user_id})))).all()} \
+            if rows else {}
+        return {"refund_requests": [_shop_refund_public(
+            row, orders[row.order_id], users.get(row.user_id))
+            for row in rows if row.order_id in orders]}
+
+
+@router.post("/shop/refund-requests/{request_id}/approve")
+async def approve_shop_refund(request_id: str,
+                              auth: AuthContext = Depends(_erp_admin)):
+    from app.platform_services.shop_mail import notify_refund_result
+    from app.platform_services.stripe_shop import StripeShopError
+    from app.api.routes_platform import _execute_order_refund
+
+    async with session_factory() as db:
+        rr = await _shop_refund_for_tenant(db, auth.tenant_id, request_id)
+        if not rr:
+            raise HTTPException(404, "refund request not found")
+        if rr.status != "pending":
+            raise HTTPException(409, f"request already {rr.status}")
+        order = await db.get(Order, rr.order_id)
+        if not order or order.status not in ("paid", "shipped", "delivered"):
+            raise HTTPException(409, "order not refundable")
+        try:
+            refund, _ = await _execute_order_refund(
+                db, order, getattr(rr, "amount_cents", 0) or 0)
+        except StripeShopError as exc:
+            raise HTTPException(502, f"refund failed: {exc}") from exc
+        rr.status = "approved"
+        rr.reviewed_by = auth.user_id
+        rr.reviewed_at = _now()
+        rr.refund_id = refund.get("id", "")
+        await db.commit()
+        await notify_refund_result(db, order, True)
+        return {"ok": True, "status": rr.status, "refund_id": rr.refund_id}
+
+
+@router.post("/shop/refund-requests/{request_id}/reject")
+async def reject_shop_refund(request_id: str,
+                             auth: AuthContext = Depends(_erp_admin)):
+    from app.platform_services.shop_mail import notify_refund_result
+
+    async with session_factory() as db:
+        rr = await _shop_refund_for_tenant(db, auth.tenant_id, request_id)
+        if not rr:
+            raise HTTPException(404, "refund request not found")
+        if rr.status != "pending":
+            raise HTTPException(409, f"request already {rr.status}")
+        rr.status = "rejected"
+        rr.reviewed_by = auth.user_id
+        rr.reviewed_at = _now()
+        await db.commit()
+        order = await db.get(Order, rr.order_id)
+        if order:
+            await notify_refund_result(db, order, False)
+        return {"ok": True, "status": rr.status}
+
+
+class ShopCouponIn(BaseModel):
+    code: str
+    kind: str = "percent"
+    value: int = 0
+    min_subtotal_cents: int = 0
+    max_uses: int = 0
+    expires_at: str | None = None
+    active: bool = True
+
+
+def _shop_coupon_public(coupon: ShopCoupon) -> dict:
+    return {"id": coupon.id, "code": coupon.code, "kind": coupon.kind,
+            "value": coupon.value, "min_subtotal_cents": coupon.min_subtotal_cents,
+            "max_uses": coupon.max_uses, "used_count": coupon.used_count,
+            "expires_at": coupon.expires_at.isoformat()
+            if coupon.expires_at else None, "active": coupon.active}
+
+
+def _validate_shop_coupon(req: ShopCouponIn) -> str:
+    code = req.code.strip().upper()
+    if not code or len(code) > 64:
+        raise HTTPException(422, "invalid coupon code")
+    if req.kind not in ("percent", "fixed"):
+        raise HTTPException(422, "kind must be percent or fixed")
+    if req.kind == "percent" and not 1 <= req.value <= 100:
+        raise HTTPException(422, "percent value must be 1-100")
+    if req.kind == "fixed" and req.value <= 0:
+        raise HTTPException(422, "fixed value must be positive cents")
+    if req.min_subtotal_cents < 0 or req.max_uses < 0:
+        raise HTTPException(422, "negative fields")
+    return code
+
+
+def _shop_coupon_expires(value: str | None):
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(
+            tzinfo=None)
+    except ValueError as exc:
+        raise HTTPException(422, "expires_at must be ISO format") from exc
+
+
+@router.get("/shop/coupons")
+async def list_shop_coupons(auth: AuthContext = Depends(get_auth),
+                            db=Depends(get_db)):
+    rows = (await db.scalars(select(ShopCoupon).where(
+        ShopCoupon.tenant_id == auth.tenant_id)
+        .order_by(ShopCoupon.created_at.desc()).limit(200))).all()
+    return {"coupons": [_shop_coupon_public(row) for row in rows]}
+
+
+@router.post("/shop/coupons")
+async def create_shop_coupon(req: ShopCouponIn,
+                             auth: AuthContext = Depends(_erp_admin),
+                             db=Depends(get_db)):
+    code = _validate_shop_coupon(req)
+    if await db.scalar(select(ShopCoupon).where(
+            ShopCoupon.tenant_id == auth.tenant_id,
+            ShopCoupon.code == code)):
+        raise HTTPException(409, f"coupon code exists: {code}")
+    coupon = ShopCoupon(
+        tenant_id=auth.tenant_id, code=code, kind=req.kind, value=req.value,
+        min_subtotal_cents=req.min_subtotal_cents, max_uses=req.max_uses,
+        active=req.active, expires_at=_shop_coupon_expires(req.expires_at))
+    db.add(coupon)
+    await db.commit()
+    return _shop_coupon_public(coupon)
+
+
+@router.put("/shop/coupons/{coupon_id}")
+async def update_shop_coupon(coupon_id: str, req: ShopCouponIn,
+                             auth: AuthContext = Depends(_erp_admin),
+                             db=Depends(get_db)):
+    coupon = await db.scalar(select(ShopCoupon).where(
+        ShopCoupon.id == coupon_id, ShopCoupon.tenant_id == auth.tenant_id))
+    if not coupon:
+        raise HTTPException(404, "coupon not found")
+    code = _validate_shop_coupon(req)
+    duplicate = await db.scalar(select(ShopCoupon).where(
+        ShopCoupon.tenant_id == auth.tenant_id,
+        ShopCoupon.code == code, ShopCoupon.id != coupon_id))
+    if duplicate:
+        raise HTTPException(409, f"coupon code exists: {code}")
+    coupon.code = code
+    coupon.kind = req.kind
+    coupon.value = req.value
+    coupon.min_subtotal_cents = req.min_subtotal_cents
+    coupon.max_uses = req.max_uses
+    coupon.active = req.active
+    coupon.expires_at = _shop_coupon_expires(req.expires_at)
+    await db.commit()
+    return _shop_coupon_public(coupon)
+
+
+@router.delete("/shop/coupons/{coupon_id}")
+async def delete_shop_coupon(coupon_id: str,
+                             auth: AuthContext = Depends(_erp_admin),
+                             db=Depends(get_db)):
+    coupon = await db.scalar(select(ShopCoupon).where(
+        ShopCoupon.id == coupon_id, ShopCoupon.tenant_id == auth.tenant_id))
+    if not coupon:
+        raise HTTPException(404, "coupon not found")
+    await db.delete(coupon)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.get("/shop/coupons/{coupon_id}/usages")
+async def shop_coupon_usages(coupon_id: str,
+                             auth: AuthContext = Depends(get_auth),
+                             db=Depends(get_db)):
+    coupon = await db.scalar(select(ShopCoupon).where(
+        ShopCoupon.id == coupon_id, ShopCoupon.tenant_id == auth.tenant_id))
+    if not coupon:
+        raise HTTPException(404, "coupon not found")
+    async with session_factory() as service_db:
+        orders = (await service_db.scalars(
+            _shop_order_stmt(auth.tenant_id)
+            .where(Order.coupon_code == coupon.code)
+            .order_by(Order.created_at.desc()).limit(200))).all()
+        _, users, _ = await _shop_order_context(service_db, orders)
+    return {"code": coupon.code, "usages": [{
+        "order_no": order.order_no, "status": order.status,
+        "discount_cents": order.discount_cents,
+        "total_cents": order.total_cents, "currency": order.currency,
+        "buyer_email": (users.get(order.user_id).email
+                         if users.get(order.user_id) else "")
+                       or getattr(order, "guest_email", ""),
+        "created_at": order.created_at.isoformat(),
+    } for order in orders if order.status != "cancelled"]}

@@ -79,7 +79,7 @@ export function DashboardPage() {
         <div className="space-y-2">
           {(connections?.connections ?? []).map((c) => (
             <div key={c.channel} className="flex items-center justify-between rounded-lg bg-surface px-3 py-2 text-sm">
-              <div><span className="font-medium">{c.display_name}</span><span className="ml-2 text-xs text-dim">{c.provider}</span></div>
+              <div><span className="font-medium">{c.display_name}</span><span className="ml-2 text-xs text-dim">{c.provider}</span><span className="ml-2 inline-flex gap-1">{Object.entries(c.capabilities).filter(([, enabled]) => enabled).map(([capability]) => <span key={capability} className="rounded-full bg-accent/10 px-1.5 py-0.5 text-[10px] text-accent">{capability}</span>)}</span></div>
               <div className="flex items-center gap-2"><Badge tone={statusTone(c.status)}>{c.status}</Badge><Button variant="ghost" onClick={() => sync.mutate(c.channel)}>同步</Button></div>
             </div>
           ))}

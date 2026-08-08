@@ -748,8 +748,11 @@ class ShopFunnelEvent(Base):
 
 class ShopCoupon(Base):
     __tablename__ = "shop_coupons"
+    __table_args__ = (UniqueConstraint("tenant_id", "code",
+                                       name="uq_shop_coupons_tenant_code"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
-    code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True, default="")
+    code: Mapped[str] = mapped_column(String(64), index=True)
     # percent: value 为 1-100 的折扣百分比；fixed: value 为固定减额（分）
     kind: Mapped[str] = mapped_column(String(16), default="percent")
     value: Mapped[int] = mapped_column(Integer, default=0)

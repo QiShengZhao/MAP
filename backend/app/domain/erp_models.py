@@ -570,6 +570,7 @@ class ErpPurchaseReconciliation(Base):
                                                           nullable=True)
     paid_by: Mapped[str] = mapped_column(String(36), default="")
     paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
@@ -605,6 +606,26 @@ class ErpPurchaseShipment(Base):
                                                  onupdate=now)
 
 
+class ErpPurchaseReturn(Base):
+    """采购退供记录，明细数量与库存反向流水保持一致。"""
+    __tablename__ = "erp_purchase_returns"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "return_no"),
+        Index("ix_erp_purchase_returns_tenant_order",
+              "tenant_id", "purchase_order_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    purchase_order_id: Mapped[str] = mapped_column(String(36), index=True)
+    return_no: Mapped[str] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(24), default="completed")
+    reason: Mapped[str] = mapped_column(Text, default="")
+    items_json: Mapped[list] = mapped_column(JSON, default=list)
+    total_cents: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
 class ErpSupplierWebhookEvent(Base):
     """供应商 webhook 事件幂等记录。"""
     __tablename__ = "erp_supplier_webhook_events"
@@ -638,6 +659,7 @@ class ErpPurchaseItem(Base):
     qty: Mapped[int] = mapped_column(Integer, default=0)
     unit_price_cents: Mapped[int] = mapped_column(Integer, default=0)
     received_qty: Mapped[int] = mapped_column(Integer, default=0)
+    returned_qty: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class ErpSupplierFollowUpTask(Base):

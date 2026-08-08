@@ -315,6 +315,44 @@ async def test_purchase_receive_supports_partial_line_quantities(client):
         assert item.received_qty == 10
 
 
+async def test_purchase_return_reverses_received_stock(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "rel-purchase-return@x.com", "rel-return")
+    tid = reg["tenant_id"]
+    pid = await _make_product(client, db_mod, tid, stock=0)
+    created = await client.post("/v1/erp/purchase/orders", headers=h, json={
+        "items": [{"product_id": pid, "qty": 10,
+                   "unit_price_cents": 100}]})
+    po_id = created.json()["id"]
+    detail = (await client.get(
+        f"/v1/erp/purchase/orders/{po_id}", headers=h)).json()["order"]
+    item_id = detail["items"][0]["id"]
+    received = await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/receive", headers=h, json={})
+    assert received.status_code == 200
+
+    returned = await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/return", headers=h, json={
+            "reason": "quality defect",
+            "items": [{"item_id": item_id, "qty": 3}]})
+    assert returned.status_code == 200
+    assert returned.json()["status"] == "completed"
+    assert returned.json()["items"][0]["qty"] == 3
+
+    too_much = await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/return", headers=h, json={
+            "reason": "duplicate return",
+            "items": [{"item_id": item_id, "qty": 8}]})
+    assert too_much.status_code == 409
+
+    async with db_mod.SessionLocal() as db:
+        product = await db.scalar(select(Product).where(Product.id == pid))
+        item = await db.scalar(select(ErpPurchaseItem).where(
+            ErpPurchaseItem.id == item_id))
+        assert product.stock == 7
+        assert item.returned_qty == 3
+
+
 async def test_duplicate_collection_rejected(client, monkeypatch):
     """重复采集同 URL：409 且不重复建商品（失败任务可重试）。"""
     from app.infra import db as db_mod

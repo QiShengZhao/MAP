@@ -193,12 +193,13 @@ def _is_agent(auth: AuthContext, ticket: SupportTicket | None = None) -> bool:
     不能用 auth.is_admin：它的含义是「自己租户的 owner/admin」，而自助注册的
     用户天然就是自己租户的 owner，等于对几乎所有人都为真——客户回复自己的
     工单会被记成客服回复，状态也会翻反。
-    平台运营者（is_platform_admin）才是商城客服；租户 owner 只在处理**别人**
-    的工单时才算客服，处理自己的工单时仍然是客户。
+    平台运营者可以跨租户处理；租户 owner/admin 只在处理本租户**别人**的
+    工单时才算客服，处理自己的工单时仍然是客户。
     """
     if auth.is_platform_admin:
         return True
-    if ticket is not None and auth.is_admin:
+    if (ticket is not None and ticket.tenant_id == auth.tenant_id
+            and auth.is_admin):
         return ticket.user_id != auth.user_id
     return False
 
@@ -400,14 +401,21 @@ async def close_ticket(ticket_id: str, auth: AuthContext = Depends(get_auth),
 async def assign_ticket(ticket_id: str, req: AssignIn,
                         auth: AuthContext = Depends(get_auth),
                         db=Depends(get_db)):
-    """分派给具体客服，避免多客服撞单。仅平台客服可分派。"""
-    if not auth.is_platform_admin:
-        raise HTTPException(403, "only platform agents can assign tickets")
+    """分派给具体客服，避免多客服撞单；租户管理员可认领本店工单。"""
+    if not auth.is_platform_admin and not auth.is_admin:
+        raise HTTPException(403, "support agent role required")
     ticket = await _get_owned(db, ticket_id, auth)
     target_id = (req.assignee_id or "").strip() or auth.user_id
+    if not auth.is_platform_admin and target_id != auth.user_id:
+        raise HTTPException(403, "tenant admins can only assign themselves")
     assignee = await platform_client.user_brief(target_id, db=db)
-    if not assignee["exists"] or not assignee["is_platform_admin"]:
-        raise HTTPException(400, "assignee must be a platform support agent")
+    if not assignee["exists"]:
+        raise HTTPException(400, "assignee not found")
+    if auth.is_platform_admin:
+        if not assignee["is_platform_admin"]:
+            raise HTTPException(400, "assignee must be a platform support agent")
+    elif target_id != auth.user_id or not auth.is_admin:
+        raise HTTPException(400, "assignee must be a tenant admin")
     ticket.assignee_id = assignee["id"]
     ticket.updated_at = _now()
     await db.commit()
@@ -474,8 +482,8 @@ async def list_templates(
         auth: AuthContext = Depends(get_auth),
         db=Depends(get_db)):
     """客服话术模板库；买家不可见。"""
-    if not auth.is_platform_admin:
-        raise HTTPException(403, "only platform agents can list templates")
+    if not auth.is_platform_admin and not auth.is_admin:
+        raise HTTPException(403, "support agent role required")
     await _ensure_templates(db)
     q = select(SupportReplyTemplate).where(SupportReplyTemplate.active.is_(True))
     if locale:

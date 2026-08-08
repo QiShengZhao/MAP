@@ -329,12 +329,16 @@ def _coupon_discount(coupon: ShopCoupon, subtotal_cents: int) -> int:
     return coupon.value  # 超出小计由调用方拒绝下单
 
 
-async def _validate_coupon(db, code: str, subtotal_cents: int):
+async def _validate_coupon(db, code: str, subtotal_cents: int,
+                           tenant_id: str = ""):
     """返回 (coupon, discount_cents, message)；message 非空即不可用。"""
     code = (code or "").strip().upper()
     if not code:
         return None, 0, ""
-    c = await db.scalar(select(ShopCoupon).where(ShopCoupon.code == code))
+    query = select(ShopCoupon).where(ShopCoupon.code == code)
+    if tenant_id:
+        query = query.where(ShopCoupon.tenant_id == tenant_id)
+    c = await db.scalar(query)
     if not c or not c.active:
         return None, 0, "优惠券不存在或已停用"
     if c.expires_at and c.expires_at < datetime.utcnow():
@@ -360,7 +364,8 @@ async def validate_coupon(req: CouponValidateIn,
                           auth: AuthContext = Depends(get_auth),
                           db=Depends(get_db)):
     """结算前校验优惠券，返回可用性与折扣金额。"""
-    _, discount, msg = await _validate_coupon(db, req.code, req.subtotal_cents)
+    _, discount, msg = await _validate_coupon(
+        db, req.code, req.subtotal_cents, await platform_tenant_id(db))
     if msg:
         return {"ok": False, "discount_cents": 0, "message": msg}
     if discount > req.subtotal_cents:
@@ -626,7 +631,7 @@ async def create_order(req: CreateOrderIn,
             raise HTTPException(
                 400, "coupons currently support physical products only")
         coupon, discount, msg = await _validate_coupon(
-            db, req.coupon_code, subtotal)
+            db, req.coupon_code, subtotal, ptid)
         if msg:
             raise HTTPException(400, msg)
         if discount > subtotal:

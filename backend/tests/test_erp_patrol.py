@@ -292,3 +292,23 @@ async def test_follow_up_worker_sends_connected_task(db_session):
     event = await db_session.scalar(select(ErpOutboxEvent).where(
         ErpOutboxEvent.event_type == "purchase.delivery_follow_up.sent"))
     assert event is not None
+
+
+@pytest.mark.asyncio
+async def test_failed_follow_up_can_be_manually_retried(client, db_session):
+    reg, h = await _register(client, "follow-up-retry@x.com", "follow-up-retry")
+    task = ErpSupplierFollowUpTask(
+        tenant_id=reg["tenant_id"], run_id="run-retry-1",
+        purchase_order_id="po-retry", provider="1688", status="failed",
+        attempts=5, max_attempts=5, last_error="provider timeout",
+        request_json={"po_id": "po-retry"})
+    db_session.add(task)
+    await db_session.commit()
+
+    response = await client.post(
+        f"/v1/erp/purchase/follow-ups/{task.id}/retry", headers=h)
+    assert response.status_code == 200
+    assert response.json()["status"] == "queued"
+    await db_session.refresh(task)
+    assert task.attempts == 0
+    assert task.last_error == ""

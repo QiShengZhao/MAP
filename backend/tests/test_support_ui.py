@@ -42,11 +42,11 @@ async def test_shop_js_support_dialogs_are_exported(client):
     assert "/support/guest/tickets" in js
 
 
-async def test_admin_console_has_support_workbench_view(client):
+async def test_admin_console_does_not_embed_shop_support_workbench(client):
     html = await _text(client, "/admin/")
-    assert 'data-view="support"' in html
-    assert 'id="supportContent"' in html
-    assert 'href="#/support"' in html
+    assert 'data-view="support"' not in html
+    assert 'id="supportContent"' not in html
+    assert 'href="#/support"' not in html
 
 
 async def test_admin_router_registers_every_nav_view(client):
@@ -61,10 +61,6 @@ async def test_admin_router_registers_every_nav_view(client):
     assert not missing, f"导航项未在 VIEWS 登记：{missing}"
 
 
-async def test_platform_js_support_view_is_paged_and_sorted(client):
+async def test_platform_js_does_not_register_shop_support_view(client):
     js = await _text(client, "/js/platform.js")
-    assert "async function renderSupport()" in js
-    assert "support: renderSupport" in js
-    # 队列序必须交给后端排，前端只对当前页重排会漏掉后面的 urgent
-    assert "sort: ticketSort" in js
-    assert "offset: ticketOffset" in js
+    assert "support: renderSupport" not in js

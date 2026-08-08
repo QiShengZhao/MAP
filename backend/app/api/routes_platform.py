@@ -1657,8 +1657,11 @@ def _parse_expires(v: str | None):
 
 @router.get("/coupons")
 async def list_coupons(auth: AuthContext = padm, db=Depends(get_db)):
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
     rows = (await db.scalars(select(ShopCoupon).order_by(
-        ShopCoupon.created_at.desc()).limit(200))).all()
+        ShopCoupon.created_at.desc()).where(ShopCoupon.tenant_id == ptid)
+                          .limit(200))).all()
     return {"coupons": [_coupon_public(c) for c in rows]}
 
 
@@ -1666,11 +1669,14 @@ async def list_coupons(auth: AuthContext = padm, db=Depends(get_db)):
 async def create_coupon(req: CouponIn, auth: AuthContext = padm,
                         db=Depends(get_db)):
     _check_coupon_fields(req)
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
     code = req.code.strip().upper()
-    dup = await db.scalar(select(ShopCoupon).where(ShopCoupon.code == code))
+    dup = await db.scalar(select(ShopCoupon).where(
+        ShopCoupon.tenant_id == ptid, ShopCoupon.code == code))
     if dup:
         raise HTTPException(409, f"coupon code exists: {code}")
-    c = ShopCoupon(code=code, kind=req.kind, value=req.value,
+    c = ShopCoupon(tenant_id=ptid, code=code, kind=req.kind, value=req.value,
                    min_subtotal_cents=req.min_subtotal_cents,
                    max_uses=req.max_uses, active=req.active,
                    expires_at=_parse_expires(req.expires_at))
@@ -1682,13 +1688,17 @@ async def create_coupon(req: CouponIn, auth: AuthContext = padm,
 @router.put("/coupons/{coupon_id}")
 async def update_coupon(coupon_id: str, req: CouponIn,
                         auth: AuthContext = padm, db=Depends(get_db)):
-    c = await db.get(ShopCoupon, coupon_id)
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    c = await db.scalar(select(ShopCoupon).where(
+        ShopCoupon.id == coupon_id, ShopCoupon.tenant_id == ptid))
     if not c:
         raise HTTPException(404, "coupon not found")
     _check_coupon_fields(req)
     code = req.code.strip().upper()
     dup = await db.scalar(select(ShopCoupon).where(
-        ShopCoupon.code == code, ShopCoupon.id != coupon_id))
+        ShopCoupon.tenant_id == ptid, ShopCoupon.code == code,
+        ShopCoupon.id != coupon_id))
     if dup:
         raise HTTPException(409, f"coupon code exists: {code}")
     c.code = code
@@ -1705,7 +1715,10 @@ async def update_coupon(coupon_id: str, req: CouponIn,
 @router.delete("/coupons/{coupon_id}")
 async def delete_coupon(coupon_id: str, auth: AuthContext = padm,
                         db=Depends(get_db)):
-    c = await db.get(ShopCoupon, coupon_id)
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    c = await db.scalar(select(ShopCoupon).where(
+        ShopCoupon.id == coupon_id, ShopCoupon.tenant_id == ptid))
     if not c:
         raise HTTPException(404, "coupon not found")
     await db.delete(c)
@@ -1717,7 +1730,10 @@ async def delete_coupon(coupon_id: str, auth: AuthContext = padm,
 async def coupon_usages(coupon_id: str, auth: AuthContext = padm,
                         db=Depends(get_db)):
     """优惠券使用明细：按 code 反查用券订单（排除已取消）。"""
-    c = await db.get(ShopCoupon, coupon_id)
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    c = await db.scalar(select(ShopCoupon).where(
+        ShopCoupon.id == coupon_id, ShopCoupon.tenant_id == ptid))
     if not c:
         raise HTTPException(404, "coupon not found")
     rows = (await db.scalars(select(Order).where(
