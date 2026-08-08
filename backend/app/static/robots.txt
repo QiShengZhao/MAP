@@ -1,0 +1,39 @@
+# MAP robots.txt
+# 站点内容开放给所有爬虫（含 AI 爬虫），仅屏蔽管理端 / 桌面端壳 / 订单面板
+
+User-agent: *
+Allow: /
+
+# ---- AI 爬虫显式放行（不做任何限制）----
+User-agent: GPTBot
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+User-agent: anthropic-ai
+Allow: /
+
+User-agent: CCBot
+Allow: /
+
+User-agent: Bytespider
+Allow: /
+
+# ---- 非索引区（管理面 / 客户端壳）----
+User-agent: *
+Disallow: /admin/
+Disallow: /desktop/
+Disallow: /orders
+
+# sitemap 使用相对路径（站点域名由 PUBLIC_BASE_URL 决定，sitemap 内为绝对 URL）
+Sitemap: /sitemap.xml

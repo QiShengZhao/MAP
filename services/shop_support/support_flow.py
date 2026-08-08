@@ -24,6 +24,21 @@ TRANSITIONS: dict[str, frozenset[str]] = {
 PRIORITIES = ("low", "normal", "high", "urgent")
 _PRIORITY_RANK = {p: i for i, p in enumerate(PRIORITIES)}
 
+# 跨境默认 SLA：从建单起算的首响时限（小时，UTC 存储）
+_SLA_HOURS = {"urgent": 4, "high": 12, "normal": 24, "low": 48}
+
+
+def sla_hours(priority: str) -> int:
+    return _SLA_HOURS.get(priority, _SLA_HOURS["normal"])
+
+
+def sla_due_at(created_at, priority: str = "normal"):
+    """首响截止时间（与 created_at 同 tz 语义，生产存 naive UTC）。"""
+    from datetime import timedelta
+    if created_at is None:
+        return None
+    return created_at + timedelta(hours=sla_hours(priority))
+
 
 def can_transition(current: str, target: str) -> bool:
     return target in TRANSITIONS.get(current, frozenset())

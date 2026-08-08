@@ -15,13 +15,20 @@ const Platform = (() => {
   function show(view) {
     ({overview: renderOverview, tenants: renderTenants, users: renderUsers,
       runs: renderRuns, incidents: renderIncidents, gateway: renderGateway,
-      products: renderProducts, shoporders: renderShopOrders,
-      aftersale: renderAftersale, coupons: renderCoupons}[view] || renderOverview)();
+      products: renderProducts, purchaseorders: renderPurchaseOrders,
+      shoporders: renderShopOrders,
+      aftersale: renderAftersale, support: renderSupport,
+      coupons: renderCoupons}[view] || renderOverview)();
   }
+
+  const PO_ZH = {draft: '草稿', ordered: '已下单', partial: '部分到仓',
+                 received: '已收齐', cancelled: '已取消'};
 
   const money = (cents, cur = 'USD') => `${cur} ${(cents / 100).toFixed(2)}`;
 
   /* ---------- 总览 ---------- */
+  let ovTenantFilter = '';
+
   async function renderOverview() {
     const c = $('ovContent');
     c.innerHTML = '';
@@ -32,7 +39,9 @@ const Platform = (() => {
       el('button', {class: 'mini ghost', onclick: renderOverview}, '↻ 刷新')));
     c.appendChild(grid);
     try {
-      const o = await api('/platform/overview');
+      const qs = new URLSearchParams({by_tenant: '1'});
+      if (ovTenantFilter) qs.set('tenant_id', ovTenantFilter);
+      const o = await api('/platform/overview?' + qs);
       const card = (title, v, sub) => el('div', {class: 'card'},
         el('h3', {}, title),
         el('div', {style: 'font-size:26px;font-weight:650'}, String(v)),
@@ -43,15 +52,77 @@ const Platform = (() => {
         card('活跃 Run', o.active_runs, `历史总计 ${o.total_runs}`),
         card('平台总 Token 消耗', (o.total_tokens || 0).toLocaleString(), '全部租户累计'));
       if (o.shop) {
-        c.appendChild(el('div', {class: 'toolbar'}, el('h3', {}, '🛍️ 商城')));
+        const st = o.shop.store_status || 'greenfield';
+        const stLabel = o.shop.store_status_label
+          || (st === 'active' ? '营业中' : '未开张');
+        c.appendChild(el('div', {class: 'toolbar'},
+          el('h3', {}, '🛍️ 商城'),
+          el('span', {class: st === 'greenfield' ? 'badge' : 'badge completed',
+            title: st === 'greenfield'
+              ? '尚无真实成交，trend 全 0 属正常未开张，非故障'
+              : '已有真实成交'}, stLabel)));
         const g2 = el('div', {class: 'billing-grid'});
         c.appendChild(g2);
         g2.append(
-          card('累计 GMV', money(o.shop.gmv_cents), '已支付订单（含履约中）'),
+          card('累计 GMV', money(o.shop.gmv_cents),
+            st === 'greenfield' ? '未开张 · 非故障零单' : '已支付订单（含履约中）'),
           card('今日订单', o.shop.orders_today, '按 UTC 自然日'),
           card('待发货', o.shop.pending_ship, o.shop.pending_ship ? '请尽快处理' : '无积压'),
           card('售后待处理', o.shop.open_refunds, o.shop.open_refunds ? '前往售后审批处理' : '无待处理'),
           card('低库存商品', o.shop.low_stock, `阈值 ≤ ${5} 件`));
+        const byTenant = o.shop.by_tenant || [];
+        if (byTenant.length) {
+          c.appendChild(el('div', {class: 'toolbar'},
+            el('h3', {}, '分租户市场'),
+            el('span', {class: 'spacer'}),
+            el('button', {
+              class: 'mini' + (ovTenantFilter ? ' ghost' : ''),
+              onclick: () => { ovTenantFilter = ''; renderOverview(); },
+            }, '全部')));
+          const holder = el('div', {});
+          c.appendChild(holder);
+          holder.appendChild(dataTable({
+            empty: '暂无租户',
+            columns: [
+              {key: 'tenant_name', label: '租户',
+               render: r => el('span', {}, r.tenant_name,
+                 el('code', {class: 'dim'}, ' ' + (r.slug || '')))},
+              {key: 'store_status', label: '状态', render: r =>
+                el('span', {class: r.store_status === 'greenfield'
+                  ? 'badge' : 'badge completed'},
+                  r.store_status === 'greenfield' ? '未开张' : '营业中')},
+              {key: 'gmv_cents', label: 'GMV',
+               render: r => money(r.gmv_cents)},
+              {key: 'orders', label: '成交单'},
+              {key: 'low_stock', label: '低库存'},
+              {key: '_act', label: '下钻', sortable: false, render: r =>
+                el('button', {class: 'mini ghost', onclick: () => {
+                  ovTenantFilter = r.tenant_id; renderOverview();
+                }}, ovTenantFilter === r.tenant_id ? '当前' : '查看')},
+            ],
+            rows: byTenant,
+          }));
+        }
+        const auto = o.shop.automation || {};
+        const gAuto = el('div', {class: 'billing-grid'});
+        c.appendChild(el('div', {class: 'toolbar'},
+          el('h3', {}, '⚙️ 运营自动化'),
+          el('span', {class: 'spacer'}),
+          el('button', {class: 'mini', onclick: async () => {
+            try {
+              await api('/platform/automation/run', {
+                method: 'POST',
+                body: JSON.stringify({kinds: ['low_stock_patrol', 'fx_reprice']}),
+              });
+              toast('自动化已触发', 'success');
+              renderOverview();
+            } catch (e) { toast(e.message, 'error'); }
+          }}, '立即巡检')));
+        c.appendChild(gAuto);
+        gAuto.append(
+          card('自动化执行', auto.total_runs || 0,
+            `进行中 ${auto.active_runs || 0}`),
+          card('今日动作', auto.actions_today || 0, '告警 / 草稿 PO / 汇率'));
         // 近 7 日 GMV 趋势（纯 CSS 柱状图）
         const trend = o.shop.trend || [];
         if (trend.length) {
@@ -67,6 +138,21 @@ const Platform = (() => {
           c.appendChild(el('div', {class: 'toolbar'}, el('h3', {}, '📈 近 7 日 GMV 趋势')));
           c.appendChild(chart);
         }
+        const funnel = o.shop.funnel || {};
+        const steps = [
+          ['product_view', '商品详情'],
+          ['add_to_cart', '加入购物车'],
+          ['begin_checkout', '发起结算'],
+          ['payment_redirect', '到达支付'],
+          ['payment_success', '支付成功'],
+          ['payment_fail', '支付失败'],
+        ];
+        const fGrid = el('div', {class: 'billing-grid'});
+        steps.forEach(([k, label]) => fGrid.appendChild(
+          card(label, funnel[k] || 0, '近 7 日漏斗')));
+        c.appendChild(el('div', {class: 'toolbar'},
+          el('h3', {}, '🛒 下单/支付漏斗（近 7 日）')));
+        c.appendChild(fGrid);
       }
     } catch (e) { toast(e.message, 'error'); }
   }
@@ -399,6 +485,7 @@ const Platform = (() => {
 
   /* ---------- 跨境商城：商品与运费分区 ---------- */
   let zonesCache = [];
+  let categoriesCache = [];
 
   async function renderProducts() {
     const c = $('prodContent');
@@ -411,16 +498,19 @@ const Platform = (() => {
       el('button', {class: 'mini ghost', onclick: categoriesDlg}, '商品分类'),
       el('button', {class: 'mini ghost', onclick: reviewsDlg}, '评价审核'),
       el('button', {class: 'mini ghost', onclick: returnsDlg}, '退货管理'),
-      el('button', {class: 'mini ghost', onclick: ticketsDlg}, '客服工单'),
+      el('button', {class: 'mini ghost',
+        onclick: () => { location.hash = '#/support'; }}, '客服工单'),
       el('button', {class: 'mini', onclick: () => productDlg(null)}, '+ 新增商品'),
       el('button', {class: 'mini ghost', onclick: renderProducts}, '↻ 刷新')));
     const holder = el('div', {});
     c.appendChild(holder);
     holder.appendChild(dataTable({columns: [], rows: null}));
     try {
-      const [pd, zd] = await Promise.all([
-        api('/platform/products'), api('/platform/shipping-zones')]);
+      const [pd, zd, cd] = await Promise.all([
+        api('/platform/products'), api('/platform/shipping-zones'),
+        api('/platform/categories').catch(() => ({categories: []}))]);
       zonesCache = zd.zones || [];
+      categoriesCache = cd.categories || [];
       const lowThr = pd.low_stock_threshold ?? 5;
       const zname = id => zonesCache.find(z => z.id === id)?.name || '—';
       holder.innerHTML = '';
@@ -442,6 +532,18 @@ const Platform = (() => {
               ? el('span', {class: 'badge success'}, 'Stripe')
               : (p.waffo_product_id ? el('span', {class: 'badge'}, 'Waffo')
                  : el('span', {class: 'badge failed'}, '未配置'))},
+          {key: 'compliance_required', label: '合规', sortable: false, render: p => {
+            const certs = p.certifications || [];
+            if (!certs.length) {
+              // 声称合规/含电池却没有证书，是上不了架的状态，必须一眼可见
+              return (p.compliance_required || p.battery)
+                ? el('span', {class: 'badge failed'}, '缺证书')
+                : el('span', {class: 'dim'}, '—');
+            }
+            return el('span', {title: certs.map(c => c.type).join(', ')},
+              el('span', {class: 'badge success'}, `${certs.length} 证书`),
+              p.battery ? el('span', {class: 'badge'}, ' 电池') : null);
+          }},
           {key: 'created_at', label: '创建', render: p => fmtTime(p.created_at)},
           {key: '_act', label: '操作', sortable: false, render: p => el('span', {class: 'toolbar'},
             el('button', {class: 'mini ghost', onclick: () => productDlg(p)}, '编辑'),
@@ -462,6 +564,54 @@ const Platform = (() => {
     } catch (e) { toast(e.message, 'error'); }
   }
 
+  /* 证书录入器：合规字段没有录入界面，运营就只能把 compliance_required
+     留成 false，于是「描述写着 CE/FCC 认证、certifications 为空」成了唯一
+     可保存的状态。这里把证书做成可增删的结构化行，让证书真正能落库。 */
+  function certificationsEditor(initial) {
+    const rows = [];
+    const list = el('div', {});
+    const wrap = el('div', {}, list);
+
+    const addRow = (c = {}) => {
+      const type = el('input', {type: 'text', value: c.type || '',
+        placeholder: 'FCC / CE / UN38.3', style: 'width:110px'});
+      const number = el('input', {type: 'text', value: c.number || '',
+        placeholder: '证书编号', style: 'width:150px'});
+      const expires = el('input', {type: 'text',
+        value: (c.expires_at || '').slice(0, 10),
+        placeholder: '2027-12-31', style: 'width:110px'});
+      const markets = el('input', {type: 'text',
+        value: (c.markets || []).join(','),
+        placeholder: 'US,EU', style: 'width:110px'});
+      const row = el('div', {style: 'display:flex;gap:6px;align-items:center;' +
+        'padding:4px 0;flex-wrap:wrap'},
+        type, number, expires, markets,
+        el('button', {class: 'mini danger', onclick: () => {
+          rows.splice(rows.indexOf(entry), 1);
+          row.remove();
+        }}, '移除'));
+      const entry = {type, number, expires, markets};
+      rows.push(entry);
+      list.appendChild(row);
+    };
+
+    (initial || []).forEach(addRow);
+    wrap.appendChild(el('div', {class: 'toolbar', style: 'margin-top:4px'},
+      el('button', {class: 'mini ghost', onclick: () => addRow()}, '+ 添加证书'),
+      el('span', {class: 'dim'}, '类型 / 编号 / 到期日 / 适用市场（逗号分隔）')));
+
+    wrap.value = () => rows
+      .map(r => ({
+        type: r.type.value.trim(),
+        number: r.number.value.trim(),
+        expires_at: r.expires.value.trim(),
+        markets: r.markets.value.split(',')
+          .map(s => s.trim().toUpperCase()).filter(Boolean),
+      }))
+      .filter(c => c.type || c.number);      // 空白行不提交
+    return wrap;
+  }
+
   function productDlg(p) {
     const v = p || {};
     const inp = {};
@@ -473,6 +623,15 @@ const Platform = (() => {
       el('option', {value: ''}, '不限分区（按国家匹配全部分区）'),
       ...zonesCache.map(z => el('option', {value: z.id,
         selected: v.zone_id === z.id}, z.name)));
+    const catSel = el('select', {},
+      el('option', {value: ''}, '未分类'),
+      ...categoriesCache.map(c => el('option', {value: c.id,
+        selected: v.category_id === c.id},
+        (c.parent_id ? '· ' : '') + c.name)));
+    const complianceCb = el('input', {type: 'checkbox',
+      checked: Boolean(v.compliance_required)});
+    const batteryCb = el('input', {type: 'checkbox', checked: Boolean(v.battery)});
+    const certs = certificationsEditor(v.certifications);
     const prov = v.payment_provider || 'waffo';
     const providerSel = el('select', {},
       el('option', {value: 'stripe', selected: prov === 'stripe'},
@@ -491,12 +650,25 @@ const Platform = (() => {
         '单位：元，如 19.99'),
       mk('currency', '币种', v.currency || 'USD'),
       mk('stock', '库存 *', v.stock ?? 0, 'number'),
+      mk('safety_stock', '安全库存', v.safety_stock ?? 5, 'number',
+        '低于该值在列表中标记低库存'),
       mk('weight_g', '重量（克）', v.weight_g ?? 0, 'number'),
+      field('商品分类', catSel),
       field('运费分区', zoneSel),
       field('收款渠道', providerSel,
         '实体商品走 Stripe；Waffo 税类白名单不含实体商品'),
       mk('waffo_product_id', 'Waffo 商品 ID', v.waffo_product_id || '', 'text',
         '仅 Waffo 渠道需要：在 Waffo Dashboard 创建一次性商品后填入 PROD_xxx'),
+      el('h4', {style: 'margin:14px 0 2px'}, '合规与认证'),
+      field('需要合规审查', complianceCb,
+        '勾选后必须录入至少一张有效证书才能上架'),
+      field('含锂电池', batteryCb, '含电池商品必须持有 UN38.3 运输鉴定报告'),
+      // 证书是可增删的多行结构，包进 <label> 会让点击转发到第一个输入框
+      el('div', {class: 'field'},
+        el('span', {class: 'field-label'}, '证书'),
+        certs,
+        el('span', {class: 'field-hint'},
+          '描述里出现 CE / FCC / UN38.3 等标志时，必须在此录入对应证书，否则保存会被拒绝')),
       field('上架销售', activeCb)), [
       el('button', {class: 'ghost', onclick: closeModal}, '取消'),
       el('button', {onclick: async () => {
@@ -507,10 +679,17 @@ const Platform = (() => {
           price_cents: Math.round(parseFloat(inp.price.value || '0') * 100),
           currency: inp.currency.value.trim() || 'USD',
           stock: parseInt(inp.stock.value || '0', 10),
+          safety_stock: parseInt(inp.safety_stock.value || '0', 10),
           weight_g: parseInt(inp.weight_g.value || '0', 10),
+          category_id: catSel.value || '',
           zone_id: zoneSel.value || null,
           payment_provider: providerSel.value,
           waffo_product_id: inp.waffo_product_id.value.trim(),
+          // PUT 是整体覆盖：不回传就等于清空，规格维度没有编辑入口，原样带回
+          option_names: v.option_names || [],
+          compliance_required: complianceCb.checked,
+          battery: batteryCb.checked,
+          certifications: certs.value(),
           active: activeCb.checked,
         };
         if (!body.name) { toast('请填写商品名称', 'error'); return; }
@@ -843,43 +1022,91 @@ const Platform = (() => {
                      resolved: '已解决', closed: '已关闭'};
   const PRIO_ZH = {low: '低', normal: '普通', high: '高', urgent: '紧急'};
   let ticketFilter = 'open';
+  let ticketSort = 'priority';
+  let ticketOffset = 0;
+  const TICKET_PAGE = 20;
 
-  async function ticketsDlg() {
-    let data = {tickets: [], total: 0};
+  /* 客服工作台：工单以前只是「商品管理」工具条里的一个弹窗，客服要处理队列
+     得先绕进商品页。这里升级为一级视图——状态筛选 + 队列排序 + 分页。 */
+  async function renderSupport() {
+    const c = $('supportContent');
+    c.innerHTML = '';
+    const tabs = [['open', '待回复'], ['pending_customer', '等客户'],
+                  ['resolved', '已解决'], ['closed', '已关闭'], ['', '全部']]
+      .map(([v, label]) => el('button', {
+        class: 'mini' + (ticketFilter === v ? '' : ' ghost'),
+        onclick: () => { ticketFilter = v; ticketOffset = 0; renderSupport(); }},
+        label));
+    const sortSel = el('select', {onchange: () => {
+      ticketSort = sortSel.value; ticketOffset = 0; renderSupport();
+    }},
+      el('option', {value: 'priority', selected: ticketSort === 'priority'},
+        '队列序（活跃 → 优先级 → 最后回复）'),
+      el('option', {value: 'recent', selected: ticketSort === 'recent'},
+        '最后回复时间'));
+    c.appendChild(el('div', {class: 'toolbar', style: 'flex-wrap:wrap'},
+      el('h3', {}, '💬 客服工单台'), ...tabs, sortSel,
+      el('span', {class: 'spacer'}),
+      el('button', {class: 'mini ghost', onclick: renderSupport}, '↻ 刷新')));
+    const holder = el('div', {});
+    c.appendChild(holder);
+    holder.appendChild(dataTable({columns: [], rows: null}));
+
+    let data;
     try {
-      data = await api('/support/tickets?limit=50' +
-        (ticketFilter ? `&status=${ticketFilter}` : ''));
-    } catch (e) { toast(e.message, 'error'); return; }
-    const tabs = el('div', {class: 'toolbar', style: 'gap:6px;flex-wrap:wrap'},
-      ...[['open', '待回复'], ['pending_customer', '等客户'],
-          ['resolved', '已解决'], ['closed', '已关闭'], ['', '全部']]
-        .map(([v, label]) =>
-          el('button', {class: 'mini' + (ticketFilter === v ? '' : ' ghost'),
-            onclick: () => { ticketFilter = v; closeModal(); ticketsDlg(); }},
-            label)));
-    const list = el('div', {});
-    if (!data.tickets.length) list.appendChild(el('p', {class: 'dim'}, '暂无工单'));
-    for (const tk of data.tickets) {
-      list.appendChild(el('div', {
-        style: 'padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06);' +
-               'cursor:pointer',
-        onclick: () => { closeModal(); ticketThread(tk.id); }},
-        el('div', {style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap'},
-          el('strong', {}, tk.subject),
-          el('span', {class: 'badge'}, TICKET_ZH[tk.status] || tk.status),
-          tk.priority !== 'normal'
-            ? el('span', {class: 'badge'}, PRIO_ZH[tk.priority] || tk.priority)
-            : null,
-          tk.is_guest ? el('span', {class: 'badge'}, '访客') : null,
-          el('span', {class: 'spacer', style: 'flex:1'}),
-          el('span', {class: 'dim'}, `${tk.message_count} 条`)),
-        el('p', {class: 'dim', style: 'margin:4px 0'},
-          (tk.order_no ? `订单 ${tk.order_no} · ` : '') +
-          `最后回复 ${fmtTime(tk.last_reply_at)}`)));
-    }
-    openModal(`客服工单（${data.total}）`, el('div', {}, tabs, list), [
-      el('button', {class: 'ghost', onclick: closeModal}, '关闭'),
-    ]);
+      data = await api('/support/tickets?' + new URLSearchParams({
+        limit: TICKET_PAGE, offset: ticketOffset, sort: ticketSort,
+        ...(ticketFilter ? {status: ticketFilter} : {})}));
+    } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); return; }
+
+    holder.innerHTML = '';
+    holder.appendChild(dataTable({
+      empty: ticketFilter ? '该状态下暂无工单' : '暂无工单',
+      columns: [
+        {key: 'subject', label: '主题', render: tk => el('span', {},
+          el('b', {}, tk.subject),
+          tk.is_guest ? el('span', {class: 'badge'}, ' 访客') : null)},
+        {key: 'status', label: '状态', render: tk =>
+          el('span', {class: 'badge'}, TICKET_ZH[tk.status] || tk.status)},
+        {key: 'priority', label: '优先级', render: tk =>
+          el('span', {class: tk.priority === 'urgent' ? 'badge failed' : 'badge'},
+            PRIO_ZH[tk.priority] || tk.priority)},
+        {key: 'sla_due_at', label: 'SLA', render: tk => {
+          if (!tk.sla_due_at) return '—';
+          const label = tk.sla_breached ? '已超时'
+            : (tk.first_reply_at ? '已首响' : fmtTime(tk.sla_due_at));
+          return el('span', {
+            class: tk.sla_breached ? 'badge failed' : 'dim',
+            title: `截止 ${tk.sla_due_at} · 时区 ${tk.timezone || 'UTC'}`},
+            label);
+        }},
+        {key: 'assignee_id', label: '负责人', render: tk =>
+          tk.assignee_id ? el('code', {}, tk.assignee_id.slice(0, 8)) : '未分派'},
+        {key: 'order_no', label: '关联订单', render: tk =>
+          tk.order_no ? el('code', {}, tk.order_no) : '—'},
+        {key: 'message_count', label: '消息', render: tk => `${tk.message_count} 条`},
+        {key: 'last_reply_at', label: '最后回复',
+         render: tk => fmtTime(tk.last_reply_at)},
+        {key: '_act', label: '操作', sortable: false, render: tk =>
+          el('button', {class: 'mini', onclick: () => ticketThread(tk.id)}, '处理')},
+      ],
+      rows: data.tickets,
+    }));
+
+    const from = data.total ? ticketOffset + 1 : 0;
+    holder.appendChild(el('div', {class: 'toolbar', style: 'margin-top:8px'},
+      el('span', {class: 'dim'},
+        `第 ${from}–${ticketOffset + data.tickets.length} 条 / 共 ${data.total} 条`),
+      el('span', {class: 'spacer'}),
+      el('button', {class: 'mini ghost', disabled: ticketOffset === 0,
+        onclick: () => {
+          ticketOffset = Math.max(0, ticketOffset - TICKET_PAGE);
+          renderSupport();
+        }}, '← 上一页'),
+      el('button', {class: 'mini ghost',
+        disabled: ticketOffset + data.tickets.length >= data.total,
+        onclick: () => { ticketOffset += TICKET_PAGE; renderSupport(); }},
+        '下一页 →')));
   }
 
   async function ticketThread(id) {
@@ -887,6 +1114,22 @@ const Platform = (() => {
     try { tk = await api(`/support/tickets/${id}`); }
     catch (e) { toast(e.message, 'error'); return; }
     const reply = el('textarea', {rows: '4', placeholder: '回复客户…'});
+    const tplSel = el('select', {},
+      el('option', {value: ''}, '插入话术模板…'));
+    try {
+      const tpls = (await api('/support/templates?locale=en')).templates || [];
+      for (const t of tpls) {
+        tplSel.appendChild(el('option', {value: t.id},
+          `[${t.category}] ${t.title}`));
+        tplSel._map = tplSel._map || {};
+        tplSel._map[t.id] = t.body;
+      }
+    } catch (_) { /* 非平台客服看不到模板，忽略 */ }
+    tplSel.onchange = () => {
+      const body = (tplSel._map || {})[tplSel.value];
+      if (body) reply.value = body;
+      tplSel.value = '';
+    };
     const box = el('div', {style: 'max-height:44vh;overflow:auto'});
     for (const m of tk.messages || []) {
       const agent = m.author_kind === 'agent';
@@ -905,14 +1148,23 @@ const Platform = (() => {
       try {
         await api(`/support/tickets/${tk.id}/status`, {method: 'POST',
           body: JSON.stringify({status})});
-        toast('已更新', 'success'); closeModal(); ticketsDlg();
+        toast('已更新', 'success'); closeModal(); renderSupport();
       } catch (e) { toast(e.message, 'error'); }
     };
     const actions = [
       el('button', {class: 'ghost', onclick: () => {
-        closeModal(); ticketsDlg();
+        closeModal(); renderSupport();
       }}, '返回'),
     ];
+    if (!tk.assignee_id) {
+      actions.push(el('button', {class: 'ghost', onclick: async () => {
+        try {
+          await api(`/support/tickets/${tk.id}/assign`, {method: 'POST',
+            body: JSON.stringify({})});
+          toast('已认领', 'success'); closeModal(); ticketThread(tk.id);
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '认领给我'));
+    }
     if (tk.status === 'closed') {
       actions.push(el('button', {onclick: () => act('open')}, '重开'));
     } else {
@@ -930,16 +1182,21 @@ const Platform = (() => {
       }}, '回复'));
     }
 
+    const slaLabel = tk.sla_breached ? 'SLA 已超时'
+      : (tk.first_reply_at ? '已首响'
+        : (tk.sla_due_at ? `SLA 截止 ${fmtTime(tk.sla_due_at)}` : ''));
     openModal(tk.subject, el('div', {},
-      el('div', {class: 'toolbar', style: 'margin-bottom:6px'},
+      el('div', {class: 'toolbar', style: 'margin-bottom:6px;flex-wrap:wrap'},
         el('span', {class: 'badge'}, TICKET_ZH[tk.status] || tk.status),
         tk.order_no ? el('code', {}, `订单 ${tk.order_no}`) : null,
-        tk.is_guest ? el('span', {class: 'badge'}, '访客工单') : null),
+        tk.is_guest ? el('span', {class: 'badge'}, '访客工单') : null,
+        el('span', {class: tk.sla_breached ? 'badge failed' : 'dim'},
+          `${slaLabel} · ${tk.timezone || 'UTC'}`)),
       box,
       // 关单后仍摆着输入框会让客服以为回复能发出去
       tk.status === 'closed'
         ? el('p', {class: 'dim'}, '工单已关闭，重开后才能继续回复。')
-        : el('div', {class: 'form'}, field('回复', reply))),
+        : el('div', {class: 'form'}, tplSel, field('回复', reply))),
       actions);
   }
 
@@ -1395,6 +1652,160 @@ const Platform = (() => {
   }
 
   /* ---------- 优惠券 ---------- */
+  async function renderPurchaseOrders() {
+    const c = $('poContent');
+    c.innerHTML = '';
+    c.appendChild(el('div', {class: 'toolbar'},
+      el('h3', {}, '📦 采购单'),
+      el('span', {class: 'spacer'}),
+      el('button', {class: 'mini', onclick: poCreateDlg}, '+ 新建采购单'),
+      el('button', {class: 'mini ghost', onclick: renderPurchaseOrders}, '↻ 刷新')));
+    const holder = el('div', {});
+    c.appendChild(holder);
+    holder.appendChild(dataTable({columns: [], rows: null}));
+    try {
+      const d = await api('/platform/purchase-orders');
+      holder.innerHTML = '';
+      holder.appendChild(dataTable({
+        empty: '暂无采购单',
+        columns: [
+          {key: 'po_no', label: '单号', render: po => el('code', {}, po.po_no)},
+          {key: 'supplier', label: '供应商', render: po => po.supplier || '—'},
+          {key: 'status', label: '状态', render: po =>
+            el('span', {class: 'badge'}, PO_ZH[po.status] || po.status)},
+          {key: 'lines', label: '行数', render: po => `${(po.lines || []).length} 行`},
+          {key: 'expected_at', label: '预计到仓',
+           render: po => po.expected_at ? fmtTime(po.expected_at) : '—'},
+          {key: 'created_at', label: '创建', render: po => fmtTime(po.created_at)},
+          {key: '_act', label: '操作', sortable: false, render: po => {
+            const acts = [el('button', {class: 'mini ghost',
+              onclick: () => poDetailDlg(po)}, '明细')];
+            if (po.status === 'draft') {
+              acts.push(el('button', {class: 'mini', onclick: async () => {
+                try {
+                  await api(`/platform/purchase-orders/${po.id}/submit`,
+                    {method: 'POST'});
+                  toast('已提交供应商', 'success');
+                  renderPurchaseOrders();
+                } catch (e) { toast(e.message, 'error'); }
+              }}, '下单'));
+              acts.push(el('button', {class: 'mini danger', onclick: async () => {
+                if (!await confirmDlg(`取消采购单 ${po.po_no}？`)) return;
+                try {
+                  await api(`/platform/purchase-orders/${po.id}/cancel`,
+                    {method: 'POST'});
+                  toast('已取消', 'success');
+                  renderPurchaseOrders();
+                } catch (e) { toast(e.message, 'error'); }
+              }}, '取消'));
+            }
+            if (po.status === 'ordered' || po.status === 'partial') {
+              acts.push(el('button', {class: 'mini',
+                onclick: () => poReceiveDlg(po)}, '到仓'));
+            }
+            return el('span', {class: 'toolbar'}, ...acts);
+          }},
+        ],
+        rows: d.purchase_orders,
+      }));
+    } catch (e) { holder.innerHTML = ''; toast(e.message, 'error'); }
+  }
+
+  function poDetailDlg(po) {
+    const holder = el('div', {});
+    holder.appendChild(el('p', {class: 'dim'},
+      `${po.supplier || '未填供应商'} · ${PO_ZH[po.status] || po.status}`));
+    holder.appendChild(dataTable({
+      empty: '无明细',
+      columns: [
+        {key: 'product_id', label: '商品', render: ln => el('code', {},
+          ln.product_id.slice(0, 8))},
+        {key: 'variant_id', label: 'SKU', render: ln =>
+          ln.variant_id ? el('code', {}, ln.variant_id.slice(0, 8)) : '主档'},
+        {key: 'qty', label: '订购'},
+        {key: 'received_qty', label: '已收'},
+      ],
+      rows: po.lines || [],
+    }));
+    openModal(`采购单 ${po.po_no}`, holder,
+      el('button', {class: 'ghost', onclick: closeModal}, '关闭'));
+  }
+
+  function poReceiveDlg(po) {
+    const inputs = {};
+    const form = el('div', {class: 'form'});
+    (po.lines || []).forEach(ln => {
+      const remain = Math.max(0, ln.qty - ln.received_qty);
+      const inp = el('input', {type: 'number', min: '0', max: String(remain),
+        value: String(remain), disabled: remain <= 0});
+      inputs[ln.id] = inp;
+      form.appendChild(el('div', {},
+        el('label', {},
+          `${ln.variant_id ? 'SKU ' + ln.variant_id.slice(0, 8)
+            : '商品 ' + ln.product_id.slice(0, 8)} · 剩余 ${remain}`),
+        inp));
+    });
+    openModal(`到仓收货 — ${po.po_no}`, form, [
+      el('button', {class: 'ghost', onclick: closeModal}, '取消'),
+      el('button', {onclick: async () => {
+        const lines = Object.entries(inputs)
+          .map(([line_id, inp]) => ({line_id, qty: parseInt(inp.value || '0', 10)}))
+          .filter(x => x.qty > 0);
+        if (!lines.length) { toast('请填写到仓数量', 'error'); return; }
+        try {
+          await api(`/platform/purchase-orders/${po.id}/receive`, {
+            method: 'POST', body: JSON.stringify({lines})});
+          closeModal();
+          toast('库存已校准', 'success');
+          renderPurchaseOrders();
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '确认收货'),
+    ]);
+  }
+
+  async function poCreateDlg() {
+    let products = [];
+    try {
+      products = (await api('/platform/products')).products || [];
+    } catch (e) { toast(e.message, 'error'); return; }
+    if (!products.length) { toast('请先创建商品', 'error'); return; }
+    const supplier = el('input', {type: 'text', placeholder: '供应商名称'});
+    const expected = el('input', {type: 'date'});
+    const note = el('input', {type: 'text', placeholder: '备注'});
+    const productSel = el('select', {},
+      ...products.map(p => el('option', {value: p.id},
+        `${p.name}（库存 ${p.stock}）`)));
+    const qty = el('input', {type: 'number', min: '1', value: '10'});
+    openModal('新建采购单', el('div', {class: 'form'},
+      field('供应商', supplier),
+      field('预计到仓', expected),
+      field('备注', note),
+      field('商品 *', productSel),
+      field('数量 *', qty)), [
+      el('button', {class: 'ghost', onclick: closeModal}, '取消'),
+      el('button', {onclick: async () => {
+        const body = {
+          supplier: supplier.value.trim(),
+          expected_at: expected.value
+            ? new Date(expected.value).toISOString() : null,
+          note: note.value.trim(),
+          lines: [{product_id: productSel.value,
+                   qty: parseInt(qty.value || '0', 10)}],
+        };
+        if (!body.lines[0].product_id || body.lines[0].qty < 1) {
+          toast('请选择商品并填写数量', 'error'); return;
+        }
+        try {
+          await api('/platform/purchase-orders', {
+            method: 'POST', body: JSON.stringify(body)});
+          closeModal();
+          toast('采购单已创建', 'success');
+          renderPurchaseOrders();
+        } catch (e) { toast(e.message, 'error'); }
+      }}, '创建草稿'),
+    ]);
+  }
+
   async function renderCoupons() {
     const c = $('couponsContent');
     c.innerHTML = '';

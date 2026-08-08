@@ -1,7 +1,7 @@
 """ERP 高风险操作审计。
 
-Revision ID: 0038
-Revises: 0037
+Revision ID: 0043
+Revises: 0042
 Create Date: 2026-08-08
 """
 from typing import Sequence, Union
@@ -10,8 +10,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy import inspect
 
-revision: str = "0038"
-down_revision: Union[str, None] = "0037"
+revision: str = "0043"
+down_revision: Union[str, None] = "0042"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

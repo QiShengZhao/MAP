@@ -2,13 +2,79 @@ from contextlib import asynccontextmanager
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from app.config import settings
+from app.infra.db_bindings import CATALOG, LOGICAL_DBS, ORDER, PLATFORM, SUPPORT
 
-_engine_kw: dict = {}
-if not settings.DATABASE_URL.startswith("sqlite"):
-    _engine_kw = dict(pool_size=20, max_overflow=20, pool_pre_ping=True)
 
-engine = create_async_engine(settings.DATABASE_URL, **_engine_kw)
+def _engine_kwargs(url: str) -> dict:
+    return {} if url.startswith("sqlite") else dict(
+        pool_size=20, max_overflow=20, pool_pre_ping=True)
+
+
+engine = create_async_engine(settings.DATABASE_URL,
+                             **_engine_kwargs(settings.DATABASE_URL))
 SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+
+# ---------- 垂直分库：按逻辑库取会话 ----------
+_URL_SETTING = {CATALOG: "CATALOG_DATABASE_URL", ORDER: "ORDER_DATABASE_URL",
+                SUPPORT: "SUPPORT_DATABASE_URL"}
+_factories: dict[str, async_sessionmaker] = {}
+
+
+def url_of(db_name: str) -> str:
+    """逻辑库的连接串；未单独配置即回落到平台库。"""
+    if db_name == PLATFORM or db_name not in _URL_SETTING:
+        return settings.DATABASE_URL
+    return getattr(settings, _URL_SETTING[db_name], "") or settings.DATABASE_URL
+
+
+def session_maker(db_name: str) -> async_sessionmaker:
+    """按逻辑库取 sessionmaker。
+
+    与平台库同串时直接返回 `SessionLocal`（而不是另建一套）：单库部署下不会
+    开出 4 倍连接池，测试替换 `SessionLocal` 也能自然覆盖到全部服务。
+    """
+    url = url_of(db_name)
+    if url == settings.DATABASE_URL:
+        return SessionLocal
+    if db_name not in _factories:
+        eng = create_async_engine(url, **_engine_kwargs(url))
+        _factories[db_name] = async_sessionmaker(
+            eng, class_=AsyncSession, expire_on_commit=False)
+    return _factories[db_name]
+
+
+def get_db_for(db_name: str):
+    """生成某个逻辑库的 FastAPI 依赖。
+
+    每个服务在模块加载时调一次，拿到稳定的可调用对象供 `Depends` 绑定；
+    会话工厂在**每次请求**时解析，配置改动与测试替换都能即时生效。
+    """
+    if db_name not in LOGICAL_DBS:
+        raise ValueError(f"unknown logical db: {db_name}")
+
+    async def _get_db_bound():
+        async with session_maker(db_name)() as session:
+            try:
+                yield session
+            finally:
+                await reset_context(session)
+
+    _get_db_bound.__name__ = f"get_db_{db_name}"
+    return _get_db_bound
+
+
+@asynccontextmanager
+async def session_for(db_name: str):
+    """后台任务用的逻辑库会话（对应 session_factory 的分库版）。"""
+    async with session_maker(db_name)() as session:
+        if session.bind and session.bind.dialect.name == "postgresql":
+            await session.execute(
+                text("SELECT set_config('app.is_service', 'true', false)"))
+        try:
+            yield session
+        finally:
+            await reset_context(session)
 
 
 @asynccontextmanager

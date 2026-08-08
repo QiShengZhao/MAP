@@ -13,6 +13,21 @@ def verify_internal(x_internal_token: str = Header(...)):
     if x_internal_token != settings.INTERNAL_TOKEN:
         raise HTTPException(403, "forbidden")
 
+
+# ---------- 平台域内部端点（微服务分库后由 service_client 调用） ----------
+
+@router.get("/platform/tenant", dependencies=[Depends(verify_internal)])
+async def internal_platform_tenant(db=Depends(get_db)):
+    from app.infra.service_client import PlatformClient
+    return {"tenant_id":
+            await PlatformClient(force_local=True).platform_tenant_id(db)}
+
+
+@router.get("/platform/users/{user_id}", dependencies=[Depends(verify_internal)])
+async def internal_user_brief(user_id: str, db=Depends(get_db)):
+    from app.infra.service_client import PlatformClient
+    return await PlatformClient(force_local=True).user_brief(user_id, db)
+
 class SidecarArtifactReq(BaseModel):
     tenant_id: str
     session_id: str

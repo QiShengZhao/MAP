@@ -28,6 +28,11 @@ class Settings(BaseSettings):
         "postgresql+asyncpg://agent_runtime:agent_runtime"
         "@localhost:5432/agent_platform"
     )
+    # 垂直分库：留空即回落到 DATABASE_URL（物理上仍是一个库，行为不变），
+    # 逐个指向独立实例即可分批切库。表归属见 app/infra/db_bindings.py。
+    CATALOG_DATABASE_URL: str = ""
+    ORDER_DATABASE_URL: str = ""
+    SUPPORT_DATABASE_URL: str = ""
     REDIS_URL: str = "redis://localhost:6379/0"
 
     # JWT（兼容旧字段 + kid 轮换）
@@ -50,6 +55,12 @@ class Settings(BaseSettings):
     PUBLIC_API_BASE: str = ""
     # OAuth 社交登录（海外用户注册）：PUBLIC_BASE_URL 用于拼回调与前端跳转地址
     PUBLIC_BASE_URL: str = "http://localhost:8000"
+    # SEO 结构化数据：Organization.sameAs 社交链接（JSON 数组，留空则不输出 sameAs）
+    SEO_SOCIAL_LINKS: list[str] = []
+    # AI 爬虫监控埋点：GA4 Measurement Protocol 上报（服务端，爬虫不执行 JS）。
+    # 两者均配置才上报；留空则仅记录访问日志 + 响应头，不发 GA 事件。
+    GA_MEASUREMENT_ID: str = ""                  # 如 G-XXXXXXXXXX
+    GA_API_SECRET: str = ""                      # GA4 Data Stream API secret（MP 上报用）
     GITHUB_CLIENT_ID: str = ""
     GITHUB_CLIENT_SECRET: str = ""
     GOOGLE_CLIENT_ID: str = ""
@@ -128,6 +139,10 @@ class Settings(BaseSettings):
     KUBE_IN_CLUSTER: bool = False
     INTERNAL_API_URL: str = "http://api:8000"
     INTERNAL_TOKEN: str = "internal-secret"
+    # 微服务部署时的跨服务寻址（留空 = 单体/同库直查，见 infra/service_client.py）
+    PLATFORM_SERVICE_URL: str = ""
+    CATALOG_SERVICE_URL: str = ""
+    ORDER_SERVICE_URL: str = ""
 
     # Kafka / Schema Registry
     KAFKA_BOOTSTRAP: str = "kafka:9092"

@@ -95,27 +95,36 @@ html[data-app="shopfront"] img{max-width:100%;display:block}
 .sf-hero-media{background-size:cover;background-position:center;position:relative}
 .sf-hero-media::before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(25,20,45,.35),transparent 40%)}
 .sf-eyebrow{font-size:15px;font-weight:600;margin-bottom:12px;opacity:.92}
-.sf-hero h1{margin:0 0 16px;font-size:clamp(32px,4.2vw,52px);line-height:1.15;letter-spacing:-.02em;font-weight:800;max-width:12em}
+.sf-hero h1,.sf-hero h2{margin:0 0 16px;font-size:clamp(32px,4.2vw,52px);line-height:1.15;letter-spacing:-.02em;font-weight:800;max-width:12em}
 .sf-hero p{margin:0 0 28px;font-size:15px;line-height:1.7;color:rgba(255,255,255,.78);max-width:34em}
 .sf-hero-cta{display:flex;flex-wrap:wrap;gap:12px}
+.sf-trust{margin-top:22px;display:flex;flex-direction:column;gap:10px;max-width:34em}
+.sf-pay-marks{display:flex;flex-wrap:wrap;gap:8px}
+.sf-pay{display:inline-flex;align-items:center;justify-content:center;min-width:58px;height:28px;
+  padding:0 10px;border-radius:3px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.28);
+  color:#fff;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+.sf-trust-copy{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px 16px}
+.sf-trust-copy li{font-size:12.5px;color:rgba(255,255,255,.78);position:relative;padding-left:14px}
+.sf-trust-copy li::before{content:"";position:absolute;left:0;top:.55em;width:6px;height:6px;border-radius:50%;background:#7dcea0}
 .sf-hero-arrows{position:absolute;right:28px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:10px;z-index:3}
 .sf-hero-arrows button{width:48px;height:48px;border-radius:50%!important;border:0!important;cursor:pointer;font-size:18px;font-weight:700;
   display:grid;place-items:center;padding:0!important;box-shadow:0 8px 20px rgba(0,0,0,.2)!important}
 .sf-hero-arrows .next{background:var(--primary);color:#fff}
 .sf-hero-arrows .prev{background:#fff;color:var(--primary)}
 
-/* ===== Inquiry form (overlaps hero) ===== */
+/* ===== Coupon capture (overlaps hero, B2C email → code) ===== */
 .sf-inquiry-wrap{position:relative;z-index:5;margin-top:-72px;margin-bottom:20px}
 .sf-inquiry{background:#fff;border-radius:4px;box-shadow:0 18px 50px rgba(25,20,45,.14);padding:28px 28px 24px;
-  max-width:520px;margin-left:auto}
+  max-width:420px;margin-left:auto}
 .sf-inquiry h2{margin:0 0 6px;font-size:26px;color:var(--ink);letter-spacing:-.02em}
 .sf-inquiry .hint{margin:0 0 18px;color:var(--muted);font-size:13.5px}
 .sf-inquiry label{display:block;font-size:12.5px;color:var(--muted);margin:0 0 6px}
 .sf-inquiry .field{margin-bottom:12px}
-.sf-inquiry input,.sf-inquiry textarea{width:100%;background:#fff;border:1px solid #ddd;border-radius:var(--radius);
+.sf-inquiry input{width:100%;background:#fff;border:1px solid #ddd;border-radius:var(--radius);
   color:var(--ink);padding:10px 12px;font:inherit;box-sizing:border-box}
-.sf-inquiry textarea{min-height:96px;resize:vertical}
 .sf-inquiry .sf-btn{width:100%;margin-top:6px}
+.sf-coupon-code{margin:0 0 10px;padding:10px 12px;background:#f6fff8;border:1px dashed #7dcea0;
+  color:#1c1632;font-size:13.5px;border-radius:var(--radius);font-weight:600}
 
 /* ===== Generic sections ===== */
 .sf-sec{padding:80px 0}
@@ -211,6 +220,7 @@ html[data-app="shopfront"] img{max-width:100%;display:block}
 .sf-call{background:var(--primary) url("/shopfront/assets/call-bg.png") right center / contain no-repeat;color:#fff;padding:28px 0}
 .sf-call .sf-wrap{display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}
 .sf-call h3{margin:0;font-size:24px}
+.sf-call-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 
 /* ===== Team / projects / testi / news ===== */
 .sf-team{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
@@ -289,31 +299,36 @@ html[data-app="shopfront"]:not(.sf-orders-mode) .sf-main-orders-only{display:non
   color:#fff;border:0;cursor:pointer;display:grid;place-items:center;z-index:40;box-shadow:0 8px 20px rgba(230,58,39,.35);
   padding:0!important;font-size:18px}
 
-@media(max-width:1100px){
+@media(max-width:1024px){
   .sf-gallery,.sf-projects{grid-template-columns:repeat(2,1fr)}
   .sf-choose{grid-template-columns:repeat(2,1fr)}
   .sf-footer-grid{grid-template-columns:1fr 1fr}
 }
-@media(max-width:900px){
+@media(max-width:1024px){
   .sf-menu-toggle{display:inline-flex}
   .sf-nav{display:none;position:absolute;left:12px;right:12px;top:78px;flex-direction:column;background:#fff;
     border:1px solid var(--line);border-radius:6px;padding:8px;box-shadow:0 16px 40px rgba(25,20,45,.12);z-index:70}
   .sf-header.is-open .sf-nav{display:flex}
   .sf-header .sf-wrap{position:relative;flex-wrap:wrap;padding-left:20px}
   .sf-logo-block{clip-path:none;min-width:0;padding:12px 16px;border-radius:4px;margin:8px 0}
-  .sf-header-actions{width:100%;justify-content:flex-start;order:3;padding-bottom:10px}
+  .sf-header-actions{width:100%;justify-content:flex-start;order:3;padding-bottom:10px;flex-wrap:wrap}
+  .sf-header-actions #sfHeaderCta{display:none} /* 窄屏避免 CTA 撑破顶栏 */
   .sf-hero-slide{grid-template-columns:1fr;min-height:auto}
   .sf-hero-copy{padding:48px 22px 100px;}.sf-hero-copy::after{display:none}
   .sf-hero-media{min-height:240px}
   .sf-hero-arrows{right:14px;top:auto;bottom:110px;flex-direction:row}
-  .sf-inquiry-wrap{margin-top:-40px}.sf-inquiry{margin:0 auto}
+  .sf-inquiry-wrap{margin-top:-40px}.sf-inquiry{margin:0 auto;max-width:100%}
   .sf-about,.sf-offer{grid-template-columns:1fr}
   .sf-counters,.sf-team,.sf-testi,.sf-news{grid-template-columns:1fr 1fr}
   .sf-footer-grid{grid-template-columns:1fr}
+  .sf-main,.sf-wrap{max-width:100%;overflow-x:hidden}
 }
-@media(max-width:560px){
+@media(max-width:640px){
   .sf-gallery,.sf-projects,.sf-counters,.sf-team,.sf-testi,.sf-news,.sf-choose{grid-template-columns:1fr}
   .sf-top-contacts{display:none}
+  .sf-hero h1,.sf-hero h2{font-size:clamp(26px,8vw,36px)}
+  .sf-pay-marks{gap:6px}
+  .sf-btn{padding:10px 16px}
 }
 
 
@@ -440,13 +455,13 @@ html[data-app="shopfront"]:not(.sf-orders-mode) .sf-main-orders-only{display:non
 }
 .sf-ai-send:disabled { opacity: 0.5; cursor: not-allowed; }
 
-@media (max-width: 480px) {
+@media (max-width: 640px) {
   .sf-ai-panel { left: 12px; right: 12px; bottom: 12px; width: auto; max-width: none; }
 }
 
 /* RTL 适配：面板位置镜像 */
 [dir="rtl"] .sf-ai-panel { left: auto; right: 24px; }
-@media (max-width: 480px) {
+@media (max-width: 640px) {
   [dir="rtl"] .sf-ai-panel { right: 12px; left: 12px; }
 }
 

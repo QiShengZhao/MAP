@@ -81,6 +81,8 @@ class SupportTicket(Base):
     __table_args__ = (
         Index("ix_support_tickets_tenant_status", "tenant_id", "status"),
         Index("ix_support_tickets_order", "order_id"),
+        Index("ix_support_tickets_sla_due", "sla_due_at"),
+        Index("ix_support_tickets_assignee", "assignee_id"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
@@ -92,6 +94,16 @@ class SupportTicket(Base):
     subject: Mapped[str] = mapped_column(String(255))
     status: Mapped[str] = mapped_column(String(20), default="open", index=True)
     priority: Mapped[str] = mapped_column(String(16), default="normal")
+    # 买家时区（IANA，如 Asia/Tokyo）：列表/详情按此时区展示，SLA 仍存 UTC
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC")
+    # 首响截止（UTC）；客服首次回复前若超时则 sla_breached=True
+    sla_due_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    first_reply_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                            nullable=True)
+    sla_breached: Mapped[bool] = mapped_column(Boolean, default=False,
+                                               nullable=False)
+    # 分派给具体客服（users.id）；空=未认领
+    assignee_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     # 保留旧列：0026 已上线的历史数据在迁移里搬进 support_messages，
     # 但列本身留着以便回滚时不丢内容。
     messages: Mapped[list] = mapped_column(JSON, default=list)
@@ -119,6 +131,23 @@ class SupportMessage(Base):
     body: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  index=True)
+
+
+class SupportReplyTemplate(Base):
+    """跨境客服话术模板：按语言 + 场景归类，回复时可一键插入。"""
+    __tablename__ = "support_reply_templates"
+    __table_args__ = (
+        Index("ix_support_reply_templates_locale_cat", "locale", "category"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    locale: Mapped[str] = mapped_column(String(16), default="en")  # en/ja/de/fr/es
+    # shipping | returns | invoice | compliance
+    category: Mapped[str] = mapped_column(String(32), default="shipping")
+    title: Mapped[str] = mapped_column(String(128), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
 
 class OAuthIdentity(Base):
     __tablename__ = "oauth_identities"
@@ -415,6 +444,9 @@ class ShippingZone(Base):
     # 计重运费：首重克数内只收 base_fee，超出部分按每千克费率加收（0 = 不计重）
     per_kg_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
     free_weight_g: Mapped[int] = mapped_column(Integer, default=0)
+    # 市场币种 + 发货仓：同一商品可按 zone 展示本地价
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    warehouse: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 class Product(Base):
@@ -452,6 +484,24 @@ class Product(Base):
     waffo_product_id: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class ProductZonePrice(Base):
+    """商品在某市场 zone 的本地标价（优先于汇率折算）。"""
+    __tablename__ = "product_zone_prices"
+    __table_args__ = (
+        UniqueConstraint("product_id", "zone_id"),
+        Index("ix_product_zone_prices_zone", "zone_id"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
+    zone_id: Mapped[str] = mapped_column(String(36), index=True)
+    price_cents: Mapped[int] = mapped_column(Integer, default=0)
+    currency: Mapped[str] = mapped_column(String(8), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
 
 class ShopCategory(Base):
     """商品分类：单层为主，parent_id 支持二级（够用且不至于让导航失控）。"""
@@ -524,6 +574,75 @@ class ProductVariant(Base):
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
     active: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class PurchaseOrder(Base):
+    """采购单（PO）：供应商补货 → 到仓后校准库存。
+
+    状态：draft → ordered → partial / received；draft|ordered → cancelled。
+    """
+    __tablename__ = "purchase_orders"
+    __table_args__ = (
+        Index("ix_purchase_orders_status", "status"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)  # 平台租户
+    po_no: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    supplier: Mapped[str] = mapped_column(String(255), default="")
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    expected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class PurchaseOrderLine(Base):
+    """采购单行：挂商品或具体 SKU（variant）。"""
+    __tablename__ = "purchase_order_lines"
+    __table_args__ = (
+        Index("ix_purchase_order_lines_po", "po_id"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    po_id: Mapped[str] = mapped_column(String(36), index=True)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
+    variant_id: Mapped[str] = mapped_column(String(36), default="")
+    qty: Mapped[int] = mapped_column(Integer, default=0)
+    received_qty: Mapped[int] = mapped_column(Integer, default=0)
+    unit_cost_cents: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class OpsAutomationRun(Base):
+    """商城运营自动化执行记录（低库存巡检 / 补货预警 / 汇率调价）。
+
+    与 AI Agent 的 Run 分开：不依赖 Session，专门给 overview / 运营审计用。
+    """
+    __tablename__ = "ops_automation_runs"
+    __table_args__ = (
+        Index("ix_ops_automation_runs_kind_created", "kind", "created_at"),
+        Index("ix_ops_automation_runs_status", "status"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    kind: Mapped[str] = mapped_column(String(32))  # low_stock_patrol | fx_reprice
+    status: Mapped[str] = mapped_column(String(16), default="running")
+    actions: Mapped[list] = mapped_column(JSON, default=list)
+    error: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class FxRate(Base):
+    """兑美元汇率：1 外币 = rate_to_usd 美元（用于自动调价建议/折算）。"""
+    __tablename__ = "fx_rates"
+    currency: Mapped[str] = mapped_column(String(8), primary_key=True)
+    rate_to_usd: Mapped[float] = mapped_column(Float, default=1.0)
+    source: Mapped[str] = mapped_column(String(32), default="static")
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
 
@@ -608,6 +727,23 @@ class TrackingEvent(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     event_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class ShopFunnelEvent(Base):
+    """商城转化漏斗埋点（与物流 tracking_events 无关）。
+
+    前端关键节点（商品详情/加购/结算/支付跳转）上报；overview 聚合计数。
+    """
+    __tablename__ = "shop_funnel_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    event: Mapped[str] = mapped_column(String(32), index=True)
+    session_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    product_id: Mapped[str] = mapped_column(String(36), default="")
+    order_id: Mapped[str] = mapped_column(String(36), default="")
+    path: Mapped[str] = mapped_column(String(255), default="")
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
 
 
 class ShopCoupon(Base):

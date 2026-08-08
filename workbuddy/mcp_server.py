@@ -530,25 +530,34 @@ def business_report() -> str:
                                params={"status": ""}).get("reviews", [])
         prods = wb_admin.api("GET", "/v1/platform/products")
         coupons = wb_admin.api("GET", "/v1/platform/coupons").get("coupons", [])
+        try:
+            inv = wb_admin.api("GET", "/v1/platform/inventory")
+        except Exception:
+            inv = {"items": [], "sku_count": 0, "low_stock_count": 0}
     except SystemExit as e:
         return str(e.code) if isinstance(e.code, str) else str(e.code)
 
     status_dist: dict = {}
     gmv_by_day: dict = {}
+    paid_statuses = {"paid", "shipped", "delivered"}
     for o in orders:
+        if o.get("is_test"):
+            continue
         status_dist[o["status"]] = status_dist.get(o["status"], 0) + 1
         day = (o.get("created_at") or "")[:10]
-        if day:
+        # GMV 只计已支付履约态，排除 cancelled / unpaid 测试单污染
+        if day and o.get("status") in paid_statuses:
             c, g = gmv_by_day.get(day, (0, 0))
-            gmv_by_day[day] = (c + 1, g + o["total_cents"])
+            gmv_by_day[day] = (c + 1, g + int(o.get("total_cents") or 0))
     paid_cnt = sum(v for k, v in status_dist.items()
-                   if k in ("paid", "shipped", "delivered"))
+                   if k in paid_statuses)
     refund_cnt = status_dist.get("refunded", 0)
     products_list = prods.get("products", [])
     threshold = prods.get("low_stock_threshold", 5)
     rating_dist: dict = {}
     for r in reviews:
         rating_dist[str(r["rating"])] = rating_dist.get(str(r["rating"]), 0) + 1
+    sku_items = [i for i in (inv.get("items") or []) if i.get("level") == "sku"]
     result = {
         "overview": ov,
         "order_status_distribution": status_dist,
@@ -563,6 +572,14 @@ def business_report() -> str:
         "low_stock_count": sum(1 for p in products_list
                                if p.get("active")
                                and p.get("stock", 0) <= threshold),
+        "sku_total": inv.get("sku_count", len(sku_items)),
+        "sku_low_stock_count": inv.get("low_stock_count", 0),
+        "sku_inventory_sample": [
+            {"sku": i.get("sku"), "stock": i.get("stock"),
+             "price_cents": i.get("price_cents"),
+             "low_stock": i.get("low_stock")}
+            for i in sku_items[:20]
+        ],
         "inactive_products": sum(1 for p in products_list
                                  if not p.get("active")),
         "coupons": [{"code": c["code"], "used": c["used_count"],

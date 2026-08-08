@@ -1,7 +1,7 @@
 """ERP 领域事件 outbox。
 
-Revision ID: 0037
-Revises: 0036
+Revision ID: 0042
+Revises: 0041
 Create Date: 2026-08-08
 """
 from typing import Sequence, Union
@@ -10,8 +10,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy import inspect
 
-revision: str = "0037"
-down_revision: Union[str, None] = "0036"
+revision: str = "0042"
+down_revision: Union[str, None] = "0041"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

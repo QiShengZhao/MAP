@@ -1,4 +1,8 @@
-"""商城共享辅助函数（catalog / order 微服务共用）。"""
+"""商城共享辅助函数（catalog / order 微服务共用）。
+
+垂直分库后本模块归 order 域核算（tests/test_db_boundaries.py）：
+商品 / 平台租户数据一律经 service_client 获取，不再直接 select 外域表。
+"""
 import hashlib
 from datetime import datetime
 
@@ -6,40 +10,17 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.config import settings
-from app.domain.models import (
-    Product, ProductVariant, ShippingZone, ShopCoupon, TaxRule, Tenant,
-    PLATFORM_TENANT_SLUG,
-)
+# Product/ProductVariant 是 catalog 域的表——报价/定价行还在直查（见
+# tests/test_db_boundaries.py 白名单），拆完 order→catalog RPC 后移除
+from app.domain.models import (Product, ProductVariant, ShippingZone,
+                               ShopCoupon, TaxRule)
 from app.infra.db import get_db
-
-
-
-
-
+from app.infra.service_client import catalog_client, platform_client
 
 
 async def platform_tenant_id(db) -> str:
-    t = await db.scalar(select(Tenant).where(Tenant.slug == PLATFORM_TENANT_SLUG))
-    return t.id if t else await ensure_platform_tenant(db)
-
-
-
-
-
-
-async def ensure_platform_tenant(db) -> str:
-    """平台自营租户惰性创建（首次管理端操作或种子缺失时兜底）。"""
-    db.add(Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
-                  plan="enterprise"))
-    try:
-        await db.commit()
-    except Exception:
-        await db.rollback()
-    t = await db.scalar(select(Tenant).where(
-        Tenant.slug == PLATFORM_TENANT_SLUG))
-    if not t:
-        raise HTTPException(503, "platform tenant not ready")
-    return t.id
+    """平台自营租户 id（platform 域数据，经客户端取；不存在则惰性创建）。"""
+    return await platform_client.platform_tenant_id(db)
 
 
 
@@ -370,3 +351,110 @@ async def _validate_coupon(db, code: str, subtotal_cents: int):
 
 def _money_str(cents: int) -> str:
     return f"{cents / 100:.2f}"
+
+
+def _cents_to_usd(cents: int, currency: str, rates: dict[str, float]) -> int:
+    cur = (currency or "USD").upper()
+    if cur == "USD":
+        return cents
+    rate = rates.get(cur)
+    if not rate or rate <= 0:
+        return cents
+    return max(1, int(round(cents * rate)))
+
+
+def _usd_to_cents(usd_cents: int, currency: str, rates: dict[str, float]) -> int:
+    cur = (currency or "USD").upper()
+    if cur == "USD":
+        return usd_cents
+    rate = rates.get(cur)
+    if not rate or rate <= 0:
+        return usd_cents
+    return max(1, int(round(usd_cents / rate)))
+
+
+async def _load_fx_rates(db) -> dict[str, float]:
+    from app.domain.models import FxRate
+    rows = (await db.scalars(select(FxRate))).all()
+    return {r.currency.upper(): float(r.rate_to_usd) for r in rows}
+
+
+async def resolve_market_zone(db, product: Product, *,
+                              country: str | None = None,
+                              zone_id: str | None = None):
+    """按 zone_id 或目的国解析市场分区（定价用；未命中返回 None）。"""
+    if zone_id:
+        z = await db.get(ShippingZone, zone_id)
+        if z and z.tenant_id == product.tenant_id:
+            return z
+        return None
+    cc = (country or "").strip().upper()
+    if not cc:
+        return None
+    zones = (await db.scalars(select(ShippingZone).where(
+        ShippingZone.tenant_id == product.tenant_id))).all()
+    return _match_zone(zones, product, cc)
+
+
+async def resolve_product_pricing(db, product: Product, variants: list | None = None,
+                                  *, country: str | None = None,
+                                  zone_id: str | None = None) -> dict:
+    """返回展示价：zone 本地标价优先，否则按汇率从主档折算。"""
+    from app.domain.models import ProductZonePrice
+
+    variants = variants or []
+    zone = await resolve_market_zone(db, product, country=country,
+                                     zone_id=zone_id)
+    base_prices = [_variant_price(product, v) for v in variants] or [
+        product.price_cents]
+    base_min = min(base_prices) if base_prices else product.price_cents
+    currency = product.currency or "USD"
+    source = "base"
+    display_min = base_min
+    scale = 1.0
+
+    if zone:
+        override = await db.scalar(select(ProductZonePrice).where(
+            ProductZonePrice.product_id == product.id,
+            ProductZonePrice.zone_id == zone.id))
+        if override and override.price_cents > 0:
+            display_min = override.price_cents
+            currency = (override.currency or getattr(zone, "currency", None)
+                        or currency)
+            source = "zone_price"
+            if base_min > 0:
+                scale = display_min / base_min
+        else:
+            target = (getattr(zone, "currency", None) or "USD").upper()
+            if target != (product.currency or "USD").upper():
+                rates = await _load_fx_rates(db)
+                usd = _cents_to_usd(base_min, product.currency or "USD", rates)
+                display_min = _usd_to_cents(usd, target, rates)
+                currency = target
+                source = "fx"
+                if base_min > 0:
+                    scale = display_min / base_min
+            else:
+                currency = target
+                source = "zone"
+
+    priced_variants = []
+    for v in variants:
+        vp = _variant_price(product, v)
+        priced = max(1, int(round(vp * scale))) if scale != 1.0 else vp
+        row = _variant_public(product, v)
+        row["price_cents"] = priced
+        priced_variants.append(row)
+
+    return {
+        "price_cents": display_min,
+        "currency": currency,
+        "pricing_source": source,
+        "zone_id": zone.id if zone else None,
+        "zone_name": zone.name if zone else None,
+        "warehouse": getattr(zone, "warehouse", "") if zone else "",
+        "price_from": bool(variants) and len({
+            max(1, int(round(_variant_price(product, v) * scale)))
+            for v in variants}) > 1 if variants else False,
+        "variants": priced_variants,
+    }

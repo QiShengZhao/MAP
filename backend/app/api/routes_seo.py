@@ -1,0 +1,1020 @@
+"""SEO 基础配置与结构化数据（JSON-LD）。
+
+路由：
+- /sitemap.xml       动态生成：商品页 + 核心页，lastmod 与商品 updated_at 同步
+- /llms.txt          纯文本站点摘要（供 AI 模型直接读取，五段结构，随商品/指南自动更新）
+- /product/{id}      SSR 商品详情页：Organization + BreadcrumbList + Product（含
+                    hasVariant/aggregateRating），title/description/canonical/og
+- /products          SSR 商品列表页：Organization + BreadcrumbList + ItemList
+- /shopfront/ /site/ 注入 Organization + BreadcrumbList（静态 SPA 首页）
+
+结构化数据原则：所有字段与页面可见内容同源（同一数据源渲染），
+无真实数据的字段（gtin/mpn/社交链接等）一律省略，禁止虚假标记。
+llms.txt 同理：仅输出数据库中真实存在的分类/商品/指南/内容页，不编造。
+"""
+import html as html_mod
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, Response
+from sqlalchemy import func, select
+
+from app.config import settings
+from app.domain.models import Product, ProductReview, ShopCategory
+from app.infra.db import get_db
+from app.infra.simple_cache import cached
+from services.shop_common import _load_variants, platform_tenant_id
+
+router = APIRouter(tags=["seo"])
+
+# 站点可索引的核心静态页（shopfront SPA 的 hash 内页无法独立收录）
+CORE_PAGES = [
+    ("/shopfront/", "MAP Shop · Cross-Border Store"),
+    ("/products", "All Products"),
+    ("/site/", "MAP · Multi-Agent Platform"),
+    ("/pricing/", "Pricing"),
+    ("/privacy/", "Privacy Policy"),
+    ("/terms/", "Terms of Service"),
+]
+
+_TITLE_MAX, _DESC_MAX = 60, 160
+STORE_NAME = "MAP Shop"
+STORE_EMAIL = "support@cabvqfg.kdns.fr"   # 与 shopfront 页面展示的客服邮箱一致
+_STATIC = Path(__file__).resolve().parent.parent / "static"
+_JSONLD_HOOK = "<!--SEO_JSON_LD-->"       # 静态首页注入占位符
+_CACHE_TTL = 60.0                          # 商品/列表/分类只读数据缓存（秒）
+
+# AI 爬虫 UA 识别复用 app.infra.ai_crawler（单一事实源，含中间件/埋点）
+from app.infra.ai_crawler import detect_ai_crawler
+
+
+def _is_bot(request: Request) -> bool:
+    return detect_ai_crawler(request.headers.get("user-agent")) is not None
+
+
+def _clip(text: str, limit: int) -> str:
+    """按字符截断并加省略号，避免破坏多字节字符。"""
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _local_name(p: Product) -> str:
+    """商品显示名：多语言 names 优先，回退 name。"""
+    names = p.names or {}
+    return names.get("en") or names.get("zh") or p.name or "Product"
+
+
+def _local_desc(p: Product) -> str:
+    descriptions = p.descriptions or {}
+    return descriptions.get("en") or descriptions.get("zh") or p.description or ""
+
+
+def _base_url() -> str:
+    return settings.PUBLIC_BASE_URL.rstrip("/")
+
+
+def _variant_label(v) -> str:
+    """变体规格标签：options 值拼接（与前台展示一致），如 'Black · M'。"""
+    opts = v.options or {}
+    return " · ".join(str(x) for x in opts.values() if str(x)) or v.sku
+
+
+def _ld_scripts(schemas: list[dict]) -> str:
+    """多个 JSON-LD 对象渲染为独立 <script> 块（每个均带 @context）。"""
+    return "\n".join(
+        f'<script type="application/ld+json">{json.dumps(s, ensure_ascii=False)}</script>'
+        for s in schemas if s
+    )
+
+
+# --------------------------------------------------------------------------
+# 结构化数据构造（数据与页面同源）
+# --------------------------------------------------------------------------
+def _org_schema(base: str, name: str = STORE_NAME) -> dict:
+    """Organization：name/url/logo/sameAs(可选)/contactPoint。"""
+    org = {
+        "@context": "https://schema.org",
+        "@type": "Organization",
+        "name": name,
+        "url": f"{base}/shopfront/",
+        "logo": f"{base}/shopfront/assets/logo-theme.png",
+        "contactPoint": {
+            "@type": "ContactPoint",
+            "contactType": "customer service",
+            "email": STORE_EMAIL,
+            "availableLanguage": "en",
+        },
+    }
+    if settings.SEO_SOCIAL_LINKS:      # 仅配置了真实社交链接才输出
+        org["sameAs"] = settings.SEO_SOCIAL_LINKS
+    return org
+
+
+def _breadcrumb(items: list[tuple[str, str]]) -> dict:
+    """BreadcrumbList：[(名称, url), ...] 层级路径。"""
+    return {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {"@type": "ListItem", "position": i + 1, "name": n, "item": u}
+            for i, (n, u) in enumerate(items)
+        ],
+    }
+
+
+def _product_schema(p: Product, base: str, page_url: str, name: str, desc: str,
+                    price: float, in_stock: bool, image: str,
+                    rating: dict | None, variants: list) -> dict:
+    """Product：name/description/brand/sku/offers/image + 真实可选字段。"""
+    schema: dict = {
+        "@context": "https://schema.org",
+        "@type": "Product",
+        "name": name,
+        "description": desc,
+        "sku": str(p.id),               # 商品唯一标识（页面 URL/API 同用，真实）
+        "brand": {"@type": "Brand", "name": STORE_NAME},
+        "image": [image] if image else [],
+        "url": page_url,
+        "offers": {
+            "@type": "Offer",
+            "priceCurrency": p.currency or "USD",
+            "price": f"{price:.2f}",
+            "availability": ("https://schema.org/InStock" if in_stock
+                             else "https://schema.org/OutOfStock"),
+            "url": page_url,
+        },
+    }
+    if rating and rating.get("count"):
+        schema["aggregateRating"] = {
+            "@type": "AggregateRating",
+            "ratingValue": f"{rating['average']:.1f}",
+            "reviewCount": str(rating["count"]),
+        }
+    if variants:                        # 变体商品：hasVariant 关联各规格
+        schema["hasVariant"] = []
+        for v in variants:
+            v_price = (v.price_cents or p.price_cents) / 100
+            v_in_stock = (v.stock or 0) > 0
+            schema["hasVariant"].append({
+                "@type": "Product",
+                "name": f"{name} — {_variant_label(v)}",
+                "sku": v.sku,
+                "image": v.image_url or image,
+                "offers": {
+                    "@type": "Offer",
+                    "priceCurrency": p.currency or "USD",
+                    "price": f"{v_price:.2f}",
+                    "availability": ("https://schema.org/InStock" if v_in_stock
+                                     else "https://schema.org/OutOfStock"),
+                    "url": page_url,    # 变体无独立页面，指向商品页
+                },
+            })
+    return schema
+
+
+# --------------------------------------------------------------------------
+# 内容结构：TL;DR / Key Specs / FAQ / 内链（全部数据驱动，不编造）
+# --------------------------------------------------------------------------
+def _tldr(p: Product, name: str, cat_name: str, desc: str) -> str:
+    """结论先行 TL;DR：真实字段拼装 + 描述前 150 字。"""
+    weight = f"weighting {p.weight_g}g" if p.weight_g else "lightweight"
+    stock = (f"{p.stock} units in stock" if (p.stock or 0) > 0
+             else "currently out of stock")
+    head = (f"{name} is a {cat_name or 'cross-border'} product priced at "
+            f"${(p.price_cents or 0) / 100:.2f}, {weight}, with {stock}.")
+    body = _clip(desc, 150)
+    return f"{head} {body}".strip()
+
+
+def _key_specs(p: Product, cat_name: str, variants: list,
+               rating: dict | None) -> list[tuple[str, str]]:
+    """Key Specs：仅输出有真实数据的规��。"""
+    rows: list[tuple[str, str]] = [
+        ("Price", f"${(p.price_cents or 0) / 100:.2f} {p.currency or 'USD'}"),
+        ("Category", cat_name or "—"),
+        ("Weight", f"{p.weight_g}g" if p.weight_g else "—"),
+        ("Availability", f"{p.stock or 0} in stock"),
+        ("SKU", str(p.id)),
+    ]
+    if variants:
+        rows.append(("Variants", f"{len(variants)} options"))
+    if rating and rating.get("count"):
+        rows.append(("Rating", f"★ {rating['average']:.1f} "
+                                f"({rating['count']} reviews)"))
+    if p.battery:
+        rows.append(("Battery", "Contains battery (shipping restrictions apply)"))
+    if p.certifications:
+        rows.append(("Certifications", ", ".join(str(c) for c in p.certifications)))
+    return rows
+
+
+# 店铺级真实政策 FAQ（商品页与指南页共用）
+_FAQ = [
+    ("How long does shipping take?",
+     "We ship worldwide and provide live tracking from dispatch to doorstep. "
+     "Delivery time depends on the shipping zone at checkout."),
+    ("Which payment methods do you accept?",
+     "We accept secure online payments with major credit and debit cards "
+     "through our payment provider at checkout."),
+    ("Can I return or exchange a product?",
+     "Yes. You can request a return through the order page; our RMA process "
+     "handles refunds and exchanges once the item is received back."),
+    ("Are import duties and taxes included?",
+     "Where available, prepaid taxes are included in the quote at checkout. "
+     "Otherwise customs duties are calculated by your local authority."),
+    ("How do I track my order?",
+     "Use the order lookup on the store (order number + email) or the live "
+     "tracking link sent to your email after dispatch."),
+    ("Do you ship internationally?",
+     "Yes, we ship to most countries worldwide. Shipping is quoted by zone "
+     "at checkout before payment."),
+    ("How do I contact support?",
+     "Email us at support@cabvqfg.kdns.fr and our team will reply within "
+     "one business day."),
+]
+
+
+def _faq_html() -> str:
+    """FAQ 语义化 HTML：<details>/<summary> + schema.org Question/Answer。"""
+    blocks = []
+    for q, a in _FAQ:
+        blocks.append(
+            '<details class="faq-item" itemscope="" '
+            'itemprop="mainEntity" itemtype="https://schema.org/Question">'
+            f'<summary itemprop="name">{html_mod.escape(q)}</summary>'
+            '<div itemprop="acceptedAnswer" itemscope="" '
+            'itemtype="https://schema.org/Answer">'
+            f'<div itemprop="text">{html_mod.escape(a)}</div>'
+            "</div></details>"
+        )
+    return "".join(blocks)
+
+
+def _faq_ld() -> dict:
+    """FAQPage JSON-LD（与 _faq_html 同源）。"""
+    return {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+            {"@type": "Question", "name": q,
+             "acceptedAnswer": {"@type": "Answer", "text": a}}
+            for q, a in _FAQ
+        ],
+    }
+
+
+# --------------------------------------------------------------------------
+# /sitemap.xml
+# --------------------------------------------------------------------------
+@router.get("/sitemap.xml", include_in_schema=False)
+async def sitemap_xml(db=Depends(get_db)):
+    ptid = await platform_tenant_id(db)
+
+    async def _load():
+        products = (await db.scalars(select(Product).where(
+            Product.tenant_id == ptid, Product.active.is_(True)))).all()
+        cats = (await db.scalars(select(ShopCategory).where(
+            ShopCategory.tenant_id == ptid,
+            ShopCategory.active.is_(True)))).all()
+        return products, cats
+
+    products, cats = await cached(f"seo:sitemap:{ptid}", _CACHE_TTL, _load)
+    base = _base_url()
+
+    def _iso(dt) -> str:
+        if isinstance(dt, datetime):
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.strftime("%Y-%m-%d")
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    urls = []
+    for p in products:
+        urls.append(
+            f"  <url>\n"
+            f"    <loc>{base}/product/{quote(str(p.id))}</loc>\n"
+            f"    <lastmod>{_iso(p.updated_at)}</lastmod>\n"
+            f"    <changefreq>weekly</changefreq>\n"
+            f"    <priority>0.8</priority>\n"
+            f"  </url>"
+        )
+    # 分类页 + 购买指南页（SSR 可索引）
+    for c in cats:
+        urls.append(
+            f"  <url>\n"
+            f"    <loc>{base}/category/{quote(c.slug)}</loc>\n"
+            f"    <lastmod>{_iso(c.updated_at)}</lastmod>\n"
+            f"    <changefreq>weekly</changefreq>\n"
+            f"    <priority>0.7</priority>\n"
+            f"  </url>"
+        )
+        urls.append(
+            f"  <url>\n"
+            f"    <loc>{base}/guides/{quote(c.slug)}</loc>\n"
+            f"    <lastmod>{_iso(c.updated_at)}</lastmod>\n"
+            f"    <changefreq>weekly</changefreq>\n"
+            f"    <priority>0.7</priority>\n"
+            f"  </url>"
+        )
+    for path, _name in CORE_PAGES:
+        urls.append(
+            f"  <url>\n"
+            f"    <loc>{base}{path}</loc>\n"
+            f"    <lastmod>{datetime.now(timezone.utc).strftime('%Y-%m-%d')}</lastmod>\n"
+            f"    <changefreq>weekly</changefreq>\n"
+            f"    <priority>0.6</priority>\n"
+            f"  </url>"
+        )
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        + "\n".join(urls) + "\n</urlset>\n"
+    )
+    return Response(content=body, media_type="application/xml")
+
+
+# --------------------------------------------------------------------------
+# /llms.txt  纯文本站点摘要（供 AI 模型直接读取；遵循 llms.txt 思路但用纯文本，
+#            不使用 HTML/Markdown。内容从 DB 实时生成，上架新品/发指南即自动更新）
+# --------------------------------------------------------------------------
+@router.get("/llms.txt", include_in_schema=False)
+async def llms_txt(db=Depends(get_db)):
+    ptid = await platform_tenant_id(db)
+
+    async def _load():
+        cats = (await db.scalars(select(ShopCategory).where(
+            ShopCategory.tenant_id == ptid, ShopCategory.active.is_(True)
+        ).order_by(ShopCategory.sort_order))).all()
+        products = (await db.scalars(select(Product).where(
+            Product.tenant_id == ptid, Product.active.is_(True)))).all()
+        rrows = (await db.execute(select(
+            ProductReview.product_id, func.avg(ProductReview.rating),
+            func.count()).where(
+            ProductReview.tenant_id == ptid,
+            ProductReview.status == "published")
+            .group_by(ProductReview.product_id))).all()
+        rated = {pid: (round(float(avg), 1), int(cnt))
+                 for pid, avg, cnt in rrows}
+        return cats, products, rated
+
+    cats, products, rated = await cached(f"seo:llms:{ptid}", _CACHE_TTL, _load)
+    base = _base_url()
+
+    out = []
+    # 第一部分：站名 + 一句话简介
+    out.append(f"{STORE_NAME} — Cross-border storefront for first-party audio, "
+               f"computing accessories and home-office gear with worldwide shipping.")
+    out.append("")
+    # 第二部分：品牌介绍（纯文本，100-150 字）
+    out.append(
+        f"{STORE_NAME} is a cross-border storefront on the MAP platform, "
+        f"curating first-party audio, computing and home-office gear with "
+        f"worldwide shipping.")
+    out.append("")
+    # 第三部分：核心产品分类（名称 + 链接 + 一句话说明）
+    out.append("Product Categories")
+    for c in cats:
+        cdesc = (c.description or "").strip() or f"{c.name} products curated by MAP Shop."
+        out.append(f"- {c.name}: {base}/category/{quote(c.slug)} — {_clip(cdesc, 120)}")
+    out.append("")
+    # 第四部分：最有价值的商品（按评分/评价数/库存取前 10，链接直达详情页）
+    out.append("Featured Products")
+    ranked = sorted(
+        products,
+        key=lambda p: (rated.get(p.id, (0, 0))[0],
+                       rated.get(p.id, (0, 0))[1], p.stock),
+        reverse=True)
+    for p in ranked[:10]:
+        avg, cnt = rated.get(p.id, (0, 0))
+        tag = f" (Rated {avg} from {cnt} verified reviews)" if cnt else ""
+        out.append(
+            f"- {_local_name(p)}: {base}/product/{quote(str(p.id))} — "
+            f"{_clip(_local_desc(p) or _local_name(p), 110)}{tag}")
+    out.append("")
+    # 第五部分：核心内容页面（仅列出真实存在的页面，不编造 About/Help 等不存在的路由）
+    out.append("Content & Guides")
+    for c in cats:
+        out.append(f"- 2026 Best {c.name} Buying Guide: {base}/guides/{quote(c.slug)}")
+    out.append(f"- Store Home: {base}/shopfront/")
+    out.append(f"- All Products: {base}/products")
+    for path, name in CORE_PAGES:
+        if path in ("/shopfront/", "/products", "/site/"):
+            continue
+        out.append(f"- {name}: {base}{path}")
+    out.append(f"- Store Policy FAQ: see the FAQ section on any product detail page "
+               f"(shipping, payment, returns, duties, tracking, international, support)")
+    out.append(f"- Sitemap: {base}/sitemap.xml")
+    out.append(f"- robots.txt: {base}/robots.txt")
+    out.append("")
+    out.append("This file is regenerated automatically from the live catalog "
+               "whenever products or buying guides change.")
+
+    body = "\n".join(out) + "\n"
+    return Response(content=body, media_type="text/plain; charset=utf-8")
+
+
+# --------------------------------------------------------------------------
+# /product/{id}  商品详情 SSR 页（SEO）
+# --------------------------------------------------------------------------
+@router.get("/product/{product_id}", response_class=HTMLResponse,
+            include_in_schema=False)
+async def product_seo_page(product_id: str, db=Depends(get_db)):
+    ptid = await platform_tenant_id(db)
+
+    async def _load():
+        return (await db.scalars(select(Product).where(
+            Product.tenant_id == ptid, Product.id == product_id,
+            Product.active.is_(True)))).first()
+
+    p = await cached(f"seo:product:{ptid}:{product_id}", _CACHE_TTL, _load)
+    if not p:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    base = _base_url()
+    page_url = f"{base}/product/{quote(str(p.id))}"
+    name = _local_name(p)
+    desc = _local_desc(p) or f"{name} — first-party cross-border product with worldwide shipping."
+    title = _clip(name, _TITLE_MAX - len(" | MAP Shop") - 1) + " | MAP Shop"
+    if len(title) > _TITLE_MAX:
+        title = _clip(name, _TITLE_MAX)
+    description = _clip(desc, _DESC_MAX)
+    price = p.price_cents / 100
+    in_stock = (p.stock or 0) > 0
+    image = p.image_url or ""
+
+    # 真实评价聚合（仅 published 评价）+ 变体（均缓存 60s）
+    async def _rating():
+        row = (await db.execute(
+            select(func.avg(ProductReview.rating), func.count()).where(
+                ProductReview.product_id == p.id,
+                ProductReview.status == "published"))).first()
+        return ({"average": round(float(row[0] or 0), 2), "count": int(row[1] or 0)}
+                if row and row[1] else None)
+
+    async def _variants():
+        return (await _load_variants(db, [p.id])).get(p.id, [])
+
+    rating = await cached(f"seo:rating:{p.id}", _CACHE_TTL, _rating)
+    variants = await cached(f"seo:variants:{p.id}", _CACHE_TTL, _variants)
+
+    # 分类名 + 同分类相关商品（内链用，均缓存）
+    async def _cat_related():
+        cat = (await db.scalars(select(ShopCategory).where(
+            ShopCategory.tenant_id == ptid, ShopCategory.id == p.category_id,
+            ShopCategory.active.is_(True)))).first()
+        related = []
+        if p.category_id:
+            related = (await db.scalars(select(Product).where(
+                Product.tenant_id == ptid, Product.active.is_(True),
+                Product.category_id == p.category_id,
+                Product.id != p.id)
+                .order_by(Product.created_at.desc()).limit(3))).all()
+        return cat, related
+
+    cat, related = await cached(f"seo:related:{p.id}", _CACHE_TTL, _cat_related)
+    cat_name = cat.name if cat else ""
+
+    ld = _ld_scripts([
+        _org_schema(base),
+        _breadcrumb([
+            ("Home", f"{base}/shopfront/"),
+            ("All Products", f"{base}/products"),
+            (name, page_url),
+        ]),
+        _product_schema(p, base, page_url, name, desc, price, in_stock,
+                        image, rating, variants),
+        _faq_ld(),
+    ])
+
+    e = html_mod.escape
+    # LCP 优化：主图为首屏关键元素 → eager + fetchpriority=high，不懒加载
+    img = (f'<img src="{e(image)}" alt="{e(name)}" fetchpriority="high" '
+           f'style="max-width:420px;width:100%;border-radius:12px;margin:16px 0">'
+           if image else "")
+    stock_badge = ("<span style=\"color:#16a34a\">In stock</span>" if in_stock
+                   else "<span style=\"color:#dc2626\">Out of stock</span>")
+    variant_html = ""
+    if variants:
+        chips = "".join(
+            f'<span class="chip">{e(_variant_label(v))} · '
+            f'{((v.price_cents or p.price_cents) / 100):.2f} {e(p.currency or "USD")}</span>'
+            for v in variants)
+        variant_html = (f'<h2>Variants</h2><div>{chips}</div>')
+
+    # TL;DR（结论先行，真实数据）+ Key Specs 表格
+    tldr = _tldr(p, name, cat_name, desc)
+    specs = "".join(
+        f"<tr><th>{e(k)}</th><td>{e(v)}</td></tr>" for k, v in _key_specs(
+            p, cat_name, variants, rating))
+
+    # 内部链接（描述性锚文本，深度 Home→分类→商品 = 3 次点击内）
+    links = []
+    if cat:
+        links.append(f'<a href="/category/{quote(cat.slug)}" '
+                     f'class="ilink">More {e(cat.name)} products</a>')
+    if cat:
+        links.append(f'<a href="/guides/{quote(cat.slug)}" class="ilink">'
+                     f'2026 Best {e(cat.name)} Buying Guide</a>')
+    for r in related:
+        links.append(f'<a href="/product/{quote(str(r.id))}" class="ilink">'
+                     f'Compare with {e(_local_name(r))}</a>')
+    links_html = "".join(links)
+    related_ld = [
+        {"@type": "ListItem", "position": i + 1,
+         "name": _local_name(r),
+         "url": f"{base}/product/{quote(str(r.id))}"}
+        for i, r in enumerate(related)]
+    # 相关商品 JSON-LD（ItemList，内链同源）
+    if related_ld:
+        ld += "\n" + _ld_scripts([{
+            "@context": "https://schema.org", "@type": "ItemList",
+            "itemListElement": related_ld}])
+
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{e(title)}</title>
+<meta name="description" content="{e(description)}">
+<link rel="canonical" href="{e(page_url)}">
+<meta name="robots" content="index,follow">
+<meta property="og:type" content="product">
+<meta property="og:title" content="{e(title)}">
+<meta property="og:description" content="{e(description)}">
+<meta property="og:url" content="{e(page_url)}">
+<meta property="og:image" content="{e(image)}">
+<meta name="twitter:card" content="summary_large_image">
+{ld}
+<style>
+body{{font-family:system-ui,-apple-system,sans-serif;margin:0;background:#fafafa;color:#1a1a1a;line-height:1.6}}
+header{{background:#19142D;color:#fff;padding:14px 24px}}
+header a{{color:#fff;text-decoration:none;font-weight:600}}
+nav.crumb{{max-width:720px;margin:18px auto 0;padding:0 20px;font-size:.85em;color:#888}}
+nav.crumb a{{color:#E63A27;text-decoration:none}}
+main{{max-width:720px;margin:24px auto;padding:0 20px}}
+h1{{font-size:1.7em;margin:0 0 8px}}
+h2{{font-size:1.15em;margin:22px 0 8px}}
+.price{{font-size:1.3em;font-weight:700;color:#E63A27}}
+.badge{{display:inline-block;margin-left:10px;font-size:.85em}}
+.chip{{display:inline-block;background:#fff;border:1px solid #ddd;border-radius:8px;padding:4px 10px;margin:0 6px 6px 0;font-size:.9em}}
+.tldr{{background:#fff7ed;border:1px solid #fed7aa;border-left:4px solid #E63A27;border-radius:8px;padding:12px 14px;margin:14px 0;font-size:.95em}}
+table.specs{{width:100%;border-collapse:collapse;background:#fff;border:1px solid #eee;border-radius:10px;font-size:.92em}}
+table.specs th{{text-align:left;padding:8px 12px;background:#f6f6f6;width:34%;font-weight:600}}
+table.specs td{{padding:8px 12px;border-top:1px solid #f0f0f0}}
+.ilink{{display:inline-block;background:#fff;border:1px solid #ddd;border-radius:8px;padding:6px 12px;margin:0 8px 8px 0;color:#E63A27;text-decoration:none;font-size:.9em}}
+details.faq-item{{background:#fff;border:1px solid #eee;border-radius:8px;padding:10px 14px;margin-bottom:8px}}
+details.faq-item summary{{cursor:pointer;font-weight:600}}
+details.faq-item[open] summary{{margin-bottom:6px;color:#E63A27}}
+footer{{max-width:720px;margin:40px auto 24px;padding:0 20px;color:#888;font-size:.9em}}
+</style>
+</head>
+<body>
+<header><a href="/shopfront/">← MAP Shop</a></header>
+<nav class="crumb"><a href="/shopfront/">Home</a> › <a href="/products">All Products</a> › {e(name)}</nav>
+<main>
+  <article>
+    <h1>{e(name)}</h1>
+    <p><span class="price">{price:.2f} {e(p.currency or 'USD')}</span> <span class="badge">{stock_badge}</span></p>
+    {img}
+    <div class="tldr"><strong>TL;DR:</strong> {e(tldr)}</div>
+    <h2>Key Specs</h2>
+    <table class="specs">{specs}</table>
+    <h2>About this product</h2>
+    <p>{e(description)}</p>
+    {variant_html}
+    <h2>Related</h2>
+    <div>{links_html}</div>
+    <h2>FAQ</h2>
+    {_faq_html()}
+  </article>
+</main>
+<footer>MAP Shop · Cross-border store</footer>
+</body>
+</html>"""
+    return HTMLResponse(html)
+
+
+# --------------------------------------------------------------------------
+# 列表卡片渲染（/products /category/{slug} /shopfront SSR 首页共用）
+# --------------------------------------------------------------------------
+def _card_html(p: Product, eager: bool = False) -> str:
+    """商品卡片 HTML：图片 lazy（首屏网格可 eager），数据与 JSON-LD 同源。"""
+    name = _local_name(p)
+    price = (p.price_cents or 0) / 100
+    desc = _clip(_local_desc(p), 120)
+    img = ""
+    if p.image_url:
+        lazy = "" if eager else 'loading="lazy" decoding="async"'
+        img = (f'<img src="{html_mod.escape(p.image_url)}" '
+               f'alt="{html_mod.escape(name)}" {lazy} '
+               f'style="width:120px;height:120px;object-fit:cover;'
+               f'border-radius:8px;flex:none">')
+    return (
+        f'<a href="/product/{quote(str(p.id))}" class="card">'
+        f'{img}<div><strong>{html_mod.escape(name)}</strong>'
+        f'<p class="dim">{html_mod.escape(desc)}</p>'
+        f'<span class="price">{price:.2f} {html_mod.escape(p.currency or "USD")}</span>'
+        f'</div></a>'
+    )
+
+
+_LIST_CSS = """body{font-family:system-ui,-apple-system,sans-serif;margin:0;background:#fafafa;color:#1a1a1a;line-height:1.6}
+header{background:#19142D;color:#fff;padding:14px 24px}
+header a{color:#fff;text-decoration:none;font-weight:600}
+nav.crumb{max-width:860px;margin:18px auto 0;padding:0 20px;font-size:.85em;color:#888}
+nav.crumb a{color:#E63A27;text-decoration:none}
+main{max-width:860px;margin:24px auto;padding:0 20px}
+h1{font-size:1.7em}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px;margin-top:18px}
+.card{display:flex;gap:12px;background:#fff;border:1px solid #eee;border-radius:10px;padding:12px;text-decoration:none;color:inherit;align-items:flex-start}
+.card .dim{color:#777;font-size:.85em;margin:4px 0}
+.price{color:#E63A27;font-weight:700}
+.hero{background:#19142D;color:#fff;padding:56px 24px;text-align:center}
+.hero h1{font-size:clamp(28px,4vw,44px);margin:0 0 12px}
+.hero p{color:rgba(255,255,255,.8);max-width:560px;margin:0 auto 22px}
+.hero a{color:#fff;background:#E63A27;border-radius:8px;padding:10px 22px;text-decoration:none;font-weight:600}
+.empty{color:#888;padding:40px 0}
+footer{max-width:860px;margin:40px auto 24px;padding:0 20px;color:#888;font-size:.9em}"""
+
+
+# --------------------------------------------------------------------------
+# /products  商品列表 SSR 页（SEO，ItemList）
+# --------------------------------------------------------------------------
+@router.get("/products", response_class=HTMLResponse, include_in_schema=False)
+async def products_seo_page(db=Depends(get_db)):
+    ptid = await platform_tenant_id(db)
+
+    async def _load():
+        return (await db.scalars(select(Product).where(
+            Product.tenant_id == ptid, Product.active.is_(True))
+            .order_by(Product.created_at.desc()).limit(100))).all()
+
+    rows = await cached(f"seo:products:{ptid}", _CACHE_TTL, _load)
+    base = _base_url()
+
+    list_items = []
+    for i, p in enumerate(rows):
+        name = _local_name(p)
+        url = f"{base}/product/{quote(str(p.id))}"
+        price = (p.price_cents or 0) / 100
+        list_items.append({
+            "@type": "ListItem",
+            "position": i + 1,
+            "name": name,
+            "url": url,
+            "item": {
+                "@type": "Product",
+                "name": name,
+                "url": url,
+                "offers": {
+                    "@type": "Offer",
+                    "price": f"{price:.2f}",
+                    "priceCurrency": p.currency or "USD",
+                },
+            },
+        })
+    cards = "".join(_card_html(p) for p in rows)
+
+    ld = _ld_scripts([
+        _org_schema(base),
+        _breadcrumb([("Home", f"{base}/shopfront/"),
+                     ("All Products", f"{base}/products")]),
+        {"@context": "https://schema.org", "@type": "ItemList",
+         "itemListElement": list_items},
+    ])
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>All Products | MAP Shop</title>
+<meta name="description" content="Browse all products at MAP Shop: first-party cross-border goods with worldwide shipping.">
+<link rel="canonical" href="{base}/products">
+<meta name="robots" content="index,follow">
+{ld}
+<style>{_LIST_CSS}</style>
+</head>
+<body>
+<header><a href="/shopfront/">← MAP Shop</a></header>
+<nav class="crumb"><a href="/shopfront/">Home</a> › All Products</nav>
+<main>
+  <h1>All Products</h1>
+  <div class="grid">{cards}</div>
+</main>
+<footer>MAP Shop · Cross-border store</footer>
+</body>
+</html>"""
+    return HTMLResponse(html)
+
+
+# --------------------------------------------------------------------------
+# /category/{slug}  分类商品 SSR 页（SEO，ItemList + Breadcrumb）
+# --------------------------------------------------------------------------
+@router.get("/category/{slug}", response_class=HTMLResponse,
+            include_in_schema=False)
+async def category_seo_page(slug: str, db=Depends(get_db)):
+    from services.shop_catalog.api import _category_subtree_ids
+
+    ptid = await platform_tenant_id(db)
+
+    async def _load():
+        cat = (await db.scalars(select(ShopCategory).where(
+            ShopCategory.tenant_id == ptid, ShopCategory.slug == slug,
+            ShopCategory.active.is_(True)))).first()
+        if not cat:
+            return None
+        ids = await _category_subtree_ids(db, ptid, slug)
+        rows = (await db.scalars(select(Product).where(
+            Product.tenant_id == ptid, Product.active.is_(True),
+            Product.category_id.in_(ids))
+            .order_by(Product.created_at.desc()).limit(100))).all()
+        return {"cat": cat, "rows": rows}
+
+    data = await cached(f"seo:category:{ptid}:{slug}", _CACHE_TTL, _load)
+    if not data:
+        raise HTTPException(status_code=404, detail="Category not found")
+    cat, rows = data["cat"], data["rows"]
+    base = _base_url()
+    cat_name = cat.name or slug
+    cat_url = f"{base}/category/{quote(slug)}"
+
+    list_items = []
+    for i, p in enumerate(rows):
+        name = _local_name(p)
+        url = f"{base}/product/{quote(str(p.id))}"
+        price = (p.price_cents or 0) / 100
+        list_items.append({
+            "@type": "ListItem", "position": i + 1, "name": name, "url": url,
+            "item": {"@type": "Product", "name": name, "url": url,
+                     "offers": {"@type": "Offer", "price": f"{price:.2f}",
+                                "priceCurrency": p.currency or "USD"}},
+        })
+    cards = "".join(_card_html(p) for p in rows)
+
+    ld = _ld_scripts([
+        _org_schema(base),
+        _breadcrumb([("Home", f"{base}/shopfront/"),
+                     (cat_name, cat_url)]),
+        {"@context": "https://schema.org", "@type": "ItemList",
+         "itemListElement": list_items},
+    ])
+    title = _clip(cat_name, _TITLE_MAX - len(" | MAP Shop") - 1) + " | MAP Shop"
+    desc = _clip(f"{cat_name} products at MAP Shop: first-party cross-border "
+                 f"goods with worldwide shipping.", _DESC_MAX)
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{html_mod.escape(title)}</title>
+<meta name="description" content="{html_mod.escape(desc)}">
+<link rel="canonical" href="{html_mod.escape(cat_url)}">
+<meta name="robots" content="index,follow">
+{ld}
+<style>{_LIST_CSS}</style>
+</head>
+<body>
+<header><a href="/shopfront/">← MAP Shop</a></header>
+<nav class="crumb"><a href="/shopfront/">Home</a> › {html_mod.escape(cat_name)}</nav>
+<main>
+  <h1>{html_mod.escape(cat_name)}</h1>
+  <div class="grid">{cards}</div>
+</main>
+<footer>MAP Shop · Cross-border store</footer>
+</body>
+</html>"""
+    return HTMLResponse(html)
+
+
+# --------------------------------------------------------------------------
+# /guides/{category_slug}  购买指南（数据驱动：对比表 + 评分 + 推荐理由）
+# --------------------------------------------------------------------------
+@router.get("/guides/{category_slug}", response_class=HTMLResponse,
+            include_in_schema=False)
+async def buying_guide_page(category_slug: str, db=Depends(get_db)):
+    from services.shop_catalog.api import _category_subtree_ids
+
+    ptid = await platform_tenant_id(db)
+
+    async def _load():
+        cat = (await db.scalars(select(ShopCategory).where(
+            ShopCategory.tenant_id == ptid, ShopCategory.slug == category_slug,
+            ShopCategory.active.is_(True)))).first()
+        if not cat:
+            return None
+        ids = await _category_subtree_ids(db, ptid, category_slug)
+        rows = (await db.scalars(select(Product).where(
+            Product.tenant_id == ptid, Product.active.is_(True),
+            Product.category_id.in_(ids))
+            .order_by(Product.created_at.desc()).limit(50))).all()
+        return cat, rows
+
+    data = await cached(f"seo:guide:{ptid}:{category_slug}", _CACHE_TTL, _load)
+    if not data:
+        raise HTTPException(status_code=404, detail="Guide not found")
+    cat, rows = data
+    base = _base_url()
+    cat_name = cat.name or category_slug
+    guide_url = f"{base}/guides/{quote(category_slug)}"
+
+    # 数据驱动：每商品评分/评分人数（真实 published 评价）
+    rated = {}
+    if rows:
+        agg = (await db.execute(
+            select(ProductReview.product_id, func.avg(ProductReview.rating),
+                   func.count()).where(
+                ProductReview.product_id.in_([p.id for p in rows]),
+                ProductReview.status == "published")
+            .group_by(ProductReview.product_id))).all()
+        rated = {pid: (round(float(a or 0), 1), int(c))
+                 for pid, a, c in agg}
+
+    # Top 3 推荐：有评分的按评分降序，未评分的按价格升序兜底
+    scored = [p for p in rows if rated.get(p.id)]
+    unscored = [p for p in rows if not rated.get(p.id)]
+    scored.sort(key=lambda p: (rated[p.id][0], rated[p.id][1]), reverse=True)
+    unscored.sort(key=lambda p: (p.price_cents or 0))
+    ranked = scored + unscored
+
+    def _row(p: Product) -> str:
+        name = _local_name(p)
+        avg, cnt = rated.get(p.id, (0, 0))
+        score = f"★ {avg} ({cnt})" if cnt else "—"
+        return (f"<tr><td><a href=\"/product/{quote(str(p.id))}\" "
+                f"class=\"plink\">{html_mod.escape(name)}</a></td>"
+                f"<td>${(p.price_cents or 0) / 100:.2f}</td>"
+                f"<td>{score}</td>"
+                f"<td>{html_mod.escape(f'{p.weight_g}g') if p.weight_g else '—'}</td>"
+                f"<td>{p.stock or 0}</td></tr>")
+
+    # 推荐理由 = 描述摘要（数据驱动，不编造）
+    def _pick(p: Product) -> str:
+        name = _local_name(p)
+        avg, cnt = rated.get(p.id, (0, 0))
+        reason = (_clip(_local_desc(p), 110) or
+                  f"A {cat_name.lower()} with ${(p.price_cents or 0) / 100:.2f} "
+                  f"price and {p.stock or 0} units in stock.")
+        if cnt:
+            reason += f" Rated {avg} from {cnt} verified reviews."
+        return (f'<div class="pick"><h3>{html_mod.escape(name)} — '
+                f'${(p.price_cents or 0) / 100:.2f}</h3>'
+                f'<p>{html_mod.escape(reason)} '
+                f'<a href="/product/{quote(str(p.id))}">View product →</a></p></div>')
+
+    picks = "".join(_pick(p) for p in ranked[:3])
+    table = ("<table class=\"specs\"><thead><tr><th>Product</th><th>Price</th>"
+             "<th>Rating</th><th>Weight</th><th>Stock</th></tr></thead><tbody>"
+             + "".join(_row(p) for p in ranked) + "</tbody></table>")
+
+    list_items = [
+        {"@type": "ListItem", "position": i + 1,
+         "name": _local_name(p), "url": f"{base}/product/{quote(str(p.id))}"}
+        for i, p in enumerate(ranked)]
+    ld = _ld_scripts([
+        _org_schema(base),
+        _breadcrumb([("Home", f"{base}/shopfront/"),
+                     ("All Products", f"{base}/products"),
+                     (f"2026 Best {cat_name} Buying Guide", guide_url)]),
+        {"@context": "https://schema.org", "@type": "ItemList",
+         "itemListElement": list_items},
+        _faq_ld(),
+    ])
+    title = _clip(f"2026 Best {cat_name} Buying Guide",
+                  _TITLE_MAX - len(" | MAP Shop") - 1) + " | MAP Shop"
+    desc = _clip(f"Data-driven 2026 buying guide for {cat_name}: compare prices, "
+                 f"ratings and specs of {len(ranked)} products with verified reviews.",
+                 _DESC_MAX)
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{html_mod.escape(title)}</title>
+<meta name="description" content="{html_mod.escape(desc)}">
+<link rel="canonical" href="{html_mod.escape(guide_url)}">
+<meta name="robots" content="index,follow">
+{ld}
+<style>{_LIST_CSS}
+table.specs{{width:100%;border-collapse:collapse;background:#fff;border:1px solid #eee;border-radius:10px;font-size:.92em;margin:14px 0}}
+table.specs th{{text-align:left;padding:8px 12px;background:#f6f6f6;font-weight:600}}
+table.specs td{{padding:8px 12px;border-top:1px solid #f0f0f0}}
+.plink{{color:#E63A27;text-decoration:none;font-weight:600}}
+.pick{{background:#fff;border:1px solid #eee;border-left:4px solid #E63A27;border-radius:8px;padding:10px 14px;margin:10px 0}}
+.pick h3{{margin:0 0 4px}}
+.pick p{{margin:0;color:#555;font-size:.92em}}
+.pick a{{color:#E63A27}}
+details.faq-item{{background:#fff;border:1px solid #eee;border-radius:8px;padding:10px 14px;margin-bottom:8px}}
+details.faq-item summary{{cursor:pointer;font-weight:600}}
+</style>
+</head>
+<body>
+<header><a href="/shopfront/">← MAP Shop</a></header>
+<nav class="crumb"><a href="/shopfront/">Home</a> › <a href="/products">All Products</a> › {html_mod.escape(cat_name)}</nav>
+<main>
+  <h1>2026 Best {html_mod.escape(cat_name)} Buying Guide</h1>
+  <p>{html_mod.escape(f'We ranked {len(ranked)} {cat_name.lower()} products by verified '
+                      f'reviews and price to help you choose.')}</p>
+  <h2>Top Picks</h2>
+  {picks}
+  <h2>Comparison Table</h2>
+  {table}
+  <h2>FAQ</h2>
+  {_faq_html()}
+  <p><a href="/category/{quote(category_slug)}">Browse all {html_mod.escape(cat_name)} →</a></p>
+</main>
+<footer>MAP Shop · Cross-border store</footer>
+</body>
+</html>"""
+    return HTMLResponse(html)
+
+
+# --------------------------------------------------------------------------
+# /shopfront/  首页：爬虫 → SSR 完整 HTML；浏览器 → 注入版 SPA
+# --------------------------------------------------------------------------
+async def _shopfront_home_ssr(db) -> HTMLResponse:
+    """AI 爬虫版首页：hero + 商品网格（完整 HTML，无 JS 依赖）。"""
+    ptid = await platform_tenant_id(db)
+
+    async def _load():
+        return (await db.scalars(select(Product).where(
+            Product.tenant_id == ptid, Product.active.is_(True))
+            .order_by(Product.created_at.desc()).limit(12))).all()
+
+    rows = await cached(f"seo:home:{ptid}", _CACHE_TTL, _load)
+    base = _base_url()
+
+    list_items = []
+    for i, p in enumerate(rows):
+        name = _local_name(p)
+        url = f"{base}/product/{quote(str(p.id))}"
+        price = (p.price_cents or 0) / 100
+        list_items.append({
+            "@type": "ListItem", "position": i + 1, "name": name, "url": url,
+            "item": {"@type": "Product", "name": name, "url": url,
+                     "offers": {"@type": "Offer", "price": f"{price:.2f}",
+                                "priceCurrency": p.currency or "USD"}},
+        })
+    cards = "".join(_card_html(p, eager=True) for p in rows)
+    ld = _ld_scripts([
+        _org_schema(base),
+        _breadcrumb([("Home", f"{base}/shopfront/")]),
+        {"@context": "https://schema.org", "@type": "ItemList",
+         "itemListElement": list_items},
+    ])
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MAP Shop · Cross-Border Store</title>
+<meta name="description" content="MAP cross-border store: first-party physical goods, worldwide shipping, live tracking and secure payment.">
+<link rel="canonical" href="{base}/shopfront/">
+<meta name="robots" content="index,follow">
+{ld}
+<style>{_LIST_CSS}</style>
+</head>
+<body>
+<header><a href="/shopfront/">MAP Shop</a> · <a href="/products">All Products</a></header>
+<div class="hero">
+  <h1>Cross-Border Store</h1>
+  <p>First-party goods · Worldwide shipping · Live tracking · Secure payment</p>
+  <p><a href="/products">Browse Products →</a></p>
+</div>
+<main>
+  <h1>Featured Products</h1>
+  <div class="grid">{cards}</div>
+</main>
+<footer>MAP Shop · Cross-border store</footer>
+</body>
+</html>"""
+    return HTMLResponse(html)
+
+
+def _inject_home(path: str, org_name: str) -> HTMLResponse:
+    """读取静态首页，在 </head> 前注入 JSON-LD（占位符或直接插入）。"""
+    file = _STATIC / path / "index.html"
+    if not file.exists():
+        raise HTTPException(status_code=404, detail="page not found")
+    html = file.read_text(encoding="utf-8")
+    base = _base_url()
+    ld = _ld_scripts([
+        _org_schema(base, org_name),
+        _breadcrumb([("Home", f"{base}/shopfront/")]),
+    ])
+    if _JSONLD_HOOK in html:
+        html = html.replace(_JSONLD_HOOK, ld)
+    else:
+        html = html.replace("</head>", f"{ld}\n</head>", 1)
+    return HTMLResponse(html)
+
+
+@router.get("/shopfront/", response_class=HTMLResponse, include_in_schema=False)
+async def shopfront_seo_inject(request: Request, db=Depends(get_db)):
+    # AI 爬虫 / 搜索引擎：返回完整 SSR HTML（可索引商品内容）
+    if _is_bot(request):
+        return await _shopfront_home_ssr(db)
+    return _inject_home("shopfront", STORE_NAME)
+
+
+@router.get("/site/", response_class=HTMLResponse, include_in_schema=False)
+async def site_seo_inject():
+    return _inject_home("site", "MAP")

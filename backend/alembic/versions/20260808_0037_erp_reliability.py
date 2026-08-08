@@ -4,8 +4,8 @@
 （source_url != '' 且 status ∈ pending/processing/succeeded，
 空 URL / 失败任务不受约束、可重试）。
 
-Revision ID: 0032
-Revises: 0031
+Revision ID: 0037
+Revises: 0036
 Create Date: 2026-08-08
 """
 from typing import Sequence, Union
@@ -13,8 +13,8 @@ from typing import Sequence, Union
 from alembic import op
 from sqlalchemy import text
 
-revision: str = "0032"
-down_revision: Union[str, None] = "0031"
+revision: str = "0037"
+down_revision: Union[str, None] = "0036"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

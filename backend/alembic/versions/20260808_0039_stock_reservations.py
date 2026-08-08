@@ -1,7 +1,7 @@
 """商品与 SKU 的显式库存预占字段。
 
-Revision ID: 0034
-Revises: 0033
+Revision ID: 0039
+Revises: 0038
 Create Date: 2026-08-08
 """
 from typing import Sequence, Union
@@ -10,8 +10,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy import inspect
 
-revision: str = "0034"
-down_revision: Union[str, None] = "0033"
+revision: str = "0039"
+down_revision: Union[str, None] = "0038"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

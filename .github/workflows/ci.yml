@@ -126,6 +126,65 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  deploy:
+    name: Deploy to K8s
+    # 触发条件：main 推送 + 仓库变量 DEPLOY_K8S=true + 配好 KUBE_CONFIG_DATA
+    # （kubeconfig 的 base64）。未配置时本 job 整体跳过，流水线不受影响。
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_K8S == 'true'
+    runs-on: ubuntu-latest
+    needs: [publish]
+    environment: production
+    concurrency: { group: deploy-production, cancel-in-progress: false }
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Configure kubectl
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.KUBE_CONFIG_DATA }}" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+          kubectl version --client
+
+      - name: Apply manifests
+        run: |
+          kubectl -n agent-platform delete job db-migrate --ignore-not-found
+          kubectl apply -f backend/deploy/k8s.yaml
+          kubectl apply -f backend/deploy/k8s-shop.yaml
+
+      - name: Wait for DB migrations
+        run: |
+          kubectl -n agent-platform wait --for=condition=complete \
+            job/db-migrate --timeout=300s || {
+              kubectl -n agent-platform logs job/db-migrate --tail=100
+              exit 1
+            }
+
+      - name: Pin image to this commit
+        shell: bash
+        run: |
+          IMG="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}"
+          # 平台进程（k8s.yaml 里可能只部署了一部分，缺失的忽略）
+          for d in api worker scheduler sandbox-reaper billing-reporter burn-monitor; do
+            kubectl -n agent-platform set image "deployment/$d" "*=$IMG" 2>/dev/null || true
+          done
+          for d in shop-catalog shop-order shop-support; do
+            kubectl -n agent-platform set image "deployment/$d" "*=$IMG"
+          done
+
+      - name: Wait for rollout
+        run: |
+          for d in api shop-catalog shop-order shop-support; do
+            kubectl -n agent-platform rollout status "deployment/$d" --timeout=300s
+          done
+
+      - name: Smoke check via Ingress services
+        run: |
+          for d in shop-catalog shop-order shop-support; do
+            kubectl -n agent-platform run "smoke-$d" --rm -i --restart=Never \
+              --image=curlimages/curl:8.10.1 -- \
+              -fsS "http://$d:8000/healthz"
+          done
+
   smoke:
     name: compose smoke
     runs-on: ubuntu-latest

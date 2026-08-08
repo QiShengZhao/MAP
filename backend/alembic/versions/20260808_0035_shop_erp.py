@@ -4,8 +4,8 @@
 刊登任务/采购单/采购明细/打单批次/批次明细）。全部带 tenant_id，
 建表后在 postgresql 下执行 RLS_SQL（幂等）自动补齐租户隔离策略。
 
-Revision ID: 0030
-Revises: 0029
+Revision ID: 0035
+Revises: 0034
 Create Date: 2026-08-08
 """
 from typing import Sequence, Union
@@ -16,8 +16,8 @@ from sqlalchemy import inspect, text
 
 from app.infra.db import RLS_SQL
 
-revision: str = "0030"
-down_revision: Union[str, None] = "0029"
+revision: str = "0035"
+down_revision: Union[str, None] = "0034"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

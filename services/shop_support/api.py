@@ -4,17 +4,26 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 
 from app.api.deps import AuthContext, get_auth
-from app.domain.models import Order, SupportMessage, SupportTicket, User
-from app.infra.db import get_db
+from app.domain.models import (SupportMessage, SupportReplyTemplate,
+                               SupportTicket)
+from app.infra.db import get_db_for
+from app.infra.service_client import order_client, platform_client
+from app.infra.db_bindings import SUPPORT
 from services.shop_support import support_flow as flow
+
+# 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表
+get_db = get_db_for(SUPPORT)
 
 router = APIRouter(prefix="/v1/support", tags=["support"])
 
 MAX_PAGE = 100
 MAX_OPEN_PER_USER = 20          # 防止单个账号刷爆工单台
+_TEMPLATE_LOCALES = frozenset({"en", "ja", "de", "fr", "es"})
+_TEMPLATE_CATEGORIES = frozenset({
+    "shipping", "returns", "invoice", "compliance"})
 
 
 class TicketIn(BaseModel):
@@ -22,6 +31,8 @@ class TicketIn(BaseModel):
     body: str = Field(min_length=1, max_length=10_000)
     priority: str = Field("normal", pattern="^(low|normal|high|urgent)$")
     order_id: str | None = Field(None, max_length=36)
+    # IANA 时区；非法值回落 UTC，不挡建单
+    timezone: str = Field("UTC", max_length=64)
 
 
 class GuestTicketIn(BaseModel):
@@ -30,6 +41,7 @@ class GuestTicketIn(BaseModel):
     token: str = Field(min_length=1, max_length=128)
     subject: str = Field(min_length=1, max_length=255)
     body: str = Field(min_length=1, max_length=10_000)
+    timezone: str = Field("UTC", max_length=64)
 
 
 class GuestLookupIn(BaseModel):
@@ -49,12 +61,27 @@ class StatusIn(BaseModel):
     status: str = Field(pattern="^(open|pending_customer|resolved|closed)$")
 
 
+class AssignIn(BaseModel):
+    # 省略或空串 = 认领给当前客服自己
+    assignee_id: str | None = Field(None, max_length=36)
+
+
 def _now() -> datetime:
     return datetime.utcnow()
 
 
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest() if token else ""
+
+
+def _norm_timezone(raw: str) -> str:
+    tz = (raw or "UTC").strip() or "UTC"
+    if tz.upper() == "UTC":
+        return "UTC"
+    # 宽松校验 Area/City，避免依赖 zoneinfo 全量数据挡建单
+    if len(tz) > 64 or "/" not in tz:
+        return "UTC"
+    return tz
 
 
 def _ticket_row(ticket: SupportTicket, order_no: str = "") -> dict:
@@ -68,6 +95,13 @@ def _ticket_row(ticket: SupportTicket, order_no: str = "") -> dict:
         "subject": ticket.subject,
         "status": ticket.status,
         "priority": ticket.priority,
+        "timezone": getattr(ticket, "timezone", None) or "UTC",
+        "sla_due_at": (ticket.sla_due_at.isoformat()
+                       if getattr(ticket, "sla_due_at", None) else None),
+        "first_reply_at": (ticket.first_reply_at.isoformat()
+                           if getattr(ticket, "first_reply_at", None) else None),
+        "sla_breached": bool(getattr(ticket, "sla_breached", False)),
+        "assignee_id": getattr(ticket, "assignee_id", None) or None,
         "order_id": ticket.order_id,
         "order_no": order_no,
         "message_count": ticket.message_count or 0,
@@ -100,8 +134,8 @@ async def _load_messages(db, ticket_id: str, limit: int = 200) -> list[dict]:
 async def _ticket_detail(db, ticket: SupportTicket) -> dict:
     order_no = ""
     if ticket.order_id:
-        order_no = await db.scalar(
-            select(Order.order_no).where(Order.id == ticket.order_id)) or ""
+        brief = await order_client.order_brief(ticket.order_id, db=db)
+        order_no = brief["order_no"] if brief else ""
     data = _ticket_row(ticket, order_no)
     data["messages"] = await _load_messages(db, ticket.id)
     return data
@@ -124,6 +158,11 @@ async def _append(db, ticket: SupportTicket, body: str, *, by_agent: bool,
     ticket.status = flow.next_status_after_reply(ticket.status, by_agent)
     if ticket.status != flow.CLOSED:
         ticket.closed_at = None
+    # 客服首次回复记首响；之后客户再催也不清零
+    if by_agent and not getattr(ticket, "first_reply_at", None):
+        ticket.first_reply_at = _now()
+        if ticket.sla_due_at and ticket.first_reply_at <= ticket.sla_due_at:
+            ticket.sla_breached = False
 
 
 async def _notify_reply(db, ticket: SupportTicket, by_agent: bool,
@@ -134,8 +173,8 @@ async def _notify_reply(db, ticket: SupportTicket, by_agent: bool,
         if by_agent:
             to = ticket.guest_email
             if not to and ticket.user_id:
-                to = await db.scalar(
-                    select(User.email).where(User.id == ticket.user_id)) or ""
+                to = (await platform_client.user_brief(
+                    ticket.user_id, db=db))["email"]
             if to:
                 await shop_mail.send_email(
                     to, f"[MAP Shop] 工单已回复：{ticket.subject}",
@@ -178,6 +217,25 @@ def _visible(q, auth: AuthContext):
     return q
 
 
+def _order_by(sort: str):
+    """列表排序。
+
+    `sort=priority` 是工单台的队列序，等价于 support_flow.sort_key，但必须在
+    SQL 里做：客服台是分页的，只对当前这一页重排会把 urgent 留在第二页。
+    """
+    recent = (SupportTicket.last_reply_at.desc().nullslast(),
+              SupportTicket.created_at.desc())
+    if sort != "priority":
+        return recent
+    # 活跃单永远排在 resolved / closed 之前，避免高优先级死单压住新问题
+    active_first = case(
+        (SupportTicket.status.in_(flow.ACTIVE_STATUSES), 0), else_=1)
+    rank = case({p: flow.priority_rank(p) for p in flow.PRIORITIES},
+                value=SupportTicket.priority,
+                else_=flow.priority_rank("normal"))
+    return (active_first.asc(), rank.desc(), *recent)
+
+
 async def _get_owned(db, ticket_id: str, auth: AuthContext) -> SupportTicket:
     ticket = await db.scalar(_visible(
         select(SupportTicket).where(SupportTicket.id == ticket_id), auth))
@@ -188,17 +246,16 @@ async def _get_owned(db, ticket_id: str, auth: AuthContext) -> SupportTicket:
 
 
 async def _guest_ticket(db, order_no: str, token: str,
-                        ticket_id: str = "") -> tuple[SupportTicket, Order]:
-    """访客凭订单号 + 令牌换工单；两者都对才放行。"""
-    order = await db.scalar(select(Order).where(
-        Order.order_no == (order_no or "").strip()))
-    digest = _hash_token((token or "").strip())
-    stored = getattr(order, "guest_token_hash", "") if order else ""
-    if not order or not stored or not digest:
+                        ticket_id: str = "") -> tuple[SupportTicket, dict]:
+    """访客凭订单号 + 令牌换工单；两者都对才放行。
+
+    令牌哈希比对在 order 域内完成（support 库没有订单表，也拿不到
+    guest_token_hash），这里只消费验证结果。
+    """
+    order = await order_client.verify_guest_order(order_no, token, db=db)
+    if not order:
         raise HTTPException(404, "order not found")
-    if not secrets.compare_digest(stored, digest):
-        raise HTTPException(404, "order not found")
-    q = select(SupportTicket).where(SupportTicket.order_id == order.id,
+    q = select(SupportTicket).where(SupportTicket.order_id == order["id"],
                                     SupportTicket.user_id.is_(None))
     if ticket_id:
         q = q.where(SupportTicket.id == ticket_id)
@@ -217,13 +274,12 @@ async def create_ticket(req: TicketIn, auth: AuthContext = Depends(get_auth),
                         db=Depends(get_db)):
     order_id = None
     if req.order_id:
-        # 只能挂自己的订单，否则工单会泄露他人订单号
-        order = await db.scalar(select(Order).where(
-            Order.id == req.order_id, Order.tenant_id == auth.tenant_id,
-            Order.user_id == auth.user_id))
+        # 只能挂自己的订单，否则工单会泄露他人订单号（归属校验在 order 域）
+        order = await order_client.order_brief_for_user(
+            req.order_id, auth.tenant_id, auth.user_id, db=db)
         if not order:
             raise HTTPException(404, "order not found")
-        order_id = order.id
+        order_id = order["id"]
 
     live = await db.scalar(select(func.count(SupportTicket.id)).where(
         SupportTicket.tenant_id == auth.tenant_id,
@@ -232,15 +288,19 @@ async def create_ticket(req: TicketIn, auth: AuthContext = Depends(get_auth),
     if (live or 0) >= MAX_OPEN_PER_USER:
         raise HTTPException(429, "too many open tickets")
 
+    created = _now()
     ticket = SupportTicket(
         tenant_id=auth.tenant_id,
         user_id=auth.user_id,
         order_id=order_id,
         subject=req.subject.strip(),
         priority=req.priority,
+        timezone=_norm_timezone(req.timezone),
         status=flow.OPEN,
         messages=[],
-        last_reply_at=_now(),
+        last_reply_at=created,
+        created_at=created,
+        sla_due_at=flow.sla_due_at(created, req.priority),
     )
     db.add(ticket)
     await db.flush()
@@ -255,6 +315,7 @@ async def create_ticket(req: TicketIn, auth: AuthContext = Depends(get_auth),
 
 @router.get("/tickets")
 async def list_tickets(status: str | None = Query(None),
+                       sort: str = Query("recent", pattern="^(recent|priority)$"),
                        limit: int = Query(20, ge=1, le=MAX_PAGE),
                        offset: int = Query(0, ge=0),
                        auth: AuthContext = Depends(get_auth),
@@ -268,21 +329,15 @@ async def list_tickets(status: str | None = Query(None),
     total = await db.scalar(
         select(func.count()).select_from(q.subquery())) or 0
     rows = (await db.scalars(
-        q.order_by(SupportTicket.last_reply_at.desc().nullslast(),
-                   SupportTicket.created_at.desc())
-        .limit(limit).offset(offset))).all()
+        q.order_by(*_order_by(sort)).limit(limit).offset(offset))).all()
 
-    # 订单号批量取，避免每张工单一次查询
-    order_ids = [t.order_id for t in rows if t.order_id]
-    order_nos: dict[str, str] = {}
-    if order_ids:
-        for oid, ono in (await db.execute(select(Order.id, Order.order_no)
-                                          .where(Order.id.in_(order_ids)))).all():
-            order_nos[oid] = ono
+    # 订单号批量取（order 域数据，一次客户端调用，避免每张工单一次查询）
+    order_nos = await order_client.order_nos(
+        [t.order_id for t in rows if t.order_id], db=db)
     return {
         "tickets": [_ticket_row(t, order_nos.get(t.order_id or "", ""))
                     for t in rows],
-        "total": total, "limit": limit, "offset": offset,
+        "total": total, "limit": limit, "offset": offset, "sort": sort,
     }
 
 
@@ -303,8 +358,8 @@ async def add_message(ticket_id: str, req: MessageIn,
     by_agent = _is_agent(auth, ticket)
     name = ""
     if by_agent:
-        name = await db.scalar(
-            select(User.display_name).where(User.id == auth.user_id)) or ""
+        name = (await platform_client.user_brief(
+            auth.user_id, db=db))["display_name"]
     await _append(db, ticket, req.body.strip(), by_agent=by_agent,
                   user_id=auth.user_id, author_name=name)
     await db.commit()
@@ -341,6 +396,107 @@ async def close_ticket(ticket_id: str, auth: AuthContext = Depends(get_auth),
     return await set_status(ticket_id, StatusIn(status=flow.CLOSED), auth, db)
 
 
+@router.post("/tickets/{ticket_id}/assign")
+async def assign_ticket(ticket_id: str, req: AssignIn,
+                        auth: AuthContext = Depends(get_auth),
+                        db=Depends(get_db)):
+    """分派给具体客服，避免多客服撞单。仅平台客服可分派。"""
+    if not auth.is_platform_admin:
+        raise HTTPException(403, "only platform agents can assign tickets")
+    ticket = await _get_owned(db, ticket_id, auth)
+    target_id = (req.assignee_id or "").strip() or auth.user_id
+    assignee = await platform_client.user_brief(target_id, db=db)
+    if not assignee["exists"] or not assignee["is_platform_admin"]:
+        raise HTTPException(400, "assignee must be a platform support agent")
+    ticket.assignee_id = assignee["id"]
+    ticket.updated_at = _now()
+    await db.commit()
+    await db.refresh(ticket)
+    return await _ticket_detail(db, ticket)
+
+
+_SEED_TEMPLATES = [
+    ("en", "shipping", "Tracking update",
+     "Hi, thanks for reaching out. Your shipment is in transit. "
+     "You can follow live tracking on the order page. "
+     "Reply here if the status stalls for more than 48 hours."),
+    ("en", "returns", "Return window",
+     "Hi, you can open a return from the order page within the eligible window. "
+     "Once approved we will email the return label. Please keep the original packaging."),
+    ("en", "invoice", "VAT / invoice",
+     "Hi, we can issue a commercial invoice / VAT receipt for this order. "
+     "Please reply with your company legal name, VAT ID (if any), and billing address."),
+    ("en", "compliance", "Compliance documents",
+     "Hi, for regulated items we can share the available certificates "
+     "(e.g. CE / FCC / UN38.3) on request. Tell us which market you need them for."),
+    ("ja", "shipping", "配送状況",
+     "お問い合わせありがとうございます。ご注文の荷物は輸送中です。"
+     "注文ページで追跡できます。48時間以上更新がない場合はご連絡ください。"),
+    ("ja", "invoice", "請求書 / VAT",
+     "請求書（インボイス）を発行できます。会社の正式名称・VAT番号（あれば）・"
+     "請求先住所を返信ください。"),
+    ("de", "shipping", "Sendungsstatus",
+     "Danke für Ihre Nachricht. Ihre Sendung ist unterwegs. "
+     "Den Live-Status finden Sie auf der Bestellseite."),
+    ("de", "invoice", "Rechnung / USt",
+     "Wir können eine Handelsrechnung ausstellen. Bitte senden Sie Firmenname, "
+     "USt-IdNr. (falls vorhanden) und Rechnungsadresse."),
+    ("fr", "shipping", "Suivi livraison",
+     "Merci pour votre message. Votre colis est en transit. "
+     "Le suivi est disponible sur la page de commande."),
+    ("fr", "invoice", "Facture / TVA",
+     "Nous pouvons émettre une facture. Merci d'indiquer la raison sociale, "
+     "le n° de TVA (le cas échéant) et l'adresse de facturation."),
+    ("es", "shipping", "Seguimiento",
+     "Gracias por contactarnos. Su envío está en tránsito. "
+     "Puede ver el seguimiento en la página del pedido."),
+    ("es", "invoice", "Factura / IVA",
+     "Podemos emitir factura. Indique el nombre legal, NIF/IVA (si aplica) "
+     "y dirección de facturación."),
+]
+
+
+async def _ensure_templates(db) -> None:
+    """迁移种子或全新库：表空时补默认话术。"""
+    n = await db.scalar(select(func.count()).select_from(SupportReplyTemplate))
+    if n:
+        return
+    for locale, category, title, body in _SEED_TEMPLATES:
+        db.add(SupportReplyTemplate(
+            locale=locale, category=category, title=title, body=body))
+    await db.commit()
+
+
+@router.get("/templates")
+async def list_templates(
+        locale: str | None = Query(None),
+        category: str | None = Query(None),
+        auth: AuthContext = Depends(get_auth),
+        db=Depends(get_db)):
+    """客服话术模板库；买家不可见。"""
+    if not auth.is_platform_admin:
+        raise HTTPException(403, "only platform agents can list templates")
+    await _ensure_templates(db)
+    q = select(SupportReplyTemplate).where(SupportReplyTemplate.active.is_(True))
+    if locale:
+        loc = locale.strip().lower()
+        if loc not in _TEMPLATE_LOCALES:
+            raise HTTPException(400, "unsupported locale")
+        q = q.where(SupportReplyTemplate.locale == loc)
+    if category:
+        if category not in _TEMPLATE_CATEGORIES:
+            raise HTTPException(400, "unknown category")
+        q = q.where(SupportReplyTemplate.category == category)
+    rows = (await db.scalars(
+        q.order_by(SupportReplyTemplate.locale, SupportReplyTemplate.category,
+                   SupportReplyTemplate.title))).all()
+    return {"templates": [
+        {"id": t.id, "locale": t.locale, "category": t.category,
+         "title": t.title, "body": t.body}
+        for t in rows
+    ]}
+
+
 # --------------------------------------------------------------------------
 # 访客（免登录下单的买家）
 # --------------------------------------------------------------------------
@@ -353,31 +509,31 @@ async def create_guest_ticket(req: GuestTicketIn, db=Depends(get_db)):
     get_auth_optional 就会被当成"带了无效凭据"直接 401，访客报修整条路不通。
     访问控制完全由订单号 + 令牌承担。
     """
-    order = await db.scalar(select(Order).where(
-        Order.order_no == req.order_no.strip()))
-    digest = _hash_token(req.token.strip())
-    stored = getattr(order, "guest_token_hash", "") if order else ""
-    if not order or not stored or not digest:
-        raise HTTPException(404, "order not found")
-    if not secrets.compare_digest(stored, digest):
+    order = await order_client.verify_guest_order(
+        req.order_no, req.token, db=db)
+    if not order:
         raise HTTPException(404, "order not found")
 
     live = await db.scalar(select(func.count(SupportTicket.id)).where(
-        SupportTicket.order_id == order.id,
+        SupportTicket.order_id == order["id"],
         SupportTicket.status.in_(flow.ACTIVE_STATUSES)))
     if (live or 0) >= 5:
         raise HTTPException(429, "too many open tickets for this order")
 
+    created = _now()
     ticket = SupportTicket(
-        tenant_id=order.tenant_id,
+        tenant_id=order["tenant_id"],
         user_id=None,
-        order_id=order.id,
-        guest_email=getattr(order, "guest_email", "") or "",
+        order_id=order["id"],
+        guest_email=order["guest_email"],
         subject=req.subject.strip(),
         priority="normal",
+        timezone=_norm_timezone(req.timezone),
         status=flow.OPEN,
         messages=[],
-        last_reply_at=_now(),
+        last_reply_at=created,
+        created_at=created,
+        sla_due_at=flow.sla_due_at(created, "normal"),
     )
     db.add(ticket)
     await db.flush()

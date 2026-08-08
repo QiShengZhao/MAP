@@ -44,6 +44,10 @@ app.add_middleware(
 
 app.include_router(order_api.router)
 
+# 内部端点：仅服务间可调（X-Internal-Token），Ingress 不路由 /internal/*
+from services.shop_order import internal_api as order_internal  # noqa: E402
+app.include_router(order_internal.router)
+
 
 @app.get("/healthz")
 async def healthz():

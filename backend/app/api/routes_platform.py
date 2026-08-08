@@ -4,6 +4,7 @@
 （查看/禁用/启用/授予平台管理员）、跨租户运行审计、跨租户风控事件。"""
 import json
 import logging
+import re
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
@@ -14,8 +15,10 @@ from sqlalchemy.exc import IntegrityError
 from app.api.deps import AuthContext, require_platform_admin
 from app.config import settings
 from app.domain.models import (BillingAccount, Order, OrderItem, Product,
+                               OpsAutomationRun,
                                RefundRequest, RiskIncident, Run, RunStatus,
-                               Shipment, ShippingZone, ShopCoupon, ShopImage,
+                               Shipment, ShippingZone, ShopCoupon, ShopFunnelEvent,
+                               ShopImage,
                                ProductReview, ProductVariant,
                                ReturnRequest, ShopCategory, TaxRule,
                                Tenant,
@@ -34,7 +37,8 @@ padm = Depends(require_platform_admin)
 
 # ---------- 总览 ----------
 @router.get("/overview")
-async def overview(auth: AuthContext = padm, db=Depends(get_db)):
+async def overview(tenant_id: str = "", by_tenant: int = 0,
+                   auth: AuthContext = padm, db=Depends(get_db)):
     tenants = await db.scalar(select(func.count()).select_from(Tenant))
     users = await db.scalar(select(func.count()).select_from(User))
     disabled = await db.scalar(select(func.count()).select_from(User).where(
@@ -49,38 +53,52 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
     paused_tenants = 0
     async for _ in r.scan_iter("risk:paused:*", count=200):
         paused_tenants += 1
-    # 商城运营指标
+
+    paid_statuses = ["paid", "shipped", "delivered"]
+    filter_tid = (tenant_id or "").strip() or None
+
+    def _order_scope(*extra):
+        conds = [Order.is_test.is_(False), *extra]
+        if filter_tid:
+            conds.append(Order.tenant_id == filter_tid)
+        return conds
+
+    # 商城运营指标（可按 tenant_id 下钻）
     gmv = await db.scalar(select(func.coalesce(
         func.sum(Order.total_cents), 0)).where(
-        Order.is_test.is_(False),
-        Order.status.in_(["paid", "shipped", "delivered"])))
+        *_order_scope(Order.status.in_(paid_statuses))))
     today_start = datetime.utcnow().replace(
         hour=0, minute=0, second=0, microsecond=0)
     orders_today = await db.scalar(select(func.count()).select_from(Order)
-                                   .where(Order.created_at >= today_start,
-                                          Order.is_test.is_(False),
-                                          Order.status != "cancelled"))
+                                   .where(*_order_scope(
+                                       Order.created_at >= today_start,
+                                       Order.status != "cancelled")))
     pending_ship = await db.scalar(select(func.count()).select_from(Order)
-                                   .where(Order.status == "paid",
-                                          Order.is_test.is_(False)))
-    open_refunds = await db.scalar(select(func.count()).select_from(
-        RefundRequest).where(RefundRequest.status == "pending"))
-    low_stock = await db.scalar(select(func.count()).select_from(Product)
-                                .where(Product.active.is_(True),
-                                       Product.stock <= Product.safety_stock))
-    low_stock_variants = await db.scalar(
-        select(func.count()).select_from(ProductVariant).where(
-            ProductVariant.active.is_(True),
-            ProductVariant.stock <= ProductVariant.safety_stock))
+                                   .where(*_order_scope(
+                                       Order.status == "paid")))
+    open_refunds_q = select(func.count()).select_from(RefundRequest).where(
+        RefundRequest.status == "pending")
+    if filter_tid:
+        open_refunds_q = open_refunds_q.where(
+            RefundRequest.tenant_id == filter_tid)
+    open_refunds = await db.scalar(open_refunds_q)
+    low_stock_q = select(func.count()).select_from(Product).where(
+        Product.active.is_(True), Product.stock <= Product.safety_stock)
+    low_var_q = select(func.count()).select_from(ProductVariant).where(
+        ProductVariant.active.is_(True),
+        ProductVariant.stock <= ProductVariant.safety_stock)
+    if filter_tid:
+        low_stock_q = low_stock_q.where(Product.tenant_id == filter_tid)
+        low_var_q = low_var_q.where(ProductVariant.tenant_id == filter_tid)
+    low_stock = await db.scalar(low_stock_q)
+    low_stock_variants = await db.scalar(low_var_q)
     # 近 7 日销售趋势（含当日）：单次窗口查询，内存按日聚合
-    paid_statuses = ["paid", "shipped", "delivered"]
     day0 = today_start - timedelta(days=6)
     agg: dict = {}
     for created_at, total_cents in (await db.execute(
             select(Order.created_at, Order.total_cents).where(
-                Order.created_at >= day0,
-                Order.is_test.is_(False),
-                Order.status.in_(paid_statuses)))).all():
+                *_order_scope(Order.created_at >= day0,
+                              Order.status.in_(paid_statuses))))).all():
         key = created_at.date()
         cnt, gmv_c = agg.get(key, (0, 0))
         agg[key] = (cnt + 1, gmv_c + total_cents)
@@ -90,16 +108,86 @@ async def overview(auth: AuthContext = padm, db=Depends(get_db)):
         cnt, gmv_c = agg.get(day.date(), (0, 0))
         trend.append({"date": day.strftime("%m-%d"),
                       "orders": cnt, "gmv_cents": gmv_c})
+    # 近 7 日转化漏斗（与物流 tracking_events 无关）
+    funnel_names = ("product_view", "add_to_cart", "begin_checkout",
+                    "payment_redirect", "payment_success", "payment_fail")
+    funnel = {name: 0 for name in funnel_names}
+    for name, cnt in (await db.execute(
+            select(ShopFunnelEvent.event, func.count())
+            .where(ShopFunnelEvent.created_at >= day0)
+            .group_by(ShopFunnelEvent.event))).all():
+        if name in funnel:
+            funnel[name] = int(cnt or 0)
+    auto_active = await db.scalar(select(func.count()).select_from(
+        OpsAutomationRun).where(OpsAutomationRun.status == "running"))
+    auto_total = await db.scalar(select(func.count()).select_from(
+        OpsAutomationRun))
+    actions_today = 0
+    for actions in (await db.scalars(
+            select(OpsAutomationRun.actions).where(
+                OpsAutomationRun.created_at >= today_start))).all():
+        actions_today += len(actions or [])
+    # 运营自动化也计入 Run 可见性，避免 overview 长期 Runs=0 无法反映自动任务
+    visible_active = int(active_runs or 0) + int(auto_active or 0)
+    visible_total = int(total_runs or 0) + int(auto_total or 0)
+
+    # #30：绿地 vs 正常营业——有过真实成交才算 active，否则标注未开张
+    lifetime_paid = await db.scalar(select(func.count()).select_from(Order)
+                                    .where(*_order_scope(
+                                        Order.status.in_(paid_statuses))))
+    store_status = "active" if int(lifetime_paid or 0) > 0 else "greenfield"
+    store_label = "营业中" if store_status == "active" else "未开张"
+
+    shop = {"gmv_cents": int(gmv or 0),
+            "orders_today": int(orders_today or 0),
+            "pending_ship": int(pending_ship or 0),
+            "open_refunds": int(open_refunds or 0),
+            "low_stock": int((low_stock or 0) + (low_stock_variants or 0)),
+            "trend": trend,
+            "funnel": funnel,
+            "store_status": store_status,
+            "store_status_label": store_label,
+            "automation": {
+                "active_runs": int(auto_active or 0),
+                "total_runs": int(auto_total or 0),
+                "actions_today": actions_today,
+            }}
+    if filter_tid:
+        shop["filter_tenant_id"] = filter_tid
+
+    # #32：按租户拆分 GMV / 订单 / 低库存
+    if by_tenant:
+        tenant_rows = (await db.scalars(select(Tenant))).all()
+        gmv_rows = dict((await db.execute(
+            select(Order.tenant_id, func.coalesce(func.sum(Order.total_cents), 0))
+            .where(Order.is_test.is_(False), Order.status.in_(paid_statuses))
+            .group_by(Order.tenant_id))).all())
+        order_rows = dict((await db.execute(
+            select(Order.tenant_id, func.count())
+            .where(Order.is_test.is_(False), Order.status.in_(paid_statuses))
+            .group_by(Order.tenant_id))).all())
+        stock_rows = dict((await db.execute(
+            select(Product.tenant_id, func.count())
+            .where(Product.active.is_(True),
+                   Product.stock <= Product.safety_stock)
+            .group_by(Product.tenant_id))).all())
+        shop["by_tenant"] = [{
+            "tenant_id": t.id,
+            "tenant_name": t.name,
+            "slug": t.slug,
+            "gmv_cents": int(gmv_rows.get(t.id, 0) or 0),
+            "orders": int(order_rows.get(t.id, 0) or 0),
+            "low_stock": int(stock_rows.get(t.id, 0) or 0),
+            "store_status": ("active" if int(order_rows.get(t.id, 0) or 0) > 0
+                             else "greenfield"),
+        } for t in tenant_rows]
+
     return {"tenants": tenants, "users": users, "disabled_users": disabled,
-            "active_runs": active_runs, "total_runs": total_runs,
+            "active_runs": visible_active, "total_runs": visible_total,
+            "agent_active_runs": int(active_runs or 0),
+            "agent_total_runs": int(total_runs or 0),
             "total_tokens": int(tokens or 0), "paused_tenants": paused_tenants,
-            "shop": {"gmv_cents": int(gmv or 0),
-                     "orders_today": int(orders_today or 0),
-                     "pending_ship": int(pending_ship or 0),
-                     "open_refunds": int(open_refunds or 0),
-                     "low_stock": int((low_stock or 0) +
-                                     (low_stock_variants or 0)),
-                     "trend": trend}}
+            "shop": shop}
 
 
 # ---------- 租户管理 ----------
@@ -433,8 +521,59 @@ class ProductBatchCreateItem(BaseModel):
 class ProductBatchCreateIn(BaseModel):
     items: list[ProductBatchCreateItem] = Field(min_length=1, max_length=100)
 
+# 商品文案里出现这些认证标志，就必须有对应证书兜底，否则属于虚假宣传。
+# 各语种译文都保留了拉丁字母缩写（「CE/FCC 认证」「CE/FCC-zertifiziert」），
+# 所以按标志本身匹配即可覆盖全部 20 个语种，不必逐语种维护关键词表。
+_CERT_CLAIM_RULES: tuple[tuple[str, re.Pattern], ...] = (
+    ("UN38.3", re.compile(r"UN\s?38[.\-\s]?3", re.I)),
+    ("FCC", re.compile(r"\bFCC\b")),
+    # CE 是两个字母，必须排除 ICE/PIECE 这类词内命中；大小写敏感只认标志写法
+    ("CE", re.compile(r"(?<![A-Za-z])CE(?![A-Za-z])")),
+    ("ROHS", re.compile(r"\bRoHS\b", re.I)),
+    ("EN71", re.compile(r"\bEN\s?71\b", re.I)),
+    ("UKCA", re.compile(r"\bUKCA\b", re.I)),
+    ("PSE", re.compile(r"\bPSE\b")),
+    ("CCC", re.compile(r"\bCCC\b")),
+    ("REACH", re.compile(r"\bREACH\b")),
+)
+
+
+def _norm_cert_type(raw) -> str:
+    """证书类型归一：UN 38.3 / un38-3 / RoHS 都要能和文案里的写法对上。"""
+    s = str(raw or "").upper().replace(" ", "").replace("_", "")
+    if re.fullmatch(r"UN38[.\-]?3", s):
+        return "UN38.3"
+    return s.replace("-", "")
+
+
+def _held_cert_types(certifications) -> set[str]:
+    return {_norm_cert_type(c.get("type")) for c in certifications
+            if isinstance(c, dict) and c.get("type")}
+
+
+def _validate_certification_claims(req: ProductIn) -> None:
+    """文案声称的认证必须有证书支撑。
+
+    合规守卫原本只在 compliance_required=true 时才生效，而没证书的商品恰恰
+    只能保持 compliance_required=false——于是「描述写 CE/FCC certified、
+    certifications 为空」这种虚假宣传反而是唯一走得通的路径。所以这条校验
+    与 compliance_required 无关，只要商品在售就必须成立。
+    """
+    if not req.active:
+        return
+    text = f"{req.name}\n{req.description}"
+    held = _held_cert_types(req.certifications)
+    missing = [claim for claim, pat in _CERT_CLAIM_RULES
+               if pat.search(text) and claim not in held]
+    if missing:
+        raise HTTPException(
+            400, "product text claims uncertified marks: "
+                 + ", ".join(missing)
+                 + "; add the matching certifications or remove the claim")
+
 
 def _validate_product_compliance(req: ProductIn) -> None:
+    _validate_certification_claims(req)
     if not req.active or not req.compliance_required:
         return
     certifications = req.certifications
@@ -446,9 +585,11 @@ def _validate_product_compliance(req: ProductIn) -> None:
                 or not cert["markets"]):
             raise HTTPException(
                 400, "each certification requires type, number and markets")
-    if req.battery and not any(
-            str(cert.get("type", "")).upper() == "UN38.3"
-            for cert in certifications):
+        expires = str(cert.get("expires_at") or "")[:10]
+        if expires and expires < datetime.utcnow().date().isoformat():
+            raise HTTPException(
+                400, f"certification {cert['type']} expired at {expires}")
+    if req.battery and "UN38.3" not in _held_cert_types(certifications):
         raise HTTPException(400, "battery product requires UN38.3 certification")
     if not certifications:
         raise HTTPException(400, "active compliant product requires certifications")
@@ -1003,6 +1144,8 @@ class ZoneIn(BaseModel):
     # 计重运费：超出 free_weight_g 的部分按每千克 per_kg_fee_cents 加收（0 = 不计重）
     per_kg_fee_cents: int = 0
     free_weight_g: int = 0
+    currency: str = "USD"
+    warehouse: str = ""
 
 
 def _zone_public(z: ShippingZone) -> dict:
@@ -1010,7 +1153,9 @@ def _zone_public(z: ShippingZone) -> dict:
             "base_fee_cents": z.base_fee_cents,
             "addl_item_fee_cents": z.addl_item_fee_cents,
             "per_kg_fee_cents": getattr(z, "per_kg_fee_cents", 0) or 0,
-            "free_weight_g": getattr(z, "free_weight_g", 0) or 0}
+            "free_weight_g": getattr(z, "free_weight_g", 0) or 0,
+            "currency": getattr(z, "currency", None) or "USD",
+            "warehouse": getattr(z, "warehouse", None) or ""}
 
 
 @router.get("/shipping-zones")
@@ -1193,6 +1338,7 @@ async def list_orders(status: str = "", q: str = "",
         buyer = user_map.get(o.user_id)
         shipment = shipment_map.get(o.id)
         out.append({"id": o.id, "order_no": o.order_no, "status": o.status,
+                    "is_test": bool(getattr(o, "is_test", False)),
                     "subtotal_cents": o.subtotal_cents,
                     "shipping_fee_cents": o.shipping_fee_cents,
                     "discount_cents": o.discount_cents,

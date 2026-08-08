@@ -23,17 +23,20 @@ ZONES = [
     {"name": "North America",
      "countries": ["US", "CA", "MX"],
      "base_fee_cents": 599, "addl_item_fee_cents": 199,
-     "per_kg_fee_cents": 350, "free_weight_g": 500},
+     "per_kg_fee_cents": 350, "free_weight_g": 500,
+     "currency": "USD", "warehouse": "US-LAX"},
     {"name": "Europe",
      "countries": ["GB", "DE", "FR", "IT", "ES", "NL", "BE", "CH", "AT",
                    "SE", "NO", "DK", "FI", "IE", "PT", "PL"],
      "base_fee_cents": 799, "addl_item_fee_cents": 249,
-     "per_kg_fee_cents": 450, "free_weight_g": 500},
+     "per_kg_fee_cents": 450, "free_weight_g": 500,
+     "currency": "EUR", "warehouse": "DE-FRA"},
     {"name": "Asia Pacific",
      "countries": ["JP", "KR", "SG", "MY", "TH", "VN", "PH", "ID", "IN",
                    "AU", "NZ", "HK", "TW", "AE", "SA"],
      "base_fee_cents": 699, "addl_item_fee_cents": 199,
-     "per_kg_fee_cents": 400, "free_weight_g": 500},
+     "per_kg_fee_cents": 400, "free_weight_g": 500,
+     "currency": "JPY", "warehouse": "JP-TYO"},
 ]
 
 # 税规：税率与起征点会随各国政策变动，上线前务必核对当期口径。

@@ -150,6 +150,41 @@ class PancakeClient:
             "/v1/actions/subscription-product/create-product",
             body), "product")
 
+    # ---------- 一次性商品（数字商品 / 动态定价底座） ----------
+    async def list_onetime_products(self, store_id: str) -> list:
+        q = ("query($s: String!) { onetimeProducts(storeId: $s) "
+             "{ id name status metadata } }")
+        data = await self.graphql(q, {"s": store_id})
+        return data.get("onetimeProducts") or []
+
+    async def get_onetime_product(self, product_id: str) -> dict:
+        q = ("query($id: String!) { onetimeProduct(id: $id) "
+             "{ id name status metadata prices } }")
+        data = await self.graphql(q, {"id": product_id})
+        return data.get("onetimeProduct") or {}
+
+    async def create_onetime_product(self, store_id: str, name: str,
+                                     amount: str, currency: str = "USD",
+                                     metadata: dict | None = None,
+                                     description: str = "") -> dict:
+        body = {
+            "storeId": store_id,
+            "name": name,
+            "prices": {currency: {"amount": amount, "taxIncluded": False,
+                                  "taxCategory": "digital_goods"}},
+        }
+        if description:
+            body["description"] = description
+        if metadata:
+            body["metadata"] = metadata
+        return self._unwrap(await self.action(
+            "/v1/actions/onetime-product/create-product", body), "product")
+
+    async def publish_onetime_product(self, product_id: str) -> dict:
+        return self._unwrap(await self.action(
+            "/v1/actions/onetime-product/publish-product",
+            {"id": product_id}), "product")
+
     # ---------- 收银台 ----------
     async def create_checkout_session(self, product_id: str, currency: str,
                                       buyer_email: str | None = None,

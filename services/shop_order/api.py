@@ -21,39 +21,70 @@ from app.domain.models import (BuyerAddress, Order, OrderItem, Product,
                                RefundRequest, ShippingZone, Shipment,
                                ProductReview, ProductVariant,
                                ReturnRequest, ShopCategory, ShopCoupon,
-                               ShopImage,
-                               TaxRule, Tenant, TrackingEvent, User,
-                               PLATFORM_TENANT_SLUG)
-from app.infra.db import get_db
+                               ShopFunnelEvent,
+                               TaxRule, TrackingEvent)
+from app.infra.db import get_db_for
+from app.infra.db_bindings import ORDER
 from app.infra.object_storage import object_storage
+from app.infra.service_client import platform_client
 from app.platform_services.newapi import NewApiClient
 from app.security.hardening import rate_limit
 from services.shop_erp.events import enqueue_event
+
+# 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表
+get_db = get_db_for(ORDER)
 
 log = logging.getLogger("api.shop")
 router = APIRouter(prefix="/v1/shop", tags=["shop"])
 
 ADDRESS_FIELDS = ("name", "phone", "country", "state", "city", "line1", "zip")
 
+# 转化漏斗事件白名单：前端只能上报这些，避免任意字符串污染 overview
+FUNNEL_EVENTS = frozenset({
+    "product_view", "add_to_cart", "begin_checkout",
+    "payment_redirect", "payment_success", "payment_fail",
+})
+
+
+class FunnelTrackIn(BaseModel):
+    event: str = Field(min_length=1, max_length=32)
+    session_id: str = Field(default="", max_length=64)
+    product_id: str = Field(default="", max_length=36)
+    order_id: str = Field(default="", max_length=36)
+    path: str = Field(default="", max_length=255)
+    meta: dict = Field(default_factory=dict)
+
+
+@router.post("/track", status_code=204)
+async def track_funnel(req: FunnelTrackIn, request: Request,
+                       db=Depends(get_db)):
+    """商城转化漏斗埋点（免登录）。
+
+    与物流 tracking_events 无关——那是承运商轨迹；这里只记前端关键节点。
+    """
+    await rate_limit(request, "120/minute", "funnel")
+    if req.event not in FUNNEL_EVENTS:
+        raise HTTPException(400, f"unknown funnel event: {req.event}")
+    meta = req.meta if isinstance(req.meta, dict) else {}
+    if len(meta) > 20:
+        raise HTTPException(400, "meta too large")
+    ptid = await platform_tenant_id(db)
+    db.add(ShopFunnelEvent(
+        tenant_id=ptid,
+        event=req.event,
+        session_id=(req.session_id or "")[:64],
+        product_id=(req.product_id or "")[:36],
+        order_id=(req.order_id or "")[:36],
+        path=(req.path or "")[:255],
+        meta=meta,
+    ))
+    await db.commit()
+    return Response(status_code=204)
+
 
 async def platform_tenant_id(db) -> str:
-    t = await db.scalar(select(Tenant).where(Tenant.slug == PLATFORM_TENANT_SLUG))
-    return t.id if t else await ensure_platform_tenant(db)
-
-
-async def ensure_platform_tenant(db) -> str:
-    """平台自营租户惰性创建（首次管理端操作或种子缺失时兜底）。"""
-    db.add(Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
-                  plan="enterprise"))
-    try:
-        await db.commit()
-    except Exception:
-        await db.rollback()
-    t = await db.scalar(select(Tenant).where(
-        Tenant.slug == PLATFORM_TENANT_SLUG))
-    if not t:
-        raise HTTPException(503, "platform tenant not ready")
-    return t.id
+    """平台自营租户 id——platform 域数据，经 service_client 取。"""
+    return await platform_client.platform_tenant_id(db)
 
 
 def _quote_fee(zone: ShippingZone, qty: int, weight_g: int = 0) -> int:
@@ -636,8 +667,9 @@ async def create_order(req: CreateOrderIn,
 
     # 收银台：实体商品走 Stripe Checkout（Waffo 税类不含实体商品），
     # 数字商品保留 Waffo priceSnapshot 动态定价（仅单行）
-    user = await db.get(User, auth.user_id) if auth else None
-    buyer_email = (user.email if user else None) or (guest_email or None)
+    user = await platform_client.user_brief(
+        auth.user_id, db=db) if auth else None
+    buyer_email = (user["email"] if user else None) or (guest_email or None)
     success_url = _orders_page_url()
     if provider == "stripe":
         from app.platform_services.stripe_shop import (StripeShopClient,
@@ -807,7 +839,7 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
         (order.address or {}).get("country", ""))
     if not zone:
         raise HTTPException(422, "shipping zone no longer available")
-    user = await db.get(User, auth.user_id)
+    user = await platform_client.user_brief(auth.user_id, db=db)
     stripe_items = _stripe_items_with_discount(
         [(it.product_name + (f" — {it.variant_label}"
                              if getattr(it, 'variant_label', '') else ''),
@@ -821,7 +853,7 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
             # 沿用下单时的税费快照，重建会话不能少收
             tax_cents=_order_collected_tax(order),
             allowed_countries=[c.upper() for c in (zone.countries or [])],
-            customer_email=user.email if user else None,
+            customer_email=user["email"] or None,
             success_url=_orders_page_url(),
             metadata={"tenant_id": order.tenant_id, "kind": "shop"})
     except StripeShopError as e:

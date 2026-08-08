@@ -1,7 +1,7 @@
 """ERP 渠道连接状态。
 
-Revision ID: 0040
-Revises: 0039
+Revision ID: 0045
+Revises: 0044
 Create Date: 2026-08-08
 """
 from typing import Sequence, Union
@@ -10,8 +10,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy import inspect
 
-revision: str = "0040"
-down_revision: Union[str, None] = "0039"
+revision: str = "0045"
+down_revision: Union[str, None] = "0044"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

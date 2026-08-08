@@ -3,8 +3,8 @@
 注：前导通配符 ILIKE '%kw%' 仍需 trigram（pg_trgm）才能真正走索引；
 本迁移先加 Btree 索引覆盖等值/前缀查询与排序，跨 PG/SQLite 可移植。
 
-Revision ID: 0039
-Revises: 0038
+Revision ID: 0044
+Revises: 0043
 Create Date: 2026-08-08
 """
 from typing import Sequence, Union
@@ -12,8 +12,8 @@ from typing import Sequence, Union
 from alembic import op
 from sqlalchemy import inspect
 
-revision: str = "0039"
-down_revision: Union[str, None] = "0038"
+revision: str = "0044"
+down_revision: Union[str, None] = "0043"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

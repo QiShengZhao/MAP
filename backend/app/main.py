@@ -10,12 +10,13 @@ from app.config import settings
 from app.infra.object_storage import object_storage
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from app.infra.ai_crawler import AICrawlerMiddleware, ga_ai_crawler_gtag_snippet
 from app.api import (routes_auth, routes_workspace, routes_run, routes_stream,
                      routes_approval, routes_artifact, routes_usage,
                      routes_skill, routes_agent, routes_policy,
                      routes_sandbox, routes_admin, routes_billing,
                      routes_risk, routes_internal, routes_ws, routes_memory,
-                     routes_platform)
+                     routes_platform, routes_platform_ops, routes_seo)
 # 电商微服务路由（应用层拆分：代码在 services/ 独立目录；
 # 单进程部署时经此聚合兼容，独立部署时由各微服务进程承载）
 from services.shop_catalog import api as micro_catalog
@@ -93,18 +94,26 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["Authorization", "Content-Type", "X-Tenant-Id", "Last-Event-ID", "X-Client"],
 )
+# AI 爬虫监控埋点：标记请求来源 + X-AI-Crawler-Detected 响应头 + 访问日志 + 可选 GA
+app.add_middleware(AICrawlerMiddleware)
 
 for r in (routes_auth, routes_workspace, routes_run, routes_stream,
           routes_approval, routes_artifact, routes_usage, routes_skill,
           routes_agent, routes_policy, routes_sandbox, routes_admin,
           routes_billing, routes_risk, routes_internal, routes_ws,
-          routes_memory, routes_platform):
+          routes_memory, routes_platform, routes_platform_ops, routes_seo):
     app.include_router(r.router)
 # 电商微服务路由聚合（兼容单进程部署与现有测试）
 app.include_router(micro_catalog.router)
 app.include_router(micro_order.router)
 app.include_router(micro_support.router)
 app.include_router(micro_erp.router)
+# 电商域内部端点也聚合进来：混合拓扑（部分服务已拆出、其余留在单体）时，
+# 拆出去的服务经 *_SERVICE_URL 指回单体即可取数
+from services.shop_catalog import internal_api as catalog_internal  # noqa: E402
+from services.shop_order import internal_api as order_internal  # noqa: E402
+app.include_router(catalog_internal.router)
+app.include_router(order_internal.router)
 app.include_router(routes_agent.models_router)
 
 @app.get("/healthz")
@@ -122,12 +131,17 @@ async def admin_host_rewrite(request: Request, call_next):
     if host.startswith(_ADMIN_HOST_PREFIX) and path == "/":
         request.scope["path"] = "/admin/"
     response = await call_next(request)
-    # 静态页面/脚本强制再验证：浏览器每次访问都向服务端确认（ETag 304，
-    # 开销极小），彻底避免缓存旧版 JS 导致功能异常（如登录流程）。
-    # API 响应各自管理缓存策略（如 /latest-release），不受影响
-    if (path.endswith((".html", ".js", ".css")) or path.endswith("/")) \
-            and "Cache-Control" not in response.headers:
-        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    # #35：带内容哈希的 js/css 可长缓存；HTML / 未哈希源文件必须 revalidate
+    if "Cache-Control" not in response.headers:
+        from app.platform_services.static_fingerprint import cache_control_for_path
+        if (path.endswith((".html", ".js", ".css")) or path.endswith("/")
+                or "." in path.rsplit("/", 1)[-1]):
+            # 仅对静态资源路径写入；API JSON 不设（保持各自策略）
+            if path.startswith(("/js/", "/css/", "/admin", "/desktop",
+                                "/site", "/shopfront", "/")) and (
+                    path.endswith((".html", ".js", ".css"))
+                    or path.endswith("/")):
+                response.headers["Cache-Control"] = cache_control_for_path(path)
     return response
 
 # 三端分工：官网 /site/（展示 + 客户端下载）、/desktop/（仅安装客户端壳加载）、
@@ -191,11 +205,20 @@ async def latest_release():
 @app.get("/client-config.js", include_in_schema=False)
 async def client_config():
     """运行时注入前端配置（须在 api.js 之前加载）。
-    同源服务，符合 CSP script-src 'self'；部署时经 PUBLIC_API_BASE 指向 API 网关。"""
+    同源服务，符合 CSP script-src 'self'；部署时经 PUBLIC_API_BASE 指向 API 网关。
+    配置 GA_MEASUREMENT_ID 时注入 shopfront 真人流量 gtag 埋点片段
+    （ga_ai_crawler_gtag_snippet 输出，label=Human，与爬虫 MP 事件同维度）。"""
     base = settings.PUBLIC_API_BASE.strip().rstrip("/")
     if base and not base.startswith(("http://", "https://")):
         base = ""  # 非法值降级为同源，避免注入风险
-    js = f"window.API_BASE = {_json.dumps(base)};\n"
+    ga_id = (settings.GA_MEASUREMENT_ID or "").strip()
+    lines = [f"window.API_BASE = {_json.dumps(base)};",
+             f"window.GA_MEASUREMENT_ID = {_json.dumps(ga_id)};"]
+    if ga_id:
+        # 注入 ga_ai_crawler_gtag_snippet() 的输出；shopfront 每次路由切换调用
+        lines.append(f"window.SF_PAGEVIEW_EVENT = function () {{ "
+                     f"{ga_ai_crawler_gtag_snippet('Human')} }};")
+    js = "\n".join(lines) + "\n"
     return Response(js, media_type="application/javascript",
                     headers={"Cache-Control": "no-store"})
 

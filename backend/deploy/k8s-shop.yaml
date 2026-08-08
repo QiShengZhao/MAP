@@ -1,0 +1,225 @@
+# 电商微服务编排：shop-catalog / shop-order / shop-support
+#
+# 与 k8s.yaml（api/worker/scheduler 等平台进程）配套使用，同一镜像不同启动命令。
+#
+# ── 数据库拓扑（垂直分库 v1）───────────────────────────────────────────
+#   platform-db  DATABASE_URL             平台域（tenants/users/runs/billing…）
+#   shop-db      CATALOG_DATABASE_URL     商品域 + 交易域（两者必须同库！
+#                ORDER_DATABASE_URL       order 的下单/试算仍直查商品表——见
+#                                         tests/test_db_boundaries.py 白名单，
+#                                         拆完库存 RPC 前不得分开）
+#   support-db   SUPPORT_DATABASE_URL     客服域（已完全去耦，可独立实例）
+#   全部连接串放在 platform-env Secret；未配置的键回落 DATABASE_URL（=单库）。
+#   切库步骤见 backend/scripts/split_databases.py 模块注释。
+#
+# ── 跨服务寻址 ───────────────────────────────────────────────────────
+#   PLATFORM_SERVICE_URL → api（用户概要/平台租户）
+#   ORDER_SERVICE_URL    → shop-order（catalog 的评价资格、support 的挂单/访客验证）
+#   CATALOG_SERVICE_URL  → shop-catalog（order 侧库存 RPC，预留）
+#   /internal/* 走集群内 Service，绝不进 Ingress；鉴权 X-Internal-Token。
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: shop-catalog, namespace: agent-platform }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: shop-catalog } }
+  template:
+    metadata: { labels: { app: shop-catalog } }
+    spec:
+      containers:
+        - name: shop-catalog
+          image: ghcr.io/qishengzhao/map:latest
+          command: ["uvicorn", "services.shop_catalog.main:app",
+                    "--host", "0.0.0.0", "--port", "8000"]
+          envFrom: [{ secretRef: { name: platform-env } }]
+          env:
+            - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
+            - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
+          ports: [{ containerPort: 8000 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: "1", memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: shop-catalog, namespace: agent-platform }
+spec:
+  selector: { app: shop-catalog }
+  ports: [{ port: 8000, targetPort: 8000 }]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: shop-catalog, namespace: agent-platform }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: shop-catalog }
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: shop-order, namespace: agent-platform }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: shop-order } }
+  template:
+    metadata: { labels: { app: shop-order } }
+    spec:
+      containers:
+        - name: shop-order
+          image: ghcr.io/qishengzhao/map:latest
+          command: ["uvicorn", "services.shop_order.main:app",
+                    "--host", "0.0.0.0", "--port", "8000"]
+          envFrom: [{ secretRef: { name: platform-env } }]
+          env:
+            - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
+            - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
+          ports: [{ containerPort: 8000 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: "1", memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: shop-order, namespace: agent-platform }
+spec:
+  selector: { app: shop-order }
+  ports: [{ port: 8000, targetPort: 8000 }]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: shop-order, namespace: agent-platform }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: shop-order }
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: shop-support, namespace: agent-platform }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: shop-support } }
+  template:
+    metadata: { labels: { app: shop-support } }
+    spec:
+      containers:
+        - name: shop-support
+          image: ghcr.io/qishengzhao/map:latest
+          command: ["uvicorn", "services.shop_support.main:app",
+                    "--host", "0.0.0.0", "--port", "8000"]
+          envFrom: [{ secretRef: { name: platform-env } }]
+          env:
+            - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
+            - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
+          ports: [{ containerPort: 8000 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: 500m, memory: 384Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: shop-support, namespace: agent-platform }
+spec:
+  selector: { app: shop-support }
+  ports: [{ port: 8000, targetPort: 8000 }]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: shop-support, namespace: agent-platform }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: shop-support }
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+---
+# 数据库迁移 Job 模板：每次发版对每个库各跑一次（argo/CI 里以不同
+# DATABASE_URL 覆盖多次 create）。也可直接用 split_databases.py migrate。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-migrate
+  namespace: agent-platform
+  labels: { app: db-migrate }
+spec:
+  ttlSecondsAfterFinished: 3600
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: ghcr.io/qishengzhao/map:latest
+          workingDir: /srv/backend
+          command: ["python", "scripts/split_databases.py", "migrate"]
+          envFrom: [{ secretRef: { name: platform-env } }]
+---
+# 入口路由：/v1/shop 按路径前缀切到 catalog / order，/v1/support 到 support，
+# 其余（平台 API、SEO 页、静态门面）落到 api。/internal/* 无规则 = 不可达。
+# 注：Prefix 匹配按最长路径优先，与规则书写顺序无关。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: map-gateway
+  namespace: agent-platform
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "20m"
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          # ---- catalog 域 ----
+          - { path: /v1/shop/categories, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/products, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/images, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/reviews, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/my-reviews, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/reviewable, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          # ---- order 域（/v1/shop 其余全部） ----
+          - { path: /v1/shop, pathType: Prefix,
+              backend: { service: { name: shop-order, port: { number: 8000 } } } }
+          # ---- support 域 ----
+          - { path: /v1/support, pathType: Prefix,
+              backend: { service: { name: shop-support, port: { number: 8000 } } } }
+          # ---- 其余：平台 API / SEO / 静态门面 ----
+          - { path: /, pathType: Prefix,
+              backend: { service: { name: api, port: { number: 8000 } } } }

@@ -1,7 +1,7 @@
 """刊登任务执行元数据与重试支持。
 
-Revision ID: 0036
-Revises: 0035
+Revision ID: 0041
+Revises: 0040
 Create Date: 2026-08-08
 """
 from typing import Sequence, Union
@@ -10,8 +10,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy import inspect
 
-revision: str = "0036"
-down_revision: Union[str, None] = "0035"
+revision: str = "0041"
+down_revision: Union[str, None] = "0040"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

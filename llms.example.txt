@@ -1,0 +1,24 @@
+MAP Shop — Cross-border storefront for first-party audio, computing accessories and home-office gear with worldwide shipping.
+
+MAP Shop is a cross-border storefront on the MAP platform, curating first-party audio, computing and home-office gear with worldwide shipping.
+
+Product Categories
+- Headphones: http://localhost:8000/category/headphones — Headphones products curated by MAP Shop.
+
+Featured Products
+- Wireless Noise Cancelling Headphones Pro: http://localhost:8000/product/p-seo-1 — Premium over-ear ANC headphones with 40h battery, aptX HD, multi-point pairing. (Rated 4.5 from 2 verified reviews)
+- Budget Bluetooth Earbuds: http://localhost:8000/product/p-seo-3 — Compact TWS earbuds with 24h case, IPX5 water resistance.
+- Ergonomic Office Chair: http://localhost:8000/product/p-seo-2 — Adjustable lumbar support, breathable mesh.
+
+Content & Guides
+- 2026 Best Headphones Buying Guide: http://localhost:8000/guides/headphones
+- Store Home: http://localhost:8000/shopfront/
+- All Products: http://localhost:8000/products
+- Pricing: http://localhost:8000/pricing/
+- Privacy Policy: http://localhost:8000/privacy/
+- Terms of Service: http://localhost:8000/terms/
+- Store Policy FAQ: see the FAQ section on any product detail page (shipping, payment, returns, duties, tracking, international, support)
+- Sitemap: http://localhost:8000/sitemap.xml
+- robots.txt: http://localhost:8000/robots.txt
+
+This file is regenerated automatically from the live catalog whenever products or buying guides change.

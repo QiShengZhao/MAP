@@ -235,9 +235,16 @@ services:
       EVENT_SERIALIZATION: avro
       RELAY_MIRROR_JSON: "true"
       KAFKA_BOOTSTRAP: kafka:29092
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
     command: python -m app.eventbus.relay_consumer
     depends_on: [kafka, schema-registry, redis]
     deploy: { replicas: 2 }
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0')); t=float(r.get('pipeline:heartbeat:event-relay') or 0); raise SystemExit(0 if time.time()-t<120 else 1)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
   audit-writer:
     build: .
     restart: unless-stopped
@@ -245,9 +252,16 @@ services:
     environment:
       EVENT_BUS: kafka
       KAFKA_BOOTSTRAP: kafka:29092
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
     command: python -m app.eventbus.audit_consumer
-    depends_on: [kafka, schema-registry, postgres]
+    depends_on: [kafka, schema-registry, postgres, redis]
     deploy: { replicas: 2 }
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0')); t=float(r.get('pipeline:heartbeat:audit-writer') or 0); raise SystemExit(0 if time.time()-t<120 else 1)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
   risk-consumer:
     build: .
     restart: unless-stopped
@@ -255,8 +269,15 @@ services:
     environment:
       EVENT_BUS: kafka
       KAFKA_BOOTSTRAP: kafka:29092
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
     command: python -m app.eventbus.risk_consumer
     depends_on: [kafka, redis, postgres]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0')); t=float(r.get('pipeline:heartbeat:risk-consumer') or 0); raise SystemExit(0 if time.time()-t<120 else 1)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
   flink-jobmanager:
     build: { context: ., dockerfile: backend/flink/Dockerfile }
     restart: unless-stopped

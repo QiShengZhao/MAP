@@ -3,8 +3,8 @@
 图片本体存 MinIO（object_storage），本表只存对象键与回源 URL。
 建表后在 postgresql 下执行 RLS_SQL（幂等）自动补齐租户隔离策略。
 
-Revision ID: 0031
-Revises: 0030
+Revision ID: 0036
+Revises: 0035
 Create Date: 2026-08-08
 """
 from typing import Sequence, Union
@@ -15,8 +15,8 @@ from sqlalchemy import inspect, text
 
 from app.infra.db import RLS_SQL
 
-revision: str = "0031"
-down_revision: Union[str, None] = "0030"
+revision: str = "0036"
+down_revision: Union[str, None] = "0035"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
