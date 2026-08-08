@@ -2,9 +2,10 @@ from contextlib import asynccontextmanager
 import asyncio
 import json as _json
 from pathlib import Path
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.responses import (FileResponse, RedirectResponse, Response,
+                               StreamingResponse)
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -212,8 +213,9 @@ async def orders_entry():
 
 @app.get("/latest-release", include_in_schema=False)
 async def latest_release():
-    """官网下载区数据源：服务端代理 GitHub Release API（同源，满足 CSP
-    connect-src 'self'），结果缓存 10 分钟；失败时返回空 assets 由前端回退。"""
+    """官网下载区数据源（同源，满足 CSP connect-src 'self'），缓存 10 分钟。
+    优先读 MinIO 镜像元数据（私有仓库访客无法直连 GitHub）；
+    无镜像时回退代理 GitHub Release API；均失败返回空由前端降级。"""
     import time as _time
     import httpx as _httpx
     now = _time.monotonic()
@@ -221,13 +223,29 @@ async def latest_release():
     if cache and now - cache[0] < 600:
         return Response(cache[1], media_type="application/json",
                         headers={"Cache-Control": "public, max-age=300"})
+    # 1) 自托管镜像：releases/latest.json（资产走同源 /releases/{name} 下载）
+    try:
+        meta = _json.loads(await object_storage.get("releases/latest.json"))
+        payload = _json.dumps({
+            "tag": meta.get("tag", ""),
+            "assets": [{"name": a["name"], "url": f"/releases/{a['name']}"}
+                       for a in meta.get("assets", [])],
+        })
+        latest_release._cache = (now, payload)
+        return Response(payload, media_type="application/json",
+                        headers={"Cache-Control": "public, max-age=300"})
+    except Exception:
+        pass
+    # 2) 回退：代理 GitHub API（仓库公开时可用；注意 /releases/latest 不含
+    # prerelease，故取列表首个非 draft）
     try:
         async with _httpx.AsyncClient(timeout=8) as cli:
             r = await cli.get(
-                "https://api.github.com/repos/QiShengZhao/MAP/releases/latest",
+                "https://api.github.com/repos/QiShengZhao/MAP/releases",
+                params={"per_page": 5},
                 headers={"Accept": "application/vnd.github+json"})
             r.raise_for_status()
-            d = r.json()
+            d = next((x for x in r.json() if not x.get("draft")), {})
             payload = _json.dumps({
                 "tag": d.get("tag_name", ""),
                 "assets": [{"name": a["name"], "url": a["browser_download_url"]}
@@ -240,6 +258,39 @@ async def latest_release():
         return Response(_json.dumps({"tag": "", "assets": []}),
                         media_type="application/json",
                         headers={"Cache-Control": "no-store"})
+
+
+@app.get("/releases/{name}", include_in_schema=False)
+async def release_download(name: str):
+    """桌面端安装包同源下载：从 MinIO releases/ 镜像流式分发。
+    镜像由 backend/scripts/sync_releases.py 从 GitHub Release 同步。"""
+    import re as _re
+    if not _re.fullmatch(r"[\w.\-]+", name):  # 防路径穿越
+        raise HTTPException(404, "not found")
+    key = f"releases/{name}"
+    try:
+        async with object_storage._client() as s3:
+            resp = await s3.get_object(Bucket=settings.S3_BUCKET, Key=key)
+            body, size = resp["Body"], resp.get("ContentLength")
+
+            async def chunks():
+                try:
+                    while True:
+                        chunk = await body.read(1 << 20)
+                        if not chunk:
+                            break
+                        yield chunk
+                finally:
+                    await body.close()
+
+            headers = {"Content-Disposition": f'attachment; filename="{name}"'}
+            if size:
+                headers["Content-Length"] = str(size)
+            return StreamingResponse(chunks(),
+                                     media_type="application/octet-stream",
+                                     headers=headers)
+    except Exception:
+        raise HTTPException(404, "not found")
 
 @app.get("/client-config.js", include_in_schema=False)
 async def client_config():
