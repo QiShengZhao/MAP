@@ -25,6 +25,7 @@ from services.shop_order import api as micro_order
 from services.shop_support import api as micro_support
 from services.shop_erp import api as micro_erp
 from services.shop_erp.events import outbox_loop
+from services.shop_erp.purchase_patrol import patrol_loop
 
 
 async def bootstrap_platform_admins():
@@ -73,6 +74,8 @@ async def lifespan(app: FastAPI):
     await bootstrap_platform_admins()
     await bootstrap_platform_tenant()
     erp_outbox_worker = asyncio.create_task(outbox_loop())
+    erp_patrol_worker = asyncio.create_task(
+        patrol_loop())
     if settings.EVENT_BUS == "kafka":
         from app.eventbus.kafka_client import ensure_topics
         await ensure_topics()
@@ -80,7 +83,9 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         erp_outbox_worker.cancel()
-        await asyncio.gather(erp_outbox_worker, return_exceptions=True)
+        erp_patrol_worker.cancel()
+        await asyncio.gather(erp_outbox_worker, erp_patrol_worker,
+                             return_exceptions=True)
         deregister_app(nacos_handle)
     if settings.EVENT_BUS == "kafka":
         from app.eventbus.kafka_client import KafkaProducerHolder

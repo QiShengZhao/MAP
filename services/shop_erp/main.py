@@ -18,6 +18,7 @@ from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from services.shop_erp import api as erp_api
 from services.shop_erp.events import outbox_loop
+from services.shop_erp.purchase_patrol import patrol_loop
 
 
 @asynccontextmanager
@@ -27,11 +28,13 @@ async def lifespan(app: FastAPI):
     from app.infra.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "shop-erp", port=8040)
     worker = asyncio.create_task(outbox_loop())
+    patrol = asyncio.create_task(patrol_loop())
     try:
         yield
     finally:
         worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
+        patrol.cancel()
+        await asyncio.gather(worker, patrol, return_exceptions=True)
         deregister_app(nacos_handle)
 
 

@@ -2070,6 +2070,7 @@ class PurchaseItemCreate(BaseModel):
 
 class PurchaseOrderCreate(BaseModel):
     supplier_id: str = ""
+    supplier_offer_id: str = ""
     expected_at: datetime | None = None
     note: str = ""
     items: list[PurchaseItemCreate] = Field(default_factory=list)
@@ -2171,6 +2172,17 @@ async def create_purchase_order(body: PurchaseOrderCreate,
                     item.variant_id not in variants or
                     variants[item.variant_id].product_id != item.product_id):
                 raise HTTPException(400, "variant does not belong to product")
+    offer_id = ""
+    if body.supplier_offer_id:
+        offer = await db.scalar(select(ErpSupplierOffer).where(
+            ErpSupplierOffer.tenant_id == tid,
+            ErpSupplierOffer.id == body.supplier_offer_id,
+            ErpSupplierOffer.status == "active"))
+        if not offer:
+            raise HTTPException(404, "supplier offer not found")
+        offer_id = offer.id
+        if not body.supplier_id and offer.supplier_id:
+            body.supplier_id = offer.supplier_id
     total = 0
     for it in body.items:
         unit = it.unit_price_cents
@@ -2180,6 +2192,7 @@ async def create_purchase_order(body: PurchaseOrderCreate,
         total += unit * it.qty
     po = ErpPurchaseOrder(tenant_id=tid, po_no=_po_no(_now()),
                           supplier_id=body.supplier_id,
+                          supplier_offer_id=offer_id,
                           expected_at=body.expected_at, note=body.note,
                           total_cents=total)
     db.add(po)
@@ -2256,6 +2269,16 @@ async def receive_purchase(po_id: str, body: ReceiveIn,
     return {"ok": True, "status": po.status}
 
 
+@router.post("/purchase/patrol")
+async def run_purchase_patrol(auth: AuthContext = Depends(_erp_operator),
+                              db=Depends(get_db)):
+    """手动触发本租户采购到货逾期巡逻，逾期采购单升级为 Agent 跟进任务。"""
+    from services.shop_erp.purchase_patrol import patrol_tenant_overdue
+    n = await patrol_tenant_overdue(db, auth.tenant_id)
+    await db.commit()
+    return {"ok": True, "escalated": n}
+
+
 @router.post("/purchase/orders/{po_id}/issue")
 async def issue_purchase_order(po_id: str,
                                auth: AuthContext = Depends(_erp_operator),
@@ -2293,6 +2316,9 @@ async def confirm_purchase_order(po_id: str,
         raise HTTPException(404, "purchase order not found")
     if po.status != "issued":
         raise HTTPException(409, "only issued purchase orders can be confirmed")
+    if not po.expected_at:
+        from services.shop_erp.purchase_patrol import derive_expected_at
+        po.expected_at = await derive_expected_at(db, po)
     po.supplier_status = "confirmed"
     po.confirmed_at = _now()
     record_audit(db, auth, action="purchase_order.confirmed",

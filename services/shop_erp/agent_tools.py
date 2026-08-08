@@ -43,6 +43,8 @@ TOOL_SPECS = {
                  "根据销量和供应商报价生成补货计划"),
         ToolSpec("purchase.track", "low", False,
                  "跟踪采购单生命周期里程碑（下发/确认/取消/收货）"),
+        ToolSpec("purchase.follow_up", "medium", True,
+                 "对逾期采购单生成供应商催交/跟进动作"),
     )
 }
 
