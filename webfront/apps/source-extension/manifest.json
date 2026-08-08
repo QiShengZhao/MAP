@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "MAP Supplier Agent",
+  "version": "0.1.0",
+  "description": "采集 1688、Alibaba 和其他供应商页面，提交到 MAP ERP Agent。",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["https://*/*", "http://localhost/*"],
+  "background": {"service_worker": "background.js"},
+  "action": {"default_title": "MAP Supplier Agent", "default_popup": "popup.html"},
+  "content_scripts": [{
+    "matches": ["https://*.1688.com/*", "https://*.alibaba.com/*"],
+    "js": ["content.js"],
+    "run_at": "document_idle"
+  ]
+}

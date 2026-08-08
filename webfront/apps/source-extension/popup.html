@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>MAP Supplier Agent</title>
+  <style>
+    body { width: 360px; margin: 0; padding: 16px; color: #172033; font: 13px system-ui, sans-serif; }
+    h1 { margin: 0 0 12px; font-size: 16px; }
+    label { display: block; margin: 8px 0 4px; color: #63708a; font-size: 11px; }
+    input, textarea { box-sizing: border-box; width: 100%; border: 1px solid #d8deea; border-radius: 6px; padding: 7px; font: inherit; }
+    textarea { min-height: 54px; resize: vertical; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    button { margin-top: 12px; width: 100%; border: 0; border-radius: 6px; padding: 8px; background: #2563eb; color: white; cursor: pointer; }
+    button.secondary { background: #eef2ff; color: #2563eb; }
+    #status { min-height: 18px; margin-top: 8px; color: #63708a; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>MAP Supplier Agent</h1>
+  <label>ERP API 地址</label>
+  <input id="api" placeholder="https://erp.example.com">
+  <label>Access Token</label>
+  <input id="token" type="password" placeholder="只保存在浏览器本地">
+  <div class="grid">
+    <div><label>供应源</label><input id="channel" value="1688"></div>
+    <div><label>外部商品 ID</label><input id="externalId"></div>
+  </div>
+  <label>商品标题</label><input id="title">
+  <label>来源链接</label><input id="url">
+  <div class="grid">
+    <div><label>Shop 售价（分）</label><input id="price" type="number" value="0"></div>
+    <div><label>供应商成本（分）</label><input id="cost" type="number" value="0"></div>
+  </div>
+  <label>商品描述</label><textarea id="description"></textarea>
+  <button id="extract" class="secondary">重新采集当前页面</button>
+  <button id="import">提交到 Agent 草稿箱</button>
+  <div id="status"></div>
+  <script src="popup.js"></script>
+</body>
+</html>
