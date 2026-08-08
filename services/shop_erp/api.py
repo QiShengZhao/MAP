@@ -56,7 +56,8 @@ from app.infra.redis_client import redis_client
 from services.shop_common import platform_tenant_id
 from services.shop_erp import erp_ai
 from services.shop_erp.audit import record_audit
-from services.shop_erp.agent_runtime import apply_source_update, start_source_import
+from services.shop_erp.agent_runtime import (
+    _action, apply_source_update, start_source_import)
 from services.shop_erp.events import enqueue_event
 from services.shop_erp.stock_ops import InsufficientStockError, atomic_adjust_stock
 from services.shop_erp.source_adapters import list_source_adapters
@@ -1816,6 +1817,20 @@ async def generate_replenishment_plans(auth: AuthContext = Depends(_erp_operator
                                        db=Depends(get_db)):
     """把实时补货建议固化为可审批计划，不直接创建采购单。"""
     data = await purchase_suggestions(auth, db)
+    agent_run = ErpAgentRun(
+        tenant_id=auth.tenant_id, agent_type="replenishment_planner",
+        status="running", intent="Generate replenishment plans from demand and supplier offers",
+        idempotency_key=f"replenishment-agent:{auth.tenant_id}:{_now().date().isoformat()}",
+        requested_by=auth.user_id, input_json={"window_days": data["window_days"]},
+        started_at=_now())
+    db.add(agent_run)
+    await db.flush()
+    _action(db, auth, agent_run.id, "inventory.get_available",
+            status="succeeded", input_json={},
+            output_json={"suggestion_count": len(data["suggestions"])})
+    _action(db, auth, agent_run.id, "replenishment.generate_plan",
+            status="succeeded", input_json={"window_days": data["window_days"]},
+            output_json={"suggestion_count": len(data["suggestions"])})
     created = 0
     for item in data["suggestions"]:
         plan = await db.scalar(select(ErpReplenishmentPlan).where(
@@ -1853,9 +1868,18 @@ async def generate_replenishment_plans(auth: AuthContext = Depends(_erp_operator
         db, tenant_id=auth.tenant_id, event_type="replenishment.generated",
         idempotency_key=f"replenishment:{auth.tenant_id}:{_now().date().isoformat()}",
         aggregate_type="replenishment_plan", payload={"created": created})
+    agent_run.status = "completed"
+    agent_run.completed_at = _now()
+    agent_run.output_json = {"created": created,
+                             "suggestions": len(data["suggestions"]),
+                             "agent_note": data.get("agent_note", "")}
+    record_audit(db, auth, action="agent.replenishment.completed",
+                 entity_type="agent_run", entity_id=agent_run.id,
+                 after=agent_run.output_json)
     await db.commit()
     return {"ok": True, "created": created,
-            "suggestions": len(data["suggestions"])}
+            "suggestions": len(data["suggestions"]),
+            "run_id": agent_run.id}
 
 
 @router.get("/purchase/plans")

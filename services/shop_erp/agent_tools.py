@@ -37,6 +37,10 @@ TOOL_SPECS = {
                  "分析已支付订单并准备履约建议"),
         ToolSpec("fulfillment.recover", "high", True,
                  "为履约失败生成恢复方案"),
+        ToolSpec("inventory.get_available", "low", False,
+                 "读取商品可用、预占和在途库存"),
+        ToolSpec("replenishment.generate_plan", "medium", False,
+                 "根据销量和供应商报价生成补货计划"),
     )
 }
 
