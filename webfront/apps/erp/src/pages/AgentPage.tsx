@@ -16,6 +16,7 @@ export function AgentPage() {
   const [snapshotId, setSnapshotId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState("");
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [offerId, setOfferId] = useState<string | null>(null);
   const { data, isLoading } = useQuery({
     queryKey: ["erp", "agent-runs", statusFilter],
     queryFn: () => erpApi(api).agentRuns(statusFilter || undefined),
@@ -50,6 +51,11 @@ export function AgentPage() {
     queryFn: () => erpApi(api).agentRun(selectedRunId!),
     enabled: !!selectedRunId,
   });
+  const { data: priceHistory } = useQuery({
+    queryKey: ["erp", "agent-offer-history", offerId],
+    queryFn: () => erpApi(api).sourceOfferPriceHistory(offerId!),
+    enabled: !!offerId,
+  });
   const importProduct = useMutation({
     mutationFn: () => erpApi(api).agentSourceImport({
       ...form,
@@ -65,6 +71,11 @@ export function AgentPage() {
     mutationFn: (id: string) => erpApi(api).approveAgentRun(id),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["erp", "agent-runs"] }); toast.ok("已审批并发布到自有 Shop"); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "审批失败"),
+  });
+  const reject = useMutation({
+    mutationFn: (id: string) => erpApi(api).rejectAgentRun(id, window.prompt("拒绝原因", "") ?? ""),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["erp", "agent-runs"] }); toast.ok("Agent 动作已拒绝"); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "拒绝失败"),
   });
 
   const set = (key: keyof typeof form, value: string) => setForm((v) => ({ ...v, [key]: value }));
@@ -99,7 +110,7 @@ export function AgentPage() {
             { key: "type", label: "Agent", render: (r) => r.agent_type },
             { key: "status", label: "状态", render: (r) => <Badge tone={statusTone(r.status)}>{r.status}</Badge> },
             { key: "result", label: "建议", render: (r) => <span className={r.output?.risk === "high" ? "text-err" : "text-dim"}>{String(r.output?.recommendation ?? r.output?.product_id ?? r.error ?? "—")}</span> },
-            { key: "op", label: "操作", render: (r) => <div className="flex gap-1"><Button variant="ghost" onClick={() => setSelectedRunId(r.id)}>详情</Button>{r.status === "awaiting_approval" && <Button variant="ghost" onClick={() => approve.mutate(r.id)}>{r.agent_type.includes("fulfillment") ? "批准恢复方案" : r.agent_type.includes("replenishment") ? "审批补货" : "审批并发布"}</Button>}</div> },
+            { key: "op", label: "操作", render: (r) => <div className="flex gap-1"><Button variant="ghost" onClick={() => setSelectedRunId(r.id)}>详情</Button>{r.status === "awaiting_approval" && <><Button variant="ghost" onClick={() => approve.mutate(r.id)}>{r.agent_type.includes("fulfillment") ? "批准恢复方案" : r.agent_type.includes("replenishment") ? "审批补货" : "审批并发布"}</Button><Button variant="ghost" onClick={() => reject.mutate(r.id)}>拒绝</Button></>}</div> },
             { key: "created", label: "时间", render: (r) => r.created_at },
           ]}
           rows={rows}
@@ -137,10 +148,15 @@ export function AgentPage() {
             { key: "lead", label: "交期", render: (o) => `${o.lead_time_days} 天` },
             { key: "quality", label: "质量", render: (o) => o.quality_score ? `${o.quality_score}/5` : "未评分" },
             { key: "qty", label: "供应量", render: (o) => o.available_qty },
+            { key: "history", label: "价格历史", render: (o) => <Button variant="ghost" onClick={() => setOfferId(o.id)}>查看</Button> },
           ]}
           rows={(offers?.offers ?? []).slice(0, 50)}
           empty="暂无供应商报价"
         />
+        {offerId && <div className="mt-3 rounded-lg bg-surface p-3 text-xs">
+          <div className="mb-2 flex items-center justify-between"><b>供应商价格历史</b><Button variant="ghost" onClick={() => setOfferId(null)}>关闭</Button></div>
+          <div className="space-y-1">{(priceHistory?.history ?? []).map((p) => <div key={`${p.captured_at}:${p.source_hash}`} className="flex justify-between"><span>{p.captured_at}</span><span>{fmtMoney(p.unit_cost_cents)} {p.currency}</span></div>)}</div>
+        </div>}
       </Card>
       <Card title="供应源快照" desc="查看同一外部商品的价格、库存和内容变化">
         <Table<SourceSnapshot>

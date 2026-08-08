@@ -43,7 +43,7 @@ from app.domain.erp_models import (
     ErpChannelListing, ErpInventory, ErpListingTask, ErpMigrationTask,
     ErpAuditEvent, ErpChannelConnection, ErpOutboxEvent,
     ErpProductExtra, ErpReplenishmentPlan, ErpSourceSnapshot,
-    ErpSupplierOffer,
+    ErpSupplierOffer, ErpSupplierOfferPrice,
     ErpProductImage, ErpPurchaseItem, ErpPurchaseOrder, ErpStockMovement,
     ErpSupplier, ErpWarehouse,
 )
@@ -397,6 +397,25 @@ async def list_agent_source_offers(source_channel: str | None = Query(None),
         "available_qty": o.available_qty, "quality_score": o.quality_score,
         "source_url": o.source_url,
         "last_seen_at": o.last_seen_at.isoformat()} for o in rows]}
+
+
+@router.get("/agent/source-offers/{offer_id}/price-history")
+async def source_offer_price_history(offer_id: str,
+                                     auth: AuthContext = Depends(get_auth),
+                                     db=Depends(get_db)):
+    offer = await db.scalar(select(ErpSupplierOffer).where(
+        ErpSupplierOffer.tenant_id == auth.tenant_id,
+        ErpSupplierOffer.id == offer_id))
+    if not offer:
+        raise HTTPException(404, "supplier offer not found")
+    rows = (await db.scalars(select(ErpSupplierOfferPrice).where(
+        ErpSupplierOfferPrice.tenant_id == auth.tenant_id,
+        ErpSupplierOfferPrice.offer_id == offer_id)
+        .order_by(ErpSupplierOfferPrice.captured_at.desc()).limit(100))).all()
+    return {"offer_id": offer_id, "history": [{
+        "unit_cost_cents": p.unit_cost_cents, "currency": p.currency,
+        "source_hash": p.source_hash,
+        "captured_at": p.captured_at.isoformat()} for p in rows]}
 
 
 @router.get("/agent/source-snapshots")

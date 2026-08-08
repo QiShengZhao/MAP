@@ -45,6 +45,7 @@ export interface AgentApproval { id: string; action_id: string; status: string; 
 export interface AgentMetric { agent_type: string; status: string; runs: number; avg_duration_ms: number; fallback_runs: number }
 export interface SourceAdapter { channel: string; label: string; kind: string; capabilities: string[] }
 export interface SupplierOffer { id: string; source_channel: string; seller_id: string; external_product_id: string; offer_id: string; external_sku: string; product_id: string; variant_id: string; title: string; unit_cost_cents: number; shipping_cost_cents: number; tax_cost_cents: number; landed_cost_cents: number; fx_rate_to_usd: number; currency: string; moq: number; lead_time_days: number; available_qty: number; quality_score: number; source_url: string; last_seen_at: string }
+export interface SupplierOfferPrice { unit_cost_cents: number; currency: string; source_hash: string; captured_at: string }
 export interface SourceSnapshot { id: string; source_channel: string; external_product_id: string; offer_id: string; seller_id: string; source_url: string; status: string; product_id: string; snapshot_hash: string; captured_at: string }
 export interface AgentMemory { id: string; agent_type: string; scope_key: string; memory_type: string; importance: number; content: Record<string, unknown>; created_at: string }
 export interface CommerceOverview {
@@ -71,6 +72,7 @@ export function erpApi(api: ApiClient) {
     agentMetrics: () => api.get<{ metrics: AgentMetric[] }>("/v1/erp/agent/metrics"),
     agentMemories: (scope?: string) => api.get<{ memories: AgentMemory[] }>("/v1/erp/agent/memories", q(scope ? { scope_key: scope } : undefined)),
     sourceOffers: (p?: { product_id?: string; source_channel?: string }) => api.get<{ offers: SupplierOffer[] }>("/v1/erp/agent/source-offers", q(p)),
+    sourceOfferPriceHistory: (id: string) => api.get<{ offer_id: string; history: SupplierOfferPrice[] }>(`/v1/erp/agent/source-offers/${id}/price-history`),
     sourceSnapshots: (source_channel?: string) => api.get<{ snapshots: SourceSnapshot[] }>("/v1/erp/agent/source-snapshots", q(source_channel ? { source_channel } : undefined)),
     sourceSnapshotDiff: (id: string) => api.get<{ snapshot_id: string; previous_id: string | null; changes: Record<string, { before: unknown; after: unknown }> }>(`/v1/erp/agent/source-snapshots/${id}/diff`),
     approveAgentRun: (id: string) => api.post<AgentRun>(`/v1/erp/agent/runs/${id}/approve`, {}),
