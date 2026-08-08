@@ -611,6 +611,30 @@ async def approve_agent_run(run_id: str,
                      after=run.output_json)
         await db.commit()
         return _agent_run_public(run)
+    if action.tool_name == "purchase.follow_up":
+        po_id = str((action.input_json or {}).get("po_id", ""))
+        approval.status = "approved"
+        approval.reviewed_by = auth.user_id
+        approval.reviewed_at = _now()
+        action.status = "succeeded"
+        action.output_json = {"follow_up": True}
+        action.completed_at = _now()
+        run.status = "completed"
+        run.completed_at = _now()
+        run.output_json = {**(run.output_json or {}),
+                           "approved_for_follow_up": True}
+        if po_id:
+            po = await db.scalar(select(ErpPurchaseOrder).where(
+                ErpPurchaseOrder.tenant_id == auth.tenant_id,
+                ErpPurchaseOrder.id == po_id))
+            if po:
+                po.note = (f"{po.note}\n[agent] supplier follow-up approved"
+                           ).strip()
+        record_audit(db, auth, action="agent.purchase.follow_up.approved",
+                     entity_type="agent_run", entity_id=run.id,
+                     after={"po_id": po_id})
+        await db.commit()
+        return _agent_run_public(run)
     product_id = (run.output_json or {}).get("product_id", "")
     if not product_id:
         raise HTTPException(422, "agent plan is incomplete")
