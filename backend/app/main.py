@@ -1,9 +1,10 @@
 from contextlib import asynccontextmanager
 import asyncio
 import json as _json
+from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -26,6 +27,7 @@ from services.shop_support import api as micro_support
 from services.shop_erp import api as micro_erp
 from services.shop_erp.events import outbox_loop
 from services.shop_erp.purchase_patrol import patrol_loop
+from services.shop_erp.supplier_follow_up import follow_up_loop
 
 
 async def bootstrap_platform_admins():
@@ -76,6 +78,8 @@ async def lifespan(app: FastAPI):
     erp_outbox_worker = asyncio.create_task(outbox_loop())
     erp_patrol_worker = asyncio.create_task(
         patrol_loop())
+    erp_follow_up_worker = asyncio.create_task(
+        follow_up_loop())
     if settings.EVENT_BUS == "kafka":
         from app.eventbus.kafka_client import ensure_topics
         await ensure_topics()
@@ -84,7 +88,9 @@ async def lifespan(app: FastAPI):
     finally:
         erp_outbox_worker.cancel()
         erp_patrol_worker.cancel()
+        erp_follow_up_worker.cancel()
         await asyncio.gather(erp_outbox_worker, erp_patrol_worker,
+                             erp_follow_up_worker,
                              return_exceptions=True)
         deregister_app(nacos_handle)
     if settings.EVENT_BUS == "kafka":
@@ -178,6 +184,22 @@ async def admin_legacy():  # 旧入口兼容（拆分前的单页管理端地址
 @app.get("/shop", include_in_schema=False)
 async def shop_entry():  # 商城独立站门面（Roof 风格营销页 + 下单）
     return RedirectResponse("/shopfront/")
+
+
+@app.get("/erp", include_in_schema=False)
+async def erp_entry():  # ERP 工作台（与 shop 同源同库，商家后台）
+    return RedirectResponse("/erp/")
+
+
+@app.get("/erp/{rest:path}", include_in_schema=False)
+async def erp_spa(rest: str):
+    # ERP 为 React SPA：带后缀的静态资源按文件返回，其余深链回退入口 HTML
+    root = Path("app/static/erp").resolve()
+    p = (root / rest).resolve()
+    if rest and p.is_relative_to(root) and p.is_file():
+        return FileResponse(p)
+    return FileResponse(root / "index.html")
+
 
 @app.get("/orders", include_in_schema=False)
 async def orders_entry():

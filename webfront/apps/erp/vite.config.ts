@@ -6,6 +6,8 @@ const API_TARGET = process.env.VITE_API_TARGET ?? "http://localhost:8000";
 
 export default defineConfig({
   plugins: [react()],
+  // 生产部署在主域 /erp/ 路径下（与 shop 同源打通）；开发时仍走根路径 dev server
+  base: process.env.NODE_ENV === "production" ? "/erp/" : "/",
   server: {
     port: 5175,
     proxy: {

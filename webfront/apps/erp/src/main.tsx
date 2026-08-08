@@ -20,7 +20,7 @@ createRoot(document.getElementById("root")!).render(
       <AuthProvider storageKey={STORAGE_KEY} baseUrl={API_BASE}>
         <I18nProvider>
           <ToastProvider>
-            <BrowserRouter>
+            <BrowserRouter basename={import.meta.env.BASE_URL}>
               <App />
             </BrowserRouter>
           </ToastProvider>
