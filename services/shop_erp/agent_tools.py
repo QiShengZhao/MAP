@@ -41,6 +41,8 @@ TOOL_SPECS = {
                  "读取商品可用、预占和在途库存"),
         ToolSpec("replenishment.generate_plan", "medium", False,
                  "根据销量和供应商报价生成补货计划"),
+        ToolSpec("purchase.track", "low", False,
+                 "跟踪采购单生命周期里程碑（下发/确认/取消/收货）"),
     )
 }
 

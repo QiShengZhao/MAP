@@ -2246,6 +2246,12 @@ async def receive_purchase(po_id: str, body: ReceiveIn,
     record_audit(db, auth, action="purchase_order.received",
                  entity_type="purchase_order", entity_id=po.id,
                  after={"status": po.status, "warehouse_id": wid})
+    await enqueue_event(
+        db, tenant_id=auth.tenant_id, event_type="purchase_order.received",
+        idempotency_key=f"purchase-order:{po.id}:received",
+        aggregate_type="purchase_order", aggregate_id=po.id,
+        payload={"po_id": po.id, "po_no": po.po_no, "supplier_id": po.supplier_id,
+                 "status": po.status, "warehouse_id": wid})
     await db.commit()
     return {"ok": True, "status": po.status}
 
@@ -2271,7 +2277,7 @@ async def issue_purchase_order(po_id: str,
         db, tenant_id=auth.tenant_id, event_type="purchase_order.issued",
         idempotency_key=f"purchase-order:{po.id}:issued",
         aggregate_type="purchase_order", aggregate_id=po.id,
-        payload={"po_no": po.po_no, "supplier_id": po.supplier_id})
+        payload={"po_id": po.id, "po_no": po.po_no, "supplier_id": po.supplier_id})
     await db.commit()
     return {"ok": True, "status": po.status, "supplier_status": po.supplier_status}
 
@@ -2296,7 +2302,7 @@ async def confirm_purchase_order(po_id: str,
         db, tenant_id=auth.tenant_id, event_type="purchase_order.confirmed",
         idempotency_key=f"purchase-order:{po.id}:confirmed",
         aggregate_type="purchase_order", aggregate_id=po.id,
-        payload={"po_no": po.po_no, "supplier_id": po.supplier_id})
+        payload={"po_id": po.id, "po_no": po.po_no, "supplier_id": po.supplier_id})
     await db.commit()
     return {"ok": True, "status": po.status, "supplier_status": po.supplier_status}
 
@@ -2322,7 +2328,7 @@ async def cancel_purchase_order(po_id: str,
         db, tenant_id=auth.tenant_id, event_type="purchase_order.cancelled",
         idempotency_key=f"purchase-order:{po.id}:cancelled",
         aggregate_type="purchase_order", aggregate_id=po.id,
-        payload={"po_no": po.po_no})
+        payload={"po_id": po.id, "po_no": po.po_no, "supplier_id": po.supplier_id})
     await db.commit()
     return {"ok": True, "status": po.status}
 

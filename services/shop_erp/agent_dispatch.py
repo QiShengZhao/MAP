@@ -141,6 +141,48 @@ async def dispatch_event(db, event) -> str | None:
             input_json=payload, output_json=run.output_json,
             started_at=_now(), completed_at=_now()))
         return run.id
+    if event.event_type.startswith("purchase_order."):
+        payload = event.payload or {}
+        po_id = str(payload.get("po_id") or "")
+        if not po_id:
+            return None
+        milestone = event.event_type.split(".", 1)[1]
+        status_map = {"issued": "awaiting_confirmation",
+                      "confirmed": "tracking",
+                      "cancelled": "completed",
+                      "received": "completed"}
+        now = _now()
+        key = f"purchase-order-track:{po_id}"
+        run = await db.scalar(select(ErpAgentRun).where(
+            ErpAgentRun.tenant_id == event.tenant_id,
+            ErpAgentRun.idempotency_key == key))
+        if run is None:
+            run = ErpAgentRun(
+                tenant_id=event.tenant_id, agent_type="purchase_order_monitor",
+                status=status_map.get(milestone, "tracking"),
+                intent="Track purchase order execution milestones",
+                idempotency_key=key, requested_by="system:purchase-agent",
+                input_json=payload, plan_json={"steps": ["purchase.track"]},
+                output_json={"po_no": payload.get("po_no"),
+                             "supplier_id": payload.get("supplier_id"),
+                             "milestones": []}, started_at=now)
+            db.add(run)
+            await db.flush()
+        milestones = list(run.output_json.get("milestones") or [])
+        milestones.append({"event": milestone, "at": now.isoformat()})
+        run.output_json = {**run.output_json, "milestones": milestones,
+                           "status": status_map.get(milestone, run.status)}
+        run.status = status_map.get(milestone, run.status)
+        if milestone in ("received", "cancelled"):
+            run.completed_at = now
+        action = ErpAgentAction(
+            tenant_id=event.tenant_id, run_id=run.id, tool_name="purchase.track",
+            risk_level="low", status="succeeded", requires_approval=False,
+            idempotency_key=f"{run.id}:purchase.track:{milestone}",
+            input_json=payload, output_json={"milestone": milestone},
+            started_at=now, completed_at=now)
+        db.add(action)
+        return run.id
     if event.event_type != "inventory.adjusted":
         return None
     payload = event.payload or {}
