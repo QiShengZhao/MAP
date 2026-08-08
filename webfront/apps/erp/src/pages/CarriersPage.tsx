@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, useAuth } from "@map/shared";
+import { ApiClientError, Button, useAuth } from "@map/shared";
 import { erpApi, type CarrierRow } from "../api";
-import { Badge, Button, Card, Modal, PageHeader, Table, useToast } from "../components/ui";
+import { Badge, Card, Modal, PageHeader, Table, useToast } from "../components/ui";
 
 const TYPES = [
   { v: "express", l: "快递" },
@@ -88,7 +88,7 @@ export function CarriersPage() {
               : <span className="text-dim">—</span> },
             { key: "active", label: "状态", render: (c) => c.is_active
               ? <Badge tone="accent">启用</Badge>
-              : <Badge tone="muted">停用</Badge> },
+              : <Badge tone="neutral">停用</Badge> },
             { key: "op", label: "操作", render: (c) => (
               <div className="flex flex-wrap gap-2">
                 <Button variant="ghost" onClick={() => toggleActive.mutate(c)}>{c.is_active ? "停用" : "启用"}</Button>
