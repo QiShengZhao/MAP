@@ -40,3 +40,30 @@ def get_tool(name: str) -> ToolSpec:
         return TOOL_SPECS[name]
     except KeyError as exc:
         raise ValueError(f"unknown ERP agent tool: {name}") from exc
+
+
+DEFAULT_SOURCE_IMPORT_PLAN = [
+    "source.snapshot.capture", "product.normalize", "compliance.check",
+    "pricing.calculate", "product.create_draft", "listing.publish",
+]
+
+
+def safe_plan(candidate: dict | None) -> dict:
+    """过滤模型规划，只允许已注册工具并保留业务必需步骤。"""
+    raw_steps = candidate.get("steps", []) if isinstance(candidate, dict) else []
+    steps = []
+    for raw in raw_steps:
+        name = str(raw)
+        if name in TOOL_SPECS and name not in steps:
+            steps.append(name)
+    for required in DEFAULT_SOURCE_IMPORT_PLAN:
+        if required not in steps:
+            steps.append(required)
+    order = {name: index for index, name in enumerate(DEFAULT_SOURCE_IMPORT_PLAN)}
+    steps.sort(key=lambda name: order.get(name, len(order)))
+    return {
+        "steps": steps,
+        "risk": str((candidate or {}).get("risk") or "review_required"),
+        "recommendation": str((candidate or {}).get("recommendation") or
+                               "review source data before publishing"),
+    }

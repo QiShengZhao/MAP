@@ -1,4 +1,5 @@
 from services.shop_erp.source_adapters import get_source_adapter
+from services.shop_erp.agent_tools import safe_plan
 
 
 def test_1688_adapter_normalizes_supplier_fields():
@@ -21,3 +22,11 @@ def test_canonical_cents_are_not_scaled_twice():
     })
     assert out["price_cents"] == 2999
     assert out["supplier_cost_cents"] == 900
+
+
+def test_agent_plan_cannot_invent_tools_or_skip_publish_approval():
+    plan = safe_plan({"steps": ["drop_database", "pricing.calculate"],
+                      "risk": "low"})
+    assert "drop_database" not in plan["steps"]
+    assert "pricing.calculate" in plan["steps"]
+    assert "listing.publish" in plan["steps"]

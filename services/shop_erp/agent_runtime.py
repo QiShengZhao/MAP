@@ -10,8 +10,9 @@ from app.domain.erp_models import (
     ErpSourceSnapshot, ErpSupplierOffer, ErpSupplierOfferPrice,
 )
 from app.domain.models import Product, ProductVariant
-from services.shop_erp.agent_tools import get_tool
+from services.shop_erp.agent_tools import get_tool, safe_plan
 from services.shop_erp.audit import record_audit
+from services.shop_erp import erp_ai
 from services.shop_erp.events import enqueue_event
 from services.shop_erp.source_adapters import get_source_adapter
 
@@ -118,6 +119,8 @@ async def start_source_import(db, auth, payload: dict) -> dict:
         await db.commit()
         raise
     checks = _checks(normalized)
+    model_plan = await erp_ai.plan_source_import(normalized, checks)
+    plan = safe_plan(model_plan)
     _action(db, auth, run.id, "source.snapshot.capture", status="succeeded",
             input_json={"source_channel": channel,
                         "external_product_id": external_id},
@@ -259,8 +262,7 @@ async def start_source_import(db, auth, payload: dict) -> dict:
     db.add(snapshot)
     await db.flush()
     run.status = "awaiting_approval"
-    run.plan_json = {"steps": ["capture", "normalize", "check", "draft",
-                                 "approve", "publish"],
+    run.plan_json = {**plan,
                      "approval_action_id": publish_action.id}
     run.output_json = {"product_id": product.id, "snapshot_id": snapshot.id,
                        "offer_ids": offer_ids,
