@@ -281,7 +281,9 @@ async def release_download(name: str):
                             break
                         yield chunk
                 finally:
-                    await body.close()
+                    r = body.close()  # aiobotocore 的 close 为同步；兼容协程实现
+                    if hasattr(r, "__await__"):
+                        await r
 
             headers = {"Content-Disposition": f'attachment; filename="{name}"'}
             if size:
