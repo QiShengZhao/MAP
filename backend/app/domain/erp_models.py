@@ -28,6 +28,8 @@ class ErpSupplier(Base):
     phone: Mapped[str] = mapped_column(String(32), default="")
     email: Mapped[str] = mapped_column(String(255), default="")
     country: Mapped[str] = mapped_column(String(64), default="")
+    source_channel: Mapped[str] = mapped_column(String(32), default="manual")
+    external_id: Mapped[str] = mapped_column(String(128), default="")
     # 结算账期：Net30 / Net60 / 预付 / 货到付款
     payment_terms: Mapped[str] = mapped_column(String(32), default="Net30")
     rating: Mapped[int] = mapped_column(Integer, default=0)      # 0-5
@@ -361,6 +363,55 @@ class ErpSourceSnapshot(Base):
     status: Mapped[str] = mapped_column(String(24), default="captured",
                                         index=True)
     product_id: Mapped[str] = mapped_column(String(36), default="")
+    captured_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                  index=True)
+
+
+class ErpSupplierOffer(Base):
+    """同一商品在不同供应商/来源的报价、MOQ、交期和库存。"""
+    __tablename__ = "erp_supplier_offers"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "source_channel", "external_product_id",
+                         "offer_id", "external_sku"),
+        Index("ix_erp_supplier_offers_tenant_product",
+              "tenant_id", "product_id", "status"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    supplier_id: Mapped[str] = mapped_column(String(36), default="")
+    source_channel: Mapped[str] = mapped_column(String(32), index=True)
+    seller_id: Mapped[str] = mapped_column(String(128), default="")
+    external_product_id: Mapped[str] = mapped_column(String(128), index=True)
+    offer_id: Mapped[str] = mapped_column(String(128), default="")
+    external_sku: Mapped[str] = mapped_column(String(128), default="")
+    product_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    variant_id: Mapped[str] = mapped_column(String(36), default="")
+    title: Mapped[str] = mapped_column(String(255), default="")
+    unit_cost_cents: Mapped[int] = mapped_column(Integer, default=0)
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    moq: Mapped[int] = mapped_column(Integer, default=1)
+    lead_time_days: Mapped[int] = mapped_column(Integer, default=0)
+    available_qty: Mapped[int] = mapped_column(Integer, default=0)
+    source_url: Mapped[str] = mapped_column(String(1024), default="")
+    status: Mapped[str] = mapped_column(String(24), default="active",
+                                        index=True)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                   onupdate=now)
+
+
+class ErpSupplierOfferPrice(Base):
+    """供应商报价历史，用于识别涨价、降价和利润风险。"""
+    __tablename__ = "erp_supplier_offer_prices"
+    __table_args__ = (Index("ix_erp_supplier_offer_prices_offer_time",
+                            "offer_id", "captured_at"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    offer_id: Mapped[str] = mapped_column(String(36), index=True)
+    unit_cost_cents: Mapped[int] = mapped_column(Integer, default=0)
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    source_hash: Mapped[str] = mapped_column(String(128), default="")
     captured_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                   index=True)
 

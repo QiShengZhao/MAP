@@ -387,6 +387,11 @@ async def test_agent_source_import_requires_approval_before_shop_publish(client)
                                headers=h)).json()
     assert any(a["tool"] == "listing.publish" and a["requires_approval"]
                for a in detail["actions"])
+    offers = (await client.get("/v1/erp/agent/source-offers", headers=h,
+                               params={"product_id": product_id})).json()["offers"]
+    assert len(offers) == 1
+    assert offers[0]["source_channel"] == "1688"
+    assert offers[0]["unit_cost_cents"] == 900
     async with db_mod.SessionLocal() as s:
         product = await s.scalar(select(Product).where(Product.id == product_id))
         assert product.active is False

@@ -41,7 +41,7 @@ from app.domain.erp_models import (
     ErpFulfillmentBatch, ErpFulfillmentItem,
     ErpChannelListing, ErpInventory, ErpListingTask, ErpMigrationTask,
     ErpAuditEvent, ErpChannelConnection, ErpOutboxEvent,
-    ErpProductExtra, ErpReplenishmentPlan,
+    ErpProductExtra, ErpReplenishmentPlan, ErpSupplierOffer,
     ErpProductImage, ErpPurchaseItem, ErpPurchaseOrder, ErpStockMovement,
     ErpSupplier, ErpWarehouse,
 )
@@ -295,6 +295,9 @@ class SourceImportIn(BaseModel):
     price_cents: int = Field(default=0, ge=0)
     supplier_cost_cents: int = Field(default=0, ge=0)
     shipping_cost_cents: int = Field(default=0, ge=0)
+    moq: int = Field(default=1, ge=1)
+    lead_time_days: int = Field(default=0, ge=0)
+    available_qty: int = Field(default=0, ge=0)
     category_id: str = ""
     images: list[str] = Field(default_factory=list)
     certifications: list[dict] = Field(default_factory=list)
@@ -327,6 +330,33 @@ async def agent_source_import(body: SourceImportIn,
 @router.get("/agent/source-adapters")
 async def agent_source_adapters(auth: AuthContext = Depends(get_auth)):
     return {"adapters": list_source_adapters()}
+
+
+@router.get("/agent/source-offers")
+async def list_agent_source_offers(source_channel: str | None = Query(None),
+                                   product_id: str | None = Query(None),
+                                   auth: AuthContext = Depends(get_auth),
+                                   db=Depends(get_db)):
+    q = select(ErpSupplierOffer).where(
+        ErpSupplierOffer.tenant_id == auth.tenant_id,
+        ErpSupplierOffer.status == "active")
+    if source_channel:
+        q = q.where(ErpSupplierOffer.source_channel == source_channel)
+    if product_id:
+        q = q.where(ErpSupplierOffer.product_id == product_id)
+    rows = (await db.scalars(q.order_by(ErpSupplierOffer.unit_cost_cents,
+                                        ErpSupplierOffer.last_seen_at.desc())
+                             .limit(200))).all()
+    return {"offers": [{
+        "id": o.id, "source_channel": o.source_channel,
+        "seller_id": o.seller_id, "external_product_id": o.external_product_id,
+        "offer_id": o.offer_id, "external_sku": o.external_sku,
+        "product_id": o.product_id, "variant_id": o.variant_id,
+        "title": o.title, "unit_cost_cents": o.unit_cost_cents,
+        "currency": o.currency, "moq": o.moq,
+        "lead_time_days": o.lead_time_days,
+        "available_qty": o.available_qty, "source_url": o.source_url,
+        "last_seen_at": o.last_seen_at.isoformat()} for o in rows]}
 
 
 @router.get("/agent/runs")

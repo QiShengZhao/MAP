@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.domain.erp_models import (
     ErpAgentAction, ErpAgentApproval, ErpAgentRun, ErpProductExtra,
-    ErpSourceSnapshot,
+    ErpSourceSnapshot, ErpSupplierOffer, ErpSupplierOfferPrice,
 )
 from app.domain.models import Product, ProductVariant
 from services.shop_erp.agent_tools import get_tool
@@ -61,6 +61,9 @@ def _normalize(payload: dict, channel: str) -> dict:
         "price_cents": int(payload.get("price_cents") or 0),
         "supplier_cost_cents": int(payload.get("supplier_cost_cents") or 0),
         "shipping_cost_cents": int(payload.get("shipping_cost_cents") or 0),
+        "moq": max(1, int(payload.get("moq") or 1)),
+        "lead_time_days": max(0, int(payload.get("lead_time_days") or 0)),
+        "available_qty": max(0, int(payload.get("available_qty") or 0)),
         "category_id": str(payload.get("category_id") or ""),
         "images": [str(x) for x in (payload.get("images") or []) if x],
         "certifications": payload.get("certifications") or [],
@@ -143,9 +146,59 @@ async def start_source_import(db, auth, payload: dict) -> dict:
         purchase_price_cents=normalized["supplier_cost_cents"],
         tags=["agent-import", channel])
     db.add(extra)
+    variant_rows = []
     for variant in normalized["variants"]:
-        db.add(ProductVariant(tenant_id=auth.tenant_id, product_id=product.id,
-                              **variant))
+        row = ProductVariant(tenant_id=auth.tenant_id, product_id=product.id,
+                             **variant)
+        db.add(row)
+        variant_rows.append(row)
+    await db.flush()
+    offer_inputs = list(zip(normalized["variants"], variant_rows)) or [
+        ({"sku": ""}, None)]
+    offer_ids = []
+    for variant, variant_row in offer_inputs:
+        external_sku = str(variant.get("external_sku") or
+                           variant.get("sku") or "")
+        offer_id = str(payload.get("offer_id") or external_id)
+        offer = await db.scalar(select(ErpSupplierOffer).where(
+            ErpSupplierOffer.tenant_id == auth.tenant_id,
+            ErpSupplierOffer.source_channel == channel,
+            ErpSupplierOffer.external_product_id == external_id,
+            ErpSupplierOffer.offer_id == offer_id,
+            ErpSupplierOffer.external_sku == external_sku))
+        cost = int(variant.get("supplier_cost_cents") or
+                   normalized["supplier_cost_cents"] or
+                   variant.get("price_cents") or 0)
+        if offer is None:
+            offer = ErpSupplierOffer(
+                tenant_id=auth.tenant_id, source_channel=channel,
+                external_product_id=external_id, offer_id=offer_id,
+                external_sku=external_sku)
+            db.add(offer)
+        offer.seller_id = str(payload.get("seller_id") or "")
+        offer.product_id = product.id
+        offer.variant_id = variant_row.id if variant_row else ""
+        offer.title = normalized["name"]
+        offer.unit_cost_cents = cost
+        offer.currency = normalized["currency"]
+        offer.moq = normalized["moq"]
+        offer.lead_time_days = normalized["lead_time_days"]
+        offer.available_qty = normalized["available_qty"]
+        offer.source_url = str(payload.get("source_url") or "")
+        offer.payload = payload
+        await db.flush()
+        price_hash = _hash_payload({"cost": cost,
+                                    "currency": normalized["currency"]})
+        last_price = await db.scalar(select(ErpSupplierOfferPrice).where(
+            ErpSupplierOfferPrice.tenant_id == auth.tenant_id,
+            ErpSupplierOfferPrice.offer_id == offer.id)
+            .order_by(ErpSupplierOfferPrice.captured_at.desc()))
+        if not last_price or last_price.source_hash != price_hash:
+            db.add(ErpSupplierOfferPrice(
+                tenant_id=auth.tenant_id, offer_id=offer.id,
+                unit_cost_cents=cost, currency=normalized["currency"],
+                source_hash=price_hash))
+        offer_ids.append(offer.id)
     _action(db, auth, run.id, "product.create_draft", status="succeeded",
             input_json=normalized,
             output_json={"product_id": product.id, "active": False})
@@ -170,6 +223,7 @@ async def start_source_import(db, auth, payload: dict) -> dict:
                                  "approve", "publish"],
                      "approval_action_id": publish_action.id}
     run.output_json = {"product_id": product.id,
+                       "offer_ids": offer_ids,
                        "warnings": checks["warnings"],
                        "estimated_margin": checks["estimated_margin"]}
     record_audit(db, auth, action="agent.source_import.created",
