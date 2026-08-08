@@ -495,6 +495,23 @@ class ErpAgentApproval(Base):
                                                           nullable=True)
 
 
+class ErpAgentMemory(Base):
+    """Agent 的租户级长期记忆，按供应源/卖家作用域隔离。"""
+    __tablename__ = "erp_agent_memories"
+    __table_args__ = (Index("ix_erp_agent_memories_scope_time",
+                            "tenant_id", "agent_type", "scope_key",
+                            "created_at"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    agent_type: Mapped[str] = mapped_column(String(64), index=True)
+    scope_key: Mapped[str] = mapped_column(String(255), index=True)
+    memory_type: Mapped[str] = mapped_column(String(32), default="observation")
+    content_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    importance: Mapped[int] = mapped_column(Integer, default=1)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
 class ErpPurchaseOrder(Base):
     """采购单：智能采购建议 → 生成采购单 → 收货入库联动库存。"""
     __tablename__ = "erp_purchase_orders"

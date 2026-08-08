@@ -392,6 +392,9 @@ async def test_agent_source_import_requires_approval_before_shop_publish(client)
     assert len(offers) == 1
     assert offers[0]["source_channel"] == "1688"
     assert offers[0]["unit_cost_cents"] == 900
+    memories = (await client.get("/v1/erp/agent/memories", headers=h)).json()[
+        "memories"]
+    assert memories[0]["scope_key"] == "1688"
     async with db_mod.SessionLocal() as s:
         product = await s.scalar(select(Product).where(Product.id == product_id))
         assert product.active is False

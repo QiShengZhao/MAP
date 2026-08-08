@@ -123,7 +123,8 @@ async def parse_collection(text: str) -> dict | None:
     return await agent_json(system, text, temperature=0.1)
 
 
-async def plan_source_import(normalized: dict, checks: dict) -> dict | None:
+async def plan_source_import(normalized: dict, checks: dict,
+                             memory: list[dict] | None = None) -> dict | None:
     """为供应源导入提出工具计划；调用方必须再经过 safe_plan 过滤。"""
     system = ("You are an ERP sourcing agent. Reply ONLY with JSON containing "
               "steps (array of known tool names), risk and recommendation. "
@@ -131,5 +132,7 @@ async def plan_source_import(normalized: dict, checks: dict) -> dict | None:
               "source.snapshot.capture, product.normalize, compliance.check, "
               "pricing.calculate, product.create_draft, listing.publish.")
     user = (f"Normalized product: {json.dumps(normalized, ensure_ascii=False)}\n"
-            f"Rule checks: {json.dumps(checks, ensure_ascii=False)}")
+            f"Rule checks: {json.dumps(checks, ensure_ascii=False)}\n"
+            f"Relevant historical observations: "
+            f"{json.dumps(memory or [], ensure_ascii=False)}")
     return await agent_json(system, user, temperature=0.1)

@@ -37,7 +37,8 @@ from sqlalchemy import delete, func, select, update
 from app.api.deps import AuthContext, get_auth, require_role
 from app.config import settings
 from app.domain.erp_models import (
-    ErpAgentAction, ErpAgentApproval, ErpAgentRun, ErpCollectionTask,
+    ErpAgentAction, ErpAgentApproval, ErpAgentMemory, ErpAgentRun,
+    ErpCollectionTask,
     ErpFulfillmentBatch, ErpFulfillmentItem, ErpCarrier,
     ErpChannelListing, ErpInventory, ErpListingTask, ErpMigrationTask,
     ErpAuditEvent, ErpChannelConnection, ErpOutboxEvent,
@@ -457,6 +458,25 @@ async def list_agent_runs(status: str | None = Query(None),
                              .limit(page_size))).all()
     return {"total": total, "page": page, "page_size": page_size,
             "runs": [_agent_run_public(r) for r in rows]}
+
+
+@router.get("/agent/memories")
+async def list_agent_memories(agent_type: str = "source_import",
+                              scope_key: str | None = Query(None),
+                              auth: AuthContext = Depends(_erp_admin),
+                              db=Depends(get_db)):
+    q = select(ErpAgentMemory).where(
+        ErpAgentMemory.tenant_id == auth.tenant_id,
+        ErpAgentMemory.agent_type == agent_type)
+    if scope_key:
+        q = q.where(ErpAgentMemory.scope_key == scope_key)
+    rows = (await db.scalars(q.order_by(ErpAgentMemory.created_at.desc())
+                             .limit(200))).all()
+    return {"memories": [{
+        "id": m.id, "agent_type": m.agent_type,
+        "scope_key": m.scope_key, "memory_type": m.memory_type,
+        "importance": m.importance, "content": m.content_json,
+        "created_at": m.created_at.isoformat()} for m in rows]}
 
 
 @router.get("/agent/runs/{run_id}")

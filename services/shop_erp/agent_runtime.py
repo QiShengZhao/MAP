@@ -6,7 +6,8 @@ from datetime import datetime
 from sqlalchemy import select
 
 from app.domain.erp_models import (
-    ErpAgentAction, ErpAgentApproval, ErpAgentRun, ErpProductExtra,
+    ErpAgentAction, ErpAgentApproval, ErpAgentMemory, ErpAgentRun,
+    ErpProductExtra,
     ErpSourceSnapshot, ErpSupplierOffer, ErpSupplierOfferPrice,
 )
 from app.domain.models import Product, ProductVariant
@@ -123,7 +124,15 @@ async def start_source_import(db, auth, payload: dict) -> dict:
         await db.commit()
         raise
     checks = _checks(normalized)
-    model_plan = await erp_ai.plan_source_import(normalized, checks)
+    memories = (await db.scalars(select(ErpAgentMemory).where(
+        ErpAgentMemory.tenant_id == auth.tenant_id,
+        ErpAgentMemory.agent_type == "source_import",
+        ErpAgentMemory.scope_key == channel)
+        .order_by(ErpAgentMemory.importance.desc(),
+                  ErpAgentMemory.created_at.desc()).limit(10))).all()
+    memory_payload = [m.content_json for m in memories]
+    model_plan = await erp_ai.plan_source_import(
+        normalized, checks, memory=memory_payload)
     plan = safe_plan(model_plan)
     await execute_tool(
         db, auth, run.id, "source.snapshot.capture",
@@ -285,6 +294,16 @@ async def start_source_import(db, auth, payload: dict) -> dict:
                        "offer_ids": offer_ids,
                        "warnings": checks["warnings"],
                        "estimated_margin": checks["estimated_margin"]}
+    db.add(ErpAgentMemory(
+        tenant_id=auth.tenant_id, agent_type="source_import",
+        scope_key=channel, memory_type="source_observation", importance=2,
+        content_json={"external_product_id": external_id,
+                      "seller_id": str(payload.get("seller_id") or ""),
+                      "margin": checks["estimated_margin"],
+                      "warnings": checks["warnings"],
+                      "supplier_cost_cents": normalized["supplier_cost_cents"],
+                      "moq": normalized["moq"],
+                      "lead_time_days": normalized["lead_time_days"]}))
     record_audit(db, auth, action=f"agent.source_import.{operation}",
                  entity_type="agent_run", entity_id=run.id,
                  after=run.output_json)
