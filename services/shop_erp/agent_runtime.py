@@ -1,6 +1,7 @@
 """ERP Agent 运行时：计划、工具动作、审批和结果均可追踪。"""
 import hashlib
 import json
+import time
 from datetime import datetime
 
 from sqlalchemy import select
@@ -95,6 +96,7 @@ def _checks(normalized: dict) -> dict:
 
 
 async def start_source_import(db, auth, payload: dict) -> dict:
+    started_clock = time.perf_counter()
     channel = str(payload.get("source_channel") or "unknown").strip().lower()
     external_id = str(payload.get("external_product_id") or "").strip()
     if not channel or not external_id:
@@ -302,6 +304,9 @@ async def start_source_import(db, auth, payload: dict) -> dict:
     db.add(snapshot)
     await db.flush()
     run.status = "awaiting_approval"
+    run.planner_used = bool(model_plan)
+    run.fallback_used = not bool(model_plan)
+    run.duration_ms = int((time.perf_counter() - started_clock) * 1000)
     run.plan_json = {**plan,
                      "approval_action_id": publish_action.id}
     run.output_json = {"product_id": product.id, "snapshot_id": snapshot.id,

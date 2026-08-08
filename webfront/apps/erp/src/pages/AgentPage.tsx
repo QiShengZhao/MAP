@@ -36,6 +36,10 @@ export function AgentPage() {
     queryKey: ["erp", "agent-memories"],
     queryFn: () => erpApi(api).agentMemories(),
   });
+  const { data: metrics } = useQuery({
+    queryKey: ["erp", "agent-metrics"],
+    queryFn: () => erpApi(api).agentMetrics(),
+  });
   const { data: diff } = useQuery({
     queryKey: ["erp", "agent-snapshot-diff", snapshotId],
     queryFn: () => erpApi(api).sourceSnapshotDiff(snapshotId!),
@@ -110,6 +114,17 @@ export function AgentPage() {
             <div><p className="text-xs text-dim">工具动作</p><div className="mt-1 space-y-1">{selectedRun.actions.map((a) => <div key={a.id} className="flex items-center justify-between text-xs"><span>{a.tool}</span><Badge tone={statusTone(a.status)}>{a.status}</Badge></div>)}</div></div>
           </div>
         </div>}
+      </Card>
+      <Card title="Agent 运行质量" desc="模型规划、规则降级和执行耗时">
+        <div className="grid gap-2 md:grid-cols-3">
+          {(metrics?.metrics ?? []).map((m) => (
+            <div key={`${m.agent_type}:${m.status}`} className="rounded-lg bg-surface p-3 text-sm">
+              <div className="flex items-center justify-between"><b>{m.agent_type}</b><Badge tone={statusTone(m.status)}>{m.status}</Badge></div>
+              <p className="mt-2 text-xs text-dim">{m.runs} 次 · 平均 {Math.round(m.avg_duration_ms)} ms · 规则降级 {m.fallback_runs} 次</p>
+            </div>
+          ))}
+          {(metrics?.metrics ?? []).length === 0 && <span className="text-sm text-dim">暂无运行指标</span>}
+        </div>
       </Card>
       <Card title="供应商报价比较" desc="按落地成本、交期和质量查看 Agent 使用的供应源">
         <Table<SupplierOffer>

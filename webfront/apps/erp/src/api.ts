@@ -39,9 +39,10 @@ export interface TrendPoint { date: string; orders: number; gmv_cents: number }
 export interface CategoryRow { id: string; name: string; slug: string; parent_id: string }
 export interface ChannelConnection { channel: string; provider: string; display_name: string; status: string; capabilities: Record<string, boolean>; last_sync_at: string | null; last_error: string }
 export interface ReplenishmentPlan { id: string; product_id: string; product_name: string; variant_id: string; status: string; recommended_qty: number; available_stock: number; reserved_stock: number; on_order: number; forecast_daily: number; reorder_point: number; confidence: number; reason: string; purchase_order_id: string; created_at: string }
-export interface AgentRun { id: string; agent_type: string; status: string; intent: string; plan: Record<string, unknown>; output: Record<string, unknown>; error: string; created_at: string; completed_at: string | null }
+export interface AgentRun { id: string; agent_type: string; status: string; intent: string; plan: Record<string, unknown>; output: Record<string, unknown>; error: string; duration_ms: number; planner_used: boolean; fallback_used: boolean; created_at: string; completed_at: string | null }
 export interface AgentAction { id: string; tool: string; risk: string; status: string; requires_approval: boolean; input: Record<string, unknown>; output: Record<string, unknown>; error: string }
 export interface AgentApproval { id: string; action_id: string; status: string; requested_by: string; reviewed_by: string; reason: string }
+export interface AgentMetric { agent_type: string; status: string; runs: number; avg_duration_ms: number; fallback_runs: number }
 export interface SourceAdapter { channel: string; label: string; kind: string; capabilities: string[] }
 export interface SupplierOffer { id: string; source_channel: string; seller_id: string; external_product_id: string; offer_id: string; external_sku: string; product_id: string; variant_id: string; title: string; unit_cost_cents: number; shipping_cost_cents: number; tax_cost_cents: number; landed_cost_cents: number; fx_rate_to_usd: number; currency: string; moq: number; lead_time_days: number; available_qty: number; quality_score: number; source_url: string; last_seen_at: string }
 export interface SourceSnapshot { id: string; source_channel: string; external_product_id: string; offer_id: string; seller_id: string; source_url: string; status: string; product_id: string; snapshot_hash: string; captured_at: string }
@@ -67,6 +68,7 @@ export function erpApi(api: ApiClient) {
     agentSourceAdapters: () => api.get<{ adapters: SourceAdapter[] }>("/v1/erp/agent/source-adapters"),
     agentRuns: (status?: string) => api.get<{ total: number; runs: AgentRun[] }>("/v1/erp/agent/runs", q(status ? { status } : undefined)),
     agentRun: (id: string) => api.get<{ run: AgentRun; actions: AgentAction[]; approvals: AgentApproval[] }>(`/v1/erp/agent/runs/${id}`),
+    agentMetrics: () => api.get<{ metrics: AgentMetric[] }>("/v1/erp/agent/metrics"),
     agentMemories: (scope?: string) => api.get<{ memories: AgentMemory[] }>("/v1/erp/agent/memories", q(scope ? { scope_key: scope } : undefined)),
     sourceOffers: (p?: { product_id?: string; source_channel?: string }) => api.get<{ offers: SupplierOffer[] }>("/v1/erp/agent/source-offers", q(p)),
     sourceSnapshots: (source_channel?: string) => api.get<{ snapshots: SourceSnapshot[] }>("/v1/erp/agent/source-snapshots", q(source_channel ? { source_channel } : undefined)),

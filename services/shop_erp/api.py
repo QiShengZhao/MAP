@@ -32,7 +32,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import Integer, delete, func, select, update
 
 from app.api.deps import AuthContext, get_auth, require_role
 from app.config import settings
@@ -342,6 +342,8 @@ def _agent_run_public(run: ErpAgentRun) -> dict:
             "status": run.status, "intent": run.intent,
             "plan": run.plan_json, "output": run.output_json,
             "error": run.error, "created_at": run.created_at.isoformat(),
+            "duration_ms": run.duration_ms, "planner_used": run.planner_used,
+            "fallback_used": run.fallback_used,
             "started_at": run.started_at.isoformat() if run.started_at else None,
             "completed_at": (run.completed_at.isoformat()
                              if run.completed_at else None)}
@@ -477,6 +479,22 @@ async def list_agent_memories(agent_type: str = "source_import",
         "scope_key": m.scope_key, "memory_type": m.memory_type,
         "importance": m.importance, "content": m.content_json,
         "created_at": m.created_at.isoformat()} for m in rows]}
+
+
+@router.get("/agent/metrics")
+async def agent_metrics(auth: AuthContext = Depends(_erp_admin),
+                        db=Depends(get_db)):
+    rows = (await db.execute(select(
+        ErpAgentRun.agent_type, ErpAgentRun.status, func.count(),
+        func.avg(ErpAgentRun.duration_ms),
+        func.sum(func.cast(ErpAgentRun.fallback_used, Integer)),
+    ).where(ErpAgentRun.tenant_id == auth.tenant_id)
+        .group_by(ErpAgentRun.agent_type, ErpAgentRun.status))).all()
+    return {"metrics": [{
+        "agent_type": typ, "status": status, "runs": int(count),
+        "avg_duration_ms": round(float(avg or 0), 2),
+        "fallback_runs": int(fallback or 0),
+    } for typ, status, count, avg, fallback in rows]}
 
 
 @router.get("/agent/runs/{run_id}")

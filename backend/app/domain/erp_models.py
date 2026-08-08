@@ -444,6 +444,9 @@ class ErpAgentRun(Base):
     plan_json: Mapped[dict] = mapped_column(JSON, default=dict)
     output_json: Mapped[dict] = mapped_column(JSON, default=dict)
     error: Mapped[str] = mapped_column(Text, default="")
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    planner_used: Mapped[bool] = mapped_column(default=False)
+    fallback_used: Mapped[bool] = mapped_column(default=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime,
                                                            nullable=True)
