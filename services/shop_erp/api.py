@@ -344,6 +344,7 @@ def _agent_run_public(run: ErpAgentRun) -> dict:
             "error": run.error, "created_at": run.created_at.isoformat(),
             "duration_ms": run.duration_ms, "planner_used": run.planner_used,
             "fallback_used": run.fallback_used,
+            "planner_meta": run.planner_meta,
             "started_at": run.started_at.isoformat() if run.started_at else None,
             "completed_at": (run.completed_at.isoformat()
                              if run.completed_at else None)}

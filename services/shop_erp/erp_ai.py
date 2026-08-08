@@ -15,6 +15,7 @@
 """
 import json
 import logging
+import time
 
 import httpx
 
@@ -43,8 +44,18 @@ def _default_model() -> str:
 async def agent_complete(system: str, user: str, *, json_mode: bool = False,
                          temperature: float = 0.3) -> str | None:
     """调用 LLM 网关完成一次补全；失败 / 超时返回 None（调用方降级）。"""
+    content, _ = await _agent_complete_meta(
+        system, user, json_mode=json_mode, temperature=temperature)
+    return content
+
+
+async def _agent_complete_meta(system: str, user: str, *,
+                               json_mode: bool = False,
+                               temperature: float = 0.3):
+    started = time.perf_counter()
     if not ai_enabled():
-        return None
+        return None, {"fallback": True, "reason": "ai_disabled",
+                      "latency_ms": 0}
     url = settings.OPENAI_BASE_URL.rstrip("/") + "/chat/completions"
     payload = {
         "model": _default_model() or "default",
@@ -61,29 +72,39 @@ async def agent_complete(system: str, user: str, *, json_mode: bool = False,
                 json=payload)
             r.raise_for_status()
             data = r.json()
-        return data["choices"][0]["message"]["content"]
+        usage = data.get("usage") or {}
+        return data["choices"][0]["message"]["content"], {
+            "model": payload["model"], "fallback": False,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+            "completion_tokens": int(usage.get("completion_tokens") or 0),
+            "total_tokens": int(usage.get("total_tokens") or 0),
+        }
     except Exception as e:  # noqa: BLE001 —— 任何异常都降级，不阻断业务
         log.warning("agent_complete failed, fallback to rule: %s", e)
-        return None
+        return None, {"fallback": True, "reason": str(e)[:2000],
+                      "latency_ms": int((time.perf_counter() - started) * 1000)}
 
 
-async def agent_json(system: str, user: str, *, temperature: float = 0.3
-                     ) -> dict | None:
+async def agent_json(system: str, user: str, *, temperature: float = 0.3,
+                     with_meta: bool = False):
     """JSON 结构化输出；解析失败返回 None。"""
-    raw = await agent_complete(system, user, json_mode=True,
-                               temperature=temperature)
+    raw, meta = await _agent_complete_meta(system, user, json_mode=True,
+                                            temperature=temperature)
     if not raw:
-        return None
+        return (None, meta) if with_meta else None
     try:
         text = raw.strip()
         if text.startswith("```"):
             text = text.strip("`")
             if text.startswith("json"):
                 text = text[4:]
-        return json.loads(text)
+        parsed = json.loads(text)
+        return (parsed, meta) if with_meta else parsed
     except Exception as e:  # noqa: BLE001
         log.warning("agent_json parse failed: %s", e)
-        return None
+        meta = {**meta, "fallback": True, "reason": str(e)[:2000]}
+        return (None, meta) if with_meta else None
 
 
 # ---------- 具体智能点 ----------
@@ -135,4 +156,8 @@ async def plan_source_import(normalized: dict, checks: dict,
             f"Rule checks: {json.dumps(checks, ensure_ascii=False)}\n"
             f"Relevant historical observations: "
             f"{json.dumps(memory or [], ensure_ascii=False)}")
-    return await agent_json(system, user, temperature=0.1)
+    parsed, meta = await agent_json(system, user, temperature=0.1,
+                                    with_meta=True)
+    if parsed is not None:
+        parsed["_meta"] = meta
+    return parsed

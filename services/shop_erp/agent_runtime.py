@@ -304,8 +304,11 @@ async def start_source_import(db, auth, payload: dict) -> dict:
     db.add(snapshot)
     await db.flush()
     run.status = "awaiting_approval"
-    run.planner_used = bool(model_plan)
-    run.fallback_used = not bool(model_plan)
+    planner_meta = ((model_plan or {}).get("_meta", {})
+                    if isinstance(model_plan, dict) else {})
+    run.planner_meta = planner_meta
+    run.planner_used = bool(planner_meta and not planner_meta.get("fallback"))
+    run.fallback_used = not run.planner_used
     run.duration_ms = int((time.perf_counter() - started_clock) * 1000)
     run.plan_json = {**plan,
                      "approval_action_id": publish_action.id}
