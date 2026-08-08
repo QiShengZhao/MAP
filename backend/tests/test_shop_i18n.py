@@ -1,4 +1,5 @@
-"""上品多语言：国家→语言映射与覆盖校验（workbuddy/wb_admin.py 纯函数）。"""
+"""商城国际化与国家→语言映射完整性检查。"""
+import re
 import sys
 from pathlib import Path
 
@@ -7,6 +8,32 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "workbuddy"))
 
 from wb_admin import COUNTRY_TO_LANG, missing_lang_hint  # noqa: E402
+
+I18N = Path("app/static/js/i18n.js")
+LOCALES_DIR = Path("app/static/js/locales")
+KEY_RE = re.compile(r"^\s*'([\w.]+)':\s*'(.*)',?\s*$")
+KEY_RE_DQ = re.compile(r"^\s*'([\w.]+)':\s*\"(.*)\",?\s*$")
+PLACEHOLDER_RE = re.compile(r"\{(\w+)\}")
+
+
+def _parse_dict(text: str) -> dict:
+    out = {}
+    for line in text.splitlines():
+        m = KEY_RE.match(line) or KEY_RE_DQ.match(line)
+        if m:
+            out[m.group(1)] = m.group(2)
+    return out
+
+
+def _english() -> dict:
+    src = I18N.read_text(encoding="utf-8")
+    start = src.index("const EN = {")
+    end = src.index("\n  };", start)
+    return _parse_dict(src[start:end])
+
+
+def _locale_files():
+    return sorted(LOCALES_DIR.glob("*.js"))
 
 # 公开商城本地化语种全集（SKILL.md 声明的 19 语种）
 LOCALES = {"en", "zh-CN", "zh-TW", "ja", "ko", "de", "fr", "es", "pt",

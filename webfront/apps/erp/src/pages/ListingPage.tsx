@@ -5,8 +5,13 @@ import { erpApi, type ErpProduct, type TaskRow } from "../api";
 import { Badge, Card, Field, PageHeader, Pagination, Table, fmtTime, selectCls, statusTone, useToast } from "../components/ui";
 
 const LANGS: Array<[string, string]> = [
-  ["en", "English"], ["ja", "日本語"], ["ko", "한국어"],
-  ["vi", "Tiếng Việt"], ["ar", "العربية"], ["zh-TW", "繁體中文"],
+  ["en", "English"], ["zh-TW", "繁體中文"], ["ja", "日本語"],
+  ["ko", "한국어"], ["de", "Deutsch"], ["fr", "Français"],
+  ["es", "Español"], ["pt-BR", "Português(BR)"], ["it", "Italiano"],
+  ["nl", "Nederlands"], ["pl", "Polski"], ["ru", "Русский"],
+  ["ar", "العربية"], ["th", "ไทย"], ["vi", "Tiếng Việt"],
+  ["id", "Bahasa Indonesia"], ["ms", "Bahasa Melayu"],
+  ["tr", "Türkçe"], ["he", "עברית"], ["zh-CN", "简体中文"],
 ];
 type Texts = Record<string, { title?: string; bullets?: string[] }>;
 
@@ -17,6 +22,7 @@ export function ListingPage() {
   const [productId, setProductId] = useState("");
   const [action, setAction] = useState("publish");
   const [langs, setLangs] = useState<Set<string>>(new Set(["en"]));
+  const [batchMode, setBatchMode] = useState(false);
   const [preview, setPreview] = useState<{ texts: Texts; active: string } | null>(null);
   const [page, setPage] = useState(1);
 
@@ -47,10 +53,16 @@ export function ListingPage() {
   });
 
   const toggle = (l: string) => {
+    if (batchMode) return;
     const n = new Set(langs);
     n.has(l) ? n.delete(l) : n.add(l);
     if (n.size === 0) n.add("en");
     setLangs(n);
+  };
+  const toggleBatch = () => {
+    const next = !batchMode;
+    setBatchMode(next);
+    setLangs(next ? new Set(LANGS.map(([c]) => c)) : new Set(["en"]));
   };
   const rows = tasks?.tasks ?? [];
 
@@ -80,18 +92,29 @@ export function ListingPage() {
             </select>
           </Field>
           <Field label="语种（可多选）" className="mb-0">
-            <div className="flex flex-wrap gap-1.5">
+            <label className={`mb-2 flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm transition ${
+              batchMode ? "border-accent bg-accent/5 text-accent" : "border-border bg-surface text-text"
+            }`}>
+              <span className={`flex h-4 w-4 items-center justify-center rounded-full border-2 ${batchMode ? "border-accent" : "border-dim"}`}>
+                {batchMode && <span className="h-2 w-2 rounded-full bg-accent" />}
+              </span>
+              <input type="radio" className="sr-only" checked={batchMode} onChange={toggleBatch} />
+              <span className="font-medium">多语言 Listing 批量生成(Agent)</span>
+              {batchMode && <span className="text-xs opacity-70">· 全部 {LANGS.length} 语种</span>}
+            </label>
+            <div className={`flex flex-wrap gap-1.5 ${batchMode ? "opacity-50" : ""}`}>
               {LANGS.map(([code, name]) => (
                 <button key={code} type="button" onClick={() => toggle(code)}
                   className={`rounded-full px-2.5 py-1 text-xs transition ${
-                    langs.has(code) ? "bg-accent text-white" : "bg-surface text-dim hover:text-text"}`}>
+                    langs.has(code) ? "bg-accent text-white" : "bg-surface text-dim hover:text-text"
+                  } ${batchMode ? "cursor-default" : ""}`}>
                   {name}
                 </button>
               ))}
             </div>
           </Field>
           <Button disabled={!productId || create.isPending} onClick={() => create.mutate()}>
-            {create.isPending ? "生成中…" : `执行刊登（${langs.size} 语种）`}
+            {create.isPending ? "生成中…" : batchMode ? `批量生成全部 ${langs.size} 语种 Listing` : `执行刊登（${langs.size} 语种）`}
           </Button>
         </div>
 
