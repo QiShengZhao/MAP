@@ -33,6 +33,8 @@ TOOL_SPECS = {
                  "创建采购单草稿"),
         ToolSpec("inventory.adjust", "critical", True,
                  "调整实物库存"),
+        ToolSpec("fulfillment.prepare", "medium", False,
+                 "分析已支付订单并准备履约建议"),
     )
 }
 

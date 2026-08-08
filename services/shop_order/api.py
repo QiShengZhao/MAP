@@ -1408,6 +1408,12 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
         order.paid_at = datetime.utcnow()
         order.waffo_order_id = pay_order_id  # 通用支付单号字段
         await _bump_coupon_usage(db, order)
+        await enqueue_event(
+            db, tenant_id=order.tenant_id, event_type="order.paid",
+            idempotency_key=f"order:{order.id}:paid",
+            aggregate_type="order", aggregate_id=order.id,
+            payload={"order_id": order.id, "order_no": order.order_no,
+                     "status": order.status})
         log.info("shop order paid: %s", order_no)
         await _notify_paid(db, order)
     elif order.status == "cancelled":
@@ -1416,6 +1422,12 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
             order.status = "paid"
             order.paid_at = datetime.utcnow()
             await _bump_coupon_usage(db, order)
+            await enqueue_event(
+                db, tenant_id=order.tenant_id, event_type="order.paid",
+                idempotency_key=f"order:{order.id}:paid",
+                aggregate_type="order", aggregate_id=order.id,
+                payload={"order_id": order.id, "order_no": order.order_no,
+                         "status": order.status, "revived": True})
             log.info("shop order revived after cancel: %s", order_no)
             await _notify_paid(db, order)
         else:

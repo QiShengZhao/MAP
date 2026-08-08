@@ -16,6 +16,37 @@ def _now() -> datetime:
 
 async def dispatch_event(db, event) -> str | None:
     """处理可自动观察的事件，返回创建的 Agent Run ID。"""
+    if event.event_type == "order.paid":
+        payload = event.payload or {}
+        order_id = str(payload.get("order_id") or "")
+        if not order_id:
+            return None
+        key = f"order-fulfillment:{order_id}:paid"
+        existing = await db.scalar(select(ErpAgentRun).where(
+            ErpAgentRun.tenant_id == event.tenant_id,
+            ErpAgentRun.idempotency_key == key))
+        if existing:
+            return existing.id
+        run = ErpAgentRun(
+            tenant_id=event.tenant_id, agent_type="order_fulfillment_monitor",
+            status="completed", intent="Prepare fulfillment recommendation for paid order",
+            idempotency_key=key, requested_by="system:order-agent",
+            input_json=payload,
+            plan_json={"steps": ["fulfillment.prepare"]},
+            output_json={"order_id": order_id, "order_no": payload.get("order_no"),
+                         "recommendation": "ready_for_batch_fulfillment",
+                         "revived": bool(payload.get("revived"))},
+            started_at=_now(), completed_at=_now())
+        db.add(run)
+        await db.flush()
+        spec = get_tool("fulfillment.prepare")
+        db.add(ErpAgentAction(
+            tenant_id=event.tenant_id, run_id=run.id, tool_name=spec.name,
+            risk_level=spec.risk, status="succeeded",
+            requires_approval=False, idempotency_key=f"{run.id}:{spec.name}",
+            input_json=payload, output_json=run.output_json,
+            started_at=_now(), completed_at=_now()))
+        return run.id
     if event.event_type == "supplier.offer.changed":
         payload = event.payload or {}
         product_id = str(payload.get("product_id") or "")
