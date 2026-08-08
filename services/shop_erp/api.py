@@ -520,8 +520,27 @@ async def approve_agent_run(run_id: str,
     if not approval:
         raise HTTPException(409, "approval is not pending")
     action = await db.get(ErpAgentAction, approval.action_id)
+    if not action:
+        raise HTTPException(422, "agent action not found")
+    if action.tool_name == "fulfillment.recover":
+        approval.status = "approved"
+        approval.reviewed_by = auth.user_id
+        approval.reviewed_at = _now()
+        action.status = "succeeded"
+        action.output_json = {"approved": True,
+                              "recommendation": "retry after stock review"}
+        action.completed_at = _now()
+        run.status = "completed"
+        run.completed_at = _now()
+        run.output_json = {**(run.output_json or {}),
+                           "approved_for_manual_retry": True}
+        record_audit(db, auth, action="agent.fulfillment.recovery.approved",
+                     entity_type="agent_run", entity_id=run.id,
+                     after=run.output_json)
+        await db.commit()
+        return _agent_run_public(run)
     product_id = (run.output_json or {}).get("product_id", "")
-    if not product_id or not action:
+    if not product_id:
         raise HTTPException(422, "agent plan is incomplete")
     approval.status = "approved"
     approval.reviewed_by = auth.user_id
@@ -2892,6 +2911,16 @@ async def ship_batch(batch_id: str, body: ShipIn,
             await s.commit()
         except InsufficientStockError as e:
             await s.rollback()
+            await enqueue_event(
+                db, tenant_id=tid, event_type="fulfillment.failed",
+                idempotency_key=f"fulfillment:{batch_id}:failed",
+                aggregate_type="fulfillment_batch", aggregate_id=batch_id,
+                payload={"batch_id": batch_id, "error": str(e),
+                         "reason": "insufficient_stock"})
+            record_audit(db, auth, action="fulfillment_batch.failed",
+                         entity_type="fulfillment_batch", entity_id=batch_id,
+                         after={"error": str(e), "reason": "insufficient_stock"})
+            await db.commit()
             raise HTTPException(409, str(e))
     return {"ok": True, "status": result_status, "shipped": shipped_count}
 
