@@ -340,6 +340,102 @@ class ErpReplenishmentPlan(Base):
                                                  onupdate=now)
 
 
+class ErpSourceSnapshot(Base):
+    """供应源商品原始快照：1688/Alibaba/工厂/批发商统一入口。"""
+    __tablename__ = "erp_source_snapshots"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "source_channel", "external_product_id",
+                         "snapshot_hash"),
+        Index("ix_erp_source_snapshots_tenant_source",
+              "tenant_id", "source_channel", "captured_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    source_channel: Mapped[str] = mapped_column(String(32), index=True)
+    external_product_id: Mapped[str] = mapped_column(String(128), index=True)
+    offer_id: Mapped[str] = mapped_column(String(128), default="")
+    seller_id: Mapped[str] = mapped_column(String(128), default="")
+    source_url: Mapped[str] = mapped_column(String(1024), default="")
+    snapshot_hash: Mapped[str] = mapped_column(String(128))
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(24), default="captured",
+                                        index=True)
+    product_id: Mapped[str] = mapped_column(String(36), default="")
+    captured_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                  index=True)
+
+
+class ErpAgentRun(Base):
+    """一次可审计、可恢复的 ERP Agent 执行。"""
+    __tablename__ = "erp_agent_runs"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key"),
+        Index("ix_erp_agent_runs_tenant_status", "tenant_id", "status",
+              "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    agent_type: Mapped[str] = mapped_column(String(64), index=True)
+    status: Mapped[str] = mapped_column(String(32), default="planned",
+                                        index=True)
+    intent: Mapped[str] = mapped_column(Text, default="")
+    idempotency_key: Mapped[str] = mapped_column(String(255), default="")
+    requested_by: Mapped[str] = mapped_column(String(36), default="")
+    input_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    plan_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    output_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                           nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpAgentAction(Base):
+    """Agent 调用的单个受控工具动作。"""
+    __tablename__ = "erp_agent_actions"
+    __table_args__ = (
+        Index("ix_erp_agent_actions_run_created", "run_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    run_id: Mapped[str] = mapped_column(String(36), index=True)
+    tool_name: Mapped[str] = mapped_column(String(96), index=True)
+    risk_level: Mapped[str] = mapped_column(String(16), default="low")
+    status: Mapped[str] = mapped_column(String(24), default="proposed",
+                                        index=True)
+    requires_approval: Mapped[bool] = mapped_column(default=False)
+    idempotency_key: Mapped[str] = mapped_column(String(255), default="")
+    input_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    output_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                           nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class ErpAgentApproval(Base):
+    """高风险 Agent 动作的人审记录。"""
+    __tablename__ = "erp_agent_approvals"
+    __table_args__ = (Index("ix_erp_agent_approvals_tenant_status",
+                            "tenant_id", "status", "created_at"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    run_id: Mapped[str] = mapped_column(String(36), index=True)
+    action_id: Mapped[str] = mapped_column(String(36), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending",
+                                        index=True)
+    requested_by: Mapped[str] = mapped_column(String(36), default="")
+    reviewed_by: Mapped[str] = mapped_column(String(36), default="")
+    reason: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                          nullable=True)
+
+
 class ErpPurchaseOrder(Base):
     """采购单：智能采购建议 → 生成采购单 → 收货入库联动库存。"""
     __tablename__ = "erp_purchase_orders"

@@ -360,6 +360,50 @@ async def test_channel_connection_and_replenishment_plan(client):
     assert r.json()["purchase_order_id"]
 
 
+async def test_agent_source_import_requires_approval_before_shop_publish(client):
+    from app.infra import db as db_mod
+    from sqlalchemy import select
+    reg, h = await _register(client, "erp-agent-import@x.com", "erp-agent-import")
+    body = {
+        "source_channel": "1688",
+        "external_product_id": "offer-1001",
+        "offer_id": "offer-1001",
+        "seller_id": "seller-42",
+        "source_url": "https://detail.1688.com/offer/offer-1001.html",
+        "title": "USB-C Hub",
+        "description": "Aluminum USB-C hub",
+        "price_cents": 2999,
+        "supplier_cost_cents": 900,
+        "shipping_cost_cents": 300,
+        "variants": [{"sku": "HUB-BLACK", "options": {"color": "black"}}],
+        "idempotency_key": "1688:offer-1001:v1",
+    }
+    r = await client.post("/v1/erp/agent/source-import", headers=h, json=body)
+    assert r.status_code == 200
+    data = r.json()
+    assert data["status"] == "awaiting_approval"
+    product_id = data["product_id"]
+    detail = (await client.get(f"/v1/erp/agent/runs/{data['run_id']}",
+                               headers=h)).json()
+    assert any(a["tool"] == "listing.publish" and a["requires_approval"]
+               for a in detail["actions"])
+    async with db_mod.SessionLocal() as s:
+        product = await s.scalar(select(Product).where(Product.id == product_id))
+        assert product.active is False
+
+    r = await client.post(f"/v1/erp/agent/runs/{data['run_id']}/approve",
+                          headers=h)
+    assert r.status_code == 200
+    assert r.json()["status"] == "completed"
+    async with db_mod.SessionLocal() as s:
+        product = await s.scalar(select(Product).where(Product.id == product_id))
+        assert product.active is True
+    duplicate = await client.post("/v1/erp/agent/source-import", headers=h,
+                                  json=body)
+    assert duplicate.status_code == 200
+    assert duplicate.json()["run_id"] == data["run_id"]
+
+
 async def test_erp_create_product_and_categories(client):
     from app.domain.models import ShopCategory
     from app.infra import db as db_mod

@@ -12,6 +12,7 @@ const NAV = [
   { to: "/listing", key: "刊登上货", icon: "📰" },
   { to: "/fulfillment", key: "打单发货", icon: "🧾" },
   { to: "/stats", key: "数据统计", icon: "📈" },
+  { to: "/agent", key: "Agent 工作台", icon: "🤖" },
 ];
 
 export function Layout() {

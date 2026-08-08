@@ -12,6 +12,7 @@ import { MigrationPage } from "./pages/MigrationPage";
 import { ListingPage } from "./pages/ListingPage";
 import { FulfillmentPage } from "./pages/FulfillmentPage";
 import { StatsPage } from "./pages/StatsPage";
+import { AgentPage } from "./pages/AgentPage";
 
 export function App() {
   const { session } = useAuth();
@@ -39,6 +40,7 @@ export function App() {
         <Route path="/listing" element={<ListingPage />} />
         <Route path="/fulfillment" element={<FulfillmentPage />} />
         <Route path="/stats" element={<StatsPage />} />
+        <Route path="/agent" element={<AgentPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

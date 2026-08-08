@@ -37,7 +37,8 @@ from sqlalchemy import delete, func, select, update
 from app.api.deps import AuthContext, get_auth, require_role
 from app.config import settings
 from app.domain.erp_models import (
-    ErpCollectionTask, ErpFulfillmentBatch, ErpFulfillmentItem,
+    ErpAgentAction, ErpAgentApproval, ErpAgentRun, ErpCollectionTask,
+    ErpFulfillmentBatch, ErpFulfillmentItem,
     ErpChannelListing, ErpInventory, ErpListingTask, ErpMigrationTask,
     ErpAuditEvent, ErpChannelConnection, ErpOutboxEvent,
     ErpProductExtra, ErpReplenishmentPlan,
@@ -53,6 +54,7 @@ from app.infra.redis_client import redis_client
 from services.shop_common import platform_tenant_id
 from services.shop_erp import erp_ai
 from services.shop_erp.audit import record_audit
+from services.shop_erp.agent_runtime import start_source_import
 from services.shop_erp.events import enqueue_event
 from services.shop_erp.stock_ops import InsufficientStockError, atomic_adjust_stock
 
@@ -278,6 +280,168 @@ async def request_channel_sync(channel: str,
         payload={"channel": channel, "provider": row.provider})
     await db.commit()
     return {"ok": True, "channel": channel, "status": row.status}
+
+
+class SourceImportIn(BaseModel):
+    source_channel: str
+    external_product_id: str
+    offer_id: str = ""
+    seller_id: str = ""
+    source_url: str = ""
+    title: str = ""
+    description: str = ""
+    currency: str = "USD"
+    price_cents: int = Field(default=0, ge=0)
+    supplier_cost_cents: int = Field(default=0, ge=0)
+    shipping_cost_cents: int = Field(default=0, ge=0)
+    category_id: str = ""
+    images: list[str] = Field(default_factory=list)
+    certifications: list[dict] = Field(default_factory=list)
+    battery: bool = False
+    variants: list[dict] = Field(default_factory=list)
+    idempotency_key: str = ""
+
+
+def _agent_run_public(run: ErpAgentRun) -> dict:
+    return {"id": run.id, "agent_type": run.agent_type,
+            "status": run.status, "intent": run.intent,
+            "plan": run.plan_json, "output": run.output_json,
+            "error": run.error, "created_at": run.created_at.isoformat(),
+            "started_at": run.started_at.isoformat() if run.started_at else None,
+            "completed_at": (run.completed_at.isoformat()
+                             if run.completed_at else None)}
+
+
+@router.post("/agent/source-import")
+async def agent_source_import(body: SourceImportIn,
+                              auth: AuthContext = Depends(_erp_operator),
+                              db=Depends(get_db)):
+    """导入供应源商品并生成待审批的自有 Shop 草稿。"""
+    try:
+        return await start_source_import(db, auth, body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@router.get("/agent/runs")
+async def list_agent_runs(status: str | None = Query(None),
+                          page: int = Query(1, ge=1),
+                          page_size: int = Query(50, ge=1, le=200),
+                          auth: AuthContext = Depends(get_auth),
+                          db=Depends(get_db)):
+    q = select(ErpAgentRun).where(ErpAgentRun.tenant_id == auth.tenant_id)
+    if status:
+        q = q.where(ErpAgentRun.status == status)
+    total = await db.scalar(select(func.count()).select_from(q.subquery()))
+    rows = (await db.scalars(q.order_by(ErpAgentRun.created_at.desc())
+                             .offset((page - 1) * page_size)
+                             .limit(page_size))).all()
+    return {"total": total, "page": page, "page_size": page_size,
+            "runs": [_agent_run_public(r) for r in rows]}
+
+
+@router.get("/agent/runs/{run_id}")
+async def agent_run_detail(run_id: str,
+                           auth: AuthContext = Depends(get_auth),
+                           db=Depends(get_db)):
+    run = await db.scalar(select(ErpAgentRun).where(
+        ErpAgentRun.tenant_id == auth.tenant_id, ErpAgentRun.id == run_id))
+    if not run:
+        raise HTTPException(404, "agent run not found")
+    actions = (await db.scalars(select(ErpAgentAction).where(
+        ErpAgentAction.tenant_id == auth.tenant_id,
+        ErpAgentAction.run_id == run_id)
+        .order_by(ErpAgentAction.created_at))).all()
+    approvals = (await db.scalars(select(ErpAgentApproval).where(
+        ErpAgentApproval.tenant_id == auth.tenant_id,
+        ErpAgentApproval.run_id == run_id))).all()
+    return {"run": _agent_run_public(run), "actions": [{
+        "id": a.id, "tool": a.tool_name, "risk": a.risk_level,
+        "status": a.status, "requires_approval": a.requires_approval,
+        "input": a.input_json, "output": a.output_json, "error": a.error,
+    } for a in actions], "approvals": [{
+        "id": a.id, "action_id": a.action_id, "status": a.status,
+        "requested_by": a.requested_by, "reviewed_by": a.reviewed_by,
+        "reason": a.reason,
+    } for a in approvals]}
+
+
+@router.post("/agent/runs/{run_id}/approve")
+async def approve_agent_run(run_id: str,
+                            auth: AuthContext = Depends(_erp_admin),
+                            db=Depends(get_db)):
+    run = await db.scalar(select(ErpAgentRun).where(
+        ErpAgentRun.tenant_id == auth.tenant_id, ErpAgentRun.id == run_id))
+    if not run or run.status != "awaiting_approval":
+        raise HTTPException(409, "agent run is not awaiting approval")
+    approval = await db.scalar(select(ErpAgentApproval).where(
+        ErpAgentApproval.tenant_id == auth.tenant_id,
+        ErpAgentApproval.run_id == run_id,
+        ErpAgentApproval.status == "pending"))
+    if not approval:
+        raise HTTPException(409, "approval is not pending")
+    action = await db.get(ErpAgentAction, approval.action_id)
+    product_id = (run.output_json or {}).get("product_id", "")
+    if not product_id or not action:
+        raise HTTPException(422, "agent plan is incomplete")
+    approval.status = "approved"
+    approval.reviewed_by = auth.user_id
+    approval.reviewed_at = _now()
+    action.status = "approved"
+    run.status = "executing"
+    await db.commit()
+    try:
+        result = await _create_listing_task(
+            ListingCreate(product_id=product_id, action="publish"), auth, db)
+    except Exception as exc:  # noqa: BLE001
+        run = await db.scalar(select(ErpAgentRun).where(
+            ErpAgentRun.tenant_id == auth.tenant_id,
+            ErpAgentRun.id == run_id))
+        if run:
+            run.status = "failed"
+            run.error = str(exc)[:2000]
+            await db.commit()
+        raise
+    run = await db.scalar(select(ErpAgentRun).where(
+        ErpAgentRun.tenant_id == auth.tenant_id, ErpAgentRun.id == run_id))
+    action = await db.get(ErpAgentAction, approval.action_id)
+    run.status = "completed"
+    run.completed_at = _now()
+    run.output_json = {**(run.output_json or {}), "listing": result}
+    action.status = "succeeded"
+    action.output_json = result
+    action.completed_at = _now()
+    record_audit(db, auth, action="agent.run.approved",
+                 entity_type="agent_run", entity_id=run.id,
+                 after={"product_id": product_id, "status": run.status})
+    await db.commit()
+    return _agent_run_public(run)
+
+
+@router.post("/agent/runs/{run_id}/reject")
+async def reject_agent_run(run_id: str, reason: str = "",
+                           auth: AuthContext = Depends(_erp_admin),
+                           db=Depends(get_db)):
+    run = await db.scalar(select(ErpAgentRun).where(
+        ErpAgentRun.tenant_id == auth.tenant_id, ErpAgentRun.id == run_id))
+    if not run or run.status != "awaiting_approval":
+        raise HTTPException(409, "agent run is not awaiting approval")
+    approval = await db.scalar(select(ErpAgentApproval).where(
+        ErpAgentApproval.tenant_id == auth.tenant_id,
+        ErpAgentApproval.run_id == run_id,
+        ErpAgentApproval.status == "pending"))
+    if approval:
+        approval.status = "rejected"
+        approval.reviewed_by = auth.user_id
+        approval.reason = reason[:2000]
+        approval.reviewed_at = _now()
+    run.status = "rejected"
+    run.error = reason[:2000]
+    record_audit(db, auth, action="agent.run.rejected",
+                 entity_type="agent_run", entity_id=run.id,
+                 after={"reason": reason[:2000]})
+    await db.commit()
+    return _agent_run_public(run)
 
 
 class ProductCreate(BaseModel):
