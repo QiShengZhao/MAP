@@ -268,31 +268,36 @@ async def release_download(name: str):
     if not _re.fullmatch(r"[\w.\-]+", name):  # 防路径穿越
         raise HTTPException(404, "not found")
     key = f"releases/{name}"
+    # 先取元信息；流式读取由生成器自持客户端生命周期（若在外层 async with
+    # 里 return，客户端会在响应体消费前被关闭，导致下载中断）
     try:
         async with object_storage._client() as s3:
-            resp = await s3.get_object(Bucket=settings.S3_BUCKET, Key=key)
-            body, size = resp["Body"], resp.get("ContentLength")
-
-            async def chunks():
-                try:
-                    while True:
-                        chunk = await body.read(1 << 20)
-                        if not chunk:
-                            break
-                        yield chunk
-                finally:
-                    r = body.close()  # aiobotocore 的 close 为同步；兼容协程实现
-                    if hasattr(r, "__await__"):
-                        await r
-
-            headers = {"Content-Disposition": f'attachment; filename="{name}"'}
-            if size:
-                headers["Content-Length"] = str(size)
-            return StreamingResponse(chunks(),
-                                     media_type="application/octet-stream",
-                                     headers=headers)
+            meta = await s3.head_object(Bucket=settings.S3_BUCKET, Key=key)
     except Exception:
         raise HTTPException(404, "not found")
+
+    async def chunks():
+        async with object_storage._client() as s3:
+            resp = await s3.get_object(Bucket=settings.S3_BUCKET, Key=key)
+            body = resp["Body"]
+            try:
+                while True:
+                    chunk = await body.read(1 << 20)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                r = body.close()  # aiobotocore 的 close 为同步；兼容协程实现
+                if hasattr(r, "__await__"):
+                    await r
+
+    headers = {"Content-Disposition": f'attachment; filename="{name}"'}
+    size = meta.get("ContentLength")
+    if size:
+        headers["Content-Length"] = str(size)
+    return StreamingResponse(chunks(),
+                             media_type="application/octet-stream",
+                             headers=headers)
 
 @app.get("/client-config.js", include_in_schema=False)
 async def client_config():
