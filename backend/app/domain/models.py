@@ -419,6 +419,10 @@ class ShippingZone(Base):
 
 class Product(Base):
     __tablename__ = "products"
+    __table_args__ = (
+        # (tenant_id, name)：覆盖等值/前缀查询与排序；前导通配符 ILIKE 仍需 pg_trgm
+        Index("ix_products_tenant_name", "tenant_id", "name"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     name: Mapped[str] = mapped_column(String(255))
@@ -430,6 +434,8 @@ class Product(Base):
     price_cents: Mapped[int] = mapped_column(Integer, default=0)
     currency: Mapped[str] = mapped_column(String(8), default="USD")
     stock: Mapped[int] = mapped_column(Integer, default=0)
+    # stock is sellable inventory; reservations are tracked separately.
+    reserved_stock: Mapped[int] = mapped_column(Integer, default=0)
     safety_stock: Mapped[int] = mapped_column(Integer, default=5)
     weight_g: Mapped[int] = mapped_column(Integer, default=0)
     # 规格维度名及顺序，如 ["Size", "Color"]；为空即无规格商品
@@ -511,6 +517,7 @@ class ProductVariant(Base):
     options: Mapped[dict] = mapped_column(JSON, default=dict)
     price_cents: Mapped[int] = mapped_column(Integer, default=0)  # 0=随主档
     stock: Mapped[int] = mapped_column(Integer, default=0)
+    reserved_stock: Mapped[int] = mapped_column(Integer, default=0)
     safety_stock: Mapped[int] = mapped_column(Integer, default=5)
     weight_g: Mapped[int] = mapped_column(Integer, default=0)     # 0=随主档
     image_url: Mapped[str] = mapped_column(String(512), default="")

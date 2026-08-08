@@ -13,7 +13,7 @@ from datetime import datetime
 from fastapi import (APIRouter, Depends, HTTPException, Query, Request,
                      Response)
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 
 from app.api.deps import AuthContext, get_auth, get_auth_optional
 from app.config import settings
@@ -28,6 +28,7 @@ from app.infra.db import get_db
 from app.infra.object_storage import object_storage
 from app.platform_services.newapi import NewApiClient
 from app.security.hardening import rate_limit
+from services.shop_erp.events import enqueue_event
 
 log = logging.getLogger("api.shop")
 router = APIRouter(prefix="/v1/shop", tags=["shop"])
@@ -554,7 +555,12 @@ async def create_order(req: CreateOrderIn,
     async def _rollback_deductions():
         for model, rid, q in deducted:
             await db.execute(update(model).where(model.id == rid)
-                             .values(stock=model.stock + q))
+                             .values(
+                                 stock=model.stock + q,
+                                 reserved_stock=case(
+                                     (model.reserved_stock >= q,
+                                      model.reserved_stock - q),
+                                     else_=0)))
 
     for product, variant, n in lines:
         model = ProductVariant if variant is not None else Product
@@ -564,7 +570,8 @@ async def create_order(req: CreateOrderIn,
                      else product.safety_stock)
         res = await db.execute(update(model).where(
             model.id == rid, model.stock >= n)
-            .values(stock=model.stock - n))
+            .values(stock=model.stock - n,
+                    reserved_stock=model.reserved_stock + n))
         if res.rowcount == 0:
             await _rollback_deductions()
             label = product.name + (f" ({_variant_label(variant)})"
@@ -677,6 +684,14 @@ async def create_order(req: CreateOrderIn,
         order.waffo_session_id = session.get("sessionId", "")
         checkout_url = session.get("checkoutUrl")
         expires_at = session.get("expiresAt")
+    await enqueue_event(
+        db, tenant_id=owner_tenant, event_type="order.created",
+        idempotency_key=f"order:{order.id}:created",
+        aggregate_type="order", aggregate_id=order.id,
+        payload={"order_id": order.id, "order_no": order.order_no,
+                 "status": order.status,
+                 "total_cents": order.total_cents,
+                 "item_count": len(lines)})
     await db.commit()
 
     # 通知类（失败仅日志，不影响下单结果）
@@ -713,7 +728,12 @@ async def _restock_order(db, order) -> None:
     for it in items:
         model, rid = _stock_target(it)
         await db.execute(update(model).where(model.id == rid)
-                         .values(stock=model.stock + it.qty))
+                         .values(
+                             stock=model.stock + it.qty,
+                             reserved_stock=case(
+                                 (model.reserved_stock >= it.qty,
+                                  model.reserved_stock - it.qty),
+                                 else_=0)))
 
 
 async def _rededuct_stock(db, order) -> bool:
@@ -725,11 +745,17 @@ async def _rededuct_stock(db, order) -> bool:
         model, rid = _stock_target(it)
         res = await db.execute(update(model).where(
             model.id == rid, model.stock >= it.qty)
-            .values(stock=model.stock - it.qty))
+            .values(stock=model.stock - it.qty,
+                    reserved_stock=model.reserved_stock + it.qty))
         if res.rowcount == 0:
             for m2, rid2, qty in deducted:
                 await db.execute(update(m2).where(m2.id == rid2)
-                                 .values(stock=m2.stock + qty))
+                                 .values(
+                                     stock=m2.stock + qty,
+                                     reserved_stock=case(
+                                         (m2.reserved_stock >= qty,
+                                          m2.reserved_stock - qty),
+                                         else_=0)))
             return False
         deducted.append((model, rid, it.qty))
     return True

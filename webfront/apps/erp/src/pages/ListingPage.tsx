@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, useAuth } from "@map/shared";
 import { erpApi, type ErpProduct, type TaskRow } from "../api";
 import { Badge, Card, Field, PageHeader, Pagination, Table, fmtTime, selectCls, statusTone, useToast } from "../components/ui";
@@ -20,7 +20,13 @@ export function ListingPage() {
   const [preview, setPreview] = useState<{ texts: Texts; active: string } | null>(null);
   const [page, setPage] = useState(1);
 
-  const { data: products } = useQuery({ queryKey: ["erp", "products"], queryFn: () => erpApi(api).products({ page_size: 100 }) });
+  const productsQ = useInfiniteQuery({
+    queryKey: ["erp", "products-inf"],
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) => erpApi(api).products({ page: pageParam, page_size: 50 }),
+    getNextPageParam: (last, all) => (all.flatMap((p) => p.items).length < last.total ? all.length + 1 : undefined),
+  });
+  const productItems = productsQ.data?.pages.flatMap((p) => p.items) ?? [];
   const { data: tasks, isLoading: tLoading } = useQuery({ queryKey: ["erp", "listing", page], queryFn: () => erpApi(api).listingTasks({ page, page_size: 20 }) });
 
   const create = useMutation({
@@ -33,6 +39,11 @@ export function ListingPage() {
       toast.ok(`刊登完成（${r.status}）· ${r.languages?.length ?? 1} 语种`);
     },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "刊登失败"),
+  });
+  const retry = useMutation({
+    mutationFn: (id: string) => erpApi(api).retryListing(id),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["erp"] }); toast.ok("已重新提交刊登任务"); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "重试失败"),
   });
 
   const toggle = (l: string) => {
@@ -51,10 +62,15 @@ export function ListingPage() {
           <Field label="商品 *" className="mb-0 min-w-[240px]">
             <select className={selectCls} value={productId} onChange={(e) => setProductId(e.target.value)}>
               <option value="">选择商品…</option>
-              {(products?.items ?? []).map((p: ErpProduct) => (
+              {productItems.map((p: ErpProduct) => (
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
             </select>
+            {productsQ.hasNextPage && (
+              <button type="button" className="mt-1 text-xs text-accent hover:underline" onClick={() => productsQ.fetchNextPage()}>
+                {productsQ.isFetchingNextPage ? "加载中…" : "加载更多商品"}
+              </button>
+            )}
           </Field>
           <Field label="动作" className="mb-0">
             <select className={selectCls} value={action} onChange={(e) => setAction(e.target.value)}>
@@ -107,7 +123,10 @@ export function ListingPage() {
         cols={[
           { key: "product", label: "商品 ID", render: (t) => <span className="text-dim">{t.product_id?.slice(0, 8)}…</span> },
           { key: "action", label: "动作", render: (t) => <Badge tone="neutral">{t.action}</Badge> },
-          { key: "status", label: "状态", render: (t) => <Badge tone={statusTone(t.status)}>{t.status}</Badge> },
+           { key: "status", label: "状态", render: (t) => <Badge tone={statusTone(t.status)}>{t.status}</Badge> },
+           { key: "attempts", label: "执行", render: (t) => t.status === "failed"
+             ? <Button variant="ghost" disabled={retry.isPending || (t.attempts ?? 0) >= (t.max_attempts ?? 3)} onClick={() => retry.mutate(t.id)}>重试 {t.attempts ?? 0}/{t.max_attempts ?? 3}</Button>
+             : <span className="text-dim">{t.attempts ?? 0} 次</span> },
           { key: "published", label: "上架", render: (t) => t.published
             ? <Badge tone="accent">已上架 {t.target === "own_shop" ? "自有 shop" : (t.target ?? "")}</Badge>
             : <span className="text-dim">—</span> },

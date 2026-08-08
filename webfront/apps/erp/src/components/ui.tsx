@@ -254,8 +254,12 @@ export function Field({ label, children, className = "mb-3" }: {
   );
 }
 
-export function fmtMoney(cents: number | undefined | null, currency = "$") {
-  return `${currency}${((cents ?? 0) / 100).toFixed(2)}`;
+export function fmtMoney(cents: number | undefined | null, currency = "USD") {
+  try {
+    return new Intl.NumberFormat("zh-CN", { style: "currency", currency }).format((cents ?? 0) / 100);
+  } catch {
+    return `${currency} ${((cents ?? 0) / 100).toFixed(2)}`;
+  }
 }
 
 export function fmtTime(iso: string | undefined | null) {

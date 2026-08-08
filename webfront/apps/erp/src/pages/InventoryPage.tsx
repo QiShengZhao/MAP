@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, useAuth } from "@map/shared";
 import { erpApi, type ErpInventoryRow, type ErpWarehouse } from "../api";
 import { Badge, Card, Empty, Field, Loading, Modal, PageHeader, Pagination, Table, fmtTime, inputCls, selectCls, useToast } from "../components/ui";
@@ -28,7 +28,13 @@ export function InventoryPage() {
       low_stock_only: lowStockOnly, page, page_size: 20,
     }),
   });
-  const { data: products } = useQuery({ queryKey: ["erp", "products-opt"], queryFn: () => erpApi(api).products({ page_size: 100 }) });
+  const productsQ = useInfiniteQuery({
+    queryKey: ["erp", "products-inf"],
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) => erpApi(api).products({ page: pageParam, page_size: 50 }),
+    getNextPageParam: (last, all) => (all.flatMap((p) => p.items).length < last.total ? all.length + 1 : undefined),
+  });
+  const productItems = productsQ.data?.pages.flatMap((p) => p.items) ?? [];
   const { data: whs } = useQuery({ queryKey: ["erp", "warehouses"], queryFn: () => erpApi(api).warehouses() });
   const { data: low } = useQuery({ queryKey: ["erp", "lowstock"], queryFn: () => erpApi(api).lowStock() });
   const { data: moves } = useQuery({
@@ -59,7 +65,7 @@ export function InventoryPage() {
   const items = inv?.items ?? [];
   const lowProducts = (low?.products ?? []) as Array<{ name: string; stock: number; safety_stock: number }>;
   const warehouses = whs?.warehouses ?? [];
-  const productOptions = (products?.items ?? []).map((p) => ({ id: p.id, name: p.name }));
+  const productOptions = productItems.map((p) => ({ id: p.id, name: p.name }));
 
   return (
     <div className="space-y-4">
@@ -81,7 +87,13 @@ export function InventoryPage() {
             onChange={(e) => setMv({ ...mv, product_id: e.target.value })}>
             <option value="">选择商品…</option>
             {productOptions.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select></Field>
+          </select>
+          {productsQ.hasNextPage && (
+            <button type="button" className="mt-1 text-xs text-accent hover:underline" onClick={() => productsQ.fetchNextPage()}>
+              {productsQ.isFetchingNextPage ? "加载中…" : "加载更多商品"}
+            </button>
+          )}
+          </Field>
           <Field label="规格 ID（无规格留空）"><input className={inputCls} value={mv.variant_id}
             onChange={(e) => setMv({ ...mv, variant_id: e.target.value })} /></Field>
           <div className="grid grid-cols-2 gap-3">
@@ -206,7 +218,13 @@ export function InventoryPage() {
           onChange={(e) => setTransfer({ ...transfer, product_id: e.target.value })}>
           <option value="">选择商品…</option>
           {productOptions.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select></Field>
+        </select>
+        {productsQ.hasNextPage && (
+          <button type="button" className="mt-1 text-xs text-accent hover:underline" onClick={() => productsQ.fetchNextPage()}>
+            {productsQ.isFetchingNextPage ? "加载中…" : "加载更多商品"}
+          </button>
+        )}
+        </Field>
         <Field label="规格 ID（无规格留空）"><input className={inputCls} value={transfer.variant_id}
           onChange={(e) => setTransfer({ ...transfer, variant_id: e.target.value })} /></Field>
         <div className="grid grid-cols-2 gap-3">

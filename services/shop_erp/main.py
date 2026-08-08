@@ -7,6 +7,7 @@ Agent 智能点经 LLM 网关（OPENAI_BASE_URL/new-api）调用，灰度开关 
 启动：uvicorn services.shop_erp.main:app --port 8040
 """
 from contextlib import asynccontextmanager
+import asyncio
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,6 +17,7 @@ from app.config import settings
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from services.shop_erp import api as erp_api
+from services.shop_erp.events import outbox_loop
 
 
 @asynccontextmanager
@@ -24,8 +26,13 @@ async def lifespan(app: FastAPI):
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
     from app.infra.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "shop-erp", port=8040)
-    yield
-    deregister_app(nacos_handle)
+    worker = asyncio.create_task(outbox_loop())
+    try:
+        yield
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        deregister_app(nacos_handle)
 
 
 app = FastAPI(title="MAP Shop ERP Service", version="1.0.0",

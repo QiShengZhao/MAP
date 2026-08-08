@@ -60,6 +60,7 @@ async def test_erp_products_and_extra(client):
 
 async def test_erp_inventory_movement_syncs_stock(client):
     from app.infra import db as db_mod
+    from sqlalchemy import func, select
     reg, h = await _register(client, "erp2@x.com", "erp2")
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=3)
 
@@ -80,11 +81,32 @@ async def test_erp_inventory_movement_syncs_stock(client):
     async with db_mod.SessionLocal() as s:
         p = await s.scalar(select(Product).where(Product.id == pid))
         assert p.stock == 8
+        audit_count = await s.scalar(select(func.count()).select_from(
+            erp_models.ErpAuditEvent).where(
+                erp_models.ErpAuditEvent.tenant_id == reg["tenant_id"],
+                erp_models.ErpAuditEvent.action == "inventory.movement"))
+        assert audit_count == 2
 
     r = await client.get("/v1/erp/inventory", headers=h)
     items = r.json()["items"]
     assert len(items) == 1
     assert items[0]["qty"] == 8
+
+
+async def test_erp_member_cannot_mutate_inventory(client):
+    from app.domain.models import TenantMember
+    from app.infra import db as db_mod
+    from sqlalchemy import select
+    reg, h = await _register(client, "erp-member@x.com", "erp-member")
+    async with db_mod.SessionLocal() as s:
+        member = await s.scalar(select(TenantMember).where(
+            TenantMember.tenant_id == reg["tenant_id"],
+            TenantMember.user_id == reg["user_id"]))
+        member.role = "member"
+        await s.commit()
+    r = await client.post("/v1/erp/inventory/movement", headers=h,
+                          json={"product_id": "x", "qty": 1, "type": "in"})
+    assert r.status_code == 403
 
 
 async def test_erp_inventory_low_stock(client):
@@ -170,12 +192,42 @@ async def test_erp_listing_publish_fallback(client):
     assert body["listing"]["title"] == "测试商品"  # 降级 = 商品名
     assert body["published"] is True
     assert body["target"] == "own_shop"
+    detail = (await client.get(f"/v1/erp/products/{pid}", headers=h)).json()
+    assert detail["channels"][0]["channel"] == "self"
+    assert detail["channels"][0]["status"] == "published"
     from sqlalchemy import select
     async with db_mod.SessionLocal() as s:
         p = await s.scalar(select(Product).where(Product.id == pid))
         assert p.active is True
         # 真正上货：多语言标题写回自有 shop 商品库
         assert p.names.get("en") == "测试商品"
+
+
+async def test_listing_failure_can_be_retried(client, monkeypatch):
+    from app.infra import db as db_mod
+    from services.shop_erp import api as erp_api
+    reg, h = await _register(client, "erp-listing-retry@x.com", "erp-listing-retry")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=5)
+
+    async def fail(*args, **kwargs):
+        raise RuntimeError("temporary AI outage")
+
+    monkeypatch.setattr(erp_api.erp_ai, "generate_listing_text", fail)
+    r = await client.post("/v1/erp/listing/tasks", headers=h,
+                          json={"product_id": pid, "action": "publish"})
+    assert r.status_code == 500
+    failed = (await client.get("/v1/erp/listing/tasks", headers=h,
+                               params={"status": "failed"})).json()["tasks"]
+    assert failed[0]["attempts"] == 1
+
+    async def recover(*args, **kwargs):
+        return {"title": "恢复后的标题", "bullets": []}
+
+    monkeypatch.setattr(erp_api.erp_ai, "generate_listing_text", recover)
+    r = await client.post(
+        f"/v1/erp/listing/tasks/{failed[0]['id']}/retry", headers=h)
+    assert r.status_code == 200
+    assert r.json()["status"] == "succeeded"
 
 
 async def test_erp_collection_parse_fallback(client):
@@ -248,6 +300,64 @@ async def test_erp_stats_overview_and_ask(client):
                           json={"question": "哪个商品卖得最好？"})
     assert r.status_code == 200
     assert "answer" in r.json()
+
+
+async def test_erp_commerce_overview_joins_own_store_orders(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp-commerce@x.com", "erp-commerce")
+    tid = reg["tenant_id"]
+    pid = await _make_product(client, db_mod, tid, stock=10)
+    async with db_mod.SessionLocal() as s:
+        o = Order(tenant_id="buyer-tenant", user_id=reg["user_id"],
+                  order_no="SHOP-COMMERCE-001", status="paid",
+                  total_cents=999)
+        s.add(o)
+        await s.flush()
+        s.add(OrderItem(tenant_id="buyer-tenant", order_id=o.id,
+                        product_id=pid, product_name="测试商品",
+                        unit_price_cents=999, qty=1))
+        await s.commit()
+
+    r = await client.get("/v1/erp/commerce/overview", headers=h)
+    assert r.status_code == 200
+    data = r.json()
+    assert data["channel"] == "own_store"
+    assert data["products"]["active"] == 1
+    assert data["inventory"]["available"] == 10
+    assert data["orders"]["awaiting_fulfillment"] == 1
+
+
+async def test_channel_connection_and_replenishment_plan(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp-platform-ops@x.com", "erp-platform-ops")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=1, safety=5)
+
+    connections = (await client.get("/v1/erp/channels/connections",
+                                    headers=h)).json()["connections"]
+    assert connections[0]["channel"] == "self"
+    r = await client.put("/v1/erp/channels/connections/amazon", headers=h,
+                         json={"provider": "amazon", "display_name": "Amazon US",
+                               "config": {"secret": "must-not-be-stored"},
+                               "capabilities": {"catalog": True}})
+    assert r.status_code == 200
+    r = await client.post("/v1/erp/channels/connections/amazon/sync",
+                          headers=h)
+    assert r.status_code == 200
+    assert r.json()["status"] == "sync_requested"
+
+    r = await client.post("/v1/erp/purchase/plans/generate", headers=h)
+    assert r.status_code == 200
+    plans = (await client.get("/v1/erp/purchase/plans", headers=h)).json()["plans"]
+    plan = next(p for p in plans if p["product_id"] == pid)
+    assert plan["status"] == "draft"
+    assert plan["recommended_qty"] > 0
+    r = await client.post(f"/v1/erp/purchase/plans/{plan['id']}/approve",
+                          headers=h)
+    assert r.status_code == 200
+    r = await client.post(f"/v1/erp/purchase/plans/{plan['id']}/order",
+                          headers=h, json={})
+    assert r.status_code == 200
+    assert r.json()["purchase_order_id"]
 
 
 async def test_erp_create_product_and_categories(client):

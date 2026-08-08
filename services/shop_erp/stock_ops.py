@@ -17,11 +17,12 @@
 import logging
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import case, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.domain.erp_models import ErpInventory, ErpStockMovement
-from app.domain.models import Product, ProductVariant
+from app.domain.models import Product, ProductVariant, uid
+from services.shop_erp.events import enqueue_event
 
 log = logging.getLogger("api.shop.erp.stock_ops")
 
@@ -93,25 +94,60 @@ async def atomic_adjust_stock(db, tid: str, warehouse_id: str,
                 ProductVariant.id == variant_id,
                 ProductVariant.product_id == product_id)
             await db.execute(lock_stmt.values(stock=ProductVariant.stock))
-            locked_master = await db.scalar(select(ProductVariant.stock).where(
+            locked_master = (await db.execute(select(
+                ProductVariant.stock, ProductVariant.reserved_stock).where(
                 ProductVariant.tenant_id == tid,
                 ProductVariant.id == variant_id,
-                ProductVariant.product_id == product_id).with_for_update())
+                ProductVariant.product_id == product_id).with_for_update())).first()
         else:
             lock_stmt = update(Product).where(
                 Product.tenant_id == tid, Product.id == product_id)
             await db.execute(lock_stmt.values(stock=Product.stock))
-            locked_master = await db.scalar(select(Product.stock).where(
+            locked_master = (await db.execute(select(
+                Product.stock, Product.reserved_stock).where(
                 Product.tenant_id == tid,
-                Product.id == product_id).with_for_update())
+                Product.id == product_id).with_for_update())).first()
         if locked_master is None:
             raise InsufficientStockError(
                 f"product not found: {product_id}/{variant_id}")
+        master_stock = int(locked_master[0] or 0) + int(locked_master[1] or 0)
         new_qty = await _init_inventory(
             db, tid, warehouse_id, product_id, variant_id, delta,
-            master_stock=int(locked_master))
+            master_stock=master_stock)
     # 2) 同步主档总库存（同样防超卖：扣减不足即整体回滚）
-    if variant_id:
+    if mtype == "fulfill_out" and delta < 0:
+        qty = -delta
+        if variant_id:
+            release = case(
+                (ProductVariant.reserved_stock >= qty, 0),
+                else_=qty - ProductVariant.reserved_stock)
+            reserved = case(
+                (ProductVariant.reserved_stock >= qty,
+                 ProductVariant.reserved_stock - qty),
+                else_=0)
+            res = await db.execute(
+                update(ProductVariant)
+                .where(ProductVariant.tenant_id == tid,
+                       ProductVariant.id == variant_id,
+                       ProductVariant.product_id == product_id,
+                       ProductVariant.stock >= release)
+                .values(stock=ProductVariant.stock - release,
+                        reserved_stock=reserved))
+        else:
+            release = case(
+                (Product.reserved_stock >= qty, 0),
+                else_=qty - Product.reserved_stock)
+            reserved = case(
+                (Product.reserved_stock >= qty,
+                 Product.reserved_stock - qty),
+                else_=0)
+            res = await db.execute(
+                update(Product)
+                .where(Product.tenant_id == tid, Product.id == product_id,
+                       Product.stock >= release)
+                .values(stock=Product.stock - release,
+                        reserved_stock=reserved))
+    elif variant_id:
         res = await db.execute(
             update(ProductVariant)
             .where(ProductVariant.tenant_id == tid,
@@ -128,11 +164,20 @@ async def atomic_adjust_stock(db, tid: str, warehouse_id: str,
         raise InsufficientStockError(
             f"insufficient master stock: {product_id}/{variant_id}")
     # 3) 写流水（全量审计）
+    movement_id = uid()
     db.add(ErpStockMovement(
-        tenant_id=tid, type=mtype, qty=abs(delta),
+        id=movement_id, tenant_id=tid, type=mtype, qty=abs(delta),
         product_id=product_id, variant_id=variant_id,
         warehouse_id=warehouse_id, to_warehouse_id=to_warehouse_id,
         reason=reason, ref_id=ref_id, created_by=by))
+    await enqueue_event(
+        db, tenant_id=tid, event_type="inventory.adjusted",
+        idempotency_key=f"inventory-movement:{movement_id}",
+        aggregate_type="stock_movement", aggregate_id=movement_id,
+        payload={"movement_id": movement_id, "type": mtype,
+                 "product_id": product_id, "variant_id": variant_id,
+                 "warehouse_id": warehouse_id, "delta": delta,
+                 "new_qty": new_qty, "ref_id": ref_id})
     return new_qty
 
 
@@ -142,13 +187,17 @@ async def _init_inventory(db, tid: str, warehouse_id: str, product_id: str,
     """首次建仓；只有首个仓继承主档存量，后续仓从零开始累加。"""
     if master_stock is None:
         if variant_id:
-            master_stock = await db.scalar(select(ProductVariant.stock).where(
+            row = (await db.execute(select(
+                ProductVariant.stock, ProductVariant.reserved_stock).where(
                 ProductVariant.tenant_id == tid,
                 ProductVariant.id == variant_id,
-                ProductVariant.product_id == product_id))
+                ProductVariant.product_id == product_id))).first()
         else:
-            master_stock = await db.scalar(select(Product.stock).where(
-                Product.tenant_id == tid, Product.id == product_id))
+            row = (await db.execute(select(
+                Product.stock, Product.reserved_stock).where(
+                Product.tenant_id == tid, Product.id == product_id))).first()
+        master_stock = ((int(row[0] or 0) + int(row[1] or 0))
+                        if row else 0)
     has_inventory = await db.scalar(select(ErpInventory.id).where(
         ErpInventory.tenant_id == tid,
         ErpInventory.product_id == product_id,

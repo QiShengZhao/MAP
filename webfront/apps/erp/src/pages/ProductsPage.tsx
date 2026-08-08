@@ -2,36 +2,61 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, useAuth } from "@map/shared";
 import { erpApi, type CategoryRow, type ErpProduct, type ErpVariant } from "../api";
-import { Badge, Card, Field, Modal, PageHeader, Table, fmtMoney, inputCls, selectCls, useToast } from "../components/ui";
+import { Badge, Card, Field, Modal, PageHeader, Table, fmtMoney, inputCls, selectCls, statusTone, useToast } from "../components/ui";
 
 interface NewProduct { name: string; price_cents: string; currency: string; category_id: string; option_names: string; stock: string; safety_stock: string; purchase_price_cents: string; barcode: string; description: string }
 interface VarForm { sku: string; options: Record<string, string>; price_cents: string; stock: string; safety_stock: string; weight_g: string; image_url: string }
 const emptyNew: NewProduct = { name: "", price_cents: "0", currency: "USD", category_id: "", option_names: "", stock: "0", safety_stock: "5", purchase_price_cents: "0", barcode: "", description: "" };
 const emptyVar: VarForm = { sku: "", options: {}, price_cents: "0", stock: "0", safety_stock: "5", weight_g: "0", image_url: "" };
 
+const listingLabel = (s: string) => ({ published: "已刊登", draft: "草稿", error: "错误", not_listed: "未刊登" }[s] ?? s);
+const listingTone = (s: string): "accent" | "err" | "warn" | "neutral" => s === "not_listed" ? "neutral" : statusTone(s);
+const replTone = (r: string) => r === "high" ? "err" : r === "mid" ? "warn" : "neutral";
+const replLabel = (r: string) => r === "high" ? "高" : r === "mid" ? "中" : "低";
+
 export function ProductsPage() {
   const { api } = useAuth();
   const qc = useQueryClient();
   const toast = useToast();
   const [keyword, setKeyword] = useState("");
+  const [categoryId, setCategoryId] = useState("");
+  const [status, setStatus] = useState<"all" | "active" | "inactive">("all");
+  const [supplierId, setSupplierId] = useState("");
   const [lowStock, setLowStock] = useState(false);
   const [page, setPage] = useState(1);
   const pageSize = 20;
+  const [selected, setSelected] = useState<string[]>([]);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [editMode, setEditMode] = useState(false);
-  const [editForm, setEditForm] = useState({ name: "", price_cents: "0", currency: "USD", category_id: "", stock: "0", safety_stock: "5", weight_g: "0", description: "" });
+  const [editForm, setEditForm] = useState({ name: "", price_cents: "0", currency: "USD", category_id: "", safety_stock: "5", weight_g: "0", description: "" });
   const [newOpen, setNewOpen] = useState(false);
   const [newForm, setNewForm] = useState<NewProduct>(emptyNew);
   const [varForm, setVarForm] = useState<VarForm>(emptyVar);
   const [editingVar, setEditingVar] = useState<ErpVariant | null>(null);
   const [uploading, setUploading] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [adjustOpen, setAdjustOpen] = useState(false);
+  const [adjustForm, setAdjustForm] = useState<{ qty: string; type: "in" | "out" | "adjust"; reason: string }>({ qty: "1", type: "in", reason: "" });
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchKind, setBatchKind] = useState<"category" | "price" | null>(null);
+  const [batchCat, setBatchCat] = useState("");
+  const [batchPrice, setBatchPrice] = useState("0");
+  const [batchCurrency, setBatchCurrency] = useState("USD");
   const galleryRef = useRef<HTMLInputElement>(null);
   const varImgRef = useRef<HTMLInputElement>(null);
+  const importRef = useRef<HTMLInputElement>(null);
 
-  const qk = ["erp", "products", keyword, lowStock, page];
-  const { data, isLoading, isError, refetch } = useQuery({ queryKey: qk, queryFn: () => erpApi(api).products({ keyword: keyword || undefined, low_stock_only: lowStock, page, page_size: pageSize }) });
+  const qk = ["erp", "products", keyword, categoryId, status, supplierId, lowStock, page];
+  const { data, isLoading, isError, refetch } = useQuery({ queryKey: qk, queryFn: () => erpApi(api).products({
+    keyword: keyword || undefined,
+    category_id: categoryId || undefined,
+    supplier_id: supplierId || undefined,
+    active: status === "all" ? undefined : status === "active",
+    low_stock_only: lowStock,
+    page, page_size: pageSize,
+  }) });
   const { data: cats } = useQuery({ queryKey: ["erp", "categories"], queryFn: () => erpApi(api).categories() });
+  const { data: sups } = useQuery({ queryKey: ["erp", "suppliers"], queryFn: () => erpApi(api).suppliers({ page_size: 200 }) });
   const { data: detail, isLoading: detailLoading } = useQuery({
     queryKey: ["erp", "product", detailId],
     queryFn: () => erpApi(api).product(detailId!),
@@ -40,6 +65,11 @@ export function ProductsPage() {
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["erp"] });
   const err = (e: unknown, fb: string) => toast.err(e instanceof ApiClientError ? e.message : fb);
+  const selSet = new Set(selected);
+  const toggle = (id: string) => setSelected((s) => s.includes(id) ? s.filter((x) => x !== id) : [...s, id]);
+  const toggleAll = () => setSelected(selSet.size === items.length && items.length > 0 ? [] : items.map((p) => p.id));
+  const clearSel = () => setSelected([]);
+  const items = data?.items ?? [];
 
   // 通用上传：原生 fetch + FormData（ApiClient 仅支持 JSON body）
   async function uploadFile(path: string, file: File): Promise<string> {
@@ -106,11 +136,24 @@ export function ProductsPage() {
     mutationFn: () => erpApi(api).updateProduct(detailId!, {
       name: editForm.name, price_cents: Number(editForm.price_cents),
       currency: editForm.currency, category_id: editForm.category_id,
-      stock: Number(editForm.stock), safety_stock: Number(editForm.safety_stock),
+      safety_stock: Number(editForm.safety_stock),
       weight_g: Number(editForm.weight_g), description: editForm.description,
     }),
     onSuccess: () => { invalidate(); toast.ok("商品信息已更新"); setEditMode(false); },
     onError: (e) => err(e, "保存失败"),
+  });
+  const adjustStock = useMutation({
+    mutationFn: () => erpApi(api).movement({
+      product_id: detailId!, qty: Number(adjustForm.qty),
+      type: adjustForm.type, reason: adjustForm.reason,
+    }),
+    onSuccess: () => {
+      invalidate();
+      toast.ok("库存已调整");
+      setAdjustOpen(false);
+      setAdjustForm({ qty: "1", type: "in", reason: "" });
+    },
+    onError: (e) => err(e, "调整失败"),
   });
   const delVariant = useMutation({
     mutationFn: (vid: string) => erpApi(api).deleteVariant(detailId!, vid),
@@ -132,6 +175,12 @@ export function ProductsPage() {
     onSuccess: () => { invalidate(); toast.ok("排序已保存"); },
     onError: (e) => err(e, "排序失败"),
   });
+  const batch = useMutation({
+    mutationFn: (b: { action: "activate" | "deactivate" | "delete" | "set_category" | "set_price"; ids: string[]; category_id?: string; price_cents?: number; currency?: string }) =>
+      erpApi(api).batchProducts(b),
+    onSuccess: (r) => { invalidate(); clearSel(); toast.ok(`已处理 ${r.updated} 件`); setBatchOpen(false); setBatchKind(null); },
+    onError: (e) => err(e, "批量操作失败"),
+  });
 
   async function onDropAt(targetIdx: number) {
     if (dragIdx === null || dragIdx === targetIdx) return;
@@ -142,16 +191,59 @@ export function ProductsPage() {
     reorder.mutate(next.map((g) => g.id));
   }
 
+  async function exportCsv() {
+    const params = new URLSearchParams();
+    if (keyword) params.set("keyword", keyword);
+    if (categoryId) params.set("category_id", categoryId);
+    if (supplierId) params.set("supplier_id", supplierId);
+    if (status !== "all") params.set("active", status === "active" ? "true" : "false");
+    if (lowStock) params.set("low_stock_only", "true");
+    const token = api.accessToken();
+    try {
+      const res = await fetch(api.url(`/v1/erp/products/export?${params.toString()}`), {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) { toast.err("导出失败"); return; }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = "products_export.csv"; a.click();
+      URL.revokeObjectURL(url);
+      toast.ok("已导出 CSV");
+    } catch { toast.err("导出失败"); }
+  }
+
+  async function importCsv(file: File) {
+    const fd = new FormData();
+    fd.append("file", file);
+    const token = api.accessToken();
+    try {
+      const res = await fetch(api.url("/v1/erp/products/import"), {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: fd,
+      });
+      const j = await res.json().catch(() => ({}) as Record<string, number>);
+      if (!res.ok) { toast.err((j as Record<string, string>).detail ?? "导入失败"); return; }
+      invalidate();
+      toast.ok(`导入完成：新建 ${j.created ?? 0}，更新 ${j.updated ?? 0}，跳过 ${j.skipped ?? 0}`);
+    } catch { toast.err("导入失败"); }
+  }
+
   const openDetail = (p: ErpProduct) => {
     setDetailId(p.id);
     setEditMode(false);
-    setEditForm({ name: p.name, price_cents: String(p.price_cents), currency: p.currency, category_id: p.category_id, stock: String(p.stock), safety_stock: String(p.safety_stock), weight_g: "0", description: "" });
+    setEditForm({ name: p.name, price_cents: String(p.price_cents), currency: p.currency, category_id: p.category_id, safety_stock: String(p.safety_stock), weight_g: String(p.weight_g ?? 0), description: p.description ?? "" });
     setVarForm(emptyVar);
     setEditingVar(null);
   };
   const dims = (detail?.product.option_names ?? []) as string[];
-  const items = data?.items ?? [];
   const gallery = detail?.images ?? [];
+
+  const submitBatchValue = () => {
+    if (batchKind === "category") batch.mutate({ action: "set_category", ids: selected, category_id: batchCat });
+    else batch.mutate({ action: "set_price", ids: selected, price_cents: Number(batchPrice), currency: batchCurrency });
+  };
 
   return (
     <div className="space-y-4">
@@ -162,17 +254,52 @@ export function ProductsPage() {
         <div className="flex flex-wrap items-center gap-3">
           <input value={keyword} onChange={(e) => { setKeyword(e.target.value); setPage(1); }}
             className={`${inputCls} max-w-xs`} placeholder="搜索商品名…" />
+          <select className={selectCls} value={categoryId} onChange={(e) => { setCategoryId(e.target.value); setPage(1); }}>
+            <option value="">全部分类</option>
+            {(cats?.categories ?? []).map((c: CategoryRow) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+          <select className={selectCls} value={status} onChange={(e) => { setStatus(e.target.value as typeof status); setPage(1); }}>
+            <option value="all">全部状态</option>
+            <option value="active">在售</option>
+            <option value="inactive">下架</option>
+          </select>
+          <select className={selectCls} value={supplierId} onChange={(e) => { setSupplierId(e.target.value); setPage(1); }}>
+            <option value="">全部供应商</option>
+            {(sups?.suppliers ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
           <label className="flex items-center gap-1.5 text-sm text-dim">
             <input type="checkbox" checked={lowStock} onChange={(e) => { setLowStock(e.target.checked); setPage(1); }} />
             仅看低库存
           </label>
-          <span className="ml-auto text-xs text-dim">共 {data?.total ?? 0} 件</span>
+          <span className="ml-auto flex items-center gap-2">
+            <Button variant="ghost" onClick={exportCsv}>导出 CSV</Button>
+            <Button variant="ghost" onClick={() => importRef.current?.click()}>导入 CSV</Button>
+            <input ref={importRef} type="file" accept=".csv,text/csv" className="hidden"
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) importCsv(f); if (importRef.current) importRef.current.value = ""; }} />
+          </span>
+          <span className="text-xs text-dim">共 {data?.total ?? 0} 件</span>
         </div>
       </Card>
+
+      {selected.length > 0 && (
+        <Card bodyClass="p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-medium">已选 {selected.length} 件</span>
+            <Button variant="ghost" onClick={() => batch.mutate({ action: "activate", ids: selected })}>批量上架</Button>
+            <Button variant="ghost" onClick={() => batch.mutate({ action: "deactivate", ids: selected })}>批量下架</Button>
+            <Button variant="ghost" onClick={() => { setBatchKind("category"); setBatchCat(""); setBatchOpen(true); }}>批量改分类</Button>
+            <Button variant="ghost" onClick={() => { setBatchKind("price"); setBatchPrice("0"); setBatchCurrency("USD"); setBatchOpen(true); }}>批量改价</Button>
+            <Button variant="danger" onClick={() => { if (window.confirm(`确认删除 ${selected.length} 件商品？此操作不可恢复。`)) batch.mutate({ action: "delete", ids: selected }); }}>批量删除</Button>
+            <Button variant="ghost" onClick={clearSel}>取消选择</Button>
+          </div>
+        </Card>
+      )}
 
       <Table<ErpProduct>
         rowKey={(p) => p.id}
         cols={[
+          { key: "sel", label: <input type="checkbox" checked={selSet.size === items.length && items.length > 0} onChange={toggleAll} />,
+            render: (p) => <input type="checkbox" checked={selSet.has(p.id)} onChange={() => toggle(p.id)} /> },
           { key: "name", label: "商品", render: (p) => (
             <div className="flex items-center gap-2">
               {p.image_url
@@ -183,7 +310,11 @@ export function ProductsPage() {
           { key: "price", label: "售价", render: (p) => fmtMoney(p.price_cents, p.currency) },
           { key: "stock", label: "库存", render: (p) => <span className={p.stock <= p.safety_stock ? "font-semibold text-err" : ""}>{p.stock}</span> },
           { key: "safety", label: "安全库存", render: (p) => p.safety_stock },
-          { key: "purchase", label: "采购价", render: (p) => p.purchase_price_cents ? fmtMoney(p.purchase_price_cents) : "—" },
+          { key: "sales", label: "近30日销量", render: (p) => p.sales_30d },
+          { key: "transit", label: "在途", render: (p) => p.in_transit > 0 ? <span className="text-accent">{p.in_transit}</span> : "—" },
+          { key: "repl", label: "补货紧急度", render: (p) => <Badge tone={replTone(p.replenishment)}>{replLabel(p.replenishment)}</Badge> },
+          { key: "listing", label: "刊登状态", render: (p) => <Badge tone={listingTone(p.listing_status)}>{listingLabel(p.listing_status)}</Badge> },
+          { key: "purchase", label: "采购价", render: (p) => p.purchase_price_cents ? fmtMoney(p.purchase_price_cents, p.currency) : "—" },
           { key: "barcode", label: "条码", render: (p) => p.barcode || "—" },
           { key: "active", label: "状态", render: (p) => <Badge tone={p.active ? "accent" : "neutral"}>{p.active ? "在售" : "下架"}</Badge> },
           { key: "op", label: "操作", render: (p) => <Button variant="ghost" onClick={() => openDetail(p)}>管理</Button> },
@@ -252,7 +383,10 @@ export function ProductsPage() {
               <div className="mb-2 flex items-center justify-between">
                 <h3 className="text-sm font-semibold">基本信息</h3>
                 {!editMode
-                  ? <Button variant="ghost" onClick={() => setEditMode(true)}>编辑</Button>
+                  ? <div className="flex gap-2">
+                      <Button variant="ghost" onClick={() => setAdjustOpen(true)}>调整库存</Button>
+                      <Button variant="ghost" onClick={() => setEditMode(true)}>编辑</Button>
+                    </div>
                   : <div className="flex gap-2">
                       <Button variant="ghost" onClick={() => setEditMode(false)}>取消</Button>
                       <Button onClick={() => saveProduct.mutate()}>保存</Button>
@@ -273,8 +407,6 @@ export function ProductsPage() {
                     <option value="">未分类</option>
                     {(cats?.categories ?? []).map((c: CategoryRow) => <option key={c.id} value={c.id}>{c.name}</option>)}
                   </select></Field>
-                  <Field label="库存"><input type="number" className={inputCls} value={editForm.stock}
-                    onChange={(e) => setEditForm({ ...editForm, stock: e.target.value })} /></Field>
                   <Field label="安全库存"><input type="number" className={inputCls} value={editForm.safety_stock}
                     onChange={(e) => setEditForm({ ...editForm, safety_stock: e.target.value })} /></Field>
                   <Field label="重量(g)"><input type="number" className={inputCls} value={editForm.weight_g}
@@ -286,8 +418,9 @@ export function ProductsPage() {
                 <div className="grid grid-cols-2 gap-x-3 text-sm">
                   <Field label="售价"><span className="font-medium">{fmtMoney(detail.product.price_cents as number, String(detail.product.currency ?? "USD"))}</span></Field>
                   <Field label="库存 / 安全"><span className="font-medium">{detail.product.stock as number} / {detail.product.safety_stock as number}</span></Field>
-                  <Field label="采购价"><span className="font-medium">{fmtMoney(detail.product.purchase_price_cents as number)}</span></Field>
+                  <Field label="采购价"><span className="font-medium">{fmtMoney(detail.product.purchase_price_cents as number, String(detail.product.currency ?? "USD"))}</span></Field>
                   <Field label="条码"><span className="font-medium">{String(detail.product.barcode ?? "—")}</span></Field>
+                  <Field label="重量(g)"><span className="font-medium">{detail.product.weight_g as number}</span></Field>
                   <Field label="规格维度" className="col-span-2"><span className="font-medium">{(detail.product.option_names ?? []).join(" / ") || "无规格"}</span></Field>
                 </div>
               )}
@@ -407,6 +540,55 @@ export function ProductsPage() {
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* 调整库存弹窗：走原子库存系统，避免直写主档 stock */}
+      <Modal open={adjustOpen} onClose={() => setAdjustOpen(false)} title={`调整库存 · ${detail?.product.name ?? ""}`} width="max-w-sm">
+        <div className="space-y-3">
+          <Field label="类型">
+            <select className={selectCls} value={adjustForm.type} onChange={(e) => setAdjustForm({ ...adjustForm, type: e.target.value as "in" | "out" | "adjust" })}>
+              <option value="in">入库 (+)</option>
+              <option value="out">出库 (-)</option>
+              <option value="adjust">盘点调整</option>
+            </select>
+          </Field>
+          <Field label="数量（>0）"><input type="number" className={inputCls} value={adjustForm.qty}
+            onChange={(e) => setAdjustForm({ ...adjustForm, qty: e.target.value })} /></Field>
+          <Field label="原因"><input className={inputCls} value={adjustForm.reason}
+            onChange={(e) => setAdjustForm({ ...adjustForm, reason: e.target.value })} placeholder="如 采购到货 / 盘点校正" /></Field>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setAdjustOpen(false)}>取消</Button>
+            <Button onClick={() => adjustStock.mutate()} disabled={!Number(adjustForm.qty) || Number(adjustForm.qty) <= 0}>确定</Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* 批量改分类 / 改价弹窗 */}
+      <Modal open={batchOpen} onClose={() => setBatchOpen(false)} title={batchKind === "category" ? "批量改分类" : "批量改价"} width="max-w-sm">
+        <div className="space-y-3">
+          {batchKind === "category" ? (
+            <Field label="目标分类">
+              <select className={selectCls} value={batchCat} onChange={(e) => setBatchCat(e.target.value)}>
+                <option value="">未分类</option>
+                {(cats?.categories ?? []).map((c: CategoryRow) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </Field>
+          ) : (
+            <>
+              <Field label="新售价（分）"><input type="number" className={inputCls} value={batchPrice}
+                onChange={(e) => setBatchPrice(e.target.value)} /></Field>
+              <Field label="币种"><select className={selectCls} value={batchCurrency}
+                onChange={(e) => setBatchCurrency(e.target.value)}>
+                {["USD", "EUR", "JPY", "GBP", "HKD", "CNY"].map((c) => <option key={c}>{c}</option>)}
+              </select></Field>
+            </>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setBatchOpen(false)}>取消</Button>
+            <Button onClick={submitBatchValue}
+              disabled={batchKind === "category" ? !batchCat : !Number(batchPrice)}>确定</Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

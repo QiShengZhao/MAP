@@ -206,8 +206,135 @@ class ErpListingTask(Base):
     status: Mapped[str] = mapped_column(String(24), default="pending",
                                         index=True)
     # pending/processing/succeeded/failed/cancelled
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3)
+    last_started_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                               nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                          nullable=True)
     result_json: Mapped[dict] = mapped_column(JSON, default=dict)
     error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpChannelListing(Base):
+    """商品在各销售渠道的当前发布状态，而不是一次性任务历史。"""
+    __tablename__ = "erp_channel_listings"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "product_id", "channel"),
+        Index("ix_erp_channel_listings_tenant_status",
+              "tenant_id", "status", "updated_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
+    channel: Mapped[str] = mapped_column(String(32), default="self")
+    status: Mapped[str] = mapped_column(String(24), default="draft",
+                                        index=True)
+    external_id: Mapped[str] = mapped_column(String(128), default="")
+    last_synced_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                              nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpOutboxEvent(Base):
+    """业务事务内写入、后台可靠发布的 ERP 领域事件。"""
+    __tablename__ = "erp_outbox_events"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key"),
+        Index("ix_erp_outbox_events_status_available",
+              "status", "available_at", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    event_type: Mapped[str] = mapped_column(String(64), index=True)
+    aggregate_type: Mapped[str] = mapped_column(String(64), default="")
+    aggregate_id: Mapped[str] = mapped_column(String(64), default="")
+    idempotency_key: Mapped[str] = mapped_column(String(255))
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(24), default="pending",
+                                        index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=12)
+    available_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                          nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpAuditEvent(Base):
+    """ERP 高风险操作审计：操作者、对象、前后快照和结果。"""
+    __tablename__ = "erp_audit_events"
+    __table_args__ = (Index("ix_erp_audit_events_tenant_created",
+                            "tenant_id", "created_at"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    actor_id: Mapped[str] = mapped_column(String(36), index=True)
+    action: Mapped[str] = mapped_column(String(64), index=True)
+    entity_type: Mapped[str] = mapped_column(String(64), default="")
+    entity_id: Mapped[str] = mapped_column(String(64), default="")
+    before_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    after_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                  index=True)
+
+
+class ErpChannelConnection(Base):
+    """销售渠道连接配置与能力声明；密钥不落普通业务表。"""
+    __tablename__ = "erp_channel_connections"
+    __table_args__ = (UniqueConstraint("tenant_id", "channel"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    channel: Mapped[str] = mapped_column(String(32))
+    provider: Mapped[str] = mapped_column(String(64), default="")
+    display_name: Mapped[str] = mapped_column(String(128), default="")
+    status: Mapped[str] = mapped_column(String(24), default="not_configured",
+                                        index=True)
+    capabilities: Mapped[dict] = mapped_column(JSON, default=dict)
+    config_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                           nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpReplenishmentPlan(Base):
+    """可审批、可追踪的补货计划，不把 AI 建议直接等同于采购单。"""
+    __tablename__ = "erp_replenishment_plans"
+    __table_args__ = (Index("ix_erp_replenishment_plans_tenant_status",
+                            "tenant_id", "status", "created_at"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
+    variant_id: Mapped[str] = mapped_column(String(36), default="")
+    status: Mapped[str] = mapped_column(String(24), default="draft",
+                                        index=True)
+    recommended_qty: Mapped[int] = mapped_column(Integer, default=0)
+    available_stock: Mapped[int] = mapped_column(Integer, default=0)
+    reserved_stock: Mapped[int] = mapped_column(Integer, default=0)
+    on_order: Mapped[int] = mapped_column(Integer, default=0)
+    forecast_daily: Mapped[float] = mapped_column(default=0)
+    reorder_point: Mapped[int] = mapped_column(Integer, default=0)
+    confidence: Mapped[float] = mapped_column(default=0)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    source_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    purchase_order_id: Mapped[str] = mapped_column(String(36), default="")
+    approved_by: Mapped[str] = mapped_column(String(36), default="")
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                          nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)

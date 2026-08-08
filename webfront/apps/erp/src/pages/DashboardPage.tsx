@@ -1,8 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { useAuth } from "@map/shared";
+import { ApiClientError, Button, useAuth } from "@map/shared";
 import { erpApi, type TrendPoint } from "../api";
-import { Card, PageHeader, Stat, fmtMoney } from "../components/ui";
+import { Badge, Card, PageHeader, Stat, fmtMoney, statusTone, useToast } from "../components/ui";
 
 function TrendChart({ points }: { points: TrendPoint[] }) {
   const max = Math.max(...points.map((p) => p.gmv_cents), 1);
@@ -43,6 +43,15 @@ export function DashboardPage() {
   const { api } = useAuth();
   const { data: ov } = useQuery({ queryKey: ["erp", "overview"], queryFn: () => erpApi(api).statsOverview() });
   const { data: trend } = useQuery({ queryKey: ["erp", "trend"], queryFn: () => erpApi(api).statsTrend(7) });
+  const { data: commerce } = useQuery({ queryKey: ["erp", "commerce-overview"], queryFn: () => erpApi(api).commerceOverview() });
+  const { data: connections } = useQuery({ queryKey: ["erp", "channel-connections"], queryFn: () => erpApi(api).channelConnections() });
+  const qc = useQueryClient();
+  const toast = useToast();
+  const sync = useMutation({
+    mutationFn: (channel: string) => erpApi(api).syncChannel(channel),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["erp", "channel-connections"] }); toast.ok("同步请求已提交"); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "同步请求失败"),
+  });
   const top = ov?.top_products ?? [];
 
   return (
@@ -54,6 +63,28 @@ export function DashboardPage() {
         <Stat label="30 日预估利润" value={fmtMoney(ov?.profit_cents ?? 0)} sub="GMV − 采购成本" to="/stats" />
         <Stat label="待处理刊登" value={ov?.pending_listing_tasks ?? 0} sub="排队中的刊登任务" to="/listing" />
       </div>
+
+      <Card title="自有商店渠道" desc="商品、库存与订单实时汇总">
+        <div className="grid grid-cols-2 gap-3 text-sm md:grid-cols-6">
+          <div><p className="text-dim">在售商品</p><p className="mt-1 text-lg font-semibold">{commerce?.products.active ?? 0}</p></div>
+          <div><p className="text-dim">可用库存</p><p className="mt-1 text-lg font-semibold">{commerce?.inventory.available ?? 0}</p></div>
+          <div><p className="text-dim">预占库存</p><p className="mt-1 text-lg font-semibold text-accent">{commerce?.inventory.reserved ?? 0}</p></div>
+          <div><p className="text-dim">待履约</p><p className="mt-1 text-lg font-semibold">{commerce?.orders.awaiting_fulfillment ?? 0}</p></div>
+          <div><p className="text-dim">运输中</p><p className="mt-1 text-lg font-semibold">{commerce?.orders.in_transit ?? 0}</p></div>
+          <div><p className="text-dim">异常任务</p><p className="mt-1 text-lg font-semibold text-err">{(commerce?.exceptions.failed_listing ?? 0) + (commerce?.exceptions.failed_collection ?? 0)}</p></div>
+        </div>
+      </Card>
+
+      <Card title="渠道连接" desc="连接状态与能力声明">
+        <div className="space-y-2">
+          {(connections?.connections ?? []).map((c) => (
+            <div key={c.channel} className="flex items-center justify-between rounded-lg bg-surface px-3 py-2 text-sm">
+              <div><span className="font-medium">{c.display_name}</span><span className="ml-2 text-xs text-dim">{c.provider}</span></div>
+              <div className="flex items-center gap-2"><Badge tone={statusTone(c.status)}>{c.status}</Badge><Button variant="ghost" onClick={() => sync.mutate(c.channel)}>同步</Button></div>
+            </div>
+          ))}
+        </div>
+      </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card title="销售趋势" desc="本店铺订单按日聚合">

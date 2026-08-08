@@ -64,25 +64,31 @@ async def list_categories(db=Depends(get_db)):
 @router.get("/products")
 async def list_products(category: str | None = Query(None),
                         lang: str | None = Query(None),
+                        page: int = Query(1, ge=1),
+                        page_size: int = Query(200, ge=1, le=500),
                         request: Request = None,
                         db=Depends(get_db)):
     """商品列表；category 可传分类 id 或 slug，含其下子分类的商品。
-    lang 传语种码（如 ja/zh-CN）时返回对应语言名称/描述，缺失回落英文。"""
+    lang 传语种码（如 ja/zh-CN）时返回对应语言名称/描述，缺失回落英文。
+    page/page_size 分页（默认 200 兼容门面一次性拉取）。"""
     ptid = await platform_tenant_id(db)
     q = select(Product).where(Product.tenant_id == ptid,
                               Product.active.is_(True))
     if category:
         ids = await _category_subtree_ids(db, ptid, category)
         if not ids:
-            return {"products": []}
+            return {"products": [], "total": 0, "page": page, "page_size": page_size}
         q = q.where(Product.category_id.in_(ids))
-    rows = (await db.scalars(q.order_by(Product.created_at.desc()))).all()
+    total = await db.scalar(select(func.count()).select_from(q.subquery()))
+    rows = (await db.scalars(q.order_by(Product.created_at.desc())
+                             .offset((page - 1) * page_size)
+                             .limit(page_size))).all()
     variants = await _load_variants(db, [p.id for p in rows])
     ratings = await _rating_summary(db, [p.id for p in rows])
     lng = _resolve_lang(request, lang)
     return {"products": [
         _product_public(p, variants.get(p.id, []), ratings.get(p.id), lng)
-        for p in rows]}
+        for p in rows], "total": total, "page": page, "page_size": page_size}
 
 
 

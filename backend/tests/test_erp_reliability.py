@@ -15,7 +15,7 @@ from app.domain import erp_models  # noqa: F401
 from app.domain.erp_models import (ErpCollectionTask, ErpFulfillmentBatch,
                                    ErpFulfillmentItem, ErpInventory,
                                    ErpMigrationTask, ErpPurchaseItem,
-                                   ErpPurchaseOrder)
+                                   ErpOutboxEvent, ErpPurchaseOrder)
 from app.domain.models import (Base, Order, OrderItem, Product, ProductVariant,
                                Shipment)
 
@@ -86,6 +86,10 @@ async def test_concurrent_deductions_are_atomic(file_db):
             erp_models.ErpStockMovement).where(
             erp_models.ErpStockMovement.tenant_id == "t1"))
         assert n == 10
+        events = await s.scalar(select(func.count()).select_from(
+            ErpOutboxEvent).where(ErpOutboxEvent.tenant_id == "t1",
+                                  ErpOutboxEvent.event_type == "inventory.adjusted"))
+        assert events == 10
 
 
 async def test_concurrent_first_warehouse_init(file_db):
@@ -137,6 +141,46 @@ async def test_new_warehouse_does_not_duplicate_existing_stock(file_db):
             ErpInventory.product_id == pid))).all()
         assert p.stock == 10
         assert sorted(r.qty for r in rows) == [2, 8]
+
+
+async def test_fulfillment_releases_reservation_without_double_deduction(file_db):
+    """自有店铺已预占的订单，ERP 发货不能再次扣可用库存。"""
+    from services.shop_erp.stock_ops import atomic_adjust_stock
+    async with file_db() as s:
+        p = Product(tenant_id="t4", name="reserved", price_cents=1,
+                    stock=8, reserved_stock=2)
+        s.add(p)
+        await s.commit()
+        pid = p.id
+
+    async with file_db() as s:
+        await atomic_adjust_stock(s, "t4", "w1", pid, "", -2,
+                                  "fulfill_out", "ship")
+        await s.commit()
+
+    async with file_db() as s:
+        p = await s.scalar(select(Product).where(Product.id == pid))
+        row = await s.scalar(select(ErpInventory).where(
+            ErpInventory.tenant_id == "t4", ErpInventory.product_id == pid))
+        assert p.stock == 8
+        assert p.reserved_stock == 0
+        assert row.qty == 8
+
+
+async def test_outbox_enqueue_is_idempotent(file_db):
+    from services.shop_erp.events import enqueue_event
+    async with file_db() as s:
+        first = await enqueue_event(
+            s, tenant_id="t5", event_type="test.event",
+            idempotency_key="same-key", payload={"n": 1})
+        second = await enqueue_event(
+            s, tenant_id="t5", event_type="test.event",
+            idempotency_key="same-key", payload={"n": 2})
+        await s.commit()
+        count = await s.scalar(select(func.count()).select_from(
+            ErpOutboxEvent).where(ErpOutboxEvent.tenant_id == "t5"))
+        assert first.id == second.id
+        assert count == 1
 
 
 # ---------- 超卖拒绝 ----------

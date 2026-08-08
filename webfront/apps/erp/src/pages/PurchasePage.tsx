@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, useAuth } from "@map/shared";
-import { erpApi, type POrder, type PurchaseSuggestion } from "../api";
+import { erpApi, type POrder, type PurchaseSuggestion, type ReplenishmentPlan } from "../api";
 import { Badge, Card, Modal, PageHeader, Pagination, Table, fmtMoney, fmtTime, statusTone, useToast } from "../components/ui";
 
 export function PurchasePage() {
@@ -13,6 +13,7 @@ export function PurchasePage() {
   const [poPage, setPoPage] = useState(1);
 
   const { data: sug, isLoading: sugLoading } = useQuery({ queryKey: ["erp", "suggestions"], queryFn: () => erpApi(api).suggestions() });
+  const { data: plans } = useQuery({ queryKey: ["erp", "replenishment-plans"], queryFn: () => erpApi(api).replenishmentPlans() });
   const { data: pos, isLoading: posLoading } = useQuery({ queryKey: ["erp", "pos", poPage], queryFn: () => erpApi(api).purchaseOrders({ page: poPage, page_size: 20 }) });
   const { data: detail, isLoading: detailLoading } = useQuery({
     queryKey: ["erp", "po", detailId],
@@ -39,6 +40,21 @@ export function PurchasePage() {
     onSuccess: (r) => { invalidate(); toast.ok(`已收货入库（${r.status}）`); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "收货失败"),
   });
+  const generatePlans = useMutation({
+    mutationFn: () => erpApi(api).generatePlans(),
+    onSuccess: (r) => { invalidate(); toast.ok(`已生成 ${r.created} 条补货计划`); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "计划生成失败"),
+  });
+  const approvePlan = useMutation({
+    mutationFn: (id: string) => erpApi(api).approvePlan(id),
+    onSuccess: () => { invalidate(); toast.ok("补货计划已审批"); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "审批失败"),
+  });
+  const orderPlan = useMutation({
+    mutationFn: (id: string) => erpApi(api).orderPlan(id, {}),
+    onSuccess: () => { invalidate(); toast.ok("已由补货计划生成采购单"); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "生成采购单失败"),
+  });
 
   const suggestions = sug?.suggestions ?? [];
   const orders = pos?.orders ?? [];
@@ -53,7 +69,7 @@ export function PurchasePage() {
         actions={sug?.agent_note ? <span className="text-xs text-dim">🤖 建议由 Agent 生成</span> : undefined} />
 
       <Card title="补货建议" desc="近 30 日销量 + 库存 + 安全库存"
-        actions={<Button variant="ghost" onClick={() => qc.invalidateQueries({ queryKey: ["erp", "suggestions"] })}>刷新</Button>}>
+        actions={<div className="flex gap-2"><Button variant="ghost" onClick={() => qc.invalidateQueries({ queryKey: ["erp", "suggestions"] })}>刷新</Button><Button variant="ghost" onClick={() => generatePlans.mutate()}>固化为计划</Button></div>}>
         {sug?.agent_note && (
           <p className="mb-4 rounded-lg bg-accent/10 px-4 py-2.5 text-xs text-accent">🤖 {sug.agent_note}</p>
         )}
@@ -84,6 +100,24 @@ export function PurchasePage() {
             <Button onClick={() => createPO.mutate(poItems)}>生成采购单</Button>
           </div>
         )}
+      </Card>
+
+      <Card title="补货计划" desc="建议先审批，再生成采购单">
+        <Table<ReplenishmentPlan>
+          rowKey={(p) => p.id}
+          cols={[
+            { key: "product", label: "商品", render: (p) => <span className="font-medium">{p.product_name || p.product_id.slice(0, 8)}</span> },
+            { key: "stock", label: "可用 / 预占", render: (p) => `${p.available_stock} / ${p.reserved_stock}` },
+            { key: "qty", label: "建议量", render: (p) => <span className="font-semibold text-accent">{p.recommended_qty}</span> },
+            { key: "status", label: "状态", render: (p) => <Badge tone={statusTone(p.status)}>{p.status}</Badge> },
+            { key: "op", label: "操作", render: (p) => <div className="flex gap-2">
+              {p.status === "draft" && <Button variant="ghost" onClick={() => approvePlan.mutate(p.id)}>审批</Button>}
+              {p.status === "approved" && <Button variant="ghost" onClick={() => orderPlan.mutate(p.id)}>生成采购单</Button>}
+            </div> },
+          ]}
+          rows={plans?.plans ?? []}
+          empty="暂无固化计划"
+        />
       </Card>
 
       <Card title="采购单" desc="收货入库后自动增加库存并写流水">
