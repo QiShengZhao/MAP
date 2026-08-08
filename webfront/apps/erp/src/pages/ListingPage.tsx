@@ -151,12 +151,12 @@ export function ListingPage() {
              ? <Button variant="ghost" disabled={retry.isPending || (t.attempts ?? 0) >= (t.max_attempts ?? 3)} onClick={() => retry.mutate(t.id)}>重试 {t.attempts ?? 0}/{t.max_attempts ?? 3}</Button>
              : <span className="text-dim">{t.attempts ?? 0} 次</span> },
           { key: "published", label: "上架", render: (t) => t.published
-            ? <Badge tone="accent">已上架 {t.target === "own_shop" ? "自有 shop" : (t.target ?? "")}</Badge>
+            ? <Badge tone="accent">已上架 {t.target_channel === "self" || t.target_channel === "own_shop" ? "自有 shop" : (t.target_channel ?? "")}</Badge>
             : <span className="text-dim">—</span> },
           { key: "langs", label: "语种", render: (t) => {
             const res = t.result_json as Texts | undefined;
             const ls = Object.keys(res ?? {});
-            return ls.length > 1 ? <span className="text-dim">{ls.join(", ")}</span> : <span className="text-dim">—</span>;
+            return ls.length > 0 ? <span className="text-dim">{ls.join(", ")}</span> : <span className="text-dim">—</span>;
           } },
           { key: "title", label: "生成标题（首语种）", render: (t) => {
             const res = t.result_json as Texts | undefined;

@@ -11,6 +11,7 @@ import { CollectionPage } from "./pages/CollectionPage";
 import { MigrationPage } from "./pages/MigrationPage";
 import { ListingPage } from "./pages/ListingPage";
 import { FulfillmentPage } from "./pages/FulfillmentPage";
+import { CarriersPage } from "./pages/CarriersPage";
 import { StatsPage } from "./pages/StatsPage";
 import { AgentPage } from "./pages/AgentPage";
 
@@ -38,6 +39,7 @@ export function App() {
         <Route path="/collection" element={<CollectionPage />} />
         <Route path="/migration" element={<MigrationPage />} />
         <Route path="/listing" element={<ListingPage />} />
+        <Route path="/carriers" element={<CarriersPage />} />
         <Route path="/fulfillment" element={<FulfillmentPage />} />
         <Route path="/stats" element={<StatsPage />} />
         <Route path="/agent" element={<AgentPage />} />

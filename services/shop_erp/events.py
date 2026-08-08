@@ -65,6 +65,11 @@ async def publish_pending_events(limit: int = 100) -> int:
             event.attempts += 1
             event.locked_at = now
             try:
+                from services.shop_erp.agent_dispatch import dispatch_event
+                agent_run_id = await dispatch_event(db, event)
+                if agent_run_id:
+                    event.payload = {**(event.payload or {}),
+                                     "agent_run_id": agent_run_id}
                 await redis_client.publish(
                     f"erp:events:{event.tenant_id}",
                     json.dumps({"id": event.id, "tenant_id": event.tenant_id,

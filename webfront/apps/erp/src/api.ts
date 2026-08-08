@@ -28,9 +28,11 @@ export interface ErpSupplier { id: string; name: string; contact_person: string;
 export interface PurchaseSuggestion { product_id: string; variant_id?: string; sku?: string; name: string; stock: number; safety_stock: number; sold_30d: number; velocity_daily?: number; reorder_point?: number; on_order?: number; suggest_qty: number; urgency?: "urgent" | "soon" | "ok" }
 export interface TaskRow { id: string; status: string; created_at: string; error?: string; attempts?: number; max_attempts?: number; source_channel?: string; source_url?: string; product_id?: string; name?: string; migrated_count?: number; action?: string; target_channel?: string; plan_time?: string | null; result_json?: Record<string, unknown>; published?: boolean; target?: string | null }
 export interface TopProduct { name: string; sold: number; gmv_cents: number; profit_cents: number }
+export interface CarrierRow { id: string; code: string; name: string; type: string; api_type: string; tracking_url: string; is_active: boolean; sort_order: number; config: string }
 export interface FOrder { id: string; order_no: string; total_cents: number; currency: string; address: Record<string, string>; created_at: string; items: Array<{ product_name: string; qty: number; variant_label: string }> }
-export interface BatchRow { id: string; name: string; carrier: string; status: string; order_count: number; print_count: number; created_at: string }
-export interface BatchDetail { batch: BatchRow; orders: Array<{ order_id: string; order_no: string; status: string; tracking_no: string; address: Record<string, string>; items: Array<{ product_name: string; qty: number; variant_label: string }> }> }
+export interface BatchRow { id: string; name: string; carrier: string; carrier_name: string; status: string; order_count: number; print_count: number; created_at: string }
+export interface BatchDetailOrder { order_id: string; order_no: string; status: string; tracking_no: string; carrier: string; carrier_name: string; address: Record<string, string>; items: Array<{ product_name: string; qty: number; variant_label: string }> }
+export interface BatchDetail { batch: BatchRow; orders: BatchDetailOrder[] }
 export interface POrder { id: string; po_no: string; supplier_name: string; status: string; total_cents: number; created_at: string }
 export interface POrderDetail { order: { id: string; po_no: string; supplier_name: string; status: string; total_cents: number; note: string; expected_at: string | null; created_at: string; items: Array<{ product_id: string; product_name: string; variant_id: string; qty: number; unit_price_cents: number; received_qty: number }> } }
 export interface TrendPoint { date: string; orders: number; gmv_cents: number }
@@ -118,10 +120,18 @@ export function erpApi(api: ApiClient) {
       api.get<{ total: number; page: number; page_size: number; tasks: TaskRow[] }>("/v1/erp/listing/tasks", q(p)),
     createListing: (body: Record<string, unknown>) => api.post<{ ok: boolean; id: string; status: string; listing: { title?: string; bullets?: string[] }; languages?: string[] }>("/v1/erp/listing/tasks", body),
     retryListing: (id: string) => api.post<{ ok: boolean; id: string }>(`/v1/erp/listing/tasks/${id}/retry`, {}),
+    // 物流承运商（支持多家）
+    carriers: () => api.get<{ carriers: CarrierRow[] }>("/v1/erp/carriers"),
+    createCarrier: (body: Partial<CarrierRow>) =>
+      api.post<{ ok: boolean; id: string; code: string }>("/v1/erp/carriers", body),
+    updateCarrier: (id: string, body: Partial<CarrierRow>) =>
+      api.patch<{ ok: boolean }>(`/v1/erp/carriers/${id}`, body),
+    deleteCarrier: (id: string) => api.delete<{ ok: boolean }>(`/v1/erp/carriers/${id}`),
     // 打单发货
     fulfillmentOrders: () => api.get<{ orders: FOrder[] }>("/v1/erp/fulfillment/orders"),
     batches: () => api.get<{ batches: BatchRow[] }>("/v1/erp/fulfillment/batches"),
-    createBatch: (body: Record<string, unknown>) => api.post<{ ok: boolean; id: string; order_count: number }>("/v1/erp/fulfillment/batches", body),
+    createBatch: (body: { order_ids?: string[]; carrier?: string; items?: Array<{ order_id: string; carrier: string }>; name?: string; note?: string }) =>
+      api.post<{ ok: boolean; id: string; order_count: number }>("/v1/erp/fulfillment/batches", body),
     batchDetail: (id: string) => api.get<BatchDetail>(`/v1/erp/fulfillment/batches/${id}`),
     cancelBatch: (id: string) => api.post<{ ok: boolean }>(`/v1/erp/fulfillment/batches/${id}/cancel`, {}),
     shipBatch: (id: string, tracking: Record<string, string>) => api.post<{ ok: boolean; status: string; shipped: number }>(`/v1/erp/fulfillment/batches/${id}/ship`, { tracking }),

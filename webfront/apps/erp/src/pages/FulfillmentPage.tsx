@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, useAuth } from "@map/shared";
-import { erpApi, type BatchDetail, type BatchRow, type FOrder } from "../api";
+import { erpApi, type BatchDetail, type BatchRow, type CarrierRow, type FOrder } from "../api";
 import { Badge, Card, Modal, PageHeader, Table, fmtMoney, fmtTime, statusTone, useToast } from "../components/ui";
 
 export function FulfillmentPage() {
@@ -9,23 +9,33 @@ export function FulfillmentPage() {
   const qc = useQueryClient();
   const toast = useToast();
   const [picks, setPicks] = useState<Set<string>>(new Set());
-  const [carrier, setCarrier] = useState("");
+  const [orderCarrier, setOrderCarrier] = useState<Record<string, string>>({});
   const [batchId, setBatchId] = useState<string | null>(null);
   const [tracking, setTracking] = useState<Record<string, string>>({});
   const [printBatch, setPrintBatch] = useState<BatchDetail | null>(null);
 
   const { data: orders, isLoading: oLoading } = useQuery({ queryKey: ["erp", "f-orders"], queryFn: () => erpApi(api).fulfillmentOrders() });
   const { data: batches, isLoading: bLoading, refetch } = useQuery({ queryKey: ["erp", "batches"], queryFn: () => erpApi(api).batches() });
+  const { data: carriersRes } = useQuery({ queryKey: ["erp", "carriers"], queryFn: () => erpApi(api).carriers() });
   const { data: detail, refetch: refetchDetail } = useQuery({
     queryKey: ["erp", "batch", batchId],
     queryFn: () => erpApi(api).batchDetail(batchId!),
     enabled: !!batchId,
   });
 
+  const carriers = (carriersRes?.carriers ?? []).filter((c) => c.is_active) as CarrierRow[];
+  const defaultCarrier = carriers[0]?.id ?? "";
+
   const invalidate = () => qc.invalidateQueries({ queryKey: ["erp"] });
   const createBatch = useMutation({
-    mutationFn: () => erpApi(api).createBatch({ order_ids: [...picks], carrier }),
-    onSuccess: (r) => { invalidate(); toast.ok(`批次已创建（${r.order_count} 单）`); setPicks(new Set()); setCarrier(""); },
+    mutationFn: () => erpApi(api).createBatch({
+      items: [...picks].map((oid) => ({ order_id: oid, carrier: orderCarrier[oid] || defaultCarrier })),
+    }),
+    onSuccess: (r) => {
+      invalidate();
+      toast.ok(`批次已创建（${r.order_count} 单${[...new Set([...picks].map((o) => orderCarrier[o] || defaultCarrier))].length > 1 ? "，含多家物流商" : ""}）`);
+      setPicks(new Set()); setOrderCarrier({});
+    },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "创建失败"),
   });
   const ship = useMutation({
@@ -47,20 +57,20 @@ export function FulfillmentPage() {
     n.has(id) ? n.delete(id) : n.add(id);
     setPicks(n);
   };
+  const setOC = (oid: string, cid: string) => setOrderCarrier({ ...orderCarrier, [oid]: cid });
   const addr = (a: Record<string, string>) => [a?.name, a?.line1, a?.line2, a?.city, a?.postal_code, a?.country].filter(Boolean).join(" · ");
 
   return (
     <div className="space-y-4">
-      <PageHeader title="打单发货" desc="已支付订单 → 打单批次 → 面单打印 → 填运单号发货" />
+      <PageHeader title="打单发货" desc="已支付订单 → 选物流商 → 打单批次 → 面单打印 → 填运单号发货" />
 
       <Card title="待发货订单" desc={`本店铺商品产生的已支付订单 · 已选 ${picks.size} 单`}>
         <div className="mb-3 flex items-center gap-2">
-          <input value={carrier} onChange={(e) => setCarrier(e.target.value)}
-            className="max-w-xs rounded-md border border-border bg-surface px-3 py-1.5 text-sm outline-none focus:border-accent"
-            placeholder="物流商（如 17TRACK / 云途）" />
-          <Button disabled={picks.size === 0} onClick={() => createBatch.mutate()}>
-            创建打单批次
-          </Button>
+          <span className="text-xs text-dim">
+            已选订单可分别指定物流商，默认：{carriers.find((c) => c.id === defaultCarrier)?.name ?? "无"}
+            {carriers.length === 0 && "（请先在「物流承运商」添加）"}
+          </span>
+          <Button disabled={picks.size === 0} onClick={() => createBatch.mutate()}>创建打单批次</Button>
         </div>
         <Table<FOrder>
           rowKey={(o) => o.id}
@@ -71,6 +81,16 @@ export function FulfillmentPage() {
             { key: "items", label: "商品", render: (o) => <span className="text-dim">{o.items.map((i) => `${i.product_name}×${i.qty}`).join("、")}</span> },
             { key: "total", label: "金额", render: (o) => fmtMoney(o.total_cents, o.currency) },
             { key: "addr", label: "收货地址", render: (o) => <span className="text-dim">{addr(o.address)}</span> },
+            { key: "carrier", label: "物流商", render: (o) => (
+              <select className="max-w-[140px] rounded-md border border-border bg-panel px-2 py-1 text-sm outline-none focus:border-accent"
+                value={orderCarrier[o.id] || defaultCarrier}
+                onChange={(e) => setOC(o.id, e.target.value)}
+                disabled={carriers.length === 0}>
+                {carriers.length === 0
+                  ? <option>无承运商</option>
+                  : carriers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            ) },
             { key: "created", label: "下单时间", render: (o) => fmtTime(o.created_at) },
           ]}
           rows={pending}
@@ -84,7 +104,7 @@ export function FulfillmentPage() {
           rowKey={(b) => b.id}
           cols={[
             { key: "name", label: "批次", render: (b) => <span className="font-medium">{b.name}</span> },
-            { key: "carrier", label: "物流商", render: (b) => b.carrier || "—" },
+            { key: "carrier", label: "物流商", render: (b) => b.carrier_name || "—" },
             { key: "count", label: "订单数", render: (b) => b.order_count },
             { key: "printed", label: "已打", render: (b) => b.print_count },
             { key: "status", label: "状态", render: (b) => <Badge tone={statusTone(b.status)}>{b.status}</Badge> },
@@ -99,7 +119,7 @@ export function FulfillmentPage() {
                   <Button variant="ghost" onClick={() => cancelBatch.mutate(b.id)}>取消</Button>
                 )}
               </div>
-            )},
+            ) },
           ]}
           rows={batchList}
           loading={bLoading}
@@ -116,7 +136,7 @@ export function FulfillmentPage() {
             <div key={o.order_id} className="rounded-lg border border-border bg-surface p-3">
               <div className="mb-1 flex items-center justify-between">
                 <b className="text-sm">{o.order_no}</b>
-                <Badge tone={statusTone(o.status)}>{o.status}</Badge>
+                <span className="text-xs text-dim">{o.carrier_name || "—"}</span>
               </div>
               <p className="mb-1 text-xs text-dim">📍 {addr(o.address)}</p>
               <p className="mb-2 text-xs text-dim">{o.items.map((i) => `${i.product_name}×${i.qty}`).join("、")}</p>
@@ -143,12 +163,12 @@ export function FulfillmentPage() {
               <Button onClick={() => window.print()}>🖨 打印面单</Button>
             </div>
             <h1 className="mb-1 text-lg font-semibold">发货面单 · {printBatch.batch.name}</h1>
-            <p className="mb-4 text-sm text-dim">物流商：{printBatch.batch.carrier || "—"} · 共 {printBatch.orders.length} 单</p>
+            <p className="mb-4 text-sm text-dim">物流商：{printBatch.batch.carrier_name || "—"} · 共 {printBatch.orders.length} 单</p>
             {printBatch.orders.map((o) => (
               <div key={o.order_id} className="mb-4 break-inside-avoid rounded-lg border border-border bg-white p-4 text-black">
                 <div className="mb-2 flex items-center justify-between border-b border-gray-300 pb-2">
                   <b className="text-sm">{o.order_no}</b>
-                  <span className="text-xs text-gray-500">{printBatch.batch.carrier}</span>
+                  <span className="text-xs text-gray-500">{o.carrier_name || "—"}</span>
                 </div>
                 <p className="text-xs leading-relaxed text-gray-700">
                   {o.address?.name}<br />

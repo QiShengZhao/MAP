@@ -10,6 +10,7 @@ const NAV = [
   { to: "/collection", key: "数据采集", icon: "🧲" },
   { to: "/migration", key: "数据搬家", icon: "🚚" },
   { to: "/listing", key: "刊登上货", icon: "📰" },
+  { to: "/carriers", key: "物流承运商", icon: "🚛" },
   { to: "/fulfillment", key: "打单发货", icon: "🧾" },
   { to: "/stats", key: "数据统计", icon: "📈" },
   { to: "/agent", key: "Agent 工作台", icon: "🤖" },

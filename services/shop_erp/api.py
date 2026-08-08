@@ -508,6 +508,34 @@ async def approve_agent_run(run_id: str,
     approval.reviewed_at = _now()
     action.status = "approved"
     run.status = "executing"
+    if action.tool_name == "purchase.create_draft":
+        stock = int((run.output_json or {}).get("available_stock", 0))
+        safety = int((run.output_json or {}).get("safety_stock", 0))
+        qty = max(5, safety * 2 - stock)
+        variant_id = str((run.output_json or {}).get("variant_id", ""))
+        offer, score, supplier_reason = await _best_supplier_offer(
+            db, auth.tenant_id, product_id, variant_id)
+        plan = ErpReplenishmentPlan(
+            tenant_id=auth.tenant_id, product_id=product_id,
+            variant_id=variant_id, status="draft",
+            recommended_qty=qty, available_stock=stock,
+            reorder_point=safety, supplier_offer_id=offer.id if offer else "",
+            supplier_score=score, supplier_reason=supplier_reason,
+            reason="自动库存事件触发的补货计划")
+        db.add(plan)
+        await db.flush()
+        action.status = "succeeded"
+        action.output_json = {"plan_id": plan.id, "recommended_qty": qty}
+        action.completed_at = _now()
+        run.status = "completed"
+        run.completed_at = _now()
+        run.output_json = {**(run.output_json or {}),
+                           "plan_id": plan.id, "recommended_qty": qty}
+        record_audit(db, auth, action="agent.replenishment.approved",
+                     entity_type="agent_run", entity_id=run.id,
+                     after={"plan_id": plan.id, "recommended_qty": qty})
+        await db.commit()
+        return _agent_run_public(run)
     if str((run.output_json or {}).get("operation", "")) == "proposed_update":
         try:
             await apply_source_update(db, auth, run)
