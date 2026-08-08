@@ -216,6 +216,7 @@ async def start_source_import(db, auth, payload: dict) -> dict:
     offer_inputs = list(zip(normalized["variants"], variant_rows)) or [
         ({"sku": ""}, None)]
     offer_ids = []
+    changed_offers = []
     for variant, variant_row in offer_inputs:
         external_sku = str(variant.get("external_sku") or
                            variant.get("sku") or "")
@@ -229,12 +230,17 @@ async def start_source_import(db, auth, payload: dict) -> dict:
         cost = int(variant.get("supplier_cost_cents") or
                    normalized["supplier_cost_cents"] or
                    variant.get("price_cents") or 0)
+        previous_landed = None
+        previous_currency = normalized["currency"]
         if offer is None:
             offer = ErpSupplierOffer(
                 tenant_id=auth.tenant_id, source_channel=channel,
                 external_product_id=external_id, offer_id=offer_id,
                 external_sku=external_sku)
             db.add(offer)
+        else:
+            previous_landed = offer.landed_cost_cents
+            previous_currency = offer.currency
         offer.seller_id = str(payload.get("seller_id") or "")
         offer.product_id = product.id
         offer.variant_id = variant_row.id if variant_row else ""
@@ -265,6 +271,15 @@ async def start_source_import(db, auth, payload: dict) -> dict:
                 unit_cost_cents=cost, currency=normalized["currency"],
                 source_hash=price_hash))
         offer_ids.append(offer.id)
+        if (previous_landed is not None and
+                (previous_landed != offer.landed_cost_cents or
+                 previous_currency != offer.currency)):
+            changed_offers.append({
+                "offer_id": offer.id, "product_id": product.id,
+                "source_channel": channel,
+                "old_landed_cost_cents": previous_landed,
+                "new_landed_cost_cents": offer.landed_cost_cents,
+                "currency": offer.currency})
     _action(db, auth, run.id, "product.create_draft", status="succeeded",
             input_json=normalized,
             output_json={"product_id": product.id, "active": False,
@@ -312,6 +327,13 @@ async def start_source_import(db, auth, payload: dict) -> dict:
         idempotency_key=f"agent-run:{run.id}:created",
         aggregate_type="agent_run", aggregate_id=run.id,
         payload=run.output_json)
+    for changed in changed_offers:
+        await enqueue_event(
+            db, tenant_id=auth.tenant_id,
+            event_type="supplier.offer.changed",
+            idempotency_key=f"supplier-offer:{changed['offer_id']}:snapshot:{snapshot.id}",
+            aggregate_type="supplier_offer", aggregate_id=changed["offer_id"],
+            payload=changed)
     await db.commit()
     return {"run_id": run.id, "status": run.status, **run.output_json}
 

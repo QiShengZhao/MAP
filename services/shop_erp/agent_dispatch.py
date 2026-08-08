@@ -16,6 +16,47 @@ def _now() -> datetime:
 
 async def dispatch_event(db, event) -> str | None:
     """处理可自动观察的事件，返回创建的 Agent Run ID。"""
+    if event.event_type == "supplier.offer.changed":
+        payload = event.payload or {}
+        product_id = str(payload.get("product_id") or "")
+        if not product_id:
+            return None
+        key = f"supplier-price-monitor:{payload.get('offer_id')}:{payload.get('new_landed_cost_cents')}"
+        existing = await db.scalar(select(ErpAgentRun).where(
+            ErpAgentRun.tenant_id == event.tenant_id,
+            ErpAgentRun.idempotency_key == key))
+        if existing:
+            return existing.id
+        product = await db.scalar(select(Product).where(
+            Product.tenant_id == event.tenant_id, Product.id == product_id))
+        if not product:
+            return None
+        old_cost = float(payload.get("old_landed_cost_cents") or 0)
+        new_cost = float(payload.get("new_landed_cost_cents") or 0)
+        margin = ((product.price_cents - new_cost) / product.price_cents
+                  if product.price_cents else 0)
+        run = ErpAgentRun(
+            tenant_id=event.tenant_id, agent_type="supplier_price_monitor",
+            status="completed", intent="Recheck Shop margin after supplier price change",
+            idempotency_key=key, requested_by="system:pricing-agent",
+            input_json=payload, output_json={
+                "product_id": product_id, "old_cost": old_cost,
+                "new_cost": new_cost, "margin": round(margin, 4),
+                "risk": "high" if margin < 0.25 else "low",
+                "recommendation": ("review Shop price" if margin < 0.25
+                                    else "no action")},
+            started_at=_now(), completed_at=_now())
+        db.add(run)
+        await db.flush()
+        action = get_tool("pricing.recheck")
+        db.add(ErpAgentAction(
+            tenant_id=event.tenant_id, run_id=run.id,
+            tool_name=action.name, risk_level=action.risk,
+            status="succeeded", requires_approval=False,
+            idempotency_key=f"{run.id}:pricing.recheck",
+            input_json=payload, output_json=run.output_json,
+            started_at=_now(), completed_at=_now()))
+        return run.id
     if event.event_type != "inventory.adjusted":
         return None
     payload = event.payload or {}

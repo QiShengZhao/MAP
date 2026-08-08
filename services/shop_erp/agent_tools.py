@@ -23,6 +23,8 @@ TOOL_SPECS = {
                  "检查认证、敏感词和商品风险"),
         ToolSpec("pricing.calculate", "medium", False,
                  "计算采购成本、目标售价和毛利"),
+        ToolSpec("pricing.recheck", "medium", False,
+                 "供应商报价变化后重新检查毛利和售价风险"),
         ToolSpec("product.create_draft", "medium", False,
                  "创建自有 Shop 商品草稿"),
         ToolSpec("listing.publish", "high", True,
