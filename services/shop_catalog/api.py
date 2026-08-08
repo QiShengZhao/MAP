@@ -63,8 +63,11 @@ async def list_categories(db=Depends(get_db)):
 
 @router.get("/products")
 async def list_products(category: str | None = Query(None),
+                        lang: str | None = Query(None),
+                        request: Request = None,
                         db=Depends(get_db)):
-    """商品列表；category 可传分类 id 或 slug，含其下子分类的商品。"""
+    """商品列表；category 可传分类 id 或 slug，含其下子分类的商品。
+    lang 传语种码（如 ja/zh-CN）时返回对应语言名称/描述，缺失回落英文。"""
     ptid = await platform_tenant_id(db)
     q = select(Product).where(Product.tenant_id == ptid,
                               Product.active.is_(True))
@@ -76,9 +79,38 @@ async def list_products(category: str | None = Query(None),
     rows = (await db.scalars(q.order_by(Product.created_at.desc()))).all()
     variants = await _load_variants(db, [p.id for p in rows])
     ratings = await _rating_summary(db, [p.id for p in rows])
+    lng = _resolve_lang(request, lang)
     return {"products": [
-        _product_public(p, variants.get(p.id, []), ratings.get(p.id))
+        _product_public(p, variants.get(p.id, []), ratings.get(p.id), lng)
         for p in rows]}
+
+
+
+
+
+
+def _resolve_lang(request: Request, lang: str | None = None) -> str:
+    """确定请求语言：优先 ?lang=，其次 Accept-Language 首个标签。"""
+    if lang and lang.strip():
+        return lang.strip()
+    header = (request.headers.get("accept-language", "")
+              if request is not None else "")
+    return header.split(",")[0].split(";")[0].strip()
+
+
+
+
+
+
+def _localized(d: dict | None, lang: str, fallback: str) -> str:
+    """JSONB 多语言查找：精确 locale → 主语言 → en → 原值。"""
+    if not lang or not isinstance(d, dict) or not d:
+        return fallback
+    for cand in (lang, lang.split("-")[0], "en"):
+        v = d.get(cand)
+        if v:
+            return v
+    return fallback
 
 
 
@@ -121,13 +153,17 @@ async def _rating_summary(db, product_ids: list[str]) -> dict:
 
 
 
-def _product_public(p: Product, variants: list, rating: dict | None = None
-                   ) -> dict:
-    """商品公开视图；有规格时价格取最低价、库存取各 SKU 之和。"""
+def _product_public(p: Product, variants: list, rating: dict | None = None,
+                   lang: str = "") -> dict:
+    """商品公开视图；有规格时价格取最低价、库存取各 SKU 之和。
+    lang 非空时名称/描述按 names/descriptions 本地化，缺失回落主档。"""
     prices = [_variant_price(p, v) for v in variants] or [p.price_cents]
     stock = sum(v.stock for v in variants) if variants else p.stock
     return {
-        "id": p.id, "name": p.name, "description": p.description,
+        "id": p.id,
+        "name": _localized(getattr(p, "names", None), lang, p.name),
+        "description": _localized(getattr(p, "descriptions", None), lang,
+                                  p.description or ""),
         "image_url": p.image_url,
         "price_cents": min(prices),
         "price_from": bool(variants) and len(set(prices)) > 1,
@@ -145,15 +181,17 @@ def _product_public(p: Product, variants: list, rating: dict | None = None
 
 
 @router.get("/products/{product_id}")
-async def product_detail(product_id: str, db=Depends(get_db)):
-    """单品详情（免登录）：供商品详情页与分享链接使用。"""
+async def product_detail(product_id: str, lang: str | None = Query(None),
+                         request: Request = None, db=Depends(get_db)):
+    """单品详情（免登录）：供商品详情页与分享链接使用。
+    lang 传语种码时返回对应语言名称/描述，缺失回落英文。"""
     ptid = await platform_tenant_id(db)
     p = await db.get(Product, product_id)
     if not p or p.tenant_id != ptid or not p.active:
         raise HTTPException(404, "product not found")
     variants = (await _load_variants(db, [p.id])).get(p.id, [])
     rating = (await _rating_summary(db, [p.id])).get(p.id)
-    return _product_public(p, variants, rating)
+    return _product_public(p, variants, rating, _resolve_lang(request, lang))
 
 
 

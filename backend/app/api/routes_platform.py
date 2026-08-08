@@ -386,6 +386,8 @@ def _product_public(p: Product) -> dict:
             "certifications": p.certifications or [],
             "payment_provider": getattr(p, "payment_provider", "waffo"),
             "waffo_product_id": p.waffo_product_id,
+            "names": getattr(p, "names", None) or {},
+            "descriptions": getattr(p, "descriptions", None) or {},
             "created_at": p.created_at.isoformat()}
 
 
@@ -408,6 +410,10 @@ class ProductIn(BaseModel):
     certifications: list[dict] = Field(default_factory=list)
     payment_provider: str = "waffo"  # stripe（实体商品）/ waffo（数字商品）
     waffo_product_id: str = ""
+    # 多语言文案：{locale: 文案}，如 {"ja": "…", "zh-CN": "…"}，缺失回落主档；
+    # None 表示不修改（更新场景），创建时缺省为空 dict
+    names: dict | None = None
+    descriptions: dict | None = None
 
 
 class ProductBatchItem(BaseModel):
@@ -417,6 +423,15 @@ class ProductBatchItem(BaseModel):
 
 class ProductBatchIn(BaseModel):
     items: list[ProductBatchItem] = Field(min_length=1, max_length=500)
+
+
+class ProductBatchCreateItem(BaseModel):
+    data: dict
+    variants: list[dict] = Field(default_factory=list)
+
+
+class ProductBatchCreateIn(BaseModel):
+    items: list[ProductBatchCreateItem] = Field(min_length=1, max_length=100)
 
 
 def _validate_product_compliance(req: ProductIn) -> None:
@@ -455,7 +470,7 @@ async def create_product(req: ProductIn, auth: AuthContext = padm,
     _validate_product_compliance(req)
     from services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
-    p = Product(tenant_id=ptid, **req.model_dump())
+    p = Product(tenant_id=ptid, **req.model_dump(exclude_none=True))
     db.add(p)
     await db.commit()
     return _product_public(p)
@@ -477,7 +492,7 @@ async def update_products_batch(req: ProductBatchIn,
                 Product.id == item.product_id, Product.tenant_id == ptid))
             if not product:
                 raise HTTPException(404, "product not found")
-            for key, value in product_req.model_dump().items():
+            for key, value in product_req.model_dump(exclude_none=True).items():
                 setattr(product, key, value)
             results.append({"product_id": item.product_id, "ok": True,
                             "product": _product_public(product)})
@@ -489,6 +504,66 @@ async def update_products_batch(req: ProductBatchIn,
     return {"results": results}
 
 
+@router.post("/products/batch-create")
+async def create_products_batch(req: ProductBatchCreateIn,
+                                auth: AuthContext = padm,
+                                db=Depends(get_db)):
+    """一次提交多条商品创建（每条可带 variants），逐条返回结果，
+    失败项不影响其他项。有规格的商品主档 stock 置 0，库存下沉到规格层。"""
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    results = []
+    for item in req.items:
+        item_name = str(item.data.get("name", ""))[:80]
+        try:
+            # savepoint：单条失败只回滚本条，不影响其他项
+            async with db.begin_nested():
+                product_req = ProductIn(**item.data)
+                _validate_product_compliance(product_req)
+                if item.variants:
+                    product_req.stock = 0  # 库存下沉到规格层
+                p = Product(tenant_id=ptid, **product_req.model_dump(
+                    exclude_none=True))
+                db.add(p)
+                await db.flush()
+                created_variants = []
+                for i, vs in enumerate(item.variants):
+                    v_req = VariantIn(**vs)
+                    v_req.sort_order = v_req.sort_order or i
+                    sku = v_req.sku.strip()
+                    dup = await db.scalar(select(ProductVariant).where(
+                        ProductVariant.tenant_id == ptid,
+                        ProductVariant.sku == sku))
+                    if dup:
+                        raise HTTPException(409, f"sku already exists: {sku}")
+                    v = ProductVariant(
+                        tenant_id=ptid, product_id=p.id,
+                        **{**v_req.model_dump(), "sku": sku})
+                    db.add(v)
+                    await db.flush()
+                    created_variants.append(_variant_admin(v))
+            results.append({"product_id": p.id, "name": item_name,
+                            "ok": True, "product": _product_public(p),
+                            "variants": created_variants})
+        except (HTTPException, ValueError, IntegrityError) as exc:
+            detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            results.append({"name": item_name, "ok": False,
+                            "error": detail})
+    await db.commit()
+    return {"results": results}
+
+
+@router.get("/products/{product_id}")
+async def get_product(product_id: str, auth: AuthContext = padm,
+                       db=Depends(get_db)):
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    p = await db.get(Product, product_id)
+    if not p or p.tenant_id != ptid:
+        raise HTTPException(404, "product not found")
+    return _product_public(p)
+
+
 @router.put("/products/{product_id}")
 async def update_product(product_id: str, req: ProductIn,
                          auth: AuthContext = padm, db=Depends(get_db)):
@@ -498,7 +573,7 @@ async def update_product(product_id: str, req: ProductIn,
     p = await db.get(Product, product_id)
     if not p or p.tenant_id != ptid:
         raise HTTPException(404, "product not found")
-    for k, v in req.model_dump().items():
+    for k, v in req.model_dump(exclude_none=True).items():
         setattr(p, k, v)
     await db.commit()
     return _product_public(p)

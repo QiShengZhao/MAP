@@ -48,4 +48,9 @@ class ObjectStorage:
                 Params={"Bucket": settings.S3_BUCKET, "Key": key},
                 ExpiresIn=expires)
 
+    async def delete(self, key: str) -> None:
+        """删除对象；不存在时静默忽略（S3 删除是幂等的）。"""
+        async with self._client() as s3:
+            await s3.delete_object(Bucket=settings.S3_BUCKET, Key=key)
+
 object_storage = ObjectStorage()

@@ -1,0 +1,279 @@
+"""ERP 独立数据模型（对标店小秘的一站式电商运营服务）。
+
+设计约定：
+- 与电商域共用数据库，全部表带 tenant_id，表名 erp_* 前缀，RLS 租户隔离兜底
+  （迁移 0030 建表后执行 RLS_SQL 自动补齐策略）。
+- 对 products / orders / shipments 只做**弱引用**（存 id 不建外键），
+  跨域解耦：ERP 是运营视角，商品/订单是交易域事实，两域互不拥有。
+- 商品主档（价格/库存/安全库存）仍在 Product / ProductVariant；
+  ERP 只存运营扩展属性（采购价/条码/供应商/多仓库存/任务轨迹）。
+"""
+from datetime import datetime
+
+from sqlalchemy import (DateTime, Index, Integer, JSON, String, Text,
+                        UniqueConstraint, text)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.domain.models import Base, now, uid
+
+
+class ErpSupplier(Base):
+    """供应商档案：智能采购与采购单的来源方。"""
+    __tablename__ = "erp_suppliers"
+    __table_args__ = (UniqueConstraint("tenant_id", "name"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    contact_person: Mapped[str] = mapped_column(String(64), default="")
+    phone: Mapped[str] = mapped_column(String(32), default="")
+    email: Mapped[str] = mapped_column(String(255), default="")
+    country: Mapped[str] = mapped_column(String(64), default="")
+    # 结算账期：Net30 / Net60 / 预付 / 货到付款
+    payment_terms: Mapped[str] = mapped_column(String(32), default="Net30")
+    rating: Mapped[int] = mapped_column(Integer, default=0)      # 0-5
+    active: Mapped[bool] = mapped_column(default=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpProductExtra(Base):
+    """商品 ERP 扩展属性（product_id 弱引用 products.id，一商品一行）。"""
+    __tablename__ = "erp_product_extras"
+    __table_args__ = (UniqueConstraint("tenant_id", "product_id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
+    barcode: Mapped[str] = mapped_column(String(64), default="")
+    purchase_price_cents: Mapped[int] = mapped_column(Integer, default=0)
+    supplier_id: Mapped[str] = mapped_column(String(36), default="")   # 弱引用
+    # 来源渠道与地址（数据采集/搬家的溯源）
+    source_channel: Mapped[str] = mapped_column(String(32), default="self")
+    source_url: Mapped[str] = mapped_column(String(512), default="")
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpWarehouse(Base):
+    """仓库：国内仓 / 目的国海外仓。"""
+    __tablename__ = "erp_warehouses"
+    __table_args__ = (UniqueConstraint("tenant_id", "code"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    code: Mapped[str] = mapped_column(String(32))
+    region: Mapped[str] = mapped_column(String(64), default="")   # CN / US / EU ...
+    is_default: Mapped[bool] = mapped_column(default=False)
+    active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class ErpInventory(Base):
+    """仓库 × SKU 库存。variant_id 为空表示无规格商品（库存挂在 Product 主档）。"""
+    __tablename__ = "erp_inventory"
+    __table_args__ = (
+        # 与迁移 0030 落地约束一致：唯一约束 (warehouse_id, product_id, variant_id)
+        # （不含 tenant_id；warehouse_id/product_id 均租户内唯一，RLS 已隔离）
+        UniqueConstraint("warehouse_id", "product_id", "variant_id",
+                         name="uq_erp_inventory_wh_product_variant"),
+        Index("ix_erp_inventory_tenant_product", "tenant_id", "product_id"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    warehouse_id: Mapped[str] = mapped_column(String(36), index=True)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
+    variant_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    qty: Mapped[int] = mapped_column(Integer, default=0)
+    locked_qty: Mapped[int] = mapped_column(Integer, default=0)   # 占用（待发）
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpStockMovement(Base):
+    """库存流水（出入库审计）。qty 恒为正数，方向由 type 决定：
+    in=入库 / out=出库 / adjust=盘点调整 / transfer=调拨 / purchase_in=采购入库 /
+    fulfill_out=发货扣减。"""
+    __tablename__ = "erp_stock_movements"
+    __table_args__ = (
+        Index("ix_erp_stock_movements_wh_product",
+              "warehouse_id", "product_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    type: Mapped[str] = mapped_column(String(24), index=True)
+    qty: Mapped[int] = mapped_column(Integer, default=0)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
+    variant_id: Mapped[str] = mapped_column(String(36), default="")
+    warehouse_id: Mapped[str] = mapped_column(String(36), default="")
+    from_warehouse_id: Mapped[str] = mapped_column(String(36), default="")
+    to_warehouse_id: Mapped[str] = mapped_column(String(36), default="")
+    reason: Mapped[str] = mapped_column(String(255), default="")
+    ref_id: Mapped[str] = mapped_column(String(64), default="")   # 采购单/批次/订单
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 index=True)
+
+
+class ErpProductImage(Base):
+    """商品图册：一商品多图，可设主图、排序、删除（图片本体存 MinIO）。"""
+    __tablename__ = "erp_product_images"
+    __table_args__ = (Index("ix_erp_product_images_tenant_product",
+                            "tenant_id", "product_id", "sort_order"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
+    image_key: Mapped[str] = mapped_column(String(512), default="")   # MinIO 对象键
+    url: Mapped[str] = mapped_column(String(512), default="")         # 回源 URL
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    is_primary: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class ErpCollectionTask(Base):
+    """数据采集任务：source_channel=self 时从 source_url 解析并创建商品草稿。
+
+    幂等：同一租户同一 source_url 仅允许一条有效任务（部分唯一索引，
+    空 URL 不受约束；应用层查重 + 数据库兜底双保险）。
+    """
+    __tablename__ = "erp_collection_tasks"
+    __table_args__ = (
+        Index("ix_erp_collection_tasks_tenant_status",
+              "tenant_id", "status", "created_at"),
+        Index("ix_erp_collection_tasks_tenant_url",
+              "tenant_id", "source_url", unique=True,
+              postgresql_where=text(
+                  "source_url != '' AND status IN "
+                  "('pending', 'processing', 'succeeded')"),
+              sqlite_where=text(
+                  "source_url != '' AND status IN "
+                  "('pending', 'processing', 'succeeded')")),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    source_channel: Mapped[str] = mapped_column(String(32), default="self")
+    source_url: Mapped[str] = mapped_column(String(512), default="")
+    status: Mapped[str] = mapped_column(String(24), default="pending",
+                                        index=True)  # pending/processing/succeeded/failed
+    product_id: Mapped[str] = mapped_column(String(36), default="")  # 采集成功后落库的商品
+    result_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpMigrationTask(Base):
+    """数据搬家任务：把源商品复制到目标分类（自有店铺间搬运）。"""
+    __tablename__ = "erp_migration_tasks"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    source_product_ids: Mapped[list] = mapped_column(JSON, default=list)
+    target_category_id: Mapped[str] = mapped_column(String(36), default="")
+    status: Mapped[str] = mapped_column(String(24), default="pending",
+                                        index=True)
+    migrated_count: Mapped[int] = mapped_column(Integer, default=0)
+    result_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpListingTask(Base):
+    """刊登上货任务：target_channel=self 时对自有店铺商品执行上架/更新/下架。"""
+    __tablename__ = "erp_listing_tasks"
+    __table_args__ = (
+        Index("ix_erp_listing_tasks_tenant_status",
+              "tenant_id", "status", "created_at"),
+        Index("ix_erp_listing_tasks_tenant_product_action",
+              "tenant_id", "product_id", "action", unique=True,
+              postgresql_where=text(
+                  "status IN ('pending', 'processing', 'succeeded')"),
+              sqlite_where=text(
+                  "status IN ('pending', 'processing', 'succeeded')")),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
+    target_channel: Mapped[str] = mapped_column(String(32), default="self")
+    action: Mapped[str] = mapped_column(String(16), default="publish")
+    # publish / update / unpublish
+    plan_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="pending",
+                                        index=True)
+    # pending/processing/succeeded/failed/cancelled
+    result_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpPurchaseOrder(Base):
+    """采购单：智能采购建议 → 生成采购单 → 收货入库联动库存。"""
+    __tablename__ = "erp_purchase_orders"
+    __table_args__ = (Index("ix_erp_purchase_orders_tenant_status",
+                            "tenant_id", "status", "created_at"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    po_no: Mapped[str] = mapped_column(String(32), unique=True)   # PO- 前缀
+    supplier_id: Mapped[str] = mapped_column(String(36), default="")
+    status: Mapped[str] = mapped_column(String(24), default="draft")
+    # draft/issued/received/partial/cancelled
+    expected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    total_cents: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpPurchaseItem(Base):
+    """采购单明细。received_qty 用于收货入库（可分批）。"""
+    __tablename__ = "erp_purchase_items"
+    __table_args__ = (Index("ix_erp_purchase_items_po", "purchase_order_id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    purchase_order_id: Mapped[str] = mapped_column(String(36), index=True)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
+    variant_id: Mapped[str] = mapped_column(String(36), default="")
+    qty: Mapped[int] = mapped_column(Integer, default=0)
+    unit_price_cents: Mapped[int] = mapped_column(Integer, default=0)
+    received_qty: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ErpFulfillmentBatch(Base):
+    """打单发货批次：把多笔已支付订单归入一批，统一打单、发货。"""
+    __tablename__ = "erp_fulfillment_batches"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    carrier: Mapped[str] = mapped_column(String(64), default="")
+    status: Mapped[str] = mapped_column(String(24), default="draft")
+    # draft/printed/shipped/partial
+    order_count: Mapped[int] = mapped_column(Integer, default=0)
+    print_count: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpFulfillmentItem(Base):
+    """批次内订单明细（order_id 弱引用 orders.id）。"""
+    __tablename__ = "erp_fulfillment_items"
+    __table_args__ = (Index("ix_erp_fulfillment_items_batch", "batch_id"),
+                      Index("ix_erp_fulfillment_items_order", "order_id"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    batch_id: Mapped[str] = mapped_column(String(36), index=True)
+    order_id: Mapped[str] = mapped_column(String(36), index=True)
+    order_no: Mapped[str] = mapped_column(String(32), default="")
+    status: Mapped[str] = mapped_column(String(24), default="pending")
+    # pending/printed/shipped
+    tracking_no: Mapped[str] = mapped_column(String(128), default="")
+    shipped_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

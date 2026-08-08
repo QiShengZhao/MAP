@@ -1,0 +1,51 @@
+"""shop-erp 微服务 —— 一站式跨境电商运营服务（对标店小秘，Agent 化）。
+
+独立 FastAPI 应用，对外提供 /v1/erp/* 商户运营能力（产品/库存/采购/采集/
+搬家/刊登/打单/统计），与电商微服务共用数据库，RLS 租户隔离。
+Agent 智能点经 LLM 网关（OPENAI_BASE_URL/new-api）调用，灰度开关 ERP_AI_ENABLED。
+
+启动：uvicorn services.shop_erp.main:app --port 8040
+"""
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from app.config import settings
+from app.observability.tracing import setup_tracing
+from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from services.shop_erp import api as erp_api
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    setup_tracing("shop-erp")
+    # Nacos 注册中心（NACOS_ENABLED=true 时生效）
+    from app.infra.nacos_registry import deregister_app, register_app
+    nacos_handle = register_app(app, "shop-erp", port=8040)
+    yield
+    deregister_app(nacos_handle)
+
+
+app = FastAPI(title="MAP Shop ERP Service", version="1.0.0",
+              lifespan=lifespan)
+
+app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(BodySizeLimitMiddleware)
+if settings.ENV == "production":
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.TRUSTED_HOSTS)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["Authorization", "Content-Type", "X-Tenant-Id", "Last-Event-ID", "X-Client"],
+)
+
+app.include_router(erp_api.router)
+
+
+@app.get("/healthz")
+async def healthz():
+    return {"ok": True}

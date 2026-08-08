@@ -81,6 +81,15 @@ class Settings(BaseSettings):
     MODEL_PROVIDERS_JSON: str = "[]"
     MODEL_ALIASES_JSON: str = '{"default":"gpt-4o"}'
     MODEL_PRICING_JSON: str = "{}"
+
+    # ---- ERP 智能运营（Agent 化）----
+    # 灰度开关：false 时全部 agent 调用点降级为规则/默认值，核心业务不受影响
+    ERP_AI_ENABLED: bool = True
+    # 智能运营默认模型（走 LLM 网关 / new-api，OpenAI 兼容协议）
+    ERP_AI_MODEL: str = ""
+    ERP_AI_TIMEOUT: float = 30.0
+    # 统计接口 Redis 缓存 TTL（秒）；0 = 关闭。高并发下避免每次重算聚合
+    ERP_STATS_CACHE_TTL: int = 0
     ROUTE_STRATEGY: str = "cost"
     ROUTE_COST_LATENCY_WEIGHT: float = 0.3
     ROUTE_EXPLORATION_RATE: float = 0.05

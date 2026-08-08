@@ -1,0 +1,1868 @@
+"""shop-erp 微服务 —— 一站式跨境电商运营服务（对标店小秘，Agent 化）。
+
+九大模块，全部商户租户级（JWT + RLS 按 tenant_id 隔离）：
+  1. 产品管理   /v1/erp/products*        （+ 图片聚合 / SKU 规格 / MinIO 图片上传）
+  2. 库存管理   /v1/erp/warehouses · /inventory*
+  3. 供应商     /v1/erp/suppliers*
+  4. 智能采购   /v1/erp/purchase/*        （Agent 补货建议，失败降级规则）
+  5. 数据采集   /v1/erp/collection/*      （Agent 解析商品字段，失败降级）
+  6. 数据搬家   /v1/erp/migration/*
+  7. 刊登上货   /v1/erp/listing/*         （Agent 生成 listing 文案，失败降级）
+  8. 打单发货   /v1/erp/fulfillment/*
+  9. 数据统计   /v1/erp/stats/*           （Agent 自然语言问数，失败降级）
+
+设计要点：
+- Agent 化：智能点经 services/shop_erp/erp_ai.py 调 LLM 网关，带灰度开关
+  ERP_AI_ENABLED，任何失败降级规则/默认值，AI 不是单点故障。
+- 订单（orders）属买家租户：打单发货用 service 会话（session_factory，
+  is_service=true）跨租户读取，并按「商品归属本商户店铺」过滤，不破坏 RLS。
+- ERP 出入库同步 Product / ProductVariant.stock（总可售 = 各仓 qty 之和）。
+- 图片走 MinIO（object_storage），URL 为 /v1/erp/images/ 读取端点回源，
+  无需公开对象存储域名，稳定可控；未来配 CDN 可平滑切换。
+"""
+import json
+import logging
+import math
+import uuid as _uuid
+from datetime import datetime, timedelta
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select, update
+
+from app.api.deps import AuthContext, get_auth
+from app.config import settings
+from app.domain.erp_models import (
+    ErpCollectionTask, ErpFulfillmentBatch, ErpFulfillmentItem,
+    ErpInventory, ErpListingTask, ErpMigrationTask, ErpProductExtra,
+    ErpProductImage, ErpPurchaseItem, ErpPurchaseOrder, ErpStockMovement,
+    ErpSupplier, ErpWarehouse,
+)
+from app.domain.models import (
+    Order, OrderItem, Product, ProductVariant, Shipment, ShopCategory,
+)
+from app.infra.db import get_db, session_factory
+from app.infra.object_storage import object_storage
+from app.infra.redis_client import redis_client
+from services.shop_common import platform_tenant_id
+from services.shop_erp import erp_ai
+from services.shop_erp.stock_ops import InsufficientStockError, atomic_adjust_stock
+
+log = logging.getLogger("api.shop.erp")
+router = APIRouter(prefix="/v1/erp", tags=["shop-erp"])
+
+_IMAGE_MIME = {"image/png": ".png", "image/jpeg": ".jpg",
+               "image/webp": ".webp", "image/gif": ".gif"}
+_IMAGE_MAX = 2 * 1024 * 1024
+
+
+def _now():
+    return datetime.utcnow()
+
+
+# ============================================================
+# 内部工具
+# ============================================================
+async def _extra(db, tid: str, product_id: str) -> ErpProductExtra | None:
+    return await db.scalar(select(ErpProductExtra).where(
+        ErpProductExtra.tenant_id == tid,
+        ErpProductExtra.product_id == product_id))
+
+
+async def _require_supplier(db, tid: str, supplier_id: str) -> None:
+    if not supplier_id:
+        return
+    supplier = await db.scalar(select(ErpSupplier).where(
+        ErpSupplier.tenant_id == tid,
+        ErpSupplier.id == supplier_id,
+        ErpSupplier.active.is_(True)))
+    if not supplier:
+        raise HTTPException(404, "supplier not found")
+
+
+async def _ensure_extra(db, tid: str, product_id: str) -> ErpProductExtra:
+    row = await _extra(db, tid, product_id)
+    if row is None:
+        row = ErpProductExtra(tenant_id=tid, product_id=product_id)
+        db.add(row)
+        await db.flush()
+    return row
+
+
+async def _default_warehouse(db, tid: str) -> str:
+    wh = await db.scalar(select(ErpWarehouse).where(
+        ErpWarehouse.tenant_id == tid, ErpWarehouse.is_default.is_(True),
+        ErpWarehouse.active.is_(True)))
+    if wh:
+        return wh.id
+    existing = await db.scalar(select(ErpWarehouse).where(
+        ErpWarehouse.tenant_id == tid, ErpWarehouse.active.is_(True)))
+    if existing:
+        return existing.id
+    db.add(ErpWarehouse(tenant_id=tid, name="默认仓", code="DEFAULT",
+                        region="", is_default=True))
+    await db.flush()
+    return (await db.scalar(select(ErpWarehouse).where(
+        ErpWarehouse.tenant_id == tid,
+        ErpWarehouse.code == "DEFAULT"))).id
+
+
+async def _require_active_warehouse(db, tid: str, warehouse_id: str) -> None:
+    warehouse = await db.scalar(select(ErpWarehouse).where(
+        ErpWarehouse.tenant_id == tid,
+        ErpWarehouse.id == warehouse_id,
+        ErpWarehouse.active.is_(True)))
+    if not warehouse:
+        raise HTTPException(404, "warehouse not found")
+
+
+def _po_no(now: datetime) -> str:
+    # 微秒截断只有 100k 个组合，批量创建时仍可能撞唯一键。
+    return f"PO-{now.strftime('%Y%m%d')}-{_uuid.uuid4().hex[:8].upper()}"
+
+
+# ============================================================
+# 智能采购：再订货点（ROP）模型常量
+# ============================================================
+_PURCHASE_WINDOW_DAYS = 30       # 销量统计窗口
+_PURCHASE_LEAD_TIME_DAYS = 7     # 采购提前期（供应商发货→入库，可由供应商扩展）
+_PURCHASE_REVIEW_CYCLE_DAYS = 14  # 补货周期（两次下单之间的覆盖天数）
+_PURCHASE_MOQ_STEP = 5           # 最小起订量取整步长
+
+
+def _round_moq(x: float, step: int = _PURCHASE_MOQ_STEP) -> int:
+    """向上取整到 MOQ 步长；<=0 返回 0。"""
+    if x <= 0:
+        return 0
+    return max(step, math.ceil(x / step) * step)
+
+
+# ============================================================
+# 统计缓存（可选）：ERP_STATS_CACHE_TTL>0 且 Redis 可达时生效；
+# 任何异常静默降级为「不缓存 / 不读缓存」，绝不阻断统计接口。
+# ============================================================
+async def _cache_get_json(key: str):
+    if settings.ERP_STATS_CACHE_TTL <= 0:
+        return None
+    try:
+        raw = await redis_client.get(key)
+        return json.loads(raw) if raw else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def _cache_set_json(key: str, value: dict):
+    if settings.ERP_STATS_CACHE_TTL <= 0:
+        return
+    try:
+        await redis_client.set(key, json.dumps(value, default=str),
+                               ex=settings.ERP_STATS_CACHE_TTL)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ============================================================
+# 1. 产品管理（含图片聚合、ERP 扩展属性）
+# ============================================================
+@router.get("/categories")
+async def list_categories(auth: AuthContext = Depends(get_auth),
+                          db=Depends(get_db)):
+    """分类下拉（新建/搬家商品用）。"""
+    rows = (await db.scalars(select(ShopCategory).where(
+        ShopCategory.tenant_id == auth.tenant_id)
+        .order_by(ShopCategory.sort_order, ShopCategory.name))).all()
+    return {"categories": [{
+        "id": c.id, "name": c.name, "slug": c.slug,
+        "parent_id": c.parent_id} for c in rows]}
+
+
+class ProductCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    price_cents: int = Field(default=0, ge=0)
+    currency: str = "USD"
+    category_id: str = ""
+    description: str = ""
+    names: dict = Field(default_factory=dict)          # 多语言 {locale: 名}
+    descriptions: dict = Field(default_factory=dict)
+    option_names: list[str] = Field(default_factory=list)  # 规格维度 ["Size","Color"]
+    weight_g: int = Field(default=0, ge=0)
+    stock: int = Field(default=0, ge=0)
+    safety_stock: int = Field(default=5, ge=0)
+    # ERP 扩展
+    barcode: str = ""
+    purchase_price_cents: int = Field(default=0, ge=0)
+    supplier_id: str = ""
+
+
+@router.post("/products")
+async def create_product(body: ProductCreate,
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    """新建商品（上架态），同时写入 ERP 扩展属性（采购价/条码/供应商）。"""
+    tid = auth.tenant_id
+    await _require_supplier(db, tid, body.supplier_id)
+    p = Product(tenant_id=tid, name=body.name, description=body.description,
+                names=body.names, descriptions=body.descriptions,
+                price_cents=body.price_cents, currency=body.currency,
+                stock=body.stock, safety_stock=body.safety_stock,
+                weight_g=body.weight_g, category_id=body.category_id,
+                option_names=body.option_names, active=True)
+    db.add(p)
+    await db.flush()
+    e = await _ensure_extra(db, tid, p.id)
+    e.barcode = body.barcode
+    e.purchase_price_cents = body.purchase_price_cents
+    e.supplier_id = body.supplier_id
+    await db.commit()
+    return {"ok": True, "id": p.id}
+
+
+@router.get("/products")
+async def list_products(keyword: str | None = Query(None),
+                        category_id: str | None = Query(None),
+                        low_stock_only: bool = Query(False),
+                        page: int = Query(1, ge=1),
+                        page_size: int = Query(20, ge=1, le=100),
+                        auth: AuthContext = Depends(get_auth),
+                        db=Depends(get_db)):
+    tid = auth.tenant_id
+    q = select(Product).where(Product.tenant_id == tid)
+    if keyword:
+        q = q.where(Product.name.ilike(f"%{keyword}%"))
+    if category_id:
+        q = q.where(Product.category_id == category_id)
+    if low_stock_only:
+        q = q.where(Product.stock <= Product.safety_stock)
+    total = await db.scalar(select(func.count()).select_from(q.subquery()))
+    rows = (await db.scalars(q.order_by(Product.created_at.desc())
+                             .offset((page - 1) * page_size)
+                             .limit(page_size))).all()
+    extras = {e.product_id: e for e in
+              (await db.scalars(select(ErpProductExtra).where(
+                  ErpProductExtra.tenant_id == tid,
+                  ErpProductExtra.product_id.in_([p.id for p in rows])))).all()}
+    suppliers = {s.id: s.name for s in
+                 (await db.scalars(select(ErpSupplier).where(
+                     ErpSupplier.tenant_id == tid))).all()}
+    out = []
+    for p in rows:
+        e = extras.get(p.id)
+        out.append({
+            "id": p.id, "name": p.name, "category_id": p.category_id,
+            "price_cents": p.price_cents, "currency": p.currency,
+            "stock": p.stock, "safety_stock": p.safety_stock,
+            "active": p.active, "image_url": p.image_url,
+            "barcode": e.barcode if e else "",
+            "purchase_price_cents": e.purchase_price_cents if e else 0,
+            "supplier_name": suppliers.get(e.supplier_id, "") if e else "",
+            "source_channel": e.source_channel if e else "self",
+        })
+    return {"total": total, "page": page, "items": out}
+
+
+class ProductUpdate(BaseModel):
+    name: str | None = None
+    price_cents: int | None = Field(default=None, ge=0)
+    currency: str | None = None
+    category_id: str | None = None
+    description: str | None = None
+    weight_g: int | None = Field(default=None, ge=0)
+    stock: int | None = Field(default=None, ge=0)
+    safety_stock: int | None = Field(default=None, ge=0)
+    active: bool | None = None
+
+
+@router.put("/products/{product_id}")
+async def update_product(product_id: str, body: ProductUpdate,
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    """编辑商品基本信息（部分字段更新）。"""
+    tid = auth.tenant_id
+    p = await _product_or_404(db, tid, product_id)
+    for field, value in body.model_dump(exclude_unset=True).items():
+        setattr(p, field, value)
+    p.updated_at = _now()
+    await db.commit()
+    return {"ok": True}
+
+
+@router.get("/products/{product_id}")
+async def get_product(product_id: str, auth: AuthContext = Depends(get_auth),
+                      db=Depends(get_db)):
+    tid = auth.tenant_id
+    p = await _product_or_404(db, tid, product_id)
+    e = await _extra(db, tid, product_id)
+    variants = (await db.scalars(select(ProductVariant).where(
+        ProductVariant.tenant_id == tid,
+        ProductVariant.product_id == product_id))).all()
+    images = (await db.scalars(select(ErpProductImage).where(
+        ErpProductImage.tenant_id == tid,
+        ErpProductImage.product_id == product_id)
+        .order_by(ErpProductImage.is_primary.desc(),
+                  ErpProductImage.sort_order))).all()
+    return {"product": {
+        "id": p.id, "name": p.name, "description": p.description,
+        "names": p.names, "price_cents": p.price_cents,
+        "currency": p.currency, "stock": p.stock,
+        "safety_stock": p.safety_stock, "weight_g": p.weight_g,
+        "category_id": p.category_id, "active": p.active,
+        "image_url": p.image_url, "compliance_required": p.compliance_required,
+        "battery": p.battery, "certifications": p.certifications,
+        "option_names": p.option_names,
+        "barcode": e.barcode if e else "",
+        "purchase_price_cents": e.purchase_price_cents if e else 0,
+        "supplier_id": e.supplier_id if e else "",
+        "tags": e.tags if e else [],
+        "source_channel": e.source_channel if e else "self",
+        "source_url": e.source_url if e else "",
+    }, "variants": [{
+        "id": v.id, "sku": v.sku, "options": v.options,
+        "price_cents": v.price_cents, "stock": v.stock,
+        "safety_stock": v.safety_stock, "weight_g": v.weight_g,
+        "image_url": v.image_url, "active": v.active} for v in variants],
+        "images": [{
+            "id": i.id, "url": i.url, "sort_order": i.sort_order,
+            "is_primary": i.is_primary} for i in images]}
+
+
+class ProductExtraUpdate(BaseModel):
+    barcode: str = ""
+    purchase_price_cents: int = Field(default=0, ge=0)
+    supplier_id: str = ""
+    tags: list[str] = Field(default_factory=list)
+    source_channel: str = "self"
+    source_url: str = ""
+
+
+@router.put("/products/{product_id}/extra")
+async def update_product_extra(product_id: str, body: ProductExtraUpdate,
+                               auth: AuthContext = Depends(get_auth),
+                               db=Depends(get_db)):
+    tid = auth.tenant_id
+    p = await db.scalar(select(Product).where(
+        Product.tenant_id == tid, Product.id == product_id))
+    if not p:
+        raise HTTPException(404, "product not found")
+    await _require_supplier(db, tid, body.supplier_id)
+    e = await _ensure_extra(db, tid, product_id)
+    e.barcode = body.barcode
+    e.purchase_price_cents = body.purchase_price_cents
+    e.supplier_id = body.supplier_id
+    e.tags = body.tags
+    e.source_channel = body.source_channel
+    e.source_url = body.source_url
+    await db.commit()
+    return {"ok": True}
+
+
+# ---------- SKU（规格）管理 ----------
+class VariantCreate(BaseModel):
+    sku: str = Field(min_length=1, max_length=128)
+    options: dict = Field(default_factory=dict)   # {"Size": "M", "Color": "Black"}
+    price_cents: int = Field(default=0, ge=0)        # 0 = 随主档
+    stock: int = Field(default=0, ge=0)
+    safety_stock: int = Field(default=5, ge=0)
+    weight_g: int = Field(default=0, ge=0)           # 0 = 随主档
+    image_url: str = ""
+
+
+async def _product_or_404(db, tid: str, product_id: str) -> Product:
+    p = await db.scalar(select(Product).where(
+        Product.tenant_id == tid, Product.id == product_id))
+    if not p:
+        raise HTTPException(404, "product not found")
+    return p
+
+
+@router.post("/products/{product_id}/variants")
+async def create_variant(product_id: str, body: VariantCreate,
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    tid = auth.tenant_id
+    await _product_or_404(db, tid, product_id)
+    dup = await db.scalar(select(ProductVariant).where(
+        ProductVariant.tenant_id == tid, ProductVariant.sku == body.sku))
+    if dup:
+        raise HTTPException(409, f"sku exists: {body.sku}")
+    v = ProductVariant(tenant_id=tid, product_id=product_id, sku=body.sku,
+                       options=body.options, price_cents=body.price_cents,
+                       stock=body.stock, safety_stock=body.safety_stock,
+                       weight_g=body.weight_g, image_url=body.image_url)
+    db.add(v)
+    await db.commit()
+    return {"ok": True, "id": v.id}
+
+
+@router.put("/products/{product_id}/variants/{variant_id}")
+async def update_variant(product_id: str, variant_id: str,
+                         body: VariantCreate,
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    tid = auth.tenant_id
+    await _product_or_404(db, tid, product_id)
+    v = await db.scalar(select(ProductVariant).where(
+        ProductVariant.tenant_id == tid, ProductVariant.id == variant_id,
+        ProductVariant.product_id == product_id))
+    if not v:
+        raise HTTPException(404, "variant not found")
+    dup = await db.scalar(select(ProductVariant).where(
+        ProductVariant.tenant_id == tid, ProductVariant.sku == body.sku,
+        ProductVariant.id != variant_id))
+    if dup:
+        raise HTTPException(409, f"sku exists: {body.sku}")
+    v.sku = body.sku
+    v.options = body.options
+    v.price_cents = body.price_cents
+    v.stock = body.stock
+    v.safety_stock = body.safety_stock
+    v.weight_g = body.weight_g
+    v.image_url = body.image_url
+    v.updated_at = _now()
+    await db.commit()
+    return {"ok": True}
+
+
+@router.delete("/products/{product_id}/variants/{variant_id}")
+async def delete_variant(product_id: str, variant_id: str,
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    tid = auth.tenant_id
+    await _product_or_404(db, tid, product_id)
+    v = await db.scalar(select(ProductVariant).where(
+        ProductVariant.tenant_id == tid, ProductVariant.id == variant_id,
+        ProductVariant.product_id == product_id))
+    if not v:
+        raise HTTPException(404, "variant not found")
+    await db.delete(v)
+    await db.commit()
+    return {"ok": True}
+
+
+# ---------- 图片管理（MinIO + 商品图册） ----------
+async def _put_image(file: UploadFile) -> tuple[str, str]:
+    """校验并上传到 MinIO，返回 (key, url)。"""
+    data = await file.read()
+    if len(data) > _IMAGE_MAX:
+        raise HTTPException(413, "image too large (max 2MB)")
+    mime = (file.content_type or "").split(";")[0].strip().lower()
+    ext = _IMAGE_MIME.get(mime)
+    if not ext:
+        raise HTTPException(415, "only png/jpeg/webp/gif images are supported")
+    key = f"products/erp/{_uuid.uuid4().hex}{ext}"
+    try:
+        await object_storage.put(key, data, mime)
+    except Exception as e:  # noqa: BLE001
+        log.warning("upload to object storage failed: %s", e)
+        raise HTTPException(503, "storage unavailable")
+    return key, f"/v1/erp/images/{key}"
+
+
+@router.post("/products/{product_id}/images")
+async def upload_product_image(product_id: str, file: UploadFile,
+                               auth: AuthContext = Depends(get_auth),
+                               db=Depends(get_db)):
+    """上传商品图并加入图册（首张自动设为主图并回填 product.image_url）。"""
+    tid = auth.tenant_id
+    p = await _product_or_404(db, tid, product_id)
+    key, url = await _put_image(file)
+    cnt = await db.scalar(select(func.count()).select_from(
+        ErpProductImage).where(ErpProductImage.tenant_id == tid,
+                               ErpProductImage.product_id == product_id))
+    img = ErpProductImage(tenant_id=tid, product_id=product_id,
+                          image_key=key, url=url,
+                          sort_order=int(cnt or 0),
+                          is_primary=(cnt == 0))
+    db.add(img)
+    if not p.image_url:
+        p.image_url = url
+    await db.commit()
+    return {"ok": True, "id": img.id, "url": url, "is_primary": img.is_primary}
+
+
+@router.get("/products/{product_id}/images")
+async def list_product_images(product_id: str,
+                              auth: AuthContext = Depends(get_auth),
+                              db=Depends(get_db)):
+    """商品图册列表。"""
+    tid = auth.tenant_id
+    await _product_or_404(db, tid, product_id)
+    rows = (await db.scalars(select(ErpProductImage).where(
+        ErpProductImage.tenant_id == tid,
+        ErpProductImage.product_id == product_id)
+        .order_by(ErpProductImage.is_primary.desc(),
+                  ErpProductImage.sort_order))).all()
+    return {"images": [{
+        "id": i.id, "url": i.url, "sort_order": i.sort_order,
+        "is_primary": i.is_primary} for i in rows]}
+
+
+@router.delete("/products/{product_id}/images/{image_id}")
+async def delete_product_image(product_id: str, image_id: str,
+                               auth: AuthContext = Depends(get_auth),
+                               db=Depends(get_db)):
+    """删除图册图片（同步删 MinIO 对象；若为主图则顺延下一张）。"""
+    tid = auth.tenant_id
+    p = await _product_or_404(db, tid, product_id)
+    img = await db.scalar(select(ErpProductImage).where(
+        ErpProductImage.tenant_id == tid,
+        ErpProductImage.product_id == product_id,
+        ErpProductImage.id == image_id))
+    if not img:
+        raise HTTPException(404, "image not found")
+    key, was_primary = img.image_key, img.is_primary
+    await db.delete(img)
+    if was_primary:
+        next_img = await db.scalar(select(ErpProductImage).where(
+            ErpProductImage.tenant_id == tid,
+            ErpProductImage.product_id == product_id)
+            .order_by(ErpProductImage.sort_order).limit(1))
+        if next_img:
+            next_img.is_primary = True
+            p.image_url = next_img.url
+        else:
+            p.image_url = ""
+    await db.commit()
+    if key:
+        try:
+            await object_storage.delete(key)
+        except Exception as e:  # noqa: BLE001
+            log.warning("delete object %s failed: %s", key, e)
+    return {"ok": True}
+
+
+@router.post("/products/{product_id}/images/{image_id}/primary")
+async def set_primary_image(product_id: str, image_id: str,
+                            auth: AuthContext = Depends(get_auth),
+                            db=Depends(get_db)):
+    """设为主图：更新图册标记并回填 product.image_url。"""
+    tid = auth.tenant_id
+    p = await _product_or_404(db, tid, product_id)
+    img = await db.scalar(select(ErpProductImage).where(
+        ErpProductImage.tenant_id == tid,
+        ErpProductImage.product_id == product_id,
+        ErpProductImage.id == image_id))
+    if not img:
+        raise HTTPException(404, "image not found")
+    await db.execute(update(ErpProductImage)
+                     .where(ErpProductImage.tenant_id == tid,
+                            ErpProductImage.product_id == product_id)
+                     .values(is_primary=False))
+    img.is_primary = True
+    p.image_url = img.url
+    await db.commit()
+    return {"ok": True}
+
+
+class ReorderIn(BaseModel):
+    image_ids: list[str]   # 按目标顺序排列
+
+
+@router.post("/products/{product_id}/images/reorder")
+async def reorder_product_images(product_id: str, body: ReorderIn,
+                                 auth: AuthContext = Depends(get_auth),
+                                 db=Depends(get_db)):
+    """图册排序：按 image_ids 顺序重写 sort_order。"""
+    tid = auth.tenant_id
+    await _product_or_404(db, tid, product_id)
+    rows = (await db.scalars(select(ErpProductImage).where(
+        ErpProductImage.tenant_id == tid,
+        ErpProductImage.product_id == product_id))).all()
+    by_id = {i.id: i for i in rows}
+    for pos, iid in enumerate(body.image_ids):
+        if iid in by_id:
+            by_id[iid].sort_order = pos
+    await db.commit()
+    return {"ok": True}
+
+
+@router.post("/variants/{variant_id}/image")
+async def upload_variant_image(variant_id: str, file: UploadFile,
+                               auth: AuthContext = Depends(get_auth),
+                               db=Depends(get_db)):
+    """规格（SKU）图上传：更新 variant.image_url。"""
+    tid = auth.tenant_id
+    v = await db.scalar(select(ProductVariant).where(
+        ProductVariant.tenant_id == tid, ProductVariant.id == variant_id))
+    if not v:
+        raise HTTPException(404, "variant not found")
+    key, url = await _put_image(file)
+    v.image_url = url
+    v.updated_at = _now()
+    await db.commit()
+    return {"ok": True, "url": url}
+
+
+@router.get("/images/{key:path}")
+async def get_image(key: str):
+    """图片读取端点：从 MinIO 回源（仅允许 products/ 前缀对象）。"""
+    if not key.startswith("products/"):
+        raise HTTPException(404, "not found")
+    try:
+        data = await object_storage.get(key)
+    except Exception as e:  # noqa: BLE001
+        log.warning("image fetch failed %s: %s", key, e)
+        raise HTTPException(404, "image not found")
+    mime = "image/png"
+    if key.lower().endswith(".jpg"):
+        mime = "image/jpeg"
+    elif key.lower().endswith(".webp"):
+        mime = "image/webp"
+    elif key.lower().endswith(".gif"):
+        mime = "image/gif"
+    return Response(content=data, media_type=mime)
+
+
+# ============================================================
+# 2. 库存管理（多仓 + 流水 + 预警）
+# ============================================================
+class WarehouseCreate(BaseModel):
+    name: str
+    code: str
+    region: str = ""
+    is_default: bool = False
+
+
+@router.get("/warehouses")
+async def list_warehouses(auth: AuthContext = Depends(get_auth),
+                          db=Depends(get_db)):
+    rows = (await db.scalars(select(ErpWarehouse).where(
+        ErpWarehouse.tenant_id == auth.tenant_id)
+        .order_by(ErpWarehouse.is_default.desc(),
+                  ErpWarehouse.created_at))).all()
+    return {"warehouses": [{
+        "id": w.id, "name": w.name, "code": w.code, "region": w.region,
+        "is_default": w.is_default, "active": w.active} for w in rows]}
+
+
+@router.post("/warehouses")
+async def create_warehouse(body: WarehouseCreate,
+                           auth: AuthContext = Depends(get_auth),
+                           db=Depends(get_db)):
+    tid = auth.tenant_id
+    dup = await db.scalar(select(ErpWarehouse).where(
+        ErpWarehouse.tenant_id == tid, ErpWarehouse.code == body.code))
+    if dup:
+        raise HTTPException(409, "warehouse code exists")
+    if body.is_default:
+        await db.execute(update(ErpWarehouse)
+                         .where(ErpWarehouse.tenant_id == tid)
+                         .values(is_default=False))
+    db.add(ErpWarehouse(tenant_id=tid, name=body.name, code=body.code,
+                        region=body.region, is_default=body.is_default))
+    await db.commit()
+    return {"ok": True}
+
+
+class WarehouseUpdate(BaseModel):
+    name: str | None = None
+    region: str | None = None
+    is_default: bool | None = None
+    active: bool | None = None
+
+
+@router.put("/warehouses/{warehouse_id}")
+async def update_warehouse(warehouse_id: str, body: WarehouseUpdate,
+                           auth: AuthContext = Depends(get_auth),
+                           db=Depends(get_db)):
+    """编辑仓库（名称/区域/默认/启停）。"""
+    tid = auth.tenant_id
+    w = await db.scalar(select(ErpWarehouse).where(
+        ErpWarehouse.tenant_id == tid, ErpWarehouse.id == warehouse_id))
+    if not w:
+        raise HTTPException(404, "warehouse not found")
+    if body.is_default:
+        await db.execute(update(ErpWarehouse)
+                         .where(ErpWarehouse.tenant_id == tid)
+                         .values(is_default=False))
+    for field, value in body.model_dump(exclude_unset=True).items():
+        setattr(w, field, value)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.get("/inventory")
+async def list_inventory(product_id: str | None = Query(None),
+                         warehouse_id: str | None = Query(None),
+                         low_stock_only: bool = Query(False),
+                         keyword: str | None = Query(None),
+                         page: int = Query(1, ge=1),
+                         page_size: int = Query(20, ge=1, le=200),
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    tid = auth.tenant_id
+    q = select(ErpInventory).where(ErpInventory.tenant_id == tid)
+    need_product = bool(keyword) or low_stock_only
+    if need_product:
+        q = q.join(Product, Product.id == ErpInventory.product_id)
+    if product_id:
+        q = q.where(ErpInventory.product_id == product_id)
+    if warehouse_id:
+        q = q.where(ErpInventory.warehouse_id == warehouse_id)
+    if keyword:
+        q = q.where(Product.name.ilike(f"%{keyword}%"))
+    if low_stock_only:
+        q = q.where((ErpInventory.qty - ErpInventory.locked_qty)
+                    <= Product.safety_stock)
+    total = await db.scalar(select(func.count()).select_from(q.subquery()))
+    rows = (await db.scalars(q.order_by(ErpInventory.updated_at.desc())
+                             .offset((page - 1) * page_size)
+                             .limit(page_size))).all()
+    warehouses = {w.id: w for w in
+                  (await db.scalars(select(ErpWarehouse).where(
+                      ErpWarehouse.tenant_id == tid))).all()}
+    products = {p.id: p for p in
+                (await db.scalars(select(Product).where(
+                    Product.tenant_id == tid,
+                    Product.id.in_([r.product_id for r in rows])))).all()}
+    out = []
+    for r in rows:
+        p = products.get(r.product_id)
+        out.append({
+            "id": r.id, "product_id": r.product_id,
+            "product_name": p.name if p else "",
+            "variant_id": r.variant_id,
+            "warehouse": warehouses.get(r.warehouse_id).name
+            if r.warehouse_id in warehouses else "",
+            "qty": r.qty, "locked_qty": r.locked_qty,
+            "safety_stock": p.safety_stock if p else 0,
+        })
+    return {"total": total, "page": page, "page_size": page_size,
+            "items": out}
+
+
+class MovementIn(BaseModel):
+    warehouse_id: str | None = None
+    product_id: str
+    variant_id: str = ""
+    qty: int = Field(gt=0)
+    type: Literal["in", "out", "adjust"] = "in"
+    reason: str = ""
+
+
+@router.post("/inventory/movement")
+async def stock_movement(body: MovementIn,
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    tid = auth.tenant_id
+    wid = body.warehouse_id or await _default_warehouse(db, tid)
+    await _require_active_warehouse(db, tid, wid)
+    delta = body.qty if body.type in ("in",) else -body.qty
+    try:
+        await atomic_adjust_stock(db, tid, wid, body.product_id,
+                                  body.variant_id, delta, body.type,
+                                  body.reason, by=auth.user_id)
+    except InsufficientStockError as e:
+        raise HTTPException(409, str(e))
+    await db.commit()
+    return {"ok": True, "warehouse_id": wid}
+
+
+class TransferIn(BaseModel):
+    product_id: str
+    variant_id: str = ""
+    qty: int = Field(gt=0)
+    from_warehouse_id: str
+    to_warehouse_id: str
+    reason: str = ""
+
+
+@router.post("/inventory/transfer")
+async def stock_transfer(body: TransferIn,
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    tid = auth.tenant_id
+    if body.from_warehouse_id == body.to_warehouse_id:
+        raise HTTPException(400, "same warehouse")
+    await _require_active_warehouse(db, tid, body.from_warehouse_id)
+    await _require_active_warehouse(db, tid, body.to_warehouse_id)
+    # 固定先扣源仓、后增目标仓：若先入库会抬高主档 stock，
+    # 源仓首建时误读到被抬高后的数量，超卖被静默放行。
+    # （并发交叉调拨的死锁由 PG 死锁检测回滚一方，可安全重试。）
+    try:
+        await atomic_adjust_stock(db, tid, body.from_warehouse_id,
+                                  body.product_id, body.variant_id,
+                                  -body.qty, "transfer", body.reason,
+                                  by=auth.user_id,
+                                  to_warehouse_id=body.to_warehouse_id)
+        await atomic_adjust_stock(db, tid, body.to_warehouse_id,
+                                  body.product_id, body.variant_id,
+                                  body.qty, "transfer", body.reason,
+                                  by=auth.user_id)
+    except InsufficientStockError as e:
+        raise HTTPException(409, str(e))
+    await db.commit()
+    return {"ok": True}
+
+
+@router.get("/inventory/movements")
+async def list_movements(product_id: str | None = Query(None),
+                         page: int = Query(1, ge=1),
+                         page_size: int = Query(50, ge=1, le=200),
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    q = select(ErpStockMovement).where(
+        ErpStockMovement.tenant_id == auth.tenant_id)
+    if product_id:
+        q = q.where(ErpStockMovement.product_id == product_id)
+    total = await db.scalar(select(func.count()).select_from(q.subquery()))
+    rows = (await db.scalars(q.order_by(ErpStockMovement.created_at.desc())
+                             .offset((page - 1) * page_size)
+                             .limit(page_size))).all()
+    return {"total": total, "page": page, "page_size": page_size, "items": [{
+        "id": m.id, "type": m.type, "qty": m.qty, "product_id": m.product_id,
+        "variant_id": m.variant_id, "warehouse_id": m.warehouse_id,
+        "to_warehouse_id": m.to_warehouse_id, "reason": m.reason,
+        "ref_id": m.ref_id, "created_at": m.created_at.isoformat()}
+        for m in rows]}
+
+
+@router.get("/inventory/low-stock")
+async def low_stock_alerts(auth: AuthContext = Depends(get_auth),
+                           db=Depends(get_db)):
+    """库存预警：主档与规格库存低于安全库存的商品。"""
+    tid = auth.tenant_id
+    prods = (await db.scalars(select(Product).where(
+        Product.tenant_id == tid, Product.active.is_(True),
+        Product.stock <= Product.safety_stock))).all()
+    variants = (await db.scalars(select(ProductVariant).where(
+        ProductVariant.tenant_id == tid, ProductVariant.active.is_(True),
+        ProductVariant.stock <= ProductVariant.safety_stock))).all()
+    return {"products": [{"id": p.id, "name": p.name, "stock": p.stock,
+                          "safety_stock": p.safety_stock} for p in prods],
+            "variants": [{"id": v.id, "sku": v.sku, "stock": v.stock,
+                          "safety_stock": v.safety_stock} for v in variants]}
+
+
+# ============================================================
+# 3. 供应商
+# ============================================================
+class SupplierCreate(BaseModel):
+    name: str
+    contact_person: str = ""
+    phone: str = ""
+    email: str = ""
+    country: str = ""
+    payment_terms: str = "Net30"
+    rating: int = 0
+    note: str = ""
+
+
+@router.get("/suppliers")
+async def list_suppliers(keyword: str | None = Query(None),
+                         page: int = Query(1, ge=1),
+                         page_size: int = Query(20, ge=1, le=100),
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    q = select(ErpSupplier).where(ErpSupplier.tenant_id == auth.tenant_id)
+    if keyword:
+        q = q.where(ErpSupplier.name.ilike(f"%{keyword}%"))
+    total = await db.scalar(select(func.count()).select_from(q.subquery()))
+    rows = (await db.scalars(q.order_by(ErpSupplier.created_at.desc())
+                             .offset((page - 1) * page_size)
+                             .limit(page_size))).all()
+    return {"total": total, "page": page, "page_size": page_size, "suppliers": [{
+        "id": s.id, "name": s.name, "contact_person": s.contact_person,
+        "phone": s.phone, "email": s.email, "country": s.country,
+        "payment_terms": s.payment_terms, "rating": s.rating,
+        "active": s.active, "note": s.note} for s in rows]}
+
+
+@router.post("/suppliers")
+async def create_supplier(body: SupplierCreate,
+                          auth: AuthContext = Depends(get_auth),
+                          db=Depends(get_db)):
+    tid = auth.tenant_id
+    dup = await db.scalar(select(ErpSupplier).where(
+        ErpSupplier.tenant_id == tid, ErpSupplier.name == body.name))
+    if dup:
+        raise HTTPException(409, "supplier exists")
+    db.add(ErpSupplier(tenant_id=tid, **body.model_dump()))
+    await db.commit()
+    return {"ok": True}
+
+
+class SupplierUpdate(BaseModel):
+    name: str | None = None
+    contact_person: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    country: str | None = None
+    payment_terms: str | None = None
+    rating: int | None = None
+    note: str | None = None
+    active: bool | None = None
+
+
+@router.put("/suppliers/{supplier_id}")
+async def update_supplier(supplier_id: str, body: SupplierUpdate,
+                          auth: AuthContext = Depends(get_auth),
+                          db=Depends(get_db)):
+    """编辑供应商（含停用 active=false）。"""
+    tid = auth.tenant_id
+    s = await db.scalar(select(ErpSupplier).where(
+        ErpSupplier.tenant_id == tid, ErpSupplier.id == supplier_id))
+    if not s:
+        raise HTTPException(404, "supplier not found")
+    data = body.model_dump(exclude_unset=True)
+    if "name" in data and data["name"]:
+        dup = await db.scalar(select(ErpSupplier).where(
+            ErpSupplier.tenant_id == tid, ErpSupplier.name == data["name"],
+            ErpSupplier.id != supplier_id))
+        if dup:
+            raise HTTPException(409, "supplier exists")
+    for field, value in data.items():
+        setattr(s, field, value)
+    s.updated_at = _now()
+    await db.commit()
+    return {"ok": True}
+
+
+# ============================================================
+# 4. 智能采购（Agent 补货建议，失败降级规则）
+# ============================================================
+@router.get("/purchase/suggestions")
+async def purchase_suggestions(auth: AuthContext = Depends(get_auth),
+                               db=Depends(get_db)):
+    """智能补货建议（再订货点 ROP 模型）。
+
+    对每个在售商品/规格：
+      - 销量速度 velocity = 近 30 日销量 / 30（日）
+      - 再订货点 reorder_point = ceil(velocity × 提前期) + 安全库存
+      - 补货上限 order_up_to   = reorder_point + ceil(velocity × 补货周期)
+      - 在途 on_order = 未取消采购单的未收数量（按商品/规格汇总）
+      - 建议量 suggest = 向上取整到 MOQ(order_up_to − 当前库存 − 在途)
+    仅列出 need-attention（建议量>0 或当前库存≤再订货点）的 SKU。
+    Agent 生成说明文案；不可用时降级为规则文案。
+    """
+    tid = auth.tenant_id
+    since = _now() - timedelta(days=_PURCHASE_WINDOW_DAYS)
+    # 近窗口销量（商品级 + 规格级）
+    sold_rows = (await db.execute(
+        select(OrderItem.product_id, OrderItem.variant_id,
+               func.sum(OrderItem.qty))
+        .join(Order, Order.id == OrderItem.order_id)
+        .where(OrderItem.tenant_id == tid,
+               Order.created_at >= since,
+               Order.status.notin_(["cancelled", "pending_payment"]))
+        .group_by(OrderItem.product_id, OrderItem.variant_id))).all()
+    sold_p: dict[str, int] = {}
+    sold_v: dict[tuple[str, str], int] = {}
+    for pid, vid, q in sold_rows:
+        q = int(q or 0)
+        sold_p[pid] = sold_p.get(pid, 0) + q
+        if vid:
+            sold_v[(pid, vid)] = sold_v.get((pid, vid), 0) + q
+    # 在途采购（未取消 PO 的未收数量）
+    po_rows = (await db.execute(
+        select(ErpPurchaseItem.product_id, ErpPurchaseItem.variant_id,
+               func.coalesce(func.sum(ErpPurchaseItem.qty
+                                       - ErpPurchaseItem.received_qty), 0))
+        .join(ErpPurchaseOrder,
+              ErpPurchaseOrder.id == ErpPurchaseItem.purchase_order_id)
+        .where(ErpPurchaseItem.tenant_id == tid,
+               ErpPurchaseOrder.status.in_(["draft", "issued", "partial"]))
+        .group_by(ErpPurchaseItem.product_id,
+                  ErpPurchaseItem.variant_id))).all()
+    on_order_p: dict[str, int] = {}
+    on_order_v: dict[tuple[str, str], int] = {}
+    for pid, vid, q in po_rows:
+        q = int(q or 0)
+        on_order_p[pid] = on_order_p.get(pid, 0) + q
+        if vid:
+            on_order_v[(pid, vid)] = on_order_v.get((pid, vid), 0) + q
+
+    prods = (await db.scalars(select(Product).where(
+        Product.tenant_id == tid, Product.active.is_(True)))).all()
+    pname = {p.id: p.name for p in prods}
+    variants = (await db.scalars(select(ProductVariant).where(
+        ProductVariant.tenant_id == tid,
+        ProductVariant.active.is_(True)))).all()
+    var_by_prod: dict[str, list[ProductVariant]] = {}
+    for v in variants:
+        var_by_prod.setdefault(v.product_id, []).append(v)
+
+    def _evaluate(stock: int, safety: int, sold: int, on_order: int):
+        vel = sold / _PURCHASE_WINDOW_DAYS
+        reorder_point = math.ceil(vel * _PURCHASE_LEAD_TIME_DAYS) + safety
+        order_up_to = reorder_point + math.ceil(
+            vel * _PURCHASE_REVIEW_CYCLE_DAYS)
+        suggest = _round_moq(order_up_to - stock - on_order)
+        if stock <= safety:
+            urgency = "urgent"
+        elif stock <= reorder_point:
+            urgency = "soon"
+        else:
+            urgency = "ok"
+        return vel, reorder_point, on_order, suggest, urgency
+
+    items: list[dict] = []
+    for p in prods:
+        sold = sold_p.get(p.id, 0)
+        on_order = on_order_p.get(p.id, 0)
+        vars_ = var_by_prod.get(p.id)
+        if vars_:
+            # 有规格：按规格级给出建议，避免与商品总库存重复计数
+            for v in vars_:
+                vsold = sold_v.get((p.id, v.id), 0)
+                von = on_order_v.get((p.id, v.id), 0)
+                vel, rp, voo, suggest, urgency = _evaluate(
+                    v.stock, v.safety_stock, vsold, von)
+                if suggest <= 0 and v.stock > rp:
+                    continue
+                items.append({
+                    "product_id": p.id, "variant_id": v.id, "sku": v.sku,
+                    "name": f"{p.name} / {v.sku}",
+                    "stock": v.stock, "safety_stock": v.safety_stock,
+                    "sold_30d": int(vsold), "velocity_daily": round(vel, 3),
+                    "reorder_point": int(rp), "on_order": int(voo),
+                    "suggest_qty": int(suggest), "urgency": urgency})
+        else:
+            vel, rp, ooo, suggest, urgency = _evaluate(
+                p.stock, p.safety_stock, sold, on_order)
+            if suggest <= 0 and p.stock > rp:
+                continue
+            items.append({
+                "product_id": p.id, "variant_id": "", "sku": "",
+                "name": p.name, "stock": p.stock,
+                "safety_stock": p.safety_stock, "sold_30d": int(sold),
+                "velocity_daily": round(vel, 3), "reorder_point": int(rp),
+                "on_order": int(ooo), "suggest_qty": int(suggest),
+                "urgency": urgency})
+
+    # 排序：紧急优先，其次建议量降序
+    _urg_rank = {"urgent": 0, "soon": 1, "ok": 2}
+    items.sort(key=lambda x: (_urg_rank[x["urgency"]], -x["suggest_qty"]))
+    if not items:
+        return {"suggestions": [], "agent_note": "库存充足,暂无补货建议",
+                "window_days": _PURCHASE_WINDOW_DAYS}
+    note = None
+    if erp_ai.ai_enabled():
+        lines = "\n".join(
+            f"{i['name']}: stock={i['stock']}, sold30d={i['sold_30d']}, "
+            f"reorder_point={i['reorder_point']}, on_order={i['on_order']}, "
+            f"suggest={i['suggest_qty']}, urgency={i['urgency']}"
+            for i in items[:10])
+        note = await erp_ai.suggest_purchase(
+            lines, "Cross-border seller, reorder suggestion based on "
+                   "reorder-point model. Prioritize urgent SKUs.")
+    if not note:
+        urgent = sum(1 for i in items if i["urgency"] == "urgent")
+        note = (f"检测到 {len(items)} 个 SKU 需关注(其中 {urgent} 个紧急):"
+                "按建议量补货,优先满足再订货点以下的紧急商品。")
+    return {"suggestions": items, "agent_note": note,
+            "window_days": _PURCHASE_WINDOW_DAYS}
+
+
+class PurchaseItemCreate(BaseModel):
+    product_id: str
+    variant_id: str = ""
+    qty: int = Field(gt=0)
+    unit_price_cents: int | None = Field(default=None, ge=0)
+
+
+class PurchaseOrderCreate(BaseModel):
+    supplier_id: str = ""
+    expected_at: datetime | None = None
+    note: str = ""
+    items: list[PurchaseItemCreate] = Field(default_factory=list)
+
+
+@router.get("/purchase/orders")
+async def list_purchase_orders(status: str | None = Query(None),
+                               page: int = Query(1, ge=1),
+                               page_size: int = Query(20, ge=1, le=100),
+                               auth: AuthContext = Depends(get_auth),
+                               db=Depends(get_db)):
+    q = select(ErpPurchaseOrder).where(
+        ErpPurchaseOrder.tenant_id == auth.tenant_id)
+    if status:
+        q = q.where(ErpPurchaseOrder.status == status)
+    total = await db.scalar(select(func.count()).select_from(q.subquery()))
+    rows = (await db.scalars(q.order_by(ErpPurchaseOrder.created_at.desc())
+                             .offset((page - 1) * page_size)
+                             .limit(page_size))).all()
+    suppliers = {s.id: s.name for s in
+                 (await db.scalars(select(ErpSupplier).where(
+                     ErpSupplier.tenant_id == auth.tenant_id))).all()}
+    return {"total": total, "page": page, "page_size": page_size, "orders": [{
+        "id": o.id, "po_no": o.po_no, "supplier_name": suppliers.get(
+            o.supplier_id, ""), "status": o.status,
+        "total_cents": o.total_cents,
+        "expected_at": o.expected_at.isoformat() if o.expected_at else None,
+        "created_at": o.created_at.isoformat()} for o in rows]}
+
+
+@router.get("/purchase/orders/{po_id}")
+async def purchase_order_detail(po_id: str,
+                                auth: AuthContext = Depends(get_auth),
+                                db=Depends(get_db)):
+    """采购单明细（含行项目 + 供应商 + 已收/未收）。"""
+    tid = auth.tenant_id
+    po = await db.scalar(select(ErpPurchaseOrder).where(
+        ErpPurchaseOrder.tenant_id == tid, ErpPurchaseOrder.id == po_id))
+    if not po:
+        raise HTTPException(404, "purchase order not found")
+    items = (await db.scalars(select(ErpPurchaseItem).where(
+        ErpPurchaseItem.tenant_id == tid,
+        ErpPurchaseItem.purchase_order_id == po_id))).all()
+    supplier = await db.scalar(select(ErpSupplier).where(
+        ErpSupplier.tenant_id == tid,
+        ErpSupplier.id == po.supplier_id)) if po.supplier_id else None
+    names = {p.id: p.name for p in
+             (await db.scalars(select(Product).where(
+                 Product.tenant_id == tid,
+                 Product.id.in_([i.product_id for i in items])))).all()}
+    return {"order": {
+        "id": po.id, "po_no": po.po_no, "supplier_id": po.supplier_id,
+        "supplier_name": supplier.name if supplier else "",
+        "status": po.status, "total_cents": po.total_cents,
+        "note": po.note,
+        "expected_at": po.expected_at.isoformat() if po.expected_at else None,
+        "created_at": po.created_at.isoformat(),
+        "items": [{
+            "product_id": i.product_id, "product_name": names.get(
+                i.product_id, ""), "variant_id": i.variant_id,
+            "qty": i.qty, "unit_price_cents": i.unit_price_cents,
+            "received_qty": i.received_qty} for i in items]}}
+
+
+@router.post("/purchase/orders")
+async def create_purchase_order(body: PurchaseOrderCreate,
+                                auth: AuthContext = Depends(get_auth),
+                                db=Depends(get_db)):
+    tid = auth.tenant_id
+    if not body.items:
+        raise HTTPException(400, "empty items")
+    if body.supplier_id:
+        supplier = await db.scalar(select(ErpSupplier).where(
+            ErpSupplier.tenant_id == tid,
+            ErpSupplier.id == body.supplier_id,
+            ErpSupplier.active.is_(True)))
+        if not supplier:
+            raise HTTPException(404, "supplier not found")
+    product_ids = {item.product_id for item in body.items}
+    products = {p.id: p for p in (await db.scalars(select(Product).where(
+        Product.tenant_id == tid, Product.id.in_(product_ids)))).all()}
+    missing = product_ids - products.keys()
+    if missing:
+        raise HTTPException(404, "product not found")
+    variant_ids = {item.variant_id for item in body.items if item.variant_id}
+    if variant_ids:
+        variants = {v.id: v for v in (await db.scalars(
+            select(ProductVariant).where(
+                ProductVariant.tenant_id == tid,
+                ProductVariant.id.in_(variant_ids)))).all()}
+        for item in body.items:
+            if item.variant_id and (
+                    item.variant_id not in variants or
+                    variants[item.variant_id].product_id != item.product_id):
+                raise HTTPException(400, "variant does not belong to product")
+    total = 0
+    for it in body.items:
+        unit = it.unit_price_cents
+        if unit is None:
+            e = await _extra(db, tid, it.product_id)
+            unit = e.purchase_price_cents if e else 0
+        total += unit * it.qty
+    po = ErpPurchaseOrder(tenant_id=tid, po_no=_po_no(_now()),
+                          supplier_id=body.supplier_id,
+                          expected_at=body.expected_at, note=body.note,
+                          total_cents=total)
+    db.add(po)
+    await db.flush()
+    for it in body.items:
+        unit = it.unit_price_cents
+        if unit is None:
+            e = await _extra(db, tid, it.product_id)
+            unit = e.purchase_price_cents if e else 0
+        db.add(ErpPurchaseItem(tenant_id=tid, purchase_order_id=po.id,
+                               product_id=it.product_id,
+                               variant_id=it.variant_id,
+                               qty=it.qty, unit_price_cents=unit))
+    await db.commit()
+    return {"ok": True, "po_no": po.po_no, "id": po.id}
+
+
+class ReceiveIn(BaseModel):
+    warehouse_id: str | None = None
+
+
+@router.post("/purchase/orders/{po_id}/receive")
+async def receive_purchase(po_id: str, body: ReceiveIn,
+                           auth: AuthContext = Depends(get_auth),
+                           db=Depends(get_db)):
+    """收货入库：把采购明细的未收数量入仓，联动库存 + 流水 + 主档。"""
+    tid = auth.tenant_id
+    po = await db.scalar(select(ErpPurchaseOrder).where(
+        ErpPurchaseOrder.tenant_id == tid, ErpPurchaseOrder.id == po_id))
+    if not po:
+        raise HTTPException(404, "purchase order not found")
+    if po.status in ("cancelled",):
+        raise HTTPException(400, "po cancelled")
+    items = (await db.scalars(select(ErpPurchaseItem).where(
+        ErpPurchaseItem.tenant_id == tid,
+        ErpPurchaseItem.purchase_order_id == po_id))).all()
+    wid = body.warehouse_id or await _default_warehouse(db, tid)
+    await _require_active_warehouse(db, tid, wid)
+    for it in items:
+        remain = it.qty - it.received_qty
+        if remain <= 0:
+            continue
+        # CAS 更新已收数量：并发重复收货只会有一个成功
+        res = await db.execute(
+            update(ErpPurchaseItem)
+            .where(ErpPurchaseItem.tenant_id == tid,
+                   ErpPurchaseItem.id == it.id,
+                   (ErpPurchaseItem.received_qty + remain)
+                   <= ErpPurchaseItem.qty)
+            .values(received_qty=ErpPurchaseItem.received_qty + remain))
+        if res.rowcount == 0:
+            await db.rollback()
+            raise HTTPException(409, "duplicate receive")
+        await atomic_adjust_stock(db, tid, wid, it.product_id, it.variant_id,
+                                  remain, "purchase_in", "采购收货",
+                                  ref_id=po.po_no, by=auth.user_id)
+    po.status = "received" if all(
+        it.received_qty >= it.qty for it in items) else "partial"
+    po.updated_at = _now()
+    await db.commit()
+    return {"ok": True, "status": po.status}
+
+
+# ============================================================
+# 5. 数据采集（Agent 解析字段，失败降级）
+# ============================================================
+class CollectionCreate(BaseModel):
+    source_channel: str = "self"
+    source_url: str = ""
+    raw_text: str = ""        # 抓取到的文本（第一期由调用方传入）
+
+
+@router.post("/collection/tasks")
+async def create_collection_task(body: CollectionCreate,
+                                 auth: AuthContext = Depends(get_auth),
+                                 db=Depends(get_db)):
+    tid = auth.tenant_id
+    if body.source_url:
+        # 幂等：同 URL 存在有效任务（未失败）则拒绝（DB 部分唯一索引兜底）
+        dup = await db.scalar(select(ErpCollectionTask).where(
+            ErpCollectionTask.tenant_id == tid,
+            ErpCollectionTask.source_url == body.source_url,
+            ErpCollectionTask.status.in_(
+                ["pending", "processing", "succeeded"])))
+        if dup:
+            raise HTTPException(409, "collection task already exists")
+    task = ErpCollectionTask(tenant_id=tid, source_channel=body.source_channel,
+                             source_url=body.source_url)
+    db.add(task)
+    await db.flush()
+    parsed = await erp_ai.parse_collection(body.raw_text) if body.raw_text \
+        else None
+    product_id = ""
+    if parsed and parsed.get("name"):
+        p = Product(tenant_id=tid, name=parsed["name"][:255],
+                    description=parsed.get("description", "")[:2000] or "",
+                    price_cents=int(parsed.get("price_cents", 0) or 0),
+                    currency=parsed.get("currency", "USD"),
+                    image_url=(parsed.get("images") or [""])[0][:512])
+        db.add(p)
+        await db.flush()
+        product_id = p.id
+        await _ensure_extra(db, tid, product_id)
+        e = await _extra(db, tid, product_id)
+        e.source_channel = body.source_channel
+        e.source_url = body.source_url
+        e.tags = list((parsed.get("specs") or {}).keys())
+        task.status = "succeeded"
+    else:
+        task.status = "failed"
+        task.error = "无法解析商品字段(Agent 不可用或内容不足),可稍后重试"
+    task.product_id = product_id
+    task.result_json = parsed or {}
+    await db.commit()
+    return {"ok": True, "id": task.id, "status": task.status,
+            "product_id": product_id}
+
+
+@router.get("/collection/tasks")
+async def list_collection_tasks(status: str | None = Query(None),
+                                page: int = Query(1, ge=1),
+                                page_size: int = Query(20, ge=1, le=100),
+                                auth: AuthContext = Depends(get_auth),
+                                db=Depends(get_db)):
+    q = select(ErpCollectionTask).where(
+        ErpCollectionTask.tenant_id == auth.tenant_id)
+    if status:
+        q = q.where(ErpCollectionTask.status == status)
+    total = await db.scalar(select(func.count()).select_from(q.subquery()))
+    rows = (await db.scalars(q.order_by(ErpCollectionTask.created_at.desc())
+                             .offset((page - 1) * page_size)
+                             .limit(page_size))).all()
+    return {"total": total, "page": page, "page_size": page_size, "tasks": [{
+        "id": t.id, "source_channel": t.source_channel,
+        "source_url": t.source_url, "status": t.status,
+        "product_id": t.product_id, "error": t.error,
+        "created_at": t.created_at.isoformat()} for t in rows]}
+
+
+# ============================================================
+# 6. 数据搬家（自有店铺间复制）
+# ============================================================
+class MigrationCreate(BaseModel):
+    name: str = ""
+    source_product_ids: list[str]
+    target_category_id: str = ""
+
+
+@router.post("/migration/tasks")
+async def create_migration_task(body: MigrationCreate,
+                                auth: AuthContext = Depends(get_auth),
+                                db=Depends(get_db)):
+    tid = auth.tenant_id
+    if not body.source_product_ids:
+        raise HTTPException(400, "empty products")
+    src = (await db.scalars(select(Product).where(
+        Product.tenant_id == tid,
+        Product.id.in_(body.source_product_ids)))).all()
+    src_map = {p.id: p for p in src}
+    if body.target_category_id:
+        cat = await db.scalar(select(ShopCategory).where(
+            ShopCategory.tenant_id == tid,
+            ShopCategory.id == body.target_category_id))
+        if not cat:
+            raise HTTPException(404, "target category not found")
+    task = ErpMigrationTask(tenant_id=tid,
+                            name=body.name or f"搬家 {_now():%m-%d %H:%M}",
+                            source_product_ids=body.source_product_ids,
+                            target_category_id=body.target_category_id)
+    db.add(task)
+    await db.flush()
+    task_name = task.name
+    created_ids: list[str] = []
+    try:
+        migrated = 0
+        for pid in body.source_product_ids:
+            p = src_map.get(pid)
+            if not p:
+                continue
+            np = Product(tenant_id=tid, name=p.name, description=p.description,
+                         names=p.names, image_url=p.image_url,
+                         price_cents=p.price_cents, currency=p.currency,
+                         stock=0, safety_stock=p.safety_stock,
+                         weight_g=p.weight_g, option_names=p.option_names,
+                         category_id=body.target_category_id, active=False)
+            db.add(np)
+            await db.flush()
+            created_ids.append(np.id)
+            # 复制规格
+            for v in (await db.scalars(select(ProductVariant).where(
+                    ProductVariant.tenant_id == tid,
+                    ProductVariant.product_id == pid))).all():
+                db.add(ProductVariant(tenant_id=tid, product_id=np.id,
+                                      sku=v.sku, options=v.options,
+                                      price_cents=v.price_cents, stock=0,
+                                      safety_stock=v.safety_stock,
+                                      weight_g=v.weight_g,
+                                      image_url=v.image_url, active=False))
+            migrated += 1
+        task.status = "succeeded"
+        task.migrated_count = migrated
+        task.result_json = {"created_product_ids": created_ids}
+        await db.commit()
+    except Exception as e:  # noqa: BLE001 —— 整体回滚，失败任务可见
+        log.exception("migration failed")
+        await db.rollback()
+        db.add(ErpMigrationTask(tenant_id=tid, name=task_name,
+                                source_product_ids=body.source_product_ids,
+                                target_category_id=body.target_category_id,
+                                status="failed",
+                                error=str(e)[:2000]))
+        await db.commit()
+        raise HTTPException(500, "migration failed")
+    return {"ok": True, "id": task.id, "migrated_count": migrated}
+
+
+@router.get("/migration/tasks")
+async def list_migration_tasks(page: int = Query(1, ge=1),
+                                page_size: int = Query(20, ge=1, le=100),
+                                auth: AuthContext = Depends(get_auth),
+                                db=Depends(get_db)):
+    q = select(ErpMigrationTask).where(
+        ErpMigrationTask.tenant_id == auth.tenant_id)
+    total = await db.scalar(select(func.count()).select_from(q.subquery()))
+    rows = (await db.scalars(q.order_by(ErpMigrationTask.created_at.desc())
+                             .offset((page - 1) * page_size)
+                             .limit(page_size))).all()
+    return {"total": total, "page": page, "page_size": page_size, "tasks": [{
+        "id": t.id, "name": t.name, "status": t.status,
+        "migrated_count": t.migrated_count, "error": t.error,
+        "created_at": t.created_at.isoformat()} for t in rows]}
+
+
+# ============================================================
+# 7. 刊登上货（Agent 生成 listing 文案，失败降级）
+# ============================================================
+class ListingCreate(BaseModel):
+    product_id: str
+    action: str = "publish"       # publish/update/unpublish
+    plan_time: datetime | None = None
+    lang: str = "en"
+    languages: list[str] = Field(default_factory=list)  # 多语种批量，如 ["en","ja","ko"]
+
+
+@router.post("/listing/tasks")
+async def create_listing_task(body: ListingCreate,
+                              auth: AuthContext = Depends(get_auth),
+                              db=Depends(get_db)):
+    tid = auth.tenant_id
+    p = await db.scalar(select(Product).where(
+        Product.tenant_id == tid, Product.id == body.product_id))
+    if not p:
+        raise HTTPException(404, "product not found")
+    if body.action not in ("publish", "update", "unpublish"):
+        raise HTTPException(400, "bad action")
+    # 幂等：同一商品同一动作存在未完成/已成功的任务则拒绝
+    dup = await db.scalar(select(ErpListingTask).where(
+        ErpListingTask.tenant_id == tid,
+        ErpListingTask.product_id == body.product_id,
+        ErpListingTask.action == body.action,
+        ErpListingTask.status.in_(["pending", "processing", "succeeded"])))
+    if dup:
+        raise HTTPException(409, "listing task already exists")
+    task = ErpListingTask(tenant_id=tid, product_id=body.product_id,
+                          action=body.action, plan_time=body.plan_time)
+    db.add(task)
+    await db.flush()
+    try:
+        if body.action == "publish":
+            # 品类名（而非 ID）注入 prompt，提升文案质量
+            cat_name = ""
+            if p.category_id:
+                cat = await db.scalar(select(ShopCategory).where(
+                    ShopCategory.tenant_id == tid,
+                    ShopCategory.id == p.category_id))
+                cat_name = cat.name if cat else ""
+            # Agent 逐语种生成 listing 文案；每语种失败用商品名兜底
+            langs = list(dict.fromkeys(body.languages or [body.lang]))
+            texts: dict = {}
+            names_out: dict = dict(p.names or {})
+            desc_out: dict = dict(p.descriptions or {})
+            for lg in langs:
+                ai_text = await erp_ai.generate_listing_text(
+                    p.name, cat_name, {"price": p.price_cents,
+                                       "stock": p.stock}, lang=lg)
+                title = (ai_text.get("title") if ai_text and
+                         ai_text.get("title") else p.name)
+                bullets = ai_text.get("bullets", []) if ai_text else []
+                texts[lg] = {"title": title, "bullets": bullets}
+                names_out[lg] = title
+                if bullets:
+                    desc_out[lg] = "\n".join(f"• {b}" for b in bullets)
+            task.result_json = texts
+            # 真正上货：写回自有 shop 商品库（多语言标题/卖点 + 上架）
+            p.names = names_out
+            p.descriptions = desc_out
+            p.active = True
+            task.status = "succeeded"
+        elif body.action == "unpublish":
+            p.active = False
+            task.status = "succeeded"
+        else:
+            task.status = "succeeded"
+        await db.commit()
+    except Exception as e:  # noqa: BLE001 —— 整体回滚，失败任务可见
+        log.exception("listing failed")
+        await db.rollback()
+        db.add(ErpListingTask(tenant_id=tid, product_id=body.product_id,
+                              action=body.action, plan_time=body.plan_time,
+                              status="failed", error=str(e)[:2000]))
+        await db.commit()
+        raise HTTPException(500, "listing failed")
+    primary = next((v for v in task.result_json.values()), {}) \
+        if isinstance(task.result_json, dict) else {}
+    return {"ok": True, "id": task.id, "status": task.status,
+            "listing": primary, "languages": list(task.result_json.keys())
+            if isinstance(task.result_json, dict) else [],
+            "published": task.status == "succeeded", "target": "own_shop"}
+
+
+@router.get("/listing/tasks")
+async def list_listing_tasks(status: str | None = Query(None),
+                             page: int = Query(1, ge=1),
+                             page_size: int = Query(20, ge=1, le=100),
+                             auth: AuthContext = Depends(get_auth),
+                             db=Depends(get_db)):
+    q = select(ErpListingTask).where(
+        ErpListingTask.tenant_id == auth.tenant_id)
+    if status:
+        q = q.where(ErpListingTask.status == status)
+    total = await db.scalar(select(func.count()).select_from(q.subquery()))
+    rows = (await db.scalars(q.order_by(ErpListingTask.created_at.desc())
+                             .offset((page - 1) * page_size)
+                             .limit(page_size))).all()
+    return {"total": total, "page": page, "page_size": page_size, "tasks": [{
+        "id": t.id, "product_id": t.product_id, "action": t.action,
+        "target_channel": t.target_channel, "status": t.status,
+        "published": t.status == "succeeded",
+        "target": "own_shop" if t.status == "succeeded" else None,
+        "plan_time": t.plan_time.isoformat() if t.plan_time else None,
+        "result_json": t.result_json,
+        "created_at": t.created_at.isoformat()} for t in rows]}
+
+
+# ============================================================
+# 8. 打单发货（service 会话跨租户读买家订单）
+# ============================================================
+async def _merchant_orders(db_service, tid: str):
+    """本商户店铺的待发货订单（商品归属本商户租户）。"""
+    rows = await db_service.execute(
+        select(Order, OrderItem)
+        .join(OrderItem, OrderItem.order_id == Order.id)
+        .join(Product, Product.id == OrderItem.product_id)
+        .where(Order.status == "paid", Order.is_test.is_(False),
+               Product.tenant_id == tid)
+        .distinct(Order.id)
+        .order_by(Order.id, Order.created_at.desc()))
+    seen = {}
+    for o, oi in rows.all():
+        seen.setdefault(o.id, o)
+    return list(seen.values())
+
+
+@router.get("/fulfillment/orders")
+async def fulfillment_orders(auth: AuthContext = Depends(get_auth),
+                             db=Depends(get_db)):
+    """待打单订单列表（本商户店铺的 paid 订单）。"""
+    async with session_factory() as s:
+        orders = await _merchant_orders(s, auth.tenant_id)
+        ids = [o.id for o in orders]
+        items = (await s.scalars(select(OrderItem).where(
+            OrderItem.order_id.in_(ids)))).all()
+        by_order = {}
+        for i in items:
+            by_order.setdefault(i.order_id, []).append({
+                "product_name": i.product_name, "qty": i.qty,
+                "variant_label": i.variant_label,
+                "unit_price_cents": i.unit_price_cents})
+    return {"orders": [{
+        "id": o.id, "order_no": o.order_no, "status": o.status,
+        "total_cents": o.total_cents, "currency": o.currency,
+        "address": o.address, "created_at": o.created_at.isoformat(),
+        "items": by_order.get(o.id, [])} for o in orders]}
+
+
+class BatchCreate(BaseModel):
+    order_ids: list[str]
+    carrier: str = ""
+    name: str = ""
+    note: str = ""
+
+
+@router.post("/fulfillment/batches")
+async def create_fulfillment_batch(body: BatchCreate,
+                                   auth: AuthContext = Depends(get_auth),
+                                   db=Depends(get_db)):
+    if not body.order_ids:
+        raise HTTPException(400, "empty orders")
+    if len(set(body.order_ids)) != len(body.order_ids):
+        raise HTTPException(400, "duplicate orders")
+    async with session_factory() as s:
+        orders = await _merchant_orders(s, auth.tenant_id)
+        valid = {o.id: o for o in orders if o.id in body.order_ids}
+        missing = [i for i in body.order_ids if i not in valid]
+        if missing:
+            raise HTTPException(400, f"orders not shippable: {missing}")
+        # 锁住订单行，把“检查未入批次”和“创建批次”放在同一事务，
+        # 避免两个并发请求同时通过应用层查重。
+        await s.execute(select(Order.id).where(
+            Order.id.in_(body.order_ids)).with_for_update())
+        existing = (await s.scalars(select(ErpFulfillmentItem).where(
+            ErpFulfillmentItem.tenant_id == auth.tenant_id,
+            ErpFulfillmentItem.order_id.in_(body.order_ids),
+            ErpFulfillmentItem.status.in_(["pending", "printed"])))).all()
+        if existing:
+            raise HTTPException(409, "order already in a batch")
+        batch = ErpFulfillmentBatch(
+            tenant_id=auth.tenant_id,
+            name=body.name or f"批次 {_now():%m-%d %H:%M}",
+            carrier=body.carrier, note=body.note,
+            order_count=len(body.order_ids))
+        s.add(batch)
+        await s.flush()
+        for oid in body.order_ids:
+            s.add(ErpFulfillmentItem(
+                tenant_id=auth.tenant_id, batch_id=batch.id,
+                order_id=oid, order_no=valid[oid].order_no))
+        await s.commit()
+        batch_id = batch.id
+    return {"ok": True, "id": batch_id, "order_count": len(body.order_ids)}
+
+
+@router.get("/fulfillment/batches")
+async def list_fulfillment_batches(auth: AuthContext = Depends(get_auth),
+                                   db=Depends(get_db)):
+    rows = (await db.scalars(select(ErpFulfillmentBatch).where(
+        ErpFulfillmentBatch.tenant_id == auth.tenant_id)
+        .order_by(ErpFulfillmentBatch.created_at.desc()).limit(100))).all()
+    return {"batches": [{
+        "id": b.id, "name": b.name, "carrier": b.carrier, "status": b.status,
+        "order_count": b.order_count, "print_count": b.print_count,
+        "created_at": b.created_at.isoformat()} for b in rows]}
+
+
+@router.get("/fulfillment/batches/{batch_id}")
+async def fulfillment_batch_detail(batch_id: str,
+                                   auth: AuthContext = Depends(get_auth),
+                                   db=Depends(get_db)):
+    tid = auth.tenant_id
+    b = await db.scalar(select(ErpFulfillmentBatch).where(
+        ErpFulfillmentBatch.tenant_id == tid,
+        ErpFulfillmentBatch.id == batch_id))
+    if not b:
+        raise HTTPException(404, "batch not found")
+    items = (await db.scalars(select(ErpFulfillmentItem).where(
+        ErpFulfillmentItem.tenant_id == tid,
+        ErpFulfillmentItem.batch_id == batch_id))).all()
+    async with session_factory() as s:
+        orders = {o.id: o for o in (await s.scalars(select(Order).where(
+            Order.id.in_([i.order_id for i in items])))).all()}
+        order_items = {}
+        for oi in (await s.scalars(select(OrderItem).where(
+                OrderItem.order_id.in_([i.order_id for i in items])))).all():
+            order_items.setdefault(oi.order_id, []).append({
+                "product_name": oi.product_name, "qty": oi.qty,
+                "variant_label": oi.variant_label,
+                "variant_sku": oi.variant_sku,
+                "product_id": oi.product_id, "variant_id": oi.variant_id})
+    detail = []
+    for i in items:
+        o = orders.get(i.order_id)
+        detail.append({
+            "order_id": i.order_id, "order_no": i.order_no,
+            "status": i.status, "tracking_no": i.tracking_no,
+            "address": o.address if o else {},
+            "items": order_items.get(i.order_id, []),
+            "total_cents": o.total_cents if o else 0,
+        })
+    return {"batch": {"id": b.id, "name": b.name, "carrier": b.carrier,
+                      "status": b.status, "order_count": b.order_count,
+                      "print_count": b.print_count},
+            "orders": detail}
+
+
+@router.post("/fulfillment/batches/{batch_id}/cancel")
+async def cancel_fulfillment_batch(batch_id: str,
+                                   auth: AuthContext = Depends(get_auth),
+                                   db=Depends(get_db)):
+    """取消未发货批次：删除批次与行项，订单回到可打单池。"""
+    tid = auth.tenant_id
+    b = await db.scalar(select(ErpFulfillmentBatch).where(
+        ErpFulfillmentBatch.tenant_id == tid,
+        ErpFulfillmentBatch.id == batch_id))
+    if not b:
+        raise HTTPException(404, "batch not found")
+    if b.status == "shipped":
+        raise HTTPException(400, "已发货批次不可取消")
+    items = (await db.scalars(select(ErpFulfillmentItem).where(
+        ErpFulfillmentItem.tenant_id == tid,
+        ErpFulfillmentItem.batch_id == batch_id))).all()
+    for i in items:
+        await db.delete(i)
+    await db.delete(b)
+    await db.commit()
+    return {"ok": True}
+
+
+class ShipIn(BaseModel):
+    tracking: dict[str, str] = Field(default_factory=dict)  # order_id -> tracking_no
+
+
+@router.post("/fulfillment/batches/{batch_id}/ship")
+async def ship_batch(batch_id: str, body: ShipIn,
+                     auth: AuthContext = Depends(get_auth),
+                     db=Depends(get_db)):
+    """标记发货：建 Shipment + 改 Order.status=shipped + 扣 ERP 库存。
+
+    单 service 会话单事务：批次/行项/订单/Shipment/库存/流水要么全部成功，
+    要么全部回滚。任一步失败（含超卖）不会留下"已发货未扣库存"的半成品。
+    """
+    tid = auth.tenant_id
+    b = await db.scalar(select(ErpFulfillmentBatch).where(
+        ErpFulfillmentBatch.tenant_id == tid,
+        ErpFulfillmentBatch.id == batch_id))
+    if not b:
+        raise HTTPException(404, "batch not found")
+    async with session_factory() as s:
+        try:
+            # service 会话不受 RLS 限制，显式校验租户归属
+            batch = await s.scalar(
+                select(ErpFulfillmentBatch)
+                .where(ErpFulfillmentBatch.id == batch_id)
+                .with_for_update())
+            if not batch or batch.tenant_id != tid:
+                raise HTTPException(404, "batch not found")
+            items = (await s.scalars(select(ErpFulfillmentItem)
+                     .where(ErpFulfillmentItem.batch_id == batch_id,
+                            ErpFulfillmentItem.status.in_(
+                                ["pending", "printed"]))
+                     .with_for_update())).all()
+            if not items:
+                raise HTTPException(400, "no pending items")
+            now = _now()
+            wid = await _default_warehouse(s, tid)
+            orders = {o.id: o for o in (await s.scalars(
+                select(Order).where(Order.id.in_(
+                    [i.order_id for i in items]))
+                .with_for_update())).all()}
+            order_items = {}
+            for oi in (await s.scalars(select(OrderItem).where(
+                    OrderItem.order_id.in_([i.order_id for i in items]))
+                    )).all():
+                order_items.setdefault(oi.order_id, []).append(
+                    (oi.product_id, oi.variant_id, oi.qty))
+            for i in items:
+                o = orders.get(i.order_id)
+                if not o:
+                    continue
+                ship = await s.scalar(select(Shipment).where(
+                    Shipment.order_id == o.id))
+                if not ship:
+                    s.add(Shipment(tenant_id=o.tenant_id, order_id=o.id,
+                                   carrier=batch.carrier,
+                                   tracking_no=body.tracking.get(o.id, ""),
+                                   shipped_at=now))
+                else:
+                    ship.carrier = batch.carrier or ship.carrier
+                    ship.tracking_no = body.tracking.get(o.id, "") \
+                        or ship.tracking_no
+                o.status = "shipped"
+                o.updated_at = now
+                i.status = "shipped"
+                i.tracking_no = body.tracking.get(o.id, "")
+                i.shipped_at = now
+                for pid, vid, qty in order_items.get(o.id, []):
+                    await atomic_adjust_stock(
+                        s, tid, wid, pid, vid, -qty, "fulfill_out",
+                        "打单发货", ref_id=o.order_no, by=auth.user_id)
+            batch.status = "shipped" if all(
+                x.status == "shipped" for x in items) else "partial"
+            batch.updated_at = now
+            result_status = batch.status
+            shipped_count = len(items)
+            await s.commit()
+        except InsufficientStockError as e:
+            await s.rollback()
+            raise HTTPException(409, str(e))
+    return {"ok": True, "status": result_status, "shipped": shipped_count}
+
+
+# ============================================================
+# 9. 数据统计（Agent 问数，失败降级）
+# ============================================================
+@router.get("/stats/overview")
+async def stats_overview(auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    tid = auth.tenant_id
+    cache_key = f"erp:stats:overview:{tid}"
+    cached = await _cache_get_json(cache_key)
+    if cached is not None:
+        return cached
+    since = _now() - timedelta(days=30)
+    rows = (await db.execute(
+        select(OrderItem.product_id, func.sum(OrderItem.qty),
+               func.sum(OrderItem.qty * OrderItem.unit_price_cents))
+        .join(Order, Order.id == OrderItem.order_id)
+        .where(OrderItem.tenant_id == tid,
+               Order.created_at >= since,
+               Order.status.in_(["paid", "shipped", "delivered"]))
+        .group_by(OrderItem.product_id))).all()
+    sold_map = {pid: (q, g) for pid, q, g in rows}
+    prods = (await db.scalars(select(Product).where(
+        Product.tenant_id == tid))).all()
+    extras = {e.product_id: e for e in
+              (await db.scalars(select(ErpProductExtra).where(
+                  ErpProductExtra.tenant_id == tid))).all()}
+    profit = 0
+    top = []
+    for p in prods:
+        q, gmv = sold_map.get(p.id, (0, 0))
+        e = extras.get(p.id)
+        cost = (e.purchase_price_cents if e else 0) * q
+        profit += gmv - cost
+        top.append({"product_id": p.id, "name": p.name, "sold": int(q),
+                    "gmv_cents": int(gmv), "profit_cents": int(gmv - cost)})
+    top.sort(key=lambda x: x["gmv_cents"], reverse=True)
+    pending = await db.scalar(select(func.count()).select_from(
+        ErpListingTask).where(ErpListingTask.tenant_id == tid,
+                              ErpListingTask.status == "pending"))
+    result = {"sold_30d": int(sum(x[1] for x in rows)),
+              "gmv_cents": int(sum(x[2] for x in rows)),
+              "profit_cents": int(profit),
+              "pending_listing_tasks": int(pending or 0),
+              "top_products": top[:10]}
+    await _cache_set_json(cache_key, result)
+    return result
+
+
+@router.get("/stats/trend")
+async def stats_trend(days: int = Query(7, ge=3, le=90),
+                      auth: AuthContext = Depends(get_auth),
+                      db=Depends(get_db)):
+    """近 N 日销售趋势（本商户店铺订单，按日聚合销量/GMV）。"""
+    tid = auth.tenant_id
+    cache_key = f"erp:stats:trend:{tid}:{days}"
+    cached = await _cache_get_json(cache_key)
+    if cached is not None:
+        return cached
+    since = _now() - timedelta(days=days - 1)
+    async with session_factory() as s:
+        rows = (await s.execute(
+            select(func.date(Order.created_at), func.sum(OrderItem.qty),
+                   func.sum(OrderItem.qty * OrderItem.unit_price_cents))
+            .join(OrderItem, OrderItem.order_id == Order.id)
+            .join(Product, Product.id == OrderItem.product_id)
+            .where(Product.tenant_id == tid,
+                   Order.created_at >= since,
+                   Order.is_test.is_(False),
+                   Order.status.in_(["paid", "shipped", "delivered"]))
+            .group_by(func.date(Order.created_at)))).all()
+    agg = {str(d): (int(q or 0), int(g or 0)) for d, q, g in rows}
+    out = []
+    for i in range(days - 1, -1, -1):
+        day = (_now() - timedelta(days=i)).date()
+        q, g = agg.get(str(day), (0, 0))
+        out.append({"date": day.strftime("%m-%d"), "orders": q,
+                    "gmv_cents": g})
+    result = {"trend": out}
+    await _cache_set_json(cache_key, result)
+    return result
+
+
+class AskIn(BaseModel):
+    question: str
+
+
+@router.post("/stats/ask")
+async def stats_ask(body: AskIn, auth: AuthContext = Depends(get_auth),
+                    db=Depends(get_db)):
+    """自然语言问数：Agent 基于实时数据摘要回答；失败降级为通用提示。"""
+    tid = auth.tenant_id
+    since = _now() - timedelta(days=30)
+    rows = (await db.execute(
+        select(OrderItem.product_name, func.sum(OrderItem.qty),
+               func.sum(OrderItem.qty * OrderItem.unit_price_cents))
+        .join(Order, Order.id == OrderItem.order_id)
+        .where(OrderItem.tenant_id == tid,
+               Order.created_at >= since,
+               Order.status.in_(["paid", "shipped", "delivered"]))
+        .group_by(OrderItem.product_name)
+        .order_by(func.sum(OrderItem.qty).desc()).limit(20))).all()
+    data = "\n".join(f"{n}: qty={q}, gmv_cents={g}" for n, q, g in rows) \
+        or "(no sales)"
+    result = await erp_ai.analyze_sales(body.question, data)
+    if not result:
+        result = {"answer": "数据已准备好。可尝试问:近 30 日哪个商品销量最高?",
+                  "insights": ["Agent 不可用,已降级"]}
+    return {"question": body.question, **result}

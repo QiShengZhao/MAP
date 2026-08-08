@@ -1,0 +1,347 @@
+"""ERP 可靠性加固测试（原子库存 / 单事务发货 / 任务幂等）。
+
+并发用例使用独立临时文件库（多连接 + busy timeout）模拟真实并发写；
+HTTP 链路用例复用 conftest 的 aiosqlite 内存库。
+"""
+import asyncio
+import os
+import tempfile
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.domain import erp_models  # noqa: F401
+from app.domain.erp_models import (ErpCollectionTask, ErpFulfillmentBatch,
+                                   ErpFulfillmentItem, ErpInventory,
+                                   ErpMigrationTask, ErpPurchaseItem,
+                                   ErpPurchaseOrder)
+from app.domain.models import (Base, Order, OrderItem, Product, ProductVariant,
+                               Shipment)
+
+
+async def _register(client, email: str, tenant: str):
+    reg = (await client.post("/v1/auth/register", json={
+        "email": email, "password": "Str0ng!Passw0rd",
+        "tenant_name": tenant})).json()
+    tok = (await client.post("/v1/auth/login", json={
+        "email": email, "password": "Str0ng!Passw0rd"})).json()["access_token"]
+    return reg, {"Authorization": f"Bearer {tok}"}
+
+
+async def _make_product(client, db_mod, tid: str, name="测试商品",
+                        price=1999, stock=3, safety=5) -> str:
+    async with db_mod.SessionLocal() as s:
+        p = Product(tenant_id=tid, name=name, price_cents=price,
+                    stock=stock, safety_stock=safety, active=True)
+        s.add(p)
+        await s.commit()
+        return p.id
+
+
+@pytest.fixture
+async def file_db():
+    """独立临时文件库（多连接），用于真实并发写测试。"""
+    fd, path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{path}", connect_args={"timeout": 30})
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        yield factory
+    finally:
+        await engine.dispose()
+        if os.path.exists(path):
+            os.unlink(path)
+
+
+# ---------- 并发原子性 ----------
+async def test_concurrent_deductions_are_atomic(file_db):
+    """并发 10 个事务各扣 1：最终库存精确（原子 UPDATE 无丢失更新）。"""
+    from services.shop_erp.stock_ops import atomic_adjust_stock
+    async with file_db() as s:
+        p = Product(tenant_id="t1", name="x", price_cents=1, stock=100)
+        s.add(p)
+        await s.commit()
+        pid = p.id
+
+    async def _out():
+        async with file_db() as s:
+            await atomic_adjust_stock(s, "t1", "w1", pid, "", -1,
+                                      "out", "test")
+            await s.commit()
+
+    await asyncio.gather(*[_out() for _ in range(10)])
+
+    async with file_db() as s:
+        p = await s.scalar(select(Product).where(Product.id == pid))
+        assert p.stock == 90
+        row = await s.scalar(select(ErpInventory).where(
+            ErpInventory.tenant_id == "t1",
+            ErpInventory.product_id == pid))
+        assert row.qty == 90
+        n = await s.scalar(select(func.count()).select_from(
+            erp_models.ErpStockMovement).where(
+            erp_models.ErpStockMovement.tenant_id == "t1"))
+        assert n == 10
+
+
+async def test_concurrent_first_warehouse_init(file_db):
+    """并发 5 个事务首次对同 SKU 建仓：不冲突且数量正确。"""
+    from services.shop_erp.stock_ops import atomic_adjust_stock
+    async with file_db() as s:
+        p = Product(tenant_id="t2", name="y", price_cents=1, stock=5)
+        s.add(p)
+        await s.commit()
+        pid = p.id
+
+    async def _in():
+        async with file_db() as s:
+            await atomic_adjust_stock(s, "t2", "w1", pid, "", 3,
+                                      "in", "test")
+            await s.commit()
+
+    await asyncio.gather(*[_in() for _ in range(5)])
+
+    async with file_db() as s:
+        p = await s.scalar(select(Product).where(Product.id == pid))
+        assert p.stock == 5 + 15
+        row = await s.scalar(select(ErpInventory).where(
+            ErpInventory.tenant_id == "t2",
+            ErpInventory.product_id == pid))
+        assert row.qty == 20
+
+
+async def test_new_warehouse_does_not_duplicate_existing_stock(file_db):
+    """同一商品首次进入第二个仓库时，不复制已有主档库存。"""
+    from services.shop_erp.stock_ops import atomic_adjust_stock
+    async with file_db() as s:
+        p = Product(tenant_id="t3", name="z", price_cents=1, stock=5)
+        s.add(p)
+        await s.commit()
+        pid = p.id
+
+    async with file_db() as s:
+        await atomic_adjust_stock(s, "t3", "w1", pid, "", 3, "in", "test")
+        await s.commit()
+    async with file_db() as s:
+        await atomic_adjust_stock(s, "t3", "w2", pid, "", 2, "in", "test")
+        await s.commit()
+
+    async with file_db() as s:
+        p = await s.scalar(select(Product).where(Product.id == pid))
+        rows = (await s.scalars(select(ErpInventory).where(
+            ErpInventory.tenant_id == "t3",
+            ErpInventory.product_id == pid))).all()
+        assert p.stock == 10
+        assert sorted(r.qty for r in rows) == [2, 8]
+
+
+# ---------- 超卖拒绝 ----------
+async def test_oversell_rejected_no_movement(client):
+    """超卖拒绝：409 + 无流水 + 主档不变（不再静默截断）。"""
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "rel3@x.com", "rel3")
+    tid = reg["tenant_id"]
+    pid = await _make_product(client, db_mod, tid, stock=2)
+
+    r = await client.post("/v1/erp/inventory/movement", headers=h,
+                          json={"product_id": pid, "qty": 5, "type": "out"})
+    assert r.status_code == 409
+    assert "insufficient" in r.json()["detail"]
+
+    async with db_mod.SessionLocal() as s:
+        p = await s.scalar(select(Product).where(Product.id == pid))
+        assert p.stock == 2
+        n = await s.scalar(select(func.count()).select_from(
+            erp_models.ErpStockMovement).where(
+            erp_models.ErpStockMovement.tenant_id == tid))
+        assert n == 0
+
+
+async def test_inventory_rejects_unknown_product(client):
+    """库存接口不能为不存在的商品创建幽灵库存/流水。"""
+    reg, h = await _register(client, "rel-unknown@x.com", "rel-unknown")
+    r = await client.post("/v1/erp/inventory/movement", headers=h,
+                          json={"product_id": "missing-product", "qty": 3,
+                                "type": "in"})
+    assert r.status_code == 409
+
+
+async def test_transfer_oversell_rejected(client):
+    """调拨源仓不足：409 且目标仓不增加、主档不变。"""
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "rel4@x.com", "rel4")
+    tid = reg["tenant_id"]
+    pid = await _make_product(client, db_mod, tid, stock=1)
+
+    r1 = await client.post("/v1/erp/warehouses", headers=h,
+                           json={"name": "美西仓", "code": "US-W",
+                                 "region": "US"})
+    r2 = await client.post("/v1/erp/warehouses", headers=h,
+                           json={"name": "国内仓", "code": "CN-1",
+                                 "region": "CN"})
+    assert r1.status_code == 200 and r2.status_code == 200
+    whs = (await client.get("/v1/erp/warehouses", headers=h)).json()["warehouses"]
+    wid_us = next(w["id"] for w in whs if w["code"] == "US-W")
+    wid_cn = next(w["id"] for w in whs if w["code"] == "CN-1")
+
+    r = await client.post("/v1/erp/inventory/transfer", headers=h,
+                          json={"product_id": pid, "qty": 5,
+                                "from_warehouse_id": wid_us,
+                                "to_warehouse_id": wid_cn})
+    assert r.status_code == 409
+
+    async with db_mod.SessionLocal() as s:
+        p = await s.scalar(select(Product).where(Product.id == pid))
+        assert p.stock == 1
+
+
+# ---------- 重复操作拒绝 ----------
+async def test_duplicate_receive_rejected(client):
+    """二次收货不重复入账；并发重复收货（CAS）只有一个成功。"""
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "rel5@x.com", "rel5")
+    tid = reg["tenant_id"]
+    pid = await _make_product(client, db_mod, tid, stock=0)
+
+    r = await client.post("/v1/erp/purchase/orders", headers=h,
+                          json={"items": [{"product_id": pid, "qty": 10,
+                                           "unit_price_cents": 100}]})
+    po_id = r.json()["id"]
+
+    r1 = await client.post(f"/v1/erp/purchase/orders/{po_id}/receive",
+                           headers=h, json={})
+    assert r1.status_code == 200
+    r2 = await client.post(f"/v1/erp/purchase/orders/{po_id}/receive",
+                           headers=h, json={})
+    assert r2.status_code == 200
+    assert r2.json()["status"] == "received"
+
+    async with db_mod.SessionLocal() as s:
+        p = await s.scalar(select(Product).where(Product.id == pid))
+        assert p.stock == 10
+        n = await s.scalar(select(func.count()).select_from(
+            erp_models.ErpStockMovement).where(
+            erp_models.ErpStockMovement.tenant_id == tid,
+            erp_models.ErpStockMovement.type == "purchase_in"))
+        assert n == 1
+
+
+async def test_duplicate_collection_rejected(client, monkeypatch):
+    """重复采集同 URL：409 且不重复建商品（失败任务可重试）。"""
+    from app.infra import db as db_mod
+    from services.shop_erp import api as erp_api
+    reg, h = await _register(client, "rel7@x.com", "rel7")
+    tid = reg["tenant_id"]
+
+    async def _fake_parse(text):
+        return {"name": "采集商品", "price_cents": 9900,
+                "currency": "USD", "description": "d", "images": [],
+                "specs": {"材质": "ABS"}}
+
+    monkeypatch.setattr(erp_api.erp_ai, "parse_collection", _fake_parse)
+    body = {"source_url": "https://shop.example/item/1", "raw_text": "text"}
+    r1 = await client.post("/v1/erp/collection/tasks", headers=h, json=body)
+    assert r1.status_code == 200
+    assert r1.json()["status"] == "succeeded"
+    r2 = await client.post("/v1/erp/collection/tasks", headers=h, json=body)
+    assert r2.status_code == 409
+
+    async with db_mod.SessionLocal() as s:
+        n = await s.scalar(select(func.count()).select_from(
+            Product).where(Product.tenant_id == tid))
+        assert n == 1
+
+
+# ---------- 单事务发货 ----------
+async def test_ship_rolls_back_on_failure(client, monkeypatch):
+    """发货途中超卖：整体回滚（409），库存/订单/批次均不变。"""
+    from app.infra import db as db_mod
+    from services.shop_erp import api as erp_api
+    from services.shop_erp.stock_ops import InsufficientStockError
+    reg, h = await _register(client, "rel6@x.com", "rel6")
+    tid = reg["tenant_id"]
+    pid = await _make_product(client, db_mod, tid, stock=10)
+
+    async with db_mod.SessionLocal() as s:
+        o = Order(tenant_id=tid, user_id=reg["user_id"],
+                  order_no="SHOP-REL-001", status="paid", total_cents=1999,
+                  address={"name": "B", "line1": "1", "city": "NY",
+                           "country": "US"})
+        s.add(o)
+        await s.flush()
+        s.add(OrderItem(tenant_id=tid, order_id=o.id, product_id=pid,
+                        product_name="测试商品", unit_price_cents=1999,
+                        qty=2))
+        await s.commit()
+        oid = o.id
+
+    r = await client.post("/v1/erp/fulfillment/batches", headers=h,
+                          json={"order_ids": [oid], "carrier": "17TRACK"})
+    batch_id = r.json()["id"]
+
+    async def _boom(*a, **kw):
+        raise InsufficientStockError("insufficient stock")
+
+    monkeypatch.setattr(erp_api, "atomic_adjust_stock", _boom)
+    r = await client.post(f"/v1/erp/fulfillment/batches/{batch_id}/ship",
+                          headers=h, json={})
+    assert r.status_code == 409
+
+    async with db_mod.SessionLocal() as s:
+        p = await s.scalar(select(Product).where(Product.id == pid))
+        assert p.stock == 10
+        b = await s.scalar(select(ErpFulfillmentBatch).where(
+            ErpFulfillmentBatch.id == batch_id))
+        assert b.status == "draft"
+        o = await s.get(Order, oid)
+        assert o.status == "paid"
+        ship = await s.scalar(select(Shipment).where(
+            Shipment.order_id == oid))
+        assert ship is None
+
+
+# ---------- 任务失败可见性 ----------
+async def test_migration_failure_visible_and_rolled_back(client, monkeypatch):
+    """搬家失败：已建商品回滚 + 落 failed 任务记录。"""
+    from app.infra import db as db_mod
+    from services.shop_erp import api as erp_api
+    reg, h = await _register(client, "rel8@x.com", "rel8")
+    tid = reg["tenant_id"]
+    pid1 = await _make_product(client, db_mod, tid, stock=3)
+    pid2 = await _make_product(client, db_mod, tid, name="第二件", stock=1)
+
+    async with db_mod.SessionLocal() as s:
+        s.add(erp_api.ShopCategory(tenant_id=tid, slug="cat-a",
+                                   name="目标分类"))
+        await s.commit()
+
+    # 第二个商品复制时抛错（第一个已 flush 落库，必须被回滚）
+    state = {"n": 0}
+
+    class _FakeProduct(Product):
+        def __init__(self, *a, **kw):
+            state["n"] += 1
+            if state["n"] >= 2:
+                raise RuntimeError("simulated failure")
+            super().__init__(*a, **kw)
+
+    monkeypatch.setattr(erp_api, "Product", _FakeProduct)
+    r = await client.post("/v1/erp/migration/tasks", headers=h, json={
+        "source_product_ids": [pid1, pid2], "target_category_id": ""})
+    assert r.status_code == 500
+    assert "migration failed" in r.json()["detail"]
+
+    async with db_mod.SessionLocal() as s:
+        # 回滚：没有半成品商品（只有 2 个源商品）
+        n = await s.scalar(select(func.count()).select_from(
+            Product).where(Product.tenant_id == tid))
+        assert n == 2
+        # 失败任务可见
+        task = await s.scalar(select(ErpMigrationTask).where(
+            ErpMigrationTask.tenant_id == tid))
+        assert task.status == "failed"
+        assert "simulated failure" in task.error

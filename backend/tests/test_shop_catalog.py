@@ -89,6 +89,63 @@ async def _delivered_order(client, db_session, monkeypatch, headers, product):
     return order, item
 
 
+# ---------- 商品多语言（按国家/语言匹配） ----------
+async def test_product_localized_by_lang(client, db_session):
+    pt, _, _ = await _setup(db_session)
+    p = Product(tenant_id=pt.id, name="Wireless Charger",
+                description="Fast charging pad", price_cents=1999,
+                stock=10, payment_provider="stripe",
+                names={"ja": "ワイヤレス充電器",
+                       "zh-CN": "无线充电器",
+                       "zh": "无线充电器"},
+                descriptions={"ja": "急速充電パッド",
+                              "zh-CN": "快充充电板"})
+    db_session.add(p)
+    await db_session.commit()
+
+    # 精确 locale 命中
+    r = await client.get("/v1/shop/products?lang=ja")
+    hit = next(x for x in r.json()["products"] if x["id"] == p.id)
+    assert hit["name"] == "ワイヤレス充電器"
+    assert hit["description"] == "急速充電パッド"
+
+    # 主语言匹配：zh-TW 回落到 zh
+    r = await client.get("/v1/shop/products?lang=zh-TW")
+    hit = next(x for x in r.json()["products"] if x["id"] == p.id)
+    assert hit["name"] == "无线充电器"
+
+    # 缺失语种回落英文主档
+    r = await client.get("/v1/shop/products?lang=fr")
+    hit = next(x for x in r.json()["products"] if x["id"] == p.id)
+    assert hit["name"] == "Wireless Charger"
+    assert hit["description"] == "Fast charging pad"
+
+    # 单品详情同样本地化
+    r = await client.get(f"/v1/shop/products/{p.id}?lang=ja")
+    assert r.json()["name"] == "ワイヤレス充電器"
+
+
+async def test_product_lang_from_accept_language(client, db_session):
+    pt, _, _ = await _setup(db_session)
+    p = Product(tenant_id=pt.id, name="Stainless Bottle",
+                price_cents=1200, stock=5, payment_provider="stripe",
+                names={"fr": "Gourde inox"})
+    db_session.add(p)
+    await db_session.commit()
+
+    # 不带 ?lang= 时按 Accept-Language 首个标签匹配
+    r = await client.get("/v1/shop/products",
+                         headers={"accept-language": "fr-FR,fr;q=0.9"})
+    hit = next(x for x in r.json()["products"] if x["id"] == p.id)
+    assert hit["name"] == "Gourde inox"
+
+    # ?lang= 优先于 Accept-Language
+    r = await client.get("/v1/shop/products?lang=en",
+                         headers={"accept-language": "fr-FR,fr;q=0.9"})
+    hit = next(x for x in r.json()["products"] if x["id"] == p.id)
+    assert hit["name"] == "Stainless Bottle"
+
+
 # ---------- 分类树 ----------
 async def test_category_tree_nests_and_counts(client, db_session):
     await _setup(db_session)

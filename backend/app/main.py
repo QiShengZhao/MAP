@@ -21,6 +21,7 @@ from app.api import (routes_auth, routes_workspace, routes_run, routes_stream,
 from services.shop_catalog import api as micro_catalog
 from services.shop_order import api as micro_order
 from services.shop_support import api as micro_support
+from services.shop_erp import api as micro_erp
 
 
 async def bootstrap_platform_admins():
@@ -103,6 +104,7 @@ for r in (routes_auth, routes_workspace, routes_run, routes_stream,
 app.include_router(micro_catalog.router)
 app.include_router(micro_order.router)
 app.include_router(micro_support.router)
+app.include_router(micro_erp.router)
 app.include_router(routes_agent.models_router)
 
 @app.get("/healthz")

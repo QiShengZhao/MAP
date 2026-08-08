@@ -39,7 +39,9 @@
 3. **主档同步**：原子 `UPDATE products/variants SET stock = stock + :delta WHERE stock + :delta >= 0`，同样防超卖（#2 主档侧）
 4. **写流水** `ErpStockMovement`（全量审计不变）
 
-锁序约定：多仓操作（调拨/发货）按 `(warehouse_id, product_id, variant_id)` 排序依次执行，避免并发死锁。
+锁序约定：多仓操作中**调拨固定先扣源仓、后增目标仓**——若先入库会抬高
+主档 stock，源仓首建时误读到被抬高后的数量导致超卖静默放行（实现时
+实测发现并修正）。并发交叉调拨的死锁由 PG 死锁检测回滚一方，可安全重试。
 
 ### 2. `ship_batch` 单事务重构（#1/#6）
 

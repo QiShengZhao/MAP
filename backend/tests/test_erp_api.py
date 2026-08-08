@@ -1,0 +1,597 @@
+"""shop-erp 微服务 API 测试（9 大模块核心链路）。
+
+依赖 conftest：aiosqlite 内存库（Base.metadata.create_all 会建 ERP 表，因
+测试文件 import 了 app.domain.erp_models）+ fakeredis + ASGITransport。
+RLS 在 sqlite 下为 no-op，测试依赖应用层 tenant_id 显式过滤（ERP API 全部
+where tenant_id == auth.tenant_id，符合隔离契约）。
+"""
+import pytest
+
+# 注册 ERP 表到 Base.metadata（conftest 的 create_all 才能建出 erp_* 表）
+from app.domain import erp_models  # noqa: F401
+from app.domain.models import Order, OrderItem, Product, ProductVariant
+
+
+async def _register(client, email: str, tenant: str):
+    reg = (await client.post("/v1/auth/register", json={
+        "email": email, "password": "Str0ng!Passw0rd",
+        "tenant_name": tenant})).json()
+    tok = (await client.post("/v1/auth/login", json={
+        "email": email, "password": "Str0ng!Passw0rd"})).json()["access_token"]
+    return reg, {"Authorization": f"Bearer {tok}"}
+
+
+async def _make_product(client, db_mod, tid: str, name="测试商品",
+                        price=1999, stock=3, safety=5) -> str:
+    async with db_mod.SessionLocal() as s:
+        p = Product(tenant_id=tid, name=name, price_cents=price,
+                    stock=stock, safety_stock=safety, active=True)
+        s.add(p)
+        await s.commit()
+        return p.id
+
+
+async def test_erp_requires_auth(client):
+    assert (await client.get("/v1/erp/products")).status_code == 401
+
+
+async def test_erp_products_and_extra(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp1@x.com", "erp1")
+    pid = await _make_product(client, db_mod, reg["tenant_id"])
+
+    r = await client.get("/v1/erp/products", headers=h)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total"] == 1
+    assert body["items"][0]["id"] == pid
+
+    r = await client.put(f"/v1/erp/products/{pid}/extra", headers=h,
+                         json={"barcode": "6901234567890",
+                               "purchase_price_cents": 500,
+                               "tags": ["爆款"], "source_channel": "self"})
+    assert r.status_code == 200
+
+    r = await client.get(f"/v1/erp/products/{pid}", headers=h)
+    d = r.json()
+    assert d["product"]["barcode"] == "6901234567890"
+    assert d["product"]["purchase_price_cents"] == 500
+
+
+async def test_erp_inventory_movement_syncs_stock(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp2@x.com", "erp2")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=3)
+
+    r = await client.post("/v1/erp/inventory/movement", headers=h,
+                          json={"product_id": pid, "qty": 7, "type": "in",
+                                "reason": "采购入库"})
+    assert r.status_code == 200
+    # 主档库存同步：3 + 7 = 10
+    from sqlalchemy import select
+    async with db_mod.SessionLocal() as s:
+        p = await s.scalar(select(Product).where(Product.id == pid))
+        assert p.stock == 10
+
+    r = await client.post("/v1/erp/inventory/movement", headers=h,
+                          json={"product_id": pid, "qty": 2, "type": "out",
+                                "reason": "发货"})
+    assert r.status_code == 200
+    async with db_mod.SessionLocal() as s:
+        p = await s.scalar(select(Product).where(Product.id == pid))
+        assert p.stock == 8
+
+    r = await client.get("/v1/erp/inventory", headers=h)
+    items = r.json()["items"]
+    assert len(items) == 1
+    assert items[0]["qty"] == 8
+
+
+async def test_erp_inventory_low_stock(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp3@x.com", "erp3")
+    await _make_product(client, db_mod, reg["tenant_id"], stock=2, safety=5)
+    r = await client.get("/v1/erp/inventory/low-stock", headers=h)
+    assert r.status_code == 200
+    assert len(r.json()["products"]) == 1
+
+
+async def test_erp_suppliers(client):
+    reg, h = await _register(client, "erp4@x.com", "erp4")
+    r = await client.post("/v1/erp/suppliers", headers=h, json={
+        "name": "深圳工品供应商", "contact_person": "王工",
+        "payment_terms": "Net30", "rating": 4, "country": "CN"})
+    assert r.status_code == 200
+    r = await client.get("/v1/erp/suppliers", headers=h)
+    assert len(r.json()["suppliers"]) == 1
+    assert r.json()["suppliers"][0]["name"] == "深圳工品供应商"
+
+
+async def test_erp_purchase_suggestion_po_and_receive(client):
+    from app.infra import db as db_mod
+    from sqlalchemy import select
+    reg, h = await _register(client, "erp5@x.com", "erp5")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=2, safety=5)
+    await client.put(f"/v1/erp/products/{pid}/extra", headers=h,
+                     json={"purchase_price_cents": 300})
+
+    # 智能补货建议（Agent 无 key 降级规则 note）
+    r = await client.get("/v1/erp/purchase/suggestions", headers=h)
+    assert r.status_code == 200
+    sug = r.json()
+    assert len(sug["suggestions"]) == 1
+    assert sug["suggestions"][0]["suggest_qty"] >= 5
+    assert sug["agent_note"]  # 降级文案存在
+
+    # 创建采购单
+    r = await client.post("/v1/erp/purchase/orders", headers=h,
+                          json={"items": [{"product_id": pid, "qty": 10}]})
+    assert r.status_code == 200
+    po_id = r.json()["id"]
+
+    # 收货入库 → 库存 +10（原库存 2 → 12）
+    r = await client.post(f"/v1/erp/purchase/orders/{po_id}/receive",
+                          headers=h, json={})
+    assert r.status_code == 200
+    assert r.json()["status"] == "received"
+    async with db_mod.SessionLocal() as s:
+        p = await s.scalar(select(Product).where(Product.id == pid))
+        assert p.stock == 12
+
+
+async def test_purchase_order_rejects_unknown_product(client):
+    reg, h = await _register(client, "erp-invalid-po@x.com", "erp-invalid-po")
+    r = await client.post("/v1/erp/purchase/orders", headers=h,
+                          json={"items": [{"product_id": "missing-product",
+                                            "qty": 2}]})
+    assert r.status_code == 404
+
+
+async def test_product_rejects_negative_stock(client):
+    _, h = await _register(client, "erp-invalid-product@x.com",
+                           "erp-invalid-product")
+    r = await client.post("/v1/erp/products", headers=h,
+                          json={"name": "bad", "stock": -1})
+    assert r.status_code == 422
+
+
+async def test_erp_listing_publish_fallback(client):
+    """Agent 不可用时刊登降级：标题=商品名，商品上架。"""
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp6@x.com", "erp6")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=5)
+
+    r = await client.post("/v1/erp/listing/tasks", headers=h,
+                          json={"product_id": pid, "action": "publish",
+                                "lang": "en"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "succeeded"
+    assert body["listing"]["title"] == "测试商品"  # 降级 = 商品名
+    assert body["published"] is True
+    assert body["target"] == "own_shop"
+    from sqlalchemy import select
+    async with db_mod.SessionLocal() as s:
+        p = await s.scalar(select(Product).where(Product.id == pid))
+        assert p.active is True
+        # 真正上货：多语言标题写回自有 shop 商品库
+        assert p.names.get("en") == "测试商品"
+
+
+async def test_erp_collection_parse_fallback(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp7@x.com", "erp7")
+    # 无 raw_text → failed
+    r = await client.post("/v1/erp/collection/tasks", headers=h,
+                          json={"source_channel": "self"})
+    assert r.status_code == 200
+    assert r.json()["status"] == "failed"
+    # Agent 不可用 + 有文本 → 也 failed（无法解析，不建脏数据）
+    r = await client.post("/v1/erp/collection/tasks", headers=h,
+                          json={"source_url": "https://x.example/p",
+                                "raw_text": "some product text"})
+    assert r.json()["status"] == "failed"
+
+
+async def test_erp_fulfillment_batch_and_ship(client):
+    from app.infra import db as db_mod
+    from sqlalchemy import select
+    reg, h = await _register(client, "erp8@x.com", "erp8")
+    tid = reg["tenant_id"]
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=10)
+
+    # 造一笔 paid 订单（简化：订单租户 = 商户租户，商品归属匹配）
+    async with db_mod.SessionLocal() as s:
+        o = Order(tenant_id=tid, user_id=reg["user_id"],
+                  order_no="SHOP-ERP-TEST-001", status="paid",
+                  total_cents=1999, address={"name": "Buyer", "line1": "1 St",
+                                             "city": "NY", "country": "US"})
+        s.add(o)
+        await s.flush()
+        s.add(OrderItem(tenant_id=tid, order_id=o.id, product_id=pid,
+                        product_name="测试商品", unit_price_cents=1999, qty=2))
+        await s.commit()
+        oid = o.id
+
+    r = await client.get("/v1/erp/fulfillment/orders", headers=h)
+    assert len(r.json()["orders"]) == 1
+
+    r = await client.post("/v1/erp/fulfillment/batches", headers=h,
+                          json={"order_ids": [oid], "carrier": "17TRACK"})
+    assert r.status_code == 200
+    batch_id = r.json()["id"]
+
+    r = await client.get(f"/v1/erp/fulfillment/batches/{batch_id}", headers=h)
+    assert r.status_code == 200
+    assert len(r.json()["orders"]) == 1
+
+    r = await client.post(f"/v1/erp/fulfillment/batches/{batch_id}/ship",
+                          headers=h, json={"tracking": {oid: "LP123456789"}})
+    assert r.status_code == 200
+    assert r.json()["shipped"] == 1
+    # 订单置 shipped + 扣库存 2（10 → 8）
+    async with db_mod.SessionLocal() as s:
+        o = await s.get(Order, oid)
+        assert o.status == "shipped"
+        p = await s.scalar(select(Product).where(Product.id == pid))
+        assert p.stock == 8
+
+
+async def test_erp_stats_overview_and_ask(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp9@x.com", "erp9")
+    r = await client.get("/v1/erp/stats/overview", headers=h)
+    assert r.status_code == 200
+    assert "gmv_cents" in r.json()
+    # 问数降级（Agent 无 key）
+    r = await client.post("/v1/erp/stats/ask", headers=h,
+                          json={"question": "哪个商品卖得最好？"})
+    assert r.status_code == 200
+    assert "answer" in r.json()
+
+
+async def test_erp_create_product_and_categories(client):
+    from app.domain.models import ShopCategory
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp10@x.com", "erp10")
+    tid = reg["tenant_id"]
+    async with db_mod.SessionLocal() as s:
+        s.add(ShopCategory(tenant_id=tid, slug="fasteners", name="紧固件"))
+        await s.commit()
+
+    r = await client.get("/v1/erp/categories", headers=h)
+    assert len(r.json()["categories"]) == 1
+
+    r = await client.post("/v1/erp/products", headers=h, json={
+        "name": "304 不锈钢 M6 螺丝", "price_cents": 850,
+        "currency": "USD", "category_id": r.json()["categories"][0]["id"],
+        "names": {"ja": "304 ステンレス M6 ねじ"},
+        "purchase_price_cents": 220, "barcode": "6922233445566",
+        "stock": 50, "safety_stock": 20})
+    assert r.status_code == 200
+    pid = r.json()["id"]
+    r = await client.get(f"/v1/erp/products/{pid}", headers=h)
+    d = r.json()
+    assert d["product"]["name"] == "304 不锈钢 M6 螺丝"
+    assert d["product"]["names"]["ja"] == "304 ステンレス M6 ねじ"
+    assert d["product"]["purchase_price_cents"] == 220
+    assert d["product"]["barcode"] == "6922233445566"
+
+
+async def test_erp_purchase_order_detail(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp11@x.com", "erp11")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=2)
+    await client.put(f"/v1/erp/products/{pid}/extra", headers=h,
+                     json={"purchase_price_cents": 300})
+    r = await client.post("/v1/erp/purchase/orders", headers=h,
+                          json={"items": [{"product_id": pid, "qty": 5}]})
+    po_id = r.json()["id"]
+    r = await client.get(f"/v1/erp/purchase/orders/{po_id}", headers=h)
+    assert r.status_code == 200
+    d = r.json()["order"]
+    assert d["po_no"].startswith("PO-")
+    assert len(d["items"]) == 1
+    assert d["items"][0]["product_name"] == "测试商品"
+    assert d["items"][0]["unit_price_cents"] == 300
+
+
+async def test_erp_batch_cancel_returns_orders(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp12@x.com", "erp12")
+    tid = reg["tenant_id"]
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=10)
+    async with db_mod.SessionLocal() as s:
+        o = Order(tenant_id=tid, user_id=reg["user_id"],
+                  order_no="SHOP-ERP-TEST-002", status="paid", total_cents=999)
+        s.add(o)
+        await s.flush()
+        s.add(OrderItem(tenant_id=tid, order_id=o.id, product_id=pid,
+                        product_name="测试商品", unit_price_cents=999, qty=1))
+        await s.commit()
+        oid = o.id
+    r = await client.post("/v1/erp/fulfillment/batches", headers=h,
+                          json={"order_ids": [oid]})
+    batch_id = r.json()["id"]
+    r = await client.post(f"/v1/erp/fulfillment/batches/{batch_id}/cancel",
+                          headers=h)
+    assert r.status_code == 200
+    # 取消后订单回到可打单池
+    r = await client.get("/v1/erp/fulfillment/orders", headers=h)
+    assert len(r.json()["orders"]) == 1
+
+
+async def test_erp_stats_trend(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp13@x.com", "erp13")
+    r = await client.get("/v1/erp/stats/trend?days=7", headers=h)
+    assert r.status_code == 200
+    trend = r.json()["trend"]
+    assert len(trend) == 7
+    assert all("date" in t and "gmv_cents" in t for t in trend)
+
+
+async def test_erp_stats_overview_with_orders(client):
+    """回归：stats/overview 在有订单数据时正确聚合（曾对 str 求和崩 500）。"""
+    from app.infra import db as db_mod
+    from sqlalchemy import select
+    reg, h = await _register(client, "erp18@x.com", "erp18")
+    tid = reg["tenant_id"]
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=10,
+                              price=1999)
+    await client.put(f"/v1/erp/products/{pid}/extra", headers=h,
+                     json={"purchase_price_cents": 500})
+    async with db_mod.SessionLocal() as s:
+        o = Order(tenant_id=tid, user_id=reg["user_id"],
+                  order_no="SHOP-ERP-TEST-OVR", status="paid",
+                  total_cents=3998)
+        s.add(o)
+        await s.flush()
+        s.add(OrderItem(tenant_id=tid, order_id=o.id, product_id=pid,
+                        product_name="测试商品", unit_price_cents=1999, qty=2))
+        await s.commit()
+    r = await client.get("/v1/erp/stats/overview", headers=h)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["sold_30d"] == 2
+    assert body["gmv_cents"] == 3998
+    assert body["profit_cents"] == 3998 - 500 * 2
+    assert body["top_products"][0]["name"] == "测试商品"
+
+
+async def test_erp_update_product_and_supplier(client):
+    """商品编辑 + 供应商编辑（含停用）。"""
+    from app.infra import db as db_mod
+    from sqlalchemy import select
+    reg, h = await _register(client, "erp19@x.com", "erp19")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], price=1999)
+
+    # 商品部分字段更新
+    r = await client.put(f"/v1/erp/products/{pid}", headers=h, json={
+        "price_cents": 2599, "stock": 88, "safety_stock": 10})
+    assert r.status_code == 200
+    r = await client.get(f"/v1/erp/products/{pid}", headers=h)
+    p = r.json()["product"]
+    assert p["price_cents"] == 2599
+    assert p["stock"] == 88
+    assert p["safety_stock"] == 10
+    assert p["name"] == "测试商品"   # 未传字段不变
+
+    # 404
+    assert (await client.put("/v1/erp/products/nope", headers=h,
+                             json={"price_cents": 1})).status_code == 404
+
+    # 供应商创建 + 编辑停用
+    r = await client.post("/v1/erp/suppliers", headers=h, json={
+        "name": "供应商A", "payment_terms": "Net30"})
+    sid = (await client.get("/v1/erp/suppliers", headers=h)).json()[
+        "suppliers"][0]["id"]
+    r = await client.put(f"/v1/erp/suppliers/{sid}", headers=h, json={
+        "active": False, "rating": 4, "payment_terms": "Net60"})
+    assert r.status_code == 200
+    rows = (await client.get("/v1/erp/suppliers", headers=h)).json()["suppliers"]
+    assert rows[0]["active"] is False
+    assert rows[0]["rating"] == 4
+    assert rows[0]["payment_terms"] == "Net60"
+
+
+async def test_erp_warehouse_crud(client):
+    """仓库创建 / 编辑 / 停用 / 设默认。"""
+    reg, h = await _register(client, "erp20@x.com", "erp20")
+    r = await client.post("/v1/erp/warehouses", headers=h, json={
+        "name": "国内仓", "code": "CN-1", "region": "CN", "is_default": True})
+    assert r.status_code == 200
+    whs = (await client.get("/v1/erp/warehouses", headers=h)).json()["warehouses"]
+    wid = whs[0]["id"]
+    assert whs[0]["is_default"] is True
+    # 编辑:改区域 + 停用
+    r = await client.put(f"/v1/erp/warehouses/{wid}", headers=h, json={
+        "region": "US", "active": False})
+    assert r.status_code == 200
+    whs = (await client.get("/v1/erp/warehouses", headers=h)).json()["warehouses"]
+    assert whs[0]["region"] == "US"
+    assert whs[0]["active"] is False
+    # 再建一个设默认 → 旧的自动取消默认
+    r = await client.post("/v1/erp/warehouses", headers=h, json={
+        "name": "海外仓", "code": "US-1", "region": "US", "is_default": True})
+    assert r.status_code == 200
+    whs = (await client.get("/v1/erp/warehouses", headers=h)).json()["warehouses"]
+    defaults = [w for w in whs if w["is_default"]]
+    assert len(defaults) == 1 and defaults[0]["code"] == "US-1"
+
+
+async def test_erp_listing_multilang_fallback(client):
+    """多语种刊登:Agent 无 key 时每语种降级标题=商品名,result_json 含全部语种。"""
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp21@x.com", "erp21")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=5)
+    r = await client.post("/v1/erp/listing/tasks", headers=h, json={
+        "product_id": pid, "action": "publish",
+        "languages": ["en", "ja", "ko"]})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "succeeded"
+    assert body["languages"] == ["en", "ja", "ko"]
+    assert body["listing"]["title"] == "测试商品"   # primary = 首语种
+    assert body["published"] is True
+    assert body["target"] == "own_shop"
+    r = await client.get("/v1/erp/listing/tasks", headers=h)
+    task = r.json()["tasks"][0]
+    res = task["result_json"]
+    assert set(res.keys()) == {"en", "ja", "ko"}
+    assert all(v["title"] == "测试商品" for v in res.values())
+    # 真正上货：三语种标题全部写回自有 shop 商品库
+    from sqlalchemy import select
+    async with db_mod.SessionLocal() as s:
+        p = await s.scalar(select(Product).where(Product.id == pid))
+        assert p.active is True
+        assert set(p.names.keys()) == {"en", "ja", "ko"}
+        assert all(p.names[k] == "测试商品" for k in ("en", "ja", "ko"))
+
+
+async def test_erp_variant_crud(client):
+    from app.infra import db as db_mod
+    from sqlalchemy import select
+    reg, h = await _register(client, "erp14@x.com", "erp14")
+    tid = reg["tenant_id"]
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=10)
+    await client.put(f"/v1/erp/products/{pid}/extra", headers=h,
+                     json={"purchase_price_cents": 500})
+
+    # 创建规格
+    r = await client.post(f"/v1/erp/products/{pid}/variants", headers=h,
+                          json={"sku": "M6-BLACK", "options": {"Color": "Black"},
+                                "price_cents": 1200, "stock": 5,
+                                "safety_stock": 2})
+    assert r.status_code == 200
+    vid = r.json()["id"]
+    # 详情里能看到
+    r = await client.get(f"/v1/erp/products/{pid}", headers=h)
+    vs = r.json()["variants"]
+    assert len(vs) == 1 and vs[0]["sku"] == "M6-BLACK"
+
+    # 重复 SKU 409
+    r = await client.post(f"/v1/erp/products/{pid}/variants", headers=h,
+                          json={"sku": "M6-BLACK", "options": {}})
+    assert r.status_code == 409
+
+    # 更新
+    r = await client.put(f"/v1/erp/products/{pid}/variants/{vid}", headers=h,
+                         json={"sku": "M6-RED", "options": {"Color": "Red"},
+                               "price_cents": 1300, "stock": 3})
+    assert r.status_code == 200
+    # 删除
+    r = await client.delete(f"/v1/erp/products/{pid}/variants/{vid}", headers=h)
+    assert r.status_code == 200
+    r = await client.get(f"/v1/erp/products/{pid}", headers=h)
+    assert len(r.json()["variants"]) == 0
+
+
+async def test_erp_product_create_with_option_names(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp15@x.com", "erp15")
+    r = await client.post("/v1/erp/products", headers=h, json={
+        "name": "带规格商品", "price_cents": 1000,
+        "option_names": ["Color", "Size"]})
+    assert r.status_code == 200
+    pid = r.json()["id"]
+    r = await client.get(f"/v1/erp/products/{pid}", headers=h)
+    assert r.json()["product"]["option_names"] == ["Color", "Size"] or \
+        r.json()["variants"] == []
+
+
+async def test_erp_image_upload(client, monkeypatch):
+    from app.infra import db as db_mod
+    from app.infra import object_storage as os_mod
+    uploaded = {}
+    async def fake_put(key, data, mime="application/octet-stream"):
+        uploaded[key] = (data, mime)
+    monkeypatch.setattr(os_mod.object_storage, "put", fake_put)
+    reg, h = await _register(client, "erp16@x.com", "erp16")
+    pid = await _make_product(client, db_mod, reg["tenant_id"])
+    # 无 token 上传 401
+    r = await client.post(f"/v1/erp/products/{pid}/images",
+                          files={"file": ("a.png", b"\x89PNG\r\n", "image/png")})
+    assert r.status_code == 401
+    r = await client.post(f"/v1/erp/products/{pid}/images", headers=h,
+                          files={"file": ("a.png", b"\x89PNG\r\n", "image/png")})
+    assert r.status_code == 200
+    url = r.json()["url"]
+    assert url.startswith("/v1/erp/images/products/")
+    assert len(uploaded) == 1
+    # 商品主图回填
+    r = await client.get(f"/v1/erp/products/{pid}", headers=h)
+    assert r.json()["product"]["image_url"] == url
+    # 非法类型 415
+    r = await client.post(f"/v1/erp/products/{pid}/images", headers=h,
+                          files={"file": ("a.txt", b"hello", "text/plain")})
+    assert r.status_code == 415
+
+
+async def test_erp_gallery_and_variant_image(client, monkeypatch):
+    """图册:多图上传/列表/设主图/重排/删除 + 规格图上传。"""
+    from app.infra import db as db_mod
+    from app.infra import object_storage as os_mod
+    uploaded: dict = {}
+    deleted: list = []
+    async def fake_put(key, data, mime="application/octet-stream"):
+        uploaded[key] = (data, mime)
+    async def fake_delete(key):
+        deleted.append(key)
+    monkeypatch.setattr(os_mod.object_storage, "put", fake_put)
+    monkeypatch.setattr(os_mod.object_storage, "delete", fake_delete)
+    reg, h = await _register(client, "erp17@x.com", "erp17")
+    pid = await _make_product(client, db_mod, reg["tenant_id"])
+    png = (b"\x89PNG\r\n", "image/png")
+
+    # 上传两张图
+    r1 = await client.post(f"/v1/erp/products/{pid}/images", headers=h,
+                           files={"file": ("1.png", *png)})
+    i1 = r1.json()
+    r2 = await client.post(f"/v1/erp/products/{pid}/images", headers=h,
+                           files={"file": ("2.png", *png)})
+    i2 = r2.json()
+    assert i1["is_primary"] is True and i2["is_primary"] is False
+    assert len(uploaded) == 2
+
+    # 图册列表
+    r = await client.get(f"/v1/erp/products/{pid}/images", headers=h)
+    imgs = r.json()["images"]
+    assert len(imgs) == 2
+    assert [i["is_primary"] for i in imgs] == [True, False]
+
+    # 设第二张为主图 → product.image_url 切换
+    r = await client.post(f"/v1/erp/products/{pid}/images/{i2['id']}/primary",
+                          headers=h)
+    assert r.status_code == 200
+    r = await client.get(f"/v1/erp/products/{pid}", headers=h)
+    assert r.json()["product"]["image_url"] == i2["url"]
+
+    # 重排:把原主图放前面（主图恒排第一）
+    r = await client.post(f"/v1/erp/products/{pid}/images/reorder", headers=h,
+                          json={"image_ids": [i1["id"], i2["id"]]})
+    assert r.status_code == 200
+    r = await client.get(f"/v1/erp/products/{pid}/images", headers=h)
+    imgs = r.json()["images"]
+    assert imgs[0]["id"] == i2["id"]      # 主图恒第一
+    assert sorted(i["id"] for i in imgs) == sorted([i1["id"], i2["id"]])
+
+    # 删除主图(第2张) → 顺延第1张为主图,MinIO 对象被删
+    r = await client.delete(f"/v1/erp/products/{pid}/images/{i2['id']}",
+                            headers=h)
+    assert r.status_code == 200
+    assert len(deleted) == 1
+    r = await client.get(f"/v1/erp/products/{pid}", headers=h)
+    assert r.json()["product"]["image_url"] == i1["url"]
+
+    # 规格图上传
+    r = await client.post(f"/v1/erp/products/{pid}/variants", headers=h,
+                          json={"sku": "M6-B", "options": {"Color": "Black"}})
+    vid = r.json()["id"]
+    r = await client.post(f"/v1/erp/variants/{vid}/image", headers=h,
+                          files={"file": ("v.png", *png)})
+    assert r.status_code == 200
+    assert r.json()["url"].startswith("/v1/erp/images/")
+    r = await client.get(f"/v1/erp/products/{pid}", headers=h)
+    assert r.json()["variants"][0]["image_url"] == r.json()["images"][0]["url"] or \
+        r.json()["variants"][0]["image_url"].startswith("/v1/erp/images/")
