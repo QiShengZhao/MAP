@@ -2036,6 +2036,7 @@ async def order_replenishment_plan(plan_id: str, body: ReplenishmentOrderIn,
         offer.seller_id if offer else "")
     po = ErpPurchaseOrder(tenant_id=auth.tenant_id, po_no=_po_no(_now()),
                           supplier_id=supplier_id,
+                          supplier_offer_id=offer.id if offer else "",
                           total_cents=unit * qty)
     db.add(po)
     await db.flush()
@@ -2094,7 +2095,9 @@ async def list_purchase_orders(status: str | None = Query(None),
     return {"total": total, "page": page, "page_size": page_size, "orders": [{
         "id": o.id, "po_no": o.po_no, "supplier_name": suppliers.get(
             o.supplier_id, ""), "status": o.status,
+        "supplier_status": o.supplier_status,
         "total_cents": o.total_cents,
+        "issued_at": o.issued_at.isoformat() if o.issued_at else None,
         "expected_at": o.expected_at.isoformat() if o.expected_at else None,
         "created_at": o.created_at.isoformat()} for o in rows]}
 
@@ -2123,6 +2126,10 @@ async def purchase_order_detail(po_id: str,
         "id": po.id, "po_no": po.po_no, "supplier_id": po.supplier_id,
         "supplier_name": supplier.name if supplier else "",
         "status": po.status, "total_cents": po.total_cents,
+        "supplier_status": po.supplier_status,
+        "supplier_offer_id": po.supplier_offer_id,
+        "issued_at": po.issued_at.isoformat() if po.issued_at else None,
+        "confirmed_at": po.confirmed_at.isoformat() if po.confirmed_at else None,
         "note": po.note,
         "expected_at": po.expected_at.isoformat() if po.expected_at else None,
         "created_at": po.created_at.isoformat(),
@@ -2239,6 +2246,83 @@ async def receive_purchase(po_id: str, body: ReceiveIn,
     record_audit(db, auth, action="purchase_order.received",
                  entity_type="purchase_order", entity_id=po.id,
                  after={"status": po.status, "warehouse_id": wid})
+    await db.commit()
+    return {"ok": True, "status": po.status}
+
+
+@router.post("/purchase/orders/{po_id}/issue")
+async def issue_purchase_order(po_id: str,
+                               auth: AuthContext = Depends(_erp_operator),
+                               db=Depends(get_db)):
+    po = await db.scalar(select(ErpPurchaseOrder).where(
+        ErpPurchaseOrder.tenant_id == auth.tenant_id,
+        ErpPurchaseOrder.id == po_id))
+    if not po:
+        raise HTTPException(404, "purchase order not found")
+    if po.status != "draft":
+        raise HTTPException(409, "only draft purchase orders can be issued")
+    po.status = "issued"
+    po.supplier_status = "submitted"
+    po.issued_at = _now()
+    record_audit(db, auth, action="purchase_order.issued",
+                 entity_type="purchase_order", entity_id=po.id,
+                 after={"status": po.status, "supplier_status": po.supplier_status})
+    await enqueue_event(
+        db, tenant_id=auth.tenant_id, event_type="purchase_order.issued",
+        idempotency_key=f"purchase-order:{po.id}:issued",
+        aggregate_type="purchase_order", aggregate_id=po.id,
+        payload={"po_no": po.po_no, "supplier_id": po.supplier_id})
+    await db.commit()
+    return {"ok": True, "status": po.status, "supplier_status": po.supplier_status}
+
+
+@router.post("/purchase/orders/{po_id}/confirm")
+async def confirm_purchase_order(po_id: str,
+                                 auth: AuthContext = Depends(_erp_operator),
+                                 db=Depends(get_db)):
+    po = await db.scalar(select(ErpPurchaseOrder).where(
+        ErpPurchaseOrder.tenant_id == auth.tenant_id,
+        ErpPurchaseOrder.id == po_id))
+    if not po:
+        raise HTTPException(404, "purchase order not found")
+    if po.status != "issued":
+        raise HTTPException(409, "only issued purchase orders can be confirmed")
+    po.supplier_status = "confirmed"
+    po.confirmed_at = _now()
+    record_audit(db, auth, action="purchase_order.confirmed",
+                 entity_type="purchase_order", entity_id=po.id,
+                 after={"supplier_status": po.supplier_status})
+    await enqueue_event(
+        db, tenant_id=auth.tenant_id, event_type="purchase_order.confirmed",
+        idempotency_key=f"purchase-order:{po.id}:confirmed",
+        aggregate_type="purchase_order", aggregate_id=po.id,
+        payload={"po_no": po.po_no, "supplier_id": po.supplier_id})
+    await db.commit()
+    return {"ok": True, "status": po.status, "supplier_status": po.supplier_status}
+
+
+@router.post("/purchase/orders/{po_id}/cancel")
+async def cancel_purchase_order(po_id: str,
+                                auth: AuthContext = Depends(_erp_operator),
+                                db=Depends(get_db)):
+    po = await db.scalar(select(ErpPurchaseOrder).where(
+        ErpPurchaseOrder.tenant_id == auth.tenant_id,
+        ErpPurchaseOrder.id == po_id))
+    if not po:
+        raise HTTPException(404, "purchase order not found")
+    if po.status not in ("draft", "issued", "partial"):
+        raise HTTPException(409, "purchase order cannot be cancelled")
+    po.status = "cancelled"
+    po.supplier_status = "cancelled"
+    po.cancelled_at = _now()
+    record_audit(db, auth, action="purchase_order.cancelled",
+                 entity_type="purchase_order", entity_id=po.id,
+                 after={"status": po.status})
+    await enqueue_event(
+        db, tenant_id=auth.tenant_id, event_type="purchase_order.cancelled",
+        idempotency_key=f"purchase-order:{po.id}:cancelled",
+        aggregate_type="purchase_order", aggregate_id=po.id,
+        payload={"po_no": po.po_no})
     await db.commit()
     return {"ok": True, "status": po.status}
 

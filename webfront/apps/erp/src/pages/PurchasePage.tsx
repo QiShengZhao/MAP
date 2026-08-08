@@ -40,6 +40,21 @@ export function PurchasePage() {
     onSuccess: (r) => { invalidate(); toast.ok(`已收货入库（${r.status}）`); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "收货失败"),
   });
+  const issue = useMutation({
+    mutationFn: (id: string) => erpApi(api).issuePurchase(id),
+    onSuccess: () => { invalidate(); toast.ok("采购单已下发供应商"); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "下发失败"),
+  });
+  const confirm = useMutation({
+    mutationFn: (id: string) => erpApi(api).confirmPurchase(id),
+    onSuccess: () => { invalidate(); toast.ok("供应商已确认采购单"); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "确认失败"),
+  });
+  const cancel = useMutation({
+    mutationFn: (id: string) => erpApi(api).cancelPurchase(id),
+    onSuccess: () => { invalidate(); toast.ok("采购单已取消"); },
+    onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "取消失败"),
+  });
   const generatePlans = useMutation({
     mutationFn: () => erpApi(api).generatePlans(),
     onSuccess: (r) => { invalidate(); toast.ok(`已生成 ${r.created} 条补货计划`); },
@@ -127,14 +142,17 @@ export function PurchasePage() {
             { key: "po_no", label: "单号", render: (o) => <span className="font-medium">{o.po_no}</span> },
             { key: "supplier", label: "供应商", render: (o) => o.supplier_name || "—" },
             { key: "total", label: "金额", render: (o) => fmtMoney(o.total_cents) },
-            { key: "status", label: "状态", render: (o) => <Badge tone={statusTone(o.status)}>{o.status}</Badge> },
+             { key: "status", label: "状态", render: (o) => <div><Badge tone={statusTone(o.status)}>{o.status}</Badge><span className="ml-1 text-xs text-dim">{o.supplier_status}</span></div> },
             { key: "created", label: "创建时间", render: (o) => fmtTime(o.created_at) },
             { key: "op", label: "操作", render: (o) => (
               <div className="flex gap-2">
-                <Button variant="ghost" onClick={() => setDetailId(o.id)}>明细</Button>
-                {["draft", "issued", "partial"].includes(o.status) && (
-                  <Button variant="ghost" onClick={() => receive.mutate(o.id)}>收货入库</Button>
-                )}
+                 <Button variant="ghost" onClick={() => setDetailId(o.id)}>明细</Button>
+                 {o.status === "draft" && <Button variant="ghost" onClick={() => issue.mutate(o.id)}>下发</Button>}
+                 {o.status === "issued" && o.supplier_status === "submitted" && <Button variant="ghost" onClick={() => confirm.mutate(o.id)}>供应商确认</Button>}
+                 {["draft", "issued", "partial"].includes(o.status) && (
+                   <Button variant="ghost" onClick={() => receive.mutate(o.id)}>收货入库</Button>
+                 )}
+                 {["draft", "issued", "partial"].includes(o.status) && <Button variant="ghost" onClick={() => cancel.mutate(o.id)}>取消</Button>}
               </div>
             )},
           ]}

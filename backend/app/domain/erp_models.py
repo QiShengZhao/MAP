@@ -525,11 +525,18 @@ class ErpPurchaseOrder(Base):
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     po_no: Mapped[str] = mapped_column(String(32), unique=True)   # PO- 前缀
     supplier_id: Mapped[str] = mapped_column(String(36), default="")
+    supplier_offer_id: Mapped[str] = mapped_column(String(36), default="")
     status: Mapped[str] = mapped_column(String(24), default="draft")
+    supplier_status: Mapped[str] = mapped_column(String(24), default="draft")
     # draft/issued/received/partial/cancelled
     expected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     total_cents: Mapped[int] = mapped_column(Integer, default=0)
     note: Mapped[str] = mapped_column(Text, default="")
+    issued_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                          nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                          nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
