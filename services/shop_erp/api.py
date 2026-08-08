@@ -362,6 +362,39 @@ async def agent_source_import(body: SourceImportIn,
         raise HTTPException(422, str(exc))
 
 
+@router.post("/agent/source-import/queue")
+async def queue_agent_source_import(body: SourceImportIn,
+                                    auth: AuthContext = Depends(_erp_operator),
+                                    db=Depends(get_db)):
+    """异步排队导入；模型执行由 Outbox worker 完成。"""
+    key = body.idempotency_key or (
+        f"queued-source-import:{body.source_channel}:"
+        f"{body.external_product_id}")
+    existing = await db.scalar(select(ErpAgentRun).where(
+        ErpAgentRun.tenant_id == auth.tenant_id,
+        ErpAgentRun.idempotency_key == key))
+    if existing:
+        return {"run_id": existing.id, "status": existing.status}
+    run = ErpAgentRun(
+        tenant_id=auth.tenant_id, agent_type="source_import",
+        status="queued", intent="Import and prepare a supplier product",
+        idempotency_key=key, requested_by=auth.user_id,
+        input_json=body.model_dump(), created_at=_now())
+    db.add(run)
+    await db.flush()
+    await enqueue_event(
+        db, tenant_id=auth.tenant_id,
+        event_type="agent.source_import.requested",
+        idempotency_key=f"agent-source-request:{run.id}",
+        aggregate_type="agent_run", aggregate_id=run.id,
+        payload={"run_id": run.id, **body.model_dump()})
+    record_audit(db, auth, action="agent.source_import.queued",
+                 entity_type="agent_run", entity_id=run.id,
+                 after={"status": run.status})
+    await db.commit()
+    return {"run_id": run.id, "status": run.status}
+
+
 @router.get("/agent/source-adapters")
 async def agent_source_adapters(auth: AuthContext = Depends(get_auth)):
     return {"adapters": list_source_adapters()}

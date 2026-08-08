@@ -95,7 +95,8 @@ def _checks(normalized: dict) -> dict:
             "estimated_margin": round(margin, 4)}
 
 
-async def start_source_import(db, auth, payload: dict) -> dict:
+async def start_source_import(db, auth, payload: dict,
+                              existing_run_id: str = "") -> dict:
     started_clock = time.perf_counter()
     channel = str(payload.get("source_channel") or "unknown").strip().lower()
     external_id = str(payload.get("external_product_id") or "").strip()
@@ -108,16 +109,20 @@ async def start_source_import(db, auth, payload: dict) -> dict:
         ErpAgentRun.tenant_id == auth.tenant_id,
         ErpAgentRun.idempotency_key == idempotency))
     if existing:
-        return {"run_id": existing.id, "status": existing.status,
-                **(existing.output_json or {})}
-
-    run = ErpAgentRun(
-        tenant_id=auth.tenant_id, agent_type="source_import",
-        status="running", intent="Import and prepare a supplier product",
-        idempotency_key=idempotency, requested_by=auth.user_id,
-        input_json=payload, started_at=_now())
-    db.add(run)
-    await db.flush()
+        if existing.status != "queued" or existing.id != existing_run_id:
+            return {"run_id": existing.id, "status": existing.status,
+                    **(existing.output_json or {})}
+        run = existing
+        run.status = "running"
+        run.started_at = _now()
+    else:
+        run = ErpAgentRun(
+            tenant_id=auth.tenant_id, agent_type="source_import",
+            status="running", intent="Import and prepare a supplier product",
+            idempotency_key=idempotency, requested_by=auth.user_id,
+            input_json=payload, started_at=_now())
+        db.add(run)
+        await db.flush()
     try:
         normalized = _normalize(payload, channel)
     except ValueError:

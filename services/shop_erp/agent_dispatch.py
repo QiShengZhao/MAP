@@ -16,6 +16,22 @@ def _now() -> datetime:
 
 async def dispatch_event(db, event) -> str | None:
     """处理可自动观察的事件，返回创建的 Agent Run ID。"""
+    if event.event_type == "agent.source_import.requested":
+        payload = event.payload or {}
+        run_id = str(payload.get("run_id") or "")
+        run = await db.scalar(select(ErpAgentRun).where(
+            ErpAgentRun.tenant_id == event.tenant_id,
+            ErpAgentRun.id == run_id,
+            ErpAgentRun.status == "queued"))
+        if not run:
+            return run_id or None
+        from app.api.deps import AuthContext
+        from services.shop_erp.agent_runtime import start_source_import
+        auth = AuthContext(user_id=run.requested_by,
+                           tenant_id=event.tenant_id, role="system")
+        await start_source_import(db, auth, run.input_json,
+                                  existing_run_id=run.id)
+        return run.id
     if event.event_type == "order.paid":
         payload = event.payload or {}
         order_id = str(payload.get("order_id") or "")

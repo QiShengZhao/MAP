@@ -57,14 +57,14 @@ export function AgentPage() {
     enabled: !!offerId,
   });
   const importProduct = useMutation({
-    mutationFn: () => erpApi(api).agentSourceImport({
+    mutationFn: () => erpApi(api).agentSourceImportQueue({
       ...form,
       price_cents: Number(form.price_cents),
       supplier_cost_cents: Number(form.supplier_cost_cents),
       shipping_cost_cents: Number(form.shipping_cost_cents),
       idempotency_key: `${form.source_channel}:${form.external_product_id}`,
     }),
-    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["erp", "agent-runs"] }); toast.ok(`已生成草稿，等待审批（${r.warnings.length} 个提示）`); },
+    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["erp", "agent-runs"] }); toast.ok(`已进入 Agent 队列（${r.status}）`); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "Agent 导入失败"),
   });
   const approve = useMutation({

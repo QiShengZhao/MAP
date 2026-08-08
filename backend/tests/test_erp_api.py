@@ -412,6 +412,19 @@ async def test_agent_source_import_requires_approval_before_shop_publish(client)
     assert duplicate.json()["run_id"] == data["run_id"]
 
 
+async def test_agent_source_import_can_be_queued_idempotently(client):
+    reg, h = await _register(client, "erp-agent-queue@x.com", "erp-agent-queue")
+    body = {"source_channel": "factory", "external_product_id": "factory-1",
+            "title": "Queued product", "idempotency_key": "factory-1:v1"}
+    first = await client.post("/v1/erp/agent/source-import/queue", headers=h,
+                             json=body)
+    second = await client.post("/v1/erp/agent/source-import/queue", headers=h,
+                              json=body)
+    assert first.status_code == 200 and second.status_code == 200
+    assert first.json()["status"] == "queued"
+    assert first.json()["run_id"] == second.json()["run_id"]
+
+
 async def test_agent_source_refresh_updates_existing_draft(client):
     from app.infra import db as db_mod
     from sqlalchemy import func, select

@@ -66,6 +66,7 @@ export function erpApi(api: ApiClient) {
     saveChannelConnection: (channel: string, body: Record<string, unknown>) => api.put(`/v1/erp/channels/connections/${channel}`, body),
     syncChannel: (channel: string) => api.post(`/v1/erp/channels/connections/${channel}/sync`, {}),
     agentSourceImport: (body: Record<string, unknown>) => api.post<{ run_id: string; status: string; product_id: string; warnings: string[] }>("/v1/erp/agent/source-import", body),
+    agentSourceImportQueue: (body: Record<string, unknown>) => api.post<{ run_id: string; status: string }>("/v1/erp/agent/source-import/queue", body),
     agentSourceAdapters: () => api.get<{ adapters: SourceAdapter[] }>("/v1/erp/agent/source-adapters"),
     agentRuns: (status?: string) => api.get<{ total: number; runs: AgentRun[] }>("/v1/erp/agent/runs", q(status ? { status } : undefined)),
     agentRun: (id: string) => api.get<{ run: AgentRun; actions: AgentAction[]; approvals: AgentApproval[] }>(`/v1/erp/agent/runs/${id}`),
