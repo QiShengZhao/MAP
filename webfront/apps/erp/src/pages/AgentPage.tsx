@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, useAuth } from "@map/shared";
-import { erpApi, type AgentRun } from "../api";
-import { Badge, Card, Field, PageHeader, Table, inputCls, statusTone, useToast } from "../components/ui";
+import { erpApi, type AgentMemory, type AgentRun, type SourceSnapshot, type SupplierOffer } from "../api";
+import { Badge, Card, Field, PageHeader, Table, fmtMoney, inputCls, statusTone, useToast } from "../components/ui";
 
 export function AgentPage() {
   const { api } = useAuth();
@@ -13,6 +13,7 @@ export function AgentPage() {
     source_url: "", title: "", description: "", price_cents: "0",
     supplier_cost_cents: "0", shipping_cost_cents: "0",
   });
+  const [snapshotId, setSnapshotId] = useState<string | null>(null);
   const { data, isLoading } = useQuery({
     queryKey: ["erp", "agent-runs"],
     queryFn: () => erpApi(api).agentRuns(),
@@ -20,6 +21,23 @@ export function AgentPage() {
   const { data: adapterData } = useQuery({
     queryKey: ["erp", "agent-source-adapters"],
     queryFn: () => erpApi(api).agentSourceAdapters(),
+  });
+  const { data: offers } = useQuery({
+    queryKey: ["erp", "agent-offers"],
+    queryFn: () => erpApi(api).sourceOffers(),
+  });
+  const { data: snapshots } = useQuery({
+    queryKey: ["erp", "agent-snapshots"],
+    queryFn: () => erpApi(api).sourceSnapshots(),
+  });
+  const { data: memories } = useQuery({
+    queryKey: ["erp", "agent-memories"],
+    queryFn: () => erpApi(api).agentMemories(),
+  });
+  const { data: diff } = useQuery({
+    queryKey: ["erp", "agent-snapshot-diff", snapshotId],
+    queryFn: () => erpApi(api).sourceSnapshotDiff(snapshotId!),
+    enabled: !!snapshotId,
   });
   const importProduct = useMutation({
     mutationFn: () => erpApi(api).agentSourceImport({
@@ -71,6 +89,52 @@ export function AgentPage() {
           loading={isLoading}
           empty="暂无 Agent 执行记录"
         />
+      </Card>
+      <Card title="供应商报价比较" desc="按落地成本、交期和质量查看 Agent 使用的供应源">
+        <Table<SupplierOffer>
+          rowKey={(o) => o.id}
+          cols={[
+            { key: "source", label: "来源", render: (o) => <Badge tone="neutral">{o.source_channel}</Badge> },
+            { key: "seller", label: "卖家", render: (o) => o.seller_id || "—" },
+            { key: "cost", label: "落地成本", render: (o) => `${fmtMoney(o.landed_cost_cents)} ${o.currency}` },
+            { key: "moq", label: "MOQ", render: (o) => o.moq },
+            { key: "lead", label: "交期", render: (o) => `${o.lead_time_days} 天` },
+            { key: "quality", label: "质量", render: (o) => o.quality_score ? `${o.quality_score}/5` : "未评分" },
+            { key: "qty", label: "供应量", render: (o) => o.available_qty },
+          ]}
+          rows={(offers?.offers ?? []).slice(0, 50)}
+          empty="暂无供应商报价"
+        />
+      </Card>
+      <Card title="供应源快照" desc="查看同一外部商品的价格、库存和内容变化">
+        <Table<SourceSnapshot>
+          rowKey={(s) => s.id}
+          cols={[
+            { key: "source", label: "来源", render: (s) => s.source_channel },
+            { key: "external", label: "外部商品", render: (s) => <span className="font-medium">{s.external_product_id}</span> },
+            { key: "seller", label: "卖家", render: (s) => s.seller_id || "—" },
+            { key: "status", label: "状态", render: (s) => <Badge tone={statusTone(s.status)}>{s.status}</Badge> },
+            { key: "time", label: "采集时间", render: (s) => s.captured_at },
+            { key: "diff", label: "变化", render: (s) => <Button variant="ghost" onClick={() => setSnapshotId(s.id)}>查看差异</Button> },
+          ]}
+          rows={(snapshots?.snapshots ?? []).slice(0, 30)}
+          empty="暂无供应源快照"
+        />
+        {snapshotId && <div className="mt-3 rounded-lg bg-surface p-3 text-xs">
+          <div className="mb-2 flex items-center justify-between"><b>快照差异</b><Button variant="ghost" onClick={() => setSnapshotId(null)}>关闭</Button></div>
+          {diff?.previous_id ? <pre className="max-h-48 overflow-auto whitespace-pre-wrap text-dim">{JSON.stringify(diff.changes, null, 2)}</pre> : <span className="text-dim">没有更早快照</span>}
+        </div>}
+      </Card>
+      <Card title="Agent 记忆" desc="按供应源沉淀的历史成本、交期和风险观察">
+        <div className="grid gap-2 md:grid-cols-2">
+          {(memories?.memories ?? []).slice(0, 10).map((m: AgentMemory) => (
+            <div key={m.id} className="rounded-lg bg-surface p-3 text-xs">
+              <div className="mb-1 flex items-center justify-between"><b>{m.scope_key}</b><span className="text-dim">{m.created_at}</span></div>
+              <p className="text-dim">{String(m.content.supplier_cost_cents ?? "成本未知")} 分 · MOQ {String(m.content.moq ?? "—")} · 交期 {String(m.content.lead_time_days ?? "—")} 天</p>
+            </div>
+          ))}
+          {(memories?.memories ?? []).length === 0 && <span className="text-sm text-dim">暂无 Agent 记忆</span>}
+        </div>
       </Card>
     </div>
   );

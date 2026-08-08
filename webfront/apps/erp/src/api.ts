@@ -41,6 +41,9 @@ export interface ChannelConnection { channel: string; provider: string; display_
 export interface ReplenishmentPlan { id: string; product_id: string; product_name: string; variant_id: string; status: string; recommended_qty: number; available_stock: number; reserved_stock: number; on_order: number; forecast_daily: number; reorder_point: number; confidence: number; reason: string; purchase_order_id: string; created_at: string }
 export interface AgentRun { id: string; agent_type: string; status: string; intent: string; plan: Record<string, unknown>; output: Record<string, unknown>; error: string; created_at: string; completed_at: string | null }
 export interface SourceAdapter { channel: string; label: string; kind: string; capabilities: string[] }
+export interface SupplierOffer { id: string; source_channel: string; seller_id: string; external_product_id: string; offer_id: string; external_sku: string; product_id: string; variant_id: string; title: string; unit_cost_cents: number; shipping_cost_cents: number; tax_cost_cents: number; landed_cost_cents: number; fx_rate_to_usd: number; currency: string; moq: number; lead_time_days: number; available_qty: number; quality_score: number; source_url: string; last_seen_at: string }
+export interface SourceSnapshot { id: string; source_channel: string; external_product_id: string; offer_id: string; seller_id: string; source_url: string; status: string; product_id: string; snapshot_hash: string; captured_at: string }
+export interface AgentMemory { id: string; agent_type: string; scope_key: string; memory_type: string; importance: number; content: Record<string, unknown>; created_at: string }
 export interface CommerceOverview {
   channel: "own_store"; channel_state: string;
   products: { active: number };
@@ -61,6 +64,10 @@ export function erpApi(api: ApiClient) {
     agentSourceImport: (body: Record<string, unknown>) => api.post<{ run_id: string; status: string; product_id: string; warnings: string[] }>("/v1/erp/agent/source-import", body),
     agentSourceAdapters: () => api.get<{ adapters: SourceAdapter[] }>("/v1/erp/agent/source-adapters"),
     agentRuns: (status?: string) => api.get<{ total: number; runs: AgentRun[] }>("/v1/erp/agent/runs", q(status ? { status } : undefined)),
+    agentMemories: (scope?: string) => api.get<{ memories: AgentMemory[] }>("/v1/erp/agent/memories", q(scope ? { scope_key: scope } : undefined)),
+    sourceOffers: (p?: { product_id?: string; source_channel?: string }) => api.get<{ offers: SupplierOffer[] }>("/v1/erp/agent/source-offers", q(p)),
+    sourceSnapshots: (source_channel?: string) => api.get<{ snapshots: SourceSnapshot[] }>("/v1/erp/agent/source-snapshots", q(source_channel ? { source_channel } : undefined)),
+    sourceSnapshotDiff: (id: string) => api.get<{ snapshot_id: string; previous_id: string | null; changes: Record<string, { before: unknown; after: unknown }> }>(`/v1/erp/agent/source-snapshots/${id}/diff`),
     approveAgentRun: (id: string) => api.post<AgentRun>(`/v1/erp/agent/runs/${id}/approve`, {}),
     rejectAgentRun: (id: string, reason: string) => api.post<AgentRun>(`/v1/erp/agent/runs/${id}/reject`, {}, q({ reason })),
     products: (p: { keyword?: string; category_id?: string; supplier_id?: string; active?: boolean; low_stock_only?: boolean; page?: number; page_size?: number }) =>
@@ -126,7 +133,7 @@ export function erpApi(api: ApiClient) {
       api.post<{ ok: boolean; id: string; code: string }>("/v1/erp/carriers", body),
     updateCarrier: (id: string, body: Partial<CarrierRow>) =>
       api.patch<{ ok: boolean }>(`/v1/erp/carriers/${id}`, body),
-    deleteCarrier: (id: string) => api.delete<{ ok: boolean }>(`/v1/erp/carriers/${id}`),
+    deleteCarrier: (id: string) => api.del<{ ok: boolean }>(`/v1/erp/carriers/${id}`),
     // 打单发货
     fulfillmentOrders: () => api.get<{ orders: FOrder[] }>("/v1/erp/fulfillment/orders"),
     batches: () => api.get<{ batches: BatchRow[] }>("/v1/erp/fulfillment/batches"),
