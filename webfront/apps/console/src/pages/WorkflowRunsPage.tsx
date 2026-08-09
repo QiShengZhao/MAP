@@ -210,6 +210,15 @@ function NodeBadge({ node }: { node: WorkflowNodeRun }) {
   );
 }
 
+function durText(a?: string, b?: string) {
+  if (!a || !b) return "";
+  const s = Math.max(
+    0,
+    Math.round((new Date(b).getTime() - new Date(a).getTime()) / 1000),
+  );
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${s % 60}s`;
+}
+
 function RunDetail({
   run,
   onClose,
@@ -219,7 +228,10 @@ function RunDetail({
 }) {
   const { admin } = useAuth();
   const [err, setErr] = useState("");
-  const [expanded, setExpanded] = useState<string | null>(null);
+  // 打开详情时自动展开第一个失败节点，便于快速定位根因
+  const [expanded, setExpanded] = useState<string | null>(
+    () => run.nodes?.find((n) => n.status === "failed")?.node_id ?? null,
+  );
 
   const cancel = useMutation({
     mutationFn: (runId: string) => admin.cancelWorkflowRun(runId),
@@ -303,6 +315,12 @@ function RunDetail({
                   </span>
                 )}
                 <span className="flex-1" />
+                {(n.status === "completed" || n.status === "failed") &&
+                  durText(n.started_at, n.finished_at) && (
+                    <span className="text-xs text-dim">
+                      耗时 {durText(n.started_at, n.finished_at)}
+                    </span>
+                  )}
                 <span className="text-xs text-dim">▾</span>
               </button>
               {expanded === n.node_id && (
