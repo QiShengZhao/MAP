@@ -45,6 +45,34 @@ log = logging.getLogger("workflow")
 
 VAR_RE = re.compile(r"\{\{\s*([\w.\-]+)\s*\}\}")
 
+
+def _extract_json_object(text: str):
+    """把 LLM 文本解析为 JSON 对象：整体解析 → ```json 代码块 →
+    首尾花括号子串。真实 LLM 常包裹 markdown，需逐级提取。"""
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+    m = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text)
+    if m:
+        try:
+            parsed = json.loads(m.group(1))
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+    s, e = text.find("{"), text.rfind("}")
+    if s != -1 and e > s:
+        try:
+            parsed = json.loads(text[s:e + 1])
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+    return None
+
 _ARITH_OPS = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
               ast.Mult: lambda a, b: a * b, ast.Div: lambda a, b: a / b}
 _COMPARE_OPS = {ast.Eq: lambda a, b: a == b, ast.NotEq: lambda a, b: a != b,
@@ -1211,13 +1239,11 @@ class WorkflowEngine:
                              cost_usd=result.cost_usd)
             if not result.tool_calls:
                 # agent 输出若为 JSON 对象则解析为 dict，供下游
-                # {{node.output.field}} 与条件表达式直接取值
-                try:
-                    parsed = json.loads(result.content)
-                    if isinstance(parsed, dict):
-                        return parsed
-                except json.JSONDecodeError:
-                    pass
+                # {{node.output.field}} 与条件表达式直接取值；
+                # 真实 LLM 常包裹 markdown ```json 代码块，需提取后解析
+                parsed = _extract_json_object(result.content)
+                if parsed is not None:
+                    return parsed
                 return {"text": result.content}
             history.append(result.as_message())
             for call in result.tool_calls:

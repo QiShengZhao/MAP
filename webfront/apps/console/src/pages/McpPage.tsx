@@ -189,41 +189,44 @@ export function McpPage() {
       )}
 
       {testing && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4">
-          <Card className="max-h-[80vh] w-full max-w-lg overflow-y-auto">
-            <h3 className="mb-1 text-sm font-semibold">
-              测试：{testing.name}
-            </h3>
-            <p className="mb-3 truncate text-xs text-dim">{testing.url}</p>
-            {test.isPending ? (
-              <Spinner />
-            ) : testResult ? (
-              testResult.ok ? (
-                <div>
-                  <p className="mb-2 text-sm text-ok">连接成功，工具列表：</p>
-                  <ul className="space-y-1 text-xs">
-                    {testResult.tools.map((t) => (
-                      <li key={t.name} className="rounded border border-border p-2">
-                        <code className="text-accent">{t.name}</code>
-                        {t.description && (
-                          <p className="mt-0.5 text-dim">{t.description}</p>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : (
-                <p className="text-sm text-err">
-                  连接失败：{testResult.message ?? "未知错误"}
-                </p>
-              )
-            ) : null}
-            <div className="mt-3 flex justify-end">
-              <Button variant="ghost" onClick={() => setTesting(null)}>
-                关闭
-              </Button>
+        <div className="fixed inset-0 z-40 animate-fade-in bg-black/40" onClick={() => setTesting(null)}>
+          <div className="absolute inset-y-0 right-0 flex max-h-full w-full animate-slide-in-right flex-col rounded-l-[20px] border border-border/60 bg-white/85 shadow-2xl backdrop-blur-2xl max-w-lg" onClick={(e) => e.stopPropagation()}>
+            <header className="flex shrink-0 items-center justify-between px-6 py-4">
+              <h3 className="text-sm font-semibold">测试：{testing.name}</h3>
+              <button onClick={() => setTesting(null)} className="flex h-7 w-7 items-center justify-center rounded-full text-dim transition-colors hover:bg-surface hover:text-text" title="关闭">✕</button>
+            </header>
+            <div className="flex-1 overflow-y-auto px-6 pb-6">
+              <p className="mb-3 truncate text-xs text-dim">{testing.url}</p>
+              {test.isPending ? (
+                <Spinner />
+              ) : testResult ? (
+                testResult.ok ? (
+                  <div>
+                    <p className="mb-2 text-sm text-ok">连接成功，工具列表：</p>
+                    <ul className="space-y-1 text-xs">
+                      {testResult.tools.map((t) => (
+                        <li key={t.name} className="rounded border border-border p-2">
+                          <code className="text-accent">{t.name}</code>
+                          {t.description && (
+                            <p className="mt-0.5 text-dim">{t.description}</p>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <p className="text-sm text-err">
+                    连接失败：{testResult.message ?? "未知错误"}
+                  </p>
+                )
+              ) : null}
+              <div className="mt-3 flex justify-end">
+                <Button variant="ghost" onClick={() => setTesting(null)}>
+                  关闭
+                </Button>
+              </div>
             </div>
-          </Card>
+          </div>
         </div>
       )}
 

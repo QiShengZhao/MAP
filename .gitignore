@@ -40,6 +40,8 @@ workbuddy/__pycache__/
 
 # WorkBuddy 批量上货 / 抓取运行时产物（非源码，不入库）
 workbuddy/bulk_list_run_*.json
+workbuddy/_fill_images_log.json
+workbuddy/backup_image_urls_*.json
 workbuddy/products_backup_*.json
 workbuddy/image_manifest.json
 workbuddy/map_catalog_v1.json

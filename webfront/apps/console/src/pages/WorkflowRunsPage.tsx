@@ -4,7 +4,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ApiClientError,
   Button,
-  Card,
   EmptyState,
   Spinner,
   useAuth,
@@ -105,18 +104,18 @@ export function WorkflowRunsPage() {
           <table className="w-full text-sm">
             <thead className="bg-panel text-dim">
               <tr>
-                <th className="px-3 py-2 text-left font-normal">编排</th>
-                <th className="px-3 py-2 text-left font-normal">状态</th>
-                <th className="px-3 py-2 text-left font-normal">触发</th>
-                <th className="px-3 py-2 text-left font-normal">开始时间</th>
-                <th className="px-3 py-2 text-left font-normal">错误</th>
-                <th className="px-3 py-2 text-right font-normal">操作</th>
+                <th className="px-4 py-3 text-left">编排</th>
+                <th className="px-4 py-3 text-left">状态</th>
+                <th className="px-4 py-3 text-left">触发</th>
+                <th className="px-4 py-3 text-left">开始时间</th>
+                <th className="px-4 py-3 text-left">错误</th>
+                <th className="px-4 py-3 text-right">操作</th>
               </tr>
             </thead>
             <tbody>
               {data.map((r) => (
                 <tr key={r.id} className="border-t border-border">
-                  <td className="px-3 py-2">
+                  <td className="px-4 py-3">
                     <button
                       className="font-medium text-accent hover:underline"
                       onClick={() => openDetail.mutate(r.id)}
@@ -124,7 +123,7 @@ export function WorkflowRunsPage() {
                       {r.workflow_name || r.workflow_id}
                     </button>
                   </td>
-                  <td className="px-3 py-2">
+                  <td className="px-4 py-3">
                     <span
                       className={`rounded-full px-2 py-0.5 text-[11px] ${
                         STATUS_STYLE[r.status] ?? "border border-border text-dim"
@@ -133,16 +132,17 @@ export function WorkflowRunsPage() {
                       {statusText(r.status)}
                     </span>
                   </td>
-                  <td className="px-3 py-2 text-dim">{r.trigger}</td>
-                  <td className="px-3 py-2 text-dim">
+                  <td className="px-4 py-3 text-dim">{r.trigger}</td>
+                  <td className="px-4 py-3 text-dim">
                     {r.started_at
                       ? new Date(r.started_at).toLocaleString()
                       : "—"}
                   </td>
-                  <td className="max-w-[240px] truncate px-3 py-2 text-dim">
+                  <td className="max-w-[240px] truncate px-4 py-3 text-dim">
                     {r.error ?? "—"}
                   </td>
-                  <td className="px-3 py-2 text-right">
+                  <td className="px-4 py-3 text-right">
+                    <span className="row-actions">
                     {(r.status === "queued" ||
                       r.status === "running" ||
                       r.status === "awaiting_approval") && (
@@ -165,6 +165,7 @@ export function WorkflowRunsPage() {
                         恢复
                       </Button>
                     )}
+                    </span>
                   </td>
                 </tr>
               ))}
@@ -245,14 +246,14 @@ function RunDetail({
   });
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4">
-      <Card className="max-h-[85vh] w-full max-w-2xl overflow-y-auto">
-        <div className="mb-3 flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-semibold">
+    <div className="fixed inset-0 z-40 animate-fade-in bg-black/40" onClick={onClose}>
+      <div className="absolute inset-y-0 right-0 flex max-h-full w-full animate-slide-in-right flex-col rounded-l-[20px] border border-border/60 bg-white/85 shadow-2xl backdrop-blur-2xl max-w-2xl" onClick={(e) => e.stopPropagation()}>
+        <header className="flex shrink-0 items-center justify-between gap-3 px-6 py-4">
+          <div className="min-w-0">
+            <h3 className="truncate text-sm font-semibold">
               {run.workflow_name || "运行详情"}
             </h3>
-            <p className="mt-0.5 text-xs text-dim">
+            <p className="mt-0.5 truncate text-xs text-dim">
               {run.id} · {statusText(run.status)}
               {run.error && <span className="ml-2 text-err">{run.error}</span>}
             </p>
@@ -263,7 +264,7 @@ function RunDetail({
               </p>
             )}
           </div>
-          <div className="flex gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             {(run.status === "queued" ||
               run.status === "running" ||
               run.status === "awaiting_approval") && (
@@ -276,11 +277,10 @@ function RunDetail({
                 取消运行
               </Button>
             )}
-            <Button variant="ghost" className="px-2 py-1 text-xs" onClick={onClose}>
-              关闭
-            </Button>
+            <button onClick={onClose} className="flex h-7 w-7 items-center justify-center rounded-full text-dim transition-colors hover:bg-surface hover:text-text" title="关闭">✕</button>
           </div>
-        </div>
+        </header>
+        <div className="flex-1 overflow-y-auto px-6 pb-6">
         {err && <p className="mb-2 text-sm text-err">{err}</p>}
 
         {run.trigger_payload && Object.keys(run.trigger_payload).length > 0 && (
@@ -349,7 +349,8 @@ function RunDetail({
             </div>
           ))}
         </div>
-      </Card>
+        </div>
+      </div>
     </div>
   );
 }

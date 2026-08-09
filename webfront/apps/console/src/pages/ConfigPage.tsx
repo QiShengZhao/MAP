@@ -281,17 +281,18 @@ function SkillsSection() {
             <table className="w-full text-sm">
               <thead className="bg-panel text-dim">
                 <tr>
-                  <th className="px-3 py-2 text-left font-normal">名称</th>
-                  <th className="px-3 py-2 text-left font-normal">描述</th>
-                  <th className="px-3 py-2 text-right font-normal">操作</th>
+                  <th className="px-4 py-3 text-left">名称</th>
+                  <th className="px-4 py-3 text-left">描述</th>
+                  <th className="px-4 py-3 text-right">操作</th>
                 </tr>
               </thead>
               <tbody>
                 {installed.data.map((s) => (
                   <tr key={s.id} className="border-t border-border">
-                    <td className="px-3 py-2">{s.name}</td>
-                    <td className="px-3 py-2 text-dim">{s.description ?? "—"}</td>
-                    <td className="px-3 py-2 text-right">
+                    <td className="px-4 py-3">{s.name}</td>
+                    <td className="px-4 py-3 text-dim">{s.description ?? "—"}</td>
+                    <td className="px-4 py-3 text-right">
+                      <span className="row-actions">
                       <Button
                         variant="danger"
                         className="px-2 py-1 text-xs"
@@ -300,6 +301,7 @@ function SkillsSection() {
                       >
                         删除
                       </Button>
+                      </span>
                     </td>
                   </tr>
                 ))}
@@ -354,17 +356,18 @@ function SkillsSection() {
             <table className="w-full text-sm">
               <thead className="bg-panel text-dim">
                 <tr>
-                  <th className="px-3 py-2 text-left font-normal">名称</th>
-                  <th className="px-3 py-2 text-left font-normal">描述</th>
-                  <th className="px-3 py-2 text-right font-normal">操作</th>
+                  <th className="px-4 py-3 text-left">名称</th>
+                  <th className="px-4 py-3 text-left">描述</th>
+                  <th className="px-4 py-3 text-right">操作</th>
                 </tr>
               </thead>
               <tbody>
                 {catalog.data.map((s) => (
                   <tr key={s.id} className="border-t border-border">
-                    <td className="px-3 py-2">{s.name}</td>
-                    <td className="px-3 py-2 text-dim">{s.description ?? "—"}</td>
-                    <td className="px-3 py-2 text-right">
+                    <td className="px-4 py-3">{s.name}</td>
+                    <td className="px-4 py-3 text-dim">{s.description ?? "—"}</td>
+                    <td className="px-4 py-3 text-right">
+                      <span className="row-actions">
                       <Button
                         variant="ghost"
                         className="px-2 py-1 text-xs"
@@ -373,6 +376,7 @@ function SkillsSection() {
                       >
                         导入
                       </Button>
+                      </span>
                     </td>
                   </tr>
                 ))}

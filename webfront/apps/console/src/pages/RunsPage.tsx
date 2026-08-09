@@ -136,12 +136,12 @@ export function RunsPage() {
           <table className="w-full text-sm">
             <thead className="bg-panel text-dim">
               <tr>
-                <th className="px-3 py-2 text-left font-normal">运行 ID</th>
-                <th className="px-3 py-2 text-left font-normal">状态</th>
-                <th className="px-3 py-2 text-left font-normal">会话</th>
-                <th className="px-3 py-2 text-right font-normal">成本</th>
-                <th className="px-3 py-2 text-left font-normal">创建时间</th>
-                <th className="px-3 py-2 text-right font-normal">操作</th>
+                <th className="px-4 py-3 text-left">运行 ID</th>
+                <th className="px-4 py-3 text-left">状态</th>
+                <th className="px-4 py-3 text-left">会话</th>
+                <th className="px-4 py-3 text-right">成本</th>
+                <th className="px-4 py-3 text-left">创建时间</th>
+                <th className="px-4 py-3 text-right">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -149,19 +149,17 @@ export function RunsPage() {
                 <tr
                   key={r.id}
                   onClick={() => setSelected(r.id)}
-                  className={`cursor-pointer border-t border-border hover:bg-surface ${
-                    selected === r.id ? "bg-surface" : ""
-                  }`}
+                  className={`cursor-pointer border-t border-border/60 ${selected === r.id ? "bg-surface" : ""}`}
                 >
-                  <td className="px-3 py-2 font-mono text-xs">{r.id.slice(0, 8)}</td>
-                  <td className="px-3 py-2">
+                  <td className="px-4 py-3 font-mono text-xs">{r.id.slice(0, 8)}</td>
+                  <td className="px-4 py-3">
                     <StatusBadge status={r.status} />
                   </td>
-                  <td className="px-3 py-2 font-mono text-xs text-dim">{r.session_id?.slice(0, 8) ?? "—"}</td>
-                  <td className="px-3 py-2 text-right">${(r.usage?.cost_usd ?? 0).toFixed(4)}</td>
-                  <td className="px-3 py-2 text-dim">{r.created_at ?? "—"}</td>
-                  <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
-                    <div className="flex justify-end gap-1">
+                  <td className="px-4 py-3 font-mono text-xs text-dim">{r.session_id?.slice(0, 8) ?? "—"}</td>
+                  <td className="tnum px-4 py-3 text-right">${(r.usage?.cost_usd ?? 0).toFixed(4)}</td>
+                  <td className="px-4 py-3 text-dim">{r.created_at ?? "—"}</td>
+                  <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+                    <div className="row-actions flex justify-end gap-1">
                       {canPause(r.status) && (
                         <Button
                           variant="ghost"

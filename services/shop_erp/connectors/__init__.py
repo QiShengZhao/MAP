@@ -307,27 +307,43 @@ class Ali1688SupplyConnector(ChannelConnector):
                 log.warning("%s real fetch failed, falling back to stub: %s",
                             self.channel, ex)
         offers: list[dict] = []
-        for i in range(1, min(limit, 6) + 1):
+        # 确定性 mock 目录：12 个差异化品类，供 AI 选品 / 铺货演示
+        catalog = [
+            ("便携蓝牙音箱", 2990, 1290, 4.8),
+            ("无线充电器 15W", 1990, 790, 4.6),
+            ("智能手环 运动版", 3990, 1890, 4.7),
+            ("迷你便携投影仪", 12990, 6990, 4.5),
+            ("声波电动牙刷", 2590, 1090, 4.6),
+            ("车载手机支架", 1590, 590, 4.4),
+            ("真无线蓝牙耳机", 4590, 2190, 4.7),
+            ("桌面收纳整理盒", 1290, 390, 4.3),
+            ("宠物自动喂食器", 8990, 4590, 4.5),
+            ("便携榨汁杯 USB", 3490, 1590, 4.4),
+            ("智能体脂秤", 2490, 990, 4.6),
+            ("折叠旅行双肩包", 5990, 2990, 4.7),
+        ]
+        for i, (title, price, cost, qs) in enumerate(
+                catalog[:min(limit, 12)], start=1):
             offers.append({
                 "source_channel": self.channel,
                 "external_product_id": f"{self.channel}-SKU-{i:04d}",
                 "seller_id": f"seller-{i:03d}",
-                "title": f"跨境热销商品 {i}（{self.channel} 供货）",
+                "title": f"{title}（{self.channel} 供货）",
                 "description": "由供货源同步的示例商品，用于 AI 选品入库演示。",
                 "currency": "USD",
-                "price_cents": 1990 + i * 100,
-                "supplier_cost_cents": 890 + i * 50,
+                "price_cents": price,
+                "supplier_cost_cents": cost,
                 "shipping_cost_cents": 200,
                 "tax_cost_cents": 0,
                 "moq": 5,
                 "lead_time_days": 7,
                 "available_qty": 500,
-                "quality_score": 4.0,
+                "quality_score": qs,
                 "category_id": "",
                 "images": [],
                 "variants": [{
                     "sku": f"{self.channel}-SKU-{i:04d}-A",
-                    "price_cents": 1990 + i * 100, "stock": 0,
+                    "price_cents": price, "stock": 0,
                 }],
             })
         return ConnectorResult(

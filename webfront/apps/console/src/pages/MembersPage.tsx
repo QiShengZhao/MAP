@@ -45,15 +45,15 @@ export function MembersPage() {
           <table className="w-full text-sm">
             <thead className="bg-panel text-dim">
               <tr>
-                <th className="px-3 py-2 text-left font-normal">邮箱</th>
-                <th className="px-3 py-2 text-left font-normal">角色</th>
+                <th className="px-4 py-3 text-left">邮箱</th>
+                <th className="px-4 py-3 text-left">角色</th>
               </tr>
             </thead>
             <tbody>
               {data.map((m) => (
                 <tr key={m.user_id} className="border-t border-border">
-                  <td className="px-3 py-2">{m.email}</td>
-                  <td className="px-3 py-2">
+                  <td className="px-4 py-3">{m.email}</td>
+                  <td className="px-4 py-3">
                     {m.role === "owner" ? (
                       <span className="text-dim">所有者（owner）</span>
                     ) : (

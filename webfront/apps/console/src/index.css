@@ -8,17 +8,81 @@ body,
   height: 100%;
 }
 
-/* 细滚动条，贴合暗色面板 */
+body {
+  background: #f5f5f7;
+  color: #1d1d1f;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 数字等宽对齐（KPI 卡片 / 表格数值列） */
+.tnum {
+  font-feature-settings: "tnum" 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 浅色细滚动条，贴合 Apple 面板；横向滚动条整体隐藏（自适应布局） */
 ::-webkit-scrollbar {
   width: 8px;
-  height: 8px;
+  height: 0;
 }
 ::-webkit-scrollbar-thumb {
-  background: #2a3142;
+  background: #d2d2d7;
   border-radius: 8px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #aeaeb2;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #d2d2d7 transparent;
+}
+
+/* ---------------- 表格（表头 / 悬停 / 行内操作） ----------------
+   供各页面内联 <table> 共用，保证视觉一致：
+   - 表头 #f5f5f7 底 + 极细字重 + #6e6e73 次级灰
+   - 行悬停仅变极淡蓝 #f0f5ff，不做放大
+   - .row-actions 内的操作按钮默认隐藏，悬停该行时淡出 */
+table {
+  border-collapse: collapse;
+}
+table thead tr {
+  background: #f5f5f7;
+}
+table thead th {
+  font-weight: 500;
+  color: #6e6e73;
+  font-size: 12px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+tbody tr {
+  transition: background-color 0.15s ease;
+}
+tbody tr:hover {
+  background: #f0f5ff;
+}
+.row-actions {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+tbody tr:hover .row-actions,
+.row-actions:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 输入框聚焦外发光（iOS 风格），与边框变蓝配合 */
+input:focus,
+select:focus,
+textarea:focus {
+  box-shadow: 0 0 0 4px rgba(0, 125, 250, 0.15);
 }
 
 @layer utilities {

@@ -82,21 +82,21 @@ export function BillingPage() {
           <div className="grid gap-4 sm:grid-cols-4">
             <Card>
               <p className="text-xs text-dim">套餐</p>
-              <p className="mt-1 text-lg font-semibold">{data?.plan ?? "—"}</p>
+              <p className="tnum mt-1 text-lg font-semibold">{data?.plan ?? "—"}</p>
             </Card>
             <Card>
               <p className="text-xs text-dim">状态</p>
-              <p className="mt-1 text-lg font-semibold">{data?.status ?? "—"}</p>
+              <p className="tnum mt-1 text-lg font-semibold">{data?.status ?? "—"}</p>
             </Card>
             <Card>
               <p className="text-xs text-dim">席位</p>
-              <p className="mt-1 text-lg font-semibold">
+              <p className="tnum mt-1 text-lg font-semibold">
                 {data?.seats_used ?? 0} / {data?.seats_purchased ?? 0}
               </p>
             </Card>
             <Card>
               <p className="text-xs text-dim">计费周期</p>
-              <p className="mt-1 text-lg font-semibold">{data?.interval ?? "—"}</p>
+              <p className="tnum mt-1 text-lg font-semibold">{data?.interval ?? "—"}</p>
             </Card>
           </div>
 

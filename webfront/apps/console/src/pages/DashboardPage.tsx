@@ -26,7 +26,7 @@ export function DashboardPage() {
       <div className="grid gap-4 sm:grid-cols-3">
         <Card>
           <p className="text-xs text-dim">熔断状态</p>
-          <p className="mt-1 text-2xl font-semibold">
+          <p className="tnum mt-1 text-2xl font-semibold">
             {pause.isLoading ? "…" : pause.data?.tenant_paused ? "已暂停" : "正常"}
           </p>
           {pause.data?.tenant_paused && (
@@ -50,13 +50,13 @@ export function DashboardPage() {
         </Card>
         <Card>
           <p className="text-xs text-dim">成员数</p>
-          <p className="mt-1 text-2xl font-semibold">
+          <p className="tnum mt-1 text-2xl font-semibold">
             {members.isLoading ? "…" : (members.data?.length ?? 0)}
           </p>
         </Card>
         <Card>
           <p className="text-xs text-dim">近期运行（最多100）</p>
-          <p className="mt-1 text-2xl font-semibold">
+          <p className="tnum mt-1 text-2xl font-semibold">
             {runs.isLoading ? "…" : (runs.data?.length ?? 0)}
           </p>
         </Card>
@@ -72,19 +72,19 @@ export function DashboardPage() {
           <table className="w-full text-sm">
             <thead className="bg-panel text-dim">
               <tr>
-                <th className="px-3 py-2 text-left font-normal">运行 ID</th>
-                <th className="px-3 py-2 text-left font-normal">状态</th>
-                <th className="px-3 py-2 text-right font-normal">成本</th>
+                <th className="px-4 py-3 text-left">运行 ID</th>
+                <th className="px-4 py-3 text-left">状态</th>
+                <th className="px-4 py-3 text-right">成本</th>
               </tr>
             </thead>
             <tbody>
               {recent.map((r) => (
                 <tr key={r.id} className="border-t border-border">
-                  <td className="px-3 py-2 font-mono text-xs">{r.id.slice(0, 8)}</td>
-                  <td className="px-3 py-2">
+                  <td className="px-4 py-3 font-mono text-xs">{r.id.slice(0, 8)}</td>
+                  <td className="px-4 py-3">
                     <StatusBadge status={r.status} />
                   </td>
-                  <td className="px-3 py-2 text-right">${(r.usage?.cost_usd ?? 0).toFixed(4)}</td>
+                  <td className="tnum px-4 py-3 text-right">${(r.usage?.cost_usd ?? 0).toFixed(4)}</td>
                 </tr>
               ))}
             </tbody>

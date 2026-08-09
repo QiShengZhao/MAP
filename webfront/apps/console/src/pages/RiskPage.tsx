@@ -89,21 +89,21 @@ function RulesSection() {
           <table className="w-full text-sm">
             <thead className="bg-panel text-dim">
               <tr>
-                <th className="px-3 py-2 text-left font-normal">名称</th>
-                <th className="px-3 py-2 text-left font-normal">表达式</th>
-                <th className="px-3 py-2 text-left font-normal">动作</th>
-                <th className="px-3 py-2 text-left font-normal">启用</th>
-                <th className="px-3 py-2 text-left font-normal">平台级</th>
-                <th className="px-3 py-2 text-right font-normal">操作</th>
+                <th className="px-4 py-3 text-left">名称</th>
+                <th className="px-4 py-3 text-left">表达式</th>
+                <th className="px-4 py-3 text-left">动作</th>
+                <th className="px-4 py-3 text-left">启用</th>
+                <th className="px-4 py-3 text-left">平台级</th>
+                <th className="px-4 py-3 text-right">操作</th>
               </tr>
             </thead>
             <tbody>
               {data.map((r) => (
                 <tr key={r.id} className="border-t border-border">
-                  <td className="px-3 py-2">{r.name}</td>
-                  <td className="px-3 py-2 font-mono text-xs text-dim">{r.expression}</td>
-                  <td className="px-3 py-2">{r.action}</td>
-                  <td className="px-3 py-2">
+                  <td className="px-4 py-3">{r.name}</td>
+                  <td className="px-4 py-3 font-mono text-xs text-dim">{r.expression}</td>
+                  <td className="px-4 py-3">{r.action}</td>
+                  <td className="px-4 py-3">
                     <label className="inline-flex items-center gap-1">
                       <input
                         type="checkbox"
@@ -113,16 +113,18 @@ function RulesSection() {
                       />
                     </label>
                   </td>
-                  <td className="px-3 py-2 text-dim">{r.platform_scope ? "是" : "否"}</td>
-                  <td className="px-3 py-2 text-right">
-                    <Button
-                      variant="danger"
-                      className="px-2 py-1 text-xs"
-                      onClick={() => remove.mutate(r.id)}
-                      disabled={remove.isPending || r.platform_scope}
-                    >
-                      删除
-                    </Button>
+                  <td className="px-4 py-3 text-dim">{r.platform_scope ? "是" : "否"}</td>
+                  <td className="px-4 py-3 text-right">
+                    <span className="row-actions">
+                      <Button
+                        variant="danger"
+                        className="px-2 py-1 text-xs"
+                        onClick={() => remove.mutate(r.id)}
+                        disabled={remove.isPending || r.platform_scope}
+                      >
+                        删除
+                      </Button>
+                    </span>
                   </td>
                 </tr>
               ))}
@@ -278,7 +280,7 @@ function BreakerSection() {
   return (
     <Card>
       <p className="text-xs text-dim">熔断状态</p>
-      <p className="mt-1 text-2xl font-semibold">{data?.tenant_paused ? "已暂停" : "正常"}</p>
+      <p className="tnum mt-1 text-2xl font-semibold">{data?.tenant_paused ? "已暂停" : "正常"}</p>
       {data?.pause_info != null && (
         <p className="mt-1 break-words text-sm text-dim">
           原因：{typeof data.pause_info === "string" ? data.pause_info : JSON.stringify(data.pause_info)}

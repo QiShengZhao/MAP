@@ -81,38 +81,39 @@ export function PayoutsPage() {
         <div className="overflow-hidden rounded-lg border border-border">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-border bg-surface/60 text-left">
-                <th className="px-4 py-2.5 font-medium text-dim">商家</th>
-                <th className="px-4 py-2.5 font-medium text-dim">金额</th>
-                <th className="px-4 py-2.5 font-medium text-dim">方式 / 账户</th>
-                <th className="px-4 py-2.5 font-medium text-dim">状态</th>
-                <th className="px-4 py-2.5 font-medium text-dim">申请时间</th>
-                <th className="px-4 py-2.5 font-medium text-dim">操作</th>
+              <tr>
+                <th className="px-4 py-3 text-left">商家</th>
+                <th className="px-4 py-3 text-left">金额</th>
+                <th className="px-4 py-3 text-left">方式 / 账户</th>
+                <th className="px-4 py-3 text-left">状态</th>
+                <th className="px-4 py-3 text-left">申请时间</th>
+                <th className="px-4 py-3 text-left">操作</th>
               </tr>
             </thead>
             <tbody>
               {payouts.map((p) => {
                 const st = PAYOUT_STATUS[p.status] ?? PAYOUT_STATUS.requested;
                 return (
-                  <tr key={p.id} className="border-b border-border/60 last:border-0">
-                    <td className="px-4 py-2.5">
+                  <tr key={p.id} className="border-t border-border/60">
+                    <td className="px-4 py-3">
                       <div className="font-medium">{p.store_name || "—"}</div>
                       <div className="text-xs text-dim">{p.seller_note || "—"}</div>
                     </td>
-                    <td className="px-4 py-2.5 font-semibold">{money(p.amount_cents, p.currency)}</td>
-                    <td className="px-4 py-2.5">
+                    <td className="tnum px-4 py-3 font-semibold">{money(p.amount_cents, p.currency)}</td>
+                    <td className="px-4 py-3">
                       <div>{p.method || "—"}</div>
                       <div className="font-mono text-xs text-dim">{p.account_info || "—"}</div>
                     </td>
-                    <td className="px-4 py-2.5">
+                    <td className="px-4 py-3">
                       <span className={`rounded-full px-2 py-0.5 text-xs ${st.cls}`}>{st.l}</span>
                       {p.admin_note && <div className="mt-1 text-xs text-dim">{p.admin_note}</div>}
                     </td>
-                    <td className="px-4 py-2.5 text-xs text-dim">
+                    <td className="px-4 py-3 text-xs text-dim">
                       {new Date(p.created_at).toLocaleString()}
                     </td>
-                    <td className="px-4 py-2.5">
-                      <div className="flex flex-wrap gap-2">
+                    <td className="px-4 py-3">
+                      <span className="row-actions">
+                        <div className="flex flex-wrap gap-2">
                         <button className="text-accent hover:underline" onClick={() => openSettlement(p)}>
                           结算详情
                         </button>
@@ -131,6 +132,7 @@ export function PayoutsPage() {
                           </>
                         )}
                       </div>
+                      </span>
                     </td>
                   </tr>
                 );
@@ -141,31 +143,36 @@ export function PayoutsPage() {
       )}
 
       {detail && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/40" onClick={() => setDetail(null)}>
-          <div className="w-full max-w-md rounded-xl border border-border bg-panel p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
-            <h3 className="mb-1 text-sm font-semibold">结算总览 · {detail.store_name || "商家"}</h3>
-            <p className="mb-3 text-xs text-dim">提现单 {detail.id.slice(0, 8)}…</p>
-            {summ ? (
-              <div className="grid grid-cols-2 gap-3 text-sm">
-                {([
-                  ["可提现余额", summ.balance_cents],
-                  ["累计销售", summ.sales_cents],
-                  ["平台抽成", summ.commission_cents],
-                  ["退款冲回", summ.refund_cents],
-                  ["提现审核中", summ.payout_pending_cents],
-                  ["已打款", summ.payout_paid_cents],
-                ] as Array<[string, unknown]>).map(([label, v]) => (
-                  <div key={label} className="rounded-md bg-surface p-2.5">
-                    <p className="text-xs text-dim">{label}</p>
-                    <p className="mt-0.5 font-semibold">{money(Number(v) || 0, detail.currency)}</p>
-                  </div>
-                ))}
+        <div className="fixed inset-0 z-30 animate-fade-in bg-black/40" onClick={() => setDetail(null)}>
+          <div className="absolute inset-y-0 right-0 flex max-h-full w-full animate-slide-in-right flex-col rounded-l-[20px] border border-border/60 bg-white/85 shadow-2xl backdrop-blur-2xl max-w-md" onClick={(e) => e.stopPropagation()}>
+            <header className="flex shrink-0 items-center justify-between px-6 py-4">
+              <h3 className="text-sm font-semibold">结算总览 · {detail.store_name || "商家"}</h3>
+              <button onClick={() => setDetail(null)} className="flex h-7 w-7 items-center justify-center rounded-full text-dim transition-colors hover:bg-surface hover:text-text" title="关闭">✕</button>
+            </header>
+            <div className="flex-1 overflow-y-auto px-6 pb-6">
+              <p className="mb-3 text-xs text-dim">提现单 {detail.id.slice(0, 8)}…</p>
+              {summ ? (
+                <div className="grid grid-cols-2 gap-3 text-sm">
+                  {([
+                    ["可提现余额", summ.balance_cents],
+                    ["累计销售", summ.sales_cents],
+                    ["平台抽成", summ.commission_cents],
+                    ["退款冲回", summ.refund_cents],
+                    ["提现审核中", summ.payout_pending_cents],
+                    ["已打款", summ.payout_paid_cents],
+                  ] as Array<[string, unknown]>).map(([label, v]) => (
+                    <div key={label} className="rounded-md bg-surface p-2.5">
+                      <p className="text-xs text-dim">{label}</p>
+                      <p className="tnum mt-0.5 font-semibold">{money(Number(v) || 0, detail.currency)}</p>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-sm text-dim">暂无结算数据</p>
+              )}
+              <div className="mt-4 flex justify-end">
+                <Button variant="ghost" onClick={() => setDetail(null)}>关闭</Button>
               </div>
-            ) : (
-              <p className="text-sm text-dim">暂无结算数据</p>
-            )}
-            <div className="mt-4 flex justify-end">
-              <Button variant="ghost" onClick={() => setDetail(null)}>关闭</Button>
             </div>
           </div>
         </div>

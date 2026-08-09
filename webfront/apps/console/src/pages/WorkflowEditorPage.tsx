@@ -4,7 +4,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ApiClientError,
   Button,
-  Card,
   Spinner,
   useAuth,
   type OnCompleteLink,
@@ -601,68 +600,78 @@ export function WorkflowEditorPage() {
 
       {/* 运行弹窗 */}
       {showRun && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4">
-          <Card className="w-full max-w-md">
-            <h3 className="mb-1 text-sm font-semibold">运行编排：{wfName}</h3>
-            <p className="mb-3 text-xs text-dim">
-              触发参数将作为 {"{{trigger.xxx}}"} 模板变量注入。
-            </p>
-            <textarea
-              value={payloadText}
-              onChange={(e) => setPayloadText(e.target.value)}
-              rows={6}
-              className="w-full resize-none rounded-md border border-border bg-bg px-3 py-2 font-mono text-xs outline-none focus:border-accent"
-            />
-            <div className="mt-3 flex justify-end gap-2">
-              <Button variant="ghost" onClick={() => setShowRun(false)}>
-                取消
-              </Button>
-              <Button onClick={onRun} disabled={trigger.isPending}>
-                开始运行
-              </Button>
+        <div className="fixed inset-0 z-40 animate-fade-in bg-black/40" onClick={() => setShowRun(false)}>
+          <div className="absolute inset-y-0 right-0 flex max-h-full w-full animate-slide-in-right flex-col rounded-l-[20px] border border-border/60 bg-white/85 shadow-2xl backdrop-blur-2xl max-w-md" onClick={(e) => e.stopPropagation()}>
+            <header className="flex shrink-0 items-center justify-between px-6 py-4">
+              <h3 className="text-sm font-semibold">运行编排：{wfName}</h3>
+              <button onClick={() => setShowRun(false)} className="flex h-7 w-7 items-center justify-center rounded-full text-dim transition-colors hover:bg-surface hover:text-text" title="关闭">✕</button>
+            </header>
+            <div className="flex-1 overflow-y-auto px-6 pb-6">
+              <p className="mb-3 text-xs text-dim">
+                触发参数将作为 {"{{trigger.xxx}}"} 模板变量注入。
+              </p>
+              <textarea
+                value={payloadText}
+                onChange={(e) => setPayloadText(e.target.value)}
+                rows={6}
+                className="w-full resize-none rounded-md border border-border bg-white px-3 py-2 font-mono text-xs outline-none focus:border-accent"
+              />
+              <div className="mt-3 flex justify-end gap-2">
+                <Button variant="ghost" onClick={() => setShowRun(false)}>
+                  取消
+                </Button>
+                <Button onClick={onRun} disabled={trigger.isPending}>
+                  开始运行
+                </Button>
+              </div>
             </div>
-          </Card>
+          </div>
         </div>
       )}
 
       {/* 联动配置弹窗 */}
       {showLink && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4">
-          <Card className="w-full max-w-lg">
-            <h3 className="mb-1 text-sm font-semibold">完成后联动：{wfName}</h3>
-            <p className="mb-3 text-xs text-dim">
-              本编排运行完成后自动触发以下工作流（payload 支持模板变量）。
-            </p>
-            <div className="space-y-2">
-              {onComplete.map((link, i) => (
-                <LinkRow
-                  key={i}
-                  link={link}
-                  workflows={workflows.data ?? []}
-                  selfId={workflowId ?? ""}
-                  onChange={(next) => {
-                    const arr = [...onComplete];
-                    arr[i] = next;
-                    setOnComplete(arr);
-                    setSaved(false);
-                  }}
-                  onRemove={() => {
-                    setOnComplete(onComplete.filter((_, j) => j !== i));
-                    setSaved(false);
-                  }}
-                />
-              ))}
+        <div className="fixed inset-0 z-40 animate-fade-in bg-black/40" onClick={() => setShowLink(false)}>
+          <div className="absolute inset-y-0 right-0 flex max-h-full w-full animate-slide-in-right flex-col rounded-l-[20px] border border-border/60 bg-white/85 shadow-2xl backdrop-blur-2xl max-w-lg" onClick={(e) => e.stopPropagation()}>
+            <header className="flex shrink-0 items-center justify-between px-6 py-4">
+              <h3 className="text-sm font-semibold">完成后联动：{wfName}</h3>
+              <button onClick={() => setShowLink(false)} className="flex h-7 w-7 items-center justify-center rounded-full text-dim transition-colors hover:bg-surface hover:text-text" title="关闭">✕</button>
+            </header>
+            <div className="flex-1 overflow-y-auto px-6 pb-6">
+              <p className="mb-3 text-xs text-dim">
+                本编排运行完成后自动触发以下工作流（payload 支持模板变量）。
+              </p>
+              <div className="space-y-2">
+                {onComplete.map((link, i) => (
+                  <LinkRow
+                    key={i}
+                    link={link}
+                    workflows={workflows.data ?? []}
+                    selfId={workflowId ?? ""}
+                    onChange={(next) => {
+                      const arr = [...onComplete];
+                      arr[i] = next;
+                      setOnComplete(arr);
+                      setSaved(false);
+                    }}
+                    onRemove={() => {
+                      setOnComplete(onComplete.filter((_, j) => j !== i));
+                      setSaved(false);
+                    }}
+                  />
+                ))}
+              </div>
+              <div className="mt-3 flex justify-between">
+                <Button
+                  variant="ghost"
+                  onClick={() => setOnComplete([...onComplete, { workflow_id: "" }])}
+                >
+                  + 添加联动
+                </Button>
+                <Button onClick={() => setShowLink(false)}>完成</Button>
+              </div>
             </div>
-            <div className="mt-3 flex justify-between">
-              <Button
-                variant="ghost"
-                onClick={() => setOnComplete([...onComplete, { workflow_id: "" }])}
-              >
-                + 添加联动
-              </Button>
-              <Button onClick={() => setShowLink(false)}>完成</Button>
-            </div>
-          </Card>
+          </div>
         </div>
       )}
     </div>

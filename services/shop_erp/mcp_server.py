@@ -37,9 +37,12 @@ SERVER_INFO = {"name": "map-erp-mcp", "version": "1.0.0"}
 TOOLS = [
     {
         "name": "product.search",
-        "description": "按关键字搜索 ERP 商品（名称模糊匹配），返回商品与库存概况",
+        "description": "按关键字搜索 ERP 商品（名称模糊匹配），返回商品与库存概况；"
+                       "可指定供货源渠道（如 1688）过滤",
         "inputSchema": {"type": "object", "properties": {
             "keyword": {"type": "string", "description": "商品名称关键字"},
+            "source_channel": {"type": "string",
+                                "description": "供货源渠道过滤（1688/self 等）"},
             "limit": {"type": "integer", "description": "最多返回条数，默认 20"},
         }},
     },
@@ -84,6 +87,38 @@ TOOLS = [
                         "required": ["po_id"],
                         "properties": {"po_id": {"type": "string"}}},
     },
+    {
+        "name": "channel.sync_1688",
+        "description": "同步 1688 供货源：拉取 offer → AI 选品入库（创建待审批导入"
+                       "任务，商品 active=false）。安全：只产生 awaiting_approval 任务",
+        "inputSchema": {"type": "object", "properties": {
+            "limit": {"type": "integer", "description": "拉取 offer 上限，默认 20"},
+        }},
+    },
+    {
+        "name": "distribution.plan",
+        "description": "AI 铺货分发：选取商品 → AI 生成 listing → 产出待审批铺货"
+                       "计划（审批后才上架），返回 run_id",
+        "inputSchema": {"type": "object", "properties": {
+            "product_ids": {"type": "array", "items": {"type": "string"},
+                             "description": "指定商品；为空则按筛选条件选取"},
+            "channel": {"type": "string",
+                         "description": "目标渠道，默认 self（自有商城）"},
+            "langs": {"type": "array", "items": {"type": "string"},
+                       "description": "listing 语种，默认 [en]"},
+            "only_inactive": {"type": "boolean",
+                               "description": "仅未上架商品，默认 true"},
+            "from_source_channel": {"type": "string",
+                                     "description": "仅取某供货源导入的商品，如 1688"},
+        }},
+    },
+    {
+        "name": "distribution.approve",
+        "description": "审批通过铺货计划并执行上架（写操作，由编排 approval 节点"
+                       "人工门控后调用）",
+        "inputSchema": {"type": "object", "required": ["run_id"],
+                        "properties": {"run_id": {"type": "string"}}},
+    },
 ]
 
 
@@ -122,17 +157,29 @@ async def _require_auth(request: Request, db) -> AuthContext:
 async def _handle_tool(auth: AuthContext, db, name: str, args: dict) -> dict:
     if name == "product.search":
         keyword = str(args.get("keyword") or "").strip()
+        source_channel = str(args.get("source_channel") or "").strip()
         limit = min(int(args.get("limit") or 20), 100)
+        from app.domain.erp_models import ErpProductExtra
         q = select(Product).where(Product.tenant_id == auth.tenant_id)
+        if source_channel:
+            q = q.join(ErpProductExtra,
+                       ErpProductExtra.product_id == Product.id).where(
+                ErpProductExtra.source_channel == source_channel)
         if keyword:
             q = q.where(Product.name.ilike(f"%{keyword}%"))
         rows = (await db.scalars(
             q.order_by(Product.updated_at.desc()).limit(limit))).all()
+        extras = {e.product_id: e for e in (await db.scalars(select(
+            ErpProductExtra).where(
+                ErpProductExtra.tenant_id == auth.tenant_id,
+                ErpProductExtra.product_id.in_([p.id for p in rows])))).all()}
         return {"items": [{
             "id": p.id, "name": p.name, "price_cents": p.price_cents,
             "currency": p.currency, "stock": p.stock,
             "reserved_stock": p.reserved_stock, "safety_stock": p.safety_stock,
             "category_id": p.category_id, "active": p.active,
+            "source_channel": extras.get(p.id).source_channel
+            if p.id in extras else "",
         } for p in rows]}
 
     if name == "inventory.get_available":
@@ -240,6 +287,33 @@ async def _handle_tool(auth: AuthContext, db, name: str, args: dict) -> dict:
             "cancelled_at": _iso(po.cancelled_at),
             "created_at": _iso(po.created_at),
         }
+
+    if name == "channel.sync_1688":
+        # 拉取 1688 offer → AI 选品入库（awaiting_approval，商品 active=false）
+        from services.shop_erp.connectors import get_connector
+        c = get_connector("1688")
+        res = await c.ingest_offers(
+            db=db, auth=auth, limit=min(int(args.get("limit") or 20), 50))
+        if not res.success:
+            raise RpcError(-32003, res.error or "1688 sync failed")
+        return res.data
+
+    if name == "distribution.plan":
+        # 复用 ERP 铺货分发：AI listing → awaiting_approval 计划
+        from services.shop_erp.api import DistributionRunIn, run_distribution
+        pids = args.get("product_ids") or []
+        body = DistributionRunIn(
+            product_ids=[str(x) for x in pids],
+            channel=str(args.get("channel") or "self"),
+            langs=list(args.get("langs") or ["en"]),
+            only_inactive=bool(args.get("only_inactive", True)),
+            from_source_channel=str(args.get("from_source_channel") or ""))
+        return await run_distribution(body, auth, db)
+
+    if name == "distribution.approve":
+        # 写操作：审批通过 → 上架。调用方（编排 approval 节点）已人工门控。
+        from services.shop_erp.api import approve_agent_run
+        return await approve_agent_run(str(args.get("run_id") or ""), auth, db)
 
     raise RpcError(-32602, f"unknown tool: {name}")
 

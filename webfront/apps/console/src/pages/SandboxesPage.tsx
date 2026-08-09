@@ -104,30 +104,32 @@ export function SandboxesPage() {
           <table className="w-full text-sm">
             <thead className="bg-panel text-dim">
               <tr>
-                <th className="px-3 py-2 text-left font-normal">会话 ID</th>
-                <th className="px-3 py-2 text-left font-normal">状态</th>
-                <th className="px-3 py-2 text-left font-normal">镜像</th>
-                <th className="px-3 py-2 text-left font-normal">创建时间</th>
-                <th className="px-3 py-2 text-right font-normal">操作</th>
+                <th className="px-4 py-3 text-left">会话 ID</th>
+                <th className="px-4 py-3 text-left">状态</th>
+                <th className="px-4 py-3 text-left">镜像</th>
+                <th className="px-4 py-3 text-left">创建时间</th>
+                <th className="px-4 py-3 text-right">操作</th>
               </tr>
             </thead>
             <tbody>
               {data.map((s) => (
                 <tr key={s.session_id} className="border-t border-border">
-                  <td className="px-3 py-2 font-mono text-xs">{s.session_id.slice(0, 8)}</td>
-                  <td className="px-3 py-2">{s.status}</td>
-                  <td className="px-3 py-2 text-dim">{s.image ?? "—"}</td>
-                  <td className="px-3 py-2 text-dim">{s.created_at ?? "—"}</td>
-                  <td className="px-3 py-2 text-right">
-                    <Button
-                      variant="ghost"
-                      className="px-2 py-1 text-xs"
-                      onClick={() =>
-                        setSelected(selected === s.session_id ? null : s.session_id)
-                      }
-                    >
-                      执行
-                    </Button>
+                  <td className="px-4 py-3 font-mono text-xs">{s.session_id.slice(0, 8)}</td>
+                  <td className="px-4 py-3">{s.status}</td>
+                  <td className="px-4 py-3 text-dim">{s.image ?? "—"}</td>
+                  <td className="px-4 py-3 text-dim">{s.created_at ?? "—"}</td>
+                  <td className="px-4 py-3 text-right">
+                    <span className="row-actions">
+                      <Button
+                        variant="ghost"
+                        className="px-2 py-1 text-xs"
+                        onClick={() =>
+                          setSelected(selected === s.session_id ? null : s.session_id)
+                        }
+                      >
+                        执行
+                      </Button>
+                    </span>
                   </td>
                 </tr>
               ))}

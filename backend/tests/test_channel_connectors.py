@@ -83,15 +83,15 @@ async def test_1688_supply_connector_fetch_and_ingest(db_session):
     f = await c.fetch_offers(db=db_session, auth=auth, limit=20)
     assert f.success and f.data["stub"] is True
     offers = f.data["offers"]
-    assert len(offers) == 6
+    assert len(offers) == 12  # 确定性 stub 目录：12 个差异化品类
 
     ing = await c.ingest_offers(db=db_session, auth=auth, limit=20)
     assert ing.success
-    assert ing.data["count"] == 6
+    assert ing.data["count"] == 12
     runs = (await db_session.scalars(select(erp_models.ErpAgentRun).where(
         erp_models.ErpAgentRun.tenant_id == "t_supply",
         erp_models.ErpAgentRun.agent_type == "source_import"))).all()
-    assert len(runs) == 6
+    assert len(runs) == 12
     assert all(r.status == "awaiting_approval" for r in runs)
 
 

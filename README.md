@@ -1,19 +1,19 @@
-# 多租户分布式 AI Agent 平台
+# MAP · 跨境多商家电商 SaaS 平台
 
 <div align="center">
 
-**企业级 · 安全合规 · 可观测 · 弹性扩展的 AI Agent 运行时**
+**Shopify 式 · 多商家自营开店 · 买家跨店采购 · 内置 AI Agent 自动化**
 
 [![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)]()
 [![FastAPI](https://img.shields.io/badge/FastAPI-async-009688.svg)]()
 [![CI](https://github.com/QiShengZhao/MAP/actions/workflows/ci.yml/badge.svg)](https://github.com/QiShengZhao/MAP/actions/workflows/ci.yml)
 [![Kubernetes](https://img.shields.io/badge/K8s-gVisor-326CE5.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-green.svg)]()
-[![Tests](https://img.shields.io/badge/tests-99%20passed-0A9EDC.svg)]()
+[![Tests](https://img.shields.io/badge/tests-533%20passed-0A9EDC.svg)]()
 
-> 模型只做决策 · 动作经 Tools · 高风险审批 · 沙箱执行 · 全程可观测 · 资源可计量
+> 多商家租户隔离 · 商品/订单/履约微服务化 · 三端协同（平台 / 商家 / 买家）· 内置智能体自动化
 
-[快速开始](#-快速开始) · [架构](#-架构总览) · [核心能力](#-核心能力) · [部署](#-部署) · [API](#-api-速查)
+[快速开始](#-快速开始) · [三端协同](#-这是什么) · [商城前台](#-map-shop-商城前台) · [架构](#-架构总览) · [部署](#-部署) · [API](#-api-速查)
 
 </div>
 
@@ -21,21 +21,60 @@
 
 ## 📌 这是什么
 
-一个**生产级的多租户 AI Agent 平台**。它把「让大模型自主调用工具完成任务」这件事，做成了一套可隔离、可审批、可计量、可观测、可扩展的工程系统。
+一个**生产级的跨境多商家电商 SaaS 平台**（Shopify 式：多商家各自开店上架、买家跨店采购）。平台在电商核心（商品 / 订单 / 履约 / 支付）之上，内置了一套**可隔离、可审批、可计量、可观测的 AI Agent 自动化引擎**，用于客服、运营、数据等场景。
 
-**适合谁**：需要为多个客户/团队提供 AI Agent 能力，且对**安全隔离**、**成本控制**、**合规审计**有硬性要求的团队。
+**三端协同**：
 
-**解决什么问题**：
+| 端 | 角色 | 入口 |
+|---|---|---|
+| 🛠 平台管理端（Admin / Console） | 平台运营、租户与商家治理、数据看板 | `/admin/` |
+| 🏪 商家后台（ERP） | 商家开店、商品上架、订单履约、库存 | `/erp/` |
+| 🛒 买家商城前台（Storefront） | 跨境商品浏览、加购、下单、支付、工单 | `/shopfront/` |
+
+**适合谁**：要为多个商家/品牌提供独立开店与跨店采购能力，且对**多租户数据隔离**、**合规审计**、**自动化运营**有硬性要求的团队。
+
+**平台解决的核心问题**：
 
 | 痛点 | 本平台的答案 |
 |---|---|
-| 多租户数据串台 | 应用层过滤 + PostgreSQL RLS 双重兜底 |
-| Agent 执行任意代码有风险 | gVisor 内核级沙箱 + NetworkPolicy 断内网 |
-| 高风险操作不可控 | HITL 人工审批闸门 + 声明式风控引擎 |
-| 模型成本失控 | 三级预算硬熔断 + EWMA 烧钱预测 + 成本选路 |
+| 多商家数据串台 | 应用层过滤 + PostgreSQL RLS 双重兜底 |
+| 商家/商品/订单耦合 | 微服务拆分：catalog / erp / order / support 独立部署 |
+| 高风险自动化操作不可控 | HITL 人工审批闸门 + 声明式风控引擎 + gVisor 沙箱 |
+| 模型/运营成本失控 | 三级预算硬熔断 + EWMA 烧钱预测 + 成本选路 |
 | 出问题无法追溯 | RunEvent 全链路审计 + OTel Tracing + 审计回放 |
 | 长任务崩溃丢进度 | RunState 检查点 + 崩溃续跑 + pause/resume |
 | Agent 无长期记忆 | 会话摘要 + 分级长期记忆 + 检索注入 + memory 工具 |
+
+---
+
+## 🛒 MAP Shop 商城前台（Storefront）
+
+面向跨境买家的**游客免登录也可下单**的商品商城，由后端当作静态资源统一托管，是一套**纯原生 JS 的 SPA**（零构建工具）。视觉复刻 Roof 主题（主色 `#E63A27` 红 + `#19142D` 藏青）。
+
+- **入口**：`/shopfront/`，源码在 `backend/app/static/shopfront/`（`app/main.py` 中 `app.mount("/", StaticFiles(html=True))` 统一托管）
+- **技术**：原生 HTML/CSS/JS —— `shop.js`（vanilla JS 主逻辑）+ `i18n.js`（英文兜底字典 + 多语种懒加载回退）+ `shopfront.css`
+- **真实数据**：商品/分类来自电商微服务 `GET /v1/shop/products`、`/v1/shop/categories`；支付用 Stripe + Waffo；履约/工单接入 `shop_support`
+- **多端复用**：`webfront/apps/erp`、`webfront/apps/console` 是同源 React 工作台，商城前台与商家后台共享设计令牌
+
+**首页四大模块**（2026-08-09 增强）：
+
+| 模块 | 实现 |
+|---|---|
+| 🖼 轮播图（Hero Carousel） | 自动播放 + 左右箭头 + 底部指示点（可点击跳转、悬停暂停） |
+| 🗂 商品分类（Shop by category） | 图标网格，数据来自分类接口，点击直接筛选下方商品 |
+| 🔥 热门商品（Trending now） | 按评分取 Top 8，复用真实商品卡组件 |
+| 🎉 促销活动（Promotions） | 限时秒杀（实时倒计时）+ 新客专享 + 品牌日 |
+
+> i18n 词条只需加进 `i18n.js` 的 `EN` 兜底字典，其余语言自动回退英文，无需手写多份 locale。
+
+**本地预览**：
+
+```bash
+cd backend
+alembic upgrade head                 # 需先有商品/分类数据
+PYTHONPATH=.. uvicorn app.main:app --reload
+# 浏览器打开 http://127.0.0.1:8000/shopfront/
+```
 
 ---
 
@@ -90,6 +129,8 @@
 | **Flink** | 1 分钟窗口指标聚合 → risk-metrics |
 | **sandbox-reaper** | 清理过期沙箱 |
 | **burn-monitor / billing-reporter** | 预算燃烧率、Stripe 用量上报 |
+
+> 注：上图描绘的是平台**内置的 AI Agent 自动化引擎**（支撑客服 / 运营 / 数据等场景）。电商核心业务由 `shop_catalog` / `shop_erp` / `shop_order` / `shop_support` 四个独立微服务承载，前端三端（admin / erp / shopfront）见上「📌 这是什么」的三端协同表。
 
 ---
 
@@ -230,7 +271,8 @@ queued ──► running ──► awaiting_approval ──► running
 | **模型** | 多 Provider（OpenAI / Anthropic / vLLM）+ 成本选路 + 熔断 |
 | **计费** | Stripe |
 | **可观测** | OpenTelemetry + RunEvent 审计 |
-| **前端** | 原生 JS + CSS（零构建工具） |
+| **前端（商城/商家/管理静态端）** | 原生 JS + CSS（零构建工具，后端 `StaticFiles` 托管） |
+| **前端（React 工作台）** | Vite + React + TypeScript + TailwindCSS（`webfront/` npm workspaces） |
 
 ---
 
@@ -313,8 +355,8 @@ PYTHONPATH=.. python -m app.scheduling.scheduler                        # 终端
 
 ```bash
 cd backend
-alembic current                    # 当前 head：0003
-alembic history                    # 0001 初始 schema → 0002 RLS → 0003 记忆表
+alembic current                    # 当前 head：0075
+alembic history                    # 77 个版本，0001 初始 schema → … → 0075 workflow_subflow
 alembic revision --autogenerate -m "describe change"
 alembic upgrade head
 ```
@@ -403,17 +445,20 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   │
 │   │   ├── observability/tracing.py
 │   │   │
-│   │   └── static/                    # 前端控制台（纯静态）
-│   │       ├── index.html
-│   │       ├── css/console.css
-│   │       └── js/  api · components · auth · chat · ops · risk · config · billing
+│   │   └── static/                    # 静态前端（原生 JS SPA，StaticFiles 统一托管）
+│   │       ├── shopfront/              #   买家商城前台（MAP Shop，本会话增强）
+│   │       ├── erp/                    #   商家后台（ERP 工作台）
+│   │       ├── admin/                  #   平台管理控制台
+│   │       ├── billing/ · pricing/ · privacy/ · terms/ · site/ · desktop/
+│   │       ├── css/                   #     共享样式（含 shopfront.css / console.css）
+│   │       └── js/                    #     共享脚本（api · i18n · shop · components …）
 │   │
 │   ├── alembic/                       # 数据库迁移
 │   │   ├── env.py
 │   │   └── versions/
 │   │       ├── 20250611_0001_initial_schema.py
-│   │       ├── 20260614_0002_force_tenant_rls.py
-│   │       └── 20260616_0003_agent_memory.py
+│   │       ├── ……                       #   中间 73 个版本（RLS / 记忆 / 电商 / 履约 / 结算 …）
+│   │       └── 20260809_0075_workflow_subflow.py   #   最新 head（共 77 个版本）
 │   ├── sidecar/watcher.py             # Artifact 自动上传 + 回调
 │   ├── browser/Dockerfile             # Headless Chromium
 │   ├── sandbox/Dockerfile             # 沙箱主镜像
@@ -438,18 +483,22 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │       └── importer.py                #   HTTPS SKILL.md 安全拉取
 │
 ├── services/                      # 🛒 电商微服务（应用层拆分，共享数据库）
-│   ├── shop_common.py                 #   catalog / order 共享辅助（运费/税费/规格/商品加载）
+│   ├── shop_common.py                 #   catalog / erp / order 共享辅助（运费/税费/规格/商品加载）
 │   ├── Dockerfile.microservice        #   电商微服务通用镜像
 │   ├── shop_catalog/                  #   商品目录服务（分类/商品/规格/评价/图片）
-│   │   ├── main.py                    #     入口：uvicorn services.shop_catalog.main:app
+│   │   ├── main.py                    #     入口：uvicorn services.shop_catalog.main:app --port 8010
 │   │   ├── api.py                     #     /v1/shop/products · categories · reviews · images
 │   │   └── requirements.txt
+│   ├── shop_erp/                      #   商家后台服务（开店/商品管理/订单履约/库存）
+│   │   ├── main.py                    #     入口：uvicorn services.shop_erp.main:app --port 8040
+│   │   ├── api.py                     #     /v1/erp/* 商家侧 API
+│   │   └── requirements.txt
 │   ├── shop_order/                    #   订单服务（下单/支付/退款/退货/地址/优惠券）
-│   │   ├── main.py                    #     入口：uvicorn services.shop_order.main:app
+│   │   ├── main.py                    #     入口：uvicorn services.shop_order.main:app --port 8011
 │   │   ├── api.py                     #     /v1/shop/orders · coupons · quote · returns · addresses
 │   │   └── requirements.txt
 │   └── shop_support/                  #   客服服务（工单台）
-│       ├── main.py                    #     入口：uvicorn services.shop_support.main:app
+│       ├── main.py                    #     入口：uvicorn services.shop_support.main:app --port 8020
 │       ├── api.py                     #     /v1/support/tickets · guest/tickets
 │       ├── support_flow.py            #     工单状态机（纯函数）
 │       └── requirements.txt
@@ -457,11 +506,13 @@ MAP/                                # Monorepo 根（部署编排与文档）
 ├── client/                        # 💻 客户端
 │   └── desktop/                       # Tauri 桌面端（壳，加载服务端 /desktop/ 页面）
 │
-├── webfront/                      # 🌐 Web 前端（npm workspaces monorepo）
+├── webfront/                      # 🌐 Web 前端（npm workspaces monorepo，Vite + React + TS + Tailwind）
 │   ├── apps/
-│   │   ├── client/                    #   终端用户客户端（Vite + React）
-│   │   └── console/                   #   管理员控制台（Vite + React）
-│   └── packages/shared/               #   共享包（i18n / UI / 类型）
+│   │   ├── client/                    #   智能体工作台（Agent Workbench）
+│   │   ├── console/                   #   管理员控制台
+│   │   ├── erp/                       #   商家后台（React 版，与静态 /erp/ 同源）
+│   │   └── source-extension/          #   源扩展 / 浏览器扩展壳
+│   └── packages/shared/               #   共享包（i18n / UI / 类型 / 设计令牌）
 │
 ├── docker-compose.yml
 ├── Dockerfile
@@ -493,7 +544,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 `NACOS_ENABLED=true` 时启用：
 
 1. **配置中心**：启动时从 `NACOS_DATA_ID`（默认 `map-config`，JSON 格式）拉取配置覆盖本地 `.env`——所有配置项统一在 Nacos 管理，`.env` 只保留 Nacos 连接信息与 `NACOS_ENABLED`。
-2. **注册中心**：五个服务（`api` / `agent` / `shop-catalog` / `shop-order` / `shop-support`）启动时自动注册到 Nacos 并维护心跳（5s），支持服务发现。
+2. **注册中心**：六个服务（`api` / `agent` / `shop-catalog` / `shop-erp` / `shop-order` / `shop-support`）启动时自动注册到 Nacos 并维护心跳（5s），支持服务发现。
 
 ```bash
 # 1. 启动基础设施（含 nacos）
@@ -598,6 +649,36 @@ GET    /v1/admin/runs/{id}/audit        审计时间线
 GET    /v1/admin/members               成员管理
 GET    /v1/admin/model-routing         路由仪表盘
 GET    /v1/sandboxes                   沙箱列表
+```
+
+</details>
+
+<details>
+<summary><b>电商（Shop / ERP / Support）</b></summary>
+
+```http
+# 商品目录（shop_catalog :8010）
+GET    /v1/shop/products               商品列表（支持分类/排序/搜索/分页）
+GET    /v1/shop/products/{id}          商品详情
+GET    /v1/shop/categories             分类树
+POST   /v1/shop/reviews                提交评价
+GET    /v1/shop/images/{id}            商品图片
+
+# 订单（shop_order :8011）
+POST   /v1/shop/orders                 下单（游客亦可）
+GET    /v1/shop/orders                 订单列表
+POST   /v1/shop/coupons/apply         优惠券核销
+POST   /v1/shop/quote                  运费/税费试算
+POST   /v1/shop/returns                申请退货
+
+# 商家后台（shop_erp :8040）
+GET    /v1/erp/products                商家商品管理
+POST   /v1/erp/products                上架/编辑商品
+GET    /v1/erp/orders                  商家订单履约
+
+# 客服（shop_support :8020）
+POST   /v1/support/guest/tickets       游客提交工单
+GET    /v1/support/tickets             工单列表
 ```
 
 </details>
@@ -762,6 +843,5 @@ docker compose logs -f risk-consumer flink-jobmanager
 
 <div align="center">
 
-**核心理念：模型决策 · 工具执行 · 沙箱隔离 · 审计追溯 · 全程可计量**
-https://www.delaheart.com/ 网站标杆
+**核心理念：多商家隔离 · 微服务履约 · 三端协同 · 内置智能体自动化 · 全程可计量可审计**
 </div>
