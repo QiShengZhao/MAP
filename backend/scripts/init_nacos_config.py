@@ -21,6 +21,12 @@ def build_config() -> dict:
             "postgresql+asyncpg://agent_runtime:agent_runtime@postgres:5432/agent_platform"),
         "REDIS_URL": os.getenv("REDIS_URL", "redis://redis:6379/0"),
         "JWT_SECRET": os.getenv("JWT_SECRET", "change-me-in-production"),
+        # LLM 统一经 NewAPI 网关（租户与平台内部一律走 newapi，不直连外部 LLM）
+        "NEWAPI_BASE_URL": os.getenv("NEWAPI_BASE_URL", "http://new-api:3000"),
+        "NEWAPI_PUBLIC_URL": os.getenv("NEWAPI_PUBLIC_URL",
+                                        "https://newapi.cabvqfg.kdns.fr"),
+        "NEWAPI_ADMIN_USERNAME": os.getenv("NEWAPI_ADMIN_USERNAME", "root"),
+        "NEWAPI_ADMIN_PASSWORD": os.getenv("NEWAPI_ADMIN_PASSWORD", ""),
         "OPENAI_API_KEY": os.getenv("OPENAI_API_KEY", ""),
         # 事件总线
         "EVENT_BUS": os.getenv("EVENT_BUS", "redis"),
@@ -40,6 +46,19 @@ def build_config() -> dict:
         "CORS_ORIGINS": ["http://localhost:8000"],
         "PUBLIC_API_BASE": os.getenv("PUBLIC_API_BASE", ""),
     }
+    # 平台模型路由 provider：优先发布指向 NewAPI 网关的 provider
+    # （NEWAPI_PROVIDER_KEY 为网关令牌；未提供则留空，运行时走兜底/手动配置）
+    newapi_base = os.getenv("NEWAPI_BASE_URL", "http://new-api:3000")
+    provider_key = os.getenv("NEWAPI_PROVIDER_KEY", "").strip()
+    providers = []
+    if provider_key:
+        providers.append({
+            "name": "newapi", "type": "openai", "api_key": provider_key,
+            "base_url": newapi_base,
+            "models": ["deepseek-chat", "gpt-4o-mini"],
+            "priority": 1, "weight": 10, "timeout": 120.0,
+        })
+    cfg["MODEL_PROVIDERS_JSON"] = json.dumps(providers, ensure_ascii=False)
     return cfg
 
 

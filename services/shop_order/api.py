@@ -29,6 +29,7 @@ from app.infra.object_storage import object_storage
 from app.infra.service_client import platform_client
 from app.platform_services.newapi import NewApiClient
 from app.security.hardening import rate_limit
+from services.shop_common import ensure_platform_shop, resolve_shop_id
 from services.shop_erp.events import enqueue_event
 
 # 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表
@@ -431,12 +432,14 @@ async def shipping_quote(country: str = Query(...),
                          variant_id: str | None = Query(None),
                          qty: int = Query(1, ge=1, le=99),
                          items: str | None = Query(None),
+                         shop: str | None = Query(None),
                          db=Depends(get_db)):
     """运费试算。
 
     单商品：product_id[+variant_id]+qty
     购物车：items="pidA:2,pidB:1"，带规格时写成 "pid~variantId:2"
     （同款不同尺码重量可能不同，必须按规格分别计重）。
+    shop 指定店铺（缺省平台默认店铺），商品须属于该店铺。
     """
     lines: list[tuple[str, str, int]] = []
     if items:
@@ -462,10 +465,11 @@ async def shipping_quote(country: str = Query(...),
     for pid, vid, n in lines:
         merged[(pid, vid)] = min(merged.get((pid, vid), 0) + n, 99)
     loaded = await _load_products(db, [pid for pid, _ in merged])
+    shop_id = await resolve_shop_id(db, shop)
     quoted: list[tuple[Product, object, int]] = []
     for (pid, vid), n in merged.items():
         product = loaded.get(pid)
-        if not product or not product.active:
+        if not product or not product.active or product.tenant_id != shop_id:
             raise HTTPException(404, f"product not found: {pid}")
         quoted.append((product, await _resolve_variant(db, product, vid), n))
     products = [p for p, _, _ in quoted]
@@ -524,6 +528,8 @@ class CreateOrderIn(BaseModel):
     items: list[OrderLineIn] | None = None
     address: AddressIn
     coupon_code: str | None = None
+    # 店铺（slug 或卖家租户 id）：缺省平台默认店铺；单店结算，商品须同店
+    shop: str | None = None
     # 访客下单必填：订单凭此邮箱送达与查询（已登录时忽略）
     guest_email: str | None = Field(None, max_length=255)
 
@@ -537,15 +543,16 @@ def _is_test_order(guest_email: str) -> bool:
 async def create_order(req: CreateOrderIn,
                        auth: AuthContext | None = Depends(get_auth_optional),
                        db=Depends(get_db)):
-    """下单：已登录归属其租户；未登录走访客流程，凭邮箱 + 查询令牌访问订单。"""
-    ptid = await platform_tenant_id(db)
+    """下单：已登录归属其租户；未登录走访客流程，凭邮箱 + 查询令牌访问订单。
+    shop 指定目标店铺（缺省平台默认店铺），商品须属于该店铺（单店结算）。"""
+    shop_id = await resolve_shop_id(db, req.shop)
     guest_email, guest_token = "", ""
     if auth is None:
         guest_email = (req.guest_email or "").strip().lower()
         if "@" not in guest_email or len(guest_email) < 5:
             raise HTTPException(400, "guest_email required for guest checkout")
         guest_token = secrets.token_urlsafe(32)
-    owner_tenant = auth.tenant_id if auth else ptid
+    owner_tenant = auth.tenant_id if auth else shop_id
     owner_user = auth.user_id if auth else ""
     # 归一化订单行：同「商品+规格」合并，数量封顶 99
     raw = ([OrderLineIn(product_id=req.product_id, variant_id=req.variant_id,
@@ -563,7 +570,7 @@ async def create_order(req: CreateOrderIn,
     lines: list[tuple[Product, object, int]] = []
     for (pid, vid), n in merged.items():
         product = loaded.get(pid)
-        if not product or not product.active or product.tenant_id != ptid:
+        if not product or not product.active or product.tenant_id != shop_id:
             raise HTTPException(404, f"product not found: {pid}")
         provider = getattr(product, "payment_provider", "waffo") or "waffo"
         if provider == "waffo" and not product.waffo_product_id:
@@ -631,7 +638,7 @@ async def create_order(req: CreateOrderIn,
             raise HTTPException(
                 400, "coupons currently support physical products only")
         coupon, discount, msg = await _validate_coupon(
-            db, req.coupon_code, subtotal, ptid)
+            db, req.coupon_code, subtotal, shop_id)
         if msg:
             raise HTTPException(400, msg)
         if discount > subtotal:
@@ -640,7 +647,8 @@ async def create_order(req: CreateOrderIn,
         coupon_code_used = coupon.code
     # 税费：按目的国税规计算并快照进订单（DDP 计入应付，DDU 仅记录预估）
     from app.platform_services.shop_tax import compute_tax
-    tax = compute_tax(await _resolve_tax_rule(db, ptid, req.address.country),
+    tax = compute_tax(await _resolve_tax_rule(db, shop_id,
+                                              req.address.country),
                       subtotal, fee, discount)
     total = subtotal + fee - discount + tax.payable_cents
     if total < 50:
@@ -649,6 +657,7 @@ async def create_order(req: CreateOrderIn,
     currency = lines[0][0].currency
     order_no = f"SHOP-{int(time.time() * 1000)}-{random.randint(100, 999)}"
     order = Order(tenant_id=owner_tenant, user_id=owner_user,
+                  seller_tenant_id=shop_id,   # 卖家归属：分账与商家订单视图
                   is_test=_is_test_order(guest_email),
                   guest_email=guest_email,
                   guest_token_hash=_hash_token(guest_token),
@@ -1399,6 +1408,25 @@ async def _bump_coupon_usage(db, order) -> None:
         .values(used_count=ShopCoupon.used_count + 1))
 
 
+async def _accrue_settlement(db, order) -> None:
+    """支付确认同事务内计提商家分账；分账异常绝不影响支付落库。"""
+    try:
+        from app.platform_services.shop_settlement import accrue_order_paid
+        await accrue_order_paid(db, order)
+    except Exception:
+        log.exception("settlement accrual failed order=%s", order.order_no)
+
+
+async def refund_settlement(db, order, refunded_cents: int,
+                            event_key: str = "") -> None:
+    """退款冲回商家分账（按累计已退金额幂等，支持多次部分退）。"""
+    try:
+        from app.platform_services.shop_settlement import accrue_order_refund
+        await accrue_order_refund(db, order, refunded_cents, event_key)
+    except Exception:
+        log.exception("settlement refund failed order=%s", order.order_no)
+
+
 async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
     """SHOP- 前缀订单支付确认（Waffo / Stripe 共用）。返回 True 表示命中。
 
@@ -1419,6 +1447,7 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
             aggregate_type="order", aggregate_id=order.id,
             payload={"order_id": order.id, "order_no": order.order_no,
                      "status": order.status})
+        await _accrue_settlement(db, order)
         log.info("shop order paid: %s", order_no)
         await _notify_paid(db, order)
     elif order.status == "cancelled":
@@ -1433,6 +1462,7 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
                 aggregate_type="order", aggregate_id=order.id,
                 payload={"order_id": order.id, "order_no": order.order_no,
                          "status": order.status, "revived": True})
+            await _accrue_settlement(db, order)
             log.info("shop order revived after cancel: %s", order_no)
             await _notify_paid(db, order)
         else:

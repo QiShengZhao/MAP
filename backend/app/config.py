@@ -113,6 +113,44 @@ class Settings(BaseSettings):
     NEWAPI_SYNC_MINUTES: int = 5            # 用量同步周期
     DEFAULT_MONTHLY_TOKEN_QUOTA: int = 0    # 0=不限量；新租户默认月 token 配额
 
+    # ---- 商家提现支付通道（联调用，默认沙箱桩，不真实出金）----
+    # provider: stub(桩/不真实打款) | stripe | wise | paypal | off(等同 stub)
+    # sandbox=True 时一律走桩（最安全，CI/本机默认）；False 且 provider 为真实通道才出金
+    PAYOUT_PROVIDER: str = "stub"
+    PAYOUT_SANDBOX: bool = True
+    PAYOUT_STUB_LATENCY: float = 0.0        # 桩模拟网络耗时（秒）
+    PAYOUT_MAX_RETRIES: int = 2             # 打款瞬时失败重试次数（指数退避）
+    PAYOUT_RETRY_BACKOFF: float = 0.5       # 重试退避基数（秒）
+    STRIPE_SECRET_KEY: str = ""
+    WISE_API_TOKEN: str = ""
+    PAYPAL_CLIENT_ID: str = ""
+    PAYPAL_SECRET: str = ""
+
+    # ---- 供货源与销售平台连接器（ERP 多渠道打通）----
+    # 1688 / Alibaba 供货源（拉取 offer → AI 选品入库）。三项齐全才触发真实抓取，
+    # 否则 Ali1688SupplyConnector 走确定性 mock（桩），不触网。
+    SUPPLY_1688_APP_KEY: str = ""
+    SUPPLY_1688_API_SECRET: str = ""
+    SUPPLY_1688_ACCESS_TOKEN: str = ""   # 用户级授权 token（拉取授权/私有商品）
+    SUPPLY_1688_GATEWAY: str = "https://gw.open.1688.com/openapi"
+
+    # 外部销售平台（Amazon / Temu / TikTok Shop）。各自凭据齐全才发真实请求，
+    # 否则 ExternalMarketplaceConnector 返回「未配置」安全桩，不触网、不出单。
+    AMAZON_SP_API_REGION: str = "na"     # na | eu | fe
+    AMAZON_CLIENT_ID: str = ""
+    AMAZON_CLIENT_SECRET: str = ""
+    AMAZON_REFRESH_TOKEN: str = ""
+    AMAZON_MARKETPLACE_ID: str = ""
+
+    TEMU_APP_KEY: str = ""
+    TEMU_APP_SECRET: str = ""
+    TEMU_ACCESS_TOKEN: str = ""
+
+    TIKTOK_SHOP_APP_KEY: str = ""
+    TIKTOK_SHOP_APP_SECRET: str = ""
+    TIKTOK_SHOP_ACCESS_TOKEN: str = ""
+    TIKTOK_SHOP_SHOP_ID: str = ""
+
     # 对象存储
     S3_ENDPOINT: str = "http://localhost:9000"
     S3_ACCESS_KEY: str = "minioadmin"

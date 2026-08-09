@@ -14,6 +14,9 @@ export function PurchasePage() {
   const toast = useToast();
   const [poItems, setPoItems] = useState<Record<string, number>>({});
   const [receiveQty, setReceiveQty] = useState<Record<string, number>>({});
+  const [receiveQuality, setReceiveQuality] = useState<Record<string, "accepted" | "rejected">>({});
+  const [receiveLot, setReceiveLot] = useState<Record<string, string>>({});
+  const [receiveSerials, setReceiveSerials] = useState<Record<string, string>>({});
   const [invoiceNo, setInvoiceNo] = useState("");
   const [invoiceAmount, setInvoiceAmount] = useState("");
   const [shipmentCarrier, setShipmentCarrier] = useState("");
@@ -52,7 +55,7 @@ export function PurchasePage() {
   const receive = useMutation({
     mutationFn: (input: { id: string; items?: Array<{ item_id: string; qty: number }> }) =>
       erpApi(api).receivePurchase(input.id, input.items ? { items: input.items } : {}),
-    onSuccess: (r) => { invalidate(); setReceiveQty({}); toast.ok(`已收货入库（${r.status}）`); },
+    onSuccess: (r) => { invalidate(); setReceiveQty({}); setReceiveQuality({}); setReceiveLot({}); setReceiveSerials({}); toast.ok(`已收货入库（${r.status}）`); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "收货失败"),
   });
   const issue = useMutation({
@@ -334,13 +337,25 @@ export function PurchasePage() {
                     <td className="px-2 py-2">{i.qty}</td>
                     <td className="px-2 py-2">{fmtMoney(i.unit_price_cents)}</td>
                      <td className="px-2 py-2">
-                       <Badge tone={i.received_qty >= i.qty ? "accent" : "warn"}>{i.received_qty}/{i.qty}</Badge><span className="ml-1 text-xs text-dim">退 {i.returned_qty}</span>
+                       <Badge tone={i.received_qty >= i.qty ? "accent" : "warn"}>{i.received_qty}/{i.qty}</Badge><span className="ml-1 text-xs text-dim">合格 {i.accepted_qty} · 拒收 {i.rejected_qty} · 退 {i.returned_qty}</span>
                        {i.received_qty < i.qty && (
-                         <input type="number" min={1} max={i.qty - i.received_qty}
-                           className="ml-2 w-16 rounded-md border border-border bg-surface px-1 py-0.5 text-xs"
-                           placeholder={String(i.qty - i.received_qty)}
-                           value={receiveQty[i.id] ?? ""}
-                           onChange={(e) => setReceiveQty({ ...receiveQty, [i.id]: Number(e.target.value) })} />
+                         <span className="ml-2 inline-flex flex-wrap gap-1">
+                           <input type="number" min={1} max={i.qty - i.received_qty}
+                             className="w-16 rounded-md border border-border bg-surface px-1 py-0.5 text-xs"
+                             placeholder="数量" value={receiveQty[i.id] ?? ""}
+                             onChange={(e) => setReceiveQty({ ...receiveQty, [i.id]: Number(e.target.value) })} />
+                           <select className="w-20 rounded-md border border-border bg-surface px-1 py-0.5 text-xs"
+                             value={receiveQuality[i.id] ?? "accepted"}
+                             onChange={(e) => setReceiveQuality({ ...receiveQuality, [i.id]: e.target.value as "accepted" | "rejected" })}>
+                             <option value="accepted">合格</option><option value="rejected">拒收</option>
+                           </select>
+                           <input className="w-20 rounded-md border border-border bg-surface px-1 py-0.5 text-xs"
+                             placeholder="批次" value={receiveLot[i.id] ?? ""}
+                             onChange={(e) => setReceiveLot({ ...receiveLot, [i.id]: e.target.value })} />
+                           <input className="w-28 rounded-md border border-border bg-surface px-1 py-0.5 text-xs"
+                             placeholder="序列号(逗号)" value={receiveSerials[i.id] ?? ""}
+                             onChange={(e) => setReceiveSerials({ ...receiveSerials, [i.id]: e.target.value })} />
+                         </span>
                        )}
                      </td>
                   </tr>
@@ -353,7 +368,11 @@ export function PurchasePage() {
                   id: detail.order.id,
                   items: Object.entries(receiveQty)
                     .filter(([, qty]) => qty > 0)
-                    .map(([item_id, qty]) => ({ item_id, qty })),
+                    .map(([item_id, qty]) => ({
+                      item_id, qty, quality_status: receiveQuality[item_id] ?? "accepted",
+                      lot_no: receiveLot[item_id] ?? "",
+                      serial_numbers: (receiveSerials[item_id] ?? "").split(",").map((serial) => serial.trim()).filter(Boolean),
+                    })),
                 })}>提交分批收货</Button>
               </div>
             )}

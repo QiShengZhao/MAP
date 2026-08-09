@@ -12,6 +12,7 @@ from pathlib import Path
 
 from app.infra import db_bindings as bind
 from app.domain import models
+from app.domain import erp_models  # noqa: F401  确保 erp_* 表进入登记检查
 
 SERVICES = Path(__file__).resolve().parents[2] / "services"
 
@@ -37,6 +38,10 @@ ALLOWED_FOREIGN: dict[str, dict[str, set[str]]] = {
         # 报价行的价格/重量/库存 + 分区定价/汇率折算
         bind.CATALOG: {"Product", "ProductVariant", "ProductZonePrice",
                        "FxRate"},
+        # SellerShop：店铺门面（platform 域新表，2026-08-09 多商家改造引入）。
+        # shop_common 仅做平台默认店铺惰性初始化与 shop 参数解析，
+        # 待入驻审核落平台管理端后随 RPC 收敛，从白名单移除。
+        bind.PLATFORM: {"SellerShop"},
     },
 }
 

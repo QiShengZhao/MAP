@@ -1,0 +1,406 @@
+"""商家结算：订单分账计提、退款冲回、余额与提现。
+
+分账口径（卖家视角，单位分）：
+- 结算基数 = subtotal_cents - discount_cents（商品净额）
+  运费与税费归平台：平台统一承运与报税，不进商家结算。
+- 平台抽成 = 基数 × commission_rate_bps / 10000（四舍五入），下单店铺费率快照。
+- 商家应得 = 基数 - 抽成。
+
+余额恒等式：可提现余额 = SUM(seller_ledger_entries.amount_cents)。
+提现申请即写负向流水冻结，驳回写反向流水退回，天然防重复提现。
+平台自营店铺（抽成 0 且租户 = 平台租户）不进台账，避免自我结算噪音。
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+
+from sqlalchemy import func, select
+
+from app.config import settings
+from app.domain.models import (Order, SellerLedgerEntry, SellerPayout,
+                               SellerShop)
+
+log = logging.getLogger(__name__)
+
+# 时间预设 → 相对天数 / 季度起点
+_PRESET_DAYS = {"7d": 7, "30d": 30, "90d": 90}
+
+
+def _preset_from_date(preset: str | None) -> datetime | None:
+    """把预设转换为 from_date（UTC）。quarter=本季度首月1日。"""
+    if not preset:
+        return None
+    now = datetime.utcnow()
+    if preset == "quarter":
+        return now.replace(month=((now.month - 1) // 3) * 3 + 1, day=1,
+                           hour=0, minute=0, second=0, microsecond=0)
+    days = _PRESET_DAYS.get(preset)
+    if days:
+        return now - timedelta(days=days)
+    return None
+
+
+def _period_expr(dialect: str, period: str):
+    """按 dialect 生成周期分桶表达式（month→YYYY-MM / day→YYYY-MM-DD）。"""
+    if dialect == "postgresql":
+        fmt = "YYYY-MM" if period == "month" else "YYYY-MM-DD"
+        return func.to_char(SellerLedgerEntry.created_at, fmt)
+    # sqlite / 默认
+    fmt = "%Y-%m" if period == "month" else "%Y-%m-%d"
+    return func.strftime(fmt, SellerLedgerEntry.created_at)
+
+# 台账流水类型
+SALE = "sale"
+COMMISSION = "commission"
+REFUND = "refund"
+COMMISSION_REFUND = "commission_refund"
+PAYOUT = "payout"
+PAYOUT_REVERSAL = "payout_reversal"
+
+
+def settlement_base_cents(order: Order) -> int:
+    """结算基数：商品净额（运费/税费归平台）。"""
+    return max(0, int(order.subtotal_cents or 0) - int(order.discount_cents or 0))
+
+
+def commission_cents(base: int, rate_bps: int) -> int:
+    """平台抽成（四舍五入到分，非负且不超过基数）。"""
+    if base <= 0 or rate_bps <= 0:
+        return 0
+    return min(base, int(round(base * rate_bps / 10000)))
+
+
+async def _seller_shop(db, tenant_id: str) -> SellerShop | None:
+    if not tenant_id:
+        return None
+    return await db.scalar(select(SellerShop).where(
+        SellerShop.tenant_id == tenant_id))
+
+
+async def _has_entry(db, ref_id: str, entry_type: str) -> bool:
+    return bool(await db.scalar(select(SellerLedgerEntry.id).where(
+        SellerLedgerEntry.ref_id == ref_id,
+        SellerLedgerEntry.entry_type == entry_type)))
+
+
+async def accrue_order_paid(db, order: Order) -> dict:
+    """订单支付成功 → 写销售额入账 + 平台抽成出账（幂等）。
+
+    返回 {"skipped": 原因} 或 {"base_cents", "commission_cents", "net_cents"}。
+    调用方负责 commit（挂在支付确认同一事务内，避免分账丢单）。
+    """
+    seller = (order.seller_tenant_id or "").strip()
+    if not seller:
+        return {"skipped": "no_seller"}
+    shop = await _seller_shop(db, seller)
+    if shop is None:
+        return {"skipped": "no_shop"}
+    if shop.store_slug == "platform":
+        return {"skipped": "platform_self_operated"}
+    if await _has_entry(db, order.id, SALE):
+        return {"skipped": "already_accrued"}
+
+    base = settlement_base_cents(order)
+    rate = int(shop.commission_rate_bps or 0)
+    fee = commission_cents(base, rate)
+    db.add(SellerLedgerEntry(
+        tenant_id=seller, entry_type=SALE, ref_id=order.id,
+        order_no=order.order_no, amount_cents=base, currency=order.currency,
+        commission_rate_bps=rate, memo="订单支付成功，商品净额入账"))
+    if fee:
+        db.add(SellerLedgerEntry(
+            tenant_id=seller, entry_type=COMMISSION, ref_id=order.id,
+            order_no=order.order_no, amount_cents=-fee,
+            currency=order.currency, commission_rate_bps=rate,
+            memo=f"平台抽成 {rate / 100:.2f}%"))
+    await db.flush()
+    log.info("settlement accrued order=%s seller=%s base=%d fee=%d",
+             order.order_no, seller, base, fee)
+    return {"base_cents": base, "commission_cents": fee,
+            "net_cents": base - fee}
+
+
+async def accrue_order_refund(db, order: Order, refunded_cents: int,
+                              event_key: str = "") -> dict:
+    """订单退款 → 按本次退款占比冲回销售额与抽成。
+
+    退款占比以订单应付总额（total_cents）为分母，全额退款即整单冲平。
+    支持多次部分退款：event_key 传本次退款后的累计已退金额，
+    幂等键 = order.id:event_key，重复回调同一笔不会重复冲账。
+    """
+    seller = (order.seller_tenant_id or "").strip()
+    if not seller or refunded_cents <= 0:
+        return {"skipped": "no_seller_or_amount"}
+    if not await _has_entry(db, order.id, SALE):
+        return {"skipped": "not_accrued"}
+    ref = f"{order.id}:{event_key}" if event_key else order.id
+    if await _has_entry(db, ref, REFUND):
+        return {"skipped": "already_refunded"}
+
+    total = max(1, int(order.total_cents or 0))
+    ratio = min(1.0, refunded_cents / total)
+    base = settlement_base_cents(order)
+    shop = await _seller_shop(db, seller)
+    rate = int(shop.commission_rate_bps or 0) if shop else 0
+    back_base = int(round(base * ratio))
+    back_fee = commission_cents(back_base, rate)
+    db.add(SellerLedgerEntry(
+        tenant_id=seller, entry_type=REFUND, ref_id=ref,
+        order_no=order.order_no, amount_cents=-back_base,
+        currency=order.currency, commission_rate_bps=rate,
+        memo=f"退款冲回（{ratio * 100:.0f}%）"))
+    if back_fee:
+        db.add(SellerLedgerEntry(
+            tenant_id=seller, entry_type=COMMISSION_REFUND, ref_id=ref,
+            order_no=order.order_no, amount_cents=back_fee,
+            currency=order.currency, commission_rate_bps=rate,
+            memo="退款返还平台抽成"))
+    await db.flush()
+    return {"refund_base_cents": back_base, "commission_back_cents": back_fee}
+
+
+async def seller_balance(db, tenant_id: str) -> dict:
+    """商家结算总览：可提现余额 + 累计销售/抽成/退款/已提现。"""
+    rows = (await db.execute(
+        select(SellerLedgerEntry.entry_type,
+               func.coalesce(func.sum(SellerLedgerEntry.amount_cents), 0))
+        .where(SellerLedgerEntry.tenant_id == tenant_id)
+        .group_by(SellerLedgerEntry.entry_type))).all()
+    by_type = {t: int(v or 0) for t, v in rows}
+    balance = sum(by_type.values())
+    pending = int(await db.scalar(
+        select(func.coalesce(func.sum(SellerPayout.amount_cents), 0)).where(
+            SellerPayout.tenant_id == tenant_id,
+            SellerPayout.status == "requested")) or 0)
+    paid_out = int(await db.scalar(
+        select(func.coalesce(func.sum(SellerPayout.amount_cents), 0)).where(
+            SellerPayout.tenant_id == tenant_id,
+            SellerPayout.status == "paid")) or 0)
+    return {
+        "balance_cents": balance,                       # 可提现（已扣冻结）
+        "sales_cents": by_type.get(SALE, 0),
+        "commission_cents": -by_type.get(COMMISSION, 0),
+        "refund_cents": -by_type.get(REFUND, 0),
+        "commission_refund_cents": by_type.get(COMMISSION_REFUND, 0),
+        "payout_pending_cents": pending,                # 提现审核中（已冻结）
+        "payout_paid_cents": paid_out,
+    }
+
+
+async def request_payout(db, tenant_id: str, amount_cents: int,
+                         method: str = "bank", account_info: str = "",
+                         note: str = "") -> SellerPayout:
+    """提现申请：校验余额 → 建提现单 + 写负向流水冻结。调用方 commit。"""
+    from fastapi import HTTPException
+    if amount_cents <= 0:
+        raise HTTPException(400, "amount must be positive")
+    bal = await seller_balance(db, tenant_id)
+    if amount_cents > bal["balance_cents"]:
+        raise HTTPException(400, "amount exceeds available balance")
+    payout = SellerPayout(tenant_id=tenant_id, amount_cents=amount_cents,
+                          method=method, account_info=account_info,
+                          seller_note=note, status="requested")
+    db.add(payout)
+    await db.flush()
+    db.add(SellerLedgerEntry(
+        tenant_id=tenant_id, entry_type=PAYOUT, ref_id=payout.id,
+        amount_cents=-amount_cents, memo="提现申请冻结"))
+    await db.flush()
+    return payout
+
+
+async def _payout_with_retry(gw, **kw) -> "object":
+    """调用支付通道打款，瞬时失败时按指数退避重试（最多 PAYOUT_MAX_RETRIES 次）。
+
+    重试只在异常或网关返回失败时触发；明确成功即返回。沙箱桩恒成功，不触发重试。
+    """
+    import asyncio
+
+    last = None
+    for attempt in range(settings.PAYOUT_MAX_RETRIES + 1):
+        try:
+            res = await gw.payout(**kw)
+        except Exception as ex:  # 网关实现抛异常按失败处理
+            log.warning("payout gateway raised (attempt %d): %s", attempt, ex)
+            res = type("R", (), {"success": False, "provider": gw.provider,
+                                 "error": str(ex), "transaction_id": "",
+                                 "raw": {}})()
+        if res.success:
+            return res
+        last = res
+        if attempt < settings.PAYOUT_MAX_RETRIES:
+            await asyncio.sleep(settings.PAYOUT_RETRY_BACKOFF * (2 ** attempt))
+    return last
+
+
+async def apply_payout_webhook(db, external_ref: str, status: str,
+                               note: str = "") -> SellerPayout | None:
+    """支付机构异步回调：按 external_ref 更新提现单状态。
+
+    - status=paid：标记 paid（已出金确认），补 settled_at
+    - status=failed/rejected：保持 requested（钱没出去），记录失败，留人工重试
+    返回被更新的 payout；找不到对应单返回 None。
+    """
+    payout = await db.scalar(select(SellerPayout).where(
+        SellerPayout.external_ref == external_ref))
+    if not payout:
+        return None
+    if status == "paid" and payout.status != "paid":
+        payout.status = "paid"
+        payout.settled_at = payout.settled_at or datetime.utcnow()
+    elif status in ("failed", "rejected") and payout.status == "requested":
+        payout.admin_note = (
+            f"{payout.admin_note} | 通道回调失败: {note}"[:255]
+        )
+    await db.flush()
+    return payout
+
+
+async def settle_payout(db, payout: SellerPayout, approve: bool,
+                        admin_note: str = "") -> SellerPayout:
+    """平台处理提现：打款确认（金额已冻结，不再动账）或驳回（写反向流水）。
+
+    打款确认(approve)时调用支付通道网关（带重试）：成功→标记 paid 并写 external_ref；
+    失败→保持 requested、记录错误，留给人工重试（钱没出去就不改状态）。
+    沙箱/桩默认成功，不真实出金。
+    """
+    from datetime import datetime
+
+    from fastapi import HTTPException
+    if payout.status != "requested":
+        raise HTTPException(409, f"payout already {payout.status}")
+    payout.admin_note = admin_note[:255]
+    payout.settled_at = datetime.utcnow()
+    if approve:
+        from app.platform_services.payout_gateway import get_payout_gateway
+        gw = get_payout_gateway()
+        res = await _payout_with_retry(
+            gw, amount_cents=payout.amount_cents, currency=payout.currency,
+            method=payout.method, account_info=payout.account_info,
+            payout_id=payout.id, tenant_id=payout.tenant_id)
+        if res.success:
+            payout.status = "paid"
+            payout.external_ref = res.transaction_id
+        else:
+            # 真实通道失败：保持 requested，记录错误，人工重试
+            payout.status = "requested"
+            payout.settled_at = None
+            payout.admin_note = (
+                f"{payout.admin_note} | 打款失败[{res.provider}]: {res.error}"
+            )[:255]
+            log.warning("payout %s gateway failed: %s", payout.id, res.error)
+            await db.flush()
+            return payout
+    else:
+        payout.status = "rejected"
+        db.add(SellerLedgerEntry(
+            tenant_id=payout.tenant_id, entry_type=PAYOUT_REVERSAL,
+            ref_id=payout.id, amount_cents=payout.amount_cents,
+            memo="提现被驳回，冻结金额退回"))
+    await db.flush()
+    return payout
+
+
+# 收入报表明细字段（与台账 entry_type 对应）
+_REPORT_FIELDS = ("sales", "commission", "refund",
+                 "commission_refund", "payout", "payout_reversal")
+_ENTRY_TO_FIELD = {
+    SALE: "sales",
+    COMMISSION: "commission",
+    REFUND: "refund",
+    COMMISSION_REFUND: "commission_refund",
+    PAYOUT: "payout",
+    PAYOUT_REVERSAL: "payout_reversal",
+}
+
+
+def _zero_bucket() -> dict[str, int]:
+    return {f: 0 for f in _REPORT_FIELDS}
+
+
+async def income_report(db, tenant_id: str, period: str = "month",
+                        from_date: str | None = None,
+                        to_date: str | None = None,
+                        preset: str | None = None,
+                        currency: str | None = None,
+                        limit: int | None = None,
+                        offset: int = 0) -> dict:
+    """商家收入报表：按周期（月/日）SQL 聚合台账，列出售额/抽成/退款/提现与净收入。
+
+    性能：单条 GROUP BY 聚合（替代逐条内存分桶），大租户下 O(聚合后桶数) 而非 O(流水数)。
+    增强：preset(7d/30d/90d/quarter) 时间预设、currency 过滤、limit/offset 分页。
+
+    返回 {"rows":[{period, *_cents(正数=量级, net 为带符号合计),
+                   net_rate(净收入/销售额), commission_rate(抽成/销售额)}],
+           "totals":{...}, "currency": str, "preset": str|null}。
+    period 桶键：month→YYYY-MM，day→YYYY-MM-DD。
+    """
+    def _parse(d: str) -> datetime:
+        return datetime.fromisoformat(d) if "T" in d \
+            else datetime.fromisoformat(d + "T00:00:00")
+
+    # 预设优先；显式 from_date 覆盖预设
+    pf = _preset_from_date(preset)
+    f = _parse(from_date) if from_date else pf
+
+    dialect = db.bind.dialect.name
+    pexpr = _period_expr(dialect, period).label("p")
+    stmt = (select(pexpr, SellerLedgerEntry.entry_type,
+                   func.coalesce(func.sum(SellerLedgerEntry.amount_cents), 0)
+                   .label("s"))
+            .where(SellerLedgerEntry.tenant_id == tenant_id))
+    if currency:
+        stmt = stmt.where(SellerLedgerEntry.currency == currency)
+    if f:
+        stmt = stmt.where(SellerLedgerEntry.created_at >= f)
+    if to_date:
+        stmt = stmt.where(SellerLedgerEntry.created_at <= _parse(to_date))
+    stmt = stmt.group_by("p", SellerLedgerEntry.entry_type)
+    agg = (await db.execute(stmt)).all()
+
+    buckets: dict[str, dict[str, int]] = {}
+    for period_key, etype, amt in agg:
+        b = buckets.setdefault(period_key, _zero_bucket())
+        field = _ENTRY_TO_FIELD.get(etype)
+        if field:
+            b[field] += int(amt or 0)
+
+    rows: list[dict] = []
+    tot = _zero_bucket()
+    for key in sorted(buckets):
+        b = buckets[key]
+        for fd in _REPORT_FIELDS:
+            tot[fd] += b[fd]
+        sales = abs(b["sales"])
+        net = sum(b.values())
+        rows.append({
+            "period": key,
+            "sales_cents": sales,
+            "commission_cents": abs(b["commission"]),
+            "refund_cents": abs(b["refund"]),
+            "commission_refund_cents": abs(b["commission_refund"]),
+            "payout_cents": abs(b["payout"]),
+            "payout_reversal_cents": abs(b["payout_reversal"]),
+            "net_cents": net,
+            "net_rate": round(net / sales, 4) if sales else 0.0,
+            "commission_rate": round(abs(b["commission"]) / sales, 4)
+            if sales else 0.0,
+        })
+
+    # 分页（按月桶数少，按日长区间可切页）
+    total_buckets = len(rows)
+    if limit is not None:
+        rows = rows[offset:offset + limit]
+
+    cur = currency or (await db.scalar(
+        select(SellerLedgerEntry.currency)
+        .where(SellerLedgerEntry.tenant_id == tenant_id).limit(1))) or "USD"
+    tsales = abs(tot["sales"])
+    totals = {fd + "_cents": abs(tot[fd]) for fd in _REPORT_FIELDS}
+    totals["net_cents"] = sum(tot.values())
+    totals["net_rate"] = round(totals["net_cents"] / tsales, 4) if tsales else 0.0
+    totals["commission_rate"] = round(
+        totals["commission_cents"] / tsales, 4) if tsales else 0.0
+    return {"rows": rows, "totals": totals, "currency": cur,
+            "preset": preset, "total_buckets": total_buckets}

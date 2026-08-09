@@ -42,8 +42,12 @@ class ToolRegistry:
         return inst
 
     def schemas(self, only=None):
-        items = self.tools.values() if not only else \
-                [t for n, t in self.tools.items() if n in only]
+        # None = 未限定（策略白名单内的全部工具）
+        # [] = 显式限定为空（agent 未配置工具 → 不暴露任何工具）
+        if only is None:
+            items = self.tools.values()
+        else:
+            items = [t for n, t in self.tools.items() if n in only]
         return [{"type": "function", "function": t.schema} for t in items]
 
     def requires_approval(self, name, policy):

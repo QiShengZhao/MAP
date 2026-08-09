@@ -22,9 +22,16 @@ async def handle(entry_id, task, sem):
         keepalive = asyncio.create_task(_keepalive(lock))
         handled = False
         try:
-            outcome = await Runner(
-                task["tenant_id"], task["run_id"],
-                task.get("workspace_id", "")).execute(resume=bool(task.get("resume")))
+            if task.get("kind") == "workflow":
+                from app.execution.workflow import WorkflowEngine
+                outcome = await WorkflowEngine(
+                    task["tenant_id"], task["run_id"]).execute(
+                        resume=bool(task.get("resume")))
+            else:
+                outcome = await Runner(
+                    task["tenant_id"], task["run_id"],
+                    task.get("workspace_id", "")).execute(
+                        resume=bool(task.get("resume")))
             handled = outcome in {
                 RunOutcome.COMPLETED, RunOutcome.FAILED,
                 RunOutcome.PAUSED, RunOutcome.CANCELLED,

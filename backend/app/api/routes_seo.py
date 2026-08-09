@@ -26,7 +26,8 @@ from app.config import settings
 from app.domain.models import Product, ProductReview, ShopCategory
 from app.infra.db import get_db
 from app.infra.simple_cache import cached
-from services.shop_common import _load_variants, platform_tenant_id
+from services.shop_common import (_load_variants, platform_tenant_id,
+                                  resolve_shop_id)
 
 router = APIRouter(tags=["seo"])
 
@@ -421,20 +422,23 @@ async def llms_txt(db=Depends(get_db)):
 # --------------------------------------------------------------------------
 @router.get("/product/{product_id}", response_class=HTMLResponse,
             include_in_schema=False)
-async def product_seo_page(product_id: str, db=Depends(get_db)):
-    ptid = await platform_tenant_id(db)
+async def product_seo_page(product_id: str, shop: str | None = None,
+                           db=Depends(get_db)):
+    """商品详情 SSR 页（SEO）。shop 指定店铺（缺省平台默认店铺），
+    商品须属于该店铺——商家店铺商品同样可获得独立收录页。"""
+    shop_id = await resolve_shop_id(db, shop)
 
     async def _load():
         return (await db.scalars(select(Product).where(
-            Product.tenant_id == ptid, Product.id == product_id,
+            Product.tenant_id == shop_id, Product.id == product_id,
             Product.active.is_(True)))).first()
 
-    p = await cached(f"seo:product:{ptid}:{product_id}", _CACHE_TTL, _load)
+    p = await cached(f"seo:product:{shop_id}:{product_id}", _CACHE_TTL, _load)
     if not p:
         raise HTTPException(status_code=404, detail="Product not found")
 
     base = _base_url()
-    page_url = f"{base}/product/{quote(str(p.id))}"
+    page_url = f"{base}/product/{quote(str(p.id))}" + (f"?shop={quote(shop)}" if shop else "")
     name = _local_name(p)
     desc = _local_desc(p) or f"{name} — first-party cross-border product with worldwide shipping."
     title = _clip(name, _TITLE_MAX - len(" | MAP Shop") - 1) + " | MAP Shop"
@@ -460,15 +464,15 @@ async def product_seo_page(product_id: str, db=Depends(get_db)):
     rating = await cached(f"seo:rating:{p.id}", _CACHE_TTL, _rating)
     variants = await cached(f"seo:variants:{p.id}", _CACHE_TTL, _variants)
 
-    # 分类名 + 同分类相关商品（内链用，均缓存）
+    # 分类名 + 同分类相关商品（内链用，均缓存，按商品所属店铺）
     async def _cat_related():
         cat = (await db.scalars(select(ShopCategory).where(
-            ShopCategory.tenant_id == ptid, ShopCategory.id == p.category_id,
+            ShopCategory.tenant_id == shop_id, ShopCategory.id == p.category_id,
             ShopCategory.active.is_(True)))).first()
         related = []
         if p.category_id:
             related = (await db.scalars(select(Product).where(
-                Product.tenant_id == ptid, Product.active.is_(True),
+                Product.tenant_id == shop_id, Product.active.is_(True),
                 Product.category_id == p.category_id,
                 Product.id != p.id)
                 .order_by(Product.created_at.desc()).limit(3))).all()
@@ -590,6 +594,89 @@ footer{{max-width:720px;margin:40px auto 24px;padding:0 20px;color:#888;font-siz
     <h2>FAQ</h2>
     {_faq_html()}
   </article>
+</main>
+<footer>MAP Shop · Cross-border store</footer>
+</body>
+</html>"""
+    return HTMLResponse(html)
+
+
+# --------------------------------------------------------------------------
+# /shop/{slug}  商家店铺主页 SSR（SEO，Organization + ItemList）
+# --------------------------------------------------------------------------
+@router.get("/shop/{slug}", response_class=HTMLResponse,
+            include_in_schema=False)
+async def shop_seo_page(slug: str, db=Depends(get_db)):
+    """商家店铺主页：店招 + 在售商品网格；Organization/ItemList JSON-LD。
+    仅 active 店铺可被访问；平台默认店铺 slug 为 platform。"""
+    from app.domain.models import SellerShop
+    shop = (await db.scalars(select(SellerShop).where(
+        SellerShop.store_slug == slug,
+        SellerShop.status == "active"))).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+
+    async def _load():
+        return (await db.scalars(select(Product).where(
+            Product.tenant_id == shop.tenant_id, Product.active.is_(True))
+            .order_by(Product.created_at.desc()).limit(100))).all()
+
+    rows = await cached(f"seo:shop:{shop.id}", _CACHE_TTL, _load)
+    base = _base_url()
+    shop_url = f"{base}/shop/{quote(shop.store_slug)}"
+
+    list_items = []
+    for i, p in enumerate(rows):
+        name = _local_name(p)
+        url = f"{base}/product/{quote(str(p.id))}?shop={quote(shop.store_slug)}"
+        price = (p.price_cents or 0) / 100
+        list_items.append({
+            "@type": "ListItem", "position": i + 1, "name": name, "url": url,
+            "item": {"@type": "Product", "name": name, "url": url,
+                     "offers": {"@type": "Offer", "price": f"{price:.2f}",
+                                "priceCurrency": p.currency or "USD"}},
+        })
+    cards = "".join(_card_html(p) for p in rows)
+    logo = shop.store_logo or f"{base}/shopfront/assets/logo-theme.png"
+
+    ld = _ld_scripts([
+        {"@context": "https://schema.org", "@type": "Organization",
+         "name": shop.store_name, "url": shop_url, "logo": logo,
+         "description": _clip(shop.description or shop.store_name, 160)},
+        _breadcrumb([("Home", f"{base}/shopfront/"),
+                     (shop.store_name, shop_url)]),
+        {"@context": "https://schema.org", "@type": "ItemList",
+         "itemListElement": list_items},
+    ])
+    title = _clip(shop.store_name, _TITLE_MAX - len(" | MAP Shop") - 1) \
+        + " | MAP Shop"
+    desc = _clip(f"{shop.store_name} — {len(rows)} products in store. "
+                 f"{shop.description or ''}", _DESC_MAX)
+    hero = f"""
+<div style="background:#19142D;color:#fff;padding:44px 24px;text-align:center">
+  <img src="{html_mod.escape(logo)}" alt="{html_mod.escape(shop.store_name)}"
+       style="height:56px;border-radius:10px" loading="lazy">
+  <h1 style="font-size:clamp(24px,3.6vw,38px);margin:14px 0 8px">{html_mod.escape(shop.store_name)}</h1>
+  <p style="color:rgba(255,255,255,.78);max-width:560px;margin:0 auto 18px">{html_mod.escape(shop.description or '')}</p>
+  <p style="margin:0"><a href="{base}/shopfront/" style="color:#fff;background:#E63A27;border-radius:8px;padding:10px 22px;text-decoration:none;font-weight:600">Back to storefront →</a></p>
+</div>"""
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{html_mod.escape(title)}</title>
+<meta name="description" content="{html_mod.escape(desc)}">
+<link rel="canonical" href="{html_mod.escape(shop_url)}">
+<meta name="robots" content="index,follow">
+{ld}
+<style>{_LIST_CSS}</style>
+</head>
+<body>
+<header><a href="/shopfront/">← MAP Shop</a> · <a href="/products">All Products</a></header>
+{hero}
+<main>
+  <h2>Products in this store</h2>
+  <div class="grid">{cards}</div>
 </main>
 <footer>MAP Shop · Cross-border store</footer>
 </body>
@@ -1016,5 +1103,39 @@ async def shopfront_seo_inject(request: Request, db=Depends(get_db)):
 
 
 @router.get("/site/", response_class=HTMLResponse, include_in_schema=False)
-async def site_seo_inject():
-    return _inject_home("site", "MAP")
+async def site_seo_inject(request: Request):
+    """官网首页：多语言渲染（?lang= 优先，其次 Accept-Language，兜底 en）。
+    文案来自 app.i18n.site_texts（HTML {{key}} 占位符替换）；
+    ar 设置 dir="rtl"；输出 hreflang alternate 供多语言 SEO。"""
+    from app.i18n.site_texts import (DEFAULT_LANG, LANGUAGES, TEXTS, resolve_lang)
+
+    lang = resolve_lang(request.headers.get("accept-language", ""),
+                        request.query_params.get("lang", ""))
+    file = _STATIC / "site" / "index.html"
+    html = file.read_text(encoding="utf-8")
+    # 文案替换：缺失语种回退默认语言（en），key 本身兜底
+    for k, v in TEXTS.items():
+        html = html.replace("{{" + k + "}}", v.get(lang, v.get(DEFAULT_LANG, k)))
+    html = html.replace("{{lang}}", lang)
+    html = html.replace("{{dir}}", "rtl" if lang == "ar" else "ltr")
+    html = html.replace("{{lang_cur}}", LANGUAGES[lang])
+    menu = "".join(
+        f'<a href="/site/?lang={code}"'
+        + (' class="cur"' if code == lang else "") + f">{name}</a>"
+        for code, name in LANGUAGES.items())
+    html = html.replace("{{lang_menu}}", menu)
+    base = _base_url()
+    hreflang = "\n".join(
+        [f'<link rel="alternate" hreflang="{code}" href="{base}/site/?lang={code}">'
+         for code in LANGUAGES]
+        + [f'<link rel="alternate" hreflang="x-default" href="{base}/site/">'])
+    html = html.replace("<!--HREFLANG-->", hreflang)
+    ld = _ld_scripts([
+        _org_schema(base, "MAP"),
+        _breadcrumb([("Home", f"{base}/site/")]),
+    ])
+    if _JSONLD_HOOK in html:
+        html = html.replace(_JSONLD_HOOK, ld)
+    else:
+        html = html.replace("</head>", f"{ld}\n</head>", 1)
+    return HTMLResponse(html)

@@ -28,10 +28,11 @@ class RunQueue:
             pass
 
     @staticmethod
-    async def enqueue(tenant_id, run_id, workspace_id="", resume=False):
+    async def enqueue(tenant_id, run_id, workspace_id="", resume=False,
+                      kind="run"):
         payload = json.dumps({
             "tenant_id": tenant_id, "run_id": run_id,
-            "workspace_id": workspace_id, "resume": resume,
+            "workspace_id": workspace_id, "resume": resume, "kind": kind,
         })
         result = await redis_client.eval(
             ENQUEUE_LUA, 2, STREAM, RunQueue.dispatch_key(run_id),

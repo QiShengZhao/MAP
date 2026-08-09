@@ -9,6 +9,12 @@ import { RiskPage } from "./pages/RiskPage";
 import { BillingPage } from "./pages/BillingPage";
 import { SandboxesPage } from "./pages/SandboxesPage";
 import { ConfigPage } from "./pages/ConfigPage";
+import { WorkflowsPage } from "./pages/WorkflowsPage";
+import { WorkflowEditorPage } from "./pages/WorkflowEditorPage";
+import { WorkflowRunsPage } from "./pages/WorkflowRunsPage";
+import { McpPage } from "./pages/McpPage";
+import { ShopsPage } from "./pages/ShopsPage";
+import { PayoutsPage } from "./pages/PayoutsPage";
 
 function NoAdminNotice() {
   const { session, logout } = useAuth();
@@ -56,6 +62,13 @@ export function App() {
         <Route path="/billing" element={<BillingPage />} />
         <Route path="/sandboxes" element={<SandboxesPage />} />
         <Route path="/config" element={<ConfigPage />} />
+        <Route path="/workflows" element={<WorkflowsPage />} />
+        <Route path="/workflows/:workflowId/edit" element={<WorkflowEditorPage />} />
+        <Route path="/workflow-runs" element={<WorkflowRunsPage />} />
+        <Route path="/workflow-runs/:runId" element={<WorkflowRunsPage />} />
+        <Route path="/mcp" element={<McpPage />} />
+        <Route path="/shops" element={<ShopsPage />} />
+        <Route path="/payouts" element={<PayoutsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

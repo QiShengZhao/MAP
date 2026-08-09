@@ -560,7 +560,10 @@ async def test_channel_connection_and_replenishment_plan(client):
     r = await client.post("/v1/erp/channels/connections/amazon/sync",
                           headers=h)
     assert r.status_code == 200
-    assert r.json()["status"] == "sync_requested"
+    # amazon 现归类为外部平台：未配置凭据 → 安全桩返回 error（提示需配置），
+    # 配置齐全后才会真正拉单/同步库存。
+    assert r.json()["status"] == "error"
+    assert r.json()["kind"] == "external"
 
     supplier_connection = await client.put(
         "/v1/erp/channels/connections/1688", headers=h, json={

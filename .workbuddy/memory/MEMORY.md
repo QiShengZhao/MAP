@@ -1,5 +1,10 @@
 # MAP 项目长期记忆
 
+## 出海平台业务定位（2026-08-09 确认修正）
+- **定位：Shopify 式多商家 B2B 平台**（多商家各自开店上架、买家跨店采购的 SaaS 平台），**不是对标米思米/怡合达**（此前云端记忆有误，已由用户明确纠正）
+- 三端架构对应 Shopify：平台管理端（console /admin/）≈ Shopify Admin；卖家管理端（ERP /erp）≈ 商家后台；买家端（/shopfront/）≈ Storefront
+- 当前差距：商品主档仍在**平台租户**（自营），要达到 Shopify 式多商家需将商品归属迁到各商家租户、前台按店铺隔离
+
 ## 项目结构（2026-08-06 拆分后）
 - `backend/` 总后端：app（FastAPI）+ alembic + browser + deploy + flink + sandbox + scripts + sidecar + tests + requirements + alembic.ini + pytest.ini
 - `agent/` 智能体独立微服务：main.py（入口）+ runtime/{agents,state,tools}.py + memory/ + skills/，`agent/__init__.py` 为对外能力入口

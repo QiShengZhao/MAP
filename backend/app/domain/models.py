@@ -55,6 +55,87 @@ class TenantMember(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     role: Mapped[str] = mapped_column(String(32), default="member")
 
+class SellerShop(Base):
+    """商家店铺：一商家租户一店（Shopify 式多商家）。
+
+    - 平台自营 = 平台租户对应的默认店铺（status=active, 抽成 0）。
+    - 商家入驻：apply(申请) → approved(审核通过) → active(营业) /
+      suspended(冻结：商品不可售)。
+    - 商品归属即卖家租户（Product.tenant_id），店铺只是对外门面与状态。
+    """
+    __tablename__ = "seller_shops"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), unique=True, index=True)
+    store_name: Mapped[str] = mapped_column(String(128))
+    store_slug: Mapped[str] = mapped_column(String(64), unique=True)
+    store_logo: Mapped[str] = mapped_column(String(512), default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    # apply / approved / active / suspended
+    status: Mapped[str] = mapped_column(String(24), default="apply",
+                                        index=True)
+    commission_rate_bps: Mapped[int] = mapped_column(Integer,
+                                                     default=0)  # 平台抽成
+    contact_email: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class SellerLedgerEntry(Base):
+    """商家结算台账：不可变流水，余额恒等于 SUM(amount_cents)。
+
+    entry_type / 金额方向（分，卖家视角）：
+    - sale              +商品净额（subtotal - discount；运费与税费归平台）
+    - commission        -平台抽成（按下单时 commission_rate_bps 快照）
+    - refund            -退款冲回的商品净额（按退款占比）
+    - commission_refund +随退款返还的抽成
+    - payout            -提现冻结/出账
+    - payout_reversal   +提现被驳回退回
+
+    幂等：(ref_id, entry_type) 唯一——订单重复回调/重复计提直接冲突丢弃。
+    """
+    __tablename__ = "seller_ledger_entries"
+    __table_args__ = (
+        UniqueConstraint("ref_id", "entry_type",
+                         name="uq_seller_ledger_ref_type"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)  # 卖家租户
+    entry_type: Mapped[str] = mapped_column(String(32), index=True)
+    ref_id: Mapped[str] = mapped_column(String(36), index=True)     # 订单/提现 id
+    order_no: Mapped[str] = mapped_column(String(32), default="")
+    amount_cents: Mapped[int] = mapped_column(Integer, default=0)   # 正入负出
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    commission_rate_bps: Mapped[int] = mapped_column(Integer, default=0)
+    memo: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 index=True)
+
+
+class SellerPayout(Base):
+    """商家提现单：requested(申请) → paid(已打款) / rejected(驳回)。
+
+    申请即在台账写 payout 负向流水冻结金额，驳回写 payout_reversal 退回，
+    因此可提现余额 = SUM(台账) 恒成立，不会重复提现。
+    """
+    __tablename__ = "seller_payouts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    amount_cents: Mapped[int] = mapped_column(Integer, default=0)
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    status: Mapped[str] = mapped_column(String(24), default="requested",
+                                        index=True)
+    method: Mapped[str] = mapped_column(String(32), default="bank")
+    account_info: Mapped[str] = mapped_column(String(512), default="")
+    seller_note: Mapped[str] = mapped_column(String(255), default="")
+    admin_note: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 index=True)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                        nullable=True)
+    external_ref: Mapped[str] = mapped_column(String(128), default="")  # 支付机构交易号
+
+
 class Workspace(Base):
     __tablename__ = "workspaces"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
@@ -651,6 +732,9 @@ class Order(Base):
     __tablename__ = "orders"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)  # 买家租户
+    # 卖家租户（多商家：单店结算，一单只属一个店铺；历史订单=平台自营）
+    seller_tenant_id: Mapped[str] = mapped_column(String(36), default="",
+                                                  index=True)
     user_id: Mapped[str] = mapped_column(String(36), index=True)
     order_no: Mapped[str] = mapped_column(String(32), unique=True)   # SHOP- 前缀
     status: Mapped[str] = mapped_column(String(32), default="pending_payment", index=True)
@@ -895,3 +979,101 @@ class ShopImage(Base):
     size: Mapped[int] = mapped_column(Integer, default=0)
     data: Mapped[bytes] = mapped_column(LargeBinary, default=b"")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+# ---------- Agent 编排（Workflow） ----------
+class WorkflowDef(Base):
+    """编排定义：节点 + 连线组成的 DAG，租户级可配置。
+
+    nodes: [{"id","name","type","agent_name","prompt","skills",
+             "tool_name","args","expression","max_turns","retry",
+             "position"}]
+    edges: [{"from","to","when"}]；when 仅在 condition 节点下游边使用。
+    """
+    __tablename__ = "workflow_defs"
+    __table_args__ = (UniqueConstraint("tenant_id", "name"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(64))
+    description: Mapped[str] = mapped_column(Text, default="")
+    nodes: Mapped[list] = mapped_column(JSON, default=list)
+    edges: Mapped[list] = mapped_column(JSON, default=list)
+    enabled: Mapped[bool] = mapped_column(default=True)
+    # 完成时联动：[{workflow_id, payload}]，本流程 completed 后自动触发
+    on_complete: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class WorkflowRun(Base):
+    """编排运行实例（节点执行记录在 workflow_node_runs）。"""
+    __tablename__ = "workflow_runs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    workflow_id: Mapped[str] = mapped_column(String(36), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="queued",
+                                        index=True)
+    trigger: Mapped[str] = mapped_column(String(16), default="manual")
+    trigger_payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    context: Mapped[dict] = mapped_column(JSON, default=dict)
+    requested_by: Mapped[str] = mapped_column(String(36), default="")
+    # 子流程调用链：父 run / 父节点（workflow 节点同步等待时用于轮询）
+    parent_run_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True, index=True)
+    parent_node_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True)
+    error: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                        nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                         nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 index=True)
+
+
+class WorkflowNodeRun(Base):
+    """编排节点运行记录（pending/running/awaiting_approval/completed/
+    failed/skipped）。"""
+    __tablename__ = "workflow_node_runs"
+    __table_args__ = (Index("ix_wf_node_runs_run_node", "run_id",
+                            "node_id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True,
+                                    default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    run_id: Mapped[str] = mapped_column(String(36), index=True)
+    workflow_id: Mapped[str] = mapped_column(String(36), default="")
+    node_id: Mapped[str] = mapped_column(String(64))
+    node_name: Mapped[str] = mapped_column(String(128), default="")
+    node_type: Mapped[str] = mapped_column(String(16), default="agent")
+    status: Mapped[str] = mapped_column(String(24), default="pending",
+                                        index=True)
+    input: Mapped[dict] = mapped_column(JSON, default=dict)
+    output: Mapped[dict] = mapped_column(JSON, default=dict)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    iter: Mapped[int] = mapped_column(Integer, default=0)  # 循环实例轮次（非循环节点=0）
+    error: Mapped[str] = mapped_column(Text, default="")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                        nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                         nullable=True)
+
+
+class McpServerDef(Base):
+    """业务 MCP Server 配置：agent 通过 MCP 工具处理业务。
+
+    url 支持 Streamable HTTP（如 http(s)://host/mcp）；headers 用于认证。
+    """
+    __tablename__ = "mcp_server_defs"
+    __table_args__ = (UniqueConstraint("tenant_id", "name"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True,
+                                    default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(64))
+    url: Mapped[str] = mapped_column(String(255))
+    headers: Mapped[dict] = mapped_column(JSON, default=dict)
+    timeout_seconds: Mapped[int] = mapped_column(Integer, default=30)
+    enabled: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)

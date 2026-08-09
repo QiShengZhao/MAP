@@ -175,11 +175,18 @@ class ModelRouter:
             cfg = ProviderConfig(**raw)
             self.adapters.append(ADAPTERS[cfg.type](cfg))
         if not self.adapters:
+            # 兜底：统一走 NewAPI 网关（容器内优先），不直连外部 LLM。
+            # 生产环境请通过 MODEL_PROVIDERS_JSON（Nacos）配置带真实令牌的
+            # newapi provider（见 scripts/init_nacos_config.py）。
             self.adapters.append(OpenAIAdapter(ProviderConfig(
-                name="openai-default", type="openai",
-                api_key=settings.OPENAI_API_KEY,
-                base_url=settings.OPENAI_BASE_URL,
-                models=["gpt-4o", "gpt-4o-mini"])))
+                name="newapi-default", type="openai",
+                api_key=settings.OPENAI_API_KEY or "sk-newapi",
+                base_url=(settings.NEWAPI_BASE_URL
+                          or settings.NEWAPI_PUBLIC_URL
+                          or settings.OPENAI_BASE_URL),
+                # 必须覆盖系统默认模型 gpt-4o（AgentDef.model 默认值/
+                # MODEL_ALIASES 指向），否则默认配置下 agent 不可用
+                models=["deepseek-chat", "gpt-4o-mini", "gpt-4o"])))
         self.aliases = json.loads(settings.MODEL_ALIASES_JSON or "{}")
         self.pricing = json.loads(settings.MODEL_PRICING_JSON or "{}")
         self.stats = {a.cfg.name: SharedProviderStats(a.cfg.name)
@@ -243,8 +250,15 @@ class ModelRouter:
             if allowed and model not in allowed:
                 raise AllProvidersFailed(
                     f"model {model} not in tenant allowlist")
-        candidates = await self._candidates(model, messages) or \
-            [a for a in self.adapters if a.supports(model)]
+        candidates = await self._candidates(model, messages)
+        if not candidates:
+            candidates = [a for a in self.adapters if a.supports(model)]
+        if not candidates:
+            # 无可服务适配器：给出可诊断的错误（原实现 join 空列表
+            # 产生空错误串，故障无从排查）
+            raise AllProvidersFailed(
+                f"no provider supports model '{model}' "
+                f"(adapters: {[a.cfg.name for a in self.adapters]})")
         errors = []
         for adapter in candidates:
             name = adapter.cfg.name

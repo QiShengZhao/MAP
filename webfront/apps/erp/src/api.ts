@@ -34,13 +34,15 @@ export interface BatchRow { id: string; name: string; carrier: string; carrier_n
 export interface BatchDetailOrder { order_id: string; order_no: string; status: string; tracking_no: string; carrier: string; carrier_name: string; address: Record<string, string>; items: Array<{ product_name: string; qty: number; variant_label: string }> }
 export interface BatchDetail { batch: BatchRow; orders: BatchDetailOrder[] }
 export interface POrder { id: string; po_no: string; supplier_name: string; status: string; supplier_status: string; total_cents: number; issued_at?: string | null; expected_at?: string | null; created_at: string }
-export interface POrderDetail { order: { id: string; po_no: string; supplier_name: string; status: string; total_cents: number; note: string; expected_at: string | null; received_at: string | null; created_at: string; items: Array<{ id: string; product_id: string; product_name: string; variant_id: string; qty: number; unit_price_cents: number; received_qty: number; returned_qty: number }>; shipments: Array<{ id: string; carrier: string; tracking_no: string; status: string; tracking_status: string; tracking_events: Array<Record<string, string>>; shipped_at: string; delivered_at: string | null; last_polled_at: string | null; last_error: string; note: string }>; returns: Array<{ id: string; return_no: string; status: string; reason: string; items: Array<{ item_id: string; qty: number }>; total_cents: number; created_at: string }> } }
+export interface POrderDetail { order: { id: string; po_no: string; supplier_name: string; status: string; total_cents: number; note: string; expected_at: string | null; received_at: string | null; created_at: string; items: Array<{ id: string; product_id: string; product_name: string; variant_id: string; qty: number; unit_price_cents: number; received_qty: number; accepted_qty: number; rejected_qty: number; returned_qty: number }>; shipments: Array<{ id: string; carrier: string; tracking_no: string; status: string; tracking_status: string; tracking_events: Array<Record<string, string>>; shipped_at: string; delivered_at: string | null; last_polled_at: string | null; last_error: string; note: string }>; returns: Array<{ id: string; return_no: string; status: string; reason: string; items: Array<{ item_id: string; qty: number }>; total_cents: number; created_at: string }>; inspections: Array<{ id: string; purchase_item_id: string; status: string; received_qty: number; accepted_qty: number; rejected_qty: number; lot_no: string; serial_numbers: string[]; note: string; inspected_at: string }> } }
 export interface SupplierPerformance { supplier_id: string; supplier_name: string; orders: number; received: number; partial: number; overdue: number; on_time: number; on_time_rate: number; avg_lead_time_days: number }
 export interface SupplierFollowUpTask { id: string; run_id: string; purchase_order_id: string; supplier_id: string; provider: string; status: string; attempts: number; max_attempts: number; request: Record<string, unknown>; result: Record<string, unknown>; last_error: string; available_at: string; created_at: string }
 export interface PurchaseReconciliation { id: string; purchase_order_id: string; purchase_order_status: string; invoice_no: string; currency: string; order_amount_cents: number; invoice_amount_cents: number; variance_cents: number; status: string; note: string; due_at: string | null; matched_at: string | null; created_at: string }
 export interface TrendPoint { date: string; orders: number; gmv_cents: number }
 export interface CategoryRow { id: string; name: string; slug: string; parent_id: string }
 export interface ChannelConnection { channel: string; provider: string; display_name: string; status: string; capabilities: Record<string, boolean>; last_sync_at: string | null; last_error: string }
+export interface ChannelSyncResult { ok: boolean; channel: string; status: string; kind: string; result: Record<string, unknown> }
+export interface DistributionRun { run_id: string | null; status: string; items: number; channel: string }
 export interface ReplenishmentPlan { id: string; product_id: string; product_name: string; variant_id: string; status: string; recommended_qty: number; available_stock: number; reserved_stock: number; on_order: number; forecast_daily: number; reorder_point: number; confidence: number; reason: string; purchase_order_id: string; created_at: string }
 export interface AgentRun { id: string; agent_type: string; status: string; intent: string; plan: Record<string, unknown>; output: Record<string, unknown>; error: string; duration_ms: number; planner_used: boolean; fallback_used: boolean; planner_meta: Record<string, unknown>; created_at: string; completed_at: string | null }
 export interface AgentAction { id: string; tool: string; risk: string; status: string; requires_approval: boolean; input: Record<string, unknown>; output: Record<string, unknown>; error: string }
@@ -99,6 +101,114 @@ export interface SupportMessage {
 }
 export interface SupportTicketDetail extends SupportTicketRow { messages: SupportMessage[] }
 export interface SupportTemplate { id: string; locale: string; category: string; title: string; body: string }
+// 网站管理（/v1/erp/website/*）
+export interface WebsiteSite {
+  id: string; code: string; name: string; domain: string; status: "draft" | "published" | "paused";
+  is_default: boolean; default_locale: string; locales: string[]; currencies: string[];
+  timezone: string; seo_title: string; seo_description: string; seo_keywords: string;
+  logo_url: string; favicon_url: string; footer_text: string;
+  nav_menus: Record<string, unknown>; banners: Array<Record<string, unknown>>;
+  note: string; created_at: string; updated_at: string;
+}
+export interface WebsitePageRow {
+  id: string; site_id: string; slug: string; title: string; page_type: string;
+  content: string; status: "draft" | "published"; sort_order: number;
+  seo_title: string; seo_description: string;
+  published_at: string | null; created_at: string; updated_at: string;
+}
+export interface WebsiteI18nRow {
+  id: string; site_id: string; ref_type: string; ref_id: string; field: string;
+  locale: string; value: string; translated: boolean; auto_translated: boolean;
+  updated_at: string;
+}
+export interface ChannelStore {
+  id: string; channel: string; store_code: string; store_name: string; region: string;
+  currency: string; status: "active" | "paused" | "suspended"; auth_status: string;
+  external_shop_id: string; website_site_id: string;
+  last_sync_at: string | null; last_error: string; note: string;
+  created_at: string; updated_at: string;
+}
+// SEO 优化（/v1/erp/website/seo/*）
+export interface WebsiteSeoConfig {
+  primary_keywords: string[]; meta_robots: string; schema_types: string[];
+  robots_rules: Array<{ user_agent: string; disallow?: string[]; allow?: string[] }>;
+  brand_name: string; social_links: string[]; updated_at?: string;
+}
+export interface SeoAuditCheck {
+  group: string; item: string; status: "ok" | "warn" | "neutral"; tip: string;
+}
+export interface SeoAudit {
+  score: number; checks: SeoAuditCheck[];
+  pending_pages: Array<{ id: string; slug: string; title: string; missing: string[] }>;
+}
+// 商家店铺面板（/v1/erp/shop-profile）
+export interface ErpShopProfile {
+  shop: {
+    id: string; store_name: string; store_slug: string; store_logo: string;
+    description: string; status: "apply" | "approved" | "active" | "suspended";
+    commission_rate_bps: number;
+  } | null;
+  product_total: number; product_active: number;
+  frontend_visible: boolean; storefront_url: string; hint: string;
+}
+// 商家结算台账流水（/v1/erp/settlement/ledger）
+export interface LedgerEntry {
+  id: string; entry_type: string; ref_id: string; order_no: string;
+  amount_cents: number; currency: string; commission_rate_bps: number;
+  memo: string; created_at: string;
+}
+// 商家提现单（/v1/erp/payouts）
+export interface SellerPayout {
+  id: string; tenant_id: string; amount_cents: number; currency: string;
+  status: "requested" | "paid" | "rejected";
+  method: string; account_info: string; seller_note: string;
+  admin_note: string; created_at: string; settled_at: string | null;
+}
+// 商家结算总览（/v1/erp/settlement）
+export interface ErpSettlement {
+  balance_cents: number; sales_cents: number; commission_cents: number;
+  refund_cents: number; commission_refund_cents: number;
+  payout_pending_cents: number; payout_paid_cents: number;
+  commission_rate_bps: number;
+  recent: Array<{ id: string; entry_type: string; order_no: string; amount_cents: number; currency: string; memo: string; created_at: string }>;
+}
+// 商家收入报表（基于结算台账聚合 /v1/erp/settlement/report）
+export interface IncomeReportRow {
+  period: string; sales_cents: number; commission_cents: number;
+  refund_cents: number; commission_refund_cents: number;
+  payout_cents: number; payout_reversal_cents: number; net_cents: number;
+  net_rate: number; commission_rate: number;
+}
+export interface IncomeReport {
+  rows: IncomeReportRow[]; totals: IncomeReportRow; currency: string;
+  preset: string | null; total_buckets: number;
+}
+
+// CRM（跨境 B2B 客户管理 + Agent 智能 /v1/erp/crm/*）
+export interface CrmContact {
+  id: string; name: string; company: string; email: string; phone: string;
+  country: string; language: string; timezone: string; currency: string;
+  tags: string[]; segment: string; lifetime_value_cents: number; order_count: number;
+  last_order_at: string | null; health_score: number; ai_summary: string;
+  status: string; note: string; created_at: string; updated_at: string;
+}
+export interface CrmInteraction {
+  id: string; contact_id: string; channel: string; direction: string;
+  summary: string; sentiment: string; agent_drafted: boolean; created_at: string;
+}
+export interface CrmTask {
+  id: string; contact_id: string; task_type: string; priority: string;
+  due_at: string | null; done: boolean; note: string; created_at: string;
+}
+export interface CrmOverview {
+  total_contacts: number; at_risk: number; open_tasks: number;
+  by_status: Record<string, number>;
+}
+export interface CrmContactIn {
+  name?: string; company?: string; email?: string; phone?: string;
+  country?: string; language?: string; timezone?: string; currency?: string;
+  tags?: string[]; segment?: string; status?: string; note?: string;
+}
 
 export function erpApi(api: ApiClient) {
   const q = (v?: Record<string, string | number | boolean | undefined>) => v;
@@ -107,7 +217,9 @@ export function erpApi(api: ApiClient) {
     categories: () => api.get<{ categories: CategoryRow[] }>("/v1/erp/categories"),
     channelConnections: () => api.get<{ connections: ChannelConnection[] }>("/v1/erp/channels/connections"),
     saveChannelConnection: (channel: string, body: Record<string, unknown>) => api.put(`/v1/erp/channels/connections/${channel}`, body),
-    syncChannel: (channel: string) => api.post(`/v1/erp/channels/connections/${channel}/sync`, {}),
+    syncChannel: (channel: string) => api.post<ChannelSyncResult>(`/v1/erp/channels/connections/${channel}/sync`, {}),
+    runDistribution: (body: { product_ids?: string[]; channel?: string; langs?: string[]; only_inactive?: boolean; from_source_channel?: string }) =>
+      api.post<DistributionRun>("/v1/erp/distribution/run", body),
     agentSourceImport: (body: Record<string, unknown>) => api.post<{ run_id: string; status: string; product_id: string; warnings: string[] }>("/v1/erp/agent/source-import", body),
     agentSourceImportQueue: (body: Record<string, unknown>) => api.post<{ run_id: string; status: string }>("/v1/erp/agent/source-import/queue", body),
     agentSourceAdapters: () => api.get<{ adapters: SourceAdapter[] }>("/v1/erp/agent/source-adapters"),
@@ -230,5 +342,72 @@ export function erpApi(api: ApiClient) {
     statsTrend: (days = 7) => api.get<{ trend: TrendPoint[] }>("/v1/erp/stats/trend", q({ days })),
     statsAsk: (question: string) => api.post<{ question: string; answer: string; insights: string[] }>("/v1/erp/stats/ask", { question }),
     commerceOverview: () => api.get<CommerceOverview>("/v1/erp/commerce/overview"),
+    // 网站管理
+    websiteSites: () => api.get<{ sites: WebsiteSite[] }>("/v1/erp/website/sites"),
+    websiteSite: (id: string) => api.get<{ site: WebsiteSite }>(`/v1/erp/website/sites/${id}`),
+    createWebsiteSite: (body: Record<string, unknown>) => api.post<{ ok: boolean; id: string }>("/v1/erp/website/sites", body),
+    updateWebsiteSite: (id: string, body: Record<string, unknown>) => api.put<{ ok: boolean }>(`/v1/erp/website/sites/${id}`, body),
+    deleteWebsiteSite: (id: string) => api.del<{ ok: boolean }>(`/v1/erp/website/sites/${id}`),
+    websitePages: (siteId?: string) => api.get<{ pages: WebsitePageRow[] }>("/v1/erp/website/pages", q(siteId ? { site_id: siteId } : undefined)),
+    createWebsitePage: (body: Record<string, unknown>) => api.post<{ ok: boolean; id: string }>("/v1/erp/website/pages", body),
+    updateWebsitePage: (id: string, body: Record<string, unknown>) => api.put<{ ok: boolean }>(`/v1/erp/website/pages/${id}`, body),
+    deleteWebsitePage: (id: string) => api.del<{ ok: boolean }>(`/v1/erp/website/pages/${id}`),
+    publishWebsitePage: (id: string, status: "draft" | "published") => api.post<{ ok: boolean; status: string }>(`/v1/erp/website/pages/${id}/publish`, { status }),
+    websiteI18n: (p?: { site_id?: string; ref_type?: string; ref_id?: string }) =>
+      api.get<{ items: WebsiteI18nRow[] }>("/v1/erp/website/i18n", q(p)),
+    updateWebsiteI18n: (id: string, body: Record<string, unknown>) => api.put<{ ok: boolean; translated: boolean }>(`/v1/erp/website/i18n/${id}`, body),
+    generateWebsiteI18n: (body: Record<string, unknown>) => api.post<{ ok: boolean; generated: number; skipped: number; failed: number; ai_enabled: boolean }>("/v1/erp/website/i18n/generate", body),
+    websiteStores: (channel?: string) => api.get<{ stores: ChannelStore[] }>("/v1/erp/website/stores", q(channel ? { channel } : undefined)),
+    createWebsiteStore: (body: Record<string, unknown>) => api.post<{ ok: boolean; id: string }>("/v1/erp/website/stores", body),
+    updateWebsiteStore: (id: string, body: Record<string, unknown>) => api.put<{ ok: boolean }>(`/v1/erp/website/stores/${id}`, body),
+    deleteWebsiteStore: (id: string) => api.del<{ ok: boolean }>(`/v1/erp/website/stores/${id}`),
+    syncWebsiteStore: (id: string) => api.post<{ ok: boolean; last_sync_at: string }>(`/v1/erp/website/stores/${id}/sync`, {}),
+    // SEO 优化
+    websiteSeo: (siteId: string) => api.get<{ site_id: string; config: WebsiteSeoConfig }>(`/v1/erp/website/seo/${siteId}`),
+    updateWebsiteSeo: (siteId: string, body: Record<string, unknown>) => api.put<{ ok: boolean }>(`/v1/erp/website/seo/${siteId}`, body),
+    websiteSeoAudit: (siteId: string) => api.get<{ site_id: string; audit: SeoAudit }>(`/v1/erp/website/seo/${siteId}/audit`),
+    websiteSeoSitemap: (siteId: string) => api.get<{ site_id: string; sitemap_url: string; robots_url: string; stats: { products: number; categories: number; cms_pages: number; core_pages: number } }>(`/v1/erp/website/seo/${siteId}/sitemap`),
+    websiteSeoRobots: (siteId: string) => api.get<{ site_id: string; content: string; extends_platform: boolean }>(`/v1/erp/website/seo/${siteId}/robots`),
+    generateWebsiteSeo: (siteId: string, body?: Record<string, unknown>) => api.post<{ ok: boolean; generated: number; skipped: number; failed: number; ai_enabled: boolean }>(`/v1/erp/website/seo/${siteId}/generate`, body ?? {}),
+    // 商家店铺面板
+    erpShopProfile: () => api.get<ErpShopProfile>("/v1/erp/shop-profile"),
+    shopApply: (body: { store_name: string; store_slug?: string; store_logo?: string; description?: string; contact_email?: string }) =>
+      api.post<{ ok: boolean; shop_id: string; status: string; store_slug: string }>("/v1/erp/shop-apply", body),
+    // 商家结算与提现
+    shopSettlement: () => api.get<ErpSettlement>("/v1/erp/settlement"),
+    shopSettlementLedger: (p?: { entry_type?: string; page?: number; page_size?: number }) =>
+      api.get<{ total: number; page: number; page_size: number; entries: LedgerEntry[] }>("/v1/erp/settlement/ledger", q(p)),
+    shopPayouts: () => api.get<{ payouts: SellerPayout[] }>("/v1/erp/payouts"),
+    requestShopPayout: (body: { amount_cents: number; method?: string; account_info?: string; note?: string }) =>
+      api.post<{ ok: boolean; payout: SellerPayout }>("/v1/erp/payouts", body),
+    // CRM（跨境 B2B 客户管理 + Agent 智能）
+    crmOverview: () => api.get<CrmOverview>("/v1/erp/crm/overview"),
+    crmContacts: (p: { search?: string; tag?: string; status?: string; segment?: string; page?: number; page_size?: number }) =>
+      api.get<{ total: number; page: number; page_size: number; contacts: CrmContact[] }>("/v1/erp/crm/contacts", q(p)),
+    crmContact: (id: string) => api.get<{ contact: CrmContact }>(`/v1/erp/crm/contacts/${id}`),
+    createCrmContact: (body: CrmContactIn) => api.post<{ ok: boolean; contact: CrmContact }>("/v1/erp/crm/contacts", body),
+    updateCrmContact: (id: string, body: CrmContactIn) => api.put<{ ok: boolean; contact: CrmContact }>(`/v1/erp/crm/contacts/${id}`, body),
+    deleteCrmContact: (id: string) => api.del<{ ok: boolean }>(`/v1/erp/crm/contacts/${id}`),
+    enrichCrmContact: (id: string, orders_summary = "") =>
+      api.post<{ ok: boolean; contact: CrmContact; ai: Record<string, unknown> | null; ai_enabled: boolean }>(`/v1/erp/crm/contacts/${id}/enrich`, { orders_summary }),
+    draftFollowup: (id: string, body: { context?: string; lang?: string }) =>
+      api.post<{ ok: boolean; message: string | null; ai_enabled: boolean }>(`/v1/erp/crm/contacts/${id}/draft-followup`, body),
+    nextBestAction: (id: string) =>
+      api.post<{ ok: boolean; action: Record<string, unknown> | null; ai_enabled: boolean }>(`/v1/erp/crm/contacts/${id}/next-action`, {}),
+    createInteraction: (body: { contact_id: string; channel?: string; direction?: string; summary?: string; sentiment?: string }) =>
+      api.post<{ ok: boolean; interaction: CrmInteraction }>("/v1/erp/crm/interactions", body),
+    timeline: (id: string) => api.get<{ interactions: CrmInteraction[] }>(`/v1/erp/crm/contacts/${id}/timeline`),
+    crmTasks: (p: { status?: string; contact_id?: string }) => api.get<{ tasks: CrmTask[] }>("/v1/erp/crm/tasks", q(p)),
+    createTask: (body: { contact_id: string; task_type?: string; priority?: string; due_at?: string | null; note?: string }) =>
+      api.post<{ ok: boolean; task: CrmTask }>("/v1/erp/crm/tasks", body),
+    updateTask: (id: string, body: { done?: boolean; note?: string; priority?: string }) =>
+      api.patch<{ ok: boolean; task: CrmTask }>(`/v1/erp/crm/tasks/${id}`, body),
+    // 商家收入报表（结算台账聚合）：JSON 预览 + CSV 导出 URL
+    shopIncomeReport: (p: { period?: string; from_date?: string; to_date?: string;
+      preset?: string; currency?: string; limit?: number; offset?: number }) =>
+      api.get<IncomeReport>("/v1/erp/settlement/report", q(p)),
+    shopIncomeReportCsvUrl: (p: { period?: string; from_date?: string; to_date?: string;
+      preset?: string; currency?: string }) =>
+      api.url("/v1/erp/settlement/report", q({ ...p, format: "csv" })),
   };
 }

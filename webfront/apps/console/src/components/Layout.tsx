@@ -4,11 +4,16 @@ import { useAuth, useI18n } from "@map/shared";
 const NAV = [
   { to: "/", key: "nav_overview", end: true },
   { to: "/runs", key: "nav_runs" },
+  { to: "/workflows", key: "nav_workflows" },
+  { to: "/workflow-runs", key: "nav_workflow_runs" },
+  { to: "/mcp", key: "nav_mcp" },
   { to: "/members", key: "nav_members" },
   { to: "/risk", key: "nav_risk" },
   { to: "/billing", key: "nav_billing" },
   { to: "/sandboxes", key: "nav_sandboxes" },
   { to: "/config", key: "nav_config" },
+  { to: "/shops", key: "nav_shops" },
+  { to: "/payouts", key: "nav_payouts" },
 ];
 
 function Header() {

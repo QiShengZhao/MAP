@@ -172,6 +172,98 @@ export interface TenantPolicy {
   [k: string]: unknown;
 }
 
+// ── 编排（Workflow）/ MCP ──
+export type WorkflowNodeType =
+  | "agent" | "tool" | "condition" | "loop" | "join" | "approval";
+
+export interface WorkflowNode {
+  id: string;
+  name?: string;
+  type: WorkflowNodeType;
+  agent_name?: string;        // agent 节点引用的 AgentDef
+  prompt?: string;            // agent 节点 prompt 模板（{{nodeId.output.x}}）
+  skills?: string[];          // 注入的 Skill（业务 SOP）
+  mcp?: boolean;              // 是否暴露租户 MCP 业务工具
+  tool_name?: string;         // tool 节点工具（内置或 mcp.<server>.<tool>）
+  args?: Record<string, unknown>;
+  expression?: string;        // condition 表达式
+  max_turns?: number;
+  retry?: number;
+  position?: { x: number; y: number };
+  // loop 节点：迭代列表表达式 + 最大轮数 + 展开模式/超时
+  items?: string;
+  max_iter?: number;
+  mode?: "serial" | "parallel";  // 串行逐轮 / 并行一次展开全部轮次
+  // join 节点：聚合来源 loop 节点 id + 聚合方式
+  source?: string;
+  aggregate?: "list" | "sum" | "avg" | "concat";  // 聚合函数
+  separator?: string;           // concat 拼接分隔符
+  // 循环总超时秒数（0 = 不限，超时中断）/ 审批等待超时（超时自动拒绝）
+  timeout_sec?: number;
+  // approval 节点：审批标题/描述/审批人
+  title?: string;
+  description?: string;
+  approvers?: string[];
+}
+
+export interface WorkflowEdge {
+  from: string;
+  to: string;
+  when?: "true" | "false";   // condition 下游边
+  on_error?: boolean;         // 容错边：源节点失败时走该分支
+}
+
+export interface WorkflowDef {
+  id: string;
+  name: string;
+  description?: string;
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+  enabled: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface WorkflowNodeRun {
+  node_id: string;
+  node_name: string;
+  node_type: string;
+  status: string;             // pending/running/completed/failed/skipped
+  input?: unknown;
+  output?: unknown;
+  attempts: number;
+  iter?: number;              // 循环实例轮次（非循环节点 = 0）
+  error?: string;
+  started_at?: string;
+  finished_at?: string;
+}
+
+export interface WorkflowRun {
+  id: string;
+  workflow_id: string;
+  workflow_name?: string;
+  status: string;             // queued/running/awaiting_approval/...
+  trigger: string;            // manual / api
+  trigger_payload?: Record<string, unknown>;
+  context?: Record<string, unknown>;
+  error?: string;
+  requested_by?: string;
+  started_at?: string;
+  finished_at?: string;
+  created_at?: string;
+  nodes?: WorkflowNodeRun[];
+}
+
+export interface McpServerDef {
+  id: string;
+  name: string;
+  url: string;
+  headers?: Record<string, string>;
+  timeout_seconds?: number;
+  enabled: boolean;
+  created_at?: string;
+}
+
 // ── 管理后台专用 ──
 export interface Member {
   user_id: string;
@@ -187,6 +279,61 @@ export interface AdminRun {
   usage?: Usage | null;
   error?: string | null;
   created_at?: string;
+}
+
+export interface AdminShop {
+  id: string;
+  tenant_id: string;
+  store_name: string;
+  store_slug: string;
+  store_logo: string;
+  description: string;
+  status: "apply" | "approved" | "active" | "suspended";
+  commission_rate_bps: number;
+  contact_email: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminShopList {
+  total: number;
+  page: number;
+  page_size: number;
+  shops: AdminShop[];
+}
+
+// 商家提现单（平台管理端 /v1/platform/payouts）
+export interface SellerPayoutRow {
+  id: string;
+  tenant_id: string;
+  amount_cents: number;
+  currency: string;
+  status: "requested" | "paid" | "rejected";
+  method: string;
+  account_info: string;
+  seller_note: string;
+  admin_note: string;
+  created_at: string;
+  settled_at: string | null;
+  store_name?: string;
+}
+export interface PayoutList {
+  total: number;
+  page: number;
+  page_size: number;
+  payouts: SellerPayoutRow[];
+}
+// 单商家结算总览（/v1/platform/shops/{tenant_id}/settlement）
+export interface AdminShopSettlement {
+  balance_cents: number;
+  sales_cents: number;
+  commission_cents: number;
+  refund_cents: number;
+  commission_refund_cents: number;
+  payout_pending_cents: number;
+  payout_paid_cents: number;
+  tenant_id: string;
+  recent: Array<Record<string, unknown>>;
 }
 
 export interface AuditEvent {

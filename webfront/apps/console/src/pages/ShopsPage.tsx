@@ -1,0 +1,169 @@
+// 商家店铺管理：入驻审核 / 抽成 / 冻结解冻（Shopify 式多商家）
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ApiClientError,
+  Button,
+  EmptyState,
+  Spinner,
+  useAuth,
+  type AdminShop,
+} from "@map/shared";
+
+const STATUS: Record<string, { l: string; cls: string }> = {
+  apply: { l: "待审核", cls: "bg-yellow-500/15 text-yellow-500" },
+  approved: { l: "已通过", cls: "bg-accent/15 text-accent" },
+  active: { l: "营业中", cls: "bg-ok/15 text-ok" },
+  suspended: { l: "已冻结", cls: "bg-err/15 text-err" },
+};
+
+export function ShopsPage() {
+  const { admin } = useAuth();
+  const qc = useQueryClient();
+  const [status, setStatus] = useState("");
+  const [keyword, setKeyword] = useState("");
+  const [err, setErr] = useState("");
+  const [editing, setEditing] = useState<AdminShop | null>(null);
+  const [rate, setRate] = useState("");
+
+  const { data, isLoading, refetch } = useQuery({
+    queryKey: ["admin-shops", status, keyword],
+    queryFn: () => admin.listAdminShops({ status: status || undefined, keyword: keyword || undefined, page_size: 200 }),
+  });
+  const shops = data?.shops ?? [];
+
+  const invalidate = () => qc.invalidateQueries({ queryKey: ["admin-shops"] });
+
+  // 四个店铺状态操作共用的成功/失败处理
+  const act = () => ({
+    onSuccess: () => { setErr(""); invalidate(); },
+    onError: (e: unknown) => setErr(e instanceof ApiClientError ? e.message : "操作失败"),
+  });
+
+  const approve = useMutation({ mutationFn: (s: AdminShop) => admin.approveShop(s.tenant_id), ...act() });
+  const reject = useMutation({ mutationFn: (s: AdminShop) => admin.rejectShop(s.tenant_id), ...act() });
+  const suspend = useMutation({ mutationFn: (s: AdminShop) => admin.suspendShop(s.tenant_id), ...act() });
+  const resume = useMutation({ mutationFn: (s: AdminShop) => admin.resumeShop(s.tenant_id), ...act() });
+  const saveRate = useMutation({
+    mutationFn: () => admin.updateAdminShop(editing!.tenant_id, { commission_rate_bps: Math.round(Number(rate) * 100) }),
+    onSuccess: () => { setErr(""); setEditing(null); invalidate(); },
+    onError: (e) => setErr(e instanceof ApiClientError ? e.message : "保存失败"),
+  });
+
+  const openRate = (s: AdminShop) => {
+    setEditing(s);
+    setRate(String(s.commission_rate_bps / 100));
+  };
+
+  return (
+    <div className="mx-auto max-w-5xl overflow-y-auto p-6">
+      <h2 className="mb-1 text-lg font-semibold">商家店铺</h2>
+      <p className="mb-4 text-sm text-dim">入驻审核 · 平台抽成 · 冻结解冻（Shopify 式多商家）</p>
+
+      {err && <p className="mb-3 text-sm text-err">{err}</p>}
+
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <select
+          className="rounded-md border border-border bg-panel px-2 py-1.5 text-sm outline-none focus:border-accent"
+          value={status}
+          onChange={(e) => setStatus(e.target.value)}
+        >
+          <option value="">全部状态</option>
+          <option value="apply">待审核</option>
+          <option value="approved">已通过</option>
+          <option value="active">营业中</option>
+          <option value="suspended">已冻结</option>
+        </select>
+        <input
+          className="min-w-[220px] rounded-md border border-border bg-panel px-3 py-1.5 text-sm outline-none focus:border-accent"
+          placeholder="店铺名 / slug / 租户 id"
+          value={keyword}
+          onChange={(e) => setKeyword(e.target.value)}
+        />
+        <Button variant="ghost" onClick={() => refetch()}>刷新</Button>
+      </div>
+
+      {isLoading ? (
+        <div className="flex justify-center py-10"><Spinner /></div>
+      ) : shops.length === 0 ? (
+        <EmptyState title="暂无店铺" hint="商家提交入驻申请后会出现在这里" />
+      ) : (
+        <div className="overflow-hidden rounded-lg border border-border">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-border bg-surface/60 text-left">
+                <th className="px-4 py-2.5 font-medium text-dim">店铺</th>
+                <th className="px-4 py-2.5 font-medium text-dim">租户</th>
+                <th className="px-4 py-2.5 font-medium text-dim">状态</th>
+                <th className="px-4 py-2.5 font-medium text-dim">抽成</th>
+                <th className="px-4 py-2.5 font-medium text-dim">申请时间</th>
+                <th className="px-4 py-2.5 font-medium text-dim">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shops.map((s) => {
+                const st = STATUS[s.status] ?? STATUS.apply;
+                return (
+                  <tr key={s.tenant_id} className="border-b border-border/60 last:border-0">
+                    <td className="px-4 py-2.5">
+                      <div className="font-medium">{s.store_name}</div>
+                      <div className="text-xs text-dim">/{s.store_slug}</div>
+                    </td>
+                    <td className="px-4 py-2.5 font-mono text-xs text-dim">{s.tenant_id.slice(0, 8)}…</td>
+                    <td className="px-4 py-2.5">
+                      <span className={`rounded-full px-2 py-0.5 text-xs ${st.cls}`}>{st.l}</span>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <button className="text-accent underline-offset-2 hover:underline" onClick={() => openRate(s)}>
+                        {(s.commission_rate_bps / 100).toFixed(2)}%
+                      </button>
+                    </td>
+                    <td className="px-4 py-2.5 text-xs text-dim">{new Date(s.created_at).toLocaleDateString()}</td>
+                    <td className="px-4 py-2.5">
+                      <div className="flex flex-wrap gap-2">
+                        {(s.status === "apply" || s.status === "approved" || s.status === "suspended") && (
+                          <button className="text-accent hover:underline" onClick={() => approve.mutate(s)}>通过开店</button>
+                        )}
+                        {s.status === "apply" && (
+                          <button className="text-err hover:underline" onClick={() => { if (confirm(`拒绝入驻「${s.store_name}」？`)) reject.mutate(s); }}>拒绝</button>
+                        )}
+                        {s.status === "active" && s.store_slug !== "platform" && (
+                          <button className="text-err hover:underline" onClick={() => { if (confirm(`冻结店铺「${s.store_name}」？商品将前台不可见`)) suspend.mutate(s); }}>冻结</button>
+                        )}
+                        {s.status === "suspended" && (
+                          <button className="text-ok hover:underline" onClick={() => resume.mutate(s)}>解冻</button>
+                        )}
+                        {s.store_slug === "platform" && <span className="text-xs text-dim">平台自营</span>}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {editing && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/40" onClick={() => setEditing(null)}>
+          <div className="w-full max-w-sm rounded-xl border border-border bg-panel p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <h3 className="mb-1 text-sm font-semibold">平台抽成 · {editing.store_name}</h3>
+            <p className="mb-3 text-xs text-dim">按订单实付金额收取的佣金比例</p>
+            <div className="flex items-center gap-2">
+              <input
+                className="w-full rounded-md border border-border bg-white px-3 py-1.5 text-sm outline-none focus:border-accent"
+                type="number" min="0" max="100" step="0.1" value={rate}
+                onChange={(e) => setRate(e.target.value)}
+              />
+              <span className="text-sm text-dim">%</span>
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <Button variant="ghost" onClick={() => setEditing(null)}>取消</Button>
+              <Button disabled={saveRate.isPending} onClick={() => saveRate.mutate()}>保存</Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

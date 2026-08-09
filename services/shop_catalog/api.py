@@ -20,7 +20,7 @@ from app.infra.service_client import order_client, platform_client
 from services.shop_common import (
     _load_products, _load_variants, _orders_page_url, _variant_label,
     _variant_price, _variant_public, _variant_weight, platform_tenant_id,
-    _resolve_variant, resolve_product_pricing,
+    resolve_shop_id, _resolve_variant, resolve_product_pricing,
 )
 
 # 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表
@@ -32,15 +32,17 @@ router = APIRouter(prefix="/v1/shop", tags=["shop-catalog"])
 
 # ---------- 浏览（免登录） ----------
 @router.get("/categories")
-async def list_categories(db=Depends(get_db)):
-    """分类树（免登录）：一级分类带 children，用于门面导航。"""
-    ptid = await platform_tenant_id(db)
+async def list_categories(shop: str | None = Query(None),
+                          db=Depends(get_db)):
+    """分类树（免登录）：一级分类带 children，用于门面导航。
+    shop 传店铺 slug 或租户 id；缺省为平台默认店铺。"""
+    shop_id = await resolve_shop_id(db, shop)
     rows = (await db.scalars(select(ShopCategory).where(
-        ShopCategory.tenant_id == ptid, ShopCategory.active.is_(True))
+        ShopCategory.tenant_id == shop_id, ShopCategory.active.is_(True))
         .order_by(ShopCategory.sort_order, ShopCategory.name))).all()
     counts = dict((await db.execute(
         select(Product.category_id, func.count()).where(
-            Product.tenant_id == ptid, Product.active.is_(True))
+            Product.tenant_id == shop_id, Product.active.is_(True))
         .group_by(Product.category_id))).all())
 
     def node(c):
@@ -67,6 +69,7 @@ async def list_categories(db=Depends(get_db)):
 
 @router.get("/products")
 async def list_products(category: str | None = Query(None),
+                        shop: str | None = Query(None),
                         lang: str | None = Query(None),
                         page: int = Query(1, ge=1),
                         page_size: int = Query(200, ge=1, le=500),
@@ -75,14 +78,15 @@ async def list_products(category: str | None = Query(None),
                         request: Request = None,
                         db=Depends(get_db)):
     """商品列表；category 可传分类 id 或 slug，含其下子分类的商品。
-    lang 传语种码（如 ja/zh-CN）时返回对应语言名称/描述，缺失回落英文。
-    country / zone_id 用于返回对应市场币种与折算价。
+    shop 传店铺 slug 或租户 id（缺省平台默认店铺）；平台店铺也可显式
+    传 'platform'。lang 传语种码（如 ja/zh-CN）时返回对应语言名称/描述，
+    缺失回落英文。country / zone_id 用于返回对应市场币种与折算价。
     page/page_size 分页（默认 200 兼容门面一次性拉取）。"""
-    ptid = await platform_tenant_id(db)
-    q = select(Product).where(Product.tenant_id == ptid,
+    shop_id = await resolve_shop_id(db, shop)
+    q = select(Product).where(Product.tenant_id == shop_id,
                               Product.active.is_(True))
     if category:
-        ids = await _category_subtree_ids(db, ptid, category)
+        ids = await _category_subtree_ids(db, shop_id, category)
         if not ids:
             return {"products": [], "total": 0, "page": page, "page_size": page_size}
         q = q.where(Product.category_id.in_(ids))
@@ -218,15 +222,17 @@ def _product_public(p: Product, variants: list, rating: dict | None = None,
 
 @router.get("/products/{product_id}")
 async def product_detail(product_id: str, lang: str | None = Query(None),
+                         shop: str | None = Query(None),
                          country: str | None = Query(None),
                          zone_id: str | None = Query(None),
                          request: Request = None, db=Depends(get_db)):
     """单品详情（免登录）：供商品详情页与分享链接使用。
+    shop 传店铺 slug 或租户 id（缺省平台默认店铺）；商品必须属于该店铺。
     lang 传语种码时返回对应语言名称/描述，缺失回落英文；
     country / zone_id 用于返回对应市场币种与折算价。"""
-    ptid = await platform_tenant_id(db)
+    shop_id = await resolve_shop_id(db, shop)
     p = await db.get(Product, product_id)
-    if not p or p.tenant_id != ptid or not p.active:
+    if not p or p.tenant_id != shop_id or not p.active:
         raise HTTPException(404, "product not found")
     variants = (await _load_variants(db, [p.id])).get(p.id, [])
     rating = (await _rating_summary(db, [p.id])).get(p.id)
@@ -235,6 +241,35 @@ async def product_detail(product_id: str, lang: str | None = Query(None),
     return _product_public(p, variants, rating, _resolve_lang(request, lang),
                            pricing)
 
+
+# ---------- 商家店铺（Shopify 式多商家：买家逛店铺入口） ----------
+@router.get("/shops")
+async def list_shops(db=Depends(get_db)):
+    """店铺列表（免登录）：营业中的商家店铺，含在售商品数。"""
+    shops = await platform_client.list_active_seller_shops(db)
+    tids = [s["tenant_id"] for s in shops if s.get("tenant_id")]
+    counts: dict[str, int] = {}
+    if tids:
+        counts = dict((await db.execute(
+            select(Product.tenant_id, func.count()).where(
+                Product.tenant_id.in_(tids), Product.active.is_(True))
+            .group_by(Product.tenant_id))).all())
+    for s in shops:
+        s["product_count"] = int(counts.get(s["tenant_id"], 0))
+    return {"shops": shops}
+
+
+@router.get("/shops/{slug}")
+async def shop_detail(slug: str, db=Depends(get_db)):
+    """店铺详情（免登录）：名称/logo/描述/在售商品数。"""
+    data = await platform_client.seller_shop_by_slug(slug, db)
+    if not data.get("exists") or data.get("status") != "active":
+        raise HTTPException(404, "shop not found")
+    tid = data["tenant_id"]
+    data["product_count"] = int(await db.scalar(
+        select(func.count()).select_from(Product).where(
+            Product.tenant_id == tid, Product.active.is_(True))) or 0)
+    return {"shop": data}
 
 
 # ---------- 商品评价 ----------

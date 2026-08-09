@@ -12,8 +12,8 @@ from sqlalchemy import select
 from app.config import settings
 # Product/ProductVariant 是 catalog 域的表——报价/定价行还在直查（见
 # tests/test_db_boundaries.py 白名单），拆完 order→catalog RPC 后移除
-from app.domain.models import (Product, ProductVariant, ShippingZone,
-                               ShopCoupon, TaxRule)
+from app.domain.models import (Product, ProductVariant, SellerShop,
+                               ShippingZone, ShopCoupon, TaxRule)
 from app.infra.db import get_db
 from app.infra.service_client import catalog_client, platform_client
 
@@ -21,6 +21,49 @@ from app.infra.service_client import catalog_client, platform_client
 async def platform_tenant_id(db) -> str:
     """平台自营租户 id（platform 域数据，经客户端取；不存在则惰性创建）。"""
     return await platform_client.platform_tenant_id(db)
+
+
+async def ensure_platform_shop(db) -> str:
+    """平台默认店铺（惰性创建）：平台自营 = 第一个卖家（抽成 0）。
+
+    首次创建即 commit 持久化（幂等）；后续调用直接返回已有店铺。
+    """
+    ptid = await platform_tenant_id(db)
+    row = await db.scalar(select(SellerShop).where(
+        SellerShop.tenant_id == ptid))
+    if row:
+        return row.id
+    row = SellerShop(tenant_id=ptid, store_name="MAP Shop",
+                     store_slug="platform", status="active",
+                     commission_rate_bps=0)
+    db.add(row)
+    await db.flush()
+    await db.commit()
+    return row.id
+
+
+async def resolve_shop_id(db, shop: str | None) -> str:
+    """解析 shop 参数 → 卖家租户 id（仅 active 店铺可见/可购）。
+
+    - 空 / platform / self → 平台默认店铺（行为与历史一致）
+    - 36 位 UUID → 直接按租户 id 匹配 active 店铺
+    - 其它 → 按店铺 slug 匹配 active 店铺
+    """
+    key = (shop or "").strip()
+    if not key or key.lower() in ("platform", "self"):
+        await ensure_platform_shop(db)   # 惰性建平台默认店铺（幂等）
+        return await platform_tenant_id(db)
+    if len(key) == 36:
+        row = await db.scalar(select(SellerShop).where(
+            SellerShop.tenant_id == key,
+            SellerShop.status == "active"))
+    else:
+        row = await db.scalar(select(SellerShop).where(
+            SellerShop.store_slug == key,
+            SellerShop.status == "active"))
+    if row is None:
+        raise HTTPException(404, "shop not found or inactive")
+    return row.tenant_id
 
 
 

@@ -28,6 +28,28 @@ async def internal_user_brief(user_id: str, db=Depends(get_db)):
     from app.infra.service_client import PlatformClient
     return await PlatformClient(force_local=True).user_brief(user_id, db)
 
+
+# ---------- 商家店铺内部端点（catalog/order 经 service_client 调用） ----------
+
+@router.get("/platform/shops", dependencies=[Depends(verify_internal)])
+async def internal_list_shops(db=Depends(get_db)):
+    from app.infra.service_client import PlatformClient
+    return await PlatformClient(force_local=True).list_active_seller_shops(db)
+
+
+@router.get("/platform/shops/by-tenant/{tenant_id}",
+            dependencies=[Depends(verify_internal)])
+async def internal_shop_by_tenant(tenant_id: str, db=Depends(get_db)):
+    from app.infra.service_client import PlatformClient
+    return await PlatformClient(force_local=True).seller_shop_by_tenant(
+        tenant_id, db)
+
+
+@router.get("/platform/shops/{slug}", dependencies=[Depends(verify_internal)])
+async def internal_shop_by_slug(slug: str, db=Depends(get_db)):
+    from app.infra.service_client import PlatformClient
+    return await PlatformClient(force_local=True).seller_shop_by_slug(slug, db)
+
 class SidecarArtifactReq(BaseModel):
     tenant_id: str
     session_id: str

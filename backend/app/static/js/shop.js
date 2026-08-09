@@ -58,6 +58,8 @@ const Shop = (() => {
       .catch(e => { zonesPromise = null; throw e; }));
 
   /* ---------- 购物车（localStorage 持久化） ---------- */
+  const SHOP_PARAM = new URLSearchParams(location.search).get('shop') || '';
+  const shopQ = () => SHOP_PARAM ? '&shop=' + encodeURIComponent(SHOP_PARAM) : '';
   const CART_KEY = 'shop_cart';
   const loadCart = () => {
     try { return JSON.parse(localStorage.getItem(CART_KEY)) || []; }
@@ -219,7 +221,7 @@ const Shop = (() => {
     const catBar = el('div', {class: 'toolbar',
       style: 'gap:6px;flex-wrap:wrap;margin:6px 0'});
     c.appendChild(catBar);
-    api('/shop/categories').then(d => {
+    api('/shop/categories' + shopQ()).then(d => {
       const cats = d.categories || [];
       if (!cats.length) return;
       const catLabel = cc => {
@@ -312,7 +314,7 @@ const Shop = (() => {
       const langQ = `lang=${I18n.locale()}`;
       const d = await api('/shop/products' +
         (curCategory ? `?category=${encodeURIComponent(curCategory)}&${langQ}`
-                     : `?${langQ}`));
+                     : `?${langQ}`) + shopQ());
       const all = d.products || [];
       const productImages = all.filter(p => p.image_url);
       document.querySelectorAll('[data-product-image]').forEach((node, i) => {
@@ -350,11 +352,11 @@ const Shop = (() => {
   async function renderHome() {
     if (!$('catShowcase') && !$('promos') && !$('trending')) return;
     if (_homeCats === null) {
-      try { const d = await api('/shop/categories'); _homeCats = d.categories || []; }
+      try { const d = await api('/shop/categories' + shopQ()); _homeCats = d.categories || []; }
       catch (e) { _homeCats = []; }
     }
     if (_homeProducts === null) {
-      try { const d = await api('/shop/products?lang=' + I18n.locale()); _homeProducts = d.products || []; }
+      try { const d = await api('/shop/products?lang=' + I18n.locale() + shopQ()); _homeProducts = d.products || []; }
       catch (e) { _homeProducts = []; }
     }
     renderCatShowcase(_homeCats);

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, useAuth } from "@map/shared";
 import { erpApi, type CategoryRow, type ErpProduct, type TaskRow } from "../api";
-import { Badge, Card, Field, PageHeader, Pagination, Table, fmtTime, inputCls, statusTone, useToast } from "../components/ui";
+import { Badge, Card, Field, Modal, PageHeader, Pagination, Table, fmtTime, inputCls, statusTone, useToast } from "../components/ui";
 
 export function MigrationPage() {
   const { api } = useAuth();
@@ -73,25 +73,20 @@ export function MigrationPage() {
       />
       <Pagination page={page} pageSize={20} total={tasks?.total ?? 0} onPage={setPage} />
 
-      {open && (
-        <div className="fixed inset-0 z-30 grid place-items-center bg-black/50 p-6" onClick={() => setOpen(false)}>
-          <div className="w-full max-w-md rounded-xl border border-border bg-panel p-6" onClick={(e) => e.stopPropagation()}>
-            <h2 className="mb-4 text-base font-semibold">确认搬家（{picks.size} 个商品）</h2>
-            <Field label="任务名称"><input className={inputCls} value={name} placeholder="可选"
-              onChange={(e) => setName(e.target.value)} /></Field>
-            <Field label="目标分类">
-              <select className={inputCls} value={targetCategory} onChange={(e) => setTargetCategory(e.target.value)}>
-                <option value="">不迁移分类（保持原分类）</option>
-                {(cats?.categories ?? []).map((c: CategoryRow) => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </select>
-            </Field>
-            <div className="mt-4 flex justify-end gap-2">
-              <Button variant="ghost" onClick={() => setOpen(false)}>取消</Button>
-              <Button onClick={() => create.mutate()}>确认搬家</Button>
-            </div>
-          </div>
+      <Modal open={open} onClose={() => setOpen(false)} title={`确认搬家（${picks.size} 个商品）`} width="max-w-md">
+        <Field label="任务名称"><input className={inputCls} value={name} placeholder="可选"
+          onChange={(e) => setName(e.target.value)} /></Field>
+        <Field label="目标分类">
+          <select className={inputCls} value={targetCategory} onChange={(e) => setTargetCategory(e.target.value)}>
+            <option value="">不迁移分类（保持原分类）</option>
+            {(cats?.categories ?? []).map((c: CategoryRow) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </Field>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setOpen(false)}>取消</Button>
+          <Button onClick={() => create.mutate()}>确认搬家</Button>
         </div>
-      )}
+      </Modal>
     </div>
   );
 }

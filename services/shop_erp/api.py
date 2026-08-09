@@ -27,6 +27,7 @@ import io
 import json
 import logging
 import math
+import re
 import time
 import uuid as _uuid
 from datetime import datetime, timedelta
@@ -36,7 +37,7 @@ from fastapi import (APIRouter, Depends, Header, HTTPException, Query, Request,
                      UploadFile)
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import Integer, delete, func, or_, select, update
+from sqlalchemy import Integer, String, cast, delete, func, or_, select, update
 
 from app.api.deps import AuthContext, get_auth, require_role
 from app.config import settings
@@ -46,18 +47,22 @@ from app.domain.erp_models import (
     ErpFulfillmentBatch, ErpFulfillmentItem, ErpCarrier,
     ErpChannelListing, ErpInventory, ErpListingTask, ErpMigrationTask,
     ErpAuditEvent, ErpChannelConnection, ErpOutboxEvent,
-    ErpProductExtra, ErpPurchaseReconciliation, ErpPurchaseReturn,
+    ErpProductExtra, ErpPurchaseInspection, ErpPurchaseReconciliation,
+    ErpPurchaseReturn,
     ErpPurchaseShipment,
     ErpReplenishmentPlan,
     ErpSourceSnapshot,
     ErpSupplierFollowUpTask, ErpSupplierOffer, ErpSupplierOfferPrice,
     ErpSupplierWebhookEvent,
     ErpProductImage, ErpPurchaseItem, ErpPurchaseOrder, ErpStockMovement,
-    ErpSupplier, ErpWarehouse,
+    ErpSupplier, ErpWarehouse, ErpWebsiteI18n, ErpWebsitePage,
+    ErpWebsiteSeo, ErpWebsiteSite, ErpChannelStore,
+    CrmContact, CrmInteraction, CrmTask,
 )
 from app.domain.models import (
-    Order, OrderItem, Product, ProductVariant, RefundRequest, Shipment,
-    ShopCategory, ShopCoupon, TrackingEvent, User,
+    Order, OrderItem, Product, ProductVariant, RefundRequest,
+    SellerLedgerEntry, SellerPayout, SellerShop,
+    Shipment, ShopCategory, ShopCoupon, TrackingEvent, User,
 )
 from app.infra.db import get_db, session_factory
 from app.infra.object_storage import object_storage
@@ -70,6 +75,7 @@ from services.shop_erp.agent_runtime import (
 from services.shop_erp.events import enqueue_event
 from services.shop_erp.stock_ops import InsufficientStockError, atomic_adjust_stock
 from services.shop_erp.source_adapters import list_source_adapters
+from services.shop_erp.connectors import get_connector, channel_kind
 
 log = logging.getLogger("api.shop.erp")
 router = APIRouter(prefix="/v1/erp", tags=["shop-erp"])
@@ -340,36 +346,60 @@ async def upsert_channel_connection(channel: str, body: ChannelConnectionIn,
 async def request_channel_sync(channel: str,
                                auth: AuthContext = Depends(_erp_operator),
                                db=Depends(get_db)):
+    """触发某渠道同步：按渠道类别分发给对应连接器执行（不再是空事件）。
+
+    - self：双向打通——库存一致性核对 + 商城订单回流
+    - 供货源（1688/alibaba/factory/wholesaler）：拉取 offer → AI 选品入库
+    - 其他/未配置：桩 no-op
+    """
     channel = channel.strip().lower()
-    if channel == "self":
-        now = _now()
-        record_audit(db, auth, action="channel.sync.requested",
-                     entity_type="channel", entity_id=channel,
-                     after={"status": "connected", "mode": "shared_database"})
-        await enqueue_event(
-            db, tenant_id=auth.tenant_id, event_type="channel.sync.requested",
-            idempotency_key=f"channel-sync:{auth.tenant_id}:{channel}:{now.isoformat()}",
-            aggregate_type="channel", aggregate_id=channel,
-            payload={"channel": channel, "mode": "shared_database"})
-        await db.commit()
-        return {"ok": True, "channel": channel, "status": "connected",
-                "mode": "shared_database"}
+    connector = get_connector(channel)
+    kind = channel_kind(channel)
+    result: dict = {}
+    last_error = ""
+    try:
+        if channel == "self":
+            inv = await connector.sync_inventory(db=db, auth=auth)
+            orders = await connector.pull_orders(db=db, auth=auth)
+            result = {"inventory": inv.data, "orders": orders.data}
+            status = "connected"
+        elif kind == "supply":
+            ing = await connector.ingest_offers(db=db, auth=auth)
+            result = ing.data
+            status = "connected"
+        elif kind == "external":
+            orders = await connector.pull_orders(db=db, auth=auth)
+            inv = await connector.sync_inventory(db=db, auth=auth)
+            result = {"orders": orders.data, "inventory": inv.data}
+            status = "connected" if (orders.success and inv.success) else "error"
+        else:
+            stub = await connector.health(db=db, auth=auth)
+            result = stub.data
+            status = "connected"
+    except Exception as ex:  # 连接器异常不阻断接口，记录到连接行
+        log.warning("channel %s sync failed: %s", channel, ex)
+        last_error = str(ex)[:200]
+        status = "error"
+        result = {"error": last_error}
     row = await db.scalar(select(ErpChannelConnection).where(
         ErpChannelConnection.tenant_id == auth.tenant_id,
         ErpChannelConnection.channel == channel))
-    if not row or row.status == "not_configured":
-        raise HTTPException(409, "channel is not configured")
-    row.status = "sync_requested"
+    if row is not None:
+        row.status = status
+        row.last_sync_at = _now()
+        row.last_error = last_error
+        row.capabilities = dict(row.capabilities or {})
     record_audit(db, auth, action="channel.sync.requested",
                  entity_type="channel", entity_id=channel,
-                 after={"status": row.status})
+                 after={"status": status, "kind": kind, "result": result})
     await enqueue_event(
         db, tenant_id=auth.tenant_id, event_type="channel.sync.requested",
         idempotency_key=f"channel-sync:{auth.tenant_id}:{channel}:{_now().isoformat()}",
         aggregate_type="channel", aggregate_id=channel,
-        payload={"channel": channel, "provider": row.provider})
+        payload={"channel": channel, "kind": kind, "status": status})
     await db.commit()
-    return {"ok": True, "channel": channel, "status": row.status}
+    return {"ok": True, "channel": channel, "status": status, "kind": kind,
+            "result": result}
 
 
 class SourceImportIn(BaseModel):
@@ -710,7 +740,44 @@ async def approve_agent_run(run_id: str,
                      after={"po_id": po_id})
         await db.commit()
         return _agent_run_public(run)
+    if run.agent_type == "distribution":
+        # 批量审批：逐个 listing.publish 动作上架到目标渠道
+        approval.status = "approved"
+        approval.reviewed_by = auth.user_id
+        approval.reviewed_at = _now()
+        action.status = "succeeded"
+        action.completed_at = _now()
+        items = (run.plan_json or {}).get("items", [])
+        published: list[str] = []
+        for it in items:
+            pid = str(it.get("product_id") or "")
+            ch = str(it.get("channel") or "self")
+            if not pid:
+                continue
+            try:
+                if ch == "self":
+                    await _create_listing_task(
+                        ListingCreate(product_id=pid, action="publish"), auth, db)
+                else:
+                    conn = get_connector(ch)
+                    res = await conn.publish_product(
+                        db=db, auth=auth, product_id=pid, channel=ch)
+                    if not res.success:
+                        raise RuntimeError(res.error or "publish failed")
+                published.append(pid)
+            except Exception as ex:  # noqa: BLE001
+                log.warning("distribute publish %s -> %s failed: %s", pid, ch, ex)
+        run.status = "completed"
+        run.completed_at = _now()
+        run.output_json = {**(run.output_json or {}), "published": published}
+        record_audit(db, auth, action="agent.distribution.approved",
+                     entity_type="agent_run", entity_id=run.id,
+                     after={"published": published})
+        await db.commit()
+        return _agent_run_public(run)
     product_id = (run.output_json or {}).get("product_id", "")
+    if not product_id:
+        product_id = (action.input_json or {}).get("product_id", "")
     if not product_id:
         raise HTTPException(422, "agent plan is incomplete")
     approval.status = "approved"
@@ -807,6 +874,86 @@ async def reject_agent_run(run_id: str, reason: str = "",
                  after={"reason": reason[:2000]})
     await db.commit()
     return _agent_run_public(run)
+
+
+# ============================================================
+# 渠道分发（AI 生成 listing → 人工审批闸 → 铺货）
+# ============================================================
+class DistributionRunIn(BaseModel):
+    product_ids: list[str] = Field(default_factory=list)
+    channel: str = "self"
+    langs: list[str] = Field(default_factory=lambda: ["en"])
+    only_inactive: bool = True          # 默认只铺未上架商品
+    from_source_channel: str = ""       # 仅取某供货源导入的商品
+
+
+@router.post("/distribution/run")
+async def run_distribution(body: DistributionRunIn,
+                            auth: AuthContext = Depends(_erp_operator),
+                            db=Depends(get_db)):
+    """AI 铺货分发（全自治 + 人工审批闸）。
+
+    选取源（指定/未上架/供货源导入的商品）→ 逐件 AI 生成 listing 文案 →
+    产出待发布计划（status=awaiting_approval，每个商品一个 listing.publish 审批动作）。
+    人工审批后由现有 /agent/runs/{id}/approve 处理 → 上架到目标渠道
+    （self 即自有商城；其他渠道由对应连接器执行）。
+    """
+    tid = auth.tenant_id
+    channel = body.channel.strip().lower() or "self"
+    connector = get_connector(channel)
+    stmt = select(Product).where(Product.tenant_id == tid)
+    if body.product_ids:
+        stmt = stmt.where(Product.id.in_(body.product_ids))
+    if body.only_inactive:
+        stmt = stmt.where(Product.active.is_(False))
+    if body.from_source_channel:
+        stmt = stmt.join(
+            ErpProductExtra,
+            ErpProductExtra.product_id == Product.id).where(
+            ErpProductExtra.source_channel == body.from_source_channel)
+    prods = (await db.scalars(stmt)).all()
+    if not prods:
+        return {"run_id": None, "status": "empty", "items": 0,
+                "message": "no products matched for distribution"}
+    run = ErpAgentRun(
+        tenant_id=tid, agent_type="distribution", status="awaiting_approval",
+        intent="AI 生成 listing 并铺货到渠道（需人工审批）",
+        requested_by=auth.user_id, input_json=body.model_dump(),
+        created_at=_now())
+    db.add(run)
+    await db.flush()
+    items: list[dict] = []
+    for p in prods:
+        cat_name = ""
+        if p.category_id:
+            cat = await db.scalar(select(ShopCategory).where(
+                ShopCategory.tenant_id == tid,
+                ShopCategory.id == p.category_id))
+            cat_name = cat.name if cat else ""
+        ai = await erp_ai.generate_listing_text(
+            p.name, cat_name, {"price": p.price_cents, "stock": p.stock},
+            lang=(body.langs[0] if body.langs else "en"))
+        title = (ai.get("title") if ai and ai.get("title") else p.name)
+        items.append({"product_id": p.id, "title": title, "channel": channel})
+        action = ErpAgentAction(
+            tenant_id=tid, run_id=run.id, tool_name="listing.publish",
+            risk_level="medium", status="proposed", requires_approval=True,
+            idempotency_key=f"{run.id}:listing.publish:{p.id}",
+            input_json={"product_id": p.id, "channel": channel},
+            started_at=_now(), completed_at=_now())
+        db.add(action)
+        await db.flush()
+        db.add(ErpAgentApproval(
+            tenant_id=tid, run_id=run.id, action_id=action.id,
+            status="pending", requested_by=auth.user_id))
+    run.plan_json = {"items": items, "channel": channel, "langs": body.langs}
+    run.output_json = {"items": len(items), "channel": channel}
+    record_audit(db, auth, action="distribution.run.created",
+                 entity_type="agent_run", entity_id=run.id,
+                 after=run.plan_json)
+    await db.commit()
+    return {"run_id": run.id, "status": run.status, "items": len(items),
+            "channel": channel}
 
 
 class ProductCreate(BaseModel):
@@ -2263,6 +2410,10 @@ async def purchase_order_detail(po_id: str,
         ErpPurchaseReturn.tenant_id == tid,
         ErpPurchaseReturn.purchase_order_id == po_id)
         .order_by(ErpPurchaseReturn.created_at))).all()
+    inspections = (await db.scalars(select(ErpPurchaseInspection).where(
+        ErpPurchaseInspection.tenant_id == tid,
+        ErpPurchaseInspection.purchase_order_id == po_id)
+        .order_by(ErpPurchaseInspection.created_at))).all()
     supplier = await db.scalar(select(ErpSupplier).where(
         ErpSupplier.tenant_id == tid,
         ErpSupplier.id == po.supplier_id)) if po.supplier_id else None
@@ -2286,7 +2437,10 @@ async def purchase_order_detail(po_id: str,
             "id": i.id, "product_id": i.product_id, "product_name": names.get(
                 i.product_id, ""), "variant_id": i.variant_id,
              "qty": i.qty, "unit_price_cents": i.unit_price_cents,
-             "received_qty": i.received_qty, "returned_qty": i.returned_qty}
+             "received_qty": i.received_qty,
+             "accepted_qty": i.accepted_qty,
+             "rejected_qty": i.rejected_qty,
+             "returned_qty": i.returned_qty}
          for i in items],
          "shipments": [{
              "id": s.id, "carrier": s.carrier, "tracking_no": s.tracking_no,
@@ -2306,7 +2460,18 @@ async def purchase_order_detail(po_id: str,
              "reason": r.reason, "items": r.items_json,
              "total_cents": r.total_cents,
              "created_at": r.created_at.isoformat(),
-         } for r in returns]}}
+         } for r in returns],
+         "inspections": [{
+             "id": inspection.id, "purchase_item_id": inspection.purchase_item_id,
+             "status": inspection.status,
+             "received_qty": inspection.received_qty,
+             "accepted_qty": inspection.accepted_qty,
+             "rejected_qty": inspection.rejected_qty,
+             "lot_no": inspection.lot_no,
+             "serial_numbers": inspection.serial_numbers,
+             "note": inspection.note,
+             "inspected_at": inspection.inspected_at.isoformat(),
+         } for inspection in inspections]}}
 
 
 @router.post("/purchase/orders/{po_id}/shipments")
@@ -2699,6 +2864,9 @@ async def create_purchase_order(body: PurchaseOrderCreate,
 class ReceiveItemIn(BaseModel):
     item_id: str
     qty: int = Field(gt=0)
+    quality_status: Literal["accepted", "rejected"] = "accepted"
+    lot_no: str = ""
+    serial_numbers: list[str] = Field(default_factory=list)
 
 
 class ReceiveIn(BaseModel):
@@ -2721,19 +2889,23 @@ async def receive_purchase(po_id: str, body: ReceiveIn,
     items = (await db.scalars(select(ErpPurchaseItem).where(
         ErpPurchaseItem.tenant_id == tid,
         ErpPurchaseItem.purchase_order_id == po_id))).all()
-    requested: dict[str, int] | None = None
+    requested: dict[str, ReceiveItemIn] | None = None
     if body.items is not None:
         if not body.items:
             raise HTTPException(400, "empty receive items")
         requested = {}
         for entry in body.items:
             item_id = entry.item_id.strip()
-            qty = entry.qty
             if not item_id:
                 raise HTTPException(422, "item_id is required")
             if item_id in requested:
                 raise HTTPException(400, "duplicate receive item")
-            requested[item_id] = qty
+            if entry.serial_numbers and (
+                    len(entry.serial_numbers) != entry.qty or
+                    len(set(entry.serial_numbers)) != len(entry.serial_numbers)):
+                raise HTTPException(
+                    422, "serial_numbers must be unique and match qty")
+            requested[item_id] = entry
         known_ids = {item.id for item in items}
         if set(requested) - known_ids:
             raise HTTPException(404, "purchase item not found")
@@ -2744,11 +2916,16 @@ async def receive_purchase(po_id: str, body: ReceiveIn,
         remain = it.qty - it.received_qty
         if remain <= 0:
             continue
-        receive_qty = (remain if requested is None else requested.get(it.id, 0))
+        entry = None if requested is None else requested.get(it.id)
+        receive_qty = remain if entry is None and requested is None else (
+            entry.qty if entry else 0)
         if receive_qty <= 0:
             continue
         if receive_qty > remain:
             raise HTTPException(409, "receive quantity exceeds remaining quantity")
+        quality_status = entry.quality_status if entry else "accepted"
+        lot_no = entry.lot_no.strip() if entry else ""
+        serial_numbers = entry.serial_numbers if entry else []
         # CAS 更新已收数量：并发重复收货只会有一个成功
         res = await db.execute(
             update(ErpPurchaseItem)
@@ -2756,14 +2933,30 @@ async def receive_purchase(po_id: str, body: ReceiveIn,
                    ErpPurchaseItem.id == it.id,
                    (ErpPurchaseItem.received_qty + receive_qty)
                    <= ErpPurchaseItem.qty)
-            .values(received_qty=ErpPurchaseItem.received_qty + receive_qty))
+            .values(
+                received_qty=ErpPurchaseItem.received_qty + receive_qty,
+                accepted_qty=ErpPurchaseItem.accepted_qty + (
+                    receive_qty if quality_status == "accepted" else 0),
+                rejected_qty=ErpPurchaseItem.rejected_qty + (
+                    receive_qty if quality_status == "rejected" else 0)))
         if res.rowcount == 0:
             await db.rollback()
             raise HTTPException(409, "duplicate receive")
-        await atomic_adjust_stock(db, tid, wid, it.product_id, it.variant_id,
-                                  receive_qty, "purchase_in", "采购收货",
-                                  ref_id=po.po_no, by=auth.user_id)
-        received_items.append({"item_id": it.id, "qty": receive_qty})
+        if quality_status == "accepted":
+            await atomic_adjust_stock(
+                db, tid, wid, it.product_id, it.variant_id, receive_qty,
+                "purchase_in", "采购收货", ref_id=po.po_no, by=auth.user_id)
+        db.add(ErpPurchaseInspection(
+            tenant_id=tid, purchase_order_id=po.id, purchase_item_id=it.id,
+            status=quality_status, received_qty=receive_qty,
+            accepted_qty=receive_qty if quality_status == "accepted" else 0,
+            rejected_qty=receive_qty if quality_status == "rejected" else 0,
+            lot_no=lot_no, serial_numbers=serial_numbers,
+            inspected_by=auth.user_id))
+        received_items.append({"item_id": it.id, "qty": receive_qty,
+                               "quality_status": quality_status,
+                               "lot_no": lot_no,
+                               "serial_numbers": serial_numbers})
     was_received = po.status == "received"
     po.status = "received" if all(
         it.received_qty >= it.qty for it in items) else "partial"
@@ -2775,7 +2968,8 @@ async def receive_purchase(po_id: str, body: ReceiveIn,
                  after={"status": po.status, "warehouse_id": wid})
     await enqueue_event(
         db, tenant_id=auth.tenant_id, event_type="purchase_order.received",
-        idempotency_key=f"purchase-order:{po.id}:received",
+         idempotency_key=(f"purchase-order:{po.id}:received:"
+                          f"{'-'.join(str(it.received_qty) for it in items)}"),
         aggregate_type="purchase_order", aggregate_id=po.id,
         payload={"po_id": po.id, "po_no": po.po_no, "supplier_id": po.supplier_id,
                  "status": po.status, "warehouse_id": wid,
@@ -2866,7 +3060,7 @@ async def return_purchase_items(
     total = 0
     for item_id, qty in requested.items():
         item = by_id[item_id]
-        available = item.received_qty - item.returned_qty
+        available = item.accepted_qty - item.returned_qty
         if qty > available:
             raise HTTPException(409, "return quantity exceeds received quantity")
         updated = await db.execute(
@@ -2874,7 +3068,7 @@ async def return_purchase_items(
             .where(ErpPurchaseItem.tenant_id == tid,
                    ErpPurchaseItem.id == item_id,
                    (ErpPurchaseItem.returned_qty + qty)
-                   <= ErpPurchaseItem.received_qty)
+                   <= ErpPurchaseItem.accepted_qty)
             .values(returned_qty=ErpPurchaseItem.returned_qty + qty))
         if updated.rowcount == 0:
             await db.rollback()
@@ -4044,11 +4238,14 @@ async def stats_ask(body: AskIn, auth: AuthContext = Depends(get_auth),
 # 商城运营补充能力：订单、售后、优惠券（已有 ERP 商品/采购不重复实现）
 # ============================================================
 def _shop_order_stmt(tid: str):
-    return (select(Order)
-            .join(OrderItem, OrderItem.order_id == Order.id)
+    """当前租户的 shop 订单。JOIN 去重用子查询：整行 DISTINCT 会对 json
+    address 求等值比较报错，DISTINCT ON 又受 ORDER BY 匹配约束。"""
+    subq = (select(OrderItem.order_id)
             .join(Product, Product.id == OrderItem.product_id)
-            .where(Product.tenant_id == tid, Order.is_test.is_(False))
-            .distinct())
+            .where(Product.tenant_id == tid)
+            .distinct().scalar_subquery())
+    return select(Order).where(Order.id.in_(subq),
+                               Order.is_test.is_(False))
 
 
 async def _shop_order_for_tenant(db, tid: str, order_id: str):
@@ -4197,7 +4394,7 @@ async def shop_shipment_tracking(shipment_id: str,
             .join(Product, Product.id == OrderItem.product_id)
             .where(Shipment.id == shipment_id,
                    Product.tenant_id == auth.tenant_id)
-            .distinct())
+            .distinct(Shipment.id))
         if not shipment:
             raise HTTPException(404, "shipment not found")
         events = (await db.scalars(select(TrackingEvent).where(
@@ -4273,18 +4470,19 @@ async def _shop_refund_for_tenant(db, tid: str, request_id: str):
         .join(OrderItem, OrderItem.order_id == Order.id)
         .join(Product, Product.id == OrderItem.product_id)
         .where(RefundRequest.id == request_id, Product.tenant_id == tid)
-        .distinct())
+        .distinct(RefundRequest.id))
 
 
 @router.get("/shop/refund-requests")
 async def list_shop_refund_requests(status: str = "",
                                     auth: AuthContext = Depends(get_auth)):
-    stmt = (select(RefundRequest)
-            .join(Order, Order.id == RefundRequest.order_id)
-            .join(OrderItem, OrderItem.order_id == Order.id)
+    subq = (select(OrderItem.order_id)
             .join(Product, Product.id == OrderItem.product_id)
             .where(Product.tenant_id == auth.tenant_id)
-            .distinct().order_by(RefundRequest.created_at.desc()).limit(200))
+            .distinct().scalar_subquery())
+    stmt = (select(RefundRequest)
+            .where(RefundRequest.order_id.in_(subq))
+            .order_by(RefundRequest.created_at.desc()).limit(200))
     if status:
         stmt = stmt.where(RefundRequest.status == status)
     async with session_factory() as db:
@@ -4481,3 +4679,1621 @@ async def shop_coupon_usages(coupon_id: str,
                        or getattr(order, "guest_email", ""),
         "created_at": order.created_at.isoformat(),
     } for order in orders if order.status != "cancelled"]}
+
+
+# ============================================================
+# 10. 网站管理（/v1/erp/website/*）：站点配置 / CMS 页面 /
+#     多语言内容 / 渠道店铺 —— 面向买家前台的一站式网站运营
+# ============================================================
+_WEBSITE_LOCALES = ["en", "zh-Hant", "ko", "ja", "vi", "ar"]
+_WEBSITE_LOCALE_NAMES = {"en": "英语", "zh-Hant": "繁体中文", "ko": "韩语",
+                         "ja": "日语", "vi": "越南语", "ar": "阿拉伯语"}
+_WEBSITE_CURRENCIES = ["USD", "EUR", "GBP", "HKD", "JPY", "KRW", "VND", "AED"]
+_WEBSITE_PAGE_TYPES = {"home", "about", "terms", "help", "custom"}
+_WEBSITE_STORE_CHANNELS = {"amazon", "temu", "shopify", "tiktok", "walmart",
+                           "ebay", "aliexpress", "own_store"}
+_I18N_FIELDS = {"title", "content", "seo_title", "seo_description", "name",
+                "footer_text"}
+
+
+class WebsiteSiteIn(BaseModel):
+    code: str = ""
+    name: str = ""
+    domain: str = ""
+    status: str = "draft"
+    is_default: bool = False
+    default_locale: str = "en"
+    locales: list[str] = Field(default_factory=list)
+    currencies: list[str] = Field(default_factory=list)
+    timezone: str = "UTC"
+    seo_title: str = ""
+    seo_description: str = ""
+    seo_keywords: str = ""
+    logo_url: str = ""
+    favicon_url: str = ""
+    footer_text: str = ""
+    nav_menus: dict = Field(default_factory=dict)
+    banners: list[dict] = Field(default_factory=list)
+    note: str = ""
+
+
+class WebsitePageIn(BaseModel):
+    site_id: str = ""
+    slug: str = ""
+    title: str = ""
+    page_type: str = "custom"
+    content: str = ""
+    status: str = "draft"
+    sort_order: int = 0
+    seo_title: str = ""
+    seo_description: str = ""
+
+
+class WebsiteI18nIn(BaseModel):
+    value: str = ""
+    translated: bool = False
+    auto_translated: bool = False
+
+
+class WebsiteI18nGenerateIn(BaseModel):
+    site_id: str = ""
+    ref_type: str = "site"          # site / page
+    ref_id: str = ""
+    locales: list[str] = Field(default_factory=list)
+    overwrite: bool = False
+
+
+class ChannelStoreIn(BaseModel):
+    channel: str = ""
+    store_code: str = ""
+    store_name: str = ""
+    region: str = ""
+    currency: str = "USD"
+    status: str = "active"
+    auth_status: str = "not_authorized"
+    external_shop_id: str = ""
+    website_site_id: str = ""
+    note: str = ""
+
+
+def _site_public(site: ErpWebsiteSite) -> dict:
+    return {"id": site.id, "code": site.code, "name": site.name,
+            "domain": site.domain, "status": site.status,
+            "is_default": site.is_default,
+            "default_locale": site.default_locale,
+            "locales": site.locales or [], "currencies": site.currencies or [],
+            "timezone": site.timezone, "seo_title": site.seo_title,
+            "seo_description": site.seo_description,
+            "seo_keywords": site.seo_keywords, "logo_url": site.logo_url,
+            "favicon_url": site.favicon_url, "footer_text": site.footer_text,
+            "nav_menus": site.nav_menus or {}, "banners": site.banners or [],
+            "note": site.note,
+            "created_at": site.created_at.isoformat(),
+            "updated_at": site.updated_at.isoformat()}
+
+
+def _page_public(page: ErpWebsitePage) -> dict:
+    return {"id": page.id, "site_id": page.site_id, "slug": page.slug,
+            "title": page.title, "page_type": page.page_type,
+            "content": page.content, "status": page.status,
+            "sort_order": page.sort_order, "seo_title": page.seo_title,
+            "seo_description": page.seo_description,
+            "published_at": (page.published_at.isoformat()
+                             if page.published_at else None),
+            "created_at": page.created_at.isoformat(),
+            "updated_at": page.updated_at.isoformat()}
+
+
+def _i18n_public(row: ErpWebsiteI18n) -> dict:
+    return {"id": row.id, "site_id": row.site_id, "ref_type": row.ref_type,
+            "ref_id": row.ref_id, "field": row.field, "locale": row.locale,
+            "value": row.value, "translated": row.translated,
+            "auto_translated": row.auto_translated,
+            "updated_at": row.updated_at.isoformat()}
+
+
+def _store_public(store: ErpChannelStore) -> dict:
+    return {"id": store.id, "channel": store.channel,
+            "store_code": store.store_code, "store_name": store.store_name,
+            "region": store.region, "currency": store.currency,
+            "status": store.status, "auth_status": store.auth_status,
+            "external_shop_id": store.external_shop_id,
+            "website_site_id": store.website_site_id,
+            "last_sync_at": (store.last_sync_at.isoformat()
+                             if store.last_sync_at else None),
+            "last_error": store.last_error, "note": store.note,
+            "created_at": store.created_at.isoformat(),
+            "updated_at": store.updated_at.isoformat()}
+
+
+async def _require_site(db, tid: str, site_id: str) -> ErpWebsiteSite:
+    site = await db.scalar(select(ErpWebsiteSite).where(
+        ErpWebsiteSite.tenant_id == tid, ErpWebsiteSite.id == site_id))
+    if not site:
+        raise HTTPException(404, "site not found")
+    return site
+
+
+async def _clear_other_defaults(db, tid: str, keep_id: str) -> None:
+    rows = (await db.scalars(select(ErpWebsiteSite).where(
+        ErpWebsiteSite.tenant_id == tid,
+        ErpWebsiteSite.is_default.is_(True),
+        ErpWebsiteSite.id != keep_id))).all()
+    for row in rows:
+        row.is_default = False
+
+
+# ---- 站点配置 -------------------------------------------------
+@router.get("/website/sites")
+async def website_list_sites(auth: AuthContext = Depends(get_auth),
+                             db=Depends(get_db)):
+    rows = (await db.scalars(select(ErpWebsiteSite).where(
+        ErpWebsiteSite.tenant_id == auth.tenant_id)
+        .order_by(ErpWebsiteSite.is_default.desc(),
+                  ErpWebsiteSite.created_at))).all()
+    return {"sites": [_site_public(r) for r in rows]}
+
+
+@router.post("/website/sites")
+async def website_create_site(body: WebsiteSiteIn,
+                              auth: AuthContext = Depends(_erp_operator),
+                              db=Depends(get_db)):
+    tid = auth.tenant_id
+    code = body.code.strip().lower() or body.name.strip().lower()
+    if not code:
+        raise HTTPException(400, "code or name is required")
+    existing = await db.scalar(select(ErpWebsiteSite).where(
+        ErpWebsiteSite.tenant_id == tid, ErpWebsiteSite.code == code))
+    if existing:
+        raise HTTPException(409, "site code already exists")
+    if body.default_locale not in _WEBSITE_LOCALES:
+        raise HTTPException(400, f"unsupported locale: {body.default_locale}")
+    locales = [loc for loc in body.locales
+               if loc in _WEBSITE_LOCALES] or [body.default_locale]
+    if body.default_locale not in locales:
+        locales.insert(0, body.default_locale)
+    if body.is_default:
+        await _clear_other_defaults(db, tid, "__none__")
+    site = ErpWebsiteSite(
+        tenant_id=tid, code=code, name=body.name.strip() or code,
+        domain=body.domain.strip(), status=body.status,
+        is_default=body.is_default, default_locale=body.default_locale,
+        locales=locales, currencies=body.currencies or ["USD"],
+        timezone=body.timezone, seo_title=body.seo_title,
+        seo_description=body.seo_description, seo_keywords=body.seo_keywords,
+        logo_url=body.logo_url, favicon_url=body.favicon_url,
+        footer_text=body.footer_text, nav_menus=body.nav_menus,
+        banners=body.banners, note=body.note)
+    db.add(site)
+    await db.flush()
+    record_audit(db, auth, action="website.site.created",
+                 entity_type="website_site", entity_id=site.id,
+                 after={"code": code, "name": site.name})
+    await db.commit()
+    return {"ok": True, "id": site.id}
+
+
+@router.get("/website/sites/{site_id}")
+async def website_get_site(site_id: str,
+                           auth: AuthContext = Depends(get_auth),
+                           db=Depends(get_db)):
+    site = await _require_site(db, auth.tenant_id, site_id)
+    return {"site": _site_public(site)}
+
+
+@router.put("/website/sites/{site_id}")
+async def website_update_site(site_id: str, body: WebsiteSiteIn,
+                              auth: AuthContext = Depends(_erp_operator),
+                              db=Depends(get_db)):
+    tid = auth.tenant_id
+    site = await _require_site(db, tid, site_id)
+    code = body.code.strip().lower()
+    if code and code != site.code:
+        existing = await db.scalar(select(ErpWebsiteSite).where(
+            ErpWebsiteSite.tenant_id == tid, ErpWebsiteSite.code == code))
+        if existing:
+            raise HTTPException(409, "site code already exists")
+        site.code = code
+    if body.default_locale not in _WEBSITE_LOCALES:
+        raise HTTPException(400, f"unsupported locale: {body.default_locale}")
+    site.name = body.name.strip() or site.name
+    site.domain = body.domain.strip()
+    site.status = body.status
+    site.default_locale = body.default_locale
+    site.locales = ([loc for loc in body.locales
+                     if loc in _WEBSITE_LOCALES] or [body.default_locale])
+    if body.default_locale not in site.locales:
+        site.locales.insert(0, body.default_locale)
+    site.currencies = body.currencies or ["USD"]
+    site.timezone = body.timezone
+    site.seo_title = body.seo_title
+    site.seo_description = body.seo_description
+    site.seo_keywords = body.seo_keywords
+    site.logo_url = body.logo_url
+    site.favicon_url = body.favicon_url
+    site.footer_text = body.footer_text
+    site.nav_menus = body.nav_menus
+    site.banners = body.banners
+    site.note = body.note
+    if body.is_default and not site.is_default:
+        await _clear_other_defaults(db, tid, site.id)
+        site.is_default = True
+    record_audit(db, auth, action="website.site.updated",
+                 entity_type="website_site", entity_id=site.id,
+                 after={"name": site.name, "status": site.status})
+    await db.commit()
+    return {"ok": True, "id": site.id}
+
+
+@router.delete("/website/sites/{site_id}")
+async def website_delete_site(site_id: str,
+                              auth: AuthContext = Depends(_erp_operator),
+                              db=Depends(get_db)):
+    tid = auth.tenant_id
+    site = await _require_site(db, tid, site_id)
+    pages = (await db.scalars(select(ErpWebsitePage).where(
+        ErpWebsitePage.tenant_id == tid,
+        ErpWebsitePage.site_id == site_id))).all()
+    for page in pages:
+        await db.delete(page)
+    i18n_rows = (await db.scalars(select(ErpWebsiteI18n).where(
+        ErpWebsiteI18n.tenant_id == tid,
+        ErpWebsiteI18n.site_id == site_id))).all()
+    for row in i18n_rows:
+        await db.delete(row)
+    record_audit(db, auth, action="website.site.deleted",
+                 entity_type="website_site", entity_id=site_id,
+                 after={"name": site.name})
+    await db.delete(site)
+    await db.commit()
+    return {"ok": True}
+
+
+# ---- CMS 页面 -------------------------------------------------
+@router.get("/website/pages")
+async def website_list_pages(site_id: str = "",
+                             auth: AuthContext = Depends(get_auth),
+                             db=Depends(get_db)):
+    stmt = select(ErpWebsitePage).where(
+        ErpWebsitePage.tenant_id == auth.tenant_id)
+    if site_id:
+        stmt = stmt.where(ErpWebsitePage.site_id == site_id)
+    rows = (await db.scalars(stmt.order_by(ErpWebsitePage.sort_order,
+                                           ErpWebsitePage.created_at))).all()
+    return {"pages": [_page_public(r) for r in rows]}
+
+
+@router.post("/website/pages")
+async def website_create_page(body: WebsitePageIn,
+                              auth: AuthContext = Depends(_erp_operator),
+                              db=Depends(get_db)):
+    tid = auth.tenant_id
+    if not body.site_id:
+        raise HTTPException(400, "site_id is required")
+    await _require_site(db, tid, body.site_id)
+    slug = body.slug.strip().lower() or body.title.strip().lower()
+    if not slug:
+        raise HTTPException(400, "slug or title is required")
+    if body.page_type not in _WEBSITE_PAGE_TYPES:
+        raise HTTPException(400, f"unsupported page_type: {body.page_type}")
+    existing = await db.scalar(select(ErpWebsitePage).where(
+        ErpWebsitePage.tenant_id == tid,
+        ErpWebsitePage.site_id == body.site_id,
+        ErpWebsitePage.slug == slug))
+    if existing:
+        raise HTTPException(409, "page slug already exists in this site")
+    page = ErpWebsitePage(tenant_id=tid, site_id=body.site_id, slug=slug,
+                          title=body.title.strip() or slug,
+                          page_type=body.page_type, content=body.content,
+                          status=body.status, sort_order=body.sort_order,
+                          seo_title=body.seo_title,
+                          seo_description=body.seo_description,
+                          published_at=(_now() if body.status == "published"
+                                        else None))
+    db.add(page)
+    await db.flush()
+    record_audit(db, auth, action="website.page.created",
+                 entity_type="website_page", entity_id=page.id,
+                 after={"slug": slug, "title": page.title})
+    await db.commit()
+    return {"ok": True, "id": page.id}
+
+
+@router.put("/website/pages/{page_id}")
+async def website_update_page(page_id: str, body: WebsitePageIn,
+                              auth: AuthContext = Depends(_erp_operator),
+                              db=Depends(get_db)):
+    tid = auth.tenant_id
+    page = await db.scalar(select(ErpWebsitePage).where(
+        ErpWebsitePage.tenant_id == tid, ErpWebsitePage.id == page_id))
+    if not page:
+        raise HTTPException(404, "page not found")
+    if body.site_id and body.site_id != page.site_id:
+        await _require_site(db, tid, body.site_id)
+        page.site_id = body.site_id
+    slug = body.slug.strip().lower()
+    if slug and slug != page.slug:
+        existing = await db.scalar(select(ErpWebsitePage).where(
+            ErpWebsitePage.tenant_id == tid,
+            ErpWebsitePage.site_id == page.site_id,
+            ErpWebsitePage.slug == slug))
+        if existing:
+            raise HTTPException(409, "page slug already exists in this site")
+        page.slug = slug
+    if body.page_type in _WEBSITE_PAGE_TYPES:
+        page.page_type = body.page_type
+    if body.title.strip():
+        page.title = body.title.strip()
+    page.content = body.content
+    if body.status in ("draft", "published"):
+        page.status = body.status
+        page.published_at = (page.published_at if body.status == "published"
+                             else None)
+        if body.status == "published" and not page.published_at:
+            page.published_at = _now()
+    page.sort_order = body.sort_order
+    page.seo_title = body.seo_title
+    page.seo_description = body.seo_description
+    record_audit(db, auth, action="website.page.updated",
+                 entity_type="website_page", entity_id=page.id,
+                 after={"slug": page.slug, "status": page.status})
+    await db.commit()
+    return {"ok": True, "id": page.id}
+
+
+@router.delete("/website/pages/{page_id}")
+async def website_delete_page(page_id: str,
+                              auth: AuthContext = Depends(_erp_operator),
+                              db=Depends(get_db)):
+    page = await db.scalar(select(ErpWebsitePage).where(
+        ErpWebsitePage.tenant_id == auth.tenant_id,
+        ErpWebsitePage.id == page_id))
+    if not page:
+        raise HTTPException(404, "page not found")
+    record_audit(db, auth, action="website.page.deleted",
+                 entity_type="website_page", entity_id=page_id,
+                 after={"slug": page.slug})
+    await db.delete(page)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.post("/website/pages/{page_id}/publish")
+async def website_publish_page(page_id: str,
+                               body: dict,
+                               auth: AuthContext = Depends(_erp_operator),
+                               db=Depends(get_db)):
+    page = await db.scalar(select(ErpWebsitePage).where(
+        ErpWebsitePage.tenant_id == auth.tenant_id,
+        ErpWebsitePage.id == page_id))
+    if not page:
+        raise HTTPException(404, "page not found")
+    status = (body or {}).get("status", "published")
+    if status not in ("draft", "published"):
+        raise HTTPException(400, "status must be draft or published")
+    page.status = status
+    page.published_at = _now() if status == "published" else None
+    record_audit(db, auth, action="website.page.published",
+                 entity_type="website_page", entity_id=page_id,
+                 after={"status": status})
+    await db.commit()
+    return {"ok": True, "id": page.id, "status": status}
+
+
+# ---- 多语言内容 ------------------------------------------------
+@router.get("/website/i18n")
+async def website_list_i18n(site_id: str = "", ref_type: str = "",
+                            ref_id: str = "",
+                            auth: AuthContext = Depends(get_auth),
+                            db=Depends(get_db)):
+    stmt = select(ErpWebsiteI18n).where(
+        ErpWebsiteI18n.tenant_id == auth.tenant_id)
+    if site_id:
+        stmt = stmt.where(ErpWebsiteI18n.site_id == site_id)
+    if ref_type:
+        stmt = stmt.where(ErpWebsiteI18n.ref_type == ref_type)
+    if ref_id:
+        stmt = stmt.where(ErpWebsiteI18n.ref_id == ref_id)
+    rows = (await db.scalars(stmt.order_by(ErpWebsiteI18n.locale,
+                                           ErpWebsiteI18n.field))).all()
+    return {"items": [_i18n_public(r) for r in rows]}
+
+
+@router.put("/website/i18n/{item_id}")
+async def website_update_i18n(item_id: str, body: WebsiteI18nIn,
+                              auth: AuthContext = Depends(_erp_operator),
+                              db=Depends(get_db)):
+    row = await db.scalar(select(ErpWebsiteI18n).where(
+        ErpWebsiteI18n.tenant_id == auth.tenant_id,
+        ErpWebsiteI18n.id == item_id))
+    if not row:
+        raise HTTPException(404, "i18n item not found")
+    row.value = body.value
+    row.translated = bool(body.translated)
+    row.auto_translated = bool(body.auto_translated)
+    await db.commit()
+    return {"ok": True, "id": row.id, "translated": row.translated}
+
+
+@router.post("/website/i18n/generate")
+async def website_i18n_generate(body: WebsiteI18nGenerateIn,
+                                auth: AuthContext = Depends(_erp_operator),
+                                db=Depends(get_db)):
+    """AI 批量翻译：site 或 page 的默认语言内容 → 目标语种（失败降级）。"""
+    tid = auth.tenant_id
+    site = await _require_site(db, tid, body.site_id)
+    src_locale = site.default_locale
+    if body.ref_type == "site":
+        ref_id = site.id
+        source_fields = {"name": site.name, "seo_title": site.seo_title,
+                         "footer_text": site.footer_text}
+    elif body.ref_type == "page":
+        page = await db.scalar(select(ErpWebsitePage).where(
+            ErpWebsitePage.tenant_id == tid, ErpWebsitePage.id == body.ref_id))
+        if not page:
+            raise HTTPException(404, "page not found")
+        ref_id = page.id
+        source_fields = {"title": page.title, "seo_description":
+                         page.seo_description, "content": page.content}
+    else:
+        raise HTTPException(400, "ref_type must be site or page")
+    targets = [loc for loc in body.locales
+               if loc in _WEBSITE_LOCALES and loc != src_locale]
+    generated = failed = skipped = 0
+    for locale in targets:
+        for field, src in source_fields.items():
+            if not (src or "").strip():
+                continue
+            if field == "content" and len(src) > 6000:
+                skipped += 1  # 长内容避免超时，交人工/分块处理
+                continue
+            existing = await db.scalar(select(ErpWebsiteI18n).where(
+                ErpWebsiteI18n.tenant_id == tid,
+                ErpWebsiteI18n.site_id == site.id,
+                ErpWebsiteI18n.ref_type == body.ref_type,
+                ErpWebsiteI18n.ref_id == ref_id,
+                ErpWebsiteI18n.locale == locale,
+                ErpWebsiteI18n.field == field))
+            if existing and existing.translated and not body.overwrite:
+                skipped += 1
+                continue
+            system = ("You are a professional e-commerce website translator. "
+                      "Translate the given JSON object field values from "
+                      f"{src_locale} to {locale}. Keep HTML/markdown syntax "
+                      "and placeholders unchanged. Respond with a JSON object "
+                      "containing the same keys.")
+            translated = await erp_ai.agent_json(
+                system,
+                json.dumps({field: src}, ensure_ascii=False),
+                temperature=0.2)
+            if not translated or field not in translated:
+                failed += 1
+                continue
+            value = str(translated.get(field) or src)
+            if existing is None:
+                existing = ErpWebsiteI18n(
+                    tenant_id=tid, site_id=site.id,
+                    ref_type=body.ref_type, ref_id=ref_id,
+                    locale=locale, field=field)
+                db.add(existing)
+            existing.value = value
+            existing.translated = True
+            existing.auto_translated = True
+            generated += 1
+    await db.commit()
+    return {"ok": True, "site_id": site.id, "ref_type": body.ref_type,
+            "ref_id": ref_id, "generated": generated, "skipped": skipped,
+            "failed": failed, "ai_enabled": erp_ai.ai_enabled()}
+
+
+# ---- 渠道店铺 --------------------------------------------------
+@router.get("/website/stores")
+async def website_list_stores(channel: str = "",
+                              auth: AuthContext = Depends(get_auth),
+                              db=Depends(get_db)):
+    stmt = select(ErpChannelStore).where(
+        ErpChannelStore.tenant_id == auth.tenant_id)
+    if channel:
+        stmt = stmt.where(ErpChannelStore.channel == channel)
+    rows = (await db.scalars(stmt.order_by(ErpChannelStore.channel,
+                                           ErpChannelStore.created_at))).all()
+    return {"stores": [_store_public(r) for r in rows]}
+
+
+@router.post("/website/stores")
+async def website_create_store(body: ChannelStoreIn,
+                               auth: AuthContext = Depends(_erp_operator),
+                               db=Depends(get_db)):
+    tid = auth.tenant_id
+    channel = body.channel.strip().lower()
+    if channel not in _WEBSITE_STORE_CHANNELS:
+        raise HTTPException(400, f"unsupported channel: {channel}")
+    store_code = body.store_code.strip()
+    if not store_code:
+        raise HTTPException(400, "store_code is required")
+    existing = await db.scalar(select(ErpChannelStore).where(
+        ErpChannelStore.tenant_id == tid,
+        ErpChannelStore.channel == channel,
+        ErpChannelStore.store_code == store_code))
+    if existing:
+        raise HTTPException(409, "store already exists for this channel")
+    store = ErpChannelStore(tenant_id=tid, channel=channel,
+                            store_code=store_code,
+                            store_name=body.store_name.strip() or store_code,
+                            region=body.region.strip(), currency=body.currency,
+                            status=body.status, auth_status=body.auth_status,
+                            external_shop_id=body.external_shop_id.strip(),
+                            website_site_id=body.website_site_id.strip(),
+                            note=body.note)
+    db.add(store)
+    await db.flush()
+    record_audit(db, auth, action="website.store.created",
+                 entity_type="channel_store", entity_id=store.id,
+                 after={"channel": channel, "store_code": store_code})
+    await db.commit()
+    return {"ok": True, "id": store.id}
+
+
+@router.put("/website/stores/{store_id}")
+async def website_update_store(store_id: str, body: ChannelStoreIn,
+                               auth: AuthContext = Depends(_erp_operator),
+                               db=Depends(get_db)):
+    tid = auth.tenant_id
+    store = await db.scalar(select(ErpChannelStore).where(
+        ErpChannelStore.tenant_id == tid, ErpChannelStore.id == store_id))
+    if not store:
+        raise HTTPException(404, "store not found")
+    if body.channel and body.channel != store.channel:
+        raise HTTPException(400, "channel cannot be changed")
+    store.store_code = body.store_code.strip() or store.store_code
+    store.store_name = body.store_name.strip() or store.store_name
+    store.region = body.region.strip()
+    store.currency = body.currency or store.currency
+    store.status = body.status
+    store.auth_status = body.auth_status
+    store.external_shop_id = body.external_shop_id.strip()
+    store.website_site_id = body.website_site_id.strip()
+    store.note = body.note
+    record_audit(db, auth, action="website.store.updated",
+                 entity_type="channel_store", entity_id=store.id,
+                 after={"store_name": store.store_name, "status": store.status})
+    await db.commit()
+    return {"ok": True, "id": store.id}
+
+
+@router.delete("/website/stores/{store_id}")
+async def website_delete_store(store_id: str,
+                               auth: AuthContext = Depends(_erp_operator),
+                               db=Depends(get_db)):
+    store = await db.scalar(select(ErpChannelStore).where(
+        ErpChannelStore.tenant_id == auth.tenant_id,
+        ErpChannelStore.id == store_id))
+    if not store:
+        raise HTTPException(404, "store not found")
+    record_audit(db, auth, action="website.store.deleted",
+                 entity_type="channel_store", entity_id=store_id,
+                 after={"channel": store.channel})
+    await db.delete(store)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.post("/website/stores/{store_id}/sync")
+async def website_sync_store(store_id: str,
+                             auth: AuthContext = Depends(_erp_operator),
+                             db=Depends(get_db)):
+    store = await db.scalar(select(ErpChannelStore).where(
+        ErpChannelStore.tenant_id == auth.tenant_id,
+        ErpChannelStore.id == store_id))
+    if not store:
+        raise HTTPException(404, "store not found")
+    if store.auth_status != "authorized":
+        raise HTTPException(409, "store is not authorized, sync skipped")
+    store.last_sync_at = _now()
+    store.last_error = ""
+    await enqueue_event(
+        db, tenant_id=auth.tenant_id, event_type="website.store.sync.requested",
+        idempotency_key=f"website-store-sync:{auth.tenant_id}:{store.id}:{_now().isoformat()}",
+        aggregate_type="channel_store", aggregate_id=store.id,
+        payload={"channel": store.channel, "store_code": store.store_code})
+    record_audit(db, auth, action="website.store.sync",
+                 entity_type="channel_store", entity_id=store.id,
+                 after={"channel": store.channel})
+    await db.commit()
+    return {"ok": True, "id": store.id,
+            "last_sync_at": store.last_sync_at.isoformat()}
+
+
+# ============================================================
+# 11. 网站管理 · SEO 优化（/v1/erp/website/seo/*）
+#     健康度审计 / 待优化清单 / AI 批量生成 / sitemap·robots 状态
+# ============================================================
+_SEO_SCHEMA_TYPES = ["Organization", "Product", "FAQPage", "BreadcrumbList",
+                     "ItemList", "Article"]
+_SEO_TITLE_MAX, _SEO_DESC_MAX = 60, 160
+
+
+class WebsiteSeoIn(BaseModel):
+    primary_keywords: list[str] = Field(default_factory=list)
+    meta_robots: str = "index,follow"
+    schema_types: list[str] = Field(default_factory=list)
+    robots_rules: list[dict] = Field(default_factory=list)
+    brand_name: str = ""
+    social_links: list[str] = Field(default_factory=list)
+
+
+def _seo_public(seo: ErpWebsiteSeo | None) -> dict:
+    if seo is None:
+        return {"primary_keywords": [], "meta_robots": "index,follow",
+                "schema_types": [], "robots_rules": [], "brand_name": "",
+                "social_links": []}
+    return {"primary_keywords": seo.primary_keywords or [],
+            "meta_robots": seo.meta_robots,
+            "schema_types": seo.schema_types or [],
+            "robots_rules": seo.robots_rules or [],
+            "brand_name": seo.brand_name,
+            "social_links": seo.social_links or [],
+            "updated_at": seo.updated_at.isoformat()}
+
+
+async def _ensure_seo(db, tid: str, site_id: str) -> ErpWebsiteSeo:
+    seo = await db.scalar(select(ErpWebsiteSeo).where(
+        ErpWebsiteSeo.tenant_id == tid, ErpWebsiteSeo.site_id == site_id))
+    if seo is None:
+        seo = ErpWebsiteSeo(tenant_id=tid, site_id=site_id)
+        db.add(seo)
+        await db.flush()
+    return seo
+
+
+def _seo_audit(site: ErpWebsiteSite, pages: list, seo: ErpWebsiteSeo | None,
+               i18n_total: int, i18n_done: int) -> dict:
+    """SEO 健康度审计：站点字段 / 页面完成率 / 翻译覆盖率 / 配置项。"""
+    checks: list[dict] = []
+    ok = 0
+    site_fields = [
+        ("站点域名", bool(site.domain.strip()), "配置独立域名以提升收录与品牌"),
+        ("SEO 标题", bool(site.seo_title.strip()), "建议 ≤60 字符，含核心关键词"),
+        ("SEO 描述", bool(site.seo_description.strip()), "建议 ≤160 字符，提炼卖点"),
+        ("SEO 关键词", bool(site.seo_keywords.strip()), "3-5 个核心词，逗号分隔"),
+        ("品牌 Logo", bool(site.logo_url.strip()), "Organization 结构化数据需要 logo"),
+    ]
+    for label, passed, tip in site_fields:
+        checks.append({"group": "站点基础", "item": label,
+                       "status": "ok" if passed else "warn", "tip": tip})
+        ok += passed
+    page_total = len(pages)
+    page_done = sum(1 for p in pages
+                    if p.seo_title.strip() and p.seo_description.strip())
+    if page_total:
+        checks.append({
+            "group": "页面 SEO",
+            "item": f"{page_done}/{page_total} 页面已配标题+描述",
+            "status": "ok" if page_done == page_total else "warn",
+            "tip": "缺失页面见「待优化清单」，可 AI 一键生成"})
+        ok += (page_done == page_total)
+    else:
+        checks.append({"group": "页面 SEO", "item": "暂无 CMS 页面",
+                       "status": "neutral",
+                       "tip": "创建页面后可进行 SEO 配置"})
+        ok += 1
+    if i18n_total:
+        rate = i18n_done / i18n_total
+        checks.append({
+            "group": "多语言",
+            "item": f"翻译覆盖率 {round(rate * 100)}%",
+            "status": "ok" if rate >= 0.8 else "warn",
+            "tip": "目标 ≥80%，不足时用「多语言内容」Tab 的 AI 翻译补齐"})
+        ok += (rate >= 0.8)
+    else:
+        checks.append({"group": "多语言", "item": "暂无翻译条目",
+                       "status": "neutral",
+                       "tip": "站点默认语言外暂未生成翻译"})
+        ok += 1
+    if seo is None or "Organization" not in (seo.schema_types or []):
+        checks.append({
+            "group": "结构化数据", "item": "未启用 Organization 标记",
+            "status": "warn",
+            "tip": "启用 Organization/Product/FAQPage 等 schema 提升富媒体展现"})
+    else:
+        checks.append({
+            "group": "结构化数据",
+            "item": f"已启用 {len(seo.schema_types)} 类 schema",
+            "status": "ok",
+            "tip": "保持与页面内容同源，勿虚构字段"})
+        ok += 1
+    if seo is None or not (seo.primary_keywords or []):
+        checks.append({
+            "group": "关键词", "item": "未配置核心关键词", "status": "warn",
+            "tip": "配置 3-5 个目标市场关键词，供标题生成参考"})
+    else:
+        checks.append({
+            "group": "关键词",
+            "item": f"{len(seo.primary_keywords)} 个核心关键词",
+            "status": "ok", "tip": "可随市场变化定期调整"})
+        ok += 1
+    total = len(checks)
+    score = round(ok / total * 100) if total else 100
+    needs = []
+    for p in pages:
+        missing = []
+        if not p.seo_title.strip():
+            missing.append("title")
+        if not p.seo_description.strip():
+            missing.append("description")
+        if missing:
+            needs.append({"id": p.id, "slug": p.slug, "title": p.title,
+                          "missing": missing})
+    return {"score": score, "checks": checks, "pending_pages": needs}
+
+
+@router.get("/website/seo/{site_id}")
+async def website_seo_get(site_id: str,
+                          auth: AuthContext = Depends(get_auth),
+                          db=Depends(get_db)):
+    site = await _require_site(db, auth.tenant_id, site_id)
+    seo = await db.scalar(select(ErpWebsiteSeo).where(
+        ErpWebsiteSeo.tenant_id == auth.tenant_id,
+        ErpWebsiteSeo.site_id == site_id))
+    return {"site_id": site_id, "config": _seo_public(seo)}
+
+
+@router.put("/website/seo/{site_id}")
+async def website_seo_update(site_id: str, body: WebsiteSeoIn,
+                             auth: AuthContext = Depends(_erp_operator),
+                             db=Depends(get_db)):
+    tid = auth.tenant_id
+    site = await _require_site(db, tid, site_id)
+    seo = await _ensure_seo(db, tid, site_id)
+    seo.primary_keywords = [k.strip() for k in body.primary_keywords
+                            if k.strip()][:20]
+    seo.meta_robots = body.meta_robots.strip() or "index,follow"
+    seo.schema_types = [s for s in body.schema_types
+                        if s in _SEO_SCHEMA_TYPES]
+    seo.robots_rules = body.robots_rules
+    seo.brand_name = body.brand_name.strip()
+    seo.social_links = [u.strip() for u in body.social_links
+                        if u.strip().startswith("http")][:10]
+    record_audit(db, auth, action="website.seo.updated",
+                 entity_type="website_site", entity_id=site_id,
+                 after={"keywords": len(seo.primary_keywords),
+                        "schema_types": seo.schema_types})
+    await db.commit()
+    return {"ok": True, "site_id": site_id}
+
+
+@router.get("/website/seo/{site_id}/audit")
+async def website_seo_audit(site_id: str,
+                            auth: AuthContext = Depends(get_auth),
+                            db=Depends(get_db)):
+    tid = auth.tenant_id
+    site = await _require_site(db, tid, site_id)
+    seo = await db.scalar(select(ErpWebsiteSeo).where(
+        ErpWebsiteSeo.tenant_id == tid, ErpWebsiteSeo.site_id == site_id))
+    pages = (await db.scalars(select(ErpWebsitePage).where(
+        ErpWebsitePage.tenant_id == tid,
+        ErpWebsitePage.site_id == site_id))).all()
+    i18n_rows = (await db.scalars(select(ErpWebsiteI18n).where(
+        ErpWebsiteI18n.tenant_id == tid,
+        ErpWebsiteI18n.site_id == site_id))).all()
+    i18n_total = len(i18n_rows)
+    i18n_done = sum(1 for r in i18n_rows if r.translated)
+    return {"site_id": site_id, "audit": _seo_audit(
+        site, pages, seo, i18n_total, i18n_done)}
+
+
+@router.get("/website/seo/{site_id}/sitemap")
+async def website_seo_sitemap(site_id: str,
+                              auth: AuthContext = Depends(get_auth),
+                              db=Depends(get_db)):
+    site = await _require_site(db, auth.tenant_id, site_id)
+    ptid = await platform_tenant_id(db)
+    n_products = (await db.scalar(select(func.count()).select_from(
+        Product).where(Product.tenant_id == ptid,
+                       Product.active.is_(True)))) or 0
+    n_cats = (await db.scalar(select(func.count()).select_from(
+        ShopCategory).where(ShopCategory.tenant_id == ptid,
+                            ShopCategory.active.is_(True)))) or 0
+    n_pages = (await db.scalar(select(func.count()).select_from(
+        ErpWebsitePage).where(ErpWebsitePage.tenant_id == auth.tenant_id,
+                              ErpWebsitePage.site_id == site_id))) or 0
+    base = settings.PUBLIC_BASE_URL.rstrip("/")
+    return {"site_id": site_id,
+            "sitemap_url": f"{base}/sitemap.xml",
+            "robots_url": f"{base}/robots.txt",
+            "stats": {"products": int(n_products), "categories": int(n_cats),
+                      "cms_pages": int(n_pages), "core_pages": 6}}
+
+
+@router.get("/website/seo/{site_id}/robots")
+async def website_seo_robots(site_id: str,
+                             auth: AuthContext = Depends(get_auth),
+                             db=Depends(get_db)):
+    site = await _require_site(db, auth.tenant_id, site_id)
+    seo = await db.scalar(select(ErpWebsiteSeo).where(
+        ErpWebsiteSeo.tenant_id == auth.tenant_id,
+        ErpWebsiteSeo.site_id == site_id))
+    base = settings.PUBLIC_BASE_URL.rstrip("/")
+    lines = [f"# robots.txt preview for {site.domain or site.code}",
+             "User-agent: *", "Allow: /",
+             f"Sitemap: {base}/sitemap.xml"]
+    for rule in (seo.robots_rules if seo else []):
+        ua = rule.get("user_agent") or "*"
+        lines.append(f"\nUser-agent: {ua}")
+        for d in rule.get("disallow") or []:
+            lines.append(f"Disallow: {d}")
+        for a in rule.get("allow") or []:
+            lines.append(f"Allow: {a}")
+    return {"site_id": site_id, "content": "\n".join(lines),
+            "extends_platform": True}
+
+
+@router.post("/website/seo/{site_id}/generate")
+async def website_seo_generate(site_id: str, body: dict,
+                               auth: AuthContext = Depends(_erp_operator),
+                               db=Depends(get_db)):
+    """AI 批量生成缺失 SEO 标题/描述（站点 + 页面），多语言自动翻译。
+
+    AI 关闭或超时一律降级为 failed 计数，不阻断、不写入半成品。
+    """
+    tid = auth.tenant_id
+    site = await _require_site(db, tid, site_id)
+    seo = await db.scalar(select(ErpWebsiteSeo).where(
+        ErpWebsiteSeo.tenant_id == tid, ErpWebsiteSeo.site_id == site_id))
+    keywords = (seo.primary_keywords if seo else None) or []
+    kw_hint = ("；核心关键词：" + "、".join(keywords[:5])) if keywords else ""
+    locales = [loc for loc in site.locales if loc != site.default_locale]
+    overwrite = bool((body or {}).get("overwrite"))
+    pages_limit = int((body or {}).get("pages_limit") or 50)
+    generated = skipped = failed = 0
+
+    async def _translate(ref_type: str, ref_id: str, field: str,
+                         value: str) -> int:
+        """把默认语言文案翻译到目标语种，写 i18n 表；返回写入条数。"""
+        n = 0
+        for locale in locales:
+            existing = await db.scalar(select(ErpWebsiteI18n).where(
+                ErpWebsiteI18n.tenant_id == tid,
+                ErpWebsiteI18n.site_id == site.id,
+                ErpWebsiteI18n.ref_type == ref_type,
+                ErpWebsiteI18n.ref_id == ref_id,
+                ErpWebsiteI18n.locale == locale,
+                ErpWebsiteI18n.field == field))
+            if existing and existing.translated and not overwrite:
+                continue
+            tr = await erp_ai.agent_json(
+                "You are a professional e-commerce SEO translator. Translate "
+                f"the SEO text from {site.default_locale} to {locale}. Keep "
+                "under the same length limit, preserve brand names and "
+                "keywords. Respond with JSON {\"value\": \"...\"}.",
+                json.dumps({"value": value}, ensure_ascii=False),
+                temperature=0.2)
+            if not tr or not str(tr.get("value") or "").strip():
+                continue
+            if existing is None:
+                existing = ErpWebsiteI18n(
+                    tenant_id=tid, site_id=site.id, ref_type=ref_type,
+                    ref_id=ref_id, locale=locale, field=field)
+                db.add(existing)
+            existing.value = str(tr["value"]).strip()
+            existing.translated = True
+            existing.auto_translated = True
+            n += 1
+        return n
+
+    async def _gen_seo(prompt_ctx: dict, field: str) -> str | None:
+        """生成单字段 SEO 文案；失败返回 None。"""
+        if field == "seo_title":
+            rule = "Title max 60 chars."
+        elif field == "seo_description":
+            rule = "Description max 160 chars."
+        else:
+            rule = "List 5 short primary keywords separated by commas, " \
+                   "for cross-border e-commerce."
+        out = await erp_ai.agent_json(
+            "You are a senior e-commerce SEO specialist for cross-border "
+            "stores. Generate a concise, keyword-aware value. "
+            f"{rule} "
+            "Respond with JSON {\"value\": \"...\"}.",
+            json.dumps(prompt_ctx, ensure_ascii=False), temperature=0.4)
+        return str(out.get("value") or "").strip() if out else None
+
+    # 1) 站点字段
+    site_jobs = []
+    if not site.seo_title.strip() or overwrite:
+        site_jobs.append("seo_title")
+    if not site.seo_description.strip() or overwrite:
+        site_jobs.append("seo_description")
+    if site_jobs:
+        ctx = {"name": site.name, "domain": site.domain,
+               "footer": site.footer_text, "keywords": keywords[:5],
+               "fields": site_jobs}
+        out = await erp_ai.agent_json(
+            "You are a senior e-commerce SEO specialist. Generate a JSON "
+            "object with exactly the requested fields. Title max 60 chars, "
+            "description max 160 chars." + kw_hint,
+            json.dumps(ctx, ensure_ascii=False), temperature=0.4)
+        if out:
+            if "seo_title" in site_jobs and str(out.get("seo_title") or "").strip():
+                site.seo_title = str(out["seo_title"]).strip()[:_SEO_TITLE_MAX * 2]
+                generated += 1
+            if ("seo_description" in site_jobs
+                    and str(out.get("seo_description") or "").strip()):
+                site.seo_description = str(out["seo_description"]).strip()[:_SEO_DESC_MAX * 3]
+                generated += 1
+            for field in ("seo_title", "seo_description"):
+                val = getattr(site, field, "")
+                if val.strip() and field in site_jobs:
+                    generated += await _translate(
+                        "site", site.id, field, val)
+        else:
+            failed += len(site_jobs)
+    else:
+        skipped += 1  # 站点 SEO 字段已完整
+    # 站点关键词（缺失时生成）
+    if not keywords and not site.seo_keywords.strip():
+        kw = await _gen_seo(
+            {"name": site.name, "domain": site.domain,
+             "goal": "list 5 primary keywords for cross-border B2B store"},
+            "seo_keywords")
+        if kw:
+            site.seo_keywords = kw
+            site_seo = await _ensure_seo(db, tid, site.id)
+            site_seo.primary_keywords = [k.strip() for k in
+                                         kw.replace("，", ",").split(",")
+                                         if k.strip()][:10]
+            generated += 1
+        else:
+            failed += 1
+    else:
+        skipped += 1  # 关键词已配置
+
+    # 2) 页面字段（只处理缺失或 overwrite）
+    pages = (await db.scalars(select(ErpWebsitePage).where(
+        ErpWebsitePage.tenant_id == tid, ErpWebsitePage.site_id == site_id)
+        .order_by(ErpWebsitePage.sort_order).limit(pages_limit))).all()
+    for page in pages:
+        page_jobs = []
+        if not page.seo_title.strip() or overwrite:
+            page_jobs.append("seo_title")
+        if not page.seo_description.strip() or overwrite:
+            page_jobs.append("seo_description")
+        if not page_jobs:
+            skipped += 1
+            continue
+        ctx = {"page_title": page.title, "page_type": page.page_type,
+               "site_name": site.name, "content_head": page.content[:400],
+               "keywords": keywords[:5], "fields": page_jobs}
+        out = await erp_ai.agent_json(
+            "You are a senior e-commerce SEO specialist. Generate a JSON "
+            "object with exactly the requested fields for this page. Title "
+            "max 60 chars, description max 160 chars." + kw_hint,
+            json.dumps(ctx, ensure_ascii=False), temperature=0.4)
+        if not out:
+            failed += len(page_jobs)
+            continue
+        if "seo_title" in page_jobs and str(out.get("seo_title") or "").strip():
+            page.seo_title = str(out["seo_title"]).strip()[:_SEO_TITLE_MAX * 2]
+            generated += 1
+        if ("seo_description" in page_jobs
+                and str(out.get("seo_description") or "").strip()):
+            page.seo_description = str(out["seo_description"]).strip()[:_SEO_DESC_MAX * 3]
+            generated += 1
+        for field in ("seo_title", "seo_description"):
+            val = getattr(page, field, "")
+            if val.strip() and field in page_jobs:
+                generated += await _translate("page", page.id, field, val)
+    await db.commit()
+    return {"ok": True, "site_id": site_id, "generated": generated,
+            "skipped": skipped, "failed": failed,
+            "ai_enabled": erp_ai.ai_enabled()}
+
+
+# ============================================================
+# 12. 商家店铺面板（Shopify 式多商家）：本租户店铺状态与前台可见性
+# ============================================================
+@router.get("/shop-profile")
+async def erp_shop_profile(auth: AuthContext = Depends(get_auth),
+                           db=Depends(get_db)):
+    """当前商家租户的店铺状态：名称/slug/状态/抽成/前台链接 + 商品可见性。
+
+    - 无店铺行 → 返回 shop=None，前端提示入驻申请
+    - 店铺非 active → 商品前台不可见（即使 active=True）
+    """
+    tid = auth.tenant_id
+    shop = await db.scalar(select(SellerShop).where(
+        SellerShop.tenant_id == tid))
+    n_total = (await db.scalar(select(func.count()).select_from(
+        Product).where(Product.tenant_id == tid))) or 0
+    n_active = (await db.scalar(select(func.count()).select_from(
+        Product).where(Product.tenant_id == tid,
+                       Product.active.is_(True)))) or 0
+    if shop is None:
+        return {"shop": None, "product_total": int(n_total),
+                "product_active": int(n_active),
+                "frontend_visible": False,
+                "storefront_url": "",
+                "hint": "该租户尚未开通店铺，请在平台管理端提交入驻申请"}
+    active = shop.status == "active"
+    base = settings.PUBLIC_BASE_URL.rstrip("/")
+    return {
+        "shop": {"id": shop.id, "store_name": shop.store_name,
+                 "store_slug": shop.store_slug, "store_logo": shop.store_logo,
+                 "description": shop.description, "status": shop.status,
+                 "commission_rate_bps": shop.commission_rate_bps},
+        "product_total": int(n_total), "product_active": int(n_active),
+        "frontend_visible": bool(active and n_active > 0),
+        "storefront_url": f"{base}/shop/{shop.store_slug}" if active else "",
+        "hint": ("营业中" if active else
+                 ("审核通过，等待激活" if shop.status == "approved" else
+                  ("入驻审核中" if shop.status == "apply" else "店铺已冻结"))),
+    }
+
+
+class ShopApplyIn(BaseModel):
+    store_name: str = Field(..., min_length=2, max_length=128)
+    store_slug: str = Field("", max_length=64)
+    store_logo: str = Field("", max_length=512)
+    description: str = Field("", max_length=2000)
+    contact_email: str = Field("", max_length=255)
+
+
+@router.post("/shop-apply")
+async def erp_shop_apply(body: ShopApplyIn,
+                         auth: AuthContext = Depends(_erp_operator),
+                         db=Depends(get_db)):
+    """商家提交入驻申请（Shopify 式多商家）。
+
+    - 未开店/被拒（无行）→ 创建 apply 行，等待平台审核
+    - 已开店（active）或审核通过（approved）→ 409
+    - 审核中（apply）→ 允许更新资料重新提交
+    """
+    tid = auth.tenant_id
+    ptid = await platform_tenant_id(db)
+    if tid == ptid:
+        raise HTTPException(400, "platform shop is managed by system")
+    shop = await db.scalar(select(SellerShop).where(
+        SellerShop.tenant_id == tid))
+    if shop and shop.status in ("active", "approved"):
+        raise HTTPException(409, f"shop already {shop.status}")
+    slug = body.store_slug.strip().lower() \
+        or (body.store_name.strip().lower().replace(" ", "-"))
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,62}[a-z0-9]", slug):
+        raise HTTPException(400, "store_slug must be 3-64 chars, "
+                                 "lowercase letters/digits/hyphens")
+    dup = await db.scalar(select(SellerShop).where(
+        SellerShop.store_slug == slug, SellerShop.tenant_id != tid))
+    if dup:
+        raise HTTPException(409, "store_slug already taken")
+    if shop is None:
+        shop = SellerShop(tenant_id=tid, store_name=body.store_name.strip(),
+                          store_slug=slug, status="apply")
+        db.add(shop)
+    else:
+        shop.store_name = body.store_name.strip()
+        shop.store_slug = slug
+    shop.store_logo = body.store_logo.strip()
+    shop.description = body.description.strip()
+    shop.contact_email = body.contact_email.strip()
+    shop.status = "apply"
+    await db.flush()
+    record_audit(db, auth, action="website.shop.apply",
+                 entity_type="seller_shop", entity_id=shop.id,
+                 after={"store_name": shop.store_name,
+                        "store_slug": shop.store_slug})
+    await db.commit()
+    return {"ok": True, "shop_id": shop.id, "status": "apply",
+            "store_slug": shop.store_slug}
+
+
+# ============================================================
+# 13. 商家结算（分账）：余额 / 台账流水 / 提现申请
+# ============================================================
+def _payout_public(p: SellerPayout) -> dict:
+    return {"id": p.id, "tenant_id": p.tenant_id,
+            "amount_cents": p.amount_cents, "currency": p.currency,
+            "status": p.status, "method": p.method,
+            "account_info": p.account_info, "seller_note": p.seller_note,
+            "admin_note": p.admin_note, "external_ref": p.external_ref,
+            "created_at": p.created_at.isoformat(),
+            "settled_at": p.settled_at.isoformat() if p.settled_at else None}
+
+
+class PayoutRequestIn(BaseModel):
+    amount_cents: int = Field(..., gt=0)
+    method: str = Field("bank", max_length=32)
+    account_info: str = Field("", max_length=512)
+    note: str = Field("", max_length=255)
+
+
+@router.get("/settlement")
+async def erp_settlement_overview(auth: AuthContext = Depends(get_auth),
+                                  db=Depends(get_db)):
+    """结算总览：可提现余额 + 累计销售/抽成/退款/提现 + 最近 20 条流水。"""
+    from app.platform_services.shop_settlement import seller_balance
+    tid = auth.tenant_id
+    summary = await seller_balance(db, tid)
+    rows = (await db.scalars(select(SellerLedgerEntry).where(
+        SellerLedgerEntry.tenant_id == tid)
+        .order_by(SellerLedgerEntry.created_at.desc()).limit(20))).all()
+    shop = await db.scalar(select(SellerShop).where(
+        SellerShop.tenant_id == tid))
+    return {
+        **summary,
+        "commission_rate_bps": int(shop.commission_rate_bps) if shop else 0,
+        "recent": [{"id": e.id, "entry_type": e.entry_type,
+                    "order_no": e.order_no, "amount_cents": e.amount_cents,
+                    "currency": e.currency, "memo": e.memo,
+                    "created_at": e.created_at.isoformat()} for e in rows],
+    }
+
+
+@router.get("/settlement/ledger")
+async def erp_settlement_ledger(entry_type: str = "",
+                                page: int = Query(1, ge=1),
+                                page_size: int = Query(50, ge=1, le=200),
+                                auth: AuthContext = Depends(get_auth),
+                                db=Depends(get_db)):
+    """结算台账流水（分页，可按类型过滤）。"""
+    stmt = select(SellerLedgerEntry).where(
+        SellerLedgerEntry.tenant_id == auth.tenant_id)
+    if entry_type:
+        stmt = stmt.where(SellerLedgerEntry.entry_type == entry_type)
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(
+        stmt.order_by(SellerLedgerEntry.created_at.desc())
+        .offset((page - 1) * page_size).limit(page_size))).all()
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "entries": [{"id": e.id, "entry_type": e.entry_type,
+                        "ref_id": e.ref_id, "order_no": e.order_no,
+                        "amount_cents": e.amount_cents,
+                        "currency": e.currency,
+                        "commission_rate_bps": e.commission_rate_bps,
+                        "memo": e.memo,
+                        "created_at": e.created_at.isoformat()}
+                        for e in rows]}
+
+
+def _report_csv(rep: dict) -> str:
+    """商家收入报表 → CSV 文本（含 BOM，便于 Excel 直接打开中文）。"""
+    import csv
+    import io
+
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["期间", "销售额", "平台抽成", "退款冲回", "抽成返还",
+                "提现冻结", "提现退回", "净收入", "净费率", "抽成率", "币种"])
+    cur = rep.get("currency", "USD")
+    for r in rep["rows"]:
+        w.writerow([
+            r["period"],
+            f'{r["sales_cents"] / 100:.2f}',
+            f'{r["commission_cents"] / 100:.2f}',
+            f'{r["refund_cents"] / 100:.2f}',
+            f'{r["commission_refund_cents"] / 100:.2f}',
+            f'{r["payout_cents"] / 100:.2f}',
+            f'{r["payout_reversal_cents"] / 100:.2f}',
+            f'{r["net_cents"] / 100:.2f}',
+            f'{r.get("net_rate", 0) * 100:.2f}%',
+            f'{r.get("commission_rate", 0) * 100:.2f}%',
+            cur,
+        ])
+    t = rep["totals"]
+    w.writerow([
+        "合计",
+        f'{t["sales_cents"] / 100:.2f}',
+        f'{t["commission_cents"] / 100:.2f}',
+        f'{t["refund_cents"] / 100:.2f}',
+        f'{t["commission_refund_cents"] / 100:.2f}',
+        f'{t["payout_cents"] / 100:.2f}',
+        f'{t["payout_reversal_cents"] / 100:.2f}',
+        f'{t["net_cents"] / 100:.2f}',
+        f'{t.get("net_rate", 0) * 100:.2f}%',
+        f'{t.get("commission_rate", 0) * 100:.2f}%',
+        cur,
+    ])
+    return "\ufeff" + buf.getvalue()
+
+
+@router.get("/settlement/report")
+async def erp_settlement_report(
+    period: str = Query("month", pattern="^(month|day)$"),
+    from_date: str = "", to_date: str = "",
+    preset: str = Query("", pattern="^(|7d|30d|90d|quarter)$"),
+    currency: str = "",
+    limit: int = Query(0, ge=0, le=500),
+    offset: int = Query(0, ge=0),
+    fmt: str = Query("json", alias="format", pattern="^(json|csv)$"),
+    auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
+    """商家收入报表：按周期聚合（销售额/抽成/退款/提现/净收入），支持时间预设、币种过滤、分页与 CSV 导出。
+
+    - preset: 7d/30d/90d/quarter（相对时间，覆盖 from_date）
+    - limit/offset: 按日分桶长区间分页（limit 上限 500）
+    - 基础频控：单租户 60 次/分钟，防高频拉取
+    """
+    from app.platform_services.ratelimit import allow
+    from app.platform_services.shop_settlement import income_report
+    if not allow(f"income_report:{auth.tenant_id}", limit=60):
+        from fastapi import HTTPException
+        raise HTTPException(429, "请求过于频繁，请稍后再试")
+    rep = await income_report(db, auth.tenant_id, period or "month",
+                              from_date or None, to_date or None,
+                              preset or None, currency or None,
+                              limit or None, offset)
+    if fmt == "csv":
+        fname = f"merchant_income_report_{period}"
+        if preset:
+            fname += f"_{preset}"
+        fname += ".csv"
+        return Response(content=_report_csv(rep),
+                        media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+    return rep
+
+
+@router.get("/payouts")
+async def erp_list_payouts(auth: AuthContext = Depends(get_auth),
+                           db=Depends(get_db)):
+    """本商家提现单列表。"""
+    rows = (await db.scalars(select(SellerPayout).where(
+        SellerPayout.tenant_id == auth.tenant_id)
+        .order_by(SellerPayout.created_at.desc()).limit(100))).all()
+    return {"payouts": [_payout_public(p) for p in rows]}
+
+
+@router.post("/payouts")
+async def erp_request_payout(body: PayoutRequestIn,
+                             auth: AuthContext = Depends(_erp_operator),
+                             db=Depends(get_db)):
+    """提现申请：校验可提现余额 → 建单并冻结金额。"""
+    from app.platform_services.shop_settlement import request_payout
+    shop = await db.scalar(select(SellerShop).where(
+        SellerShop.tenant_id == auth.tenant_id))
+    if shop is None or shop.status != "active":
+        raise HTTPException(400, "shop must be active to request payout")
+    payout = await request_payout(db, auth.tenant_id, body.amount_cents,
+                                  body.method, body.account_info, body.note)
+    record_audit(db, auth, action="settlement.payout.request",
+                 entity_type="seller_payout", entity_id=payout.id,
+                 after={"amount_cents": payout.amount_cents})
+    await db.commit()
+    return {"ok": True, "payout": _payout_public(payout)}
+
+
+# ============================================================
+# 14. CRM（跨境 B2B 客户管理 + Agent 智能）
+# ============================================================
+class CrmContactIn(BaseModel):
+    name: str = ""
+    company: str = ""
+    email: str = ""
+    phone: str = ""
+    country: str = ""
+    language: str = "en"
+    timezone: str = "UTC"
+    currency: str = "USD"
+    tags: list[str] = []
+    segment: str = ""
+    status: str = "lead"
+    note: str = ""
+
+
+class CrmInteractionIn(BaseModel):
+    contact_id: str
+    channel: str = "note"
+    direction: str = "out"
+    summary: str = ""
+    sentiment: str = ""
+
+
+class CrmTaskIn(BaseModel):
+    contact_id: str
+    task_type: str = "follow_up"
+    priority: str = "normal"
+    due_at: str | None = None
+    note: str = ""
+
+
+class CrmEnrichIn(BaseModel):
+    orders_summary: str = ""
+
+
+class CrmDraftIn(BaseModel):
+    context: str = ""
+    lang: str = ""
+
+
+def _contact_public(c: CrmContact) -> dict:
+    return {
+        "id": c.id, "name": c.name, "company": c.company, "email": c.email,
+        "phone": c.phone, "country": c.country, "language": c.language,
+        "timezone": c.timezone, "currency": c.currency, "tags": c.tags or [],
+        "segment": c.segment, "lifetime_value_cents": c.lifetime_value_cents,
+        "order_count": c.order_count,
+        "last_order_at": c.last_order_at.isoformat() if c.last_order_at else None,
+        "health_score": c.health_score, "ai_summary": c.ai_summary,
+        "status": c.status, "note": c.note,
+        "created_at": c.created_at.isoformat(),
+        "updated_at": c.updated_at.isoformat(),
+    }
+
+
+def _interaction_public(i: CrmInteraction) -> dict:
+    return {
+        "id": i.id, "contact_id": i.contact_id, "channel": i.channel,
+        "direction": i.direction, "summary": i.summary,
+        "sentiment": i.sentiment, "agent_drafted": i.agent_drafted,
+        "created_at": i.created_at.isoformat(),
+    }
+
+
+def _task_public(t: CrmTask) -> dict:
+    return {
+        "id": t.id, "contact_id": t.contact_id, "task_type": t.task_type,
+        "priority": t.priority,
+        "due_at": t.due_at.isoformat() if t.due_at else None,
+        "done": t.done, "note": t.note,
+        "created_at": t.created_at.isoformat(),
+    }
+
+
+@router.get("/crm/contacts")
+async def crm_list_contacts(
+    search: str = "", tag: str = "", status: str = "", segment: str = "",
+    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+    auth: AuthContext = Depends(_erp_operator), db=Depends(get_db)):
+    """联系人列表（搜索 / 标签 / 状态 / 分群过滤）。"""
+    stmt = select(CrmContact).where(CrmContact.tenant_id == auth.tenant_id)
+    if status:
+        stmt = stmt.where(CrmContact.status == status)
+    if segment:
+        stmt = stmt.where(CrmContact.segment == segment)
+    if tag:
+        stmt = stmt.where(cast(CrmContact.tags, String).like(f'%"{tag}"%'))
+    if search:
+        like = f"%{search}%"
+        stmt = stmt.where((CrmContact.name.ilike(like))
+                          | (CrmContact.company.ilike(like))
+                          | (CrmContact.email.ilike(like)))
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(
+        stmt.order_by(CrmContact.updated_at.desc())
+        .offset((page - 1) * page_size).limit(page_size))).all()
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "contacts": [_contact_public(c) for c in rows]}
+
+
+@router.post("/crm/contacts")
+async def crm_create_contact(body: CrmContactIn,
+                              auth: AuthContext = Depends(_erp_operator),
+                              db=Depends(get_db)):
+    c = CrmContact(tenant_id=auth.tenant_id, **body.model_dump())
+    db.add(c)
+    await db.commit()
+    await db.refresh(c)
+    record_audit(db, auth, action="crm.contact.create",
+                 entity_type="crm_contact", entity_id=c.id,
+                 after={"name": c.name})
+    return {"ok": True, "contact": _contact_public(c)}
+
+
+@router.get("/crm/contacts/{contact_id}")
+async def crm_get_contact(contact_id: str,
+                          auth: AuthContext = Depends(_erp_operator),
+                          db=Depends(get_db)):
+    c = await db.scalar(select(CrmContact).where(
+        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+    if not c:
+        raise HTTPException(404, "contact not found")
+    return {"contact": _contact_public(c)}
+
+
+@router.put("/crm/contacts/{contact_id}")
+async def crm_update_contact(contact_id: str, body: CrmContactIn,
+                             auth: AuthContext = Depends(_erp_operator),
+                             db=Depends(get_db)):
+    c = await db.scalar(select(CrmContact).where(
+        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+    if not c:
+        raise HTTPException(404, "contact not found")
+    for k, v in body.model_dump(exclude_unset=True).items():
+        setattr(c, k, v)
+    c.updated_at = _now()
+    await db.commit()
+    await db.refresh(c)
+    return {"ok": True, "contact": _contact_public(c)}
+
+
+@router.delete("/crm/contacts/{contact_id}")
+async def crm_delete_contact(contact_id: str,
+                             auth: AuthContext = Depends(_erp_operator),
+                             db=Depends(get_db)):
+    c = await db.scalar(select(CrmContact).where(
+        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+    if not c:
+        raise HTTPException(404, "contact not found")
+    await db.execute(delete(CrmInteraction).where(
+        CrmInteraction.contact_id == contact_id,
+        CrmInteraction.tenant_id == auth.tenant_id))
+    await db.execute(delete(CrmTask).where(
+        CrmTask.contact_id == contact_id, CrmTask.tenant_id == auth.tenant_id))
+    await db.delete(c)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.post("/crm/contacts/{contact_id}/enrich")
+async def crm_enrich_contact(contact_id: str, body: CrmEnrichIn,
+                             auth: AuthContext = Depends(_erp_operator),
+                             db=Depends(get_db)):
+    """Agent 富集：标签 / 分群 / 健康分 / 摘要（网关不可用降级保留原值）。"""
+    c = await db.scalar(select(CrmContact).where(
+        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+    if not c:
+        raise HTTPException(404, "contact not found")
+    out = await erp_ai.crm_enrich_contact(_contact_public(c), body.orders_summary)
+    if out:
+        if out.get("tags"):
+            c.tags = out["tags"]
+        if out.get("segment"):
+            c.segment = out["segment"]
+        if out.get("health_score") is not None:
+            c.health_score = int(out["health_score"])
+        if out.get("summary"):
+            c.ai_summary = out["summary"]
+        if out.get("next_action"):
+            c.note = (c.note + "\n" if c.note else "") + "AI下一步: " + out["next_action"]
+        c.updated_at = _now()
+        await db.commit()
+        await db.refresh(c)
+    return {"ok": True, "contact": _contact_public(c),
+            "ai": out, "ai_enabled": erp_ai.ai_enabled()}
+
+
+@router.post("/crm/contacts/{contact_id}/draft-followup")
+async def crm_draft_followup(contact_id: str, body: CrmDraftIn,
+                             auth: AuthContext = Depends(_erp_operator),
+                             db=Depends(get_db)):
+    """Agent 多语言跟进草稿（写入互动时间线，标记 agent_drafted）。"""
+    c = await db.scalar(select(CrmContact).where(
+        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+    if not c:
+        raise HTTPException(404, "contact not found")
+    lang = body.lang or c.language or "en"
+    text = await erp_ai.crm_draft_followup(_contact_public(c), body.context, lang)
+    if text:
+        db.add(CrmInteraction(tenant_id=auth.tenant_id, contact_id=c.id,
+                              channel="email", direction="out",
+                              summary=text[:1000], agent_drafted=True))
+        await db.commit()
+    return {"ok": True, "message": text, "ai_enabled": erp_ai.ai_enabled()}
+
+
+@router.post("/crm/contacts/{contact_id}/next-action")
+async def crm_next_best_action(contact_id: str,
+                               auth: AuthContext = Depends(_erp_operator),
+                               db=Depends(get_db)):
+    """Agent 下一步最佳动作：基于客户与近期互动推荐。"""
+    c = await db.scalar(select(CrmContact).where(
+        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+    if not c:
+        raise HTTPException(404, "contact not found")
+    rows = (await db.scalars(select(CrmInteraction).where(
+        CrmInteraction.contact_id == contact_id,
+        CrmInteraction.tenant_id == auth.tenant_id)
+        .order_by(CrmInteraction.created_at.desc()).limit(10))).all()
+    out = await erp_ai.crm_next_best_action(
+        _contact_public(c), [_interaction_public(i) for i in rows])
+    return {"ok": True, "action": out, "ai_enabled": erp_ai.ai_enabled()}
+
+
+@router.post("/crm/interactions")
+async def crm_create_interaction(body: CrmInteractionIn,
+                                 auth: AuthContext = Depends(_erp_operator),
+                                 db=Depends(get_db)):
+    c = await db.scalar(select(CrmContact).where(
+        CrmContact.id == body.contact_id,
+        CrmContact.tenant_id == auth.tenant_id))
+    if not c:
+        raise HTTPException(404, "contact not found")
+    i = CrmInteraction(tenant_id=auth.tenant_id, **body.model_dump())
+    db.add(i)
+    await db.commit()
+    await db.refresh(i)
+    record_audit(db, auth, action="crm.interaction.create",
+                 entity_type="crm_interaction", entity_id=i.id,
+                 after={"channel": i.channel})
+    return {"ok": True, "interaction": _interaction_public(i)}
+
+
+@router.get("/crm/contacts/{contact_id}/timeline")
+async def crm_timeline(contact_id: str,
+                       auth: AuthContext = Depends(_erp_operator),
+                       db=Depends(get_db)):
+    c = await db.scalar(select(CrmContact).where(
+        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+    if not c:
+        raise HTTPException(404, "contact not found")
+    rows = (await db.scalars(select(CrmInteraction).where(
+        CrmInteraction.contact_id == contact_id,
+        CrmInteraction.tenant_id == auth.tenant_id)
+        .order_by(CrmInteraction.created_at.desc()).limit(100))).all()
+    return {"interactions": [_interaction_public(i) for i in rows]}
+
+
+@router.get("/crm/tasks")
+async def crm_list_tasks(status: str = "", contact_id: str = "",
+                         auth: AuthContext = Depends(_erp_operator),
+                         db=Depends(get_db)):
+    stmt = select(CrmTask).where(CrmTask.tenant_id == auth.tenant_id)
+    if status == "open":
+        stmt = stmt.where(CrmTask.done.is_(False))
+    elif status == "done":
+        stmt = stmt.where(CrmTask.done.is_(True))
+    if contact_id:
+        stmt = stmt.where(CrmTask.contact_id == contact_id)
+    rows = (await db.scalars(stmt.order_by(
+        CrmTask.due_at.asc().nullslast(), CrmTask.created_at.desc()))).all()
+    return {"tasks": [_task_public(t) for t in rows]}
+
+
+@router.post("/crm/tasks")
+async def crm_create_task(body: CrmTaskIn,
+                          auth: AuthContext = Depends(_erp_operator),
+                          db=Depends(get_db)):
+    c = await db.scalar(select(CrmContact).where(
+        CrmContact.id == body.contact_id,
+        CrmContact.tenant_id == auth.tenant_id))
+    if not c:
+        raise HTTPException(404, "contact not found")
+    due = None
+    if body.due_at:
+        due = datetime.fromisoformat(body.due_at) if "T" in body.due_at \
+            else datetime.fromisoformat(body.due_at + "T00:00:00")
+    t = CrmTask(tenant_id=auth.tenant_id, contact_id=body.contact_id,
+                task_type=body.task_type, priority=body.priority,
+                due_at=due, note=body.note)
+    db.add(t)
+    await db.commit()
+    await db.refresh(t)
+    return {"ok": True, "task": _task_public(t)}
+
+
+@router.patch("/crm/tasks/{task_id}")
+async def crm_update_task(task_id: str, body: dict,
+                          auth: AuthContext = Depends(_erp_operator),
+                          db=Depends(get_db)):
+    t = await db.scalar(select(CrmTask).where(
+        CrmTask.id == task_id, CrmTask.tenant_id == auth.tenant_id))
+    if not t:
+        raise HTTPException(404, "task not found")
+    if "done" in body:
+        t.done = bool(body["done"])
+    if "note" in body:
+        t.note = body["note"]
+    if "priority" in body:
+        t.priority = body["priority"]
+    await db.commit()
+    await db.refresh(t)
+    return {"ok": True, "task": _task_public(t)}
+
+
+@router.get("/crm/overview")
+async def crm_overview(auth: AuthContext = Depends(_erp_operator),
+                       db=Depends(get_db)):
+    """CRM 总览：联系人总数 / 流失风险数 / 未完成任务 / 分状态分布。"""
+    tid = auth.tenant_id
+    total = await db.scalar(select(func.count()).select_from(
+        select(CrmContact).where(CrmContact.tenant_id == tid).subquery()))
+    at_risk = await db.scalar(select(func.count()).select_from(
+        select(CrmContact).where(CrmContact.tenant_id == tid,
+                                 CrmContact.health_score < 50).subquery()))
+    by_status = (await db.execute(select(CrmContact.status, func.count())
+                   .where(CrmContact.tenant_id == tid)
+                   .group_by(CrmContact.status))).all()
+    open_tasks = await db.scalar(select(func.count()).select_from(
+        select(CrmTask).where(CrmTask.tenant_id == tid,
+                              CrmTask.done.is_(False)).subquery()))
+    return {"total_contacts": int(total or 0), "at_risk": int(at_risk or 0),
+            "open_tasks": int(open_tasks or 0),
+            "by_status": {s: int(n) for s, n in by_status}}

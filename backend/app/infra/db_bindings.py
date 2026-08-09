@@ -44,6 +44,18 @@ TABLE_DB: dict[str, str] = {
     "usage_report_cursors": PLATFORM,
     "risk_rules": PLATFORM,
     "risk_incidents": PLATFORM,
+    "workflow_defs": PLATFORM,       # 编排定义/运行记录/节点执行 + MCP 连接
+    "workflow_runs": PLATFORM,
+    "workflow_node_runs": PLATFORM,
+    "mcp_server_defs": PLATFORM,
+    "seller_shops": PLATFORM,        # 商家店铺门面：随租户，平台管理端入驻审核
+    # ERP Agent 编排与平台基建（shop_erp 微服务的 Agent 化智能点）
+    "erp_agent_runs": PLATFORM,
+    "erp_agent_actions": PLATFORM,
+    "erp_agent_approvals": PLATFORM,
+    "erp_agent_memories": PLATFORM,
+    "erp_outbox_events": PLATFORM,   # 事件总线 outbox，平台基建
+    "erp_audit_events": PLATFORM,    # 审计日志，平台基建
 
     # ---------------- catalog ----------------
     "products": CATALOG,
@@ -56,6 +68,40 @@ TABLE_DB: dict[str, str] = {
     "purchase_order_lines": CATALOG,
     "ops_automation_runs": CATALOG,     # 低库存/汇率等运营自动化记录
     "fx_rates": CATALOG,
+    # ERP 商家运营域（shop_erp）：商品扩展/供应链/采集/上架/网站
+    "erp_suppliers": CATALOG,
+    "erp_product_extras": CATALOG,
+    "erp_warehouses": CATALOG,
+    "erp_inventory": CATALOG,
+    "erp_stock_movements": CATALOG,
+    "erp_product_images": CATALOG,
+    "erp_collection_tasks": CATALOG,
+    "erp_migration_tasks": CATALOG,
+    "erp_listing_tasks": CATALOG,
+    "erp_channel_listings": CATALOG,
+    "erp_channel_connections": CATALOG,
+    "erp_channel_stores": CATALOG,
+    "erp_replenishment_plans": CATALOG,
+    "erp_source_snapshots": CATALOG,
+    "erp_supplier_offers": CATALOG,
+    "erp_supplier_offer_prices": CATALOG,
+    "erp_purchase_orders": CATALOG,
+    "erp_purchase_items": CATALOG,
+    "erp_purchase_reconciliations": CATALOG,
+    "erp_purchase_shipments": CATALOG,
+    "erp_purchase_returns": CATALOG,
+    "erp_purchase_inspections": CATALOG,
+    "erp_supplier_follow_up_tasks": CATALOG,
+    "erp_supplier_webhook_events": CATALOG,
+    "erp_carriers": CATALOG,
+    "erp_website_sites": CATALOG,
+    "erp_website_pages": CATALOG,
+    "erp_website_i18n": CATALOG,
+    "erp_website_seo": CATALOG,
+    # ERP CRM（跨境 B2B 客户管理 + Agent 智能）
+    "crm_contacts": CATALOG,
+    "crm_interactions": CATALOG,
+    "crm_tasks": CATALOG,
 
     # ---------------- order ----------------
     "orders": ORDER,
@@ -69,7 +115,12 @@ TABLE_DB: dict[str, str] = {
     "shop_coupons": ORDER,
     "shipping_zones": ORDER,           # 运费是下单能力；Product.zone_id 降级为软引用
     "tax_rules": ORDER,
+    # 商家分账：台账流水与提现单跟随交易（多商家结算）
+    "seller_ledger_entries": ORDER,
+    "seller_payouts": ORDER,
     "processed_webhook_events": ORDER,  # 支付回调幂等表，跟随交易
+    "erp_fulfillment_batches": ORDER,   # ERP 打单发货（履约）
+    "erp_fulfillment_items": ORDER,
 
     # ---------------- support ----------------
     "support_tickets": SUPPORT,

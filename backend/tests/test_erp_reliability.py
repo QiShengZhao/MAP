@@ -14,8 +14,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.domain import erp_models  # noqa: F401
 from app.domain.erp_models import (ErpCollectionTask, ErpFulfillmentBatch,
                                    ErpFulfillmentItem, ErpInventory,
-                                   ErpMigrationTask, ErpPurchaseItem,
-                                   ErpOutboxEvent, ErpPurchaseOrder)
+                                   ErpMigrationTask, ErpPurchaseInspection,
+                                   ErpPurchaseItem, ErpOutboxEvent,
+                                   ErpPurchaseOrder)
 from app.domain.models import (Base, Order, OrderItem, Product, ProductVariant,
                                Shipment)
 
@@ -351,6 +352,48 @@ async def test_purchase_return_reverses_received_stock(client):
             ErpPurchaseItem.id == item_id))
         assert product.stock == 7
         assert item.returned_qty == 3
+
+
+async def test_purchase_receive_records_quality_lot_and_serials(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "rel-quality-receive@x.com", "rel-quality")
+    tid = reg["tenant_id"]
+    pid = await _make_product(client, db_mod, tid, stock=0)
+    created = await client.post("/v1/erp/purchase/orders", headers=h, json={
+        "items": [{"product_id": pid, "qty": 3,
+                   "unit_price_cents": 100}]})
+    po_id = created.json()["id"]
+    detail = (await client.get(
+        f"/v1/erp/purchase/orders/{po_id}", headers=h)).json()["order"]
+    item_id = detail["items"][0]["id"]
+
+    accepted = await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/receive", headers=h, json={
+            "items": [{"item_id": item_id, "qty": 2,
+                       "quality_status": "accepted", "lot_no": "LOT-1",
+                       "serial_numbers": ["SN-1", "SN-2"]}]})
+    assert accepted.status_code == 200
+    rejected = await client.post(
+        f"/v1/erp/purchase/orders/{po_id}/receive", headers=h, json={
+            "items": [{"item_id": item_id, "qty": 1,
+                       "quality_status": "rejected", "lot_no": "LOT-1",
+                       "serial_numbers": ["SN-3"]}]})
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "received"
+
+    async with db_mod.SessionLocal() as db:
+        product = await db.scalar(select(Product).where(Product.id == pid))
+        item = await db.scalar(select(ErpPurchaseItem).where(
+            ErpPurchaseItem.id == item_id))
+        inspections = (await db.scalars(select(ErpPurchaseInspection).where(
+            ErpPurchaseInspection.purchase_item_id == item_id))).all()
+        assert product.stock == 2
+        assert item.received_qty == 3
+        assert item.accepted_qty == 2
+        assert item.rejected_qty == 1
+        assert len(inspections) == 2
+        assert inspections[0].lot_no == "LOT-1"
+        assert inspections[0].serial_numbers == ["SN-1", "SN-2"]
 
 
 async def test_duplicate_collection_rejected(client, monkeypatch):

@@ -18,6 +18,10 @@ import { ShopOrdersPage } from "./pages/ShopOrdersPage";
 import { AfterSalePage } from "./pages/AfterSalePage";
 import { SupportPage } from "./pages/SupportPage";
 import { CouponsPage } from "./pages/CouponsPage";
+import { WebsitePage } from "./pages/WebsitePage";
+import { SettlementPage } from "./pages/SettlementPage";
+import { CRMPage } from "./pages/CRMPage";
+import { ChannelsPage } from "./pages/ChannelsPage";
 
 export function App() {
   const { session } = useAuth();
@@ -51,6 +55,10 @@ export function App() {
         <Route path="/after-sale" element={<AfterSalePage />} />
         <Route path="/support" element={<SupportPage />} />
         <Route path="/coupons" element={<CouponsPage />} />
+        <Route path="/website" element={<WebsitePage />} />
+        <Route path="/settlement" element={<SettlementPage />} />
+      <Route path="/crm" element={<CRMPage />} />
+      <Route path="/channels" element={<ChannelsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

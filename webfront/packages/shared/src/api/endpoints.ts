@@ -1,6 +1,8 @@
 import type { ApiClient } from "./client";
 import type {
   AdminRun,
+  AdminShopList,
+  AdminShopSettlement,
   Agent,
   Approval,
   Artifact,
@@ -9,19 +11,24 @@ import type {
   BudgetForecast,
   BudgetStatus,
   LoginResponse,
+  McpServerDef,
   Member,
   Memory,
   Message,
   PauseStatus,
+  PayoutList,
   RiskIncident,
   RiskRule,
   Role,
   Run,
   Sandbox,
+  SellerPayoutRow,
   Session,
   Skill,
   TenantPolicy,
   Usage,
+  WorkflowDef,
+  WorkflowRun,
   Workspace,
 } from "../types";
 
@@ -152,6 +159,68 @@ export function adminApi(api: ApiClient) {
         `/v1/sandboxes/${sessionId}/exec`,
         { cmd },
       ),
+
+    // workflows（agent 编排）
+    listWorkflows: () => api.get<WorkflowDef[]>("/v1/workflows"),
+    getWorkflow: (id: string) => api.get<WorkflowDef>(`/v1/workflows/${id}`),
+    createWorkflow: (w: Partial<WorkflowDef>) =>
+      api.post<{ id: string }>("/v1/workflows", w),
+    updateWorkflow: (id: string, w: Partial<WorkflowDef>) =>
+      api.put<{ ok: boolean }>(`/v1/workflows/${id}`, w),
+    deleteWorkflow: (id: string) =>
+      api.del<{ ok: boolean }>(`/v1/workflows/${id}`),
+    validateWorkflow: (id: string, draft?: Partial<WorkflowDef>) =>
+      api.post<{ ok: boolean }>(`/v1/workflows/${id}/validate`, draft),
+    triggerWorkflow: (id: string, payload?: Record<string, unknown>) =>
+      api.post<{ run_id: string }>(`/v1/workflows/${id}/runs`, {
+        payload: payload ?? {},
+      }),
+    listWorkflowRuns: (query?: {
+      workflow_id?: string;
+      status?: string;
+      limit?: number;
+    }) => api.get<WorkflowRun[]>("/v1/workflow-runs", query),
+    getWorkflowRun: (runId: string) =>
+      api.get<WorkflowRun>(`/v1/workflow-runs/${runId}`),
+    cancelWorkflowRun: (runId: string) =>
+      api.post<{ ok: boolean }>(`/v1/workflow-runs/${runId}/cancel`),
+    resumeWorkflowRun: (runId: string) =>
+      api.post<{ ok: boolean }>(`/v1/workflow-runs/${runId}/resume`),
+
+    // MCP servers（agent 通过 MCP 处理业务）
+    listMcpServers: () => api.get<McpServerDef[]>("/v1/mcp-servers"),
+    createMcpServer: (s: Partial<McpServerDef>) =>
+      api.post<{ id: string }>("/v1/mcp-servers", s),
+    updateMcpServer: (id: string, s: Partial<McpServerDef>) =>
+      api.put<{ ok: boolean }>(`/v1/mcp-servers/${id}`, s),
+    deleteMcpServer: (id: string) =>
+      api.del<{ ok: boolean }>(`/v1/mcp-servers/${id}`),
+    testMcpServer: (id: string) =>
+      api.post<{
+        ok: boolean;
+        tools: { name: string; description: string }[];
+      }>(`/v1/mcp-servers/${id}/test`),
+
+    // 商家店铺（Shopify 式多商家入驻审核）
+    listAdminShops: (params?: { status?: string; keyword?: string; page?: number; page_size?: number }) =>
+      api.get<AdminShopList>("/v1/platform/shops", params),
+    updateAdminShop: (tenantId: string, body: Record<string, unknown>) =>
+      api.put<{ ok: boolean }>(`/v1/platform/shops/${tenantId}`, body),
+    approveShop: (tenantId: string) =>
+      api.post<{ ok: boolean; status: string }>(`/v1/platform/shops/${tenantId}/approve`, {}),
+    rejectShop: (tenantId: string) =>
+      api.post<{ ok: boolean }>(`/v1/platform/shops/${tenantId}/reject`, {}),
+    suspendShop: (tenantId: string) =>
+      api.post<{ ok: boolean; status: string }>(`/v1/platform/shops/${tenantId}/suspend`, {}),
+    resumeShop: (tenantId: string) =>
+      api.post<{ ok: boolean; status: string }>(`/v1/platform/shops/${tenantId}/resume`, {}),
+    // 商家结算与提现（平台管理端）
+    listPayouts: (params?: { status?: string; tenant_id?: string; page?: number; page_size?: number }) =>
+      api.get<PayoutList>("/v1/platform/payouts", params),
+    settlePayout: (payoutId: string, body: { approve: boolean; admin_note?: string }) =>
+      api.post<{ ok: boolean; payout: SellerPayoutRow }>(`/v1/platform/payouts/${payoutId}/settle`, body),
+    shopSettlement: (tenantId: string) =>
+      api.get<AdminShopSettlement>(`/v1/platform/shops/${tenantId}/settlement`),
   };
 }
 

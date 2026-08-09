@@ -626,6 +626,27 @@ class ErpPurchaseReturn(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
+class ErpPurchaseInspection(Base):
+    """采购收货质检记录，保存批次和序列号溯源。"""
+    __tablename__ = "erp_purchase_inspections"
+    __table_args__ = (Index("ix_erp_purchase_inspections_tenant_item",
+                             "tenant_id", "purchase_item_id", "created_at"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    purchase_order_id: Mapped[str] = mapped_column(String(36), index=True)
+    purchase_item_id: Mapped[str] = mapped_column(String(36), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="accepted")
+    received_qty: Mapped[int] = mapped_column(Integer, default=0)
+    accepted_qty: Mapped[int] = mapped_column(Integer, default=0)
+    rejected_qty: Mapped[int] = mapped_column(Integer, default=0)
+    lot_no: Mapped[str] = mapped_column(String(128), default="")
+    serial_numbers: Mapped[list] = mapped_column(JSON, default=list)
+    note: Mapped[str] = mapped_column(Text, default="")
+    inspected_by: Mapped[str] = mapped_column(String(36), default="")
+    inspected_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
 class ErpSupplierWebhookEvent(Base):
     """供应商 webhook 事件幂等记录。"""
     __tablename__ = "erp_supplier_webhook_events"
@@ -659,6 +680,8 @@ class ErpPurchaseItem(Base):
     qty: Mapped[int] = mapped_column(Integer, default=0)
     unit_price_cents: Mapped[int] = mapped_column(Integer, default=0)
     received_qty: Mapped[int] = mapped_column(Integer, default=0)
+    accepted_qty: Mapped[int] = mapped_column(Integer, default=0)
+    rejected_qty: Mapped[int] = mapped_column(Integer, default=0)
     returned_qty: Mapped[int] = mapped_column(Integer, default=0)
 
 
@@ -740,3 +763,206 @@ class ErpCarrier(Base):
     config: Mapped[str] = mapped_column(Text, default="")  # JSON 扩展配置
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class ErpWebsiteSite(Base):
+    """网站/独立站站点配置（跨境：多语言、多币种、多时区、SEO）。"""
+    __tablename__ = "erp_website_sites"
+    __table_args__ = (UniqueConstraint("tenant_id", "code",
+                                       name="uq_erp_website_sites_tenant_code"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    code: Mapped[str] = mapped_column(String(32), default="")  # 业务码 main/us/eu/jp
+    name: Mapped[str] = mapped_column(String(128))
+    domain: Mapped[str] = mapped_column(String(255), default="")
+    status: Mapped[str] = mapped_column(String(24), default="draft",
+                                        index=True)  # draft/published/paused
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    default_locale: Mapped[str] = mapped_column(String(16), default="en")
+    locales: Mapped[list] = mapped_column(JSON, default=list)  # en/zh-Hant/ko/ja/vi/ar
+    currencies: Mapped[list] = mapped_column(JSON, default=list)  # USD/EUR/JPY/KRW/VND/AED
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC")
+    # SEO 与品牌
+    seo_title: Mapped[str] = mapped_column(String(255), default="")
+    seo_description: Mapped[str] = mapped_column(Text, default="")
+    seo_keywords: Mapped[str] = mapped_column(String(255), default="")
+    logo_url: Mapped[str] = mapped_column(String(512), default="")
+    favicon_url: Mapped[str] = mapped_column(String(512), default="")
+    footer_text: Mapped[str] = mapped_column(Text, default="")
+    # 导航菜单与首页轮播（站点级 JSON 配置）
+    nav_menus: Mapped[dict] = mapped_column(JSON, default=dict)
+    banners: Mapped[list] = mapped_column(JSON, default=list)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpWebsitePage(Base):
+    """网站 CMS 页面（首页/关于/条款/帮助/自定义）。"""
+    __tablename__ = "erp_website_pages"
+    __table_args__ = (UniqueConstraint("tenant_id", "site_id", "slug",
+                                       name="uq_erp_website_pages_site_slug"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    site_id: Mapped[str] = mapped_column(String(36), index=True)  # 弱引用
+    slug: Mapped[str] = mapped_column(String(128), default="")
+    title: Mapped[str] = mapped_column(String(255))
+    page_type: Mapped[str] = mapped_column(String(24), default="custom")
+    # home/about/terms/help/custom
+    content: Mapped[str] = mapped_column(Text, default="")  # Markdown/HTML
+    status: Mapped[str] = mapped_column(String(24), default="draft",
+                                        index=True)  # draft/published
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    seo_title: Mapped[str] = mapped_column(String(255), default="")
+    seo_description: Mapped[str] = mapped_column(Text, default="")
+    published_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                           nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpWebsiteI18n(Base):
+    """多语言内容条目：站点/页面字段的 6 语种翻译（跨境语言矩阵）。"""
+    __tablename__ = "erp_website_i18n"
+    __table_args__ = (UniqueConstraint("tenant_id", "site_id", "ref_type",
+                                       "ref_id", "locale", "field",
+                                       name="uq_erp_website_i18n_ref_locale"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    site_id: Mapped[str] = mapped_column(String(36), index=True)
+    ref_type: Mapped[str] = mapped_column(String(16), default="site")
+    # site/page
+    ref_id: Mapped[str] = mapped_column(String(36), default="")
+    field: Mapped[str] = mapped_column(String(32), default="title")
+    # title/content/seo_title/seo_description
+    locale: Mapped[str] = mapped_column(String(16), default="en")
+    value: Mapped[str] = mapped_column(Text, default="")
+    translated: Mapped[bool] = mapped_column(Boolean, default=False)
+    auto_translated: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpChannelStore(Base):
+    """跨境销售渠道店铺：同一渠道下可挂多个站点/店铺（渠道×站点矩阵）。"""
+    __tablename__ = "erp_channel_stores"
+    __table_args__ = (UniqueConstraint("tenant_id", "channel", "store_code",
+                                       name="uq_erp_channel_stores_tenant_store"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    channel: Mapped[str] = mapped_column(String(32), index=True)
+    # amazon/temu/shopify/tiktok/walmart/ebay...
+    store_code: Mapped[str] = mapped_column(String(64), default="")
+    store_name: Mapped[str] = mapped_column(String(128))
+    region: Mapped[str] = mapped_column(String(32), default="")  # US/EU/JP/KR/VN/AE
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    status: Mapped[str] = mapped_column(String(24), default="active",
+                                        index=True)  # active/paused/suspended
+    auth_status: Mapped[str] = mapped_column(String(24),
+                                             default="not_authorized")
+    # not_authorized/authorized/expired
+    external_shop_id: Mapped[str] = mapped_column(String(128), default="")
+    website_site_id: Mapped[str] = mapped_column(String(36), default="")  # 弱引用
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                           nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ErpWebsiteSeo(Base):
+    """站点级 SEO 运营配置：核心关键词 / robots 规则 / 结构化数据开关。
+
+    与 erp_website_sites 一对一（site_id 弱引用，一站点一行）。
+    """
+    __tablename__ = "erp_website_seo"
+    __table_args__ = (UniqueConstraint("tenant_id", "site_id",
+                                       name="uq_erp_website_seo_tenant_site"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    site_id: Mapped[str] = mapped_column(String(36), index=True)  # 弱引用
+    # 核心关键词（运营维护，供内容优化与标题生成参考）
+    primary_keywords: Mapped[list] = mapped_column(JSON, default=list)
+    # meta robots 指令：index,follow / noindex,nofollow ...
+    meta_robots: Mapped[str] = mapped_column(String(64), default="index,follow")
+    # 结构化数据开关：Organization/Product/FAQPage/BreadcrumbList/ItemList
+    schema_types: Mapped[list] = mapped_column(JSON, default=list)
+    # robots.txt 扩展规则：[{"user_agent":"*","disallow":["/checkout/"]}]
+    robots_rules: Mapped[list] = mapped_column(JSON, default=list)
+    # 品牌与社交（Organization sameAs 数据源，仅配置真实链接）
+    brand_name: Mapped[str] = mapped_column(String(128), default="")
+    social_links: Mapped[list] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+# ============================================================
+# CRM（跨境 B2B 客户管理 + Agent 智能）：联系人 / 互动 / 任务
+# ============================================================
+class CrmContact(Base):
+    """客户档案：跨境 B2B 买家 / 采购人。跟随商家租户（卖家视角）。"""
+    __tablename__ = "crm_contacts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    company: Mapped[str] = mapped_column(String(160), default="")
+    email: Mapped[str] = mapped_column(String(255), default="")
+    phone: Mapped[str] = mapped_column(String(64), default="")
+    # 跨境属性：国家 / 语言 / 时区 / 结算币种
+    country: Mapped[str] = mapped_column(String(64), default="")
+    language: Mapped[str] = mapped_column(String(16), default="en")
+    timezone: Mapped[str] = mapped_column(String(48), default="UTC")
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    # 标签 + 分群（运营自由打标；Agent 可建议）
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    segment: Mapped[str] = mapped_column(String(48), default="")
+    # 交易快照（弱引用 orders，不建外键）
+    lifetime_value_cents: Mapped[int] = mapped_column(Integer, default=0)
+    order_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_order_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
+    # Agent 产出：健康度（0-100，越低越流失风险）+ 概要
+    health_score: Mapped[int] = mapped_column(Integer, default=100)
+    ai_summary: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(24), default="lead", index=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class CrmInteraction(Base):
+    """互动时间线：邮件 / 聊天 / 电话 / 订单 / 备注。"""
+    __tablename__ = "crm_interactions"
+    __table_args__ = (
+        Index("ix_crm_interactions_tenant_contact", "tenant_id", "contact_id"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    contact_id: Mapped[str] = mapped_column(String(36), index=True)
+    channel: Mapped[str] = mapped_column(String(24), default="note")
+    direction: Mapped[str] = mapped_column(String(16), default="out")
+    summary: Mapped[str] = mapped_column(Text, default="")
+    sentiment: Mapped[str] = mapped_column(String(16), default="")
+    agent_drafted: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+
+
+class CrmTask(Base):
+    """跟进待办 / 下一步最佳动作（Agent 可生成）。"""
+    __tablename__ = "crm_tasks"
+    __table_args__ = (
+        Index("ix_crm_tasks_tenant_done", "tenant_id", "done"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    contact_id: Mapped[str] = mapped_column(String(36), index=True)
+    task_type: Mapped[str] = mapped_column(String(32), default="follow_up")
+    priority: Mapped[str] = mapped_column(String(16), default="normal")
+    due_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
+    done: Mapped[bool] = mapped_column(default=False, index=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)

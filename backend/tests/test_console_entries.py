@@ -35,12 +35,37 @@ async def test_site_entry_served(client):
     body = r.text
     # 官网是纯展示页：产品介绍 + 客户端下载（链接从同源 /latest-release
     # 服务端代理获取），不含管理后台入口与应用脚本
-    assert "下载客户端" in body
+    # 官网面向海外用户：默认语言为英文
+    assert "Product lineup" in body
     assert "/latest-release" in body
     assert "/admin" not in body
     assert not _has(body, "api")
     # 商城免登录浏览视图在官网内联渲染（不加载应用脚本）
     assert "shopView" in body
+    # 多语言 SEO：输出 hreflang alternate（含 x-default）
+    assert 'hreflang="en"' in body and 'hreflang="x-default"' in body
+
+
+async def test_site_language_negotiation(client):
+    """官网语言协商：?lang= 优先，其次 Accept-Language，兜底 en；ar 输出 RTL。"""
+    # ?lang=zh 显式指定
+    r = await client.get("/site/?lang=zh")
+    assert r.status_code == 200
+    assert 'lang="zh"' in r.text
+    assert "产品矩阵" in r.text
+    # Accept-Language 首段匹配（zh-CN → zh）
+    r = await client.get("/site/", headers={"accept-language": "zh-CN,zh;q=0.9"})
+    assert 'lang="zh"' in r.text
+    # ar：RTL 排版
+    r = await client.get("/site/?lang=ar")
+    assert r.status_code == 200
+    assert 'lang="ar"' in r.text and 'dir="rtl"' in r.text
+    assert "منصة واحدة" in r.text
+    # 未收录语种回退英文
+    r = await client.get("/site/?lang=xx")
+    assert r.status_code == 200
+    assert 'lang="en"' in r.text
+    assert "Product lineup" in r.text
 
 
 async def test_shop_orders_aliases_redirect(client):

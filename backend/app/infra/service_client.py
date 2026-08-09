@@ -132,6 +132,67 @@ class PlatformClient(ServiceClient):
                 "is_platform_admin": bool(u.is_platform_admin),
                 "exists": True}
 
+    # ---------- 商家店铺（SellerShop，platform 域门面） ----------
+    async def seller_shop_by_slug(self, slug: str, db=None) -> dict:
+        """按店铺 slug 查店铺；不存在返回 exists=False（不抛 404）。"""
+        empty = {"exists": False, "id": "", "tenant_id": "", "store_name": "",
+                 "store_slug": "", "store_logo": "", "description": "",
+                 "status": "", "commission_rate_bps": 0}
+        if not slug:
+            return empty
+        if self.remote:
+            return await self._call(
+                "GET", f"/internal/platform/shops/{slug}")
+        from sqlalchemy import select
+        from app.domain.models import SellerShop
+        s = await db.scalar(select(SellerShop).where(
+            SellerShop.store_slug == slug))
+        if not s:
+            return empty
+        return {"exists": True, "id": s.id, "tenant_id": s.tenant_id,
+                "store_name": s.store_name, "store_slug": s.store_slug,
+                "store_logo": s.store_logo, "description": s.description,
+                "status": s.status,
+                "commission_rate_bps": s.commission_rate_bps}
+
+    async def seller_shop_by_tenant(self, tenant_id: str, db=None) -> dict:
+        """按卖家租户查店铺；不存在返回 exists=False。"""
+        empty = {"exists": False, "id": "", "tenant_id": tenant_id or "",
+                 "store_name": "", "store_slug": "", "store_logo": "",
+                 "description": "", "status": "", "commission_rate_bps": 0}
+        if not tenant_id:
+            return empty
+        if self.remote:
+            return await self._call(
+                "GET", f"/internal/platform/shops/by-tenant/{tenant_id}")
+        from sqlalchemy import select
+        from app.domain.models import SellerShop
+        s = await db.scalar(select(SellerShop).where(
+            SellerShop.tenant_id == tenant_id))
+        if not s:
+            return empty
+        return {"exists": True, "id": s.id, "tenant_id": s.tenant_id,
+                "store_name": s.store_name, "store_slug": s.store_slug,
+                "store_logo": s.store_logo, "description": s.description,
+                "status": s.status,
+                "commission_rate_bps": s.commission_rate_bps}
+
+    async def list_active_seller_shops(self, db=None) -> list[dict]:
+        """营业中的店铺列表（买家逛店铺入口）。"""
+        if self.remote:
+            return await self._call("GET", "/internal/platform/shops")
+        from sqlalchemy import select
+        from app.domain.models import SellerShop
+        rows = (await db.scalars(select(SellerShop).where(
+            SellerShop.status == "active")
+            .order_by(SellerShop.store_name))).all()
+        return [{"id": s.id, "tenant_id": s.tenant_id,
+                 "store_name": s.store_name, "store_slug": s.store_slug,
+                 "store_logo": s.store_logo, "description": s.description,
+                 "status": s.status,
+                 "commission_rate_bps": s.commission_rate_bps}
+                for s in rows]
+
 
 class CatalogClient(ServiceClient):
     """商品域（products / variants）。"""

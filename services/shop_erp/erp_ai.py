@@ -1,8 +1,11 @@
 """ERP Agent 集成层 —— 把「智能」注入九大运营模块。
 
 设计原则（Agent 化但不绑架业务）：
-- 所有智能点经 LLM 网关（OPENAI_BASE_URL / new-api，OpenAI 兼容协议）调用，
-  与平台「Agent 作为基础设施」定位一致：ERP 只订阅能力，不拥有模型。
+- 所有智能点统一经 NewAPI 网关（NEWAPI_BASE_URL / NEWAPI_PUBLIC_URL，
+  OpenAI 兼容协议）调用，与商城 AI 助手同一网关：租户与平台内部一律
+  走 newapi，不直连任何外部 LLM 服务商。
+- 认证用 NewApiClient 获取的商城租户令牌（MAP-SHOP-AI），缓存自动续期；
+  网关/令牌不可用视为 AI 未启用。
 - 每个调用带灰度开关 ERP_AI_ENABLED + 超时 + 异常降级：模型挂了返回 None，
   调用方一律回退规则/默认值 —— AI 是增强，不是单点故障。
 - 结构化输出用 JSON mode；解析失败同样降级。
@@ -12,6 +15,10 @@
   suggest_purchase        → 智能采购：补货建议说明
   analyze_sales           → 数据统计：自然语言问数
   parse_collection        → 数据采集：商品页文本 → 结构化字段
+  plan_source_import      → 供应源导入工具计划
+  crm_enrich_contact      → CRM：客户富集（标签/分群/健康分/摘要）
+  crm_draft_followup      → CRM：多语言跟进消息草稿
+  crm_next_best_action    → CRM：下一步最佳动作推荐
 """
 import json
 import logging
@@ -23,22 +30,41 @@ from app.config import settings
 
 log = logging.getLogger("api.shop.erp.ai")
 
+# NewAPI 租户令牌缓存（key + 到期 monotonic 时间）
+_AI_TOKEN: dict = {"key": "", "until": 0.0}
+_AI_TOKEN_TTL = 3600.0          # 令牌缓存 1 小时，自动续期
+_AI_TENANT = "MAP-SHOP-AI"      # 商城租户令牌（与 shop 助手一致）
+_AI_MODELS = ["deepseek-chat"]
+
+
+def _ai_base_url() -> str:
+    """NewAPI 网关地址：容器内优先（new-api:3000），回退公网。"""
+    return (settings.NEWAPI_BASE_URL or settings.NEWAPI_PUBLIC_URL
+            or "").rstrip("/")
+
 
 def ai_enabled() -> bool:
-    return bool(settings.ERP_AI_ENABLED and settings.OPENAI_BASE_URL
-                and settings.OPENAI_API_KEY)
+    return bool(settings.ERP_AI_ENABLED and _ai_base_url())
 
 
 def _default_model() -> str:
     if settings.ERP_AI_MODEL:
         return settings.ERP_AI_MODEL
-    raw = settings.MODEL_ALIASES_JSON
-    if isinstance(raw, dict):
-        return raw.get("default", "") or ""
-    try:
-        return json.loads(raw).get("default", "") or ""
-    except Exception:  # noqa: BLE001
-        return ""
+    return "deepseek-chat"
+
+
+async def _ai_token() -> str:
+    """经 NewAPI 网关取商城 AI 租户令牌（缓存 + 自动续期）。"""
+    if _AI_TOKEN["key"] and time.monotonic() < _AI_TOKEN["until"]:
+        return _AI_TOKEN["key"]
+    from app.platform_services.newapi import NewApiClient
+    cli = NewApiClient()
+    tk = await cli.ensure_tenant_token(_AI_TENANT, _AI_MODELS)
+    key = tk.get("key") or ""
+    if not key:
+        raise RuntimeError("new-api tenant token unavailable")
+    _AI_TOKEN.update(key=key, until=time.monotonic() + _AI_TOKEN_TTL)
+    return key
 
 
 async def agent_complete(system: str, user: str, *, json_mode: bool = False,
@@ -56,9 +82,13 @@ async def _agent_complete_meta(system: str, user: str, *,
     if not ai_enabled():
         return None, {"fallback": True, "reason": "ai_disabled",
                       "latency_ms": 0}
-    url = settings.OPENAI_BASE_URL.rstrip("/") + "/chat/completions"
+    base = _ai_base_url()
+    if not base:
+        return None, {"fallback": True, "reason": "newapi_not_configured",
+                      "latency_ms": 0}
+    url = base + "/chat/completions"
     payload = {
-        "model": _default_model() or "default",
+        "model": _default_model() or "deepseek-chat",
         "messages": [{"role": "system", "content": system},
                      {"role": "user", "content": user}],
         "temperature": temperature,
@@ -66,9 +96,10 @@ async def _agent_complete_meta(system: str, user: str, *,
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
     try:
+        key = await _ai_token()
         async with httpx.AsyncClient(timeout=settings.ERP_AI_TIMEOUT) as cli:
             r = await cli.post(url, headers={
-                "Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
+                "Authorization": f"Bearer {key}"},
                 json=payload)
             r.raise_for_status()
             data = r.json()
@@ -161,3 +192,52 @@ async def plan_source_import(normalized: dict, checks: dict,
     if parsed is not None:
         parsed["_meta"] = meta
     return parsed
+
+
+# ---------- CRM 智能点（跨境 B2B 客户管理 + Agent） ----------
+async def crm_enrich_contact(contact: dict, orders_summary: str = "") -> dict | None:
+    """客户富集：建议标签 + 分群 + 健康分(0-100) + 摘要 + 下一步。
+
+    降级：网关/令牌不可用或解析失败 → None（调用方保留现有值）。
+    """
+    system = (
+        "You are a B2B cross-border CRM analyst. Given a customer profile, "
+        "return ONLY JSON: {\"tags\": [str], \"segment\": str, "
+        "\"health_score\": int (0-100, lower = higher churn risk), "
+        "\"summary\": str (one sentence, neutral), \"next_action\": str}. "
+        "Segment from {lead, regular, vip, at_risk}. Write summary in English."
+    )
+    user = (f"Customer: {json.dumps(contact, ensure_ascii=False)}\n"
+            f"Order history: {orders_summary or 'none'}")
+    return await agent_json(system, user, temperature=0.3)
+
+
+async def crm_draft_followup(contact: dict, context: str = "",
+                             lang: str = "en") -> str | None:
+    """生成多语言跟进消息（邮件/聊天），贴合客户语言与跨境语境。"""
+    system = (
+        "You are a cross-border B2B account manager. Write a concise, "
+        "professional follow-up message to a customer. Reply with plain text "
+        f"only (no subject line, no markdown), in {lang}. "
+        "Be warm but business-like; reference cross-border specifics "
+        "(lead time, shipping, MOQ) only if relevant."
+    )
+    user = (f"Customer: {json.dumps(contact, ensure_ascii=False)}\n"
+            f"Context / what to follow up on: {context or 'general check-in'}")
+    return await agent_complete(system, user, temperature=0.6)
+
+
+async def crm_next_best_action(contact: dict,
+                               interactions: list[dict] | None = None
+                               ) -> dict | None:
+    """下一步最佳动作：基于客户状态与近期互动推荐动作 + 优先级 + 理由。"""
+    system = (
+        "You are a CRM copilot. Given a customer and recent interactions, "
+        "recommend the next best action. Return ONLY JSON: "
+        "{\"action\": str, \"priority\": str (high/normal/low), "
+        "\"reason\": str, \"channel\": str (email/call/chat/quote/meeting)}."
+    )
+    user = (f"Customer: {json.dumps(contact, ensure_ascii=False)}\n"
+            f"Recent interactions: "
+            f"{json.dumps(interactions or [], ensure_ascii=False)}")
+    return await agent_json(system, user, temperature=0.3)

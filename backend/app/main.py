@@ -19,7 +19,8 @@ from app.api import (routes_auth, routes_workspace, routes_run, routes_stream,
                      routes_skill, routes_agent, routes_policy,
                      routes_sandbox, routes_admin, routes_billing,
                      routes_risk, routes_internal, routes_ws, routes_memory,
-                     routes_platform, routes_platform_ops, routes_seo)
+                     routes_platform, routes_platform_ops, routes_seo,
+                     routes_workflow, routes_mcp)
 # 电商微服务路由（应用层拆分：代码在 services/ 独立目录；
 # 单进程部署时经此聚合兼容，独立部署时由各微服务进程承载）
 from services.shop_catalog import api as micro_catalog
@@ -125,7 +126,8 @@ for r in (routes_auth, routes_workspace, routes_run, routes_stream,
           routes_approval, routes_artifact, routes_usage, routes_skill,
           routes_agent, routes_policy, routes_sandbox, routes_admin,
           routes_billing, routes_risk, routes_internal, routes_ws,
-          routes_memory, routes_platform, routes_platform_ops, routes_seo):
+          routes_memory, routes_platform, routes_platform_ops, routes_seo,
+          routes_workflow, routes_mcp):
     app.include_router(r.router)
 # 电商微服务路由聚合（兼容单进程部署与现有测试）
 app.include_router(micro_catalog.router)
@@ -139,6 +141,7 @@ from services.shop_order import internal_api as order_internal  # noqa: E402
 app.include_router(catalog_internal.router)
 app.include_router(order_internal.router)
 app.include_router(routes_agent.models_router)
+app.include_router(routes_workflow.runs_router)
 
 @app.get("/healthz")
 async def healthz():

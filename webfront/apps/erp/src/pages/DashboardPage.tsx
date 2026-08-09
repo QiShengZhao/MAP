@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { ApiClientError, Button, useAuth } from "@map/shared";
 import { erpApi, type TrendPoint } from "../api";
-import { Badge, Card, PageHeader, Stat, fmtMoney, statusTone, useToast } from "../components/ui";
+import { Badge, Card, PageHeader, Stat, Table, fmtMoney, statusTone, useToast } from "../components/ui";
 
 function TrendChart({ points }: { points: TrendPoint[] }) {
   const max = Math.max(...points.map((p) => p.gmv_cents), 1);
@@ -13,7 +13,7 @@ function TrendChart({ points }: { points: TrendPoint[] }) {
       <svg viewBox={`0 0 ${w} ${h}`} className="w-full">
         {[0.25, 0.5, 0.75, 1].map((r) => (
           <line key={r} x1={pad} x2={w - pad} y1={h - pad - (h - pad * 2) * r}
-            y2={h - pad - (h - pad * 2) * r} stroke="#2a3142" strokeWidth="1" />
+            y2={h - pad - (h - pad * 2) * r} stroke="#e5e5ea" strokeWidth="1" />
         ))}
         {points.map((p, i) => {
           const bh = Math.max(((p.gmv_cents || 0) / max) * (h - pad * 2 - 24), 2);
@@ -21,12 +21,12 @@ function TrendChart({ points }: { points: TrendPoint[] }) {
           const y = h - pad - bh;
           return (
             <g key={i}>
-              <rect x={x} y={y} width={bw * 0.64} height={bh} rx="3" fill={p.gmv_cents > 0 ? "#4f8cff" : "#2a3142"} />
-              <text x={x + bw * 0.32} y={h - pad + 12} textAnchor="middle" fontSize="10" fill="#8b93a7">
+              <rect x={x} y={y} width={bw * 0.64} height={bh} rx="3" fill={p.gmv_cents > 0 ? "#007aff" : "#e5e5ea"} />
+              <text x={x + bw * 0.32} y={h - pad + 12} textAnchor="middle" fontSize="10" fill="#6e6e73">
                 {p.date}
               </text>
               {p.gmv_cents > 0 && (
-                <text x={x + bw * 0.32} y={y - 4} textAnchor="middle" fontSize="10" fill="#8b93a7">
+                <text x={x + bw * 0.32} y={y - 4} textAnchor="middle" fontSize="10" fill="#6e6e73">
                   {(p.gmv_cents / 100).toFixed(0)}
                 </text>
               )}
@@ -108,28 +108,18 @@ export function DashboardPage() {
       </div>
 
       <Card title="爆款 TOP 10" desc="近 30 日 GMV 排行">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b border-border text-left text-xs text-dim">
-              <th className="px-2 py-2">#</th><th className="px-2 py-2">商品</th>
-              <th className="px-2 py-2">销量</th><th className="px-2 py-2">GMV</th><th className="px-2 py-2">预估利润</th>
-            </tr>
-          </thead>
-          <tbody>
-            {top.map((p, i) => (
-              <tr key={i} className="border-b border-border last:border-0">
-                <td className="px-2 py-2 text-dim">{i + 1}</td>
-                <td className="px-2 py-2 font-medium">{p.name}</td>
-                <td className="px-2 py-2">{p.sold}</td>
-                <td className="px-2 py-2">{fmtMoney(p.gmv_cents)}</td>
-                <td className="px-2 py-2">{fmtMoney(p.profit_cents)}</td>
-              </tr>
-            ))}
-            {top.length === 0 && (
-              <tr><td colSpan={5} className="px-2 py-8 text-center text-sm text-dim">暂无销售数据，先去上架商品吧</td></tr>
-            )}
-          </tbody>
-        </table>
+        <Table<{ name: string; sold: number; gmv_cents: number; profit_cents: number }>
+          rowKey={(p, i) => `${p.name}-${i}`}
+          cols={[
+            { key: "rank", label: "#", render: (_, i) => <span className="text-dim">{i + 1}</span> },
+            { key: "name", label: "商品", render: (p) => <span className="font-medium">{p.name}</span> },
+            { key: "sold", label: "销量", render: (p) => <span className="tnum">{p.sold}</span> },
+            { key: "gmv", label: "GMV", render: (p) => <span className="tnum">{fmtMoney(p.gmv_cents)}</span> },
+            { key: "profit", label: "预估利润", render: (p) => <span className="tnum">{fmtMoney(p.profit_cents)}</span> },
+          ]}
+          rows={top}
+          empty="暂无销售数据，先去上架商品吧"
+        />
       </Card>
     </div>
   );

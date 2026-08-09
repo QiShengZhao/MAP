@@ -23,10 +23,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div className="pointer-events-none fixed right-4 top-4 z-50 flex w-80 flex-col gap-2">
         {items.map((i) => (
           <div key={i.id}
-            className={`pointer-events-auto rounded-lg border px-4 py-3 text-sm shadow-lg ${
+            className={`pointer-events-auto rounded-xl border px-4 py-3 text-sm shadow-lg backdrop-blur-xl ${
               i.kind === "ok"
-                ? "border-accent/40 bg-panel text-accent"
-                : "border-err/40 bg-panel text-err"}`}>
+                ? "border-ok/25 bg-white/85 text-ok"
+                : "border-err/25 bg-white/85 text-err"}`}>
             {i.text}
           </div>
         ))}
@@ -41,9 +41,9 @@ export function Card({ title, desc, actions, children, className = "", bodyClass
   className?: string; bodyClass?: string;
 }) {
   return (
-    <section className={`rounded-xl border border-border bg-panel ${className}`}>
+    <section className={`rounded-xl border border-border bg-panel shadow-sm ${className}`}>
       {(title || actions) && (
-        <header className="flex items-center justify-between border-b border-border px-5 py-3">
+        <header className="flex items-center justify-between px-5 py-4">
           <div>
             <h2 className="text-sm font-semibold">{title}</h2>
             {desc && <p className="mt-0.5 text-xs text-dim">{desc}</p>}
@@ -51,7 +51,7 @@ export function Card({ title, desc, actions, children, className = "", bodyClass
           {actions && <div className="flex gap-2">{actions}</div>}
         </header>
       )}
-      <div className={`p-5 ${bodyClass}`}>{children}</div>
+      <div className={`px-5 pb-5 pt-1 ${bodyClass}`}>{children}</div>
     </section>
   );
 }
@@ -59,28 +59,41 @@ export function Card({ title, desc, actions, children, className = "", bodyClass
 export function PageHeader({ title, desc, actions }: {
   title: ReactNode; desc?: ReactNode; actions?: ReactNode;
 }) {
+  // 固定毛玻璃：长列表滚动时操作按钮始终可见
   return (
-    <div className="mb-5 flex items-end justify-between">
+    <div className="sticky top-0 z-20 -mx-6 mb-5 flex items-end justify-between border-b border-border/50 bg-white/70 px-6 pb-3 pt-4 backdrop-blur-[40px]">
       <div>
-        <h1 className="text-xl font-semibold">{title}</h1>
-        {desc && <p className="mt-1 text-sm text-dim">{desc}</p>}
+        <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+        {desc && <p className="mt-0.5 text-sm text-dim">{desc}</p>}
       </div>
       {actions && <div className="flex gap-2">{actions}</div>}
     </div>
   );
 }
 
-export function Stat({ label, value, sub, to }: {
-  label: string; value: ReactNode; sub?: ReactNode; to?: string;
+export function Stat({ label, value, sub, to, trend }: {
+  label: string; value: ReactNode; sub?: ReactNode; to?: string; trend?: number;
 }) {
   const inner = (
     <>
-      <p className="text-xs text-dim">{label}</p>
-      <p className="mt-1 text-2xl font-semibold">{value}</p>
-      {sub && <p className="mt-1 text-xs text-dim">{sub}</p>}
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs text-dim">{label}</p>
+        {typeof trend === "number" && trend !== 0 && (
+          <span className={`tnum flex items-center gap-0.5 text-xs font-medium ${trend > 0 ? "text-ok" : "text-err"}`}>
+            <svg width="9" height="9" viewBox="0 0 9 9" fill="none" aria-hidden>
+              {trend > 0
+                ? <path d="M4.5 1L8 6H1L4.5 1Z" fill="currentColor" />
+                : <path d="M4.5 8L1 3H8L4.5 8Z" fill="currentColor" />}
+            </svg>
+            {Math.abs(trend)}%
+          </span>
+        )}
+      </div>
+      <p className="tnum mt-1.5 text-[26px] font-semibold leading-tight tracking-tight">{value}</p>
+      {sub && <p className="mt-1 text-[11px] text-dim">{sub}</p>}
     </>
   );
-  const cls = "block rounded-xl border border-border bg-panel p-5 transition hover:border-accent";
+  const cls = "block rounded-xl border border-border bg-panel p-4 transition hover:border-accent/50 hover:shadow-sm";
   return to ? <a href={to} className={cls}>{inner}</a> : <div className={cls}>{inner}</div>;
 }
 
@@ -131,22 +144,26 @@ export function ErrorBox({ msg, onRetry }: { msg: string; onRetry?: () => void }
 export interface Col<T> {
   key: string;
   label: ReactNode;
-  render?: (row: T) => ReactNode;
+  render?: (row: T, index: number) => ReactNode;
   width?: string;
   className?: string;
+  /** 操作列：默认隐藏，悬停该行时淡出（减少视觉噪点） */
+  action?: boolean;
 }
 
-export function Table<T>({ cols, rows, loading, error, empty, onRetry, rowKey }: {
+export function Table<T>({ cols, rows, loading, error, empty, onRetry, rowKey, onRowClick }: {
   cols: Col<T>[];
   rows: T[];
   loading?: boolean;
   error?: string | null;
   empty?: string;
   onRetry?: () => void;
-  rowKey: (r: T) => string;
+  rowKey: (r: T, index: number) => string;
+  onRowClick?: (row: T, index: number) => void;
 }) {
   return (
-    <div className="overflow-x-auto rounded-xl border border-border bg-panel">
+    // 横向滚动条已全局隐藏，窄屏自适应；触控板仍可横滑
+    <div className="overflow-x-auto rounded-xl border border-border bg-panel shadow-sm">
       {loading ? (
         <Loading />
       ) : error ? (
@@ -156,20 +173,27 @@ export function Table<T>({ cols, rows, loading, error, empty, onRetry, rowKey }:
       ) : (
         <table className="w-full text-sm">
           <thead>
-            <tr className="border-b border-border text-left text-xs text-dim">
+            <tr>
               {cols.map((c) => (
-                <th key={c.key} className={`px-4 py-3 ${c.width ? `w-[${c.width}]` : ""} ${c.className ?? ""}`}>
+                <th key={c.key} className={`px-4 py-3 text-left first:rounded-tl-xl last:rounded-tr-xl ${c.width ? `w-[${c.width}]` : ""} ${c.className ?? ""}`}>
                   {c.label}
                 </th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
-              <tr key={rowKey(r)} className="border-b border-border last:border-0 hover:bg-surface/50">
+            {rows.map((r, idx) => (
+              <tr key={rowKey(r, idx)} onClick={onRowClick ? () => onRowClick(r, idx) : undefined}
+                className={`border-t border-border/60 ${onRowClick ? "cursor-pointer transition-colors hover:bg-surface" : ""}`}>
                 {cols.map((c) => (
-                  <td key={c.key} className={`px-4 py-2.5 ${c.className ?? ""}`}>
-                    {c.render ? c.render(r) : String((r as Record<string, unknown>)[c.key] ?? "—")}
+                  <td key={c.key} className={`px-4 py-3 align-middle ${c.className ?? ""}`}>
+                    {c.action ? (
+                      <span className="row-actions">{c.render ? c.render(r, idx) : String((r as Record<string, unknown>)[c.key] ?? "—")}</span>
+                    ) : c.render ? (
+                      c.render(r, idx)
+                    ) : (
+                      String((r as Record<string, unknown>)[c.key] ?? "—")
+                    )}
                   </td>
                 ))}
               </tr>
@@ -214,7 +238,7 @@ export function Pagination({ page, pageSize, total, onPage }: {
 export interface PageState { page: number; pageSize: number }
 export const INIT_PAGE: PageState = { page: 1, pageSize: 20 };
 
-/* ---------------- Modal ---------------- */
+/* ---------------- Slide-over 弹窗（右侧推出 + 毛玻璃） ---------------- */
 export function Modal({ open, onClose, title, children, width = "max-w-lg" }: {
   open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; width?: string;
 }) {
@@ -226,22 +250,23 @@ export function Modal({ open, onClose, title, children, width = "max-w-lg" }: {
   }, [open, onClose]);
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-30 grid place-items-center bg-black/50 p-6" onClick={onClose}>
-      <div className={`w-full ${width} max-h-[86vh] overflow-y-auto rounded-xl border border-border bg-panel`}
+    <div className="fixed inset-0 z-30 animate-fade-in bg-black/40" onClick={onClose}>
+      <div className={`absolute inset-y-0 right-0 flex w-full max-h-full animate-slide-in-right flex-col rounded-l-[20px] border border-border/60 bg-white/85 shadow-2xl backdrop-blur-2xl ${width}`}
         onClick={(e) => e.stopPropagation()}>
-        <header className="flex items-center justify-between border-b border-border px-5 py-3">
-          <h2 className="text-base font-semibold">{title}</h2>
-          <button onClick={onClose} className="rounded p-1 text-dim hover:text-text">✕</button>
+        <header className="flex shrink-0 items-center justify-between px-6 py-4">
+          <h2 className="text-base font-semibold tracking-tight">{title}</h2>
+          <button onClick={onClose} className="flex h-7 w-7 items-center justify-center rounded-full text-dim transition-colors hover:bg-surface hover:text-text">✕</button>
         </header>
-        <div className="p-5">{children}</div>
+        <div className="flex-1 overflow-y-auto px-6 pb-6">{children}</div>
       </div>
     </div>
   );
 }
 
 /* ---------------- 表单辅助 ---------------- */
-export const inputCls = "w-full rounded-md border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent";
-export const selectCls = "rounded-md border border-border bg-surface px-2 py-2 text-sm outline-none focus:border-accent";
+// 极浅灰全边框 + iOS 聚焦外发光
+export const inputCls = "w-full rounded-lg border border-border bg-white px-3 py-2 text-sm text-text outline-none transition-shadow placeholder:text-dim/70 focus:border-accent focus:shadow-focus";
+export const selectCls = "rounded-lg border border-border bg-white px-2 py-2 text-sm text-text outline-none transition-shadow focus:border-accent focus:shadow-focus";
 
 export function Field({ label, children, className = "mb-3" }: {
   label: string; children: ReactNode; className?: string;

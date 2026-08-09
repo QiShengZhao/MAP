@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ApiClientError, Button, useAuth } from "@map/shared";
+import { inputCls } from "../components/ui";
 
 export function LoginPage() {
   const { login, register } = useAuth();
@@ -56,7 +57,7 @@ export function LoginPage() {
         <input
           value={email}
           onChange={(e) => setEmail(e.target.value)}
-          className="mb-3 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent"
+          className={`mb-3 ${inputCls}`}
           placeholder="you@example.com"
           autoComplete="email"
         />
@@ -66,7 +67,7 @@ export function LoginPage() {
             <input
               value={tenantName}
               onChange={(e) => setTenantName(e.target.value)}
-              className="mb-3 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent"
+              className={`mb-3 ${inputCls}`}
               placeholder="如 我的跨境电商店铺"
             />
           </>
@@ -77,7 +78,7 @@ export function LoginPage() {
           value={pwd}
           onChange={(e) => setPwd(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && submit()}
-          className="mb-4 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent"
+          className={`mb-4 ${inputCls}`}
           placeholder="••••••••"
           autoComplete={mode === "login" ? "current-password" : "new-password"}
         />

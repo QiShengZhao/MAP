@@ -21,6 +21,11 @@ const messages: Record<Locale, Record<string, string>> = {
     nav_billing: "计费",
     nav_sandboxes: "沙箱",
     nav_config: "配置",
+    nav_workflows: "编排",
+    nav_workflow_runs: "编排运行",
+    nav_mcp: "MCP",
+    nav_shops: "商家店铺",
+    nav_payouts: "提现管理",
   },
   "en-US": {
     language: "中文",
@@ -40,6 +45,11 @@ const messages: Record<Locale, Record<string, string>> = {
     nav_billing: "Billing",
     nav_sandboxes: "Sandboxes",
     nav_config: "Config",
+    nav_workflows: "Workflows",
+    nav_workflow_runs: "WF Runs",
+    nav_mcp: "MCP",
+    nav_shops: "Seller Shops",
+    nav_payouts: "Payouts",
   },
 };
 

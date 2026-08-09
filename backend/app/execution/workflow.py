@@ -1,0 +1,1634 @@
+"""Workflow 编排引擎：DAG 解析、分层并行执行、条件分支、上下文传递。
+
+节点类型：
+- agent     : 调用租户 AgentDef；prompt 模板可引用上游输出；可注入 Skill
+              （业务 SOP）与 MCP 业务工具（mcp.<server>.<tool>）
+- tool      : 直接执行内置工具（ToolRegistry）或 MCP 工具；高风险内置工具
+              走现有 HITL 审批
+- condition : 表达式求值（{{path}} 取值 + 比较/逻辑），输出 {result: bool}
+
+分层语义：入边全部完成即就绪，同一轮就绪节点 asyncio.gather 并行执行。
+上下文：context[node_id] = {"status", "output"}；模板 {{nodeId.output.field}} 引用。
+检查点：每轮持久化 context，支持崩溃后从已完成节点续跑（resume）。
+"""
+import asyncio
+import ast
+import json
+import logging
+import re
+import time
+import traceback
+from datetime import datetime
+
+from sqlalchemy import select
+
+from app.config import settings
+from app.domain.models import (ApprovalRequest, ApprovalStatus, RunEvent,
+                               Skill, WorkflowDef, WorkflowNodeRun,
+                               WorkflowRun)
+from app.infra.db import tenant_session
+from app.infra.redis_client import redis_client
+from app.platform_services.billing import BillingService
+from app.platform_services.policy import PolicyService
+from app.platform_services.usage import UsageMeter
+from app.runtime.approval import ApprovalService
+from app.runtime.guardrails import GuardrailBlocked, Guardrails
+from app.runtime.mcp_client import McpError, call_tool as mcp_call_tool
+from app.runtime.mcp_client import load_tools as load_mcp_tools
+from app.runtime.model_provider import ToolCall
+from app.runtime.model_router import ModelRouter
+from agent.runtime.agents import AgentRegistry
+from agent.runtime.tools import ToolContext, ToolRegistry
+from app.scheduling.queue import RunQueue
+
+log = logging.getLogger("workflow")
+
+VAR_RE = re.compile(r"\{\{\s*([\w.\-]+)\s*\}\}")
+
+_ARITH_OPS = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
+              ast.Mult: lambda a, b: a * b, ast.Div: lambda a, b: a / b}
+_COMPARE_OPS = {ast.Eq: lambda a, b: a == b, ast.NotEq: lambda a, b: a != b,
+                ast.Gt: lambda a, b: a > b, ast.GtE: lambda a, b: a >= b,
+                ast.Lt: lambda a, b: a < b, ast.LtE: lambda a, b: a <= b,
+                ast.In: lambda a, b: a in b,
+                ast.NotIn: lambda a, b: a not in b}
+
+
+class WorkflowValidationError(ValueError):
+    pass
+
+
+class RunCancelled(Exception):
+    pass
+
+
+def _lookup(path: str, ctx: dict):
+    """按 {{path}} 从上下文取值；trigger 为初始载荷。"""
+    parts = path.split(".")
+    node_id = parts[0]
+    if node_id == "trigger":
+        val = ctx.get("trigger", {})
+        for part in parts[1:]:
+            val = val.get(part) if isinstance(val, dict) else None
+        return val
+    node = ctx.get(node_id, {})
+    val = node.get("output")
+    if val is None:
+        return None
+    rest = parts[1:]
+    if rest and rest[0] == "output":  # {{node.output}} 即整个输出
+        rest = rest[1:]
+    for part in rest:
+        if isinstance(val, dict):
+            val = val.get(part)
+        elif isinstance(val, list) and part.isdigit() and int(part) < len(val):
+            val = val[int(part)]
+        else:
+            return None
+    return val
+
+
+def base(node_key: str) -> str:
+    """循环实例 key(n3@l1:0@l2:2) 还原为基础节点 id(n3)。"""
+    return str(node_key).split("@", 1)[0]
+
+
+def parse_inst_key(key: str):
+    """'n3@l1:0@l2:2' -> ('n3', [('l1', 0), ('l2', 2)])（多层嵌套循环路径）。"""
+    parts = str(key).split("@")
+    nid = parts[0]
+    path = []
+    for seg in parts[1:]:
+        lid, _, rnd = seg.partition(":")
+        try:
+            path.append((lid, int(rnd)))
+        except ValueError:
+            continue
+    return nid, path
+
+
+def scope_of_path(path: list) -> str:
+    """[(l1,0),(l2,2)] -> '@l1:0@l2:2'（实例作用域前缀）。"""
+    return "".join(f"@{lid}:{r}" for lid, r in path)
+
+
+def parse_scope(scope: str) -> list:
+    """'@l1:0@l2:2' -> [(l1,0),(l2,2)]。"""
+    return parse_inst_key(f"x{scope}")[1] if scope else []
+
+
+def scope_of_key(node_key: str) -> str:
+    """实例 key 去掉节点 id 后的作用域前缀（'n3@l1:0' -> '@l1:0'）。"""
+    return ("@" + str(node_key).split("@", 1)[1]
+            if "@" in str(node_key) else "")
+
+
+def inst_key(node_id: str, path: list) -> str:
+    """节点 id + 作用域路径 -> 完整实例 key。"""
+    return f"{node_id}{scope_of_path(path)}"
+
+
+def render_template(text: str, ctx: dict, *, json_mode: bool = False) -> str:
+    """把 {{path}} 渲染为上下文值；缺失时保留占位提示。
+
+    json_mode 用于 JSON 上下文（如工具参数）：“{{path}}” 整体替换为
+    JSON 字面量——字符串值自动带引号，数值保持数值类型。
+    """
+    def repl(match):
+        val = _lookup(match.group(1), ctx)
+        if val is None:
+            return f"[missing:{match.group(1)}]"
+        if isinstance(val, str) and not json_mode:
+            return val
+        return json.dumps(val, ensure_ascii=False)
+
+    if json_mode:
+        text = re.sub(r'"\{\{\s*([\w.\-]+)\s*\}\}"',
+                      lambda m: repl(m), text)
+    return VAR_RE.sub(repl, text or "")
+
+
+def eval_expression(expr: str, ctx: dict) -> bool:
+    """安全求值条件表达式：白名单 AST，支持变量/算术/比较/逻辑/成员。"""
+    expr = VAR_RE.sub(lambda m: repr(_lookup(m.group(1), ctx)), expr or "")
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError as exc:
+        raise WorkflowValidationError(
+            f"表达式语法错误: {expr}") from exc
+
+    def walk(node):
+        if isinstance(node, ast.Expression):
+            return walk(node.body)
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return [walk(e) for e in node.elts]
+        if isinstance(node, ast.Name) and node.id in ("True", "False", "None"):
+            return {"True": True, "False": False, "None": None}[node.id]
+        if isinstance(node, ast.BinOp) and type(node.op) in _ARITH_OPS:
+            return _ARITH_OPS[type(node.op)](walk(node.left), walk(node.right))
+        if isinstance(node, ast.Compare):
+            left = walk(node.left)
+            for op, comparator in zip(node.ops, node.comparators):
+                right = walk(comparator)
+                if type(op) not in _COMPARE_OPS:
+                    raise WorkflowValidationError(
+                        f"不支持的比较运算: {type(op).__name__}")
+                if not _COMPARE_OPS[type(op)](left, right):
+                    return False
+                left = right
+            return True
+        if isinstance(node, ast.BoolOp) and \
+                isinstance(node.op, (ast.And, ast.Or)):
+            values = [walk(v) for v in node.values]
+            return all(values) if isinstance(node.op, ast.And) else any(values)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return not walk(node.operand)
+        raise WorkflowValidationError(
+            f"表达式包含不支持的语法: {type(node).__name__}")
+
+    return bool(walk(tree))
+
+
+class WorkflowGraph:
+    """节点/边集合的图结构：拓扑就绪判定 + 环检测。
+
+    节点类型：
+    - agent / tool / condition : 基础节点
+    - loop                  : 循环（对 items 逐项执行循环体）
+    - join                  : 聚合（收集循环/多分支输出）
+    - approval              : 人工审批（等待 approve/reject）
+    边可带 when(true/false) 或 on_error(true，失败容错分支)。
+    """
+
+    NODE_TYPES = ("agent", "tool", "condition", "loop", "join",
+                  "approval", "workflow")
+
+    def __init__(self, nodes: list, edges: list):
+        self.node_defs = {str(n["id"]): n for n in nodes if n.get("id")}
+        self.edges = edges or []
+        self.out_edges: dict[str, list] = {}
+        self.in_edges: dict[str, list] = {}
+        for edge in self.edges:
+            src, dst = str(edge.get("from", "")), str(edge.get("to", ""))
+            self.out_edges.setdefault(src, []).append(edge)
+            self.in_edges.setdefault(dst, []).append(edge)
+
+    def validate(self, agents: set | None = None,
+                 tools: set | None = None) -> None:
+        if not self.node_defs:
+            raise WorkflowValidationError("编排至少需要一个节点")
+        for node in self.node_defs.values():
+            ntype = node.get("type")
+            if ntype not in self.NODE_TYPES:
+                raise WorkflowValidationError(
+                    f"节点 {node.get('name')} 类型 无效: {ntype}")
+            if ntype == "agent":
+                if agents is not None and \
+                        node.get("agent_name") not in agents:
+                    raise WorkflowValidationError(
+                        f"agent 节点 {node.get('name')} 引用的 Agent "
+                        f"不存在: {node.get('agent_name')}")
+            elif ntype == "tool":
+                tool_name = str(node.get("tool_name", ""))
+                if tools is not None and not tool_name.startswith("mcp.") \
+                        and tool_name not in tools:
+                    raise WorkflowValidationError(
+                        f"tool 节点 {node.get('name')} 引用的工具不存在: "
+                        f"{tool_name}")
+            elif ntype == "condition":
+                if not node.get("expression"):
+                    raise WorkflowValidationError(
+                        f"condition 节点 {node.get('name')} 缺少表达式")
+            elif ntype == "loop":
+                if not node.get("items"):
+                    raise WorkflowValidationError(
+                        f"loop 节点 {node.get('name')} 缺少 items 表达式")
+                mode = str(node.get("mode") or "serial")
+                if mode not in ("serial", "parallel"):
+                    raise WorkflowValidationError(
+                        f"loop 节点 {node.get('name')} 的 mode 必须是 "
+                        f"serial/parallel: {mode}")
+                try:
+                    if int(node.get("timeout_sec") or 0) < 0:
+                        raise ValueError
+                except ValueError:
+                    raise WorkflowValidationError(
+                        f"loop 节点 {node.get('name')} 的 timeout_sec 不能为负") \
+                        from None
+            elif ntype == "join":
+                source = node.get("source")
+                if source:
+                    src_def = self.node_defs.get(source)
+                    if not src_def or src_def.get("type") != "loop":
+                        raise WorkflowValidationError(
+                            f"join 节点 {node.get('name')} 的 source "
+                            f"必须是 loop 节点: {source}")
+                    body = self.loop_body(source, str(node.get("id")))
+                    if not body:
+                        raise WorkflowValidationError(
+                            f"loop {source} 与 join {node.get('id')} "
+                            f"之间的循环体为空")
+                agg = str(node.get("aggregate") or "list")
+                if agg not in ("list", "sum", "avg", "concat"):
+                    raise WorkflowValidationError(
+                        f"join 节点 {node.get('name')} 的 aggregate 必须是 "
+                        f"list/sum/avg/concat: {agg}")
+            elif ntype == "approval":
+                try:
+                    if int(node.get("timeout_sec") or 3600) <= 0:
+                        raise ValueError
+                except ValueError:
+                    raise WorkflowValidationError(
+                        f"approval 节点 {node.get('name')} 的 timeout_sec "
+                        f"必须为正数") from None
+        # 节点不允许同时属于多个平级循环体（嵌套除外）
+        for nid, node in self.node_defs.items():
+            owners = [lid for lid, body in self.loop_bodies().items()
+                      if nid in body and nid != lid]
+            if len(owners) > 1:
+                # 仅当 owners 互为嵌套（某 loop 在另一 body 中）时允许
+                nested = False
+                for a in owners:
+                    for b in owners:
+                        if a != b and a in self.loop_bodies().get(b, []):
+                            nested = True
+                if not nested:
+                    raise WorkflowValidationError(
+                        f"节点 {node.get('name')} 同时属于多个平级循环体: "
+                        f"{owners}")
+        for edge in self.edges:
+            src, dst = str(edge.get("from", "")), str(edge.get("to", ""))
+            if src not in self.node_defs or dst not in self.node_defs:
+                raise WorkflowValidationError(
+                    f"边引用不存在的节点: {src} -> {dst}")
+            if src == dst:
+                raise WorkflowValidationError("不允许自环")
+            if self.node_defs[src].get("type") == "condition" and \
+                    edge.get("when") not in ("true", "false") and \
+                    self.node_defs[dst].get("type") != "join":
+                raise WorkflowValidationError(
+                    f"condition 节点 {self.node_defs[src].get('name')} 的"
+                    f"下游边必须声明 when(true/false)")
+            if edge.get("on_error"):
+                if edge.get("when"):
+                    raise WorkflowValidationError(
+                        "on_error 边不能同时声明 when")
+                if self._in_any_loop_body(src) or \
+                        self._in_any_loop_body(dst):
+                    raise WorkflowValidationError(
+                        "循环体内节点暂不支持 on_error 边")
+        if self._has_cycle():
+            raise WorkflowValidationError("编排存在循环依赖")
+
+    # ---------- 循环体结构 ----------
+    def loop_body(self, loop_id: str, join_id: str) -> list[str]:
+        """loop 下游可达 ∩ join 上游可达（排除更深层循环体的节点）。
+
+        嵌套循环支持：外层循环体保留内层 loop/join 节点本身，
+        但内层循环体的普通节点不在此层展开（由内层实例空间调度）。
+        """
+        downstream = self._reachable(loop_id)
+        upstream = self._ancestors(join_id)
+        body = [nid for nid in downstream if nid in upstream
+                and nid != loop_id and nid != join_id]
+        # 递归排除更深层循环体节点（嵌套循环）
+        for lid2, node2 in self.node_defs.items():
+            if node2.get("type") != "loop" or lid2 == loop_id \
+                    or lid2 not in downstream:
+                continue
+            for jid, jnode in self.node_defs.items():
+                if jnode.get("type") == "join" \
+                        and jnode.get("source") == lid2 \
+                        and jid in upstream and jid != join_id:
+                    for bid in self.loop_body(lid2, jid):
+                        if bid in body and bid != lid2:
+                            body.remove(bid)
+        # 保持拓扑稳定序：按节点定义顺序
+        return [nid for nid in self.node_defs if nid in body]
+
+    def loop_bodies(self) -> dict[str, list[str]]:
+        """全部 loop 的循环体：{loop_id: [节点id...]}（基于 join.source）。"""
+        bodies = {}
+        for nid, node in self.node_defs.items():
+            if node.get("type") == "join" and node.get("source"):
+                bodies.setdefault(str(node["source"]), [])
+                for bid in self.loop_body(str(node["source"]), nid):
+                    if bid not in bodies[str(node["source"])]:
+                        bodies[str(node["source"])].append(bid)
+        return bodies
+
+    def _in_any_loop_body(self, nid: str) -> bool:
+        return any(nid in body for body in self.loop_bodies().values())
+
+    def _reachable(self, start: str) -> set[str]:
+        seen, stack = set(), [start]
+        while stack:
+            cur = stack.pop()
+            for edge in self.out_edges.get(cur, []):
+                if edge["to"] not in seen:
+                    seen.add(edge["to"])
+                    stack.append(edge["to"])
+        return seen
+
+    def _ancestors(self, end: str) -> set[str]:
+        seen, stack = set(), [end]
+        while stack:
+            cur = stack.pop()
+            for edge in self.in_edges.get(cur, []):
+                if edge["from"] not in seen:
+                    seen.add(edge["from"])
+                    stack.append(edge["from"])
+        return seen
+
+    def _has_cycle(self) -> bool:
+        indegree = {nid: len(self.in_edges.get(nid, []))
+                    for nid in self.node_defs}
+        queue = [nid for nid, degree in indegree.items() if degree == 0]
+        seen = 0
+        while queue:
+            nid = queue.pop()
+            seen += 1
+            for edge in self.out_edges.get(nid, []):
+                indegree[edge["to"]] -= 1
+                if indegree[edge["to"]] == 0:
+                    queue.append(edge["to"])
+        return seen != len(self.node_defs)
+
+    def ready_nodes(self, ctx: dict) -> list[str]:
+        """返回所有入边已完成、when 条件满足且未执行的节点 id。"""
+        ready = []
+        for nid in self.node_defs:
+            status = ctx.get(nid, {}).get("status")
+            if status in ("completed", "running"):
+                continue
+            edges_in = self.in_edges.get(nid, [])
+            if not edges_in:
+                ready.append(nid)
+                continue
+            ok = True
+            for edge in edges_in:
+                src = ctx.get(edge["from"], {})
+                if src.get("status") != "completed":
+                    ok = False
+                    break
+                when = edge.get("when")
+                if when is not None:
+                    value = src.get("output", {})
+                    result = value.get("result") \
+                        if isinstance(value, dict) else value
+                    if str(bool(result)).lower() != str(when).lower():
+                        ok = False
+                        break
+            if ok:
+                ready.append(nid)
+        return ready
+
+
+class WorkflowEngine:
+    # 子流程嵌套深度上限（防 workflow 节点运行期成环/过深）
+    MAX_WORKFLOW_DEPTH = 8
+
+    def __init__(self, tenant_id: str, run_id: str):
+        self.tenant_id = tenant_id
+        self.run_id = run_id
+        self.seq = 0
+        self._tool_results: dict[str, str] = {}
+        self._pending_approval = None
+        # 循环展开状态（实例 key = f"{node_id}{scope}"，scope 形如
+        # "@l1:0@l2:2" 支持嵌套；顶层 scope 为空串）
+        self._loop_bodies: dict[str, list[str]] = {}
+        # (loop_id, scope) -> {"total", "items", "rounds",
+        #                      "mode", "timeout", "started_at"}
+        self._loop_state: dict[tuple[str, str], dict] = {}
+        # gather 并行节点共享同一 AsyncSession：串行化所有 flush/commit
+        self._db_lock = asyncio.Lock()
+
+    @staticmethod
+    def _new_loop_state() -> dict:
+        return {"total": 0, "items": [], "rounds": 0,
+                "mode": "serial", "timeout": 0, "started_at": None}
+
+    @staticmethod
+    def _inst_key(node_id: str, path: list) -> str:
+        return inst_key(node_id, path)
+
+    # ---------- 对外入口 ----------
+    @classmethod
+    async def start(cls, db, *, tenant_id: str, workflow: WorkflowDef,
+                    trigger: str = "manual", payload: dict | None = None,
+                    requested_by: str = "", parent_run_id: str | None = None,
+                    parent_node_id: str | None = None,
+                    depth: int = 0) -> WorkflowRun:
+        """创建运行实例与节点记录，入队由 worker 异步执行。
+
+        parent_run_id/parent_node_id 记录子流程调用链；depth 写入
+        context 用于嵌套深度限制（防运行期成环/过深）。
+        """
+        run = WorkflowRun(
+            tenant_id=tenant_id, workflow_id=workflow.id, status="queued",
+            trigger=trigger, trigger_payload=payload or {},
+            requested_by=requested_by, parent_run_id=parent_run_id,
+            parent_node_id=parent_node_id,
+            context={"__wf_depth": depth})
+        db.add(run)
+        await db.flush()
+        for node in workflow.nodes or []:
+            db.add(WorkflowNodeRun(
+                tenant_id=tenant_id, run_id=run.id,
+                workflow_id=workflow.id,
+                node_id=str(node.get("id", "")),
+                node_name=str(node.get("name", "")),
+                node_type=str(node.get("type", "agent"))))
+        await db.flush()
+        await db.commit()  # 先落库再入队，worker 才能读到实例
+        await RunQueue.enqueue(tenant_id, run.id, kind="workflow")
+        return run
+
+    async def execute(self, *, resume: bool = False) -> str:
+        outcome = "failed"
+        try:
+            async with tenant_session(self.tenant_id) as db:
+                run = await db.get(WorkflowRun, self.run_id)
+                if not run:
+                    return "failed"
+                if run.status in ("completed", "failed", "cancelled") \
+                        and not resume:
+                    return run.status
+                run.status = "running"
+                run.started_at = run.started_at or datetime.utcnow()
+                run.error = ""
+                await db.commit()
+                outcome = await self._run_graph(db, run, resume=resume)
+        except Exception:
+            log.exception("workflow %s crashed", self.run_id)
+            outcome = "failed"
+            try:
+                async with tenant_session(self.tenant_id) as db:
+                    run = await db.get(WorkflowRun, self.run_id)
+                    if run and run.status not in ("completed", "cancelled"):
+                        run.status = "failed"
+                        run.error = "engine crash"
+                        run.finished_at = datetime.utcnow()
+                        await db.commit()
+            except Exception:  # noqa: BLE001
+                pass
+        return outcome
+
+    # ---------- 图执行 ----------
+    async def _run_graph(self, db, run: WorkflowRun, *, resume=False) -> str:
+        workflow = await db.get(WorkflowDef, run.workflow_id)
+        if not workflow or not workflow.enabled:
+            run.status, run.error = "failed", "workflow missing or disabled"
+            run.finished_at = datetime.utcnow()
+            await db.commit()
+            return "failed"
+        graph = WorkflowGraph(workflow.nodes or [], workflow.edges or [])
+        self._graph = graph
+        self._workflow_id = workflow.id
+        policy = await PolicyService.get(db, self.tenant_id)
+        usage = UsageMeter(self.tenant_id, "", self.run_id)
+        tools = ToolRegistry.for_tenant(policy)
+        agents = await AgentRegistry.load(db, self.tenant_id)
+        graph.validate(agents={a.name for a in agents.agents.values()},
+                       tools=set(tools.tools))
+        mcp_tools = await load_mcp_tools(db, self.tenant_id)
+
+        rows = {row.node_id: row for row in (await db.execute(
+            select(WorkflowNodeRun).where(
+                WorkflowNodeRun.run_id == self.run_id))).scalars()}
+        ctx = dict(run.context or {})
+        ctx.setdefault("trigger", run.trigger_payload or {})
+        for nid, row in rows.items():
+            if row.status == "completed" and row.output:
+                ctx[nid] = {"status": "completed", "output": row.output}
+            else:
+                ctx.setdefault(nid, {"status": "pending"})
+        self._loop_bodies = graph.loop_bodies()
+        self._init_loop_state(graph, rows)
+        await self._emit(db, "workflow.started",
+                         {"workflow_id": workflow.id, "resume": resume})
+        try:
+            while True:
+                await self._check_cancel()
+                self._propagate_skips(graph, ctx, rows)
+                self._advance_loops(graph, ctx, rows, db)
+                self._propagate_skips(graph, ctx, rows)
+                ready = self._ready(graph, ctx, rows)
+                if not ready:
+                    break
+                await self._persist(db, run, ctx)
+                results = await asyncio.gather(*[
+                    self._execute_node(db, run, workflow,
+                                       graph.node_defs[base(nid)], ctx,
+                                       rows.get(nid), agents, tools, policy,
+                                       usage, mcp_tools, nid)
+                    for nid in ready
+                ], return_exceptions=True)
+                failed = False
+                for nid, result in zip(ready, results):
+                    if isinstance(result, Exception):
+                        failed = True
+                        log.warning("workflow %s node %s failed: %s\n%s",
+                                    self.run_id, nid, result,
+                                    "".join(traceback.format_exception(result)) if isinstance(result, Exception) else "")
+                    else:
+                        ctx[nid] = {"status": "completed",
+                                    "output": rows[nid].output}
+                if failed:
+                    if not await self._handle_failure(
+                            db, run, graph, ctx, rows, ready, results,
+                            usage):
+                        await usage.flush(db)
+                        return "failed"
+            in_body = {nid for body in self._loop_bodies.values()
+                       for nid in body}
+            missing = [nid for nid in graph.node_defs
+                       if nid not in in_body and
+                       ctx.get(nid, {}).get("status") not in
+                       ("completed", "skipped", "failed")]
+            if missing:
+                run.status, run.error = "failed", "graph not fully executed"
+                run.finished_at = datetime.utcnow()
+                await self._emit(db, "workflow.failed",
+                                 {"error": run.error})
+                await self._persist(db, run, ctx)
+                await usage.flush(db)
+                return "failed"
+            run.status = "completed"
+            run.finished_at = datetime.utcnow()
+            await self._emit(db, "workflow.completed", {})
+            await self._persist(db, run, ctx)
+            await self._trigger_on_complete(db, run, workflow, ctx)
+            await usage.flush(db)
+            return "completed"
+        except RunCancelled:
+            run.status = "cancelled"
+            run.finished_at = datetime.utcnow()
+            for row in rows.values():
+                if row.status == "running":
+                    row.status = "skipped"
+            await self._emit(db, "workflow.cancelled", {})
+            await self._persist(db, run, ctx)
+            return "cancelled"
+
+    # ---------- 循环 / join / 容错调度 ----------
+    def _init_loop_state(self, graph: WorkflowGraph, rows: dict) -> None:
+        """从已持久化的节点记录恢复循环状态（支持 resume 与嵌套循环）。"""
+        for key, row in rows.items():
+            nid, path = parse_inst_key(key)
+            if not path:
+                continue
+            # 每层路径段都推进对应 (loop, scope) 的已启动轮数
+            for i, (lid, rnd) in enumerate(path):
+                scope = scope_of_path(path[:i])
+                st = self._loop_state.setdefault(
+                    (lid, scope), self._new_loop_state())
+                st["rounds"] = max(st["rounds"], rnd + 1)
+            # loop 节点实例 completed -> 恢复 total/items/mode/timeout
+            if graph.node_defs.get(nid, {}).get("type") == "loop" \
+                    and row.status == "completed" \
+                    and isinstance(row.output, dict):
+                scope = scope_of_path(path[:-1])
+                st = self._loop_state.setdefault(
+                    (nid, scope), self._new_loop_state())
+                st["total"] = int(row.output.get("count") or 0)
+                st["items"] = list(row.output.get("items") or [])
+                st["mode"] = str(row.output.get("mode") or st["mode"])
+                st["timeout"] = int(row.output.get("timeout_sec")
+                                     or st["timeout"])
+                st["started_at"] = time.monotonic()
+
+    def _advance_loops(self, graph, ctx, rows, db) -> None:
+        """推进循环：serial 串行迭代（上一轮终局后启动下一轮），
+        parallel 一次性展开全部轮次并行执行；支持嵌套循环作用域。"""
+        for (loop_id, scope), st in list(self._loop_state.items()):
+            body = self._loop_bodies.get(loop_id, [])
+            total = st.get("total", 0)
+            if total <= 0:
+                continue
+            loop_key = f"{loop_id}{scope}"
+            row = rows.get(loop_key)
+            if row and row.status == "completed":
+                out = row.output or {}
+                st["total"] = int(out.get("count") or 0)
+                st["mode"] = str(out.get("mode") or st["mode"])
+                st["timeout"] = int(out.get("timeout_sec")
+                                     or st["timeout"])
+                total = st["total"]
+            elif row and row.status != "completed":
+                continue  # loop 节点自身还没完成求值
+            # 超时中断：不再启动新轮，未启动轮次标记 skipped
+            if st.get("timeout", 0) > 0 and st.get("started_at") \
+                    and time.monotonic() - st["started_at"] > st["timeout"]:
+                self._interrupt_loop(graph, ctx, rows, loop_id, scope, st)
+                continue
+            started = st.get("rounds", 0)
+            parallel = st.get("mode") == "parallel"
+            while started < total:
+                if not parallel and started > 0 and not self._round_terminal(
+                        graph, loop_id, body, started - 1, scope, ctx):
+                    break
+                self._start_round(graph, loop_id, body, started, scope,
+                                  ctx, rows, db)
+                started += 1
+            st["rounds"] = started
+
+    def _interrupt_loop(self, graph, ctx, rows, loop_id, scope, st) -> None:
+        """循环超时：截断 total 为已启动轮数，未启动轮次标记 skipped。"""
+        path = parse_scope(scope)
+        for round_i in range(st.get("rounds", 0), st.get("total", 0)):
+            for nid in self._loop_bodies.get(loop_id, []):
+                key = inst_key(nid, path + [(loop_id, round_i)])
+                ctx[key] = {"status": "skipped"}
+                if key in rows and rows[key]:
+                    rows[key].status = "skipped"
+        st["total"] = st.get("rounds", 0)
+
+    def _start_round(self, graph, loop_id, body, round_i, scope, ctx,
+                     rows, db) -> None:
+        """启动一轮：创建循环体节点实例记录 + 绑定迭代上下文。"""
+        st = self._loop_state.get((loop_id, scope)) or self._new_loop_state()
+        items = st.get("items", [])
+        item = items[round_i] if round_i < len(items) else None
+        loop_key = f"{loop_id}{scope}"
+        ctx[loop_key] = {"status": "completed", "output": {
+            "item": item, "index": round_i,
+            "count": st.get("total", 0), "scope": scope}}
+        path = parse_scope(scope) + [(loop_id, round_i)]
+        for nid in body:
+            key = inst_key(nid, path)
+            if key not in rows or rows.get(key) is None:
+                from app.domain.models import WorkflowNodeRun
+                node = graph.node_defs[nid]
+                rows[key] = WorkflowNodeRun(
+                    tenant_id=self.tenant_id, run_id=self.run_id,
+                    workflow_id=getattr(self, "_workflow_id", ""),
+                    node_id=key,
+                    node_name=f"{node.get('name', nid)} 第{round_i + 1}轮",
+                    node_type=str(node.get("type", "agent")),
+                    iter=round_i + 1)
+                db.add(rows[key])
+            ctx[key] = {"status": "pending"}
+
+    def _round_terminal(self, graph, loop_id, body, round_i, scope,
+                        ctx) -> bool:
+        """一轮终局：body 全部实例终态；内层循环节点还要求其全部轮次终局。"""
+        path = parse_scope(scope) + [(loop_id, round_i)]
+        for nid in body:
+            key = inst_key(nid, path)
+            status = ctx.get(key, {}).get("status")
+            if status not in ("completed", "skipped", "failed"):
+                return False
+            if graph.node_defs[nid].get("type") == "loop":
+                inner_scope = scope_of_key(key)
+                inner = self._loop_state.get((nid, inner_scope))
+                if not inner or inner.get("total", 0) <= 0:
+                    return False
+                if inner.get("rounds", 0) < inner["total"]:
+                    return False
+                if inner["total"] > 0 and not self._round_terminal(
+                        graph, nid, self._loop_bodies.get(nid, []),
+                        inner["total"] - 1, inner_scope, ctx):
+                    return False
+        return True
+
+    def _ready(self, graph: WorkflowGraph, ctx: dict, rows: dict) -> list[str]:
+        """主调度：原始节点 + 循环实例 + join 聚合判定。"""
+        ready = []
+        in_body = {nid for body in self._loop_bodies.values()
+                   for nid in body}
+        # 1) 循环实例空间（每个 (loop, scope) 已启动轮次独立分层）
+        for (loop_id, scope), st in self._loop_state.items():
+            body = self._loop_bodies.get(loop_id, [])
+            for round_i in range(st.get("rounds", 0)):
+                for nid in body:
+                    key = inst_key(nid, parse_scope(scope)
+                                   + [(loop_id, round_i)])
+                    if ctx.get(key, {}).get("status") in (
+                            "completed", "running", "skipped", "failed"):
+                        continue
+                    if self._inst_ready(graph, loop_id, body, round_i,
+                                       scope, nid, ctx):
+                        ready.append(key)
+        # 2) 原始节点空间
+        for nid in graph.node_defs:
+            status = ctx.get(nid, {}).get("status")
+            if status in ("completed", "running", "skipped", "failed"):
+                continue
+            if nid in in_body:
+                continue  # 循环体节点由实例空间调度
+            if graph.node_defs[nid].get("type") == "join":
+                if self._join_ready(graph, nid, ctx, ""):
+                    ready.append(nid)
+                continue
+            edges_in = graph.in_edges.get(nid, [])
+            if not edges_in:
+                ready.append(nid)
+                continue
+            ok = True
+            for edge in edges_in:
+                src = ctx.get(edge["from"], {})
+                if edge.get("on_error"):
+                    if src.get("status") != "failed":
+                        ok = False
+                        break
+                    continue
+                if src.get("status") != "completed":
+                    ok = False
+                    break
+                when = edge.get("when")
+                if when is not None:
+                    value = src.get("output", {})
+                    result = value.get("result") \
+                        if isinstance(value, dict) else value
+                    if str(bool(result)).lower() != str(when).lower():
+                        ok = False
+                        break
+            if ok:
+                ready.append(nid)
+        return ready
+
+    def _inst_ready(self, graph, loop_id, body, round_i, scope, nid,
+                    ctx) -> bool:
+        """循环体实例就绪判定：来源映射到同轮实例 / loop / 外部节点。"""
+        # join 特判：按该轮作用域聚合就绪
+        if graph.node_defs[nid].get("type") == "join":
+            return self._join_ready(
+                graph, nid, ctx, scope_of_path(
+                    parse_scope(scope) + [(loop_id, round_i)]))
+        edges_in = graph.in_edges.get(nid, [])
+        if not edges_in:
+            return True
+        for edge in edges_in:
+            src = edge["from"]
+            if src == loop_id:
+                src_status = ctx.get(f"{loop_id}{scope}", {}).get("status")
+            elif src in body:
+                src_def = graph.node_defs[src]
+                if src_def.get("type") == "loop":
+                    # 内层循环：要求其全部轮次终局（循环屏障）
+                    src_inst = inst_key(src, parse_scope(scope)
+                                        + [(loop_id, round_i)])
+                    inner_scope = scope_of_key(src_inst)
+                    inner = self._loop_state.get((src, inner_scope))
+                    if not inner or inner.get("total", 0) <= 0:
+                        return False
+                    if inner.get("rounds", 0) < inner["total"]:
+                        return False
+                    if inner["total"] > 0 and not self._round_terminal(
+                            graph, src, self._loop_bodies.get(src, []),
+                            inner["total"] - 1, inner_scope, ctx):
+                        return False
+                    src_status = "completed"
+                else:
+                    src_status = ctx.get(inst_key(
+                        src, parse_scope(scope) + [(loop_id, round_i)]),
+                        {}).get("status")
+            else:
+                src_status = ctx.get(src, {}).get("status")
+            if edge.get("on_error"):
+                if src_status != "failed":
+                    return False
+                continue
+            if src_status != "completed":
+                return False
+            when = edge.get("when")
+            if when is not None:
+                value = (ctx.get(inst_key(
+                    src, parse_scope(scope) + [(loop_id, round_i)]), {})
+                    .get("output") if src in body else ctx.get(src, {})
+                    .get("output", {}))
+                result = value.get("result") \
+                    if isinstance(value, dict) else value
+                if str(bool(result)).lower() != str(when).lower():
+                    return False
+        return True
+
+    def _body_loop_of(self, src: str, scope: str) -> str | None:
+        """src 在给定作用域下所属的循环体 loop_id（无则 None）。"""
+        for (loop_id, sc), _st in self._loop_state.items():
+            if sc == scope and src in self._loop_bodies.get(loop_id, []):
+                return loop_id
+        return None
+
+    def _join_ready(self, graph: WorkflowGraph, join_id: str, ctx: dict,
+                    scope: str) -> bool:
+        """join 就绪：循环来源（同作用域）全部轮次终局 + 其它来源终局。
+
+        scope 为 join 实例所在作用域（顶层 ""；循环体内如 "@l1:0"），
+        嵌套时聚合的是该作用域下内层循环的全部轮次。
+        """
+        node = graph.node_defs[join_id]
+        source = node.get("source")
+        for edge in graph.in_edges.get(join_id, []):
+            src = edge["from"]
+            loop_id = self._body_loop_of(src, scope)
+            if loop_id:
+                if source and src in self._loop_bodies.get(source, []):
+                    if loop_id != source:
+                        return False  # 聚合目标必须是 join.source
+                st = self._loop_state.get((loop_id, scope))
+                if st is None or st.get("total", 0) <= 0:
+                    # loop 尚未求值 items，不能放行
+                    if ctx.get(f"{loop_id}{scope}", {}).get("status") \
+                            != "completed":
+                        return False
+                    continue
+                if st.get("rounds", 0) < st["total"]:
+                    return False
+                if st["total"] > 0 and not self._round_terminal(
+                        graph, loop_id, self._loop_bodies.get(loop_id, []),
+                        st["total"] - 1, scope, ctx):
+                    return False
+                continue
+            status = ctx.get(src, {}).get("status")
+            if status not in ("completed", "skipped"):
+                return False
+            when = edge.get("when")
+            if when is not None and status == "completed":
+                value = ctx.get(src, {}).get("output", {})
+                result = value.get("result") \
+                    if isinstance(value, dict) else value
+                if str(bool(result)).lower() != str(when).lower():
+                    return False
+        return True
+
+    def _propagate_skips(self, graph: WorkflowGraph, ctx: dict,
+                         rows: dict) -> None:
+        """condition 未命中分支及其下游递归标记 skipped（含循环实例）。"""
+        changed = True
+        while changed:
+            changed = False
+            # 原始空间
+            for nid in graph.node_defs:
+                if ctx.get(nid, {}).get("status") in (
+                        "completed", "running", "skipped", "failed"):
+                    continue
+                edges_in = graph.in_edges.get(nid, [])
+                if not edges_in:
+                    continue
+                sources = [ctx.get(e["from"], {}) for e in edges_in
+                           if not e.get("on_error")]
+                if sources and all(s.get("status") == "skipped"
+                                  for s in sources):
+                    ctx[nid] = {"status": "skipped"}
+                    if nid in rows:
+                        rows[nid].status = "skipped"
+                    changed = True
+                    continue
+                for edge in edges_in:
+                    if edge.get("on_error"):
+                        continue
+                    src = ctx.get(edge["from"], {})
+                    when = edge.get("when")
+                    if when is not None and \
+                            src.get("status") == "completed":
+                        value = src.get("output", {})
+                        result = value.get("result") \
+                            if isinstance(value, dict) else value
+                        if str(bool(result)).lower() != str(when).lower():
+                            ctx[nid] = {"status": "skipped"}
+                            if nid in rows:
+                                rows[nid].status = "skipped"
+                            changed = True
+                            break
+            # 循环实例空间（每个 (loop, scope) 已启动轮次独立）
+            for (loop_id, scope), st in self._loop_state.items():
+                body = self._loop_bodies.get(loop_id, [])
+                for round_i in range(st.get("rounds", 0)):
+                    path = parse_scope(scope) + [(loop_id, round_i)]
+                    for nid in body:
+                        key = inst_key(nid, path)
+                        if ctx.get(key, {}).get("status") in (
+                                "completed", "running", "skipped",
+                                "failed"):
+                            continue
+                        edges_in = graph.in_edges.get(nid, [])
+                        if not edges_in:
+                            continue
+                        sources = []
+                        for edge in edges_in:
+                            if edge.get("on_error"):
+                                continue
+                            src = edge["from"]
+                            if src == loop_id:
+                                sources.append(ctx.get(
+                                    f"{loop_id}{scope}", {}))
+                            elif src in body:
+                                sources.append(ctx.get(
+                                    inst_key(src, path), {}))
+                            else:
+                                sources.append(ctx.get(src, {}))
+                        if sources and all(
+                                s.get("status") == "skipped"
+                                for s in sources):
+                            ctx[key] = {"status": "skipped"}
+                            if key in rows and rows[key]:
+                                rows[key].status = "skipped"
+                            changed = True
+                            continue
+                        for edge in edges_in:
+                            if edge.get("on_error"):
+                                continue
+                            src = edge["from"]
+                            if src == loop_id:
+                                src_state = ctx.get(f"{loop_id}{scope}", {})
+                            elif src in body:
+                                src_state = ctx.get(inst_key(src, path), {})
+                            else:
+                                src_state = ctx.get(src, {})
+                            when = edge.get("when")
+                            if when is not None and \
+                                    src_state.get("status") == "completed":
+                                value = src_state.get("output", {})
+                                result = value.get("result") \
+                                    if isinstance(value, dict) else value
+                                if str(bool(result)).lower() != \
+                                        str(when).lower():
+                                    ctx[key] = {"status": "skipped"}
+                                    if key in rows and rows[key]:
+                                        rows[key].status = "skipped"
+                                    changed = True
+                                    break
+
+    async def _handle_failure(self, db, run, graph, ctx, rows, ready,
+                              results, usage) -> bool:
+        """节点失败处理：有 on_error 容错边则执行修复分支；否则整体中止。
+        返回 False 表示已整体失败（调用方结束）。"""
+        failed_keys = [nid for nid, res in zip(ready, results)
+                       if isinstance(res, Exception)]
+        recovery: list[str] = []
+        for key in failed_keys:
+            nid = base(key)
+            err = results[ready.index(key)]
+            ctx[nid] = {"status": "failed", "error": str(err)[:2000]}
+            for edge in graph.out_edges.get(nid, []):
+                if edge.get("on_error") and \
+                        edge["to"] not in recovery:
+                    recovery.append(edge["to"])
+        if not recovery:
+            for row in rows.values():
+                if row and row.status in (None, "pending"):
+                    row.status = "skipped"
+            run.status, run.error = "failed", "node failed"
+            run.finished_at = datetime.utcnow()
+            await self._emit(db, "workflow.failed",
+                             {"error": run.error})
+            await self._persist(db, run, ctx)
+            return False
+        # 容错：失败节点的正常下游递归 skipped（排除修复分支）
+        stack = []
+        for key in failed_keys:
+            for edge in graph.out_edges.get(base(key), []):
+                if not edge.get("on_error"):
+                    stack.append(edge["to"])
+        while stack:
+            nid = stack.pop()
+            if nid in recovery:
+                continue
+            if ctx.get(nid, {}).get("status") in (
+                    "completed", "running", "skipped"):
+                continue
+            ctx[nid] = {"status": "skipped"}
+            if nid in rows and rows[nid]:
+                rows[nid].status = "skipped"
+            for edge in graph.out_edges.get(nid, []):
+                if not edge.get("on_error"):
+                    stack.append(edge["to"])
+        # 修复节点进入待执行
+        for rid in recovery:
+            if ctx.get(rid, {}).get("status") in (
+                    "completed", "running", "skipped"):
+                continue
+            ctx[rid] = {"status": "pending"}
+            if rid in rows and rows[rid]:
+                rows[rid].status = "pending"
+        await self._emit(db, "workflow.node.recovered",
+                         {"node": failed_keys, "recovery": recovery})
+        await self._persist(db, run, ctx)
+        return True
+
+    def _render_ctx(self, ctx: dict, node_key: str) -> dict:
+        """循环实例的渲染上下文：把各层同轮实例条目别名映射为原始节点 id，
+        使循环体内模板 {{body.output.x}} / {{loop.output.item}} 正常取值。
+
+        各层 loop 条目按轮次修正 item/index（并行模式共享键被多轮覆盖，
+        不能直接用共享条目）。
+        """
+        if "@" not in str(node_key):
+            return ctx
+        _nid, path = parse_inst_key(node_key)
+        render = dict(ctx)
+        for depth, (loop_id, rnd) in enumerate(path):
+            body = self._loop_bodies.get(loop_id, [])
+            prefix_path = path[:depth]
+            prefix = scope_of_path(prefix_path)
+            # 该层 loop 当前轮条目：按轮次修正 item/index/count
+            loop_key = f"{loop_id}{prefix}"
+            entry = ctx.get(loop_key)
+            if entry:
+                out = dict(entry.get("output") or {})
+                items = self._loop_state.get(
+                    (loop_id, prefix), {}).get("items", [])
+                out["item"] = items[rnd] if rnd < len(items) else None
+                out["index"] = rnd
+                out["count"] = len(items)
+                render[loop_id] = {"status": "completed", "output": out}
+            for body_nid in body:
+                inst = inst_key(body_nid, prefix_path + [(loop_id, rnd)])
+                if inst in ctx:
+                    render[body_nid] = ctx[inst]
+        return render
+
+    async def _execute_node(self, db, run, workflow, node, ctx, row,
+                            agents, tools, policy, usage, mcp_tools,
+                            node_key=None) -> dict:
+        node_key = node_key or str(node.get("id", ""))
+        rctx = self._render_ctx(ctx, node_key)
+        async with self._db_lock:
+            row.status = "running"
+            row.started_at = row.started_at or datetime.utcnow()
+            row.input = {"ctx": {k: v for k, v in ctx.items()
+                                 if k != "trigger"}}
+            await db.flush()
+        await self._emit(db, "workflow.node.started",
+                         {"node": node_key, "name": node.get("name")})
+        ntype = node.get("type", "agent")
+        retries = max(0, int(node.get("retry") or 0))
+        attempt = 0
+        while True:
+            try:
+                if ntype == "agent":
+                    output = await self._run_agent(
+                        db, run, node, rctx, agents, tools, policy, usage,
+                        mcp_tools)
+                elif ntype == "tool":
+                    output = await self._run_tool(
+                        db, run, node, rctx, tools, policy, usage,
+                        mcp_tools, node_key=node_key)
+                elif ntype == "condition":
+                    output = {"result": bool(eval_expression(
+                        node.get("expression", ""), rctx))}
+                elif ntype == "loop":
+                    output = await self._run_loop(
+                        db, run, node, rctx, row, node_key)
+                elif ntype == "join":
+                    output = await self._run_join(
+                        db, run, node, ctx, node_key)
+                elif ntype == "approval":
+                    output = await self._run_approval(
+                        db, run, node, rctx)
+                elif ntype == "workflow":
+                    output = await self._run_workflow_node(
+                        db, run, node, rctx, node_key)
+                else:
+                    raise WorkflowValidationError(
+                        f"unknown node type: {ntype}")
+                # 并行执行下多协程共享同一 db session：row 的全部修改必须
+                # 在 _db_lock 临界区内，避免锁内 flush 与锁外属性赋值交错
+                # 导致属性变更历史被重置（output 不落库）
+                async with self._db_lock:
+                    row.output = output
+                    row.status = "completed"
+                    row.finished_at = datetime.utcnow()
+                    row.error = ""
+                    await db.flush()
+                await self._emit(db, "workflow.node.completed",
+                                 {"node": node_key,
+                                  "name": node.get("name"),
+                                  "output": output})
+                return output
+            except (GuardrailBlocked, WorkflowValidationError) as exc:
+                # 非重试类失败（守卫拦截/子流程失败/校验错误）：
+                # 节点直接落 failed，避免 row 停留在 running
+                async with self._db_lock:
+                    row.status = "failed"
+                    row.finished_at = datetime.utcnow()
+                    row.error = str(exc)[:2000]
+                    await db.flush()
+                raise
+            except RunCancelled:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                attempt += 1
+                async with self._db_lock:
+                    row.attempts = attempt
+                    row.error = str(exc)[:2000]
+                    await db.flush()
+                if attempt > retries:
+                    async with self._db_lock:
+                        row.status = "failed"
+                        row.finished_at = datetime.utcnow()
+                    await self._emit(db, "workflow.node.failed",
+                                     {"node": node_key,
+                                      "name": node.get("name"),
+                                      "error": str(exc)[:500]})
+                    async with self._db_lock:
+                        await db.commit()
+                    raise
+                await asyncio.sleep(min(2 ** attempt, 30))
+
+    # ---------- 节点执行 ----------
+    async def _run_agent(self, db, run, node, ctx, agents, tools, policy,
+                         usage, mcp_tools) -> dict:
+        agent = agents.get(node.get("agent_name") or agents.default_name)
+        prompt = render_template(node.get("prompt", ""), ctx)
+        max_turns = max(1, int(node.get("max_turns") or 8))
+        system = agent.instructions
+        skill_names = [s for s in (node.get("skills") or []) if s]
+        if skill_names:  # Skill = 业务 SOP，按节点配置注入
+            async with self._db_lock:
+                skills = (await db.execute(select(Skill).where(
+                    Skill.tenant_id == self.tenant_id,
+                    Skill.enabled == True,  # noqa: E712
+                    Skill.name.in_(skill_names)))).scalars().all()
+            for skill in skills:
+                system += f"\n\n## Skill: {skill.name}\n{skill.instructions}"
+        history = [{"role": "system", "content": system},
+                   {"role": "user", "content": prompt}]
+        router = ModelRouter.get()
+        tenant_token = await BillingService.get_tenant_newapi_token(
+            db, self.tenant_id)
+        schemas = tools.schemas(only=agent.tool_names)
+        if node.get("mcp", True):  # 默认暴露租户 MCP 业务工具
+            schemas += list(mcp_tools.values())
+        for _ in range(max_turns):
+            if not await BillingService.check_monthly_quota(
+                    db, self.tenant_id):
+                raise GuardrailBlocked(
+                    "monthly model token quota exceeded")
+            result = await router.chat(agent.model, history, schemas,
+                                       tenant_id=self.tenant_id,
+                                       tenant_token=tenant_token)
+            usage.add_tokens(result.usage, model=agent.model,
+                             provider=result.provider,
+                             cost_usd=result.cost_usd)
+            if not result.tool_calls:
+                # agent 输出若为 JSON 对象则解析为 dict，供下游
+                # {{node.output.field}} 与条件表达式直接取值
+                try:
+                    parsed = json.loads(result.content)
+                    if isinstance(parsed, dict):
+                        return parsed
+                except json.JSONDecodeError:
+                    pass
+                return {"text": result.content}
+            history.append(result.as_message())
+            for call in result.tool_calls:
+                output = await self._execute_tool(
+                    db, run, tools, policy, usage, call, mcp_tools)
+                history.append({"role": "tool", "tool_call_id": call.id,
+                                "content": output})
+        raise TimeoutError(
+            f"agent node max turns exceeded: {node.get('name')}")
+
+    async def _run_tool(self, db, run, node, ctx, tools, policy, usage,
+                        mcp_tools, node_key=None) -> dict:
+        tool_name = str(node.get("tool_name", ""))
+        raw_args = node.get("args") or {}
+        rendered = render_template(json.dumps(raw_args, ensure_ascii=False),
+                                   ctx, json_mode=True)
+        args = json.loads(rendered)
+        # 幂等缓存 key 需含实例 key：循环各轮同一节点互不串扰
+        call_id = f"wf-{node_key or node.get('id')}"
+        output = await self._execute_tool(
+            db, run, tools, policy, usage,
+            ToolCall(id=call_id, name=tool_name, args=args),
+            mcp_tools)
+        try:
+            parsed = json.loads(output)
+        except json.JSONDecodeError:
+            return {"text": output}
+        if isinstance(parsed, dict) and set(parsed.keys()) == {"error"}:
+            raise RuntimeError(f"tool {tool_name} error: "
+                               f"{str(parsed['error'])[:500]}")
+        return parsed if isinstance(parsed, dict) else {"value": parsed}
+
+    async def _run_loop(self, db, run, node, ctx, row, node_key) -> dict:
+        """loop 节点：求值 items 列表，注册该作用域迭代状态，由调度器展开。
+
+        node_key 决定作用域（嵌套时如 'l2@l1:0'，顶层为 'l1'）。
+        """
+        loop_id = base(node_key)
+        scope = scope_of_key(node_key)
+        items_expr = str(node.get("items", "")).strip()
+        rendered = render_template(items_expr, ctx, json_mode=True)
+        try:
+            items = json.loads(rendered) if rendered else []
+        except json.JSONDecodeError:
+            # 兜底：逗号/空白分隔
+            items = [s.strip() for s in rendered.split(",")
+                     if s.strip()] if rendered else []
+        if not isinstance(items, list):
+            items = [items]
+        max_iter = max(0, int(node.get("max_iter") or 100))
+        if max_iter:
+            items = items[:max_iter]
+        mode = str(node.get("mode") or "serial")
+        timeout = max(0, int(node.get("timeout_sec") or 0))
+        st = self._loop_state.setdefault(
+            (loop_id, scope), self._new_loop_state())
+        st["total"] = len(items)
+        st["items"] = items
+        st["mode"] = mode
+        st["timeout"] = timeout
+        st["started_at"] = st.get("started_at") or time.monotonic()
+        return {"count": len(items), "items": items, "scope": scope,
+                "mode": mode, "timeout_sec": timeout}
+
+    async def _run_join(self, db, run, node, ctx, node_key) -> dict:
+        """join 节点：聚合循环各轮结果或并行分支输出，按 aggregate 归并。"""
+        graph = self._graph
+        join_id = base(node_key)
+        scope = scope_of_key(node_key)
+        source = node.get("source")
+        body = self._loop_bodies.get(source, []) if source else []
+        st = self._loop_state.get((source, scope)) if source else None
+        total = st["total"] if st else 0
+        results = []
+        for edge in graph.in_edges.get(join_id, []):
+            src = edge["from"]
+            if source and src in body:
+                for i in range(total):
+                    key = inst_key(src, parse_scope(scope) + [(source, i)])
+                    if ctx.get(key, {}).get("status") == "completed":
+                        results.append(ctx[key].get("output"))
+            elif ctx.get(src, {}).get("status") == "completed":
+                results.append(ctx.get(src).get("output"))
+        return self._aggregate(node, results)
+
+    @staticmethod
+    def _aggregate(node: dict, results: list) -> dict:
+        """join 聚合：list（原样）/ sum（数值求和）/ avg（平均）/
+        concat（字符串拼接）。"""
+        agg = str(node.get("aggregate") or "list")
+        count = len(results)
+
+        def scalar(r):
+            if isinstance(r, dict):
+                return r.get("value", r.get("text"))
+            return r
+
+        if agg == "sum":
+            total = 0.0
+            for r in results:
+                try:
+                    total += float(scalar(r))
+                except (TypeError, ValueError):
+                    pass
+            return {"total": total, "count": count}
+        if agg == "avg":
+            total, n = 0.0, 0
+            for r in results:
+                try:
+                    total += float(scalar(r))
+                    n += 1
+                except (TypeError, ValueError):
+                    pass
+            return {"avg": total / n if n else 0.0, "count": count}
+        if agg == "concat":
+            sep = str(node.get("separator") or ", ")
+            text = sep.join(str(scalar(r)) for r in results)
+            return {"text": text, "count": count}
+        return {"results": results, "count": count}
+
+    async def _run_approval(self, db, run, node, ctx) -> dict:
+        """approval 节点：创建审批请求并等待人工 approve/reject。
+
+        timeout_sec 超时后自动拒绝（approved=False, reason=timeout）。
+        """
+        from app.domain.models import (ApprovalRequest, ApprovalStatus)
+        node_id = str(node.get("id"))
+        title = render_template(str(node.get("title") or "请审批"), ctx)
+        desc = render_template(str(node.get("description") or ""), ctx)
+        approvers = node.get("approvers") or []
+        timeout_sec = max(1, int(node.get("timeout_sec") or 3600))
+        approval = ApprovalRequest(
+            tenant_id=self.tenant_id, run_id=self.run_id,
+            tool_call_id=node_id, tool_name="approval",
+            tool_args={"title": title, "description": desc,
+                       "approvers": approvers},
+            requested_by=run.requested_by or "")
+        async with self._db_lock:
+            db.add(approval)
+            await db.flush()
+            run.status = "awaiting_approval"
+            self._pending_approval = {"approval_id": approval.id,
+                                      "node": node_id}
+            await db.commit()
+        await self._emit(db, "approval.required",
+                         {"approval_id": approval.id, "node": node_id,
+                          "title": title, "description": desc})
+        approved, reason = await self._wait_approval(
+            db, approval, timeout_sec)
+        if not approved and reason == "timeout":
+            # 超时自动拒绝：落库，避免悬空审批
+            async with self._db_lock:
+                pending = await db.get(ApprovalRequest, approval.id)
+                if pending and pending.status == ApprovalStatus.pending:
+                    pending.status = ApprovalStatus.rejected
+                    pending.reason = "timeout"
+                    await db.commit()
+        async with self._db_lock:
+            run.status = "running"
+            self._pending_approval = None
+            await db.commit()
+        await self._emit(db, "approval.decided",
+                         {"approval_id": approval.id,
+                          "approved": approved, "reason": reason})
+        return {"approved": approved, "reason": reason,
+                "result": bool(approved)}
+
+    async def _wait_approval(self, db, approval, timeout_sec=3600) -> tuple:
+        """双通道等待：redis 通知（ApprovalService.notify）或 DB 状态变更。
+        超时返回 (False, 'timeout')。"""
+        from app.domain.models import ApprovalStatus
+        from app.runtime.approval import ApprovalService
+        key = ApprovalService._key(
+            self.tenant_id, self.run_id, approval.tool_call_id)
+        deadline = time.monotonic() + max(1, timeout_sec)
+        while time.monotonic() < deadline:
+            await self._check_cancel()
+            val = await redis_client.get(key)
+            if val:
+                data = json.loads(val)
+                return bool(data["approved"]), str(data.get("approver", ""))
+            pending = None
+            async with self._db_lock:
+                pending = await db.get(ApprovalRequest, approval.id)
+            if pending and pending.status != ApprovalStatus.pending:
+                return (pending.status == ApprovalStatus.approved,
+                        pending.reason or pending.decided_by or "")
+            await asyncio.sleep(5)
+        return False, "timeout"
+
+    async def _run_workflow_node(self, db, run, node, ctx,
+                                 node_key) -> dict:
+        """workflow 节点：调用另一个工作流（子流程协同）。
+
+        wait=True 同步等待子流程终态，聚合其全部已完成节点输出
+        （{run_id, status, outputs, count}），子流程失败/超时则节点失败
+        （可走 on_error 容错分支）；wait=False 仅入队异步触发。
+        """
+        from app.domain.models import WorkflowNodeRun
+        target_id = str(node.get("workflow_id") or "")
+        if not target_id:
+            raise WorkflowValidationError(
+                f"workflow 节点 {node.get('name')} 缺少 workflow_id")
+        target = await db.get(WorkflowDef, target_id)
+        if not target or target.tenant_id != self.tenant_id:
+            raise WorkflowValidationError(
+                f"workflow 节点 {node.get('name')} 引用的编排不存在: "
+                f"{target_id}")
+        if not target.enabled:
+            raise WorkflowValidationError(
+                f"workflow 节点 {node.get('name')} 引用的编排未启用: "
+                f"{target.name}")
+        depth = int((run.context or {}).get("__wf_depth") or 0) + 1
+        if depth > self.MAX_WORKFLOW_DEPTH:
+            raise WorkflowValidationError(
+                f"workflow 嵌套深度超过上限 {self.MAX_WORKFLOW_DEPTH}")
+        raw = json.dumps(node.get("payload") or {}, ensure_ascii=False)
+        try:
+            payload = json.loads(
+                render_template(raw, ctx, json_mode=True))
+        except (json.JSONDecodeError, TypeError, ValueError):
+            raise WorkflowValidationError(
+                f"workflow 节点 {node.get('name')} 的 payload 渲染失败") \
+                from None
+        if not isinstance(payload, dict):
+            payload = {"value": payload}
+        wait = bool(node.get("wait", True))
+        timeout = max(0, int(node.get("timeout_sec") or 3600))
+        # 子流程创建/轮询使用独立 session：避免与并行节点共享
+        # session 的 flush/commit 交错（见并发落库踩坑）
+        async with tenant_session(self.tenant_id) as sub_db:
+            sub = await WorkflowEngine.start(
+                sub_db, tenant_id=self.tenant_id, workflow=target,
+                trigger="subworkflow", payload=payload,
+                requested_by=run.requested_by or "",
+                parent_run_id=self.run_id, parent_node_id=node_key,
+                depth=depth)
+            sub_id = sub.id
+            if not wait:
+                return {"run_id": sub_id, "status": "queued",
+                        "async": True}
+            deadline = time.monotonic() + (timeout or 3600)
+            while True:
+                await asyncio.sleep(2)
+                sub = await sub_db.get(WorkflowRun, sub_id)
+                if sub.status in ("completed", "failed", "cancelled"):
+                    break
+                if time.monotonic() >= deadline:
+                    raise WorkflowValidationError(
+                        f"子流程 {target.name} 等待超时（{timeout}s），"
+                        f"run {sub_id} 仍在运行")
+            if sub.status == "completed":
+                rows = (await sub_db.execute(select(WorkflowNodeRun)
+                    .where(WorkflowNodeRun.run_id == sub_id,
+                           WorkflowNodeRun.status == "completed")
+                    )).scalars().all()
+                outputs = {r.node_id: r.output for r in rows}
+                return {"run_id": sub_id, "status": "completed",
+                        "outputs": outputs, "count": len(rows)}
+        raise WorkflowValidationError(
+            f"子流程 {target.name} {sub.status}: "
+            f"{(sub.error or '')[:300]}")
+
+    async def _trigger_on_complete(self, db, run, workflow, ctx) -> None:
+        """完成时联动：按 on_complete 配置触发其他编排（异步入队）。"""
+        for item in (workflow.on_complete or []):
+            target_id = str(item.get("workflow_id") or "")
+            if not target_id:
+                continue
+            if target_id == workflow.id:
+                log.warning("workflow %s on_complete 指向自身，已跳过",
+                            workflow.id)
+                continue
+            target = await db.get(WorkflowDef, target_id)
+            if not target or target.tenant_id != self.tenant_id:
+                log.warning("workflow %s on_complete 目标不存在: %s",
+                            workflow.id, target_id)
+                continue
+            if not target.enabled:
+                log.warning("workflow %s on_complete 目标未启用: %s",
+                            workflow.id, target.name)
+                continue
+            raw = json.dumps(item.get("payload") or {}, ensure_ascii=False)
+            try:
+                payload = json.loads(
+                    render_template(raw, ctx, json_mode=True))
+            except (json.JSONDecodeError, TypeError, ValueError):
+                payload = {}
+            depth = int((run.context or {}).get("__wf_depth") or 0) + 1
+            if depth > self.MAX_WORKFLOW_DEPTH:
+                log.warning("workflow %s on_complete 联动深度超限，跳过",
+                            workflow.id)
+                continue
+            async with tenant_session(self.tenant_id) as sub_db:
+                await WorkflowEngine.start(
+                    sub_db, tenant_id=self.tenant_id, workflow=target,
+                    trigger="on_complete", payload=payload,
+                    requested_by=run.requested_by or "",
+                    parent_run_id=self.run_id, depth=depth)
+            log.info("workflow %s completed -> trigger %s",
+                     workflow.id, target.name)
+
+    async def _execute_tool(self, db, run, tools, policy, usage, call,
+                            mcp_tools=None) -> str:
+        if str(call.name).startswith("mcp."):
+            await self._emit(db, "tool.call",
+                             {"id": call.id, "name": call.name,
+                              "args": call.args})
+            output = await mcp_call_tool(db, self.tenant_id, call.name,
+                                         call.args)
+            await self._emit(db, "tool.result",
+                             {"id": call.id, "name": call.name,
+                              "output": output[:4000]})
+            return output
+        if call.id in self._tool_results:
+            return self._tool_results[call.id]
+        await self._emit(db, "tool.call",
+                         {"id": call.id, "name": call.name, "args": call.args})
+        try:
+            await Guardrails.check_tool_call(policy, call)
+            PolicyService.check_tool_allowed(policy, call.name)
+        except GuardrailBlocked as exc:
+            await self._emit(db, "tool.blocked",
+                             {"name": call.name, "reason": str(exc)})
+            return json.dumps({"error": f"blocked by guardrail: {exc}"})
+        if tools.requires_approval(call.name, policy):
+            if not await self._request_approval(db, run, call):
+                raise PermissionError(
+                    f"tool rejected or expired: {call.name}")
+        ctx = ToolContext(tenant_id=self.tenant_id, run_id=self.run_id,
+                          session_id=f"wf-{self.run_id}", db=db,
+                          emit=self._emit, usage=usage)
+        output = await tools.execute(ctx, call)
+        # 仅成功结果进幂等缓存；{"error":...} 不缓存以便重试
+        try:
+            parsed = json.loads(output)
+            is_error = isinstance(parsed, dict) and \
+                set(parsed.keys()) == {"error"}
+        except (json.JSONDecodeError, TypeError):
+            is_error = False
+        if not is_error:
+            self._tool_results[call.id] = output
+        usage.add_tool_call(call.name)
+        await self._emit(db, "tool.result",
+                         {"id": call.id, "name": call.name,
+                          "output": output[:4000]})
+        return output
+
+    async def _request_approval(self, db, run, call) -> bool:
+        approval = ApprovalRequest(
+            tenant_id=self.tenant_id, run_id=self.run_id,
+            tool_call_id=call.id, tool_name=call.name, tool_args=call.args,
+            requested_by=run.requested_by or "")
+        async with self._db_lock:
+            db.add(approval)
+            await db.flush()
+            self._pending_approval = {
+                "approval_id": approval.id,
+                "tool_call": {"id": call.id, "name": call.name,
+                              "args": call.args}}
+            run.status = "awaiting_approval"
+            await db.commit()
+        await self._emit(db, "approval.required",
+                         {"approval_id": approval.id, "tool": call.name,
+                          "args": call.args})
+        key = ApprovalService._key(self.tenant_id, self.run_id, call.id)
+        deadline = time.monotonic() + 3600
+        approved = decided = False
+        while time.monotonic() < deadline:
+            await self._check_cancel()
+            val = await redis_client.get(key)
+            if val:
+                approved, decided = json.loads(val)["approved"], True
+                break
+            pending = None
+            async with self._db_lock:
+                pending = await db.get(ApprovalRequest, approval.id)
+            if pending and pending.status != ApprovalStatus.pending:
+                approved = pending.status == ApprovalStatus.approved
+                decided = True
+                break
+            await asyncio.sleep(5)
+        async with self._db_lock:
+            run.status = "running"
+            self._pending_approval = None
+            await db.commit()
+        await self._emit(db, "approval.decided",
+                         {"approval_id": approval.id, "approved": approved})
+        return approved
+
+    # ---------- 基础设施 ----------
+    async def _emit(self, db, type_, payload):
+        if settings.EVENT_BUS == "kafka":
+            self.seq += 1
+            from app.eventbus.bus import build_run_event, publish_run_event
+            event = build_run_event(
+                run_id=self.run_id, tenant_id=self.tenant_id, seq=self.seq,
+                event_type=type_, payload=payload)
+            await publish_run_event(event)
+            return
+        async with self._db_lock:
+            self.seq += 1
+            db.add(RunEvent(tenant_id=self.tenant_id, run_id=self.run_id,
+                            seq=self.seq, type=type_, payload=payload))
+            await db.flush()
+        legacy = json.dumps({"seq": self.seq, "type": type_,
+                             "payload": payload}, ensure_ascii=False)
+        await redis_client.publish(
+            f"tenant:{self.tenant_id}:run:{self.run_id}:events", legacy)
+
+    async def _persist(self, db, run, ctx):
+        async with self._db_lock:
+            run.context = ctx
+            await db.commit()
+
+    async def _check_cancel(self):
+        if await redis_client.get(f"cancel:workflow:{self.run_id}"):
+            raise RunCancelled()

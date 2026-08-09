@@ -317,7 +317,7 @@ export function ProductsPage() {
           { key: "purchase", label: "采购价", render: (p) => p.purchase_price_cents ? fmtMoney(p.purchase_price_cents, p.currency) : "—" },
           { key: "barcode", label: "条码", render: (p) => p.barcode || "—" },
           { key: "active", label: "状态", render: (p) => <Badge tone={p.active ? "accent" : "neutral"}>{p.active ? "在售" : "下架"}</Badge> },
-          { key: "op", label: "操作", render: (p) => <Button variant="ghost" onClick={() => openDetail(p)}>管理</Button> },
+          { key: "op", label: "操作", action: true, render: (p) => <Button variant="ghost" onClick={() => openDetail(p)}>管理</Button> },
         ]}
         rows={items}
         loading={isLoading}
@@ -490,8 +490,10 @@ export function ProductsPage() {
                         <td className="px-3 py-2">{v.price_cents ? fmtMoney(v.price_cents) : "随主档"}</td>
                         <td className="px-3 py-2">{v.stock}</td>
                         <td className="px-3 py-2">
-                          <Button variant="ghost" onClick={() => { setEditingVar(v); setVarForm({ sku: v.sku, options: { ...v.options }, price_cents: String(v.price_cents), stock: String(v.stock), safety_stock: String(v.safety_stock), weight_g: String(v.weight_g), image_url: v.image_url }); }}>编辑</Button>
-                          <Button variant="ghost" onClick={() => delVariant.mutate(v.id)}>删除</Button>
+                          <span className="row-actions">
+                            <Button variant="ghost" onClick={() => { setEditingVar(v); setVarForm({ sku: v.sku, options: { ...v.options }, price_cents: String(v.price_cents), stock: String(v.stock), safety_stock: String(v.safety_stock), weight_g: String(v.weight_g), image_url: v.image_url }); }}>编辑</Button>
+                            <Button variant="ghost" onClick={() => delVariant.mutate(v.id)}>删除</Button>
+                          </span>
                         </td>
                       </tr>
                     ))}

@@ -2,7 +2,7 @@
 
 独立 FastAPI 应用，对外提供 /v1/erp/* 商户运营能力（产品/库存/采购/采集/
 搬家/刊登/打单/统计），与电商微服务共用数据库，RLS 租户隔离。
-Agent 智能点经 LLM 网关（OPENAI_BASE_URL/new-api）调用，灰度开关 ERP_AI_ENABLED。
+Agent 智能点统一经 NewAPI 网关（NEWAPI_BASE_URL）调用，灰度开关 ERP_AI_ENABLED。
 
 启动：uvicorn services.shop_erp.main:app --port 8040
 """
@@ -17,6 +17,7 @@ from app.config import settings
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from services.shop_erp import api as erp_api
+from services.shop_erp import mcp_server as erp_mcp
 from services.shop_erp.events import outbox_loop
 from services.shop_erp.purchase_patrol import patrol_loop
 from services.shop_erp.supplier_follow_up import follow_up_loop
@@ -61,6 +62,7 @@ app.add_middleware(
 )
 
 app.include_router(erp_api.router)
+app.include_router(erp_mcp.router)  # MCP：编排 agent 调用 ERP 业务工具
 
 
 @app.get("/healthz")

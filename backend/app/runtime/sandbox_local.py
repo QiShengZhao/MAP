@@ -23,9 +23,12 @@ def _limits():
     mem = settings.SANDBOX_MEM_MB * 1024 * 1024
     if sys.platform == "linux":
         resource.setrlimit(resource.RLIMIT_AS, (mem, mem))
+        # RLIMIT_NPROC 在 macOS 上是 per-user 进程数语义：用户进程数
+        # 超过该值后本进程任何 fork 都会 EAGAIN（误伤其他进程），
+        # 防 fork 炸弹限制仅 Linux 生效
+        resource.setrlimit(resource.RLIMIT_NPROC, (128, 128))
     resource.setrlimit(resource.RLIMIT_FSIZE,
                        (settings.SANDBOX_MAX_FILE_MB * 1024 * 1024,) * 2)
-    resource.setrlimit(resource.RLIMIT_NPROC, (128, 128))
     os.setsid()
 
 

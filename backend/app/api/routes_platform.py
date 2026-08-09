@@ -7,7 +7,7 @@ import logging
 import re
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func, or_, update
 from sqlalchemy.exc import IntegrityError
@@ -17,6 +17,7 @@ from app.config import settings
 from app.domain.models import (BillingAccount, Order, OrderItem, Product,
                                OpsAutomationRun,
                                RefundRequest, RiskIncident, Run, RunStatus,
+                               SellerLedgerEntry, SellerPayout, SellerShop,
                                Shipment, ShippingZone, ShopCoupon, ShopFunnelEvent,
                                ShopImage,
                                ProductReview, ProductVariant,
@@ -1521,7 +1522,12 @@ async def _execute_order_refund(db, order, amount_cents: int = 0,
     except StripeShopError:
         raise
     was_unshipped = order.status == "paid"
-    order.refunded_cents = already + (amount_cents if partial else remaining)
+    this_refund = amount_cents if partial else remaining
+    order.refunded_cents = already + this_refund
+    # 商家分账冲回：按累计已退金额幂等，支持多次部分退
+    from services.shop_order.api import refund_settlement
+    await refund_settlement(db, order, this_refund,
+                            event_key=str(order.refunded_cents))
     if partial:
         return refund, False
     order.status = "refunded"
@@ -1800,3 +1806,257 @@ async def shipment_tracking(shipment_id: str, auth: AuthContext = padm,
                         "location": e.location or "",
                         "description": e.description or ""}
                        for e in events]}
+
+
+# ---------- 商家店铺入驻审核（Shopify 式多商家） ----------
+def _shop_admin_public(s) -> dict:
+    return {"id": s.id, "tenant_id": s.tenant_id,
+            "store_name": s.store_name, "store_slug": s.store_slug,
+            "store_logo": s.store_logo, "description": s.description,
+            "status": s.status, "commission_rate_bps": s.commission_rate_bps,
+            "contact_email": s.contact_email,
+            "created_at": s.created_at.isoformat(),
+            "updated_at": s.updated_at.isoformat()}
+
+
+class ShopAdminIn(BaseModel):
+    store_name: str = ""
+    store_slug: str = ""
+    description: str = ""
+    contact_email: str = ""
+    commission_rate_bps: int = Field(default=0, ge=0, le=10000)
+
+
+@router.get("/shops")
+async def admin_list_shops(status: str = "", keyword: str = "",
+                           page: int = Query(1, ge=1),
+                           page_size: int = Query(50, ge=1, le=200),
+                           auth: AuthContext = padm, db=Depends(get_db)):
+    """商家店铺列表（含入驻申请），按状态/关键词过滤。"""
+    stmt = select(SellerShop)
+    if status:
+        stmt = stmt.where(SellerShop.status == status)
+    if keyword:
+        like = f"%{keyword.strip()}%"
+        stmt = stmt.where(or_(
+            SellerShop.store_name.ilike(like),
+            SellerShop.store_slug.ilike(like),
+            SellerShop.tenant_id.ilike(like)))
+    total = await db.scalar(select(func.count()).select_from(
+        stmt.subquery()))
+    rows = (await db.scalars(stmt.order_by(SellerShop.created_at.desc())
+                             .offset((page - 1) * page_size)
+                             .limit(page_size))).all()
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "shops": [_shop_admin_public(s) for s in rows]}
+
+
+@router.put("/shops/{tenant_id}")
+async def admin_update_shop(tenant_id: str, body: ShopAdminIn,
+                            auth: AuthContext = padm, db=Depends(get_db)):
+    """更新店铺信息与平台抽成；拒绝触碰平台默认店铺。"""
+    shop = await db.scalar(select(SellerShop).where(
+        SellerShop.tenant_id == tenant_id))
+    if not shop:
+        raise HTTPException(404, "shop not found")
+    if shop.store_slug == "platform":
+        raise HTTPException(400, "platform shop is managed by system")
+    if body.store_name.strip():
+        shop.store_name = body.store_name.strip()
+    if body.store_slug.strip():
+        slug = body.store_slug.strip().lower()
+        dup = await db.scalar(select(SellerShop).where(
+            SellerShop.store_slug == slug, SellerShop.id != shop.id))
+        if dup:
+            raise HTTPException(409, "store_slug already taken")
+        shop.store_slug = slug
+    shop.description = body.description
+    shop.contact_email = body.contact_email.strip()
+    if body.commission_rate_bps >= 0:
+        shop.commission_rate_bps = body.commission_rate_bps
+    await db.commit()
+    return {"ok": True, "tenant_id": tenant_id}
+
+
+@router.post("/shops/{tenant_id}/approve")
+async def admin_approve_shop(tenant_id: str,
+                             auth: AuthContext = padm, db=Depends(get_db)):
+    """审核通过 → 开店（apply/approved → active）。"""
+    shop = await db.scalar(select(SellerShop).where(
+        SellerShop.tenant_id == tenant_id))
+    if not shop:
+        raise HTTPException(404, "shop not found")
+    if shop.status not in ("apply", "approved", "suspended"):
+        raise HTTPException(409, f"cannot approve shop in {shop.status}")
+    shop.status = "active"
+    await db.commit()
+    return {"ok": True, "tenant_id": tenant_id, "status": "active"}
+
+
+@router.post("/shops/{tenant_id}/reject")
+async def admin_reject_shop(tenant_id: str,
+                            auth: AuthContext = padm, db=Depends(get_db)):
+    """拒绝入驻：删除申请行（商家可重新申请）。"""
+    shop = await db.scalar(select(SellerShop).where(
+        SellerShop.tenant_id == tenant_id))
+    if not shop:
+        raise HTTPException(404, "shop not found")
+    if shop.status == "active":
+        raise HTTPException(409, "cannot reject an active shop")
+    await db.delete(shop)
+    await db.commit()
+    return {"ok": True, "tenant_id": tenant_id}
+
+
+@router.post("/shops/{tenant_id}/suspend")
+async def admin_suspend_shop(tenant_id: str,
+                             auth: AuthContext = padm, db=Depends(get_db)):
+    """冻结店铺：商品前台不可见、不可购。"""
+    shop = await db.scalar(select(SellerShop).where(
+        SellerShop.tenant_id == tenant_id))
+    if not shop:
+        raise HTTPException(404, "shop not found")
+    if shop.store_slug == "platform":
+        raise HTTPException(400, "platform shop is managed by system")
+    shop.status = "suspended"
+    await db.commit()
+    return {"ok": True, "tenant_id": tenant_id, "status": "suspended"}
+
+
+@router.post("/shops/{tenant_id}/resume")
+async def admin_resume_shop(tenant_id: str,
+                            auth: AuthContext = padm, db=Depends(get_db)):
+    """解冻店铺：恢复营业。"""
+    shop = await db.scalar(select(SellerShop).where(
+        SellerShop.tenant_id == tenant_id))
+    if not shop:
+        raise HTTPException(404, "shop not found")
+    if shop.status != "suspended":
+        raise HTTPException(409, "shop is not suspended")
+    shop.status = "active"
+    await db.commit()
+    return {"ok": True, "tenant_id": tenant_id, "status": "active"}
+
+
+# ---------- 商家结算与提现（平台侧） ----------
+def _payout_admin(p) -> dict:
+    return {"id": p.id, "tenant_id": p.tenant_id,
+            "amount_cents": p.amount_cents, "currency": p.currency,
+            "status": p.status, "method": p.method,
+            "account_info": p.account_info, "seller_note": p.seller_note,
+            "admin_note": p.admin_note, "external_ref": p.external_ref,
+            "created_at": p.created_at.isoformat(),
+            "settled_at": p.settled_at.isoformat() if p.settled_at else None}
+
+
+class PayoutSettleIn(BaseModel):
+    approve: bool = True
+    admin_note: str = Field(default="", max_length=255)
+
+
+@router.get("/shops/{tenant_id}/settlement")
+async def admin_shop_settlement(tenant_id: str,
+                                auth: AuthContext = padm, db=Depends(get_db)):
+    """单个商家的结算总览（余额/销售/抽成/退款/提现）+ 最近流水。"""
+    from app.platform_services.shop_settlement import seller_balance
+    summary = await seller_balance(db, tenant_id)
+    rows = (await db.scalars(select(SellerLedgerEntry).where(
+        SellerLedgerEntry.tenant_id == tenant_id)
+        .order_by(SellerLedgerEntry.created_at.desc()).limit(50))).all()
+    return {**summary, "tenant_id": tenant_id,
+            "recent": [{"id": e.id, "entry_type": e.entry_type,
+                        "order_no": e.order_no,
+                        "amount_cents": e.amount_cents, "memo": e.memo,
+                        "created_at": e.created_at.isoformat()}
+                       for e in rows]}
+
+
+@router.get("/payouts")
+async def admin_list_payouts(status: str = "", tenant_id: str = "",
+                             page: int = Query(1, ge=1),
+                             page_size: int = Query(50, ge=1, le=200),
+                             auth: AuthContext = padm, db=Depends(get_db)):
+    """全平台提现单（默认按申请时间倒序），可按状态/商家过滤。"""
+    stmt = select(SellerPayout)
+    if status:
+        stmt = stmt.where(SellerPayout.status == status)
+    if tenant_id:
+        stmt = stmt.where(SellerPayout.tenant_id == tenant_id)
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(stmt.order_by(SellerPayout.created_at.desc())
+                             .offset((page - 1) * page_size)
+                             .limit(page_size))).all()
+    shops = {s.tenant_id: s.store_name for s in (await db.scalars(
+        select(SellerShop))).all()}
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "payouts": [{**_payout_admin(p),
+                         "store_name": shops.get(p.tenant_id, "")}
+                        for p in rows]}
+
+
+@router.post("/payouts/{payout_id}/settle")
+async def admin_settle_payout(payout_id: str, body: PayoutSettleIn,
+                              auth: AuthContext = padm, db=Depends(get_db)):
+    """打款确认（approve=true）或驳回（approve=false，冻结金额退回台账）。"""
+    from app.platform_services.shop_settlement import settle_payout
+    payout = await db.get(SellerPayout, payout_id)
+    if not payout:
+        raise HTTPException(404, "payout not found")
+    await settle_payout(db, payout, body.approve, body.admin_note)
+    await db.commit()
+    return {"ok": True, "payout": _payout_admin(payout)}
+
+
+def _map_webhook_event(provider: str, evt: dict) -> tuple[str | None, str | None]:
+    """把支付机构事件映射为 (external_ref, status)。"""
+    if provider == "stripe":
+        t = evt.get("type", "")
+        obj = (evt.get("data") or {}).get("object") or {}
+        ref = obj.get("id")
+        if t == "payout.paid":
+            return ref, "paid"
+        if t in ("payout.failed", "payout.canceled"):
+            return ref, "failed"
+        return None, None
+    # wise / paypal：事件体已含 {external_ref, status}
+    return evt.get("external_ref"), evt.get("status")
+
+
+@router.post("/payouts/webhook")
+async def platform_payout_webhook(request: Request, db=Depends(get_db)):
+    """支付机构异步回调：按 external_ref 回写提现单状态（paid/failed）。
+
+    沙箱(PAYOUT_SANDBOX=True)下接受测试事件 JSON {provider, external_ref, status}，
+    不验签，便于本机/CI 联调；生产(PAYOUT_SANDBOX=False)下按 provider 验签
+    （Stripe 用 Stripe-Signature、Wise 用 X-Signature-SHA256 HMAC），
+    验签失败或无法映射则 400。该端点为公开回调，安全由签名保证。
+    """
+    from app.platform_services.payout_gateway import gateway_for_provider
+    from app.platform_services.shop_settlement import apply_payout_webhook
+
+    raw = await request.body()
+    provider = (request.headers.get("X-Payout-Provider")
+                or request.query_params.get("provider") or "").lower()
+    if settings.PAYOUT_SANDBOX:
+        try:
+            evt = json.loads(raw or b"{}")
+        except Exception:
+            raise HTTPException(400, "invalid json")
+        external_ref = evt.get("external_ref")
+        status = evt.get("status")
+    else:
+        signature = (request.headers.get("Stripe-Signature")
+                     or request.headers.get("X-Signature-SHA256") or "")
+        gw = gateway_for_provider(provider)
+        evt = gw.verify_webhook(raw, signature)
+        if evt is None:
+            raise HTTPException(400, "webhook verify failed")
+        external_ref, status = _map_webhook_event(provider, evt)
+        if not external_ref:
+            return {"ok": True, "ignored": True}
+    if not external_ref or status not in ("paid", "failed", "rejected"):
+        raise HTTPException(400, "missing external_ref or invalid status")
+    updated = await apply_payout_webhook(
+        db, external_ref, status, note=f"{provider} webhook")
+    await db.commit()
+    return {"ok": True, "updated": bool(updated)}
