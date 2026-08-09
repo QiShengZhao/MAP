@@ -109,17 +109,46 @@ async def test_admin_entry_served(client):
     r = await client.get("/admin/")
     assert r.status_code == 200
     body = r.text
-    assert 'data-app="admin"' in body
-    # 管理端是平台管理员专属控制台（总览/租户/用户/运行/风控）
-    assert "view-overview" in body
-    assert "view-tenants" in body
-    assert "view-users" in body
-    assert _has(body, "platform")
-    assert "仅平台管理员可访问" in body
-    # 不应包含聊天/工作台视图与脚本
-    assert not _has(body, "chat")
-    assert not _has(body, "workbench")
-    assert _has(body, "client-config")
+    # 管理端为 React SPA（console 构建产物），入口 HTML 挂载到 #root
+    assert 'id="root"' in body
+    assert "/admin/assets/" in body
+    assert "管理后台" in body
+
+
+async def test_admin_spa_deep_link(client):
+    # SPA 深链回退入口 HTML（React 路由接管）
+    r = await client.get("/admin/runs")
+    assert r.status_code == 200
+    assert 'id="root"' in r.text
+    # 静态资源按文件返回
+    r = await client.get("/admin/assets/index-BuJFvroW.js")
+    assert r.status_code == 200
+
+
+async def test_subdomain_host_rewrite(client):
+    # admin 子域根路径直达管理端 SPA（改写 /admin/ 后由 StaticFiles 服务入口）
+    r = await client.get("/", headers={"host": "admin.cabvqfg.kdns.fr"})
+    assert r.status_code == 200
+    assert 'id="root"' in r.text
+    # admin 子域 SPA 深链 → /admin/runs → 回退入口 HTML
+    r = await client.get("/runs", headers={"host": "admin.cabvqfg.kdns.fr"})
+    assert r.status_code == 200
+    assert 'id="root"' in r.text
+    # API 与共享静态资源不被改写
+    r = await client.get("/healthz", headers={"host": "admin.cabvqfg.kdns.fr"})
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+
+
+async def test_erp_host_rewrite(client):
+    # erp 子域根路径直达商家后台 SPA
+    r = await client.get("/", headers={"host": "erp.cabvqfg.kdns.fr"})
+    assert r.status_code == 200
+    assert 'id="root"' in r.text
+    # erp 子域 SPA 深链 → 回退入口 HTML
+    r = await client.get("/purchase", headers={"host": "erp.cabvqfg.kdns.fr"})
+    assert r.status_code == 200
+    assert 'id="root"' in r.text
 
 
 async def test_admin_path_redirects(client):

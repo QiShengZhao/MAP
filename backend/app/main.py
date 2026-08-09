@@ -147,16 +147,26 @@ app.include_router(routes_workflow.runs_router)
 async def healthz():
     return {"ok": True}
 
-# 子域名入口：admin.cabvqfg.kdns.fr 直达管理端（透明改写到 /admin/ 路径），
-# www.cabvqfg.kdns.fr 走官网/桌面端。静态资源均从根路径加载，改写仅限页面路径
-_ADMIN_HOST_PREFIX = "admin."
+# 子域名入口：admin.cabvqfg.kdns.fr 直达管理端（透明改写到 /admin/ 路径）、
+# erp.cabvqfg.kdns.fr 直达商家后台（改写 /erp/）。www 走官网/桌面端。
+# 页面根路径与 SPA 深链统一改写；API / 共享静态资源 / 健康检查保持原样，
+# 否则子域下的 /v1、/js、/css 请求会被错误加前缀导致 404。
+_SUBDOMAIN_PREFIXES = {"admin.": "/admin/", "erp.": "/erp/"}
+_SUBDOMAIN_SKIP = ("/v1/", "/internal/", "/js/", "/css/", "/releases/",
+                  "/latest-release", "/healthz", "/favicon")
 
 @app.middleware("http")
 async def admin_host_rewrite(request: Request, call_next):
     host = (request.headers.get("host") or "").split(":")[0].lower()
     path = request.scope["path"]
-    if host.startswith(_ADMIN_HOST_PREFIX) and path == "/":
-        request.scope["path"] = "/admin/"
+    for prefix, base in _SUBDOMAIN_PREFIXES.items():
+        if host.startswith(prefix):
+            if path == "/":
+                request.scope["path"] = base
+            elif not path.startswith(base) and not path.startswith(_SUBDOMAIN_SKIP):
+                # SPA 深链（/runs → /admin/runs）；静态资源与 API 不改写
+                request.scope["path"] = base + path.lstrip("/")
+            break
     response = await call_next(request)
     # #35：带内容哈希的 js/css 可长缓存；HTML / 未哈希源文件必须 revalidate
     if "Cache-Control" not in response.headers:
@@ -204,6 +214,17 @@ async def erp_entry():  # ERP 工作台（与 shop 同源同库，商家后台�
 async def erp_spa(rest: str):
     # ERP 为 React SPA：带后缀的静态资源按文件返回，其余深链回退入口 HTML
     root = Path("app/static/erp").resolve()
+    p = (root / rest).resolve()
+    if rest and p.is_relative_to(root) and p.is_file():
+        return FileResponse(p)
+    return FileResponse(root / "index.html")
+
+
+@app.get("/admin/{rest:path}", include_in_schema=False)
+async def admin_spa(rest: str):
+    # 管理端为 React SPA（console 构建产物）：静态资源按文件返回，
+    # 其余深链回退入口 HTML（含路径穿越防护：is_relative_to 校验）
+    root = Path("app/static/admin").resolve()
     p = (root / rest).resolve()
     if rest and p.is_relative_to(root) and p.is_file():
         return FileResponse(p)
