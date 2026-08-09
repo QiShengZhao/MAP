@@ -568,120 +568,429 @@ docker compose up -d api agent shop-catalog shop-order shop-support
 
 ## 📡 API 速查
 
+> 全项目 HTTP API 总览，按模块分组。**总后端**（`backend`，默认 `:8000`）承载 Agent 引擎、平台管理面与 SSR 页面；**电商业务**由独立微服务承载，经网关聚合到 `/v1/shop`（catalog + order）、`/v1/erp`、`/v1/support` 前缀。完整交互式文档见 `/docs`（Swagger）与 `/redoc`。
+
+| 模块 | 前缀 | 归属 | 主要资源 |
+|---|---|---|---|
+| 认证 / 多租户 | `/v1/auth` | 总后端 | 注册·登录·OAuth·租户切换 |
+| 对话与运行 | `/v1/messages` `/v1/runs` `/v1/ws` | 总后端 | 消息·运行·SSE·WebSocket |
+| 审批 | `/v1/approvals` | 总后端 | 人工审批闸门 |
+| 智能体 / 模型 | `/v1/agents` `/v1/models` | 总后端 | Agent CRUD·模型 |
+| 记忆 | `/v1/memories` | 总后端 | 长期记忆 |
+| Skills | `/v1/skills` | 总后端 | 技能安装/目录 |
+| 工作流 | `/v1/workflows` `/v1/workflow-runs` | 总后端 | 工作流编排 |
+| 工作区 | `/v1/workspaces` | 总后端 | 工作区/会话 |
+| 风控 | `/v1/risk` | 总后端 | 规则·事件·暂停 |
+| 用量与预算 | `/v1/usage` | 总后端 | 用量·预算·预测 |
+| 计费与支付 | `/v1/billing` | 总后端 | Stripe·Waffo·席位 |
+| MCP 服务器 | `/v1/mcp-servers` | 总后端 | MCP 连接 |
+| 沙箱 | `/v1/sandboxes` | 总后端 | 代码沙箱 |
+| 产物 | `/v1/artifacts` | 总后端 | 运行产物 |
+| 平台管理面 | `/v1/platform` | 总后端（admin） | 租户/商品/订单/店铺/结算 |
+| 平台运维 | `/v1/admin` | 总后端（admin） | 运行监控/成员 |
+| 内部 API | `/internal/platform` | 服务间 | 租户/用户/店铺查询 |
+| 政策 | `/v1/policy` | 总后端 | 策略 |
+| SEO / 页面 | `/sitemap.xml` `/product/*` `/shop/*` | 总后端（SSR） | 搜索引擎/落地页 |
+| 商城前台 | `/v1/shop`（catalog + order） | shop_catalog / shop_order | 商品·下单·订单·售后 |
+| 商家后台 | `/v1/erp` | shop_erp | 商品·库存·采购·履约·站点·CRM |
+| 客服 | `/v1/support` | shop_support | 工单 |
+
 <details>
-<summary><b>认证</b></summary>
+<summary><b>认证 / 多租户</b></summary>
 
 ```http
-POST /v1/auth/register     注册租户（自动 owner）
-POST /v1/auth/login        登录 → access + refresh（可选 tenant_id 多租户）
-POST /v1/auth/refresh      刷新（rotation：旧 token 立即吊销）
-POST /v1/auth/switch-tenant  切换租户 → 新 access + refresh
-POST /v1/auth/logout       登出（jti 加黑名单）
+POST /v1/auth/register               注册租户（自动 owner）
+POST /v1/auth/login                 登录 → access + refresh（可选 tenant_id）
+POST /v1/auth/login-code            邮箱验证码登录
+POST /v1/auth/email-code            发送邮箱验证码
+POST /v1/auth/refresh               刷新（rotation：旧 token 立即吊销）
+POST /v1/auth/switch-tenant         切换租户 → 新 access + refresh
+POST /v1/auth/tenants               创建租户
+POST /v1/auth/logout                登出（jti 加黑名单）
+GET  /v1/auth/oauth/providers       OAuth 提供方列表
+GET  /v1/auth/oauth/{provider}/start   OAuth 发起
+GET  /v1/auth/oauth/{provider}/callback OAuth 回调
 ```
 
 </details>
 
 <details>
-<summary><b>对话与运行</b></summary>
+<summary><b>对话与运行（Agent 引擎）</b></summary>
 
 ```http
-POST   /v1/messages                    发消息 → 创建 Run
-GET    /v1/runs/{id}/stream            SSE 流（token 走 query）
-POST   /v1/runs/{id}/cancel            终止
-GET    /v1/sessions/{id}/messages      历史（含 run_id / run_status）
-POST   /v1/approvals/{id}/decide       审批 {"approved": true|false}
+POST   /v1/messages                 发消息 → 创建 Run
+GET    /v1/runs/{id}               Run 详情
+POST   /v1/runs/{id}/cancel        终止 Run
+GET    /v1/runs/{id}/events        Run 事件流
+GET    /v1/runs/{id}/stream        SSE 流式输出（token 走 query）
+GET    /v1/sessions/{id}/messages  会话历史（含 run_id / run_status）
+POST   /v1/approvals/{id}/decide   审批决定 {"approved": true|false}
+WS     /v1/ws                       实时事件 WebSocket（token 鉴权）
 ```
 
 </details>
 
 <details>
-<summary><b>风控（admin）</b></summary>
+<summary><b>审批 · 智能体 · 产物</b></summary>
 
 ```http
-GET    /v1/risk/rules                  规则列表
-POST   /v1/risk/rules                  创建规则
-PATCH  /v1/risk/rules/{id}/toggle      启停
-POST   /v1/risk/rules/dry-run          试运行（不执行动作）
-GET    /v1/risk/incidents              事件列表
-GET    /v1/risk/pause/status           暂停状态
-DELETE /v1/risk/pause                  解除租户暂停
-POST   /v1/risk/runs/{id}/pause        暂停 Run（安全点生效）
-POST   /v1/risk/runs/{id}/resume       恢复 Run
+# 审批闸门
+GET    /v1/approvals               待审批列表
+POST   /v1/approvals/{id}/decide   审批决定
+
+# 智能体与模型
+POST   /v1/agents                  创建智能体
+GET    /v1/agents                  智能体列表
+PUT    /v1/agents/{agent_id}       更新智能体
+GET    /v1/models                  模型列表（含路由策略）
+
+# 运行产物
+GET    /v1/artifacts               产物列表
+GET    /v1/artifacts/{id}/download 下载产物
 ```
 
 </details>
 
 <details>
-<summary><b>记忆</b></summary>
+<summary><b>记忆 · Skills · 工作流 · 工作区</b></summary>
 
 ```http
-GET    /v1/memories                    检索（workspace_id / session_id / query / scope）
-POST   /v1/memories                    创建记忆
-PATCH  /v1/memories/{id}               更新
-DELETE /v1/memories/{id}               软删除
-```
+# 长期记忆（scope: user|workspace|session|run）
+GET    /v1/memories                检索
+POST   /v1/memories                创建
+PATCH  /v1/memories/{id}           更新
+DELETE /v1/memories/{id}           软删除
 
-作用域 `scope`：`user` · `workspace` · `session` · `run`。Agent 侧可用 `memory_search` / `memory_write` 等工具。
+# Skills（admin 安装）
+GET    /v1/skills                  已安装列表
+POST   /v1/skills                  手动创建
+GET    /v1/skills/catalog          精选目录（含 installed 标记）
+POST   /v1/skills/import/preview   预览远程 SKILL.md
+POST   /v1/skills/import           安装（catalog_id 或 url）
+PUT    /v1/skills/{id}             更新
+DELETE /v1/skills/{id}             删除
 
-</details>
+# 工作流
+POST   /v1/workflows               创建
+GET    /v1/workflows               列表
+GET    /v1/workflows/{id}          详情
+PUT    /v1/workflows/{id}          更新
+DELETE /v1/workflows/{id}          删除
+POST   /v1/workflows/{id}/validate 校验
+POST   /v1/workflows/{id}/runs     触发运行（workflow-runs）
 
-<details>
-<summary><b>Skills（admin 安装）</b></summary>
-
-```http
-GET    /v1/skills                      租户已安装列表
-POST   /v1/skills                      手动创建
-GET    /v1/skills/catalog              精选目录（含 installed 标记）
-POST   /v1/skills/import/preview       预览远程 SKILL.md
-POST   /v1/skills/import               安装（catalog_id 或 url，二选一）
-PUT    /v1/skills/{id}                 更新
-DELETE /v1/skills/{id}                 删除
-```
-
-</details>
-
-<details>
-<summary><b>运维（admin）</b></summary>
-
-```http
-GET    /v1/admin/runs                  运行监控
-GET    /v1/admin/runs/{id}/audit        审计时间线
-GET    /v1/admin/members               成员管理
-GET    /v1/admin/model-routing         路由仪表盘
-GET    /v1/sandboxes                   沙箱列表
+# 工作区
+POST   /v1/workspaces              创建
+GET    /v1/workspaces              列表
+GET    /v1/workspaces/{id}/sessions 会话列表
+POST   /v1/workspaces/{id}/members  添加成员
 ```
 
 </details>
 
 <details>
-<summary><b>电商（Shop / ERP / Support）</b></summary>
+<summary><b>风控</b></summary>
 
 ```http
-# 商品目录（shop_catalog :8010）
-GET    /v1/shop/products               商品列表（支持分类/排序/搜索/分页）
-GET    /v1/shop/products/{id}          商品详情
-GET    /v1/shop/categories             分类树
-POST   /v1/shop/reviews                提交评价
-GET    /v1/shop/images/{id}            商品图片
+GET    /v1/risk/rules              规则列表
+POST   /v1/risk/rules              创建规则
+PUT    /v1/risk/rules/{id}         更新
+PATCH  /v1/risk/rules/{id}/toggle  启停
+DELETE /v1/risk/rules/{id}         删除
+POST   /v1/risk/rules/dry-run      试运行（不执行动作）
+GET    /v1/risk/incidents          事件列表
+GET    /v1/risk/pause/status       暂停状态
+DELETE /v1/risk/pause              解除租户暂停
+POST   /v1/risk/runs/{id}/pause    暂停 Run（安全点生效）
+POST   /v1/risk/runs/{id}/resume   恢复 Run
+```
 
-# 订单（shop_order :8011）
-POST   /v1/shop/orders                 下单（游客亦可）
-GET    /v1/shop/orders                 订单列表
-POST   /v1/shop/coupons/apply         优惠券核销
-POST   /v1/shop/quote                  运费/税费试算
-POST   /v1/shop/returns                申请退货
+</details>
 
-# 商家后台（shop_erp :8040）
-GET    /v1/erp/products                商家商品管理
-POST   /v1/erp/products                上架/编辑商品
-GET    /v1/erp/orders                  商家订单履约
+<details>
+<summary><b>用量与预算 · 计费与支付</b></summary>
 
-# 客服（shop_support :8020）
-POST   /v1/support/guest/tickets       游客提交工单
+```http
+# 用量与预算
+GET    /v1/usage/summary           用量汇总
+GET    /v1/usage/budget            预算
+GET    /v1/usage/budget/forecast   烧钱预测
+
+# 计费与支付（Stripe + Waffo）
+GET    /v1/billing                 订阅/账单详情
+POST   /v1/billing/checkout        Stripe 结账
+POST   /v1/billing/portal          账单门户
+POST   /v1/billing/interval        切换计费周期
+GET    /v1/billing/seats           席位
+PUT    /v1/billing/seats           调整席位
+POST   /v1/billing/coupon          兑换优惠码
+GET    /v1/billing/preview         费用预览
+GET    /v1/billing/promo/{code}/validate 促销码校验
+POST   /v1/billing/waffo/checkout  Waffo 结账
+POST   /v1/billing/waffo-webhook   Waffo 回调（内部）
+POST   /v1/billing/stripe-shop-webhook  Stripe 支付回调（内部）
+```
+
+</details>
+
+<details>
+<summary><b>MCP 服务器 · 沙箱</b></summary>
+
+```http
+# MCP 服务器
+POST   /v1/mcp-servers             注册
+GET    /v1/mcp-servers             列表
+PUT    /v1/mcp-servers/{id}        更新
+DELETE /v1/mcp-servers/{id}        删除
+POST   /v1/mcp-servers/{id}/test   连通性测试
+
+# 代码沙箱（gVisor）
+GET    /v1/sandboxes               沙箱列表
+DELETE /v1/sandboxes/{id}          销毁
+POST   /v1/sandboxes/{id}/exec     执行命令
+```
+
+</details>
+
+<details>
+<summary><b>平台管理面 /v1/platform（admin）</b></summary>
+
+```http
+# 租户与用户
+GET    /v1/platform/overview               总览
+GET    /v1/platform/tenants                租户列表
+PUT    /v1/platform/tenants/{id}/plan      调整套餐
+POST   /v1/platform/tenants/{id}/pause     暂停租户
+POST   /v1/platform/tenants/{id}/resume    恢复租户
+GET    /v1/platform/users                  用户列表
+POST   /v1/platform/users/{id}/disable     禁用用户
+PUT    /v1/platform/users/{id}/platform-admin  设平台管理员
+
+# 商品 / 分类 / 规格（平台侧）
+GET    /v1/platform/products               商品列表
+POST   /v1/platform/products               创建
+POST   /v1/platform/products/batch-create  批量创建
+PUT    /v1/platform/products/{id}          编辑
+DELETE /v1/platform/products/{id}          下架
+GET    /v1/platform/categories             分类管理
+GET    /v1/platform/products/{id}/variants 规格
+
+# 订单 / 退货 / 退款
+GET    /v1/platform/orders                 订单列表
+POST   /v1/platform/orders/{id}/ship       发货
+GET    /v1/platform/returns                退货列表
+POST   /v1/platform/returns/{id}/approve   审批退货
+POST   /v1/platform/returns/{id}/refund    退款
+GET    /v1/platform/refund-requests        退款申请列表
+POST   /v1/platform/refund-requests/{id}/approve  审批退款
+
+# 运费 / 税 / 优惠券
+GET    /v1/platform/shipping-zones         运费区
+GET    /v1/platform/tax-rules              税率规则
+GET    /v1/platform/coupons                优惠券
+PUT    /v1/platform/coupons/{id}           编辑优惠券
+GET    /v1/platform/coupons/{id}/usages    核销记录
+
+# 店铺 / 结算 / 提现
+GET    /v1/platform/shops                  店铺列表
+POST   /v1/platform/shops/{id}/approve     审核通过
+POST   /v1/platform/shops/{id}/reject      驳回
+POST   /v1/platform/shops/{id}/suspend     封禁
+GET    /v1/platform/shops/{id}/settlement  结算单
+GET    /v1/platform/payouts                提现记录
+POST   /v1/platform/payouts/{id}/settle     打款
+
+# 风控 / 模型策略 / 网关
+GET    /v1/platform/incidents               事件列表
+GET    /v1/platform/model-policy            模型策略
+PUT    /v1/platform/model-policy            更新策略
+GET    /v1/platform/gateway-status          网关状态
+
+# 运营（platform-ops）
+GET    /v1/platform/purchase-orders         采购单
+POST   /v1/platform/automation/run          触发自动化
+GET    /v1/platform/automation/runs         自动化运行记录
+GET    /v1/platform/fx-rates                汇率
+GET    /v1/platform/inventory               库存
+GET    /v1/platform/observability/pipelines 数据管道
+POST   /v1/platform/products/sync-waffo     同步 Waffo 商品
+GET    /v1/platform/products/{id}/waffo      Waffo 映射
+```
+
+</details>
+
+<details>
+<summary><b>平台运维 /v1/admin · 内部 API · 政策 · SEO</b></summary>
+
+```http
+# 平台运维（admin 仪表盘）
+GET    /v1/admin/runs               运行监控
+GET    /v1/admin/runs/{id}/audit    审计时间线
+GET    /v1/admin/members            成员管理
+GET    /v1/admin/model-routing      路由仪表盘
+
+# 内部 API（服务间调用，verify_internal 鉴权）
+GET    /internal/platform/tenant            租户信息
+GET    /internal/platform/users/{id}        用户信息
+GET    /internal/platform/shops              店铺列表
+GET    /internal/platform/shops/by-tenant/{tid}  按租户查店铺
+GET    /internal/platform/shops/{slug}       店铺详情
+POST   /internal/platform/artifacts          产物写入
+
+# 政策
+GET    /v1/policy                 策略查询
+PUT    /v1/policy                 更新策略
+
+# SEO / 页面渲染（SSR，无统一前缀）
+GET    /sitemap.xml               站点地图
+GET    /llms.txt                  LLMs 索引
+GET    /product/{id}              商品详情页（SSR）
+GET    /shop/{slug}               店铺页（SSR）
+GET    /products                  商品列表页（SSR）
+GET    /category/{slug}           分类页（SSR）
+GET    /guides/{category}         指南页（SSR）
+GET    /shopfront/                商城前台入口
+GET    /site/                     官网入口
+```
+
+</details>
+
+<details>
+<summary><b>商城前台 /v1/shop（shop_catalog + shop_order）</b></summary>
+
+```http
+# 商品目录（shop_catalog）
+GET    /v1/shop/categories                分类树
+GET    /v1/shop/products                  商品列表（搜索/排序/分页）
+GET    /v1/shop/products/{id}             商品详情
+GET    /v1/shop/shops                     店铺列表
+GET    /v1/shop/shops/{slug}              店铺详情
+GET    /v1/shop/products/{id}/reviews     评价列表
+POST   /v1/shop/reviews                   提交评价（登录）
+GET    /v1/shop/my-reviews                我的评价
+GET    /v1/shop/reviewable                可评价订单项
+GET    /v1/shop/images/{id}               商品图片
+
+# 交易与订单（shop_order）
+POST   /v1/shop/track                     物流轨迹回写（回调）
+POST   /v1/shop/quote                     运费/税费试算
+GET    /v1/shop/zones                     可配送区域
+POST   /v1/shop/orders                    下单（游客亦可）
+GET    /v1/shop/orders                    订单列表
+GET    /v1/shop/orders/{id}               订单详情
+POST   /v1/shop/orders/{id}/pay           支付
+POST   /v1/shop/orders/{id}/cancel        取消
+POST   /v1/shop/orders/{id}/confirm-receipt  确认收货
+POST   /v1/shop/orders/{id}/refund-request   申请退款
+POST   /v1/shop/orders/{id}/refund-request/cancel  撤销退款
+POST   /v1/shop/orders/claim              认领匿名订单
+POST   /v1/shop/coupons/validate          优惠券校验
+GET    /v1/shop/addresses                 地址簿
+POST   /v1/shop/addresses                 新增地址
+PUT    /v1/shop/addresses/{id}            改地址
+DELETE /v1/shop/addresses/{id}            删地址
+POST   /v1/shop/orders/{id}/returns       申请退货
+GET    /v1/shop/returns                   退货列表
+POST   /v1/shop/returns/{id}/ship         寄回
+POST   /v1/shop/returns/{id}/cancel       取消退货
+POST   /v1/shop/guest/orders/lookup       游客查单
+POST   /v1/shop/guest/orders/cancel       游客取消
+POST   /v1/shop/ai-chat                   AI 导购对话
+GET    /v1/shop/media/{key}               媒体文件
+```
+
+</details>
+
+<details>
+<summary><b>商家后台 /v1/erp（shop_erp :8040）</b></summary>
+
+```http
+# 商品与库存
+GET    /v1/erp/categories              商家分类
+GET    /v1/erp/products                商品列表
+POST   /v1/erp/products                上架/编辑
+PUT    /v1/erp/products/{id}           编辑
+POST   /v1/erp/products/batch          批量
+GET    /v1/erp/products/export         导出
+POST   /v1/erp/products/import         导入
+POST   /v1/erp/products/{id}/variants 规格
+POST   /v1/erp/products/{id}/images    图片
+GET    /v1/erp/inventory               库存
+POST   /v1/erp/inventory/movement      库存变动
+POST   /v1/erp/inventory/transfer      调拨
+GET    /v1/erp/inventory/low-stock     低库存预警
+GET    /v1/erp/warehouses              仓库
+
+# 供应商与采购
+GET    /v1/erp/suppliers               供应商
+POST   /v1/erp/purchase/plans/generate 生成采购计划
+GET    /v1/erp/purchase/orders         采购单
+POST   /v1/erp/purchase/orders/{id}/receive  收货
+GET    /v1/erp/purchase/reconciliations 对账
+POST   /v1/erp/purchase/orders/{id}/reconcile 执行对账
+
+# 渠道与履约
+GET    /v1/erp/channels/connections    渠道连接
+PUT    /v1/erp/channels/connections/{c} 配置
+POST   /v1/erp/channels/connections/{c}/sync 同步
+GET    /v1/erp/fulfillment/orders      履约单
+POST   /v1/erp/fulfillment/batches     发货批次
+POST   /v1/erp/fulfillment/batches/{id}/ship  发货
+GET    /v1/erp/carriers                承运商
+
+# 站点与店铺
+GET    /v1/erp/website/sites           站点
+POST   /v1/erp/website/pages          页面
+GET    /v1/erp/website/seo/{id}        站点 SEO
+POST   /v1/erp/website/seo/{id}/generate 生成 SEO
+
+# 订单 / 售后（商家侧）
+GET    /v1/erp/shop/orders             商家订单
+POST   /v1/erp/shop/orders/{id}/refund 退款
+GET    /v1/erp/shop/coupons            商家优惠券
+PUT    /v1/erp/shop/coupons/{id}       编辑
+
+# 智能体采购（agent）
+GET    /v1/erp/agent/source-offers     货源报价
+POST   /v1/erp/agent/source-import     导入货源
+GET    /v1/erp/agent/runs              智能体运行
+POST   /v1/erp/agent/runs/{id}/approve 审批
+
+# 结算 / CRM / 统计
+GET    /v1/erp/settlement              结算
+GET    /v1/erp/payouts                 提现
+GET    /v1/erp/crm/contacts            CRM 联系人
+GET    /v1/erp/stats/overview          经营概览
+GET    /v1/erp/commerce/overview       电商概览
+
+# 任务（采集 / 刊登 / 搬家）
+POST   /v1/erp/collection/tasks        采集任务
+POST   /v1/erp/listing/tasks           刊登任务
+POST   /v1/erp/migration/tasks         搬家任务
+```
+
+</details>
+
+<details>
+<summary><b>客服 /v1/support（shop_support :8020）</b></summary>
+
+```http
+POST   /v1/support/tickets             提交工单（登录）
 GET    /v1/support/tickets             工单列表
+GET    /v1/support/tickets/{id}        工单详情
+POST   /v1/support/tickets/{id}/messages  追加消息
+POST   /v1/support/tickets/{id}/status    改状态
+POST   /v1/support/tickets/{id}/close     关闭
+POST   /v1/support/tickets/{id}/assign    分配
+GET    /v1/support/templates           回复模板
+POST   /v1/support/guest/tickets       游客工单
+POST   /v1/support/guest/tickets/lookup 游客查单
+POST   /v1/support/guest/tickets/reply   游客回复
+POST   /v1/support/guest/tickets/reopen  重开工单
 ```
 
 </details>
+
 
 ---
 
