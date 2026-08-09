@@ -92,6 +92,7 @@ export function WorkflowEditorPage() {
   const [payloadText, setPayloadText] = useState("{}");
   const [onComplete, setOnComplete] = useState<OnCompleteLink[]>([]);
   const [showLink, setShowLink] = useState(false);
+  const [errNodeId, setErrNodeId] = useState<string | null>(null);
 
   const { data: wf, isLoading } = useQuery({
     queryKey: ["workflow", workflowId],
@@ -107,8 +108,30 @@ export function WorkflowEditorPage() {
       setWfDesc(wf.description ?? "");
       setOnComplete(wf.on_complete ?? []);
       setLoaded(true);
+      setSaved(true); // 初始快照 = 服务端状态
     }
   }, [wf, loaded]);
+
+  // 未保存更改时拦截关闭 / 刷新
+  useEffect(() => {
+    if (!loaded) return;
+    function onBefore(e: BeforeUnloadEvent) {
+      if (!saved) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    }
+    window.addEventListener("beforeunload", onBefore);
+    return () => window.removeEventListener("beforeunload", onBefore);
+  }, [loaded, saved]);
+
+  // 保存 / 校验失败时，定位到错误信息中提到的节点并滚动到视野
+  useEffect(() => {
+    if (!errNodeId) return;
+    document
+      .querySelector(`[data-node-id="${errNodeId}"]`)
+      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [errNodeId]);
 
   const agents = useQuery({ queryKey: ["agents"], queryFn: () => user.listAgents() });
   const skills = useQuery({ queryKey: ["skills"], queryFn: () => user.listSkills() });
@@ -122,7 +145,14 @@ export function WorkflowEditorPage() {
   });
 
   function onErr(e: unknown) {
-    setErr(e instanceof ApiClientError ? e.message : "操作失败");
+    const msg = e instanceof ApiClientError ? e.message : "操作失败";
+    setErr(msg);
+    // 后端校验错误形如「workflow 节点 调B 引用的编排不存在: ...」，
+    // 解析节点名并在画布上高亮定位
+    const m = msg.match(/节点\s+([^\s：:，。]+)/);
+    const bad = m ? nodes.find((n) => n.name === m[1]) : undefined;
+    setErrNodeId(bad?.id ?? null);
+    if (bad) setSel({ kind: "node", id: bad.id });
   }
 
   // ── 图编辑操作 ──
@@ -169,6 +199,7 @@ export function WorkflowEditorPage() {
     };
     setNodes([...nodes, node]);
     setSel({ kind: "node", id });
+    setSaved(false);
   }
 
   function updateNode(id: string, patch: Partial<WorkflowNode>) {
@@ -181,6 +212,7 @@ export function WorkflowEditorPage() {
     setEdges((prev) => prev.filter((e) => e.from !== id && e.to !== id));
     setSel(null);
     if (linkingFrom === id) setLinkingFrom(null);
+    setSaved(false);
   }
 
   function completeLink(toId: string) {
@@ -245,6 +277,7 @@ export function WorkflowEditorPage() {
       }),
     onSuccess: () => {
       setErr("");
+      setErrNodeId(null);
       setSaved(true);
       qc.invalidateQueries({ queryKey: ["workflows"] });
       qc.invalidateQueries({ queryKey: ["workflow", workflowId] });
@@ -255,8 +288,9 @@ export function WorkflowEditorPage() {
   const validate = useMutation({
     mutationFn: () => admin.validateWorkflow(workflowId ?? "", draft()),
     onSuccess: () => {
+      // 校验通过不代表已保存，不置 saved
       setErr("");
-      setSaved(true);
+      setErrNodeId(null);
     },
     onError: onErr,
   });
@@ -301,7 +335,12 @@ export function WorkflowEditorPage() {
         <Button
           variant="ghost"
           className="px-2 py-1 text-xs"
-          onClick={() => navigate("/workflows")}
+          onClick={() => {
+            if (loaded && !saved) {
+              if (!window.confirm("有未保存的更改，确定返回列表？")) return;
+            }
+            navigate("/workflows");
+          }}
         >
           ← 返回
         </Button>
@@ -323,6 +362,9 @@ export function WorkflowEditorPage() {
           className="hidden w-64 rounded-md border border-border bg-bg px-2 py-1 text-sm outline-none focus:border-accent sm:block"
         />
         {saved && <span className="text-xs text-ok">已保存</span>}
+        {loaded && !saved && (
+          <span className="text-xs text-amber">● 未保存</span>
+        )}
         {err && <span className="truncate text-xs text-err">{err}</span>}
         <div className="flex-1" />
         {linkingFrom && (
@@ -486,6 +528,7 @@ export function WorkflowEditorPage() {
                 node={n}
                 workflows={workflows.data ?? []}
                 selected={selNode?.id === n.id}
+                error={errNodeId === n.id}
                 linking={linkingFrom === n.id}
                 onSelect={() => setSel({ kind: "node", id: n.id })}
                 onStartLink={() => {
@@ -696,6 +739,7 @@ function NodeCard({
   node,
   workflows,
   selected,
+  error,
   linking,
   onSelect,
   onStartLink,
@@ -706,6 +750,7 @@ function NodeCard({
   node: WorkflowNode;
   workflows: { id: string; name?: string }[];
   selected: boolean;
+  error: boolean;
   linking: boolean;
   onSelect: () => void;
   onStartLink: () => void;
@@ -733,11 +778,12 @@ function NodeCard({
 
   return (
     <div
+      data-node-id={node.id}
       className={`absolute cursor-grab touch-none select-none rounded-lg border bg-panel p-2 shadow-sm active:cursor-grabbing ${
         NODE_TINT[node.type] ?? "border-border"
       } ${selected ? "ring-2 ring-accent" : ""} ${
         linking ? "ring-2 ring-dashed ring-amber" : ""
-      }`}
+      } ${error ? "ring-2 ring-err" : ""}`}
       style={{ left: pos.x, top: pos.y, width: w, height: h }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}

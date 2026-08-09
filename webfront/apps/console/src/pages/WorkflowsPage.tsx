@@ -9,7 +9,29 @@ import {
   Spinner,
   useAuth,
   type WorkflowDef,
+  type WorkflowRun,
 } from "@map/shared";
+
+const RUN_BADGE: Record<string, string> = {
+  completed: "bg-ok/15 text-ok",
+  running: "bg-accent/15 text-accent",
+  queued: "border border-border text-dim",
+  awaiting_approval: "bg-amber/15 text-amber",
+  failed: "bg-err/15 text-err",
+  cancelled: "border border-border text-dim",
+};
+
+function runStatusText(s: string) {
+  const t: Record<string, string> = {
+    completed: "成功",
+    running: "运行中",
+    queued: "排队中",
+    awaiting_approval: "待审批",
+    failed: "失败",
+    cancelled: "已取消",
+  };
+  return t[s] ?? s;
+}
 
 /** 编排列表：新建 / 编辑（画布）/ 启用切换 / 触发运行 / 删除。 */
 export function WorkflowsPage() {
@@ -26,6 +48,16 @@ export function WorkflowsPage() {
     queryKey: ["workflows"],
     queryFn: () => admin.listWorkflows(),
   });
+
+  // 最近运行记录：按编排分组取最新一条，展示运行状态
+  const recentRuns = useQuery({
+    queryKey: ["workflow-runs-recent"],
+    queryFn: () => admin.listWorkflowRuns({ limit: 200 }),
+  });
+  const latestByWf = new Map<string, WorkflowRun>();
+  for (const r of recentRuns.data ?? []) {
+    if (!latestByWf.has(r.workflow_id)) latestByWf.set(r.workflow_id, r);
+  }
 
   function invalidate() {
     qc.invalidateQueries({ queryKey: ["workflows"] });
@@ -146,7 +178,10 @@ export function WorkflowsPage() {
         <Spinner />
       ) : data?.length ? (
         <div className="space-y-3">
-          {data.map((w) => (
+          {data.map((w) => {
+            const latest = latestByWf.get(w.id);
+            const runAt = latest?.finished_at ?? latest?.started_at;
+            return (
             <Card key={w.id} className="flex items-center gap-4">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
@@ -160,6 +195,17 @@ export function WorkflowsPage() {
                   >
                     {w.enabled ? "已启用" : "已停用"}
                   </span>
+                  {latest && (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] ${
+                        RUN_BADGE[latest.status] ??
+                        "border border-border text-dim"
+                      }`}
+                      title={latest.id}
+                    >
+                      最近{runStatusText(latest.status)}
+                    </span>
+                  )}
                 </div>
                 {w.description && (
                   <p className="mt-0.5 truncate text-sm text-dim">
@@ -168,6 +214,7 @@ export function WorkflowsPage() {
                 )}
                 <p className="mt-1 text-xs text-dim">
                   {w.nodes.length} 节点 · {w.edges.length} 条连线
+                  {runAt && ` · ${new Date(runAt).toLocaleString()}`}
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
@@ -201,7 +248,8 @@ export function WorkflowsPage() {
                 </Button>
               </div>
             </Card>
-          ))}
+            );
+          })}
         </div>
       ) : (
         <EmptyState
