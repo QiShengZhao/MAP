@@ -147,10 +147,11 @@ app.include_router(routes_workflow.runs_router)
 async def healthz():
     return {"ok": True}
 
-# 子域名入口：admin.cabvqfg.kdns.fr 直达管理端（透明改写到 /admin/ 路径）、
-# erp.cabvqfg.kdns.fr 直达商家后台（改写 /erp/）。www 走官网/桌面端。
-# 页面根路径与 SPA 深链统一改写；API / 共享静态资源 / 健康检查保持原样，
-# 否则子域下的 /v1、/js、/css 请求会被错误加前缀导致 404。
+# 子域名入口：admin.cabvqfg.kdns.fr 直达管理端（重定向到 /admin/ 路径）、
+# erp.cabvqfg.kdns.fr 直达商家后台（重定向 /erp/）。www 走官网/桌面端。
+# 页面路径用 307 重定向而非透明改写：浏览器 URL 必须与 SPA basename 对齐，
+# 否则 React Router 匹配不到路由导致白屏。API / 共享静态资源 / 健康检查
+# 保持原样，否则子域下的 /v1、/js、/css 请求会被错误加前缀导致 404。
 _SUBDOMAIN_PREFIXES = {"admin.": "/admin/", "erp.": "/erp/"}
 _SUBDOMAIN_SKIP = ("/v1/", "/internal/", "/js/", "/css/", "/releases/",
                   "/latest-release", "/healthz", "/favicon")
@@ -161,11 +162,12 @@ async def admin_host_rewrite(request: Request, call_next):
     path = request.scope["path"]
     for prefix, base in _SUBDOMAIN_PREFIXES.items():
         if host.startswith(prefix):
-            if path == "/":
-                request.scope["path"] = base
-            elif not path.startswith(base) and not path.startswith(_SUBDOMAIN_SKIP):
-                # SPA 深链（/runs → /admin/runs）；静态资源与 API 不改写
-                request.scope["path"] = base + path.lstrip("/")
+            if path == "/" or path == base.rstrip("/"):
+                # 子域根路径 → 带 basename 的入口（如 /erp/），浏览器 URL 对齐 SPA basename
+                return RedirectResponse(base, status_code=307)
+            if not path.startswith(base) and not path.startswith(_SUBDOMAIN_SKIP):
+                # SPA 深链（/runs → /admin/runs）重定向；静态资源与 API 不改写
+                return RedirectResponse(base + path.lstrip("/"), status_code=307)
             break
     response = await call_next(request)
     # #35：带内容哈希的 js/css 可长缓存；HTML / 未哈希源文件必须 revalidate

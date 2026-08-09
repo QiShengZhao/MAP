@@ -126,12 +126,16 @@ async def test_admin_spa_deep_link(client):
 
 
 async def test_subdomain_host_rewrite(client):
-    # admin 子域根路径直达管理端 SPA（改写 /admin/ 后由 StaticFiles 服务入口）
+    # admin 子域根路径 → 307 到 /admin/（浏览器 URL 与 SPA basename 对齐）
     r = await client.get("/", headers={"host": "admin.cabvqfg.kdns.fr"})
-    assert r.status_code == 200
-    assert 'id="root"' in r.text
-    # admin 子域 SPA 深链 → /admin/runs → 回退入口 HTML
+    assert r.status_code == 307
+    assert r.headers["location"] == "/admin/"
+    # admin 子域 SPA 深链 → 307 到 /admin/runs
     r = await client.get("/runs", headers={"host": "admin.cabvqfg.kdns.fr"})
+    assert r.status_code == 307
+    assert r.headers["location"] == "/admin/runs"
+    # 已带 basename 的路径不再重定向（SPA 内导航刷新的深链）
+    r = await client.get("/admin/runs", headers={"host": "admin.cabvqfg.kdns.fr"})
     assert r.status_code == 200
     assert 'id="root"' in r.text
     # API 与共享静态资源不被改写
@@ -141,14 +145,21 @@ async def test_subdomain_host_rewrite(client):
 
 
 async def test_erp_host_rewrite(client):
-    # erp 子域根路径直达商家后台 SPA
+    # erp 子域根路径 → 307 到 /erp/
     r = await client.get("/", headers={"host": "erp.cabvqfg.kdns.fr"})
-    assert r.status_code == 200
-    assert 'id="root"' in r.text
-    # erp 子域 SPA 深链 → 回退入口 HTML
+    assert r.status_code == 307
+    assert r.headers["location"] == "/erp/"
+    # erp 子域 SPA 深链 → 307 到 /erp/purchase
     r = await client.get("/purchase", headers={"host": "erp.cabvqfg.kdns.fr"})
+    assert r.status_code == 307
+    assert r.headers["location"] == "/erp/purchase"
+    # 已带 basename 的深链与静态资源不重定向
+    r = await client.get("/erp/purchase", headers={"host": "erp.cabvqfg.kdns.fr"})
     assert r.status_code == 200
     assert 'id="root"' in r.text
+    r = await client.get("/erp/assets/index-CDxmmxJk.js",
+                         headers={"host": "erp.cabvqfg.kdns.fr"})
+    assert r.status_code == 200
 
 
 async def test_admin_path_redirects(client):
