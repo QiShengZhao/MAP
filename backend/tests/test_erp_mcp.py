@@ -84,7 +84,9 @@ async def test_tools_list(client, monkeypatch, auth_ctx):
     names = [t["name"] for t in tools]
     assert names == ["product.search", "inventory.get_available",
                      "replenishment.suggest", "supplier.list_offers",
-                     "purchase.list", "purchase.track"]
+                     "purchase.list", "purchase.track",
+                     "channel.sync_1688", "distribution.plan",
+                     "distribution.approve"]
     for t in tools:
         assert t["inputSchema"]["type"] == "object"
 
