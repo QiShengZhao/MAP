@@ -174,7 +174,8 @@ export interface TenantPolicy {
 
 // ── 编排（Workflow）/ MCP ──
 export type WorkflowNodeType =
-  | "agent" | "tool" | "condition" | "loop" | "join" | "approval";
+  | "agent" | "tool" | "condition" | "loop" | "join" | "approval"
+  | "workflow";
 
 export interface WorkflowNode {
   id: string;
@@ -204,6 +205,10 @@ export interface WorkflowNode {
   title?: string;
   description?: string;
   approvers?: string[];
+  // workflow 节点（子流程协同）：目标编排 + 参数模板 + 同步/异步
+  workflow_id?: string;
+  payload?: Record<string, unknown>;
+  wait?: boolean;             // True=同步等待子流程；False=仅异步触发
 }
 
 export interface WorkflowEdge {
@@ -213,6 +218,11 @@ export interface WorkflowEdge {
   on_error?: boolean;         // 容错边：源节点失败时走该分支
 }
 
+export interface OnCompleteLink {
+  workflow_id: string;
+  payload?: Record<string, unknown>;
+}
+
 export interface WorkflowDef {
   id: string;
   name: string;
@@ -220,6 +230,7 @@ export interface WorkflowDef {
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   enabled: boolean;
+  on_complete?: OnCompleteLink[];  // 完成后联动触发其他编排
   created_at?: string;
   updated_at?: string;
 }
@@ -243,11 +254,13 @@ export interface WorkflowRun {
   workflow_id: string;
   workflow_name?: string;
   status: string;             // queued/running/awaiting_approval/...
-  trigger: string;            // manual / api
+  trigger: string;            // manual / api / subworkflow / on_complete
   trigger_payload?: Record<string, unknown>;
   context?: Record<string, unknown>;
   error?: string;
   requested_by?: string;
+  parent_run_id?: string;     // 子流程调用链：父 run
+  parent_node_id?: string;    // 父 run 中的 workflow 节点 id
   started_at?: string;
   finished_at?: string;
   created_at?: string;

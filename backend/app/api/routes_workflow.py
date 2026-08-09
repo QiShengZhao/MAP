@@ -140,10 +140,13 @@ async def _validate_wf_refs(db, wf: WorkflowDef) -> None:
     visited = set()
 
     async def dfs(cur_id: str) -> None:
-        cur = await db.get(WorkflowDef, cur_id)
+        # 起点直接用内存中的 wf（草稿/已修改定义），避免 db.get
+        # 读回旧定义导致草稿引用被忽略
+        cur = wf if cur_id == wf.id else await db.get(WorkflowDef, cur_id)
         if not cur:
             return
-        for ref in await _wf_refs(cur):
+        refs = await _wf_refs(cur)
+        for ref in refs:
             if ref == cur_id:
                 continue
             if ref in path:

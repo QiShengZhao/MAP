@@ -1078,6 +1078,11 @@ async def _fast_sleep(*_a):
     return None
 
 
+async def _echo(ctx, **kw):
+    """通用回显工具：handler(ctx, **args) 惯例（引擎 await 返回值）。"""
+    return {"echo": kw.get("v")}
+
+
 async def _auto_exec_enqueue(monkeypatch, wf_mod):
     """enqueue 替换为立即执行：workflow run 创建即执行（模拟 worker）。"""
     async def _auto(tenant_id, run_id, kind="agent", **kw):
@@ -1092,7 +1097,7 @@ async def test_engine_workflow_node_sync_subflow(wf_env, monkeypatch):
     env = wf_env
     monkeypatch.setattr(wf_mod.asyncio, "sleep", _fast_sleep)
     await _auto_exec_enqueue(monkeypatch, wf_mod)
-    _register_tool("wf_echo", lambda args: {"echo": args.get("v")})
+    _register_tool("wf_echo", _echo)
     try:
         sub = await make_workflow(env.factory, "sub-b", nodes=[
             {"id": "b1", "name": "处理", "type": "tool",
@@ -1131,7 +1136,7 @@ async def test_engine_workflow_node_sync_subflow(wf_env, monkeypatch):
 async def test_engine_workflow_node_async_trigger(wf_env):
     """wait=False：仅入队异步触发子流程，不等待。"""
     env = wf_env
-    _register_tool("wf_echo", lambda args: {"echo": args.get("v")})
+    _register_tool("wf_echo", _echo)
     try:
         sub = await make_workflow(env.factory, "sub-async", nodes=[
             {"id": "b1", "type": "tool", "tool_name": "wf_echo",
@@ -1164,7 +1169,7 @@ async def test_engine_subflow_failure_propagates(wf_env, monkeypatch):
     monkeypatch.setattr(wf_mod.asyncio, "sleep", _fast_sleep)
     await _auto_exec_enqueue(monkeypatch, wf_mod)
 
-    def _boom(_args):
+    async def _boom(*_args, **_kw):
         raise RuntimeError("子流程内部故障")
     _register_tool("wf_boom", _boom)
     try:
@@ -1186,8 +1191,14 @@ async def test_engine_subflow_failure_propagates(wf_env, monkeypatch):
         assert ra.status == "failed"
         assert rb.status == "failed"
         assert row.status == "failed"
+        # 父节点错误含子流程失败链（根因在子流程节点行）
         assert "子流程" in (row.error or "")
-        assert "内部故障" in (row.error or "")
+        assert "sub-fail" in (row.error or "")
+        assert "内部故障" in (ra.error or "")  # run.error 聚合根因
+        async with env.factory() as db:
+            b_rows = (await db.execute(select(WorkflowNodeRun).where(
+                WorkflowNodeRun.run_id == rb.id))).scalars().all()
+        assert "内部故障" in (b_rows[0].error or "")
     finally:
         _unregister_tool("wf_boom")
 
@@ -1195,7 +1206,7 @@ async def test_engine_subflow_failure_propagates(wf_env, monkeypatch):
 async def test_engine_on_complete_trigger(wf_env):
     """流程 completed 后按 on_complete 异步触发联动流程。"""
     env = wf_env
-    _register_tool("wf_echo", lambda args: {"echo": args.get("v")})
+    _register_tool("wf_echo", _echo)
     try:
         target = await make_workflow(env.factory, "follow-up", nodes=[
             {"id": "b1", "type": "tool", "tool_name": "wf_echo",
@@ -1206,7 +1217,7 @@ async def test_engine_on_complete_trigger(wf_env):
              "args": {"v": "{{trigger.msg}}"}},
         ], edges=[], on_complete=[
             {"workflow_id": target.id,
-             "payload": {"note": "done-{{n1.output.echo}}"}}])
+             "payload": {"note": "{{n1.output.echo}}"}}])
         outcome, run, _ = await run_workflow(env, wf, payload={"msg": "x"})
         assert outcome == "completed"
         async with env.factory() as db:
@@ -1215,8 +1226,8 @@ async def test_engine_on_complete_trigger(wf_env):
         assert rb is not None
         assert rb.status == "queued"
         assert rb.parent_run_id == run.id
-        # 联动 payload 模板用已完成节点输出渲染
-        assert rb.trigger_payload == {"note": "done-x"}
+        # 联动 payload 模板用已完成节点输出渲染（json_mode 整体值语义）
+        assert rb.trigger_payload == {"note": "x"}
         # 自触发防护：指向自身的 on_complete 被跳过
         self_wf = await make_workflow(env.factory, "self-done", nodes=[
             {"id": "n1", "type": "tool", "tool_name": "wf_echo",
@@ -1243,7 +1254,7 @@ async def test_engine_workflow_depth_limit(wf_env, monkeypatch):
     monkeypatch.setattr(WorkflowEngine, "MAX_WORKFLOW_DEPTH", 2)
     monkeypatch.setattr(wf_mod.asyncio, "sleep", _fast_sleep)
     await _auto_exec_enqueue(monkeypatch, wf_mod)
-    _register_tool("wf_echo", lambda args: {"ok": 1})
+    _register_tool("wf_echo", _echo)
     try:
         d = await make_workflow(env.factory, "wf-d", nodes=[
             {"id": "d1", "type": "tool", "tool_name": "wf_echo"}],

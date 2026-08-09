@@ -1012,7 +1012,11 @@ class WorkflowEngine:
             for row in rows.values():
                 if row and row.status in (None, "pending"):
                     row.status = "skipped"
-            run.status, run.error = "failed", "node failed"
+            # run.error 聚合失败节点根因（含子流程链），便于诊断
+            errs = [str(results[ready.index(k)])[:500]
+                    for k in failed_keys]
+            run.status, run.error = "failed", \
+                ("; ".join(errs)[:2000] or "node failed")
             run.finished_at = datetime.utcnow()
             await self._emit(db, "workflow.failed",
                              {"error": run.error})
@@ -1459,6 +1463,10 @@ class WorkflowEngine:
             while True:
                 await asyncio.sleep(2)
                 sub = await sub_db.get(WorkflowRun, sub_id)
+                # 子流程状态在 worker 的其他 session 中推进：
+                # refresh 强制重新查询，避免读到本 session identity
+                # map 中创建时的陈旧快照（status 永远 queued）
+                await sub_db.refresh(sub)
                 if sub.status in ("completed", "failed", "cancelled"):
                     break
                 if time.monotonic() >= deadline:

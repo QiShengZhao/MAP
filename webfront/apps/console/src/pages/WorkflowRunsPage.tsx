@@ -244,6 +244,12 @@ function RunDetail({
               {run.id} · {statusText(run.status)}
               {run.error && <span className="ml-2 text-err">{run.error}</span>}
             </p>
+            {run.parent_run_id && (
+              <p className="mt-0.5 text-[11px] text-dim">
+                子流程 · 父运行 {run.parent_run_id}
+                {run.parent_node_id ? `（节点 ${run.parent_node_id}）` : ""}
+              </p>
+            )}
           </div>
           <div className="flex gap-2">
             {(run.status === "queued" ||

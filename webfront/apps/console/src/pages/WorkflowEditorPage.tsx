@@ -7,6 +7,7 @@ import {
   Card,
   Spinner,
   useAuth,
+  type OnCompleteLink,
   type WorkflowEdge,
   type WorkflowNode,
 } from "@map/shared";
@@ -14,11 +15,11 @@ import {
 const NODE_W = 190;
 const NODE_H: Record<string, number> = {
   agent: 100, tool: 74, condition: 74,
-  loop: 84, join: 74, approval: 84,
+  loop: 84, join: 74, approval: 84, workflow: 84,
 };
 const NODE_ICON: Record<string, string> = {
   agent: "🧠", tool: "🔧", condition: "◆",
-  loop: "🔁", join: "⨝", approval: "✋",
+  loop: "🔁", join: "⨝", approval: "✋", workflow: "⇄",
 };
 const NODE_TINT: Record<string, string> = {
   agent: "border-purple/40 bg-purple/5",
@@ -27,6 +28,7 @@ const NODE_TINT: Record<string, string> = {
   loop: "border-cyan/40 bg-cyan/5",
   join: "border-emerald/40 bg-emerald/5",
   approval: "border-rose/40 bg-rose/5",
+  workflow: "border-indigo/40 bg-indigo/5",
 };
 
 type Selection =
@@ -88,6 +90,8 @@ export function WorkflowEditorPage() {
   const [saved, setSaved] = useState(false);
   const [showRun, setShowRun] = useState(false);
   const [payloadText, setPayloadText] = useState("{}");
+  const [onComplete, setOnComplete] = useState<OnCompleteLink[]>([]);
+  const [showLink, setShowLink] = useState(false);
 
   const { data: wf, isLoading } = useQuery({
     queryKey: ["workflow", workflowId],
@@ -101,6 +105,7 @@ export function WorkflowEditorPage() {
       setEdges(wf.edges ?? []);
       setWfName(wf.name ?? "");
       setWfDesc(wf.description ?? "");
+      setOnComplete(wf.on_complete ?? []);
       setLoaded(true);
     }
   }, [wf, loaded]);
@@ -110,6 +115,10 @@ export function WorkflowEditorPage() {
   const mcpServers = useQuery({
     queryKey: ["mcp-servers"],
     queryFn: () => admin.listMcpServers(),
+  });
+  const workflows = useQuery({
+    queryKey: ["workflows"],
+    queryFn: () => admin.listWorkflows(),
   });
 
   function onErr(e: unknown) {
@@ -132,7 +141,8 @@ export function WorkflowEditorPage() {
       type === "tool" ? "新工具" :
       type === "condition" ? "新条件" :
       type === "loop" ? "新循环" :
-      type === "join" ? "新汇总" : "新审批";
+      type === "join" ? "新汇总" :
+      type === "workflow" ? "子流程" : "新审批";
     const node: WorkflowNode = {
       id,
       name,
@@ -144,13 +154,17 @@ export function WorkflowEditorPage() {
       items: type === "loop" ? "{{trigger.items}}" : undefined,
       max_iter: type === "loop" ? 100 : undefined,
       mode: type === "loop" ? "serial" : undefined,
-      timeout_sec: type === "loop" ? 0 : type === "approval" ? 3600 : undefined,
+      timeout_sec: type === "loop" ? 0 :
+        type === "approval" || type === "workflow" ? 3600 : undefined,
       source: type === "join" ? "" : undefined,
       aggregate: type === "join" ? "list" : undefined,
       separator: type === "join" ? ", " : undefined,
       title: type === "approval" ? "请审批" : undefined,
       description: type === "approval" ? "" : undefined,
       approvers: type === "approval" ? [] : undefined,
+      workflow_id: type === "workflow" ? "" : undefined,
+      payload: type === "workflow" ? {} : undefined,
+      wait: type === "workflow" ? true : undefined,
       position: { x: 80 + nodes.length * 36, y: 60 + nodes.length * 48 + base },
     };
     setNodes([...nodes, node]);
@@ -210,10 +224,16 @@ export function WorkflowEditorPage() {
   }
 
   // ── 保存 / 校验 / 运行 ──
-  const draft = (): { name: string; nodes: WorkflowNode[]; edges: WorkflowEdge[] } => ({
+  const draft = (): {
+    name: string;
+    nodes: WorkflowNode[];
+    edges: WorkflowEdge[];
+    on_complete: OnCompleteLink[];
+  } => ({
     name: wfName.trim() || "未命名编排",
     nodes,
     edges,
+    on_complete: onComplete,
   });
 
   const save = useMutation({
@@ -319,6 +339,13 @@ export function WorkflowEditorPage() {
           校验
         </Button>
         <Button
+          variant="ghost"
+          className="px-2 py-1 text-xs"
+          onClick={() => setShowLink(true)}
+        >
+          ⇄ 联动
+        </Button>
+        <Button
           className="px-2 py-1 text-xs"
           onClick={() => save.mutate()}
           disabled={save.isPending}
@@ -357,6 +384,9 @@ export function WorkflowEditorPage() {
           <Button className="w-full justify-center px-2 py-1.5 text-xs" onClick={() => addNode("approval")}>
             ✋ 审批
           </Button>
+          <Button className="w-full justify-center px-2 py-1.5 text-xs" onClick={() => addNode("workflow")}>
+            ⇄ 子流程
+          </Button>
           <p className="pt-2 text-[11px] leading-relaxed text-dim">
             Agent 通过 MCP 处理业务；
             <br />
@@ -366,7 +396,7 @@ export function WorkflowEditorPage() {
             <br />
             聚合各轮结果，审批等待
             <br />
-            人工确认后继续。
+            子流程调用其他编排协同。
           </p>
         </div>
 
@@ -454,6 +484,7 @@ export function WorkflowEditorPage() {
               <NodeCard
                 key={n.id}
                 node={n}
+                workflows={workflows.data ?? []}
                 selected={selNode?.id === n.id}
                 linking={linkingFrom === n.id}
                 onSelect={() => setSel({ kind: "node", id: n.id })}
@@ -486,6 +517,8 @@ export function WorkflowEditorPage() {
               nodes={nodes}
               agents={agents.data ?? []}
               skills={skills.data ?? []}
+              workflows={workflows.data ?? []}
+              selfId={workflowId ?? ""}
               onChange={(patch) => updateNode(selNode.id, patch)}
               onDelete={() => deleteNode(selNode.id)}
             />
@@ -505,6 +538,9 @@ export function WorkflowEditorPage() {
               <p className="text-xs">
                 节点输出通过 {"{{nodeId.output.字段}}"} 模板传递；工具参数中字符串
                 值写 {"{{nodeId.output.字段}}"}，数字直接写。
+              </p>
+              <p className="text-xs">
+                子流程节点调用其他编排（同步等待或异步触发），完成后自动联动。
               </p>
               {mcpServers.data?.length ? (
                 <p className="text-xs">
@@ -545,6 +581,112 @@ export function WorkflowEditorPage() {
           </Card>
         </div>
       )}
+
+      {/* 联动配置弹窗 */}
+      {showLink && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 p-4">
+          <Card className="w-full max-w-lg">
+            <h3 className="mb-1 text-sm font-semibold">完成后联动：{wfName}</h3>
+            <p className="mb-3 text-xs text-dim">
+              本编排运行完成后自动触发以下工作流（payload 支持模板变量）。
+            </p>
+            <div className="space-y-2">
+              {onComplete.map((link, i) => (
+                <LinkRow
+                  key={i}
+                  link={link}
+                  workflows={workflows.data ?? []}
+                  selfId={workflowId ?? ""}
+                  onChange={(next) => {
+                    const arr = [...onComplete];
+                    arr[i] = next;
+                    setOnComplete(arr);
+                    setSaved(false);
+                  }}
+                  onRemove={() => {
+                    setOnComplete(onComplete.filter((_, j) => j !== i));
+                    setSaved(false);
+                  }}
+                />
+              ))}
+            </div>
+            <div className="mt-3 flex justify-between">
+              <Button
+                variant="ghost"
+                onClick={() => setOnComplete([...onComplete, { workflow_id: "" }])}
+              >
+                + 添加联动
+              </Button>
+              <Button onClick={() => setShowLink(false)}>完成</Button>
+            </div>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── 联动配置行（目标工作流 + payload 模板） ──
+function LinkRow({
+  link,
+  workflows,
+  selfId,
+  onChange,
+  onRemove,
+}: {
+  link: OnCompleteLink;
+  workflows: { id: string; name?: string }[];
+  selfId: string;
+  onChange: (next: OnCompleteLink) => void;
+  onRemove: () => void;
+}) {
+  const [text, setText] = useState(
+    link.payload ? JSON.stringify(link.payload) : "",
+  );
+  useEffect(() => {
+    setText(link.payload ? JSON.stringify(link.payload) : "");
+  }, [link]);
+
+  function onText(t: string) {
+    setText(t);
+    try {
+      const v = t.trim();
+      onChange({
+        ...link,
+        payload: v ? (JSON.parse(v) as Record<string, unknown>) : undefined,
+      });
+    } catch {
+      // 非法 JSON 暂不应用，等待输入合法后生效
+    }
+  }
+
+  return (
+    <div className="space-y-1 rounded-md border border-border p-2">
+      <select
+        value={link.workflow_id}
+        onChange={(e) => onChange({ ...link, workflow_id: e.target.value })}
+        className="w-full rounded-md border border-border bg-bg px-2 py-1.5 text-sm outline-none focus:border-accent"
+      >
+        <option value="">（未选择）</option>
+        {workflows
+          .filter((w) => w.id !== selfId)
+          .map((w) => (
+            <option key={w.id} value={w.id}>
+              {w.name || w.id}
+            </option>
+          ))}
+      </select>
+      <div className="flex gap-2">
+        <input
+          value={text}
+          onChange={(e) => onText(e.target.value)}
+          placeholder='payload JSON，如 {"note": "{{n1.output.text}}"}'
+          className="min-w-0 flex-1 rounded-md border border-border bg-bg px-2 py-1.5 font-mono text-xs outline-none focus:border-accent"
+        />
+        <Button variant="danger" className="px-2 py-1 text-xs" onClick={onRemove}>
+          删
+        </Button>
+      </div>
     </div>
   );
 }
@@ -552,6 +694,7 @@ export function WorkflowEditorPage() {
 // ── 节点卡片（可拖拽） ──
 function NodeCard({
   node,
+  workflows,
   selected,
   linking,
   onSelect,
@@ -561,6 +704,7 @@ function NodeCard({
   onDelete,
 }: {
   node: WorkflowNode;
+  workflows: { id: string; name?: string }[];
   selected: boolean;
   linking: boolean;
   onSelect: () => void;
@@ -643,6 +787,8 @@ function NodeCard({
             : "（未选来源循环）")}
         {node.type === "approval" &&
           `${node.title || "（缺审批标题）"}${node.timeout_sec ? ` · ${node.timeout_sec}s 超时拒` : ""}`}
+        {node.type === "workflow" &&
+          `${workflows.find((w) => w.id === node.workflow_id)?.name || node.workflow_id || "（未选子流程）"}${node.wait === false ? " · 异步" : " · 同步"}`}
       </div>
       {node.type === "agent" && node.skills && node.skills.length > 0 && (
         <div className="mt-1 flex flex-wrap gap-1">
@@ -663,6 +809,8 @@ function NodePanel({
   nodes,
   agents,
   skills,
+  workflows,
+  selfId,
   onChange,
   onDelete,
 }: {
@@ -670,23 +818,32 @@ function NodePanel({
   nodes: WorkflowNode[];
   agents: { name: string }[];
   skills: { name: string; description?: string }[];
+  workflows: { id: string; name?: string }[];
+  selfId: string;
   onChange: (patch: Partial<WorkflowNode>) => void;
   onDelete: () => void;
 }) {
   const [argsText, setArgsText] = useState("{}");
   const [argsErr, setArgsErr] = useState("");
+  const [payloadText, setPayloadText] = useState(
+    JSON.stringify(node.payload ?? {}, null, 2),
+  );
+  const [payloadErr, setPayloadErr] = useState("");
   const prevId = useRef(node.id);
   useEffect(() => {
     if (prevId.current !== node.id) {
       prevId.current = node.id;
       setArgsText(JSON.stringify(node.args ?? {}, null, 2));
       setArgsErr("");
+      setPayloadText(JSON.stringify(node.payload ?? {}, null, 2));
+      setPayloadErr("");
     }
   }, [node.id, node.args]);
 
   const typeLabel: Record<string, string> = {
     agent: "Agent 节点", tool: "工具节点", condition: "条件节点",
     loop: "循环节点", join: "汇总节点", approval: "审批节点",
+    workflow: "子流程节点",
   };
 
   const loopNodes = nodes.filter((n) => n.type === "loop");
@@ -718,6 +875,16 @@ function NodePanel({
       setArgsErr("");
     } catch {
       setArgsErr("JSON 无效，尚未应用");
+    }
+  }
+
+  function onPayloadChange(text: string) {
+    setPayloadText(text);
+    try {
+      onChange({ payload: JSON.parse(text) });
+      setPayloadErr("");
+    } catch {
+      setPayloadErr("JSON 无效，尚未应用");
     }
   }
 
@@ -1031,6 +1198,64 @@ function NodePanel({
             <p className="mt-1 text-[11px] text-dim">
               审批请求在此时间内未获人工处理将自动拒绝（reason=timeout），流程按失败分支继续。
             </p>
+          </label>
+        </>
+      )}
+
+      {node.type === "workflow" && (
+        <>
+          <label className="block">
+            <span className="mb-1 block text-xs text-dim">
+              目标工作流（子流程）
+            </span>
+            <select
+              value={node.workflow_id ?? ""}
+              onChange={(e) => onChange({ workflow_id: e.target.value })}
+              className="w-full rounded-md border border-border bg-bg px-2 py-1.5 text-sm outline-none focus:border-accent"
+            >
+              <option value="">（未选择）</option>
+              {workflows
+                .filter((w) => w.id !== selfId)
+                .map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name || w.id}
+                  </option>
+                ))}
+            </select>
+            <p className="mt-1 text-[11px] text-dim">
+              子流程输出聚合为 {"{{nodeId.output.outputs}}"} 供下游使用；
+              引用成环在保存校验时拦截。
+            </p>
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-xs text-dim">触发参数模板（JSON）</span>
+            <textarea
+              value={payloadText}
+              onChange={(e) => onPayloadChange(e.target.value)}
+              rows={5}
+              placeholder={'{"order_id": "{{trigger.order_id}}"}'}
+              className="w-full resize-none rounded-md border border-border bg-bg px-2 py-1.5 font-mono text-xs outline-none focus:border-accent"
+            />
+            {payloadErr && <p className="mt-1 text-xs text-err">{payloadErr}</p>}
+          </label>
+          <label className="flex items-center gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={node.wait !== false}
+              onChange={(e) => onChange({ wait: e.target.checked })}
+            />
+            同步等待子流程完成（取消勾选 = 仅异步触发）
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-xs text-dim">等待超时（秒）</span>
+            <input
+              type="number"
+              min={1}
+              value={node.timeout_sec ?? 3600}
+              onChange={(e) =>
+                onChange({ timeout_sec: Math.max(1, Number(e.target.value) || 3600) })}
+              className="w-full rounded-md border border-border bg-bg px-2 py-1.5 text-sm outline-none focus:border-accent"
+            />
           </label>
         </>
       )}
