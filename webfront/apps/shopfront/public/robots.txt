@@ -1,0 +1,12 @@
+User-agent: *
+Allow: /
+
+# 账户 / 购物车 / 结账 / 心愿单 / 推荐活动 不对外索引
+Disallow: /shopfront/cart
+Disallow: /shopfront/checkout
+Disallow: /shopfront/account
+Disallow: /shopfront/wishlist
+Disallow: /shopfront/refer
+
+# 动态商品 / 分类 / 博客详情页由后端在 /shopfront/sitemap.xml 动态生成（见 docs/seo.md）
+Sitemap: https://mapshop.example/shopfront/sitemap.xml

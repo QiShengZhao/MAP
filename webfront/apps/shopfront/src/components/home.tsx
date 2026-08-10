@@ -1,0 +1,304 @@
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { useI18n } from "@/i18n";
+import { useSeo } from "@/seo/useSeo";
+import { useCategories, useProducts } from "@/api/hooks";
+import { cn } from "@/lib/cn";
+import { Container, SectionTitle, CategoryCard, ProductCard, CountdownTimer, Skeleton, EmptyState, CountUp } from "./ui";
+import {
+  Reveal,
+  VideoBackground,
+  ScrollyVideo,
+  Marquee,
+  EditorialSplit,
+  HorizontalGallery,
+  DEMO_VIDEOS,
+} from "./experience";
+
+// 首页为站点落地页，保持同步加载（不进懒加载 chunk），其余页面均按需分割。
+export function HomePage() {
+  useSeo();
+  return <HomeSections />;
+}
+
+function VideoHero() {
+  const { t } = useI18n();
+  return (
+    <VideoBackground src={DEMO_VIDEOS.hero} className="text-white">
+      <div className="absolute inset-0 bg-gradient-to-r from-cobalt-900/75 via-cobalt-800/40 to-transparent" />
+      <Container className="relative z-10 flex min-h-[78vh] items-center">
+        <div className="max-w-xl">
+          <div className="hero-enter mb-3 text-xs font-semibold uppercase tracking-[0.22em] text-cobalt-100" style={{ animationDelay: "120ms" }}>{t("home.heroKicker")}</div>
+          <h1 className="hero-enter font-serif text-4xl font-semibold leading-tight drop-shadow-sm sm:text-6xl" style={{ animationDelay: "240ms" }}>{t("home.heroTitle")}</h1>
+          <p className="hero-enter mt-4 max-w-md text-cobalt-50/90" style={{ animationDelay: "360ms" }}>{t("home.heroSub")}</p>
+          <div className="hero-enter mt-7 flex flex-wrap items-center gap-3" style={{ animationDelay: "480ms" }}>
+            <Link to="/shop" className="btn bg-white text-cobalt-800 hover:bg-cobalt-50">
+              {t("home.heroCta")}
+            </Link>
+            <Link to="/coverage" className="btn border border-white/40 text-white hover:bg-white/10">
+              {t("coverage.title")}
+            </Link>
+          </div>
+          <div className="hero-enter mt-6 flex flex-wrap gap-x-5 gap-y-2 text-xs text-cobalt-50/80" style={{ animationDelay: "600ms" }}>
+            <span>🌍 {t("home.trustShip")}</span>
+            <span>🔒 {t("home.trustSecure")}</span>
+            <span>↩ {t("home.trustReturns")}</span>
+          </div>
+        </div>
+      </Container>
+      <div className="absolute bottom-6 left-1/2 z-10 -translate-x-1/2 text-cobalt-50/70">
+        <span className="block animate-bounce text-xs tracking-widest">↓</span>
+      </div>
+    </VideoBackground>
+  );
+}
+
+export function CategoryShowcase() {
+  const { t } = useI18n();
+  const { data: cats, isLoading } = useCategories();
+  return (
+    <section className="py-14">
+      <Container>
+        <SectionTitle
+          eyebrow={t("home.catEyebrow")}
+          title={t("home.catTitle")}
+          sub={t("home.catSub")}
+          action={<Link to="/shop" className="text-sm font-medium link-cobalt">{t("common.viewAll")} →</Link>}
+        />
+        {isLoading ? (
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
+            {Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-32" />)}
+          </div>
+        ) : !cats || cats.length === 0 ? (
+          <EmptyState title={t("common.empty")} hint="Categories will appear here once catalog data is connected." />
+        ) : (
+          <Reveal stagger={55} className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
+            {cats.map((c) => <CategoryCard key={c.id} c={c} />)}
+          </Reveal>
+        )}
+      </Container>
+    </section>
+  );
+}
+
+export function Promotions() {
+  const { t } = useI18n();
+  const [end] = useState(() => Date.now() + 1000 * 60 * 60 * 8 + 1000 * 60 * 23);
+  const promos = [
+    { title: t("home.flashTitle"), sub: t("home.endsIn"), to: "/sale", tone: "bg-cobalt-600 text-white" },
+    { title: t("common.new"), sub: t("home.promoNewPerks"), to: "/shop?sort=new", tone: "bg-white text-cobalt-700 border border-cobalt-200" },
+    { title: t("refer.title"), sub: t("home.promoReferPerks"), to: "/refer", tone: "bg-cobalt-50 text-cobalt-700 border border-cobalt-100" },
+  ];
+  return (
+    <section className="bg-cobalt-50/60 py-14">
+      <Container>
+        <SectionTitle eyebrow={t("home.promoEyebrow")} title={t("home.promoTitle")} sub={t("home.promoSub")} />
+        <div className="grid gap-5 md:grid-cols-3">
+          <div className="flex flex-col justify-between gap-4 rounded-2xl bg-cobalt-600 p-6 text-white shadow-card">
+            <div>
+              <p className="text-xs uppercase tracking-widest text-cobalt-100">{t("home.flashTitle")}</p>
+              <h3 className="mt-1 font-serif text-2xl">{t("home.promoFlash")}</h3>
+              <p className="mt-1 text-sm text-cobalt-50/90">{t("home.endsIn")}</p>
+            </div>
+            <CountdownTimer to={end} />
+            <Link to="/sale" className="btn mt-2 bg-white text-cobalt-800 hover:bg-cobalt-50">
+              {t("common.viewAll")}
+            </Link>
+          </div>
+          {promos.slice(1).map((p) => (
+            <Link key={p.title} to={p.to} className={cn("flex flex-col justify-between gap-4 rounded-2xl p-6 shadow-card transition-transform hover:-translate-y-1", p.tone)}>
+              <div>
+                <p className="text-xs uppercase tracking-widest opacity-70">{p.sub}</p>
+                <h3 className="mt-1 font-serif text-2xl">{p.title}</h3>
+              </div>
+              <span className="text-sm font-medium">{t("common.viewAll")} →</span>
+            </Link>
+          ))}
+        </div>
+      </Container>
+    </section>
+  );
+}
+
+export function TrendingNow() {
+  const { t } = useI18n();
+  const { data, isLoading } = useProducts({ sort: "rating", limit: 8 });
+  const items = data?.items ?? [];
+  if (isLoading) {
+    return (
+      <section className="py-14">
+        <Container>
+          <Skeleton className="mb-6 h-8 w-48" />
+          <div className="flex gap-4 overflow-hidden">
+            {Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-80 w-[230px] shrink-0" />)}
+          </div>
+        </Container>
+      </section>
+    );
+  }
+  if (items.length === 0) {
+    return (
+      <section className="py-14">
+        <Container>
+          <EmptyState title={t("common.empty")} hint="Trending products will appear here once catalog data is connected." />
+        </Container>
+      </section>
+    );
+  }
+  return (
+    <HorizontalGallery
+      eyebrow={t("home.trendStripEyebrow")}
+      title={t("home.trendStripTitle")}
+      items={items}
+      to="/shop?sort=rating"
+    />
+  );
+}
+
+function TrustBar() {
+  const { t } = useI18n();
+  const items = [
+    { icon: "🌍", title: t("coverage.title"), sub: t("home.trustShip") },
+    { icon: "🔒", title: t("home.trustSecure"), sub: t("home.trustPay") },
+    { icon: "📦", title: t("home.trustTrack"), sub: t("home.trustDoor") },
+    { icon: "💬", title: t("home.trustLangs"), sub: t("home.trustSupport") },
+  ];
+  return (
+    <section className="border-y border-line bg-white py-10">
+      <Container>
+        <Reveal stagger={80} className="grid grid-cols-2 gap-6 sm:grid-cols-4">
+          {items.map((it) => (
+            <div key={it.title} className="flex items-center gap-3">
+              <span className="text-2xl">{it.icon}</span>
+              <div>
+                <p className="font-medium text-ink">{it.title}</p>
+                <p className="text-xs text-ink-dim">{it.sub}</p>
+              </div>
+            </div>
+          ))}
+        </Reveal>
+      </Container>
+    </section>
+  );
+}
+
+/** 数据统计带：数字滚动 + 级联揭示（青花瓷主题的信任背书） */
+function StatsBand() {
+  const { t } = useI18n();
+  const stats = [
+    { value: 120, suffix: "+", label: t("home.statCountries"), decimals: 0 },
+    { value: 50, suffix: "k+", label: t("home.statCustomers"), decimals: 0 },
+    { value: 4.9, suffix: "★", label: t("home.statRating"), decimals: 1 },
+    { value: 1, suffix: "M+", label: t("home.statOrders"), decimals: 0 },
+  ];
+  return (
+    <section className="bg-cobalt-50/60 py-12">
+      <Container>
+        <Reveal stagger={90} className="grid grid-cols-2 gap-8 lg:grid-cols-4">
+          {stats.map((s) => (
+            <div key={s.label} className="text-center">
+              <p className="font-serif text-4xl font-semibold text-cobalt-700 sm:text-5xl">
+                <CountUp to={s.value} suffix={s.suffix} decimals={s.decimals} />
+              </p>
+              <p className="mt-1 text-sm text-ink-dim">{s.label}</p>
+            </div>
+          ))}
+        </Reveal>
+      </Container>
+    </section>
+  );
+}
+
+function SocialFeed() {
+  const { t } = useI18n();
+  const tiles = ["#MAPShop", "@daily.ritual", t("home.feedCustomers"), t("home.feedBehind"), t("home.feedNewIn"), t("home.feedGift")];
+  return (
+    <section className="py-14">
+      <Container>
+        <SectionTitle eyebrow={t("home.feedTitle")} title={t("home.feedTitle")} sub={t("home.feedSub")} center />
+        <div className="grid grid-cols-3 gap-3 sm:gap-4">
+          {tiles.map((label, i) => (
+            <div key={i} className={cn("flex aspect-square items-end rounded-2xl p-4 text-sm font-medium text-white shadow-card", i % 2 ? "bg-cobalt-500" : "bg-cobalt-700")}>
+              {label}
+            </div>
+          ))}
+        </div>
+      </Container>
+    </section>
+  );
+}
+
+function Newsletter() {
+  const { t } = useI18n();
+  const [email, setEmail] = useState("");
+  return (
+    <section className="py-14">
+      <Container>
+        <Reveal>
+          <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-cobalt-700 to-cobalt-900 px-8 py-12 text-center text-white">
+            <div className="absolute inset-0 opacity-20" style={{ backgroundImage: "radial-gradient(circle at 30% 30%, #fff 1px, transparent 1px)", backgroundSize: "26px 26px" }} />
+            <div className="relative mx-auto max-w-xl">
+              <h3 className="font-serif text-3xl">{t("home.newsletterTitle")}</h3>
+              <p className="mt-2 text-cobalt-50/90">{t("home.newsletterSub")}</p>
+              <form
+                className="mx-auto mt-6 flex max-w-md gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setEmail("");
+                }}
+              >
+                <input className="input bg-white/95" placeholder={t("newsletter.placeholder")} value={email} onChange={(e) => setEmail(e.target.value)} />
+                <button className="btn shrink-0 bg-white text-cobalt-800 hover:bg-cobalt-50">{t("common.subscribe")}</button>
+              </form>
+            </div>
+          </div>
+        </Reveal>
+      </Container>
+    </section>
+  );
+}
+
+export function HomeSections() {
+  const { t } = useI18n();
+  return (
+    <>
+      <VideoHero />
+      <Marquee items={[t("home.mq1"), t("home.mq2"), t("home.mq3"), t("home.mq4"), t("home.mq5"), t("home.mq6")]} />
+      <TrustBar />
+      <Reveal>
+        <CategoryShowcase />
+      </Reveal>
+      <Reveal>
+        <Promotions />
+      </Reveal>
+      <ScrollyVideo
+        steps={[
+          { kicker: t("home.scrollK1"), title: t("home.scrollT1"), sub: t("home.scrollS1") },
+          { kicker: t("home.scrollK2"), title: t("home.scrollT2"), sub: t("home.scrollS2") },
+          { kicker: t("home.scrollK3"), title: t("home.scrollT3"), sub: t("home.scrollS3") },
+        ]}
+      />
+      <EditorialSplit
+        eyebrow={t("home.ed1Eyebrow")}
+        title={t("home.ed1Title")}
+        body={t("home.ed1Body")}
+        cta={t("home.ed1Cta")}
+        to="/shop?sort=new"
+        video={DEMO_VIDEOS.product}
+      />
+      <TrendingNow />
+      <EditorialSplit
+        eyebrow={t("home.ed2Eyebrow")}
+        title={t("home.ed2Title")}
+        body={t("home.ed2Body")}
+        cta={t("home.ed2Cta")}
+        to="/coverage"
+        video={DEMO_VIDEOS.scroll}
+        reverse
+      />
+      <SocialFeed />
+      <StatsBand />
+      <Newsletter />
+    </>
+  );
+}
