@@ -252,6 +252,12 @@ const ko: Record<string, string> = {
   "nav.primary": "기본 탐색",
   "home.scrollLeft": "왼쪽으로 스크롤",
   "home.scrollRight": "오른쪽으로 스크롤",
+  "product.writeReview": "리뷰 작성",
+  "product.reviewTitle": "제목 (선택)",
+  "product.reviewBody": "사용 경험을 알려주세요",
+  "product.submitReview": "리뷰 등록",
+  "product.reviewPendingReview": "감사합니다. 검토 후 게시됩니다.",
+  "account.logout": "로그아웃",
 };
 
 export default ko;

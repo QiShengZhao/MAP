@@ -6,7 +6,10 @@ import { useUI } from "@/state/ui";
 import { useSeo } from "@/seo/useSeo";
 import { pageUrl } from "@/seo/site";
 import { buildProductLd, buildBreadcrumbLd } from "@/seo/schema";
-import { useCategories, useProduct, useProducts, useReviews, useWishlist } from "@/api/hooks";
+import {
+  useCategories, useCreateReview, useProduct, useProducts, useReviewableItems,
+  useReviews, useSession, useWishlist,
+} from "@/api/hooks";
 import { shopApi } from "@/api/client";
 import { cn } from "@/lib/cn";
 import { money } from "@/lib/format";
@@ -290,15 +293,77 @@ export function ProductPage() {
                       ))}
                     </div>
                   )}
+                  {r.reply && (
+                    <p className="mt-3 rounded-lg bg-cobalt-50 p-3 text-sm text-ink-dim">
+                      <span className="font-medium text-cobalt-700">MAP Shop</span> · {r.reply}
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>
           )}
+          <WriteReview productId={p.id} />
         </section>
         <RelatedProducts category={p.category} exclude={p.id} />
       </div>
       <StickyBar p={p} onAdd={() => { add(p, qty); openCart(); }} />
     </Container>
+  );
+}
+
+/**
+ * 写评价：只对「本人已妥投且尚未评价」的订单行开放。
+ *
+ * 这条规则由后端强校验（防刷评），前端据此决定是否展示表单——直接给所有人
+ * 一个输入框、提交时再报 404，比不展示更让人困惑。
+ */
+function WriteReview({ productId }: { productId: string }) {
+  const { t } = useI18n();
+  const { isLoggedIn } = useSession();
+  const { data: reviewable } = useReviewableItems();
+  const create = useCreateReview(productId);
+  const [rating, setRating] = useState(5);
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+
+  if (!isLoggedIn) return null;
+  const item = (reviewable ?? []).find((i: any) => i.product_id === productId);
+  if (!item) return null;   // 没买过 / 已评过：不展示入口
+
+  if (create.isSuccess) {
+    return (
+      <p className="mt-6 rounded-xl bg-jade/10 p-4 text-sm text-jade">
+        ✓ {t("product.reviewPendingReview")}
+      </p>
+    );
+  }
+  return (
+    <form
+      className="mt-6 flex flex-col gap-3 card-surface p-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        create.mutate({ order_item_id: item.order_item_id, rating, title, body });
+      }}
+    >
+      <p className="font-medium text-ink">{t("product.writeReview")}</p>
+      <div className="flex items-center gap-2">
+        {[1, 2, 3, 4, 5].map((n) => (
+          <button
+            key={n}
+            type="button"
+            aria-label={`${n}`}
+            onClick={() => setRating(n)}
+            className={cn("text-xl", n <= rating ? "text-cobalt-600" : "text-ink-faint")}
+          >
+            ★
+          </button>
+        ))}
+      </div>
+      <input className="input" maxLength={128} placeholder={t("product.reviewTitle")} value={title} onChange={(e) => setTitle(e.target.value)} />
+      <textarea className="input min-h-24" maxLength={2000} placeholder={t("product.reviewBody")} value={body} onChange={(e) => setBody(e.target.value)} />
+      <button className="btn-primary" disabled={create.isPending}>{t("product.submitReview")}</button>
+      {create.isError && <p className="text-sm text-err">{(create.error as Error).message}</p>}
+    </form>
   );
 }
 
@@ -481,26 +546,41 @@ export function AccountPage() {
   const [password, setPassword] = useState("");
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const sess = useSession();
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setMsg("");
     try {
-      const path = tab === "login" ? "/v1/auth/login" : "/v1/auth/register";
-      const res = await fetch(path, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(tab === "login" ? { email, password } : { email, password, tenant_name: email.split("@")[0] }),
-      });
-      if (!res.ok) throw new Error(await res.text());
-      setMsg("✓ " + (tab === "login" ? t("account.login") : t("account.register")) + " success");
-    } catch {
-      setMsg("Backend auth unavailable in this preview (needs DB). Form is wired to /v1/auth/*.");
+      // 成功后令牌由 shopApi 存进会话，心愿单/写评价随即可用
+      if (tab === "login") await shopApi.login({ email, password });
+      else await shopApi.register({ email, password, tenant_name: email.split("@")[0] });
+      setMsg("✓ " + t(`account.${tab}`));
+    } catch (err) {
+      setMsg((err as Error).message);
     } finally {
       setBusy(false);
     }
   };
+
+  if (sess.isLoggedIn) {
+    return (
+      <Container className="py-10">
+        <div className="mx-auto max-w-md card-surface p-7 text-center">
+          <p className="text-ink">{sess.email || t("account.login")}</p>
+          <button className="btn-primary mt-4 w-full" onClick={sess.logout}>
+            {t("account.logout")}
+          </button>
+          <p className="mt-4 text-xs text-ink-faint">
+            <Link to="/wishlist" className="link-cobalt">{t("wishlist.title")}</Link>
+            {" · "}
+            <Link to="/shop" className="link-cobalt">{t("nav.shop")}</Link>
+          </p>
+        </div>
+      </Container>
+    );
+  }
 
   return (
     <Container className="py-10">

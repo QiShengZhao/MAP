@@ -43,6 +43,7 @@ app.add_middleware(
 )
 
 app.include_router(support_api.router)
+app.include_router(support_api.shop_router)   # 前台联系表单 /v1/shop/contact
 
 
 @app.get("/healthz")

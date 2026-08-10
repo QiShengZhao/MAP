@@ -252,6 +252,12 @@ const hi: Record<string, string> = {
   "nav.primary": "मुख्य नेविगेशन",
   "home.scrollLeft": "बाएँ स्क्रॉल करें",
   "home.scrollRight": "दाएँ स्क्रॉल करें",
+  "product.writeReview": "समीक्षा लिखें",
+  "product.reviewTitle": "शीर्षक (वैकल्पिक)",
+  "product.reviewBody": "अपना अनुभव साझा करें",
+  "product.submitReview": "समीक्षा भेजें",
+  "product.reviewPendingReview": "धन्यवाद! आपकी समीक्षा समीक्षाधीन है।",
+  "account.logout": "साइन आउट",
 };
 
 export default hi;

@@ -3,7 +3,7 @@ import secrets
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import case, func, select
 
 from app.api.deps import AuthContext, get_auth
@@ -582,3 +582,65 @@ async def guest_reopen(req: GuestLookupIn, db=Depends(get_db)):
     await db.commit()
     await db.refresh(ticket)
     return await _ticket_detail(db, ticket)
+
+
+# --------------------------------------------------------------------------
+# 买家前台联系表单（/v1/shop/contact）
+# --------------------------------------------------------------------------
+# 前台的「联系我们」不挂在订单上，但落到同一个工单台——客服不需要再多开
+# 一个收件箱，售前咨询与售后报修在一个队列里排 SLA。
+shop_router = APIRouter(prefix="/v1/shop", tags=["shop-support"])
+
+MAX_OPEN_PER_CONTACT_EMAIL = 5   # 同一邮箱未关闭的咨询上限，挡表单刷单
+
+
+class ContactIn(BaseModel):
+    name: str = Field("", max_length=64)
+    email: EmailStr
+    subject: str = Field("", max_length=255)
+    message: str = Field(min_length=1, max_length=10_000)
+    timezone: str = Field("UTC", max_length=64)
+
+
+@shop_router.post("/contact")
+async def create_contact_message(req: ContactIn, db=Depends(get_db)):
+    """联系表单（免登录，不需要订单号）。
+
+    与 /guest/tickets 的区别是这里没有订单可验证，因此访问控制只能靠
+    「同一邮箱未关闭咨询数」上限；正文里带上留言人姓名，客服回信时能称呼。
+    """
+    tenant_id = await platform_client.platform_tenant_id(db)
+    email = req.email.strip().lower()
+
+    live = await db.scalar(select(func.count(SupportTicket.id)).where(
+        SupportTicket.guest_email == email,
+        SupportTicket.order_id.is_(None),
+        SupportTicket.status.in_(flow.ACTIVE_STATUSES)))
+    if (live or 0) >= MAX_OPEN_PER_CONTACT_EMAIL:
+        raise HTTPException(429, "too many open enquiries for this email")
+
+    created = _now()
+    subject = req.subject.strip() or f"Contact form — {email}"
+    ticket = SupportTicket(
+        tenant_id=tenant_id,
+        user_id=None,
+        order_id=None,
+        guest_email=email,
+        subject=subject,
+        priority="normal",
+        timezone=_norm_timezone(req.timezone),
+        status=flow.OPEN,
+        messages=[],
+        last_reply_at=created,
+        created_at=created,
+        sla_due_at=flow.sla_due_at(created, "normal"),
+    )
+    db.add(ticket)
+    await db.flush()
+    name = req.name.strip()
+    body = f"[{name}] {req.message.strip()}" if name else req.message.strip()
+    await _append(db, ticket, body, by_agent=False, user_id=None)
+    ticket.status = flow.OPEN
+    await db.commit()
+    await db.refresh(ticket)
+    return {"ok": True, "ticket_id": ticket.id}

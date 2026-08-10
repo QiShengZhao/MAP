@@ -252,6 +252,12 @@ const vi: Record<string, string> = {
   "nav.primary": "Điều hướng chính",
   "home.scrollLeft": "Cuộn sang trái",
   "home.scrollRight": "Cuộn sang phải",
+  "product.writeReview": "Viết đánh giá",
+  "product.reviewTitle": "Tiêu đề (tùy chọn)",
+  "product.reviewBody": "Chia sẻ trải nghiệm của bạn",
+  "product.submitReview": "Gửi đánh giá",
+  "product.reviewPendingReview": "Cảm ơn bạn! Đánh giá đang chờ duyệt.",
+  "account.logout": "Đăng xuất",
 };
 
 export default vi;

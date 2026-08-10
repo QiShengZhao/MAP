@@ -1,23 +1,23 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   静态路由站点地图。
-  动态路由（商品 / 分类 / 博客详情）应由后端在 /shopfront/sitemap.xml 动态生成，
+  动态路由（商品 / 分类 / 博客详情）应由后端在 /store/sitemap.xml 动态生成，
   并将本文件与之合并后对外提供。详见 docs/seo.md。
 -->
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://mapshop.example/shopfront/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>
-  <url><loc>https://mapshop.example/shopfront/shop</loc><changefreq>daily</changefreq><priority>0.9</priority></url>
-  <url><loc>https://mapshop.example/shopfront/sale</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
-  <url><loc>https://mapshop.example/shopfront/kits</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
-  <url><loc>https://mapshop.example/shopfront/journal</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
-  <url><loc>https://mapshop.example/shopfront/reviews</loc><changefreq>weekly</changefreq><priority>0.6</priority></url>
-  <url><loc>https://mapshop.example/shopfront/about</loc><changefreq>monthly</changefreq><priority>0.6</priority></url>
-  <url><loc>https://mapshop.example/shopfront/contact</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>
-  <url><loc>https://mapshop.example/shopfront/faq</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>
-  <url><loc>https://mapshop.example/shopfront/coverage</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>
-  <url><loc>https://mapshop.example/shopfront/tutorials</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>
-  <url><loc>https://mapshop.example/shopfront/policy/terms</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
-  <url><loc>https://mapshop.example/shopfront/policy/privacy</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
-  <url><loc>https://mapshop.example/shopfront/policy/shipping</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
-  <url><loc>https://mapshop.example/shopfront/policy/returns</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
+  <url><loc>https://mapshop.example/store/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>
+  <url><loc>https://mapshop.example/store/shop</loc><changefreq>daily</changefreq><priority>0.9</priority></url>
+  <url><loc>https://mapshop.example/store/sale</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://mapshop.example/store/kits</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://mapshop.example/store/journal</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://mapshop.example/store/reviews</loc><changefreq>weekly</changefreq><priority>0.6</priority></url>
+  <url><loc>https://mapshop.example/store/about</loc><changefreq>monthly</changefreq><priority>0.6</priority></url>
+  <url><loc>https://mapshop.example/store/contact</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>
+  <url><loc>https://mapshop.example/store/faq</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>
+  <url><loc>https://mapshop.example/store/coverage</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>
+  <url><loc>https://mapshop.example/store/tutorials</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>
+  <url><loc>https://mapshop.example/store/policy/terms</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
+  <url><loc>https://mapshop.example/store/policy/privacy</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
+  <url><loc>https://mapshop.example/store/policy/shipping</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
+  <url><loc>https://mapshop.example/store/policy/returns</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
 </urlset>

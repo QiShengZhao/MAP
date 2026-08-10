@@ -252,6 +252,12 @@ const pt: Record<string, string> = {
   "nav.primary": "Navegação principal",
   "home.scrollLeft": "Rolar para a esquerda",
   "home.scrollRight": "Rolar para a direita",
+  "product.writeReview": "Escrever avaliação",
+  "product.reviewTitle": "Título (opcional)",
+  "product.reviewBody": "Conte a sua experiência",
+  "product.submitReview": "Enviar avaliação",
+  "product.reviewPendingReview": "Obrigado! A sua avaliação aguarda moderação.",
+  "account.logout": "Terminar sessão",
 };
 
 export default pt;

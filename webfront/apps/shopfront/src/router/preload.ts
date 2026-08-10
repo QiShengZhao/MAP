@@ -1,4 +1,5 @@
 import type { ComponentType } from "react";
+import { BASE_PATH } from "@/lib/base";
 
 // 每个路由对应的页面动态导入 thunk。
 // 同一文件（shop.tsx / content.tsx）内的多个页面共享一个 chunk，
@@ -33,13 +34,16 @@ const chunkLoaders: Record<string, Thunk> = {
   notfound: () => content().then((m) => ({ default: m.NotFoundPage })),
 };
 
-// 路径 → chunk key（basename /shopfront 兼容）
+// 路径 → chunk key（兼容带 basename 的完整路径与路由内相对路径）
 function keyFor(path: string): string | null {
-  const seg = path.replace(/^\/shopfront/, "").split("/").filter(Boolean)[0] ?? "";
+  const stripped = BASE_PATH && path.startsWith(BASE_PATH)
+    ? path.slice(BASE_PATH.length)
+    : path;
+  const seg = stripped.split("/").filter(Boolean)[0] ?? "";
   if (seg === "") return null; // 首页为同步加载，无需预取
   if (seg === "c") return "category";
   if (seg === "product") return "product";
-  if (seg === "journal") return path.includes("/journal/") ? "journal-article" : "journal";
+  if (seg === "journal") return stripped.includes("/journal/") ? "journal-article" : "journal";
   return chunkLoaders[seg] ? seg : null;
 }
 

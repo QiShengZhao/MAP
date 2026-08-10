@@ -252,6 +252,12 @@ const fr: Record<string, string> = {
   "nav.primary": "Navigation principale",
   "home.scrollLeft": "Faire défiler à gauche",
   "home.scrollRight": "Faire défiler à droite",
+  "product.writeReview": "Rédiger un avis",
+  "product.reviewTitle": "Titre (facultatif)",
+  "product.reviewBody": "Partagez votre expérience",
+  "product.submitReview": "Envoyer l'avis",
+  "product.reviewPendingReview": "Merci ! Votre avis est en cours de modération.",
+  "account.logout": "Se déconnecter",
 };
 
 export default fr;

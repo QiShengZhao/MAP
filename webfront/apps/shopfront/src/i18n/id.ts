@@ -252,6 +252,12 @@ const id: Record<string, string> = {
   "nav.primary": "Navigasi utama",
   "home.scrollLeft": "Gulir ke kiri",
   "home.scrollRight": "Gulir ke kanan",
+  "product.writeReview": "Tulis ulasan",
+  "product.reviewTitle": "Judul (opsional)",
+  "product.reviewBody": "Bagikan pengalaman Anda",
+  "product.submitReview": "Kirim ulasan",
+  "product.reviewPendingReview": "Terima kasih! Ulasan Anda menunggu moderasi.",
+  "account.logout": "Keluar",
 };
 
 export default id;

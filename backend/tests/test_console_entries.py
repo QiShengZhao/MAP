@@ -162,6 +162,44 @@ async def test_erp_host_rewrite(client):
     assert r.status_code == 200
 
 
+async def test_store_entry_served(client):
+    """React 商城前台（/store/）：与旧版静态商城 /shopfront/ 并行托管。"""
+    r = await client.get("/store/")
+    assert r.status_code == 200
+    body = r.text
+    assert 'id="root"' in body
+    # 资源路径必须带 /store/ 前缀（vite base），否则子路径部署下 404
+    assert "/store/assets/" in body
+
+
+async def test_store_spa_deep_link(client):
+    # BrowserRouter basename=/store：深链回退入口 HTML 交给前端路由
+    for path in ("/store/shop", "/store/product/p-1", "/store/policy/terms"):
+        r = await client.get(path)
+        assert r.status_code == 200, path
+        assert 'id="root"' in r.text, path
+    # 真实存在的静态资源按文件返回，不被回退吞掉
+    r = await client.get("/store/favicon.svg")
+    assert r.status_code == 200
+    assert "svg" in r.headers["content-type"]
+
+
+async def test_store_path_redirects(client):
+    r = await client.get("/store")
+    assert r.status_code in (302, 307)
+    assert r.headers["location"] == "/store/"
+
+
+async def test_legacy_shopfront_untouched(client):
+    """并行验收期：旧版静态商城必须保持原样可访问（含 SEO 注入）。"""
+    r = await client.get("/shopfront/")
+    assert r.status_code == 200
+    body = r.text
+    assert 'id="root"' not in body          # 仍是旧版静态页，非 React 入口
+    assert "/js/shop.js" in body
+    assert "application/ld+json" in body    # routes_seo 的 JSON-LD 注入仍生效
+
+
 async def test_admin_path_redirects(client):
     r = await client.get("/admin")
     assert r.status_code in (302, 307)

@@ -262,6 +262,12 @@ const en: Record<string, string> = {
   "nav.primary": "Primary",
   "home.scrollLeft": "Scroll left",
   "home.scrollRight": "Scroll right",
+  "product.writeReview": "Write a review",
+  "product.reviewTitle": "Title (optional)",
+  "product.reviewBody": "Share your experience",
+  "product.submitReview": "Submit review",
+  "product.reviewPendingReview": "Thanks! Your review is pending moderation.",
+  "account.logout": "Sign out",
 };
 
 

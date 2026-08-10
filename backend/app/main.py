@@ -133,6 +133,7 @@ for r in (routes_auth, routes_workspace, routes_run, routes_stream,
 app.include_router(micro_catalog.router)
 app.include_router(micro_order.router)
 app.include_router(micro_support.router)
+app.include_router(micro_support.shop_router)   # 前台联系表单 /v1/shop/contact
 app.include_router(micro_erp.router)
 # 电商域内部端点也聚合进来：混合拓扑（部分服务已拆出、其余留在单体）时，
 # 拆出去的服务经 *_SERVICE_URL 指回单体即可取数
@@ -227,6 +228,22 @@ async def admin_spa(rest: str):
     # 管理端为 React SPA（console 构建产物）：静态资源按文件返回，
     # 其余深链回退入口 HTML（含路径穿越防护：is_relative_to 校验）
     root = Path("app/static/admin").resolve()
+    p = (root / rest).resolve()
+    if rest and p.is_relative_to(root) and p.is_file():
+        return FileResponse(p)
+    return FileResponse(root / "index.html")
+
+
+@app.get("/store", include_in_schema=False)
+async def store_entry():  # React 商城前台（青花瓷主题），与旧 /shopfront/ 并行验收
+    return RedirectResponse("/store/")
+
+
+@app.get("/store/{rest:path}", include_in_schema=False)
+async def store_spa(rest: str):
+    # 前台为 React SPA（BrowserRouter basename=/store）：命中文件按文件返回，
+    # 其余深链（/store/product/xxx 等）回退入口 HTML（含路径穿越防护）
+    root = Path("app/static/store").resolve()
     p = (root / rest).resolve()
     if rest and p.is_relative_to(root) and p.is_file():
         return FileResponse(p)

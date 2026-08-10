@@ -21,7 +21,8 @@ from app.domain.models import (BillingAccount, Order, OrderItem, Product,
                                Shipment, ShippingZone, ShopCoupon, ShopFunnelEvent,
                                ShopImage,
                                ProductReview, ProductVariant,
-                               ReturnRequest, ShopCategory, TaxRule,
+                               ReturnRequest, ShopBlogPost, ShopCategory,
+                               ShopNewsletterSubscriber, ShopReferral, TaxRule,
                                Tenant,
                                TenantMember, TrackingEvent,
                                UsageRecord, User)
@@ -477,6 +478,9 @@ def _product_public(p: Product) -> dict:
             "waffo_product_id": p.waffo_product_id,
             "names": getattr(p, "names", None) or {},
             "descriptions": getattr(p, "descriptions", None) or {},
+            "compare_at_price_cents": getattr(
+                p, "compare_at_price_cents", 0) or 0,
+            "tags": getattr(p, "tags", None) or [],
             "created_at": p.created_at.isoformat()}
 
 
@@ -499,6 +503,10 @@ class ProductIn(BaseModel):
     certifications: list[dict] = Field(default_factory=list)
     payment_provider: str = "waffo"  # stripe（实体商品）/ waffo（数字商品）
     waffo_product_id: str = ""
+    # 划线价（原价）：> price_cents 时前台展示折扣并进入 sale 合集；0=不促销
+    compare_at_price_cents: int = Field(0, ge=0)
+    # 运营标签，前台 /v1/shop/collections/{handle} 按标签取货
+    tags: list[str] | None = None
     # 多语言文案：{locale: 文案}，如 {"ja": "…", "zh-CN": "…"}，缺失回落主档；
     # None 表示不修改（更新场景），创建时缺省为空 dict
     names: dict | None = None
@@ -2060,3 +2068,150 @@ async def platform_payout_webhook(request: Request, db=Depends(get_db)):
         db, external_ref, status, note=f"{provider} webhook")
     await db.commit()
     return {"ok": True, "updated": bool(updated)}
+
+
+# ==========================================================================
+# 店铺内容与营销（前台 /journal、订阅、推荐有礼的运营面）
+# ==========================================================================
+class BlogPostIn(BaseModel):
+    slug: str = Field(min_length=1, max_length=128,
+                      pattern=r"^[a-z0-9][a-z0-9\-]*$")
+    title: str = Field(min_length=1, max_length=255)
+    excerpt: str = Field("", max_length=2000)
+    body: str = Field("", max_length=200_000)
+    cover_url: str = Field("", max_length=512)
+    author: str = Field("", max_length=64)
+    tag: str = Field("", max_length=64)
+    titles: dict | None = None
+    excerpts: dict | None = None
+    bodies: dict | None = None
+    status: str = Field("draft", pattern="^(draft|published)$")
+
+
+def _blog_admin(p: ShopBlogPost) -> dict:
+    return {"id": p.id, "slug": p.slug, "title": p.title,
+            "excerpt": p.excerpt, "body": p.body, "cover_url": p.cover_url,
+            "author": p.author, "tag": p.tag, "status": p.status,
+            "titles": p.titles or {}, "excerpts": p.excerpts or {},
+            "bodies": p.bodies or {},
+            "published_at": p.published_at.isoformat()
+            if p.published_at else None,
+            "created_at": p.created_at.isoformat(),
+            "updated_at": p.updated_at.isoformat()}
+
+
+async def _blog_post_or_404(db, post_id: str, ptid: str) -> ShopBlogPost:
+    p = await db.get(ShopBlogPost, post_id)
+    if not p or p.tenant_id != ptid:
+        raise HTTPException(404, "post not found")
+    return p
+
+
+@router.get("/shop/blog")
+async def admin_list_blog_posts(status: str | None = Query(None),
+                                auth: AuthContext = padm,
+                                db=Depends(get_db)):
+    """文章列表（含草稿）：运营面看得到未发布的稿子，前台看不到。"""
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    stmt = select(ShopBlogPost).where(ShopBlogPost.tenant_id == ptid)
+    if status:
+        stmt = stmt.where(ShopBlogPost.status == status)
+    rows = (await db.scalars(
+        stmt.order_by(ShopBlogPost.created_at.desc()))).all()
+    return {"posts": [_blog_admin(p) for p in rows]}
+
+
+@router.post("/shop/blog")
+async def admin_create_blog_post(req: BlogPostIn, auth: AuthContext = padm,
+                                 db=Depends(get_db)):
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    dup = await db.scalar(select(ShopBlogPost).where(
+        ShopBlogPost.tenant_id == ptid, ShopBlogPost.slug == req.slug))
+    if dup:
+        raise HTTPException(409, f"slug already exists: {req.slug}")
+    data = req.model_dump(exclude_none=True)
+    post = ShopBlogPost(tenant_id=ptid, **data)
+    # published_at 是前台的排序键，发布时才落时间戳；草稿留空
+    if post.status == "published":
+        post.published_at = datetime.utcnow()
+    db.add(post)
+    await db.commit()
+    return _blog_admin(post)
+
+
+@router.put("/shop/blog/{post_id}")
+async def admin_update_blog_post(post_id: str, req: BlogPostIn,
+                                 auth: AuthContext = padm,
+                                 db=Depends(get_db)):
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    post = await _blog_post_or_404(db, post_id, ptid)
+    if req.slug != post.slug:
+        dup = await db.scalar(select(ShopBlogPost).where(
+            ShopBlogPost.tenant_id == ptid, ShopBlogPost.slug == req.slug,
+            ShopBlogPost.id != post_id))
+        if dup:
+            raise HTTPException(409, f"slug already exists: {req.slug}")
+    was_published = post.status == "published"
+    for k, v in req.model_dump(exclude_none=True).items():
+        setattr(post, k, v)
+    # 首次发布补时间戳；已发布的重新编辑不刷新，否则文章会被顶到列表最前
+    if post.status == "published" and not was_published:
+        post.published_at = datetime.utcnow()
+    await db.commit()
+    return _blog_admin(post)
+
+
+@router.delete("/shop/blog/{post_id}")
+async def admin_delete_blog_post(post_id: str, auth: AuthContext = padm,
+                                 db=Depends(get_db)):
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    post = await _blog_post_or_404(db, post_id, ptid)
+    await db.delete(post)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.get("/shop/newsletter")
+async def admin_list_subscribers(status: str | None = Query(None),
+                                 limit: int = Query(200, ge=1, le=1000),
+                                 auth: AuthContext = padm,
+                                 db=Depends(get_db)):
+    """订阅名单：导出发信名单与看增长用。"""
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    stmt = select(ShopNewsletterSubscriber).where(
+        ShopNewsletterSubscriber.tenant_id == ptid)
+    if status:
+        stmt = stmt.where(ShopNewsletterSubscriber.status == status)
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(
+        stmt.order_by(ShopNewsletterSubscriber.created_at.desc())
+        .limit(limit))).all()
+    return {"total": total, "subscribers": [
+        {"id": r.id, "email": r.email, "lang": r.lang, "source": r.source,
+         "status": r.status, "created_at": r.created_at.isoformat()}
+        for r in rows]}
+
+
+@router.get("/shop/referrals")
+async def admin_list_referrals(status: str | None = Query(None),
+                               limit: int = Query(200, ge=1, le=1000),
+                               auth: AuthContext = padm,
+                               db=Depends(get_db)):
+    """推荐有礼登记：核对奖励发放用。"""
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    stmt = select(ShopReferral).where(ShopReferral.tenant_id == ptid)
+    if status:
+        stmt = stmt.where(ShopReferral.status == status)
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(stmt.order_by(ShopReferral.created_at.desc())
+                             .limit(limit))).all()
+    return {"total": total, "referrals": [
+        {"id": r.id, "email": r.email, "friend_email": r.friend_email,
+         "code": r.code, "status": r.status,
+         "created_at": r.created_at.isoformat()} for r in rows]}

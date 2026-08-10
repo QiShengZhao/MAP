@@ -11,7 +11,7 @@
 - 配置集中在 `src/seo/site.ts`：站点名、默认标题/描述、locale、默认分享图、Twitter 账号，以及可通过构建变量覆盖的对外域名：
   ```bash
   VITE_SITE_URL=https://your-domain.com npm run build
-  VITE_OG_IMAGE=https://your-domain.com/shopfront/og.png npm run build
+  VITE_OG_IMAGE=https://your-domain.com/store/og.png npm run build
   ```
 
 ### 2. 结构化数据（JSON-LD）
@@ -26,7 +26,9 @@
 ### 3. robots.txt 与 sitemap.xml（`public/`）
 - `public/robots.txt`：放行全站，屏蔽购物车/结账/账户/心愿单/推荐等私有与低质路由，并声明 sitemap 位置。
 - `public/sitemap.xml`：覆盖全部可索引的**静态路由**，并标注动态路由（商品/分类/博客）应由后端动态生成。
-- 构建时 Vite 将原样拷贝 `public/` 到 `dist/`，即对外位于 `/shopfront/robots.txt`、`/shopfront/sitemap.xml`。
+- 构建时 Vite 将原样拷贝 `public/` 到产物目录，即对外位于 `/store/robots.txt`、`/store/sitemap.xml`。
+  ⚠️ 爬虫只读站点根的 `/robots.txt` 与 `/sitemap.xml`（后端 `routes_seo.py` 动态生成的权威版本），
+  子路径下这两个文件不会被抓取；正式切换到 `/store/` 后应删除 `public/` 里的副本，避免与权威版本冲突。
 
 ### 4. 基础索引友好项
 - `index.html` 补充 favicon、基线 OG/Twitter 标签（运行时被 `useSeo` 覆盖）、`theme-color`。
@@ -35,10 +37,10 @@
 ## 如何本地验证
 ```bash
 cd webfront/apps/shopfront
-npm run dev          # 打开 /shopfront/ ，用浏览器「查看网页源代码」只能看到 SPA 壳
+npm run dev          # http://localhost:5180/ ，用浏览器「查看网页源代码」只能看到 SPA 壳
                     # 实际 meta 由 JS 注入 —— 用「检查」面板 Elements 查看 <head>
 npm run typecheck    # tsc --noEmit
-npm run build        # 产物含 /shopfront/robots.txt 与 /shopfront/sitemap.xml
+npm run build        # 直接产出到 backend/app/static/store/，线上路径 /store/
 ```
 推荐用 Google 的 [Rich Results Test](https://search.google.com/test/rich-results) 与 [Twitter Card Validator](https://cards-dev.twitter.com/validator) 验证结构化数据与社交卡片。
 
@@ -50,9 +52,11 @@ npm run build        # 产物含 /shopfront/robots.txt 与 /shopfront/sitemap.xm
 要彻底解决「社交分享预览」与「非 Google 搜索引擎」，需让**服务端**为每个 URL 输出定制化 `<head>`。以下方案按成本递增：
 
 ### 方案 A（推荐，最小改动）：后端按 URL 注入 meta
-- 商城由 `backend/app/static/shopfront/` 托管。可在 `app/main.py` 对 `/shopfront/*` 增加一个轻量中间件/模板：对商品/博客等真实 URL，查询后端数据后返回带 OG/meta 的 HTML 壳（SPA 仍负责交互）。
+- 商城由 `backend/app/static/store/` 托管，`app/main.py` 的 `store_spa` 已提供 history fallback。
+  剩余工作是对商品/博客等真实 URL，在返回入口 HTML 前查询后端数据并注入 OG/meta（SPA 仍负责交互）——
+  可复用 `routes_seo.py` 里已有的 `_inject_home` 占位符注入思路。
 - 优点：无需改动前端技术栈；社交卡片、Bing/百度即时生效。
-- 已在 `docs/backend-api-gaps.md` 的 **P5** 项中跟踪（SPA history fallback + meta 注入）。
+- 已在 `docs/backend-api-gaps.md` 的 **P5** 项中跟踪（history fallback 已完成，meta 注入待补）。
 
 ### 方案 B：构建期预渲染（SSG）
 - 引入 `vite-plugin-ssr` / `@preact/preset-vite(prerender)` / `react-snap`，在 `vite build` 时对已知静态路由产出静态 HTML（含完整 `<head>`）。
@@ -66,7 +70,7 @@ npm run build        # 产物含 /shopfront/robots.txt 与 /shopfront/sitemap.xm
 ## 待办（后端，按计划后续）
 1. 动态 `sitemap.xml`：合并静态路由 + 商品/分类/博客全量 URL（后端路由）。
 2. P5：SPA history fallback + 按 URL 注入 OG/meta（方案 A）。
-3. 向 Google Search Console / Bing Webmaster 提交 `https://<domain>/shopfront/sitemap.xml`。
+3. 向 Google Search Console / Bing Webmaster 提交 `https://<domain>/sitemap.xml`（后端动态生成的权威版本）。
 4. 将 `og-default.svg` 替换为 **1200×630 PNG**（社交平台对 SVG 支持差）：
    ```bash
    # 示例：用 rsvg-convert / ImageMagick / 在线工具将 og-default.svg 栅格化

@@ -563,6 +563,10 @@ class Product(Base):
     payment_provider: Mapped[str] = mapped_column(String(16), default="waffo")
     # Waffo 一次性商品 ID（PROD_xxx，仅 waffo 渠道需要）
     waffo_product_id: Mapped[str] = mapped_column(String(64), default="")
+    # 划线价（原价）：> price_cents 时前台展示折扣并计入 on_sale 合集；0 表示不促销
+    compare_at_price_cents: Mapped[int] = mapped_column(Integer, default=0)
+    # 运营标签（如 ["kits", "new"]）：合集 /collections/{handle} 按标签取货
+    tags: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
 
@@ -978,6 +982,94 @@ class ShopImage(Base):
     mime: Mapped[str] = mapped_column(String(64), default="image/png")
     size: Mapped[int] = mapped_column(Integer, default=0)
     data: Mapped[bytes] = mapped_column(LargeBinary, default=b"")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+# ---------- 店铺内容与营销（前台 /v1/shop/* 直接消费） ----------
+class ShopBlogPost(Base):
+    """品牌志 / 博客文章：前台 /journal 列表与详情的数据源。
+
+    正文存 Markdown 原文而非渲染后的 HTML —— 渲染策略（前台组件、
+    SSR、llms.txt 纯文本）各不相同，存原文才能各取所需。
+    """
+    __tablename__ = "shop_blog_posts"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "slug"),
+        Index("ix_shop_blog_posts_tenant_pub", "tenant_id", "published_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    slug: Mapped[str] = mapped_column(String(128))
+    title: Mapped[str] = mapped_column(String(255))
+    excerpt: Mapped[str] = mapped_column(Text, default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    cover_url: Mapped[str] = mapped_column(String(512), default="")
+    author: Mapped[str] = mapped_column(String(64), default="")
+    tag: Mapped[str] = mapped_column(String(64), default="", index=True)
+    # 多语言标题/摘要/正文（与 Product.names 同套路，缺失回落主字段）
+    titles: Mapped[dict] = mapped_column(JSON, default=dict)
+    excerpts: Mapped[dict] = mapped_column(JSON, default=dict)
+    bodies: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="draft",
+                                        index=True)  # draft/published
+    published_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                          nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ShopNewsletterSubscriber(Base):
+    """邮件订阅名单。
+
+    退订不删行而是置 status=unsubscribed：删掉之后同一邮箱再次订阅会
+    重新进入发送池，等于把用户明确表达过的拒绝抹掉。
+    """
+    __tablename__ = "shop_newsletter_subscribers"
+    __table_args__ = (UniqueConstraint("tenant_id", "email"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    email: Mapped[str] = mapped_column(String(255))
+    lang: Mapped[str] = mapped_column(String(16), default="")
+    source: Mapped[str] = mapped_column(String(32), default="shopfront")
+    status: Mapped[str] = mapped_column(String(16), default="subscribed",
+                                        index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ShopReferral(Base):
+    """推荐有礼：邀请人邮箱 + 被邀请人邮箱 + 邀请码。
+
+    邀请码按 (tenant, 邀请人) 稳定复用，同一个人反复邀请拿到同一个码，
+    否则分享出去的旧码会失效。
+    """
+    __tablename__ = "shop_referrals"
+    __table_args__ = (
+        Index("ix_shop_referrals_tenant_email", "tenant_id", "email"),
+        UniqueConstraint("tenant_id", "email", "friend_email"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    email: Mapped[str] = mapped_column(String(255))
+    friend_email: Mapped[str] = mapped_column(String(255))
+    code: Mapped[str] = mapped_column(String(32), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="invited",
+                                        index=True)  # invited/registered/rewarded
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ShopWishlistItem(Base):
+    """心愿单：登录用户的服务端收藏（未登录仍走前端 localStorage）。"""
+    __tablename__ = "shop_wishlist_items"
+    __table_args__ = (UniqueConstraint("tenant_id", "user_id", "product_id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 

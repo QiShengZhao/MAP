@@ -252,6 +252,12 @@ const tr: Record<string, string> = {
   "nav.primary": "Ana gezinme",
   "home.scrollLeft": "Sola kaydır",
   "home.scrollRight": "Sağa kaydır",
+  "product.writeReview": "Yorum yaz",
+  "product.reviewTitle": "Başlık (isteğe bağlı)",
+  "product.reviewBody": "Deneyiminizi paylaşın",
+  "product.submitReview": "Yorumu gönder",
+  "product.reviewPendingReview": "Teşekkürler! Yorumunuz incelemede.",
+  "account.logout": "Çıkış yap",
 };
 
 export default tr;

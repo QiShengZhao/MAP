@@ -252,6 +252,12 @@ const zh_TW: Record<string, string> = {
   "nav.primary": "主導覽",
   "home.scrollLeft": "向左捲動",
   "home.scrollRight": "向右捲動",
+  "product.writeReview": "撰寫評價",
+  "product.reviewTitle": "標題（選填）",
+  "product.reviewBody": "分享你的使用心得",
+  "product.submitReview": "送出評價",
+  "product.reviewPendingReview": "已收到，評價將於審核後顯示。",
+  "account.logout": "登出",
 };
 
 export default zh_TW;

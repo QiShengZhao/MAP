@@ -7,6 +7,7 @@ import {
   Outlet,
 } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ROUTER_BASENAME } from "@/lib/base";
 import { I18nProvider } from "@/i18n";
 import { CartProvider } from "@/state/cart";
 import { UIProvider } from "@/state/ui";
@@ -84,7 +85,7 @@ export default function App() {
       <I18nProvider>
         <CartProvider>
           <UIProvider>
-            <BrowserRouter basename="/shopfront">
+            <BrowserRouter basename={ROUTER_BASENAME}>
               <GlobalSeo />
               <ScrollToTop />
               <Routes>

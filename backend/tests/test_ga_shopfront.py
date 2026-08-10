@@ -60,3 +60,22 @@ def test_csp_allows_ga_origins_only_when_configured(monkeypatch):
     csp_off = hardening._csp()
     assert "googletagmanager.com" not in csp_off
     assert "google-analytics.com" not in csp_off
+
+
+def test_csp_directives_are_unique(monkeypatch):
+    """CSP 同名 directive 只有首次出现生效，重复声明会被浏览器整条忽略——
+    放行新源必须并入既有 directive，不能追加第二条。"""
+    for ga in ("G-TEST123", ""):
+        monkeypatch.setattr(settings, "GA_MEASUREMENT_ID", ga)
+        names = [p.strip().split(" ")[0] for p in hardening._csp().split(";")]
+        assert len(names) == len(set(names)), f"CSP 存在重复 directive: {names}"
+
+
+def test_csp_allows_google_fonts():
+    """/store/ React 前台的 Noto Serif SC 等字体来自 Google Fonts，
+    未放行则 CSP 拦截样式表与字体文件，页面降级为系统字体。"""
+    csp = hardening._csp()
+    style = next(p for p in csp.split(";") if p.strip().startswith("style-src"))
+    font = next(p for p in csp.split(";") if p.strip().startswith("font-src"))
+    assert "https://fonts.googleapis.com" in style
+    assert "https://fonts.gstatic.com" in font

@@ -252,6 +252,12 @@ const th: Record<string, string> = {
   "nav.primary": "การนำทางหลัก",
   "home.scrollLeft": "เลื่อนซ้าย",
   "home.scrollRight": "เลื่อนขวา",
+  "product.writeReview": "เขียนรีวิว",
+  "product.reviewTitle": "หัวข้อ (ไม่บังคับ)",
+  "product.reviewBody": "แบ่งปันประสบการณ์ของคุณ",
+  "product.submitReview": "ส่งรีวิว",
+  "product.reviewPendingReview": "ขอบคุณ! รีวิวของคุณกำลังรอการตรวจสอบ",
+  "account.logout": "ออกจากระบบ",
 };
 
 export default th;

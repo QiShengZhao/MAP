@@ -775,6 +775,14 @@ DELETE /v1/platform/products/{id}          下架
 GET    /v1/platform/categories             分类管理
 GET    /v1/platform/products/{id}/variants 规格
 
+# 店铺内容与营销（前台 /journal、订阅、推荐的运营面）
+GET    /v1/platform/shop/blog              文章列表（含草稿）
+POST   /v1/platform/shop/blog              新建文章
+PUT    /v1/platform/shop/blog/{id}         编辑 / 发布
+DELETE /v1/platform/shop/blog/{id}         删除
+GET    /v1/platform/shop/newsletter        订阅名单
+GET    /v1/platform/shop/referrals         推荐有礼登记
+
 # 订单 / 退货 / 退款
 GET    /v1/platform/orders                 订单列表
 POST   /v1/platform/orders/{id}/ship       发货
@@ -865,11 +873,23 @@ GET    /v1/shop/products                  商品列表（搜索/排序/分页）
 GET    /v1/shop/products/{id}             商品详情
 GET    /v1/shop/shops                     店铺列表
 GET    /v1/shop/shops/{slug}              店铺详情
+GET    /v1/shop/collections/{handle}      商品合集（sale/new/trending/all 或运营标签）
 GET    /v1/shop/products/{id}/reviews     评价列表
-POST   /v1/shop/reviews                   提交评价（登录）
+GET    /v1/shop/reviews                   全站晒单流（已发布评价）
+POST   /v1/shop/reviews                   提交评价（登录 + 已妥订单行）
 GET    /v1/shop/my-reviews                我的评价
 GET    /v1/shop/reviewable                可评价订单项
 GET    /v1/shop/images/{id}               商品图片
+
+# 店铺内容与营销（shop_catalog）
+GET    /v1/shop/blog                      品牌志列表（仅已发布）
+GET    /v1/shop/blog/{slug}               文章详情
+POST   /v1/shop/newsletter/subscribe      邮件订阅
+POST   /v1/shop/referrals                 推荐有礼（返回稳定邀请码）
+GET    /v1/shop/wishlist                  心愿单（登录）
+POST   /v1/shop/wishlist                  加入心愿单（登录）
+DELETE /v1/shop/wishlist/{product_id}     移出心愿单（登录）
+POST   /v1/shop/contact                   联系表单 → 客服工单（shop_support）
 
 # 交易与订单（shop_order）
 POST   /v1/shop/track                     物流轨迹回写（回调）

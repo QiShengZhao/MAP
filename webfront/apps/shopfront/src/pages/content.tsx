@@ -25,6 +25,7 @@ import {
   useKits,
   useProducts,
   useSaleProducts,
+  useSendContactMessage,
   useSubscribeNewsletter,
   useWishlist,
 } from "@/api/hooks";
@@ -66,7 +67,10 @@ export function AboutPage() {
 export function ContactPage() {
   const { t } = useI18n();
   useSeo({ title: t("contact.title"), description: t("contact.sub") });
-  const [sent, setSent] = useState(false);
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [message, setMessage] = useState("");
+  const contact = useSendContactMessage();
   return (
     <Container className="py-12">
       <SectionTitle eyebrow={t("contact.eyebrow")} title={t("contact.title")} sub={t("contact.sub")} center />
@@ -75,15 +79,16 @@ export function ContactPage() {
           className="flex flex-col gap-3"
           onSubmit={(e) => {
             e.preventDefault();
-            // [后端待补] POST /v1/shop/contact —— 前端先行完成交互
-            setSent(true);
+            // 落到客服工单台（/v1/shop/contact），与售后报修同一个队列
+            contact.mutate({ name, email, message });
           }}
         >
-          <input className="input" required placeholder={t("contact.name")} />
-          <input className="input" required type="email" placeholder={t("account.email")} />
-          <textarea className="input min-h-32" required placeholder={t("contact.placeholder")} />
-          <button className="btn-primary">{t("contact.send")}</button>
-          {sent && <p className="text-sm text-jade">✓ {t("checkout.success")}</p>}
+          <input className="input" required placeholder={t("contact.name")} value={name} onChange={(e) => setName(e.target.value)} />
+          <input className="input" required type="email" placeholder={t("account.email")} value={email} onChange={(e) => setEmail(e.target.value)} />
+          <textarea className="input min-h-32" required placeholder={t("contact.placeholder")} value={message} onChange={(e) => setMessage(e.target.value)} />
+          <button className="btn-primary" disabled={contact.isPending}>{t("contact.send")}</button>
+          {contact.isSuccess && <p className="text-sm text-jade">✓ {t("checkout.success")}</p>}
+          {contact.isError && <p className="text-sm text-err">{(contact.error as Error).message}</p>}
         </form>
         <div className="card-surface flex flex-col gap-3 p-6 text-sm">
           <div>
@@ -346,13 +351,16 @@ export function SalePage() {
   );
 }
 
-/* ============ 心愿单（前端 localStorage） ============ */
+/* ============ 心愿单（登录走服务端，游客走 localStorage） ============ */
 export function WishlistPage() {
   const { t } = useI18n();
   useSeo({ title: t("wishlist.title"), noindex: true });
-  const { ids } = useWishlist();
-  const { data } = useProducts({ limit: 200 });
-  const items = (data?.items ?? []).filter((p) => ids.includes(p.id));
+  const { ids, products, isLoggedIn } = useWishlist();
+  // 登录用户的心愿单由服务端直接返回商品卡片；游客只有 id，需从商品列表里捞
+  const { data } = useProducts({ limit: 200 }, !isLoggedIn);
+  const items = isLoggedIn
+    ? products
+    : (data?.items ?? []).filter((p) => ids.includes(p.id));
   return (
     <Container className="py-8">
       <Breadcrumbs items={[{ label: t("wishlist.title") }]} />
@@ -526,7 +534,7 @@ export function Newsletter({ compact }: { compact?: boolean }) {
           </button>
         </form>
         {sub.isSuccess && <p className="mt-3 text-sm text-white">✓ {t("newsletter.success")}</p>}
-        {sub.isError && <p className="mt-3 text-sm text-cobalt-100">[后端待补] /v1/shop/newsletter/subscribe</p>}
+        {sub.isError && <p className="mt-3 text-sm text-cobalt-100">{(sub.error as Error).message}</p>}
       </Container>
     </section>
   );

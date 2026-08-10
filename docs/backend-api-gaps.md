@@ -1,114 +1,60 @@
-# MAP Shop 前端（React）所需后端 API 缺口清单
+# MAP Shop 前后端对接现状（一期收口）
 
-> 本文档记录 **`webfront/apps/shopfront/`**（青花瓷主题 React 商城前台）已经在前端写完、但**后端目前尚未实现**的接口。
-> 前端已按"优雅降级"原则写好调用与空状态处理（无数据时显示占位提示），因此 **即使这些接口暂缺，前端也能正常构建与预览**。
-> 补齐清单中的接口后，对应模块会自动填充真实数据。
+> 范围：**`webfront/apps/shopfront/`**（青花瓷主题 React 商城前台，部署在 `/store/`）与后端 `/v1/shop/*` 的完整对接。
+> 本文档原为「前端写完、后端待补」的缺口清单；**2026-08-10 全部缺口已闭环**，现改为对接现状与设计约定的记录。
 
-## 现状速览
+## 一、结论
 
-| 状态 | 接口 | 前端页面 |
+前台 23 条路由所依赖的接口 **全部由后端真实提供**，无 mock 兜底、无「后端待补」占位。演示数据只在 `import.meta.env.DEV && VITE_USE_MOCK=1` 时启用；生产环境接口失败一律显式报错，不会用假商品把故障盖住。
+
+## 二、闭环清单
+
+| 能力 | 接口 | 承载服务 |
 |---|---|---|
-| ✅ 已实现 | `GET /v1/shop/categories` | 首页分类、分类页 |
-| ✅ 已实现 | `GET /v1/shop/products`（支持 `q/sort/category/limit` 等） | 商城、搜索、首页热门、分类页、相关推荐 |
-| ✅ 已实现 | `GET /v1/shop/products/{slug}` | 商品详情 PDP |
-| ✅ 已实现 | `GET /v1/shop/products/{slug}/reviews` | PDP 评价 |
-| ✅ 已实现 | `POST /v1/shop/orders` | 结算 |
-| ✅ 已实现 | `POST /v1/auth/login` · `/register` · `/request-code` | 账户登录/注册 |
-| ⬜ 待补充 | 见下表 `POST /v1/shop/products/{slug}/reviews` 及更下方 | 晒单/评价写入、合集、博客、订阅、心愿单、联系、SPA 托管 |
+| 分类树 | `GET /v1/shop/categories` | shop_catalog |
+| 商品列表（搜索/排序/标签/促销/分页） | `GET /v1/shop/products` | shop_catalog |
+| 商品详情 | `GET /v1/shop/products/{id}` | shop_catalog |
+| 商品合集 | `GET /v1/shop/collections/{handle}` | shop_catalog |
+| 商品评价列表 | `GET /v1/shop/products/{id}/reviews` | shop_catalog |
+| 全站晒单流 | `GET /v1/shop/reviews` | shop_catalog |
+| 待评价清单 / 提交评价 | `GET /v1/shop/reviewable` · `POST /v1/shop/reviews` | shop_catalog |
+| 品牌志列表 / 详情 | `GET /v1/shop/blog` · `GET /v1/shop/blog/{slug}` | shop_catalog |
+| 邮件订阅 | `POST /v1/shop/newsletter/subscribe` | shop_catalog |
+| 推荐有礼 | `POST /v1/shop/referrals` | shop_catalog |
+| 心愿单 | `GET/POST /v1/shop/wishlist` · `DELETE /v1/shop/wishlist/{id}` | shop_catalog |
+| 联系表单 | `POST /v1/shop/contact` | shop_support |
+| 下单 | `POST /v1/shop/orders` | shop_order |
+| 登录 / 注册 | `POST /v1/auth/login` · `/register` | backend |
 
----
+运营面（平台管理端）：`/v1/platform/shop/blog`（文章 CRUD）、`/v1/platform/shop/newsletter`、`/v1/platform/shop/referrals`；商品的 `compare_at_price_cents`（划线价）与 `tags`（合集标签）已并入 `/v1/platform/products` 的创建与编辑。
 
-## 一、必须补充的接口（P3–P5 交易/内容闭环）
+## 三、设计约定（后续改动请遵守）
 
-### 1. 写评价
-- **方法/路径**：`POST /v1/shop/products/{slug}/reviews`
-- **请求体**：`{ rating: number(1-5), title?: string, body?: string, author?: string }`
-- **返回**：`Review`
-- **前端调用**：`shopApi.createReview()` → `useCreateReview`（PDP 评价区"写评价"按钮）
-- **说明**：`GET` 评价已存在，缺 `POST`。
+### 1. 响应信封由前端适配，不改后端
+后端每个资源用自己的具名信封（`{products: []}` / `{categories: []}` / `{reviews: []}` / `{posts: []}`），不是统一的 `{items: []}`。旧版静态商城、管理端与大量测试都依赖这套形状，**不要为了迁就前端去改后端信封**——归一化在 `src/api/client.ts` 的 `pick()` 里做。
 
-### 2. 商品合集（Collections）
-- **方法/路径**：`GET /v1/shop/collections/{handle}`，`handle ∈ { sale, kits, new, trending, ... }`
-- **返回**：`{ items: Product[], total: number }`
-- **前端调用**：`shopApi.getCollection(handle)` → `useCollection`（预留）
-- **说明**：当前前端用 `GET /v1/shop/products?on_sale=true` 与 `?collection=kits` 作**临时替代**（见 3、4），后端补 `collections` 资源后切换为正式接口更语义化。
+> 历史教训：前端早期的 `normList` 只认 `items`/`data`，解析 `{products: [...]}` 得到空数组却不抛异常，页面静默空白，连 mock 兜底都不触发。凡新增列表接口，务必在 `pick()` 里登记对应 key。
 
-### 3. 特惠筛选
-- **方法/路径**：`GET /v1/shop/products?on_sale=true`
-- **状态**：前端已用 `useSaleProducts()` 调用；若后端 `Product` 模型无 `on_sale` 布尔字段，需补充该字段或在 `shop_catalog` 增加 `on_sale` 查询参数。
-- **前端页面**：`/sale` 特惠专区。
+### 2. 评价必须「已购才能评」
+`POST /v1/shop/reviews` 要求 `order_item_id` 属于本人已妥投订单、每行限评一次、先落 `pending` 由管理端审核。前台据 `GET /v1/shop/reviewable` 决定是否展示写评价入口——给所有人一个输入框、提交时再报 404 比不展示更让人困惑。
 
-### 4. 套装筛选
-- **方法/路径**：`GET /v1/shop/products?collection=kits`
-- **状态**：前端已用 `useKits()` 调用；后端需支持 `collection` 参数或新增"套装"分类。
-- **前端页面**：`/kits` 礼盒套装。
+### 3. 合集的两种来源
+`sale` / `new` / `trending` / `all` 由商品数据计算（划线价、创建时间、评分），其余 handle 一律按 `Product.tags` 取货。未知 handle 返回**空合集而非 404**：handle 由前端路由写死，404 会让整页报错。
 
-### 5. 全站评价流（晒单页）
-- **方法/路径**：`GET /v1/shop/reviews?limit=&offset=`
-- **返回**：`Review[]`
-- **前端调用**：`shopApi.getAllReviews()` → `useAllReviews`（已设 `retry:false` 优雅降级）
-- **前端页面**：`/reviews` 用户评价/晒单。
+标签匹配用带引号的整词片段（`%"kits"%`），避免 `kits` 命中 `kits-pro`。
 
-### 6. 博客 / 品牌志
-- **方法/路径**：
-  - `GET /v1/shop/blog?limit=&offset=&tag=` → `{ items: BlogPost[], total }`
-  - `GET /v1/shop/blog/{slug}` → `BlogPost`
-- **返回 `BlogPost`**：`{ id, slug, title, excerpt, body, cover_url, author, published_at, tag }`
-- **前端调用**：`shopApi.getBlogPosts()` / `getBlogPost()` → `useBlogPosts` / `useBlogPost`
-- **前端页面**：`/journal`（列表）、`/journal/{slug}`（文章详情）。
+### 4. 心愿单的登录/游客双态
+登录用户走服务端 `shop_wishlist_items`；游客走 `localStorage`。**首次登录时把本地收藏合并上传**（见 `useWishlist`）——不合并的话，用户登录前挑的东西会在登录那一刻凭空消失。
+已下架商品只从展示里消失、不删收藏行：下架可能只是暂时的。
 
-### 7. 邮件订阅
-- **方法/路径**：`POST /v1/shop/newsletter/subscribe`
-- **请求体**：`{ email: string, lang?: string }`
-- **返回**：`{ ok: boolean }`
-- **前端调用**：`shopApi.subscribeNewsletter()` → `useSubscribeNewsletter`（首页/页脚 Newsletter 组件，失败时显示"[后端待补]"提示）。
+### 5. 联系表单落客服工单台
+`POST /v1/shop/contact` 建的是 `SupportTicket`（`order_id=None`），与售后报修同一个队列排 SLA，客服不需要再开一个收件箱。因为没有订单可验证，访问控制靠「同一邮箱未关闭咨询数 ≤ 5」。
 
-### 8. 推荐有礼 / 邀请
-- **方法/路径**：`POST /v1/shop/referrals`
-- **请求体**：`{ email: string, friend_email: string }`
-- **返回**：`{ ok: boolean, code?: string }`
-- **前端调用**：`shopApi.createReferral()` → `useCreateReferral`
-- **前端页面**：`/refer` 邀请好友。
+### 6. 表归属
+新增的四张表全部登记在 `backend/app/infra/db_bindings.py` 的 **CATALOG** 逻辑库：`shop_blog_posts` / `shop_newsletter_subscribers` / `shop_referrals` / `shop_wishlist_items`。理由是写方都是买家前台（shop_catalog 服务），且心愿单要与商品同库连查。迁移 `0077` 建表并重跑 `RLS_SQL` 补租户隔离。
 
-### 9. 联系表单
-- **方法/路径**：`POST /v1/shop/contact`
-- **请求体**：`{ name, email, message }`
-- **前端**：`ContactPage` 目前仅做前端成功态，未真实提交（注释已标注 [后端待补]）。
+## 四、遗留项（不阻塞一期）
 
-### 10. 心愿单（服务端）
-- **方法/路径**（建议）：
-  - `GET /v1/shop/wishlist` → `string[]`（商品 id）
-  - `POST /v1/shop/wishlist` `{ product_id }`
-  - `DELETE /v1/shop/wishlist/{product_id}`
-- **当前实现**：前端用 `localStorage`（`wishlistStore`）兜底，登录用户数据不跨设备同步。
-- **前端页面**：`/wishlist`。补齐后可把 `useWishlist` 改为服务端存储。
-
----
-
-## 二、部署相关缺口（P5 后端接管）
-
-### 11. SPA 静态托管 + history fallback
-- **需求**：React 应用构建产物（`dist/`）将覆盖 `backend/app/static/shopfront/`。
-- **后端改动**：
-  1. `main.py` 在现有 `app.mount("/", StaticFiles(directory=app/static, html=True))` 之前，为 `/shopfront/*` 增加 **SPA 回退**——任意非资源路径（不含 `.` 且非 `/v1`、`/internal`、`/healthz`）统一返回 `shopfront/index.html`，以支持前端路由（如 `/shopfront/product/xxx`）。
-  2. `vite.config.ts` 已设 `base: "/shopfront/"`，产物资源路径正确。
-- **说明**：`html=True` 的 `StaticFiles` 对未知路径返回 404，需额外兜底；或在构建产物里加 `200.html` 副本。
-
-### 12. SEO / SSR（可选增强）
-- 后端已具备 `sitemap.xml` / `llms.txt` / 商品与店铺 SSR 页面能力（见 README）。React 前台上线后，建议把 `/sitemap.xml` 的商品/分类 URL 切换为 `/shopfront/...` 路径，并保持 `llms.txt` 指向新前台。
-
----
-
-## 三、前端已做的优雅降级（无需后端即可预览）
-
-- 所有"待补充"接口在 hooks 层 `retry:false`，失败/缺数据时页面渲染空状态（`EmptyState`）而非崩溃。
-- 心愿单、推荐链接生成本地实现，不依赖后端。
-- 商品/分类/评价（读）走真实 `/v1/shop/*`；无数据库时显示占位提示。
-
-## 四、补充顺序建议
-
-1. **P3（交易闭环）**：#1 写评价、#9 联系表单。
-2. **P4（内容与营销）**：#5 评价流、#6 博客、#7 订阅、#8 推荐、#10 心愿单。
-3. **P5（上线）**：#2/#3/#4 合集与筛选语义化、#11 SPA 托管、#12 SEO。
-
-> 实现时请保持响应结构与 `webfront/apps/shopfront/src/api/types.ts` 中 `Product / Category / Review / BlogPost` 一致；字段命名沿用现有 `price_cents / currency / image_url / rating{average,count} / stock / in_stock`。
+- **`/shopfront/` 切换**：React 前台目前与旧版静态商城并行（`/store/` vs `/shopfront/`）。正式切换时需同步 `routes_seo.py` 的 canonical / sitemap / llms.txt 链接，并删除 `webfront/apps/shopfront/public/` 下的 `robots.txt` / `sitemap.xml`（子路径下爬虫读不到，以后端动态版本为唯一权威）。
+- **社交分享卡片**：前台是客户端渲染 SPA，非 Google 爬虫与社交预览抓不到运行时注入的 meta。方案见 `docs/seo.md`（后端按 URL 注入 meta / SSG 预渲染）。
+- **商品 `slug`**：`Product` 无 slug 字段，前台链接回落商品 id（`p.slug || p.id`），后端详情接口按 id 查。要做可读 URL 需另加字段与迁移。

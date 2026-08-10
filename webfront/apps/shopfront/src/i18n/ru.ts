@@ -252,6 +252,12 @@ const ru: Record<string, string> = {
   "nav.primary": "Основная навигация",
   "home.scrollLeft": "Прокрутить влево",
   "home.scrollRight": "Прокрутить вправо",
+  "product.writeReview": "Написать отзыв",
+  "product.reviewTitle": "Заголовок (необязательно)",
+  "product.reviewBody": "Расскажите о своём опыте",
+  "product.submitReview": "Отправить отзыв",
+  "product.reviewPendingReview": "Спасибо! Отзыв появится после проверки.",
+  "account.logout": "Выйти",
 };
 
 export default ru;

@@ -252,6 +252,12 @@ const ja: Record<string, string> = {
   "nav.primary": "メインナビ",
   "home.scrollLeft": "左にスクロール",
   "home.scrollRight": "右にスクロール",
+  "product.writeReview": "レビューを書く",
+  "product.reviewTitle": "タイトル（任意）",
+  "product.reviewBody": "ご感想をお聞かせください",
+  "product.submitReview": "レビューを送信",
+  "product.reviewPendingReview": "ありがとうございます。審査後に公開されます。",
+  "account.logout": "ログアウト",
 };
 
 export default ja;

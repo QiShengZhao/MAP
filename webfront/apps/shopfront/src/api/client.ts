@@ -1,4 +1,5 @@
 import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult } from "./types";
+import { session } from "./session";
 import {
   mockCategories,
   mockProducts,
@@ -10,13 +11,20 @@ import {
   mockAllReviews,
   mockBlogPosts,
   mockBlogPost,
-  mockSubscribe,
-  mockReferral,
 } from "./mock";
 
 export class ShopApiError extends Error {
   status?: number;
 }
+
+/**
+ * 演示数据开关。
+ *
+ * 只在开发模式且显式设置 VITE_USE_MOCK=1 时生效。生产环境一律不回落——
+ * 接口挂了就该显式报错，拿假商品把故障盖住会让人以为站点是好的，
+ * 直到用户下单才发现商品根本不存在。
+ */
+const USE_MOCK = import.meta.env.DEV && import.meta.env.VITE_USE_MOCK === "1";
 
 /** 是否已落入 mock 演示数据（供 UI 提示「演示数据」角标） */
 export const mockState = {
@@ -33,8 +41,9 @@ export const mockState = {
   },
 };
 
-/** 先请求真实后端；失败（未启动 / 网络错误 / 404 等）时自动回落本地 mock */
+/** 开发模式下后端不可用时回落本地 mock；生产环境原样抛出 */
 async function withMock<T>(real: Promise<T>, mock: () => T): Promise<T> {
+  if (!USE_MOCK) return real;
   try {
     return await real;
   } catch {
@@ -43,20 +52,31 @@ async function withMock<T>(real: Promise<T>, mock: () => T): Promise<T> {
   }
 }
 
-/** 把后端多种返回结构（数组 / {items} / {data}）归一化为数组 */
-function normList<T>(r: any): T[] {
+/**
+ * 把后端响应归一化为数组。
+ *
+ * 后端每个资源用自己的具名信封（`{products: []}` / `{categories: []}` /
+ * `{reviews: []}`），不是统一的 `{items: []}`。这里必须按 key 取——
+ * 早期版本只认 items/data，结果解析出空数组却不报错，页面静默空白。
+ */
+function pick<T>(r: any, key: string): T[] {
   if (!r) return [];
   if (Array.isArray(r)) return r as T[];
+  if (Array.isArray(r[key])) return r[key] as T[];
   if (Array.isArray(r.items)) return r.items as T[];
   if (Array.isArray(r.data)) return r.data as T[];
   return [];
 }
 
+function total(r: any, list: unknown[]): number {
+  return (r && (r.total ?? r.count)) ?? list.length;
+}
+
 async function req<T>(
   path: string,
-  opts: { method?: string; query?: Record<string, any>; body?: unknown } = {},
+  opts: { method?: string; query?: Record<string, any>; body?: unknown; auth?: boolean } = {},
 ): Promise<T> {
-  const { method = "GET", query, body } = opts;
+  const { method = "GET", query, body, auth } = opts;
   let url = path;
   if (query) {
     const sp = new URLSearchParams();
@@ -66,12 +86,18 @@ async function req<T>(
     const s = sp.toString();
     if (s) url += (url.includes("?") ? "&" : "?") + s;
   }
+  const headers: Record<string, string> = {};
+  if (body) headers["Content-Type"] = "application/json";
+  // 只在需要鉴权的接口带令牌：公开接口带上无效令牌会被后端判为「凭据无效」
+  // 直接 401，比不带更糟
+  if (auth && session.token) headers.Authorization = `Bearer ${session.token}`;
   const res = await fetch(url, {
     method,
-    headers: body ? { "Content-Type": "application/json" } : undefined,
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
+    if (res.status === 401 && auth) session.clear();   // 令牌过期即登出
     let msg = res.statusText;
     try {
       const j = await res.json();
@@ -87,112 +113,159 @@ async function req<T>(
   return (await res.json()) as T;
 }
 
+/** 后端分类是带 children 的两级树；前台导航与分类页查找都用扁平列表 */
+function flattenCategories(r: any): Category[] {
+  const out: Category[] = [];
+  const walk = (nodes: any[]) => {
+    for (const n of nodes || []) {
+      out.push({
+        id: n.id, name: n.name, slug: n.slug,
+        description: n.description || "",
+        product_count: n.product_count ?? 0,
+      });
+      if (Array.isArray(n.children) && n.children.length) walk(n.children);
+    }
+  };
+  walk(pick<any>(r, "categories"));
+  return out;
+}
+
+/** 后端评价字段 display_name，前台组件用 author */
+function toReview(r: any): Review {
+  return {
+    id: r.id, rating: r.rating, title: r.title, body: r.body,
+    author: r.display_name || r.author || "Anonymous",
+    created_at: r.created_at,
+    reply: r.reply || "",
+    product_id: r.product_id,
+    product_name: r.product_name,
+    product_image_url: r.product_image_url,
+  };
+}
+
+function toProductList(r: any): ProductListResult {
+  const items = pick<Product>(r, "products");
+  return { items, total: total(r, items) };
+}
+
 /**
- * 全部前端数据访问函数。
- * 约定：路径与后端 /v1/shop/*（及 /v1/auth/*）对齐。
- * 标注 [后端待补] 的接口目前后端尚未实现，前端已写好调用与降级处理，
- * 缺口清单见 docs/backend-api-gaps.md。
+ * 全部前端数据访问函数。路径与后端 /v1/shop/*、/v1/auth/* 对齐，
+ * 响应形状在这一层归一化，页面组件只面对 types.ts 里的类型。
  */
 export const shopApi = {
   // ---------- 商品 ----------
-  getCategories: () =>
-    withMock(req<any>("/v1/shop/categories").then((r) => normList<Category>(r)), () => mockCategories),
+  getCategories: (): Promise<Category[]> =>
+    withMock(req<any>("/v1/shop/categories").then(flattenCategories), () => mockCategories),
 
   getProducts: (params?: Record<string, any>): Promise<ProductListResult> =>
-    withMock(
-      req<any>("/v1/shop/products", { query: params }).then((r) => ({
-        items: normList<Product>(r),
-        total: (r && (r.total ?? r.count)) ?? normList<Product>(r).length,
-      })),
-      () => mockProducts(params),
-    ),
+    withMock(req<any>("/v1/shop/products", { query: params }).then(toProductList),
+             () => mockProducts(params)),
 
-  getProduct: (idOrSlug: string) => withMock(req<Product>(`/v1/shop/products/${idOrSlug}`), () => mockProduct(idOrSlug)),
+  getProduct: (idOrSlug: string) =>
+    withMock(req<Product>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}`),
+             () => mockProduct(idOrSlug)),
 
   getReviews: (idOrSlug: string): Promise<Review[]> =>
     withMock(
-      req<any>(`/v1/shop/products/${idOrSlug}/reviews`).then((r) => normList<Review>(r)),
+      req<any>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}/reviews`)
+        .then((r) => pick<any>(r, "reviews").map(toReview)),
       () => mockReviews(idOrSlug),
     ),
 
-  createReview: (idOrSlug: string, payload: { rating: number; title?: string; body?: string; author?: string }) =>
-    req<Review>(`/v1/shop/products/${idOrSlug}/reviews`, { method: "POST", body: payload }),
+  /** 待评价清单：只有本人已妥投的订单行才能评价（后端强校验，防刷评） */
+  getReviewableItems: () =>
+    req<any>("/v1/shop/reviewable", { auth: true }).then((r) => pick<any>(r, "items")),
+
+  createReview: (payload: {
+    order_item_id: string; rating: number; title?: string;
+    body?: string; display_name?: string;
+  }) => req<any>("/v1/shop/reviews", { method: "POST", body: payload, auth: true }),
 
   // ---------- 合集 / 促销 / 套装 ----------
-  /** 通用合集（sale / kits / new / trending 等由 handle 区分） */
   getCollection: (handle: string, params?: Record<string, any>): Promise<ProductListResult> =>
     withMock(
-      req<any>(`/v1/shop/collections/${handle}`, { query: params }).then((r) => ({
-        items: normList<Product>(r),
-        total: (r && (r.total ?? r.count)) ?? normList<Product>(r).length,
-      })),
+      req<any>(`/v1/shop/collections/${encodeURIComponent(handle)}`, { query: params })
+        .then(toProductList),
       () => mockCollection(handle, params),
     ),
 
   getSaleProducts: (params?: Record<string, any>): Promise<ProductListResult> =>
-    withMock(
-      req<any>("/v1/shop/products", { query: { on_sale: true, ...params } }).then((r) => ({
-        items: normList<Product>(r),
-        total: (r && (r.total ?? r.count)) ?? normList<Product>(r).length,
-      })),
-      () => mockSaleProducts(params),
-    ),
+    withMock(req<any>("/v1/shop/collections/sale", { query: params }).then(toProductList),
+             () => mockSaleProducts(params)),
 
   getKits: (params?: Record<string, any>): Promise<ProductListResult> =>
+    withMock(req<any>("/v1/shop/collections/kits", { query: params }).then(toProductList),
+             () => mockKits(params)),
+
+  // ---------- 晒单 / 内容 ----------
+  getAllReviews: (params?: Record<string, any>): Promise<Review[]> =>
     withMock(
-      req<any>("/v1/shop/products", { query: { collection: "kits", ...params } }).then((r) => ({
-        items: normList<Product>(r),
-        total: (r && (r.total ?? r.count)) ?? normList<Product>(r).length,
-      })),
-      () => mockKits(params),
+      req<any>("/v1/shop/reviews", { query: params })
+        .then((r) => pick<any>(r, "reviews").map(toReview)),
+      () => mockAllReviews(params),
     ),
 
-  // [后端待补] 全站评价流（用于 /reviews 晒单页）
-  getAllReviews: (params?: Record<string, any>): Promise<Review[]> =>
-    withMock(req<any>("/v1/shop/reviews", { query: params }).then((r) => normList<Review>(r)), () => mockAllReviews(params)),
-
-  // [后端待补] 博客 / 资讯（用于 /journal 列表 + 文章详情）
   getBlogPosts: (params?: Record<string, any>): Promise<BlogListResult> =>
     withMock(
-      req<any>("/v1/shop/blog", { query: params }).then((r) => ({
-        items: normList<BlogPost>(r),
-        total: (r && (r.total ?? r.count)) ?? normList<BlogPost>(r).length,
-      })),
+      req<any>("/v1/shop/blog", { query: params }).then((r) => {
+        const items = pick<BlogPost>(r, "posts");
+        return { items, total: total(r, items) };
+      }),
       () => mockBlogPosts(params),
     ),
 
-  getBlogPost: (slug: string) => withMock(req<BlogPost>(`/v1/shop/blog/${slug}`), () => mockBlogPost(slug)),
+  getBlogPost: (slug: string) =>
+    withMock(req<BlogPost>(`/v1/shop/blog/${encodeURIComponent(slug)}`),
+             () => mockBlogPost(slug)),
 
   // ---------- 营销互动 ----------
-  // [后端待补] 邮件订阅
   subscribeNewsletter: (payload: { email: string; lang?: string }) =>
-    withMock(
-      req<{ ok: boolean }>("/v1/shop/newsletter/subscribe", { method: "POST", body: payload }),
-      mockSubscribe,
-    ),
+    req<{ ok: boolean }>("/v1/shop/newsletter/subscribe", { method: "POST", body: payload }),
 
-  // [后端待补] 推荐有礼 / 邀请
   createReferral: (payload: { email: string; friend_email: string }) =>
-    withMock(
-      req<{ ok: boolean; code?: string }>("/v1/shop/referrals", { method: "POST", body: payload }),
-      mockReferral,
-    ),
+    req<{ ok: boolean; code?: string }>("/v1/shop/referrals", { method: "POST", body: payload }),
+
+  /** 联系表单：落到客服工单台（免登录，不需要订单号） */
+  sendContactMessage: (payload: { name?: string; email: string; subject?: string; message: string }) =>
+    req<{ ok: boolean; ticket_id: string }>("/v1/shop/contact", { method: "POST", body: payload }),
+
+  // ---------- 心愿单（登录用户走服务端，游客走 localStorage） ----------
+  getWishlist: (): Promise<{ product_ids: string[]; products: Product[] }> =>
+    req<any>("/v1/shop/wishlist", { auth: true }).then((r) => ({
+      product_ids: r?.product_ids ?? [],
+      products: pick<Product>(r, "products"),
+    })),
+
+  addToWishlist: (product_id: string) =>
+    req<{ ok: boolean }>("/v1/shop/wishlist", { method: "POST", body: { product_id }, auth: true }),
+
+  removeFromWishlist: (product_id: string) =>
+    req<{ ok: boolean }>(`/v1/shop/wishlist/${encodeURIComponent(product_id)}`,
+                         { method: "DELETE", auth: true }),
 
   // ---------- 下单 ----------
-  createOrder: (payload: unknown) => req<any>("/v1/shop/orders", { method: "POST", body: payload }),
+  createOrder: (payload: unknown) =>
+    req<any>("/v1/shop/orders", { method: "POST", body: payload, auth: true }),
 
-  // ---------- 账户（/v1/auth/* 后端已实现） ----------
-  login: (payload: { email: string; password: string }) =>
-    req<any>("/v1/auth/login", { method: "POST", body: payload }),
-  register: (payload: { email: string; password: string; tenant_name?: string }) =>
-    req<any>("/v1/auth/register", { method: "POST", body: payload }),
+  // ---------- 账户 ----------
+  login: async (payload: { email: string; password: string }) => {
+    const r = await req<any>("/v1/auth/login", { method: "POST", body: payload });
+    if (r?.access_token) session.set(r.access_token, payload.email);
+    return r;
+  },
+  register: async (payload: { email: string; password: string; tenant_name?: string }) => {
+    const r = await req<any>("/v1/auth/register", { method: "POST", body: payload });
+    if (r?.access_token) session.set(r.access_token, payload.email);
+    return r;
+  },
   requestLoginCode: (email: string) =>
     req<any>("/v1/auth/request-code", { method: "POST", body: { email } }),
+  logout: () => session.clear(),
 };
 
 /**
- * 心愿单：前端先用 localStorage 实现（详见 docs/backend-api-gaps.md）。
- * 后端补充 /v1/shop/wishlist/* 后可平滑替换为服务端存储。
+ * 游客心愿单：未登录时的本地兜底。登录后由 useWishlist 合并上传到服务端，
+ * 否则用户登录前收藏的东西会凭空消失。
  */
 const WISH_KEY = "mapshop_wishlist";
 export const wishlistStore = {
@@ -203,13 +276,23 @@ export const wishlistStore = {
       return [];
     }
   },
+  set(ids: string[]) {
+    try {
+      localStorage.setItem(WISH_KEY, JSON.stringify(ids));
+    } catch {
+      /* ignore */
+    }
+  },
   toggle(id: string): string[] {
     const cur = wishlistStore.get();
     const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
-    localStorage.setItem(WISH_KEY, JSON.stringify(next));
+    wishlistStore.set(next);
     return next;
   },
   has(id: string): boolean {
     return wishlistStore.get().includes(id);
+  },
+  clear() {
+    wishlistStore.set([]);
   },
 };

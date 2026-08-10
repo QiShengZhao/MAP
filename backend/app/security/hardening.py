@@ -10,20 +10,32 @@ from app.infra.redis_client import get_redis
 
 def _csp() -> str:
     """CSP：管理端 iframe 嵌入 new-api 网关时需 frame-src 放行；
-    配置 GA_MEASUREMENT_ID 时为 shopfront gtag 埋点放行 Google 统计域名。"""
-    base = ("default-src 'self'; script-src 'self' 'unsafe-inline'; "
-            "style-src 'self' 'unsafe-inline'; "
-            "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+    配置 GA_MEASUREMENT_ID 时为 shopfront gtag 埋点放行 Google 统计域名。
+
+    按 directive 累加后一次性拼接——CSP 规范中同名 directive 只有**首次**出现
+    生效，重复声明会被浏览器忽略，因此不能用字符串追加的方式放行新源。
+    """
+    d: dict[str, list[str]] = {
+        "default-src": ["'self'"],
+        "script-src": ["'self'", "'unsafe-inline'"],
+        # /store/ React 前台的字体 CSS 由 fonts.googleapis.com 提供，
+        # 字体文件本身走 fonts.gstatic.com（非阻塞加载，见 shopfront/index.html）
+        "style-src": ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+        "font-src": ["'self'", "data:", "https://fonts.gstatic.com"],
+        "connect-src": ["'self'"],
+        "img-src": ["'self'", "data:"],
+        "frame-ancestors": ["'none'"],
+    }
     frame = settings.NEWAPI_PUBLIC_URL.strip().rstrip("/")
     if frame:
-        base += f"; frame-src 'self' {frame}"
+        d["frame-src"] = ["'self'", frame]
     if (settings.GA_MEASUREMENT_ID or "").strip():
         # gtag.js 由 googletagmanager.com 加载，命中上报 google-analytics.com
-        base += ("; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com; "
-                 "connect-src 'self' https://www.google-analytics.com "
-                 "https://stats.g.doubleclick.net; "
-                 "img-src 'self' data: https://www.google-analytics.com")
-    return base
+        d["script-src"].append("https://www.googletagmanager.com")
+        d["connect-src"] += ["https://www.google-analytics.com",
+                             "https://stats.g.doubleclick.net"]
+        d["img-src"].append("https://www.google-analytics.com")
+    return "; ".join(f"{k} {' '.join(v)}" for k, v in d.items())
 
 
 SECURITY_HEADERS = {

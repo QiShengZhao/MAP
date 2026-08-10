@@ -260,6 +260,12 @@ const zh: Record<string, string> = {
   "nav.primary": "主导航",
   "home.scrollLeft": "向左滚动",
   "home.scrollRight": "向右滚动",
+  "product.writeReview": "写评价",
+  "product.reviewTitle": "标题（选填）",
+  "product.reviewBody": "说说你的使用感受",
+  "product.submitReview": "提交评价",
+  "product.reviewPendingReview": "已收到，评价将在审核后展示。",
+  "account.logout": "退出登录",
 };
 
 

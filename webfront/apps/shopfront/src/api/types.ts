@@ -30,6 +30,8 @@ export interface Product {
   variants?: ProductVariant[];
   price_from?: boolean;
   created_at?: string;
+  /** 运营标签，合集页按此取货 */
+  tags?: string[];
 }
 
 export interface Category {
@@ -39,6 +41,7 @@ export interface Category {
   icon?: string;
   image_url?: string;
   description?: string;
+  product_count?: number;
 }
 
 export interface Review {
@@ -49,6 +52,22 @@ export interface Review {
   body?: string;
   photos?: string[];
   created_at?: string;
+  /** 商家回复 */
+  reply?: string;
+  /** 晒单墙用：评价所属商品（商品页的评价列表不带这几个字段） */
+  product_id?: string;
+  product_name?: string;
+  product_image_url?: string;
+}
+
+/** 待评价订单行：后端只允许对本人已妥投的订单行写评价 */
+export interface ReviewableItem {
+  order_item_id: string;
+  order_id: string;
+  order_no: string;
+  product_id: string;
+  product_name: string;
+  variant_label?: string;
 }
 
 export interface CartItem {

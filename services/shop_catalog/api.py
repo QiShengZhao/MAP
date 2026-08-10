@@ -6,13 +6,14 @@ import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import String, func, or_, select, update
 
 from app.api.deps import AuthContext, get_auth
 from app.config import settings
 from app.domain.models import (
-    Product, ProductReview, ProductVariant, ShopCategory, ShopImage,
+    Product, ProductReview, ProductVariant, ShopBlogPost, ShopCategory,
+    ShopImage, ShopNewsletterSubscriber, ShopReferral, ShopWishlistItem,
 )
 from app.infra.db import get_db_for
 from app.infra.db_bindings import CATALOG
@@ -71,8 +72,14 @@ async def list_categories(shop: str | None = Query(None),
 async def list_products(category: str | None = Query(None),
                         shop: str | None = Query(None),
                         lang: str | None = Query(None),
+                        q: str | None = Query(None, max_length=128),
+                        sort: str | None = Query(None),
+                        tag: str | None = Query(None, max_length=64),
+                        collection: str | None = Query(None, max_length=64),
+                        on_sale: bool | None = Query(None),
                         page: int = Query(1, ge=1),
                         page_size: int = Query(200, ge=1, le=500),
+                        limit: int | None = Query(None, ge=1, le=500),
                         country: str | None = Query(None),
                         zone_id: str | None = Query(None),
                         request: Request = None,
@@ -81,21 +88,54 @@ async def list_products(category: str | None = Query(None),
     shop 传店铺 slug 或租户 id（缺省平台默认店铺）；平台店铺也可显式
     传 'platform'。lang 传语种码（如 ja/zh-CN）时返回对应语言名称/描述，
     缺失回落英文。country / zone_id 用于返回对应市场币种与折算价。
-    page/page_size 分页（默认 200 兼容门面一次性拉取）。"""
+    page/page_size 分页（默认 200 兼容门面一次性拉取），limit 为
+    page_size 的别名（前台只取前 N 条时更直观）。
+
+    筛选与排序（买家前台）：
+    - q：按名称/描述模糊搜索（大小写不敏感）
+    - tag / collection：按运营标签取货（Product.tags 数组包含该标签）
+    - on_sale：只看有划线价且划线价高于售价的商品
+    - sort：new（最新）/ rating（评分优先）/ price_asc / price_desc；
+      缺省按创建时间倒序，与历史行为一致
+    """
     shop_id = await resolve_shop_id(db, shop)
-    q = select(Product).where(Product.tenant_id == shop_id,
-                              Product.active.is_(True))
+    if limit is not None:
+        page_size = limit
+    stmt = select(Product).where(Product.tenant_id == shop_id,
+                                 Product.active.is_(True))
+    empty = {"products": [], "total": 0, "page": page, "page_size": page_size}
     if category:
         ids = await _category_subtree_ids(db, shop_id, category)
         if not ids:
-            return {"products": [], "total": 0, "page": page, "page_size": page_size}
-        q = q.where(Product.category_id.in_(ids))
-    total = await db.scalar(select(func.count()).select_from(q.subquery()))
-    rows = (await db.scalars(q.order_by(Product.created_at.desc())
+            return empty
+        stmt = stmt.where(Product.category_id.in_(ids))
+    if q and q.strip():
+        kw = f"%{q.strip().lower()}%"
+        stmt = stmt.where(or_(func.lower(Product.name).like(kw),
+                              func.lower(Product.description).like(kw)))
+    if on_sale:
+        stmt = stmt.where(Product.compare_at_price_cents > Product.price_cents)
+    wanted_tag = (collection or tag or "").strip()
+    if wanted_tag:
+        stmt = stmt.where(_tag_filter(wanted_tag))
+
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    # rating 排序要先拿到评分聚合，无法在 SQL 里一次排完（评价在另一张表且
+    # 只统计 published）——取当前页再按评分重排，避免为排序把全表拉进内存
+    order = {
+        "new": Product.created_at.desc(),
+        "price_asc": Product.price_cents.asc(),
+        "price_desc": Product.price_cents.desc(),
+    }.get((sort or "").strip(), Product.created_at.desc())
+    rows = (await db.scalars(stmt.order_by(order)
                              .offset((page - 1) * page_size)
                              .limit(page_size))).all()
     variants = await _load_variants(db, [p.id for p in rows])
     ratings = await _rating_summary(db, [p.id for p in rows])
+    if (sort or "").strip() == "rating":
+        rows = sorted(rows, key=lambda p: (
+            -(ratings.get(p.id) or {}).get("average", 0),
+            -(ratings.get(p.id) or {}).get("count", 0)))
     lng = _resolve_lang(request, lang)
     out = []
     for p in rows:
@@ -107,6 +147,16 @@ async def list_products(category: str | None = Query(None),
         out.append(_product_public(p, vs, ratings.get(p.id), lng, pricing))
     return {"products": out, "total": total, "page": page,
             "page_size": page_size}
+
+
+def _tag_filter(tag: str):
+    """Product.tags（JSON 数组）包含指定标签。
+
+    JSON 数组的包含查询在 PostgreSQL / SQLite 上语法不通用，这里退回到
+    文本匹配 `"tag"`：标签由运营在管理端从固定集合里选，不含引号与逗号，
+    因此带引号的精确片段足以避免 kits / kits-pro 这类前缀误命中。
+    """
+    return func.cast(Product.tags, String).like(f'%"{tag}"%')
 
 
 def _resolve_lang(request: Request, lang: str | None = None) -> str:
@@ -196,6 +246,8 @@ def _product_public(p: Product, variants: list, rating: dict | None = None,
             "weight_g": p.weight_g,
             "category_id": getattr(p, "category_id", "") or "",
             "option_names": getattr(p, "option_names", None) or [],
+        "compare_at_price_cents": getattr(p, "compare_at_price_cents", 0) or 0,
+        "tags": getattr(p, "tags", None) or [],
             "variants": pricing.get("variants") or [
                 _variant_public(p, v) for v in variants],
             "rating": rating or {"average": 0, "count": 0},
@@ -215,6 +267,8 @@ def _product_public(p: Product, variants: list, rating: dict | None = None,
         "weight_g": p.weight_g,
         "category_id": getattr(p, "category_id", "") or "",
         "option_names": getattr(p, "option_names", None) or [],
+        "compare_at_price_cents": getattr(p, "compare_at_price_cents", 0) or 0,
+        "tags": getattr(p, "tags", None) or [],
         "variants": [_variant_public(p, v) for v in variants],
         "rating": rating or {"average": 0, "count": 0},
     }
@@ -407,6 +461,272 @@ async def my_reviews(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
 # ---------- 退货（RMA） ----------
 
 
+
+
+# --------------------------------------------------------------------------
+# 合集（sale / new / trending / 任意运营标签）
+# --------------------------------------------------------------------------
+# 计算型合集：不依赖运营打标，直接由商品数据推导，保证前台永远有货可展
+_COMPUTED_COLLECTIONS = ("sale", "new", "trending", "all")
+
+
+@router.get("/collections/{handle}")
+async def collection_products(handle: str,
+                              shop: str | None = Query(None),
+                              lang: str | None = Query(None),
+                              limit: int = Query(60, ge=1, le=200),
+                              request: Request = None,
+                              db=Depends(get_db)):
+    """商品合集：`sale` 有划线价、`new` 最新上架、`trending` 评分优先、
+    `all` 全部；其余 handle 一律按运营标签（Product.tags）取货。
+
+    合集是前台的营销位，取不到货返回空列表而不是 404——handle 由前端路由
+    写死，404 会让整个页面报错，而空合集只是这一栏不展示。
+    """
+    key = (handle or "").strip().lower()
+    shop_id = await resolve_shop_id(db, shop)
+    stmt = select(Product).where(Product.tenant_id == shop_id,
+                                 Product.active.is_(True))
+    if key == "sale":
+        stmt = stmt.where(Product.compare_at_price_cents > Product.price_cents)
+    elif key not in _COMPUTED_COLLECTIONS:
+        stmt = stmt.where(_tag_filter(key))
+
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(
+        stmt.order_by(Product.created_at.desc()).limit(limit))).all()
+    variants = await _load_variants(db, [p.id for p in rows])
+    ratings = await _rating_summary(db, [p.id for p in rows])
+    if key == "trending":
+        rows = sorted(rows, key=lambda p: (
+            -(ratings.get(p.id) or {}).get("average", 0),
+            -(ratings.get(p.id) or {}).get("count", 0)))
+    lng = _resolve_lang(request, lang)
+    return {"handle": key, "total": total, "products": [
+        _product_public(p, variants.get(p.id, []), ratings.get(p.id), lng)
+        for p in rows]}
+
+
+# --------------------------------------------------------------------------
+# 全站评价流（晒单页）
+# --------------------------------------------------------------------------
+@router.get("/reviews")
+async def list_all_reviews(shop: str | None = Query(None),
+                           limit: int = Query(30, ge=1, le=100),
+                           offset: int = Query(0, ge=0),
+                           min_rating: int = Query(1, ge=1, le=5),
+                           db=Depends(get_db)):
+    """全站已发布评价（含所属商品名与图，供晒单墙展示）。
+
+    只查本店铺商品的评价：评价表不带店铺维度，先取本店商品 id 再过滤，
+    否则多商家平台上会把别家店的评价混进来。
+    """
+    shop_id = await resolve_shop_id(db, shop)
+    pids = list((await db.scalars(select(Product.id).where(
+        Product.tenant_id == shop_id, Product.active.is_(True)))).all())
+    if not pids:
+        return {"reviews": [], "total": 0}
+    base = select(ProductReview).where(
+        ProductReview.product_id.in_(pids),
+        ProductReview.status == "published",
+        ProductReview.rating >= min_rating)
+    total = await db.scalar(select(func.count()).select_from(base.subquery()))
+    rows = (await db.scalars(base.order_by(ProductReview.created_at.desc())
+                             .offset(offset).limit(limit))).all()
+    products = await _load_products(db, [r.product_id for r in rows])
+    out = []
+    for r in rows:
+        p = products.get(r.product_id)
+        out.append({**_review_public(r), "product_id": r.product_id,
+                    "product_name": p.name if p else "",
+                    "product_image_url": p.image_url if p else ""})
+    return {"reviews": out, "total": total}
+
+
+# --------------------------------------------------------------------------
+# 品牌志 / 博客
+# --------------------------------------------------------------------------
+def _post_public(post: ShopBlogPost, lang: str = "",
+                 with_body: bool = False) -> dict:
+    data = {
+        "id": post.id, "slug": post.slug,
+        "title": _localized(post.titles, lang, post.title),
+        "excerpt": _localized(post.excerpts, lang, post.excerpt),
+        "cover_url": post.cover_url, "author": post.author, "tag": post.tag,
+        "published_at": post.published_at.isoformat()
+        if post.published_at else None,
+    }
+    if with_body:
+        data["body"] = _localized(post.bodies, lang, post.body)
+    return data
+
+
+@router.get("/blog")
+async def list_blog_posts(shop: str | None = Query(None),
+                          lang: str | None = Query(None),
+                          tag: str | None = Query(None, max_length=64),
+                          limit: int = Query(20, ge=1, le=100),
+                          offset: int = Query(0, ge=0),
+                          request: Request = None, db=Depends(get_db)):
+    """已发布文章列表（免登录）。草稿对前台不可见。"""
+    shop_id = await resolve_shop_id(db, shop)
+    stmt = select(ShopBlogPost).where(
+        ShopBlogPost.tenant_id == shop_id,
+        ShopBlogPost.status == "published")
+    if tag and tag.strip():
+        stmt = stmt.where(ShopBlogPost.tag == tag.strip())
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(stmt.order_by(ShopBlogPost.published_at.desc())
+                             .offset(offset).limit(limit))).all()
+    lng = _resolve_lang(request, lang)
+    return {"posts": [_post_public(p, lng) for p in rows], "total": total}
+
+
+@router.get("/blog/{slug}")
+async def blog_post_detail(slug: str, shop: str | None = Query(None),
+                           lang: str | None = Query(None),
+                           request: Request = None, db=Depends(get_db)):
+    """文章详情（免登录），返回正文。"""
+    shop_id = await resolve_shop_id(db, shop)
+    post = await db.scalar(select(ShopBlogPost).where(
+        ShopBlogPost.tenant_id == shop_id, ShopBlogPost.slug == slug,
+        ShopBlogPost.status == "published"))
+    if not post:
+        raise HTTPException(404, "post not found")
+    return _post_public(post, _resolve_lang(request, lang), with_body=True)
+
+
+# --------------------------------------------------------------------------
+# 营销互动：订阅 / 推荐有礼
+# --------------------------------------------------------------------------
+class NewsletterIn(BaseModel):
+    email: EmailStr
+    lang: str = Field("", max_length=16)
+    shop: str = Field("", max_length=64)
+
+
+@router.post("/newsletter/subscribe")
+async def subscribe_newsletter(req: NewsletterIn, db=Depends(get_db)):
+    """邮件订阅（免登录）。
+
+    重复订阅不报错也不新建行：同一邮箱再次提交视为「重新激活」，把
+    unsubscribed 改回 subscribed 即可——对用户而言两次点击都该成功。
+    """
+    shop_id = await resolve_shop_id(db, req.shop or None)
+    email = req.email.strip().lower()
+    row = await db.scalar(select(ShopNewsletterSubscriber).where(
+        ShopNewsletterSubscriber.tenant_id == shop_id,
+        ShopNewsletterSubscriber.email == email))
+    if row:
+        row.status = "subscribed"
+        if req.lang:
+            row.lang = req.lang
+    else:
+        db.add(ShopNewsletterSubscriber(
+            tenant_id=shop_id, email=email, lang=req.lang))
+    await db.commit()
+    return {"ok": True}
+
+
+class ReferralIn(BaseModel):
+    email: EmailStr
+    friend_email: EmailStr
+    shop: str = Field("", max_length=64)
+
+
+def _referral_code(tenant_id: str, email: str) -> str:
+    """按 (店铺, 邀请人) 稳定派生邀请码：同一个人永远拿到同一个码，
+    已经分享出去的链接不会因为再次提交而失效。"""
+    import hashlib
+    raw = f"{tenant_id}:{email.strip().lower()}".encode()
+    return "MAP" + hashlib.sha256(raw).hexdigest()[:8].upper()
+
+
+@router.post("/referrals")
+async def create_referral(req: ReferralIn, db=Depends(get_db)):
+    """推荐有礼（免登录）：登记邀请关系并返回稳定邀请码。"""
+    email = req.email.strip().lower()
+    friend = req.friend_email.strip().lower()
+    if email == friend:
+        raise HTTPException(400, "cannot refer yourself")
+    shop_id = await resolve_shop_id(db, req.shop or None)
+    code = _referral_code(shop_id, email)
+    exists = await db.scalar(select(ShopReferral).where(
+        ShopReferral.tenant_id == shop_id, ShopReferral.email == email,
+        ShopReferral.friend_email == friend))
+    if not exists:
+        db.add(ShopReferral(tenant_id=shop_id, email=email,
+                            friend_email=friend, code=code))
+        await db.commit()
+    return {"ok": True, "code": code}
+
+
+# --------------------------------------------------------------------------
+# 心愿单（登录用户；未登录由前端 localStorage 兜底）
+# --------------------------------------------------------------------------
+class WishlistIn(BaseModel):
+    product_id: str = Field(..., max_length=36)
+
+
+@router.get("/wishlist")
+async def list_wishlist(shop: str | None = Query(None),
+                        lang: str | None = Query(None),
+                        auth: AuthContext = Depends(get_auth),
+                        request: Request = None, db=Depends(get_db)):
+    """心愿单：返回商品 id 列表与商品卡片数据（一次请求渲染完整页面）。
+
+    已下架/已删除的商品只从展示里消失，不清行——商品可能只是暂时下架，
+    替用户把收藏删掉属于擅自处置用户数据。
+    """
+    rows = (await db.scalars(select(ShopWishlistItem).where(
+        ShopWishlistItem.user_id == auth.user_id)
+        .order_by(ShopWishlistItem.created_at.desc()))).all()
+    ids = [r.product_id for r in rows]
+    if not ids:
+        return {"product_ids": [], "products": []}
+    shop_id = await resolve_shop_id(db, shop)
+    rank = {pid: i for i, pid in enumerate(ids)}
+    products = [p for p in (await _load_products(db, ids)).values()
+                if p.tenant_id == shop_id and p.active]
+    products.sort(key=lambda p: rank.get(p.id, 0))
+    variants = await _load_variants(db, [p.id for p in products])
+    ratings = await _rating_summary(db, [p.id for p in products])
+    lng = _resolve_lang(request, lang)
+    return {"product_ids": ids, "products": [
+        _product_public(p, variants.get(p.id, []), ratings.get(p.id), lng)
+        for p in products]}
+
+
+@router.post("/wishlist")
+async def add_to_wishlist(req: WishlistIn,
+                          auth: AuthContext = Depends(get_auth),
+                          db=Depends(get_db)):
+    """加入心愿单（幂等：已存在直接返回成功）。"""
+    p = await db.get(Product, req.product_id)
+    if not p or not p.active:
+        raise HTTPException(404, "product not found")
+    dup = await db.scalar(select(ShopWishlistItem).where(
+        ShopWishlistItem.user_id == auth.user_id,
+        ShopWishlistItem.product_id == req.product_id))
+    if not dup:
+        db.add(ShopWishlistItem(tenant_id=p.tenant_id, user_id=auth.user_id,
+                                product_id=req.product_id))
+        await db.commit()
+    return {"ok": True}
+
+
+@router.delete("/wishlist/{product_id}")
+async def remove_from_wishlist(product_id: str,
+                               auth: AuthContext = Depends(get_auth),
+                               db=Depends(get_db)):
+    """移出心愿单（幂等：不存在也返回成功）。"""
+    row = await db.scalar(select(ShopWishlistItem).where(
+        ShopWishlistItem.user_id == auth.user_id,
+        ShopWishlistItem.product_id == product_id))
+    if row:
+        await db.delete(row)
+        await db.commit()
+    return {"ok": True}
 
 
 # ---------- 商品图片（公开访问） ----------

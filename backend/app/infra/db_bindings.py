@@ -64,6 +64,12 @@ TABLE_DB: dict[str, str] = {
     "shop_categories": CATALOG,
     "product_reviews": CATALOG,        # 评价挂在商品上，写入前的已购校验走 RPC
     "shop_images": CATALOG,
+    # 店铺内容与前台营销：写方都是买家前台（shop_catalog 服务），
+    # 且心愿单/合集要与商品同库连查，跟随 catalog 而非另立门户
+    "shop_blog_posts": CATALOG,
+    "shop_newsletter_subscribers": CATALOG,
+    "shop_referrals": CATALOG,
+    "shop_wishlist_items": CATALOG,
     "purchase_orders": CATALOG,         # 采购到仓校准商品/SKU 库存
     "purchase_order_lines": CATALOG,
     "ops_automation_runs": CATALOG,     # 低库存/汇率等运营自动化记录

@@ -252,6 +252,12 @@ const sv: Record<string, string> = {
   "nav.primary": "Primärnavigering",
   "home.scrollLeft": "Rulla vänster",
   "home.scrollRight": "Rulla höger",
+  "product.writeReview": "Skriv ett omdöme",
+  "product.reviewTitle": "Rubrik (valfritt)",
+  "product.reviewBody": "Dela din upplevelse",
+  "product.submitReview": "Skicka omdöme",
+  "product.reviewPendingReview": "Tack! Ditt omdöme granskas.",
+  "account.logout": "Logga ut",
 };
 
 export default sv;

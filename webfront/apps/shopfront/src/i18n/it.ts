@@ -252,6 +252,12 @@ const it: Record<string, string> = {
   "nav.primary": "Navigazione principale",
   "home.scrollLeft": "Scorri a sinistra",
   "home.scrollRight": "Scorri a destra",
+  "product.writeReview": "Scrivi una recensione",
+  "product.reviewTitle": "Titolo (facoltativo)",
+  "product.reviewBody": "Racconta la tua esperienza",
+  "product.submitReview": "Invia recensione",
+  "product.reviewPendingReview": "Grazie! La tua recensione è in moderazione.",
+  "account.logout": "Esci",
 };
 
 export default it;

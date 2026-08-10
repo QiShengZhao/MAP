@@ -252,6 +252,12 @@ const ar: Record<string, string> = {
   "nav.primary": "التنقل الأساسي",
   "home.scrollLeft": "مرر يسارًا",
   "home.scrollRight": "مرر يمينًا",
+  "product.writeReview": "اكتب مراجعة",
+  "product.reviewTitle": "العنوان (اختياري)",
+  "product.reviewBody": "شاركنا تجربتك",
+  "product.submitReview": "إرسال المراجعة",
+  "product.reviewPendingReview": "شكرًا لك! مراجعتك قيد المراجعة.",
+  "account.logout": "تسجيل الخروج",
 };
 
 export default ar;

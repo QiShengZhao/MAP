@@ -252,6 +252,12 @@ const nl: Record<string, string> = {
   "nav.primary": "Hoofdnavigatie",
   "home.scrollLeft": "Naar links scrollen",
   "home.scrollRight": "Naar rechts scrollen",
+  "product.writeReview": "Schrijf een review",
+  "product.reviewTitle": "Titel (optioneel)",
+  "product.reviewBody": "Deel je ervaring",
+  "product.submitReview": "Review versturen",
+  "product.reviewPendingReview": "Bedankt! Je review wordt nog beoordeeld.",
+  "account.logout": "Uitloggen",
 };
 
 export default nl;
