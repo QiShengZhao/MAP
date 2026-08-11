@@ -1014,7 +1014,7 @@ async def create_product(body: ProductCreate,
                         aggregate_type="product", aggregate_id=p.id,
                         payload={"product_id": p.id, "active": p.active})
     await db.commit()
-    await invalidate_prefix(f"cat:list:{tid}:")
+    await invalidate_prefix(f"cat:list:{tid}|")
     await invalidate_prefix("cat:tree:")
     return {"ok": True, "id": p.id}
 
@@ -1158,12 +1158,12 @@ async def update_product(product_id: str, body: ProductUpdate,
         setattr(p, field, value)
     p.updated_at = _now()
     await enqueue_event(db, tenant_id=tid, event_type="product.updated",
-                        idempotency_key=f"product:{product_id}:updated",
+                        idempotency_key=f"product:{product_id}:updated:{_now().timestamp()}",
                         aggregate_type="product", aggregate_id=product_id,
                         payload={"product_id": product_id,
                                  "active": p.active})
     await db.commit()
-    await invalidate_prefix(f"cat:list:{tid}:")
+    await invalidate_prefix(f"cat:list:{tid}|")
     await invalidate_prefix("cat:tree:")
     return {"ok": True}
 
@@ -1226,7 +1226,7 @@ async def batch_products(body: ProductBatchIn,
                         payload={"action": body.action, "ids": body.ids,
                                  "updated": updated})
     await db.commit()
-    await invalidate_prefix(f"cat:list:{tid}:")
+    await invalidate_prefix(f"cat:list:{tid}|")
     await invalidate_prefix("cat:tree:")
     return {"ok": True, "updated": updated, "action": body.action}
 
@@ -1361,7 +1361,7 @@ async def import_products(file: UploadFile,
                         payload={"created": created, "updated": updated,
                                  "skipped": skipped})
     await db.commit()
-    await invalidate_prefix(f"cat:list:{tid}:")
+    await invalidate_prefix(f"cat:list:{tid}|")
     await invalidate_prefix("cat:tree:")
     return {"ok": True, "created": created, "updated": updated, "skipped": skipped}
 
@@ -3562,7 +3562,7 @@ async def _create_listing_task(body: ListingCreate,
                      after={"product_id": body.product_id, "channel": channel,
                             "action": body.action, "status": task.status})
         await db.commit()
-        await invalidate_prefix(f"cat:list:{tid}:")
+        await invalidate_prefix(f"cat:list:{tid}|")
         await invalidate_prefix("cat:tree:")
     except Exception as e:  # noqa: BLE001 —— 整体回滚，失败任务可见
         log.exception("listing failed")

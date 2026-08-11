@@ -1099,7 +1099,7 @@ async def test_erp_product_events_and_cache_invalidation(client):
     reg, h = await _register(client, "erp5@x.com", "erp5")
     tid = reg["tenant_id"]
     # 预置一条假缓存，验证创建后被清掉
-    await simple_cache.set(f"cat:list:{tid}:x", {"n": 1})
+    await simple_cache.set(f"cat:list:{tid}|x", {"n": 1})
     await simple_cache.set("cat:tree:any", {"n": 1})
 
     r = await client.post("/v1/erp/products", headers=h,
@@ -1115,7 +1115,7 @@ async def test_erp_product_events_and_cache_invalidation(client):
         assert ev is not None
         assert ev.payload.get("product_id") == pid
 
-    assert await simple_cache.get(f"cat:list:{tid}:x") is None
+    assert await simple_cache.get(f"cat:list:{tid}|x") is None
     assert await simple_cache.get("cat:tree:any") is None
 
     # 更新触发 product.updated
