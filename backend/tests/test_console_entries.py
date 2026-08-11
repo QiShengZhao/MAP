@@ -98,8 +98,7 @@ async def test_desktop_entry_served(client):
     # 桌面端为 React SPA（client 构建产物，青花瓷工作台），入口 HTML 挂载到 #root
     assert 'id="root"' in body
     assert "/desktop/assets/" in body
-    # 运行时配置须在 api.js 之前注入（容忍指纹哈希）
-    assert _has(body, "client-config")
+    # API 走同源 /v1（API_BASE 编译期注入，非运行时 client-config.js）
 
 
 async def test_admin_entry_served(client):

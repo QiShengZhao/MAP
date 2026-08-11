@@ -228,7 +228,7 @@ jobs:
       - name: Smoke test dual entries
         run: |
           curl -fs -o /dev/null -w "/ -> %{http_code} %{redirect_url}\n" http://localhost:8000/
-          curl -fs http://localhost:8000/desktop/ | grep -q 'data-app="desktop"'
+          curl -fs http://localhost:8000/desktop/ | grep -q 'id="root"'  # React 版客户端 SPA 入口
           curl -fs http://localhost:8000/admin/ | grep -q 'id="root"'  # React 版管理端 SPA 入口
           curl -fs http://localhost:8000/client-config.js | grep -q 'window.API_BASE'
           curl -fs http://localhost:8000/v1/auth/oauth/providers | grep -q '"providers"'
