@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Button, StatusBadge, type RunStatus } from "@map/shared";
+import { Button, type RunStatus } from "@map/shared";
+import { useI18n } from "../i18n";
 
 interface Props {
   status: RunStatus | null;
@@ -9,41 +10,46 @@ interface Props {
 }
 
 export function Composer({ status, onSend, onCancel, busy }: Props) {
+  const { t } = useI18n();
   const [text, setText] = useState("");
   const active = status === "running" || status === "queued" || status === "awaiting_approval";
 
   function send() {
-    const t = text.trim();
-    if (!t || busy) return;
-    onSend(t);
+    const v = text.trim();
+    if (!v || busy) return;
+    onSend(v);
     setText("");
   }
 
   return (
-    <div className="border-t border-border p-3">
-      <div className="rounded-xl border border-border bg-panel p-2">
+    <div className="border-t border-line bg-white p-3">
+      <div className="rounded-xl border border-line bg-porcelain p-2 shadow-card">
         <textarea
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send();
           }}
-          placeholder="给智能体安排一个任务…"
+          placeholder={t("chat.placeholder")}
           className="h-16 w-full resize-none bg-transparent px-2 py-1 outline-none"
         />
-        <div className="flex items-center justify-between px-1">
-          <div className="flex items-center gap-2 text-xs text-dim">
-            <span>Ctrl + Enter 发送</span>
-            {status && <StatusBadge status={status} />}
+        <div className="flex items-center justify-between gap-2 px-1">
+          <div className="flex min-w-0 items-center gap-2 text-xs text-ink-faint">
+            <span className="hidden sm:inline">{t("chat.ctrlEnter")}</span>
+            {status && (
+              <span className="truncate rounded-full border border-line px-2 py-0.5 text-[11px] capitalize text-ink-dim">
+                {status.replace(/_/g, " ")}
+              </span>
+            )}
           </div>
-          <div className="flex gap-2">
+          <div className="flex shrink-0 gap-2">
             {active && (
-              <Button variant="danger" onClick={onCancel}>
-                终止
+              <Button variant="danger" onClick={onCancel} className="min-h-11">
+                {t("chat.stop")}
               </Button>
             )}
-            <Button onClick={send} disabled={busy || !text.trim()}>
-              发送 ↑
+            <Button onClick={send} disabled={busy || !text.trim()} className="min-h-11">
+              {t("common.send")} ↑
             </Button>
           </div>
         </div>
