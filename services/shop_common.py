@@ -538,3 +538,14 @@ async def resolve_product_pricing(db, product: Product, variants: list | None = 
             for v in variants}) > 1 if variants else False,
         "variants": priced_variants,
     }
+
+
+# 语种码别名：存储侧（ERP 生成/历史数据）与读取侧（前台请求）不一致时归一映射。
+# 小写规范键 → 规范码。例如 ERP 曾用 zh-Hant/pt-BR，前台规范是 zh-TW/pt。
+LOCALE_ALIASES = {"zh-hant": "zh-tw", "pt-br": "pt"}
+
+
+def normalize_locale(lang: str) -> str:
+    """语种码归一：小写化 + 别名映射（zh-Hant → zh-TW、pt-BR → pt）。"""
+    key = (lang or "").strip().lower()
+    return LOCALE_ALIASES.get(key, key)

@@ -201,13 +201,26 @@ def _resolve_lang(request: Request, lang: str | None = None) -> str:
 
 
 def _localized(d: dict | None, lang: str, fallback: str) -> str:
-    """JSONB 多语言查找：精确 locale → 主语言 → en → 原值。"""
+    """JSONB 多语言查找：精确 locale → 别名/主语言 → en → 原值。
+
+    键大小写容忍；zh-Hant/pt-BR 等历史码经 normalize_locale 归一后与
+    规范码（zh-TW/pt）互相命中。
+    """
     if not lang or not isinstance(d, dict) or not d:
         return fallback
-    for cand in (lang, lang.split("-")[0], "en"):
-        v = d.get(cand)
-        if v:
-            return v
+    from services.shop_common import normalize_locale
+    keymap: dict[str, tuple] = {}
+    for k, v in d.items():
+        keymap.setdefault(normalize_locale(str(k)), (k, v))
+    base = normalize_locale(lang)
+    cands = [base]
+    if "-" in base:
+        cands.append(base.split("-")[0])
+    cands.append("en")
+    for c in cands:
+        hit = keymap.get(c)
+        if hit and hit[1]:
+            return hit[1]
     return fallback
 
 
