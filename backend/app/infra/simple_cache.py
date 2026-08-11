@@ -74,6 +74,25 @@ async def clear() -> None:
         _entries.clear()
 
 
+async def invalidate_prefix(prefix: str) -> None:
+    """定向失效：删除键名以 prefix 开头的缓存条目（不含 map:cache: 前缀）。
+
+    Redis 后端跨实例共享、删除即时生效；内存后端按进程前缀清理。
+    """
+    r = _backend()
+    if r is not None:
+        try:
+            keys = await r.keys(_PREFIX + prefix + "*")
+            if keys:
+                await r.delete(*keys)
+            return
+        except Exception:
+            pass  # Redis 异常降级内存
+    async with _lock:
+        for k in [k for k in list(_entries) if k.startswith(prefix)]:
+            del _entries[k]
+
+
 async def cached(key: str, ttl: float, fn: Callable[[], Awaitable[Any]]) -> Any:
     """缓存包装：命中返回缓存，未命中执行 fn 并写入。"""
     hit = await get(key)
