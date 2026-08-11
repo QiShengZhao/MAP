@@ -17,16 +17,16 @@ import { ShopsPage } from "./pages/ShopsPage";
 import { PayoutsPage } from "./pages/PayoutsPage";
 
 function NoAdminNotice() {
-  const { session, logout } = useAuth();
+  const { logout } = useAuth();
   return (
     <div className="flex min-h-full flex-col items-center justify-center gap-4 p-8 text-center">
       <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-err/20 text-2xl">
         ⛔
       </div>
-      <h1 className="text-2xl font-semibold">无管理员权限</h1>
+      <h1 className="text-2xl font-semibold">无平台管理员权限</h1>
       <p className="max-w-md text-sm text-dim">
-        当前账号（{session?.userEmail ?? "未知用户"}）不是租户管理员，无法进入管理后台。
-        请联系租户所有者授予 admin 角色。
+        当前账号不是平台管理员（JWT 缺少 padm 声明），无法进入平台管理后台。
+        请联系平台所有者将账号设为平台管理员。
       </p>
       <Button variant="ghost" onClick={logout} className="mt-2">
         退出登录
@@ -36,7 +36,7 @@ function NoAdminNotice() {
 }
 
 export function App() {
-  const { session, isAdmin } = useAuth();
+  const { session, isPlatformAdmin } = useAuth();
 
   if (!session) {
     return (
@@ -47,7 +47,7 @@ export function App() {
     );
   }
 
-  if (!isAdmin) {
+  if (!isPlatformAdmin) {
     return <NoAdminNotice />;
   }
 
