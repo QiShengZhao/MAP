@@ -4,7 +4,7 @@
 无需解析页面、无需手写 HTTP 请求。所有输出均为 JSON，便于 Agent 解析。
 
 认证（环境变量，优先级 WB_TOKEN > 账密登录）：
-    WB_BASE_URL   站点地址，默认 https://www.cabvqfg.kdns.fr
+    WB_BASE_URL   站点地址，默认 https://www.metaflowing.com
     WB_TOKEN      已登录的 access token（有则直接用）
     WB_EMAIL      平台管理员账号邮箱（无 token 时账密登录）
     WB_PASSWORD   平台管理员密码
@@ -38,7 +38,7 @@ if os.path.exists(_env_file):
                     os.environ[_k.strip()] = _v.strip()
 
 BASE_URL = os.environ.get("WB_BASE_URL",
-                          "https://www.cabvqfg.kdns.fr").rstrip("/")
+                          "https://www.metaflowing.com").rstrip("/")
 TOKEN = os.environ.get("WB_TOKEN", "")
 EMAIL = os.environ.get("WB_EMAIL", "")
 PASSWORD = os.environ.get("WB_PASSWORD", "")

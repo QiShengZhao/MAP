@@ -38,7 +38,7 @@ description: 代替管理员运营 MAP 平台：商城订单发货/退款、售�
 
 | 变量 | 说明 |
 |---|---|
-| `WB_BASE_URL` | 站点地址（默认 https://www.cabvqfg.kdns.fr） |
+| `WB_BASE_URL` | 站点地址（默认 https://www.metaflowing.com） |
 | `WB_EMAIL` / `WB_PASSWORD` | WorkBuddy 专属平台管理员账号 |
 | `WB_TOKEN` | 已有 access token 时可直接用，跳过登录 |
 | `WB_SSH_HOST` / `WB_SSH_PASS` | 服务器只读诊断（`infra_health`/`app_errors`/`db_stats` 需要，依赖本机 `sshpass`） |

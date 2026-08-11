@@ -24,7 +24,7 @@ def build_config() -> dict:
         # LLM 统一经 NewAPI 网关（租户与平台内部一律走 newapi，不直连外部 LLM）
         "NEWAPI_BASE_URL": os.getenv("NEWAPI_BASE_URL", "http://new-api:3000"),
         "NEWAPI_PUBLIC_URL": os.getenv("NEWAPI_PUBLIC_URL",
-                                        "https://newapi.cabvqfg.kdns.fr"),
+                                        "https://newapi.metaflowing.com"),
         "NEWAPI_ADMIN_USERNAME": os.getenv("NEWAPI_ADMIN_USERNAME", "root"),
         "NEWAPI_ADMIN_PASSWORD": os.getenv("NEWAPI_ADMIN_PASSWORD", ""),
         "OPENAI_API_KEY": os.getenv("OPENAI_API_KEY", ""),

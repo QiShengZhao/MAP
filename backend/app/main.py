@@ -148,8 +148,8 @@ app.include_router(routes_workflow.runs_router)
 async def healthz():
     return {"ok": True}
 
-# 子域名入口：admin.cabvqfg.kdns.fr 直达管理端（重定向到 /admin/ 路径）、
-# erp.cabvqfg.kdns.fr 直达商家后台（重定向 /erp/）。www 走官网/桌面端。
+# 子域名入口：admin.metaflowing.com 直达管理端（重定向到 /admin/ 路径）、
+# erp.metaflowing.com 直达商家后台（重定向 /erp/）。www 走官网/桌面端。
 # 页面路径用 307 重定向而非透明改写：浏览器 URL 必须与 SPA basename 对齐，
 # 否则 React Router 匹配不到路由导致白屏。API / 共享静态资源 / 健康检查
 # 保持原样，否则子域下的 /v1、/js、/css 请求会被错误加前缀导致 404。

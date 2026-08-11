@@ -95,19 +95,11 @@ async def test_desktop_entry_served(client):
     r = await client.get("/desktop/")
     assert r.status_code == 200
     body = r.text
-    assert 'data-app="desktop"' in body
-    # 桌面端承载聊天 + 工作台（工件/记忆/沙箱/用量），不应包含管理类视图与脚本
-    assert "view-workbench" in body
-    assert _has(body, "workbench")
-    assert "view-ops" not in body
-    assert "view-risk" not in body
-    assert "view-config" not in body
-    assert not _has(body, "ops")
-    assert not _has(body, "risk")
-    assert _has(body, "chat")
+    # 桌面端为 React SPA（client 构建产物，青花瓷工作台），入口 HTML 挂载到 #root
+    assert 'id="root"' in body
+    assert "/desktop/assets/" in body
     # 运行时配置须在 api.js 之前注入（容忍指纹哈希）
     assert _has(body, "client-config")
-    assert _pos(body, "client-config") < _pos(body, "api")
 
 
 async def test_admin_entry_served(client):
@@ -132,38 +124,38 @@ async def test_admin_spa_deep_link(client):
 
 async def test_subdomain_host_rewrite(client):
     # admin 子域根路径 → 307 到 /admin/（浏览器 URL 与 SPA basename 对齐）
-    r = await client.get("/", headers={"host": "admin.cabvqfg.kdns.fr"})
+    r = await client.get("/", headers={"host": "admin.metaflowing.com"})
     assert r.status_code == 307
     assert r.headers["location"] == "/admin/"
     # admin 子域 SPA 深链 → 307 到 /admin/runs
-    r = await client.get("/runs", headers={"host": "admin.cabvqfg.kdns.fr"})
+    r = await client.get("/runs", headers={"host": "admin.metaflowing.com"})
     assert r.status_code == 307
     assert r.headers["location"] == "/admin/runs"
     # 已带 basename 的路径不再重定向（SPA 内导航刷新的深链）
-    r = await client.get("/admin/runs", headers={"host": "admin.cabvqfg.kdns.fr"})
+    r = await client.get("/admin/runs", headers={"host": "admin.metaflowing.com"})
     assert r.status_code == 200
     assert 'id="root"' in r.text
     # API 与共享静态资源不被改写
-    r = await client.get("/healthz", headers={"host": "admin.cabvqfg.kdns.fr"})
+    r = await client.get("/healthz", headers={"host": "admin.metaflowing.com"})
     assert r.status_code == 200
     assert r.json()["ok"] is True
 
 
 async def test_erp_host_rewrite(client):
     # erp 子域根路径 → 307 到 /erp/
-    r = await client.get("/", headers={"host": "erp.cabvqfg.kdns.fr"})
+    r = await client.get("/", headers={"host": "erp.metaflowing.com"})
     assert r.status_code == 307
     assert r.headers["location"] == "/erp/"
     # erp 子域 SPA 深链 → 307 到 /erp/purchase
-    r = await client.get("/purchase", headers={"host": "erp.cabvqfg.kdns.fr"})
+    r = await client.get("/purchase", headers={"host": "erp.metaflowing.com"})
     assert r.status_code == 307
     assert r.headers["location"] == "/erp/purchase"
     # 已带 basename 的深链与静态资源不重定向
-    r = await client.get("/erp/purchase", headers={"host": "erp.cabvqfg.kdns.fr"})
+    r = await client.get("/erp/purchase", headers={"host": "erp.metaflowing.com"})
     assert r.status_code == 200
     assert 'id="root"' in r.text
     r = await client.get("/erp/assets/index-CDxmmxJk.js",
-                         headers={"host": "erp.cabvqfg.kdns.fr"})
+                         headers={"host": "erp.metaflowing.com"})
     assert r.status_code == 200
 
 

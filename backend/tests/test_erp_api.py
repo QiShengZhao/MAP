@@ -118,6 +118,17 @@ async def test_erp_inventory_low_stock(client):
     assert len(r.json()["products"]) == 1
 
 
+async def test_erp_ops_health_reports_green_tenant(client):
+    reg, h = await _register(client, "erp-ops-health@x.com", "erp-ops-health")
+    response = await client.get("/v1/erp/ops/health", headers=h)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "green"
+    assert body["tenant_id"] == reg["tenant_id"]
+    assert body["checks"]["outbox_failed"] == 0
+    assert body["checks"]["pending_approvals"] == 0
+
+
 async def test_erp_suppliers(client):
     reg, h = await _register(client, "erp4@x.com", "erp4")
     r = await client.post("/v1/erp/suppliers", headers=h, json={

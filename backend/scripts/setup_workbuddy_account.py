@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import httpx  # noqa: E402
 
 BASE = os.environ.get("BULK_BASE_URL",
-                      "https://www.cabvqfg.kdns.fr").rstrip("/")
+                      "https://www.metaflowing.com").rstrip("/")
 WB_EMAIL = "workbuddy@map-ops.dev"
 ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "3422878391@qq.com")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "zqs123558")

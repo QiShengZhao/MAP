@@ -107,7 +107,7 @@ class Settings(BaseSettings):
 
     # New-API 模型网关：大模型接入 + 按令牌计费，管理端 iframe 嵌入后台
     NEWAPI_BASE_URL: str = ""               # 容器内地址，如 http://new-api:3000
-    NEWAPI_PUBLIC_URL: str = ""             # 公网地址（管理端 iframe 嵌入），如 https://newapi.cabvqfg.kdns.fr
+    NEWAPI_PUBLIC_URL: str = ""             # 公网地址（管理端 iframe 嵌入），如 https://newapi.metaflowing.com
     NEWAPI_ADMIN_USERNAME: str = "root"
     NEWAPI_ADMIN_PASSWORD: str = ""         # 初始向导创建的管理员密码
     NEWAPI_SYNC_MINUTES: int = 5            # 用量同步周期
@@ -240,7 +240,7 @@ class Settings(BaseSettings):
     STRIPE_DEFAULT_CURRENCY: str = "usd"
     BILLING_TRIAL_DAYS: int = 14
     BILLING_PUBLIC_URL: str = "http://localhost:8000"
-    # 商城独立站门面（如 https://shop.cabvqfg.kdns.fr）；为空则回跳客户端订单页
+    # 商城独立站门面（如 https://shop.metaflowing.com）；为空则回跳客户端订单页
     SHOP_PUBLIC_URL: str = ""
     SEATS_INCLUDED_IN_BASE: int = 3
 
