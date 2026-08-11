@@ -266,6 +266,8 @@ const zh: Record<string, string> = {
   "product.submitReview": "提交评价",
   "product.reviewPendingReview": "已收到，评价将在审核后展示。",
   "account.logout": "退出登录",
+  "seo.title": "MAP Shop · 青花瓷跨境商城",
+  "seo.desc": "MAP Shop 跨境多商家商城 —— 全球好物，青花瓷般典雅呈现。透明报价、预付税费、门到门实时追踪。",
 };
 
 

@@ -141,13 +141,13 @@ const en: Record<string, string> = {
   "home.scrollT3": "Curated, not crowded",
   "home.scrollS3": "Editorial picks that earn their place on your shelf.",
   "home.ed1Eyebrow": "The edit",
-  "home.ed1Title": "青花新章 · 当季精选",
+  "home.ed1Title": "Qinghua New Chapter · Season's Picks",
   "home.ed1Body": "A porcelain-inspired edit of the season's most-loved goods, sourced from makers worldwide and shipped to your door.",
-  "home.ed1Cta": "查看新品",
+  "home.ed1Cta": "Shop New Arrivals",
   "home.ed2Eyebrow": "Why MAP Shop",
   "home.ed2Title": "Global goods, local trust",
   "home.ed2Body": "Prepaid taxes, transparent pricing, and human support in 20+ languages — so cross-border feels effortless.",
-  "home.ed2Cta": "了解配送",
+  "home.ed2Cta": "Learn About Delivery",
   "home.trendStripEyebrow": "Scroll to explore",
   "home.trendStripTitle": "Trending now",
   "product.watch": "Watch the ritual",
@@ -268,6 +268,8 @@ const en: Record<string, string> = {
   "product.submitReview": "Submit review",
   "product.reviewPendingReview": "Thanks! Your review is pending moderation.",
   "account.logout": "Sign out",
+  "seo.title": "MAP Shop — Cross-border marketplace",
+  "seo.desc": "Global marketplace with transparent pricing, prepaid duties, and door-to-door tracking.",
 };
 
 
