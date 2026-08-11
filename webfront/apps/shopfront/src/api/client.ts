@@ -72,15 +72,26 @@ function total(r: any, list: unknown[]): number {
   return (r && (r.total ?? r.count)) ?? list.length;
 }
 
+/** 当前 UI 语种（localStorage mapshop_lang，与 i18n 模块同源） */
+export function currentLang(): string {
+  try {
+    return localStorage.getItem("mapshop_lang") || "";
+  } catch {
+    return "";
+  }
+}
+
 async function req<T>(
   path: string,
   opts: { method?: string; query?: Record<string, any>; body?: unknown; auth?: boolean } = {},
 ): Promise<T> {
   const { method = "GET", query, body, auth } = opts;
+  const l = currentLang();
+  const fullQuery = { ...(query ?? {}), lang: l || undefined };
   let url = path;
-  if (query) {
+  if (fullQuery) {
     const sp = new URLSearchParams();
-    for (const [k, v] of Object.entries(query)) {
+    for (const [k, v] of Object.entries(fullQuery)) {
       if (v !== undefined && v !== null && v !== "") sp.set(k, String(v));
     }
     const s = sp.toString();
@@ -88,6 +99,7 @@ async function req<T>(
   }
   const headers: Record<string, string> = {};
   if (body) headers["Content-Type"] = "application/json";
+  if (l) headers["Accept-Language"] = l;
   // 只在需要鉴权的接口带令牌：公开接口带上无效令牌会被后端判为「凭据无效」
   // 直接 401，比不带更糟
   if (auth && session.token) headers.Authorization = `Bearer ${session.token}`;

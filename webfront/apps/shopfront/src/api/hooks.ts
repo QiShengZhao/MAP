@@ -1,16 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, useEffect } from "react";
-import { shopApi, wishlistStore } from "./client";
+import { shopApi, currentLang, wishlistStore } from "./client";
 import { session } from "./session";
-
-/** 当前界面语种：订阅时一并登记，后续发信按语种投递 */
-function currentLang(): string {
-  try {
-    return localStorage.getItem("mapshop_lang") || navigator.language || "";
-  } catch {
-    return "";
-  }
-}
 
 // ---------- 商品 / 分类 ----------
 export const useCategories = () =>
