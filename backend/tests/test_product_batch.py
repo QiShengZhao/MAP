@@ -7,7 +7,7 @@ async def test_product_batch_update_returns_per_item_results(client, db_session)
         response = await client.post(
             "/v1/platform/products",
             headers=headers,
-            json={"name": name, "price_cents": 100},
+            json={"name": name, "price_cents": 100, "category_id": "c1"},
         )
         assert response.status_code == 200
         products.append(response.json())
@@ -18,9 +18,11 @@ async def test_product_batch_update_returns_per_item_results(client, db_session)
         json={
             "items": [
                 {"product_id": products[0]["id"],
-                 "data": {"name": "批量商品 A", "price_cents": 125}},
+                 "data": {"name": "批量商品 A", "price_cents": 125,
+                          "category_id": "c1"}},
                 {"product_id": "missing",
-                 "data": {"name": "不存在商品", "price_cents": 125}},
+                 "data": {"name": "不存在商品", "price_cents": 125,
+                          "category_id": "c1"}},
             ]
         },
     )

@@ -474,7 +474,8 @@ async def test_admin_can_set_compare_at_price_and_tags(client, db_session):
     headers = await _make_admin(client, db_session, "pricing@x.com")
     r = await client.post("/v1/platform/products", headers=headers, json={
         "name": "Gift Set", "price_cents": 9900,
-        "compare_at_price_cents": 12900, "tags": ["kits"], "stock": 4})
+        "compare_at_price_cents": 12900, "tags": ["kits"], "stock": 4,
+        "category_id": "c1"})
     assert r.status_code == 200, r.text
     assert r.json()["compare_at_price_cents"] == 12900
     assert r.json()["tags"] == ["kits"]
