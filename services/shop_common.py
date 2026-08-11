@@ -81,23 +81,28 @@ async def resolve_shop_id(db, shop: str | None) -> str:
     return sid
 
 
-# shop_id / platform_tenant_id 的进程内缓存（多 worker 各自持有，热路径
-# 从「每次查库」降到「每 300s 查一次」；店铺状态变更最多 5 分钟内生效）
+# shop_id / platform_tenant_id 缓存：优先 Redis（多 worker 共享，避免轮询
+# miss 触发跨洋 Neon 查询），Redis 不可用时降级进程内。TTL 300s，
+# 店铺状态变更最多 5 分钟内生效。
 import time as _time
+from app.infra.simple_cache import get as _cache_get, set as _cache_set
 _shopid_cache: dict[str, tuple[float, str | None]] = {}
 _SHOPID_TTL = 300.0
 
 
 async def _cached_id(key: str, fn) -> str | None:
+    full = f"shopid:{key}"
+    hit = await _cache_get(full)
+    if hit is not None:
+        return hit
     now = _time.monotonic()
-    hit = _shopid_cache.get(key)
-    if hit and now < hit[0]:
-        return hit[1]
+    mem = _shopid_cache.get(full)
+    if mem and now < mem[0]:
+        return mem[1]
     value = await fn()
-    _shopid_cache[key] = (now + _SHOPID_TTL, value)
+    await _cache_set(full, value, _SHOPID_TTL)
+    _shopid_cache[full] = (now + _SHOPID_TTL, value)
     return value
-
-
 
 
 

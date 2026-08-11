@@ -1,20 +1,40 @@
-"""进程内 TTL 缓存（SEO/只读热点数据）。
+"""TTL 缓存（SEO / 商城只读热点数据）。
 
-- 零依赖内存实现，单进程部署可直接使用；多实例部署可替换为 Redis
-  （app.infra.redis_client 提供 get_redis()），接口保持 get/set 不变。
-- 用于商品列表/详情/分类页/sitemap 等只读查询，TTL 默认 60s，
-  商品变更后最多 60s 内生效（SEO 页面可接受的时效）。
+- 优先 Redis（app.infra.redis_client）：多 worker / 多实例共享，商品列表
+  缓存不因 worker 轮询而 miss（跨太平洋 Neon 查询单次可达数秒）。
+- Redis 不可用时降级进程内内存实现（单进程部署 / 测试环境无 Redis）。
+- 接口 get/set/clear/cached 不变；值经 JSON 序列化（dict/list/标量）。
 """
 import asyncio
+import json
 import time
 from typing import Any, Awaitable, Callable
 
+_PREFIX = "map:cache:"
+
+# 进程内降级后端（Redis 不可用 / 测试环境）
 _entries: dict[str, tuple[float, Any]] = {}
 _lock = asyncio.Lock()
 
 
+def _backend() -> Any | None:
+    """取 Redis 客户端；连接失败（未配置 / 测试环境）返回 None 走内存。"""
+    try:
+        from app.infra.redis_client import redis_client
+        return redis_client
+    except Exception:
+        return None
+
+
 async def get(key: str) -> Any | None:
     """读取缓存；过期或不存在返回 None。"""
+    r = _backend()
+    if r is not None:
+        try:
+            raw = await r.get(_PREFIX + key)
+            return json.loads(raw) if raw is not None else None
+        except Exception:
+            pass  # Redis 异常降级内存
     async with _lock:
         item = _entries.get(key)
         if item is None:
@@ -28,11 +48,28 @@ async def get(key: str) -> Any | None:
 
 async def set(key: str, value: Any, ttl: float = 60.0) -> None:
     """写入缓存（默认 TTL 60 秒）。"""
+    r = _backend()
+    if r is not None:
+        try:
+            await r.set(_PREFIX + key, json.dumps(value), ex=int(ttl))
+            return
+        except Exception:
+            pass  # Redis 异常降级内存
     async with _lock:
         _entries[key] = (time.monotonic() + ttl, value)
 
 
 async def clear() -> None:
+    """清空缓存（内存后端）；Redis 后端清空本前缀。"""
+    r = _backend()
+    if r is not None:
+        try:
+            keys = await r.keys(_PREFIX + "*")
+            if keys:
+                await r.delete(*keys)
+            return
+        except Exception:
+            pass
     async with _lock:
         _entries.clear()
 
