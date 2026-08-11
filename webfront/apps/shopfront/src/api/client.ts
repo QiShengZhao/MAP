@@ -72,10 +72,10 @@ function total(r: any, list: unknown[]): number {
   return (r && (r.total ?? r.count)) ?? list.length;
 }
 
-/** 当前 UI 语种（localStorage mapshop_lang，与 i18n 模块同源） */
+/** 当前 UI 语种（localStorage mapshop_lang，与 i18n 模块同源）；未选过语言时回退浏览器语言 */
 export function currentLang(): string {
   try {
-    return localStorage.getItem("mapshop_lang") || "";
+    return localStorage.getItem("mapshop_lang") || navigator.language || "";
   } catch {
     return "";
   }
