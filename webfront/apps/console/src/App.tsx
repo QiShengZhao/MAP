@@ -15,6 +15,11 @@ import { WorkflowRunsPage } from "./pages/WorkflowRunsPage";
 import { McpPage } from "./pages/McpPage";
 import { ShopsPage } from "./pages/ShopsPage";
 import { PayoutsPage } from "./pages/PayoutsPage";
+import { CommerceProductsPage } from "./pages/CommerceProductsPage";
+import { CommerceCategoriesPage } from "./pages/CommerceCategoriesPage";
+import { CommerceOrdersPage } from "./pages/CommerceOrdersPage";
+import { CommerceCouponsPage } from "./pages/CommerceCouponsPage";
+import { CommerceBlogPage } from "./pages/CommerceBlogPage";
 
 function NoAdminNotice() {
   const { logout } = useAuth();
@@ -69,6 +74,11 @@ export function App() {
         <Route path="/mcp" element={<McpPage />} />
         <Route path="/shops" element={<ShopsPage />} />
         <Route path="/payouts" element={<PayoutsPage />} />
+        <Route path="/commerce/products" element={<CommerceProductsPage />} />
+        <Route path="/commerce/categories" element={<CommerceCategoriesPage />} />
+        <Route path="/commerce/orders" element={<CommerceOrdersPage />} />
+        <Route path="/commerce/coupons" element={<CommerceCouponsPage />} />
+        <Route path="/commerce/blog" element={<CommerceBlogPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
