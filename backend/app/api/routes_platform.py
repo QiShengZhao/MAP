@@ -513,6 +513,31 @@ class ProductIn(BaseModel):
     descriptions: dict | None = None
 
 
+class ProductPatchIn(BaseModel):
+    """部分更新：全部字段可选，仅更新显式传入的字段。"""
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = None
+    image_url: str | None = None
+    price_cents: int | None = Field(default=None, ge=0)
+    currency: str | None = None
+    stock: int | None = Field(default=None, ge=0)
+    safety_stock: int | None = Field(default=None, ge=0)
+    weight_g: int | None = Field(default=None, ge=0)
+    option_names: list | None = None
+    category_id: str | None = None
+    zone_id: str | None = None
+    active: bool | None = None
+    compliance_required: bool | None = None
+    battery: bool | None = None
+    certifications: list[dict] | None = None
+    payment_provider: str | None = None
+    waffo_product_id: str | None = None
+    names: dict | None = None
+    descriptions: dict | None = None
+    compare_at_price_cents: int | None = Field(default=None, ge=0)
+    tags: list | None = None
+
+
 class ProductBatchItem(BaseModel):
     product_id: str
     data: dict
@@ -720,15 +745,22 @@ async def get_product(product_id: str, auth: AuthContext = padm,
 
 
 @router.put("/products/{product_id}")
-async def update_product(product_id: str, req: ProductIn,
+async def update_product(product_id: str, req: ProductPatchIn,
                          auth: AuthContext = padm, db=Depends(get_db)):
-    _validate_product_compliance(req)
     from services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     p = await db.get(Product, product_id)
     if not p or p.tenant_id != ptid:
         raise HTTPException(404, "product not found")
-    for k, v in req.model_dump(exclude_none=True).items():
+    data = req.model_dump(exclude_none=True)
+    if "active" in data or "price_cents" in data or "category_id" in data:
+        # 上架态校验：active 置 True 时售价/分类必须合法
+        active = data.get("active", p.active)
+        price = data.get("price_cents", p.price_cents)
+        category = data.get("category_id", p.category_id)
+        if active and (price <= 0 or not (category or "").strip()):
+            raise HTTPException(422, "上架商品必须填写售价（大于 0）且选择分类")
+    for k, v in data.items():
         setattr(p, k, v)
     await db.commit()
     return _product_public(p)
@@ -1642,6 +1674,16 @@ class CouponIn(BaseModel):
     active: bool = True
 
 
+class CouponPatchIn(BaseModel):
+    code: str | None = Field(default=None, min_length=1, max_length=64)
+    kind: str | None = Field(default=None, pattern="^(percent|fixed)$")
+    value: int | None = Field(default=None, ge=0)
+    min_subtotal_cents: int | None = Field(default=None, ge=0)
+    max_uses: int | None = Field(default=None, ge=0)
+    expires_at: str | None = None
+    active: bool | None = None
+
+
 def _coupon_public(c) -> dict:
     return {"id": c.id, "code": c.code, "kind": c.kind, "value": c.value,
             "min_subtotal_cents": c.min_subtotal_cents,
@@ -1705,7 +1747,7 @@ async def create_coupon(req: CouponIn, auth: AuthContext = padm,
 
 
 @router.put("/coupons/{coupon_id}")
-async def update_coupon(coupon_id: str, req: CouponIn,
+async def update_coupon(coupon_id: str, req: CouponPatchIn,
                         auth: AuthContext = padm, db=Depends(get_db)):
     from services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
@@ -1713,20 +1755,36 @@ async def update_coupon(coupon_id: str, req: CouponIn,
         ShopCoupon.id == coupon_id, ShopCoupon.tenant_id == ptid))
     if not c:
         raise HTTPException(404, "coupon not found")
-    _check_coupon_fields(req)
-    code = req.code.strip().upper()
-    dup = await db.scalar(select(ShopCoupon).where(
-        ShopCoupon.tenant_id == ptid, ShopCoupon.code == code,
-        ShopCoupon.id != coupon_id))
-    if dup:
-        raise HTTPException(409, f"coupon code exists: {code}")
-    c.code = code
-    c.kind = req.kind
-    c.value = req.value
-    c.min_subtotal_cents = req.min_subtotal_cents
-    c.max_uses = req.max_uses
-    c.active = req.active
-    c.expires_at = _parse_expires(req.expires_at)
+    data = req.model_dump(exclude_none=True)
+    if data:
+        # 以变更后的合并值做既有校验（code 大写化 / kind / value 范围）
+        merged = CouponIn(
+            code=str(data.get("code", c.code)),
+            kind=str(data.get("kind", c.kind)),
+            value=int(data.get("value", c.value)),
+            min_subtotal_cents=int(data.get("min_subtotal_cents",
+                                            c.min_subtotal_cents)),
+            max_uses=int(data.get("max_uses", c.max_uses)),
+            expires_at=data.get("expires_at",
+                                c.expires_at.isoformat()
+                                if c.expires_at else None),
+            active=bool(data.get("active", c.active)),
+        )
+        _check_coupon_fields(merged)
+        if "code" in data:
+            code = str(data["code"]).strip().upper()
+            dup = await db.scalar(select(ShopCoupon).where(
+                ShopCoupon.tenant_id == ptid, ShopCoupon.code == code,
+                ShopCoupon.id != coupon_id))
+            if dup:
+                raise HTTPException(409, f"coupon code exists: {code}")
+            c.code = code
+        for k in ("kind", "value", "min_subtotal_cents", "max_uses",
+                  "active"):
+            if k in data:
+                setattr(c, k, data[k])
+        if "expires_at" in data:
+            c.expires_at = _parse_expires(data["expires_at"])
     await db.commit()
     return _coupon_public(c)
 

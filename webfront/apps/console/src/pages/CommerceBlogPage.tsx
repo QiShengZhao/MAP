@@ -8,7 +8,9 @@ export function CommerceBlogPage() {
   const qc = useQueryClient();
   const [err, setErr] = useState("");
   const [editing, setEditing] = useState<AdminBlogPost | null>(null);
-  const [form, setForm] = useState({ slug: "", title: "", excerpt: "", body: "", status: "draft" as string, titles: {} as Record<string, string>, excerpts: {} as Record<string, string>, bodies: {} as Record<string, string> });
+  const [newOpen, setNewOpen] = useState(false);
+  const emptyForm = { slug: "", title: "", excerpt: "", body: "", status: "draft" as string, titles: {} as Record<string, string>, excerpts: {} as Record<string, string>, bodies: {} as Record<string, string> };
+  const [form, setForm] = useState(emptyForm);
 
   const { data, isLoading } = useQuery({
     queryKey: ["admin-blog"],
@@ -31,7 +33,7 @@ export function CommerceBlogPage() {
         ? admin.updatePlatformBlogPost(editing.id, body)
         : admin.createPlatformBlogPost(body);
     },
-    onSuccess: () => { setErr(""); setEditing(null); invalidate(); },
+    onSuccess: () => { setErr(""); setEditing(null); setNewOpen(false); invalidate(); },
     onError: onErr,
   });
   const del = useMutation({
@@ -58,7 +60,7 @@ export function CommerceBlogPage() {
           <h2 className="mb-1 text-lg font-semibold">博客文章</h2>
           <p className="text-sm text-dim">平台品牌志 · 多语言</p>
         </div>
-        <Button onClick={() => { setEditing(null); setForm({ slug: "", title: "", excerpt: "", body: "", status: "draft", titles: {}, excerpts: {}, bodies: {} }); }}>新建文章</Button>
+        <Button onClick={() => { setEditing(null); setNewOpen(true); setForm(emptyForm); }}>新建文章</Button>
       </div>
       {err && <p className="mb-3 text-sm text-err">{err}</p>}
       {isLoading ? (
@@ -100,12 +102,12 @@ export function CommerceBlogPage() {
         </div>
       )}
 
-      {editing && (
-        <div className="fixed inset-0 z-30 animate-fade-in bg-black/40" onClick={() => setEditing(null)}>
+      {(editing || newOpen) && (
+        <div className="fixed inset-0 z-30 animate-fade-in bg-black/40" onClick={() => { setEditing(null); setNewOpen(false); }}>
           <div className="absolute inset-y-0 right-0 flex max-h-full w-full animate-slide-in-right flex-col rounded-l-[20px] border border-border/60 bg-white/85 shadow-2xl backdrop-blur-2xl max-w-2xl" onClick={(e) => e.stopPropagation()}>
             <header className="flex shrink-0 items-center justify-between px-6 py-4">
-              <h3 className="text-sm font-semibold">编辑 · {form.title || editing.slug}</h3>
-              <button onClick={() => setEditing(null)} className="flex h-7 w-7 items-center justify-center rounded-full text-dim hover:bg-surface hover:text-text">✕</button>
+              <h3 className="text-sm font-semibold">{editing ? `编辑 · ${form.title || editing.slug}` : "新建文章"}</h3>
+              <button onClick={() => { setEditing(null); setNewOpen(false); }} className="flex h-7 w-7 items-center justify-center rounded-full text-dim hover:bg-surface hover:text-text">✕</button>
             </header>
             <div className="flex-1 overflow-y-auto px-6 pb-6">
               <div className="grid grid-cols-2 gap-3">
@@ -148,7 +150,7 @@ export function CommerceBlogPage() {
                 </details>
               </div>
               <div className="mt-4 flex justify-end gap-2">
-                <Button variant="ghost" onClick={() => setEditing(null)}>取消</Button>
+                <Button variant="ghost" onClick={() => { setEditing(null); setNewOpen(false); }}>取消</Button>
                 <Button disabled={!form.title.trim() || !form.slug.trim() || save.isPending}
                   onClick={() => save.mutate()}>{save.isPending ? "保存中…" : "保存"}</Button>
               </div>

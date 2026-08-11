@@ -29,3 +29,20 @@ async def test_platform_product_listing_validation(client, db_session):
                           json={"name": "合规上架", "price_cents": 100,
                                 "category_id": "c1", "active": True})
     assert r.status_code == 200
+
+
+async def test_platform_product_partial_toggle(client, db_session):
+    h = await _padm_headers(client, db_session)
+    created = (await client.post("/v1/platform/products", headers=h,
+                                 json={"name": "切换商品", "price_cents": 100,
+                                       "category_id": "c1", "active": True})).json()
+    pid = created["id"]
+    # 部分更新：仅切换 active，不传 name —— 必须成功
+    r = await client.put(f"/v1/platform/products/{pid}", headers=h,
+                         json={"active": False})
+    assert r.status_code == 200
+    assert r.json()["active"] is False
+    # 切回上架且价格非法 → 422
+    r = await client.put(f"/v1/platform/products/{pid}", headers=h,
+                         json={"active": True, "price_cents": 0})
+    assert r.status_code == 422
