@@ -20,7 +20,7 @@ I18n.register('ko', {
   'hero2.eyebrow': '주문부터 배송까지',
   'hero2.title': '전 세계에서 안심하고 쇼핑하세요',
   'hero2.subtitle': '투명한 배송비, 가능한 지역은 세금 선납 지원, 출고부터 배송 완료까지 실시간 추적.',
-  'top.support': 'support@cabvqfg.kdns.fr',
+  'top.support': 'support@metaflowing.com',
   'trust.returns': '해당 주문은 간편 반품',
   'trust.secure': '안전한 Stripe 결제',
   'trust.payments': '결제 수단: Visa, Mastercard, Amex, Stripe',

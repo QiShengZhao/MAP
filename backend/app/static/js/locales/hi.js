@@ -20,7 +20,7 @@ I18n.register('hi', {
   'hero2.eyebrow': 'कैटलॉग से आपके दरवाज़े तक',
   'hero2.title': 'दुनिया भर से बेफ़िक्र खरीदारी',
   'hero2.subtitle': 'पारदर्शी शिपिंग शुल्क, जहाँ संभव हो वहाँ पहले से चुकाए गए कर, और भेजने से लेकर डिलीवरी तक लाइव ट्रैकिंग।',
-  'top.support': 'support@cabvqfg.kdns.fr',
+  'top.support': 'support@metaflowing.com',
   'trust.returns': 'पात्र ऑर्डर पर आसान वापसी',
   'trust.secure': 'सुरक्षित Stripe चेकआउट',
   'trust.payments': 'स्वीकृत भुगतान: Visa, Mastercard, Amex, Stripe',

@@ -20,7 +20,7 @@ I18n.register('vi', {
   'hero2.eyebrow': 'Từ danh mục đến tận cửa',
   'hero2.title': 'Mua sắm toàn cầu, hoàn toàn yên tâm',
   'hero2.subtitle': 'Phí vận chuyển minh bạch, trả trước thuế ở những nơi có thể, và theo dõi trực tiếp từ lúc gửi đến khi nhận.',
-  'top.support': 'support@cabvqfg.kdns.fr',
+  'top.support': 'support@metaflowing.com',
   'trust.returns': 'Doi tra de dang cho don du dieu kien',
   'trust.secure': 'Thanh toan an toan qua Stripe',
   'trust.payments': 'Thanh toan chap nhan: Visa, Mastercard, Amex, Stripe',

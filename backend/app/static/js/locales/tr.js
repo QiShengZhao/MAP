@@ -20,7 +20,7 @@ I18n.register('tr', {
   'hero2.eyebrow': 'Katalogdan kapınıza',
   'hero2.title': 'Dünyanın her yerinden güvenle alışveriş',
   'hero2.subtitle': 'Şeffaf kargo ücretleri, mümkün olan yerlerde önceden ödenmiş vergiler ve gönderiden teslimata kadar canlı takip.',
-  'top.support': 'support@cabvqfg.kdns.fr',
+  'top.support': 'support@metaflowing.com',
   'trust.returns': 'Uygun siparislerde kolay iade',
   'trust.secure': 'Guvenli Stripe odeme',
   'trust.payments': 'Kabul edilen odemeler: Visa, Mastercard, Amex, Stripe',

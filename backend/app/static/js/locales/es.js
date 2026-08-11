@@ -20,7 +20,7 @@ I18n.register('es', {
   'hero2.eyebrow': 'Del catálogo a tu puerta',
   'hero2.title': 'Compra en todo el mundo con confianza',
   'hero2.subtitle': 'Gastos de envío transparentes, impuestos prepagados donde es posible y seguimiento en directo desde el envío hasta la entrega.',
-  'top.support': 'support@cabvqfg.kdns.fr',
+  'top.support': 'support@metaflowing.com',
   'trust.returns': 'Devoluciones faciles en pedidos elegibles',
   'trust.secure': 'Pago seguro con Stripe',
   'trust.payments': 'Pagos aceptados: Visa, Mastercard, Amex, Stripe',

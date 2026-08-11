@@ -20,7 +20,7 @@ I18n.register('ar', {
   'hero2.eyebrow': 'من الكتالوج إلى بابك',
   'hero2.title': 'تسوّق من كل أنحاء العالم باطمئنان',
   'hero2.subtitle': 'أسعار شحن واضحة، ورسوم مدفوعة مسبقًا حيثما أمكن، وتتبّع مباشر من الإرسال حتى التسليم.',
-  'top.support': 'support@cabvqfg.kdns.fr',
+  'top.support': 'support@metaflowing.com',
   'trust.returns': 'إرجاع سهل للطلبات المؤهلة',
   'trust.secure': 'دفع آمن عبر Stripe',
   'trust.payments': 'طرق الدفع المقبولة: Visa وMastercard وAmex وStripe',

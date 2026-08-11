@@ -20,7 +20,7 @@ I18n.register('th', {
   'hero2.eyebrow': 'จากแคตตาล็อกถึงหน้าบ้าน',
   'hero2.title': 'ช้อปทั่วโลกได้อย่างมั่นใจ',
   'hero2.subtitle': 'ค่าส่งโปร่งใส ชำระภาษีล่วงหน้าได้ในบางปลายทาง และติดตามสถานะแบบเรียลไทม์ตั้งแต่ส่งออกจนถึงมือผู้รับ',
-  'top.support': 'support@cabvqfg.kdns.fr',
+  'top.support': 'support@metaflowing.com',
   'trust.returns': 'คืนสินค้าได้ง่ายสำหรับออเดอร์ที่เข้าเงื่อนไข',
   'trust.secure': 'ชำระเงินปลอดภัยด้วย Stripe',
   'trust.payments': 'รับชำระ: Visa, Mastercard, Amex, Stripe',

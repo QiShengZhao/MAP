@@ -20,7 +20,7 @@ I18n.register('de', {
   'hero2.eyebrow': 'Vom Sortiment bis vor die Tür',
   'hero2.title': 'Weltweit sicher einkaufen',
   'hero2.subtitle': 'Transparente Versandkosten, wo möglich vorab bezahlte Steuern und Live-Verfolgung vom Versand bis zur Zustellung.',
-  'top.support': 'support@cabvqfg.kdns.fr',
+  'top.support': 'support@metaflowing.com',
   'trust.returns': 'Einfache Rücksendung bei berechtigten Bestellungen',
   'trust.secure': 'Sicherer Stripe-Checkout',
   'trust.payments': 'Akzeptierte Zahlungen: Visa, Mastercard, Amex, Stripe',

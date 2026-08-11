@@ -20,7 +20,7 @@ I18n.register('id', {
   'hero2.eyebrow': 'Dari katalog sampai depan pintu',
   'hero2.title': 'Belanja ke seluruh dunia dengan tenang',
   'hero2.subtitle': 'Ongkos kirim transparan, pajak dibayar di muka jika memungkinkan, dan pelacakan langsung dari pengiriman hingga diterima.',
-  'top.support': 'support@cabvqfg.kdns.fr',
+  'top.support': 'support@metaflowing.com',
   'trust.returns': 'Pengembalian mudah untuk pesanan yang memenuhi syarat',
   'trust.secure': 'Checkout aman dengan Stripe',
   'trust.payments': 'Pembayaran diterima: Visa, Mastercard, Amex, Stripe',
