@@ -1,4 +1,4 @@
-// EN 兜底字典（其余语种回退到此）。键名与现有站点 home.* / cat.* 体系保持一致。
+// 占位字典：暂为 en 副本，待翻译。缺失键由 lookup() 回退英文。
 const en: Record<string, string> = {
   "nav.home": "Home",
   "nav.shop": "Shop",
