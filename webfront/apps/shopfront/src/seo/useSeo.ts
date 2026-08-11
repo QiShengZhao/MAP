@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useLocation } from "react-router-dom";
 import { SITE } from "./site";
 import { setMeta, setLink, setJsonLd, clearManagedJsonLd } from "./meta";
+import { useI18n } from "@/i18n";
 
 export interface SeoProps {
   /** 页面标题（将追加「 · MAP Shop」后缀）；省略则用站点默认标题 */
@@ -26,13 +27,14 @@ export interface SeoProps {
  */
 export function useSeo(props: SeoProps = {}): void {
   const { pathname } = useLocation();
+  const { lang, t } = useI18n();
   const jsonLdKey = JSON.stringify(props.jsonLd ?? null);
 
   useEffect(() => {
-    const title = props.title ? `${props.title} · ${SITE.name}` : SITE.title;
+    const title = props.title ? `${props.title} · ${SITE.name}` : t("seo.title");
     const pageUrl = `${SITE.url}${SITE.basePath}${pathname}`;
     const canonical = props.canonical ?? pageUrl;
-    const desc = props.description ?? SITE.description;
+    const desc = props.description ?? t("seo.desc");
     const img = props.image ?? SITE.image;
     const ogType =
       props.type === "article" ? "article" : props.type === "product" ? "product" : "website";
@@ -48,7 +50,7 @@ export function useSeo(props: SeoProps = {}): void {
     setMeta({ property: "og:description", content: desc });
     setMeta({ property: "og:type", content: ogType });
     setMeta({ property: "og:url", content: canonical });
-    setMeta({ property: "og:locale", content: SITE.locale });
+    setMeta({ property: "og:locale", content: lang.replace("-", "_") });
     if (img) setMeta({ property: "og:image", content: img });
 
     setMeta({ name: "twitter:card", content: "summary_large_image" });
@@ -76,6 +78,7 @@ export function useSeo(props: SeoProps = {}): void {
     props.noindex,
     props.canonical,
     jsonLdKey,
+    lang,
   ]);
 }
 
