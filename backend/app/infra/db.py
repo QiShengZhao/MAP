@@ -6,8 +6,14 @@ from app.infra.db_bindings import CATALOG, LOGICAL_DBS, ORDER, PLATFORM, SUPPORT
 
 
 def _engine_kwargs(url: str) -> dict:
-    return {} if url.startswith("sqlite") else dict(
-        pool_size=20, max_overflow=20, pool_pre_ping=True)
+    if url.startswith("sqlite"):
+        return {}
+    # Neon 无服务器库：空闲实例会休眠，长命连接随之失效。
+    # pool_recycle 定期回收，避免 pool_pre_ping 在冷启动时对一批死连接
+    # 逐个重连导致 Authentication timed out；池也相应收小。
+    return dict(
+        pool_size=10, max_overflow=10, pool_pre_ping=True,
+        pool_recycle=300)
 
 
 engine = create_async_engine(settings.DATABASE_URL,
