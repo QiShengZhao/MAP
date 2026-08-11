@@ -1,10 +1,10 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MAP Desktop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "com.map.desktop",
   "build": {
-    "frontendDist": "https://www.cabvqfg.kdns.fr/desktop/",
+    "frontendDist": "https://www.metaflowing.com/desktop/",
     "devUrl": "http://localhost:8000/desktop/"
   },
   "app": {

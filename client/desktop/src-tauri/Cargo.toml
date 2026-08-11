@@ -1,6 +1,6 @@
 [package]
 name = "map-desktop"
-version = "0.2.0"
+version = "0.3.0"
 description = "MAP 桌面端（Tauri 壳，加载服务端桌面端页面）"
 edition = "2021"
 

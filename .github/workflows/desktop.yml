@@ -62,7 +62,7 @@ jobs:
           releaseName: "MAP Desktop __VERSION__"
           releaseBody: |
             MAP 桌面端工作台（Tauri 壳，零本地特权）。
-            加载服务端页面 https://www.cabvqfg.kdns.fr/desktop/
+            加载服务端页面 https://www.metaflowing.com/desktop/
             - macOS: .dmg（Apple Silicon / Intel）
             - Windows: .msi / .exe
             - Linux: .deb / .AppImage
