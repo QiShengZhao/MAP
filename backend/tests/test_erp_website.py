@@ -24,7 +24,7 @@ async def test_website_site_crud_and_default(client):
     r = await client.post("/v1/erp/website/sites", headers=h, json={
         "code": "main", "name": "主站", "domain": "shop.example.com",
         "default_locale": "en",
-        "locales": ["en", "zh-Hant", "ko", "ja", "vi", "ar"],
+        "locales": ["en", "zh-TW", "ko", "ja", "vi", "ar"],
         "currencies": ["USD", "EUR", "JPY"], "timezone": "Asia/Hong_Kong",
         "is_default": True, "seo_title": "Industrial Parts B2B",
         "footer_text": "© 2026"})
@@ -46,7 +46,7 @@ async def test_website_site_crud_and_default(client):
     d = r.json()["site"]
     assert d["default_locale"] == "en"
     assert d["is_default"] is True
-    assert d["locales"] == ["en", "zh-Hant", "ko", "ja", "vi", "ar"]
+    assert d["locales"] == ["en", "zh-TW", "ko", "ja", "vi", "ar"]
 
     # 第二个站点设为默认 → 互斥，仅一个默认
     r = await client.post("/v1/erp/website/sites", headers=h, json={

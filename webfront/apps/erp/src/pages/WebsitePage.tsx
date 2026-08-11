@@ -17,7 +17,7 @@ import {
 } from "../components/ui";
 
 const LOCALES = [
-  { v: "en", l: "英语" }, { v: "zh-Hant", l: "繁体中文" }, { v: "ko", l: "韩语" },
+  { v: "en", l: "英语" }, { v: "zh-TW", l: "繁体中文" }, { v: "ko", l: "韩语" },
   { v: "ja", l: "日语" }, { v: "vi", l: "越南语" }, { v: "ar", l: "阿拉伯语" },
 ];
 const CURRENCIES = ["USD", "EUR", "GBP", "HKD", "JPY", "KRW", "VND", "AED"];

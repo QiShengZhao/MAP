@@ -67,6 +67,7 @@ from app.domain.models import (
 from app.infra.db import get_db, session_factory
 from app.infra.object_storage import object_storage
 from app.infra.redis_client import redis_client
+from app.infra.simple_cache import invalidate_prefix
 from services.shop_common import platform_tenant_id
 from services.shop_erp import erp_ai
 from services.shop_erp.audit import record_audit
@@ -1008,7 +1009,13 @@ async def create_product(body: ProductCreate,
     e.barcode = body.barcode
     e.purchase_price_cents = body.purchase_price_cents
     e.supplier_id = body.supplier_id
+    await enqueue_event(db, tenant_id=tid, event_type="product.created",
+                        idempotency_key=f"product:{p.id}:created",
+                        aggregate_type="product", aggregate_id=p.id,
+                        payload={"product_id": p.id, "active": p.active})
     await db.commit()
+    await invalidate_prefix(f"cat:list:{tid}:")
+    await invalidate_prefix("cat:tree:")
     return {"ok": True, "id": p.id}
 
 
@@ -1144,13 +1151,20 @@ class ProductUpdate(BaseModel):
 async def update_product(product_id: str, body: ProductUpdate,
                          auth: AuthContext = Depends(_erp_operator),
                          db=Depends(get_db)):
-    """编辑商品基本信息（部分字段更新）。"""
+    """编辑商品基本信息（部分字段更新）；写路径发事件并失效前台缓存。"""
     tid = auth.tenant_id
     p = await _product_or_404(db, tid, product_id)
     for field, value in body.model_dump(exclude_unset=True).items():
         setattr(p, field, value)
     p.updated_at = _now()
+    await enqueue_event(db, tenant_id=tid, event_type="product.updated",
+                        idempotency_key=f"product:{product_id}:updated",
+                        aggregate_type="product", aggregate_id=product_id,
+                        payload={"product_id": product_id,
+                                 "active": p.active})
     await db.commit()
+    await invalidate_prefix(f"cat:list:{tid}:")
+    await invalidate_prefix("cat:tree:")
     return {"ok": True}
 
 
@@ -1206,7 +1220,14 @@ async def batch_products(body: ProductBatchIn,
                 p.currency = body.currency
         p.updated_at = _now()
         updated += 1
+    await enqueue_event(db, tenant_id=tid, event_type="product.batch",
+                        idempotency_key=f"product-batch:{tid}:{_now().timestamp()}",
+                        aggregate_type="product",
+                        payload={"action": body.action, "ids": body.ids,
+                                 "updated": updated})
     await db.commit()
+    await invalidate_prefix(f"cat:list:{tid}:")
+    await invalidate_prefix("cat:tree:")
     return {"ok": True, "updated": updated, "action": body.action}
 
 
@@ -1334,7 +1355,14 @@ async def import_products(file: UploadFile,
         e.barcode = barcode
         e.purchase_price_cents = pp
         e.supplier_id = sid
+    await enqueue_event(db, tenant_id=tid, event_type="product.imported",
+                        idempotency_key=f"product-import:{tid}:{_now().timestamp()}",
+                        aggregate_type="product",
+                        payload={"created": created, "updated": updated,
+                                 "skipped": skipped})
     await db.commit()
+    await invalidate_prefix(f"cat:list:{tid}:")
+    await invalidate_prefix("cat:tree:")
     return {"ok": True, "created": created, "updated": updated, "skipped": skipped}
 
 
@@ -3534,6 +3562,8 @@ async def _create_listing_task(body: ListingCreate,
                      after={"product_id": body.product_id, "channel": channel,
                             "action": body.action, "status": task.status})
         await db.commit()
+        await invalidate_prefix(f"cat:list:{tid}:")
+        await invalidate_prefix("cat:tree:")
     except Exception as e:  # noqa: BLE001 —— 整体回滚，失败任务可见
         log.exception("listing failed")
         await db.rollback()
@@ -4703,8 +4733,8 @@ async def shop_coupon_usages(coupon_id: str,
 # 10. 网站管理（/v1/erp/website/*）：站点配置 / CMS 页面 /
 #     多语言内容 / 渠道店铺 —— 面向买家前台的一站式网站运营
 # ============================================================
-_WEBSITE_LOCALES = ["en", "zh-Hant", "ko", "ja", "vi", "ar"]
-_WEBSITE_LOCALE_NAMES = {"en": "英语", "zh-Hant": "繁体中文", "ko": "韩语",
+_WEBSITE_LOCALES = ["en", "zh-TW", "ko", "ja", "vi", "ar"]
+_WEBSITE_LOCALE_NAMES = {"en": "英语", "zh-TW": "繁体中文", "ko": "韩语",
                          "ja": "日语", "vi": "越南语", "ar": "阿拉伯语"}
 _WEBSITE_CURRENCIES = ["USD", "EUR", "GBP", "HKD", "JPY", "KRW", "VND", "AED"]
 _WEBSITE_PAGE_TYPES = {"home", "about", "terms", "help", "custom"}

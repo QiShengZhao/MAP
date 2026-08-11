@@ -1087,3 +1087,43 @@ async def test_erp_product_listing_validation(client):
     r = await client.post("/v1/erp/products/batch", headers=h,
                           json={"action": "activate", "ids": [bad_id]})
     assert r.status_code == 422
+
+
+async def test_erp_product_events_and_cache_invalidation(client):
+    """商品写路径落 outbox 事件并定向失效前台缓存。"""
+    from app.domain.erp_models import ErpOutboxEvent
+    from app.infra import db as db_mod
+    from app.infra import simple_cache
+    from sqlalchemy import select
+
+    reg, h = await _register(client, "erp5@x.com", "erp5")
+    tid = reg["tenant_id"]
+    # 预置一条假缓存，验证创建后被清掉
+    await simple_cache.set(f"cat:list:{tid}:x", {"n": 1})
+    await simple_cache.set("cat:tree:any", {"n": 1})
+
+    r = await client.post("/v1/erp/products", headers=h,
+                          json={"name": "事件商品", "price_cents": 100,
+                                "category_id": "c1"})
+    assert r.status_code == 200
+    pid = r.json()["id"]
+
+    async with db_mod.SessionLocal() as s:
+        ev = await s.scalar(select(ErpOutboxEvent).where(
+            ErpOutboxEvent.tenant_id == tid,
+            ErpOutboxEvent.event_type == "product.created"))
+        assert ev is not None
+        assert ev.payload.get("product_id") == pid
+
+    assert await simple_cache.get(f"cat:list:{tid}:x") is None
+    assert await simple_cache.get("cat:tree:any") is None
+
+    # 更新触发 product.updated
+    r = await client.put(f"/v1/erp/products/{pid}", headers=h,
+                         json={"price_cents": 200})
+    assert r.status_code == 200
+    async with db_mod.SessionLocal() as s:
+        ev = await s.scalar(select(ErpOutboxEvent).where(
+            ErpOutboxEvent.tenant_id == tid,
+            ErpOutboxEvent.event_type == "product.updated"))
+        assert ev is not None

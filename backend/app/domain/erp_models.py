@@ -779,7 +779,7 @@ class ErpWebsiteSite(Base):
                                         index=True)  # draft/published/paused
     is_default: Mapped[bool] = mapped_column(Boolean, default=False)
     default_locale: Mapped[str] = mapped_column(String(16), default="en")
-    locales: Mapped[list] = mapped_column(JSON, default=list)  # en/zh-Hant/ko/ja/vi/ar
+    locales: Mapped[list] = mapped_column(JSON, default=list)  # en/zh-TW/ko/ja/vi/ar
     currencies: Mapped[list] = mapped_column(JSON, default=list)  # USD/EUR/JPY/KRW/VND/AED
     timezone: Mapped[str] = mapped_column(String(64), default="UTC")
     # SEO 与品牌
