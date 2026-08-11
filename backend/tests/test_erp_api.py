@@ -947,6 +947,7 @@ async def test_erp_product_create_with_option_names(client):
     reg, h = await _register(client, "erp15@x.com", "erp15")
     r = await client.post("/v1/erp/products", headers=h, json={
         "name": "带规格商品", "price_cents": 1000,
+        "category_id": "c1",
         "option_names": ["Color", "Size"]})
     assert r.status_code == 200
     pid = r.json()["id"]
@@ -1050,3 +1051,39 @@ async def test_erp_gallery_and_variant_image(client, monkeypatch):
     r = await client.get(f"/v1/erp/products/{pid}", headers=h)
     assert r.json()["variants"][0]["image_url"] == r.json()["images"][0]["url"] or \
         r.json()["variants"][0]["image_url"].startswith("/v1/erp/images/")
+
+
+async def test_erp_product_listing_validation(client):
+    """上架商品必须售价>0 且有分类；草稿（active=False）不受限。"""
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp4@x.com", "erp4")
+    # 0 元上架 → 422
+    r = await client.post("/v1/erp/products", headers=h,
+                          json={"name": "零元商品", "price_cents": 0})
+    assert r.status_code == 422
+    # 无分类上架 → 422
+    r = await client.post("/v1/erp/products", headers=h,
+                          json={"name": "无分类商品", "price_cents": 100})
+    assert r.status_code == 422
+    # 草稿不受上架校验限制
+    r = await client.post("/v1/erp/products", headers=h,
+                          json={"name": "草稿商品", "price_cents": 0,
+                                "active": False})
+    assert r.status_code == 200
+    # 完整上架成功
+    r = await client.post("/v1/erp/products", headers=h,
+                          json={"name": "正式商品", "price_cents": 100,
+                                "category_id": "c1"})
+    assert r.status_code == 200
+    # 批量上架：缺售价/分类的商品被拒绝
+    from sqlalchemy import select
+    from app.domain.models import Product
+    async with db_mod.SessionLocal() as s:
+        bad = Product(tenant_id=reg["tenant_id"], name="残缺商品",
+                      price_cents=0, active=False)
+        s.add(bad)
+        await s.commit()
+        bad_id = bad.id
+    r = await client.post("/v1/erp/products/batch", headers=h,
+                          json={"action": "activate", "ids": [bad_id]})
+    assert r.status_code == 422

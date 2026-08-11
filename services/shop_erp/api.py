@@ -972,21 +972,36 @@ class ProductCreate(BaseModel):
     barcode: str = ""
     purchase_price_cents: int = Field(default=0, ge=0)
     supplier_id: str = ""
+    active: bool = True            # False 为草稿（不校验上架条件）
+
+
+def _validate_listing_ready(*, name: str, price_cents: int,
+                            category_id: str, active: bool) -> None:
+    """上架前置校验：售价与分类为硬性条件；草稿不校验。"""
+    if not active:
+        return
+    if price_cents <= 0:
+        raise HTTPException(422, "上架商品必须填写售价（大于 0）")
+    if not (category_id or "").strip():
+        raise HTTPException(422, "上架商品必须选择分类")
 
 
 @router.post("/products")
 async def create_product(body: ProductCreate,
                          auth: AuthContext = Depends(_erp_operator),
                          db=Depends(get_db)):
-    """新建商品（上架态），同时写入 ERP 扩展属性（采购价/条码/供应商）。"""
+    """新建商品：active=True 需通过上架校验（售价>0 且有分类），
+    否则 422；active=False 存为草稿。同时写入 ERP 扩展属性。"""
     tid = auth.tenant_id
     await _require_supplier(db, tid, body.supplier_id)
+    _validate_listing_ready(name=body.name, price_cents=body.price_cents,
+                            category_id=body.category_id, active=body.active)
     p = Product(tenant_id=tid, name=body.name, description=body.description,
                 names=body.names, descriptions=body.descriptions,
                 price_cents=body.price_cents, currency=body.currency,
                 stock=body.stock, safety_stock=body.safety_stock,
                 weight_g=body.weight_g, category_id=body.category_id,
-                option_names=body.option_names, active=True)
+                option_names=body.option_names, active=body.active)
     db.add(p)
     await db.flush()
     e = await _ensure_extra(db, tid, p.id)
@@ -1162,6 +1177,9 @@ async def batch_products(body: ProductBatchIn,
     updated = 0
     for p in rows:
         if body.action == "activate":
+            _validate_listing_ready(name=p.name, price_cents=p.price_cents,
+                                    category_id=p.category_id,
+                                    active=True)
             p.active = True
         elif body.action == "deactivate":
             p.active = False
