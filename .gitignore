@@ -46,3 +46,4 @@ workbuddy/products_backup_*.json
 workbuddy/image_manifest.json
 workbuddy/map_catalog_v1.json
 workbuddy/generated_images/
+.superpowers/
