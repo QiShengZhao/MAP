@@ -238,9 +238,9 @@ export function adminApi(api: ApiClient) {
     platformCategories: () =>
       api.get<{ categories: AdminCategory[] }>("/v1/platform/categories"),
     createPlatformCategory: (body: Partial<AdminCategory>) =>
-      api.post<{ ok: boolean }>("/v1/platform/categories", body),
+      api.post<AdminCategory>("/v1/platform/categories", body),
     updatePlatformCategory: (id: string, body: Partial<AdminCategory>) =>
-      api.put<{ ok: boolean }>(`/v1/platform/categories/${id}`, body),
+      api.put<AdminCategory>(`/v1/platform/categories/${id}`, body),
     deletePlatformCategory: (id: string) =>
       api.del<{ ok: boolean }>(`/v1/platform/categories/${id}`),
     platformOrders: (params?: { status?: string; q?: string }) =>
@@ -256,9 +256,9 @@ export function adminApi(api: ApiClient) {
     platformBlogPosts: () =>
       api.get<{ posts: AdminBlogPost[] }>("/v1/platform/shop/blog"),
     createPlatformBlogPost: (body: Partial<AdminBlogPost>) =>
-      api.post<{ ok: boolean; id: string }>("/v1/platform/shop/blog", body),
+      api.post<AdminBlogPost>("/v1/platform/shop/blog", body),
     updatePlatformBlogPost: (id: string, body: Partial<AdminBlogPost>) =>
-      api.put<{ ok: boolean }>(`/v1/platform/shop/blog/${id}`, body),
+      api.put<AdminBlogPost>(`/v1/platform/shop/blog/${id}`, body),
     deletePlatformBlogPost: (id: string) =>
       api.del<{ ok: boolean }>(`/v1/platform/shop/blog/${id}`),
   };
