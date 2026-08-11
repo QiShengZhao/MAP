@@ -582,6 +582,11 @@ def _validate_certification_claims(req: ProductIn) -> None:
 
 
 def _validate_product_compliance(req: ProductIn) -> None:
+    if req.active:
+        if req.price_cents <= 0:
+            raise HTTPException(422, "上架商品必须填写售价（大于 0）")
+        if not (req.category_id or "").strip():
+            raise HTTPException(422, "上架商品必须选择分类")
     _validate_certification_claims(req)
     if not req.active or not req.compliance_required:
         return
