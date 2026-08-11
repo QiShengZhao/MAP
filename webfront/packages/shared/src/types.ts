@@ -348,6 +348,88 @@ export interface AdminShopSettlement {
   tenant_id: string;
   recent: Array<Record<string, unknown>>;
 }
+export interface AdminProduct {
+  id: string;
+  name: string;
+  description: string;
+  image_url: string;
+  price_cents: number;
+  currency: string;
+  stock: number;
+  safety_stock: number;
+  weight_g: number;
+  option_names: string[];
+  category_id: string;
+  zone_id: string | null;
+  active: boolean;
+  compliance_required: boolean;
+  battery: boolean;
+  certifications: unknown[];
+  payment_provider: string;
+  waffo_product_id: string;
+  names: Record<string, string>;
+  descriptions: Record<string, string>;
+  compare_at_price_cents: number;
+  tags: string[];
+  created_at: string;
+}
+export interface AdminCategory {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  parent_id: string;
+  sort_order: number;
+  active: boolean;
+}
+export interface AdminOrderItem { product_name: string; qty: number; unit_price_cents: number }
+export interface AdminOrder {
+  id: string;
+  order_no: string;
+  status: string;
+  is_test: boolean;
+  subtotal_cents: number;
+  shipping_fee_cents: number;
+  discount_cents: number;
+  coupon_code: string;
+  total_cents: number;
+  currency: string;
+  buyer_email: string;
+  is_guest: boolean;
+  address: Record<string, string>;
+  items: AdminOrderItem[];
+  shipment: { id: string; carrier: string; tracking_no: string; status: string } | null;
+  paid_at: string | null;
+  created_at: string;
+}
+export interface AdminCoupon {
+  id: string;
+  code: string;
+  kind: "percent" | "fixed";
+  value: number;
+  min_subtotal_cents: number;
+  max_uses: number;
+  used_count: number;
+  expires_at: string | null;
+  active: boolean;
+}
+export interface AdminBlogPost {
+  id: string;
+  slug: string;
+  title: string;
+  excerpt: string;
+  body: string;
+  cover_url: string;
+  author: string;
+  tag: string;
+  status: string;
+  titles: Record<string, string>;
+  excerpts: Record<string, string>;
+  bodies: Record<string, string>;
+  published_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface AuditEvent {
   seq: number;
