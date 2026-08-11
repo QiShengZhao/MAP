@@ -5,13 +5,13 @@ import { erpApi, type ErpProduct, type TaskRow } from "../api";
 import { Badge, Card, Field, PageHeader, Pagination, Table, fmtTime, selectCls, statusTone, useToast } from "../components/ui";
 
 const LANGS: Array<[string, string]> = [
-  ["en", "English"], ["zh-TW", "繁體中文"], ["ja", "日本語"],
-  ["ko", "한국어"], ["de", "Deutsch"], ["fr", "Français"],
-  ["es", "Español"], ["pt-BR", "Português(BR)"], ["it", "Italiano"],
-  ["nl", "Nederlands"], ["pl", "Polski"], ["ru", "Русский"],
-  ["ar", "العربية"], ["th", "ไทย"], ["vi", "Tiếng Việt"],
-  ["id", "Bahasa Indonesia"], ["ms", "Bahasa Melayu"],
-  ["tr", "Türkçe"], ["he", "עברית"], ["zh-CN", "简体中文"],
+  ["en", "English"], ["zh-CN", "简体中文"], ["zh-TW", "繁體中文"],
+  ["ja", "日本語"], ["ko", "한국어"], ["de", "Deutsch"], ["fr", "Français"],
+  ["es", "Español"], ["pt", "Português"], ["it", "Italiano"],
+  ["nl", "Nederlands"], ["ru", "Русский"], ["pl", "Polski"],
+  ["sv", "Svenska"], ["tr", "Türkçe"], ["ar", "العربية"], ["th", "ไทย"],
+  ["vi", "Tiếng Việt"], ["id", "Bahasa Indonesia"], ["hi", "हिन्दी"],
+  ["ms", "Bahasa Melayu"], ["he", "עברית"],
 ];
 type Texts = Record<string, { title?: string; bullets?: string[] }>;
 
