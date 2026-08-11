@@ -46,3 +46,19 @@ async def test_platform_product_partial_toggle(client, db_session):
     r = await client.put(f"/v1/platform/products/{pid}", headers=h,
                          json={"active": True, "price_cents": 0})
     assert r.status_code == 422
+
+
+async def test_platform_product_update_compliance_guard(client, db_session):
+    """PUT 更新必须过合规校验：声明 CE 但无证书 → 400（防绕过）。"""
+    h = await _padm_headers(client, db_session)
+    created = (await client.post("/v1/platform/products", headers=h,
+                                 json={"name": "普通商品", "price_cents": 100,
+                                       "category_id": "c1", "active": True})).json()
+    pid = created["id"]
+    r = await client.put(f"/v1/platform/products/{pid}", headers=h,
+                         json={"description": "CE certified product"})
+    assert r.status_code == 400
+    # 正常改名仍可
+    r = await client.put(f"/v1/platform/products/{pid}", headers=h,
+                         json={"description": "plain product"})
+    assert r.status_code == 200

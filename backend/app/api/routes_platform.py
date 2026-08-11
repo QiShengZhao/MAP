@@ -753,13 +753,33 @@ async def update_product(product_id: str, req: ProductPatchIn,
     if not p or p.tenant_id != ptid:
         raise HTTPException(404, "product not found")
     data = req.model_dump(exclude_none=True)
-    if "active" in data or "price_cents" in data or "category_id" in data:
-        # 上架态校验：active 置 True 时售价/分类必须合法
-        active = data.get("active", p.active)
-        price = data.get("price_cents", p.price_cents)
-        category = data.get("category_id", p.category_id)
-        if active and (price <= 0 or not (category or "").strip()):
-            raise HTTPException(422, "上架商品必须填写售价（大于 0）且选择分类")
+    # 合并后的完整视图参与上架 + 合规校验（与创建/批量口径一致）
+    merged = ProductIn(
+        name=data.get("name", p.name),
+        description=data.get("description", p.description),
+        image_url=data.get("image_url", p.image_url),
+        price_cents=data.get("price_cents", p.price_cents),
+        currency=data.get("currency", p.currency),
+        stock=data.get("stock", p.stock),
+        safety_stock=data.get("safety_stock", p.safety_stock),
+        weight_g=data.get("weight_g", p.weight_g),
+        option_names=data.get("option_names", p.option_names or []),
+        category_id=data.get("category_id", p.category_id),
+        zone_id=data.get("zone_id", p.zone_id),
+        active=data.get("active", p.active),
+        compliance_required=data.get("compliance_required",
+                                     p.compliance_required),
+        battery=data.get("battery", p.battery),
+        certifications=data.get("certifications", p.certifications or []),
+        payment_provider=data.get("payment_provider", p.payment_provider),
+        waffo_product_id=data.get("waffo_product_id", p.waffo_product_id),
+        names=data.get("names", p.names or {}),
+        descriptions=data.get("descriptions", p.descriptions or {}),
+        compare_at_price_cents=data.get("compare_at_price_cents",
+                                        p.compare_at_price_cents),
+        tags=data.get("tags", p.tags or []),
+    )
+    _validate_product_compliance(merged)
     for k, v in data.items():
         setattr(p, k, v)
     await db.commit()
