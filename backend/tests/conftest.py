@@ -61,6 +61,7 @@ async def _session_ctx(factory):
 async def client(redis, db_engine, monkeypatch):
     from app import main
     from app.infra import redis_client, db
+    from services import shop_common as shop_common_mod
 
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
 
@@ -83,6 +84,8 @@ async def client(redis, db_engine, monkeypatch):
 
     from app.runtime import budget as budget_mod
     monkeypatch.setattr(budget_mod, "redis_client", redis)
+    # shop_id / platform_tenant_id 进程内缓存按测试隔离（每个测试独立库）
+    monkeypatch.setattr(shop_common_mod, "_shopid_cache", {})
 
     async with AsyncClient(transport=ASGITransport(app=main.app),
                            base_url="http://test") as c:
