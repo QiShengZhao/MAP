@@ -4,9 +4,9 @@ import { ApiClientError, Button, useAuth } from "@map/shared";
 import { erpApi, type CategoryRow, type ErpProduct, type ErpVariant } from "../api";
 import { Badge, Card, Field, Modal, PageHeader, Table, fmtMoney, inputCls, selectCls, statusTone, useToast } from "../components/ui";
 
-interface NewProduct { name: string; price_cents: string; currency: string; category_id: string; option_names: string; stock: string; safety_stock: string; purchase_price_cents: string; barcode: string; description: string }
+interface NewProduct { name: string; price_cents: string; currency: string; category_id: string; option_names: string; stock: string; safety_stock: string; purchase_price_cents: string; barcode: string; description: string; active: boolean }
 interface VarForm { sku: string; options: Record<string, string>; price_cents: string; stock: string; safety_stock: string; weight_g: string; image_url: string }
-const emptyNew: NewProduct = { name: "", price_cents: "0", currency: "USD", category_id: "", option_names: "", stock: "0", safety_stock: "5", purchase_price_cents: "0", barcode: "", description: "" };
+const emptyNew: NewProduct = { name: "", price_cents: "0", currency: "USD", category_id: "", option_names: "", stock: "0", safety_stock: "5", purchase_price_cents: "0", barcode: "", description: "", active: true };
 const emptyVar: VarForm = { sku: "", options: {}, price_cents: "0", stock: "0", safety_stock: "5", weight_g: "0", image_url: "" };
 
 const listingLabel = (s: string) => ({ published: "已刊登", draft: "草稿", error: "错误", not_listed: "未刊登" }[s] ?? s);
@@ -121,6 +121,7 @@ export function ProductsPage() {
       stock: Number(newForm.stock), safety_stock: Number(newForm.safety_stock),
       purchase_price_cents: Number(newForm.purchase_price_cents),
       barcode: newForm.barcode, description: newForm.description,
+      active: newForm.active,
     }),
     onSuccess: (r) => { invalidate(); toast.ok(`商品已创建 ${r.id.slice(0, 8)}…`); setNewOpen(false); setNewForm(emptyNew); },
     onError: (e) => err(e, "创建失败"),
@@ -366,6 +367,21 @@ export function ProductsPage() {
             onChange={(e) => setNewForm({ ...newForm, barcode: e.target.value })} /></Field>
           <Field label="商品描述" className="col-span-2"><textarea rows={2} className={inputCls} value={newForm.description}
             onChange={(e) => setNewForm({ ...newForm, description: e.target.value })} /></Field>
+          <div className="col-span-2 flex items-center gap-3 text-xs text-dim">
+            <label className="flex items-center gap-1.5">
+              <input type="radio" checked={newForm.active}
+                onChange={() => setNewForm({ ...newForm, active: true })} />
+              直接上架（需售价 &gt; 0 且有分类）
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input type="radio" checked={!newForm.active}
+                onChange={() => setNewForm({ ...newForm, active: false })} />
+              保存草稿（不校验上架条件）
+            </label>
+          </div>
+          {newForm.active && (!Number(newForm.price_cents) || !newForm.category_id) && (
+            <p className="col-span-2 text-xs text-err">直接上架要求售价大于 0 且已选择分类</p>
+          )}
         </div>
         <div className="mt-4 flex justify-end gap-2">
           <Button variant="ghost" onClick={() => setNewOpen(false)}>取消</Button>
