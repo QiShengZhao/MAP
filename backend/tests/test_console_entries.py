@@ -71,7 +71,12 @@ async def test_site_language_negotiation(client):
 async def test_shop_orders_aliases_redirect(client):
     r = await client.get("/shop")
     assert r.status_code in (302, 307)
-    assert r.headers["location"] == "/shopfront/"
+    assert r.headers["location"] == "/store/"
+    # 旧版静态商城入口（已下线）→ 新前台
+    for path in ("/shopfront", "/shopfront/"):
+        r = await client.get(path)
+        assert r.status_code in (302, 307), path
+        assert r.headers["location"] == "/store/", path
     r = await client.get("/orders")
     assert r.status_code in (302, 307)
     assert r.headers["location"] == "/desktop/#/orders"
@@ -163,7 +168,7 @@ async def test_erp_host_rewrite(client):
 
 
 async def test_store_entry_served(client):
-    """React 商城前台（/store/）：与旧版静态商城 /shopfront/ 并行托管。"""
+    """React 商城前台（/store/）：新前台 SPA 托管。"""
     r = await client.get("/store/")
     assert r.status_code == 200
     body = r.text
@@ -190,14 +195,15 @@ async def test_store_path_redirects(client):
     assert r.headers["location"] == "/store/"
 
 
-async def test_legacy_shopfront_untouched(client):
-    """并行验收期：旧版静态商城必须保持原样可访问（含 SEO 注入）。"""
-    r = await client.get("/shopfront/")
+async def test_store_deep_link_falls_back_to_spa(client):
+    """新前台 SPA 深链：/store/ 由 routes_seo 注入 JSON-LD；深链回退入口 HTML。"""
+    r = await client.get("/store/")
     assert r.status_code == 200
-    body = r.text
-    assert 'id="root"' not in body          # 仍是旧版静态页，非 React 入口
-    assert "/js/shop.js" in body
-    assert "application/ld+json" in body    # routes_seo 的 JSON-LD 注入仍生效
+    assert 'id="root"' in r.text
+    assert "application/ld+json" in r.text    # routes_seo 的 JSON-LD 注入仍生效
+    r = await client.get("/store/shop")
+    assert r.status_code == 200
+    assert 'id="root"' in r.text
 
 
 async def test_admin_path_redirects(client):

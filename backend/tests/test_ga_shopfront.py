@@ -1,7 +1,9 @@
-"""shopfront 真人流量 GA 埋点测试：
+"""商城前台真人流量 GA 埋点测试：
 client-config 注入 GA_MEASUREMENT_ID + ga_ai_crawler_gtag_snippet 输出、
-/ shopfront 静态首页挂载 gtag 引导块、CSP 条件放行 Google 统计域名。
-"""
+CSP 条件放行 Google 统计域名。
+
+旧版静态页 /shopfront/ 已下线；GA 引导块随旧页移除，CSP / client-config
+注入（新版 React 前台共用）仍在测试范围内。"""
 import pytest
 from fastapi.testclient import TestClient
 
@@ -36,16 +38,15 @@ def test_client_config_no_ga_no_snippet(monkeypatch):
     assert "SF_PAGEVIEW_EVENT" not in body
 
 
-def test_shopfront_browser_includes_ga_bootstrap(monkeypatch):
+def test_store_entry_served_without_legacy_ga_bootstrap(monkeypatch):
+    """新前台 /store/ 由 React SPA 承载：不挂载旧静态页的 GA 引导块
+    （client-config 注入的 SF_PAGEVIEW_EVENT 由前台脚本自行调用）。"""
     monkeypatch.setattr(settings, "GA_MEASUREMENT_ID", "G-TEST123")
-    r = TestClient(app).get("/shopfront/",
+    r = TestClient(app).get("/store/",
                             headers={"User-Agent": "Mozilla/5.0 Chrome/120"})
     assert r.status_code == 200
-    html = r.text
-    assert "/client-config.js" in html        # 配置注入脚本已挂载
-    assert "SFTrackPageView" in html          # gtag 初始化引导块存在
-    assert "googletagmanager.com" in html     # gtag.js 异步加载
-    assert "application/ld+json" in html      # 原有 JSON-LD 注入不受影响
+    assert 'id="root"' in r.text
+    assert "application/ld+json" in r.text      # 原有 JSON-LD 注入不受影响
 
 
 def test_csp_allows_ga_origins_only_when_configured(monkeypatch):

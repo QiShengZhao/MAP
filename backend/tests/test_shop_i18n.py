@@ -160,13 +160,6 @@ def test_order_and_shipment_statuses_have_labels():
         assert f"status.{s}" in en, f"缺少 status.{s}"
 
 
-def test_shopfront_loads_i18n_before_shop():
-    """i18n.js 必须先于 shop.js 加载，否则 t() 未定义直接白屏。"""
-    html = Path("app/static/shopfront/index.html").read_text(encoding="utf-8")
-    assert html.index("/js/i18n.js") < html.index("/js/shop.js")
-    assert 'lang="en"' in html, "门面默认语言应为英文（跨境站默认受众）"
-
-
 # ---------------------------------------------------------------------------
 # 译文原样照抄英文，键集测试是发现不了的：键在、占位符也在，页面照样渲染英文。
 # 下面这道棘轮把「已知未译」显式登记成清单，新增词条只要没翻译就会红。
@@ -214,41 +207,6 @@ def test_locale_values_are_actually_translated(path):
     assert not unexpected, (
         f"{path.stem} 有 {len(unexpected)} 个词条原样照抄英文："
         f"{sorted(unexpected)[:10]}；确实无需翻译请登记到 SAME_AS_ENGLISH_OK")
-
-
-def test_shopfront_bindings_match_dom_and_dictionary():
-    """setTxt/setPh 的两端都要对得上：id 必须在 DOM 里，词条必须在英文基准里。
-
-    删区块时最容易只删一半——留下的绑定静默失效，或者留下的 DOM 永远是英文。
-    """
-    html = Path("app/static/shopfront/index.html").read_text(encoding="utf-8")
-    en = _english()
-    bindings = re.findall(r"set(?:Txt|Ph)\('([\w-]+)',\s*'([\w.]+)'\)", html)
-    assert len(bindings) > 50, f"绑定数异常偏少：{len(bindings)}"
-
-    ids = set(re.findall(r'id="([\w-]+)"', html))
-    dangling = sorted({i for i, _ in bindings} - ids)
-    assert not dangling, f"绑定指向不存在的元素：{dangling}"
-
-    missing = sorted({k for _, k in bindings} - set(en))
-    assert not missing, f"绑定引用了英文基准里没有的词条：{missing}"
-
-
-def test_no_fabricated_credentials_on_storefront():
-    """门面不得摆出无法兑现的经营数据或杜撰的客户证言。
-
-    模板自带的 "50K+ happy clients" / "65+ awards" / 署名推荐语一旦上线，
-    对真实买家就是误导；这里挡住它们被重新引入。
-    """
-    html = Path("app/static/shopfront/index.html").read_text(encoding="utf-8")
-    for pattern, why in [
-        (r"\b\d+K\+?\s*</b>", "杜撰的客户/订单数量"),
-        (r"Awards winner", "杜撰的获奖数"),
-        (r"Years of experience", "杜撰的从业年限"),
-        (r"sf-testi", "杜撰的客户证言区块"),
-        (r"Creative designers", "与商城无关的模板残留"),
-    ]:
-        assert not re.search(pattern, html), f"门面出现{why}：{pattern}"
 
 
 def test_backlog_entries_still_exist():

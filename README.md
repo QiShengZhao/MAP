@@ -29,7 +29,7 @@
 |---|---|---|
 | 🛠 平台管理端（Admin / Console） | 平台运营、租户与商家治理、数据看板 | `/admin/` |
 | 🏪 商家后台（ERP） | 商家开店、商品上架、订单履约、库存 | `/erp/` |
-| 🛒 买家商城前台（Storefront） | 跨境商品浏览、加购、下单、支付、工单 | `/shopfront/` |
+| 🛒 买家商城前台（Storefront） | 跨境商品浏览、加购、下单、支付、工单 | `/store/` |
 
 **适合谁**：要为多个商家/品牌提供独立开店与跨店采购能力，且对**多租户数据隔离**、**合规审计**、**自动化运营**有硬性要求的团队。
 
@@ -51,8 +51,8 @@
 
 面向跨境买家的**游客免登录也可下单**的商品商城，由后端当作静态资源统一托管，是一套**纯原生 JS 的 SPA**（零构建工具）。视觉复刻 Roof 主题（主色 `#E63A27` 红 + `#19142D` 藏青）。
 
-- **入口**：`/shopfront/`，源码在 `backend/app/static/shopfront/`（`app/main.py` 中 `app.mount("/", StaticFiles(html=True))` 统一托管）
-- **技术**：原生 HTML/CSS/JS —— `shop.js`（vanilla JS 主逻辑）+ `i18n.js`（英文兜底字典 + 多语种懒加载回退）+ `shopfront.css`
+- **入口**：`/store/`，React 商城前台源码在 `webfront/apps/shopfront`（vite base=`/store/`，构建产物直接落入 `backend/app/static/store/`）
+- **技术**：React + react-router + TanStack Query + Tailwind，20 语种 i18n、SEO（JSON-LD / SSR 兜底）、动效设计
 - **真实数据**：商品/分类来自电商微服务 `GET /v1/shop/products`、`/v1/shop/categories`；支付用 Stripe + Waffo；履约/工单接入 `shop_support`
 - **多端复用**：`webfront/apps/erp`、`webfront/apps/console` 是同源 React 工作台，商城前台与商家后台共享设计令牌
 
@@ -73,7 +73,7 @@
 cd backend
 alembic upgrade head                 # 需先有商品/分类数据
 PYTHONPATH=.. uvicorn app.main:app --reload
-# 浏览器打开 http://127.0.0.1:8000/shopfront/
+# 浏览器打开 http://127.0.0.1:8000/store/
 ```
 
 ---
@@ -446,11 +446,10 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   ├── observability/tracing.py
 │   │   │
 │   │   └── static/                    # 静态前端（原生 JS SPA，StaticFiles 统一托管）
-│   │       ├── shopfront/              #   买家商城前台（MAP Shop，本会话增强）
-│   │       ├── erp/                    #   商家后台（ERP 工作台）
+│   │   │       ├── erp/                    #   商家后台（ERP 工作台）
 │   │       ├── admin/                  #   平台管理控制台
 │   │       ├── billing/ · pricing/ · privacy/ · terms/ · site/ · desktop/
-│   │       ├── css/                   #     共享样式（含 shopfront.css / console.css）
+│   │       ├── css/                   #     共享样式（console.css）
 │   │       └── js/                    #     共享脚本（api · i18n · shop · components …）
 │   │
 │   ├── alembic/                       # 数据库迁移
@@ -857,7 +856,7 @@ GET    /shop/{slug}               店铺页（SSR）
 GET    /products                  商品列表页（SSR）
 GET    /category/{slug}           分类页（SSR）
 GET    /guides/{category}         指南页（SSR）
-GET    /shopfront/                商城前台入口
+GET    /store/                    商城前台入口（React SPA）
 GET    /site/                     官网入口
 ```
 

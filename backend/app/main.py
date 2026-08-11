@@ -178,7 +178,7 @@ async def admin_host_rewrite(request: Request, call_next):
                 or "." in path.rsplit("/", 1)[-1]):
             # 仅对静态资源路径写入；API JSON 不设（保持各自策略）
             if path.startswith(("/js/", "/css/", "/admin", "/desktop",
-                                "/site", "/shopfront", "/")) and (
+                                "/site", "/store", "/")) and (
                     path.endswith((".html", ".js", ".css"))
                     or path.endswith("/")):
                 response.headers["Cache-Control"] = cache_control_for_path(path)
@@ -204,8 +204,18 @@ async def admin_legacy():  # 旧入口兼容（拆分前的单页管理端地址
     return RedirectResponse("/admin/")
 
 @app.get("/shop", include_in_schema=False)
-async def shop_entry():  # 商城独立站门面（Roof 风格营销页 + 下单）
-    return RedirectResponse("/shopfront/")
+async def shop_entry():  # 商城独立站门面（React 商城前台 SPA）
+    return RedirectResponse("/store/")
+
+
+@app.get("/shopfront", include_in_schema=False)
+async def shopfront_legacy():  # 旧版静态商城入口（已下线）→ 新前台
+    return RedirectResponse("/store/")
+
+
+@app.get("/shopfront/", include_in_schema=False)
+async def shopfront_legacy_slash():  # 旧版静态商城（已下线）→ 新前台
+    return RedirectResponse("/store/")
 
 
 @app.get("/erp", include_in_schema=False)
@@ -235,7 +245,7 @@ async def admin_spa(rest: str):
 
 
 @app.get("/store", include_in_schema=False)
-async def store_entry():  # React 商城前台（青花瓷主题），与旧 /shopfront/ 并行验收
+async def store_entry():  # React 商城前台（青花瓷主题）
     return RedirectResponse("/store/")
 
 
@@ -346,7 +356,7 @@ async def release_download(name: str):
 async def client_config():
     """运行时注入前端配置（须在 api.js 之前加载）。
     同源服务，符合 CSP script-src 'self'；部署时经 PUBLIC_API_BASE 指向 API 网关。
-    配置 GA_MEASUREMENT_ID 时注入 shopfront 真人流量 gtag 埋点片段
+    配置 GA_MEASUREMENT_ID 时注入商城前台真人流量 gtag 埋点片段
     （ga_ai_crawler_gtag_snippet 输出，label=Human，与爬虫 MP 事件同维度）。"""
     base = settings.PUBLIC_API_BASE.strip().rstrip("/")
     if base and not base.startswith(("http://", "https://")):
@@ -355,7 +365,7 @@ async def client_config():
     lines = [f"window.API_BASE = {_json.dumps(base)};",
              f"window.GA_MEASUREMENT_ID = {_json.dumps(ga_id)};"]
     if ga_id:
-        # 注入 ga_ai_crawler_gtag_snippet() 的输出；shopfront 每次路由切换调用
+        # 注入 ga_ai_crawler_gtag_snippet() 的输出；前台每次路由切换调用
         lines.append(f"window.SF_PAGEVIEW_EVENT = function () {{ "
                      f"{ga_ai_crawler_gtag_snippet('Human')} }};")
     js = "\n".join(lines) + "\n"

@@ -153,7 +153,7 @@ def test_sitemap_contains_products_and_core_pages(client):
     assert "urlset" in r.text and "sitemaps.org" in r.text
     assert "/product/p-seo-1" in r.text and "/product/p-seo-2" in r.text
     assert "/category/headphones" in r.text            # 分类页
-    assert "/shopfront/" in r.text and "/products" in r.text
+    assert "/store/" in r.text and "/products" in r.text
     assert "/site/" in r.text and "/pricing/" in r.text
     assert "lastmod" in r.text and "2026-" in r.text
 
@@ -181,7 +181,7 @@ def test_llms_txt_plain_text_structure(client):
     # 第五部分：内容页（购买指南 + 首页 + sitemap + robots）
     assert "Content & Guides" in txt
     assert "/guides/headphones" in txt
-    assert "/shopfront/" in txt and "/sitemap.xml" in txt and "/robots.txt" in txt
+    assert "/store/" in txt and "/sitemap.xml" in txt and "/robots.txt" in txt
     # 含真实评分（p-seo-1 有 2 条 published 评价 → 4.5）
     assert "Rated 4.5 from 2 verified reviews" in txt
 
@@ -240,15 +240,15 @@ def test_organization_and_breadcrumb_on_product(client):
     assert len(orgs) == 1
     org = orgs[0]
     assert org["name"] == "MAP Shop"
-    assert org["url"].endswith("/shopfront/")
-    assert org["logo"].endswith("/shopfront/assets/logo-theme.png")
+    assert org["url"].endswith("/store/")
+    assert org["logo"].endswith("/store/favicon.svg")
     assert org["contactPoint"]["email"]  # 与页面客服邮箱一致
     crumbs = _ld_by_type(h, "BreadcrumbList")
     assert len(crumbs) == 1
     steps = crumbs[0]["itemListElement"]
     assert [s["name"] for s in steps] == ["Home", "All Products",
                                           "Wireless Noise Cancelling Headphones Pro"]
-    assert steps[0]["item"].endswith("/shopfront/")
+    assert steps[0]["item"].endswith("/store/")
     assert steps[1]["item"].endswith("/products")
     assert steps[2]["item"].endswith("/product/p-seo-1")
 
@@ -277,9 +277,9 @@ def test_products_list_page_itemlist(client):
         "Home", "All Products"]
 
 
-def test_shopfront_home_injects_org_and_breadcrumb(client):
-    """shopfront 首页注入 Organization + BreadcrumbList（数据真实）。"""
-    r = client.get("/shopfront/")
+def test_store_home_injects_org_and_breadcrumb(client):
+    """store 首页注入 Organization + BreadcrumbList（数据真实）。"""
+    r = client.get("/store/")
     assert r.status_code == 200
     assert len(_ld_by_type(r.text, "Organization")) == 1
     crumbs = _ld_by_type(r.text, "BreadcrumbList")
@@ -330,13 +330,13 @@ def test_buying_guide_data_driven(client):
 
 
 def test_bot_ua_gets_full_ssr_home(client):
-    """AI 爬虫 UA 访问 /shopfront/ 返回完整 SSR HTML（含商品，非空白 SPA）。"""
+    """AI 爬虫 UA 访问 /store/ 返回完整 SSR HTML（含商品，非空白 SPA）。"""
     for ua in ["GPTBot/1.0 (+https://openai.com/gptbot)",
                "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) "
                "Chrome/120.0 Safari/537.36 ClaudeBot/1.0",
                "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
                "PerplexityBot/1.0"]:
-        r = client.get("/shopfront/", headers={"User-Agent": ua})
+        r = client.get("/store/", headers={"User-Agent": ua})
         assert r.status_code == 200
         assert "Featured Products" in r.text            # SSR 首页特征
         assert "Headphones" in r.text                   # 商品内容可见
@@ -346,10 +346,10 @@ def test_bot_ua_gets_full_ssr_home(client):
 
 
 def test_normal_ua_gets_spa_home(client):
-    """普通浏览器 UA 访问 /shopfront/ 返回 SPA（注入 JSON-LD，不重定向）。"""
-    r = client.get("/shopfront/", headers={"User-Agent": "Mozilla/5.0 Chrome/120"})
+    """普通浏览器 UA 访问 /store/ 返回 SPA（注入 JSON-LD，不重定向）。"""
+    r = client.get("/store/", headers={"User-Agent": "Mozilla/5.0 Chrome/120"})
     assert r.status_code == 200
-    assert 'id="sfHero"' in r.text                      # SPA 页面特征
+    assert 'id="root"' in r.text                      # React SPA 挂载点
     assert len(_ld_by_type(r.text, "Organization")) == 1  # 注入仍生效
 
 
@@ -374,8 +374,8 @@ def test_html_size_under_100kb(client):
         ("/product/p-seo-1", {}),
         ("/products", {}),
         ("/category/headphones", {}),
-        ("/shopfront/", {"User-Agent": "GPTBot/1.0"}),
-        ("/shopfront/", {"User-Agent": "Mozilla/5.0 Chrome/120"}),
+        ("/store/", {"User-Agent": "GPTBot/1.0"}),
+        ("/store/", {"User-Agent": "Mozilla/5.0 Chrome/120"}),
     ]
     for path, headers in pages:
         r = client.get(path, headers=headers)

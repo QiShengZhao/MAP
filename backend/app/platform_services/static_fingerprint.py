@@ -55,7 +55,7 @@ def fingerprint_static(static_root: Path | str) -> dict:
             mapping[plain] = hashed
             hashed_files += 1
 
-    html_dirs = ("admin", "desktop", "site", "shopfront")
+    html_dirs = ("admin", "desktop", "site", "store")
     for folder in html_dirs:
         html = root / folder / "index.html"
         if not html.is_file():
