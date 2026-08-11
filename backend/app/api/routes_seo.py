@@ -43,7 +43,7 @@ CORE_PAGES = [
 
 _TITLE_MAX, _DESC_MAX = 60, 160
 STORE_NAME = "MAP Shop"
-STORE_EMAIL = "support@cabvqfg.kdns.fr"   # 与 shopfront 页面展示的客服邮箱一致
+STORE_EMAIL = "support@metaflowing.com"   # 与 shopfront 页面展示的客服邮箱一致
 _STATIC = Path(__file__).resolve().parent.parent / "static"
 _JSONLD_HOOK = "<!--SEO_JSON_LD-->"       # 静态首页注入占位符
 _CACHE_TTL = 60.0                          # 商品/列表/分类只读数据缓存（秒）
@@ -233,7 +233,7 @@ _FAQ = [
      "Yes, we ship to most countries worldwide. Shipping is quoted by zone "
      "at checkout before payment."),
     ("How do I contact support?",
-     "Email us at support@cabvqfg.kdns.fr and our team will reply within "
+     "Email us at support@metaflowing.com and our team will reply within "
      "one business day."),
 ]
 
