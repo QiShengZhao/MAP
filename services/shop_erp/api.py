@@ -60,12 +60,12 @@ from app.domain.erp_models import (
     CrmContact, CrmInteraction, CrmTask,
 )
 from app.domain.models import (
-    Order, OrderItem, Product, ProductVariant, RefundRequest,
-    SellerLedgerEntry, SellerPayout, SellerShop,
+    AnalyticsEvent, Order, OrderItem, Product, ProductVariant,
+    RefundRequest, SellerLedgerEntry, SellerPayout, SellerShop,
     Shipment, ShopCategory, ShopCoupon, TrackingEvent, User,
 )
-from app.infra.db import get_db_for, session_factory
-from app.infra.db_bindings import CATALOG
+from app.infra.db import get_db_for, session_factory, session_for
+from app.infra.db_bindings import CATALOG, ORDER
 from app.infra.object_storage import object_storage
 from app.infra.redis_client import redis_client
 from app.infra.simple_cache import invalidate_prefix
@@ -4309,6 +4309,45 @@ async def commerce_overview(auth: AuthContext = Depends(get_auth),
     }
 
 
+class AnalyticsTrackIn(BaseModel):
+    event: str = Field(min_length=1, max_length=32)
+    session_id: str = Field(default="", max_length=64)
+    path: str = Field(default="", max_length=255)
+    meta: dict = Field(default_factory=dict)
+
+
+# ERP 商家操作埋点白名单：看板只聚合这些已知事件，避免任意字符串污染
+ERP_ANALYTICS_EVENTS = frozenset({
+    "page_view", "login", "logout", "ship", "purchase", "ticket",
+})
+
+
+@router.post("/analytics/track", status_code=204)
+async def analytics_track(body: AnalyticsTrackIn,
+                          auth: AuthContext = Depends(get_auth)):
+    """ERP 商家操作埋点（登录后）。
+
+    写入统一 analytics_events（source=erp）；上报失败由前端静默降级。
+    """
+    if body.event not in ERP_ANALYTICS_EVENTS:
+        raise HTTPException(400, f"unknown event: {body.event}")
+    meta = body.meta if isinstance(body.meta, dict) else {}
+    if len(meta) > 20:
+        raise HTTPException(400, "meta too large")
+    async with session_for(ORDER) as s:
+        s.add(AnalyticsEvent(
+            tenant_id=auth.tenant_id,
+            source="erp",
+            event=body.event,
+            actor=auth.user_id,
+            session_id=(body.session_id or "")[:64],
+            path=(body.path or "")[:255],
+            meta=meta,
+        ))
+        await s.commit()
+    return Response(status_code=204)
+
+
 @router.get("/stats/overview")
 async def stats_overview(auth: AuthContext = Depends(get_auth),
                          db=Depends(get_db_erp)):
@@ -4414,6 +4453,109 @@ async def stats_ask(body: AskIn, auth: AuthContext = Depends(get_auth),
         result = {"answer": "数据已准备好。可尝试问:近 30 日哪个商品销量最高?",
                   "insights": ["Agent 不可用,已降级"]}
     return {"question": body.question, **result}
+
+
+@router.get("/analytics/overview")
+async def analytics_overview(days: int = Query(7, ge=3, le=90),
+                             auth: AuthContext = Depends(get_auth)):
+    """统一数据分析看板：ERP 商家使用行为 + 商城买家行为。
+
+    ERP 段按当前租户隔离；买家段为平台商城全量（当前平台自营单商家模式）。
+    """
+    tid = auth.tenant_id
+    since = _now() - timedelta(days=days - 1)
+    erp_where = (AnalyticsEvent.source == "erp",
+                 AnalyticsEvent.tenant_id == tid,
+                 AnalyticsEvent.created_at >= since)
+    buyer_where = (AnalyticsEvent.source == "shopfront",
+                   AnalyticsEvent.created_at >= since)
+
+    async with session_for(ORDER) as s:
+        erp_page_views = await s.scalar(select(func.count()).select_from(
+            AnalyticsEvent).where(*erp_where,
+                                   AnalyticsEvent.event == "page_view"))
+        erp_active_users = await s.scalar(select(func.count(
+            func.distinct(AnalyticsEvent.actor))).select_from(
+            AnalyticsEvent).where(*erp_where))
+
+        erp_event_rows = (await s.execute(
+            select(AnalyticsEvent.event, func.count()).where(*erp_where)
+            .group_by(AnalyticsEvent.event))).all()
+        erp_events = {name: 0 for name in ERP_ANALYTICS_EVENTS}
+        for name, cnt in erp_event_rows:
+            if name in erp_events:
+                erp_events[name] = int(cnt or 0)
+
+        top_pages_rows = (await s.execute(
+            select(AnalyticsEvent.path, func.count()).where(
+                *erp_where, AnalyticsEvent.event == "page_view",
+                AnalyticsEvent.path != "")
+            .group_by(AnalyticsEvent.path)
+            .order_by(func.count().desc()).limit(10))).all()
+
+        pv_rows = (await s.execute(
+            select(func.date(AnalyticsEvent.created_at), func.count())
+            .where(*erp_where, AnalyticsEvent.event == "page_view")
+            .group_by(func.date(AnalyticsEvent.created_at)))).all()
+        pv_by_day = {str(d): int(c or 0) for d, c in pv_rows}
+
+        buyer_page_views = await s.scalar(select(func.count()).select_from(
+            AnalyticsEvent).where(*buyer_where,
+                                   AnalyticsEvent.event == "page_view"))
+        buyer_searches = await s.scalar(select(func.count()).select_from(
+            AnalyticsEvent).where(*buyer_where,
+                                   AnalyticsEvent.event == "search"))
+
+        funnel_names = ("product_view", "add_to_cart", "begin_checkout",
+                        "payment_success", "payment_fail")
+        funnel_rows = (await s.execute(
+            select(AnalyticsEvent.event, func.count()).where(*buyer_where)
+            .group_by(AnalyticsEvent.event))).all()
+        funnel = {name: 0 for name in funnel_names}
+        for name, cnt in funnel_rows:
+            if name in funnel:
+                funnel[name] = int(cnt or 0)
+
+        prod_rows = (await s.execute(
+            select(AnalyticsEvent.meta["product_id"].as_string(), func.count())
+            .where(*buyer_where, AnalyticsEvent.event == "product_view")
+            .group_by(AnalyticsEvent.meta["product_id"])
+            .order_by(func.count().desc()).limit(10))).all()
+        top_products = [{"product_id": pid, "count": int(cnt or 0)}
+                        for pid, cnt in prod_rows if pid]
+
+        search_rows = (await s.execute(
+            select(AnalyticsEvent.meta["query"].as_string(), func.count())
+            .where(*buyer_where, AnalyticsEvent.event == "search")
+            .group_by(AnalyticsEvent.meta["query"])
+            .order_by(func.count().desc()).limit(10))).all()
+        top_searches = [{"query": q, "count": int(cnt or 0)}
+                        for q, cnt in search_rows if q]
+
+    pv_trend = []
+    for i in range(days - 1, -1, -1):
+        day = (_now() - timedelta(days=i)).date()
+        pv_trend.append({"date": day.strftime("%m-%d"),
+                         "count": pv_by_day.get(str(day), 0)})
+
+    return {
+        "days": days,
+        "erp": {
+            "page_views": int(erp_page_views or 0),
+            "active_users": int(erp_active_users or 0),
+            "events": erp_events,
+            "top_pages": [{"path": p, "count": int(c or 0)}
+                          for p, c in top_pages_rows],
+            "pv_trend": pv_trend,
+        },
+        "buyer": {
+            "page_views": int(buyer_page_views or 0),
+            "searches": int(buyer_searches or 0),
+            "funnel": funnel,
+            "top_products": top_products,
+            "top_searches": top_searches,
+        },
+    }
 
 
 # ============================================================

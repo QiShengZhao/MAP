@@ -116,6 +116,7 @@ TABLE_DB: dict[str, str] = {
     "shipments": ORDER,
     "tracking_events": ORDER,
     "shop_funnel_events": ORDER,       # 转化漏斗埋点，跟随交易域
+    "analytics_events": ORDER,         # 统一埋点（买家 + 商家），跟随交易域
     "buyer_addresses": ORDER,
     "refund_requests": ORDER,
     "return_requests": ORDER,

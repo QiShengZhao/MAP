@@ -17,11 +17,10 @@ from sqlalchemy import case, func, select, update
 
 from app.api.deps import AuthContext, get_auth, get_auth_optional
 from app.config import settings
-from app.domain.models import (BuyerAddress, Order, OrderItem, Product,
-                               RefundRequest, ShippingZone, Shipment,
-                               ProductReview, ProductVariant,
-                               ReturnRequest, ShopCategory, ShopCoupon,
-                               ShopFunnelEvent,
+from app.domain.models import (AnalyticsEvent, BuyerAddress, Order, OrderItem,
+                               Product, RefundRequest, ShippingZone, Shipment,
+                               ProductReview, ProductVariant, ReturnRequest,
+                               ShopCategory, ShopCoupon, ShopFunnelEvent,
                                TaxRule, TrackingEvent)
 from app.infra.db import get_db_for
 from app.infra.db_bindings import ORDER
@@ -46,6 +45,12 @@ FUNNEL_EVENTS = frozenset({
     "payment_redirect", "payment_success", "payment_fail",
 })
 
+# 统一埋点白名单：漏斗事件 + 买家前台额外行为（旧漏斗表只写前者）
+ANALYTICS_EVENTS = frozenset({
+    "page_view", "search", "product_view", "add_to_cart",
+    "begin_checkout", "payment_redirect", "payment_success", "payment_fail",
+})
+
 
 class FunnelTrackIn(BaseModel):
     event: str = Field(min_length=1, max_length=32)
@@ -64,12 +69,30 @@ async def track_funnel(req: FunnelTrackIn, request: Request,
     与物流 tracking_events 无关——那是承运商轨迹；这里只记前端关键节点。
     """
     await rate_limit(request, "120/minute", "funnel")
-    if req.event not in FUNNEL_EVENTS:
-        raise HTTPException(400, f"unknown funnel event: {req.event}")
+    if req.event not in ANALYTICS_EVENTS:
+        raise HTTPException(400, f"unknown event: {req.event}")
     meta = req.meta if isinstance(req.meta, dict) else {}
     if len(meta) > 20:
         raise HTTPException(400, "meta too large")
     ptid = await platform_tenant_id(db)
+    analytics_meta = dict(meta)
+    if req.product_id:
+        analytics_meta["product_id"] = req.product_id
+    if req.order_id:
+        analytics_meta["order_id"] = req.order_id
+    db.add(AnalyticsEvent(
+        tenant_id=ptid,
+        source="shopfront",
+        event=req.event,
+        actor="",
+        session_id=(req.session_id or "")[:64],
+        path=(req.path or "")[:255],
+        meta=analytics_meta,
+    ))
+    # 保留旧漏斗表，overview 的 shop.funnel 仍从 shop_funnel_events 聚合
+    if req.event not in FUNNEL_EVENTS:
+        await db.commit()
+        return Response(status_code=204)
     db.add(ShopFunnelEvent(
         tenant_id=ptid,
         event=req.event,

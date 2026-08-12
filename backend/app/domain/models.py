@@ -838,6 +838,29 @@ class ShopFunnelEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
 
 
+class AnalyticsEvent(Base):
+    """统一埋点事件：商城买家(source=shopfront) + ERP 商家(source=erp)。
+
+    供 ERP 数据分析看板聚合；旧 shop_funnel_events 仅保留转化漏斗兼容。
+    """
+    __tablename__ = "analytics_events"
+    __table_args__ = (
+        Index("ix_analytics_events_source_event_created",
+              "source", "event", "created_at"),
+        Index("ix_analytics_events_tenant_created",
+              "tenant_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True, default="")
+    source: Mapped[str] = mapped_column(String(16), index=True)
+    event: Mapped[str] = mapped_column(String(32), index=True)
+    actor: Mapped[str] = mapped_column(String(128), default="")
+    session_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    path: Mapped[str] = mapped_column(String(255), default="")
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+
+
 class ShopCoupon(Base):
     __tablename__ = "shop_coupons"
     __table_args__ = (UniqueConstraint("tenant_id", "code",
