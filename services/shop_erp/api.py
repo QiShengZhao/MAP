@@ -987,6 +987,14 @@ def _validate_listing_ready(*, name: str, price_cents: int,
         raise HTTPException(422, "上架商品必须选择分类")
 
 
+async def _default_warehouse_or_none(db, tid: str) -> str:
+    """取租户默认仓；未启用仓库（无默认仓）返回空串。"""
+    return (await db.scalar(select(ErpWarehouse.id).where(
+        ErpWarehouse.tenant_id == tid,
+        ErpWarehouse.is_default.is_(True),
+        ErpWarehouse.active.is_(True)))) or ""
+
+
 @router.post("/products")
 async def create_product(body: ProductCreate,
                          auth: AuthContext = Depends(_erp_operator),
@@ -997,14 +1005,22 @@ async def create_product(body: ProductCreate,
     await _require_supplier(db, tid, body.supplier_id)
     _validate_listing_ready(name=body.name, price_cents=body.price_cents,
                             category_id=body.category_id, active=body.active)
+    wid = await _default_warehouse_or_none(db, tid) if body.stock > 0 else ""
     p = Product(tenant_id=tid, name=body.name, description=body.description,
                 names=body.names, descriptions=body.descriptions,
                 price_cents=body.price_cents, currency=body.currency,
-                stock=body.stock, safety_stock=body.safety_stock,
+                stock=0 if wid else body.stock, safety_stock=body.safety_stock,
                 weight_g=body.weight_g, category_id=body.category_id,
                 option_names=body.option_names, active=body.active)
     db.add(p)
     await db.flush()
+    if body.stock > 0 and wid:
+        try:
+            await atomic_adjust_stock(db, tid, wid, p.id, "",
+                                      body.stock, "in",
+                                      "商品创建初始库存", by=auth.user_id)
+        except InsufficientStockError as e:
+            raise HTTPException(409, str(e))
     e = await _ensure_extra(db, tid, p.id)
     e.barcode = body.barcode
     e.purchase_price_cents = body.purchase_price_cents
@@ -1154,9 +1170,25 @@ async def update_product(product_id: str, body: ProductUpdate,
     """编辑商品基本信息（部分字段更新）；写路径发事件并失效前台缓存。"""
     tid = auth.tenant_id
     p = await _product_or_404(db, tid, product_id)
-    for field, value in body.model_dump(exclude_unset=True).items():
+    patch = body.model_dump(exclude_unset=True)
+    stock_new = patch.pop("stock", None)
+    for field, value in patch.items():
         setattr(p, field, value)
     p.updated_at = _now()
+    if stock_new is not None and stock_new != p.stock:
+        wid = await _default_warehouse_or_none(db, tid)
+        if wid:
+            try:
+                await atomic_adjust_stock(db, tid, wid, product_id, "",
+                                          int(stock_new) - int(p.stock),
+                                          "adjust", "编辑商品库存",
+                                          by=auth.user_id)
+            except InsufficientStockError as e:
+                raise HTTPException(409, str(e))
+            # 原子函数经 SQL 更新主档 stock，绕过 ORM 身份映射，刷新保持一致
+            await db.refresh(p)
+        else:
+            p.stock = stock_new
     _validate_listing_ready(name=p.name, price_cents=p.price_cents,
                             category_id=p.category_id, active=p.active)
     await enqueue_event(db, tenant_id=tid, event_type="product.updated",

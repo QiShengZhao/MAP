@@ -1136,3 +1136,44 @@ async def test_erp_product_events_and_cache_invalidation(client):
             ErpOutboxEvent.tenant_id == tid,
             ErpOutboxEvent.event_type == "product.updated"))
         assert ev is not None
+
+async def test_erp_stock_writes_are_atomic(client):
+    """创建/编辑带库存时走原子库存系统：建仓 + 流水。"""
+    from app.domain.erp_models import ErpInventory, ErpStockMovement, ErpWarehouse
+    from app.infra import db as db_mod
+    from sqlalchemy import select
+
+    reg, h = await _register(client, "erp-stock-atomic@x.com", "erp-stock-atomic")
+    tid = reg["tenant_id"]
+    async with db_mod.SessionLocal() as s:
+        wh = ErpWarehouse(tenant_id=tid, name="默认仓", code="DEF",
+                          is_default=True)
+        s.add(wh)
+        await s.commit()
+        wid = wh.id
+
+    r = await client.post("/v1/erp/products", headers=h,
+                          json={"name": "原子杯", "price_cents": 100,
+                                "category_id": "c1", "stock": 7})
+    assert r.status_code == 200
+    pid = r.json()["id"]
+
+    async with db_mod.SessionLocal() as s:
+        inv = await s.scalar(select(ErpInventory).where(
+            ErpInventory.warehouse_id == wid,
+            ErpInventory.product_id == pid))
+        assert inv is not None and inv.qty == 7
+        mov = await s.scalar(select(ErpStockMovement).where(
+            ErpStockMovement.product_id == pid,
+            ErpStockMovement.type == "in"))
+        assert mov is not None and mov.qty == 7
+
+    # 编辑 +3 → 流水 adjust/qty3，库存 10
+    r = await client.put(f"/v1/erp/products/{pid}", headers=h,
+                         json={"stock": 10})
+    assert r.status_code == 200
+    async with db_mod.SessionLocal() as s:
+        inv = await s.scalar(select(ErpInventory).where(
+            ErpInventory.warehouse_id == wid,
+            ErpInventory.product_id == pid))
+        assert inv.qty == 10
