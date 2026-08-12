@@ -149,6 +149,7 @@ async def test_order_syncs_seller_erp_inventory(client, db_session, monkeypatch)
 
     # 验证读走全新会话：客户端请求与 db_session 共享同一 SQLite 连接
     # （:memory: + StaticPool），交错会话读会拿到过期对象
+    from app.domain.erp_models import ErpOutboxEvent
     from app.infra import db as db_mod
     async with db_mod.SessionLocal() as s:
         inv = await s.scalar(select(ErpInventory).where(
@@ -159,6 +160,14 @@ async def test_order_syncs_seller_erp_inventory(client, db_session, monkeypatch)
             ErpStockMovement.ref_id == order_id,
             ErpStockMovement.type == "order"))
         assert mov is not None and mov.qty == 2
+        # 提交后经 CATALOG 会话补写 outbox 事件（分库后订单库无该表）
+        ev = await s.scalar(select(ErpOutboxEvent).where(
+            ErpOutboxEvent.tenant_id == tid,
+            ErpOutboxEvent.event_type == "inventory.adjusted",
+            ErpOutboxEvent.aggregate_id.like(f"{order_id}%:order")))
+        assert ev is not None
+        assert (ev.payload or {}).get("ref_id") == order_id
+        assert (ev.payload or {}).get("type") == "order"
 
     # 买家取消订单 → 回补
     r = await client.post(f"/v1/shop/orders/{order_id}/cancel", headers={
@@ -173,6 +182,13 @@ async def test_order_syncs_seller_erp_inventory(client, db_session, monkeypatch)
             ErpStockMovement.ref_id == order_id,
             ErpStockMovement.type == "restock"))
         assert mov is not None and mov.qty == 2
+        ev = await s.scalar(select(ErpOutboxEvent).where(
+            ErpOutboxEvent.tenant_id == tid,
+            ErpOutboxEvent.event_type == "inventory.adjusted",
+            ErpOutboxEvent.aggregate_id.like(f"{order_id}%:restock")))
+        assert ev is not None
+        assert (ev.payload or {}).get("ref_id") == order_id
+        assert (ev.payload or {}).get("type") == "restock"
 
 
 async def test_transfer_rejects_reserved_stock(client, db_session):
