@@ -5,13 +5,17 @@ import { AgentTasksTab } from "./agent/AgentTasksTab";
 import { AgentSourceTab } from "./agent/AgentSourceTab";
 import { AgentQuickActionsTab } from "./agent/AgentQuickActionsTab";
 import { AgentMemoryTab } from "./agent/AgentMemoryTab";
+import { WorkflowsPage } from "./agent/WorkflowListPage";
+import { WorkflowRunsPage } from "./agent/WorkflowRunsPage";
 
 const TABS = [
   { key: "overview", label: "总览" },
   { key: "tasks", label: "任务中心" },
   { key: "source", label: "供应源" },
   { key: "quick", label: "快捷入口" },
-  { key: "memory", label: "记忆 / Workflow" },
+  { key: "memory", label: "记忆" },
+  { key: "workflows", label: "编排" },
+  { key: "runs", label: "运行记录" },
 ];
 
 export function AgentPage() {
@@ -41,6 +45,8 @@ export function AgentPage() {
       {active === "source" && <AgentSourceTab />}
       {active === "quick" && <AgentQuickActionsTab />}
       {active === "memory" && <AgentMemoryTab />}
+      {active === "workflows" && <WorkflowsPage />}
+      {active === "runs" && <WorkflowRunsPage />}
     </div>
   );
 }

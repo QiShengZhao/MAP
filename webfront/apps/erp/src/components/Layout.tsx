@@ -23,8 +23,6 @@ const NAV = [
   { to: "/channels", key: "渠道与分发", icon: "🔗" },
   { to: "/stats", key: "数据统计", icon: "📈" },
   { to: "/agent", key: "Agent 工作台", icon: "🤖" },
-  { to: "/agent/workflows", key: "Agent 编排", icon: "🧩" },
-  { to: "/agent/workflow-runs", key: "Agent 运行记录", icon: "📋" },
 ];
 
 const TITLES: Record<string, string> = Object.fromEntries(NAV.map((n) => [n.to, n.key]));
