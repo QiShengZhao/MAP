@@ -19,6 +19,7 @@ import { HomePage } from "@/components/home";
 
 // 路由级代码分割：除首屏 HomePage 外全部按需加载，首屏 JS 体积显著下降。
 const ShopPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.ShopPage })));
+const MerchantShopPage = lazy(() => import("@/pages/ShopPage").then((m) => ({ default: m.ShopPage })));
 const CategoryPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.CategoryPage })));
 const ProductPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.ProductPage })));
 const CartPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.CartPage })));
@@ -92,6 +93,7 @@ export default function App() {
                 <Route element={<Layout />}>
                   <Route path="/" element={<HomePage />} />
                   <Route path="/shop" element={<ShopPage />} />
+                  <Route path="/shop/:slug" element={<MerchantShopPage />} />
                   <Route path="/c/:slug" element={<CategoryPage />} />
                   <Route path="/product/:slug" element={<ProductPage />} />
                   <Route path="/cart" element={<CartPage />} />

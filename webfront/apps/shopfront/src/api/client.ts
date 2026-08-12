@@ -1,4 +1,4 @@
-import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult } from "./types";
+import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop } from "./types";
 import { session } from "./session";
 import {
   mockCategories,
@@ -168,6 +168,17 @@ export const shopApi = {
   // ---------- 商品 ----------
   getCategories: (): Promise<Category[]> =>
     withMock(req<any>("/v1/shop/categories").then(flattenCategories), () => mockCategories),
+
+  // ---------- 商家店铺 ----------
+  /** 店铺详情（免登录）：店名按当前语种本地化（后端 ?lang=），含在售商品数 */
+  getShop: (slug: string): Promise<Shop> =>
+    req<any>(`/v1/shop/shops/${encodeURIComponent(slug)}`).then((r) => ({
+      id: r?.shop?.id ?? "",
+      store_name: r?.shop?.store_name ?? "",
+      store_logo: r?.shop?.store_logo ?? "",
+      description: r?.shop?.description ?? "",
+      product_count: r?.shop?.product_count ?? 0,
+    })),
 
   getProducts: (params?: Record<string, any>): Promise<ProductListResult> =>
     withMock(req<any>("/v1/shop/products", { query: params }).then(toProductList),
