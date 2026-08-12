@@ -67,6 +67,7 @@ TABLE_DB: dict[str, str] = {
     # 店铺内容与前台营销：写方都是买家前台（shop_catalog 服务），
     # 且心愿单/合集要与商品同库连查，跟随 catalog 而非另立门户
     "shop_blog_posts": CATALOG,
+    "platform_contents": CATALOG,  # 平台前台内容，目录域只读消费
     "shop_newsletter_subscribers": CATALOG,
     "shop_referrals": CATALOG,
     "shop_wishlist_items": CATALOG,

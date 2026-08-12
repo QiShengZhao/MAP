@@ -1173,3 +1173,24 @@ class McpServerDef(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
+
+
+class PlatformContent(Base):
+    """平台前台内容实体：banner（首页轮播）/ announcement（顶部公告）/
+    cms_page（落地页）。titles/bodies 为 {locale: 文案} 多语言。"""
+    __tablename__ = "platform_contents"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    content_type: Mapped[str] = mapped_column(String(24), index=True)
+    handle: Mapped[str] = mapped_column(String(128), default="")
+    titles: Mapped[dict] = mapped_column(JSON, default=dict)
+    bodies: Mapped[dict] = mapped_column(JSON, default=dict)
+    image_url: Mapped[str] = mapped_column(String(512), default="")
+    link_url: Mapped[str] = mapped_column(String(512), default="")
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    active: Mapped[bool] = mapped_column(default=True)
+    start_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    end_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)

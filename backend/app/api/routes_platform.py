@@ -7,6 +7,8 @@ import logging
 import re
 from datetime import datetime, timedelta
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func, or_, update
@@ -23,7 +25,7 @@ from app.domain.models import (BillingAccount, Order, OrderItem, Product,
                                ProductReview, ProductVariant,
                                ReturnRequest, ShopBlogPost, ShopCategory,
                                ShopNewsletterSubscriber, ShopReferral, TaxRule,
-                               Tenant,
+                               Tenant, PlatformContent,
                                TenantMember, TrackingEvent,
                                UsageRecord, User)
 from app.infra.db import get_db
@@ -42,6 +44,7 @@ async def _invalidate_catalog(db, tenant_id: str) -> None:
     from app.infra.simple_cache import invalidate_prefix
     await invalidate_prefix(f"cat:list:{tenant_id}|")
     await invalidate_prefix("cat:tree:")
+    await invalidate_prefix("ctn:")
 
 
 # ---------- 总览 ----------
@@ -2325,3 +2328,88 @@ async def admin_list_referrals(status: str | None = Query(None),
         {"id": r.id, "email": r.email, "friend_email": r.friend_email,
          "code": r.code, "status": r.status,
          "created_at": r.created_at.isoformat()} for r in rows]}
+
+
+# ---------- 平台内容实体（banner / 公告 / CMS 页） ----------
+class ContentIn(BaseModel):
+    content_type: Literal["banner", "announcement", "cms_page"]
+    handle: str = ""
+    titles: dict = Field(default_factory=dict)
+    bodies: dict = Field(default_factory=dict)
+    image_url: str = ""
+    link_url: str = ""
+    sort_order: int = Field(0, ge=0)
+    active: bool = True
+    start_at: str | None = None
+    end_at: str | None = None
+
+
+class ContentPatchIn(ContentIn):
+    content_type: Literal["banner", "announcement", "cms_page"] | None = None
+
+
+def _content_admin(c: PlatformContent) -> dict:
+    return {"id": c.id, "content_type": c.content_type, "handle": c.handle,
+            "titles": c.titles or {}, "bodies": c.bodies or {},
+            "image_url": c.image_url, "link_url": c.link_url,
+            "sort_order": c.sort_order, "active": c.active,
+            "start_at": c.start_at.isoformat() if c.start_at else None,
+            "end_at": c.end_at.isoformat() if c.end_at else None,
+            "created_at": c.created_at.isoformat(),
+            "updated_at": c.updated_at.isoformat()}
+
+
+@router.get("/content")
+async def admin_list_content(type: str = "", active: bool | None = None,
+                             auth: AuthContext = padm, db=Depends(get_db)):
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    q = select(PlatformContent).where(PlatformContent.tenant_id == ptid)
+    if type:
+        q = q.where(PlatformContent.content_type == type)
+    if active is not None:
+        q = q.where(PlatformContent.active.is_(active))
+    rows = (await db.scalars(q.order_by(PlatformContent.sort_order,
+                                        PlatformContent.created_at.desc()))).all()
+    return {"items": [_content_admin(c) for c in rows]}
+
+
+@router.post("/content")
+async def admin_create_content(req: ContentIn,
+                               auth: AuthContext = padm, db=Depends(get_db)):
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    c = PlatformContent(tenant_id=ptid, **req.model_dump(exclude_none=True))
+    db.add(c)
+    await db.commit()
+    await _invalidate_catalog(db, ptid)
+    return _content_admin(c)
+
+
+@router.put("/content/{content_id}")
+async def admin_update_content(content_id: str, req: ContentPatchIn,
+                               auth: AuthContext = padm, db=Depends(get_db)):
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    c = await db.get(PlatformContent, content_id)
+    if not c or c.tenant_id != ptid:
+        raise HTTPException(404, "content not found")
+    for k, v in req.model_dump(exclude_none=True).items():
+        setattr(c, k, v)
+    await db.commit()
+    await _invalidate_catalog(db, ptid)
+    return _content_admin(c)
+
+
+@router.delete("/content/{content_id}")
+async def admin_delete_content(content_id: str,
+                               auth: AuthContext = padm, db=Depends(get_db)):
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
+    c = await db.get(PlatformContent, content_id)
+    if not c or c.tenant_id != ptid:
+        raise HTTPException(404, "content not found")
+    await db.delete(c)
+    await db.commit()
+    await _invalidate_catalog(db, ptid)
+    return {"ok": True}

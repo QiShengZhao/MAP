@@ -797,3 +797,50 @@ async def get_shop_image(image_id: str, request: Request, db=Depends(get_db)):
     if not img or not img.data:
         raise HTTPException(404, "image not found")
     return Response(content=img.data, media_type=img.mime, headers=cache)
+
+
+# ---------- 平台内容（免登录只读） ----------
+@router.get("/content")
+async def list_content(type: str | None = Query(None),
+                       lang: str | None = Query(None),
+                       request: Request = None,
+                       db=Depends(get_db)):
+    """平台内容实体（免登录）：banner / announcement / cms_page。
+
+    只返回 active 且在生效窗口内的内容；titles/bodies 按 lang 本地化。
+    结果缓存 60s（`ctn:{type}:{lang}`），管理端写路径失效。
+    """
+    from app.domain.models import PlatformContent
+    shop_id = await resolve_shop_id(db, None)
+    lng = _resolve_lang(request, lang)
+    key = f"ctn:{type or '*'}:{lng}"
+
+    async def _load():
+        now_dt = datetime.utcnow()
+        q = select(PlatformContent).where(
+            PlatformContent.tenant_id == shop_id,
+            PlatformContent.active.is_(True),
+            or_(PlatformContent.start_at.is_(None),
+                PlatformContent.start_at <= now_dt),
+            or_(PlatformContent.end_at.is_(None),
+                PlatformContent.end_at >= now_dt))
+        if type:
+            q = q.where(PlatformContent.content_type == type)
+        rows = (await db.scalars(q.order_by(
+            PlatformContent.sort_order,
+            PlatformContent.created_at.desc()))).all()
+        out = []
+        for c in rows:
+            titles = getattr(c, "titles", None) or {}
+            bodies = getattr(c, "bodies", None) or {}
+            out.append({
+                "id": c.id, "content_type": c.content_type,
+                "handle": c.handle,
+                "title": _localized(titles, lng, ""),
+                "body": _localized(bodies, lng, ""),
+                "image_url": c.image_url, "link_url": c.link_url,
+                "sort_order": c.sort_order,
+            })
+        return {"items": out}
+
+    return await _cached(key, _CACHE_TTL, _load)
