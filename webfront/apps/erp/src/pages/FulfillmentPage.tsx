@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, useAuth } from "@map/shared";
 import { erpApi, type BatchDetail, type BatchRow, type CarrierRow, type FOrder } from "../api";
 import { Badge, Card, Modal, PageHeader, Table, fmtMoney, fmtTime, statusTone, useToast } from "../components/ui";
+import { trackEvent } from "../lib/analytics";
 
 export function FulfillmentPage() {
   const { api } = useAuth();
@@ -40,7 +41,7 @@ export function FulfillmentPage() {
   });
   const ship = useMutation({
     mutationFn: () => erpApi(api).shipBatch(batchId!, tracking),
-    onSuccess: (r) => { invalidate(); refetchDetail(); toast.ok(`已发货 ${r.shipped} 单`); setBatchId(null); setTracking({}); },
+    onSuccess: (r) => { invalidate(); refetchDetail(); toast.ok(`已发货 ${r.shipped} 单`); setBatchId(null); setTracking({}); trackEvent(api, "ship", { shipped: r.shipped }); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "发货失败"),
   });
   const cancelBatch = useMutation({

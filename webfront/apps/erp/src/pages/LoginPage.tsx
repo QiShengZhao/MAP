@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { ApiClientError, Button, useAuth } from "@map/shared";
 import { inputCls } from "../components/ui";
+import { trackEvent } from "../lib/analytics";
 
 export function LoginPage() {
-  const { login, register } = useAuth();
+  const { login, register, api } = useAuth();
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [pwd, setPwd] = useState("");
@@ -22,6 +23,7 @@ export function LoginPage() {
     try {
       if (mode === "login") await login(e, pwd);
       else await register(e, pwd, tenantName.trim() || "我的店铺");
+      trackEvent(api, "login");
     } catch (ex) {
       const msg = ex instanceof ApiClientError ? ex.message : "操作失败，请重试";
       setErr(mode === "login" ? `登录失败：${msg}` : `注册失败：${msg}`);

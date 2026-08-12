@@ -28,6 +28,23 @@ export interface ErpSupplier { id: string; name: string; contact_person: string;
 export interface PurchaseSuggestion { product_id: string; variant_id?: string; sku?: string; name: string; stock: number; safety_stock: number; sold_30d: number; velocity_daily?: number; reorder_point?: number; on_order?: number; suggest_qty: number; urgency?: "urgent" | "soon" | "ok" }
 export interface TaskRow { id: string; status: string; created_at: string; error?: string; attempts?: number; max_attempts?: number; source_channel?: string; source_url?: string; product_id?: string; name?: string; migrated_count?: number; action?: string; target_channel?: string; plan_time?: string | null; result_json?: Record<string, unknown>; published?: boolean; target?: string | null }
 export interface TopProduct { name: string; sold: number; gmv_cents: number; profit_cents: number }
+export interface AnalyticsOverview {
+  days: number;
+  erp: {
+    page_views: number;
+    active_users: number;
+    events: Record<string, number>;
+    top_pages: Array<{ path: string; count: number }>;
+    pv_trend: Array<{ date: string; count: number }>;
+  };
+  buyer: {
+    page_views: number;
+    searches: number;
+    funnel: Record<string, number>;
+    top_products: Array<{ product_id: string; count: number }>;
+    top_searches: Array<{ query: string; count: number }>;
+  };
+}
 export interface CarrierRow { id: string; code: string; name: string; type: string; api_type: string; tracking_url: string; is_active: boolean; sort_order: number; config: string }
 export interface FOrder { id: string; order_no: string; total_cents: number; currency: string; address: Record<string, string>; created_at: string; items: Array<{ product_name: string; qty: number; variant_label: string }> }
 export interface BatchRow { id: string; name: string; carrier: string; carrier_name: string; status: string; order_count: number; print_count: number; created_at: string }
@@ -354,6 +371,7 @@ export function erpApi(api: ApiClient) {
     resumeAgentWorkflowRun: (runId: string) => api.post<{ ok: boolean }>(`/v1/erp/agent/workflow-runs/${runId}/resume`),
     agentMcpServers: () => api.get<McpServerDef[]>("/v1/mcp-servers"),
     statsTrend: (days = 7) => api.get<{ trend: TrendPoint[] }>("/v1/erp/stats/trend", q({ days })),
+    analyticsOverview: (days = 7) => api.get<AnalyticsOverview>("/v1/erp/analytics/overview", q({ days })),
     statsAsk: (question: string) => api.post<{ question: string; answer: string; insights: string[] }>("/v1/erp/stats/ask", { question }),
     commerceOverview: () => api.get<CommerceOverview>("/v1/erp/commerce/overview"),
     // 网站管理

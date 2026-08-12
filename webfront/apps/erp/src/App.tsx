@@ -1,5 +1,7 @@
-import { Navigate, Route, Routes } from "react-router-dom";
+import { useEffect } from "react";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "@map/shared";
+import { trackPageView } from "./lib/analytics";
 import { Layout } from "./components/Layout";
 import { LoginPage } from "./pages/LoginPage";
 import { DashboardPage } from "./pages/DashboardPage";
@@ -26,8 +28,17 @@ import { SettlementPage } from "./pages/SettlementPage";
 import { CRMPage } from "./pages/CRMPage";
 import { ChannelsPage } from "./pages/ChannelsPage";
 
+function usePageTracking() {
+  const { api } = useAuth();
+  const location = useLocation();
+  useEffect(() => {
+    trackPageView(api);
+  }, [api, location.pathname]);
+}
+
 export function App() {
   const { session } = useAuth();
+  usePageTracking();
 
   if (!session) {
     return (

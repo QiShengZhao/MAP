@@ -17,6 +17,7 @@ import { ScrollProgress } from "@/components/ScrollProgress";
 import { Spinner } from "@/components/ui";
 import { HomePage } from "@/components/home";
 import { AnnouncementBar } from "@/components/content";
+import { trackShopEvent } from "@/lib/analytics";
 
 // 路由级代码分割：除首屏 HomePage 外全部按需加载，首屏 JS 体积显著下降。
 const ShopPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.ShopPage })));
@@ -52,6 +53,14 @@ function ScrollToTop() {
   const { pathname } = useLocation();
   useEffect(() => {
     window.scrollTo(0, 0);
+  }, [pathname]);
+  return null;
+}
+
+function PageViewTracker() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    trackShopEvent("page_view");
   }, [pathname]);
   return null;
 }
@@ -92,6 +101,7 @@ export default function App() {
             <BrowserRouter basename={ROUTER_BASENAME}>
               <GlobalSeo />
               <ScrollToTop />
+              <PageViewTracker />
               <Routes>
                 <Route element={<Layout />}>
                   <Route path="/" element={<HomePage />} />
