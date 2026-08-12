@@ -2,6 +2,7 @@ import type { ApiClient } from "./client";
 import type {
   AdminBlogPost,
   AdminCategory,
+  AdminContent,
   AdminCoupon,
   AdminOrder,
   AdminProduct,
@@ -261,6 +262,15 @@ export function adminApi(api: ApiClient) {
       api.put<AdminBlogPost>(`/v1/platform/shop/blog/${id}`, body),
     deletePlatformBlogPost: (id: string) =>
       api.del<{ ok: boolean }>(`/v1/platform/shop/blog/${id}`),
+    // 平台内容（banner / 公告 / CMS 落地页）
+    platformContent: (params?: { type?: string; active?: boolean }) =>
+      api.get<{ items: AdminContent[] }>("/v1/platform/content", params),
+    createPlatformContent: (body: Partial<AdminContent>) =>
+      api.post<AdminContent>("/v1/platform/content", body),
+    updatePlatformContent: (id: string, body: Partial<AdminContent>) =>
+      api.put<AdminContent>(`/v1/platform/content/${id}`, body),
+    deletePlatformContent: (id: string) =>
+      api.del<{ ok: boolean }>(`/v1/platform/content/${id}`),
   };
 }
 

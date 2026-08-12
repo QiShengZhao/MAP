@@ -431,6 +431,21 @@ export interface AdminBlogPost {
   created_at: string;
   updated_at: string;
 }
+export interface AdminContent {
+  id: string;
+  content_type: "banner" | "announcement" | "cms_page";
+  handle: string;
+  titles: Record<string, string>;
+  bodies: Record<string, string>;
+  image_url: string;
+  link_url: string;
+  sort_order: number;
+  active: boolean;
+  start_at: string | null;
+  end_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface AuditEvent {
   seq: number;

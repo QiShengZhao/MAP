@@ -20,6 +20,7 @@ import { CommerceCategoriesPage } from "./pages/CommerceCategoriesPage";
 import { CommerceOrdersPage } from "./pages/CommerceOrdersPage";
 import { CommerceCouponsPage } from "./pages/CommerceCouponsPage";
 import { CommerceBlogPage } from "./pages/CommerceBlogPage";
+import { CommerceContentPage } from "./pages/CommerceContentPage";
 
 function NoAdminNotice() {
   const { logout } = useAuth();
@@ -79,6 +80,7 @@ export function App() {
         <Route path="/commerce/orders" element={<CommerceOrdersPage />} />
         <Route path="/commerce/coupons" element={<CommerceCouponsPage />} />
         <Route path="/commerce/blog" element={<CommerceBlogPage />} />
+        <Route path="/commerce/content" element={<CommerceContentPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

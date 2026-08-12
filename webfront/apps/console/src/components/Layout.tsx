@@ -20,6 +20,7 @@ const NAV = [
   { to: "/commerce/orders", key: "nav_commerce_orders", icon: "🧾" },
   { to: "/commerce/coupons", key: "nav_commerce_coupons", icon: "🎟️" },
   { to: "/commerce/blog", key: "nav_commerce_blog", icon: "📰" },
+  { to: "/commerce/content", key: "nav_commerce_content", icon: "📣" },
 ];
 
 const TITLES: Record<string, string> = Object.fromEntries(NAV.map((n) => [n.to, n.key]));
