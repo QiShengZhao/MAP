@@ -361,7 +361,7 @@ ERP 是**租户级经营的唯一工作台**：商品、库存、采购、履约
 
 - 多币种完整定价体系、复杂促销引擎
 - 部分退款语义（当前偏全额 / 争议人工）
-- 写评价、合集、博客、Newsletter、推荐有礼、联系表单服务端、服务端心愿单等店面增长接口（前端多已占位，见 `docs/backend-api-gaps.md`）
+- 写评价、合集、博客、Newsletter、推荐有礼、联系表单服务端、服务端心愿单等店面增长接口（前端多已占位，见 `docs/phase1/backend-api-gaps.md`）
 - 动态 sitemap 与部分 SEO 服务端路径对 React 前台的完全对齐
 
 ### 7.2 平台与架构
@@ -416,21 +416,21 @@ ERP 是**租户级经营的唯一工作台**：商品、库存、采购、履约
 
 | 主题 | 文档 |
 |---|---|
-| 卖货闭环 | `docs/superpowers/specs/2026-08-04-cross-border-shop-design.md` |
-| 支付履约完善 | `docs/superpowers/specs/2026-08-04-shop-payment-closure-design.md` |
-| 商城第二轮 | `docs/superpowers/specs/2026-08-04-shop-round2-design.md` |
-| 商城第三轮 | `docs/superpowers/specs/2026-08-04-shop-round3-design.md` |
-| 商城第四轮 | `docs/superpowers/specs/2026-08-04-shop-round4-design.md` |
-| 物流可靠性 | `docs/superpowers/specs/2026-08-04-shop-logistics-reliability-design.md` |
-| ERP 可靠性 | `docs/superpowers/specs/2026-08-08-erp-reliability-design.md` |
-| 商城模块迁入 ERP | `docs/superpowers/specs/2026-08-09-shop-into-erp-design.md` |
-| 实施计划 · Shop→ERP | `docs/superpowers/plans/2026-08-09-shop-into-erp.md` |
-| Agent 记忆 | `docs/superpowers/specs/2026-06-16-agent-memory-architecture-design.md` |
-| Skill 目录 | `docs/superpowers/specs/2026-06-15-skill-catalog-design.md` |
-| Console UI | `docs/superpowers/specs/2026-06-14-console-ui-refresh-design.md` |
-| SEO | `docs/seo.md` |
-| 性能 | `docs/performance.md` |
-| 店面 API 缺口 | `docs/backend-api-gaps.md` |
+| 卖货闭环 | `docs/phase1/specs/2026-08-04-cross-border-shop-design.md` |
+| 支付履约完善 | `docs/phase1/specs/2026-08-04-shop-payment-closure-design.md` |
+| 商城第二轮 | `docs/phase1/specs/2026-08-04-shop-round2-design.md` |
+| 商城第三轮 | `docs/phase1/specs/2026-08-04-shop-round3-design.md` |
+| 商城第四轮 | `docs/phase1/specs/2026-08-04-shop-round4-design.md` |
+| 物流可靠性 | `docs/phase1/specs/2026-08-04-shop-logistics-reliability-design.md` |
+| ERP 可靠性 | `docs/phase1/specs/2026-08-08-erp-reliability-design.md` |
+| 商城模块迁入 ERP | `docs/phase1/specs/2026-08-09-shop-into-erp-design.md` |
+| 实施计划 · Shop→ERP | `docs/phase1/plans/2026-08-09-shop-into-erp.md` |
+| Agent 记忆 | `docs/phase1/specs/2026-06-16-agent-memory-architecture-design.md` |
+| Skill 目录 | `docs/phase1/specs/2026-06-15-skill-catalog-design.md` |
+| Console UI | `docs/phase1/specs/2026-06-14-console-ui-refresh-design.md` |
+| SEO | `docs/phase1/seo.md` |
+| 性能 | `docs/phase1/performance.md` |
+| 店面 API 缺口 | `docs/phase1/backend-api-gaps.md` |
 | 架构演进白皮书 | `docs/microservices/2030_agent_native_architecture.md` |
 | 总览 README | `README.md` |
 

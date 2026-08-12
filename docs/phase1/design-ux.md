@@ -36,8 +36,8 @@
 - `dist/` 仍含 `robots.txt / sitemap.xml / favicon.svg / og-default.svg`。
 
 ## 仍存边界（与前两轮一致）
-- 当前为客户端渲染 SPA；社交分享卡片与百度/Bing 收录需后端按 URL 注入 meta 或构建期 SSG（见 `docs/seo.md`、`docs/backend-api-gaps.md` 的 P5）。
-- 收藏/心愿单仍为前端 localStorage 实现，对应后端 `/v1/shop/wishlist/*` 待补（见 `docs/backend-api-gaps.md`）。
+- 当前为客户端渲染 SPA；社交分享卡片与百度/Bing 收录需后端按 URL 注入 meta 或构建期 SSG（见 `docs/phase1/seo.md`、`docs/phase1/backend-api-gaps.md` 的 P5）。
+- 收藏/心愿单仍为前端 localStorage 实现，对应后端 `/v1/shop/wishlist/*` 待补（见 `docs/phase1/backend-api-gaps.md`）。
 - 「立即购买 / 加购」当前走演示流程（`createOrder` 失败也完成下单以预览），真实落库需后端订单接口。
 
 ## 下一步可选

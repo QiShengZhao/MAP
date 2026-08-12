@@ -1,7 +1,7 @@
 # 前端性能与体验深度优化（MAP Shop · 青花瓷 React 前台）
 
-> 适用范围：仅前端（`webfront/apps/shopfront/`），后端缺口仍按 `docs/backend-api-gaps.md` 后续补齐。
-> 本轮聚焦 **Core Web Vitals / 加载性能 / 交互体验**，与 `docs/seo.md`（可发现性）互补。
+> 适用范围：仅前端（`webfront/apps/shopfront/`），后端缺口仍按 `docs/phase1/backend-api-gaps.md` 后续补齐。
+> 本轮聚焦 **Core Web Vitals / 加载性能 / 交互体验**，与 `docs/phase1/seo.md`（可发现性）互补。
 
 ## 一、本轮落地的优化项
 
@@ -50,7 +50,7 @@ npm run build       # vite build，产出分包 chunk
 
 ## 三、关键认知与后续建议
 
-1. **SPA 的体验天花板**：当前为客户端渲染，首屏需下载并执行 JS 才出现内容。若要进一步压低 LCP/TTFB，建议走下列其一（详见 `docs/seo.md` 方案 A/B/C）：
+1. **SPA 的体验天花板**：当前为客户端渲染，首屏需下载并执行 JS 才出现内容。若要进一步压低 LCP/TTFB，建议走下列其一（详见 `docs/phase1/seo.md` 方案 A/B/C）：
    - **A. 后端按 URL 注入**首屏 HTML（meta + 关键内容），最利于社交分享卡片与 SEO；
    - **B. 构建期预渲染（SSG）**高频静态页（首页/分类/博客），Vite 可用 `vite-ssg` 或 `vite-plugin-ssr`；
    - **C. 预渲染服务**（如预渲染 SPA 到静态 HTML）。

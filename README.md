@@ -1080,7 +1080,7 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | `test_billing_reliability.py` · `test_security_regressions.py` | 计费上报 / 安全回归 |
 | `test_db_security.py` | RLS 策略存在性 |
 
-设计文档见 [`docs/superpowers/specs/`](docs/superpowers/specs/)（记忆架构、Skill 目录、控制台 UI）。
+设计文档见 [`docs/phase1/specs/`](docs/phase1/specs/)（记忆架构、Skill 目录、控制台 UI）。
 
 ---
 

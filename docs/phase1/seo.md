@@ -1,7 +1,7 @@
 # MAP Shop 前端 SEO 与可发现性（深度优化）
 
 > 范围：仅前端（React 商城前台 `webfront/apps/shopfront`）。后端接口缺口仍按计划后续补齐。
-> 关联文档：`docs/backend-api-gaps.md`（含 P5 SPA fallback 与动态 sitemap 服务端项）。
+> 关联文档：`docs/phase1/backend-api-gaps.md`（含 P5 SPA fallback 与动态 sitemap 服务端项）。
 
 ## 已落地的能力
 
@@ -56,7 +56,7 @@ npm run build        # 直接产出到 backend/app/static/store/，线上路径 
   剩余工作是对商品/博客等真实 URL，在返回入口 HTML 前查询后端数据并注入 OG/meta（SPA 仍负责交互）——
   可复用 `routes_seo.py` 里已有的 `_inject_home` 占位符注入思路。
 - 优点：无需改动前端技术栈；社交卡片、Bing/百度即时生效。
-- 已在 `docs/backend-api-gaps.md` 的 **P5** 项中跟踪（history fallback 已完成，meta 注入待补）。
+- 已在 `docs/phase1/backend-api-gaps.md` 的 **P5** 项中跟踪（history fallback 已完成，meta 注入待补）。
 
 ### 方案 B：构建期预渲染（SSG）
 - 引入 `vite-plugin-ssr` / `@preact/preset-vite(prerender)` / `react-snap`，在 `vite build` 时对已知静态路由产出静态 HTML（含完整 `<head>`）。
