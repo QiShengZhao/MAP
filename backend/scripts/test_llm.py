@@ -5,8 +5,10 @@
     # 或指定网关：
     NEWAPI_BASE_URL=http://new-api:3000 python scripts/test_llm.py
 
-认证优先用 NewAPI 租户令牌（MAP-SHOP-AI），未配置网关时回退 OPENAI 直连
-仅用于本地兼容诊断；运行时所有 LLM 调用统一走 NewAPI。
+认证优先用 NewAPI 租户令牌（诊断专用租户，NEWAPI_TEST_TENANT 可配置，
+默认 ``diagnostic``——不借用任何生产租户令牌），未配置网关时回退 OPENAI 直连
+仅用于本地兼容诊断；运行时所有 LLM 调用统一走 model_router（见
+``services/shop_erp/erp_ai.py``），不再有全平台共享令牌。
 """
 import asyncio
 import json
@@ -23,12 +25,13 @@ async def main() -> None:
             or os.environ.get("NEWAPI_PUBLIC_URL")
             or "http://new-api:3000").rstrip("/")
     key = os.environ.get("NEWAPI_KEY", "")
+    test_tenant = os.environ.get("NEWAPI_TEST_TENANT", "diagnostic")
 
     if not key:
         from app.platform_services.newapi import NewApiClient  # noqa: E402
         cli = NewApiClient()
         try:
-            tk = await cli.ensure_tenant_token("MAP-SHOP-AI", ["deepseek-chat"])
+            tk = await cli.ensure_tenant_token(test_tenant, ["deepseek-chat"])
             key = tk.get("key") or ""
         except Exception as e:  # noqa: BLE001
             print("newapi token ERR:", str(e)[:200])

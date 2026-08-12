@@ -21,13 +21,12 @@ from app.domain.models import (BuyerAddress, Order, OrderItem, Product,
                                RefundRequest, ShippingZone, Shipment,
                                ProductReview, ProductVariant,
                                ReturnRequest, ShopCategory, ShopCoupon,
-                               ShopFunnelEvent,
+                               ShopFunnelEvent, ShopSession,
                                TaxRule, TrackingEvent)
 from app.infra.db import get_db_for
 from app.infra.db_bindings import ORDER
 from app.infra.object_storage import object_storage
 from app.infra.service_client import platform_client
-from app.platform_services.newapi import NewApiClient
 from app.security.hardening import rate_limit
 from services.shop_common import ensure_platform_shop, resolve_shop_id
 from services.shop_erp.events import enqueue_event
@@ -54,6 +53,100 @@ class FunnelTrackIn(BaseModel):
     order_id: str = Field(default="", max_length=36)
     path: str = Field(default="", max_length=255)
     meta: dict = Field(default_factory=dict)
+    # 二期批次 A · N1：归因字段（均可选，前端能拿到什么传什么）
+    utm_source: str = Field(default="", max_length=128)
+    utm_medium: str = Field(default="", max_length=128)
+    utm_campaign: str = Field(default="", max_length=128)
+    referrer: str = Field(default="", max_length=512)
+    device: str = Field(default="", max_length=16)
+    country: str = Field(default="", max_length=2)
+    placement: str = Field(default="", max_length=64)
+    variant_id: str = Field(default="", max_length=64)
+
+
+# 边缘代理注入的国家头，按可信度排序。这些由 CDN/平台在入口写入，前端改不了。
+_COUNTRY_HEADERS = ("cf-ipcountry", "x-vercel-ip-country",
+                    "x-appengine-country", "x-geo-country")
+
+
+def _client_country(request: Request, claimed: str) -> str:
+    """归因国家：边缘头优先，前端上报只在无头时兜底。
+
+    前端上报的 country 来自 JS 时区/语言猜测，买家换个浏览器设置就变，
+    而市场维度的转化结论要按它分组——所以只要边缘代理给了国家头就以头为准。
+    CF 对未知来源返回 ``XX``、对 Tor 返回 ``T1``，都不是真国家，要当没有。
+    """
+    for h in _COUNTRY_HEADERS:
+        v = (request.headers.get(h) or "").strip().upper()
+        if len(v) == 2 and v.isalpha() and v not in ("XX", "T1"):
+            return v
+    v = (claimed or "").strip().upper()
+    return v if len(v) == 2 and v.isalpha() else ""
+
+
+def _client_device(request: Request, claimed: str) -> str:
+    """归因设备：UA 优先，前端上报只在无 UA 时兜底。
+
+    移动端与桌面端的转化率差一个量级，这个维度错了整个漏斗分析都会被带偏。
+    平板归 ``tablet`` 而非 ``mobile``：屏幕尺寸决定了它的转化行为更接近桌面。
+    """
+    ua = (request.headers.get("user-agent") or "").lower()
+    if ua:
+        if "ipad" in ua or ("android" in ua and "mobile" not in ua):
+            return "tablet"
+        if any(k in ua for k in ("mobi", "iphone", "ipod", "android")):
+            return "mobile"
+        return "desktop"
+    v = (claimed or "").strip().lower()
+    return v if v in ("mobile", "tablet", "desktop") else ""
+
+
+def _client_locale(request: Request) -> str:
+    """Accept-Language 的首选语言标签，如 ``de-DE``。20 语种商城要按语言看漏斗。"""
+    raw = (request.headers.get("accept-language") or "").split(",")[0]
+    tag = raw.split(";")[0].strip()
+    return tag[:16] if all(c.isalnum() or c == "-" for c in tag) else ""
+
+
+async def _touch_shop_session(db, tenant_id: str, session_id: str,
+                              req: "FunnelTrackIn", country: str,
+                              device: str, locale: str) -> None:
+    """会话级归因聚合：首次触点写死，末次触点只被**新的有归因的事件**改写。
+
+    ``last_*`` 不是「最后一个事件的 utm」——站内翻页带不上 utm，若无条件覆盖，
+    末次触点会被一次普通浏览抹成空，正好丢掉它要记的那件事。所以只有本次事件
+    真的带了 utm 才滚动末次触点（见 ShopSession 类注释的首末次分离）。
+
+    失败不影响主埋点写入（会话聚合是分析用途，不能拖垮转化漏斗记录本身）。
+    """
+    if not session_id:
+        return
+    try:
+        existing = await db.scalar(select(ShopSession).where(
+            ShopSession.tenant_id == tenant_id,
+            ShopSession.session_id == session_id))
+        has_utm = bool(req.utm_source or req.utm_medium or req.utm_campaign)
+        if existing:
+            existing.last_seen_at = datetime.utcnow()
+            if has_utm:
+                existing.last_utm_source = req.utm_source[:64]
+                existing.last_utm_medium = req.utm_medium[:64]
+                existing.last_utm_campaign = req.utm_campaign[:128]
+        else:
+            db.add(ShopSession(
+                tenant_id=tenant_id, session_id=session_id,
+                first_utm_source=req.utm_source[:64],
+                first_utm_medium=req.utm_medium[:64],
+                first_utm_campaign=req.utm_campaign[:128],
+                last_utm_source=req.utm_source[:64],
+                last_utm_medium=req.utm_medium[:64],
+                last_utm_campaign=req.utm_campaign[:128],
+                landing_path=(req.path or "")[:255],
+                referrer=req.referrer, device=device, country=country,
+                locale=locale))
+    except Exception:  # noqa: BLE001 —— 会话聚合失败不阻断埋点主流程
+        log.warning("shop session upsert failed tenant=%s session=%s",
+                   tenant_id, session_id, exc_info=True)
 
 
 @router.post("/track", status_code=204)
@@ -70,15 +163,24 @@ async def track_funnel(req: FunnelTrackIn, request: Request,
     if len(meta) > 20:
         raise HTTPException(400, "meta too large")
     ptid = await platform_tenant_id(db)
+    session_id = (req.session_id or "")[:64]
+    country = _client_country(request, req.country)
+    device = _client_device(request, req.device)
     db.add(ShopFunnelEvent(
         tenant_id=ptid,
         event=req.event,
-        session_id=(req.session_id or "")[:64],
+        session_id=session_id,
         product_id=(req.product_id or "")[:36],
         order_id=(req.order_id or "")[:36],
         path=(req.path or "")[:255],
         meta=meta,
+        utm_source=req.utm_source, utm_medium=req.utm_medium,
+        utm_campaign=req.utm_campaign, referrer=req.referrer,
+        device=device, country=country,
+        placement=req.placement, variant_id=req.variant_id,
     ))
+    await _touch_shop_session(db, ptid, session_id, req, country, device,
+                              _client_locale(request))
     await db.commit()
     return Response(status_code=204)
 
@@ -686,16 +788,15 @@ async def create_order(req: CreateOrderIn,
     buyer_email = (user["email"] if user else None) or (guest_email or None)
     success_url = _orders_page_url()
     if provider == "stripe":
-        from app.platform_services.stripe_shop import (StripeShopClient,
-                                                       StripeShopError)
+        from app.platform_services.payment import (PaymentError,
+                                                    get_payment_provider)
         # 行项目名带规格，买家在 Stripe 收银台能看清买的是哪个 SKU
         stripe_items = _stripe_items_with_discount(
             [(p.name + (f" — {_variant_label(v)}" if v is not None else ""),
               _variant_price(p, v), n) for p, v, n in lines], discount)
         try:
-            client = StripeShopClient()
-            session = await client.create_checkout_session(
-                order_no, currency,
+            checkout = await get_payment_provider("stripe").create_checkout(
+                order_no=order_no, currency=currency,
                 items=stripe_items,
                 shipping_fee_cents=fee,
                 tax_cents=tax.payable_cents,
@@ -703,11 +804,15 @@ async def create_order(req: CreateOrderIn,
                 customer_email=buyer_email,
                 success_url=success_url,
                 metadata={"tenant_id": owner_tenant, "kind": "shop"})
-        except StripeShopError as e:
+        except PaymentError as e:
             await db.rollback()
             raise HTTPException(502, f"checkout unavailable: {e}")
-        order.stripe_session_id = session.get("id", "")
-        checkout_url, expires_at = session.get("url"), None
+        if not checkout.ok:
+            await db.rollback()
+            raise HTTPException(502,
+                                f"checkout unavailable: {checkout.error}")
+        order.stripe_session_id = checkout.provider_ref
+        checkout_url, expires_at = checkout.checkout_url, None
     else:
         # Waffo 收银台：priceSnapshot 按订单实付总额动态定价（含运费）
         product = lines[0][0]
@@ -825,13 +930,12 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
         raise HTTPException(409, f"order not payable in status '{order.status}'")
     if not order.stripe_session_id:
         raise HTTPException(400, "order payment channel unavailable")
-    from app.platform_services.stripe_shop import (StripeShopClient,
-                                                   StripeShopError)
-    client = StripeShopClient()
+    from app.platform_services.payment import PaymentError, get_payment_provider
     session: dict = {}
     try:
-        session = await client.get_session(order.stripe_session_id)
-    except StripeShopError:
+        session = await get_payment_provider("stripe").retrieve(
+            order.stripe_session_id)
+    except PaymentError:
         session = {}
     if session.get("payment_status") == "paid":
         # Stripe 已收款但 webhook 未落地 → 直接对账确认
@@ -860,8 +964,8 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
           it.unit_price_cents, it.qty) for it in items],
         order.discount_cents if order.coupon_code else 0)
     try:
-        new_session = await client.create_checkout_session(
-            order.order_no, order.currency,
+        new_checkout = await get_payment_provider("stripe").create_checkout(
+            order_no=order.order_no, currency=order.currency,
             items=stripe_items,
             shipping_fee_cents=order.shipping_fee_cents,
             # 沿用下单时的税费快照，重建会话不能少收
@@ -870,12 +974,15 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
             customer_email=user["email"] or None,
             success_url=_orders_page_url(),
             metadata={"tenant_id": order.tenant_id, "kind": "shop"})
-    except StripeShopError as e:
+    except PaymentError as e:
         raise HTTPException(502, f"checkout unavailable: {e}")
-    order.stripe_session_id = new_session.get("id", "")
+    if not new_checkout.ok:
+        raise HTTPException(502,
+                            f"checkout unavailable: {new_checkout.error}")
+    order.stripe_session_id = new_checkout.provider_ref
     await db.commit()
     return {"order_no": order.order_no,
-            "checkout_url": new_session.get("url"), "paid": False}
+            "checkout_url": new_checkout.checkout_url, "paid": False}
 
 
 @router.post("/orders/{order_id}/cancel")
@@ -1470,8 +1577,8 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
             log.warning("shop order paid but out of stock, auto-refund: %s",
                         order_no)
             try:
-                from app.platform_services.stripe_shop import StripeShopClient
-                await StripeShopClient().create_refund(pay_order_id)
+                from app.platform_services.payment import get_payment_provider
+                await get_payment_provider("stripe").refund(pay_order_id)
             except Exception:
                 log.exception("auto refund failed order=%s pi=%s",
                               order_no, pay_order_id)
@@ -1513,22 +1620,8 @@ class AiChatIn(BaseModel):
     lang: str | None = None
 
 
-_AI_TOKEN = {"key": "", "until": 0.0}
-_AI_TOKEN_TTL = 600          # 网关令牌缓存 10 分钟
 _AI_MAX_TURNS = 5            # agent 工具循环最大轮数
-
-
-async def _ai_token() -> str:
-    """经 new-api 网关取商城 AI 专用令牌（缓存 + 自动续期）。"""
-    import time as _time
-    if _AI_TOKEN["key"] and _time.monotonic() < _AI_TOKEN["until"]:
-        return _AI_TOKEN["key"]
-    cli = NewApiClient()
-    tk = await cli.ensure_tenant_token("MAP-SHOP-AI", ["deepseek-chat"])
-    if not tk.get("key"):
-        raise RuntimeError("new-api tenant token unavailable")
-    _AI_TOKEN.update(key=tk["key"], until=_time.monotonic() + _AI_TOKEN_TTL)
-    return tk["key"]
+_AI_MODEL = "deepseek-chat"
 
 
 def _ai_system(lang: str) -> str:
@@ -1654,61 +1747,63 @@ async def _ai_tool_dispatch(db, name: str, args: dict, lang: str) -> dict:
 
 
 async def _ai_agent(messages: list[dict], lang: str, db) -> dict:
-    """工具调用的 agent 循环；经 new-api 网关调用 DeepSeek。
+    """工具调用的 agent 循环；经 model_router 调用 LLM。
+
+    按**店铺所属平台租户**计费/熔断/选路（不再是一期那个全平台共享的
+    单一网关令牌）——访客对话本身不挂租户身份，但账算在店铺主体名下，
+    与「谁承担这份成本」的事实一致。
 
     返回 {"reply": 文本, "products": [推荐商品卡片]}。
     """
     import json as _json
-    import time as _time
-    import httpx
+    from uuid import uuid4
 
-    key = await _ai_token()
-    base = settings.NEWAPI_BASE_URL or "http://new-api:3000"
+    from app.platform_services.billing import BillingService
+    from app.platform_services.cost_timeseries import CostTimeseries
+    from app.platform_services.policy import PolicyService
+    from app.runtime.budget import BudgetExceeded, BudgetGuard
+    from app.runtime.model_router import ModelRouter
+
+    tenant_id = await platform_tenant_id(db)
+    router = ModelRouter.get()
+    tenant_token = await BillingService.get_tenant_newapi_token(db, tenant_id)
+    policy = await PolicyService.get(db, tenant_id)
     history = [{"role": "system", "content": _ai_system(lang)}] + list(messages)
     seen: dict[str, dict] = {}
 
-    async with httpx.AsyncClient(timeout=90) as client:
-        for _turn in range(_AI_MAX_TURNS):
-            payload = {"model": "deepseek-chat", "messages": history,
-                       "tools": _AI_TOOLS, "temperature": 0.3,
-                       "max_tokens": 800}
-            r = await client.post(f"{base}/v1/chat/completions",
-                                  json=payload,
-                                  headers={"Authorization": f"Bearer {key}"})
-            if r.status_code != 200:
-                raise RuntimeError(f"LLM error {r.status_code}: "
-                                   f"{r.text[:200]}")
-            msg = r.json()["choices"][0]["message"]
-            tool_calls = msg.get("tool_calls") or []
-            if not tool_calls:
-                return {"reply": msg.get("content") or "",
-                        "products": list(seen.values())}
+    for _turn in range(_AI_MAX_TURNS):
+        est_p, est_c = router.estimate_tokens(history)
+        est_cost = router.estimate_cost_usd("", _AI_MODEL, est_p, est_c)
+        call_scope = f"shop-ai-chat:{tenant_id}:{uuid4().hex[:12]}"
+        try:
+            await BudgetGuard.reserve(tenant_id, call_scope, est_cost, policy)
+        except BudgetExceeded:
+            return {"reply": "AI 助手当前繁忙，请稍后再试。",
+                    "products": list(seen.values())}
+        try:
+            result = await router.chat(_AI_MODEL, history, _AI_TOOLS,
+                                       tenant_id=tenant_id,
+                                       tenant_token=tenant_token)
+        except Exception:
+            await BudgetGuard.settle(tenant_id, call_scope, est_cost, 0.0)
+            raise
+        await BudgetGuard.settle(tenant_id, call_scope, est_cost,
+                                 result.cost_usd)
+        await CostTimeseries.record(tenant_id, result.cost_usd)
+        if not result.tool_calls:
+            return {"reply": result.content or "",
+                    "products": list(seen.values())}
 
-            # 记录 assistant tool_calls 消息
-            hist_msg = {"role": "assistant", "content": msg.get("content"),
-                        "tool_calls": [{
-                            "id": tc["id"],
-                            "type": "function",
-                            "function": {
-                                "name": tc["function"]["name"],
-                                "arguments": tc["function"]["arguments"],
-                            }} for tc in tool_calls]}
-            history.append(hist_msg)
-
-            for tc in tool_calls:
-                fn = tc["function"]["name"]
-                try:
-                    args = _json.loads(tc["function"]["arguments"] or "{}")
-                except Exception:
-                    args = {}
-                result = await _ai_tool_dispatch(db, fn, args, lang)
-                if fn == "search_products" or fn == "product_compare":
-                    for prod in result.get("products") or []:
-                        seen.setdefault(prod["id"], prod)
-                history.append({
-                    "role": "tool", "tool_call_id": tc["id"],
-                    "content": _json.dumps(result, ensure_ascii=False),
-                })
+        history.append(result.as_message())
+        for tc in result.tool_calls:
+            tool_result = await _ai_tool_dispatch(db, tc.name, tc.args, lang)
+            if tc.name in ("search_products", "product_compare"):
+                for prod in tool_result.get("products") or []:
+                    seen.setdefault(prod["id"], prod)
+            history.append({
+                "role": "tool", "tool_call_id": tc.id,
+                "content": _json.dumps(tool_result, ensure_ascii=False),
+            })
 
     return {"reply": "处理超时，请换个问法再试。",
             "products": list(seen.values())}

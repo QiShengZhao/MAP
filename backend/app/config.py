@@ -227,6 +227,11 @@ class Settings(BaseSettings):
     TRACK17_POLL_MINUTES: int = 30
     ERP_SUPPLIER_WEBHOOK_SECRET: str = ""
 
+    # 二期批次 A · N4：轨迹归档（L-E 数据管道）。默认开——这条管道的价值全在
+    # 「从今天起就有数据」，默认关等于把它变成一个没人记得打开的开关。
+    TRAJECTORY_ARCHIVE_ENABLED: bool = True
+    TRAJECTORY_ARCHIVE_MINUTES: int = 10
+
     # 跨境商城 Stripe 收款（Waffo 税类白名单不含实体商品，实体商品走 Stripe）
     STRIPE_SHOP_KEY: str = ""                 # sk_test_ / sk_live_
     STRIPE_SHOP_WEBHOOK_SECRET: str = ""      # whsec_（商城专用 webhook 端点）
@@ -251,6 +256,11 @@ class Settings(BaseSettings):
     # OTLP 附加头（如 Axiom：Authorization=Bearer <token>），格式 k1=v1,k2=v2
     OTEL_EXPORTER_HEADERS: str = ""
     MAX_AGENT_TURNS: int = 25
+    # 二期引擎接入开关：默认关闭 = 与现状字节级一致。开启后，一个 Run 正常
+    # 完成（无 pending tool_calls）时，额外做一次不影响真实响应的影子评估
+    # （用新 ReAct 引擎独立回放同一段历史，只记日志对比，不改任何执行结果）。
+    # 见 backend/app/execution/shadow_eval.py。
+    LOOP_ENGINE_SHADOW_ENABLED: bool = False
     RUN_LOCK_TTL: int = 900
     PAUSED_RUN_MAX_DAYS: int = 7
     CHECKPOINT_S3_THRESHOLD_MESSAGES: int = 150

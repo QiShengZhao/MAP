@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { CartItem, Product } from "@/api/types";
+import { trackFunnel } from "@/api/track";
 
 const KEY = "mapshop_cart";
 
@@ -35,6 +36,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, [items]);
 
   const add = (p: Product, qty = 1) => {
+    // 埋点放在 setItems 外：StrictMode 下 updater 会被调用两次，放进去会把
+    // 每次加购记成两条。四个加购入口（详情页按钮/立即购买/吸底栏/卡片快加）
+    // 都汇到这里，所以这一处就覆盖全部。
+    trackFunnel("add_to_cart", {
+      product_id: p.id,
+      meta: { qty, price_cents: p.price_cents, currency: p.currency },
+    });
     setItems((prev) => {
       const existing = prev.find((i) => i.productId === p.id);
       if (existing) {

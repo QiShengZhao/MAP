@@ -134,12 +134,14 @@ class PaymentProvider:
 
 ### 4.2 批次 B · 交易与资金正确性（8 周）
 
+> 📋 **任务级细化见 [`../batchB-plan.md`](../batchB-plan.md)**（2026-08-12，基于实测）。下表若与之冲突，以细化文档为准。
+
 | 模块 | 关键约定 |
 |---|---|
-| **订单完整性** | 拆单/合单/部分发货/部分退款/改址改品/补发。一期是单一状态流（`pending_payment → paid → shipped → delivered`），**要引入行级（order_item）状态**才能表达部分发货 |
-| **价税展示合规** | **EU B2C 必须含税展示（法律要求）**，US 结算时加税，JP 含税。这是**展示引擎**不是税率计算——`tax_rules` 已有国家级 `vat_rate`/`duty_rate_bps`，缺的是展示策略 |
-| **逆向 RMA** | `RefundRequest`/`ReturnRequest` 已有（`models.py:874/932`），补退货标签、入库质检、换货、**部分退款**（一期明确未做） |
-| **欧美本地支付** | 实现 `PaymentProvider` 的 Adyen/PayPal 子类，不改主干 |
+| **订单完整性** | 部分发货 + 订单状态机。一期是单一状态流（`pending_payment → paid → shipped → delivered`），**要引入行级（order_item）状态**才能表达部分发货。⚠️ 部分发货被 `Shipment.order_id` 的 **unique 约束**结构性堵死，须先拆 `ShipmentItem`。**拆单/合单/改址改品/补发顺延批次 D** |
+| **价税展示合规** | **EU B2C 必须含税展示（法律要求）**，US 结算时加税，JP 含税。这是**展示引擎**不是税率计算——`tax_rules` 已有国家级 `rate_bps`（**不是 `vat_rate`**）/`duty_rate_bps`，缺的是展示策略。⚠️ 现网 `price_includes_tax=True` 但前台展示净价，**卖家在自吃 VAT** |
+| **逆向 RMA** | `RefundRequest`（`models.py:1068`）/`ReturnRequest`（`models.py:1126`）已有，补退货标签、入库质检、换货。⚠️ **部分退款一期已经做了**（`_execute_order_refund` + `Order.refunded_cents` 累计），缺的是折扣/税费的**行级分摊依据** |
+| **支付通道** | **由平台管理端配置，密钥在 UI 里录入、免重新部署即可加通道**（2026-08-12 产品决策）。不做商户自助接入——钱仍进平台账户，结算/出金/抽成体系原样不动。批次 B 做的是**选路打通**（`Order.payment_provider` 列 + `payment_channels` 配置表 + webhook normalizer），具体通道（Adyen/PayPal/Airwallex…）**接一个加一个**。<br>⚠️ 这条**有意突破**了 `ErpChannelConnection` 的「密钥不落普通业务表」纪律，因此密钥必须走 `SecretBox` 加密入库：**明文永不出 API**（只回掩码）、主密钥缺失时拒绝存储而非存明文、读写记审计。**主密钥泄露 = 全部通道密钥泄露**，其保管等级要高于任何单个通道密钥 |
 | **汇率锁定** | 下单时锁汇率并落单，不能结算时再取——否则汇率波动造成对账差异 |
 
 ⚠️ **部分退款要特别小心**：涉及库存回补、优惠券分摊、税费按比例退。一期是全额退，改成部分退时**每一项都要重新推导分摊逻辑**，不能简单按比例。

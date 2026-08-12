@@ -207,7 +207,7 @@ class SelfConnector(ChannelConnector):
         desc_out: dict = dict(p.descriptions or {})
         for lg in langs:
             ai = await erp_ai.generate_listing_text(
-                p.name, cat_name,
+                auth.tenant_id, db, p.name, cat_name,
                 {"price": p.price_cents, "stock": p.stock}, lang=lg)
             title = (ai.get("title") if ai and ai.get("title") else p.name)
             names_out[lg] = title

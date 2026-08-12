@@ -403,7 +403,7 @@ async def test_duplicate_collection_rejected(client, monkeypatch):
     reg, h = await _register(client, "rel7@x.com", "rel7")
     tid = reg["tenant_id"]
 
-    async def _fake_parse(text):
+    async def _fake_parse(tenant_id, db, text):
         return {"name": "采集商品", "price_cents": 9900,
                 "currency": "USD", "description": "d", "images": [],
                 "specs": {"材质": "ABS"}}
@@ -420,6 +420,35 @@ async def test_duplicate_collection_rejected(client, monkeypatch):
         n = await s.scalar(select(func.count()).select_from(
             Product).where(Product.tenant_id == tid))
         assert n == 1
+
+
+async def test_listing_publish_degrades_when_budget_exceeded(client, monkeypatch):
+    """预算熔断时智能点降级为规则文案（商品名），不报 500。
+
+    docs/phase2/dev/agent.md §6 显式验收标准之一：压低某租户日预算后调用被
+    熔断且降级为规则、不报 500——这条测试模拟 BudgetGuard.reserve 命中熔断
+    （三级预算之一），验证 erp_ai 调用链在这条路径上仍能优雅降级。
+    """
+    from app.infra import db as db_mod
+    from app.runtime.budget import BudgetExceeded, BudgetGuard
+    from services.shop_erp import api as erp_api
+    reg, h = await _register(client, "rel8@x.com", "rel8")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=5)
+
+    monkeypatch.setattr(erp_api.erp_ai, "ai_enabled", lambda: True)
+
+    async def _fake_reserve(tenant_id, run_id, est_cost, policy):
+        raise BudgetExceeded("tenant_daily", 999.0, 1.0)
+
+    monkeypatch.setattr(BudgetGuard, "reserve", _fake_reserve)
+
+    r = await client.post("/v1/erp/listing/tasks", headers=h,
+                          json={"product_id": pid, "action": "publish",
+                                "lang": "en"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "succeeded"
+    assert body["listing"]["title"] == "测试商品"  # 预算熔断 → 降级 = 商品名
 
 
 # ---------- 单事务发货 ----------

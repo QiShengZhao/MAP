@@ -358,14 +358,14 @@ async def stripe_shop_webhook(request: Request):
     与订阅账单的 /webhook 分离：独立验签密钥（STRIPE_SHOP_WEBHOOK_SECRET）。
     事件：checkout.session.completed（确认订单）、charge.refunded（退款对账）、
     charge.dispute.created（争议告警）。"""
-    from app.platform_services.stripe_shop import verify_webhook_signature
+    from app.platform_services.payment import PaymentError, get_payment_provider
     payload = await request.body()
-    if not verify_webhook_signature(
-            payload, request.headers.get("stripe-signature", "")):
-        return Response("Invalid signature", status_code=400)
     try:
-        event = json.loads(payload) if payload else {}
-    except Exception:
+        event = get_payment_provider("stripe").verify_webhook(
+            payload, request.headers.get("stripe-signature", ""))
+    except PaymentError:
+        return Response("Invalid signature", status_code=400)
+    if not event:
         return Response("OK", status_code=200)  # 报文损坏不重试
     etype = event.get("type", "")
     obj = event.get("data", {}).get("object", {})

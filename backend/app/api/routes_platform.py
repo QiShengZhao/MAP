@@ -886,7 +886,7 @@ async def refund_return(return_id: str, auth: AuthContext = padm,
                         db=Depends(get_db)):
     """收货后执行退款，完成整条退货闭环。"""
     from app.platform_services.shop_rma import REFUNDED
-    from app.platform_services.stripe_shop import StripeShopError
+    from app.platform_services.payment import PaymentError
     r = await _get_return(db, return_id)
     _guard_transition(r.status, REFUNDED)
     order = await db.get(Order, r.order_id)
@@ -897,7 +897,7 @@ async def refund_return(return_id: str, auth: AuthContext = padm,
         refund, _ = await _execute_order_refund(db, order,
                                                 r.refund_amount_cents,
                                                 restock=False)
-    except StripeShopError as e:
+    except PaymentError as e:
         raise HTTPException(502, f"refund failed: {e}")
     r.status = REFUNDED
     r.refund_id = refund.get("id", "")
@@ -1485,7 +1485,7 @@ async def refund_order(order_id: str, req: RefundIn | None = None,
                        auth: AuthContext = padm, db=Depends(get_db)):
     """退款（仅 Stripe 通道）：默认退剩余全额，可指定金额部分退；
     全额退且未发货时回补库存。"""
-    from app.platform_services.stripe_shop import StripeShopError
+    from app.platform_services.payment import PaymentError
     order = await db.get(Order, order_id)
     if not order:
         raise HTTPException(404, "order not found")
@@ -1495,7 +1495,7 @@ async def refund_order(order_id: str, req: RefundIn | None = None,
     try:
         refund, was_unshipped = await _execute_order_refund(
             db, order, (req.amount_cents or 0) if req else 0)
-    except StripeShopError as e:
+    except PaymentError as e:
         raise HTTPException(502, f"refund failed: {e}")
     await db.commit()
     return {"ok": True, "status": order.status,
@@ -1511,9 +1511,8 @@ async def _execute_order_refund(db, order, amount_cents: int = 0,
     不置 refunded、不回补库存（货通常已发出）；全额退款才走 refunded。
     restock=False 用于退货流程——库存已在仓库确认收货时补过，
     这里再补一次会虚增库存。
-    管理端直接退款与售后审批通过共用；失败抛 StripeShopError。"""
-    from app.platform_services.stripe_shop import (StripeShopClient,
-                                                   StripeShopError)
+    管理端直接退款与售后审批通过共用；失败抛 PaymentError。"""
+    from app.platform_services.payment import get_payment_provider
     pay_id = order.waffo_order_id or ""  # Stripe 通道存 pi_*
     if not pay_id.startswith("pi_"):
         raise HTTPException(400, "payment channel does not support online refund")
@@ -1524,11 +1523,8 @@ async def _execute_order_refund(db, order, amount_cents: int = 0,
     partial = bool(amount_cents and amount_cents < remaining)
     if amount_cents and amount_cents > remaining:
         raise HTTPException(400, "refund amount exceeds refundable balance")
-    try:
-        refund = await StripeShopClient().create_refund(
-            pay_id, amount_cents=amount_cents if partial else 0)
-    except StripeShopError:
-        raise
+    refund = await get_payment_provider("stripe").refund(
+        pay_id, amount_cents=amount_cents if partial else 0)
     was_unshipped = order.status == "paid"
     this_refund = amount_cents if partial else remaining
     order.refunded_cents = already + this_refund
@@ -1583,7 +1579,7 @@ async def list_refund_requests(status: str = "", auth: AuthContext = padm,
 async def approve_refund_request(rr_id: str, auth: AuthContext = padm,
                                  db=Depends(get_db)):
     """审批通过：按申请金额走 Stripe 退款（未发货全退时回补库存）并通知买家。"""
-    from app.platform_services.stripe_shop import StripeShopError
+    from app.platform_services.payment import PaymentError
     rr = await db.get(RefundRequest, rr_id)
     if not rr:
         raise HTTPException(404, "refund request not found")
@@ -1595,7 +1591,7 @@ async def approve_refund_request(rr_id: str, auth: AuthContext = padm,
     try:
         refund, _ = await _execute_order_refund(
             db, order, getattr(rr, "amount_cents", 0) or 0)
-    except StripeShopError as e:
+    except PaymentError as e:
         raise HTTPException(502, f"refund failed: {e}")
     rr.status = "approved"
     rr.reviewed_by = auth.user_id

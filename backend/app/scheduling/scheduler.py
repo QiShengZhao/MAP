@@ -209,12 +209,12 @@ async def cancel_unpaid_shop_orders() -> int:
             Order.created_at < cutoff))).all()
         for order in rows:
             if order.stripe_session_id:
-                from app.platform_services.stripe_shop import (
-                    StripeShopClient, StripeShopError)
+                from app.platform_services.payment import (
+                    PaymentError, get_payment_provider)
                 try:
-                    session = await StripeShopClient().get_session(
-                        order.stripe_session_id)
-                except StripeShopError:
+                    session = await get_payment_provider(
+                        "stripe").retrieve(order.stripe_session_id)
+                except PaymentError:
                     log.warning("stripe pre-check failed, retry next tick: %s",
                                 order.order_no)
                     continue
@@ -448,6 +448,30 @@ async def shop_tracking_loop():
         await asyncio.sleep(interval)
 
 
+async def trajectory_archive_loop():
+    """二期批次 A · N4：定期把已完成 run 的轨迹归档成可蒸馏格式。
+
+    不挂在 run 收尾的同步路径上——归档要读全量 RunEvent 再写 S3，放进收尾流程
+    会让每个 run 的结束都多背一次对象存储的延迟与故障面。旁路扫描则最坏只是
+    晚几分钟归档，而 run 本身永远不受影响（batch0-plan §4.3）。
+    """
+    if not settings.TRAJECTORY_ARCHIVE_ENABLED:
+        log.info("trajectory archive disabled")
+        return
+    interval = max(settings.TRAJECTORY_ARCHIVE_MINUTES, 1) * 60
+    while True:
+        try:
+            from app.platform_services.trajectory_archive import (
+                archive_finished_runs)
+            async with db_mod.session_factory() as db:
+                n = await archive_finished_runs(db)
+            if n:
+                log.info("archived %d trajectories", n)
+        except Exception:
+            log.exception("trajectory archive error")
+        await asyncio.sleep(interval)
+
+
 async def resume_scanner_loop():
     """每 30s：paused 且租户/Run 未再被暂停 → 重新入队。"""
     while True:
@@ -474,6 +498,7 @@ async def main():
     asyncio.create_task(resume_scanner_loop())
     asyncio.create_task(stale_paused_scanner_loop())
     asyncio.create_task(shop_tracking_loop())
+    asyncio.create_task(trajectory_archive_loop())
     while True:
         try:
             await recover_stuck_runs()

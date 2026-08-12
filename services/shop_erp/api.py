@@ -60,8 +60,8 @@ from app.domain.erp_models import (
     CrmContact, CrmInteraction, CrmTask,
 )
 from app.domain.models import (
-    Order, OrderItem, Product, ProductVariant, RefundRequest,
-    SellerLedgerEntry, SellerPayout, SellerShop,
+    AgentDecision, EvalCaseRecord, Order, OrderItem, Product, ProductVariant,
+    RefundRequest, SellerLedgerEntry, SellerPayout, SellerShop,
     Shipment, ShopCategory, ShopCoupon, TrackingEvent, User,
 )
 from app.infra.db import get_db, session_factory
@@ -872,6 +872,41 @@ async def reject_agent_run(run_id: str, reason: str = "",
     record_audit(db, auth, action="agent.run.rejected",
                  entity_type="agent_run", entity_id=run.id,
                  after={"reason": reason[:2000]})
+    # 二期批次 A · N3：驳回样本自动捕获。人工驳回是最高质量的负样本
+    # （docs/phase2/batch0-plan.md §3），批次 F 的 Eval Harness 落地前先不丢。
+    decision = AgentDecision(
+        tenant_id=auth.tenant_id, agent_type=run.agent_type,
+        domain="commerce", source="erp_dispatch", run_id=run.id,
+        # 现有 ERP agent 早于 Playbook 引擎（批次 F），没有真实剧本版本可记。
+        # 用 legacy: 前缀显式标记来源，等引擎上线后能一眼分出「引擎前的样本」，
+        # 而不是留空让将来分不清是缺数据还是真的没有剧本。
+        playbook_id=f"legacy:{run.agent_type}",
+        attribution_method="holdout",
+        hypothesis=run.intent, action=run.agent_type,
+        status="rejected", rejected_reason=reason[:2000],
+        decided_by=auth.user_id,
+        snapshot_json={"input": run.input_json, "plan": run.plan_json,
+                      "output": run.output_json},
+        decided_at=_now())
+    db.add(decision)
+    await db.flush()  # 拿到 decision.id，eval_cases.decision_id 要关联它
+    # input_snapshot 必须自包含（反序列化后不得触发外部读取，
+    # docs/phase2/batch0-plan.md §3.2）：这里的键对应 signals/memory_hits/
+    # objective/available_tools/playbook/clock，但批次 A 还没有真实的信号
+    # 快照/记忆检索/剧本引擎，如实留空，把当下唯一拿得到的上下文
+    # （ERP run 的 input/plan/output）存进 legacy 键，不假装有批次 F 才有的数据。
+    db.add(EvalCaseRecord(
+        tenant_id=auth.tenant_id, domain="commerce", tags=["rejected"],
+        decision_id=decision.id, rejected_reason=reason[:2000],
+        input_snapshot={
+            "signals": {}, "memory_hits": [], "objective": {},
+            "available_tools": [], "playbook": {"id": decision.playbook_id,
+                                                "version": 0},
+            "clock": _now().isoformat(),
+            "legacy_erp_context": {"input": run.input_json,
+                                   "plan": run.plan_json,
+                                   "output": run.output_json},
+        }))
     await db.commit()
     return _agent_run_public(run)
 
@@ -931,7 +966,8 @@ async def run_distribution(body: DistributionRunIn,
                 ShopCategory.id == p.category_id))
             cat_name = cat.name if cat else ""
         ai = await erp_ai.generate_listing_text(
-            p.name, cat_name, {"price": p.price_cents, "stock": p.stock},
+            tid, db, p.name, cat_name,
+            {"price": p.price_cents, "stock": p.stock},
             lang=(body.langs[0] if body.langs else "en"))
         title = (ai.get("title") if ai and ai.get("title") else p.name)
         items.append({"product_id": p.id, "title": title, "channel": channel})
@@ -2109,7 +2145,7 @@ async def purchase_suggestions(auth: AuthContext = Depends(get_auth),
             f"suggest={i['suggest_qty']}, urgency={i['urgency']}"
             for i in items[:10])
         note = await erp_ai.suggest_purchase(
-            lines, "Cross-border seller, reorder suggestion based on "
+            tid, db, lines, "Cross-border seller, reorder suggestion based on "
                    "reorder-point model. Prioritize urgent SKUs.")
     if not note:
         urgent = sum(1 for i in items if i["urgency"] == "urgent")
@@ -3266,8 +3302,8 @@ async def create_collection_task(body: CollectionCreate,
                              source_url=body.source_url)
     db.add(task)
     await db.flush()
-    parsed = await erp_ai.parse_collection(body.raw_text) if body.raw_text \
-        else None
+    parsed = await erp_ai.parse_collection(tid, db, body.raw_text) \
+        if body.raw_text else None
     product_id = ""
     if parsed and parsed.get("name"):
         p = Product(tenant_id=tid, name=parsed["name"][:255],
@@ -3476,8 +3512,8 @@ async def _create_listing_task(body: ListingCreate,
             desc_out: dict = dict(p.descriptions or {})
             for lg in langs:
                 ai_text = await erp_ai.generate_listing_text(
-                    p.name, cat_name, {"price": p.price_cents,
-                                       "stock": p.stock}, lang=lg)
+                    tid, db, p.name, cat_name,
+                    {"price": p.price_cents, "stock": p.stock}, lang=lg)
                 title = (ai_text.get("title") if ai_text and
                          ai_text.get("title") else p.name)
                 bullets = ai_text.get("bullets", []) if ai_text else []
@@ -4227,7 +4263,7 @@ async def stats_ask(body: AskIn, auth: AuthContext = Depends(get_auth),
         .order_by(func.sum(OrderItem.qty).desc()).limit(20))).all()
     data = "\n".join(f"{n}: qty={q}, gmv_cents={g}" for n, q, g in rows) \
         or "(no sales)"
-    result = await erp_ai.analyze_sales(body.question, data)
+    result = await erp_ai.analyze_sales(tid, db, body.question, data)
     if not result:
         result = {"answer": "数据已准备好。可尝试问:近 30 日哪个商品销量最高?",
                   "insights": ["Agent 不可用,已降级"]}
@@ -4423,7 +4459,7 @@ class ShopOrderRefundIn(BaseModel):
 @router.post("/shop/orders/{order_id}/refund")
 async def refund_shop_order(order_id: str, req: ShopOrderRefundIn | None = None,
                             auth: AuthContext = Depends(_erp_operator)):
-    from app.platform_services.stripe_shop import StripeShopError
+    from app.platform_services.payment import PaymentError
     from app.api.routes_platform import _execute_order_refund
 
     async with session_factory() as db:
@@ -4436,7 +4472,7 @@ async def refund_shop_order(order_id: str, req: ShopOrderRefundIn | None = None,
         try:
             refund, restocked = await _execute_order_refund(
                 db, order, (req.amount_cents or 0) if req else 0)
-        except StripeShopError as exc:
+        except PaymentError as exc:
             raise HTTPException(502, f"refund failed: {exc}") from exc
         await db.commit()
         return {"ok": True, "status": order.status,
@@ -4501,7 +4537,7 @@ async def list_shop_refund_requests(status: str = "",
 async def approve_shop_refund(request_id: str,
                               auth: AuthContext = Depends(_erp_admin)):
     from app.platform_services.shop_mail import notify_refund_result
-    from app.platform_services.stripe_shop import StripeShopError
+    from app.platform_services.payment import PaymentError
     from app.api.routes_platform import _execute_order_refund
 
     async with session_factory() as db:
@@ -4516,7 +4552,7 @@ async def approve_shop_refund(request_id: str,
         try:
             refund, _ = await _execute_order_refund(
                 db, order, getattr(rr, "amount_cents", 0) or 0)
-        except StripeShopError as exc:
+        except PaymentError as exc:
             raise HTTPException(502, f"refund failed: {exc}") from exc
         rr.status = "approved"
         rr.reviewed_by = auth.user_id
@@ -5163,7 +5199,7 @@ async def website_i18n_generate(body: WebsiteI18nGenerateIn,
                       "and placeholders unchanged. Respond with a JSON object "
                       "containing the same keys.")
             translated = await erp_ai.agent_json(
-                system,
+                tid, db, system,
                 json.dumps({field: src}, ensure_ascii=False),
                 temperature=0.2)
             if not translated or field not in translated:
@@ -5562,6 +5598,7 @@ async def website_seo_generate(site_id: str, body: dict,
             if existing and existing.translated and not overwrite:
                 continue
             tr = await erp_ai.agent_json(
+                tid, db,
                 "You are a professional e-commerce SEO translator. Translate "
                 f"the SEO text from {site.default_locale} to {locale}. Keep "
                 "under the same length limit, preserve brand names and "
@@ -5591,6 +5628,7 @@ async def website_seo_generate(site_id: str, body: dict,
             rule = "List 5 short primary keywords separated by commas, " \
                    "for cross-border e-commerce."
         out = await erp_ai.agent_json(
+            tid, db,
             "You are a senior e-commerce SEO specialist for cross-border "
             "stores. Generate a concise, keyword-aware value. "
             f"{rule} "
@@ -5609,6 +5647,7 @@ async def website_seo_generate(site_id: str, body: dict,
                "footer": site.footer_text, "keywords": keywords[:5],
                "fields": site_jobs}
         out = await erp_ai.agent_json(
+            tid, db,
             "You are a senior e-commerce SEO specialist. Generate a JSON "
             "object with exactly the requested fields. Title max 60 chars, "
             "description max 160 chars." + kw_hint,
@@ -5665,6 +5704,7 @@ async def website_seo_generate(site_id: str, body: dict,
                "site_name": site.name, "content_head": page.content[:400],
                "keywords": keywords[:5], "fields": page_jobs}
         out = await erp_ai.agent_json(
+            tid, db,
             "You are a senior e-commerce SEO specialist. Generate a JSON "
             "object with exactly the requested fields for this page. Title "
             "max 60 chars, description max 160 chars." + kw_hint,
@@ -6131,7 +6171,8 @@ async def crm_enrich_contact(contact_id: str, body: CrmEnrichIn,
         CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
     if not c:
         raise HTTPException(404, "contact not found")
-    out = await erp_ai.crm_enrich_contact(_contact_public(c), body.orders_summary)
+    out = await erp_ai.crm_enrich_contact(
+        auth.tenant_id, db, _contact_public(c), body.orders_summary)
     if out:
         if out.get("tags"):
             c.tags = out["tags"]
@@ -6160,7 +6201,8 @@ async def crm_draft_followup(contact_id: str, body: CrmDraftIn,
     if not c:
         raise HTTPException(404, "contact not found")
     lang = body.lang or c.language or "en"
-    text = await erp_ai.crm_draft_followup(_contact_public(c), body.context, lang)
+    text = await erp_ai.crm_draft_followup(
+        auth.tenant_id, db, _contact_public(c), body.context, lang)
     if text:
         db.add(CrmInteraction(tenant_id=auth.tenant_id, contact_id=c.id,
                               channel="email", direction="out",
@@ -6183,7 +6225,8 @@ async def crm_next_best_action(contact_id: str,
         CrmInteraction.tenant_id == auth.tenant_id)
         .order_by(CrmInteraction.created_at.desc()).limit(10))).all()
     out = await erp_ai.crm_next_best_action(
-        _contact_public(c), [_interaction_public(i) for i in rows])
+        auth.tenant_id, db, _contact_public(c),
+        [_interaction_public(i) for i in rows])
     return {"ok": True, "action": out, "ai_enabled": erp_ai.ai_enabled()}
 
 

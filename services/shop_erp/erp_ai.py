@@ -1,19 +1,29 @@
 """ERP Agent 集成层 —— 把「智能」注入九大运营模块。
 
 设计原则（Agent 化但不绑架业务）：
-- 所有智能点统一经 NewAPI 网关（NEWAPI_BASE_URL / NEWAPI_PUBLIC_URL，
-  OpenAI 兼容协议）调用，与商城 AI 助手同一网关：租户与平台内部一律
-  走 newapi，不直连任何外部 LLM 服务商。
-- 认证用 NewApiClient 获取的商城租户令牌（MAP-SHOP-AI），缓存自动续期；
-  网关/令牌不可用视为 AI 未启用。
-- 每个调用带灰度开关 ERP_AI_ENABLED + 超时 + 异常降级：模型挂了返回 None，
-  调用方一律回退规则/默认值 —— AI 是增强，不是单点故障。
-- 结构化输出用 JSON mode；解析失败同样降级。
+- 所有智能点统一经 ``model_router`` 调用 LLM 网关（NewAPI，OpenAI 兼容协议），
+  与平台其余 agent（``execution/runner.py`` 等）走同一条选路 + 熔断 + 计费链路。
+  **禁止任何地方绕过 model_router 直连网关**——这是二期批次 A 的止血项：
+  一期用一个全平台共享的网关令牌 + 硬编码 ``deepseek-chat``，导致 ERP AI
+  成本无法按租户归集、三级预算熔断完全失效、成本选路与熔断 failover
+  不生效。
+- 认证用 ``BillingService.get_tenant_newapi_token``：按 **调用方租户**
+  懒创建 + 持久化令牌，不再是全平台共享的一个令牌。
+- 每次调用先经 ``BudgetGuard`` 做三级预算（run / 租户日 / 平台日）原子预占，
+  调用后按实际花费结算差额，并写入 ``CostTimeseries`` 供 Console 按租户查用量。
+- 每个调用带灰度开关 ERP_AI_ENABLED + 超时 + 异常降级：模型挂了 / 预算超限
+  都返回 None，调用方一律回退规则/默认值 —— AI 是增强，不是单点故障。
+  **这条语义不能变**，否则 ERP 主流程会被 AI 故障拖垮。
+- 结构化输出靠 prompt 约束（"Reply ONLY with JSON"）+ 尽力解析；解析失败同样降级。
+
+``tenant_id`` 在本模块所有函数里都是**必填位置参数**：调用方漏传会直接
+``TypeError``，不依赖人工核对——这是 21 处历史调用点里最容易漏改的一类
+（详见 docs/phase2/dev/agent.md §6）。
 
 当前智能点（可按模块扩展）：
   generate_listing_text   → 刊登上货：标题 + 五点卖点
   suggest_purchase        → 智能采购：补货建议说明
-  analyze_sales           → 数据统计：自然语言问数
+  analyze_sales            → 数据统计：自然语言问数
   parse_collection        → 数据采集：商品页文本 → 结构化字段
   plan_source_import      → 供应源导入工具计划
   crm_enrich_contact      → CRM：客户富集（标签/分群/健康分/摘要）
@@ -23,22 +33,20 @@
 import json
 import logging
 import time
-
-import httpx
+from uuid import uuid4
 
 from app.config import settings
 
 log = logging.getLogger("api.shop.erp.ai")
 
-# NewAPI 租户令牌缓存（key + 到期 monotonic 时间）
-_AI_TOKEN: dict = {"key": "", "until": 0.0}
-_AI_TOKEN_TTL = 3600.0          # 令牌缓存 1 小时，自动续期
-_AI_TENANT = "MAP-SHOP-AI"      # 商城租户令牌（与 shop 助手一致）
-_AI_MODELS = ["deepseek-chat"]
-
 
 def _ai_base_url() -> str:
-    """NewAPI 网关地址：容器内优先（new-api:3000），回退公网。"""
+    """NewAPI 网关地址：容器内优先（new-api:3000），回退公网。
+
+    仅用于 ``ai_enabled()`` 的快速探测——网关未配置时直接短路，
+    不经 model_router 兜底适配器去连公网 OpenAI（那会在测试/离线环境
+    产生真实网络调用，拖慢降级路径）。
+    """
     return (settings.NEWAPI_BASE_URL or settings.NEWAPI_PUBLIC_URL
             or "").rstrip("/")
 
@@ -53,75 +61,124 @@ def _default_model() -> str:
     return "deepseek-chat"
 
 
-async def _ai_token() -> str:
-    """经 NewAPI 网关取商城 AI 租户令牌（缓存 + 自动续期）。"""
-    if _AI_TOKEN["key"] and time.monotonic() < _AI_TOKEN["until"]:
-        return _AI_TOKEN["key"]
-    from app.platform_services.newapi import NewApiClient
-    cli = NewApiClient()
-    tk = await cli.ensure_tenant_token(_AI_TENANT, _AI_MODELS)
-    key = tk.get("key") or ""
-    if not key:
-        raise RuntimeError("new-api tenant token unavailable")
-    _AI_TOKEN.update(key=key, until=time.monotonic() + _AI_TOKEN_TTL)
-    return key
-
-
-async def agent_complete(system: str, user: str, *, json_mode: bool = False,
+async def agent_complete(tenant_id: str, db, system: str, user: str, *,
+                         json_mode: bool = False,
                          temperature: float = 0.3) -> str | None:
-    """调用 LLM 网关完成一次补全；失败 / 超时返回 None（调用方降级）。"""
+    """调用 LLM 网关完成一次补全；失败 / 超时 / 预算超限返回 None（调用方降级）。"""
     content, _ = await _agent_complete_meta(
-        system, user, json_mode=json_mode, temperature=temperature)
+        tenant_id, db, system, user, json_mode=json_mode,
+        temperature=temperature)
     return content
 
 
-async def _agent_complete_meta(system: str, user: str, *,
+def _record_token_usage(db, tenant_id: str, model: str, result) -> None:
+    """把本次调用的 token 用量落 ``usage_records``（与 UsageTracker 同一口径）。
+
+    只记 CostTimeseries 是不够的：``/v1/usage/summary`` 与 ``billing_reporter``
+    向 Stripe 上报 metered usage 都读 ``UsageRecord``。ERP AI 不落这张表，
+    后果不只是 Console 看不到用量——**这部分 token 成本平台自己吃了，租户侧
+    收不到钱**（验收 #1「Console 可按租户查 ERP AI token 用量与花费」）。
+
+    ``run_id`` 留空：ERP 智能点不隶属任何平台 Run，硬塞一个假 id 会让按 run
+    归集的报表出现查不到的孤儿引用。``detail.source`` 标记来源，便于把 ERP AI
+    的用量与 Run 执行的用量分开看。
+
+    不落库失败不抛：计量是旁路，绝不能反过来打断已经成功的业务调用。
+    """
+    from app.domain.models import UsageRecord
+
+    usage = getattr(result, "usage", None) or {}
+    prompt = int(usage.get("prompt") or 0)
+    completion = int(usage.get("completion") or 0)
+    total = prompt + completion
+    if total <= 0:
+        return
+    try:
+        db.add(UsageRecord(
+            tenant_id=tenant_id, workspace_id="", run_id="", kind="tokens",
+            detail={"prompt": prompt, "completion": completion,
+                    "by_model": {model: total},
+                    "cost_usd": round(getattr(result, "cost_usd", 0.0) or 0.0,
+                                      6),
+                    "source": "erp_ai"},
+            quantity=total))
+    except Exception:  # noqa: BLE001 —— 计量失败不阻断业务
+        log.warning("erp_ai usage record failed tenant=%s", tenant_id,
+                    exc_info=True)
+
+
+async def _agent_complete_meta(tenant_id: str, db, system: str, user: str, *,
                                json_mode: bool = False,
                                temperature: float = 0.3):
     started = time.perf_counter()
     if not ai_enabled():
         return None, {"fallback": True, "reason": "ai_disabled",
                       "latency_ms": 0}
-    base = _ai_base_url()
-    if not base:
-        return None, {"fallback": True, "reason": "newapi_not_configured",
-                      "latency_ms": 0}
-    url = base + "/chat/completions"
-    payload = {
-        "model": _default_model() or "deepseek-chat",
-        "messages": [{"role": "system", "content": system},
-                     {"role": "user", "content": user}],
-        "temperature": temperature,
-    }
+
+    import asyncio
+
+    from app.platform_services.billing import BillingService
+    from app.platform_services.cost_timeseries import CostTimeseries
+    from app.platform_services.policy import PolicyService
+    from app.runtime.budget import BudgetExceeded, BudgetGuard
+    from app.runtime.model_router import ModelRouter
+
     if json_mode:
-        payload["response_format"] = {"type": "json_object"}
+        system = system + \
+            "\nRespond with raw JSON only — no code fences, no explanation."
+    messages = [{"role": "system", "content": system},
+               {"role": "user", "content": user}]
+    model = _default_model()
+
+    router = ModelRouter.get()
+    est_p, est_c = router.estimate_tokens(messages)
+    est_cost = router.estimate_cost_usd("", model, est_p, est_c)
+    call_scope = f"erp-ai:{tenant_id}:{uuid4().hex[:12]}"
+
     try:
-        key = await _ai_token()
-        async with httpx.AsyncClient(timeout=settings.ERP_AI_TIMEOUT) as cli:
-            r = await cli.post(url, headers={
-                "Authorization": f"Bearer {key}"},
-                json=payload)
-            r.raise_for_status()
-            data = r.json()
-        usage = data.get("usage") or {}
-        return data["choices"][0]["message"]["content"], {
-            "model": payload["model"], "fallback": False,
+        policy = await PolicyService.get(db, tenant_id)
+        await BudgetGuard.reserve(tenant_id, call_scope, est_cost, policy)
+    except BudgetExceeded as e:
+        log.warning("erp_ai budget exceeded tenant=%s scope=%s used=%s "
+                    "limit=%s", tenant_id, e.scope, e.used, e.limit)
+        return None, {"fallback": True,
+                      "reason": f"budget_exceeded:{e.scope}",
+                      "latency_ms": int((time.perf_counter() - started)
+                                        * 1000)}
+
+    try:
+        tenant_token = await BillingService.get_tenant_newapi_token(
+            db, tenant_id)
+        result = await asyncio.wait_for(
+            router.chat(model, messages, None, tenant_id=tenant_id,
+                       tenant_token=tenant_token),
+            timeout=settings.ERP_AI_TIMEOUT)
+        await BudgetGuard.settle(tenant_id, call_scope, est_cost,
+                                 result.cost_usd)
+        await CostTimeseries.record(tenant_id, result.cost_usd)
+        _record_token_usage(db, tenant_id, model, result)
+        return result.content, {
+            "model": model, "fallback": False,
             "latency_ms": int((time.perf_counter() - started) * 1000),
-            "prompt_tokens": int(usage.get("prompt_tokens") or 0),
-            "completion_tokens": int(usage.get("completion_tokens") or 0),
-            "total_tokens": int(usage.get("total_tokens") or 0),
+            "prompt_tokens": int(result.usage.get("prompt") or 0),
+            "completion_tokens": int(result.usage.get("completion") or 0),
+            "total_tokens": int(result.usage.get("prompt") or 0)
+                          + int(result.usage.get("completion") or 0),
         }
     except Exception as e:  # noqa: BLE001 —— 任何异常都降级，不阻断业务
+        # 调用失败：预占的预算按 0 实际花费结算（释放预占额度）。
+        await BudgetGuard.settle(tenant_id, call_scope, est_cost, 0.0)
         log.warning("agent_complete failed, fallback to rule: %s", e)
         return None, {"fallback": True, "reason": str(e)[:2000],
-                      "latency_ms": int((time.perf_counter() - started) * 1000)}
+                      "latency_ms": int((time.perf_counter() - started)
+                                        * 1000)}
 
 
-async def agent_json(system: str, user: str, *, temperature: float = 0.3,
-                     with_meta: bool = False):
+async def agent_json(tenant_id: str, db, system: str, user: str, *,
+                     temperature: float = 0.3, with_meta: bool = False):
     """JSON 结构化输出；解析失败返回 None。"""
-    raw, meta = await _agent_complete_meta(system, user, json_mode=True,
-                                            temperature=temperature)
+    raw, meta = await _agent_complete_meta(
+        tenant_id, db, system, user, json_mode=True, temperature=temperature)
     if not raw:
         return (None, meta) if with_meta else None
     try:
@@ -139,43 +196,48 @@ async def agent_json(system: str, user: str, *, temperature: float = 0.3,
 
 
 # ---------- 具体智能点 ----------
-async def generate_listing_text(name: str, category: str, attrs: dict,
-                                lang: str = "en") -> dict | None:
+async def generate_listing_text(tenant_id: str, db, name: str, category: str,
+                                attrs: dict, lang: str = "en") -> dict | None:
     """生成 listing 标题 + 五点卖点（刊登上货模块）。"""
     system = ("You are an e-commerce listing copywriter. "
               "Reply ONLY with JSON: {\"title\": str, \"bullets\": [str]}. "
               f"Write in {lang}, native quality, under 10 words per bullet.")
     user = (f"Product: {name}\nCategory: {category}\n"
             f"Attributes: {json.dumps(attrs, ensure_ascii=False)}")
-    return await agent_json(system, user, temperature=0.7)
+    return await agent_json(tenant_id, db, system, user, temperature=0.7)
 
 
-async def suggest_purchase(sku_lines: str, context: str) -> str | None:
+async def suggest_purchase(tenant_id: str, db, sku_lines: str,
+                           context: str) -> str | None:
     """生成智能采购建议说明（智能采购模块）。"""
     system = ("You are a supply-chain analyst for a cross-border seller. "
               "Give a concise purchase suggestion (2-4 sentences) covering "
               "reorder qty, urgency, and risk. Plain text, no markdown.")
     return await agent_complete(
-        system, f"SKU data:\n{sku_lines}\n\nContext:\n{context}")
+        tenant_id, db, system,
+        f"SKU data:\n{sku_lines}\n\nContext:\n{context}")
 
 
-async def analyze_sales(question: str, data_summary: str) -> dict | None:
+async def analyze_sales(tenant_id: str, db, question: str,
+                        data_summary: str) -> dict | None:
     """自然语言问数（数据统计模块）。返回 {\"answer\": str, \"insights\": [str]}。"""
     system = ("You are a data analyst. Answer the merchant question based on "
               "the provided data. Reply ONLY with JSON: "
               "{\"answer\": str, \"insights\": [str]}.")
-    return await agent_json(system, f"Question: {question}\nData: {data_summary}")
+    return await agent_json(
+        tenant_id, db, system, f"Question: {question}\nData: {data_summary}")
 
 
-async def parse_collection(text: str) -> dict | None:
+async def parse_collection(tenant_id: str, db, text: str) -> dict | None:
     """从商品页文本提取结构化字段（数据采集模块）。"""
     system = ("Extract product fields from the scraped text. Reply ONLY with "
               "JSON: {\"name\": str, \"price_cents\": int, \"currency\": str, "
               "\"description\": str, \"images\": [str], \"specs\": {}}.")
-    return await agent_json(system, text, temperature=0.1)
+    return await agent_json(tenant_id, db, system, text, temperature=0.1)
 
 
-async def plan_source_import(normalized: dict, checks: dict,
+async def plan_source_import(tenant_id: str, db, normalized: dict,
+                             checks: dict,
                              memory: list[dict] | None = None) -> dict | None:
     """为供应源导入提出工具计划；调用方必须再经过 safe_plan 过滤。"""
     system = ("You are an ERP sourcing agent. Reply ONLY with JSON containing "
@@ -187,18 +249,19 @@ async def plan_source_import(normalized: dict, checks: dict,
             f"Rule checks: {json.dumps(checks, ensure_ascii=False)}\n"
             f"Relevant historical observations: "
             f"{json.dumps(memory or [], ensure_ascii=False)}")
-    parsed, meta = await agent_json(system, user, temperature=0.1,
-                                    with_meta=True)
+    parsed, meta = await agent_json(tenant_id, db, system, user,
+                                    temperature=0.1, with_meta=True)
     if parsed is not None:
         parsed["_meta"] = meta
     return parsed
 
 
 # ---------- CRM 智能点（跨境 B2B 客户管理 + Agent） ----------
-async def crm_enrich_contact(contact: dict, orders_summary: str = "") -> dict | None:
+async def crm_enrich_contact(tenant_id: str, db, contact: dict,
+                             orders_summary: str = "") -> dict | None:
     """客户富集：建议标签 + 分群 + 健康分(0-100) + 摘要 + 下一步。
 
-    降级：网关/令牌不可用或解析失败 → None（调用方保留现有值）。
+    降级：网关/令牌不可用、预算超限或解析失败 → None（调用方保留现有值）。
     """
     system = (
         "You are a B2B cross-border CRM analyst. Given a customer profile, "
@@ -209,11 +272,11 @@ async def crm_enrich_contact(contact: dict, orders_summary: str = "") -> dict | 
     )
     user = (f"Customer: {json.dumps(contact, ensure_ascii=False)}\n"
             f"Order history: {orders_summary or 'none'}")
-    return await agent_json(system, user, temperature=0.3)
+    return await agent_json(tenant_id, db, system, user, temperature=0.3)
 
 
-async def crm_draft_followup(contact: dict, context: str = "",
-                             lang: str = "en") -> str | None:
+async def crm_draft_followup(tenant_id: str, db, contact: dict,
+                             context: str = "", lang: str = "en") -> str | None:
     """生成多语言跟进消息（邮件/聊天），贴合客户语言与跨境语境。"""
     system = (
         "You are a cross-border B2B account manager. Write a concise, "
@@ -224,10 +287,10 @@ async def crm_draft_followup(contact: dict, context: str = "",
     )
     user = (f"Customer: {json.dumps(contact, ensure_ascii=False)}\n"
             f"Context / what to follow up on: {context or 'general check-in'}")
-    return await agent_complete(system, user, temperature=0.6)
+    return await agent_complete(tenant_id, db, system, user, temperature=0.6)
 
 
-async def crm_next_best_action(contact: dict,
+async def crm_next_best_action(tenant_id: str, db, contact: dict,
                                interactions: list[dict] | None = None
                                ) -> dict | None:
     """下一步最佳动作：基于客户状态与近期互动推荐动作 + 优先级 + 理由。"""
@@ -240,4 +303,4 @@ async def crm_next_best_action(contact: dict,
     user = (f"Customer: {json.dumps(contact, ensure_ascii=False)}\n"
             f"Recent interactions: "
             f"{json.dumps(interactions or [], ensure_ascii=False)}")
-    return await agent_json(system, user, temperature=0.3)
+    return await agent_json(tenant_id, db, system, user, temperature=0.3)

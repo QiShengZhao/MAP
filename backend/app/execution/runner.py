@@ -254,6 +254,16 @@ class Runner:
 
             if not result.tool_calls:
                 await self._finish(db, run, result.content, usage)
+                if settings.LOOP_ENGINE_SHADOW_ENABLED:
+                    # 二期引擎接入验证：默认关闭，开启时也在真实完成逻辑
+                    # 之后才触发，且自己兜底全部异常（见 shadow_eval.py）
+                    # ——不会影响、不会延迟、不会阻断上面这行已经产生的
+                    # 真实结果。
+                    from app.execution.shadow_eval import shadow_evaluate_run
+                    await shadow_evaluate_run(
+                        tenant_id=self.tenant_id, run_id=self.run_id,
+                        history=list(history), tools=list(schemas),
+                        model=current.model, tenant_token=tenant_token)
                 return RunOutcome.COMPLETED
 
             history.append(result.as_message())

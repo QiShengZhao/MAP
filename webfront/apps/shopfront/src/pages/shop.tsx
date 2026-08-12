@@ -2,6 +2,7 @@ import { useState, useEffect, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useI18n } from "@/i18n";
 import { useCart } from "@/state/cart";
+import { trackFunnel } from "@/api/track";
 import { useUI } from "@/state/ui";
 import { useSeo } from "@/seo/useSeo";
 import { pageUrl } from "@/seo/site";
@@ -140,6 +141,17 @@ export function ProductPage() {
 
   const imgs = p?.images?.length ? p.images.map((i) => i.url) : p?.image_url ? [p.image_url] : [];
   const rating = p?.rating?.average ?? 0;
+
+  // 必须声明在下面的早退之前——hooks 不能条件调用。依赖 p?.id 而非 p，
+  // 避免 react-query 后台重取返回新对象引用时重复上报同一次浏览。
+  useEffect(() => {
+    if (p?.id) {
+      trackFunnel("product_view", {
+        product_id: p.id,
+        meta: { slug: p.slug, price_cents: p.price_cents },
+      });
+    }
+  }, [p?.id]);
 
   if (isLoading) {
     return (
@@ -455,6 +467,14 @@ export function CheckoutPage() {
   const [form, setForm] = useState({ email: "", name: "", country: "", address: "", city: "" });
   const set = (k: keyof typeof form) => (e: any) => setForm((f) => ({ ...f, [k]: e.target.value }));
 
+  // 挂载即上报，而不是挂在两处 navigate("/checkout") 上——直接粘链接进来的
+  // 访客同样要算进漏斗，否则 begin_checkout 会系统性少计。
+  useEffect(() => {
+    trackFunnel("begin_checkout", {
+      meta: { item_count: items.length, subtotal_cents: subtotalCents, currency },
+    });
+  }, []);
+
   if (done) {
     return (
       <Container className="py-20 text-center">
@@ -474,10 +494,21 @@ export function CheckoutPage() {
       items: items.map((i) => ({ product_id: i.productId, qty: i.qty })),
       currency,
     };
+    const meta = { item_count: items.length, subtotal_cents: subtotalCents, currency };
     try {
-      await shopApi.createOrder(payload);
+      const created: any = await shopApi.createOrder(payload);
+      trackFunnel("payment_success", { order_id: created?.order_no || "", meta });
+      // 后端返回收银台地址时，跳转前先记一笔——这一步之后访客就离开本站了，
+      // 不记就无法区分「没进支付」和「进了支付没回来」。
+      if (created?.checkout_url) {
+        trackFunnel("payment_redirect", { order_id: created?.order_no || "", meta });
+        clear();
+        window.location.assign(created.checkout_url);
+        return;
+      }
     } catch {
       // 演示环境无后端数据库时，仍完成下单流程以便预览
+      trackFunnel("payment_fail", { meta });
     }
     clear();
     setDone(true);

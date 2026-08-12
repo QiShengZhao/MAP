@@ -56,6 +56,11 @@ TABLE_DB: dict[str, str] = {
     "erp_agent_memories": PLATFORM,
     "erp_outbox_events": PLATFORM,   # 事件总线 outbox，平台基建
     "erp_audit_events": PLATFORM,    # 审计日志，平台基建
+    # Agent 决策/结果/轨迹（二期批次 A：N2+N4，跟随引擎而非任一业务域）
+    "agent_decisions": PLATFORM,
+    "decision_outcomes": PLATFORM,
+    "agent_trajectories": PLATFORM,
+    "eval_cases": PLATFORM,
 
     # ---------------- catalog ----------------
     "products": CATALOG,
@@ -115,6 +120,7 @@ TABLE_DB: dict[str, str] = {
     "shipments": ORDER,
     "tracking_events": ORDER,
     "shop_funnel_events": ORDER,       # 转化漏斗埋点，跟随交易域
+    "shop_sessions": ORDER,            # 会话级归因聚合，跟随漏斗事件
     "buyer_addresses": ORDER,
     "refund_requests": ORDER,
     "return_requests": ORDER,

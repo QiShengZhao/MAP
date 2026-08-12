@@ -7,7 +7,12 @@ from app.infra.db import SessionLocal
 from app.domain.models import BillingAccount, UsageRecord, UsageReportCursor
 
 log = logging.getLogger("billing-reporter")
-stripe.api_key = settings.STRIPE_API_KEY
+
+
+def _stripe():
+    """凭据在调用时绑定，见 billing._stripe() 的说明。"""
+    stripe.api_key = settings.STRIPE_API_KEY
+    return stripe
 
 UNIT_SIZE = {"tokens": 1000, "sandbox_seconds": 60}
 KIND_TO_ITEM = {"tokens": "si_tokens", "sandbox_seconds": "si_sandbox"}
@@ -42,7 +47,7 @@ async def report_tenant(db, acc):
         if total <= 0:
             continue
         qty = billable_quantity(kind, int(total))
-        stripe.SubscriptionItem.create_usage_record(
+        _stripe().SubscriptionItem.create_usage_record(
             item_id, quantity=qty, action="increment",
             timestamp=int(time.time()),
             idempotency_key=usage_batch_key(

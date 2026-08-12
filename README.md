@@ -13,7 +13,7 @@
 
 > 多商家租户隔离 · 商品/订单/履约微服务化 · 三端协同（平台 / 商家 / 买家）· 内置智能体自动化
 
-[快速开始](#-快速开始) · [三端协同](#-这是什么) · [商城前台](#-map-shop-商城前台) · [架构](#-架构总览) · [部署](#-部署) · [API](#-api-速查)
+[快速开始](#-快速开始) · [三端协同](#-这是什么) · [商城前台](#-map-shop-商城前台) · [架构](#-架构总览) · [一期/二期](#-一期说明与二期规划) · [部署](#-部署) · [API](#-api-速查)
 
 </div>
 
@@ -29,7 +29,7 @@
 |---|---|---|
 | 🛠 平台管理端（Admin / Console） | 平台运营、租户与商家治理、数据看板 | `/admin/` |
 | 🏪 商家后台（ERP） | 商家开店、商品上架、订单履约、库存 | `/erp/` |
-| 🛒 买家商城前台（Storefront） | 跨境商品浏览、加购、下单、支付、工单 | `/shopfront/` |
+| 🛒 买家商城前台（Storefront） | 跨境商品浏览、加购、下单、支付、工单 | `/shopfront/`（原生）· `/store/`（React 并行） |
 
 **适合谁**：要为多个商家/品牌提供独立开店与跨店采购能力，且对**多租户数据隔离**、**合规审计**、**自动化运营**有硬性要求的团队。
 
@@ -80,11 +80,69 @@ PYTHONPATH=.. uvicorn app.main:app --reload
 
 ## 🏗 架构总览
 
-![多租户分布式 AI Agent 平台完整架构图](WechatIMG451.jpg)
+定位：**Shopify 式多商家跨境电商 SaaS**，电商核心微服务化；其上内嵌可隔离 / 可审批 / 可计量的 **AI Agent 引擎**（客服、运营、ERP 自动化）。
+
+### 全站拓扑（电商 SaaS + 微服务）
+
+```
+┌─ 买家 ──────────────────┐  ┌─ 商家 ────────────┐  ┌─ 平台 ──────────────┐
+│ /shopfront/ 原生 SPA     │  │ /erp/ React 产物  │  │ /admin/ React 产物  │
+│ /store/ React 并行验收   │  │ erp.* → /erp/     │  │ admin.* → /admin/   │
+└────────────┬────────────┘  └─────────┬─────────┘  └──────────┬──────────┘
+             └─────────────────────────┼────────────────────────┘
+                                       ▼
+                    ┌── api :8000（对外唯一宿主入口）──┐
+                    │ 平台面 /v1/auth · runs · stream · │
+                    │        billing · platform · seo… │
+                    │ 单进程可聚合挂载：                 │
+                    │   /v1/shop · /v1/erp · /v1/support│
+                    │ 静态托管三端 + /site · /desktop   │
+                    └───┬──────────┬──────────┬────────┘
+            ┌───────────┼──────────┼──────────┼──────────────┐
+            ▼           ▼          ▼          ▼              ▼
+      shop-catalog  shop-order  shop-erp  shop-support    agent
+       逻辑 :8010    :8011       :8040      :8012         :8030
+       /v1/shop/*    /v1/shop/*  /v1/erp/*  /v1/support/* /v1/agents
+       (目录)        (交易)      + /mcp     (工单)         ·models·memories·skills
+            │
+            ▼
+      worker×3 · scheduler · event-relay · audit-writer · risk-consumer
+      sandbox-reaper · burn-monitor · billing-reporter
+            │
+      PostgreSQL(RLS) · Redis · MinIO · Kafka(+ZK+Schema Registry)
+      Nacos · Flink · NewAPI(LLM 网关)
+```
+
+| 部署要点 | 说明 |
+|---|---|
+| **默认入口** | 浏览器只打到 `api:8000`；compose 内微服务容器统一听 `8000`，**逻辑/Nacos 端口**见上表 |
+| **单进程模式** | `backend/app/main.py` `include_router` 直接挂载 catalog/order/erp/support（兼容本地与测试） |
+| **拆分模式** | 各 `shop-*` / `agent` 独立进程；经 Nacos 注册发现，或 `*_SERVICE_URL` 指对端 |
+| **数据** | 电商微服务**共享** Postgres（应用层拆分）；全表 `tenant_id` + RLS |
+| **Phase2** | `backend/app/engine` 为域包合约/注册层（进行中），**不是**独立 compose 服务 |
+
+| 组件 | 职责 |
+|------|------|
+| **api** | REST + SSE/WS + JWT 多租户；静态三端托管；单进程时聚合电商路由 |
+| **shop-catalog / shop-order / shop-erp / shop-support** | 商品目录 · 交易履约 · 商家后台 · 客服工单 |
+| **agent** | 可拆出的 Agent 能力面（agents / models / memories / skills） |
+| **worker** | 消费 Run 队列，执行 Agent 主循环（compose replicas=3） |
+| **scheduler** | 卡住 Run 恢复、审批过期、paused Run 自动 requeue |
+| **event-relay / audit-writer / risk-consumer** | Kafka 事件分流、审计落库、风控评估 |
+| **Flink** | 1 分钟窗口指标聚合 → risk-metrics |
+| **sandbox-reaper** | 清理过期沙箱 |
+| **burn-monitor / billing-reporter** | 预算燃烧率、Stripe 用量上报 |
+| **nacos / new-api** | 配置与服务注册（可关）；LLM 网关 |
+
+### Agent 引擎子系统（内嵌自动化）
+
+下图仅为平台内嵌的 **AI Agent 运行时**（非整站唯一架构）。电商三端与微服务见上节。
+
+![Agent 引擎架构（平台子系统）](WechatIMG451.jpg)
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
-│ 用户入口   浏览器 · 控制台 · 管理员 · 消息输入 · 审批 · 实时查看 · 产物下载    │
+│ 用户入口   工作台 · 审批 · 实时查看 · 产物下载 · ERP Agent / 导购对话        │
 └────────────────────────────────────────────────────────────────────────┘
                                    │
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -105,8 +163,7 @@ PYTHONPATH=.. uvicorn app.main:app --reload
                                    │
 ┌────────────────────────────────────────────────────────────────────────┐
 │ Runtime层  Agent · ModelRouter · Tools · Handoffs · Guardrails · Approval  │
-│            ─────────────────────────────────────────────────────────────  │
-│            Sandbox 子系统：gVisor Pod · Browser · Sidecar · exec API        │
+│            Sandbox：gVisor Pod · Browser · Sidecar · exec API              │
 └────────────────────────────────────────────────────────────────────────┘
                                    │
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -116,21 +173,7 @@ PYTHONPATH=.. uvicorn app.main:app --reload
 ┌────────────────────────────────────────────────────────────────────────┐
 │ 基础设施   PostgreSQL(RLS) · Redis · Object Storage(S3/MinIO) · Kubernetes  │
 └────────────────────────────────────────────────────────────────────────┘
-
-      ━━ 主流程数据流   ┄┄ 控制/调度流   ┈┈ 服务调用   ∿∿ 实时流(SSE/WS)
 ```
-
-| 组件 | 职责 |
-|------|------|
-| **api** | REST + SSE + JWT 多租户 |
-| **worker** | 消费 Run 队列，执行 Agent 主循环 |
-| **scheduler** | 卡住 Run 恢复、审批过期、paused Run 自动 requeue |
-| **event-relay / audit-writer / risk-consumer** | Kafka 事件分流、审计落库、风控评估 |
-| **Flink** | 1 分钟窗口指标聚合 → risk-metrics |
-| **sandbox-reaper** | 清理过期沙箱 |
-| **burn-monitor / billing-reporter** | 预算燃烧率、Stripe 用量上报 |
-
-> 注：上图描绘的是平台**内置的 AI Agent 自动化引擎**（支撑客服 / 运营 / 数据等场景）。电商核心业务由 `shop_catalog` / `shop_erp` / `shop_order` / `shop_support` 四个独立微服务承载，前端三端（admin / erp / shopfront）见上「📌 这是什么」的三端协同表。
 
 ---
 
@@ -355,8 +398,8 @@ PYTHONPATH=.. python -m app.scheduling.scheduler                        # 终端
 
 ```bash
 cd backend
-alembic current                    # 当前 head：0075
-alembic history                    # 77 个版本，0001 初始 schema → … → 0075 workflow_subflow
+alembic current                    # 当前 head：0077
+alembic history                    # 79 个版本，0001 初始 schema → … → 0077 shop_content_marketing
 alembic revision --autogenerate -m "describe change"
 alembic upgrade head
 ```
@@ -368,6 +411,18 @@ alembic upgrade head
 
 ## 📂 项目结构
 
+> ### ⚠️ AI / Agent 强制约定（不可跳过）
+>
+> **凡改动本仓库的目录布局、模块边界、入口文件、微服务拆分、前端应用位置、迁移 head、部署拓扑、或关键路径语义时，必须在同一变更中同步更新本节「项目结构」与「🏗 架构总览」。**
+>
+> - 新增 / 删除 / 重命名目录或关键文件 → 立刻改本节树与注释
+> - 职责迁移（如 API 从 `backend` 迁到 `services/*`）→ 立刻改边界说明、路径注释与架构拓扑图
+> - 服务端口 / compose 拓扑 / 三端入口变化 → 立刻改「🏗 架构总览」
+> - 仅改实现、结构未变 → 可不改本节；但若 README 其它章节（API / 快速开始 / 部署）已过时，仍须一并更新
+> - **禁止**只改代码、让文件说明滞后；未同步更新视为未完成
+>
+> 权威位置：`README.md` →「📂 项目结构」+「🏗 架构总览」。Cursor 规则见 `.cursor/rules/readme-structure-sync.mdc`。
+
 <details>
 <summary><b>点击展开完整目录树</b></summary>
 
@@ -375,150 +430,96 @@ alembic upgrade head
 MAP/                                # Monorepo 根（部署编排与文档）
 ├── backend/                        # 🖥 总后端（FastAPI API / Worker / Scheduler / 基础设施）
 │   ├── app/
-│   │   ├── main.py                    # FastAPI 入口 + 静态控制台
+│   │   ├── main.py                    # FastAPI 入口 + 静态资源托管
 │   │   ├── config.py                  # 全配置 + 生产环境强校验
 │   │   │
-│   │   ├── infra/                     # 基础设施层
-│   │   │   ├── db.py                  #   Postgres + tenant_session(RLS)
-│   │   │   ├── redis_client.py
-│   │   │   └── object_storage.py
+│   │   ├── infra/                     # 基础设施层（db / redis / object_storage / cache / AI 爬虫埋点 …）
+│   │   ├── domain/                    # 业务域模型（models.py · erp_models.py；全表 tenant_id）
 │   │   │
-│   │   ├── domain/models.py           # 业务域：全表 tenant_id
-│   │   │
-│   │   ├── api/                       # 接入层
+│   │   ├── api/                       # 接入层（deps + 22× routes_*.py）
 │   │   │   ├── deps.py                #   JWT → Tenant → Workspace
-│   │   │   ├── routes_auth.py         #   注册/登录/刷新/登出（限流+锁定）
-│   │   │   ├── routes_run.py          #   创建 Run + 并发配额 + 风控闸门
-│   │   │   ├── routes_stream.py       #   SSE 断点续传
-│   │   │   ├── routes_ws.py           #   WebSocket
+│   │   │   ├── routes_auth.py · routes_run.py · routes_stream.py · routes_ws.py
 │   │   │   ├── routes_approval.py · routes_artifact.py · routes_usage.py
-│   │   │   ├── routes_skill.py · routes_agent.py · routes_policy.py
-│   │   │   ├── routes_memory.py       #   长期记忆 CRUD + 检索
-│   │   │   ├── routes_sandbox.py · routes_billing.py
-│   │   │   ├── routes_admin.py        #   Run 监控/审计回放/路由观测
-│   │   │   ├── routes_risk.py         #   规则 CRUD + dry-run + 暂停管理
-│   │   │   └── routes_internal.py     #   Sidecar 回调
+│   │   │   ├── routes_skill.py · routes_agent.py · routes_policy.py · routes_memory.py
+│   │   │   ├── routes_sandbox.py · routes_billing.py · routes_admin.py · routes_risk.py
+│   │   │   ├── routes_internal.py     #   Sidecar 回调
+│   │   │   ├── routes_platform.py · routes_platform_ops.py   # 平台管理面
+│   │   │   ├── routes_mcp.py · routes_workflow.py · routes_workspace.py
+│   │   │   └── routes_seo.py          #   sitemap / SSR 商品页 / llms.txt
 │   │   │
-│   │   ├── scheduling/                # 调度层
-│   │   │   ├── queue.py               #   Redis Stream / Kafka 双实现
-│   │   │   ├── lock.py                #   分布式锁（Lua 续期/安全释放）
-│   │   │   └── scheduler.py           #   僵尸恢复 + Paused Resume 扫描
+│   │   ├── scheduling/                # 调度层（queue · lock · scheduler）
+│   │   ├── execution/                 # 执行层（worker · runner · run_statemachine · pause · workflow）
+│   │   ├── runtime/                   # 模型路由 / 预算 / 沙箱 / 防护
+│   │   ├── eventbus/                  # Kafka 事件总线（relay / audit / risk / dlq）
+│   │   ├── risk/                      # 风控规则引擎（expression · engine）
+│   │   ├── platform_services/         # 策略 / 用量 / 计费 / Artifact / 电商适配（tax/rma/stripe/waffo…）
+│   │   ├── security/                  # JWT 轮换 · headers · 限流 · 密码
+│   │   ├── observability/             # Tracing 等
+│   │   ├── engine/                    # Phase2 域包合约（contracts · registry）
+│   │   ├── i18n/                      # 站点文案（site_texts）
 │   │   │
-│   │   ├── execution/                 # 执行层
-│   │   │   ├── worker.py              #   消费 + 锁 + 并发 + 接管
-│   │   │   ├── runner.py              #   Agent Loop（含 pause/resume）
-│   │   │   ├── run_statemachine.py    #   CAS 状态机
-│   │   │   └── pause.py               #   PauseController 安全点截停
-│   │   │
-│   │   ├── runtime/                   # 运行时支撑（模型路由/预算/沙箱/防护）
-│   │   │   ├── model_router.py · model_stats.py · model_provider.py
-│   │   │   ├── budget.py              #   三级预算 Lua 原子
-│   │   │   ├── guardrails.py · approval.py
-│   │   │   ├── sandbox_base.py        #   后端抽象接口
-│   │   │   ├── sandbox.py             #   K8s + gVisor
-│   │   │   ├── sandbox_docker.py      #   Docker（单机）
-│   │   │   ├── sandbox_local.py       #   Local（开发/CI）
-│   │   │   └── sandbox_factory.py · sandbox_reaper.py
-│   │   │
-│   │   ├── eventbus/                  # Kafka 事件总线
-│   │   │   ├── kafka_client.py        #   幂等 Producer + Topic 管理
-│   │   │   ├── schemas.py · avro_serde.py
-│   │   │   ├── bus.py                 #   统一发布（avro/json 灰度）
-│   │   │   ├── relay_consumer.py      #   Kafka→Redis（SSE/WS 桥）
-│   │   │   ├── audit_consumer.py      #   Kafka→PG 批量幂等
-│   │   │   ├── risk_consumer.py       #   指标桶 → 规则引擎
-│   │   │   └── dlq.py · dlq_replayer.py
-│   │   │
-│   │   ├── risk/                      # 风控规则引擎
-│   │   │   ├── expression.py          #   AST 白名单 DSL
-│   │   │   └── engine.py              #   热更新/cooldown/动作执行
-│   │   │
-│   │   ├── platform_services/         # 平台服务层
-│   │   │   ├── policy.py · usage.py · artifact_service.py
-│   │   │   ├── billing.py · billing_reporter.py · seats.py
-│   │   │   └── cost_timeseries.py · burn_monitor.py
-│   │   │
-│   │   ├── security/
-│   │   │   ├── jwt_keys.py            #   kid 轮换 + 吊销
-│   │   │   ├── hardening.py           #   安全 headers + 滑窗限流
-│   │   │   └── passwords.py
-│   │   │
-│   │   ├── observability/tracing.py
-│   │   │
-│   │   └── static/                    # 静态前端（原生 JS SPA，StaticFiles 统一托管）
-│   │       ├── shopfront/              #   买家商城前台（MAP Shop，本会话增强）
-│   │       ├── erp/                    #   商家后台（ERP 工作台）
-│   │       ├── admin/                  #   平台管理控制台
+│   │   └── static/                    # StaticFiles 统一托管（原生 + React 构建产物）
+│   │       ├── shopfront/              #   买家商城前台（原生 SPA）
+│   │       ├── store/                  #   买家商城前台（React，webfront/apps/shopfront 产物）
+│   │       ├── erp/                    #   商家后台（React，webfront/apps/erp 产物）
+│   │       ├── admin/                  #   平台管理控制台（React，webfront/apps/console 产物）
 │   │       ├── billing/ · pricing/ · privacy/ · terms/ · site/ · desktop/
-│   │       ├── css/                   #     共享样式（含 shopfront.css / console.css）
-│   │       └── js/                    #     共享脚本（api · i18n · shop · components …）
+│   │       ├── css/ · js/             #   共享样式与脚本
+│   │       └── robots.txt
 │   │
 │   ├── alembic/                       # 数据库迁移
 │   │   ├── env.py
 │   │   └── versions/
 │   │       ├── 20250611_0001_initial_schema.py
-│   │       ├── ……                       #   中间 73 个版本（RLS / 记忆 / 电商 / 履约 / 结算 …）
-│   │       └── 20260809_0075_workflow_subflow.py   #   最新 head（共 77 个版本）
-│   ├── sidecar/watcher.py             # Artifact 自动上传 + 回调
+│   │       ├── ……                       #   中间版本（RLS / 记忆 / 电商 / 履约 / ERP merge …）
+│   │       └── 20260810_0077_shop_content_marketing.py   #   最新 head（共 79 个版本）
+│   ├── sidecar/ (watcher.py · Dockerfile)
 │   ├── browser/Dockerfile             # Headless Chromium
 │   ├── sandbox/Dockerfile             # 沙箱主镜像
-│   ├── flink/ (Dockerfile · risk_job.py)
-│   ├── scripts/ (init_db.py · init_stripe.py · check_rls.py)
-│   ├── deploy/ (k8s.yaml · gvisor-runtimeclass.yaml · postgres-init.sql)
+│   ├── flink/ (Dockerfile · risk_job.py · configure-flink.sh)
+│   ├── scripts/ (init_db.py · init_stripe.py · seed_shop.py · check_rls.py · …)
+│   ├── deploy/ (k8s.yaml · k8s-local.yaml · k8s-shop.yaml · gvisor-runtimeclass.yaml · postgres-init.sql)
 │   ├── tests/                         # pytest + fakeredis + aiosqlite
-│   ├── requirements.txt · requirements-dev.txt
+│   ├── requirements.txt · requirements-dev.txt · requirements-flink.txt
 │   └── alembic.ini · pytest.ini
 │
 ├── agent/                         # 🤖 智能体微服务（独立自治，对外只提供 Agent 能力）
 │   ├── main.py                        # agent 微服务入口（/v1/agents · /v1/models · /v1/memories · /v1/skills）
-│   ├── __init__.py                    # 对外能力入口（AgentRegistry / ToolRegistry / MemoryService ...）
-│   ├── runtime/
-│   │   ├── agents.py                  #   Handoff / Agent-as-Tool（AgentRegistry）
-│   │   ├── state.py                   #   RunState 检查点（StateService）
-│   │   └── tools.py                   #   工具注册表（ToolRegistry / ToolContext）
-│   ├── memory/
-│   │   └── service.py                 #   会话摘要 + 长期记忆（MemoryService）
-│   └── skills/
-│       ├── catalog.py                 #   精选 Skill 目录
-│       └── importer.py                #   HTTPS SKILL.md 安全拉取
+│   ├── __init__.py                    # 对外能力入口（AgentRegistry / ToolRegistry / MemoryService …）
+│   ├── requirements.txt
+│   ├── runtime/ (agents.py · state.py · tools.py)
+│   ├── memory/service.py              # 会话摘要 + 长期记忆
+│   └── skills/ (catalog.py · importer.py)
 │
 ├── services/                      # 🛒 电商微服务（应用层拆分，共享数据库）
-│   ├── shop_common.py                 #   catalog / erp / order 共享辅助（运费/税费/规格/商品加载）
-│   ├── Dockerfile.microservice        #   电商微服务通用镜像
-│   ├── shop_catalog/                  #   商品目录服务（分类/商品/规格/评价/图片）
-│   │   ├── main.py                    #     入口：uvicorn services.shop_catalog.main:app --port 8010
-│   │   ├── api.py                     #     /v1/shop/products · categories · reviews · images
-│   │   └── requirements.txt
-│   ├── shop_erp/                      #   商家后台服务（开店/商品管理/订单履约/库存）
-│   │   ├── main.py                    #     入口：uvicorn services.shop_erp.main:app --port 8040
-│   │   ├── api.py                     #     /v1/erp/* 商家侧 API
-│   │   └── requirements.txt
-│   ├── shop_order/                    #   订单服务（下单/支付/退款/退货/地址/优惠券）
-│   │   ├── main.py                    #     入口：uvicorn services.shop_order.main:app --port 8011
-│   │   ├── api.py                     #     /v1/shop/orders · coupons · quote · returns · addresses
-│   │   └── requirements.txt
-│   └── shop_support/                  #   客服服务（工单台）
-│       ├── main.py                    #     入口：uvicorn services.shop_support.main:app --port 8020
-│       ├── api.py                     #     /v1/support/tickets · guest/tickets
-│       ├── support_flow.py            #     工单状态机（纯函数）
-│       └── requirements.txt
+│   ├── shop_common.py                 # catalog / erp / order 共享辅助
+│   ├── Dockerfile.microservice
+│   ├── shop_catalog/                  # 商品目录（:8010）— main · api · internal_api
+│   ├── shop_erp/                      # 商家后台（:8040）— api + agent_* · stock_ops · connectors …
+│   ├── shop_order/                    # 订单（:8011）— main · api · internal_api
+│   └── shop_support/                  # 客服（逻辑 :8012）— api · support_flow
 │
-├── client/                        # 💻 客户端
-│   └── desktop/                       # Tauri 桌面端（壳，加载服务端 /desktop/ 页面）
+├── client/desktop/                # 💻 Tauri 桌面端（壳，加载服务端 /desktop/）
 │
-├── webfront/                      # 🌐 Web 前端（npm workspaces monorepo，Vite + React + TS + Tailwind）
+├── webfront/                      # 🌐 Web 前端（npm workspaces · Vite + React + TS + Tailwind）
 │   ├── apps/
-│   │   ├── client/                    #   智能体工作台（Agent Workbench）
+│   │   ├── client/                    #   智能体工作台
 │   │   ├── console/                   #   管理员控制台
-│   │   ├── erp/                       #   商家后台（React 版，与静态 /erp/ 同源）
-│   │   └── source-extension/          #   源扩展 / 浏览器扩展壳
-│   └── packages/shared/               #   共享包（i18n / UI / 类型 / 设计令牌）
+│   │   ├── erp/                       #   商家后台（React，与静态 /erp/ 同源）
+│   │   ├── shopfront/                 #   买家商城前台（React）
+│   │   └── source-extension/          #   浏览器扩展壳
+│   └── packages/shared/               #   共享包（api / auth / i18n / ui / types / 设计令牌）
 │
-├── docker-compose.yml
-├── Dockerfile
+├── docs/                          # 设计与阶段文档
+│   ├── phase1/ (plans · specs · seo · summary …)
+│   ├── phase2/ (plan · batch0 · dev · engine)
+│   └── microservices/
+│
+├── .cursor/rules/                 # AI 强制约定（含 readme-structure-sync.mdc）
 ├── .github/workflows/ (ci.yml · desktop.yml)
+├── docker-compose.yml · Dockerfile · llms.example.txt
 ├── .env.example · .env.production.example
-└── README.md
+└── README.md                      # ← 本节为权威文件说明，结构变更必须同步更新
 ```
 
 </details>
@@ -992,7 +993,7 @@ POST   /v1/erp/migration/tasks         搬家任务
 </details>
 
 <details>
-<summary><b>客服 /v1/support（shop_support :8020）</b></summary>
+<summary><b>客服 /v1/support（shop_support 逻辑 :8012）</b></summary>
 
 ```http
 POST   /v1/support/tickets             提交工单（登录）
@@ -1121,7 +1122,28 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 
 ---
 
-## 🗺 Roadmap
+## 🗺 一期说明与二期规划
+
+> 权威长文：一期 [`docs/phase1/summary.md`](docs/phase1/summary.md) · 二期 [`docs/phase2/plan.md`](docs/phase2/plan.md) · 批次 A [`docs/phase2/batch0-plan.md`](docs/phase2/batch0-plan.md) · 北极星 [`docs/microservices/2030_agent_native_architecture.md`](docs/microservices/2030_agent_native_architecture.md)
+
+### 一期说明（已交付 · 约 2026-06 → 2026-08）
+
+**目标**：建成可隔离 / 可审批 / 可计量 / 可观测的多租户 AI Agent 底座，并落地跨境多商家电商，形成三端协同。
+
+**交付标准**：主路径可「注册开店 → 上架售卖 → 收款履约 → 售后客服」；平台侧可「治理运行 Agent、控预算、审高风险动作」。
+
+| 域 | 一期落地 |
+|---|---|
+| **AI Agent 底座** | 8 步执行链路 · CAS 状态机 · pause/resume · 四级记忆 · Skill 目录 · 三后端沙箱 · HITL 审批 · 三级预算熔断 · 风控 DSL · Kafka/Redis 事件 · Flink 指标 |
+| **买家商城** | 商品/库存 · 购物车 · Stripe/Waffo 支付 · 防资损（取消预检/webhook 复活）· 物流轨迹 · 优惠券 · 售后 · 工单 · SEO/SSR/`llms.txt` · 原生 `/shopfront` + React `/store` |
+| **商家 ERP** | 租户唯一经营台：商品/库存/采购/履约/营销/客服 · 原子库存 · Agent 运营（补货/履约/报价审批）· 1688/MCP 扩展 |
+| **平台 Console** | `/admin` 治理风控计费 · 多租户注册登录/OAuth/`switch-tenant` · 官网 + Tauri 桌面壳 |
+| **工程化** | 微服务拆分（catalog/order/erp/support + agent）· Alembic + RLS · Compose/K8s · CI（pytest/RLS/冒烟/GHCR） |
+
+**一期明确未做 / 仅部分落地**（留给二期）：复杂促销引擎、完整多币种定价、部分退款语义、站内搜索、开放 API、以及 Agent 四引擎 / RSI 等（详见 summary §7）。
+
+<details>
+<summary><b>一期已勾选里程碑（工程项）</b></summary>
 
 - [x] GitHub Actions CI（pytest + RLS 校验 + compose 冒烟 + GHCR 发布）
 - [x] Agent 长期记忆（摘要 + memory_items + 工具 + API）
@@ -1133,8 +1155,52 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 - [x] 长会话检查点 `messages` 溢出转存 S3 引用
 - [x] Flink Application 模式 + S3 checkpoint
 - [x] 多租户在线切换（token 交换端点）
+- [x] 电商微服务拆分 + ERP 经营闭环 + 商城防资损链路
+
+</details>
+
+### 二期规划（进行中 · v5：电商基建优先）
+
+**一句话**：一期建了底座（隔离/队列/沙箱/计费/审批）；二期建 **Agent 四引擎**，并用跨境电商把引擎跑穿——但 **v5 重排为先补电商动作空间，引擎与舰队后移**。
+
+```
+┌──────────── X 应用层 ────────────┐
+│ 跨境电商（第一个）· 内容/SEO（第二，证伪）│
+└────────────────┬─────────────────┘
+                 │ Domain Pack 六件套
+┌────────────────▼─────────────────┐
+│ Loop · Graph · Harness · RSI 四引擎 │  ← 二期主交付（批次 F）
+└────────────────┬─────────────────┘
+                 ▼
+┌──────── 平台底座（一期已建）────────┐
+│ 多租户 RLS · 队列 · 沙箱 · 计费 · HITL │
+└──────────────────────────────────┘
+```
+
+| 引擎 | 二期要点 |
+|---|---|
+| **Loop** | 可插拔循环范式（ReAct / Plan-Execute / Reflexion / Debate）· Critic · 上下文组装策略化 |
+| **Graph** | 图 ↔ Agent 双向嵌套 · Saga 补偿 · HITL 一等节点 · 动态子图 |
+| **Harness** | 统一工具注册表 · Eval Harness · Environment SDK · 结构化证据链 |
+| **RSI** | 自改进雏形（L-A~L-E 窄通路）· **门禁完整不打折**（Eval Gate / 限速 / L-X 禁改） |
+
+**Domain Pack 六件套**（换业务不换引擎）：Tools · Signals · Playbooks · Objectives · Environment · Evals。第二应用定为**内容/SEO 代运营**，契约定稿阶段即做双域纸面校验（见 `docs/phase2/engine/domain-pack-contracts.md`）。
+
+| 批次 | 周期 | 内容 |
+|---|---|---|
+| **A · 极简地基** | ~3 周 | 不可追溯四项（漏斗/`decision_outcomes`/驳回样本/轨迹格式）· `PaymentProvider` 抽象 · 成本可见 · **启动支付/税务商务申请** |
+| **B · 交易与资金** | ~8 周 | 订单完整性 · 价税合规 · RMA · 欧美本地支付 · 汇率与对账 |
+| **C · 转化** | ~10 周 | 站内搜索（含搜索词落表）· 促销引擎（可程序化）· 商品模型 · 装修/UGC · SSR |
+| **D · 履约与平台化** | ~10 周 | 分仓/库存完整性 · 开放 API+Webhook · 细粒度权限（含 agent 身份）· 多店多站 |
+| **E · 客户渠道与亚太** | ~8 周 | 通知中心（LINE/Kakao/WhatsApp）· 会员/B2B · 亚太支付/税务/物流 |
+| **F · 引擎与 Agent** | 顺延 | 契约落码 · 四引擎 · Eval · 仿真器 · Agent 舰队 · RSI 雏形 · SEO domain 证伪 |
+
+批次 **A–E ≈ 9 个月**，之后接 F。代价：Agent 自动化运营主能力在 F 才见效；若需中途验证，可在 C 后插 4 周单 agent 试点。
+
+**二期明确不做**：通用 Agent 市场、任意业务无契约接入、放开 RSI 改自身安全边界、把电商特例写进引擎层。
 
 ---
+
 
 ## 🔧 故障排查
 
@@ -1161,6 +1227,7 @@ docker compose logs -f risk-consumer flink-jobmanager
 2. ✅ 重大功能附带**灰度开关**
 3. ✅ 数据模型变更附 **Alembic 迁移**
 4. ✅ 安全相关变更附**测试用例**
+5. ✅ **目录/模块/边界/拓扑有变时，同步更新「📂 项目结构」与「🏗 架构总览」**（AI 同样强制遵守）
 
 ---
 

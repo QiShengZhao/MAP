@@ -139,7 +139,7 @@ async def start_source_import(db, auth, payload: dict,
                   ErpAgentMemory.created_at.desc()).limit(10))).all()
     memory_payload = [m.content_json for m in memories]
     model_plan = await erp_ai.plan_source_import(
-        normalized, checks, memory=memory_payload)
+        auth.tenant_id, db, normalized, checks, memory=memory_payload)
     plan = safe_plan(model_plan)
     await execute_tool(
         db, auth, run.id, "source.snapshot.capture",

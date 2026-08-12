@@ -6,7 +6,18 @@ from app.config import settings
 from app.domain.models import BillingAccount, Tenant, TenantPolicy
 
 log = logging.getLogger("billing")
-stripe.api_key = settings.STRIPE_API_KEY
+
+
+def _stripe():
+    """返回已配置好凭据的 stripe 模块。
+
+    凭据在**调用时**绑定而非 import 时：模块级 `stripe.api_key = ...` 会让
+    「import 这个模块」产生全局副作用——测试互相串写、凭据在进程启动即固化、
+    轮转密钥要重启。走访问器则不可能拿到未配置的 stripe，这个不变量是结构性的，
+    不靠调用方记得先设置（batch0-plan §5.4 T-PAY4）。
+    """
+    stripe.api_key = settings.STRIPE_API_KEY
+    return stripe
 
 PLAN_QUOTAS = {
     "free": {"max_concurrent_runs": 2, "max_tokens_per_day": 200_000},
@@ -73,7 +84,7 @@ class BillingService:
         acc = await BillingService.get_account(db, tenant_id)
         if not acc.stripe_customer_id:
             tenant = await db.get(Tenant, tenant_id)
-            customer = stripe.Customer.create(
+            customer = _stripe().Customer.create(
                 email=email, name=tenant.name,
                 metadata={"tenant_id": tenant_id})
             acc.stripe_customer_id = customer.id
@@ -116,18 +127,18 @@ class BillingService:
         if currency:
             params["currency"] = currency
         if promo_code:
-            codes = stripe.PromotionCode.list(code=promo_code, active=True,
-                                              limit=1)
+            codes = _stripe().PromotionCode.list(code=promo_code, active=True,
+                                                 limit=1)
             if not codes.data:
                 raise ValueError(f"invalid promo code: {promo_code}")
             params.pop("allow_promotion_codes")
             params["discounts"] = [{"promotion_code": codes.data[0].id}]
-        return stripe.checkout.Session.create(**params).url
+        return _stripe().checkout.Session.create(**params).url
 
     @staticmethod
     async def create_portal(db, tenant_id):
         acc = await BillingService.get_account(db, tenant_id)
-        portal = stripe.billing_portal.Session.create(
+        portal = _stripe().billing_portal.Session.create(
             customer=acc.stripe_customer_id,
             return_url=f"{settings.BILLING_PUBLIC_URL}/")
         return portal.url
@@ -137,7 +148,7 @@ class BillingService:
         """base 激活后幂等创建月付 metered 用量订阅"""
         if acc.usage_subscription_id:
             return
-        sub = stripe.Subscription.create(
+        sub = _stripe().Subscription.create(
             customer=acc.stripe_customer_id,
             items=[{"price": settings.STRIPE_PRICE_TOKENS_TIERED},
                    {"price": settings.STRIPE_PRICE_SANDBOX_TIERED}],
@@ -159,7 +170,7 @@ class BillingService:
         if interval == acc.billing_interval:
             return {"changed": False}
         base_price, seat_price = BillingService._base_prices(interval)
-        sub = stripe.Subscription.retrieve(acc.base_subscription_id)
+        sub = _stripe().Subscription.retrieve(acc.base_subscription_id)
         items = []
         for item in sub["items"]["data"]:
             lookup = item["price"].get("lookup_key") or ""
@@ -168,8 +179,9 @@ class BillingService:
             elif lookup.startswith("seat"):
                 items.append({"id": item["id"], "price": seat_price,
                               "quantity": item["quantity"]})
-        stripe.Subscription.modify(acc.base_subscription_id, items=items,
-                                   proration_behavior="create_prorations")
+        _stripe().Subscription.modify(
+            acc.base_subscription_id, items=items,
+            proration_behavior="create_prorations")
         acc.billing_interval = interval
         await db.flush()
         return {"changed": True, "interval": interval}
@@ -179,10 +191,11 @@ class BillingService:
         acc = await BillingService.get_account(db, tenant_id)
         if not acc.base_subscription_id:
             raise ValueError("no active subscription")
-        codes = stripe.PromotionCode.list(code=promo_code, active=True, limit=1)
+        codes = _stripe().PromotionCode.list(
+            code=promo_code, active=True, limit=1)
         if not codes.data:
             raise ValueError(f"invalid promo code: {promo_code}")
-        stripe.Subscription.modify(
+        _stripe().Subscription.modify(
             acc.base_subscription_id,
             discounts=[{"promotion_code": codes.data[0].id}])
         return {"applied": True}
@@ -192,7 +205,7 @@ class BillingService:
         acc = await BillingService.get_account(db, tenant_id)
         if not acc.base_subscription_id:
             return {"plan": "free", "amount_due": 0}
-        inv = stripe.Invoice.upcoming(
+        inv = _stripe().Invoice.upcoming(
             customer=acc.stripe_customer_id,
             subscription=acc.base_subscription_id)
         return {"plan": acc.plan, "currency": inv["currency"],

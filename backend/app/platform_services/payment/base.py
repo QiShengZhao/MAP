@@ -1,0 +1,76 @@
+"""收单侧支付网关抽象（买家侧付款，与 payout_gateway.py 的商家出金对称）。
+
+二期批次 A 唯一的电商任务（docs/phase2/dev/commerce.md §4.1）：商城收单原本是
+薄封装 `StripeShopClient`，但四个调用面（routes_platform.py / scheduler.py /
+shop_erp/api.py / shop_order/api.py）直接依赖它，接 Adyen/Airwallex 就要在
+四处撒 if-else。这里把它提升为接口，Stripe 降级为其中一个实现。
+
+**不动 `stripe_shop.py`**：`StripePaymentProvider` 通过组合（懒加载 import）
+包装现有 `StripeShopClient`，不改写它的任何实现——这样 ~20 个既有测试对
+`stripe_shop.StripeShopClient` 的直接 monkeypatch 继续按原样生效，
+批次 A 的验收标准「全部现有支付测试通过、行为零变化」才立得住。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+class PaymentError(RuntimeError):
+    """支付网关调用失败（网络/API 错误）。未配置凭据不算这类——那种情况
+    `available()` 返回 False，调用方应先检查它，不应该走到抛异常这条路。"""
+
+
+@dataclass
+class CheckoutResult:
+    ok: bool
+    provider: str
+    checkout_url: str = ""
+    provider_ref: str = ""          # session id / 后续 retrieve、refund 用它
+    expires_at: str | None = None
+    error: str = ""
+    raw: dict = field(default_factory=dict)
+
+
+class PaymentProvider:
+    """收单网关接口。方法签名照 `PayoutGateway` 的模式：默认实现即安全桩，
+    子类按需覆盖。"""
+
+    provider: str = "stub"
+    env_required: tuple[str, ...] = ()
+
+    def available(self) -> bool:
+        """凭据是否已配置。False 时调用方不应发起真实请求。"""
+        return False
+
+    async def create_checkout(
+            self, *, order_no: str, currency: str, items: list[dict],
+            success_url: str, cancel_url: str = "", country: str = "",
+            method: str = "", shipping_fee_cents: int = 0,
+            tax_cents: int = 0, allowed_countries: list[str] | None = None,
+            customer_email: str | None = None,
+            metadata: dict | None = None) -> CheckoutResult:
+        """创建一次收银台会话。
+
+        ``shipping_fee_cents``/``tax_cents``/``allowed_countries`` 是电商场景
+        的实际必需字段（运费与税费需独立行项目展示、结算地域要限定收货国），
+        不是文档草图签名的一部分，但真实调用点（下单收银台）离不开它们——
+        接口签名必须覆盖真实用法，而不是削足适履迁就一个示意签名。
+        """
+        return CheckoutResult(ok=False, provider=self.provider,
+                              error="provider not configured")
+
+    async def retrieve(self, provider_ref: str) -> dict:
+        """查询一次收银台会话的真实状态（取消前预检 / 继续支付）。"""
+        return {}
+
+    async def refund(self, provider_ref: str, amount_cents: int = 0) -> dict:
+        """退款；``amount_cents<=0`` 表示全额退。"""
+        return {"ok": False, "error": "provider not configured"}
+
+    def verify_webhook(self, payload: bytes, sig: str) -> dict:
+        """校验 webhook 签名并解析事件；校验失败返回空 dict（falsy）。"""
+        return {}
+
+    def supported_methods(self, country: str) -> list[str]:
+        """该地区可用的本地支付方式（批次 B/E 的本地支付入口）。"""
+        return []
