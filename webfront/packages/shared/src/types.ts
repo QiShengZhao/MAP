@@ -377,6 +377,7 @@ export interface AdminCategory {
   id: string;
   slug: string;
   name: string;
+  names: Record<string, string>;
   description: string;
   parent_id: string;
   sort_order: number;

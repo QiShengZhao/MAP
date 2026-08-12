@@ -1,4 +1,4 @@
-// 平台分类管理：两级树
+// 平台分类管理：两级树 + 多语言名称
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, EmptyState, Spinner, useAuth, type AdminCategory } from "@map/shared";
@@ -11,6 +11,7 @@ export function CommerceCategoriesPage() {
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [parentId, setParentId] = useState("");
+  const [names, setNames] = useState<Record<string, string>>({});
 
   const { data, isLoading } = useQuery({
     queryKey: ["admin-categories"],
@@ -25,6 +26,7 @@ export function CommerceCategoriesPage() {
       const body = {
         slug: slug.trim() || name.trim().toLowerCase().replace(/\s+/g, "-"),
         name, parent_id: parentId,
+        names: Object.fromEntries(Object.entries(names).filter(([, v]) => v)),
         active: true,
       };
       return editing
@@ -40,10 +42,11 @@ export function CommerceCategoriesPage() {
     onError: onErr,
   });
   const reset = () => {
-    setEditing(null); setName(""); setSlug(""); setParentId("");
+    setEditing(null); setName(""); setSlug(""); setParentId(""); setNames({});
   };
   const openEdit = (c: AdminCategory) => {
     setEditing(c); setName(c.name); setSlug(c.slug); setParentId(c.parent_id);
+    setNames({ ...(c.names ?? {}) });
   };
 
   const inputCls = "w-full rounded-md border border-border bg-panel px-3 py-1.5 text-sm outline-none focus:border-accent";
@@ -51,7 +54,7 @@ export function CommerceCategoriesPage() {
   return (
     <div className="mx-auto max-w-4xl overflow-y-auto p-6">
       <h2 className="mb-1 text-lg font-semibold">商品分类</h2>
-      <p className="mb-4 text-sm text-dim">平台导航分类 · 两级结构</p>
+      <p className="mb-4 text-sm text-dim">平台导航分类 · 两级结构 + 多语言名称</p>
       {err && <p className="mb-3 text-sm text-err">{err}</p>}
 
       <div className="mb-4 flex flex-wrap items-end gap-3 rounded-lg border border-border p-4">
@@ -74,6 +77,18 @@ export function CommerceCategoriesPage() {
         </Button>
         {editing && <Button variant="ghost" onClick={reset}>取消编辑</Button>}
       </div>
+
+      <details className="mb-4 rounded-lg border border-border px-3 py-2">
+        <summary className="cursor-pointer text-xs text-dim">多语言名称（22 语，仅填需要覆盖的）</summary>
+        <div className="mt-2 grid max-h-64 grid-cols-2 gap-2 overflow-y-auto">
+          {["en", "zh-CN", "zh-TW", "ja", "ko", "de", "fr", "es", "pt", "it", "nl", "ru", "pl", "sv", "tr", "ar", "th", "vi", "id", "hi", "ms", "he"].map((l) => (
+            <label key={l} className="block text-[11px] text-dim">{l}
+              <input className={inputCls} value={names[l] ?? ""}
+                onChange={(e) => setNames({ ...names, [l]: e.target.value })} />
+            </label>
+          ))}
+        </div>
+      </details>
 
       {isLoading ? (
         <div className="flex justify-center py-10"><Spinner /></div>
