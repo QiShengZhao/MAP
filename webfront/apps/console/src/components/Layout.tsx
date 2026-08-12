@@ -5,8 +5,7 @@ import { useAuth, useI18n } from "@map/shared";
 const NAV = [
   { to: "/", key: "nav_overview", end: true, icon: "📊" },
   { to: "/runs", key: "nav_runs", icon: "🏃" },
-  { to: "/workflows", key: "nav_workflows", icon: "🧩" },
-  { to: "/workflow-runs", key: "nav_workflow_runs", icon: "📋" },
+  { to: "/workflow-governance", key: "nav_workflows", icon: "🧩" },
   { to: "/mcp", key: "nav_mcp", icon: "🔌" },
   { to: "/members", key: "nav_members", icon: "👥" },
   { to: "/risk", key: "nav_risk", icon: "🛡️" },

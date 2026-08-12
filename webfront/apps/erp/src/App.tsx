@@ -14,6 +14,9 @@ import { FulfillmentPage } from "./pages/FulfillmentPage";
 import { CarriersPage } from "./pages/CarriersPage";
 import { StatsPage } from "./pages/StatsPage";
 import { AgentPage } from "./pages/AgentPage";
+import { WorkflowsPage } from "./pages/agent/WorkflowListPage";
+import { WorkflowEditorPage } from "./pages/agent/WorkflowEditorPage";
+import { WorkflowRunsPage } from "./pages/agent/WorkflowRunsPage";
 import { ShopOrdersPage } from "./pages/ShopOrdersPage";
 import { AfterSalePage } from "./pages/AfterSalePage";
 import { SupportPage } from "./pages/SupportPage";
@@ -51,6 +54,10 @@ export function App() {
         <Route path="/fulfillment" element={<FulfillmentPage />} />
         <Route path="/stats" element={<StatsPage />} />
         <Route path="/agent" element={<AgentPage />} />
+        <Route path="/agent/workflows" element={<WorkflowsPage />} />
+        <Route path="/agent/workflows/:workflowId/edit" element={<WorkflowEditorPage />} />
+        <Route path="/agent/workflow-runs" element={<WorkflowRunsPage />} />
+        <Route path="/agent/workflow-runs/:runId" element={<WorkflowRunsPage />} />
         <Route path="/shop-orders" element={<ShopOrdersPage />} />
         <Route path="/after-sale" element={<AfterSalePage />} />
         <Route path="/support" element={<SupportPage />} />

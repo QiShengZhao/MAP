@@ -1,5 +1,5 @@
 // ERP 工作台 API 封装（/v1/erp/* 九大模块）
-import type { ApiClient } from "@map/shared";
+import type { ApiClient, McpServerDef, WorkflowDef, WorkflowRun } from "@map/shared";
 
 export interface ErpProduct {
   id: string; name: string; category_id: string;
@@ -341,6 +341,18 @@ export function erpApi(api: ApiClient) {
     // 数据统计
     statsOverview: () => api.get<{ sold_30d: number; gmv_cents: number; profit_cents: number; pending_listing_tasks: number; top_products: TopProduct[] }>("/v1/erp/stats/overview"),
     opsHealth: () => api.get<ErpOpsHealth>("/v1/erp/ops/health"),
+    agentWorkflows: () => api.get<WorkflowDef[]>("/v1/erp/agent/workflows"),
+    agentWorkflow: (id: string) => api.get<WorkflowDef>(`/v1/erp/agent/workflows/${id}`),
+    createAgentWorkflow: (w: Partial<WorkflowDef>) => api.post<{ id: string }>("/v1/erp/agent/workflows", w),
+    updateAgentWorkflow: (id: string, w: Partial<WorkflowDef>) => api.put<{ ok: boolean }>(`/v1/erp/agent/workflows/${id}`, w),
+    deleteAgentWorkflow: (id: string) => api.del<{ ok: boolean }>(`/v1/erp/agent/workflows/${id}`),
+    validateAgentWorkflow: (id: string, draft?: Partial<WorkflowDef>) => api.post<{ ok: boolean }>(`/v1/erp/agent/workflows/${id}/validate`, draft),
+    triggerAgentWorkflow: (id: string, payload?: Record<string, unknown>) => api.post<{ run_id: string }>(`/v1/erp/agent/workflows/${id}/runs`, { payload: payload ?? {} }),
+    agentWorkflowRuns: (query?: { workflow_id?: string; status?: string; limit?: number }) => api.get<WorkflowRun[]>("/v1/erp/agent/workflow-runs", query),
+    agentWorkflowRun: (runId: string) => api.get<WorkflowRun>(`/v1/erp/agent/workflow-runs/${runId}`),
+    cancelAgentWorkflowRun: (runId: string) => api.post<{ ok: boolean }>(`/v1/erp/agent/workflow-runs/${runId}/cancel`),
+    resumeAgentWorkflowRun: (runId: string) => api.post<{ ok: boolean }>(`/v1/erp/agent/workflow-runs/${runId}/resume`),
+    agentMcpServers: () => api.get<McpServerDef[]>("/v1/mcp-servers"),
     statsTrend: (days = 7) => api.get<{ trend: TrendPoint[] }>("/v1/erp/stats/trend", q({ days })),
     statsAsk: (question: string) => api.post<{ question: string; answer: string; insights: string[] }>("/v1/erp/stats/ask", { question }),
     commerceOverview: () => api.get<CommerceOverview>("/v1/erp/commerce/overview"),

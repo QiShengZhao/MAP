@@ -170,6 +170,16 @@ export function adminApi(api: ApiClient) {
         { cmd },
       ),
 
+    // platform agent governance
+    platformAgentWorkflows: () =>
+      api.get<Array<Record<string, any>>>("/v1/platform/agent/workflows"),
+    platformAgentWorkflowRuns: (query?: { tenant_id?: string; limit?: number }) =>
+      api.get<Array<Record<string, any>>>("/v1/platform/agent/workflow-runs", query),
+    disablePlatformAgentWorkflow: (id: string) =>
+      api.post<{ ok: boolean; enabled: boolean }>(`/v1/platform/agent/workflows/${id}/disable`),
+    enablePlatformAgentWorkflow: (id: string) =>
+      api.post<{ ok: boolean; enabled: boolean }>(`/v1/platform/agent/workflows/${id}/enable`),
+
     // workflows（agent 编排）
     listWorkflows: () => api.get<WorkflowDef[]>("/v1/workflows"),
     getWorkflow: (id: string) => api.get<WorkflowDef>(`/v1/workflows/${id}`),
