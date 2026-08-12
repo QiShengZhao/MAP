@@ -1848,11 +1848,12 @@ async def _enqueue_order_stock_events_after_commit(seller_tid: str,
 
     erp_inventory 扣减与流水仍在订单事务内（单库直写约定）；outbox 行若
     也在订单事务内写，分库后 ORDER 库没有该表会静默失败、事件丢失。
-    提交后用 CATALOG 会话补写并即时发布；失败仅记日志（事件尽力而为）。
+    提交后用 CATALOG 会话补写；发布由 ERP outbox 后台循环负责（不在请求
+    路径内扫描全表，避免连带处理历史事件）。失败仅记日志（事件尽力而为）。
     """
     from app.infra.db import session_for
     from app.infra.db_bindings import CATALOG
-    from services.shop_erp.events import enqueue_event, publish_pending_events
+    from services.shop_erp.events import enqueue_event
     mtype = "restock" if rollback else "order"
     reason = "订单取消/退款回补" if rollback else "商城订单"
     try:
@@ -1870,6 +1871,5 @@ async def _enqueue_order_stock_events_after_commit(seller_tid: str,
                              "new_qty": None, "ref_id": order_id,
                              "reason": reason})
             await db.commit()
-        await publish_pending_events()
     except Exception:  # noqa: BLE001 —— 事件尽力而为，不阻断订单
         log.exception("enqueue order stock events failed: %s", order_id)
