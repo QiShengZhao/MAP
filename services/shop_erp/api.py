@@ -5856,7 +5856,9 @@ async def erp_shop_profile(auth: AuthContext = Depends(get_auth),
         "storefront_url": f"{base}/shop/{shop.store_slug}" if active else "",
         "hint": ("营业中" if active else
                  ("审核通过，等待激活" if shop.status == "approved" else
-                  ("入驻审核中" if shop.status == "apply" else "店铺已冻结"))),
+                  ("入驻审核中" if shop.status == "apply" else
+                   ("入驻被拒绝，可重新申请" if shop.status == "rejected"
+                    else "店铺已冻结")))),
     }
 
 

@@ -15,6 +15,7 @@ const STATUS: Record<string, { l: string; cls: string }> = {
   approved: { l: "已通过", cls: "bg-accent/15 text-accent" },
   active: { l: "营业中", cls: "bg-ok/15 text-ok" },
   suspended: { l: "已冻结", cls: "bg-err/15 text-err" },
+  rejected: { l: "已拒绝", cls: "bg-err/15 text-err" },
 };
 
 export function ShopsPage() {
@@ -73,6 +74,7 @@ export function ShopsPage() {
           <option value="approved">已通过</option>
           <option value="active">营业中</option>
           <option value="suspended">已冻结</option>
+          <option value="rejected">已拒绝</option>
         </select>
         <input
           className="min-w-[220px] rounded-md border border-border bg-panel px-3 py-1.5 text-sm outline-none focus:border-accent"
@@ -122,7 +124,7 @@ export function ShopsPage() {
                     <td className="px-4 py-3">
                       <span className="row-actions">
                         <div className="flex flex-wrap gap-2">
-                        {(s.status === "apply" || s.status === "approved" || s.status === "suspended") && (
+                        {(s.status === "apply" || s.status === "approved" || s.status === "suspended" || s.status === "rejected") && (
                           <button className="text-accent hover:underline" onClick={() => approve.mutate(s)}>通过开店</button>
                         )}
                         {s.status === "apply" && (

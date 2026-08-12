@@ -1994,12 +1994,12 @@ async def admin_update_shop(tenant_id: str, body: ShopAdminIn,
 @router.post("/shops/{tenant_id}/approve")
 async def admin_approve_shop(tenant_id: str,
                              auth: AuthContext = padm, db=Depends(get_db)):
-    """审核通过 → 开店（apply/approved → active）。"""
+    """审核通过 → 开店（apply/approved/suspended/rejected → active）。"""
     shop = await db.scalar(select(SellerShop).where(
         SellerShop.tenant_id == tenant_id))
     if not shop:
         raise HTTPException(404, "shop not found")
-    if shop.status not in ("apply", "approved", "suspended"):
+    if shop.status not in ("apply", "approved", "suspended", "rejected"):
         raise HTTPException(409, f"cannot approve shop in {shop.status}")
     shop.status = "active"
     await db.commit()
@@ -2011,14 +2011,14 @@ async def admin_approve_shop(tenant_id: str,
 @router.post("/shops/{tenant_id}/reject")
 async def admin_reject_shop(tenant_id: str,
                             auth: AuthContext = padm, db=Depends(get_db)):
-    """拒绝入驻：删除申请行（商家可重新申请）。"""
+    """拒绝入驻：状态置 rejected 保留记录（留痕，商家可重新申请）。"""
     shop = await db.scalar(select(SellerShop).where(
         SellerShop.tenant_id == tenant_id))
     if not shop:
         raise HTTPException(404, "shop not found")
     if shop.status == "active":
         raise HTTPException(409, "cannot reject an active shop")
-    await db.delete(shop)
+    shop.status = "rejected"
     await db.commit()
     from services.shop_common import invalidate_shop_id_cache
     await invalidate_shop_id_cache()

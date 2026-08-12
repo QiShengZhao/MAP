@@ -1,7 +1,9 @@
 """平台管理 API：仅平台管理员跨租户读写。"""
 from sqlalchemy import select
 
-from app.domain.models import Run, RunStatus, Session, User, Workspace
+from app.domain import erp_models  # noqa: F401  注册 ERP 表（shop-apply 写 erp_audit_events）
+from app.domain.models import (Run, RunStatus, SellerShop, Session, User,
+                               Workspace)
 
 
 async def _register(client, email, tenant_name):
@@ -149,3 +151,28 @@ async def test_cross_tenant_runs_and_incidents(client, db_session):
 
     incidents = (await client.get("/v1/platform/incidents", headers=h)).json()
     assert isinstance(incidents, list)
+
+
+async def test_reject_shop_keeps_record(client, db_session):
+    """拒绝入驻：状态置 rejected 保留记录，商家可重新申请。"""
+    cred = {"email": "rej@x.com", "password": "Str0ng!Passw0rd"}
+    r = await client.post("/v1/auth/register",
+                          json={**cred, "tenant_name": "rej"})
+    tid = r.json()["tenant_id"]
+    tok = (await client.post("/v1/auth/login", json=cred)).json()["access_token"]
+    h = {"Authorization": f"Bearer {tok}"}
+    r = await client.post("/v1/erp/shop-apply", headers=h, json={
+        "store_name": "Reject Store", "store_slug": "reject-store"})
+    assert r.status_code == 200
+    # 平台拒绝
+    ah = await _make_platform_admin(client, db_session)
+    r = await client.post(f"/v1/platform/shops/{tid}/reject", headers=ah, json={})
+    assert r.status_code == 200
+    # 记录保留，状态 rejected
+    shop = await db_session.scalar(select(SellerShop).where(
+        SellerShop.tenant_id == tid))
+    assert shop is not None and shop.status == "rejected"
+    # 商家可重新申请（同 slug 允许，dup 检查排除本租户）
+    r = await client.post("/v1/erp/shop-apply", headers=h, json={
+        "store_name": "Reject Store 2", "store_slug": "reject-store"})
+    assert r.status_code == 200 and r.json()["status"] == "apply"

@@ -301,7 +301,7 @@ export interface AdminShop {
   store_slug: string;
   store_logo: string;
   description: string;
-  status: "apply" | "approved" | "active" | "suspended";
+  status: "apply" | "approved" | "active" | "suspended" | "rejected";
   commission_rate_bps: number;
   contact_email: string;
   created_at: string;
@@ -326,6 +326,7 @@ export interface SellerPayoutRow {
   account_info: string;
   seller_note: string;
   admin_note: string;
+  external_ref: string | null;
   created_at: string;
   settled_at: string | null;
   store_name?: string;
