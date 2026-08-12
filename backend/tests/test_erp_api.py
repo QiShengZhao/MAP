@@ -1177,3 +1177,7 @@ async def test_erp_stock_writes_are_atomic(client):
             ErpInventory.warehouse_id == wid,
             ErpInventory.product_id == pid))
         assert inv.qty == 10
+        mov = await s.scalar(select(ErpStockMovement).where(
+            ErpStockMovement.product_id == pid,
+            ErpStockMovement.type == "adjust"))
+        assert mov is not None and mov.qty == 3
