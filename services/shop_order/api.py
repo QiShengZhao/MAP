@@ -812,6 +812,10 @@ async def _rededuct_stock(db, order) -> bool:
                                          else_=0)))
             return False
         deducted.append((model, rid, it.qty))
+    await _sync_order_stock_to_erp(
+        db, order.seller_tenant_id or order.tenant_id,
+        [(it.product_id, (it.variant_id or ""), it.qty) for it in items],
+        order.id, rollback=False)
     return True
 
 
