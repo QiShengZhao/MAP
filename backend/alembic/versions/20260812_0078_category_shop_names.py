@@ -2,7 +2,7 @@
 
 0001 用 Base.metadata.create_all 建当前模型全部表（ShopCategory.names 已在
 模型中），全新库跑到本迁移时 shop_categories.names 往往已存在，必须做
-存在性判断；seller_shops.names 供 Task 7 使用，模型尚未加列。
+存在性判断；seller_shops.names 供店铺多语言使用。
 
 Revision ID: 0078
 Revises: 0077

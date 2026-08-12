@@ -965,6 +965,7 @@ class ProductCreate(BaseModel):
     currency: str = "USD"
     category_id: str = ""
     description: str = ""
+    image_url: str = ""
     names: dict = Field(default_factory=dict)          # 多语言 {locale: 名}
     descriptions: dict = Field(default_factory=dict)
     option_names: list[str] = Field(default_factory=list)  # 规格维度 ["Size","Color"]
@@ -1009,6 +1010,7 @@ async def create_product(body: ProductCreate,
                             category_id=body.category_id, active=body.active)
     wid = await _default_warehouse_or_none(db, tid) if body.stock > 0 else ""
     p = Product(tenant_id=tid, name=body.name, description=body.description,
+                image_url=body.image_url,
                 names=body.names, descriptions=body.descriptions,
                 price_cents=body.price_cents, currency=body.currency,
                 stock=0 if wid else body.stock, safety_stock=body.safety_stock,
@@ -1936,8 +1938,8 @@ async def stock_transfer(body: TransferIn,
         ErpInventory.variant_id == body.variant_id))
     if avail is not None and avail < body.qty:
         raise HTTPException(
-            409, f"insufficient available stock (reserved {body.qty - avail}): "
-                 f"{body.product_id}/{body.variant_id}")
+            409, f"insufficient available stock (only {avail} available, "
+                 f"{body.qty} requested): {body.product_id}/{body.variant_id}")
     # 固定先扣源仓、后增目标仓：若先入库会抬高主档 stock，
     # 源仓首建时误读到被抬高后的数量，超卖被静默放行。
     # （并发交叉调拨的死锁由 PG 死锁检测回滚一方，可安全重试。）

@@ -1764,7 +1764,9 @@ async def _sync_order_stock_to_erp(db, seller_tid: str,
 
     - 仅当卖家已启用仓库（存在默认仓）时生效；无仓库跳过。
     - erp_inventory 行存在才扣减（防负库存）；流水无论有无仓库行都写，
-      保证 ERP sales_30d / 在途口径即时反映真实销量。
+      提供完整审计（ErpStockMovement + outbox inventory.adjusted 事件）。
+      注：ERP sales_30d 口径仍为发货流水（out/fulfill_out），本函数不改变
+      该指标；它保证的是仓库可用库存与调拨预留校验即时准确。
     - type=order（下单扣减）/ restock（取消/退款回补）。
     """
     from app.domain.erp_models import (ErpInventory, ErpStockMovement,
