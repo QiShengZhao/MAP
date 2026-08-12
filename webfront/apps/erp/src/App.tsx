@@ -18,14 +18,8 @@ import { StatsPage } from "./pages/StatsPage";
 import { AgentPage } from "./pages/AgentPage";
 import { WorkflowEditorPage } from "./pages/agent/WorkflowEditorPage";
 import { WorkflowRunsPage } from "./pages/agent/WorkflowRunsPage";
-import { ShopOrdersPage } from "./pages/ShopOrdersPage";
-import { AfterSalePage } from "./pages/AfterSalePage";
+import { StorePage } from "./pages/StorePage";
 import { SupportPage } from "./pages/SupportPage";
-import { CouponsPage } from "./pages/CouponsPage";
-import { WebsitePage } from "./pages/WebsitePage";
-import { SettlementPage } from "./pages/SettlementPage";
-import { CRMPage } from "./pages/CRMPage";
-import { ChannelsPage } from "./pages/ChannelsPage";
 
 function usePageTracking() {
   const { api } = useAuth();
@@ -68,14 +62,15 @@ export function App() {
         <Route path="/agent/workflows/:workflowId/edit" element={<WorkflowEditorPage />} />
         <Route path="/agent/workflow-runs" element={<Navigate to="/agent?tab=runs" replace />} />
         <Route path="/agent/workflow-runs/:runId" element={<WorkflowRunsPage />} />
-        <Route path="/shop-orders" element={<ShopOrdersPage />} />
-        <Route path="/after-sale" element={<AfterSalePage />} />
+        <Route path="/store" element={<StorePage />} />
+        <Route path="/shop-orders" element={<Navigate to="/store?tab=orders" replace />} />
+        <Route path="/after-sale" element={<Navigate to="/store?tab=after-sale" replace />} />
         <Route path="/support" element={<SupportPage />} />
-        <Route path="/coupons" element={<CouponsPage />} />
-        <Route path="/website" element={<WebsitePage />} />
-        <Route path="/settlement" element={<SettlementPage />} />
-      <Route path="/crm" element={<CRMPage />} />
-      <Route path="/channels" element={<ChannelsPage />} />
+        <Route path="/coupons" element={<Navigate to="/store?tab=coupons" replace />} />
+        <Route path="/website" element={<Navigate to="/store?tab=website" replace />} />
+        <Route path="/settlement" element={<Navigate to="/store?tab=settlement" replace />} />
+        <Route path="/crm" element={<Navigate to="/store?tab=crm" replace />} />
+        <Route path="/channels" element={<Navigate to="/store?tab=channels" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
