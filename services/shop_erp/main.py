@@ -17,6 +17,7 @@ from app.config import settings
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from services.shop_erp import api as erp_api
+from services.shop_erp import workflow_api as erp_workflow_api
 from services.shop_erp import mcp_server as erp_mcp
 from services.shop_erp.events import outbox_loop
 from services.shop_erp.purchase_patrol import patrol_loop
@@ -62,6 +63,7 @@ app.add_middleware(
 )
 
 app.include_router(erp_api.router)
+app.include_router(erp_workflow_api.router)
 app.include_router(erp_mcp.router)  # MCP：编排 agent 调用 ERP 业务工具
 
 
