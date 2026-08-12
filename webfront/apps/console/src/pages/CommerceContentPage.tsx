@@ -11,6 +11,7 @@ const TYPE_LABEL: Record<string, string> = {
 interface FormState {
   content_type: string; handle: string; image_url: string; link_url: string;
   sort_order: string; active: boolean;
+  startAt: string; endAt: string;
   titles: Record<string, string>; bodies: Record<string, string>;
 }
 
@@ -22,7 +23,7 @@ export function CommerceContentPage() {
   const [editing, setEditing] = useState<AdminContent | null>(null);
   const [form, setForm] = useState<FormState>({
     content_type: "banner", handle: "", image_url: "", link_url: "",
-    sort_order: "0", active: true, titles: {}, bodies: {},
+    sort_order: "0", active: true, startAt: "", endAt: "", titles: {}, bodies: {},
   });
 
   const { data, isLoading } = useQuery({
@@ -39,6 +40,7 @@ export function CommerceContentPage() {
         content_type: form.content_type as AdminContent["content_type"], handle: form.handle.trim(),
         image_url: form.image_url, link_url: form.link_url,
         sort_order: Number(form.sort_order), active: form.active,
+        start_at: form.startAt || "", end_at: form.endAt || "",
         titles: Object.fromEntries(Object.entries(form.titles).filter(([, v]) => v.trim())),
         bodies: Object.fromEntries(Object.entries(form.bodies).filter(([, v]) => v.trim())),
       };
@@ -59,6 +61,7 @@ export function CommerceContentPage() {
     setForm({
       content_type: c.content_type, handle: c.handle, image_url: c.image_url,
       link_url: c.link_url, sort_order: String(c.sort_order), active: c.active,
+      startAt: c.start_at ? c.start_at.slice(0, 16) : "", endAt: c.end_at ? c.end_at.slice(0, 16) : "",
       titles: { ...c.titles }, bodies: { ...c.bodies },
     });
   };
@@ -74,7 +77,7 @@ export function CommerceContentPage() {
           <h2 className="mb-1 text-lg font-semibold">平台内容</h2>
           <p className="text-sm text-dim">banner 轮播 / 顶部公告 / 落地页（CMS）· 多语言</p>
         </div>
-        <Button onClick={() => { setEditing(null); setForm({ content_type: "banner", handle: "", image_url: "", link_url: "", sort_order: "0", active: true, titles: {}, bodies: {} }); }}>新建内容</Button>
+        <Button onClick={() => { setEditing(null); setForm({ content_type: "banner", handle: "", image_url: "", link_url: "", sort_order: "0", active: true, startAt: "", endAt: "", titles: {}, bodies: {} }); }}>新建内容</Button>
       </div>
       {err && <p className="mb-3 text-sm text-err">{err}</p>}
       <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -166,6 +169,14 @@ export function CommerceContentPage() {
                   <input type="checkbox" checked={form.active}
                     onChange={(e) => setForm({ ...form, active: e.target.checked })} />
                   启用
+                </label>
+                <label className="block text-xs text-dim">生效时间（可选）
+                  <input type="datetime-local" className={inputCls} value={form.startAt}
+                    onChange={(e) => setForm({ ...form, startAt: e.target.value })} />
+                </label>
+                <label className="block text-xs text-dim">失效时间（可选）
+                  <input type="datetime-local" className={inputCls} value={form.endAt}
+                    onChange={(e) => setForm({ ...form, endAt: e.target.value })} />
                 </label>
                 <label className="col-span-2 block text-xs text-dim">标题（默认语言）
                   <input className={inputCls} value={form.titles["en"] ?? ""}
