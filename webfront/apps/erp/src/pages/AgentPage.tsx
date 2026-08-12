@@ -124,6 +124,16 @@ export function AgentPage() {
             <div><p className="text-xs text-dim">输出</p><pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify(selectedRun.run.output, null, 2)}</pre></div>
             <div><p className="text-xs text-dim">工具动作</p><div className="mt-1 space-y-1">{selectedRun.actions.map((a) => <div key={a.id} className="flex items-center justify-between text-xs"><span>{a.tool}</span><Badge tone={statusTone(a.status)}>{a.status}</Badge></div>)}</div></div>
           </div>
+          {(selectedRun.run.output as any)?.failed && (selectedRun.run.output as any).failed.length > 0 && (
+            <div className="mt-2 rounded-lg bg-err/10 p-3">
+              <div className="mb-1 text-xs font-semibold text-err">发布失败明细</div>
+              {(selectedRun.run.output as any).failed.map((f: any, i: number) => (
+                <p key={i} className="text-xs text-err">
+                  {String(f.product_id ?? "").slice(0, 8)}@{f.channel}: {f.error}
+                </p>
+              ))}
+            </div>
+          )}
         </div>}
       </Card>
       <Card title="Agent 运行质量" desc="模型规划、规则降级和执行耗时">

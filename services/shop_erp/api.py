@@ -752,6 +752,7 @@ async def approve_agent_run(run_id: str,
         action.completed_at = _now()
         items = (run.plan_json or {}).get("items", [])
         published: list[str] = []
+        failed: list[dict] = []
         for it in items:
             pid = str(it.get("product_id") or "")
             ch = str(it.get("channel") or "self")
@@ -768,14 +769,20 @@ async def approve_agent_run(run_id: str,
                     if not res.success:
                         raise RuntimeError(res.error or "publish failed")
                 published.append(pid)
-            except Exception as ex:  # noqa: BLE001
+            except Exception as ex:  # noqa: BLE001 —— 单件失败记入明细，不中断整体
                 log.warning("distribute publish %s -> %s failed: %s", pid, ch, ex)
-        run.status = "completed"
+                failed.append({"product_id": pid, "channel": ch,
+                               "error": str(ex)[:500]})
+        run.status = "failed" if failed else "completed"
         run.completed_at = _now()
-        run.output_json = {**(run.output_json or {}), "published": published}
+        run.output_json = {**(run.output_json or {}),
+                           "published": published, "failed": failed}
+        run.error = ("; ".join(
+            f"{f['product_id'][:8]}@{f['channel']}: {f['error']}"
+            for f in failed))[:2000] if failed else ""
         record_audit(db, auth, action="agent.distribution.approved",
                      entity_type="agent_run", entity_id=run.id,
-                     after={"published": published})
+                     after={"published": published, "failed": failed})
         await db.commit()
         return _agent_run_public(run)
     product_id = (run.output_json or {}).get("product_id", "")

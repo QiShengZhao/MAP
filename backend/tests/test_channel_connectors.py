@@ -356,3 +356,31 @@ async def test_distribution_to_amazon_end_to_end(client, db_session, monkeypatch
     # Amazon listing 请求确实发出（带 LWA token）
     assert any("/listings/2021-08-01/items/" in u for u, _, _ in calls)
     assert any(hd and hd.get("x-amz-access-token") == "FAKE" for _, _, hd in calls)
+
+
+async def test_distribution_approval_surfaces_failures(client, db_session):
+    """分发审批：部分渠道发布失败 → run 标记 failed 且失败明细可见。"""
+    from app.domain.models import Product
+
+    reg, h = await _register(client, "dist-fail@x.com", "dist-fail")
+    tid = reg["tenant_id"]
+    p = Product(tenant_id=tid, name="Fail SKU", price_cents=1990, stock=5,
+                category_id="c1", active=False)
+    db_session.add(p)
+    await db_session.commit()
+
+    # 分发到未配置凭据的外部渠道（amazon）——生成待审批任务
+    r = await client.post("/v1/erp/distribution/run", headers=h, json={
+        "channel": "amazon", "langs": ["en"], "only_inactive": True})
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run_id"]
+
+    # 审批 → 发布失败（缺凭据）→ run 应为 failed 且含失败明细
+    r = await client.post(f"/v1/erp/agent/runs/{run_id}/approve", headers=h)
+    assert r.status_code == 200, r.text
+    run = r.json()
+    assert run["status"] == "failed", run
+    assert run.get("output", {}).get("failed"), run
+    assert run["output"]["failed"][0]["product_id"] == p.id
+    assert "未配置凭据" in run["output"]["failed"][0]["error"]
+    assert run.get("error"), run
