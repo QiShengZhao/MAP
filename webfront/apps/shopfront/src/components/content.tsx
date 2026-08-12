@@ -13,6 +13,13 @@ export function AnnouncementBar() {
   const inner = (
     <span className="text-sm font-medium">{item.title}</span>
   );
+  if (item.link_url && !item.link_url.startsWith("/")) {
+    return (
+      <div className="bg-cobalt-700 px-4 py-1.5 text-center text-white">
+        <a href={item.link_url} className="hover:underline">{inner}</a>
+      </div>
+    );
+  }
   return (
     <div className="bg-cobalt-700 px-4 py-1.5 text-center text-white">
       {item.link_url ? (
