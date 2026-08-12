@@ -4,13 +4,11 @@ import { useAuth } from "@map/shared";
 
 const NAV = [
   { to: "/", key: "总览", end: true, icon: "📊" },
-  { to: "/products", key: "产品管理", icon: "📦" },
-  { to: "/inventory", key: "库存管理", icon: "🏬" },
   { to: "/sourcing", key: "货源", icon: "🏭" },
-  { to: "/carriers", key: "物流承运商", icon: "🚛" },
-  { to: "/fulfillment", key: "打单发货", icon: "🧾" },
-  { to: "/store", key: "店铺", icon: "🏪" },
-  { to: "/support", key: "客服工单", icon: "💬" },
+  { to: "/stock", key: "库存", icon: "🏬" },
+  { to: "/store", key: "商铺", icon: "🏪" },
+  { to: "/logistics", key: "物流", icon: "🚚" },
+  { to: "/customers", key: "客户管理", icon: "👥" },
   { to: "/stats", key: "数据统计", icon: "📈" },
   { to: "/agent", key: "Agent 工作台", icon: "🤖" },
 ];

@@ -3,7 +3,6 @@ import { ShopOrdersPage } from "./ShopOrdersPage";
 import { AfterSalePage } from "./AfterSalePage";
 import { CouponsPage } from "./CouponsPage";
 import { WebsitePage } from "./WebsitePage";
-import { CRMPage } from "./CRMPage";
 import { ChannelsPage } from "./ChannelsPage";
 import { SettlementPage } from "./SettlementPage";
 
@@ -12,7 +11,6 @@ const TABS = [
   { key: "after-sale", label: "售后审批" },
   { key: "coupons", label: "优惠券" },
   { key: "website", label: "网站管理" },
-  { key: "crm", label: "客户管理" },
   { key: "channels", label: "渠道与分发" },
   { key: "settlement", label: "结算中心" },
 ];
@@ -43,7 +41,6 @@ export function StorePage() {
       {active === "after-sale" && <AfterSalePage />}
       {active === "coupons" && <CouponsPage />}
       {active === "website" && <WebsitePage />}
-      {active === "crm" && <CRMPage />}
       {active === "channels" && <ChannelsPage />}
       {active === "settlement" && <SettlementPage />}
     </div>
