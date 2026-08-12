@@ -45,11 +45,15 @@ async def _cached_list(key: str, ttl: float, fn):
 # ---------- 浏览（免登录） ----------
 @router.get("/categories")
 async def list_categories(shop: str | None = Query(None),
+                          lang: str | None = Query(None),
+                          request: Request = None,
                           db=Depends(get_db)):
     """分类树（免登录）：一级分类带 children，用于门面导航。
-    shop 传店铺 slug 或租户 id；缺省为平台默认店铺。"""
+    shop 传店铺 slug 或租户 id；缺省为平台默认店铺。lang 传语种码
+    （如 ja/zh-CN）时返回对应语言名称，缺失回落 name。"""
     shop_id = await resolve_shop_id(db, shop)
-    key = f"cat:tree:{shop_id}"
+    lng = _resolve_lang(request, lang)
+    key = f"cat:tree:{shop_id}:{lng}"
 
     async def _load():
         rows = (await db.scalars(select(ShopCategory).where(
@@ -61,7 +65,8 @@ async def list_categories(shop: str | None = Query(None),
             .group_by(Product.category_id))).all())
 
         def node(c):
-            return {"id": c.id, "slug": c.slug, "name": c.name,
+            return {"id": c.id, "slug": c.slug,
+                    "name": _localized(getattr(c, "names", None), lng, c.name),
                     "description": c.description,
                     "product_count": counts.get(c.id, 0), "children": []}
 

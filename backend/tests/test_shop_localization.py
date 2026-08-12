@@ -27,3 +27,31 @@ def test_localized_case_insensitive_key():
 def test_localized_base_lang_fallback():
     d = {"ja": "茶碗"}
     assert _localized(d, "ja-JP", "cup") == "茶碗"
+
+
+async def test_categories_localized(client, db_session):
+    """分类多语言：/v1/shop/categories?lang= 返回本地化名称。"""
+    from app.domain.models import ShopCategory, Tenant, PLATFORM_TENANT_SLUG
+    from sqlalchemy import select
+
+    pt = await db_session.scalar(select(Tenant).where(
+        Tenant.slug == PLATFORM_TENANT_SLUG))
+    if not pt:
+        pt = Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
+                    plan="enterprise")
+        db_session.add(pt)
+        await db_session.flush()
+    c = ShopCategory(tenant_id=pt.id, slug="tea", name="茶具",
+                     names={"en": "Tea Set", "ja": "茶器"})
+    db_session.add(c)
+    await db_session.commit()
+
+    r = await client.get("/v1/shop/categories")
+    assert r.status_code == 200
+    assert r.json()["categories"][0]["name"] == "茶具"
+
+    r = await client.get("/v1/shop/categories?lang=ja")
+    assert r.json()["categories"][0]["name"] == "茶器"
+
+    r = await client.get("/v1/shop/categories?lang=en")
+    assert r.json()["categories"][0]["name"] == "Tea Set"

@@ -596,6 +596,8 @@ class ShopCategory(Base):
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     slug: Mapped[str] = mapped_column(String(64))       # URL 友好标识
     name: Mapped[str] = mapped_column(String(128))
+    # 多语言名称：names 存 {locale: 名}，缺省回退 name
+    names: Mapped[dict] = mapped_column(JSON, default=dict)
     description: Mapped[str] = mapped_column(Text, default="")
     parent_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)

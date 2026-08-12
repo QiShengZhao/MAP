@@ -981,6 +981,7 @@ async def refund_return(return_id: str, auth: AuthContext = padm,
 class CategoryIn(BaseModel):
     slug: str = Field(..., min_length=1, max_length=64)
     name: str = Field(..., min_length=1, max_length=128)
+    names: dict | None = None
     description: str = Field("", max_length=1000)
     parent_id: str = ""
     sort_order: int = 0
@@ -989,6 +990,7 @@ class CategoryIn(BaseModel):
 
 def _category_admin(c: ShopCategory) -> dict:
     return {"id": c.id, "slug": c.slug, "name": c.name,
+            "names": getattr(c, "names", None) or {},
             "description": c.description, "parent_id": c.parent_id,
             "sort_order": c.sort_order, "active": c.active}
 
@@ -1031,6 +1033,7 @@ async def create_category(req: CategoryIn, auth: AuthContext = padm,
     c = ShopCategory(tenant_id=ptid, **{**req.model_dump(), "slug": slug})
     db.add(c)
     await db.commit()
+    await _invalidate_catalog(db, ptid)
     return _category_admin(c)
 
 
@@ -1050,6 +1053,7 @@ async def update_category(category_id: str, req: CategoryIn,
     for k, v in req.model_dump().items():
         setattr(c, k, slug if k == "slug" else v)
     await db.commit()
+    await _invalidate_catalog(db, c.tenant_id)
     return _category_admin(c)
 
 
@@ -1068,6 +1072,7 @@ async def delete_category(category_id: str, auth: AuthContext = padm,
                      .values(category_id=""))
     await db.delete(c)
     await db.commit()
+    await _invalidate_catalog(db, c.tenant_id)
     return {"ok": True}
 
 

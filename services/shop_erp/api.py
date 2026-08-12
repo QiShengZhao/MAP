@@ -268,7 +268,9 @@ async def list_categories(auth: AuthContext = Depends(get_auth),
         ShopCategory.tenant_id == auth.tenant_id)
         .order_by(ShopCategory.sort_order, ShopCategory.name))).all()
     return {"categories": [{
-        "id": c.id, "name": c.name, "slug": c.slug,
+        "id": c.id, "name": c.name,
+        "names": getattr(c, "names", None) or {},
+        "slug": c.slug,
         "parent_id": c.parent_id} for c in rows]}
 
 
