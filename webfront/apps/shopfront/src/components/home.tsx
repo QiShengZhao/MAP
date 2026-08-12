@@ -5,6 +5,7 @@ import { useSeo } from "@/seo/useSeo";
 import { useCategories, useProducts } from "@/api/hooks";
 import { cn } from "@/lib/cn";
 import { Container, SectionTitle, CategoryCard, ProductCard, CountdownTimer, Skeleton, EmptyState, CountUp } from "./ui";
+import { BannerCarousel } from "./content";
 import {
   Reveal,
   VideoBackground,
@@ -262,6 +263,7 @@ export function HomeSections() {
   const { t } = useI18n();
   return (
     <>
+      <BannerCarousel />
       <VideoHero />
       <Marquee items={[t("home.mq1"), t("home.mq2"), t("home.mq3"), t("home.mq4"), t("home.mq5"), t("home.mq6")]} />
       <TrustBar />

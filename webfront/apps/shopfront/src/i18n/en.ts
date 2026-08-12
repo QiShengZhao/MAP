@@ -161,6 +161,7 @@ const en: Record<string, string> = {
   "common.demoData": "Demo data",
   "footer.copyright": "© {year} MAP Shop. {trust}.",
   "common.notFound": "Page not found",
+  "content.notFound": "Page not found",
   "home.trustShip": "Worldwide shipping",
   "home.trustSecure": "Secure checkout",
   "home.trustReturns": "30-day returns",
