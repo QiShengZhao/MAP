@@ -371,7 +371,7 @@ export function erpApi(api: ApiClient) {
     generateWebsiteSeo: (siteId: string, body?: Record<string, unknown>) => api.post<{ ok: boolean; generated: number; skipped: number; failed: number; ai_enabled: boolean }>(`/v1/erp/website/seo/${siteId}/generate`, body ?? {}),
     // 商家店铺面板
     erpShopProfile: () => api.get<ErpShopProfile>("/v1/erp/shop-profile"),
-    shopApply: (body: { store_name: string; store_slug?: string; store_logo?: string; description?: string; contact_email?: string }) =>
+    shopApply: (body: { store_name: string; store_slug?: string; store_logo?: string; description?: string; contact_email?: string; store_names?: Record<string, string> }) =>
       api.post<{ ok: boolean; shop_id: string; status: string; store_slug: string }>("/v1/erp/shop-apply", body),
     // 商家结算与提现
     shopSettlement: () => api.get<ErpSettlement>("/v1/erp/settlement"),
