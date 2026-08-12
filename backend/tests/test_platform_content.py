@@ -58,12 +58,42 @@ async def test_platform_content_crud_and_public(client, db_session):
     assert page["title"] == "New About"
     assert "Paragraph two" in page["body"]
 
+    # 时间窗口：窗口内可见、过期不可见（ISO 字符串入库为 datetime）
+    r = await client.post("/v1/platform/content", headers=h, json={
+        "content_type": "banner", "handle": "windowed",
+        "image_url": "https://x/w.png", "sort_order": 0, "active": True,
+        "start_at": "2020-01-01T00:00:00", "end_at": "2030-01-01T00:00:00"})
+    assert r.status_code == 200, r.text
+    w_id = r.json()["id"]
+    r = await client.post("/v1/platform/content", headers=h, json={
+        "content_type": "banner", "handle": "expired",
+        "image_url": "https://x/e.png", "sort_order": 0, "active": True,
+        "end_at": "2020-01-01T00:00:00"})
+    assert r.status_code == 200, r.text
+
+    r = await client.get("/v1/shop/content?type=banner")
+    banners = r.json()["items"]
+    handles = {b["handle"] for b in banners}
+    assert "windowed" in handles and "expired" not in handles
+    # 窗口字段以真实 datetime 往返（isoformat 可渲染，非原样字符串）
+    r = await client.get("/v1/platform/content?type=banner", headers=h)
+    w = next(x for x in r.json()["items"] if x["id"] == w_id)
+    assert w["start_at"] == "2020-01-01T00:00:00"
+    assert w["end_at"] == "2030-01-01T00:00:00"
+
     # 停用后前台不可见
     r = await client.put(f"/v1/platform/content/{cid}", headers=h,
                          json={"active": False})
     assert r.status_code == 200
     r = await client.get("/v1/shop/content?type=announcement")
     assert r.json()["items"] == []
+
+    # 部分更新不清空未传字段（handle/titles 保留原值）
+    r = await client.get("/v1/platform/content", headers=h)
+    kept = next(x for x in r.json()["items"] if x["id"] == cid)
+    assert kept["handle"] == "global-shipping"
+    assert kept["titles"] == {"en": "Free shipping over $50",
+                              "zh-CN": "满 50 美元免运费"}
 
     # 删除
     r = await client.delete(f"/v1/platform/content/{cid}", headers=h)

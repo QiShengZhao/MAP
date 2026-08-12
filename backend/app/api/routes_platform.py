@@ -2359,6 +2359,21 @@ def _content_admin(c: PlatformContent) -> dict:
             "updated_at": c.updated_at.isoformat()}
 
 
+def _parse_content_window(start_at: str | None,
+                          end_at: str | None) -> tuple[datetime | None,
+                                                       datetime | None]:
+    """ISO 字符串 → 入库 datetime（naive）；空串/None → None。"""
+    def _p(v: str | None):
+        if not v:
+            return None
+        try:
+            return datetime.fromisoformat(v.replace("Z", "+00:00")).replace(
+                tzinfo=None)
+        except ValueError:
+            raise HTTPException(422, f"invalid datetime: {v}")
+    return _p(start_at), _p(end_at)
+
+
 @router.get("/content")
 async def admin_list_content(type: str = "", active: bool | None = None,
                              auth: AuthContext = padm, db=Depends(get_db)):
@@ -2379,7 +2394,10 @@ async def admin_create_content(req: ContentIn,
                                auth: AuthContext = padm, db=Depends(get_db)):
     from services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
-    c = PlatformContent(tenant_id=ptid, **req.model_dump(exclude_none=True))
+    data = req.model_dump(exclude_none=True)
+    data["start_at"], data["end_at"] = _parse_content_window(
+        data.get("start_at"), data.get("end_at"))
+    c = PlatformContent(tenant_id=ptid, **data)
     db.add(c)
     await db.commit()
     await _invalidate_catalog(db, ptid)
@@ -2394,7 +2412,10 @@ async def admin_update_content(content_id: str, req: ContentPatchIn,
     c = await db.get(PlatformContent, content_id)
     if not c or c.tenant_id != ptid:
         raise HTTPException(404, "content not found")
-    for k, v in req.model_dump(exclude_none=True).items():
+    data = req.model_dump(exclude_unset=True)
+    data["start_at"], data["end_at"] = _parse_content_window(
+        data.get("start_at"), data.get("end_at"))
+    for k, v in data.items():
         setattr(c, k, v)
     await db.commit()
     await _invalidate_catalog(db, ptid)
