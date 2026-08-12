@@ -6,6 +6,7 @@
 import pytest
 from sqlalchemy import select
 
+from app.domain import erp_models  # noqa: F401  注册 ERP 表（shop-apply 写 erp_audit_events）
 from app.domain.models import (PLATFORM_TENANT_SLUG, Order, Product,
                                SellerShop, ShippingZone, Tenant)
 
