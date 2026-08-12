@@ -205,17 +205,17 @@ async def admin_legacy():  # 旧入口兼容（拆分前的单页管理端地址
 
 @app.get("/shop", include_in_schema=False)
 async def shop_entry():  # 商城独立站门面（React 商城前台 SPA）
-    return RedirectResponse("/store/")
+    return RedirectResponse("/store/", status_code=301)
 
 
 @app.get("/shopfront", include_in_schema=False)
 async def shopfront_legacy():  # 旧版静态商城入口（已下线）→ 新前台
-    return RedirectResponse("/store/")
+    return RedirectResponse("/store/", status_code=301)
 
 
 @app.get("/shopfront/", include_in_schema=False)
 async def shopfront_legacy_slash():  # 旧版静态商城（已下线）→ 新前台
-    return RedirectResponse("/store/")
+    return RedirectResponse("/store/", status_code=301)
 
 
 @app.get("/erp", include_in_schema=False)
