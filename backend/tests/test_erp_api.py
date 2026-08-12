@@ -119,6 +119,17 @@ async def test_erp_inventory_low_stock(client):
     assert len(r.json()["products"]) == 1
 
 
+async def test_erp_ops_health_reports_green_tenant(client):
+    reg, h = await _register(client, "erp-ops-health@x.com", "erp-ops-health")
+    response = await client.get("/v1/erp/ops/health", headers=h)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "green"
+    assert body["tenant_id"] == reg["tenant_id"]
+    assert body["checks"]["outbox_failed"] == 0
+    assert body["checks"]["pending_approvals"] == 0
+
+
 async def test_erp_suppliers(client):
     reg, h = await _register(client, "erp4@x.com", "erp4")
     r = await client.post("/v1/erp/suppliers", headers=h, json={
@@ -1136,6 +1147,32 @@ async def test_erp_product_events_and_cache_invalidation(client):
             ErpOutboxEvent.tenant_id == tid,
             ErpOutboxEvent.event_type == "product.updated"))
         assert ev is not None
+
+
+async def test_erp_product_import_skips_invalid_active_rows(client):
+    """CSV 导入：active=true 但缺售价/缺分类的行跳过（skipped），不进库。"""
+    from app.domain.models import Product
+    from app.infra import db as db_mod
+    from sqlalchemy import select
+    reg, h = await _register(client, "erp-import-skip@x.com", "erp-import-skip")
+    tid = reg["tenant_id"]
+    csv_data = (
+        "name,price_cents,category_id,active\n"
+        "残次品,0,c1,true\n"
+        "无分类,100,,true\n"
+        "正常商品,100,c1,true\n"
+    )
+    r = await client.post("/v1/erp/products/import", headers=h,
+                          files={"file": ("p.csv", csv_data, "text/csv")})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["created"] == 1
+    assert body["skipped"] == 2
+    async with db_mod.SessionLocal() as s:
+        names = (await s.scalars(select(Product.name).where(
+            Product.tenant_id == tid))).all()
+    assert set(names) == {"正常商品"}
+
 
 async def test_erp_stock_writes_are_atomic(client):
     """创建/编辑带库存时走原子库存系统：建仓 + 流水。"""

@@ -4197,6 +4197,59 @@ async def list_erp_audit(action: str | None = Query(None),
                 "created_at": e.created_at.isoformat()} for e in rows]}
 
 
+@router.get("/ops/health")
+async def ops_health(auth: AuthContext = Depends(get_auth), db=Depends(get_db_erp)):
+    """租户级 ERP 运行健康快照，供 Dashboard 和告警采集。"""
+    tid = auth.tenant_id
+    now = _now()
+    checks = {
+        "outbox_failed": await db.scalar(select(func.count()).select_from(
+            ErpOutboxEvent).where(ErpOutboxEvent.tenant_id == tid,
+                                  ErpOutboxEvent.status == "failed")),
+        "outbox_pending": await db.scalar(select(func.count()).select_from(
+            ErpOutboxEvent).where(ErpOutboxEvent.tenant_id == tid,
+                                  ErpOutboxEvent.status.in_(
+                                      ["pending", "processing"]))),
+        "pending_approvals": await db.scalar(
+            select(func.count()).select_from(ErpAgentApproval).where(
+                ErpAgentApproval.tenant_id == tid,
+                ErpAgentApproval.status == "pending")),
+        "overdue_purchase_orders": await db.scalar(
+            select(func.count()).select_from(ErpPurchaseOrder).where(
+                ErpPurchaseOrder.tenant_id == tid,
+                ErpPurchaseOrder.status.in_(["issued", "partial"]),
+                ErpPurchaseOrder.expected_at.is_not(None),
+                ErpPurchaseOrder.expected_at < now)),
+        "follow_ups_awaiting_connector": await db.scalar(
+            select(func.count()).select_from(ErpSupplierFollowUpTask).where(
+                ErpSupplierFollowUpTask.tenant_id == tid,
+                ErpSupplierFollowUpTask.status == "awaiting_connector")),
+        "follow_ups_failed": await db.scalar(select(func.count()).select_from(
+            ErpSupplierFollowUpTask).where(
+                ErpSupplierFollowUpTask.tenant_id == tid,
+                ErpSupplierFollowUpTask.status == "failed")),
+        "shipments_unpolled": await db.scalar(
+            select(func.count()).select_from(ErpPurchaseShipment).where(
+                ErpPurchaseShipment.tenant_id == tid,
+                ErpPurchaseShipment.status == "in_transit",
+                or_(ErpPurchaseShipment.last_polled_at.is_(None),
+                    ErpPurchaseShipment.last_polled_at < now - timedelta(hours=2)))),
+    }
+    checks = {key: int(value or 0) for key, value in checks.items()}
+    critical = (checks["outbox_failed"] or
+                checks["overdue_purchase_orders"] or
+                checks["follow_ups_awaiting_connector"] or
+                checks["follow_ups_failed"])
+    warning = checks["outbox_pending"] or checks["pending_approvals"] or checks[
+        "shipments_unpolled"]
+    status = "critical" if critical else "warn" if warning else "green"
+    return {"tenant_id": tid, "status": status, "checks": checks,
+            "generated_at": now.isoformat()}
+
+
+
+
+
 @router.get("/commerce/overview")
 async def commerce_overview(auth: AuthContext = Depends(get_auth),
                             db=Depends(get_db_erp)):

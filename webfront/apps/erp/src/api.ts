@@ -41,6 +41,7 @@ export interface PurchaseReconciliation { id: string; purchase_order_id: string;
 export interface TrendPoint { date: string; orders: number; gmv_cents: number }
 export interface CategoryRow { id: string; name: string; slug: string; parent_id: string }
 export interface ChannelConnection { channel: string; provider: string; display_name: string; status: string; capabilities: Record<string, boolean>; last_sync_at: string | null; last_error: string }
+export interface ErpOpsHealth { tenant_id: string; status: "green" | "warn" | "critical"; checks: Record<string, number>; generated_at: string }
 export interface ChannelSyncResult { ok: boolean; channel: string; status: string; kind: string; result: Record<string, unknown> }
 export interface DistributionRun { run_id: string | null; status: string; items: number; channel: string }
 export interface ReplenishmentPlan { id: string; product_id: string; product_name: string; variant_id: string; status: string; recommended_qty: number; available_stock: number; reserved_stock: number; on_order: number; forecast_daily: number; reorder_point: number; confidence: number; reason: string; purchase_order_id: string; created_at: string }
@@ -339,6 +340,7 @@ export function erpApi(api: ApiClient) {
     supportTemplates: (locale = "en") => api.get<{ templates: SupportTemplate[] }>("/v1/support/templates", { locale }),
     // 数据统计
     statsOverview: () => api.get<{ sold_30d: number; gmv_cents: number; profit_cents: number; pending_listing_tasks: number; top_products: TopProduct[] }>("/v1/erp/stats/overview"),
+    opsHealth: () => api.get<ErpOpsHealth>("/v1/erp/ops/health"),
     statsTrend: (days = 7) => api.get<{ trend: TrendPoint[] }>("/v1/erp/stats/trend", q({ days })),
     statsAsk: (question: string) => api.post<{ question: string; answer: string; insights: string[] }>("/v1/erp/stats/ask", { question }),
     commerceOverview: () => api.get<CommerceOverview>("/v1/erp/commerce/overview"),
