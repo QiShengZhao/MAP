@@ -37,6 +37,13 @@ router = APIRouter(prefix="/v1/platform", tags=["platform"])
 padm = Depends(require_platform_admin)
 
 
+async def _invalidate_catalog(db, tenant_id: str) -> None:
+    """商品写路径后失效平台/商户前台目录缓存。"""
+    from app.infra.simple_cache import invalidate_prefix
+    await invalidate_prefix(f"cat:list:{tenant_id}|")
+    await invalidate_prefix("cat:tree:")
+
+
 # ---------- 总览 ----------
 @router.get("/overview")
 async def overview(tenant_id: str = "", by_tenant: int = 0,
@@ -653,6 +660,7 @@ async def create_product(req: ProductIn, auth: AuthContext = padm,
     p = Product(tenant_id=ptid, **req.model_dump(exclude_none=True))
     db.add(p)
     await db.commit()
+    await _invalidate_catalog(db, ptid)
     return _product_public(p)
 
 
@@ -681,6 +689,7 @@ async def update_products_batch(req: ProductBatchIn,
             results.append({"product_id": item.product_id, "ok": False,
                             "error": detail})
     await db.commit()
+    await _invalidate_catalog(db, ptid)
     return {"results": results}
 
 
@@ -730,6 +739,7 @@ async def create_products_batch(req: ProductBatchCreateIn,
             results.append({"name": item_name, "ok": False,
                             "error": detail})
     await db.commit()
+    await _invalidate_catalog(db, ptid)
     return {"results": results}
 
 
@@ -783,12 +793,15 @@ async def update_product(product_id: str, req: ProductPatchIn,
     for k, v in data.items():
         setattr(p, k, v)
     await db.commit()
+    await _invalidate_catalog(db, ptid)
     return _product_public(p)
 
 
 @router.delete("/products/{product_id}")
 async def delete_product(product_id: str, auth: AuthContext = padm,
                          db=Depends(get_db)):
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
     p = await db.get(Product, product_id)
     if not p:
         raise HTTPException(404, "product not found")
@@ -798,6 +811,7 @@ async def delete_product(product_id: str, auth: AuthContext = padm,
         await db.delete(v)
     await db.delete(p)
     await db.commit()
+    await _invalidate_catalog(db, ptid)
     return {"ok": True}
 
 
