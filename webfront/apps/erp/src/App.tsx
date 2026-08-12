@@ -7,11 +7,7 @@ import { LoginPage } from "./pages/LoginPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { ProductsPage } from "./pages/ProductsPage";
 import { InventoryPage } from "./pages/InventoryPage";
-import { SuppliersPage } from "./pages/SuppliersPage";
-import { PurchasePage } from "./pages/PurchasePage";
-import { CollectionPage } from "./pages/CollectionPage";
-import { MigrationPage } from "./pages/MigrationPage";
-import { ListingPage } from "./pages/ListingPage";
+import { SourcingPage } from "./pages/SourcingPage";
 import { FulfillmentPage } from "./pages/FulfillmentPage";
 import { CarriersPage } from "./pages/CarriersPage";
 import { StatsPage } from "./pages/StatsPage";
@@ -49,11 +45,12 @@ export function App() {
         <Route path="/" element={<DashboardPage />} />
         <Route path="/products" element={<ProductsPage />} />
         <Route path="/inventory" element={<InventoryPage />} />
-        <Route path="/suppliers" element={<SuppliersPage />} />
-        <Route path="/purchase" element={<PurchasePage />} />
-        <Route path="/collection" element={<CollectionPage />} />
-        <Route path="/migration" element={<MigrationPage />} />
-        <Route path="/listing" element={<ListingPage />} />
+        <Route path="/sourcing" element={<SourcingPage />} />
+        <Route path="/suppliers" element={<Navigate to="/sourcing?tab=suppliers" replace />} />
+        <Route path="/purchase" element={<Navigate to="/sourcing?tab=purchase" replace />} />
+        <Route path="/collection" element={<Navigate to="/sourcing?tab=collection" replace />} />
+        <Route path="/migration" element={<Navigate to="/sourcing?tab=migration" replace />} />
+        <Route path="/listing" element={<Navigate to="/sourcing?tab=listing" replace />} />
         <Route path="/carriers" element={<CarriersPage />} />
         <Route path="/fulfillment" element={<FulfillmentPage />} />
         <Route path="/stats" element={<StatsPage />} />
