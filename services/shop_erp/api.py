@@ -1161,6 +1161,8 @@ class ProductUpdate(BaseModel):
     stock: int | None = Field(default=None, ge=0)
     safety_stock: int | None = Field(default=None, ge=0)
     active: bool | None = None
+    names: dict | None = None            # 多语言 {locale: 名}（合并写）
+    descriptions: dict | None = None     # 多语言 {locale: 描述}（合并写）
 
 
 @router.put("/products/{product_id}")
@@ -1171,7 +1173,17 @@ async def update_product(product_id: str, body: ProductUpdate,
     tid = auth.tenant_id
     p = await _product_or_404(db, tid, product_id)
     patch = body.model_dump(exclude_unset=True)
+    names_patch = patch.pop("names", None)
+    desc_patch = patch.pop("descriptions", None)
     stock_new = patch.pop("stock", None)
+    if names_patch:
+        merged_names = dict(p.names or {})
+        merged_names.update(names_patch)
+        p.names = merged_names
+    if desc_patch:
+        merged_desc = dict(p.descriptions or {})
+        merged_desc.update(desc_patch)
+        p.descriptions = merged_desc
     for field, value in patch.items():
         setattr(p, field, value)
     p.updated_at = _now()
@@ -1428,7 +1440,8 @@ async def get_product(product_id: str, auth: AuthContext = Depends(get_auth),
         .order_by(ErpChannelListing.channel))).all()
     return {"product": {
         "id": p.id, "name": p.name, "description": p.description,
-        "names": p.names, "price_cents": p.price_cents,
+        "names": p.names, "descriptions": p.descriptions,
+        "price_cents": p.price_cents,
          "currency": p.currency, "stock": p.stock,
          "reserved_stock": p.reserved_stock,
          "safety_stock": p.safety_stock, "weight_g": p.weight_g,

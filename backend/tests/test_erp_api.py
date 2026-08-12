@@ -1181,3 +1181,26 @@ async def test_erp_stock_writes_are_atomic(client):
             ErpStockMovement.product_id == pid,
             ErpStockMovement.type == "adjust"))
         assert mov is not None and mov.qty == 3
+
+
+async def test_erp_product_manual_i18n_edit(client):
+    """人工多语编辑：names/descriptions 合并写、可读回。"""
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp7@x.com", "erp7")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], price=100)
+
+    r = await client.put(f"/v1/erp/products/{pid}", headers=h, json={
+        "names": {"ja": "茶碗", "ko": "찻잔"},
+        "descriptions": {"ja": "日本の茶碗"}})
+    assert r.status_code == 200
+
+    r = await client.put(f"/v1/erp/products/{pid}", headers=h, json={
+        "names": {"de": "Teetasse"}})
+    assert r.status_code == 200
+
+    r = await client.get(f"/v1/erp/products/{pid}", headers=h)
+    d = r.json()["product"]
+    assert d["names"] == {"ja": "茶碗", "ko": "찻잔", "de": "Teetasse"}
+    assert d["descriptions"] == {"ja": "日本の茶碗"}
+    # 单语字段不受影响
+    assert d["name"] == "测试商品"
