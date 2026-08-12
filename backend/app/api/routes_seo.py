@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
 from sqlalchemy import func, select
 
@@ -62,15 +62,39 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _local_name(p: Product) -> str:
-    """商品显示名：多语言 names 优先，回退 name。"""
+def _local_name(p: Product, lang: str = "") -> str:
+    """商品显示名：多语言 names 优先（按 lang 归一命中），回退 name。"""
+    if lang:
+        from services.shop_catalog.api import _localized
+        return _localized(getattr(p, "names", None), lang, p.name or "Product")
     names = p.names or {}
     return names.get("en") or names.get("zh") or p.name or "Product"
 
 
-def _local_desc(p: Product) -> str:
+def _local_desc(p: Product, lang: str = "") -> str:
+    """商品描述：多语言 descriptions 优先（按 lang 归一命中），回退 description。"""
+    if lang:
+        from services.shop_catalog.api import _localized
+        return _localized(getattr(p, "descriptions", None), lang,
+                          p.description or "")
     descriptions = p.descriptions or {}
     return descriptions.get("en") or descriptions.get("zh") or p.description or ""
+
+
+# hreflang 交替链接的规范语种码（22 语 + x-default 指向无 lang 默认页）
+_HREFLANG_LOCALES = ["en", "zh-CN", "zh-TW", "ja", "ko", "de", "fr", "es",
+                     "pt", "it", "nl", "ru", "pl", "sv", "tr", "ar", "th",
+                     "vi", "id", "hi", "ms", "he"]
+
+
+def _hreflang_html(base_url: str, page_url: str, has_query: bool) -> str:
+    """hreflang 交替链接：22 语 URL（?lang= 或 &lang=）+ x-default。"""
+    sep = "&" if has_query else "?"
+    links = [f'<link rel="alternate" hreflang="x-default" href="{page_url}" />']
+    for code in _HREFLANG_LOCALES:
+        links.append(f'<link rel="alternate" hreflang="{code}" '
+                     f'href="{page_url}{sep}lang={code}" />')
+    return "".join(links)
 
 
 def _base_url() -> str:
@@ -423,9 +447,12 @@ async def llms_txt(db=Depends(get_db)):
 @router.get("/product/{product_id}", response_class=HTMLResponse,
             include_in_schema=False)
 async def product_seo_page(product_id: str, shop: str | None = None,
+                           lang: str | None = Query(None),
                            db=Depends(get_db)):
     """商品详情 SSR 页（SEO）。shop 指定店铺（缺省平台默认店铺），
     商品须属于该店铺——商家店铺商品同样可获得独立收录页。"""
+    from services.shop_catalog.api import _localized
+
     shop_id = await resolve_shop_id(db, shop)
 
     async def _load():
@@ -439,8 +466,8 @@ async def product_seo_page(product_id: str, shop: str | None = None,
 
     base = _base_url()
     page_url = f"{base}/product/{quote(str(p.id))}" + (f"?shop={quote(shop)}" if shop else "")
-    name = _local_name(p)
-    desc = _local_desc(p) or f"{name} — first-party cross-border product with worldwide shipping."
+    name = _local_name(p, lang)
+    desc = _local_desc(p, lang) or f"{name} — first-party cross-border product with worldwide shipping."
     title = _clip(name, _TITLE_MAX - len(" | MAP Shop") - 1) + " | MAP Shop"
     if len(title) > _TITLE_MAX:
         title = _clip(name, _TITLE_MAX)
@@ -479,7 +506,8 @@ async def product_seo_page(product_id: str, shop: str | None = None,
         return cat, related
 
     cat, related = await cached(f"seo:related:{p.id}", _CACHE_TTL, _cat_related)
-    cat_name = cat.name if cat else ""
+    cat_name = (_localized(getattr(cat, "names", None), lang, cat.name)
+                if cat else "")
 
     ld = _ld_scripts([
         _org_schema(base),
@@ -537,6 +565,8 @@ async def product_seo_page(product_id: str, shop: str | None = None,
             "@context": "https://schema.org", "@type": "ItemList",
             "itemListElement": related_ld}])
 
+    hreflang_html = _hreflang_html(base, page_url, bool(shop))
+
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -544,6 +574,7 @@ async def product_seo_page(product_id: str, shop: str | None = None,
 <title>{e(title)}</title>
 <meta name="description" content="{e(description)}">
 <link rel="canonical" href="{e(page_url)}">
+{hreflang_html}
 <meta name="robots" content="index,follow">
 <meta property="og:type" content="product">
 <meta property="og:title" content="{e(title)}">
@@ -606,9 +637,11 @@ footer{{max-width:720px;margin:40px auto 24px;padding:0 20px;color:#888;font-siz
 # --------------------------------------------------------------------------
 @router.get("/shop/{slug}", response_class=HTMLResponse,
             include_in_schema=False)
-async def shop_seo_page(slug: str, db=Depends(get_db)):
+async def shop_seo_page(slug: str, lang: str | None = Query(None),
+                        db=Depends(get_db)):
     """商家店铺主页：店招 + 在售商品网格；Organization/ItemList JSON-LD。
     仅 active 店铺可被访问；平台默认店铺 slug 为 platform。"""
+    from services.shop_catalog.api import _localized
     from app.domain.models import SellerShop
     shop = (await db.scalars(select(SellerShop).where(
         SellerShop.store_slug == slug,
@@ -624,6 +657,8 @@ async def shop_seo_page(slug: str, db=Depends(get_db)):
     rows = await cached(f"seo:shop:{shop.id}", _CACHE_TTL, _load)
     base = _base_url()
     shop_url = f"{base}/shop/{quote(shop.store_slug)}"
+    store_name = _localized(getattr(shop, "names", None), lang,
+                            shop.store_name)
 
     list_items = []
     for i, p in enumerate(rows):
@@ -641,25 +676,26 @@ async def shop_seo_page(slug: str, db=Depends(get_db)):
 
     ld = _ld_scripts([
         {"@context": "https://schema.org", "@type": "Organization",
-         "name": shop.store_name, "url": shop_url, "logo": logo,
-         "description": _clip(shop.description or shop.store_name, 160)},
+         "name": store_name, "url": shop_url, "logo": logo,
+         "description": _clip(shop.description or store_name, 160)},
         _breadcrumb([("Home", f"{base}/store/"),
-                     (shop.store_name, shop_url)]),
+                     (store_name, shop_url)]),
         {"@context": "https://schema.org", "@type": "ItemList",
          "itemListElement": list_items},
     ])
-    title = _clip(shop.store_name, _TITLE_MAX - len(" | MAP Shop") - 1) \
+    title = _clip(store_name, _TITLE_MAX - len(" | MAP Shop") - 1) \
         + " | MAP Shop"
-    desc = _clip(f"{shop.store_name} — {len(rows)} products in store. "
+    desc = _clip(f"{store_name} — {len(rows)} products in store. "
                  f"{shop.description or ''}", _DESC_MAX)
     hero = f"""
 <div style="background:#19142D;color:#fff;padding:44px 24px;text-align:center">
-  <img src="{html_mod.escape(logo)}" alt="{html_mod.escape(shop.store_name)}"
+  <img src="{html_mod.escape(logo)}" alt="{html_mod.escape(store_name)}"
        style="height:56px;border-radius:10px" loading="lazy">
-  <h1 style="font-size:clamp(24px,3.6vw,38px);margin:14px 0 8px">{html_mod.escape(shop.store_name)}</h1>
+  <h1 style="font-size:clamp(24px,3.6vw,38px);margin:14px 0 8px">{html_mod.escape(store_name)}</h1>
   <p style="color:rgba(255,255,255,.78);max-width:560px;margin:0 auto 18px">{html_mod.escape(shop.description or '')}</p>
   <p style="margin:0"><a href="{base}/store/" style="color:#fff;background:#E63A27;border-radius:8px;padding:10px 22px;text-decoration:none;font-weight:600">Back to storefront →</a></p>
 </div>"""
+    hreflang_html = _hreflang_html(base, shop_url, False)
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -667,6 +703,7 @@ async def shop_seo_page(slug: str, db=Depends(get_db)):
 <title>{html_mod.escape(title)}</title>
 <meta name="description" content="{html_mod.escape(desc)}">
 <link rel="canonical" href="{html_mod.escape(shop_url)}">
+{hreflang_html}
 <meta name="robots" content="index,follow">
 {ld}
 <style>{_LIST_CSS}</style>
@@ -801,8 +838,9 @@ async def products_seo_page(db=Depends(get_db)):
 # --------------------------------------------------------------------------
 @router.get("/category/{slug}", response_class=HTMLResponse,
             include_in_schema=False)
-async def category_seo_page(slug: str, db=Depends(get_db)):
-    from services.shop_catalog.api import _category_subtree_ids
+async def category_seo_page(slug: str, lang: str | None = Query(None),
+                            db=Depends(get_db)):
+    from services.shop_catalog.api import (_category_subtree_ids, _localized)
 
     ptid = await platform_tenant_id(db)
 
@@ -824,7 +862,8 @@ async def category_seo_page(slug: str, db=Depends(get_db)):
         raise HTTPException(status_code=404, detail="Category not found")
     cat, rows = data["cat"], data["rows"]
     base = _base_url()
-    cat_name = cat.name or slug
+    cat_name = _localized(getattr(cat, "names", None), lang,
+                          cat.name or slug)
     cat_url = f"{base}/category/{quote(slug)}"
 
     list_items = []
@@ -850,6 +889,7 @@ async def category_seo_page(slug: str, db=Depends(get_db)):
     title = _clip(cat_name, _TITLE_MAX - len(" | MAP Shop") - 1) + " | MAP Shop"
     desc = _clip(f"{cat_name} products at MAP Shop: first-party cross-border "
                  f"goods with worldwide shipping.", _DESC_MAX)
+    hreflang_html = _hreflang_html(base, cat_url, False)
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -857,6 +897,7 @@ async def category_seo_page(slug: str, db=Depends(get_db)):
 <title>{html_mod.escape(title)}</title>
 <meta name="description" content="{html_mod.escape(desc)}">
 <link rel="canonical" href="{html_mod.escape(cat_url)}">
+{hreflang_html}
 <meta name="robots" content="index,follow">
 {ld}
 <style>{_LIST_CSS}</style>
@@ -879,8 +920,9 @@ async def category_seo_page(slug: str, db=Depends(get_db)):
 # --------------------------------------------------------------------------
 @router.get("/guides/{category_slug}", response_class=HTMLResponse,
             include_in_schema=False)
-async def buying_guide_page(category_slug: str, db=Depends(get_db)):
-    from services.shop_catalog.api import _category_subtree_ids
+async def buying_guide_page(category_slug: str, lang: str | None = Query(None),
+                            db=Depends(get_db)):
+    from services.shop_catalog.api import (_category_subtree_ids, _localized)
 
     ptid = await platform_tenant_id(db)
 
@@ -902,7 +944,8 @@ async def buying_guide_page(category_slug: str, db=Depends(get_db)):
         raise HTTPException(status_code=404, detail="Guide not found")
     cat, rows = data
     base = _base_url()
-    cat_name = cat.name or category_slug
+    cat_name = _localized(getattr(cat, "names", None), lang,
+                          cat.name or category_slug)
     guide_url = f"{base}/guides/{quote(category_slug)}"
 
     # 数据驱动：每商品评分/评分人数（真实 published 评价）
@@ -972,6 +1015,7 @@ async def buying_guide_page(category_slug: str, db=Depends(get_db)):
     desc = _clip(f"Data-driven 2026 buying guide for {cat_name}: compare prices, "
                  f"ratings and specs of {len(ranked)} products with verified reviews.",
                  _DESC_MAX)
+    hreflang_html = _hreflang_html(base, guide_url, False)
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -979,6 +1023,7 @@ async def buying_guide_page(category_slug: str, db=Depends(get_db)):
 <title>{html_mod.escape(title)}</title>
 <meta name="description" content="{html_mod.escape(desc)}">
 <link rel="canonical" href="{html_mod.escape(guide_url)}">
+{hreflang_html}
 <meta name="robots" content="index,follow">
 {ld}
 <style>{_LIST_CSS}

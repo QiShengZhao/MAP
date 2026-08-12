@@ -34,11 +34,19 @@ def _ld_by_type(html: str, typ: str) -> list[dict]:
 
 
 @pytest.fixture()
-def client(monkeypatch):
+def _seo_engine():
+    """独立内存库：client 与 db_session（测试内造数）共用，收尾 dispose。"""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    yield engine
+    asyncio.run(engine.dispose())
+
+
+@pytest.fixture()
+def client(_seo_engine, monkeypatch):
     """独立 mini app（不触发 backend lifespan）+ 独立内存库（收尾 dispose）。"""
     from app.infra import db as db_mod
 
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    engine = _seo_engine
     factory = async_sessionmaker(engine, expire_on_commit=False)
 
     async def seed():
@@ -131,7 +139,14 @@ def client(monkeypatch):
     app.include_router(router)
     c = TestClient(app)
     yield c
-    asyncio.run(engine.dispose())
+
+
+@pytest.fixture()
+async def db_session(_seo_engine):
+    """与 client 同一内存库的会话（测试内按 lang 造数用）。"""
+    factory = async_sessionmaker(_seo_engine, expire_on_commit=False)
+    async with factory() as s:
+        yield s
 
 
 def test_robots_txt_allows_ai_crawlers():
@@ -408,3 +423,33 @@ def test_product_cache_hits(client):
         assert len(calls) == 1, "第二次应命中缓存，不执行 fn"
     asyncio.run(_check())
     assert r1.status_code == 200
+
+
+async def test_seo_product_page_localized(client, db_session):
+    """商品 SSR 页按 ?lang= 输出本地化标题；含 hreflang 交替链接。"""
+    from sqlalchemy import select
+
+    pt = await db_session.scalar(select(Tenant).where(
+        Tenant.slug == PLATFORM_TENANT_SLUG))
+    if not pt:
+        pt = Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
+                    plan="enterprise")
+        db_session.add(pt)
+        await db_session.flush()
+    p = Product(tenant_id=pt.id, name="茶碗", price_cents=1999, stock=5,
+                active=True, category_id="c1",
+                names={"ja": "茶碗", "en": "Tea Bowl"})
+    db_session.add(p)
+    await db_session.commit()
+
+    r = client.get(f"/product/{p.id}")
+    assert r.status_code == 200
+    assert "Tea Bowl" in r.text   # 无 lang：en 优先旧行为（plan 断言"茶碗"与旧行为矛盾）
+
+    r = client.get(f"/product/{p.id}?lang=ja")
+    assert "茶碗" in r.text
+    assert 'hreflang="x-default"' in r.text
+    assert 'hreflang="ja"' in r.text
+
+    r = client.get(f"/product/{p.id}?lang=en")
+    assert "Tea Bowl" in r.text
