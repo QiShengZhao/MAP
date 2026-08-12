@@ -11,6 +11,11 @@ export function DashboardPage() {
     queryKey: ["admin-runs", { limit: 100 }],
     queryFn: () => admin.listRuns({ limit: 100 }),
   });
+  const overview = useQuery({
+    queryKey: ["platform-overview"],
+    queryFn: () => admin.platformOverview({ by_tenant: 1 }),
+  });
+  const ov = overview.data as any;
 
   const unpause = useMutation({
     mutationFn: () => admin.unpauseTenant(),
@@ -92,6 +97,43 @@ export function DashboardPage() {
         </div>
       ) : (
         <p className="text-sm text-dim">暂无运行记录。</p>
+      )}
+
+      {ov?.shop && (
+        <div className="mt-6">
+          <h3 className="mb-3 text-base font-semibold">平台经营</h3>
+          <div className="grid gap-4 sm:grid-cols-4">
+            <Card><p className="text-xs text-dim">平台 GMV</p>
+              <p className="tnum mt-1 text-2xl font-semibold">{(ov.shop.gmv_cents / 100).toFixed(2)}</p></Card>
+            <Card><p className="text-xs text-dim">今日订单</p>
+              <p className="tnum mt-1 text-2xl font-semibold">{ov.shop.orders_today ?? 0}</p></Card>
+            <Card><p className="text-xs text-dim">待发货</p>
+              <p className="tnum mt-1 text-2xl font-semibold">{ov.shop.pending_ship ?? 0}</p></Card>
+            <Card><p className="text-xs text-dim">低库存</p>
+              <p className="tnum mt-1 text-2xl font-semibold">{ov.shop.low_stock ?? 0}</p></Card>
+          </div>
+          <div className="mt-4 overflow-hidden rounded-lg border border-border">
+            <table className="w-full text-sm">
+              <thead><tr>
+                <th className="px-4 py-3 text-left">商家</th>
+                <th className="px-4 py-3 text-left">GMV</th>
+                <th className="px-4 py-3 text-left">订单</th>
+                <th className="px-4 py-3 text-left">低库存</th>
+              </tr></thead>
+              <tbody>
+                {[...(ov.shop.by_tenant ?? [])].sort((a, b) => b.gmv_cents - a.gmv_cents)
+                  .slice(0, 8).map((t: any) => (
+                    <tr key={t.tenant_id} className="border-t border-border/60">
+                      <td className="px-4 py-3">{t.tenant_name}</td>
+                      <td className="px-4 py-3">${(t.gmv_cents / 100).toFixed(2)}</td>
+                      <td className="px-4 py-3">{t.orders}</td>
+                      <td className="px-4 py-3 text-dim">{t.low_stock}</td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
     </div>
   );

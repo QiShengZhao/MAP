@@ -150,6 +150,10 @@ export function adminApi(api: ApiClient) {
     pauseRun: (runId: string) => api.post<void>(`/v1/risk/runs/${runId}/pause`),
     resumeRun: (runId: string) => api.post<void>(`/v1/risk/runs/${runId}/resume`),
 
+    // platform overview（经营仪表盘）
+    platformOverview: (params?: { tenant_id?: string; by_tenant?: number }) =>
+      api.get<Record<string, any>>("/v1/platform/overview", params),
+
     // billing 写
     setSeats: (seats: number) => api.put<BillingOverview>("/v1/billing/seats", { seats }),
     setInterval: (interval: "month" | "year") =>
