@@ -49,11 +49,11 @@ TABLE_DB: dict[str, str] = {
     "workflow_node_runs": PLATFORM,
     "mcp_server_defs": PLATFORM,
     "seller_shops": PLATFORM,        # 商家店铺门面：随租户，平台管理端入驻审核
-    # ERP Agent 编排与平台基建（shop_erp 微服务的 Agent 化智能点）
-    "erp_agent_runs": PLATFORM,
-    "erp_agent_actions": PLATFORM,
-    "erp_agent_approvals": PLATFORM,
-    "erp_agent_memories": PLATFORM,
+    # ERP Agent 编排：随 ERP 域（访问方全部在 shop_erp，CATALOG 会话）
+    "erp_agent_runs": CATALOG,
+    "erp_agent_actions": CATALOG,
+    "erp_agent_approvals": CATALOG,
+    "erp_agent_memories": CATALOG,
     "erp_outbox_events": CATALOG,   # 事件总线 outbox：随 ERP 域（写方同库）
     "erp_audit_events": CATALOG,    # 审计日志：随 ERP 域（写方同库）
 

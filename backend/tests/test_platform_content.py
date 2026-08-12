@@ -80,6 +80,15 @@ async def test_platform_content_crud_and_public(client, db_session):
     w = next(x for x in r.json()["items"] if x["id"] == w_id)
     assert w["start_at"] == "2020-01-01T00:00:00"
     assert w["end_at"] == "2030-01-01T00:00:00"
+    # 部分更新（不带窗口字段）不得清空时间窗
+    r = await client.put(f"/v1/platform/content/{w_id}", headers=h,
+                         json={"sort_order": 5})
+    assert r.status_code == 200
+    r = await client.get("/v1/platform/content?type=banner", headers=h)
+    w = next(x for x in r.json()["items"] if x["id"] == w_id)
+    assert w["start_at"] == "2020-01-01T00:00:00"
+    assert w["end_at"] == "2030-01-01T00:00:00"
+    assert w["sort_order"] == 5
 
     # 停用后前台不可见
     r = await client.put(f"/v1/platform/content/{cid}", headers=h,

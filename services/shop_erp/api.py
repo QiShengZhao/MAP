@@ -5877,7 +5877,7 @@ async def erp_shop_apply(body: ShopApplyIn,
                          db=Depends(get_db_erp)):
     """商家提交入驻申请（Shopify 式多商家）。
 
-    - 未开店/被拒（无行）→ 创建 apply 行，等待平台审核
+    - 未开店/被拒（rejected）→ 创建/重置 apply 行，等待平台审核
     - 已开店（active）或审核通过（approved）→ 409
     - 审核中（apply）→ 允许更新资料重新提交
     """

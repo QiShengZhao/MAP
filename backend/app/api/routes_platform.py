@@ -2413,8 +2413,13 @@ async def admin_update_content(content_id: str, req: ContentPatchIn,
     if not c or c.tenant_id != ptid:
         raise HTTPException(404, "content not found")
     data = req.model_dump(exclude_unset=True)
-    data["start_at"], data["end_at"] = _parse_content_window(
-        data.get("start_at"), data.get("end_at"))
+    if "start_at" in data or "end_at" in data:
+        s, e = _parse_content_window(data.get("start_at"),
+                                     data.get("end_at"))
+        if "start_at" in data:
+            data["start_at"] = s
+        if "end_at" in data:
+            data["end_at"] = e
     for k, v in data.items():
         setattr(c, k, v)
     await db.commit()
