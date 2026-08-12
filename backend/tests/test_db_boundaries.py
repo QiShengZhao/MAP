@@ -161,3 +161,39 @@ async def test_split_script_end_to_end(tmp_path, monkeypatch):
     finally:
         await src.dispose()
         await sup.dispose()
+
+
+def test_erp_outbox_and_audit_bound_to_catalog():
+    """ERP outbox/audit 随 ERP 域写方入库（拆分前回落到同一物理库，行为不变）。"""
+    assert bind.TABLE_DB["erp_outbox_events"] == bind.CATALOG
+    assert bind.TABLE_DB["erp_audit_events"] == bind.CATALOG
+
+
+def test_shop_erp_routes_bound_to_catalog_session():
+    """shop_erp 路由必须全部绑定 get_db_erp（CATALOG 会话），不得残留平台会话。
+
+    单库部署下 get_db_erp 与 get_db 落到同一个物理连接，行为不变；一旦拆开
+    CATALOG_DATABASE_URL，残留的平台会话会让 ERP 路由静默跨库断链，这里直接
+    检查每个路由解析后的依赖对象，防回归。
+    """
+    from app.infra import db as db_mod
+    from services.shop_erp import api as erp_api
+    from services.shop_erp.mcp_server import router as erp_mcp_router
+
+    assert erp_api.get_db_erp is not None
+    assert db_mod.session_maker("catalog") is not None
+    bad: set[str] = set()
+    bound = 0
+    for route in [*erp_api.router.routes, *erp_mcp_router.routes]:
+        dependant = getattr(route, "dependant", None)
+        deps = dependant.dependencies if dependant else []
+        for dep in deps:
+            name = getattr(dep.call, "__name__", "")
+            if not name.startswith("get_db"):
+                continue
+            if name == "get_db_catalog":
+                bound += 1
+            else:
+                bad.add(f"{route.path}: {name}")
+    assert bound, "shop_erp 没有任何路由绑定 get_db_erp（分库灰度会静默断链）"
+    assert not bad, f"shop_erp 路由仍绑平台会话：{sorted(bad)}"

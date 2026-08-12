@@ -7,6 +7,7 @@ from sqlalchemy import select, update
 
 from app.domain.erp_models import ErpOutboxEvent
 from app.infra import db as db_mod
+from app.infra.db_bindings import CATALOG
 from app.infra.redis_client import redis_client
 
 log = logging.getLogger("shop_erp.outbox")
@@ -48,7 +49,7 @@ async def enqueue_event(db, *, tenant_id: str, event_type: str,
 async def publish_pending_events(limit: int = 100) -> int:
     """发布到 Redis；失败按指数退避，服务重启后可继续恢复。"""
     published = 0
-    async with db_mod.session_factory() as db:
+    async with db_mod.session_for(CATALOG) as db:
         now = _now()
         await db.execute(update(ErpOutboxEvent).where(
             ErpOutboxEvent.status == "processing",

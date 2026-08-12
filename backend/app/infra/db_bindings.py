@@ -54,8 +54,8 @@ TABLE_DB: dict[str, str] = {
     "erp_agent_actions": PLATFORM,
     "erp_agent_approvals": PLATFORM,
     "erp_agent_memories": PLATFORM,
-    "erp_outbox_events": PLATFORM,   # 事件总线 outbox，平台基建
-    "erp_audit_events": PLATFORM,    # 审计日志，平台基建
+    "erp_outbox_events": CATALOG,   # 事件总线 outbox：随 ERP 域（写方同库）
+    "erp_audit_events": CATALOG,    # 审计日志：随 ERP 域（写方同库）
 
     # ---------------- catalog ----------------
     "products": CATALOG,

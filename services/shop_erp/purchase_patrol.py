@@ -14,6 +14,7 @@ from app.domain.erp_models import (ErpAgentAction, ErpAgentApproval,
                                    ErpAgentRun, ErpPurchaseOrder,
                                    ErpSupplierOffer)
 from app.infra import db as db_mod
+from app.infra.db_bindings import CATALOG
 from services.shop_erp.agent_tools import get_tool
 from services.shop_erp.events import enqueue_event
 
@@ -107,7 +108,7 @@ async def patrol_tenant_overdue(db, tenant_id: str) -> int:
 async def patrol_overdue_deliveries(limit: int = 50) -> int:
     """全局巡逻：跨租户扫描逾期采购单并升级（幂等，可重复调度）。"""
     escalated = 0
-    async with db_mod.session_factory() as db:
+    async with db_mod.session_for(CATALOG) as db:
         tid_rows = (await db.scalars(
             select(ErpPurchaseOrder.tenant_id).distinct())).all()
         for tid in tid_rows[:limit]:

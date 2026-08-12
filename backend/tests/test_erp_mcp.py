@@ -8,7 +8,6 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.api.deps import AuthContext
-from app.infra.db import get_db
 from services.shop_erp import mcp_server as mcp_mod
 from services.shop_erp.mcp_server import router
 
@@ -36,7 +35,8 @@ def client(monkeypatch):
     app = __import__("fastapi").FastAPI()
     app.include_router(router)
     fake_db = FakeDb()
-    app.dependency_overrides[get_db] = lambda: fake_db
+    # mcp_server 绑定 CATALOG 逻辑库（get_db_erp），须覆盖该依赖而非默认 get_db
+    app.dependency_overrides[mcp_mod.get_db_erp] = lambda: fake_db
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
 
 

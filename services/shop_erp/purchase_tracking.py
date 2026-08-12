@@ -8,6 +8,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.domain.erp_models import ErpPurchaseOrder, ErpPurchaseShipment
 from app.infra import db as db_mod
+from app.infra.db_bindings import CATALOG
 from app.platform_services.carriers import (get_carrier_adapter,
                                             normalize_carrier_status)
 from services.shop_erp.events import enqueue_event
@@ -90,7 +91,7 @@ async def poll_purchase_shipment(db, shipment_id: str, adapter=None) -> dict:
 
 
 async def poll_purchase_shipments() -> int:
-    async with db_mod.session_factory() as db:
+    async with db_mod.session_for(CATALOG) as db:
         ids = (await db.scalars(select(ErpPurchaseShipment.id).where(
             ErpPurchaseShipment.status == "in_transit"))).all()
     updated = 0
@@ -105,7 +106,7 @@ async def poll_purchase_shipments() -> int:
 
 
 async def _poll_with_new_session(shipment_id: str) -> dict:
-    async with db_mod.session_factory() as db:
+    async with db_mod.session_for(CATALOG) as db:
         return await poll_purchase_shipment(db, shipment_id)
 
 

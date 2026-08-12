@@ -64,7 +64,8 @@ from app.domain.models import (
     SellerLedgerEntry, SellerPayout, SellerShop,
     Shipment, ShopCategory, ShopCoupon, TrackingEvent, User,
 )
-from app.infra.db import get_db, session_factory
+from app.infra.db import get_db_for, session_factory
+from app.infra.db_bindings import CATALOG
 from app.infra.object_storage import object_storage
 from app.infra.redis_client import redis_client
 from app.infra.simple_cache import invalidate_prefix
@@ -80,6 +81,7 @@ from services.shop_erp.connectors import get_connector, channel_kind
 
 log = logging.getLogger("api.shop.erp")
 router = APIRouter(prefix="/v1/erp", tags=["shop-erp"])
+get_db_erp = get_db_for(CATALOG)
 _erp_operator = require_role("owner", "admin", "operator", "manager")
 _erp_admin = require_role("owner", "admin")
 _SUPPLIER_CHANNELS = {"1688", "alibaba", "factory", "wholesaler"}
@@ -262,7 +264,7 @@ async def _cache_set_json(key: str, value: dict):
 # ============================================================
 @router.get("/categories")
 async def list_categories(auth: AuthContext = Depends(get_auth),
-                          db=Depends(get_db)):
+                          db=Depends(get_db_erp)):
     """分类下拉（新建/搬家商品用）。"""
     rows = (await db.scalars(select(ShopCategory).where(
         ShopCategory.tenant_id == auth.tenant_id)
@@ -283,7 +285,7 @@ class ChannelConnectionIn(BaseModel):
 
 @router.get("/channels/connections")
 async def list_channel_connections(auth: AuthContext = Depends(get_auth),
-                                   db=Depends(get_db)):
+                                   db=Depends(get_db_erp)):
     rows = (await db.scalars(select(ErpChannelConnection).where(
         ErpChannelConnection.tenant_id == auth.tenant_id)
         .order_by(ErpChannelConnection.channel))).all()
@@ -306,7 +308,7 @@ async def list_channel_connections(auth: AuthContext = Depends(get_auth),
 @router.put("/channels/connections/{channel}")
 async def upsert_channel_connection(channel: str, body: ChannelConnectionIn,
                                     auth: AuthContext = Depends(_erp_operator),
-                                    db=Depends(get_db)):
+                                    db=Depends(get_db_erp)):
     channel = channel.strip().lower()
     if not channel or channel == "self":
         raise HTTPException(400, "self channel is managed by the platform")
@@ -348,7 +350,7 @@ async def upsert_channel_connection(channel: str, body: ChannelConnectionIn,
 @router.post("/channels/connections/{channel}/sync")
 async def request_channel_sync(channel: str,
                                auth: AuthContext = Depends(_erp_operator),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     """触发某渠道同步：按渠道类别分发给对应连接器执行（不再是空事件）。
 
     - self：双向打通——库存一致性核对 + 商城订单回流
@@ -447,7 +449,7 @@ def _agent_run_public(run: ErpAgentRun) -> dict:
 @router.post("/agent/source-import")
 async def agent_source_import(body: SourceImportIn,
                               auth: AuthContext = Depends(_erp_operator),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_erp)):
     """导入供应源商品并生成待审批的自有 Shop 草稿。"""
     try:
         return await start_source_import(db, auth, body.model_dump())
@@ -458,7 +460,7 @@ async def agent_source_import(body: SourceImportIn,
 @router.post("/agent/source-import/queue")
 async def queue_agent_source_import(body: SourceImportIn,
                                     auth: AuthContext = Depends(_erp_operator),
-                                    db=Depends(get_db)):
+                                    db=Depends(get_db_erp)):
     """异步排队导入；模型执行由 Outbox worker 完成。"""
     key = body.idempotency_key or (
         f"queued-source-import:{body.source_channel}:"
@@ -497,7 +499,7 @@ async def agent_source_adapters(auth: AuthContext = Depends(get_auth)):
 async def list_agent_source_offers(source_channel: str | None = Query(None),
                                    product_id: str | None = Query(None),
                                    auth: AuthContext = Depends(get_auth),
-                                   db=Depends(get_db)):
+                                   db=Depends(get_db_erp)):
     q = select(ErpSupplierOffer).where(
         ErpSupplierOffer.tenant_id == auth.tenant_id,
         ErpSupplierOffer.status == "active")
@@ -528,7 +530,7 @@ async def list_agent_source_offers(source_channel: str | None = Query(None),
 @router.get("/agent/source-offers/{offer_id}/price-history")
 async def source_offer_price_history(offer_id: str,
                                      auth: AuthContext = Depends(get_auth),
-                                     db=Depends(get_db)):
+                                     db=Depends(get_db_erp)):
     offer = await db.scalar(select(ErpSupplierOffer).where(
         ErpSupplierOffer.tenant_id == auth.tenant_id,
         ErpSupplierOffer.id == offer_id))
@@ -547,7 +549,7 @@ async def source_offer_price_history(offer_id: str,
 @router.get("/agent/source-snapshots")
 async def list_agent_source_snapshots(source_channel: str | None = Query(None),
                                       auth: AuthContext = Depends(get_auth),
-                                      db=Depends(get_db)):
+                                      db=Depends(get_db_erp)):
     q = select(ErpSourceSnapshot).where(
         ErpSourceSnapshot.tenant_id == auth.tenant_id)
     if source_channel:
@@ -566,7 +568,7 @@ async def list_agent_source_snapshots(source_channel: str | None = Query(None),
 @router.get("/agent/source-snapshots/{snapshot_id}/diff")
 async def source_snapshot_diff(snapshot_id: str,
                                auth: AuthContext = Depends(get_auth),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     current = await db.scalar(select(ErpSourceSnapshot).where(
         ErpSourceSnapshot.tenant_id == auth.tenant_id,
         ErpSourceSnapshot.id == snapshot_id))
@@ -597,7 +599,7 @@ async def list_agent_runs(status: str | None = Query(None),
                           page: int = Query(1, ge=1),
                           page_size: int = Query(50, ge=1, le=200),
                           auth: AuthContext = Depends(get_auth),
-                          db=Depends(get_db)):
+                          db=Depends(get_db_erp)):
     q = select(ErpAgentRun).where(ErpAgentRun.tenant_id == auth.tenant_id)
     if status:
         q = q.where(ErpAgentRun.status == status)
@@ -613,7 +615,7 @@ async def list_agent_runs(status: str | None = Query(None),
 async def list_agent_memories(agent_type: str = "source_import",
                               scope_key: str | None = Query(None),
                               auth: AuthContext = Depends(_erp_admin),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_erp)):
     q = select(ErpAgentMemory).where(
         ErpAgentMemory.tenant_id == auth.tenant_id,
         ErpAgentMemory.agent_type == agent_type)
@@ -630,7 +632,7 @@ async def list_agent_memories(agent_type: str = "source_import",
 
 @router.get("/agent/metrics")
 async def agent_metrics(auth: AuthContext = Depends(_erp_admin),
-                        db=Depends(get_db)):
+                        db=Depends(get_db_erp)):
     rows = (await db.execute(select(
         ErpAgentRun.agent_type, ErpAgentRun.status, func.count(),
         func.avg(ErpAgentRun.duration_ms),
@@ -647,7 +649,7 @@ async def agent_metrics(auth: AuthContext = Depends(_erp_admin),
 @router.get("/agent/runs/{run_id}")
 async def agent_run_detail(run_id: str,
                            auth: AuthContext = Depends(get_auth),
-                           db=Depends(get_db)):
+                           db=Depends(get_db_erp)):
     run = await db.scalar(select(ErpAgentRun).where(
         ErpAgentRun.tenant_id == auth.tenant_id, ErpAgentRun.id == run_id))
     if not run:
@@ -673,7 +675,7 @@ async def agent_run_detail(run_id: str,
 @router.post("/agent/runs/{run_id}/approve")
 async def approve_agent_run(run_id: str,
                             auth: AuthContext = Depends(_erp_admin),
-                            db=Depends(get_db)):
+                            db=Depends(get_db_erp)):
     run = await db.scalar(select(ErpAgentRun).where(
         ErpAgentRun.tenant_id == auth.tenant_id, ErpAgentRun.id == run_id))
     if not run or run.status != "awaiting_approval":
@@ -863,7 +865,7 @@ async def approve_agent_run(run_id: str,
 @router.post("/agent/runs/{run_id}/reject")
 async def reject_agent_run(run_id: str, reason: str = "",
                            auth: AuthContext = Depends(_erp_admin),
-                           db=Depends(get_db)):
+                           db=Depends(get_db_erp)):
     run = await db.scalar(select(ErpAgentRun).where(
         ErpAgentRun.tenant_id == auth.tenant_id, ErpAgentRun.id == run_id))
     if not run or run.status != "awaiting_approval":
@@ -900,7 +902,7 @@ class DistributionRunIn(BaseModel):
 @router.post("/distribution/run")
 async def run_distribution(body: DistributionRunIn,
                             auth: AuthContext = Depends(_erp_operator),
-                            db=Depends(get_db)):
+                            db=Depends(get_db_erp)):
     """AI 铺货分发（全自治 + 人工审批闸）。
 
     选取源（指定/未上架/供货源导入的商品）→ 逐件 AI 生成 listing 文案 →
@@ -1008,7 +1010,7 @@ async def _default_warehouse_or_none(db, tid: str) -> str:
 @router.post("/products")
 async def create_product(body: ProductCreate,
                          auth: AuthContext = Depends(_erp_operator),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     """新建商品：active=True 需通过上架校验（售价>0 且有分类），
     否则 422；active=False 存为草稿。同时写入 ERP 扩展属性。"""
     tid = auth.tenant_id
@@ -1111,7 +1113,7 @@ async def list_products(keyword: str | None = Query(None),
                         page: int = Query(1, ge=1),
                         page_size: int = Query(20, ge=1, le=100),
                         auth: AuthContext = Depends(get_auth),
-                        db=Depends(get_db)):
+                        db=Depends(get_db_erp)):
     tid = auth.tenant_id
     q = select(Product).where(Product.tenant_id == tid)
     if keyword:
@@ -1179,7 +1181,7 @@ class ProductUpdate(BaseModel):
 @router.put("/products/{product_id}")
 async def update_product(product_id: str, body: ProductUpdate,
                          auth: AuthContext = Depends(_erp_operator),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     """编辑商品基本信息（部分字段更新）；写路径发事件并失效前台缓存。"""
     tid = auth.tenant_id
     p = await _product_or_404(db, tid, product_id)
@@ -1236,7 +1238,7 @@ class ProductBatchIn(BaseModel):
 @router.post("/products/batch")
 async def batch_products(body: ProductBatchIn,
                           auth: AuthContext = Depends(_erp_operator),
-                          db=Depends(get_db)):
+                          db=Depends(get_db_erp)):
     """批量操作：上架 / 下架 / 删除 / 改分类 / 改价。事务内逐条校验归属。"""
     tid = auth.tenant_id
     rows = (await db.scalars(select(Product).where(
@@ -1315,7 +1317,7 @@ async def export_products(keyword: str | None = Query(None),
                           active: bool | None = Query(None),
                           low_stock_only: bool = Query(False),
                           auth: AuthContext = Depends(get_auth),
-                          db=Depends(get_db)):
+                          db=Depends(get_db_erp)):
     """导出商品 CSV（text/csv）。沿用列表筛选条件。"""
     tid = auth.tenant_id
     q = select(Product).where(Product.tenant_id == tid)
@@ -1361,7 +1363,7 @@ async def export_products(keyword: str | None = Query(None),
 @router.post("/products/import")
 async def import_products(file: UploadFile,
                           auth: AuthContext = Depends(_erp_operator),
-                          db=Depends(get_db)):
+                          db=Depends(get_db_erp)):
     """从 CSV 导入商品：按 id 匹配则更新，否则新建。stock 由原子库存系统维护，不在此直写。"""
     tid = auth.tenant_id
     data = (await file.read()).decode("utf-8-sig")
@@ -1433,7 +1435,7 @@ async def import_products(file: UploadFile,
 
 @router.get("/products/{product_id}")
 async def get_product(product_id: str, auth: AuthContext = Depends(get_auth),
-                      db=Depends(get_db)):
+                      db=Depends(get_db_erp)):
     tid = auth.tenant_id
     p = await _product_or_404(db, tid, product_id)
     e = await _extra(db, tid, product_id)
@@ -1495,7 +1497,7 @@ class ProductExtraUpdate(BaseModel):
 @router.put("/products/{product_id}/extra")
 async def update_product_extra(product_id: str, body: ProductExtraUpdate,
                                auth: AuthContext = Depends(_erp_operator),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     tid = auth.tenant_id
     p = await db.scalar(select(Product).where(
         Product.tenant_id == tid, Product.id == product_id))
@@ -1535,7 +1537,7 @@ async def _product_or_404(db, tid: str, product_id: str) -> Product:
 @router.post("/products/{product_id}/variants")
 async def create_variant(product_id: str, body: VariantCreate,
                          auth: AuthContext = Depends(_erp_operator),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     tid = auth.tenant_id
     await _product_or_404(db, tid, product_id)
     dup = await db.scalar(select(ProductVariant).where(
@@ -1555,7 +1557,7 @@ async def create_variant(product_id: str, body: VariantCreate,
 async def update_variant(product_id: str, variant_id: str,
                          body: VariantCreate,
                          auth: AuthContext = Depends(_erp_operator),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     tid = auth.tenant_id
     await _product_or_404(db, tid, product_id)
     v = await db.scalar(select(ProductVariant).where(
@@ -1583,7 +1585,7 @@ async def update_variant(product_id: str, variant_id: str,
 @router.delete("/products/{product_id}/variants/{variant_id}")
 async def delete_variant(product_id: str, variant_id: str,
                          auth: AuthContext = Depends(_erp_operator),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     tid = auth.tenant_id
     await _product_or_404(db, tid, product_id)
     v = await db.scalar(select(ProductVariant).where(
@@ -1618,7 +1620,7 @@ async def _put_image(file: UploadFile) -> tuple[str, str]:
 @router.post("/products/{product_id}/images")
 async def upload_product_image(product_id: str, file: UploadFile,
                                 auth: AuthContext = Depends(_erp_operator),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     """上传商品图并加入图册（首张自动设为主图并回填 product.image_url）。"""
     tid = auth.tenant_id
     p = await _product_or_404(db, tid, product_id)
@@ -1640,7 +1642,7 @@ async def upload_product_image(product_id: str, file: UploadFile,
 @router.get("/products/{product_id}/images")
 async def list_product_images(product_id: str,
                               auth: AuthContext = Depends(get_auth),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_erp)):
     """商品图册列表。"""
     tid = auth.tenant_id
     await _product_or_404(db, tid, product_id)
@@ -1657,7 +1659,7 @@ async def list_product_images(product_id: str,
 @router.delete("/products/{product_id}/images/{image_id}")
 async def delete_product_image(product_id: str, image_id: str,
                                auth: AuthContext = Depends(_erp_operator),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     """删除图册图片（同步删 MinIO 对象；若为主图则顺延下一张）。"""
     tid = auth.tenant_id
     p = await _product_or_404(db, tid, product_id)
@@ -1691,7 +1693,7 @@ async def delete_product_image(product_id: str, image_id: str,
 @router.post("/products/{product_id}/images/{image_id}/primary")
 async def set_primary_image(product_id: str, image_id: str,
                             auth: AuthContext = Depends(_erp_operator),
-                            db=Depends(get_db)):
+                            db=Depends(get_db_erp)):
     """设为主图：更新图册标记并回填 product.image_url。"""
     tid = auth.tenant_id
     p = await _product_or_404(db, tid, product_id)
@@ -1718,7 +1720,7 @@ class ReorderIn(BaseModel):
 @router.post("/products/{product_id}/images/reorder")
 async def reorder_product_images(product_id: str, body: ReorderIn,
                                  auth: AuthContext = Depends(_erp_operator),
-                                 db=Depends(get_db)):
+                                 db=Depends(get_db_erp)):
     """图册排序：按 image_ids 顺序重写 sort_order。"""
     tid = auth.tenant_id
     await _product_or_404(db, tid, product_id)
@@ -1736,7 +1738,7 @@ async def reorder_product_images(product_id: str, body: ReorderIn,
 @router.post("/variants/{variant_id}/image")
 async def upload_variant_image(variant_id: str, file: UploadFile,
                                auth: AuthContext = Depends(_erp_operator),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     """规格（SKU）图上传：更新 variant.image_url。"""
     tid = auth.tenant_id
     v = await db.scalar(select(ProductVariant).where(
@@ -1782,7 +1784,7 @@ class WarehouseCreate(BaseModel):
 
 @router.get("/warehouses")
 async def list_warehouses(auth: AuthContext = Depends(get_auth),
-                          db=Depends(get_db)):
+                          db=Depends(get_db_erp)):
     rows = (await db.scalars(select(ErpWarehouse).where(
         ErpWarehouse.tenant_id == auth.tenant_id)
         .order_by(ErpWarehouse.is_default.desc(),
@@ -1795,7 +1797,7 @@ async def list_warehouses(auth: AuthContext = Depends(get_auth),
 @router.post("/warehouses")
 async def create_warehouse(body: WarehouseCreate,
                            auth: AuthContext = Depends(_erp_operator),
-                           db=Depends(get_db)):
+                           db=Depends(get_db_erp)):
     tid = auth.tenant_id
     dup = await db.scalar(select(ErpWarehouse).where(
         ErpWarehouse.tenant_id == tid, ErpWarehouse.code == body.code))
@@ -1821,7 +1823,7 @@ class WarehouseUpdate(BaseModel):
 @router.put("/warehouses/{warehouse_id}")
 async def update_warehouse(warehouse_id: str, body: WarehouseUpdate,
                            auth: AuthContext = Depends(_erp_operator),
-                           db=Depends(get_db)):
+                           db=Depends(get_db_erp)):
     """编辑仓库（名称/区域/默认/启停）。"""
     tid = auth.tenant_id
     w = await db.scalar(select(ErpWarehouse).where(
@@ -1846,7 +1848,7 @@ async def list_inventory(product_id: str | None = Query(None),
                          page: int = Query(1, ge=1),
                          page_size: int = Query(20, ge=1, le=200),
                          auth: AuthContext = Depends(get_auth),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     tid = auth.tenant_id
     q = select(ErpInventory).where(ErpInventory.tenant_id == tid)
     need_product = bool(keyword) or low_stock_only
@@ -1900,7 +1902,7 @@ class MovementIn(BaseModel):
 @router.post("/inventory/movement")
 async def stock_movement(body: MovementIn,
                          auth: AuthContext = Depends(_erp_operator),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     tid = auth.tenant_id
     wid = body.warehouse_id or await _default_warehouse(db, tid)
     await _require_active_warehouse(db, tid, wid)
@@ -1931,7 +1933,7 @@ class TransferIn(BaseModel):
 @router.post("/inventory/transfer")
 async def stock_transfer(body: TransferIn,
                          auth: AuthContext = Depends(_erp_operator),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     tid = auth.tenant_id
     if body.from_warehouse_id == body.to_warehouse_id:
         raise HTTPException(400, "same warehouse")
@@ -1976,7 +1978,7 @@ async def list_movements(product_id: str | None = Query(None),
                          page: int = Query(1, ge=1),
                          page_size: int = Query(50, ge=1, le=200),
                          auth: AuthContext = Depends(get_auth),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     q = select(ErpStockMovement).where(
         ErpStockMovement.tenant_id == auth.tenant_id)
     if product_id:
@@ -1995,7 +1997,7 @@ async def list_movements(product_id: str | None = Query(None),
 
 @router.get("/inventory/low-stock")
 async def low_stock_alerts(auth: AuthContext = Depends(get_auth),
-                           db=Depends(get_db)):
+                           db=Depends(get_db_erp)):
     """库存预警：主档与规格库存低于安全库存的商品。"""
     tid = auth.tenant_id
     prods = (await db.scalars(select(Product).where(
@@ -2031,7 +2033,7 @@ async def list_suppliers(keyword: str | None = Query(None),
                          page: int = Query(1, ge=1),
                          page_size: int = Query(20, ge=1, le=100),
                          auth: AuthContext = Depends(get_auth),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     q = select(ErpSupplier).where(ErpSupplier.tenant_id == auth.tenant_id)
     if keyword:
         q = q.where(ErpSupplier.name.ilike(f"%{keyword}%"))
@@ -2050,7 +2052,7 @@ async def list_suppliers(keyword: str | None = Query(None),
 @router.post("/suppliers")
 async def create_supplier(body: SupplierCreate,
                           auth: AuthContext = Depends(_erp_operator),
-                          db=Depends(get_db)):
+                          db=Depends(get_db_erp)):
     tid = auth.tenant_id
     dup = await db.scalar(select(ErpSupplier).where(
         ErpSupplier.tenant_id == tid, ErpSupplier.name == body.name))
@@ -2080,7 +2082,7 @@ class SupplierUpdate(BaseModel):
 @router.put("/suppliers/{supplier_id}")
 async def update_supplier(supplier_id: str, body: SupplierUpdate,
                           auth: AuthContext = Depends(_erp_operator),
-                          db=Depends(get_db)):
+                          db=Depends(get_db_erp)):
     """编辑供应商（含停用 active=false）。"""
     tid = auth.tenant_id
     s = await db.scalar(select(ErpSupplier).where(
@@ -2108,7 +2110,7 @@ async def update_supplier(supplier_id: str, body: SupplierUpdate,
 # ============================================================
 @router.get("/purchase/suggestions")
 async def purchase_suggestions(auth: AuthContext = Depends(get_auth),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     """智能补货建议（再订货点 ROP 模型）。
 
     对每个在售商品/规格：
@@ -2243,7 +2245,7 @@ async def purchase_suggestions(auth: AuthContext = Depends(get_auth),
 
 @router.post("/purchase/plans/generate")
 async def generate_replenishment_plans(auth: AuthContext = Depends(_erp_operator),
-                                       db=Depends(get_db)):
+                                       db=Depends(get_db_erp)):
     """把实时补货建议固化为可审批计划，不直接创建采购单。"""
     data = await purchase_suggestions(auth, db)
     agent_run = ErpAgentRun(
@@ -2316,7 +2318,7 @@ async def list_replenishment_plans(status: str | None = Query(None),
                                     page: int = Query(1, ge=1),
                                     page_size: int = Query(50, ge=1, le=200),
                                     auth: AuthContext = Depends(get_auth),
-                                    db=Depends(get_db)):
+                                    db=Depends(get_db_erp)):
     q = select(ErpReplenishmentPlan).where(
         ErpReplenishmentPlan.tenant_id == auth.tenant_id)
     if status:
@@ -2350,7 +2352,7 @@ async def list_replenishment_plans(status: str | None = Query(None),
 @router.post("/purchase/plans/{plan_id}/approve")
 async def approve_replenishment_plan(plan_id: str,
                                      auth: AuthContext = Depends(_erp_operator),
-                                     db=Depends(get_db)):
+                                     db=Depends(get_db_erp)):
     plan = await db.scalar(select(ErpReplenishmentPlan).where(
         ErpReplenishmentPlan.tenant_id == auth.tenant_id,
         ErpReplenishmentPlan.id == plan_id))
@@ -2377,7 +2379,7 @@ class ReplenishmentOrderIn(BaseModel):
 @router.post("/purchase/plans/{plan_id}/order")
 async def order_replenishment_plan(plan_id: str, body: ReplenishmentOrderIn,
                                    auth: AuthContext = Depends(_erp_operator),
-                                   db=Depends(get_db)):
+                                   db=Depends(get_db_erp)):
     plan = await db.scalar(select(ErpReplenishmentPlan).where(
         ErpReplenishmentPlan.tenant_id == auth.tenant_id,
         ErpReplenishmentPlan.id == plan_id))
@@ -2489,7 +2491,7 @@ async def list_purchase_orders(status: str | None = Query(None),
                                page: int = Query(1, ge=1),
                                page_size: int = Query(20, ge=1, le=100),
                                auth: AuthContext = Depends(get_auth),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     q = select(ErpPurchaseOrder).where(
         ErpPurchaseOrder.tenant_id == auth.tenant_id)
     if status:
@@ -2514,7 +2516,7 @@ async def list_purchase_orders(status: str | None = Query(None),
 @router.get("/purchase/orders/{po_id}")
 async def purchase_order_detail(po_id: str,
                                 auth: AuthContext = Depends(get_auth),
-                                db=Depends(get_db)):
+                                db=Depends(get_db_erp)):
     """采购单明细（含行项目 + 供应商 + 已收/未收）。"""
     tid = auth.tenant_id
     po = await db.scalar(select(ErpPurchaseOrder).where(
@@ -2599,7 +2601,7 @@ async def purchase_order_detail(po_id: str,
 @router.post("/purchase/orders/{po_id}/shipments")
 async def create_purchase_shipment(
         po_id: str, body: PurchaseShipmentCreate,
-        auth: AuthContext = Depends(_erp_operator), db=Depends(get_db)):
+        auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
     po = await db.scalar(select(ErpPurchaseOrder).where(
         ErpPurchaseOrder.tenant_id == auth.tenant_id,
         ErpPurchaseOrder.id == po_id))
@@ -2637,7 +2639,7 @@ async def create_purchase_shipment(
 @router.post("/purchase/shipments/{shipment_id}/status")
 async def update_purchase_shipment_status(
         shipment_id: str, body: PurchaseShipmentStatusIn,
-        auth: AuthContext = Depends(_erp_operator), db=Depends(get_db)):
+        auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
     shipment = await db.scalar(select(ErpPurchaseShipment).where(
         ErpPurchaseShipment.tenant_id == auth.tenant_id,
         ErpPurchaseShipment.id == shipment_id))
@@ -2674,7 +2676,7 @@ async def update_purchase_shipment_status(
 @router.post("/purchase/shipments/{shipment_id}/poll")
 async def poll_purchase_shipment_now(
         shipment_id: str, auth: AuthContext = Depends(_erp_operator),
-        db=Depends(get_db)):
+        db=Depends(get_db_erp)):
     shipment = await db.scalar(select(ErpPurchaseShipment).where(
         ErpPurchaseShipment.tenant_id == auth.tenant_id,
         ErpPurchaseShipment.id == shipment_id))
@@ -2705,7 +2707,7 @@ def _verify_supplier_webhook(raw: bytes, signature: str) -> bool:
 @router.post("/webhooks/suppliers/{supplier_id}")
 async def receive_supplier_webhook(
         supplier_id: str, request: Request,
-        x_supplier_signature: str = Header(default=""), db=Depends(get_db)):
+        x_supplier_signature: str = Header(default=""), db=Depends(get_db_erp)):
     raw = await request.body()
     if not _verify_supplier_webhook(raw, x_supplier_signature):
         raise HTTPException(401, "invalid supplier webhook signature")
@@ -2769,7 +2771,7 @@ async def receive_supplier_webhook(
 @router.post("/purchase/orders/{po_id}/reconcile")
 async def reconcile_purchase_invoice(po_id: str, body: PurchaseReconcileIn,
                                      auth: AuthContext = Depends(_erp_operator),
-                                     db=Depends(get_db)):
+                                     db=Depends(get_db_erp)):
     po = await db.scalar(select(ErpPurchaseOrder).where(
         ErpPurchaseOrder.tenant_id == auth.tenant_id,
         ErpPurchaseOrder.id == po_id))
@@ -2818,7 +2820,7 @@ async def reconcile_purchase_invoice(po_id: str, body: PurchaseReconcileIn,
 @router.get("/purchase/reconciliations")
 async def list_purchase_reconciliations(status: str | None = Query(None),
                                         auth: AuthContext = Depends(get_auth),
-                                        db=Depends(get_db)):
+                                        db=Depends(get_db_erp)):
     q = select(ErpPurchaseReconciliation).where(
         ErpPurchaseReconciliation.tenant_id == auth.tenant_id)
     if status:
@@ -2848,7 +2850,7 @@ async def list_purchase_reconciliations(status: str | None = Query(None),
 @router.post("/purchase/reconciliations/{reconciliation_id}/approve")
 async def approve_purchase_reconciliation(
         reconciliation_id: str, body: PurchaseReconcileApproveIn | None = None,
-        auth: AuthContext = Depends(_erp_admin), db=Depends(get_db)):
+        auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
     row = await db.scalar(select(ErpPurchaseReconciliation).where(
         ErpPurchaseReconciliation.tenant_id == auth.tenant_id,
         ErpPurchaseReconciliation.id == reconciliation_id))
@@ -2884,7 +2886,7 @@ async def approve_purchase_reconciliation(
 @router.post("/purchase/reconciliations/{reconciliation_id}/pay")
 async def pay_purchase_reconciliation(
         reconciliation_id: str, auth: AuthContext = Depends(_erp_admin),
-        db=Depends(get_db)):
+        db=Depends(get_db_erp)):
     row = await db.scalar(select(ErpPurchaseReconciliation).where(
         ErpPurchaseReconciliation.tenant_id == auth.tenant_id,
         ErpPurchaseReconciliation.id == reconciliation_id))
@@ -2913,7 +2915,7 @@ async def pay_purchase_reconciliation(
 @router.post("/purchase/orders")
 async def create_purchase_order(body: PurchaseOrderCreate,
                                 auth: AuthContext = Depends(_erp_operator),
-                                db=Depends(get_db)):
+                                db=Depends(get_db_erp)):
     tid = auth.tenant_id
     if not body.items:
         raise HTTPException(400, "empty items")
@@ -2999,7 +3001,7 @@ class ReceiveIn(BaseModel):
 @router.post("/purchase/orders/{po_id}/receive")
 async def receive_purchase(po_id: str, body: ReceiveIn,
                            auth: AuthContext = Depends(_erp_operator),
-                           db=Depends(get_db)):
+                           db=Depends(get_db_erp)):
     """收货入库：把采购明细的未收数量入仓，联动库存 + 流水 + 主档。"""
     tid = auth.tenant_id
     po = await db.scalar(select(ErpPurchaseOrder).where(
@@ -3104,7 +3106,7 @@ async def receive_purchase(po_id: str, body: ReceiveIn,
 
 @router.get("/purchase/supplier-performance")
 async def supplier_performance(auth: AuthContext = Depends(get_auth),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     """供应商履约看板：准时率、平均交期和当前逾期采购单。"""
     tid = auth.tenant_id
     suppliers = {s.id: s.name for s in
@@ -3156,7 +3158,7 @@ async def supplier_performance(auth: AuthContext = Depends(get_auth),
 @router.post("/purchase/orders/{po_id}/return")
 async def return_purchase_items(
         po_id: str, body: PurchaseReturnIn,
-        auth: AuthContext = Depends(_erp_operator), db=Depends(get_db)):
+        auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
     tid = auth.tenant_id
     po = await db.scalar(select(ErpPurchaseOrder).where(
         ErpPurchaseOrder.tenant_id == tid, ErpPurchaseOrder.id == po_id))
@@ -3230,7 +3232,7 @@ async def return_purchase_items(
 @router.get("/purchase/follow-ups")
 async def list_supplier_follow_ups(status: str | None = Query(None),
                                    auth: AuthContext = Depends(get_auth),
-                                   db=Depends(get_db)):
+                                   db=Depends(get_db_erp)):
     q = select(ErpSupplierFollowUpTask).where(
         ErpSupplierFollowUpTask.tenant_id == auth.tenant_id)
     if status:
@@ -3252,7 +3254,7 @@ async def list_supplier_follow_ups(status: str | None = Query(None),
 @router.post("/purchase/follow-ups/{task_id}/retry")
 async def retry_supplier_follow_up(task_id: str,
                                    auth: AuthContext = Depends(_erp_operator),
-                                   db=Depends(get_db)):
+                                   db=Depends(get_db_erp)):
     task = await db.scalar(select(ErpSupplierFollowUpTask).where(
         ErpSupplierFollowUpTask.tenant_id == auth.tenant_id,
         ErpSupplierFollowUpTask.id == task_id))
@@ -3273,7 +3275,7 @@ async def retry_supplier_follow_up(task_id: str,
 
 @router.post("/purchase/patrol")
 async def run_purchase_patrol(auth: AuthContext = Depends(_erp_operator),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_erp)):
     """手动触发本租户采购到货逾期巡逻，逾期采购单升级为 Agent 跟进任务。"""
     from services.shop_erp.purchase_patrol import patrol_tenant_overdue
     n = await patrol_tenant_overdue(db, auth.tenant_id)
@@ -3284,7 +3286,7 @@ async def run_purchase_patrol(auth: AuthContext = Depends(_erp_operator),
 @router.post("/purchase/orders/{po_id}/issue")
 async def issue_purchase_order(po_id: str,
                                auth: AuthContext = Depends(_erp_operator),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     po = await db.scalar(select(ErpPurchaseOrder).where(
         ErpPurchaseOrder.tenant_id == auth.tenant_id,
         ErpPurchaseOrder.id == po_id))
@@ -3310,7 +3312,7 @@ async def issue_purchase_order(po_id: str,
 @router.post("/purchase/orders/{po_id}/confirm")
 async def confirm_purchase_order(po_id: str,
                                  auth: AuthContext = Depends(_erp_operator),
-                                 db=Depends(get_db)):
+                                 db=Depends(get_db_erp)):
     po = await db.scalar(select(ErpPurchaseOrder).where(
         ErpPurchaseOrder.tenant_id == auth.tenant_id,
         ErpPurchaseOrder.id == po_id))
@@ -3338,7 +3340,7 @@ async def confirm_purchase_order(po_id: str,
 @router.post("/purchase/orders/{po_id}/cancel")
 async def cancel_purchase_order(po_id: str,
                                 auth: AuthContext = Depends(_erp_operator),
-                                db=Depends(get_db)):
+                                db=Depends(get_db_erp)):
     po = await db.scalar(select(ErpPurchaseOrder).where(
         ErpPurchaseOrder.tenant_id == auth.tenant_id,
         ErpPurchaseOrder.id == po_id))
@@ -3373,7 +3375,7 @@ class CollectionCreate(BaseModel):
 @router.post("/collection/tasks")
 async def create_collection_task(body: CollectionCreate,
                                  auth: AuthContext = Depends(_erp_operator),
-                                 db=Depends(get_db)):
+                                 db=Depends(get_db_erp)):
     tid = auth.tenant_id
     if body.source_url:
         # 幂等：同 URL 存在有效任务（未失败）则拒绝（DB 部分唯一索引兜底）
@@ -3421,7 +3423,7 @@ async def list_collection_tasks(status: str | None = Query(None),
                                 page: int = Query(1, ge=1),
                                 page_size: int = Query(20, ge=1, le=100),
                                 auth: AuthContext = Depends(get_auth),
-                                db=Depends(get_db)):
+                                db=Depends(get_db_erp)):
     q = select(ErpCollectionTask).where(
         ErpCollectionTask.tenant_id == auth.tenant_id)
     if status:
@@ -3449,7 +3451,7 @@ class MigrationCreate(BaseModel):
 @router.post("/migration/tasks")
 async def create_migration_task(body: MigrationCreate,
                                 auth: AuthContext = Depends(_erp_operator),
-                                db=Depends(get_db)):
+                                db=Depends(get_db_erp)):
     tid = auth.tenant_id
     if not body.source_product_ids:
         raise HTTPException(400, "empty products")
@@ -3518,7 +3520,7 @@ async def create_migration_task(body: MigrationCreate,
 async def list_migration_tasks(page: int = Query(1, ge=1),
                                 page_size: int = Query(20, ge=1, le=100),
                                 auth: AuthContext = Depends(get_auth),
-                                db=Depends(get_db)):
+                                db=Depends(get_db_erp)):
     q = select(ErpMigrationTask).where(
         ErpMigrationTask.tenant_id == auth.tenant_id)
     total = await db.scalar(select(func.count()).select_from(q.subquery()))
@@ -3678,14 +3680,14 @@ async def _create_listing_task(body: ListingCreate,
 @router.post("/listing/tasks")
 async def create_listing_task(body: ListingCreate,
                               auth: AuthContext = Depends(_erp_operator),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_erp)):
     return await _create_listing_task(body, auth, db)
 
 
 @router.post("/listing/tasks/{task_id}/retry")
 async def retry_listing_task(task_id: str,
                              auth: AuthContext = Depends(_erp_operator),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     """重试失败刊登任务；新任务保留同一商品、动作和渠道。"""
     task = await db.scalar(select(ErpListingTask).where(
         ErpListingTask.tenant_id == auth.tenant_id,
@@ -3707,7 +3709,7 @@ async def list_listing_tasks(status: str | None = Query(None),
                              page: int = Query(1, ge=1),
                              page_size: int = Query(20, ge=1, le=100),
                              auth: AuthContext = Depends(get_auth),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     q = select(ErpListingTask).where(
         ErpListingTask.tenant_id == auth.tenant_id)
     if status:
@@ -3748,7 +3750,7 @@ async def _merchant_orders(db_service, tid: str):
 
 @router.get("/fulfillment/orders")
 async def fulfillment_orders(auth: AuthContext = Depends(get_auth),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     """待打单订单列表（本商户店铺的 paid 订单）。"""
     async with session_factory() as s:
         orders = await _merchant_orders(s, auth.tenant_id)
@@ -3779,7 +3781,7 @@ class BatchCreate(BaseModel):
 @router.post("/fulfillment/batches")
 async def create_fulfillment_batch(body: BatchCreate,
                                    auth: AuthContext = Depends(_erp_operator),
-                                   db=Depends(get_db)):
+                                   db=Depends(get_db_erp)):
     # 归一化：优先用 items（订单级承运商），否则用 order_ids + 整批 carrier
     if body.items:
         items_in = [{"order_id": it.get("order_id"),
@@ -3862,7 +3864,7 @@ class CarrierUpdate(BaseModel):
 
 @router.get("/carriers")
 async def list_carriers(auth: AuthContext = Depends(get_auth),
-                        db=Depends(get_db)):
+                        db=Depends(get_db_erp)):
     rows = (await db.scalars(select(ErpCarrier).where(
         ErpCarrier.tenant_id == auth.tenant_id)
         .order_by(ErpCarrier.is_active.desc(), ErpCarrier.sort_order,
@@ -3877,7 +3879,7 @@ async def list_carriers(auth: AuthContext = Depends(get_auth),
 @router.post("/carriers")
 async def create_carrier(body: CarrierCreate,
                          auth: AuthContext = Depends(_erp_operator),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     if not body.name or not body.name.strip():
         raise HTTPException(400, "name required")
     code = body.code.strip()
@@ -3905,7 +3907,7 @@ async def create_carrier(body: CarrierCreate,
 @router.patch("/carriers/{carrier_id}")
 async def update_carrier(carrier_id: str, body: CarrierUpdate,
                          auth: AuthContext = Depends(_erp_operator),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     c = await db.scalar(select(ErpCarrier).where(
         ErpCarrier.tenant_id == auth.tenant_id, ErpCarrier.id == carrier_id))
     if not c:
@@ -3937,7 +3939,7 @@ async def update_carrier(carrier_id: str, body: CarrierUpdate,
 @router.delete("/carriers/{carrier_id}")
 async def delete_carrier(carrier_id: str,
                          auth: AuthContext = Depends(_erp_operator),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     c = await db.scalar(select(ErpCarrier).where(
         ErpCarrier.tenant_id == auth.tenant_id, ErpCarrier.id == carrier_id))
     if not c:
@@ -3957,7 +3959,7 @@ async def delete_carrier(carrier_id: str,
 
 @router.get("/fulfillment/batches")
 async def list_fulfillment_batches(auth: AuthContext = Depends(get_auth),
-                                   db=Depends(get_db)):
+                                   db=Depends(get_db_erp)):
     rows = (await db.scalars(select(ErpFulfillmentBatch).where(
         ErpFulfillmentBatch.tenant_id == auth.tenant_id)
         .order_by(ErpFulfillmentBatch.created_at.desc()).limit(100))).all()
@@ -3975,7 +3977,7 @@ async def list_fulfillment_batches(auth: AuthContext = Depends(get_auth),
 @router.get("/fulfillment/batches/{batch_id}")
 async def fulfillment_batch_detail(batch_id: str,
                                    auth: AuthContext = Depends(get_auth),
-                                   db=Depends(get_db)):
+                                   db=Depends(get_db_erp)):
     tid = auth.tenant_id
     b = await db.scalar(select(ErpFulfillmentBatch).where(
         ErpFulfillmentBatch.tenant_id == tid,
@@ -4021,7 +4023,7 @@ async def fulfillment_batch_detail(batch_id: str,
 @router.post("/fulfillment/batches/{batch_id}/cancel")
 async def cancel_fulfillment_batch(batch_id: str,
                                     auth: AuthContext = Depends(_erp_operator),
-                                   db=Depends(get_db)):
+                                   db=Depends(get_db_erp)):
     """取消未发货批次：删除批次与行项，订单回到可打单池。"""
     tid = auth.tenant_id
     b = await db.scalar(select(ErpFulfillmentBatch).where(
@@ -4051,7 +4053,7 @@ class ShipIn(BaseModel):
 @router.post("/fulfillment/batches/{batch_id}/ship")
 async def ship_batch(batch_id: str, body: ShipIn,
                      auth: AuthContext = Depends(_erp_operator),
-                     db=Depends(get_db)):
+                     db=Depends(get_db_erp)):
     """标记发货：建 Shipment + 改 Order.status=shipped + 扣 ERP 库存。
 
     单 service 会话单事务：批次/行项/订单/Shipment/库存/流水要么全部成功，
@@ -4151,7 +4153,7 @@ async def list_erp_events(status: str | None = Query(None),
                           page: int = Query(1, ge=1),
                           page_size: int = Query(50, ge=1, le=200),
                           auth: AuthContext = Depends(get_auth),
-                          db=Depends(get_db)):
+                          db=Depends(get_db_erp)):
     q = select(ErpOutboxEvent).where(
         ErpOutboxEvent.tenant_id == auth.tenant_id)
     if status:
@@ -4177,7 +4179,7 @@ async def list_erp_audit(action: str | None = Query(None),
                          page: int = Query(1, ge=1),
                          page_size: int = Query(50, ge=1, le=200),
                          auth: AuthContext = Depends(_erp_admin),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     q = select(ErpAuditEvent).where(
         ErpAuditEvent.tenant_id == auth.tenant_id)
     if action:
@@ -4197,7 +4199,7 @@ async def list_erp_audit(action: str | None = Query(None),
 
 @router.get("/commerce/overview")
 async def commerce_overview(auth: AuthContext = Depends(get_auth),
-                            db=Depends(get_db)):
+                            db=Depends(get_db_erp)):
     """自有商店渠道总览：商品、库存、订单和异常统一聚合。
 
     商品归商户租户，订单归买家租户，因此订单统计必须使用 service
@@ -4256,7 +4258,7 @@ async def commerce_overview(auth: AuthContext = Depends(get_auth),
 
 @router.get("/stats/overview")
 async def stats_overview(auth: AuthContext = Depends(get_auth),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     tid = auth.tenant_id
     cache_key = f"erp:stats:overview:{tid}"
     cached = await _cache_get_json(cache_key)
@@ -4302,7 +4304,7 @@ async def stats_overview(auth: AuthContext = Depends(get_auth),
 @router.get("/stats/trend")
 async def stats_trend(days: int = Query(7, ge=3, le=90),
                       auth: AuthContext = Depends(get_auth),
-                      db=Depends(get_db)):
+                      db=Depends(get_db_erp)):
     """近 N 日销售趋势（本商户店铺订单，按日聚合销量/GMV）。"""
     tid = auth.tenant_id
     cache_key = f"erp:stats:trend:{tid}:{days}"
@@ -4339,7 +4341,7 @@ class AskIn(BaseModel):
 
 @router.post("/stats/ask")
 async def stats_ask(body: AskIn, auth: AuthContext = Depends(get_auth),
-                    db=Depends(get_db)):
+                    db=Depends(get_db_erp)):
     """自然语言问数：Agent 基于实时数据摘要回答；失败降级为通用提示。"""
     tid = auth.tenant_id
     since = _now() - timedelta(days=30)
@@ -4720,7 +4722,7 @@ def _shop_coupon_expires(value: str | None):
 
 @router.get("/shop/coupons")
 async def list_shop_coupons(auth: AuthContext = Depends(get_auth),
-                            db=Depends(get_db)):
+                            db=Depends(get_db_erp)):
     rows = (await db.scalars(select(ShopCoupon).where(
         ShopCoupon.tenant_id == auth.tenant_id)
         .order_by(ShopCoupon.created_at.desc()).limit(200))).all()
@@ -4730,7 +4732,7 @@ async def list_shop_coupons(auth: AuthContext = Depends(get_auth),
 @router.post("/shop/coupons")
 async def create_shop_coupon(req: ShopCouponIn,
                              auth: AuthContext = Depends(_erp_admin),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     code = _validate_shop_coupon(req)
     if await db.scalar(select(ShopCoupon).where(
             ShopCoupon.tenant_id == auth.tenant_id,
@@ -4748,7 +4750,7 @@ async def create_shop_coupon(req: ShopCouponIn,
 @router.put("/shop/coupons/{coupon_id}")
 async def update_shop_coupon(coupon_id: str, req: ShopCouponIn,
                              auth: AuthContext = Depends(_erp_admin),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     coupon = await db.scalar(select(ShopCoupon).where(
         ShopCoupon.id == coupon_id, ShopCoupon.tenant_id == auth.tenant_id))
     if not coupon:
@@ -4773,7 +4775,7 @@ async def update_shop_coupon(coupon_id: str, req: ShopCouponIn,
 @router.delete("/shop/coupons/{coupon_id}")
 async def delete_shop_coupon(coupon_id: str,
                              auth: AuthContext = Depends(_erp_admin),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     coupon = await db.scalar(select(ShopCoupon).where(
         ShopCoupon.id == coupon_id, ShopCoupon.tenant_id == auth.tenant_id))
     if not coupon:
@@ -4786,7 +4788,7 @@ async def delete_shop_coupon(coupon_id: str,
 @router.get("/shop/coupons/{coupon_id}/usages")
 async def shop_coupon_usages(coupon_id: str,
                              auth: AuthContext = Depends(get_auth),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     coupon = await db.scalar(select(ShopCoupon).where(
         ShopCoupon.id == coupon_id, ShopCoupon.tenant_id == auth.tenant_id))
     if not coupon:
@@ -4953,7 +4955,7 @@ async def _clear_other_defaults(db, tid: str, keep_id: str) -> None:
 # ---- 站点配置 -------------------------------------------------
 @router.get("/website/sites")
 async def website_list_sites(auth: AuthContext = Depends(get_auth),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     rows = (await db.scalars(select(ErpWebsiteSite).where(
         ErpWebsiteSite.tenant_id == auth.tenant_id)
         .order_by(ErpWebsiteSite.is_default.desc(),
@@ -4964,7 +4966,7 @@ async def website_list_sites(auth: AuthContext = Depends(get_auth),
 @router.post("/website/sites")
 async def website_create_site(body: WebsiteSiteIn,
                               auth: AuthContext = Depends(_erp_operator),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_erp)):
     tid = auth.tenant_id
     code = body.code.strip().lower() or body.name.strip().lower()
     if not code:
@@ -5003,7 +5005,7 @@ async def website_create_site(body: WebsiteSiteIn,
 @router.get("/website/sites/{site_id}")
 async def website_get_site(site_id: str,
                            auth: AuthContext = Depends(get_auth),
-                           db=Depends(get_db)):
+                           db=Depends(get_db_erp)):
     site = await _require_site(db, auth.tenant_id, site_id)
     return {"site": _site_public(site)}
 
@@ -5011,7 +5013,7 @@ async def website_get_site(site_id: str,
 @router.put("/website/sites/{site_id}")
 async def website_update_site(site_id: str, body: WebsiteSiteIn,
                               auth: AuthContext = Depends(_erp_operator),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_erp)):
     tid = auth.tenant_id
     site = await _require_site(db, tid, site_id)
     code = body.code.strip().lower()
@@ -5055,7 +5057,7 @@ async def website_update_site(site_id: str, body: WebsiteSiteIn,
 @router.delete("/website/sites/{site_id}")
 async def website_delete_site(site_id: str,
                               auth: AuthContext = Depends(_erp_operator),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_erp)):
     tid = auth.tenant_id
     site = await _require_site(db, tid, site_id)
     pages = (await db.scalars(select(ErpWebsitePage).where(
@@ -5080,7 +5082,7 @@ async def website_delete_site(site_id: str,
 @router.get("/website/pages")
 async def website_list_pages(site_id: str = "",
                              auth: AuthContext = Depends(get_auth),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     stmt = select(ErpWebsitePage).where(
         ErpWebsitePage.tenant_id == auth.tenant_id)
     if site_id:
@@ -5093,7 +5095,7 @@ async def website_list_pages(site_id: str = "",
 @router.post("/website/pages")
 async def website_create_page(body: WebsitePageIn,
                               auth: AuthContext = Depends(_erp_operator),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_erp)):
     tid = auth.tenant_id
     if not body.site_id:
         raise HTTPException(400, "site_id is required")
@@ -5129,7 +5131,7 @@ async def website_create_page(body: WebsitePageIn,
 @router.put("/website/pages/{page_id}")
 async def website_update_page(page_id: str, body: WebsitePageIn,
                               auth: AuthContext = Depends(_erp_operator),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_erp)):
     tid = auth.tenant_id
     page = await db.scalar(select(ErpWebsitePage).where(
         ErpWebsitePage.tenant_id == tid, ErpWebsitePage.id == page_id))
@@ -5171,7 +5173,7 @@ async def website_update_page(page_id: str, body: WebsitePageIn,
 @router.delete("/website/pages/{page_id}")
 async def website_delete_page(page_id: str,
                               auth: AuthContext = Depends(_erp_operator),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_erp)):
     page = await db.scalar(select(ErpWebsitePage).where(
         ErpWebsitePage.tenant_id == auth.tenant_id,
         ErpWebsitePage.id == page_id))
@@ -5189,7 +5191,7 @@ async def website_delete_page(page_id: str,
 async def website_publish_page(page_id: str,
                                body: dict,
                                auth: AuthContext = Depends(_erp_operator),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     page = await db.scalar(select(ErpWebsitePage).where(
         ErpWebsitePage.tenant_id == auth.tenant_id,
         ErpWebsitePage.id == page_id))
@@ -5212,7 +5214,7 @@ async def website_publish_page(page_id: str,
 async def website_list_i18n(site_id: str = "", ref_type: str = "",
                             ref_id: str = "",
                             auth: AuthContext = Depends(get_auth),
-                            db=Depends(get_db)):
+                            db=Depends(get_db_erp)):
     stmt = select(ErpWebsiteI18n).where(
         ErpWebsiteI18n.tenant_id == auth.tenant_id)
     if site_id:
@@ -5229,7 +5231,7 @@ async def website_list_i18n(site_id: str = "", ref_type: str = "",
 @router.put("/website/i18n/{item_id}")
 async def website_update_i18n(item_id: str, body: WebsiteI18nIn,
                               auth: AuthContext = Depends(_erp_operator),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_erp)):
     row = await db.scalar(select(ErpWebsiteI18n).where(
         ErpWebsiteI18n.tenant_id == auth.tenant_id,
         ErpWebsiteI18n.id == item_id))
@@ -5245,7 +5247,7 @@ async def website_update_i18n(item_id: str, body: WebsiteI18nIn,
 @router.post("/website/i18n/generate")
 async def website_i18n_generate(body: WebsiteI18nGenerateIn,
                                 auth: AuthContext = Depends(_erp_operator),
-                                db=Depends(get_db)):
+                                db=Depends(get_db_erp)):
     """AI 批量翻译：site 或 page 的默认语言内容 → 目标语种（失败降级）。"""
     tid = auth.tenant_id
     site = await _require_site(db, tid, body.site_id)
@@ -5317,7 +5319,7 @@ async def website_i18n_generate(body: WebsiteI18nGenerateIn,
 @router.get("/website/stores")
 async def website_list_stores(channel: str = "",
                               auth: AuthContext = Depends(get_auth),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_erp)):
     stmt = select(ErpChannelStore).where(
         ErpChannelStore.tenant_id == auth.tenant_id)
     if channel:
@@ -5330,7 +5332,7 @@ async def website_list_stores(channel: str = "",
 @router.post("/website/stores")
 async def website_create_store(body: ChannelStoreIn,
                                auth: AuthContext = Depends(_erp_operator),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     tid = auth.tenant_id
     channel = body.channel.strip().lower()
     if channel not in _WEBSITE_STORE_CHANNELS:
@@ -5364,7 +5366,7 @@ async def website_create_store(body: ChannelStoreIn,
 @router.put("/website/stores/{store_id}")
 async def website_update_store(store_id: str, body: ChannelStoreIn,
                                auth: AuthContext = Depends(_erp_operator),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     tid = auth.tenant_id
     store = await db.scalar(select(ErpChannelStore).where(
         ErpChannelStore.tenant_id == tid, ErpChannelStore.id == store_id))
@@ -5391,7 +5393,7 @@ async def website_update_store(store_id: str, body: ChannelStoreIn,
 @router.delete("/website/stores/{store_id}")
 async def website_delete_store(store_id: str,
                                auth: AuthContext = Depends(_erp_operator),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     store = await db.scalar(select(ErpChannelStore).where(
         ErpChannelStore.tenant_id == auth.tenant_id,
         ErpChannelStore.id == store_id))
@@ -5408,7 +5410,7 @@ async def website_delete_store(store_id: str,
 @router.post("/website/stores/{store_id}/sync")
 async def website_sync_store(store_id: str,
                              auth: AuthContext = Depends(_erp_operator),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     store = await db.scalar(select(ErpChannelStore).where(
         ErpChannelStore.tenant_id == auth.tenant_id,
         ErpChannelStore.id == store_id))
@@ -5557,7 +5559,7 @@ def _seo_audit(site: ErpWebsiteSite, pages: list, seo: ErpWebsiteSeo | None,
 @router.get("/website/seo/{site_id}")
 async def website_seo_get(site_id: str,
                           auth: AuthContext = Depends(get_auth),
-                          db=Depends(get_db)):
+                          db=Depends(get_db_erp)):
     site = await _require_site(db, auth.tenant_id, site_id)
     seo = await db.scalar(select(ErpWebsiteSeo).where(
         ErpWebsiteSeo.tenant_id == auth.tenant_id,
@@ -5568,7 +5570,7 @@ async def website_seo_get(site_id: str,
 @router.put("/website/seo/{site_id}")
 async def website_seo_update(site_id: str, body: WebsiteSeoIn,
                              auth: AuthContext = Depends(_erp_operator),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     tid = auth.tenant_id
     site = await _require_site(db, tid, site_id)
     seo = await _ensure_seo(db, tid, site_id)
@@ -5592,7 +5594,7 @@ async def website_seo_update(site_id: str, body: WebsiteSeoIn,
 @router.get("/website/seo/{site_id}/audit")
 async def website_seo_audit(site_id: str,
                             auth: AuthContext = Depends(get_auth),
-                            db=Depends(get_db)):
+                            db=Depends(get_db_erp)):
     tid = auth.tenant_id
     site = await _require_site(db, tid, site_id)
     seo = await db.scalar(select(ErpWebsiteSeo).where(
@@ -5612,7 +5614,7 @@ async def website_seo_audit(site_id: str,
 @router.get("/website/seo/{site_id}/sitemap")
 async def website_seo_sitemap(site_id: str,
                               auth: AuthContext = Depends(get_auth),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_erp)):
     site = await _require_site(db, auth.tenant_id, site_id)
     ptid = await platform_tenant_id(db)
     n_products = (await db.scalar(select(func.count()).select_from(
@@ -5635,7 +5637,7 @@ async def website_seo_sitemap(site_id: str,
 @router.get("/website/seo/{site_id}/robots")
 async def website_seo_robots(site_id: str,
                              auth: AuthContext = Depends(get_auth),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     site = await _require_site(db, auth.tenant_id, site_id)
     seo = await db.scalar(select(ErpWebsiteSeo).where(
         ErpWebsiteSeo.tenant_id == auth.tenant_id,
@@ -5658,7 +5660,7 @@ async def website_seo_robots(site_id: str,
 @router.post("/website/seo/{site_id}/generate")
 async def website_seo_generate(site_id: str, body: dict,
                                auth: AuthContext = Depends(_erp_operator),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     """AI 批量生成缺失 SEO 标题/描述（站点 + 页面），多语言自动翻译。
 
     AI 关闭或超时一律降级为 failed 计数，不阻断、不写入半成品。
@@ -5821,7 +5823,7 @@ async def website_seo_generate(site_id: str, body: dict,
 # ============================================================
 @router.get("/shop-profile")
 async def erp_shop_profile(auth: AuthContext = Depends(get_auth),
-                           db=Depends(get_db)):
+                           db=Depends(get_db_erp)):
     """当前商家租户的店铺状态：名称/slug/状态/抽成/前台链接 + 商品可见性。
 
     - 无店铺行 → 返回 shop=None，前端提示入驻申请
@@ -5870,7 +5872,7 @@ class ShopApplyIn(BaseModel):
 @router.post("/shop-apply")
 async def erp_shop_apply(body: ShopApplyIn,
                          auth: AuthContext = Depends(_erp_operator),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     """商家提交入驻申请（Shopify 式多商家）。
 
     - 未开店/被拒（无行）→ 创建 apply 行，等待平台审核
@@ -5938,7 +5940,7 @@ class PayoutRequestIn(BaseModel):
 
 @router.get("/settlement")
 async def erp_settlement_overview(auth: AuthContext = Depends(get_auth),
-                                  db=Depends(get_db)):
+                                  db=Depends(get_db_erp)):
     """结算总览：可提现余额 + 累计销售/抽成/退款/提现 + 最近 20 条流水。"""
     from app.platform_services.shop_settlement import seller_balance
     tid = auth.tenant_id
@@ -5963,7 +5965,7 @@ async def erp_settlement_ledger(entry_type: str = "",
                                 page: int = Query(1, ge=1),
                                 page_size: int = Query(50, ge=1, le=200),
                                 auth: AuthContext = Depends(get_auth),
-                                db=Depends(get_db)):
+                                db=Depends(get_db_erp)):
     """结算台账流水（分页，可按类型过滤）。"""
     stmt = select(SellerLedgerEntry).where(
         SellerLedgerEntry.tenant_id == auth.tenant_id)
@@ -6034,7 +6036,7 @@ async def erp_settlement_report(
     limit: int = Query(0, ge=0, le=500),
     offset: int = Query(0, ge=0),
     fmt: str = Query("json", alias="format", pattern="^(json|csv)$"),
-    auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
+    auth: AuthContext = Depends(get_auth), db=Depends(get_db_erp)):
     """商家收入报表：按周期聚合（销售额/抽成/退款/提现/净收入），支持时间预设、币种过滤、分页与 CSV 导出。
 
     - preset: 7d/30d/90d/quarter（相对时间，覆盖 from_date）
@@ -6063,7 +6065,7 @@ async def erp_settlement_report(
 
 @router.get("/payouts")
 async def erp_list_payouts(auth: AuthContext = Depends(get_auth),
-                           db=Depends(get_db)):
+                           db=Depends(get_db_erp)):
     """本商家提现单列表。"""
     rows = (await db.scalars(select(SellerPayout).where(
         SellerPayout.tenant_id == auth.tenant_id)
@@ -6074,7 +6076,7 @@ async def erp_list_payouts(auth: AuthContext = Depends(get_auth),
 @router.post("/payouts")
 async def erp_request_payout(body: PayoutRequestIn,
                              auth: AuthContext = Depends(_erp_operator),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     """提现申请：校验可提现余额 → 建单并冻结金额。"""
     from app.platform_services.shop_settlement import request_payout
     shop = await db.scalar(select(SellerShop).where(
@@ -6171,7 +6173,7 @@ def _task_public(t: CrmTask) -> dict:
 async def crm_list_contacts(
     search: str = "", tag: str = "", status: str = "", segment: str = "",
     page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
-    auth: AuthContext = Depends(_erp_operator), db=Depends(get_db)):
+    auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
     """联系人列表（搜索 / 标签 / 状态 / 分群过滤）。"""
     stmt = select(CrmContact).where(CrmContact.tenant_id == auth.tenant_id)
     if status:
@@ -6196,7 +6198,7 @@ async def crm_list_contacts(
 @router.post("/crm/contacts")
 async def crm_create_contact(body: CrmContactIn,
                               auth: AuthContext = Depends(_erp_operator),
-                              db=Depends(get_db)):
+                              db=Depends(get_db_erp)):
     c = CrmContact(tenant_id=auth.tenant_id, **body.model_dump())
     db.add(c)
     await db.commit()
@@ -6210,7 +6212,7 @@ async def crm_create_contact(body: CrmContactIn,
 @router.get("/crm/contacts/{contact_id}")
 async def crm_get_contact(contact_id: str,
                           auth: AuthContext = Depends(_erp_operator),
-                          db=Depends(get_db)):
+                          db=Depends(get_db_erp)):
     c = await db.scalar(select(CrmContact).where(
         CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
     if not c:
@@ -6221,7 +6223,7 @@ async def crm_get_contact(contact_id: str,
 @router.put("/crm/contacts/{contact_id}")
 async def crm_update_contact(contact_id: str, body: CrmContactIn,
                              auth: AuthContext = Depends(_erp_operator),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     c = await db.scalar(select(CrmContact).where(
         CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
     if not c:
@@ -6237,7 +6239,7 @@ async def crm_update_contact(contact_id: str, body: CrmContactIn,
 @router.delete("/crm/contacts/{contact_id}")
 async def crm_delete_contact(contact_id: str,
                              auth: AuthContext = Depends(_erp_operator),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     c = await db.scalar(select(CrmContact).where(
         CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
     if not c:
@@ -6255,7 +6257,7 @@ async def crm_delete_contact(contact_id: str,
 @router.post("/crm/contacts/{contact_id}/enrich")
 async def crm_enrich_contact(contact_id: str, body: CrmEnrichIn,
                              auth: AuthContext = Depends(_erp_operator),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     """Agent 富集：标签 / 分群 / 健康分 / 摘要（网关不可用降级保留原值）。"""
     c = await db.scalar(select(CrmContact).where(
         CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
@@ -6283,7 +6285,7 @@ async def crm_enrich_contact(contact_id: str, body: CrmEnrichIn,
 @router.post("/crm/contacts/{contact_id}/draft-followup")
 async def crm_draft_followup(contact_id: str, body: CrmDraftIn,
                              auth: AuthContext = Depends(_erp_operator),
-                             db=Depends(get_db)):
+                             db=Depends(get_db_erp)):
     """Agent 多语言跟进草稿（写入互动时间线，标记 agent_drafted）。"""
     c = await db.scalar(select(CrmContact).where(
         CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
@@ -6302,7 +6304,7 @@ async def crm_draft_followup(contact_id: str, body: CrmDraftIn,
 @router.post("/crm/contacts/{contact_id}/next-action")
 async def crm_next_best_action(contact_id: str,
                                auth: AuthContext = Depends(_erp_operator),
-                               db=Depends(get_db)):
+                               db=Depends(get_db_erp)):
     """Agent 下一步最佳动作：基于客户与近期互动推荐。"""
     c = await db.scalar(select(CrmContact).where(
         CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
@@ -6320,7 +6322,7 @@ async def crm_next_best_action(contact_id: str,
 @router.post("/crm/interactions")
 async def crm_create_interaction(body: CrmInteractionIn,
                                  auth: AuthContext = Depends(_erp_operator),
-                                 db=Depends(get_db)):
+                                 db=Depends(get_db_erp)):
     c = await db.scalar(select(CrmContact).where(
         CrmContact.id == body.contact_id,
         CrmContact.tenant_id == auth.tenant_id))
@@ -6339,7 +6341,7 @@ async def crm_create_interaction(body: CrmInteractionIn,
 @router.get("/crm/contacts/{contact_id}/timeline")
 async def crm_timeline(contact_id: str,
                        auth: AuthContext = Depends(_erp_operator),
-                       db=Depends(get_db)):
+                       db=Depends(get_db_erp)):
     c = await db.scalar(select(CrmContact).where(
         CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
     if not c:
@@ -6354,7 +6356,7 @@ async def crm_timeline(contact_id: str,
 @router.get("/crm/tasks")
 async def crm_list_tasks(status: str = "", contact_id: str = "",
                          auth: AuthContext = Depends(_erp_operator),
-                         db=Depends(get_db)):
+                         db=Depends(get_db_erp)):
     stmt = select(CrmTask).where(CrmTask.tenant_id == auth.tenant_id)
     if status == "open":
         stmt = stmt.where(CrmTask.done.is_(False))
@@ -6370,7 +6372,7 @@ async def crm_list_tasks(status: str = "", contact_id: str = "",
 @router.post("/crm/tasks")
 async def crm_create_task(body: CrmTaskIn,
                           auth: AuthContext = Depends(_erp_operator),
-                          db=Depends(get_db)):
+                          db=Depends(get_db_erp)):
     c = await db.scalar(select(CrmContact).where(
         CrmContact.id == body.contact_id,
         CrmContact.tenant_id == auth.tenant_id))
@@ -6392,7 +6394,7 @@ async def crm_create_task(body: CrmTaskIn,
 @router.patch("/crm/tasks/{task_id}")
 async def crm_update_task(task_id: str, body: dict,
                           auth: AuthContext = Depends(_erp_operator),
-                          db=Depends(get_db)):
+                          db=Depends(get_db_erp)):
     t = await db.scalar(select(CrmTask).where(
         CrmTask.id == task_id, CrmTask.tenant_id == auth.tenant_id))
     if not t:
@@ -6410,7 +6412,7 @@ async def crm_update_task(task_id: str, body: dict,
 
 @router.get("/crm/overview")
 async def crm_overview(auth: AuthContext = Depends(_erp_operator),
-                       db=Depends(get_db)):
+                       db=Depends(get_db_erp)):
     """CRM 总览：联系人总数 / 流失风险数 / 未完成任务 / 分状态分布。"""
     tid = auth.tenant_id
     total = await db.scalar(select(func.count()).select_from(

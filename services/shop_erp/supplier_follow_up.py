@@ -9,6 +9,7 @@ from sqlalchemy import select
 from app.domain.erp_models import (ErpChannelConnection, ErpSupplier,
                                    ErpSupplierFollowUpTask)
 from app.infra import db as db_mod
+from app.infra.db_bindings import CATALOG
 from services.shop_erp.events import enqueue_event
 
 log = logging.getLogger("shop_erp.supplier_follow_up")
@@ -109,7 +110,7 @@ async def process_follow_up_tasks(db, *, limit: int = 50, sender=None) -> int:
 async def follow_up_loop(interval_seconds: int = 2) -> None:
     while True:
         try:
-            async with db_mod.session_factory() as db:
+            async with db_mod.session_for(CATALOG) as db:
                 await process_follow_up_tasks(db)
         except Exception:  # noqa: BLE001
             log.exception("supplier follow-up worker failed")
