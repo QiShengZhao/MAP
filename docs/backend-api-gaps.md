@@ -58,3 +58,10 @@
 - **`/shopfront/` 切换**：React 前台目前与旧版静态商城并行（`/store/` vs `/shopfront/`）。正式切换时需同步 `routes_seo.py` 的 canonical / sitemap / llms.txt 链接，并删除 `webfront/apps/shopfront/public/` 下的 `robots.txt` / `sitemap.xml`（子路径下爬虫读不到，以后端动态版本为唯一权威）。
 - **社交分享卡片**：前台是客户端渲染 SPA，非 Google 爬虫与社交预览抓不到运行时注入的 meta。方案见 `docs/seo.md`（后端按 URL 注入 meta / SSG 预渲染）。
 - **商品 `slug`**：`Product` 无 slug 字段，前台链接回落商品 id（`p.slug || p.id`），后端详情接口按 id 查。要做可读 URL 需另加字段与迁移。
+
+## ErpWebsiteI18n 定位（2026-08-12）
+
+`/v1/erp/website/i18n/*` 的多语言翻译落 `ErpWebsiteI18n` 表，消费方为
+商家独立渠道站点（amazon/temu 等渠道站的站点/页面文案），语种码已统一为
+规范码（zh-Hant → zh-TW）。平台前台（/store/）的内容多语言由平台 CMS 实体
+（阶段 3 PlatformContent）承载，不消费 ErpWebsiteI18n。
