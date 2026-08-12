@@ -5838,7 +5838,8 @@ async def erp_shop_profile(auth: AuthContext = Depends(get_auth),
         "shop": {"id": shop.id, "store_name": shop.store_name,
                  "store_slug": shop.store_slug, "store_logo": shop.store_logo,
                  "description": shop.description, "status": shop.status,
-                 "commission_rate_bps": shop.commission_rate_bps},
+                 "commission_rate_bps": shop.commission_rate_bps,
+                 "store_names": shop.names or {}},
         "product_total": int(n_total), "product_active": int(n_active),
         "frontend_visible": bool(active and n_active > 0),
         "storefront_url": f"{base}/shop/{shop.store_slug}" if active else "",
@@ -5854,6 +5855,7 @@ class ShopApplyIn(BaseModel):
     store_logo: str = Field("", max_length=512)
     description: str = Field("", max_length=2000)
     contact_email: str = Field("", max_length=255)
+    store_names: dict = Field(default_factory=dict)   # 多语言店铺名 {locale: 名}
 
 
 @router.post("/shop-apply")
@@ -5893,6 +5895,7 @@ async def erp_shop_apply(body: ShopApplyIn,
     shop.store_logo = body.store_logo.strip()
     shop.description = body.description.strip()
     shop.contact_email = body.contact_email.strip()
+    shop.names = body.store_names
     shop.status = "apply"
     await db.flush()
     record_audit(db, auth, action="website.shop.apply",

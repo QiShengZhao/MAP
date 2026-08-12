@@ -360,8 +360,11 @@ async def list_shops(db=Depends(get_db)):
 
 
 @router.get("/shops/{slug}")
-async def shop_detail(slug: str, db=Depends(get_db)):
-    """店铺详情（免登录）：名称/logo/描述/在售商品数。"""
+async def shop_detail(slug: str, lang: str | None = Query(None),
+                      request: Request = None, db=Depends(get_db)):
+    """店铺详情（免登录）：名称/logo/描述/在售商品数。
+    lang 传语种码（如 ja/zh-CN）时 store_name 返回对应语言，缺失回落
+    store_name 原值。"""
     data = await platform_client.seller_shop_by_slug(slug, db)
     if not data.get("exists") or data.get("status") != "active":
         raise HTTPException(404, "shop not found")
@@ -369,6 +372,9 @@ async def shop_detail(slug: str, db=Depends(get_db)):
     data["product_count"] = int(await db.scalar(
         select(func.count()).select_from(Product).where(
             Product.tenant_id == tid, Product.active.is_(True))) or 0)
+    lng = _resolve_lang(request, lang)
+    data["store_name"] = _localized(data.get("store_names"), lng,
+                                    data.get("store_name", ""))
     return {"shop": data}
 
 

@@ -137,7 +137,7 @@ class PlatformClient(ServiceClient):
         """按店铺 slug 查店铺；不存在返回 exists=False（不抛 404）。"""
         empty = {"exists": False, "id": "", "tenant_id": "", "store_name": "",
                  "store_slug": "", "store_logo": "", "description": "",
-                 "status": "", "commission_rate_bps": 0}
+                 "store_names": {}, "status": "", "commission_rate_bps": 0}
         if not slug:
             return empty
         if self.remote:
@@ -152,6 +152,7 @@ class PlatformClient(ServiceClient):
         return {"exists": True, "id": s.id, "tenant_id": s.tenant_id,
                 "store_name": s.store_name, "store_slug": s.store_slug,
                 "store_logo": s.store_logo, "description": s.description,
+                "store_names": s.names or {},
                 "status": s.status,
                 "commission_rate_bps": s.commission_rate_bps}
 
