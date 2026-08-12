@@ -1881,6 +1881,16 @@ async def stock_transfer(body: TransferIn,
         raise HTTPException(400, "same warehouse")
     await _require_active_warehouse(db, tid, body.from_warehouse_id)
     await _require_active_warehouse(db, tid, body.to_warehouse_id)
+    from app.domain.erp_models import ErpInventory
+    avail = await db.scalar(select(ErpInventory.qty - ErpInventory.locked_qty).where(
+        ErpInventory.tenant_id == tid,
+        ErpInventory.warehouse_id == body.from_warehouse_id,
+        ErpInventory.product_id == body.product_id,
+        ErpInventory.variant_id == body.variant_id))
+    if avail is not None and avail < body.qty:
+        raise HTTPException(
+            409, f"insufficient available stock (reserved {body.qty - avail}): "
+                 f"{body.product_id}/{body.variant_id}")
     # 固定先扣源仓、后增目标仓：若先入库会抬高主档 stock，
     # 源仓首建时误读到被抬高后的数量，超卖被静默放行。
     # （并发交叉调拨的死锁由 PG 死锁检测回滚一方，可安全重试。）
