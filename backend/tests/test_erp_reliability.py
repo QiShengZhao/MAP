@@ -31,10 +31,12 @@ async def _register(client, email: str, tenant: str):
 
 
 async def _make_product(client, db_mod, tid: str, name="测试商品",
-                        price=1999, stock=3, safety=5) -> str:
+                        price=1999, stock=3, safety=5,
+                        category_id="") -> str:
     async with db_mod.SessionLocal() as s:
         p = Product(tenant_id=tid, name=name, price_cents=price,
-                    stock=stock, safety_stock=safety, active=True)
+                    stock=stock, safety_stock=safety, active=True,
+                    category_id=category_id)
         s.add(p)
         await s.commit()
         return p.id
@@ -433,7 +435,14 @@ async def test_listing_publish_degrades_when_budget_exceeded(client, monkeypatch
     from app.runtime.budget import BudgetExceeded, BudgetGuard
     from services.shop_erp import api as erp_api
     reg, h = await _register(client, "rel8@x.com", "rel8")
-    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=5)
+    tid = reg["tenant_id"]
+    async with db_mod.SessionLocal() as s:
+        cat = erp_api.ShopCategory(tenant_id=tid, slug="cat-a", name="分类")
+        s.add(cat)
+        await s.commit()
+        cat_id = cat.id
+    pid = await _make_product(client, db_mod, tid, stock=5,
+                              category_id=cat_id)
 
     monkeypatch.setattr(erp_api.erp_ai, "ai_enabled", lambda: True)
 

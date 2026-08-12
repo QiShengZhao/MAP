@@ -17,7 +17,7 @@ import {
 } from "../components/ui";
 
 const LOCALES = [
-  { v: "en", l: "英语" }, { v: "zh-Hant", l: "繁体中文" }, { v: "ko", l: "韩语" },
+  { v: "en", l: "英语" }, { v: "zh-TW", l: "繁体中文" }, { v: "ko", l: "韩语" },
   { v: "ja", l: "日语" }, { v: "vi", l: "越南语" }, { v: "ar", l: "阿拉伯语" },
 ];
 const CURRENCIES = ["USD", "EUR", "GBP", "HKD", "JPY", "KRW", "VND", "AED"];
@@ -50,13 +50,18 @@ function ShopStatusBar() {
   const qc = useQueryClient();
   const toast = useToast();
   const [showApply, setShowApply] = useState(false);
-  const [applyForm, setApplyForm] = useState({ store_name: "", store_slug: "", description: "", contact_email: "" });
+  const [applyForm, setApplyForm] = useState({ store_name: "", store_slug: "", description: "", contact_email: "", store_names: {} as Record<string, string> });
   const { data } = useQuery({
     queryKey: ["erp", "shop-profile"],
     queryFn: () => erpApi(api).erpShopProfile(),
   });
   const submitApply = useMutation({
-    mutationFn: () => erpApi(api).shopApply(applyForm),
+    mutationFn: () => {
+      const store_names = Object.fromEntries(
+        Object.entries(applyForm.store_names).filter(([, v]) => v.trim() !== ""),
+      );
+      return erpApi(api).shopApply({ ...applyForm, store_names });
+    },
     onSuccess: () => {
       setShowApply(false);
       qc.invalidateQueries({ queryKey: ["erp", "shop-profile"] });
@@ -98,6 +103,17 @@ function ShopStatusBar() {
           <Field label="店铺名称 *"><input className={inputCls} value={applyForm.store_name} onChange={(e) => setApplyForm({ ...applyForm, store_name: e.target.value })} placeholder="如 Acme Industrial Parts" /></Field>
           <Field label="店铺 slug（前台链接 /shop/xxx）"><input className={inputCls} value={applyForm.store_slug} onChange={(e) => setApplyForm({ ...applyForm, store_slug: e.target.value })} placeholder="acme-parts（留空自动生成）" /></Field>
           <Field label="店铺简介"><textarea className={inputCls} rows={2} value={applyForm.description} onChange={(e) => setApplyForm({ ...applyForm, description: e.target.value })} placeholder="主营品类、目标市场…" /></Field>
+          <details className="col-span-2 rounded-lg border border-border px-3 py-2">
+            <summary className="cursor-pointer text-xs text-dim">多语言店铺名（22 语，仅填需要覆盖的）</summary>
+            <div className="mt-2 grid max-h-64 grid-cols-2 gap-2 overflow-y-auto">
+              {["en", "zh-CN", "zh-TW", "ja", "ko", "de", "fr", "es", "pt", "it", "nl", "ru", "pl", "sv", "tr", "ar", "th", "vi", "id", "hi", "ms", "he"].map((l) => (
+                <label key={l} className="block text-[11px] text-dim">{l}
+                  <input className={inputCls} value={applyForm.store_names[l] ?? ""}
+                    onChange={(e) => setApplyForm({ ...applyForm, store_names: { ...applyForm.store_names, [l]: e.target.value } })} />
+                </label>
+              ))}
+            </div>
+          </details>
           <Field label="联系邮箱"><input className={inputCls} value={applyForm.contact_email} onChange={(e) => setApplyForm({ ...applyForm, contact_email: e.target.value })} placeholder="seller@example.com" /></Field>
         </div>
         <div className="mt-4 flex justify-end gap-2">

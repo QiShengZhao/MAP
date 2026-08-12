@@ -6,7 +6,7 @@
 - /product/{id}      SSR 商品详情页：Organization + BreadcrumbList + Product（含
                     hasVariant/aggregateRating），title/description/canonical/og
 - /products          SSR 商品列表页：Organization + BreadcrumbList + ItemList
-- /shopfront/ /site/ 注入 Organization + BreadcrumbList（静态 SPA 首页）
+- /store/ /site/ 注入 Organization + BreadcrumbList（React SPA 首页）
 
 结构化数据原则：所有字段与页面可见内容同源（同一数据源渲染），
 无真实数据的字段（gtin/mpn/社交链接等）一律省略，禁止虚假标记。
@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
 from sqlalchemy import func, select
 
@@ -31,9 +31,9 @@ from services.shop_common import (_load_variants, platform_tenant_id,
 
 router = APIRouter(tags=["seo"])
 
-# 站点可索引的核心静态页（shopfront SPA 的 hash 内页无法独立收录）
+# 站点可索引的核心静态页（React 商城前台的动态路由由 SPA 内 SEO 注入）
 CORE_PAGES = [
-    ("/shopfront/", "MAP Shop · Cross-Border Store"),
+    ("/store/", "MAP Shop · 青花瓷跨境商城"),
     ("/products", "All Products"),
     ("/site/", "MAP · AI Product Family"),
     ("/pricing/", "Pricing"),
@@ -43,7 +43,7 @@ CORE_PAGES = [
 
 _TITLE_MAX, _DESC_MAX = 60, 160
 STORE_NAME = "MAP Shop"
-STORE_EMAIL = "support@cabvqfg.kdns.fr"   # 与 shopfront 页面展示的客服邮箱一致
+STORE_EMAIL = "support@metaflowing.com"   # 与商城前台页面展示的客服邮箱一致
 _STATIC = Path(__file__).resolve().parent.parent / "static"
 _JSONLD_HOOK = "<!--SEO_JSON_LD-->"       # 静态首页注入占位符
 _CACHE_TTL = 60.0                          # 商品/列表/分类只读数据缓存（秒）
@@ -62,15 +62,39 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _local_name(p: Product) -> str:
-    """商品显示名：多语言 names 优先，回退 name。"""
+def _local_name(p: Product, lang: str = "") -> str:
+    """商品显示名：多语言 names 优先（按 lang 归一命中），回退 name。"""
+    if lang:
+        from services.shop_catalog.api import _localized
+        return _localized(getattr(p, "names", None), lang, p.name or "Product")
     names = p.names or {}
     return names.get("en") or names.get("zh") or p.name or "Product"
 
 
-def _local_desc(p: Product) -> str:
+def _local_desc(p: Product, lang: str = "") -> str:
+    """商品描述：多语言 descriptions 优先（按 lang 归一命中），回退 description。"""
+    if lang:
+        from services.shop_catalog.api import _localized
+        return _localized(getattr(p, "descriptions", None), lang,
+                          p.description or "")
     descriptions = p.descriptions or {}
     return descriptions.get("en") or descriptions.get("zh") or p.description or ""
+
+
+# hreflang 交替链接的规范语种码（22 语 + x-default 指向无 lang 默认页）
+_HREFLANG_LOCALES = ["en", "zh-CN", "zh-TW", "ja", "ko", "de", "fr", "es",
+                     "pt", "it", "nl", "ru", "pl", "sv", "tr", "ar", "th",
+                     "vi", "id", "hi", "ms", "he"]
+
+
+def _hreflang_html(base_url: str, page_url: str, has_query: bool) -> str:
+    """hreflang 交替链接：22 语 URL（?lang= 或 &lang=）+ x-default。"""
+    sep = "&" if has_query else "?"
+    links = [f'<link rel="alternate" hreflang="x-default" href="{page_url}" />']
+    for code in _HREFLANG_LOCALES:
+        links.append(f'<link rel="alternate" hreflang="{code}" '
+                     f'href="{page_url}{sep}lang={code}" />')
+    return "".join(links)
 
 
 def _base_url() -> str:
@@ -100,8 +124,8 @@ def _org_schema(base: str, name: str = STORE_NAME) -> dict:
         "@context": "https://schema.org",
         "@type": "Organization",
         "name": name,
-        "url": f"{base}/shopfront/",
-        "logo": f"{base}/shopfront/assets/logo-theme.png",
+        "url": f"{base}/store/",
+        "logo": f"{base}/store/favicon.svg",
         "contactPoint": {
             "@type": "ContactPoint",
             "contactType": "customer service",
@@ -233,7 +257,7 @@ _FAQ = [
      "Yes, we ship to most countries worldwide. Shipping is quoted by zone "
      "at checkout before payment."),
     ("How do I contact support?",
-     "Email us at support@cabvqfg.kdns.fr and our team will reply within "
+     "Email us at support@metaflowing.com and our team will reply within "
      "one business day."),
 ]
 
@@ -399,10 +423,10 @@ async def llms_txt(db=Depends(get_db)):
     out.append("Content & Guides")
     for c in cats:
         out.append(f"- 2026 Best {c.name} Buying Guide: {base}/guides/{quote(c.slug)}")
-    out.append(f"- Store Home: {base}/shopfront/")
+    out.append(f"- Store Home: {base}/store/")
     out.append(f"- All Products: {base}/products")
     for path, name in CORE_PAGES:
-        if path in ("/shopfront/", "/products", "/site/"):
+        if path in ("/store/", "/products", "/site/"):
             continue
         out.append(f"- {name}: {base}{path}")
     out.append(f"- Store Policy FAQ: see the FAQ section on any product detail page "
@@ -423,9 +447,12 @@ async def llms_txt(db=Depends(get_db)):
 @router.get("/product/{product_id}", response_class=HTMLResponse,
             include_in_schema=False)
 async def product_seo_page(product_id: str, shop: str | None = None,
+                           lang: str | None = Query(None),
                            db=Depends(get_db)):
     """商品详情 SSR 页（SEO）。shop 指定店铺（缺省平台默认店铺），
     商品须属于该店铺——商家店铺商品同样可获得独立收录页。"""
+    from services.shop_catalog.api import _localized
+
     shop_id = await resolve_shop_id(db, shop)
 
     async def _load():
@@ -439,8 +466,8 @@ async def product_seo_page(product_id: str, shop: str | None = None,
 
     base = _base_url()
     page_url = f"{base}/product/{quote(str(p.id))}" + (f"?shop={quote(shop)}" if shop else "")
-    name = _local_name(p)
-    desc = _local_desc(p) or f"{name} — first-party cross-border product with worldwide shipping."
+    name = _local_name(p, lang)
+    desc = _local_desc(p, lang) or f"{name} — first-party cross-border product with worldwide shipping."
     title = _clip(name, _TITLE_MAX - len(" | MAP Shop") - 1) + " | MAP Shop"
     if len(title) > _TITLE_MAX:
         title = _clip(name, _TITLE_MAX)
@@ -479,12 +506,13 @@ async def product_seo_page(product_id: str, shop: str | None = None,
         return cat, related
 
     cat, related = await cached(f"seo:related:{p.id}", _CACHE_TTL, _cat_related)
-    cat_name = cat.name if cat else ""
+    cat_name = (_localized(getattr(cat, "names", None), lang, cat.name)
+                if cat else "")
 
     ld = _ld_scripts([
         _org_schema(base),
         _breadcrumb([
-            ("Home", f"{base}/shopfront/"),
+            ("Home", f"{base}/store/"),
             ("All Products", f"{base}/products"),
             (name, page_url),
         ]),
@@ -537,6 +565,8 @@ async def product_seo_page(product_id: str, shop: str | None = None,
             "@context": "https://schema.org", "@type": "ItemList",
             "itemListElement": related_ld}])
 
+    hreflang_html = _hreflang_html(base, page_url, bool(shop))
+
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -544,6 +574,7 @@ async def product_seo_page(product_id: str, shop: str | None = None,
 <title>{e(title)}</title>
 <meta name="description" content="{e(description)}">
 <link rel="canonical" href="{e(page_url)}">
+{hreflang_html}
 <meta name="robots" content="index,follow">
 <meta property="og:type" content="product">
 <meta property="og:title" content="{e(title)}">
@@ -576,8 +607,8 @@ footer{{max-width:720px;margin:40px auto 24px;padding:0 20px;color:#888;font-siz
 </style>
 </head>
 <body>
-<header><a href="/shopfront/">← MAP Shop</a></header>
-<nav class="crumb"><a href="/shopfront/">Home</a> › <a href="/products">All Products</a> › {e(name)}</nav>
+<header><a href="/store/">← MAP Shop</a></header>
+<nav class="crumb"><a href="/store/">Home</a> › <a href="/products">All Products</a> › {e(name)}</nav>
 <main>
   <article>
     <h1>{e(name)}</h1>
@@ -606,9 +637,11 @@ footer{{max-width:720px;margin:40px auto 24px;padding:0 20px;color:#888;font-siz
 # --------------------------------------------------------------------------
 @router.get("/shop/{slug}", response_class=HTMLResponse,
             include_in_schema=False)
-async def shop_seo_page(slug: str, db=Depends(get_db)):
+async def shop_seo_page(slug: str, lang: str | None = Query(None),
+                        db=Depends(get_db)):
     """商家店铺主页：店招 + 在售商品网格；Organization/ItemList JSON-LD。
     仅 active 店铺可被访问；平台默认店铺 slug 为 platform。"""
+    from services.shop_catalog.api import _localized
     from app.domain.models import SellerShop
     shop = (await db.scalars(select(SellerShop).where(
         SellerShop.store_slug == slug,
@@ -624,6 +657,8 @@ async def shop_seo_page(slug: str, db=Depends(get_db)):
     rows = await cached(f"seo:shop:{shop.id}", _CACHE_TTL, _load)
     base = _base_url()
     shop_url = f"{base}/shop/{quote(shop.store_slug)}"
+    store_name = _localized(getattr(shop, "names", None), lang,
+                            shop.store_name)
 
     list_items = []
     for i, p in enumerate(rows):
@@ -637,29 +672,30 @@ async def shop_seo_page(slug: str, db=Depends(get_db)):
                                 "priceCurrency": p.currency or "USD"}},
         })
     cards = "".join(_card_html(p) for p in rows)
-    logo = shop.store_logo or f"{base}/shopfront/assets/logo-theme.png"
+    logo = shop.store_logo or f"{base}/store/favicon.svg"
 
     ld = _ld_scripts([
         {"@context": "https://schema.org", "@type": "Organization",
-         "name": shop.store_name, "url": shop_url, "logo": logo,
-         "description": _clip(shop.description or shop.store_name, 160)},
-        _breadcrumb([("Home", f"{base}/shopfront/"),
-                     (shop.store_name, shop_url)]),
+         "name": store_name, "url": shop_url, "logo": logo,
+         "description": _clip(shop.description or store_name, 160)},
+        _breadcrumb([("Home", f"{base}/store/"),
+                     (store_name, shop_url)]),
         {"@context": "https://schema.org", "@type": "ItemList",
          "itemListElement": list_items},
     ])
-    title = _clip(shop.store_name, _TITLE_MAX - len(" | MAP Shop") - 1) \
+    title = _clip(store_name, _TITLE_MAX - len(" | MAP Shop") - 1) \
         + " | MAP Shop"
-    desc = _clip(f"{shop.store_name} — {len(rows)} products in store. "
+    desc = _clip(f"{store_name} — {len(rows)} products in store. "
                  f"{shop.description or ''}", _DESC_MAX)
     hero = f"""
 <div style="background:#19142D;color:#fff;padding:44px 24px;text-align:center">
-  <img src="{html_mod.escape(logo)}" alt="{html_mod.escape(shop.store_name)}"
+  <img src="{html_mod.escape(logo)}" alt="{html_mod.escape(store_name)}"
        style="height:56px;border-radius:10px" loading="lazy">
-  <h1 style="font-size:clamp(24px,3.6vw,38px);margin:14px 0 8px">{html_mod.escape(shop.store_name)}</h1>
+  <h1 style="font-size:clamp(24px,3.6vw,38px);margin:14px 0 8px">{html_mod.escape(store_name)}</h1>
   <p style="color:rgba(255,255,255,.78);max-width:560px;margin:0 auto 18px">{html_mod.escape(shop.description or '')}</p>
-  <p style="margin:0"><a href="{base}/shopfront/" style="color:#fff;background:#E63A27;border-radius:8px;padding:10px 22px;text-decoration:none;font-weight:600">Back to storefront →</a></p>
+  <p style="margin:0"><a href="{base}/store/" style="color:#fff;background:#E63A27;border-radius:8px;padding:10px 22px;text-decoration:none;font-weight:600">Back to storefront →</a></p>
 </div>"""
+    hreflang_html = _hreflang_html(base, shop_url, False)
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -667,12 +703,13 @@ async def shop_seo_page(slug: str, db=Depends(get_db)):
 <title>{html_mod.escape(title)}</title>
 <meta name="description" content="{html_mod.escape(desc)}">
 <link rel="canonical" href="{html_mod.escape(shop_url)}">
+{hreflang_html}
 <meta name="robots" content="index,follow">
 {ld}
 <style>{_LIST_CSS}</style>
 </head>
 <body>
-<header><a href="/shopfront/">← MAP Shop</a> · <a href="/products">All Products</a></header>
+<header><a href="/store/">← MAP Shop</a> · <a href="/products">All Products</a></header>
 {hero}
 <main>
   <h2>Products in this store</h2>
@@ -685,7 +722,7 @@ async def shop_seo_page(slug: str, db=Depends(get_db)):
 
 
 # --------------------------------------------------------------------------
-# 列表卡片渲染（/products /category/{slug} /shopfront SSR 首页共用）
+# 列表卡片渲染（/products /category/{slug} /store SSR 首页共用）
 # --------------------------------------------------------------------------
 def _card_html(p: Product, eager: bool = False) -> str:
     """商品卡片 HTML：图片 lazy（首屏网格可 eager），数据与 JSON-LD 同源。"""
@@ -767,7 +804,7 @@ async def products_seo_page(db=Depends(get_db)):
 
     ld = _ld_scripts([
         _org_schema(base),
-        _breadcrumb([("Home", f"{base}/shopfront/"),
+        _breadcrumb([("Home", f"{base}/store/"),
                      ("All Products", f"{base}/products")]),
         {"@context": "https://schema.org", "@type": "ItemList",
          "itemListElement": list_items},
@@ -784,8 +821,8 @@ async def products_seo_page(db=Depends(get_db)):
 <style>{_LIST_CSS}</style>
 </head>
 <body>
-<header><a href="/shopfront/">← MAP Shop</a></header>
-<nav class="crumb"><a href="/shopfront/">Home</a> › All Products</nav>
+<header><a href="/store/">← MAP Shop</a></header>
+<nav class="crumb"><a href="/store/">Home</a> › All Products</nav>
 <main>
   <h1>All Products</h1>
   <div class="grid">{cards}</div>
@@ -801,8 +838,9 @@ async def products_seo_page(db=Depends(get_db)):
 # --------------------------------------------------------------------------
 @router.get("/category/{slug}", response_class=HTMLResponse,
             include_in_schema=False)
-async def category_seo_page(slug: str, db=Depends(get_db)):
-    from services.shop_catalog.api import _category_subtree_ids
+async def category_seo_page(slug: str, lang: str | None = Query(None),
+                            db=Depends(get_db)):
+    from services.shop_catalog.api import (_category_subtree_ids, _localized)
 
     ptid = await platform_tenant_id(db)
 
@@ -824,7 +862,8 @@ async def category_seo_page(slug: str, db=Depends(get_db)):
         raise HTTPException(status_code=404, detail="Category not found")
     cat, rows = data["cat"], data["rows"]
     base = _base_url()
-    cat_name = cat.name or slug
+    cat_name = _localized(getattr(cat, "names", None), lang,
+                          cat.name or slug)
     cat_url = f"{base}/category/{quote(slug)}"
 
     list_items = []
@@ -842,7 +881,7 @@ async def category_seo_page(slug: str, db=Depends(get_db)):
 
     ld = _ld_scripts([
         _org_schema(base),
-        _breadcrumb([("Home", f"{base}/shopfront/"),
+        _breadcrumb([("Home", f"{base}/store/"),
                      (cat_name, cat_url)]),
         {"@context": "https://schema.org", "@type": "ItemList",
          "itemListElement": list_items},
@@ -850,6 +889,7 @@ async def category_seo_page(slug: str, db=Depends(get_db)):
     title = _clip(cat_name, _TITLE_MAX - len(" | MAP Shop") - 1) + " | MAP Shop"
     desc = _clip(f"{cat_name} products at MAP Shop: first-party cross-border "
                  f"goods with worldwide shipping.", _DESC_MAX)
+    hreflang_html = _hreflang_html(base, cat_url, False)
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -857,13 +897,14 @@ async def category_seo_page(slug: str, db=Depends(get_db)):
 <title>{html_mod.escape(title)}</title>
 <meta name="description" content="{html_mod.escape(desc)}">
 <link rel="canonical" href="{html_mod.escape(cat_url)}">
+{hreflang_html}
 <meta name="robots" content="index,follow">
 {ld}
 <style>{_LIST_CSS}</style>
 </head>
 <body>
-<header><a href="/shopfront/">← MAP Shop</a></header>
-<nav class="crumb"><a href="/shopfront/">Home</a> › {html_mod.escape(cat_name)}</nav>
+<header><a href="/store/">← MAP Shop</a></header>
+<nav class="crumb"><a href="/store/">Home</a> › {html_mod.escape(cat_name)}</nav>
 <main>
   <h1>{html_mod.escape(cat_name)}</h1>
   <div class="grid">{cards}</div>
@@ -879,8 +920,9 @@ async def category_seo_page(slug: str, db=Depends(get_db)):
 # --------------------------------------------------------------------------
 @router.get("/guides/{category_slug}", response_class=HTMLResponse,
             include_in_schema=False)
-async def buying_guide_page(category_slug: str, db=Depends(get_db)):
-    from services.shop_catalog.api import _category_subtree_ids
+async def buying_guide_page(category_slug: str, lang: str | None = Query(None),
+                            db=Depends(get_db)):
+    from services.shop_catalog.api import (_category_subtree_ids, _localized)
 
     ptid = await platform_tenant_id(db)
 
@@ -902,7 +944,8 @@ async def buying_guide_page(category_slug: str, db=Depends(get_db)):
         raise HTTPException(status_code=404, detail="Guide not found")
     cat, rows = data
     base = _base_url()
-    cat_name = cat.name or category_slug
+    cat_name = _localized(getattr(cat, "names", None), lang,
+                          cat.name or category_slug)
     guide_url = f"{base}/guides/{quote(category_slug)}"
 
     # 数据驱动：每商品评分/评分人数（真实 published 评价）
@@ -960,7 +1003,7 @@ async def buying_guide_page(category_slug: str, db=Depends(get_db)):
         for i, p in enumerate(ranked)]
     ld = _ld_scripts([
         _org_schema(base),
-        _breadcrumb([("Home", f"{base}/shopfront/"),
+        _breadcrumb([("Home", f"{base}/store/"),
                      ("All Products", f"{base}/products"),
                      (f"2026 Best {cat_name} Buying Guide", guide_url)]),
         {"@context": "https://schema.org", "@type": "ItemList",
@@ -972,6 +1015,7 @@ async def buying_guide_page(category_slug: str, db=Depends(get_db)):
     desc = _clip(f"Data-driven 2026 buying guide for {cat_name}: compare prices, "
                  f"ratings and specs of {len(ranked)} products with verified reviews.",
                  _DESC_MAX)
+    hreflang_html = _hreflang_html(base, guide_url, False)
     html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -979,6 +1023,7 @@ async def buying_guide_page(category_slug: str, db=Depends(get_db)):
 <title>{html_mod.escape(title)}</title>
 <meta name="description" content="{html_mod.escape(desc)}">
 <link rel="canonical" href="{html_mod.escape(guide_url)}">
+{hreflang_html}
 <meta name="robots" content="index,follow">
 {ld}
 <style>{_LIST_CSS}
@@ -995,8 +1040,8 @@ details.faq-item summary{{cursor:pointer;font-weight:600}}
 </style>
 </head>
 <body>
-<header><a href="/shopfront/">← MAP Shop</a></header>
-<nav class="crumb"><a href="/shopfront/">Home</a> › <a href="/products">All Products</a> › {html_mod.escape(cat_name)}</nav>
+<header><a href="/store/">← MAP Shop</a></header>
+<nav class="crumb"><a href="/store/">Home</a> › <a href="/products">All Products</a> › {html_mod.escape(cat_name)}</nav>
 <main>
   <h1>2026 Best {html_mod.escape(cat_name)} Buying Guide</h1>
   <p>{html_mod.escape(f'We ranked {len(ranked)} {cat_name.lower()} products by verified '
@@ -1016,9 +1061,9 @@ details.faq-item summary{{cursor:pointer;font-weight:600}}
 
 
 # --------------------------------------------------------------------------
-# /shopfront/  首页：爬虫 → SSR 完整 HTML；浏览器 → 注入版 SPA
+# /store/  首页：爬虫 → SSR 完整 HTML；浏览器 → 注入版 SPA
 # --------------------------------------------------------------------------
-async def _shopfront_home_ssr(db) -> HTMLResponse:
+async def _store_home_ssr(db) -> HTMLResponse:
     """AI 爬虫版首页：hero + 商品网格（完整 HTML，无 JS 依赖）。"""
     ptid = await platform_tenant_id(db)
 
@@ -1044,7 +1089,7 @@ async def _shopfront_home_ssr(db) -> HTMLResponse:
     cards = "".join(_card_html(p, eager=True) for p in rows)
     ld = _ld_scripts([
         _org_schema(base),
-        _breadcrumb([("Home", f"{base}/shopfront/")]),
+        _breadcrumb([("Home", f"{base}/store/")]),
         {"@context": "https://schema.org", "@type": "ItemList",
          "itemListElement": list_items},
     ])
@@ -1052,15 +1097,15 @@ async def _shopfront_home_ssr(db) -> HTMLResponse:
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>MAP Shop · Cross-Border Store</title>
+<title>MAP Shop · 青花瓷跨境商城</title>
 <meta name="description" content="MAP cross-border store: first-party physical goods, worldwide shipping, live tracking and secure payment.">
-<link rel="canonical" href="{base}/shopfront/">
+<link rel="canonical" href="{base}/store/">
 <meta name="robots" content="index,follow">
 {ld}
 <style>{_LIST_CSS}</style>
 </head>
 <body>
-<header><a href="/shopfront/">MAP Shop</a> · <a href="/products">All Products</a></header>
+<header><a href="/store/">MAP Shop</a> · <a href="/products">All Products</a></header>
 <div class="hero">
   <h1>Cross-Border Store</h1>
   <p>First-party goods · Worldwide shipping · Live tracking · Secure payment</p>
@@ -1085,7 +1130,7 @@ def _inject_home(path: str, org_name: str) -> HTMLResponse:
     base = _base_url()
     ld = _ld_scripts([
         _org_schema(base, org_name),
-        _breadcrumb([("Home", f"{base}/shopfront/")]),
+        _breadcrumb([("Home", f"{base}/store/")]),
     ])
     if _JSONLD_HOOK in html:
         html = html.replace(_JSONLD_HOOK, ld)
@@ -1094,12 +1139,12 @@ def _inject_home(path: str, org_name: str) -> HTMLResponse:
     return HTMLResponse(html)
 
 
-@router.get("/shopfront/", response_class=HTMLResponse, include_in_schema=False)
-async def shopfront_seo_inject(request: Request, db=Depends(get_db)):
+@router.get("/store/", response_class=HTMLResponse, include_in_schema=False)
+async def store_seo_inject(request: Request, db=Depends(get_db)):
     # AI 爬虫 / 搜索引擎：返回完整 SSR HTML（可索引商品内容）
     if _is_bot(request):
-        return await _shopfront_home_ssr(db)
-    return _inject_home("shopfront", STORE_NAME)
+        return await _store_home_ssr(db)
+    return _inject_home("store", STORE_NAME)
 
 
 @router.get("/site/", response_class=HTMLResponse, include_in_schema=False)

@@ -7,7 +7,8 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./tailwind-preset": "./tailwind-preset.cjs"
+    "./tailwind-preset": "./tailwind-preset.cjs",
+    "./tailwind-preset-porcelain": "./tailwind-preset-porcelain.cjs"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

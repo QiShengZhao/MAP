@@ -20,7 +20,7 @@ I18n.register('zh-CN', {
   'hero2.eyebrow': '从下单到收货',
   'hero2.title': '放心买遍全球',
   'hero2.subtitle': '运费明码标价，支持税费预缴，从发货到签收全程可追踪。',
-  'top.support': 'support@cabvqfg.kdns.fr',
+  'top.support': 'support@metaflowing.com',
   'trust.returns': '符合条件订单支持轻松退换',
   'trust.secure': 'Stripe 安全结账',
   'trust.payments': '支持支付：Visa、Mastercard、Amex、Stripe',

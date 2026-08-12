@@ -12,7 +12,7 @@ ZH_TW = {
     "hero.eyebrow": "跨境零售體系",
     "hero.cta": "立即選購",
     "hero.ctaOrders": "查詢訂單",
-    "top.support": "support@cabvqfg.kdns.fr",
+    "top.support": "support@metaflowing.com",
     "about.eyebrow": "為什麼選擇 MAP Shop",
     "about.title": "值得信賴的全球配送",
     "about.body": "自營商品、運費透明試算、支援預付稅費（如適用），出貨後全程物流軌跡可查。",

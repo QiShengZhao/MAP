@@ -20,7 +20,7 @@ I18n.register('ru', {
   'hero2.eyebrow': 'От каталога до двери',
   'hero2.title': 'Покупайте по всему миру спокойно',
   'hero2.subtitle': 'Прозрачная стоимость доставки, предоплата пошлин где возможно и отслеживание от отправки до вручения.',
-  'top.support': 'support@cabvqfg.kdns.fr',
+  'top.support': 'support@metaflowing.com',
   'trust.returns': 'Простой возврат для подходящих заказов',
   'trust.secure': 'Безопасная оплата Stripe',
   'trust.payments': 'Принимаем: Visa, Mastercard, Amex, Stripe',

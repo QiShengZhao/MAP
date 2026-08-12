@@ -13,11 +13,11 @@ async def test_batch_create_products_with_variants(client, db_session):
     r = await _create(client, db_session, [
         {"data": {"name": "批量新商品 A", "price_cents": 1999,
                   "stock": 50, "weight_g": 200,
-                  "payment_provider": "stripe"}},
+                  "payment_provider": "stripe", "category_id": "c1"}},
         {"data": {"name": "批量新商品 B", "price_cents": 999,
                   "stock": 0, "weight_g": 100,
                   "payment_provider": "stripe",
-                  "option_names": ["Color"]},
+                  "option_names": ["Color"], "category_id": "c1"},
          "variants": [
              {"sku": "B-BK", "options": {"Color": "Black"},
               "price_cents": 999, "stock": 30},
@@ -49,7 +49,8 @@ async def test_batch_create_products_with_variants(client, db_session):
 async def test_batch_create_partial_failure(client, db_session):
     # 一条合法 + 一条缺 name（校验失败），失败项不影响成功项
     r = await _create(client, db_session, [
-        {"data": {"name": "批量商品 OK", "price_cents": 100}},
+        {"data": {"name": "批量商品 OK", "price_cents": 100,
+                  "category_id": "c1"}},
         {"data": {"price_cents": 200}},
     ])
     assert r.status_code == 200, r.text
@@ -69,6 +70,7 @@ async def test_batch_create_with_translations(client, db_session):
     r = await _create(client, db_session, [
         {"data": {"name": "Wireless Charger", "price_cents": 1999,
                   "stock": 30, "payment_provider": "stripe",
+                  "category_id": "c1",
                   "description": "Fast charging pad",
                   "names": {"ja": "ワイヤレス充電器",
                              "fr": "Chargeur sans fil"},
@@ -93,7 +95,8 @@ async def test_batch_create_with_translations(client, db_session):
 async def test_batch_create_duplicate_sku(client, db_session):
     r = await _create(client, db_session, [
         {"data": {"name": "重复SKU商品", "price_cents": 100,
-                  "stock": 0, "option_names": ["Color"]},
+                  "stock": 0, "option_names": ["Color"],
+                  "category_id": "c1"},
          "variants": [
              {"sku": "DUP-SKU", "options": {"Color": "Black"}, "stock": 5},
          ]},
@@ -103,7 +106,8 @@ async def test_batch_create_duplicate_sku(client, db_session):
     # 同一租户下 SKU 唯一：再次创建同 SKU 失败，且不残留半成品商品
     r2 = await _create(client, db_session, [
         {"data": {"name": "重复SKU商品2", "price_cents": 100,
-                  "stock": 0, "option_names": ["Color"]},
+                  "stock": 0, "option_names": ["Color"],
+                  "category_id": "c1"},
          "variants": [
              {"sku": "DUP-SKU", "options": {"Color": "Red"}, "stock": 5},
          ]},

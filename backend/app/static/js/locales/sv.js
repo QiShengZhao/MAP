@@ -20,7 +20,7 @@ I18n.register('sv', {
   'hero2.eyebrow': 'Från katalog till dörren',
   'hero2.title': 'Handla världen över med trygghet',
   'hero2.subtitle': 'Tydliga fraktkostnader, förbetalda skatter där det går och live-spårning från avsändning till leverans.',
-  'top.support': 'support@cabvqfg.kdns.fr',
+  'top.support': 'support@metaflowing.com',
   'trust.returns': 'Enkel retur pa berattigade bestallningar',
   'trust.secure': 'Saker Stripe-checkout',
   'trust.payments': 'Accepterade betalningar: Visa, Mastercard, Amex, Stripe',

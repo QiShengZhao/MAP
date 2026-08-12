@@ -19,9 +19,11 @@ import th from "./th";
 import vi from "./vi";
 import id from "./id";
 import hi from "./hi";
+import ms from "./ms";
+import he from "./he";
 
-/* 与原生 JS 版 MAP Shop 完全一致的 20 种语言清单（覆盖主要可配送市场）。
-   其余 18 种语种无独立翻译字典时回退英文——与原网站懒加载缺失即回退的机制一致，
+/* 与原生 JS 版 MAP Shop 完全一致的 22 种语言清单（覆盖主要可配送市场）。
+   其余 20 种语种无独立翻译字典时回退英文——与原网站懒加载缺失即回退的机制一致，
    也符合此前“只加 EN 兜底字典、其余回退”的约定。 */
 export const LANGS = [
   { code: "en", name: "English" },
@@ -44,15 +46,17 @@ export const LANGS = [
   { code: "vi", name: "Tiếng Việt" },
   { code: "id", name: "Bahasa Indonesia" },
   { code: "hi", name: "हिन्दी" },
+  { code: "ms", name: "Bahasa Melayu" },
+  { code: "he", name: "עברית" },
 ] as const;
 
 export type Lang = (typeof LANGS)[number]["code"];
 
 const RTL = new Set(["ar", "he", "fa", "ur"]);
 
-/* 已维护翻译的字典：全 20 语种均提供完整本地化，无回退英文。 */
+/* 已维护翻译的字典：20 语种完整本地化；ms/he 暂为 en 副本占位（待翻译）。 */
 const dicts: Record<Lang, Record<string, string>> = {
-  en, "zh-CN": zh, "zh-TW": zhTW, ja, ko, de, fr, es, pt, it, nl, ru, pl, sv, tr, ar, th, vi, id, hi,
+  en, "zh-CN": zh, "zh-TW": zhTW, ja, ko, de, fr, es, pt, it, nl, ru, pl, sv, tr, ar, th, vi, id, hi, ms, he,
 };
 
 /* 主语言回退（如 zh-TW → zh-CN）。 */

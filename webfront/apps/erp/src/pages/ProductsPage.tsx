@@ -4,15 +4,24 @@ import { ApiClientError, Button, useAuth } from "@map/shared";
 import { erpApi, type CategoryRow, type ErpProduct, type ErpVariant } from "../api";
 import { Badge, Card, Field, Modal, PageHeader, Table, fmtMoney, inputCls, selectCls, statusTone, useToast } from "../components/ui";
 
-interface NewProduct { name: string; price_cents: string; currency: string; category_id: string; option_names: string; stock: string; safety_stock: string; purchase_price_cents: string; barcode: string; description: string }
+interface NewProduct { name: string; price_cents: string; currency: string; category_id: string; option_names: string; stock: string; safety_stock: string; purchase_price_cents: string; barcode: string; description: string; image_url: string; names: Record<string, string>; descriptions: Record<string, string>; active: boolean }
 interface VarForm { sku: string; options: Record<string, string>; price_cents: string; stock: string; safety_stock: string; weight_g: string; image_url: string }
-const emptyNew: NewProduct = { name: "", price_cents: "0", currency: "USD", category_id: "", option_names: "", stock: "0", safety_stock: "5", purchase_price_cents: "0", barcode: "", description: "" };
+const emptyNew: NewProduct = { name: "", price_cents: "0", currency: "USD", category_id: "", option_names: "", stock: "0", safety_stock: "5", purchase_price_cents: "0", barcode: "", description: "", image_url: "", names: {}, descriptions: {}, active: true };
 const emptyVar: VarForm = { sku: "", options: {}, price_cents: "0", stock: "0", safety_stock: "5", weight_g: "0", image_url: "" };
 
 const listingLabel = (s: string) => ({ published: "已刊登", draft: "草稿", error: "错误", not_listed: "未刊登" }[s] ?? s);
 const listingTone = (s: string): "accent" | "err" | "warn" | "neutral" => s === "not_listed" ? "neutral" : statusTone(s);
 const replTone = (r: string) => r === "high" ? "err" : r === "mid" ? "warn" : "neutral";
 const replLabel = (r: string) => r === "high" ? "高" : r === "mid" ? "中" : "低";
+const LANGS: Array<[string, string]> = [
+  ["en", "English"], ["zh-CN", "简体中文"], ["zh-TW", "繁體中文"],
+  ["ja", "日本語"], ["ko", "한국어"], ["de", "Deutsch"], ["fr", "Français"],
+  ["es", "Español"], ["pt", "Português"], ["it", "Italiano"],
+  ["nl", "Nederlands"], ["ru", "Русский"], ["pl", "Polski"],
+  ["sv", "Svenska"], ["tr", "Türkçe"], ["ar", "العربية"], ["th", "ไทย"],
+  ["vi", "Tiếng Việt"], ["id", "Bahasa Indonesia"], ["hi", "हिन्दी"],
+  ["ms", "Bahasa Melayu"], ["he", "עברית"],
+];
 
 export function ProductsPage() {
   const { api } = useAuth();
@@ -28,7 +37,7 @@ export function ProductsPage() {
   const [selected, setSelected] = useState<string[]>([]);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [editMode, setEditMode] = useState(false);
-  const [editForm, setEditForm] = useState({ name: "", price_cents: "0", currency: "USD", category_id: "", safety_stock: "5", weight_g: "0", description: "" });
+  const [editForm, setEditForm] = useState({ name: "", price_cents: "0", currency: "USD", category_id: "", safety_stock: "5", weight_g: "0", description: "", names: {} as Record<string, string>, descriptions: {} as Record<string, string> });
   const [newOpen, setNewOpen] = useState(false);
   const [newForm, setNewForm] = useState<NewProduct>(emptyNew);
   const [varForm, setVarForm] = useState<VarForm>(emptyVar);
@@ -121,6 +130,10 @@ export function ProductsPage() {
       stock: Number(newForm.stock), safety_stock: Number(newForm.safety_stock),
       purchase_price_cents: Number(newForm.purchase_price_cents),
       barcode: newForm.barcode, description: newForm.description,
+      image_url: newForm.image_url,
+      names: Object.fromEntries(Object.entries(newForm.names).filter(([, v]) => v.trim())),
+      descriptions: Object.fromEntries(Object.entries(newForm.descriptions).filter(([, v]) => v.trim())),
+      active: newForm.active,
     }),
     onSuccess: (r) => { invalidate(); toast.ok(`商品已创建 ${r.id.slice(0, 8)}…`); setNewOpen(false); setNewForm(emptyNew); },
     onError: (e) => err(e, "创建失败"),
@@ -138,6 +151,8 @@ export function ProductsPage() {
       currency: editForm.currency, category_id: editForm.category_id,
       safety_stock: Number(editForm.safety_stock),
       weight_g: Number(editForm.weight_g), description: editForm.description,
+      names: Object.fromEntries(Object.entries(editForm.names).filter(([, v]) => v.trim())),
+      descriptions: Object.fromEntries(Object.entries(editForm.descriptions).filter(([, v]) => v.trim())),
     }),
     onSuccess: () => { invalidate(); toast.ok("商品信息已更新"); setEditMode(false); },
     onError: (e) => err(e, "保存失败"),
@@ -233,7 +248,7 @@ export function ProductsPage() {
   const openDetail = (p: ErpProduct) => {
     setDetailId(p.id);
     setEditMode(false);
-    setEditForm({ name: p.name, price_cents: String(p.price_cents), currency: p.currency, category_id: p.category_id, safety_stock: String(p.safety_stock), weight_g: String(p.weight_g ?? 0), description: p.description ?? "" });
+    setEditForm({ name: p.name, price_cents: String(p.price_cents), currency: p.currency, category_id: p.category_id, safety_stock: String(p.safety_stock), weight_g: String(p.weight_g ?? 0), description: p.description ?? "", names: {}, descriptions: {} });
     setVarForm(emptyVar);
     setEditingVar(null);
   };
@@ -366,6 +381,38 @@ export function ProductsPage() {
             onChange={(e) => setNewForm({ ...newForm, barcode: e.target.value })} /></Field>
           <Field label="商品描述" className="col-span-2"><textarea rows={2} className={inputCls} value={newForm.description}
             onChange={(e) => setNewForm({ ...newForm, description: e.target.value })} /></Field>
+          <Field label="主图 URL" className="col-span-2"><input className={inputCls} value={newForm.image_url}
+            onChange={(e) => setNewForm({ ...newForm, image_url: e.target.value })} placeholder="https://…（可选，创建后也可在图册中上传/设置）" /></Field>
+          <details className="col-span-2 rounded-lg border border-border px-3 py-2">
+            <summary className="cursor-pointer text-xs text-dim">多语言标题/描述（22 语，仅填需要覆盖的）</summary>
+            <div className="mt-2 max-h-80 space-y-2 overflow-y-auto">
+              {LANGS.map(([code]) => (
+                <div key={code} className="grid grid-cols-2 gap-2">
+                  <input className={inputCls} placeholder={`标题 (${code})`}
+                    value={newForm.names[code] ?? ""}
+                    onChange={(e) => setNewForm({ ...newForm, names: { ...newForm.names, [code]: e.target.value } })} />
+                  <input className={inputCls} placeholder={`描述 (${code})`}
+                    value={newForm.descriptions[code] ?? ""}
+                    onChange={(e) => setNewForm({ ...newForm, descriptions: { ...newForm.descriptions, [code]: e.target.value } })} />
+                </div>
+              ))}
+            </div>
+          </details>
+          <div className="col-span-2 flex items-center gap-3 text-xs text-dim">
+            <label className="flex items-center gap-1.5">
+              <input type="radio" checked={newForm.active}
+                onChange={() => setNewForm({ ...newForm, active: true })} />
+              直接上架（需售价 &gt; 0 且有分类）
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input type="radio" checked={!newForm.active}
+                onChange={() => setNewForm({ ...newForm, active: false })} />
+              保存草稿（不校验上架条件）
+            </label>
+          </div>
+          {newForm.active && (!Number(newForm.price_cents) || !newForm.category_id) && (
+            <p className="col-span-2 text-xs text-err">直接上架要求售价大于 0 且已选择分类</p>
+          )}
         </div>
         <div className="mt-4 flex justify-end gap-2">
           <Button variant="ghost" onClick={() => setNewOpen(false)}>取消</Button>
@@ -385,7 +432,7 @@ export function ProductsPage() {
                 {!editMode
                   ? <div className="flex gap-2">
                       <Button variant="ghost" onClick={() => setAdjustOpen(true)}>调整库存</Button>
-                      <Button variant="ghost" onClick={() => setEditMode(true)}>编辑</Button>
+                      <Button variant="ghost" onClick={() => { setEditForm((f) => ({ ...f, names: { ...((detail.product.names as Record<string, string>) ?? {}) }, descriptions: { ...((detail.product.descriptions as Record<string, string>) ?? {}) } })); setEditMode(true); }}>编辑</Button>
                     </div>
                   : <div className="flex gap-2">
                       <Button variant="ghost" onClick={() => setEditMode(false)}>取消</Button>
@@ -413,6 +460,21 @@ export function ProductsPage() {
                     onChange={(e) => setEditForm({ ...editForm, weight_g: e.target.value })} /></Field>
                   <Field label="描述" className="col-span-2"><textarea rows={2} className={inputCls} value={editForm.description}
                     onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} /></Field>
+                  <details className="col-span-2 rounded-lg border border-border px-3 py-2">
+                    <summary className="cursor-pointer text-xs text-dim">多语言标题/描述（22 语，仅填需要覆盖的）</summary>
+                    <div className="mt-2 max-h-80 space-y-2 overflow-y-auto">
+                      {LANGS.map(([code]) => (
+                        <div key={code} className="grid grid-cols-2 gap-2">
+                          <input className={inputCls} placeholder={`标题 (${code})`}
+                            value={editForm.names[code] ?? ""}
+                            onChange={(e) => setEditForm({ ...editForm, names: { ...editForm.names, [code]: e.target.value } })} />
+                          <input className={inputCls} placeholder={`描述 (${code})`}
+                            value={editForm.descriptions[code] ?? ""}
+                            onChange={(e) => setEditForm({ ...editForm, descriptions: { ...editForm.descriptions, [code]: e.target.value } })} />
+                        </div>
+                      ))}
+                    </div>
+                  </details>
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-x-3 text-sm">

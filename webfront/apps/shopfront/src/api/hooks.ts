@@ -1,24 +1,15 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, useEffect } from "react";
-import { shopApi, wishlistStore } from "./client";
+import { shopApi, currentLang, wishlistStore } from "./client";
 import { session } from "./session";
-
-/** 当前界面语种：订阅时一并登记，后续发信按语种投递 */
-function currentLang(): string {
-  try {
-    return localStorage.getItem("mapshop_lang") || navigator.language || "";
-  } catch {
-    return "";
-  }
-}
 
 // ---------- 商品 / 分类 ----------
 export const useCategories = () =>
-  useQuery({ queryKey: ["categories"], queryFn: shopApi.getCategories, staleTime: 5 * 60_000 });
+  useQuery({ queryKey: ["categories", currentLang()], queryFn: shopApi.getCategories, staleTime: 5 * 60_000 });
 
 export const useProducts = (params?: Record<string, any>, enabled = true) =>
   useQuery({
-    queryKey: ["products", params ?? {}],
+    queryKey: ["products", currentLang(), params ?? {}],
     queryFn: () => shopApi.getProducts(params),
     staleTime: 60_000,
     enabled,
@@ -26,7 +17,7 @@ export const useProducts = (params?: Record<string, any>, enabled = true) =>
 
 export const useProduct = (idOrSlug?: string) =>
   useQuery({
-    queryKey: ["product", idOrSlug],
+    queryKey: ["product", idOrSlug, currentLang()],
     queryFn: () => shopApi.getProduct(idOrSlug as string),
     enabled: !!idOrSlug,
   });
@@ -66,16 +57,16 @@ export const useCreateReview = (productId?: string) => {
 // ---------- 合集 / 促销 / 套装 ----------
 export const useCollection = (handle: string, params?: Record<string, any>) =>
   useQuery({
-    queryKey: ["collection", handle, params ?? {}],
+    queryKey: ["collection", handle, currentLang(), params ?? {}],
     queryFn: () => shopApi.getCollection(handle, params),
     staleTime: 60_000,
   });
 
 export const useSaleProducts = (params?: Record<string, any>) =>
-  useQuery({ queryKey: ["sale", params ?? {}], queryFn: () => shopApi.getSaleProducts(params), staleTime: 60_000 });
+  useQuery({ queryKey: ["sale", currentLang(), params ?? {}], queryFn: () => shopApi.getSaleProducts(params), staleTime: 60_000 });
 
 export const useKits = (params?: Record<string, any>) =>
-  useQuery({ queryKey: ["kits", params ?? {}], queryFn: () => shopApi.getKits(params), staleTime: 60_000 });
+  useQuery({ queryKey: ["kits", currentLang(), params ?? {}], queryFn: () => shopApi.getKits(params), staleTime: 60_000 });
 
 // [后端待补] 全站评价流
 export const useAllReviews = (params?: Record<string, any>) =>
@@ -83,11 +74,11 @@ export const useAllReviews = (params?: Record<string, any>) =>
 
 // ---------- 博客 / 资讯 ----------
 export const useBlogPosts = (params?: Record<string, any>) =>
-  useQuery({ queryKey: ["blog", params ?? {}], queryFn: () => shopApi.getBlogPosts(params), retry: false });
+  useQuery({ queryKey: ["blog", currentLang(), params ?? {}], queryFn: () => shopApi.getBlogPosts(params), retry: false });
 
 export const useBlogPost = (slug?: string) =>
   useQuery({
-    queryKey: ["blogPost", slug],
+    queryKey: ["blogPost", slug, currentLang()],
     queryFn: () => shopApi.getBlogPost(slug as string),
     enabled: !!slug,
     retry: false,

@@ -20,7 +20,7 @@ I18n.register('pl', {
   'hero2.eyebrow': 'Od katalogu pod drzwi',
   'hero2.title': 'Kupuj na całym świecie bez obaw',
   'hero2.subtitle': 'Przejrzyste koszty wysyłki, przedpłacone podatki tam, gdzie to możliwe, i śledzenie na żywo od nadania do doręczenia.',
-  'top.support': 'support@cabvqfg.kdns.fr',
+  'top.support': 'support@metaflowing.com',
   'trust.returns': 'Latwe zwroty dla kwalifikujacych sie zamowien',
   'trust.secure': 'Bezpieczna platnosc Stripe',
   'trust.payments': 'Akceptowane platnosci: Visa, Mastercard, Amex, Stripe',

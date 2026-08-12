@@ -205,7 +205,7 @@ footer nav a:hover{color:var(--text)}
     <span class="spacer"></span>
     <a class="link" href="#products">{{nav_products}}</a>
     <a class="link" href="/pricing/">{{nav_pricing}}</a>
-    <a class="link" href="/shopfront/" rel="noopener">{{nav_shop}}</a>
+    <a class="link" href="/store/" rel="noopener">{{nav_shop}}</a>
     <a class="link" href="#download">{{nav_download}}</a>
     <div class="lang-wrap">
       <button class="lang-btn" type="button" id="langBtn" aria-haspopup="true" aria-expanded="false">🌐 {{lang_cur}}</button>
@@ -239,7 +239,7 @@ footer nav a:hover{color:var(--text)}
         <p>{{p1_desc}}</p>
         <span class="p-cta">{{p1_cta}}</span>
       </a>
-      <a class="prod-card reveal" href="/shopfront/">
+      <a class="prod-card reveal" href="/store/">
         <div class="p-ico">🛍️</div>
         <div class="p-head"><h3>{{p2_name}}</h3><span class="p-tag">{{p2_tag}}</span></div>
         <p>{{p2_desc}}</p>
@@ -293,11 +293,11 @@ footer nav a:hover{color:var(--text)}
 <footer>
   <nav>
     <a href="/pricing/">{{foot_pricing}}</a>
-    <a href="/shopfront/">{{foot_shop}}</a>
+    <a href="/store/">{{foot_shop}}</a>
     <a href="/desktop/#/orders">{{foot_orders}}</a>
     <a href="/terms/">{{foot_terms}}</a>
     <a href="/privacy/">{{foot_privacy}}</a>
-    <a href="mailto:support@cabvqfg.kdns.fr">{{foot_support}} support@cabvqfg.kdns.fr</a>
+    <a href="mailto:support@metaflowing.com">{{foot_support}} support@metaflowing.com</a>
   </nav>
   {{foot_copy}}
 </footer>
@@ -369,11 +369,11 @@ document.querySelectorAll('.feat, .dl-card, .prod-card').forEach(card => {
   } catch (e) { fallback(); }
 })();
 
-/* 旧入口 #/shop → 独立站门面 /shopfront/ */
+/* 旧入口 #/shop → 商城前台 /store/ */
 (() => {
   function routeSite() {
     if (location.hash.startsWith('#/shop')) {
-      location.replace('/shopfront/');
+      location.replace('/store/');
     }
   }
   window.addEventListener('hashchange', routeSite);

@@ -192,6 +192,9 @@ const zh: Record<string, string> = {
   "shop.sortNew": "新品",
   "shop.sortRating": "热销",
   "shop.sortPriceAsc": "价格 ↑",
+  "shop.notFound": "店铺不存在",
+  "shop.productCount": "在售 {n} 件商品",
+  "shop.empty": "店铺暂无商品",
   "checkout.name": "姓名",
   "checkout.country": "国家/地区",
   "checkout.city": "城市",
@@ -266,6 +269,8 @@ const zh: Record<string, string> = {
   "product.submitReview": "提交评价",
   "product.reviewPendingReview": "已收到，评价将在审核后展示。",
   "account.logout": "退出登录",
+  "seo.title": "MAP Shop · 青花瓷跨境商城",
+  "seo.desc": "MAP Shop 跨境多商家商城 —— 全球好物，青花瓷般典雅呈现。透明报价、预付税费、门到门实时追踪。",
 };
 
 

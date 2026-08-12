@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { ApiClientError, Button, useAuth } from "@map/shared";
+import { useI18n } from "../i18n";
 
 export function LoginPage() {
   const { login, register } = useAuth();
+  const { t } = useI18n();
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [pwd, setPwd] = useState("");
@@ -15,9 +17,9 @@ export function LoginPage() {
     setBusy(true);
     try {
       if (mode === "login") await login(email.trim(), pwd);
-      else await register(email.trim(), pwd, tenantName.trim() || "我的团队");
+      else await register(email.trim(), pwd, tenantName.trim() || t("login.tenantPlaceholder"));
     } catch (e) {
-      setErr(e instanceof ApiClientError ? e.message : "操作失败，请重试");
+      setErr(e instanceof ApiClientError ? e.message : t("login.fail"));
     } finally {
       setBusy(false);
     }
@@ -26,79 +28,81 @@ export function LoginPage() {
   return (
     <div className="grid min-h-full lg:grid-cols-2">
       {/* 左侧品牌介绍 */}
-      <section className="hidden flex-col justify-center gap-6 bg-panel p-16 lg:flex">
-        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-accent text-2xl font-bold text-white">
+      <section className="hidden flex-col justify-center gap-6 bg-gradient-to-br from-cobalt-700 to-cobalt-900 p-16 text-white lg:flex">
+        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-white/15 text-2xl font-bold backdrop-blur">
           M
         </div>
-        <p className="text-xs uppercase tracking-widest text-dim">Multi-Agent Platform</p>
-        <h1 className="text-4xl font-semibold leading-tight">
-          让智能体工作
+        <p className="text-xs uppercase tracking-widest text-cobalt-100">{t("login.brand")}</p>
+        <h1 className="font-serif text-4xl font-semibold leading-tight">
+          {t("login.title1")}
           <br />
-          保持清晰可控
+          {t("login.title2")}
         </h1>
-        <p className="max-w-md text-dim">
-          统一管理对话、运行、用量与产物，在一个工作台里观察每次执行的全过程。
-        </p>
-        <div className="flex flex-col gap-2 text-sm text-dim">
-          <span>· 实时运行追踪（SSE 流式）</span>
-          <span>· 租户级安全隔离</span>
-          <span>· 预算与产物可视</span>
+        <p className="max-w-md text-cobalt-50/90">{t("login.copy")}</p>
+        <div className="flex flex-col gap-2 text-sm text-cobalt-50/80">
+          <span>{t("login.featTrace")}</span>
+          <span>{t("login.featIsolation")}</span>
+          <span>{t("login.featBudget")}</span>
         </div>
       </section>
 
       {/* 右侧表单 */}
-      <section className="flex items-center justify-center p-8">
+      <section className="flex items-center justify-center bg-porcelain p-8">
         <div className="w-full max-w-sm">
-          <p className="text-xs uppercase tracking-widest text-dim">
-            {mode === "login" ? "Welcome back" : "Get started"}
+          <div className="mb-6 flex items-center gap-2 lg:hidden">
+            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-cobalt-600 text-lg font-bold text-white">M</span>
+            <b className="font-serif text-lg">MAP</b>
+          </div>
+          <p className="text-xs uppercase tracking-widest text-ink-faint">
+            {mode === "login" ? t("login.welcome") : t("login.getStarted")}
           </p>
-          <h2 className="mb-6 mt-1 text-2xl font-semibold">
-            {mode === "login" ? "登录工作台" : "创建新租户"}
+          <h2 className="mb-6 mt-1 font-serif text-2xl font-semibold">
+            {mode === "login" ? t("login.loginTitle") : t("login.registerTitle")}
           </h2>
 
           <label className="mb-3 block">
-            <span className="mb-1 block text-xs text-dim">邮箱</span>
+            <span className="mb-1 block text-xs text-ink-dim">{t("login.email")}</span>
             <input
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@company.com"
+              placeholder={t("login.emailPlaceholder")}
               autoComplete="username"
-              className="w-full rounded-md border border-border bg-panel px-3 py-2 outline-none focus:border-accent"
+              className="w-full rounded-md border border-line bg-white px-3 py-2 outline-none focus:border-cobalt-500"
             />
           </label>
           <label className="mb-3 block">
-            <span className="mb-1 block text-xs text-dim">密码</span>
+            <span className="mb-1 block text-xs text-ink-dim">{t("login.password")}</span>
             <input
               type="password"
               value={pwd}
               onChange={(e) => setPwd(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && submit()}
-              placeholder="输入密码"
+              placeholder={t("login.pwdPlaceholder")}
               autoComplete={mode === "login" ? "current-password" : "new-password"}
-              className="w-full rounded-md border border-border bg-panel px-3 py-2 outline-none focus:border-accent"
+              className="w-full rounded-md border border-line bg-white px-3 py-2 outline-none focus:border-cobalt-500"
             />
           </label>
           {mode === "register" && (
             <label className="mb-3 block">
-              <span className="mb-1 block text-xs text-dim">租户名称</span>
+              <span className="mb-1 block text-xs text-ink-dim">{t("login.tenantName")}</span>
               <input
                 value={tenantName}
                 onChange={(e) => setTenantName(e.target.value)}
-                placeholder="我的团队"
-                className="w-full rounded-md border border-border bg-panel px-3 py-2 outline-none focus:border-accent"
+                placeholder={t("login.tenantPlaceholder")}
+                className="w-full rounded-md border border-line bg-white px-3 py-2 outline-none focus:border-cobalt-500"
               />
             </label>
           )}
 
           {err && <p className="mb-3 text-sm text-err">{err}</p>}
 
-          <Button onClick={submit} disabled={busy} className="w-full justify-center py-2">
-            {busy ? "处理中…" : mode === "login" ? "登录" : "创建并登录"}
+          <Button onClick={submit} disabled={busy} className="w-full justify-center py-2.5">
+            {busy ? t("login.busy") : mode === "login" ? t("login.submitLogin") : t("login.submitRegister")}
           </Button>
 
-          <div className="my-5 flex items-center gap-3 text-xs text-dim">
-            <span className="h-px flex-1 bg-border" />或<span className="h-px flex-1 bg-border" />
+          <div className="my-5 flex items-center gap-3 text-xs text-ink-faint">
+            <span className="h-px flex-1 bg-line" />{t("login.or")}<span className="h-px flex-1 bg-line" />
           </div>
           <Button
             variant="ghost"
@@ -106,9 +110,9 @@ export function LoginPage() {
               setErr("");
               setMode(mode === "login" ? "register" : "login");
             }}
-            className="w-full justify-center py-2"
+            className="w-full justify-center py-2.5"
           >
-            {mode === "login" ? "创建新租户" : "已有账号？去登录"}
+            {mode === "login" ? t("login.switchRegister") : t("login.switchLogin")}
           </Button>
         </div>
       </section>

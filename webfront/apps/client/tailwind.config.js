@@ -1,4 +1,4 @@
-import preset from "@map/shared/tailwind-preset";
+import preset from "@map/shared/tailwind-preset-porcelain";
 
 /** @type {import('tailwindcss').Config} */
 export default {

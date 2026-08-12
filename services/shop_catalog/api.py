@@ -18,6 +18,7 @@ from app.domain.models import (
 from app.infra.db import get_db_for
 from app.infra.db_bindings import CATALOG
 from app.infra.service_client import order_client, platform_client
+from app.infra.simple_cache import cached as _cached
 from services.shop_common import (
     _load_products, _load_variants, _orders_page_url, _variant_label,
     _variant_price, _variant_public, _variant_weight, platform_tenant_id,
@@ -30,38 +31,58 @@ get_db = get_db_for(CATALOG)
 log = logging.getLogger("api.shop.catalog")
 router = APIRouter(prefix="/v1/shop", tags=["shop-catalog"])
 
+# 只读热点数据 TTL：商品/分类/列表页由前台高频拉取，Neon 跨洋往返单次
+# 数百毫秒，进程内缓存可把 3~5s 的列表页降到毫秒级。商品变更后最多
+# TTL 内生效（前台可接受）。multi-worker 部署时各进程独立缓存，效果不减。
+_CACHE_TTL = 60.0
+
+
+async def _cached_list(key: str, ttl: float, fn):
+    """缓存包装：序列化为可缓存结果（列表需包一层避免与 None 混淆）。"""
+    return await _cached(key, ttl, fn)
+
 
 # ---------- 浏览（免登录） ----------
 @router.get("/categories")
 async def list_categories(shop: str | None = Query(None),
+                          lang: str | None = Query(None),
+                          request: Request = None,
                           db=Depends(get_db)):
     """分类树（免登录）：一级分类带 children，用于门面导航。
-    shop 传店铺 slug 或租户 id；缺省为平台默认店铺。"""
+    shop 传店铺 slug 或租户 id；缺省为平台默认店铺。lang 传语种码
+    （如 ja/zh-CN）时返回对应语言名称，缺失回落 name。"""
     shop_id = await resolve_shop_id(db, shop)
-    rows = (await db.scalars(select(ShopCategory).where(
-        ShopCategory.tenant_id == shop_id, ShopCategory.active.is_(True))
-        .order_by(ShopCategory.sort_order, ShopCategory.name))).all()
-    counts = dict((await db.execute(
-        select(Product.category_id, func.count()).where(
-            Product.tenant_id == shop_id, Product.active.is_(True))
-        .group_by(Product.category_id))).all())
+    lng = _resolve_lang(request, lang)
+    key = f"cat:tree:{shop_id}:{lng}"
 
-    def node(c):
-        return {"id": c.id, "slug": c.slug, "name": c.name,
-                "description": c.description,
-                "product_count": counts.get(c.id, 0), "children": []}
+    async def _load():
+        rows = (await db.scalars(select(ShopCategory).where(
+            ShopCategory.tenant_id == shop_id, ShopCategory.active.is_(True))
+            .order_by(ShopCategory.sort_order, ShopCategory.name))).all()
+        counts = dict((await db.execute(
+            select(Product.category_id, func.count()).where(
+                Product.tenant_id == shop_id, Product.active.is_(True))
+            .group_by(Product.category_id))).all())
 
-    by_id = {c.id: node(c) for c in rows}
-    roots = []
-    for c in rows:
-        item = by_id[c.id]
-        parent = by_id.get(c.parent_id) if c.parent_id else None
-        if parent:
-            parent["children"].append(item)
-            parent["product_count"] += item["product_count"]
-        else:
-            roots.append(item)
-    return {"categories": roots}
+        def node(c):
+            return {"id": c.id, "slug": c.slug,
+                    "name": _localized(getattr(c, "names", None), lng, c.name),
+                    "description": c.description,
+                    "product_count": counts.get(c.id, 0), "children": []}
+
+        by_id = {c.id: node(c) for c in rows}
+        roots = []
+        for c in rows:
+            item = by_id[c.id]
+            parent = by_id.get(c.parent_id) if c.parent_id else None
+            if parent:
+                parent["children"].append(item)
+                parent["product_count"] += item["product_count"]
+            else:
+                roots.append(item)
+        return {"categories": roots}
+
+    return await _cached(key, _CACHE_TTL, _load)
 
 
 
@@ -101,52 +122,64 @@ async def list_products(category: str | None = Query(None),
     shop_id = await resolve_shop_id(db, shop)
     if limit is not None:
         page_size = limit
-    stmt = select(Product).where(Product.tenant_id == shop_id,
-                                 Product.active.is_(True))
-    empty = {"products": [], "total": 0, "page": page, "page_size": page_size}
-    if category:
-        ids = await _category_subtree_ids(db, shop_id, category)
-        if not ids:
-            return empty
-        stmt = stmt.where(Product.category_id.in_(ids))
-    if q and q.strip():
-        kw = f"%{q.strip().lower()}%"
-        stmt = stmt.where(or_(func.lower(Product.name).like(kw),
-                              func.lower(Product.description).like(kw)))
-    if on_sale:
-        stmt = stmt.where(Product.compare_at_price_cents > Product.price_cents)
-    wanted_tag = (collection or tag or "").strip()
-    if wanted_tag:
-        stmt = stmt.where(_tag_filter(wanted_tag))
+    # 缓存键覆盖全部影响结果的参数；缺省（前台首页/列表）共享同一键
+    cache_parts = [
+        shop_id, category or "", (q or "").strip().lower(), (sort or "").strip(),
+        (tag or "").strip(), (collection or "").strip(),
+        on_sale or False, page, page_size, country or "", zone_id or "",
+        _resolve_lang(request, lang),
+    ]
+    key = "cat:list:" + "|".join(str(x) for x in cache_parts)
 
-    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
-    # rating 排序要先拿到评分聚合，无法在 SQL 里一次排完（评价在另一张表且
-    # 只统计 published）——取当前页再按评分重排，避免为排序把全表拉进内存
-    order = {
-        "new": Product.created_at.desc(),
-        "price_asc": Product.price_cents.asc(),
-        "price_desc": Product.price_cents.desc(),
-    }.get((sort or "").strip(), Product.created_at.desc())
-    rows = (await db.scalars(stmt.order_by(order)
-                             .offset((page - 1) * page_size)
-                             .limit(page_size))).all()
-    variants = await _load_variants(db, [p.id for p in rows])
-    ratings = await _rating_summary(db, [p.id for p in rows])
-    if (sort or "").strip() == "rating":
-        rows = sorted(rows, key=lambda p: (
-            -(ratings.get(p.id) or {}).get("average", 0),
-            -(ratings.get(p.id) or {}).get("count", 0)))
-    lng = _resolve_lang(request, lang)
-    out = []
-    for p in rows:
-        vs = variants.get(p.id, [])
-        pricing = None
-        if country or zone_id:
-            pricing = await resolve_product_pricing(
-                db, p, vs, country=country, zone_id=zone_id)
-        out.append(_product_public(p, vs, ratings.get(p.id), lng, pricing))
-    return {"products": out, "total": total, "page": page,
-            "page_size": page_size}
+    async def _load():
+        stmt = select(Product).where(Product.tenant_id == shop_id,
+                                     Product.active.is_(True))
+        empty = {"products": [], "total": 0, "page": page, "page_size": page_size}
+        if category:
+            ids = await _category_subtree_ids(db, shop_id, category)
+            if not ids:
+                return empty
+            stmt = stmt.where(Product.category_id.in_(ids))
+        if q and q.strip():
+            kw = f"%{q.strip().lower()}%"
+            stmt = stmt.where(or_(func.lower(Product.name).like(kw),
+                                  func.lower(Product.description).like(kw)))
+        if on_sale:
+            stmt = stmt.where(Product.compare_at_price_cents > Product.price_cents)
+        wanted_tag = (collection or tag or "").strip()
+        if wanted_tag:
+            stmt = stmt.where(_tag_filter(wanted_tag))
+
+        total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+        # rating 排序要先拿到评分聚合，无法在 SQL 里一次排完（评价在另一张表且
+        # 只统计 published）——取当前页再按评分重排，避免为排序把全表拉进内存
+        order = {
+            "new": Product.created_at.desc(),
+            "price_asc": Product.price_cents.asc(),
+            "price_desc": Product.price_cents.desc(),
+        }.get((sort or "").strip(), Product.created_at.desc())
+        rows = (await db.scalars(stmt.order_by(order)
+                                 .offset((page - 1) * page_size)
+                                 .limit(page_size))).all()
+        variants = await _load_variants(db, [p.id for p in rows])
+        ratings = await _rating_summary(db, [p.id for p in rows])
+        if (sort or "").strip() == "rating":
+            rows = sorted(rows, key=lambda p: (
+                -(ratings.get(p.id) or {}).get("average", 0),
+                -(ratings.get(p.id) or {}).get("count", 0)))
+        lng = _resolve_lang(request, lang)
+        out = []
+        for p in rows:
+            vs = variants.get(p.id, [])
+            pricing = None
+            if country or zone_id:
+                pricing = await resolve_product_pricing(
+                    db, p, vs, country=country, zone_id=zone_id)
+            out.append(_product_public(p, vs, ratings.get(p.id), lng, pricing))
+        return {"products": out, "total": total, "page": page,
+                "page_size": page_size}
+
+    return await _cached(key, _CACHE_TTL, _load)
 
 
 def _tag_filter(tag: str):
@@ -173,13 +206,26 @@ def _resolve_lang(request: Request, lang: str | None = None) -> str:
 
 
 def _localized(d: dict | None, lang: str, fallback: str) -> str:
-    """JSONB 多语言查找：精确 locale → 主语言 → en → 原值。"""
+    """JSONB 多语言查找：精确 locale → 别名/主语言 → en → 原值。
+
+    键大小写容忍；zh-Hant/pt-BR 等历史码经 normalize_locale 归一后与
+    规范码（zh-TW/pt）互相命中。
+    """
     if not lang or not isinstance(d, dict) or not d:
         return fallback
-    for cand in (lang, lang.split("-")[0], "en"):
-        v = d.get(cand)
-        if v:
-            return v
+    from services.shop_common import normalize_locale
+    keymap: dict[str, tuple] = {}
+    for k, v in d.items():
+        keymap.setdefault(normalize_locale(str(k)), (k, v))
+    base = normalize_locale(lang)
+    cands = [base]
+    if "-" in base:
+        cands.append(base.split("-")[0])
+    cands.append("en")
+    for c in cands:
+        hit = keymap.get(c)
+        if hit and hit[1]:
+            return hit[1]
     return fallback
 
 
@@ -314,8 +360,11 @@ async def list_shops(db=Depends(get_db)):
 
 
 @router.get("/shops/{slug}")
-async def shop_detail(slug: str, db=Depends(get_db)):
-    """店铺详情（免登录）：名称/logo/描述/在售商品数。"""
+async def shop_detail(slug: str, lang: str | None = Query(None),
+                      request: Request = None, db=Depends(get_db)):
+    """店铺详情（免登录）：名称/logo/描述/在售商品数。
+    lang 传语种码（如 ja/zh-CN）时 store_name 返回对应语言，缺失回落
+    store_name 原值。"""
     data = await platform_client.seller_shop_by_slug(slug, db)
     if not data.get("exists") or data.get("status") != "active":
         raise HTTPException(404, "shop not found")
@@ -323,6 +372,9 @@ async def shop_detail(slug: str, db=Depends(get_db)):
     data["product_count"] = int(await db.scalar(
         select(func.count()).select_from(Product).where(
             Product.tenant_id == tid, Product.active.is_(True))) or 0)
+    lng = _resolve_lang(request, lang)
+    data["store_name"] = _localized(data.get("store_names"), lng,
+                                    data.get("store_name", ""))
     return {"shop": data}
 
 

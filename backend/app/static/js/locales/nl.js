@@ -20,7 +20,7 @@ I18n.register('nl', {
   'hero2.eyebrow': 'Van catalogus tot voordeur',
   'hero2.title': 'Wereldwijd winkelen met vertrouwen',
   'hero2.subtitle': 'Transparante verzendkosten, waar mogelijk vooruitbetaalde belastingen en live volgen van verzending tot bezorging.',
-  'top.support': 'support@cabvqfg.kdns.fr',
+  'top.support': 'support@metaflowing.com',
   'trust.returns': 'Eenvoudig retourneren bij geschikte bestellingen',
   'trust.secure': 'Veilige Stripe-checkout',
   'trust.payments': 'Geaccepteerde betalingen: Visa, Mastercard, Amex, Stripe',

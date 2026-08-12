@@ -1,4 +1,4 @@
-import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult } from "./types";
+import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop } from "./types";
 import { session } from "./session";
 import {
   mockCategories,
@@ -72,15 +72,26 @@ function total(r: any, list: unknown[]): number {
   return (r && (r.total ?? r.count)) ?? list.length;
 }
 
+/** 当前 UI 语种（localStorage mapshop_lang，与 i18n 模块同源）；未选过语言时回退浏览器语言 */
+export function currentLang(): string {
+  try {
+    return localStorage.getItem("mapshop_lang") || navigator.language || "";
+  } catch {
+    return "";
+  }
+}
+
 async function req<T>(
   path: string,
   opts: { method?: string; query?: Record<string, any>; body?: unknown; auth?: boolean } = {},
 ): Promise<T> {
   const { method = "GET", query, body, auth } = opts;
+  const l = currentLang();
+  const fullQuery = { ...(query ?? {}), lang: l || undefined };
   let url = path;
-  if (query) {
+  if (fullQuery) {
     const sp = new URLSearchParams();
-    for (const [k, v] of Object.entries(query)) {
+    for (const [k, v] of Object.entries(fullQuery)) {
       if (v !== undefined && v !== null && v !== "") sp.set(k, String(v));
     }
     const s = sp.toString();
@@ -88,6 +99,7 @@ async function req<T>(
   }
   const headers: Record<string, string> = {};
   if (body) headers["Content-Type"] = "application/json";
+  if (l) headers["Accept-Language"] = l;
   // 只在需要鉴权的接口带令牌：公开接口带上无效令牌会被后端判为「凭据无效」
   // 直接 401，比不带更糟
   if (auth && session.token) headers.Authorization = `Bearer ${session.token}`;
@@ -156,6 +168,17 @@ export const shopApi = {
   // ---------- 商品 ----------
   getCategories: (): Promise<Category[]> =>
     withMock(req<any>("/v1/shop/categories").then(flattenCategories), () => mockCategories),
+
+  // ---------- 商家店铺 ----------
+  /** 店铺详情（免登录）：店名按当前语种本地化（后端 ?lang=），含在售商品数 */
+  getShop: (slug: string): Promise<Shop> =>
+    req<any>(`/v1/shop/shops/${encodeURIComponent(slug)}`).then((r) => ({
+      id: r?.shop?.id ?? "",
+      store_name: r?.shop?.store_name ?? "",
+      store_logo: r?.shop?.store_logo ?? "",
+      description: r?.shop?.description ?? "",
+      product_count: r?.shop?.product_count ?? 0,
+    })),
 
   getProducts: (params?: Record<string, any>): Promise<ProductListResult> =>
     withMock(req<any>("/v1/shop/products", { query: params }).then(toProductList),

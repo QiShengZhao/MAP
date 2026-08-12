@@ -69,6 +69,8 @@ class SellerShop(Base):
     store_name: Mapped[str] = mapped_column(String(128))
     store_slug: Mapped[str] = mapped_column(String(64), unique=True)
     store_logo: Mapped[str] = mapped_column(String(512), default="")
+    # 多语言店铺名：names 存 {locale: 名}，缺省回退 store_name
+    names: Mapped[dict] = mapped_column(JSON, default=dict)
     description: Mapped[str] = mapped_column(Text, default="")
     # apply / approved / active / suspended
     status: Mapped[str] = mapped_column(String(24), default="apply",
@@ -741,6 +743,8 @@ class ShopCategory(Base):
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     slug: Mapped[str] = mapped_column(String(64))       # URL 友好标识
     name: Mapped[str] = mapped_column(String(128))
+    # 多语言名称：names 存 {locale: 名}，缺省回退 name
+    names: Mapped[dict] = mapped_column(JSON, default=dict)
     description: Mapped[str] = mapped_column(Text, default="")
     parent_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)

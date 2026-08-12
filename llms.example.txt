@@ -12,7 +12,7 @@ Featured Products
 
 Content & Guides
 - 2026 Best Headphones Buying Guide: http://localhost:8000/guides/headphones
-- Store Home: http://localhost:8000/shopfront/
+- Store Home: http://localhost:8000/store/
 - All Products: http://localhost:8000/products
 - Pricing: http://localhost:8000/pricing/
 - Privacy Policy: http://localhost:8000/privacy/

@@ -37,6 +37,13 @@ router = APIRouter(prefix="/v1/platform", tags=["platform"])
 padm = Depends(require_platform_admin)
 
 
+async def _invalidate_catalog(db, tenant_id: str) -> None:
+    """商品写路径后失效平台/商户前台目录缓存。"""
+    from app.infra.simple_cache import invalidate_prefix
+    await invalidate_prefix(f"cat:list:{tenant_id}|")
+    await invalidate_prefix("cat:tree:")
+
+
 # ---------- 总览 ----------
 @router.get("/overview")
 async def overview(tenant_id: str = "", by_tenant: int = 0,
@@ -513,6 +520,31 @@ class ProductIn(BaseModel):
     descriptions: dict | None = None
 
 
+class ProductPatchIn(BaseModel):
+    """部分更新：全部字段可选，仅更新显式传入的字段。"""
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = None
+    image_url: str | None = None
+    price_cents: int | None = Field(default=None, ge=0)
+    currency: str | None = None
+    stock: int | None = Field(default=None, ge=0)
+    safety_stock: int | None = Field(default=None, ge=0)
+    weight_g: int | None = Field(default=None, ge=0)
+    option_names: list | None = None
+    category_id: str | None = None
+    zone_id: str | None = None
+    active: bool | None = None
+    compliance_required: bool | None = None
+    battery: bool | None = None
+    certifications: list[dict] | None = None
+    payment_provider: str | None = None
+    waffo_product_id: str | None = None
+    names: dict | None = None
+    descriptions: dict | None = None
+    compare_at_price_cents: int | None = Field(default=None, ge=0)
+    tags: list | None = None
+
+
 class ProductBatchItem(BaseModel):
     product_id: str
     data: dict
@@ -582,6 +614,11 @@ def _validate_certification_claims(req: ProductIn) -> None:
 
 
 def _validate_product_compliance(req: ProductIn) -> None:
+    if req.active:
+        if req.price_cents <= 0:
+            raise HTTPException(422, "上架商品必须填写售价（大于 0）")
+        if not (req.category_id or "").strip():
+            raise HTTPException(422, "上架商品必须选择分类")
     _validate_certification_claims(req)
     if not req.active or not req.compliance_required:
         return
@@ -623,6 +660,7 @@ async def create_product(req: ProductIn, auth: AuthContext = padm,
     p = Product(tenant_id=ptid, **req.model_dump(exclude_none=True))
     db.add(p)
     await db.commit()
+    await _invalidate_catalog(db, ptid)
     return _product_public(p)
 
 
@@ -651,6 +689,7 @@ async def update_products_batch(req: ProductBatchIn,
             results.append({"product_id": item.product_id, "ok": False,
                             "error": detail})
     await db.commit()
+    await _invalidate_catalog(db, ptid)
     return {"results": results}
 
 
@@ -700,6 +739,7 @@ async def create_products_batch(req: ProductBatchCreateIn,
             results.append({"name": item_name, "ok": False,
                             "error": detail})
     await db.commit()
+    await _invalidate_catalog(db, ptid)
     return {"results": results}
 
 
@@ -715,23 +755,53 @@ async def get_product(product_id: str, auth: AuthContext = padm,
 
 
 @router.put("/products/{product_id}")
-async def update_product(product_id: str, req: ProductIn,
+async def update_product(product_id: str, req: ProductPatchIn,
                          auth: AuthContext = padm, db=Depends(get_db)):
-    _validate_product_compliance(req)
     from services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     p = await db.get(Product, product_id)
     if not p or p.tenant_id != ptid:
         raise HTTPException(404, "product not found")
-    for k, v in req.model_dump(exclude_none=True).items():
+    data = req.model_dump(exclude_none=True)
+    # 合并后的完整视图参与上架 + 合规校验（与创建/批量口径一致）
+    merged = ProductIn(
+        name=data.get("name", p.name),
+        description=data.get("description", p.description),
+        image_url=data.get("image_url", p.image_url),
+        price_cents=data.get("price_cents", p.price_cents),
+        currency=data.get("currency", p.currency),
+        stock=data.get("stock", p.stock),
+        safety_stock=data.get("safety_stock", p.safety_stock),
+        weight_g=data.get("weight_g", p.weight_g),
+        option_names=data.get("option_names", p.option_names or []),
+        category_id=data.get("category_id", p.category_id),
+        zone_id=data.get("zone_id", p.zone_id),
+        active=data.get("active", p.active),
+        compliance_required=data.get("compliance_required",
+                                     p.compliance_required),
+        battery=data.get("battery", p.battery),
+        certifications=data.get("certifications", p.certifications or []),
+        payment_provider=data.get("payment_provider", p.payment_provider),
+        waffo_product_id=data.get("waffo_product_id", p.waffo_product_id),
+        names=data.get("names", p.names or {}),
+        descriptions=data.get("descriptions", p.descriptions or {}),
+        compare_at_price_cents=data.get("compare_at_price_cents",
+                                        p.compare_at_price_cents),
+        tags=data.get("tags", p.tags or []),
+    )
+    _validate_product_compliance(merged)
+    for k, v in data.items():
         setattr(p, k, v)
     await db.commit()
+    await _invalidate_catalog(db, ptid)
     return _product_public(p)
 
 
 @router.delete("/products/{product_id}")
 async def delete_product(product_id: str, auth: AuthContext = padm,
                          db=Depends(get_db)):
+    from services.shop_common import platform_tenant_id
+    ptid = await platform_tenant_id(db)
     p = await db.get(Product, product_id)
     if not p:
         raise HTTPException(404, "product not found")
@@ -741,6 +811,7 @@ async def delete_product(product_id: str, auth: AuthContext = padm,
         await db.delete(v)
     await db.delete(p)
     await db.commit()
+    await _invalidate_catalog(db, ptid)
     return {"ok": True}
 
 
@@ -910,6 +981,7 @@ async def refund_return(return_id: str, auth: AuthContext = padm,
 class CategoryIn(BaseModel):
     slug: str = Field(..., min_length=1, max_length=64)
     name: str = Field(..., min_length=1, max_length=128)
+    names: dict | None = None
     description: str = Field("", max_length=1000)
     parent_id: str = ""
     sort_order: int = 0
@@ -918,6 +990,7 @@ class CategoryIn(BaseModel):
 
 def _category_admin(c: ShopCategory) -> dict:
     return {"id": c.id, "slug": c.slug, "name": c.name,
+            "names": getattr(c, "names", None) or {},
             "description": c.description, "parent_id": c.parent_id,
             "sort_order": c.sort_order, "active": c.active}
 
@@ -960,6 +1033,7 @@ async def create_category(req: CategoryIn, auth: AuthContext = padm,
     c = ShopCategory(tenant_id=ptid, **{**req.model_dump(), "slug": slug})
     db.add(c)
     await db.commit()
+    await _invalidate_catalog(db, ptid)
     return _category_admin(c)
 
 
@@ -979,6 +1053,7 @@ async def update_category(category_id: str, req: CategoryIn,
     for k, v in req.model_dump().items():
         setattr(c, k, slug if k == "slug" else v)
     await db.commit()
+    await _invalidate_catalog(db, c.tenant_id)
     return _category_admin(c)
 
 
@@ -997,6 +1072,7 @@ async def delete_category(category_id: str, auth: AuthContext = padm,
                      .values(category_id=""))
     await db.delete(c)
     await db.commit()
+    await _invalidate_catalog(db, c.tenant_id)
     return {"ok": True}
 
 
@@ -1633,6 +1709,16 @@ class CouponIn(BaseModel):
     active: bool = True
 
 
+class CouponPatchIn(BaseModel):
+    code: str | None = Field(default=None, min_length=1, max_length=64)
+    kind: str | None = Field(default=None, pattern="^(percent|fixed)$")
+    value: int | None = Field(default=None, ge=0)
+    min_subtotal_cents: int | None = Field(default=None, ge=0)
+    max_uses: int | None = Field(default=None, ge=0)
+    expires_at: str | None = None
+    active: bool | None = None
+
+
 def _coupon_public(c) -> dict:
     return {"id": c.id, "code": c.code, "kind": c.kind, "value": c.value,
             "min_subtotal_cents": c.min_subtotal_cents,
@@ -1696,7 +1782,7 @@ async def create_coupon(req: CouponIn, auth: AuthContext = padm,
 
 
 @router.put("/coupons/{coupon_id}")
-async def update_coupon(coupon_id: str, req: CouponIn,
+async def update_coupon(coupon_id: str, req: CouponPatchIn,
                         auth: AuthContext = padm, db=Depends(get_db)):
     from services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
@@ -1704,20 +1790,36 @@ async def update_coupon(coupon_id: str, req: CouponIn,
         ShopCoupon.id == coupon_id, ShopCoupon.tenant_id == ptid))
     if not c:
         raise HTTPException(404, "coupon not found")
-    _check_coupon_fields(req)
-    code = req.code.strip().upper()
-    dup = await db.scalar(select(ShopCoupon).where(
-        ShopCoupon.tenant_id == ptid, ShopCoupon.code == code,
-        ShopCoupon.id != coupon_id))
-    if dup:
-        raise HTTPException(409, f"coupon code exists: {code}")
-    c.code = code
-    c.kind = req.kind
-    c.value = req.value
-    c.min_subtotal_cents = req.min_subtotal_cents
-    c.max_uses = req.max_uses
-    c.active = req.active
-    c.expires_at = _parse_expires(req.expires_at)
+    data = req.model_dump(exclude_none=True)
+    if data:
+        # 以变更后的合并值做既有校验（code 大写化 / kind / value 范围）
+        merged = CouponIn(
+            code=str(data.get("code", c.code)),
+            kind=str(data.get("kind", c.kind)),
+            value=int(data.get("value", c.value)),
+            min_subtotal_cents=int(data.get("min_subtotal_cents",
+                                            c.min_subtotal_cents)),
+            max_uses=int(data.get("max_uses", c.max_uses)),
+            expires_at=data.get("expires_at",
+                                c.expires_at.isoformat()
+                                if c.expires_at else None),
+            active=bool(data.get("active", c.active)),
+        )
+        _check_coupon_fields(merged)
+        if "code" in data:
+            code = str(data["code"]).strip().upper()
+            dup = await db.scalar(select(ShopCoupon).where(
+                ShopCoupon.tenant_id == ptid, ShopCoupon.code == code,
+                ShopCoupon.id != coupon_id))
+            if dup:
+                raise HTTPException(409, f"coupon code exists: {code}")
+            c.code = code
+        for k in ("kind", "value", "min_subtotal_cents", "max_uses",
+                  "active"):
+            if k in data:
+                setattr(c, k, data[k])
+        if "expires_at" in data:
+            c.expires_at = _parse_expires(data["expires_at"])
     await db.commit()
     return _coupon_public(c)
 
@@ -1894,6 +1996,8 @@ async def admin_approve_shop(tenant_id: str,
         raise HTTPException(409, f"cannot approve shop in {shop.status}")
     shop.status = "active"
     await db.commit()
+    from services.shop_common import invalidate_shop_id_cache
+    await invalidate_shop_id_cache()
     return {"ok": True, "tenant_id": tenant_id, "status": "active"}
 
 
@@ -1909,6 +2013,8 @@ async def admin_reject_shop(tenant_id: str,
         raise HTTPException(409, "cannot reject an active shop")
     await db.delete(shop)
     await db.commit()
+    from services.shop_common import invalidate_shop_id_cache
+    await invalidate_shop_id_cache()
     return {"ok": True, "tenant_id": tenant_id}
 
 
@@ -1924,6 +2030,8 @@ async def admin_suspend_shop(tenant_id: str,
         raise HTTPException(400, "platform shop is managed by system")
     shop.status = "suspended"
     await db.commit()
+    from services.shop_common import invalidate_shop_id_cache
+    await invalidate_shop_id_cache()
     return {"ok": True, "tenant_id": tenant_id, "status": "suspended"}
 
 
@@ -1939,6 +2047,8 @@ async def admin_resume_shop(tenant_id: str,
         raise HTTPException(409, "shop is not suspended")
     shop.status = "active"
     await db.commit()
+    from services.shop_common import invalidate_shop_id_cache
+    await invalidate_shop_id_cache()
     return {"ok": True, "tenant_id": tenant_id, "status": "active"}
 
 

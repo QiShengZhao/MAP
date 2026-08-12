@@ -15,6 +15,11 @@ const NAV = [
   { to: "/config", key: "nav_config", icon: "⚙️" },
   { to: "/shops", key: "nav_shops", icon: "🏪" },
   { to: "/payouts", key: "nav_payouts", icon: "💰" },
+  { to: "/commerce/products", key: "nav_commerce_products", icon: "📦" },
+  { to: "/commerce/categories", key: "nav_commerce_categories", icon: "🗂️" },
+  { to: "/commerce/orders", key: "nav_commerce_orders", icon: "🧾" },
+  { to: "/commerce/coupons", key: "nav_commerce_coupons", icon: "🎟️" },
+  { to: "/commerce/blog", key: "nav_commerce_blog", icon: "📰" },
 ];
 
 const TITLES: Record<string, string> = Object.fromEntries(NAV.map((n) => [n.to, n.key]));

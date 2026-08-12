@@ -52,7 +52,7 @@ const I18n = (() => {
     'hero2.eyebrow': 'From catalog to doorstep',
     'hero2.title': 'Shop worldwide with confidence',
     'hero2.subtitle': 'Transparent shipping quotes, prepaid taxes where available, and live tracking from dispatch to doorstep.',
-    'top.support': 'support@cabvqfg.kdns.fr',
+    'top.support': 'support@metaflowing.com',
 
     'trust.payments': 'Accepted payments: Visa, Mastercard, Amex, Stripe',
     'trust.secure': 'Secure Stripe checkout',

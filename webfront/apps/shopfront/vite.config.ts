@@ -6,7 +6,7 @@ import path from "node:path";
 const API_TARGET = process.env.VITE_API_TARGET ?? "http://localhost:8000";
 
 export default defineConfig({
-  // 构建产物托管在后端 /store/ 下（旧版静态商城仍占用 /shopfront/，并行验收期两者共存），
+  // 构建产物托管在后端 /store/ 下（商城前台唯一入口，旧版静态 /shopfront/ 已下线），
   // 必须设置 base 使资源路径正确解析；src/lib/base.ts 由此派生 basename 与 SEO 绝对链接
   base: "/store/",
   plugins: [react()],

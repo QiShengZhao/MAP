@@ -67,6 +67,7 @@ from app.domain.models import (
 from app.infra.db import get_db, session_factory
 from app.infra.object_storage import object_storage
 from app.infra.redis_client import redis_client
+from app.infra.simple_cache import invalidate_prefix
 from services.shop_common import platform_tenant_id
 from services.shop_erp import erp_ai
 from services.shop_erp.audit import record_audit
@@ -267,7 +268,9 @@ async def list_categories(auth: AuthContext = Depends(get_auth),
         ShopCategory.tenant_id == auth.tenant_id)
         .order_by(ShopCategory.sort_order, ShopCategory.name))).all()
     return {"categories": [{
-        "id": c.id, "name": c.name, "slug": c.slug,
+        "id": c.id, "name": c.name,
+        "names": getattr(c, "names", None) or {},
+        "slug": c.slug,
         "parent_id": c.parent_id} for c in rows]}
 
 
@@ -998,6 +1001,7 @@ class ProductCreate(BaseModel):
     currency: str = "USD"
     category_id: str = ""
     description: str = ""
+    image_url: str = ""
     names: dict = Field(default_factory=dict)          # 多语言 {locale: 名}
     descriptions: dict = Field(default_factory=dict)
     option_names: list[str] = Field(default_factory=list)  # 规格维度 ["Size","Color"]
@@ -1008,28 +1012,66 @@ class ProductCreate(BaseModel):
     barcode: str = ""
     purchase_price_cents: int = Field(default=0, ge=0)
     supplier_id: str = ""
+    active: bool = True            # False 为草稿（不校验上架条件）
+
+
+def _validate_listing_ready(*, name: str, price_cents: int,
+                            category_id: str, active: bool) -> None:
+    """上架前置校验：售价与分类为硬性条件；草稿不校验。"""
+    if not active:
+        return
+    if price_cents <= 0:
+        raise HTTPException(422, "上架商品必须填写售价（大于 0）")
+    if not (category_id or "").strip():
+        raise HTTPException(422, "上架商品必须选择分类")
+
+
+async def _default_warehouse_or_none(db, tid: str) -> str:
+    """取租户默认仓；未启用仓库（无默认仓）返回空串。"""
+    return (await db.scalar(select(ErpWarehouse.id).where(
+        ErpWarehouse.tenant_id == tid,
+        ErpWarehouse.is_default.is_(True),
+        ErpWarehouse.active.is_(True)))) or ""
 
 
 @router.post("/products")
 async def create_product(body: ProductCreate,
                          auth: AuthContext = Depends(_erp_operator),
                          db=Depends(get_db)):
-    """新建商品（上架态），同时写入 ERP 扩展属性（采购价/条码/供应商）。"""
+    """新建商品：active=True 需通过上架校验（售价>0 且有分类），
+    否则 422；active=False 存为草稿。同时写入 ERP 扩展属性。"""
     tid = auth.tenant_id
     await _require_supplier(db, tid, body.supplier_id)
+    _validate_listing_ready(name=body.name, price_cents=body.price_cents,
+                            category_id=body.category_id, active=body.active)
+    wid = await _default_warehouse_or_none(db, tid) if body.stock > 0 else ""
     p = Product(tenant_id=tid, name=body.name, description=body.description,
+                image_url=body.image_url,
                 names=body.names, descriptions=body.descriptions,
                 price_cents=body.price_cents, currency=body.currency,
-                stock=body.stock, safety_stock=body.safety_stock,
+                stock=0 if wid else body.stock, safety_stock=body.safety_stock,
                 weight_g=body.weight_g, category_id=body.category_id,
-                option_names=body.option_names, active=True)
+                option_names=body.option_names, active=body.active)
     db.add(p)
     await db.flush()
+    if body.stock > 0 and wid:
+        try:
+            await atomic_adjust_stock(db, tid, wid, p.id, "",
+                                      body.stock, "in",
+                                      "商品创建初始库存", by=auth.user_id)
+        except InsufficientStockError as e:
+            raise HTTPException(409, str(e))
     e = await _ensure_extra(db, tid, p.id)
     e.barcode = body.barcode
     e.purchase_price_cents = body.purchase_price_cents
     e.supplier_id = body.supplier_id
+    await enqueue_event(db, tenant_id=tid, event_type="product.created",
+                        idempotency_key=f"product:{p.id}:created",
+                        aggregate_type="product", aggregate_id=p.id,
+                        payload={"product_id": p.id, "active": p.active})
     await db.commit()
+    await invalidate_prefix(f"cat:list:{tid}|")
+    await invalidate_prefix("cat:tree:")
     return {"ok": True, "id": p.id}
 
 
@@ -1159,19 +1201,56 @@ class ProductUpdate(BaseModel):
     stock: int | None = Field(default=None, ge=0)
     safety_stock: int | None = Field(default=None, ge=0)
     active: bool | None = None
+    names: dict | None = None            # 多语言 {locale: 名}（合并写）
+    descriptions: dict | None = None     # 多语言 {locale: 描述}（合并写）
 
 
 @router.put("/products/{product_id}")
 async def update_product(product_id: str, body: ProductUpdate,
                          auth: AuthContext = Depends(_erp_operator),
                          db=Depends(get_db)):
-    """编辑商品基本信息（部分字段更新）。"""
+    """编辑商品基本信息（部分字段更新）；写路径发事件并失效前台缓存。"""
     tid = auth.tenant_id
     p = await _product_or_404(db, tid, product_id)
-    for field, value in body.model_dump(exclude_unset=True).items():
+    patch = body.model_dump(exclude_unset=True)
+    names_patch = patch.pop("names", None)
+    desc_patch = patch.pop("descriptions", None)
+    stock_new = patch.pop("stock", None)
+    if names_patch:
+        merged_names = dict(p.names or {})
+        merged_names.update(names_patch)
+        p.names = merged_names
+    if desc_patch:
+        merged_desc = dict(p.descriptions or {})
+        merged_desc.update(desc_patch)
+        p.descriptions = merged_desc
+    for field, value in patch.items():
         setattr(p, field, value)
     p.updated_at = _now()
+    if stock_new is not None and stock_new != p.stock:
+        wid = await _default_warehouse_or_none(db, tid)
+        if wid:
+            try:
+                await atomic_adjust_stock(db, tid, wid, product_id, "",
+                                          int(stock_new) - int(p.stock),
+                                          "adjust", "编辑商品库存",
+                                          by=auth.user_id)
+            except InsufficientStockError as e:
+                raise HTTPException(409, str(e))
+            # 原子函数经 SQL 更新主档 stock，绕过 ORM 身份映射，刷新保持一致
+            await db.refresh(p)
+        else:
+            p.stock = stock_new
+    _validate_listing_ready(name=p.name, price_cents=p.price_cents,
+                            category_id=p.category_id, active=p.active)
+    await enqueue_event(db, tenant_id=tid, event_type="product.updated",
+                        idempotency_key=f"product:{product_id}:updated:{_now().timestamp()}",
+                        aggregate_type="product", aggregate_id=product_id,
+                        payload={"product_id": product_id,
+                                 "active": p.active})
     await db.commit()
+    await invalidate_prefix(f"cat:list:{tid}|")
+    await invalidate_prefix("cat:tree:")
     return {"ok": True}
 
 
@@ -1196,36 +1275,51 @@ async def batch_products(body: ProductBatchIn,
     if missing:
         raise HTTPException(400, f"以下商品不存在或无权限: {missing[:5]}")
     updated = 0
+    failed: list[dict] = []
     for p in rows:
-        if body.action == "activate":
-            p.active = True
-        elif body.action == "deactivate":
-            p.active = False
-        elif body.action == "delete":
-            # 先清依赖（弱引用/外键），再删主档，避免外键冲突
-            await db.execute(delete(ProductVariant).where(
-                ProductVariant.tenant_id == tid, ProductVariant.product_id == p.id))
-            await db.execute(delete(ErpProductImage).where(
-                ErpProductImage.tenant_id == tid, ErpProductImage.product_id == p.id))
-            await db.execute(delete(ErpProductExtra).where(
-                ErpProductExtra.tenant_id == tid, ErpProductExtra.product_id == p.id))
-            await db.delete(p)
-            updated += 1
+        try:
+            if body.action == "activate":
+                _validate_listing_ready(name=p.name, price_cents=p.price_cents,
+                                        category_id=p.category_id, active=True)
+                p.active = True
+            elif body.action == "deactivate":
+                p.active = False
+            elif body.action == "delete":
+                # 先清依赖（弱引用/外键），再删主档，避免外键冲突
+                await db.execute(delete(ProductVariant).where(
+                    ProductVariant.tenant_id == tid, ProductVariant.product_id == p.id))
+                await db.execute(delete(ErpProductImage).where(
+                    ErpProductImage.tenant_id == tid, ErpProductImage.product_id == p.id))
+                await db.execute(delete(ErpProductExtra).where(
+                    ErpProductExtra.tenant_id == tid, ErpProductExtra.product_id == p.id))
+                await db.delete(p)
+                updated += 1
+                continue
+            elif body.action == "set_category":
+                if not body.category_id:
+                    raise HTTPException(400, "set_category 需要 category_id")
+                p.category_id = body.category_id
+            elif body.action == "set_price":
+                if body.price_cents is None:
+                    raise HTTPException(400, "set_price 需要 price_cents")
+                p.price_cents = body.price_cents
+                if body.currency:
+                    p.currency = body.currency
+        except HTTPException as exc:
+            failed.append({"id": p.id, "name": p.name, "error": exc.detail})
             continue
-        elif body.action == "set_category":
-            if not body.category_id:
-                raise HTTPException(400, "set_category 需要 category_id")
-            p.category_id = body.category_id
-        elif body.action == "set_price":
-            if body.price_cents is None:
-                raise HTTPException(400, "set_price 需要 price_cents")
-            p.price_cents = body.price_cents
-            if body.currency:
-                p.currency = body.currency
         p.updated_at = _now()
         updated += 1
+    await enqueue_event(db, tenant_id=tid, event_type="product.batch",
+                        idempotency_key=f"product-batch:{tid}:{_now().timestamp()}",
+                        aggregate_type="product",
+                        payload={"action": body.action, "ids": body.ids,
+                                 "updated": updated})
     await db.commit()
-    return {"ok": True, "updated": updated, "action": body.action}
+    await invalidate_prefix(f"cat:list:{tid}|")
+    await invalidate_prefix("cat:tree:")
+    return {"ok": True, "updated": updated, "action": body.action,
+            "failed": failed}
 
 
 def _csv_int(v, default: int = 0) -> int:
@@ -1318,6 +1412,9 @@ async def import_products(file: UploadFile,
         pp = _csv_int(r.get("purchase_price_cents"), 0)
         sname = (r.get("supplier_name") or "").strip()
         active = (r.get("active") or "").strip().lower() not in ("0", "false", "no")
+        if active and (price <= 0 or not cat):
+            skipped += 1
+            continue
         existing = None
         if pid:
             existing = (await db.scalars(select(Product).where(
@@ -1352,7 +1449,14 @@ async def import_products(file: UploadFile,
         e.barcode = barcode
         e.purchase_price_cents = pp
         e.supplier_id = sid
+    await enqueue_event(db, tenant_id=tid, event_type="product.imported",
+                        idempotency_key=f"product-import:{tid}:{_now().timestamp()}",
+                        aggregate_type="product",
+                        payload={"created": created, "updated": updated,
+                                 "skipped": skipped})
     await db.commit()
+    await invalidate_prefix(f"cat:list:{tid}|")
+    await invalidate_prefix("cat:tree:")
     return {"ok": True, "created": created, "updated": updated, "skipped": skipped}
 
 
@@ -1376,7 +1480,8 @@ async def get_product(product_id: str, auth: AuthContext = Depends(get_auth),
         .order_by(ErpChannelListing.channel))).all()
     return {"product": {
         "id": p.id, "name": p.name, "description": p.description,
-        "names": p.names, "price_cents": p.price_cents,
+        "names": p.names, "descriptions": p.descriptions,
+        "price_cents": p.price_cents,
          "currency": p.currency, "stock": p.stock,
          "reserved_stock": p.reserved_stock,
          "safety_stock": p.safety_stock, "weight_g": p.weight_g,
@@ -1861,6 +1966,16 @@ async def stock_transfer(body: TransferIn,
         raise HTTPException(400, "same warehouse")
     await _require_active_warehouse(db, tid, body.from_warehouse_id)
     await _require_active_warehouse(db, tid, body.to_warehouse_id)
+    from app.domain.erp_models import ErpInventory
+    avail = await db.scalar(select(ErpInventory.qty - ErpInventory.locked_qty).where(
+        ErpInventory.tenant_id == tid,
+        ErpInventory.warehouse_id == body.from_warehouse_id,
+        ErpInventory.product_id == body.product_id,
+        ErpInventory.variant_id == body.variant_id))
+    if avail is not None and avail < body.qty:
+        raise HTTPException(
+            409, f"insufficient available stock (only {avail} available, "
+                 f"{body.qty} requested): {body.product_id}/{body.variant_id}")
     # 固定先扣源仓、后增目标仓：若先入库会抬高主档 stock，
     # 源仓首建时误读到被抬高后的数量，超卖被静默放行。
     # （并发交叉调拨的死锁由 PG 死锁检测回滚一方，可安全重试。）
@@ -3525,6 +3640,9 @@ async def _create_listing_task(body: ListingCreate,
             # 真正上货：写回自有 shop 商品库（多语言标题/卖点 + 上架）
             p.names = names_out
             p.descriptions = desc_out
+            # 上架前置校验：缺售价/分类不允许上架
+            _validate_listing_ready(name=p.name, price_cents=p.price_cents,
+                                    category_id=p.category_id, active=True)
             p.active = True
             task.status = "succeeded"
             task.completed_at = _now()
@@ -3552,6 +3670,8 @@ async def _create_listing_task(body: ListingCreate,
                      after={"product_id": body.product_id, "channel": channel,
                             "action": body.action, "status": task.status})
         await db.commit()
+        await invalidate_prefix(f"cat:list:{tid}|")
+        await invalidate_prefix("cat:tree:")
     except Exception as e:  # noqa: BLE001 —— 整体回滚，失败任务可见
         log.exception("listing failed")
         await db.rollback()
@@ -4721,8 +4841,8 @@ async def shop_coupon_usages(coupon_id: str,
 # 10. 网站管理（/v1/erp/website/*）：站点配置 / CMS 页面 /
 #     多语言内容 / 渠道店铺 —— 面向买家前台的一站式网站运营
 # ============================================================
-_WEBSITE_LOCALES = ["en", "zh-Hant", "ko", "ja", "vi", "ar"]
-_WEBSITE_LOCALE_NAMES = {"en": "英语", "zh-Hant": "繁体中文", "ko": "韩语",
+_WEBSITE_LOCALES = ["en", "zh-TW", "ko", "ja", "vi", "ar"]
+_WEBSITE_LOCALE_NAMES = {"en": "英语", "zh-TW": "繁体中文", "ko": "韩语",
                          "ja": "日语", "vi": "越南语", "ar": "阿拉伯语"}
 _WEBSITE_CURRENCIES = ["USD", "EUR", "GBP", "HKD", "JPY", "KRW", "VND", "AED"]
 _WEBSITE_PAGE_TYPES = {"home", "about", "terms", "help", "custom"}
@@ -5760,7 +5880,8 @@ async def erp_shop_profile(auth: AuthContext = Depends(get_auth),
         "shop": {"id": shop.id, "store_name": shop.store_name,
                  "store_slug": shop.store_slug, "store_logo": shop.store_logo,
                  "description": shop.description, "status": shop.status,
-                 "commission_rate_bps": shop.commission_rate_bps},
+                 "commission_rate_bps": shop.commission_rate_bps,
+                 "store_names": shop.names or {}},
         "product_total": int(n_total), "product_active": int(n_active),
         "frontend_visible": bool(active and n_active > 0),
         "storefront_url": f"{base}/shop/{shop.store_slug}" if active else "",
@@ -5776,6 +5897,7 @@ class ShopApplyIn(BaseModel):
     store_logo: str = Field("", max_length=512)
     description: str = Field("", max_length=2000)
     contact_email: str = Field("", max_length=255)
+    store_names: dict = Field(default_factory=dict)   # 多语言店铺名 {locale: 名}
 
 
 @router.post("/shop-apply")
@@ -5815,6 +5937,7 @@ async def erp_shop_apply(body: ShopApplyIn,
     shop.store_logo = body.store_logo.strip()
     shop.description = body.description.strip()
     shop.contact_email = body.contact_email.strip()
+    shop.names = body.store_names
     shop.status = "apply"
     await db.flush()
     record_audit(db, auth, action="website.shop.apply",

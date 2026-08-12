@@ -772,6 +772,10 @@ async def create_order(req: CreateOrderIn,
                   address=req.address.model_dump())
     db.add(order)
     await db.flush()
+    await _sync_order_stock_to_erp(
+        db, shop_id,
+        [(p.id, (v.id if v is not None else ""), q) for p, v, q in lines],
+        order.id)
     for product, variant, n in lines:
         db.add(OrderItem(
             tenant_id=owner_tenant, order_id=order.id,
@@ -885,6 +889,10 @@ async def _restock_order(db, order) -> None:
                                  (model.reserved_stock >= it.qty,
                                   model.reserved_stock - it.qty),
                                  else_=0)))
+    await _sync_order_stock_to_erp(
+        db, order.seller_tenant_id or order.tenant_id,
+        [(it.product_id, (it.variant_id or ""), it.qty) for it in items],
+        order.id, rollback=True)
 
 
 async def _rededuct_stock(db, order) -> bool:
@@ -909,6 +917,10 @@ async def _rededuct_stock(db, order) -> bool:
                                          else_=0)))
             return False
         deducted.append((model, rid, it.qty))
+    await _sync_order_stock_to_erp(
+        db, order.seller_tenant_id or order.tenant_id,
+        [(it.product_id, (it.variant_id or ""), it.qty) for it in items],
+        order.id, rollback=False)
     return True
 
 
@@ -1837,3 +1849,62 @@ async def ai_chat(req: AiChatIn, request: Request,
             "products": out["products"],
             "lang": lng,
             "ts": datetime.utcnow().isoformat()}
+
+
+async def _sync_order_stock_to_erp(db, seller_tid: str,
+                                   rows: list[tuple[str, str, int]],
+                                   order_id: str, rollback: bool = False
+                                   ) -> None:
+    """下单/回补时同步卖家 ERP 仓库库存与流水（同一事务）。
+
+    - 仅当卖家已启用仓库（存在默认仓）时生效；无仓库跳过。
+    - erp_inventory 行存在才扣减（防负库存）；流水无论有无仓库行都写，
+      提供完整审计（ErpStockMovement + outbox inventory.adjusted 事件）。
+      注：ERP sales_30d 口径仍为发货流水（out/fulfill_out），本函数不改变
+      该指标；它保证的是仓库可用库存与调拨预留校验即时准确。
+    - type=order（下单扣减）/ restock（取消/退款回补）。
+    """
+    from app.domain.erp_models import (ErpInventory, ErpStockMovement,
+                                       ErpWarehouse)
+    from app.domain.models import uid
+    from services.shop_erp.events import enqueue_event
+    wid = await db.scalar(select(ErpWarehouse.id).where(
+        ErpWarehouse.tenant_id == seller_tid,
+        ErpWarehouse.is_default.is_(True),
+        ErpWarehouse.active.is_(True)))
+    if not wid:
+        return
+    mtype = "restock" if rollback else "order"
+    reason = "订单取消/退款回补" if rollback else "商城订单"
+    for pid, vid, n in rows:
+        if not rollback:
+            await db.execute(
+                update(ErpInventory)
+                .where(ErpInventory.tenant_id == seller_tid,
+                       ErpInventory.warehouse_id == wid,
+                       ErpInventory.product_id == pid,
+                       ErpInventory.variant_id == vid,
+                       (ErpInventory.qty - n) >= 0)
+                .values(qty=ErpInventory.qty - n))
+        else:
+            await db.execute(
+                update(ErpInventory)
+                .where(ErpInventory.tenant_id == seller_tid,
+                       ErpInventory.warehouse_id == wid,
+                       ErpInventory.product_id == pid,
+                       ErpInventory.variant_id == vid)
+                .values(qty=ErpInventory.qty + n))
+        mid = uid()
+        db.add(ErpStockMovement(
+            id=mid, tenant_id=seller_tid, type=mtype, qty=n,
+            product_id=pid, variant_id=vid, warehouse_id=wid,
+            reason=reason, ref_id=order_id))
+        await enqueue_event(
+            db, tenant_id=seller_tid, event_type="inventory.adjusted",
+            idempotency_key=f"shop-order-stock:{mid}",
+            aggregate_type="stock_movement", aggregate_id=mid,
+            payload={"movement_id": mid, "type": mtype,
+                     "product_id": pid, "variant_id": vid,
+                     "warehouse_id": wid,
+                     "delta": (-n if not rollback else n),
+                     "new_qty": None, "ref_id": order_id})

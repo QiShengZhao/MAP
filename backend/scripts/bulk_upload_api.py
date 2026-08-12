@@ -7,7 +7,7 @@
         python scripts/bulk_upload_api.py
 
 环境变量：
-    BULK_BASE_URL       站点地址，默认 https://www.cabvqfg.kdns.fr
+    BULK_BASE_URL       站点地址，默认 https://www.metaflowing.com
     PLATFORM_TOKEN      已登录的 access token（有则直接用，跳过登录）
     PLATFORM_EMAIL      平台管理员邮箱（无 token 时用账密登录）
     PLATFORM_PASSWORD   平台管理员密码
@@ -29,7 +29,7 @@ import httpx  # noqa: E402
 from scripts.bulk_seed_alibaba import CATEGORIES, PRODUCTS  # noqa: E402
 
 BASE_URL = os.environ.get("BULK_BASE_URL",
-                          "https://www.cabvqfg.kdns.fr").rstrip("/")
+                          "https://www.metaflowing.com").rstrip("/")
 TOKEN = os.environ.get("PLATFORM_TOKEN", "")
 EMAIL = os.environ.get("PLATFORM_EMAIL", "")
 PASSWORD = os.environ.get("PLATFORM_PASSWORD", "")

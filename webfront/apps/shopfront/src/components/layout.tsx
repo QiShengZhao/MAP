@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { SmartLink } from "@/router/SmartLink";
-import { useI18n } from "@/i18n";
+import { useI18n, type Lang } from "@/i18n";
 import { useCart } from "@/state/cart";
 import { useUI } from "@/state/ui";
 import { useCategories } from "@/api/hooks";
@@ -97,8 +98,14 @@ function MegaMenu() {
 
 function LanguageSwitcher({ className }: { className?: string }) {
   const { t, lang, setLang, langs } = useI18n();
+  const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+
+  const changeLang = (l: Lang) => {
+    setLang(l);
+    qc.invalidateQueries();
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -142,7 +149,7 @@ function LanguageSwitcher({ className }: { className?: string }) {
               role="option"
               aria-selected={l.code === lang}
               onClick={() => {
-                setLang(l.code);
+                changeLang(l.code);
                 setOpen(false);
               }}
               className={cn(

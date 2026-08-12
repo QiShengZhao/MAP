@@ -20,7 +20,7 @@ I18n.register('ja', {
   'hero2.eyebrow': 'カタログから玄関先まで',
   'hero2.title': '世界中から安心してお買い物',
   'hero2.subtitle': '送料は明朗表示、対応地域では税金の前払いに対応。発送から配達まで追跡できます。',
-  'top.support': 'support@cabvqfg.kdns.fr',
+  'top.support': 'support@metaflowing.com',
   'trust.returns': '対象注文は簡単返品',
   'trust.secure': 'Stripe の安全な決済',
   'trust.payments': '利用可能な決済：Visa、Mastercard、Amex、Stripe',

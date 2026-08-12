@@ -26,6 +26,11 @@ const messages: Record<Locale, Record<string, string>> = {
     nav_mcp: "MCP",
     nav_shops: "商家店铺",
     nav_payouts: "提现管理",
+    nav_commerce_products: "平台商品",
+    nav_commerce_categories: "商品分类",
+    nav_commerce_orders: "商城订单",
+    nav_commerce_coupons: "优惠券",
+    nav_commerce_blog: "博客文章",
   },
   "en-US": {
     language: "中文",
@@ -50,6 +55,11 @@ const messages: Record<Locale, Record<string, string>> = {
     nav_mcp: "MCP",
     nav_shops: "Seller Shops",
     nav_payouts: "Payouts",
+    nav_commerce_products: "Products",
+    nav_commerce_categories: "Categories",
+    nav_commerce_orders: "Orders",
+    nav_commerce_coupons: "Coupons",
+    nav_commerce_blog: "Blog",
   },
 };
 

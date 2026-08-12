@@ -49,7 +49,7 @@ async def test_track_endpoint_persists_allowlisted_events(client, db_session):
         "event": "product_view",
         "session_id": "sess-test-1",
         "product_id": "prod-1",
-        "path": "/shopfront/#/product/prod-1",
+        "path": "/store/product/prod-1",
     })
     assert r.status_code == 204, r.text
     row = await db_session.scalar(
@@ -77,7 +77,7 @@ async def test_overview_includes_funnel_counts(client, db_session):
                  "begin_checkout"):
         db_session.add(ShopFunnelEvent(
             tenant_id=pt.id, event=name, session_id="s1",
-            path="/shopfront/"))
+            path="/store/"))
     await db_session.commit()
 
     r = await client.get("/v1/platform/overview", headers=h)

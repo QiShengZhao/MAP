@@ -71,7 +71,12 @@ async def test_site_language_negotiation(client):
 async def test_shop_orders_aliases_redirect(client):
     r = await client.get("/shop")
     assert r.status_code in (302, 307)
-    assert r.headers["location"] == "/shopfront/"
+    assert r.headers["location"] == "/store/"
+    # 旧版静态商城入口（已下线）→ 新前台
+    for path in ("/shopfront", "/shopfront/"):
+        r = await client.get(path)
+        assert r.status_code in (302, 307), path
+        assert r.headers["location"] == "/store/", path
     r = await client.get("/orders")
     assert r.status_code in (302, 307)
     assert r.headers["location"] == "/desktop/#/orders"
@@ -90,19 +95,10 @@ async def test_desktop_entry_served(client):
     r = await client.get("/desktop/")
     assert r.status_code == 200
     body = r.text
-    assert 'data-app="desktop"' in body
-    # 桌面端承载聊天 + 工作台（工件/记忆/沙箱/用量），不应包含管理类视图与脚本
-    assert "view-workbench" in body
-    assert _has(body, "workbench")
-    assert "view-ops" not in body
-    assert "view-risk" not in body
-    assert "view-config" not in body
-    assert not _has(body, "ops")
-    assert not _has(body, "risk")
-    assert _has(body, "chat")
-    # 运行时配置须在 api.js 之前注入（容忍指纹哈希）
-    assert _has(body, "client-config")
-    assert _pos(body, "client-config") < _pos(body, "api")
+    # 桌面端为 React SPA（client 构建产物，青花瓷工作台），入口 HTML 挂载到 #root
+    assert 'id="root"' in body
+    assert "/desktop/assets/" in body
+    # API 走同源 /v1（API_BASE 编译期注入，非运行时 client-config.js）
 
 
 async def test_admin_entry_served(client):
@@ -127,43 +123,43 @@ async def test_admin_spa_deep_link(client):
 
 async def test_subdomain_host_rewrite(client):
     # admin 子域根路径 → 307 到 /admin/（浏览器 URL 与 SPA basename 对齐）
-    r = await client.get("/", headers={"host": "admin.cabvqfg.kdns.fr"})
+    r = await client.get("/", headers={"host": "admin.metaflowing.com"})
     assert r.status_code == 307
     assert r.headers["location"] == "/admin/"
     # admin 子域 SPA 深链 → 307 到 /admin/runs
-    r = await client.get("/runs", headers={"host": "admin.cabvqfg.kdns.fr"})
+    r = await client.get("/runs", headers={"host": "admin.metaflowing.com"})
     assert r.status_code == 307
     assert r.headers["location"] == "/admin/runs"
     # 已带 basename 的路径不再重定向（SPA 内导航刷新的深链）
-    r = await client.get("/admin/runs", headers={"host": "admin.cabvqfg.kdns.fr"})
+    r = await client.get("/admin/runs", headers={"host": "admin.metaflowing.com"})
     assert r.status_code == 200
     assert 'id="root"' in r.text
     # API 与共享静态资源不被改写
-    r = await client.get("/healthz", headers={"host": "admin.cabvqfg.kdns.fr"})
+    r = await client.get("/healthz", headers={"host": "admin.metaflowing.com"})
     assert r.status_code == 200
     assert r.json()["ok"] is True
 
 
 async def test_erp_host_rewrite(client):
     # erp 子域根路径 → 307 到 /erp/
-    r = await client.get("/", headers={"host": "erp.cabvqfg.kdns.fr"})
+    r = await client.get("/", headers={"host": "erp.metaflowing.com"})
     assert r.status_code == 307
     assert r.headers["location"] == "/erp/"
     # erp 子域 SPA 深链 → 307 到 /erp/purchase
-    r = await client.get("/purchase", headers={"host": "erp.cabvqfg.kdns.fr"})
+    r = await client.get("/purchase", headers={"host": "erp.metaflowing.com"})
     assert r.status_code == 307
     assert r.headers["location"] == "/erp/purchase"
     # 已带 basename 的深链与静态资源不重定向
-    r = await client.get("/erp/purchase", headers={"host": "erp.cabvqfg.kdns.fr"})
+    r = await client.get("/erp/purchase", headers={"host": "erp.metaflowing.com"})
     assert r.status_code == 200
     assert 'id="root"' in r.text
     r = await client.get("/erp/assets/index-CDxmmxJk.js",
-                         headers={"host": "erp.cabvqfg.kdns.fr"})
+                         headers={"host": "erp.metaflowing.com"})
     assert r.status_code == 200
 
 
 async def test_store_entry_served(client):
-    """React 商城前台（/store/）：与旧版静态商城 /shopfront/ 并行托管。"""
+    """React 商城前台（/store/）：新前台 SPA 托管。"""
     r = await client.get("/store/")
     assert r.status_code == 200
     body = r.text
@@ -190,14 +186,15 @@ async def test_store_path_redirects(client):
     assert r.headers["location"] == "/store/"
 
 
-async def test_legacy_shopfront_untouched(client):
-    """并行验收期：旧版静态商城必须保持原样可访问（含 SEO 注入）。"""
-    r = await client.get("/shopfront/")
+async def test_store_deep_link_falls_back_to_spa(client):
+    """新前台 SPA 深链：/store/ 由 routes_seo 注入 JSON-LD；深链回退入口 HTML。"""
+    r = await client.get("/store/")
     assert r.status_code == 200
-    body = r.text
-    assert 'id="root"' not in body          # 仍是旧版静态页，非 React 入口
-    assert "/js/shop.js" in body
-    assert "application/ld+json" in body    # routes_seo 的 JSON-LD 注入仍生效
+    assert 'id="root"' in r.text
+    assert "application/ld+json" in r.text    # routes_seo 的 JSON-LD 注入仍生效
+    r = await client.get("/store/shop")
+    assert r.status_code == 200
+    assert 'id="root"' in r.text
 
 
 async def test_admin_path_redirects(client):

@@ -23,6 +23,7 @@ async def test_compliance_required_product_needs_structured_certifications(
         "price_cents": 1999,
         "stock": 10,
         "payment_provider": "stripe",
+        "category_id": "c1",
         "compliance_required": True,
         "battery": True,
         "active": True,
@@ -59,6 +60,7 @@ async def test_marketing_claim_without_certificate_is_rejected(
         "name": "Portable Power Bank 10000mAh",
         "description": "Slim power bank with PD fast charging. CE/FCC certified.",
         "price_cents": 999, "stock": 10, "active": True,
+        "category_id": "c1",
     }
 
     rejected = await client.post(
@@ -81,6 +83,7 @@ async def test_partial_certificate_still_flags_the_missing_mark(
     r = await client.post("/v1/platform/products", headers=headers, json={
         "name": "Wall Charger", "description": "CE and FCC compliant charger.",
         "price_cents": 599, "stock": 5, "active": True,
+        "category_id": "c1",
         "certifications": [_cert("CE", "CE-002")]})
     assert r.status_code == 400
     detail = r.json()["detail"]
@@ -94,7 +97,8 @@ async def test_claim_guard_does_not_fire_on_ordinary_words(client, db_session):
     r = await client.post("/v1/platform/products", headers=headers, json={
         "name": "Ice Cube Tray 12-Piece Set",
         "description": "Silicone ice cube trays, 12 pieces, dishwasher safe.",
-        "price_cents": 799, "stock": 40, "active": True})
+        "price_cents": 799, "stock": 40, "active": True,
+        "category_id": "c1"})
     assert r.status_code == 200, r.text
 
 
@@ -109,7 +113,8 @@ async def test_claim_guard_skips_unlisted_drafts(client, db_session):
     listed = await client.put(
         f"/v1/platform/products/{draft.json()['id']}", headers=headers, json={
             "name": "Draft Lamp", "description": "RoHS compliant desk lamp.",
-            "price_cents": 1299, "stock": 3, "active": True})
+            "price_cents": 1299, "stock": 3, "active": True,
+            "category_id": "c1"})
     assert listed.status_code == 400
     assert "ROHS" in listed.json()["detail"]
 
@@ -120,6 +125,7 @@ async def test_un38_3_certificate_type_is_normalized(client, db_session):
     r = await client.post("/v1/platform/products", headers=headers, json={
         "name": "Battery Pack", "description": "Rechargeable pack.",
         "price_cents": 1999, "stock": 8, "active": True,
+        "category_id": "c1",
         "compliance_required": True, "battery": True,
         "certifications": [_cert("UN 38.3", "UN-TEST-9")]})
     assert r.status_code == 200, r.text
@@ -130,6 +136,7 @@ async def test_expired_certificate_blocks_listing(client, db_session):
     r = await client.post("/v1/platform/products", headers=headers, json={
         "name": "Old Cert Router", "description": "Wi-Fi router.",
         "price_cents": 4999, "stock": 4, "active": True,
+        "category_id": "c1",
         "compliance_required": True,
         "certifications": [_cert("FCC", "FCC-OLD", expires="2020-01-01")]})
     assert r.status_code == 400

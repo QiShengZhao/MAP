@@ -266,7 +266,7 @@ async def test_product_zone_crud_and_quote(client, db_session):
                                  "addl_item_fee_cents": 200})).json()
     p = (await client.post("/v1/platform/products", headers=h,
                            json={"name": "贴纸", "price_cents": 500, "stock": 10,
-                                 "zone_id": z["id"],
+                                 "zone_id": z["id"], "category_id": "c1",
                                  "waffo_product_id": "PROD_x"})).json()
     assert p["active"] is True
 

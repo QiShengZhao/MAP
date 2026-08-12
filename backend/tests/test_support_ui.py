@@ -3,7 +3,9 @@
 后端工单 API 早就上线了，但商城里的入口只挂在需要登录的订单页工具条上，
 访客买家根本点不到；管理端的工单列表则藏在「商品管理」的一个弹窗里。
 这里锁住两端入口的可达性，避免又退化成「纯后端骨架」。
-"""
+
+商城前台已迁移到 React SPA（/store/），买家侧的工单入口由 ContactPage
+承载；旧版静态页 /shopfront/ 已下线（301 → /store/）。"""
 BROWSER_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0) Chrome/120.0"}
 
 
@@ -13,25 +15,19 @@ async def _text(client, path, **kw):
     return r.text
 
 
-async def test_shopfront_exposes_support_entry_outside_orders_page(client):
-    html = await _text(client, "/shopfront/", headers=BROWSER_UA)
-    # 页头 + 页脚 + 首页 CTA 三处入口，都指向 #/support
-    assert html.count('href="#/support"') >= 3
-    assert 'id="sfSupportBtn"' in html
-    assert 'id="sfFootTickets"' in html
-    assert 'id="sfCallTicket"' in html
-    # 入口不在订单页里，因此不能依赖登录态
-    assert "function openSupport()" in html
-    assert "Shop.support : Shop.guestSupport" in html
+async def test_legacy_shopfront_redirects_to_store(client):
+    """旧版静态商城 /shopfront/ 已下线：301 到新前台 /store/。"""
+    for path in ("/shopfront", "/shopfront/"):
+        r = await client.get(path, headers=BROWSER_UA)
+        assert r.status_code in (301, 307), path
+        assert r.headers["location"] == "/store/", path
 
 
-async def test_shopfront_support_route_does_not_require_login(client):
-    html = await _text(client, "/shopfront/", headers=BROWSER_UA)
-    body = html.split("function route()", 1)[1]
-    support_branch = body.split("if (support)", 1)[1].split("if (orders)", 1)[0]
-    # 订单页会先 authModal 拦截；客服分支必须直接开弹窗
-    assert "authModal" not in support_branch
-    assert "openSupport()" in support_branch
+async def test_storefront_contact_route_reachable(client):
+    """新前台 /store/ 提供联系/客服入口（React SPA 路由可达）。"""
+    r = await client.get("/store/contact", headers=BROWSER_UA)
+    assert r.status_code == 200
+    assert 'id="root"' in r.text        # SPA 入口 HTML（contact 路由由前端接管）
 
 
 async def test_shop_js_support_dialogs_are_exported(client):

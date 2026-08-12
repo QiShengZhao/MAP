@@ -99,7 +99,7 @@ async def test_self_sync_and_distribution_approval(client, db_session):
     reg, h = await _register(client, "chan@x.com", "chan-1")
     tid = reg["tenant_id"]
     p = Product(tenant_id=tid, name="Dist SKU", price_cents=2990, stock=5,
-                active=False)
+                category_id="c1", active=False)
     db_session.add(p)
     await db_session.commit()
     await db_session.refresh(p)

@@ -5,6 +5,8 @@ import react from "@vitejs/plugin-react";
 const API_TARGET = process.env.VITE_API_TARGET ?? "http://localhost:8000";
 
 export default defineConfig({
+  // 生产部署在 /desktop/ 路径（与 admin/erp/store 同模式），必须设置 base
+  base: "/desktop/",
   plugins: [react()],
   server: {
     port: 5173,
@@ -15,7 +17,21 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: "dist",
+    // 直出后端静态目录：避免「构建了但忘记拷贝」导致线上仍是旧产物
+    outDir: "../../../backend/app/static/desktop",
+    emptyOutDir: true,
     sourcemap: false,
+    target: "es2020",
+    cssCodeSplit: true,
+    reportCompressedSize: false,
+    chunkSizeWarningLimit: 900,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "react-vendor": ["react", "react-dom", "react-router-dom"],
+          "query-vendor": ["@tanstack/react-query"],
+        },
+      },
+    },
   },
 });

@@ -44,6 +44,15 @@ export interface Category {
   product_count?: number;
 }
 
+export interface Shop {
+  id: string;
+  /** 已按当前 UI 语种本地化的店名（后端按 ?lang= 返回） */
+  store_name: string;
+  store_logo?: string;
+  description?: string;
+  product_count: number;
+}
+
 export interface Review {
   id: string;
   author?: string;

@@ -19,8 +19,12 @@ from app.infra.service_client import catalog_client, platform_client
 
 
 async def platform_tenant_id(db) -> str:
-    """平台自营租户 id（platform 域数据，经客户端取；不存在则惰性创建）。"""
-    return await platform_client.platform_tenant_id(db)
+    """平台自营租户 id（platform 域数据，经客户端取；不存在则惰性创建）。
+
+    平台租户在启动 bootstrap 时创建且不会消失，结果缓存 300s：
+    Neon 跨洋查询单次可达数秒，而该值在商品列表等热路径上被反复解析。
+    """
+    return await _cached_id("ptid", lambda: platform_client.platform_tenant_id(db))
 
 
 async def ensure_platform_shop(db) -> str:
@@ -48,24 +52,67 @@ async def resolve_shop_id(db, shop: str | None) -> str:
     - 空 / platform / self → 平台默认店铺（行为与历史一致）
     - 36 位 UUID → 直接按租户 id 匹配 active 店铺
     - 其它 → 按店铺 slug 匹配 active 店铺
+
+    结果按 shop 参数缓存 300s：Neon 跨洋查询单次可达数秒，而该值在
+    商品列表/详情/分类等热路径上每个请求都先解析。
     """
     key = (shop or "").strip()
     if not key or key.lower() in ("platform", "self"):
-        await ensure_platform_shop(db)   # 惰性建平台默认店铺（幂等）
-        return await platform_tenant_id(db)
+        async def _load():
+            await ensure_platform_shop(db)   # 惰性建平台默认店铺（幂等）
+            return await platform_tenant_id(db)
+        return await _cached_id("shopid:platform", _load)
     if len(key) == 36:
-        row = await db.scalar(select(SellerShop).where(
-            SellerShop.tenant_id == key,
-            SellerShop.status == "active"))
+        async def _load():
+            row = await db.scalar(select(SellerShop).where(
+                SellerShop.tenant_id == key,
+                SellerShop.status == "active"))
+            return row.tenant_id if row else None
+        sid = await _cached_id(f"shopid:uuid:{key}", _load)
     else:
-        row = await db.scalar(select(SellerShop).where(
-            SellerShop.store_slug == key,
-            SellerShop.status == "active"))
-    if row is None:
+        async def _load():
+            row = await db.scalar(select(SellerShop).where(
+                SellerShop.store_slug == key,
+                SellerShop.status == "active"))
+            return row.tenant_id if row else None
+        sid = await _cached_id(f"shopid:slug:{key}", _load)
+    if sid is None:
         raise HTTPException(404, "shop not found or inactive")
-    return row.tenant_id
+    return sid
 
 
+# shop_id / platform_tenant_id 缓存：优先 Redis（多 worker 共享，避免轮询
+# miss 触发跨洋 Neon 查询），Redis 不可用时降级进程内。TTL 300s，
+# 店铺状态变更最多 5 分钟内生效。
+import time as _time
+from app.infra.simple_cache import get as _cache_get, set as _cache_set
+_shopid_cache: dict[str, tuple[float, str | None]] = {}
+_SHOPID_TTL = 300.0
+
+
+async def _cached_id(key: str, fn) -> str | None:
+    full = f"shopid:{key}"
+    hit = await _cache_get(full)
+    if hit is not None:
+        return hit
+    now = _time.monotonic()
+    mem = _shopid_cache.get(full)
+    if mem and now < mem[0]:
+        return mem[1]
+    value = await fn()
+    await _cache_set(full, value, _SHOPID_TTL)
+    _shopid_cache[full] = (now + _SHOPID_TTL, value)
+    return value
+
+
+async def invalidate_shop_id_cache() -> None:
+    """店铺状态变更（审核/冻结/解冻）后清除 shopid 解析缓存。
+
+    负结果同样被缓存 300s——不清的话刚通过的店铺前台最长 5 分钟仍 404。
+    """
+    from app.infra.simple_cache import invalidate_prefix
+    await invalidate_prefix("shopid:")
+    _shopid_cache.clear()
 
 
 
@@ -501,3 +548,14 @@ async def resolve_product_pricing(db, product: Product, variants: list | None = 
             for v in variants}) > 1 if variants else False,
         "variants": priced_variants,
     }
+
+
+# 语种码别名：存储侧（ERP 生成/历史数据）与读取侧（前台请求）不一致时归一映射。
+# 小写规范键 → 规范码。例如 ERP 曾用 zh-Hant/pt-BR，前台规范是 zh-TW/pt。
+LOCALE_ALIASES = {"zh-hant": "zh-tw", "pt-br": "pt"}
+
+
+def normalize_locale(lang: str) -> str:
+    """语种码归一：小写化 + 别名映射（zh-Hant → zh-TW、pt-BR → pt）。"""
+    key = (lang or "").strip().lower()
+    return LOCALE_ALIASES.get(key, key)

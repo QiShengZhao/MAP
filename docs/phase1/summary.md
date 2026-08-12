@@ -16,7 +16,7 @@
 |---|---|---|---|
 | 平台管理端（Admin / Console） | 平台运营、租户与商家治理、风控与运维 | `/admin/` | 平台管理员 |
 | 商家后台（ERP） | 开店、商品、采购、履约、营销、客服、Agent 运营 | `/erp/` | 商家租户 admin/operator |
-| 买家商城前台（Storefront） | 浏览、加购、下单、支付、售后、工单 | `/shopfront/` | 海外买家（可游客下单） |
+| 买家商城前台（Storefront） | 浏览、加购、下单、支付、售后、工单 | `/store/` | 海外买家（可游客下单） |
 
 另有 Agent Client 工作台、官网落地页与 Tauri 桌面端，分别服务智能体对话、获客下载与桌面壳体验。
 
@@ -272,7 +272,7 @@ ERP 是**租户级经营的唯一工作台**：商品、库存、采购、履约
 |---|---|---|
 | `/admin/` | React Console SPA | 平台治理、风控、运维、计费策略；子域名可 Host 改写直达 |
 | `/erp/` | React ERP SPA | 商家经营工作台 |
-| `/shopfront/` | React Storefront SPA | 买家商城（亦曾有静态原生 JS 版本演进） |
+| `/store/` | React Storefront SPA | 买家商城（旧静态版 `/shopfront/` 已下线） |
 | Agent Client | `webfront/apps/client` | 智能体对话工作台 |
 | 官网 `/` | 静态落地页 | 展示与客户端下载；管理端不占根路径 |
 | 桌面端 | Tauri 壳 | 加载服务端 `/desktop/`；发版工作流独立 |
@@ -282,7 +282,7 @@ ERP 是**租户级经营的唯一工作台**：商品、库存、采购、履约
 1. 早期：后端 `StaticFiles` 托管原生 JS 控制台 / 商城 / platform 视图  
 2. 拆分：Desktop workbench + Admin console 双入口  
 3. Monorepo：`webfront/`（Vite + React + TS + Tailwind）多 app  
-4. 部署：React 产物发布到 `/admin/`、`/erp/`、`/shopfront/`；子域名 307/改写避免白屏
+4. 部署：React 产物发布到 `/admin/`、`/erp/`、`/store/`；子域名 307/改写避免白屏
 
 ### 5.3 账号与租户
 
@@ -379,7 +379,7 @@ ERP 是**租户级经营的唯一工作台**：商品、库存、采购、履约
 |---|---|
 | 平台管理端 | `/admin/` · `webfront/apps/console` |
 | 商家 ERP | `/erp/` · `webfront/apps/erp` · `services/shop_erp` |
-| 买家商城 | `/shopfront/` · `webfront/apps/shopfront` ·（遗留）`backend/app/static/shopfront/` |
+| 买家商城 | `/store/` · `webfront/apps/shopfront` |
 | Agent 工作台 | `webfront/apps/client` |
 | Agent 微服务 | `agent/`（`/v1/agents` · `/v1/models` · `/v1/memories` · `/v1/skills`） |
 | 总后端 | `backend/`（api / worker / scheduler / eventbus / risk / runtime …） |
