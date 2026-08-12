@@ -105,6 +105,16 @@ async def _cached_id(key: str, fn) -> str | None:
     return value
 
 
+async def invalidate_shop_id_cache() -> None:
+    """店铺状态变更（审核/冻结/解冻）后清除 shopid 解析缓存。
+
+    负结果同样被缓存 300s——不清的话刚通过的店铺前台最长 5 分钟仍 404。
+    """
+    from app.infra.simple_cache import invalidate_prefix
+    await invalidate_prefix("shopid:")
+    _shopid_cache.clear()
+
+
 
 
 def _quote_fee(zone: ShippingZone, qty: int, weight_g: int = 0) -> int:

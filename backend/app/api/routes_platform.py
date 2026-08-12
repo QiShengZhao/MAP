@@ -2000,6 +2000,8 @@ async def admin_approve_shop(tenant_id: str,
         raise HTTPException(409, f"cannot approve shop in {shop.status}")
     shop.status = "active"
     await db.commit()
+    from services.shop_common import invalidate_shop_id_cache
+    await invalidate_shop_id_cache()
     return {"ok": True, "tenant_id": tenant_id, "status": "active"}
 
 
@@ -2015,6 +2017,8 @@ async def admin_reject_shop(tenant_id: str,
         raise HTTPException(409, "cannot reject an active shop")
     await db.delete(shop)
     await db.commit()
+    from services.shop_common import invalidate_shop_id_cache
+    await invalidate_shop_id_cache()
     return {"ok": True, "tenant_id": tenant_id}
 
 
@@ -2030,6 +2034,8 @@ async def admin_suspend_shop(tenant_id: str,
         raise HTTPException(400, "platform shop is managed by system")
     shop.status = "suspended"
     await db.commit()
+    from services.shop_common import invalidate_shop_id_cache
+    await invalidate_shop_id_cache()
     return {"ok": True, "tenant_id": tenant_id, "status": "suspended"}
 
 
@@ -2045,6 +2051,8 @@ async def admin_resume_shop(tenant_id: str,
         raise HTTPException(409, "shop is not suspended")
     shop.status = "active"
     await db.commit()
+    from services.shop_common import invalidate_shop_id_cache
+    await invalidate_shop_id_cache()
     return {"ok": True, "tenant_id": tenant_id, "status": "active"}
 
 
