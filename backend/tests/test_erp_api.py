@@ -25,7 +25,8 @@ async def _make_product(client, db_mod, tid: str, name="测试商品",
                         price=1999, stock=3, safety=5) -> str:
     async with db_mod.SessionLocal() as s:
         p = Product(tenant_id=tid, name=name, price_cents=price,
-                    stock=stock, safety_stock=safety, active=True)
+                    stock=stock, safety_stock=safety, active=True,
+                    category_id="c1")
         s.add(p)
         await s.commit()
         return p.id
@@ -604,6 +605,7 @@ async def test_agent_source_import_requires_approval_before_shop_publish(client)
         "title": "USB-C Hub",
         "description": "Aluminum USB-C hub",
         "price_cents": 2999,
+        "category_id": "c1",
         "supplier_cost_cents": 900,
         "shipping_cost_cents": 300,
         "variants": [{"sku": "HUB-BLACK", "options": {"color": "black"}}],
@@ -683,7 +685,8 @@ async def test_agent_source_refresh_of_published_product_requires_approval(clien
                              "erp-agent-published-refresh")
     base = {"source_channel": "1688", "external_product_id": "p-10",
             "title": "Published v1", "price_cents": 1999,
-            "supplier_cost_cents": 500, "idempotency_key": "p-10:v1"}
+            "supplier_cost_cents": 500, "idempotency_key": "p-10:v1",
+            "category_id": "c1"}
     first = await client.post("/v1/erp/agent/source-import", headers=h,
                               json=base)
     await client.post(f"/v1/erp/agent/runs/{first.json()['run_id']}/approve",
@@ -1075,7 +1078,7 @@ async def test_erp_product_listing_validation(client):
                           json={"name": "正式商品", "price_cents": 100,
                                 "category_id": "c1"})
     assert r.status_code == 200
-    # 批量上架：缺售价/分类的商品被拒绝
+    # 批量上架：缺售价/分类的商品逐条失败，不影响其他条
     from sqlalchemy import select
     from app.domain.models import Product
     async with db_mod.SessionLocal() as s:
@@ -1084,9 +1087,15 @@ async def test_erp_product_listing_validation(client):
         s.add(bad)
         await s.commit()
         bad_id = bad.id
+    ok_pid = (await client.post("/v1/erp/products", headers=h,
+                                json={"name": "健全商品", "price_cents": 100,
+                                      "category_id": "c1"})).json()["id"]
     r = await client.post("/v1/erp/products/batch", headers=h,
-                          json={"action": "activate", "ids": [bad_id]})
-    assert r.status_code == 422
+                          json={"action": "activate", "ids": [bad_id, ok_pid]})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["updated"] == 1
+    assert body["failed"][0]["id"] == bad_id
 
 
 async def test_erp_product_events_and_cache_invalidation(client):

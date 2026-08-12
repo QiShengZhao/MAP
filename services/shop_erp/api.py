@@ -1157,6 +1157,8 @@ async def update_product(product_id: str, body: ProductUpdate,
     for field, value in body.model_dump(exclude_unset=True).items():
         setattr(p, field, value)
     p.updated_at = _now()
+    _validate_listing_ready(name=p.name, price_cents=p.price_cents,
+                            category_id=p.category_id, active=p.active)
     await enqueue_event(db, tenant_id=tid, event_type="product.updated",
                         idempotency_key=f"product:{product_id}:updated:{_now().timestamp()}",
                         aggregate_type="product", aggregate_id=product_id,
@@ -1189,35 +1191,39 @@ async def batch_products(body: ProductBatchIn,
     if missing:
         raise HTTPException(400, f"以下商品不存在或无权限: {missing[:5]}")
     updated = 0
+    failed: list[dict] = []
     for p in rows:
-        if body.action == "activate":
-            _validate_listing_ready(name=p.name, price_cents=p.price_cents,
-                                    category_id=p.category_id,
-                                    active=True)
-            p.active = True
-        elif body.action == "deactivate":
-            p.active = False
-        elif body.action == "delete":
-            # 先清依赖（弱引用/外键），再删主档，避免外键冲突
-            await db.execute(delete(ProductVariant).where(
-                ProductVariant.tenant_id == tid, ProductVariant.product_id == p.id))
-            await db.execute(delete(ErpProductImage).where(
-                ErpProductImage.tenant_id == tid, ErpProductImage.product_id == p.id))
-            await db.execute(delete(ErpProductExtra).where(
-                ErpProductExtra.tenant_id == tid, ErpProductExtra.product_id == p.id))
-            await db.delete(p)
-            updated += 1
+        try:
+            if body.action == "activate":
+                _validate_listing_ready(name=p.name, price_cents=p.price_cents,
+                                        category_id=p.category_id, active=True)
+                p.active = True
+            elif body.action == "deactivate":
+                p.active = False
+            elif body.action == "delete":
+                # 先清依赖（弱引用/外键），再删主档，避免外键冲突
+                await db.execute(delete(ProductVariant).where(
+                    ProductVariant.tenant_id == tid, ProductVariant.product_id == p.id))
+                await db.execute(delete(ErpProductImage).where(
+                    ErpProductImage.tenant_id == tid, ErpProductImage.product_id == p.id))
+                await db.execute(delete(ErpProductExtra).where(
+                    ErpProductExtra.tenant_id == tid, ErpProductExtra.product_id == p.id))
+                await db.delete(p)
+                updated += 1
+                continue
+            elif body.action == "set_category":
+                if not body.category_id:
+                    raise HTTPException(400, "set_category 需要 category_id")
+                p.category_id = body.category_id
+            elif body.action == "set_price":
+                if body.price_cents is None:
+                    raise HTTPException(400, "set_price 需要 price_cents")
+                p.price_cents = body.price_cents
+                if body.currency:
+                    p.currency = body.currency
+        except HTTPException as exc:
+            failed.append({"id": p.id, "name": p.name, "error": exc.detail})
             continue
-        elif body.action == "set_category":
-            if not body.category_id:
-                raise HTTPException(400, "set_category 需要 category_id")
-            p.category_id = body.category_id
-        elif body.action == "set_price":
-            if body.price_cents is None:
-                raise HTTPException(400, "set_price 需要 price_cents")
-            p.price_cents = body.price_cents
-            if body.currency:
-                p.currency = body.currency
         p.updated_at = _now()
         updated += 1
     await enqueue_event(db, tenant_id=tid, event_type="product.batch",
@@ -1228,7 +1234,8 @@ async def batch_products(body: ProductBatchIn,
     await db.commit()
     await invalidate_prefix(f"cat:list:{tid}|")
     await invalidate_prefix("cat:tree:")
-    return {"ok": True, "updated": updated, "action": body.action}
+    return {"ok": True, "updated": updated, "action": body.action,
+            "failed": failed}
 
 
 def _csv_int(v, default: int = 0) -> int:
@@ -1321,6 +1328,9 @@ async def import_products(file: UploadFile,
         pp = _csv_int(r.get("purchase_price_cents"), 0)
         sname = (r.get("supplier_name") or "").strip()
         active = (r.get("active") or "").strip().lower() not in ("0", "false", "no")
+        if active and (price <= 0 or not cat):
+            skipped += 1
+            continue
         existing = None
         if pid:
             existing = (await db.scalars(select(Product).where(
@@ -3535,6 +3545,9 @@ async def _create_listing_task(body: ListingCreate,
             # 真正上货：写回自有 shop 商品库（多语言标题/卖点 + 上架）
             p.names = names_out
             p.descriptions = desc_out
+            # 上架前置校验：缺售价/分类不允许上架
+            _validate_listing_ready(name=p.name, price_cents=p.price_cents,
+                                    category_id=p.category_id, active=True)
             p.active = True
             task.status = "succeeded"
             task.completed_at = _now()
