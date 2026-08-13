@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, Card, Spinner, useAuth } from "@map/shared";
 
 export function BillingPage() {
-  const { admin, user } = useAuth();
+  const { admin, user, api } = useAuth();
   const qc = useQueryClient();
   const [err, setErr] = useState("");
   const [seats, setSeats] = useState(0);
@@ -12,6 +12,20 @@ export function BillingPage() {
   const { data, isLoading } = useQuery({
     queryKey: ["billing"],
     queryFn: () => user.billing(),
+  });
+  const tokenUsage = useQuery({
+    queryKey: ["platform-token-usage"],
+    queryFn: () => api.get<{
+      platform: { tokens_used: number; monthly_token_quota: number };
+      merchants_total_tokens_used: number;
+      merchants_total_quota: number;
+      merchants: Array<{
+        tenant_id: string;
+        name: string;
+        tokens_used: number;
+        monthly_token_quota: number;
+      }>;
+    }>("/v1/platform/token-usage"),
   });
 
   useEffect(() => {
@@ -99,6 +113,59 @@ export function BillingPage() {
               <p className="tnum mt-1 text-lg font-semibold">{data?.interval ?? "—"}</p>
             </Card>
           </div>
+
+          <Card className="mt-4">
+            <h3 className="mb-3 text-sm font-semibold">Token 用量（平台 vs 商家）</h3>
+            {tokenUsage.isLoading ? (
+              <Spinner />
+            ) : (
+              <div className="space-y-3 text-sm">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <p className="text-xs text-dim">平台自营</p>
+                    <p className="tnum font-medium">
+                      {tokenUsage.data?.platform.tokens_used ?? 0}
+                      {tokenUsage.data?.platform.monthly_token_quota
+                        ? ` / ${tokenUsage.data.platform.monthly_token_quota}`
+                        : ""}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-dim">商家合计</p>
+                    <p className="tnum font-medium">
+                      {tokenUsage.data?.merchants_total_tokens_used ?? 0}
+                      {tokenUsage.data?.merchants_total_quota
+                        ? ` / ${tokenUsage.data.merchants_total_quota}`
+                        : ""}
+                    </p>
+                  </div>
+                </div>
+                {(tokenUsage.data?.merchants ?? []).length > 0 && (
+                  <div className="max-h-48 overflow-y-auto rounded-lg border border-border">
+                    <table className="w-full text-sm">
+                      <thead className="bg-panel text-dim">
+                        <tr>
+                          <th className="px-3 py-2 text-left">商家</th>
+                          <th className="px-3 py-2 text-right">已用 / 配额</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {tokenUsage.data!.merchants.map((m) => (
+                          <tr key={m.tenant_id} className="border-t border-border">
+                            <td className="px-3 py-2">{m.name || m.tenant_id}</td>
+                            <td className="tnum px-3 py-2 text-right">
+                              {m.tokens_used}
+                              {m.monthly_token_quota ? ` / ${m.monthly_token_quota}` : ""}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </Card>
 
           <Card className="mt-4 space-y-4">
             <div className="flex flex-wrap items-end gap-3">

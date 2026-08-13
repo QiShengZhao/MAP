@@ -16,7 +16,7 @@ const NAV = [
 const TITLES: Record<string, string> = Object.fromEntries(NAV.map((n) => [n.to, n.key]));
 
 export function Layout() {
-  const { session, logout } = useAuth();
+  const { session, isPlatformAdmin, logout } = useAuth();
   const { pathname } = useLocation();
   const [collapsed, setCollapsed] = useState(
     () => localStorage.getItem("erp.sidebar.collapsed") === "1",
@@ -98,6 +98,11 @@ export function Layout() {
           </button>
           <h1 className="text-[13px] font-medium text-text">{title}</h1>
           <div className="ml-auto flex items-center gap-3">
+            {isPlatformAdmin && (
+              <span className="rounded-full bg-accent/15 px-2 py-0.5 text-xs text-accent">
+                平台账号
+              </span>
+            )}
             {!collapsed && (
               <span className="hidden text-xs text-dim sm:inline">{session?.userEmail}</span>
             )}
