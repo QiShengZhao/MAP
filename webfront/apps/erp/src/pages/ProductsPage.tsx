@@ -42,6 +42,7 @@ export function ProductsPage() {
   const [newForm, setNewForm] = useState<NewProduct>(emptyNew);
   const [varForm, setVarForm] = useState<VarForm>(emptyVar);
   const [editingVar, setEditingVar] = useState<ErpVariant | null>(null);
+  const [showVarForm, setShowVarForm] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [adjustOpen, setAdjustOpen] = useState(false);
@@ -142,7 +143,7 @@ export function ProductsPage() {
     mutationFn: (b: Record<string, unknown>) => editingVar
       ? erpApi(api).updateVariant(detailId!, editingVar.id, b)
       : erpApi(api).createVariant(detailId!, b),
-    onSuccess: () => { invalidate(); toast.ok(editingVar ? "规格已更新" : "规格已添加"); setVarForm(emptyVar); setEditingVar(null); },
+    onSuccess: () => { invalidate(); toast.ok(editingVar ? "规格已更新" : "规格已添加"); setVarForm(emptyVar); setEditingVar(null); setShowVarForm(false); },
     onError: (e) => err(e, "规格保存失败"),
   });
   const saveProduct = useMutation({
@@ -532,7 +533,7 @@ export function ProductsPage() {
             <div>
               <div className="mb-2 flex items-center justify-between">
                 <h3 className="text-sm font-semibold">SKU 规格（{detail.variants.length}）</h3>
-                <Button variant="ghost" onClick={() => { setEditingVar(null); setVarForm({ ...emptyVar, options: Object.fromEntries(dims.map((d) => [d, ""])) }); }}>
+                <Button variant="ghost" onClick={() => { setEditingVar(null); setVarForm({ ...emptyVar, options: Object.fromEntries(dims.map((d) => [d, ""])) }); setShowVarForm(true); }}>
                   ＋ 添加规格
                 </Button>
               </div>
@@ -553,7 +554,7 @@ export function ProductsPage() {
                         <td className="px-3 py-2">{v.stock}</td>
                         <td className="px-3 py-2">
                           <span className="row-actions">
-                            <Button variant="ghost" onClick={() => { setEditingVar(v); setVarForm({ sku: v.sku, options: { ...v.options }, price_cents: String(v.price_cents), stock: String(v.stock), safety_stock: String(v.safety_stock), weight_g: String(v.weight_g), image_url: v.image_url }); }}>编辑</Button>
+                            <Button variant="ghost" onClick={() => { setEditingVar(v); setVarForm({ sku: v.sku, options: { ...v.options }, price_cents: String(v.price_cents), stock: String(v.stock), safety_stock: String(v.safety_stock), weight_g: String(v.weight_g), image_url: v.image_url }); setShowVarForm(true); }}>编辑</Button>
                             <Button variant="ghost" onClick={() => delVariant.mutate(v.id)}>删除</Button>
                           </span>
                         </td>
@@ -566,7 +567,7 @@ export function ProductsPage() {
                 </table>
               </div>
 
-              {(editingVar || varForm.sku || dims.length > 0) && (
+              {(editingVar || showVarForm) && (
                 <div className="mt-3 rounded-lg border border-border bg-surface p-3">
                   <p className="mb-2 text-xs font-semibold text-dim">{editingVar ? "编辑规格" : "添加规格"}</p>
                   <div className="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-4">
@@ -594,7 +595,7 @@ export function ProductsPage() {
                     )}
                   </div>
                   <div className="mt-3 flex justify-end gap-2">
-                    <Button variant="ghost" onClick={() => { setVarForm(emptyVar); setEditingVar(null); }}>取消</Button>
+                    <Button variant="ghost" onClick={() => { setVarForm(emptyVar); setEditingVar(null); setShowVarForm(false); }}>取消</Button>
                     <Button disabled={!varForm.sku.trim()} onClick={() => saveVariant.mutate({ ...varForm, price_cents: Number(varForm.price_cents), stock: Number(varForm.stock), safety_stock: Number(varForm.safety_stock), weight_g: Number(varForm.weight_g) })}>
                       保存规格
                     </Button>
