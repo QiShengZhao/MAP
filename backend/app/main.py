@@ -73,6 +73,8 @@ async def bootstrap_platform_tenant():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_tracing("agent-api")
+    from app.platform_services.log_buffer import install_log_buffer
+    install_log_buffer()
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
     from app.infra.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "api", port=8000)

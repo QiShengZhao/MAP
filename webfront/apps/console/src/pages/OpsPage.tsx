@@ -11,6 +11,9 @@ interface ServerHealth {
     SwapTotal: number;
     SwapFree: number;
   } | null;
+  cpu_percent: number | null;
+  disk: { total: number; used: number; free: number } | null;
+  uptime_seconds: number | null;
 }
 
 interface PipelineStatus {
@@ -33,8 +36,16 @@ interface DataHealth {
   ok: boolean;
 }
 
-function gb(bytes?: number): string {
+function gb(bytes?: number | null): string {
   return bytes ? `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB` : "—";
+}
+
+function uptime(seconds?: number | null): string {
+  if (!seconds) return "—";
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  return d > 0 ? `${d}d ${h}h` : `${h}h ${m}m`;
 }
 
 export function OpsPage() {
@@ -42,19 +53,66 @@ export function OpsPage() {
   const server = useQuery({
     queryKey: ["ops", "server"],
     queryFn: () => api.get<ServerHealth>("/v1/platform/server-health"),
+    refetchInterval: 15000,
   });
   const pipelines = useQuery({
     queryKey: ["ops", "pipelines"],
     queryFn: () => api.get<PipelineStatus>("/v1/platform/observability/pipelines"),
+    refetchInterval: 15000,
   });
   const data = useQuery({
     queryKey: ["ops", "data"],
     queryFn: () => api.get<DataHealth>("/v1/platform/data-health"),
+    refetchInterval: 30000,
   });
 
+  const s = server.data;
+  const memUsed = s?.memory
+    ? s.memory.MemTotal - s.memory.MemAvailable
+    : 0;
+  const memPct = s?.memory?.MemTotal
+    ? Math.round((memUsed / s.memory.MemTotal) * 100)
+    : null;
+  const diskPct = s?.disk?.total
+    ? Math.round((s.disk.used / s.disk.total) * 100)
+    : null;
+
   return (
-    <div className="mx-auto max-w-5xl space-y-4 p-6">
+    <div className="mx-auto max-w-6xl space-y-4 p-6">
       <h2 className="text-lg font-semibold">平台运维</h2>
+
+      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+        <Card>
+          <p className="text-xs text-dim">CPU 使用率</p>
+          <p className="tnum mt-1 text-2xl font-semibold">
+            {s?.cpu_percent != null ? `${s.cpu_percent}%` : "—"}
+          </p>
+        </Card>
+        <Card>
+          <p className="text-xs text-dim">内存</p>
+          <p className="tnum mt-1 text-2xl font-semibold">
+            {memPct != null ? `${memPct}%` : "—"}
+          </p>
+          <p className="text-xs text-dim">
+            {gb(s?.memory?.MemAvailable)} / {gb(s?.memory?.MemTotal)}
+          </p>
+        </Card>
+        <Card>
+          <p className="text-xs text-dim">磁盘</p>
+          <p className="tnum mt-1 text-2xl font-semibold">
+            {diskPct != null ? `${diskPct}%` : "—"}
+          </p>
+          <p className="text-xs text-dim">
+            {gb(s?.disk?.used)} / {gb(s?.disk?.total)}
+          </p>
+        </Card>
+        <Card>
+          <p className="text-xs text-dim">运行时长</p>
+          <p className="tnum mt-1 text-2xl font-semibold">
+            {uptime(s?.uptime_seconds)}
+          </p>
+        </Card>
+      </div>
 
       <Card>
         <h3 className="mb-3 text-sm font-semibold">服务器</h3>
@@ -64,24 +122,24 @@ export function OpsPage() {
           <div className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">
             <div>
               <p className="text-xs text-dim">主机</p>
-              <p className="font-medium">{server.data?.hostname ?? "—"}</p>
+              <p className="font-medium">{s?.hostname ?? "—"}</p>
             </div>
             <div>
               <p className="text-xs text-dim">CPU 核数</p>
-              <p className="font-medium">{server.data?.cpu_count ?? "—"}</p>
+              <p className="font-medium">{s?.cpu_count ?? "—"}</p>
             </div>
             <div>
               <p className="text-xs text-dim">负载 1m / 5m / 15m</p>
               <p className="font-medium">
-                {server.data?.load_avg
-                  ? `${server.data.load_avg["1m"]} / ${server.data.load_avg["5m"]} / ${server.data.load_avg["15m"]}`
+                {s?.load_avg
+                  ? `${s.load_avg["1m"]} / ${s.load_avg["5m"]} / ${s.load_avg["15m"]}`
                   : "—"}
               </p>
             </div>
             <div>
-              <p className="text-xs text-dim">内存 可用 / 总量</p>
+              <p className="text-xs text-dim">Swap 可用 / 总量</p>
               <p className="font-medium">
-                {gb(server.data?.memory?.MemAvailable)} / {gb(server.data?.memory?.MemTotal)}
+                {gb(s?.memory?.SwapFree)} / {gb(s?.memory?.SwapTotal)}
               </p>
             </div>
           </div>

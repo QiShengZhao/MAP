@@ -302,15 +302,20 @@ async def observability_pipelines(auth: AuthContext = padm):
 
 @router.get("/server-health")
 async def server_health(auth: AuthContext = padm):
-    """平台运维：宿主机负载 / 内存（Linux /proc 采样，非 Linux 降级返回基本信息）。"""
+    """平台运维：宿主机 CPU / 内存 / 磁盘 / 负载（Linux /proc 采样）。"""
+    import asyncio
     import os
     import platform as _platform
+    import shutil
 
     info = {
         "hostname": _platform.node(),
         "cpu_count": os.cpu_count() or 0,
         "load_avg": None,
         "memory": None,
+        "cpu_percent": None,
+        "disk": None,
+        "uptime_seconds": None,
     }
     try:
         load = open("/proc/loadavg").read().split()
@@ -319,6 +324,11 @@ async def server_health(auth: AuthContext = padm):
             "5m": float(load[1]),
             "15m": float(load[2]),
         }
+    except Exception:
+        pass
+    try:
+        uptime = open("/proc/uptime").read().split()
+        info["uptime_seconds"] = float(uptime[0])
     except Exception:
         pass
     try:
@@ -334,7 +344,43 @@ async def server_health(auth: AuthContext = padm):
             info["memory"] = mem
     except Exception:
         pass
+    try:
+        def _cpu_times():
+            with open("/proc/stat") as f:
+                parts = f.readline().split()[1:]
+            return sum(int(x) for x in parts), int(parts[3]) + int(parts[4])
+
+        total1, idle1 = _cpu_times()
+        await asyncio.sleep(0.3)
+        total2, idle2 = _cpu_times()
+        dt = total2 - total1
+        if dt > 0:
+            info["cpu_percent"] = round(100 * (1 - (idle2 - idle1) / dt), 1)
+    except Exception:
+        pass
+    try:
+        disk = shutil.disk_usage("/")
+        info["disk"] = {
+            "total": disk.total,
+            "used": disk.used,
+            "free": disk.free,
+        }
+    except Exception:
+        pass
     return info
+
+
+@router.get("/logs")
+async def platform_logs(
+    level: str | None = None,
+    query: str = "",
+    limit: int = 200,
+    auth: AuthContext = padm,
+):
+    """日志管理：读取 api 进程最近日志（内存环形缓冲）。"""
+    from app.platform_services.log_buffer import recent_logs
+    limit = max(1, min(limit, 1000))
+    return {"logs": recent_logs(level=level, query=query, limit=limit)}
 
 
 @router.get("/token-usage")
