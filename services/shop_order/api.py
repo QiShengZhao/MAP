@@ -1604,11 +1604,18 @@ async def _accrue_settlement(db, order) -> None:
 
 
 async def refund_settlement(db, order, refunded_cents: int,
-                            event_key: str = "") -> None:
-    """退款冲回商家分账（按累计已退金额幂等，支持多次部分退）。"""
+                            event_key: str = "", *,
+                            goods_cents: int | None = None) -> None:
+    """退款冲回商家分账（按累计已退金额幂等，支持多次部分退）。
+
+    ``goods_cents``：这笔退款里属于商品净额的部分，调用方知道就传。
+    RMA 退货退的是纯商品价，不传会被当成整单按比例切一刀，导致少冲回
+    （见 accrue_order_refund 的说明）。
+    """
     try:
         from app.platform_services.shop_settlement import accrue_order_refund
-        await accrue_order_refund(db, order, refunded_cents, event_key)
+        await accrue_order_refund(db, order, refunded_cents, event_key,
+                                  goods_cents=goods_cents)
     except Exception:
         log.exception("settlement refund failed order=%s", order.order_no)
 

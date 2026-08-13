@@ -967,10 +967,13 @@ async def refund_return(return_id: str, auth: AuthContext = padm,
     if not order:
         raise HTTPException(404, "order not found")
     try:
-        # 退货已收到，库存在 receive 阶段回补过，这里只走退款
-        refund, _ = await _execute_order_refund(db, order,
-                                                r.refund_amount_cents,
-                                                restock=False)
+        # 退货已收到，库存在 receive 阶段回补过，这里只走退款。
+        # refund_amount_cents 由 suggested_refund_cents 算出，是**纯商品净额**
+        # （不含运费与税，且已扣折扣分摊），故整笔即 goods_cents：买家把货退了
+        # 就该按商品价冲回商家分账，而不是按「占订单总额的比例」切一刀。
+        refund, _ = await _execute_order_refund(
+            db, order, r.refund_amount_cents, restock=False,
+            goods_cents=r.refund_amount_cents)
     except PaymentError as e:
         raise HTTPException(502, f"refund failed: {e}")
     r.status = REFUNDED
@@ -1583,13 +1586,17 @@ async def refund_order(order_id: str, req: RefundIn | None = None,
             "restocked": was_unshipped}
 
 async def _execute_order_refund(db, order, amount_cents: int = 0,
-                                restock: bool = True) -> tuple[dict, bool]:
+                                restock: bool = True, *,
+                                goods_cents: int | None = None
+                                ) -> tuple[dict, bool]:
     """共享退款执行：Stripe 退款 + 订单状态流转 + 未发货回补库存。
 
     amount_cents > 0 且小于订单总额时为部分退款：订单保留原状态并累计已退金额，
     不置 refunded、不回补库存（货通常已发出）；全额退款才走 refunded。
     restock=False 用于退货流程——库存已在仓库确认收货时补过，
     这里再补一次会虚增库存。
+    goods_cents：本次退款里属于商品净额的部分，用于分账冲回；调用方知道
+    构成就传（RMA 退的是纯商品价），不传则按订单总额比例分摊。
     管理端直接退款与售后审批通过共用；失败抛 PaymentError。"""
     from app.platform_services.payment import get_payment_provider
     pay_id = order.waffo_order_id or ""  # Stripe 通道存 pi_*
@@ -1610,7 +1617,8 @@ async def _execute_order_refund(db, order, amount_cents: int = 0,
     # 商家分账冲回：按累计已退金额幂等，支持多次部分退
     from services.shop_order.api import refund_settlement
     await refund_settlement(db, order, this_refund,
-                            event_key=str(order.refunded_cents))
+                            event_key=str(order.refunded_cents),
+                            goods_cents=goods_cents)
     if partial:
         return refund, False
     order.status = "refunded"

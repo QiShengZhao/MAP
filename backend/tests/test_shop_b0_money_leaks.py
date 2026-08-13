@@ -215,3 +215,159 @@ async def test_b0_3_successful_auto_refund_records_amount(db_session,
 
     assert order.status == "refunded"
     assert order.refunded_cents == 2000, "已退金额为 0 会导致管理端可以再退一次"
+
+
+# ---------------------------------------------------------------- B0-4
+# 分账冲回口径：退款金额本身不携带构成信息，必须由调用方告知商品部分
+_SUB, _TAX, _SHIP = 10000, 1900, 500        # 含 19% VAT 的典型欧盟订单
+_TOTAL = _SUB + _TAX + _SHIP                # 12400
+_RATE = 1000                                # 抽成 10%
+
+
+async def _settled_seller_order(db, slug: str, *, discount=0, refunded=0):
+    """建一条已计提分账的商家订单，返回 (Order, seller_tenant_id)。"""
+    from app.domain.models import SellerShop
+    from app.platform_services.shop_settlement import accrue_order_paid
+
+    seller = Tenant(name=f"商家 {slug}", slug=slug, plan="pro")
+    db.add(seller)
+    await db.flush()
+    db.add(SellerShop(tenant_id=seller.id, store_name=slug, store_slug=slug,
+                      status="active", commission_rate_bps=_RATE))
+    order = Order(tenant_id=seller.id, seller_tenant_id=seller.id,
+                  user_id="u-b04", order_no=f"SHOP-B04-{slug}",
+                  status="paid", currency="EUR",
+                  subtotal_cents=_SUB, discount_cents=discount,
+                  shipping_fee_cents=_SHIP,
+                  total_cents=_TOTAL - discount, address=ADDR,
+                  waffo_order_id=f"pi_{slug}", refunded_cents=refunded)
+    db.add(order)
+    await db.flush()
+    await accrue_order_paid(db, order)
+    await db.commit()
+    return order, seller.id
+
+
+async def test_b0_4_rma_goods_refund_reverses_full_goods_not_a_ratio(
+        db_session):
+    """RMA 退纯商品价 → 必须冲回**全部**商品净额，而不是占总额的比例。
+
+    此前按 退款额/total_cents 的比例冲回：含 19% VAT 与运费的订单，买家把货
+    全退了、钱也退了，商家账上却还留着约 16% 的虚假销售额，变成可提现余额。
+    """
+    from app.platform_services.shop_settlement import (accrue_order_refund,
+                                                       seller_balance)
+
+    order, stid = await _settled_seller_order(db_session, "b0-4-rma")
+    # 退货只退商品价（不退运费与税），调用方知道构成 → 显式传 goods_cents
+    await accrue_order_refund(db_session, order, _SUB, event_key=str(_SUB),
+                              goods_cents=_SUB)
+    await db_session.commit()
+
+    bal = await seller_balance(db_session, stid)
+    assert bal["refund_cents"] == _SUB, (
+        f"应冲回全部商品净额 {_SUB}，实际 {bal['refund_cents']}"
+        "（按比例切一刀只会冲回 8065）")
+    assert bal["balance_cents"] == 0, "商家余额里还留着虚假销售额"
+
+
+async def test_b0_4_proportional_fallback_kept_when_composition_unknown(
+        db_session):
+    """不传 goods_cents 时保持按比例分摊——Stripe webhook 只知道金额。
+
+    这条不是「容忍旧错」：webhook 场景下平台确实无从得知退款构成，按比例是
+    可得的最好估计。改动的是「明明知道构成却不用」的那条路径。
+    """
+    from app.platform_services.shop_settlement import (accrue_order_refund,
+                                                       seller_balance)
+
+    order, stid = await _settled_seller_order(db_session, "b0-4-prop")
+    await accrue_order_refund(db_session, order, _SUB, event_key=str(_SUB))
+    await db_session.commit()
+
+    bal = await seller_balance(db_session, stid)
+    assert bal["refund_cents"] == round(_SUB * _SUB / _TOTAL)
+
+
+async def test_b0_4_full_money_refund_clears_base_exactly(db_session):
+    """钱退满 → 商品净额必须冲平，不留舍入残渣。"""
+    from app.platform_services.shop_settlement import (accrue_order_refund,
+                                                       seller_balance)
+
+    order, stid = await _settled_seller_order(db_session, "b0-4-full")
+    order.refunded_cents = _TOTAL
+    await accrue_order_refund(db_session, order, _TOTAL,
+                              event_key=str(_TOTAL))
+    await db_session.commit()
+
+    bal = await seller_balance(db_session, stid)
+    assert bal["refund_cents"] == _SUB
+    assert bal["balance_cents"] == 0
+
+
+async def test_b0_4_cumulative_reversal_never_exceeds_accrued_base(db_session):
+    """多次部分退累计冲回不得超过原计提基数，否则商家余额被冲成负数。"""
+    from app.platform_services.shop_settlement import (accrue_order_refund,
+                                                       seller_balance)
+
+    order, stid = await _settled_seller_order(db_session, "b0-4-multi")
+    # 三次都声称退了全部商品额——第二、三次应被余额夹住，不再重复冲回
+    for i in range(3):
+        await accrue_order_refund(db_session, order, _SUB,
+                                  event_key=f"k{i}", goods_cents=_SUB)
+    await db_session.commit()
+
+    bal = await seller_balance(db_session, stid)
+    assert bal["refund_cents"] == _SUB, "累计冲回超出了计提基数"
+    assert bal["balance_cents"] == 0
+
+
+async def test_b0_4_commission_reversal_uses_accrued_rate_snapshot(db_session):
+    """抽成冲回按**下单时快照的费率**算，不是店铺当前费率。
+
+    费率若在下单与售后之间被调整过，按新费率冲回会与当初计提的抽成对不上，
+    差额永久留在台账里。
+    """
+    from sqlalchemy import select as _select
+
+    from app.domain.models import SellerShop
+    from app.platform_services.shop_settlement import (accrue_order_refund,
+                                                       seller_balance)
+
+    order, stid = await _settled_seller_order(db_session, "b0-4-rate")
+    shop = await db_session.scalar(_select(SellerShop).where(
+        SellerShop.tenant_id == stid))
+    shop.commission_rate_bps = 2500          # 售后之前平台上调了抽成
+    await db_session.commit()
+
+    order.refunded_cents = _TOTAL
+    await accrue_order_refund(db_session, order, _TOTAL,
+                              event_key=str(_TOTAL))
+    await db_session.commit()
+
+    bal = await seller_balance(db_session, stid)
+    assert bal["commission_refund_cents"] == bal["commission_cents"], (
+        "返还的抽成与计提的抽成对不上——用了变更后的费率")
+    assert bal["balance_cents"] == 0
+
+
+# --- 存量差异报表的纯函数（上线前置，见 scripts/settlement_variance_report.py）
+def test_b0_4_variance_report_quantifies_the_vat_gap():
+    from scripts.settlement_variance_report import recompute_reversal
+
+    old_back, _, new_back, _ = recompute_reversal(
+        subtotal_cents=_SUB, discount_cents=0, total_cents=_TOTAL,
+        refunded_cents=_SUB, rate_bps=_RATE, rma_goods_cents=_SUB)
+    assert old_back == round(_SUB * _SUB / _TOTAL) == 8065
+    assert new_back == _SUB
+    assert new_back - old_back == 1935      # 每笔此类订单的虚假销售额
+
+
+def test_b0_4_variance_report_reports_no_gap_for_plain_full_refund():
+    """无税无运费的整单退：新旧口径本就一致，不该被报成差异。"""
+    from scripts.settlement_variance_report import recompute_reversal
+
+    old_back, old_fee, new_back, new_fee = recompute_reversal(
+        subtotal_cents=10000, discount_cents=0, total_cents=10000,
+        refunded_cents=10000, rate_bps=_RATE, rma_goods_cents=None)
+    assert (old_back, old_fee) == (new_back, new_fee) == (10000, 1000)

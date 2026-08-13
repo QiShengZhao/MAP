@@ -121,11 +121,56 @@ async def accrue_order_paid(db, order: Order) -> dict:
             "net_cents": base - fee}
 
 
-async def accrue_order_refund(db, order: Order, refunded_cents: int,
-                              event_key: str = "") -> dict:
-    """订单退款 → 按本次退款占比冲回销售额与抽成。
+async def _reversed_so_far(db, seller: str, order_id: str) -> tuple[int, int]:
+    """该订单已冲回的（商品净额, 抽成返还），均为非负数。
 
-    退款占比以订单应付总额（total_cents）为分母，全额退款即整单冲平。
+    按 ref_id 前缀匹配：历次部分退的 ref_id 是 ``order.id:<累计已退金额>``，
+    首次无 event_key 时就是 ``order.id`` 本身。
+    """
+    rows = (await db.execute(
+        select(SellerLedgerEntry.entry_type,
+               func.coalesce(func.sum(SellerLedgerEntry.amount_cents), 0))
+        .where(SellerLedgerEntry.tenant_id == seller,
+               SellerLedgerEntry.entry_type.in_((REFUND, COMMISSION_REFUND)),
+               SellerLedgerEntry.ref_id.like(f"{order_id}%"))
+        .group_by(SellerLedgerEntry.entry_type))).all()
+    by_type = {t: int(v or 0) for t, v in rows}
+    return -by_type.get(REFUND, 0), by_type.get(COMMISSION_REFUND, 0)
+
+
+async def _accrued_rate_bps(db, seller: str, order_id: str) -> int | None:
+    """取计提销售额时快照的抽成费率。
+
+    **必须用快照而非店铺当前费率**：费率若在下单与售后之间被调整过，按新
+    费率冲回会与当初计提的抽成对不上，差额永久留在台账里。
+    """
+    return await db.scalar(select(SellerLedgerEntry.commission_rate_bps).where(
+        SellerLedgerEntry.tenant_id == seller,
+        SellerLedgerEntry.ref_id == order_id,
+        SellerLedgerEntry.entry_type == SALE))
+
+
+async def accrue_order_refund(db, order: Order, refunded_cents: int,
+                              event_key: str = "", *,
+                              goods_cents: int | None = None) -> dict:
+    """订单退款 → 冲回商家销售额与抽成。
+
+    ``refunded_cents`` 是**实际退给买家的钱**（含税含运的总额空间）。
+    ``goods_cents`` 是这笔钱里属于商品净额的部分：调用方知道就传，
+    不知道传 None 走按比例分摊兜底。
+
+    **为什么必须区分这两者**：退款金额本身不携带构成信息。同样退 10000，
+    可能是「整单按比例切一刀」，也可能是「商品全退、税与运费不退」——
+    RMA 退货就是后者（``suggested_refund_cents`` 只算商品价）。此前一律
+    按 ``退款额 / total_cents`` 的比例冲回，而 total_cents 含税含运、结算
+    基数不含，于是买家把货全退了、商家账上却还挂着虚假销售额：19% VAT 的
+    订单只冲回约 84%，剩下那截永久变成可提现余额，是实打实的资损。
+
+    另有两条兜底：
+    - 累计冲回额不超过原计提基数（多次部分退的舍入不会越冲越多）；
+    - 钱退满（``order.refunded_cents`` ≥ ``total_cents``）时把余额一次
+      冲平，不留舍入残渣。
+
     支持多次部分退款：event_key 传本次退款后的累计已退金额，
     幂等键 = order.id:event_key，重复回调同一笔不会重复冲账。
     """
@@ -138,18 +183,43 @@ async def accrue_order_refund(db, order: Order, refunded_cents: int,
     if await _has_entry(db, ref, REFUND):
         return {"skipped": "already_refunded"}
 
-    total = max(1, int(order.total_cents or 0))
-    ratio = min(1.0, refunded_cents / total)
     base = settlement_base_cents(order)
-    shop = await _seller_shop(db, seller)
-    rate = int(shop.commission_rate_bps or 0) if shop else 0
-    back_base = int(round(base * ratio))
-    back_fee = commission_cents(back_base, rate)
+    back_so_far, fee_back_so_far = await _reversed_so_far(db, seller, order.id)
+    remaining_base = max(0, base - back_so_far)
+
+    if goods_cents is not None:
+        back_base = min(max(0, int(goods_cents)), remaining_base)
+    else:
+        total = max(1, int(order.total_cents or 0))
+        ratio = min(1.0, refunded_cents / total)
+        back_base = min(int(round(base * ratio)), remaining_base)
+
+    # 钱已退满 → 商品净额必须冲平，否则舍入残渣长期挂在可提现余额里
+    order_total = int(order.total_cents or 0)
+    if order_total and int(order.refunded_cents or 0) >= order_total:
+        back_base = remaining_base
+
+    rate = await _accrued_rate_bps(db, seller, order.id)
+    if rate is None:
+        shop = await _seller_shop(db, seller)
+        rate = int(shop.commission_rate_bps or 0) if shop else 0
+    rate = int(rate)
+
+    # 抽成按「累计应返还 − 已返还」算，逐笔舍入不会累积偏差
+    total_fee = commission_cents(base, rate)
+    target_fee_back = min(commission_cents(back_so_far + back_base, rate),
+                          total_fee)
+    back_fee = max(0, target_fee_back - fee_back_so_far)
+
+    if back_base <= 0 and back_fee <= 0:
+        return {"skipped": "nothing_left_to_reverse"}
+
+    pct = (back_so_far + back_base) / base * 100 if base else 0
     db.add(SellerLedgerEntry(
         tenant_id=seller, entry_type=REFUND, ref_id=ref,
         order_no=order.order_no, amount_cents=-back_base,
         currency=order.currency, commission_rate_bps=rate,
-        memo=f"退款冲回（{ratio * 100:.0f}%）"))
+        memo=f"退款冲回（累计 {pct:.0f}%）"))
     if back_fee:
         db.add(SellerLedgerEntry(
             tenant_id=seller, entry_type=COMMISSION_REFUND, ref_id=ref,
