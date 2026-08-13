@@ -4,16 +4,17 @@
 import logging
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func, update
 
 from app.api.deps import AuthContext, require_platform_admin
 from app.config import settings
-from app.domain.models import (BillingAccount, FxRate, OpsAutomationRun,
-                               Product, ProductVariant, ProductZonePrice,
-                               PurchaseOrder, PurchaseOrderLine, RiskRule,
-                               ShippingZone, Tenant)
+from app.domain.models import (ApiKey, BillingAccount, FxRate,
+                               OpsAutomationRun, Product, ProductVariant,
+                               ProductZonePrice, PurchaseOrder,
+                               PurchaseOrderLine, RiskRule, ShippingZone,
+                               Tenant)
 from app.infra.db import get_db
 
 log = logging.getLogger("api.platform.ops")
@@ -447,6 +448,112 @@ async def generate_token_key(tenant_id: str, auth: AuthContext = padm,
     if not key:
         raise HTTPException(400, "new-api gateway not configured")
     return {"ok": True, "api_key": key}
+
+
+class ApiKeyCreate(BaseModel):
+    tenant_id: str
+    name: str = Field(min_length=1, max_length=64)
+    monthly_token_quota: int = Field(0, ge=0)
+
+
+@router.get("/tenants")
+async def list_tenants(auth: AuthContext = padm, db=Depends(get_db)):
+    """租户列表（平台/商家），供 API Key / 配额等管理下拉使用。"""
+    rows = (await db.scalars(
+        select(Tenant).order_by(Tenant.created_at.desc()))).all()
+    return {"tenants": [
+        {"id": t.id, "name": t.name, "slug": t.slug} for t in rows
+    ]}
+
+
+def _api_key_public(k: ApiKey, tenant_name: str = "") -> dict:
+    return {
+        "id": k.id,
+        "tenant_id": k.tenant_id,
+        "tenant_name": tenant_name or k.tenant_id,
+        "name": k.name,
+        "key": k.key or "",
+        "monthly_token_quota": int(k.monthly_token_quota),
+        "enabled": bool(k.enabled),
+        "created_at": k.created_at.isoformat() if k.created_at else None,
+    }
+
+
+@router.get("/api-keys")
+async def list_api_keys(tenant_id: str | None = None,
+                        auth: AuthContext = padm, db=Depends(get_db)):
+    """API Key 管理：列出平台/商户的多个调用密钥。"""
+    q = select(ApiKey).order_by(ApiKey.created_at.desc())
+    if tenant_id:
+        q = q.where(ApiKey.tenant_id == tenant_id)
+    keys = (await db.scalars(q)).all()
+    tenants = {t.id: t for t in (await db.scalars(select(Tenant))).all()}
+    return {"keys": [
+        _api_key_public(k, tenants.get(k.tenant_id).name
+                        if tenants.get(k.tenant_id) else "")
+        for k in keys
+    ]}
+
+
+@router.post("/api-keys", status_code=201)
+async def create_api_key(req: ApiKeyCreate, auth: AuthContext = padm,
+                         db=Depends(get_db)):
+    """创建调用密钥，并尽力在 new-api 侧创建对应令牌。"""
+    k = ApiKey(tenant_id=req.tenant_id, name=req.name,
+               monthly_token_quota=req.monthly_token_quota)
+    db.add(k)
+    await db.flush()
+    try:
+        from app.platform_services.newapi import get_client
+        client = get_client()
+        if client.enabled:
+            token_name = f"MAP-KEY:{k.id}"
+            created = await client.create_token(token_name, []) or {}
+            k.newapi_token_id = str(created.get("id", "") or "")
+            k.key = client._db_full_key(token_name) or ""
+    except Exception:
+        log.exception("provision new-api token for api key failed")
+    await db.commit()
+    tenant = await db.get(Tenant, req.tenant_id)
+    return _api_key_public(k, tenant.name if tenant else "")
+
+
+@router.post("/api-keys/{key_id}/rotate")
+async def rotate_api_key(key_id: str, auth: AuthContext = padm,
+                         db=Depends(get_db)):
+    """刷新密钥：重新在 new-api 创建令牌并更新 key。"""
+    k = await db.get(ApiKey, key_id)
+    if not k:
+        raise HTTPException(404, "api key not found")
+    try:
+        from app.platform_services.newapi import get_client
+        client = get_client()
+        if not client.enabled:
+            raise HTTPException(400, "new-api gateway not configured")
+        token_name = f"MAP-KEY:{k.id}"
+        created = await client.create_token(token_name, []) or {}
+        k.newapi_token_id = str(created.get("id", "") or "")
+        k.key = client._db_full_key(token_name) or ""
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("rotate new-api token for api key failed")
+        raise HTTPException(502, "rotate token failed")
+    await db.commit()
+    tenant = await db.get(Tenant, k.tenant_id)
+    return _api_key_public(k, tenant.name if tenant else "")
+
+
+@router.delete("/api-keys/{key_id}", status_code=204)
+async def delete_api_key(key_id: str, auth: AuthContext = padm,
+                         db=Depends(get_db)):
+    """删除调用密钥（本地记录；new-api 令牌停用尽力而为）。"""
+    k = await db.get(ApiKey, key_id)
+    if not k:
+        raise HTTPException(404, "api key not found")
+    await db.delete(k)
+    await db.commit()
+    return Response(status_code=204)
 
 
 @router.get("/data-health")

@@ -41,6 +41,7 @@ TABLE_DB: dict[str, str] = {
     "memory_items": PLATFORM,
     "sandbox_sessions": PLATFORM,
     "billing_accounts": PLATFORM,
+    "api_keys": PLATFORM,              # new-api 调用密钥（一租户多 key）
     "usage_report_cursors": PLATFORM,
     "risk_rules": PLATFORM,
     "risk_incidents": PLATFORM,

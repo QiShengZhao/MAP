@@ -10,6 +10,7 @@ const NAV = [
   { to: "/ops", key: "平台运维", icon: "🖥️" },
   { to: "/logs", key: "日志管理", icon: "📄" },
   { to: "/users", key: "用户管理", icon: "👥" },
+  { to: "/api-keys", key: "API Key 管理", icon: "🔑" },
 ];
 
 const TITLES: Record<string, string> = Object.fromEntries(NAV.map((n) => [n.to, n.key]));

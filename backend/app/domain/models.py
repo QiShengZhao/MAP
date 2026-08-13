@@ -466,6 +466,20 @@ class BillingAccount(Base):
     tokens_used: Mapped[int] = mapped_column(Integer, default=0)
     quota_period_end: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
+
+class ApiKey(Base):
+    """平台/商户的 new-api 调用密钥（一个租户可有多个）。"""
+    __tablename__ = "api_keys"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(64))
+    newapi_token_id: Mapped[str] = mapped_column(String(64), default="")
+    key: Mapped[str] = mapped_column(String(128), default="")
+    monthly_token_quota: Mapped[int] = mapped_column(Integer, default=0)
+    enabled: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
 class UsageReportCursor(Base):
     __tablename__ = "usage_report_cursors"
     tenant_id: Mapped[str] = mapped_column(String(36), primary_key=True)
