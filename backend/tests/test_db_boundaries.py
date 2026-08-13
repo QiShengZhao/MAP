@@ -21,6 +21,7 @@ SERVICE_DB = {
     "shop_order": bind.ORDER,
     "shop_support": bind.SUPPORT,
     "shop_common": bind.ORDER,     # order 域共享库，单独核算（见白名单注释）
+    "shop_erp": bind.CATALOG,      # get_db_erp = get_db_for(CATALOG)
 }
 
 # 现存跨库引用（燃尽清单，只减不增）。
@@ -43,6 +44,28 @@ ALLOWED_FOREIGN: dict[str, dict[str, set[str]]] = {
         # 待入驻审核落平台管理端后随 RPC 收敛，从白名单移除。
         bind.PLATFORM: {"SellerShop"},
     },
+    # shop_erp 是本轮（2026-08-13）新纳入核算的服务。此前它不在 SERVICE_DB 里，
+    # 于是「表绑 PLATFORM、却由 ERP 的 CATALOG 会话写」这类错绑一个都测不出来
+    # ——agent_decisions 就是这么漏过去的（已改绑 CATALOG）。
+    # 下面是纳入当天的实际引用，作为燃尽基线：存量不炸，但**新增必红**。
+    "shop_erp": {
+        # 商家后台要看订单/履约/售后/分账，经 session_for(ORDER) 显式跨库读。
+        # 这些是设计内的双会话访问，随 order 域 RPC 化逐条收敛。
+        bind.ORDER: {"AnalyticsEvent", "Order", "OrderItem", "RefundRequest",
+                     "SellerLedgerEntry", "SellerPayout", "Shipment",
+                     "ShopCoupon", "TrackingEvent"},
+        # ⚠️ 这四项性质不同，不是「显式跨库」而是**待定的归属问题**：
+        #   User / SellerShop —— platform 域实体，应随 platform_client 收敛
+        #     （shop_common 也在燃尽同一条）。
+        #   UsageRecord / EvalCaseRecord —— 与 agent_decisions 同一缺陷族：
+        #     绑 PLATFORM，写方却是 ERP 的 CATALOG 会话（erp_ai.py 的
+        #     _record_token_usage、api.py 的 reject_agent_run）。分库那天会写进
+        #     没有该表的库。但这两张表在平台侧**有真实读方**（/v1/usage/summary、
+        #     billing_reporter、评测集），照 agent_decisions 那样改绑 CATALOG 会
+        #     把平台侧读断掉，正解是写方改用平台会话/RPC。属跨线设计决策，
+        #     先入白名单冻住现状，不在此处静默改绑。
+        bind.PLATFORM: {"EvalCaseRecord", "SellerShop", "UsageRecord", "User"},
+    },
 }
 
 _MODEL_TABLE = {
@@ -54,7 +77,9 @@ _MODEL_TABLE = {
 def _service_sources(svc: str) -> list[Path]:
     if svc == "shop_common":
         return [SERVICES / "shop_common.py"]
-    return sorted((SERVICES / svc).glob("*.py"))
+    # 递归：shop_erp 有 connectors/ 子包，只扫顶层会漏掉它的跨库引用。
+    # 其余服务是平铺目录，rglob 与 glob 结果相同。
+    return sorted((SERVICES / svc).rglob("*.py"))
 
 
 def _models_used(path: Path) -> set[str]:
