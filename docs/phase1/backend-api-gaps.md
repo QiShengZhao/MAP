@@ -55,7 +55,7 @@
 
 ## 四、遗留项（不阻塞一期）
 
-- **`/shopfront/` 切换**：React 前台目前与旧版静态商城并行（`/store/` vs `/shopfront/`）。正式切换时需同步 `routes_seo.py` 的 canonical / sitemap / llms.txt 链接，并删除 `webfront/apps/shopfront/public/` 下的 `robots.txt` / `sitemap.xml`（子路径下爬虫读不到，以后端动态版本为唯一权威）。
+- **`/shopfront/` 切换**：已完成。旧版静态商城已下线，`/shopfront` 与 `/shopfront/` 301 跳转到 `/store/`；SEO canonical / sitemap / llms.txt 已由后端动态路由承载，前端 `public/robots.txt` / `public/sitemap.xml` 副本已删除。
 - **社交分享卡片**：前台是客户端渲染 SPA，非 Google 爬虫与社交预览抓不到运行时注入的 meta。方案见 `docs/phase1/seo.md`（后端按 URL 注入 meta / SSG 预渲染）。
 - **商品 `slug`**：`Product` 无 slug 字段，前台链接回落商品 id（`p.slug || p.id`），后端详情接口按 id 查。要做可读 URL 需另加字段与迁移。
 

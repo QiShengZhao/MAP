@@ -611,6 +611,20 @@ class BillingAccount(Base):
     tokens_used: Mapped[int] = mapped_column(Integer, default=0)
     quota_period_end: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
+
+class ApiKey(Base):
+    """平台/商户的 new-api 调用密钥（一个租户可有多个）。"""
+    __tablename__ = "api_keys"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(64))
+    newapi_token_id: Mapped[str] = mapped_column(String(64), default="")
+    key: Mapped[str] = mapped_column(String(128), default="")
+    monthly_token_quota: Mapped[int] = mapped_column(Integer, default=0)
+    enabled: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
 class UsageReportCursor(Base):
     __tablename__ = "usage_report_cursors"
     tenant_id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -1032,6 +1046,29 @@ class ShopSession(Base):
                                                     onupdate=now)
 
 
+class AnalyticsEvent(Base):
+    """统一埋点事件：商城买家(source=shopfront) + ERP 商家(source=erp)。
+
+    供 ERP 数据分析看板聚合；旧 shop_funnel_events 仅保留转化漏斗兼容。
+    """
+    __tablename__ = "analytics_events"
+    __table_args__ = (
+        Index("ix_analytics_events_source_event_created",
+              "source", "event", "created_at"),
+        Index("ix_analytics_events_tenant_created",
+              "tenant_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True, default="")
+    source: Mapped[str] = mapped_column(String(16), index=True)
+    event: Mapped[str] = mapped_column(String(32), index=True)
+    actor: Mapped[str] = mapped_column(String(128), default="")
+    session_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    path: Mapped[str] = mapped_column(String(255), default="")
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+
+
 class ShopCoupon(Base):
     __tablename__ = "shop_coupons"
     __table_args__ = (UniqueConstraint("tenant_id", "code",
@@ -1364,6 +1401,27 @@ class McpServerDef(Base):
     headers: Mapped[dict] = mapped_column(JSON, default=dict)
     timeout_seconds: Mapped[int] = mapped_column(Integer, default=30)
     enabled: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class PlatformContent(Base):
+    """平台前台内容实体：banner（首页轮播）/ announcement（顶部公告）/
+    cms_page（落地页）。titles/bodies 为 {locale: 文案} 多语言。"""
+    __tablename__ = "platform_contents"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    content_type: Mapped[str] = mapped_column(String(24), index=True)
+    handle: Mapped[str] = mapped_column(String(128), default="")
+    titles: Mapped[dict] = mapped_column(JSON, default=dict)
+    bodies: Mapped[dict] = mapped_column(JSON, default=dict)
+    image_url: Mapped[str] = mapped_column(String(512), default="")
+    link_url: Mapped[str] = mapped_column(String(512), default="")
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    active: Mapped[bool] = mapped_column(default=True)
+    start_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    end_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)

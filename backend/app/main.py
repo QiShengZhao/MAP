@@ -20,13 +20,14 @@ from app.api import (routes_auth, routes_workspace, routes_run, routes_stream,
                      routes_sandbox, routes_admin, routes_billing,
                      routes_risk, routes_internal, routes_ws, routes_memory,
                      routes_platform, routes_platform_ops, routes_seo,
-                     routes_workflow, routes_mcp)
+                     routes_workflow, routes_mcp, routes_platform_agent)
 # 电商微服务路由（应用层拆分：代码在 services/ 独立目录；
 # 单进程部署时经此聚合兼容，独立部署时由各微服务进程承载）
 from services.shop_catalog import api as micro_catalog
 from services.shop_order import api as micro_order
 from services.shop_support import api as micro_support
 from services.shop_erp import api as micro_erp
+from services.shop_erp import workflow_api as micro_erp_workflow
 from services.shop_erp.events import outbox_loop
 from services.shop_erp.purchase_patrol import patrol_loop
 from services.shop_erp.supplier_follow_up import follow_up_loop
@@ -72,6 +73,8 @@ async def bootstrap_platform_tenant():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_tracing("agent-api")
+    from app.platform_services.log_buffer import install_log_buffer
+    install_log_buffer()
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
     from app.infra.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "api", port=8000)
@@ -127,7 +130,7 @@ for r in (routes_auth, routes_workspace, routes_run, routes_stream,
           routes_agent, routes_policy, routes_sandbox, routes_admin,
           routes_billing, routes_risk, routes_internal, routes_ws,
           routes_memory, routes_platform, routes_platform_ops, routes_seo,
-          routes_workflow, routes_mcp):
+          routes_workflow, routes_mcp, routes_platform_agent):
     app.include_router(r.router)
 # 电商微服务路由聚合（兼容单进程部署与现有测试）
 app.include_router(micro_catalog.router)
@@ -135,6 +138,7 @@ app.include_router(micro_order.router)
 app.include_router(micro_support.router)
 app.include_router(micro_support.shop_router)   # 前台联系表单 /v1/shop/contact
 app.include_router(micro_erp.router)
+app.include_router(micro_erp_workflow.router)
 # 电商域内部端点也聚合进来：混合拓扑（部分服务已拆出、其余留在单体）时，
 # 拆出去的服务经 *_SERVICE_URL 指回单体即可取数
 from services.shop_catalog import internal_api as catalog_internal  # noqa: E402
@@ -205,17 +209,17 @@ async def admin_legacy():  # 旧入口兼容（拆分前的单页管理端地址
 
 @app.get("/shop", include_in_schema=False)
 async def shop_entry():  # 商城独立站门面（React 商城前台 SPA）
-    return RedirectResponse("/store/")
+    return RedirectResponse("/store/", status_code=301)
 
 
 @app.get("/shopfront", include_in_schema=False)
 async def shopfront_legacy():  # 旧版静态商城入口（已下线）→ 新前台
-    return RedirectResponse("/store/")
+    return RedirectResponse("/store/", status_code=301)
 
 
 @app.get("/shopfront/", include_in_schema=False)
 async def shopfront_legacy_slash():  # 旧版静态商城（已下线）→ 新前台
-    return RedirectResponse("/store/")
+    return RedirectResponse("/store/", status_code=301)
 
 
 @app.get("/erp", include_in_schema=False)

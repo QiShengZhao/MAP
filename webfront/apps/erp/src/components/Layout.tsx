@@ -4,23 +4,11 @@ import { useAuth } from "@map/shared";
 
 const NAV = [
   { to: "/", key: "总览", end: true, icon: "📊" },
-  { to: "/products", key: "产品管理", icon: "📦" },
-  { to: "/inventory", key: "库存管理", icon: "🏬" },
-  { to: "/suppliers", key: "供应商", icon: "🏭" },
-  { to: "/purchase", key: "智能采购", icon: "🛒" },
-  { to: "/collection", key: "数据采集", icon: "🧲" },
-  { to: "/migration", key: "数据搬家", icon: "🚚" },
-  { to: "/listing", key: "刊登上货", icon: "📰" },
-  { to: "/carriers", key: "物流承运商", icon: "🚛" },
-  { to: "/fulfillment", key: "打单发货", icon: "🧾" },
-  { to: "/shop-orders", key: "商城订单", icon: "🛍️" },
-  { to: "/after-sale", key: "售后审批", icon: "🛟" },
-  { to: "/support", key: "客服工单", icon: "💬" },
-  { to: "/coupons", key: "优惠券", icon: "🎫" },
-  { to: "/website", key: "网站管理", icon: "🌐" },
-  { to: "/settlement", key: "结算中心", icon: "💰" },
-  { to: "/crm", key: "客户管理", icon: "👥" },
-  { to: "/channels", key: "渠道与分发", icon: "🔗" },
+  { to: "/sourcing", key: "货源", icon: "🏭" },
+  { to: "/stock", key: "库存", icon: "🏬" },
+  { to: "/store", key: "商铺", icon: "🏪" },
+  { to: "/logistics", key: "物流", icon: "🚚" },
+  { to: "/customers", key: "客户管理", icon: "👥" },
   { to: "/stats", key: "数据统计", icon: "📈" },
   { to: "/agent", key: "Agent 工作台", icon: "🤖" },
 ];
@@ -28,7 +16,7 @@ const NAV = [
 const TITLES: Record<string, string> = Object.fromEntries(NAV.map((n) => [n.to, n.key]));
 
 export function Layout() {
-  const { session, logout } = useAuth();
+  const { session, isPlatformAdmin, logout } = useAuth();
   const { pathname } = useLocation();
   const [collapsed, setCollapsed] = useState(
     () => localStorage.getItem("erp.sidebar.collapsed") === "1",
@@ -110,6 +98,11 @@ export function Layout() {
           </button>
           <h1 className="text-[13px] font-medium text-text">{title}</h1>
           <div className="ml-auto flex items-center gap-3">
+            {isPlatformAdmin && (
+              <span className="rounded-full bg-accent/15 px-2 py-0.5 text-xs text-accent">
+                平台账号
+              </span>
+            )}
             {!collapsed && (
               <span className="hidden text-xs text-dim sm:inline">{session?.userEmail}</span>
             )}

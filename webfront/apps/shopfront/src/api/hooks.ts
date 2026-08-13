@@ -84,6 +84,14 @@ export const useBlogPost = (slug?: string) =>
     retry: false,
   });
 
+// ---------- 平台内容（banner / 公告 / CMS 页） ----------
+export const useContent = (type?: string) =>
+  useQuery({
+    queryKey: ["content", type, currentLang()],
+    queryFn: () => shopApi.getContent(type),
+    staleTime: 60_000,
+  });
+
 // ---------- 营销互动 ----------
 export const useSubscribeNewsletter = () =>
   useMutation({

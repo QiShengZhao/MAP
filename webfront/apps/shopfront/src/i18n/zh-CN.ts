@@ -159,6 +159,7 @@ const zh: Record<string, string> = {
   "common.demoData": "演示数据",
   "footer.copyright": "© {year} MAP Shop。{trust}。",
   "common.notFound": "页面不存在",
+  "content.notFound": "页面不存在",
   "home.trustShip": "全球配送",
   "home.trustSecure": "安全结账",
   "home.trustReturns": "30 天退换",

@@ -2,6 +2,7 @@ import type { ApiClient } from "./client";
 import type {
   AdminBlogPost,
   AdminCategory,
+  AdminContent,
   AdminCoupon,
   AdminOrder,
   AdminProduct,
@@ -149,6 +150,10 @@ export function adminApi(api: ApiClient) {
     pauseRun: (runId: string) => api.post<void>(`/v1/risk/runs/${runId}/pause`),
     resumeRun: (runId: string) => api.post<void>(`/v1/risk/runs/${runId}/resume`),
 
+    // platform overview（经营仪表盘）
+    platformOverview: (params?: { tenant_id?: string; by_tenant?: number }) =>
+      api.get<Record<string, any>>("/v1/platform/overview", params),
+
     // billing 写
     setSeats: (seats: number) => api.put<BillingOverview>("/v1/billing/seats", { seats }),
     setInterval: (interval: "month" | "year") =>
@@ -164,6 +169,16 @@ export function adminApi(api: ApiClient) {
         `/v1/sandboxes/${sessionId}/exec`,
         { cmd },
       ),
+
+    // platform agent governance
+    platformAgentWorkflows: () =>
+      api.get<Array<Record<string, any>>>("/v1/platform/agent/workflows"),
+    platformAgentWorkflowRuns: (query?: { tenant_id?: string; limit?: number }) =>
+      api.get<Array<Record<string, any>>>("/v1/platform/agent/workflow-runs", query),
+    disablePlatformAgentWorkflow: (id: string) =>
+      api.post<{ ok: boolean; enabled: boolean }>(`/v1/platform/agent/workflows/${id}/disable`),
+    enablePlatformAgentWorkflow: (id: string) =>
+      api.post<{ ok: boolean; enabled: boolean }>(`/v1/platform/agent/workflows/${id}/enable`),
 
     // workflows（agent 编排）
     listWorkflows: () => api.get<WorkflowDef[]>("/v1/workflows"),
@@ -261,6 +276,15 @@ export function adminApi(api: ApiClient) {
       api.put<AdminBlogPost>(`/v1/platform/shop/blog/${id}`, body),
     deletePlatformBlogPost: (id: string) =>
       api.del<{ ok: boolean }>(`/v1/platform/shop/blog/${id}`),
+    // 平台内容（banner / 公告 / CMS 落地页）
+    platformContent: (params?: { type?: string; active?: boolean }) =>
+      api.get<{ items: AdminContent[] }>("/v1/platform/content", params),
+    createPlatformContent: (body: Partial<AdminContent>) =>
+      api.post<AdminContent>("/v1/platform/content", body),
+    updatePlatformContent: (id: string, body: Partial<AdminContent>) =>
+      api.put<AdminContent>(`/v1/platform/content/${id}`, body),
+    deletePlatformContent: (id: string) =>
+      api.del<{ ok: boolean }>(`/v1/platform/content/${id}`),
   };
 }
 

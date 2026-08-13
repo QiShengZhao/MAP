@@ -41,6 +41,7 @@ TABLE_DB: dict[str, str] = {
     "memory_items": PLATFORM,
     "sandbox_sessions": PLATFORM,
     "billing_accounts": PLATFORM,
+    "api_keys": PLATFORM,              # new-api 调用密钥（一租户多 key）
     "usage_report_cursors": PLATFORM,
     "risk_rules": PLATFORM,
     "risk_incidents": PLATFORM,
@@ -49,16 +50,21 @@ TABLE_DB: dict[str, str] = {
     "workflow_node_runs": PLATFORM,
     "mcp_server_defs": PLATFORM,
     "seller_shops": PLATFORM,        # 商家店铺门面：随租户，平台管理端入驻审核
-    # ERP Agent 编排与平台基建（shop_erp 微服务的 Agent 化智能点）
-    "erp_agent_runs": PLATFORM,
-    "erp_agent_actions": PLATFORM,
-    "erp_agent_approvals": PLATFORM,
-    "erp_agent_memories": PLATFORM,
-    "erp_outbox_events": PLATFORM,   # 事件总线 outbox，平台基建
-    "erp_audit_events": PLATFORM,    # 审计日志，平台基建
-    # Agent 决策/结果/轨迹（二期批次 A：N2+N4，跟随引擎而非任一业务域）
-    "agent_decisions": PLATFORM,
-    "decision_outcomes": PLATFORM,
+    # ERP Agent 编排：随 ERP 域（访问方全部在 shop_erp，CATALOG 会话）
+    "erp_agent_runs": CATALOG,
+    "erp_agent_actions": CATALOG,
+    "erp_agent_approvals": CATALOG,
+    "erp_agent_memories": CATALOG,
+    "erp_outbox_events": CATALOG,   # 事件总线 outbox：随 ERP 域（写方同库）
+    "erp_audit_events": CATALOG,    # 审计日志：随 ERP 域（写方同库）
+    # Agent 决策/结果（二期批次 A · N2）。概念上属平台域，但**唯一写方**是
+    # services/shop_erp/api.py 的决策捕获，跑在 CATALOG 会话上；绑 PLATFORM
+    # 会在分库那天写进没有该表的库。按本文件既定的「表随访问方会话」规则
+    # 归 CATALOG，与上面 erp_agent_* 同批。批次 F 的结算器要从平台侧读它时
+    # 走 service_client RPC，不要直连。
+    "agent_decisions": CATALOG,
+    "decision_outcomes": CATALOG,
+    # 轨迹归档由 backend/app/scheduling/scheduler.py 的平台会话写，故随平台。
     "agent_trajectories": PLATFORM,
     "eval_cases": PLATFORM,
 
@@ -72,6 +78,7 @@ TABLE_DB: dict[str, str] = {
     # 店铺内容与前台营销：写方都是买家前台（shop_catalog 服务），
     # 且心愿单/合集要与商品同库连查，跟随 catalog 而非另立门户
     "shop_blog_posts": CATALOG,
+    "platform_contents": CATALOG,  # 平台前台内容，目录域只读消费
     "shop_newsletter_subscribers": CATALOG,
     "shop_referrals": CATALOG,
     "shop_wishlist_items": CATALOG,
@@ -121,6 +128,7 @@ TABLE_DB: dict[str, str] = {
     "tracking_events": ORDER,
     "shop_funnel_events": ORDER,       # 转化漏斗埋点，跟随交易域
     "shop_sessions": ORDER,            # 会话级归因聚合，跟随漏斗事件
+    "analytics_events": ORDER,         # 统一埋点（买家 + 商家），跟随交易域
     "buyer_addresses": ORDER,
     "refund_requests": ORDER,
     "return_requests": ORDER,

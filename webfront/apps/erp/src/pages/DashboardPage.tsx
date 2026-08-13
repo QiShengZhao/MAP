@@ -45,6 +45,7 @@ export function DashboardPage() {
   const { data: trend } = useQuery({ queryKey: ["erp", "trend"], queryFn: () => erpApi(api).statsTrend(7) });
   const { data: commerce } = useQuery({ queryKey: ["erp", "commerce-overview"], queryFn: () => erpApi(api).commerceOverview() });
   const { data: connections } = useQuery({ queryKey: ["erp", "channel-connections"], queryFn: () => erpApi(api).channelConnections() });
+  const { data: health } = useQuery({ queryKey: ["erp", "ops-health"], queryFn: () => erpApi(api).opsHealth() });
   const qc = useQueryClient();
   const toast = useToast();
   const sync = useMutation({
@@ -72,6 +73,16 @@ export function DashboardPage() {
           <div><p className="text-dim">待履约</p><p className="mt-1 text-lg font-semibold">{commerce?.orders.awaiting_fulfillment ?? 0}</p></div>
           <div><p className="text-dim">运输中</p><p className="mt-1 text-lg font-semibold">{commerce?.orders.in_transit ?? 0}</p></div>
           <div><p className="text-dim">异常任务</p><p className="mt-1 text-lg font-semibold text-err">{(commerce?.exceptions.failed_listing ?? 0) + (commerce?.exceptions.failed_collection ?? 0)}</p></div>
+        </div>
+      </Card>
+
+      <Card title="ERP 运行健康" desc="队列、审批、采购与物流运行状态">
+        <div className="flex flex-wrap items-center gap-3">
+          <Badge tone={health?.status === "critical" ? "err" : health?.status === "warn" ? "warn" : "accent"}>{health?.status ?? "loading"}</Badge>
+          <span className="text-sm text-dim">失败 Outbox {health?.checks.outbox_failed ?? 0}</span>
+          <span className="text-sm text-dim">待审批 {health?.checks.pending_approvals ?? 0}</span>
+          <span className="text-sm text-dim">逾期采购 {health?.checks.overdue_purchase_orders ?? 0}</span>
+          <span className="text-sm text-dim">阻塞跟进 {health?.checks.follow_ups_awaiting_connector ?? 0}</span>
         </div>
       </Card>
 

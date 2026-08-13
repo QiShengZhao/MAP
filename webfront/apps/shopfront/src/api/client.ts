@@ -1,4 +1,4 @@
-import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop } from "./types";
+import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop, ContentItem } from "./types";
 import { session } from "./session";
 import {
   mockCategories,
@@ -240,6 +240,11 @@ export const shopApi = {
   getBlogPost: (slug: string) =>
     withMock(req<BlogPost>(`/v1/shop/blog/${encodeURIComponent(slug)}`),
              () => mockBlogPost(slug)),
+
+  // ---------- 平台内容（banner / 公告 / CMS 页） ----------
+  /** 免登录只读：items[]，每项含 id/handle/content_type/title/body/image_url/link_url */
+  getContent: (type?: string): Promise<ContentItem[]> =>
+    req<any>(`/v1/shop/content${type ? `?type=${encodeURIComponent(type)}` : ""}`).then((r) => r?.items ?? []),
 
   // ---------- 营销互动 ----------
   subscribeNewsletter: (payload: { email: string; lang?: string }) =>

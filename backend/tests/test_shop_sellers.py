@@ -361,7 +361,7 @@ async def test_shop_apply_validation(client, db_session):
 
 
 async def test_admin_shop_rate_reject_and_platform_guard(client, db_session):
-    """管理端：改抽成生效 / 平台默认店铺受保护 / 拒绝删除申请行。"""
+    """管理端：改抽成生效 / 平台默认店铺受保护 / 拒绝软删留痕可重新申请。"""
     ah = await _platform_admin(client, db_session, "boss-shop3@x.com")
     reg, h = await _register(client, "seller11@x.com", "seller-11")
     stid = reg["tenant_id"]
@@ -388,7 +388,7 @@ async def test_admin_shop_rate_reject_and_platform_guard(client, db_session):
     assert (await client.post(f"/v1/platform/shops/{pt.id}/suspend",
                               headers=ah)).status_code == 400
 
-    # 营业中不可拒绝；申请中拒绝 → 行删除，可重新申请
+    # 营业中不可拒绝；申请中拒绝 → 软删：状态置 rejected 保留记录，可重新申请
     assert (await client.post(f"/v1/platform/shops/{stid}/reject",
                               headers=ah)).status_code == 409
     reg2, h2 = await _register(client, "seller12@x.com", "seller-12")
@@ -397,8 +397,13 @@ async def test_admin_shop_rate_reject_and_platform_guard(client, db_session):
     r = await client.post(f"/v1/platform/shops/{reg2['tenant_id']}/reject",
                           headers=ah)
     assert r.status_code == 200
-    assert (await client.get("/v1/erp/shop-profile",
-                             headers=h2)).json()["shop"] is None
+    prof = (await client.get("/v1/erp/shop-profile", headers=h2)).json()
+    assert prof["shop"]["status"] == "rejected"
+    assert prof["hint"] == "入驻被拒绝，可重新申请"
+    # 被拒店铺也可由平台直接通过开店（纠正误拒）
+    r = await client.post(f"/v1/platform/shops/{reg2['tenant_id']}/approve",
+                          headers=ah)
+    assert r.status_code == 200 and r.json()["status"] == "active"
 
 
 # ---------- 阶段 4：分账结算（计提 / 退款冲回 / 提现） ----------

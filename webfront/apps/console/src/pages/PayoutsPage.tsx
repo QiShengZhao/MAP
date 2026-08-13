@@ -26,6 +26,8 @@ export function PayoutsPage() {
   const [err, setErr] = useState("");
   const [detail, setDetail] = useState<SellerPayoutRow | null>(null);
   const [summ, setSumm] = useState<Record<string, unknown> | null>(null);
+  // 打款指令已提交但 webhook 未回写（payout 仍 requested）的提现单
+  const [settlePending, setSettlePending] = useState<string | null>(null);
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: ["admin-payouts", status],
@@ -35,10 +37,16 @@ export function PayoutsPage() {
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["admin-payouts"] });
 
+  const refresh = () => { setSettlePending(null); refetch(); };
+
   const settle = useMutation({
     mutationFn: (input: { id: string; approve: boolean; note?: string }) =>
       admin.settlePayout(input.id, { approve: input.approve, admin_note: input.note }),
-    onSuccess: () => { setErr(""); invalidate(); },
+    onSuccess: (data) => {
+      setErr("");
+      invalidate();
+      setSettlePending(data?.payout?.status === "requested" ? data.payout.id : null);
+    },
     onError: (e: unknown) => setErr(e instanceof ApiClientError ? e.message : "操作失败"),
   });
 
@@ -63,14 +71,14 @@ export function PayoutsPage() {
         <select
           className="rounded-md border border-border bg-panel px-2 py-1.5 text-sm outline-none focus:border-accent"
           value={status}
-          onChange={(e) => setStatus(e.target.value)}
+          onChange={(e) => { setSettlePending(null); setStatus(e.target.value); }}
         >
           <option value="">全部状态</option>
           <option value="requested">审核中</option>
           <option value="paid">已打款</option>
           <option value="rejected">已驳回</option>
         </select>
-        <Button variant="ghost" onClick={() => refetch()}>刷新</Button>
+        <Button variant="ghost" onClick={refresh}>刷新</Button>
       </div>
 
       {isLoading ? (
@@ -86,6 +94,7 @@ export function PayoutsPage() {
                 <th className="px-4 py-3 text-left">金额</th>
                 <th className="px-4 py-3 text-left">方式 / 账户</th>
                 <th className="px-4 py-3 text-left">状态</th>
+                <th className="px-4 py-3 text-left">外部单号</th>
                 <th className="px-4 py-3 text-left">申请时间</th>
                 <th className="px-4 py-3 text-left">操作</th>
               </tr>
@@ -107,7 +116,11 @@ export function PayoutsPage() {
                     <td className="px-4 py-3">
                       <span className={`rounded-full px-2 py-0.5 text-xs ${st.cls}`}>{st.l}</span>
                       {p.admin_note && <div className="mt-1 text-xs text-dim">{p.admin_note}</div>}
+                      {p.id === settlePending && p.status === "requested" && (
+                        <div className="mt-1 text-xs text-yellow-500">打款指令已提交，等待支付回调确认</div>
+                      )}
                     </td>
+                    <td className="px-4 py-3 font-mono text-xs text-dim">{p.external_ref || "—"}</td>
                     <td className="px-4 py-3 text-xs text-dim">
                       {new Date(p.created_at).toLocaleString()}
                     </td>

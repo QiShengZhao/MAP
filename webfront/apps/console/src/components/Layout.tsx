@@ -3,23 +3,14 @@ import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useAuth, useI18n } from "@map/shared";
 
 const NAV = [
-  { to: "/", key: "nav_overview", end: true, icon: "📊" },
-  { to: "/runs", key: "nav_runs", icon: "🏃" },
-  { to: "/workflows", key: "nav_workflows", icon: "🧩" },
-  { to: "/workflow-runs", key: "nav_workflow_runs", icon: "📋" },
-  { to: "/mcp", key: "nav_mcp", icon: "🔌" },
-  { to: "/members", key: "nav_members", icon: "👥" },
-  { to: "/risk", key: "nav_risk", icon: "🛡️" },
-  { to: "/billing", key: "nav_billing", icon: "💳" },
-  { to: "/sandboxes", key: "nav_sandboxes", icon: "🖥️" },
-  { to: "/config", key: "nav_config", icon: "⚙️" },
-  { to: "/shops", key: "nav_shops", icon: "🏪" },
-  { to: "/payouts", key: "nav_payouts", icon: "💰" },
-  { to: "/commerce/products", key: "nav_commerce_products", icon: "📦" },
-  { to: "/commerce/categories", key: "nav_commerce_categories", icon: "🗂️" },
-  { to: "/commerce/orders", key: "nav_commerce_orders", icon: "🧾" },
-  { to: "/commerce/coupons", key: "nav_commerce_coupons", icon: "🎟️" },
-  { to: "/commerce/blog", key: "nav_commerce_blog", icon: "📰" },
+  { to: "/", key: "概览", end: true, icon: "📊" },
+  { to: "/shops", key: "商家审核 / 管理", icon: "🏪" },
+  { to: "/payouts", key: "资金 / 提现", icon: "💰" },
+  { to: "/billing", key: "Token 计费", icon: "💳" },
+  { to: "/ops", key: "平台运维", icon: "🖥️" },
+  { to: "/logs", key: "日志管理", icon: "📄" },
+  { to: "/users", key: "用户管理", icon: "👥" },
+  { to: "/api-keys", key: "API Key 管理", icon: "🔑" },
 ];
 
 const TITLES: Record<string, string> = Object.fromEntries(NAV.map((n) => [n.to, n.key]));

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, useAuth } from "@map/shared";
 import { erpApi, type SupportTicketDetail, type SupportTicketRow } from "../api";
 import { Badge, Card, Field, Modal, PageHeader, Pagination, Table, fmtTime, inputCls, selectCls, statusTone, useToast } from "../components/ui";
+import { trackEvent } from "../lib/analytics";
 
 const statusLabels: Record<string, string> = { open: "待回复", pending_customer: "等客户", resolved: "已解决", closed: "已关闭" };
 const priorityLabels: Record<string, string> = { low: "低", normal: "普通", high: "高", urgent: "紧急" };
@@ -25,7 +26,7 @@ export function SupportPage() {
   });
   const invalidate = () => qc.invalidateQueries({ queryKey: ["erp", "support"] });
   const error = (e: unknown, fallback: string) => toast.err(e instanceof ApiClientError ? e.message : fallback);
-  const claim = useMutation({ mutationFn: (id: string) => erpApi(api).claimSupportTicket(id), onSuccess: () => { invalidate(); toast.ok("工单已认领"); }, onError: (e) => error(e, "认领失败") });
+  const claim = useMutation({ mutationFn: (id: string) => erpApi(api).claimSupportTicket(id), onSuccess: () => { invalidate(); toast.ok("工单已认领"); trackEvent(api, "ticket"); }, onError: (e) => error(e, "认领失败") });
   const setStatusMutation = useMutation({ mutationFn: (input: { id: string; status: string }) => erpApi(api).setSupportTicketStatus(input.id, input.status), onSuccess: () => { invalidate(); qc.invalidateQueries({ queryKey: ["erp", "support-ticket", detailId] }); toast.ok("状态已更新"); }, onError: (e) => error(e, "状态更新失败") });
   const rows = data?.tickets ?? [];
   return <div className="space-y-4">
@@ -57,7 +58,7 @@ function SupportThread({ ticket, onStatus, onReply }: { ticket: SupportTicketDet
   const [body, setBody] = useState("");
   const [template, setTemplate] = useState("");
   const { data: templates } = useQuery({ queryKey: ["erp", "support-templates"], queryFn: () => erpApi(api).supportTemplates() });
-  const reply = useMutation({ mutationFn: () => erpApi(api).replySupportTicket(ticket.id, body.trim()), onSuccess: () => { setBody(""); toast.ok("已回复"); onReply(); }, onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "回复失败") });
+  const reply = useMutation({ mutationFn: () => erpApi(api).replySupportTicket(ticket.id, body.trim()), onSuccess: () => { setBody(""); toast.ok("已回复"); onReply(); trackEvent(api, "ticket"); }, onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "回复失败") });
   return <div className="space-y-4">
     <div className="flex flex-wrap gap-2 text-xs"><Badge tone={statusTone(ticket.status)}>{statusLabels[ticket.status] ?? ticket.status}</Badge>{ticket.order_no && <Badge>{ticket.order_no}</Badge>}{ticket.sla_breached && <Badge tone="err">SLA 已超时</Badge>}</div>
     <div className="max-h-[44vh] space-y-3 overflow-y-auto rounded-lg bg-surface p-4">{ticket.messages.map((message) => <div key={message.id} className="border-b border-border pb-3 last:border-0"><div className="flex justify-between text-xs text-dim"><span>{message.author_kind === "agent" ? message.author_name || "客服" : "客户"}</span><span>{fmtTime(message.created_at)}</span></div><p className="mt-1 whitespace-pre-wrap text-sm">{message.body}</p></div>)}</div>

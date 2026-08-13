@@ -17,12 +17,11 @@ from sqlalchemy import case, func, select, update
 
 from app.api.deps import AuthContext, get_auth, get_auth_optional
 from app.config import settings
-from app.domain.models import (BuyerAddress, Order, OrderItem, Product,
-                               RefundRequest, ShippingZone, Shipment,
-                               ProductReview, ProductVariant,
-                               ReturnRequest, ShopCategory, ShopCoupon,
-                               ShopFunnelEvent, ShopSession,
-                               TaxRule, TrackingEvent)
+from app.domain.models import (AnalyticsEvent, BuyerAddress, Order, OrderItem,
+                               Product, RefundRequest, ShippingZone, Shipment,
+                               ProductReview, ProductVariant, ReturnRequest,
+                               ShopCategory, ShopCoupon, ShopFunnelEvent,
+                               ShopSession, TaxRule, TrackingEvent)
 from app.infra.db import get_db_for
 from app.infra.db_bindings import ORDER
 from app.infra.object_storage import object_storage
@@ -43,6 +42,12 @@ ADDRESS_FIELDS = ("name", "phone", "country", "state", "city", "line1", "zip")
 FUNNEL_EVENTS = frozenset({
     "product_view", "add_to_cart", "begin_checkout",
     "payment_redirect", "payment_success", "payment_fail",
+})
+
+# 统一埋点白名单：漏斗事件 + 买家前台额外行为（旧漏斗表只写前者）
+ANALYTICS_EVENTS = frozenset({
+    "page_view", "search", "product_view", "add_to_cart",
+    "begin_checkout", "payment_redirect", "payment_success", "payment_fail",
 })
 
 
@@ -157,13 +162,33 @@ async def track_funnel(req: FunnelTrackIn, request: Request,
     与物流 tracking_events 无关——那是承运商轨迹；这里只记前端关键节点。
     """
     await rate_limit(request, "120/minute", "funnel")
-    if req.event not in FUNNEL_EVENTS:
-        raise HTTPException(400, f"unknown funnel event: {req.event}")
+    if req.event not in ANALYTICS_EVENTS:
+        raise HTTPException(400, f"unknown event: {req.event}")
     meta = req.meta if isinstance(req.meta, dict) else {}
     if len(meta) > 20:
         raise HTTPException(400, "meta too large")
     ptid = await platform_tenant_id(db)
     session_id = (req.session_id or "")[:64]
+    analytics_meta = dict(meta)
+    if req.product_id:
+        analytics_meta["product_id"] = req.product_id
+    if req.order_id:
+        analytics_meta["order_id"] = req.order_id
+    db.add(AnalyticsEvent(
+        tenant_id=ptid,
+        source="shopfront",
+        event=req.event,
+        actor="",
+        session_id=session_id,
+        path=(req.path or "")[:255],
+        meta=analytics_meta,
+    ))
+    # 保留旧漏斗表，overview 的 shop.funnel 仍从 shop_funnel_events 聚合
+    if req.event not in FUNNEL_EVENTS:
+        await db.commit()
+        return Response(status_code=204)
+    # 归因兜底放在提前返回之后：非漏斗事件不写 shop_funnel_events，也就用不上
+    # 这两个推断值，白算一次 UA 解析没有意义。
     country = _client_country(request, req.country)
     device = _client_device(request, req.device)
     db.add(ShopFunnelEvent(
@@ -848,6 +873,10 @@ async def create_order(req: CreateOrderIn,
                  "total_cents": order.total_cents,
                  "item_count": len(lines)})
     await db.commit()
+    await _enqueue_order_stock_events_after_commit(
+        shop_id,
+        [(p.id, (v.id if v is not None else ""), q) for p, v, q in lines],
+        order.id)
 
     # 通知类（失败仅日志，不影响下单结果）
     from app.platform_services.shop_mail import (notify_low_stock,
@@ -1010,6 +1039,9 @@ async def cancel_order(order_id: str, auth: AuthContext = Depends(get_auth),
     order.status = "cancelled"
     await _restock_order(db, order)
     await db.commit()
+    await _enqueue_order_stock_events_after_commit(
+        order.seller_tenant_id or order.tenant_id,
+        await _order_stock_rows(db, order), order.id, rollback=True)
     return {"ok": True, "status": "cancelled"}
 
 
@@ -1229,6 +1261,9 @@ async def guest_cancel_order(req: GuestLookupIn, db=Depends(get_db)):
     order.status = "cancelled"
     await _restock_order(db, order)
     await db.commit()
+    await _enqueue_order_stock_events_after_commit(
+        order.seller_tenant_id or order.tenant_id,
+        await _order_stock_rows(db, order), order.id, rollback=True)
     return {"ok": True, "status": "cancelled"}
 
 
@@ -1488,6 +1523,9 @@ async def reconcile_stripe_refund(db, payment_intent: str,
     一条 warning 就置全额 refunded，既不写 refunded_cents 也不冲回分账——
     商家账上留着那笔已被退掉的销售额，是实打实的资损。
 
+    退满且未发货（paid）才回补库存——部分退款不动库存，货还在买家手上。
+    本函数自行提交事务；回补分支在提交后补写 outbox 库存事件（CATALOG
+    会话，见 _enqueue_order_stock_events_after_commit）。
     返回命中订单号，未命中返回空串。"""
     if not payment_intent:
         return ""
@@ -1523,6 +1561,11 @@ async def reconcile_stripe_refund(db, payment_intent: str,
         await _restock_order(db, order)
     log.warning("shop order refunded via stripe side: %s (unshipped=%s)",
                 order.order_no, was_unshipped)
+    await db.commit()
+    if was_unshipped:
+        await _enqueue_order_stock_events_after_commit(
+            order.seller_tenant_id or order.tenant_id,
+            await _order_stock_rows(db, order), order.id, rollback=True)
     return order.order_no
 
 
@@ -1574,11 +1617,13 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
     """SHOP- 前缀订单支付确认（Waffo / Stripe 共用）。返回 True 表示命中。
 
     资损兜底：订单已被超时取消但买家仍完成支付时，尝试复活（重新扣库存），
-    库存不足则自动全额退款。
+    库存不足则自动全额退款。本函数自行提交事务；复活分支在提交后补写
+    outbox 库存事件（CATALOG 会话，见 _enqueue_order_stock_events_after_commit）。
     """
     order = await db.scalar(select(Order).where(Order.order_no == order_no))
     if not order:
         return False
+    revived = False
     if order.status == "pending_payment":
         order.status = "paid"
         order.paid_at = datetime.utcnow()
@@ -1608,6 +1653,7 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
             await _accrue_settlement(db, order)
             log.info("shop order revived after cancel: %s", order_no)
             await _notify_paid(db, order)
+            revived = True
         else:
             # 库存不足无法复活 → 全额退款。**先退钱再改状态**：此前顺序是反的，
             # 退款失败时订单仍显示 refunded，买家钱没回去却查不出问题。
@@ -1632,6 +1678,11 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
             else:
                 order.status = "refunded"
                 order.refunded_cents = int(order.total_cents or 0)
+    await db.commit()
+    if revived:
+        await _enqueue_order_stock_events_after_commit(
+            order.seller_tenant_id or order.tenant_id,
+            await _order_stock_rows(db, order), order.id)
     return True
 
 
@@ -1897,15 +1948,17 @@ async def _sync_order_stock_to_erp(db, seller_tid: str,
 
     - 仅当卖家已启用仓库（存在默认仓）时生效；无仓库跳过。
     - erp_inventory 行存在才扣减（防负库存）；流水无论有无仓库行都写，
-      提供完整审计（ErpStockMovement + outbox inventory.adjusted 事件）。
+      提供完整审计（ErpStockMovement）。
       注：ERP sales_30d 口径仍为发货流水（out/fulfill_out），本函数不改变
       该指标；它保证的是仓库可用库存与调拨预留校验即时准确。
     - type=order（下单扣减）/ restock（取消/退款回补）。
+    - outbox inventory.adjusted 事件不在本事务内写（outbox 表随 ERP 域绑
+      CATALOG，订单事务提交后经 CATALOG 会话补写，见
+      _enqueue_order_stock_events_after_commit）。
     """
     from app.domain.erp_models import (ErpInventory, ErpStockMovement,
                                        ErpWarehouse)
     from app.domain.models import uid
-    from services.shop_erp.events import enqueue_event
     wid = await db.scalar(select(ErpWarehouse.id).where(
         ErpWarehouse.tenant_id == seller_tid,
         ErpWarehouse.is_default.is_(True),
@@ -1937,12 +1990,45 @@ async def _sync_order_stock_to_erp(db, seller_tid: str,
             id=mid, tenant_id=seller_tid, type=mtype, qty=n,
             product_id=pid, variant_id=vid, warehouse_id=wid,
             reason=reason, ref_id=order_id))
-        await enqueue_event(
-            db, tenant_id=seller_tid, event_type="inventory.adjusted",
-            idempotency_key=f"shop-order-stock:{mid}",
-            aggregate_type="stock_movement", aggregate_id=mid,
-            payload={"movement_id": mid, "type": mtype,
-                     "product_id": pid, "variant_id": vid,
-                     "warehouse_id": wid,
-                     "delta": (-n if not rollback else n),
-                     "new_qty": None, "ref_id": order_id})
+
+
+async def _order_stock_rows(db, order) -> list[tuple[str, str, int]]:
+    """订单行库存三元组（product_id, variant_id, qty）——补写事件用。"""
+    items = (await db.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id))).all()
+    return [(it.product_id, (it.variant_id or ""), it.qty) for it in items]
+
+
+async def _enqueue_order_stock_events_after_commit(seller_tid: str,
+                                                   rows: list[tuple[str, str, int]],
+                                                   order_id: str,
+                                                   rollback: bool = False) -> None:
+    """订单事务提交后补写 outbox 事件（独立 CATALOG 会话，分库安全）。
+
+    erp_inventory 扣减与流水仍在订单事务内（单库直写约定）；outbox 行若
+    也在订单事务内写，分库后 ORDER 库没有该表会静默失败、事件丢失。
+    提交后用 CATALOG 会话补写；发布由 ERP outbox 后台循环负责（不在请求
+    路径内扫描全表，避免连带处理历史事件）。失败仅记日志（事件尽力而为）。
+    """
+    from app.infra.db import session_for
+    from app.infra.db_bindings import CATALOG
+    from services.shop_erp.events import enqueue_event
+    mtype = "restock" if rollback else "order"
+    reason = "订单取消/退款回补" if rollback else "商城订单"
+    try:
+        async with session_for(CATALOG) as db:
+            for pid, vid, n in rows:
+                await enqueue_event(
+                    db, tenant_id=seller_tid,
+                    event_type="inventory.adjusted",
+                    idempotency_key=f"shop-order-stock:{order_id}:{pid}:{vid}:{mtype}",
+                    aggregate_type="stock_movement",
+                    aggregate_id=f"{order_id}:{pid}:{vid}:{mtype}",
+                    payload={"type": mtype, "product_id": pid,
+                             "variant_id": vid,
+                             "delta": (-n if not rollback else n),
+                             "new_qty": None, "ref_id": order_id,
+                             "reason": reason})
+            await db.commit()
+    except Exception:  # noqa: BLE001 —— 事件尽力而为，不阻断订单
+        log.exception("enqueue order stock events failed: %s", order_id)

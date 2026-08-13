@@ -31,6 +31,7 @@ const messages: Record<Locale, Record<string, string>> = {
     nav_commerce_orders: "商城订单",
     nav_commerce_coupons: "优惠券",
     nav_commerce_blog: "博客文章",
+    nav_commerce_content: "内容管理",
   },
   "en-US": {
     language: "中文",
@@ -60,6 +61,7 @@ const messages: Record<Locale, Record<string, string>> = {
     nav_commerce_orders: "Orders",
     nav_commerce_coupons: "Coupons",
     nav_commerce_blog: "Blog",
+    nav_commerce_content: "Content",
   },
 };
 

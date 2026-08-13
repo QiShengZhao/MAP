@@ -13,6 +13,7 @@ import {
 } from "@/api/hooks";
 import { shopApi } from "@/api/client";
 import { cn } from "@/lib/cn";
+import { trackShopEvent } from "@/lib/analytics";
 import { money } from "@/lib/format";
 import {
   Breadcrumbs,
@@ -550,6 +551,9 @@ export function SearchPage() {
   const [params] = useSearchParams();
   const q = params.get("q") || "";
   const { data, isLoading } = useProducts(q ? { q } : {});
+  useEffect(() => {
+    if (q) trackShopEvent("search", { query: q });
+  }, [q]);
   return (
     <Container className="py-8">
       <Breadcrumbs items={[{ label: t("nav.search") }]} />

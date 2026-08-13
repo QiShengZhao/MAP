@@ -111,3 +111,15 @@ export interface BlogListResult {
   items: BlogPost[];
   total: number;
 }
+
+/** 平台内容实体（/v1/shop/content）：banner / announcement / cms_page，已按 lang 本地化 */
+export interface ContentItem {
+  id: string;
+  content_type: "banner" | "announcement" | "cms_page";
+  handle: string;
+  title: string;
+  body: string;
+  image_url: string;
+  link_url: string;
+  sort_order: number;
+}

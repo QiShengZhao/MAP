@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, useAuth } from "@map/shared";
 import { erpApi, type POrder, type PurchaseReconciliation, type PurchaseSuggestion, type ReplenishmentPlan, type SupplierFollowUpTask, type SupplierPerformance } from "../api";
 import { Badge, Card, Modal, PageHeader, Pagination, Table, fmtMoney, fmtTime, statusTone, useToast } from "../components/ui";
+import { trackEvent } from "../lib/analytics";
 
 const isOverdue = (o: POrder) =>
   ["issued", "partial"].includes(o.status) &&
@@ -49,7 +50,7 @@ export function PurchasePage() {
             return { product_id, variant_id, qty };
           }),
       }),
-    onSuccess: () => { invalidate(); toast.ok("采购单已创建"); setPoItems({}); },
+    onSuccess: () => { invalidate(); toast.ok("采购单已创建"); setPoItems({}); trackEvent(api, "purchase"); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "创建失败"),
   });
   const receive = useMutation({

@@ -70,12 +70,12 @@ async def test_site_language_negotiation(client):
 
 async def test_shop_orders_aliases_redirect(client):
     r = await client.get("/shop")
-    assert r.status_code in (302, 307)
+    assert r.status_code in (301, 302, 307)
     assert r.headers["location"] == "/store/"
     # 旧版静态商城入口（已下线）→ 新前台
     for path in ("/shopfront", "/shopfront/"):
         r = await client.get(path)
-        assert r.status_code in (302, 307), path
+        assert r.status_code in (301, 302, 307), path
         assert r.headers["location"] == "/store/", path
     r = await client.get("/orders")
     assert r.status_code in (302, 307)

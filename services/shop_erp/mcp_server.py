@@ -25,10 +25,12 @@ from app.domain.erp_models import (
     ErpWarehouse,
 )
 from app.domain.models import Product
-from app.infra.db import get_db
+from app.infra.db import get_db_for
+from app.infra.db_bindings import CATALOG
 
 log = logging.getLogger("shop_erp.mcp")
 router = APIRouter(prefix="/mcp", tags=["mcp"])
+get_db_erp = get_db_for(CATALOG)
 
 PROTOCOL_VERSION = "2025-03-26"
 SERVER_INFO = {"name": "map-erp-mcp", "version": "1.0.0"}
@@ -320,7 +322,7 @@ async def _handle_tool(auth: AuthContext, db, name: str, args: dict) -> dict:
 
 # ---------- JSON-RPC 分发 ----------
 @router.post("")
-async def rpc(request: Request, db=Depends(get_db)):
+async def rpc(request: Request, db=Depends(get_db_erp)):
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001

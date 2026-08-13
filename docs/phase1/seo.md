@@ -23,12 +23,10 @@
 | 博客文章 `/journal/:slug` | `BlogPosting` + `BreadcrumbList` |
 | 购物车 / 结账 / 账户 / 心愿单 / 推荐 / 搜索 / 404 | `robots: noindex,nofollow` |
 
-### 3. robots.txt 与 sitemap.xml（`public/`）
-- `public/robots.txt`：放行全站，屏蔽购物车/结账/账户/心愿单/推荐等私有与低质路由，并声明 sitemap 位置。
-- `public/sitemap.xml`：覆盖全部可索引的**静态路由**，并标注动态路由（商品/分类/博客）应由后端动态生成。
-- 构建时 Vite 将原样拷贝 `public/` 到产物目录，即对外位于 `/store/robots.txt`、`/store/sitemap.xml`。
-  ⚠️ 爬虫只读站点根的 `/robots.txt` 与 `/sitemap.xml`（后端 `routes_seo.py` 动态生成的权威版本），
-  子路径下这两个文件不会被抓取；正式切换到 `/store/` 后应删除 `public/` 里的副本，避免与权威版本冲突。
+### 3. robots.txt 与 sitemap.xml（后端动态路由为准）
+- `/robots.txt` 与 `/sitemap.xml` 由后端 `routes_seo.py` 动态生成，是站点级权威版本。
+- 旧的前端 `public/robots.txt` / `public/sitemap.xml` 副本已移除，避免与后端动态版本冲突。
+- 商城静态资源由 `backend/app/static/store/` 托管，SEO 发现统一走后端根路径。
 
 ### 4. 基础索引友好项
 - `index.html` 补充 favicon、基线 OG/Twitter 标签（运行时被 `useSeo` 覆盖）、`theme-color`。
@@ -85,4 +83,4 @@ npm run build        # 直接产出到 backend/app/static/store/，线上路径 
 - `src/seo/useSeo.ts` — `useSeo` 钩子 + `GlobalSeo` 全局结构化数据
 - `src/App.tsx` — 挂载 `<GlobalSeo />`
 - `src/pages/shop.tsx` / `src/pages/content.tsx` — 各路由 `useSeo` 调用
-- `public/robots.txt` · `public/sitemap.xml` · `public/favicon.svg` · `public/og-default.svg`
+- `public/favicon.svg` · `public/og-default.svg`（SEO 文件由后端动态提供）

@@ -3,15 +3,50 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, Card, Spinner, useAuth } from "@map/shared";
 
 export function BillingPage() {
-  const { admin, user } = useAuth();
+  const { admin, user, api } = useAuth();
   const qc = useQueryClient();
   const [err, setErr] = useState("");
   const [seats, setSeats] = useState(0);
   const [coupon, setCoupon] = useState("");
+  const [quotaDraft, setQuotaDraft] = useState<Record<string, string>>({});
 
   const { data, isLoading } = useQuery({
     queryKey: ["billing"],
     queryFn: () => user.billing(),
+  });
+  const tokenUsage = useQuery({
+    queryKey: ["platform-token-usage"],
+    queryFn: () => api.get<{
+      api_base: string;
+      rows: Array<{
+        type: "platform" | "merchant";
+        tenant_id: string;
+        name: string;
+        api_key: string;
+        tokens_used: number;
+        monthly_token_quota: number;
+      }>;
+      platform_tokens_used: number;
+      merchants_total_tokens_used: number;
+    }>("/v1/platform/token-usage"),
+  });
+  const setQuota = useMutation({
+    mutationFn: ({ tenantId, quota }: { tenantId: string; quota: number }) =>
+      api.put<{ ok: boolean; monthly_token_quota: number }>(
+        `/v1/platform/token-usage/${tenantId}/quota`,
+        { monthly_token_quota: quota },
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["platform-token-usage"] }),
+    onError: onErr,
+  });
+  const generateKey = useMutation({
+    mutationFn: (tenantId: string) =>
+      api.post<{ ok: boolean; api_key: string }>(
+        `/v1/platform/token-usage/${tenantId}/generate-key`,
+        {},
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["platform-token-usage"] }),
+    onError: onErr,
   });
 
   useEffect(() => {
@@ -99,6 +134,98 @@ export function BillingPage() {
               <p className="tnum mt-1 text-lg font-semibold">{data?.interval ?? "—"}</p>
             </Card>
           </div>
+
+          <Card className="mt-4">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Token 计费（平台 / 商户）</h3>
+              <span className="text-xs text-dim">
+                网关地址：{tokenUsage.data?.api_base || "—"}
+              </span>
+            </div>
+            {tokenUsage.isLoading ? (
+              <Spinner />
+            ) : (
+              <div className="overflow-hidden rounded-lg border border-border">
+                <table className="w-full text-sm">
+                  <thead className="bg-panel text-dim">
+                    <tr>
+                      <th className="px-3 py-2 text-left">租户（平台/商户）</th>
+                      <th className="px-3 py-2 text-left">api-key</th>
+                      <th className="px-3 py-2 text-right">用量</th>
+                      <th className="px-3 py-2 text-left">地址</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(tokenUsage.data?.rows ?? []).map((r) => (
+                      <tr key={`${r.type}-${r.tenant_id}`} className="border-t border-border">
+                        <td className="px-3 py-2">
+                          <span className="font-medium">{r.name || r.tenant_id}</span>
+                          <span
+                            className={
+                              r.type === "platform"
+                                ? "ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] text-accent"
+                                : "ml-2 rounded-full border border-border px-2 py-0.5 text-[11px] text-dim"
+                            }
+                          >
+                            {r.type === "platform" ? "平台" : "商户"}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs text-dim">{r.api_key || "—"}</span>
+                            <Button
+                              variant="ghost"
+                              className="px-2 py-1 text-xs"
+                              onClick={() => generateKey.mutate(r.tenant_id)}
+                              disabled={generateKey.isPending}
+                            >
+                              {r.api_key ? "刷新" : "生成"}
+                            </Button>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="flex items-center justify-end gap-2">
+                            <span className="tnum text-xs text-dim">{r.tokens_used}</span>
+                            <span className="text-dim">/</span>
+                            <input
+                              type="number"
+                              min={0}
+                              value={quotaDraft[r.tenant_id] ?? String(r.monthly_token_quota)}
+                              onChange={(e) =>
+                                setQuotaDraft((d) => ({ ...d, [r.tenant_id]: e.target.value }))
+                              }
+                              className="w-24 rounded-md border border-border bg-bg px-2 py-1 text-right text-xs outline-none focus:border-accent"
+                            />
+                            <Button
+                              variant="ghost"
+                              className="px-2 py-1 text-xs"
+                              onClick={() =>
+                                setQuota.mutate({
+                                  tenantId: r.tenant_id,
+                                  quota: Number(quotaDraft[r.tenant_id] ?? r.monthly_token_quota),
+                                })
+                              }
+                              disabled={setQuota.isPending}
+                            >
+                              保存
+                            </Button>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-xs text-dim">{tokenUsage.data?.api_base || "—"}</td>
+                      </tr>
+                    ))}
+                    {(tokenUsage.data?.rows ?? []).length === 0 && (
+                      <tr>
+                        <td colSpan={4} className="px-3 py-8 text-center text-dim">
+                          暂无 token 数据
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
 
           <Card className="mt-4 space-y-4">
             <div className="flex flex-wrap items-end gap-3">
