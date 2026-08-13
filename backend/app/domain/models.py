@@ -969,7 +969,12 @@ class Shipment(Base):
     __tablename__ = "shipments"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
-    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), unique=True)
+    # 二期批次 B · B2-1：唯一约束改普通索引。一单一运单是**结构性**阻塞——
+    # 部分发货不是「没实现」而是 DB 层锁死，ship_batch 遇到已有 shipment 时是
+    # 覆写 carrier/tracking（把上一个包裹的运单号抹掉），不是新建第二条。
+    # 去掉唯一约束后，「这单发过货没有」不能再用「有没有 Shipment」判断，
+    # 要看 OrderItem.shipped_qty；读取侧也不能再假定 scalar() 只有一条。
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), index=True)
     carrier: Mapped[str] = mapped_column(String(64), default="")
     tracking_no: Mapped[str] = mapped_column(String(128), default="", index=True)
     track17_num: Mapped[str] = mapped_column(String(64), default="")  # 17TRACK 注册号
@@ -977,6 +982,28 @@ class Shipment(Base):
     status: Mapped[str] = mapped_column(String(32), default="shipped", index=True)
     shipped_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+class ShipmentItem(Base):
+    """运单包含的订单行与数量（二期批次 B · B2-1）。
+
+    一条 Shipment 对应一个包裹，ShipmentItem 说明这个包裹里装了哪几行、各几件。
+    没有这张表，「部分发货」只能靠订单级状态猜，无法回答「哪几件已经在路上」。
+
+    ``qty`` 与 ``OrderItem.shipped_qty`` 是**同一事实的两处记录**：前者是明细、
+    后者是汇总。写入侧必须在同一事务里同时更新，否则会出现「运单里有 3 件、
+    行上只记了 2 件」这类对不上的账。汇总列保留是因为绝大多数读取（列表页、
+    状态派生）只要总数，每次去聚合明细表不划算。
+    """
+
+    __tablename__ = "shipment_items"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    shipment_id: Mapped[str] = mapped_column(ForeignKey("shipments.id"),
+                                             index=True)
+    order_item_id: Mapped[str] = mapped_column(ForeignKey("order_items.id"),
+                                               index=True)
+    qty: Mapped[int] = mapped_column(Integer, default=0)
+
 
 class TrackingEvent(Base):
     __tablename__ = "tracking_events"

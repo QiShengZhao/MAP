@@ -125,6 +125,9 @@ TABLE_DB: dict[str, str] = {
     "orders": ORDER,
     "order_items": ORDER,
     "shipments": ORDER,
+    # 必须与 shipments / order_items 同库：B2-3 在同一事务里同时写运单明细和
+    # OrderItem.shipped_qty，跨库就没有事务可言，明细与汇总会对不上账。
+    "shipment_items": ORDER,
     "tracking_events": ORDER,
     "shop_funnel_events": ORDER,       # 转化漏斗埋点，跟随交易域
     "shop_sessions": ORDER,            # 会话级归因聚合，跟随漏斗事件
