@@ -950,6 +950,20 @@ class OrderItem(Base):
     variant_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     variant_sku: Mapped[str] = mapped_column(String(64), default="")
     variant_label: Mapped[str] = mapped_column(String(255), default="")
+    # ---- 行级履约/退款计数（二期批次 B · B1-3）----
+    # 订单状态将由这几列**派生**（B1-4）：全发=shipped，部分发=partially_shipped。
+    # 都默认 0；存量数据由迁移 0083 一次性回填，不留给运行时猜。
+    shipped_qty: Mapped[int] = mapped_column(Integer, default=0)
+    refunded_qty: Mapped[int] = mapped_column(Integer, default=0)
+    returned_qty: Mapped[int] = mapped_column(Integer, default=0)
+    cancelled_qty: Mapped[int] = mapped_column(Integer, default=0)
+    # ---- 行级金额分摊（B3-1 开始写入）----
+    # 目前只有订单级 discount_cents / tax_cents 落库，行级分摊是下单时的内存
+    # 临时计算（_stripe_items_with_discount），算完即弃。退款要按行推导金额就
+    # 必须有这两列；先建列，B3-1 再让下单流程写进来。
+    discount_cents: Mapped[int] = mapped_column(Integer, default=0)
+    tax_cents: Mapped[int] = mapped_column(Integer, default=0)
+
 
 class Shipment(Base):
     __tablename__ = "shipments"
