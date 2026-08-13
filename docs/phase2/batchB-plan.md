@@ -44,9 +44,13 @@
 
 `TaxRule.price_includes_tax=True` 时 `payable_cents()`（`shop_tax.py:66-69`）认定「税已在价里」不再追加。但**前台展示的是净价**——`services/shop_catalog/api.py` 全文从不 import `TaxRule`，`compute_tax` 全库只有两个调用点（`shop_order/api.py:587`、`:752`），都在下单侧。而 `backend/scripts/seed_shop.py:56-66` 给所有 EU 国家设了 `price_includes_tax=True`。
 
-**后果**：既不合规（EU B2C 法律要求展示含税价），又少收了 VAT——卖家从净价里垫付了这笔税。
+**后果**：既不合规（EU B2C 法律要求展示含税价），又少收了 VAT。
+
+> **口径更正（实施时按代码复核）**：本条原写「卖家从净价里垫付了这笔税」，不确。结算基数 `settlement_base_cents = subtotal - discount` 取的是**含 VAT 的全额**，商家照全额入账；这笔价内税平台仍要向税务申报缴纳。所以**今天垫付方是平台**，不是卖家。按价内税的法定口径本应由卖家承担，但那要改结算基数，会直接改变商家的收入预期——不能静默切换，必须先通知商家并给过渡期。
 
 **B0 阶段只止血**：下单侧对该配置加告警 + 出一张「受影响订单与金额」报表，先确认损失面。展示改造是 B4，但**必须先知道漏了多少**。
+
+**已交付**：`services/shop_order/api.py::_warn_inclusive_price_tax_gap`（每笔留痕）+ `backend/scripts/inclusive_tax_exposure_report.py`（只读敞口报表，按目的国汇总未扣除的价内税）。
 
 ### B0-2 🔴 Stripe 后台发起的部分退款被当成全额（2d）
 

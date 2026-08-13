@@ -304,6 +304,29 @@ async def _resolve_tax_rule(db, tenant_id: str, country: str):
     return exact or next((r for r in rows if not r.country), None)
 
 
+def _warn_inclusive_price_tax_gap(country: str, tax, subtotal: int) -> None:
+    """含税报价配置下的 VAT 缺口告警（二期批次 B · B0-1 止血）。
+
+    ``price_includes_tax=True`` 的本意是「标价已含税」，于是下单侧不再往应付
+    金额上追加税额，而是从价里倒推出税额记进 ``order.tax_cents``。但前台
+    （services/shop_catalog/）**全文不查 TaxRule**，展示的是净价——买家看到
+    什么就付什么，平台实收 = 净价。
+
+    问题出在结算：``settlement_base_cents`` 取 ``subtotal - discount``，即
+    **含 VAT 的全额**，商家照全额入账；而这笔 VAT 平台仍要向税务申报缴纳。
+    结果是平台在替这笔价内税垫钱，每笔含税订单漏一次。
+
+    B0 阶段只观测不改金额：改展示是 B4、改结算口径要先有存量损失面。
+    先让每笔都留痕，配合 scripts/inclusive_tax_exposure_report.py 量出总额。
+    """
+    if not (getattr(tax, "tax_included_in_price", False) and tax.tax_cents > 0):
+        return
+    log.warning(
+        "inclusive-price VAT not deducted from seller settlement "
+        "(B0-1): country=%s rate_bps=%d tax_cents=%d subtotal_cents=%d",
+        (country or "").upper(), tax.rate_bps, tax.tax_cents, subtotal)
+
+
 def _order_collected_tax(order) -> int:
     """订单实际代收的税费（超出"商品+运费−折扣"的部分）。
 
@@ -777,6 +800,7 @@ async def create_order(req: CreateOrderIn,
     tax = compute_tax(await _resolve_tax_rule(db, shop_id,
                                               req.address.country),
                       subtotal, fee, discount)
+    _warn_inclusive_price_tax_gap(req.address.country, tax, subtotal)
     total = subtotal + fee - discount + tax.payable_cents
     if total < 50:
         raise HTTPException(

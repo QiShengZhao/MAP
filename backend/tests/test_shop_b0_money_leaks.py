@@ -371,3 +371,78 @@ def test_b0_4_variance_report_reports_no_gap_for_plain_full_refund():
         subtotal_cents=10000, discount_cents=0, total_cents=10000,
         refunded_cents=10000, rate_bps=_RATE, rma_goods_cents=None)
     assert (old_back, old_fee) == (new_back, new_fee) == (10000, 1000)
+
+
+# ---------------------------------------------------------------- B0-1
+# 含税报价：前台展示净价，下单侧却把它当含税价倒推 VAT，
+# 而结算基数取含 VAT 的全额 → 平台在替这笔价内税垫钱。
+class _Rule:
+    """TaxRule 替身（compute_tax 只按属性名取值）。"""
+
+    def __init__(self, **kw):
+        self.rate_bps = kw.get("rate_bps", 1900)
+        self.duty_rate_bps = 0
+        self.incoterm = kw.get("incoterm", "DDP")
+        self.price_includes_tax = kw.get("price_includes_tax", True)
+        self.shipping_taxable = kw.get("shipping_taxable", True)
+        self.de_minimis_cents = 0
+        self.de_minimis_waives_tax = False
+        self.kind = "vat"
+        self.tax_id = ""
+
+
+def test_b0_1_inclusive_price_order_is_flagged(caplog):
+    """含税报价且确有税额 → 必须留痕，否则漏了多少永远说不清。"""
+    import logging
+
+    from app.platform_services.shop_tax import compute_tax
+    from services.shop_order.api import _warn_inclusive_price_tax_gap
+
+    tax = compute_tax(_Rule(), 10000, 500)
+    assert tax.payable_cents == 0, "含税报价不该再往应付金额上加税"
+    assert tax.tax_cents > 0
+
+    with caplog.at_level(logging.WARNING, logger="api.shop"):
+        _warn_inclusive_price_tax_gap("DE", tax, 10000)
+    assert "B0-1" in caplog.text and "DE" in caplog.text
+
+
+def test_b0_1_exclusive_price_order_is_not_flagged(caplog):
+    """不含税报价（美式）本就在结算时另加税，没有敞口，不该误报。"""
+    import logging
+
+    from app.platform_services.shop_tax import compute_tax
+    from services.shop_order.api import _warn_inclusive_price_tax_gap
+
+    tax = compute_tax(_Rule(price_includes_tax=False), 10000, 500)
+    assert tax.payable_cents == tax.tax_cents > 0
+
+    with caplog.at_level(logging.WARNING, logger="api.shop"):
+        _warn_inclusive_price_tax_gap("US", tax, 10000)
+    assert caplog.text == ""
+
+
+def test_b0_1_exposure_detector_matches_inclusive_ddp():
+    """敞口判定从订单快照反推，不依赖可能已被改过的税规配置。"""
+    from scripts.inclusive_tax_exposure_report import is_inclusive_ddp_order
+
+    # 含税 DDP：税额没进应付金额 → 是敞口
+    assert is_inclusive_ddp_order(
+        incoterm="DDP", tax_cents=1597, subtotal_cents=10000,
+        shipping_fee_cents=500, discount_cents=0, duty_cents=0,
+        total_cents=10500)
+
+
+def test_b0_1_exposure_detector_excludes_exclusive_and_ddu():
+    from scripts.inclusive_tax_exposure_report import is_inclusive_ddp_order
+
+    # 不含税 DDP：税额已加进应付 → 平台代收了，不是敞口
+    assert not is_inclusive_ddp_order(
+        incoterm="DDP", tax_cents=1995, subtotal_cents=10000,
+        shipping_fee_cents=500, discount_cents=0, duty_cents=0,
+        total_cents=12495)
+    # DDU：税由承运商向买家收，平台既不代收也不申报 → 不是平台敞口
+    assert not is_inclusive_ddp_order(
+        incoterm="DDU", tax_cents=1995, subtotal_cents=10000,
+        shipping_fee_cents=500, discount_cents=0, duty_cents=0,
+        total_cents=10500)
