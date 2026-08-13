@@ -11,8 +11,8 @@
 
 建表/加字段后统一重跑 RLS_SQL（幂等）补租户隔离策略。
 
-Revision ID: 0079
-Revises: 0078
+Revision ID: 0082
+Revises: 0081
 Create Date: 2026-08-12
 """
 from typing import Sequence, Union
@@ -23,8 +23,8 @@ from sqlalchemy import inspect, text
 
 from app.infra.db import RLS_SQL
 
-revision: str = "0079"
-down_revision: Union[str, None] = "0078"
+revision: str = "0082"
+down_revision: Union[str, None] = "0081"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

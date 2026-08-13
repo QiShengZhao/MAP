@@ -136,7 +136,8 @@
 
 ### 2.3 实施步骤
 
-1. Alembic 迁移 `0079_agent_decisions`
+1. Alembic 迁移 `0082_agent_decisions_and_funnel_ext`（原计划 `0079`；主分支的
+   内容平台线已占用 0079–0081，本迁移改挂 `0081` 之后）
 2. `db_bindings.py` 登记 → **建议 PLATFORM 逻辑库**（跨域通用，不属于 catalog/order）
 3. RLS 启用
 4. 现有 ERP agent 在 `agent_dispatch.py` / `agent_runtime.py` 产出决策处**只写不读**：每次创建 `ErpAgentRun` 时同步写一条 `agent_decisions`，`playbook_id` 暂填 `legacy:<agent_type>`，`attribution_method` 暂填 `holdout`
