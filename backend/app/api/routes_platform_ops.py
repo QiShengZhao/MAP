@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, func, update
 
 from app.api.deps import AuthContext, require_platform_admin
+from app.config import settings
 from app.domain.models import (BillingAccount, FxRate, OpsAutomationRun,
                                Product, ProductVariant, ProductZonePrice,
                                PurchaseOrder, PurchaseOrderLine, RiskRule,
@@ -385,34 +386,39 @@ async def platform_logs(
 
 @router.get("/token-usage")
 async def token_usage(auth: AuthContext = padm, db=Depends(get_db)):
-    """Token 计费：平台自营用量 vs 商家用量（按 BillingAccount 配额聚合）。"""
+    """Token 计费：平台/商家 token 用量、api-key 与网关地址。"""
     from services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     accounts = (await db.scalars(select(BillingAccount))).all()
     platform_acc = next((a for a in accounts if a.tenant_id == ptid), None)
     merchant_accs = [a for a in accounts if a.tenant_id != ptid]
     tenants = {t.id: t for t in (await db.scalars(select(Tenant))).all()}
+
+    def row(a: BillingAccount, typ: str) -> dict:
+        t = tenants.get(a.tenant_id)
+        return {
+            "type": typ,
+            "tenant_id": a.tenant_id,
+            "name": t.name if t else a.tenant_id,
+            "api_key": a.newapi_token_key or "",
+            "tokens_used": int(a.tokens_used),
+            "monthly_token_quota": int(a.monthly_token_quota),
+        }
+
+    rows = []
+    if platform_acc:
+        rows.append(row(platform_acc, "platform"))
+    rows += [row(a, "merchant")
+             for a in sorted(merchant_accs, key=lambda x: -int(x.tokens_used))]
+
     return {
-        "platform": {
-            "tenant_id": ptid,
-            "tokens_used": int(platform_acc.tokens_used if platform_acc else 0),
-            "monthly_token_quota": int(
-                platform_acc.monthly_token_quota if platform_acc else 0),
-        },
+        "api_base": (settings.NEWAPI_PUBLIC_URL or settings.NEWAPI_BASE_URL
+                     or ""),
+        "rows": rows,
+        "platform_tokens_used": int(
+            platform_acc.tokens_used if platform_acc else 0),
         "merchants_total_tokens_used": sum(
             int(a.tokens_used) for a in merchant_accs),
-        "merchants_total_quota": sum(
-            int(a.monthly_token_quota) for a in merchant_accs),
-        "merchants": [
-            {
-                "tenant_id": a.tenant_id,
-                "name": tenants.get(a.tenant_id).name
-                if tenants.get(a.tenant_id) else a.tenant_id,
-                "tokens_used": int(a.tokens_used),
-                "monthly_token_quota": int(a.monthly_token_quota),
-            }
-            for a in sorted(merchant_accs, key=lambda x: -int(x.tokens_used))
-        ],
     }
 
 

@@ -16,15 +16,17 @@ export function BillingPage() {
   const tokenUsage = useQuery({
     queryKey: ["platform-token-usage"],
     queryFn: () => api.get<{
-      platform: { tokens_used: number; monthly_token_quota: number };
-      merchants_total_tokens_used: number;
-      merchants_total_quota: number;
-      merchants: Array<{
+      api_base: string;
+      rows: Array<{
+        type: "platform" | "merchant";
         tenant_id: string;
         name: string;
+        api_key: string;
         tokens_used: number;
         monthly_token_quota: number;
       }>;
+      platform_tokens_used: number;
+      merchants_total_tokens_used: number;
     }>("/v1/platform/token-usage"),
   });
 
@@ -115,54 +117,57 @@ export function BillingPage() {
           </div>
 
           <Card className="mt-4">
-            <h3 className="mb-3 text-sm font-semibold">Token 用量（平台 vs 商家）</h3>
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-semibold">Token 计费（平台 / 商户）</h3>
+              <span className="text-xs text-dim">
+                网关地址：{tokenUsage.data?.api_base || "—"}
+              </span>
+            </div>
             {tokenUsage.isLoading ? (
               <Spinner />
             ) : (
-              <div className="space-y-3 text-sm">
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <p className="text-xs text-dim">平台自营</p>
-                    <p className="tnum font-medium">
-                      {tokenUsage.data?.platform.tokens_used ?? 0}
-                      {tokenUsage.data?.platform.monthly_token_quota
-                        ? ` / ${tokenUsage.data.platform.monthly_token_quota}`
-                        : ""}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-dim">商家合计</p>
-                    <p className="tnum font-medium">
-                      {tokenUsage.data?.merchants_total_tokens_used ?? 0}
-                      {tokenUsage.data?.merchants_total_quota
-                        ? ` / ${tokenUsage.data.merchants_total_quota}`
-                        : ""}
-                    </p>
-                  </div>
-                </div>
-                {(tokenUsage.data?.merchants ?? []).length > 0 && (
-                  <div className="max-h-48 overflow-y-auto rounded-lg border border-border">
-                    <table className="w-full text-sm">
-                      <thead className="bg-panel text-dim">
-                        <tr>
-                          <th className="px-3 py-2 text-left">商家</th>
-                          <th className="px-3 py-2 text-right">已用 / 配额</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {tokenUsage.data!.merchants.map((m) => (
-                          <tr key={m.tenant_id} className="border-t border-border">
-                            <td className="px-3 py-2">{m.name || m.tenant_id}</td>
-                            <td className="tnum px-3 py-2 text-right">
-                              {m.tokens_used}
-                              {m.monthly_token_quota ? ` / ${m.monthly_token_quota}` : ""}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
+              <div className="overflow-hidden rounded-lg border border-border">
+                <table className="w-full text-sm">
+                  <thead className="bg-panel text-dim">
+                    <tr>
+                      <th className="px-3 py-2 text-left">租户（平台/商户）</th>
+                      <th className="px-3 py-2 text-left">api-key</th>
+                      <th className="px-3 py-2 text-right">用量</th>
+                      <th className="px-3 py-2 text-left">地址</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(tokenUsage.data?.rows ?? []).map((r) => (
+                      <tr key={`${r.type}-${r.tenant_id}`} className="border-t border-border">
+                        <td className="px-3 py-2">
+                          <span className="font-medium">{r.name || r.tenant_id}</span>
+                          <span
+                            className={
+                              r.type === "platform"
+                                ? "ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] text-accent"
+                                : "ml-2 rounded-full border border-border px-2 py-0.5 text-[11px] text-dim"
+                            }
+                          >
+                            {r.type === "platform" ? "平台" : "商户"}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-xs text-dim">{r.api_key || "—"}</td>
+                        <td className="tnum px-3 py-2 text-right">
+                          {r.tokens_used}
+                          {r.monthly_token_quota ? ` / ${r.monthly_token_quota}` : ""}
+                        </td>
+                        <td className="px-3 py-2 text-xs text-dim">{tokenUsage.data?.api_base || "—"}</td>
+                      </tr>
+                    ))}
+                    {(tokenUsage.data?.rows ?? []).length === 0 && (
+                      <tr>
+                        <td colSpan={4} className="px-3 py-8 text-center text-dim">
+                          暂无 token 数据
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
               </div>
             )}
           </Card>
