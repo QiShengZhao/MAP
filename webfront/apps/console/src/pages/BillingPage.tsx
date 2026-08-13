@@ -8,6 +8,7 @@ export function BillingPage() {
   const [err, setErr] = useState("");
   const [seats, setSeats] = useState(0);
   const [coupon, setCoupon] = useState("");
+  const [quotaDraft, setQuotaDraft] = useState<Record<string, string>>({});
 
   const { data, isLoading } = useQuery({
     queryKey: ["billing"],
@@ -28,6 +29,24 @@ export function BillingPage() {
       platform_tokens_used: number;
       merchants_total_tokens_used: number;
     }>("/v1/platform/token-usage"),
+  });
+  const setQuota = useMutation({
+    mutationFn: ({ tenantId, quota }: { tenantId: string; quota: number }) =>
+      api.put<{ ok: boolean; monthly_token_quota: number }>(
+        `/v1/platform/token-usage/${tenantId}/quota`,
+        { monthly_token_quota: quota },
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["platform-token-usage"] }),
+    onError: onErr,
+  });
+  const generateKey = useMutation({
+    mutationFn: (tenantId: string) =>
+      api.post<{ ok: boolean; api_key: string }>(
+        `/v1/platform/token-usage/${tenantId}/generate-key`,
+        {},
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["platform-token-usage"] }),
+    onError: onErr,
   });
 
   useEffect(() => {
@@ -151,10 +170,46 @@ export function BillingPage() {
                             {r.type === "platform" ? "平台" : "商户"}
                           </span>
                         </td>
-                        <td className="px-3 py-2 font-mono text-xs text-dim">{r.api_key || "—"}</td>
-                        <td className="tnum px-3 py-2 text-right">
-                          {r.tokens_used}
-                          {r.monthly_token_quota ? ` / ${r.monthly_token_quota}` : ""}
+                        <td className="px-3 py-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-xs text-dim">{r.api_key || "—"}</span>
+                            <Button
+                              variant="ghost"
+                              className="px-2 py-1 text-xs"
+                              onClick={() => generateKey.mutate(r.tenant_id)}
+                              disabled={generateKey.isPending}
+                            >
+                              {r.api_key ? "刷新" : "生成"}
+                            </Button>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="flex items-center justify-end gap-2">
+                            <span className="tnum text-xs text-dim">{r.tokens_used}</span>
+                            <span className="text-dim">/</span>
+                            <input
+                              type="number"
+                              min={0}
+                              value={quotaDraft[r.tenant_id] ?? String(r.monthly_token_quota)}
+                              onChange={(e) =>
+                                setQuotaDraft((d) => ({ ...d, [r.tenant_id]: e.target.value }))
+                              }
+                              className="w-24 rounded-md border border-border bg-bg px-2 py-1 text-right text-xs outline-none focus:border-accent"
+                            />
+                            <Button
+                              variant="ghost"
+                              className="px-2 py-1 text-xs"
+                              onClick={() =>
+                                setQuota.mutate({
+                                  tenantId: r.tenant_id,
+                                  quota: Number(quotaDraft[r.tenant_id] ?? r.monthly_token_quota),
+                                })
+                              }
+                              disabled={setQuota.isPending}
+                            >
+                              保存
+                            </Button>
+                          </div>
                         </td>
                         <td className="px-3 py-2 text-xs text-dim">{tokenUsage.data?.api_base || "—"}</td>
                       </tr>

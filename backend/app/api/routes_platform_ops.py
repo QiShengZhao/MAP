@@ -422,6 +422,33 @@ async def token_usage(auth: AuthContext = padm, db=Depends(get_db)):
     }
 
 
+class TokenQuotaReq(BaseModel):
+    monthly_token_quota: int = Field(0, ge=0)
+
+
+@router.put("/token-usage/{tenant_id}/quota")
+async def set_token_quota(tenant_id: str, req: TokenQuotaReq,
+                          auth: AuthContext = padm, db=Depends(get_db)):
+    """配置租户月度 token 配额。"""
+    from app.platform_services.billing import BillingService
+    acc = await BillingService.get_account(db, tenant_id)
+    acc.monthly_token_quota = req.monthly_token_quota
+    await db.commit()
+    return {"ok": True, "monthly_token_quota": acc.monthly_token_quota}
+
+
+@router.post("/token-usage/{tenant_id}/generate-key")
+async def generate_token_key(tenant_id: str, auth: AuthContext = padm,
+                             db=Depends(get_db)):
+    """生成/刷新租户在 new-api 的调用令牌。"""
+    from app.platform_services.billing import BillingService
+    key = await BillingService.get_tenant_newapi_token(db, tenant_id)
+    await db.commit()
+    if not key:
+        raise HTTPException(400, "new-api gateway not configured")
+    return {"ok": True, "api_key": key}
+
+
 @router.get("/data-health")
 async def data_health(auth: AuthContext = padm, db=Depends(get_db)):
     """#42：关键业务表行数与基线告警（绿地 vs 管道断裂）。"""
