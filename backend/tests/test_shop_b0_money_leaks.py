@@ -391,35 +391,58 @@ class _Rule:
         self.tax_id = ""
 
 
-def test_b0_1_inclusive_price_order_is_flagged(caplog):
-    """含税报价且确有税额 → 必须留痕，否则漏了多少永远说不清。"""
+def _captured_warnings(country: str, tax, subtotal: int) -> list[str]:
+    """直接在目标 logger 上挂 handler 收告警。
+
+    不用 pytest 的 caplog：它挂在 root 上，依赖记录从 ``api.shop`` 一路传播
+    上去。全量跑时 app 的日志配置已被初始化，传播链可能已被改掉——于是同一条
+    用例单独跑绿、全量跑红。挂到目标 logger 本身就没有这个依赖。
+    """
     import logging
 
-    from app.platform_services.shop_tax import compute_tax
     from services.shop_order.api import _warn_inclusive_price_tax_gap
+    from services.shop_order.api import log as shop_log
+
+    got: list[str] = []
+
+    class _Cap(logging.Handler):
+        def emit(self, record):
+            got.append(record.getMessage())
+
+    handler = _Cap(level=logging.WARNING)
+    prev_level, prev_disabled = shop_log.level, shop_log.disabled
+    shop_log.addHandler(handler)
+    shop_log.setLevel(logging.WARNING)
+    shop_log.disabled = False
+    try:
+        _warn_inclusive_price_tax_gap(country, tax, subtotal)
+    finally:
+        shop_log.removeHandler(handler)
+        shop_log.setLevel(prev_level)
+        shop_log.disabled = prev_disabled
+    return got
+
+
+def test_b0_1_inclusive_price_order_is_flagged():
+    """含税报价且确有税额 → 必须留痕，否则漏了多少永远说不清。"""
+    from app.platform_services.shop_tax import compute_tax
 
     tax = compute_tax(_Rule(), 10000, 500)
     assert tax.payable_cents == 0, "含税报价不该再往应付金额上加税"
     assert tax.tax_cents > 0
 
-    with caplog.at_level(logging.WARNING, logger="api.shop"):
-        _warn_inclusive_price_tax_gap("DE", tax, 10000)
-    assert "B0-1" in caplog.text and "DE" in caplog.text
+    got = _captured_warnings("DE", tax, 10000)
+    assert len(got) == 1
+    assert "B0-1" in got[0] and "DE" in got[0]
 
 
-def test_b0_1_exclusive_price_order_is_not_flagged(caplog):
+def test_b0_1_exclusive_price_order_is_not_flagged():
     """不含税报价（美式）本就在结算时另加税，没有敞口，不该误报。"""
-    import logging
-
     from app.platform_services.shop_tax import compute_tax
-    from services.shop_order.api import _warn_inclusive_price_tax_gap
 
     tax = compute_tax(_Rule(price_includes_tax=False), 10000, 500)
     assert tax.payable_cents == tax.tax_cents > 0
-
-    with caplog.at_level(logging.WARNING, logger="api.shop"):
-        _warn_inclusive_price_tax_gap("US", tax, 10000)
-    assert caplog.text == ""
+    assert _captured_warnings("US", tax, 10000) == []
 
 
 def test_b0_1_exposure_detector_matches_inclusive_ddp():

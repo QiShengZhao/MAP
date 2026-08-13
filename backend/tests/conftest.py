@@ -22,6 +22,46 @@ from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from app.domain.models import Base
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _dispose_app_engines():
+    """会话结束时关掉 app 模块级 engine，否则整个 pytest 进程退不出去。
+
+    ``app/infra/db.py`` 在 **import 时**就建了 ``engine``（测试环境指向
+    sqlite+aiosqlite:///:memory:），``session_maker()`` 还会按逻辑库另建几个。
+    aiosqlite 的 ``Connection`` 是 ``threading.Thread`` 子类且**非守护**，只有
+    ``close()`` 才会让 worker 线程退出。没人 dispose 这些 engine，线程就一直
+    活着，主线程于是永远卡在 ``threading._shutdown`` 的 join 上——症状是测试
+    全部跑完、覆盖率与告警都打印了，唯独最后那行 ``=== N passed ===`` 永不
+    出现，进程零 CPU 挂死（CI 里会一路挂到超时）。
+
+    py-spy dump 抓到的现场::
+
+        MainThread (idle): _shutdown (threading.py:1602)
+        Thread-367 (idle): _connection_worker_thread (aiosqlite/core.py:59)
+
+    单个测试文件跑不会触发：那种情况下模块级 engine 从未被真正用到，也就
+    没有连接、没有线程。
+    """
+    yield
+    import asyncio
+
+    from app.infra import db as db_mod
+
+    async def _close() -> None:
+        engines = [db_mod.engine]
+        for factory in db_mod._factories.values():
+            bind = getattr(factory, "kw", {}).get("bind")
+            if bind is not None and bind not in engines:
+                engines.append(bind)
+        for eng in engines:
+            try:
+                await eng.dispose()
+            except Exception:      # noqa: BLE001 —— 收尾清理不该反过来让测试红
+                pass
+
+    asyncio.run(_close())
+
+
 @pytest.fixture
 async def redis():
     if fakeredis is None:
