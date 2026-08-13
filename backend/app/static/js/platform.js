@@ -1445,8 +1445,8 @@ const Platform = (() => {
     const c = $('shopOrdersContent');
     c.innerHTML = '';
     const sSel = el('select', {onchange: () => { shopStatus = sSel.value; refresh(); }},
-      ...['', 'pending_payment', 'paid', 'shipped', 'delivered',
-          'cancelled', 'refunded']
+      ...['', 'pending_payment', 'paid', 'partially_shipped', 'shipped',
+          'delivered', 'cancelled', 'partially_refunded', 'refunded']
         .map(s => el('option', {value: s, selected: s === shopStatus}, s || '全部状态')));
     const qInp = el('input', {type: 'text', placeholder: '搜订单号 / 买家邮箱',
                               value: shopQuery, style: 'width:200px',
@@ -1492,7 +1492,10 @@ const Platform = (() => {
               o.shipment
                 ? el('button', {class: 'mini ghost',
                     onclick: () => trackingDlg(o.shipment)}, '轨迹') : null,
-              ['paid', 'shipped', 'delivered'].includes(o.status)
+              // 与后端 REFUNDABLE_STATUSES 对齐；partially_refunded 必须在内，
+              // 否则第一次部分退款之后管理端就再也点不出退款按钮。
+              ['paid', 'partially_shipped', 'shipped', 'delivered',
+               'partially_refunded'].includes(o.status)
                 ? el('button', {class: 'mini ghost',
                     onclick: () => refundOrder(o)}, '退款') : null)},
           ],

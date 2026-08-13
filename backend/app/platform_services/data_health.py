@@ -10,9 +10,10 @@ from app.domain.models import (BillingAccount, Order, ProductReview,
 
 async def data_health_report(db) -> dict:
     """返回关键表行数与告警建议。"""
+    from services.shop_order import order_statemachine as osm
     paid = await db.scalar(select(func.count()).select_from(Order).where(
         Order.is_test.is_(False),
-        Order.status.in_(["paid", "shipped", "delivered"])))
+        Order.status.in_(list(osm.PAID_STATUSES))))
     greenfield = int(paid or 0) == 0
 
     counts = {

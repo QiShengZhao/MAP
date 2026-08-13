@@ -149,9 +149,11 @@ I18n.register('ja', {
 
   'status.pending_payment': '支払い待ち',
   'status.paid': '支払い済み',
+  'status.partially_shipped': '一部発送済み',
   'status.shipped': '発送済み',
   'status.delivered': 'お届け済み',
   'status.cancelled': 'キャンセル済み',
+  'status.partially_refunded': '一部返金済み',
   'status.refunded': '返金済み',
   'status.in_transit': '輸送中',
   'status.out_for_delivery': '配達中',

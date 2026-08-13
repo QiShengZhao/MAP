@@ -149,9 +149,11 @@ I18n.register('ar', {
 
   'status.pending_payment': 'بانتظار الدفع',
   'status.paid': 'مدفوع',
+  'status.partially_shipped': 'تم شحن جزء من الطلب',
   'status.shipped': 'تم الشحن',
   'status.delivered': 'تم التسليم',
   'status.cancelled': 'ملغى',
+  'status.partially_refunded': 'تم ردّ جزء من المبلغ',
   'status.refunded': 'تم ردّ المبلغ',
   'status.in_transit': 'في الطريق',
   'status.out_for_delivery': 'خرج للتوصيل',

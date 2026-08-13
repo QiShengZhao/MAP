@@ -149,9 +149,11 @@ I18n.register('nl', {
 
   'status.pending_payment': 'Wacht op betaling',
   'status.paid': 'Betaald',
+  'status.partially_shipped': 'Deels verzonden',
   'status.shipped': 'Verzonden',
   'status.delivered': 'Bezorgd',
   'status.cancelled': 'Geannuleerd',
+  'status.partially_refunded': 'Deels terugbetaald',
   'status.refunded': 'Terugbetaald',
   'status.in_transit': 'Onderweg',
   'status.out_for_delivery': 'Wordt bezorgd',

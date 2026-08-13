@@ -149,9 +149,11 @@ I18n.register('vi', {
 
   'status.pending_payment': 'Chờ thanh toán',
   'status.paid': 'Đã thanh toán',
+  'status.partially_shipped': 'Đã gửi một phần',
   'status.shipped': 'Đã gửi hàng',
   'status.delivered': 'Đã giao',
   'status.cancelled': 'Đã huỷ',
+  'status.partially_refunded': 'Đã hoàn tiền một phần',
   'status.refunded': 'Đã hoàn tiền',
   'status.in_transit': 'Đang vận chuyển',
   'status.out_for_delivery': 'Đang giao đến bạn',

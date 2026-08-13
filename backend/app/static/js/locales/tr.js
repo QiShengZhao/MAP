@@ -149,9 +149,11 @@ I18n.register('tr', {
 
   'status.pending_payment': 'Ödeme bekleniyor',
   'status.paid': 'Ödendi',
+  'status.partially_shipped': 'Kısmen kargolandı',
   'status.shipped': 'Kargoya verildi',
   'status.delivered': 'Teslim edildi',
   'status.cancelled': 'İptal edildi',
+  'status.partially_refunded': 'Kısmen iade edildi',
   'status.refunded': 'İade edildi',
   'status.in_transit': 'Yolda',
   'status.out_for_delivery': 'Dağıtıma çıktı',

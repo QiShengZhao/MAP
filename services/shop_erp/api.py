@@ -71,6 +71,7 @@ from app.infra.object_storage import object_storage
 from app.infra.redis_client import redis_client
 from app.infra.simple_cache import invalidate_prefix
 from services.shop_common import platform_tenant_id
+from services.shop_order import order_statemachine as osm
 from services.shop_erp import erp_ai
 from services.shop_erp.audit import record_audit
 from services.shop_erp.agent_runtime import (
@@ -4450,7 +4451,7 @@ async def stats_overview(auth: AuthContext = Depends(get_auth),
         .join(Order, Order.id == OrderItem.order_id)
         .where(OrderItem.tenant_id == tid,
                Order.created_at >= since,
-               Order.status.in_(["paid", "shipped", "delivered"]))
+               Order.status.in_(list(osm.PAID_STATUSES)))
         .group_by(OrderItem.product_id))).all()
     sold_map = {pid: (q, g) for pid, q, g in rows}
     prods = (await db.scalars(select(Product).where(
@@ -4500,7 +4501,7 @@ async def stats_trend(days: int = Query(7, ge=3, le=90),
             .where(Product.tenant_id == tid,
                    Order.created_at >= since,
                    Order.is_test.is_(False),
-                   Order.status.in_(["paid", "shipped", "delivered"]))
+                   Order.status.in_(list(osm.PAID_STATUSES)))
             .group_by(func.date(Order.created_at)))).all()
     agg = {str(d): (int(q or 0), int(g or 0)) for d, q, g in rows}
     out = []
@@ -4530,7 +4531,7 @@ async def stats_ask(body: AskIn, auth: AuthContext = Depends(get_auth),
         .join(Order, Order.id == OrderItem.order_id)
         .where(OrderItem.tenant_id == tid,
                Order.created_at >= since,
-               Order.status.in_(["paid", "shipped", "delivered"]))
+               Order.status.in_(list(osm.PAID_STATUSES)))
         .group_by(OrderItem.product_name)
         .order_by(func.sum(OrderItem.qty).desc()).limit(20))).all()
     data = "\n".join(f"{n}: qty={q}, gmv_cents={g}" for n, q, g in rows) \
@@ -4841,7 +4842,7 @@ async def refund_shop_order(order_id: str, req: ShopOrderRefundIn | None = None,
         order = await _shop_order_for_tenant(db, auth.tenant_id, order_id)
         if not order:
             raise HTTPException(404, "order not found")
-        if order.status not in ("paid", "shipped", "delivered"):
+        if order.status not in osm.REFUNDABLE_STATUSES:
             raise HTTPException(409,
                                 f"order not refundable in status '{order.status}'")
         try:
@@ -4922,7 +4923,7 @@ async def approve_shop_refund(request_id: str,
         if rr.status != "pending":
             raise HTTPException(409, f"request already {rr.status}")
         order = await db.get(Order, rr.order_id)
-        if not order or order.status not in ("paid", "shipped", "delivered"):
+        if not order or order.status not in osm.REFUNDABLE_STATUSES:
             raise HTTPException(409, "order not refundable")
         try:
             refund, _ = await _execute_order_refund(

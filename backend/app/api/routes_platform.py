@@ -66,7 +66,8 @@ async def overview(tenant_id: str = "", by_tenant: int = 0,
     async for _ in r.scan_iter("risk:paused:*", count=200):
         paused_tenants += 1
 
-    paid_statuses = ["paid", "shipped", "delivered"]
+    from services.shop_order import order_statemachine as osm
+    paid_statuses = list(osm.PAID_STATUSES)
     filter_tid = (tenant_id or "").strip() or None
 
     def _order_scope(*extra):
@@ -1503,10 +1504,13 @@ async def export_orders_csv(auth: AuthContext = padm, db=Depends(get_db)):
 @router.post("/orders/{order_id}/ship")
 async def ship_order(order_id: str, req: ShipIn, auth: AuthContext = padm,
                      db=Depends(get_db)):
+    # 必须在函数开头导入：函数体内任意位置的 import 都会把 osm 变成整个函数的
+    # 局部名，放在中段就让上面的状态守卫 UnboundLocalError。
+    from services.shop_order import order_statemachine as osm
     order = await db.get(Order, order_id)
     if not order:
         raise HTTPException(404, "order not found")
-    if order.status != "paid":
+    if order.status not in osm.SHIPPABLE_STATUSES:
         raise HTTPException(409, f"order not shippable in status '{order.status}'")
     existing = await db.scalar(select(Shipment).where(
         Shipment.order_id == order.id))
@@ -1531,7 +1535,7 @@ async def ship_order(order_id: str, req: ShipIn, auth: AuthContext = padm,
     order = await db.get(Order, order_id)
     if not order:
         raise HTTPException(404, "order not found")
-    if order.status != "paid":
+    if order.status not in osm.SHIPPABLE_STATUSES:
         raise HTTPException(409, f"order not shippable in status '{order.status}'")
     existing = await db.scalar(select(Shipment).where(
         Shipment.order_id == order.id))
@@ -1545,7 +1549,6 @@ async def ship_order(order_id: str, req: ShipIn, auth: AuthContext = padm,
     elif registration.registered:
         shipment.track17_registered = True
     db.add(shipment)
-    from services.shop_order import order_statemachine as osm
     try:
         await osm.transition(db, order, osm.SHIPPED, reason="admin ship")
     except (osm.InvalidOrderTransition, osm.StaleOrderTransition) as e:
@@ -1575,10 +1578,11 @@ async def refund_order(order_id: str, req: RefundIn | None = None,
     """退款（仅 Stripe 通道）：默认退剩余全额，可指定金额部分退；
     全额退且未发货时回补库存。"""
     from app.platform_services.payment import PaymentError
+    from services.shop_order import order_statemachine as osm
     order = await db.get(Order, order_id)
     if not order:
         raise HTTPException(404, "order not found")
-    if order.status not in ("paid", "shipped", "delivered"):
+    if order.status not in osm.REFUNDABLE_STATUSES:
         raise HTTPException(
             409, f"order not refundable in status '{order.status}'")
     try:
@@ -1626,9 +1630,20 @@ async def _execute_order_refund(db, order, amount_cents: int = 0,
     await refund_settlement(db, order, this_refund,
                             event_key=str(order.refunded_cents),
                             goods_cents=goods_cents)
-    if partial:
-        return refund, False
     from services.shop_order import order_statemachine as osm
+    if partial:
+        # 此前部分退款保持原状态，「已部分退款」在订单上完全不可见——客服只能
+        # 靠翻 refunded_cents 才知道退过钱（batchB-plan §3.1）。现在显式标出。
+        # 自环不在 ALLOWED 里：第二次部分退款时状态已经是 partially_refunded，
+        # 跳过迁移即可，金额由 refunded_cents 累计。
+        if order.status != osm.PARTIALLY_REFUNDED:
+            try:
+                await osm.transition(db, order, osm.PARTIALLY_REFUNDED,
+                                     reason="partial refund")
+            except (osm.InvalidOrderTransition,
+                    osm.StaleOrderTransition) as e:
+                raise HTTPException(409, f"order changed concurrently: {e}")
+        return refund, False
     try:
         await osm.transition(db, order, osm.REFUNDED, reason="admin refund")
     except (osm.InvalidOrderTransition, osm.StaleOrderTransition) as e:
@@ -1681,13 +1696,14 @@ async def approve_refund_request(rr_id: str, auth: AuthContext = padm,
                                  db=Depends(get_db)):
     """审批通过：按申请金额走 Stripe 退款（未发货全退时回补库存）并通知买家。"""
     from app.platform_services.payment import PaymentError
+    from services.shop_order import order_statemachine as osm
     rr = await db.get(RefundRequest, rr_id)
     if not rr:
         raise HTTPException(404, "refund request not found")
     if rr.status != "pending":
         raise HTTPException(409, f"request already {rr.status}")
     order = await db.get(Order, rr.order_id)
-    if not order or order.status not in ("paid", "shipped", "delivered"):
+    if not order or order.status not in osm.REFUNDABLE_STATUSES:
         raise HTTPException(409, "order not refundable")
     try:
         refund, _ = await _execute_order_refund(

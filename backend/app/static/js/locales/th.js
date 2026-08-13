@@ -149,9 +149,11 @@ I18n.register('th', {
 
   'status.pending_payment': 'รอชำระเงิน',
   'status.paid': 'ชำระเงินแล้ว',
+  'status.partially_shipped': 'จัดส่งบางส่วนแล้ว',
   'status.shipped': 'จัดส่งแล้ว',
   'status.delivered': 'ส่งถึงแล้ว',
   'status.cancelled': 'ยกเลิกแล้ว',
+  'status.partially_refunded': 'คืนเงินบางส่วนแล้ว',
   'status.refunded': 'คืนเงินแล้ว',
   'status.in_transit': 'อยู่ระหว่างขนส่ง',
   'status.out_for_delivery': 'กำลังนำจ่าย',

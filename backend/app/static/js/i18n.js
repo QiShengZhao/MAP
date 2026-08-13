@@ -183,9 +183,11 @@ const I18n = (() => {
 
     'status.pending_payment': 'Awaiting payment',
     'status.paid': 'Paid',
+    'status.partially_shipped': 'Partially shipped',
     'status.shipped': 'Shipped',
     'status.delivered': 'Delivered',
     'status.cancelled': 'Cancelled',
+    'status.partially_refunded': 'Partially refunded',
     'status.refunded': 'Refunded',
     'status.in_transit': 'In transit',
     'status.out_for_delivery': 'Out for delivery',

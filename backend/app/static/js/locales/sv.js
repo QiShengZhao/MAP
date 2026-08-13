@@ -149,9 +149,11 @@ I18n.register('sv', {
 
   'status.pending_payment': 'Väntar på betalning',
   'status.paid': 'Betald',
+  'status.partially_shipped': 'Delvis skickad',
   'status.shipped': 'Skickad',
   'status.delivered': 'Levererad',
   'status.cancelled': 'Avbruten',
+  'status.partially_refunded': 'Delvis återbetald',
   'status.refunded': 'Återbetald',
   'status.in_transit': 'Under transport',
   'status.out_for_delivery': 'Ute för leverans',

@@ -127,6 +127,7 @@ B1 要收敛 13 处散落的 `order.status = "..."` 进状态机。**先做 B1 �
 
 - **行级列必须有默认值**，存量订单不回填——`shipped_qty=0` 对已发货的历史订单是「未知」而非「未发」。B1-4 的派生逻辑要能容忍这批数据，或用一次性迁移把历史 `shipped` 订单的 `shipped_qty` 补成 `qty`。**二选一并写进迁移注释**，不要留给运行时猜。
 - `Order` 无乐观锁列。B1-1 的 CAS 用 `WHERE status == from_status` 即可（与 Run 一致），**不要引入 `version` 列**——那会影响所有既有写路径。
+- **加状态值必须同步状态集合**（实施 B1-4 时踩过，记在这里给 B2）。除了 11 处 `order.status = "..."` 直赋，全库还有 **11 处 `status in ("paid", "shipped", "delivered")` 白名单**，分布在 5 个文件：退款守卫 ×4、发货守卫 ×2、营收/体检聚合 ×5。B1-4 加 `partially_refunded` 时只改了写入侧、没改白名单，后果是：订单一旦部分退款，**后续退款与 RMA 审批全被 409 挡死**，Stripe 侧的第二次部分退款**不再记账**（钱退了、账没记），该订单还会从营收聚合里**整笔消失**。现已收敛到 `order_statemachine` 的 `PAID_STATUSES` / `REFUNDABLE_STATUSES` / `SHIPPABLE_STATUSES`，并由 `test_order_statemachine.py` 里的集合契约 + 全库扫描测试锁死。B2 写入 `partially_shipped` 前先确认它在这三个集合里的归类。
 
 ---
 

@@ -149,9 +149,11 @@ I18n.register('id', {
 
   'status.pending_payment': 'Menunggu pembayaran',
   'status.paid': 'Dibayar',
+  'status.partially_shipped': 'Dikirim sebagian',
   'status.shipped': 'Dikirim',
   'status.delivered': 'Diterima',
   'status.cancelled': 'Dibatalkan',
+  'status.partially_refunded': 'Dana dikembalikan sebagian',
   'status.refunded': 'Dana dikembalikan',
   'status.in_transit': 'Dalam perjalanan',
   'status.out_for_delivery': 'Sedang diantar',

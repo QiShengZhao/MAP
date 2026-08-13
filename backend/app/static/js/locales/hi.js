@@ -149,9 +149,11 @@ I18n.register('hi', {
 
   'status.pending_payment': 'भुगतान बाकी',
   'status.paid': 'भुगतान हो गया',
+  'status.partially_shipped': 'आंशिक रूप से शिप हुआ',
   'status.shipped': 'शिप हो गया',
   'status.delivered': 'डिलीवर हो गया',
   'status.cancelled': 'रद्द',
+  'status.partially_refunded': 'आंशिक रिफ़ंड हुआ',
   'status.refunded': 'रिफ़ंड हो गया',
   'status.in_transit': 'रास्ते में',
   'status.out_for_delivery': 'डिलीवरी के लिए निकला',

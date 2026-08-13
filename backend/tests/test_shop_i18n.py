@@ -152,11 +152,22 @@ def test_support_status_labels_cover_every_backend_state():
         assert f"support.priority.{p}" in en, f"缺少 support.priority.{p}"
 
 
-def test_order_and_shipment_statuses_have_labels():
+def test_order_statuses_have_labels():
+    """订单状态词条从状态机派生，不再手抄清单。
+
+    手抄清单挡不住漂移：B1-4 加了 partially_shipped / partially_refunded，
+    原来那份写死的列表一声不吭照样绿，前台却会把裸英文枚举值显示给买家。
+    """
+    from services.shop_order.order_statemachine import ALLOWED
     en = _english()
-    for s in ["pending_payment", "paid", "shipped", "delivered", "cancelled",
-              "refunded", "in_transit", "out_for_delivery", "exception",
-              "returned"]:
+    for status in ALLOWED:
+        assert f"status.{status}" in en, f"缺少 status.{status}"
+
+
+def test_shipment_statuses_have_labels():
+    """物流轨迹状态来自承运商，不在订单状态机里，只能列举。"""
+    en = _english()
+    for s in ["in_transit", "out_for_delivery", "exception", "returned"]:
         assert f"status.{s}" in en, f"缺少 status.{s}"
 
 

@@ -149,9 +149,11 @@ I18n.register('ru', {
 
   'status.pending_payment': 'Ожидает оплаты',
   'status.paid': 'Оплачен',
+  'status.partially_shipped': 'Отправлен частично',
   'status.shipped': 'Отправлен',
   'status.delivered': 'Доставлен',
   'status.cancelled': 'Отменён',
+  'status.partially_refunded': 'Возврат частичный',
   'status.refunded': 'Возврат выполнен',
   'status.in_transit': 'В пути',
   'status.out_for_delivery': 'Передан курьеру',

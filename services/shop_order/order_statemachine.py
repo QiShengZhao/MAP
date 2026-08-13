@@ -29,9 +29,11 @@ log = logging.getLogger("api.shop.order_sm")
 
 PENDING_PAYMENT = "pending_payment"
 PAID = "paid"
+PARTIALLY_SHIPPED = "partially_shipped"
 SHIPPED = "shipped"
 DELIVERED = "delivered"
 CANCELLED = "cancelled"
+PARTIALLY_REFUNDED = "partially_refunded"
 REFUNDED = "refunded"
 
 # 只有退款是终态。**cancelled 不是终态**——买家在超时取消后仍可能完成支付，
@@ -39,19 +41,94 @@ REFUNDED = "refunded"
 # 的系统，这笔迟到的钱就既不履约也不退还。
 TERMINAL = frozenset({REFUNDED})
 
+# 「已部分退款」可以从任何**收了钱且未退完**的状态进入，也能退回履约轨道：
+# 部分退款不终止履约，剩下没退的货还是要发。
 ALLOWED: dict[str, frozenset] = {
     PENDING_PAYMENT: frozenset({PAID, CANCELLED}),
     # paid 不能直接回到 cancelled：钱已收，必须走退款留下资金痕迹
-    PAID: frozenset({SHIPPED, REFUNDED}),
-    SHIPPED: frozenset({DELIVERED, REFUNDED}),
-    DELIVERED: frozenset({REFUNDED}),          # 妥投后仍可走 RMA 退款
+    PAID: frozenset({PARTIALLY_SHIPPED, SHIPPED, PARTIALLY_REFUNDED,
+                     REFUNDED}),
+    PARTIALLY_SHIPPED: frozenset({SHIPPED, PARTIALLY_REFUNDED, REFUNDED}),
+    SHIPPED: frozenset({DELIVERED, PARTIALLY_REFUNDED, REFUNDED}),
+    DELIVERED: frozenset({PARTIALLY_REFUNDED, REFUNDED}),  # 妥投后仍可 RMA
     CANCELLED: frozenset({PAID, REFUNDED}),    # 迟到支付：复活，或退款
+    # 部分退款后仍要把没退的部分发完，所以能回到履约轨道
+    PARTIALLY_REFUNDED: frozenset({PARTIALLY_SHIPPED, SHIPPED, DELIVERED,
+                                   REFUNDED}),
     REFUNDED: frozenset(),
 }
 
-# B1-4 会引入 partially_shipped / partially_refunded（由行级状态派生）。
-# 此刻不预先写进表：现在没有任何代码产出这两个状态，写进去就是描述一个不存在
-# 的事实，读表的人会以为系统已经支持部分发货。
+# ---------------------------------------------------------------- 状态集合
+# 白名单只在这里定义一次。散在各处的 `status in ("paid", "shipped",
+# "delivered")` 共有 11 处，加一个枚举值就得同处同步——B1-4 加
+# ``partially_refunded`` 时**实际漏过一次**，后果不是难看而是坏事：订单一旦
+# 部分退款，后续退款与 RMA 审批全被 409 挡死，Stripe 侧的第二次部分退款也不
+# 再记账（钱退了、账没记）。所以这些集合必须是引用，不许再手抄。
+
+#: 钱已收进来（未整单退）。营收聚合、数据体检口径。
+#: **必须含 partially_refunded**：那是收了钱之后退回一部分，整单剔除会让营收
+#: 凭空少一整笔，而不是少退掉的那部分。
+PAID_STATUSES = (PAID, PARTIALLY_SHIPPED, SHIPPED, DELIVERED,
+                 PARTIALLY_REFUNDED)
+
+#: 还能退款（退满为止；金额上限由 ``refunded_cents`` 守，不由状态守）。
+#: 目前取值与 ``PAID_STATUSES`` 相同，但**不是同一个概念**，不要合并——
+#: 将来会分叉（例如超出退货窗口的 delivered 不再可退，但仍计入营收）。
+REFUNDABLE_STATUSES = (PAID, PARTIALLY_SHIPPED, SHIPPED, DELIVERED,
+                       PARTIALLY_REFUNDED)
+
+#: 还能发货。含 ``partially_refunded``：部分退款不终止履约，没退的货仍要发。
+SHIPPABLE_STATUSES = (PAID, PARTIALLY_SHIPPED, PARTIALLY_REFUNDED)
+
+
+def derive_status(order, items) -> str:
+    """由行级状态推导订单状态（二期批次 B · B1-4）。
+
+    **这个映射是有损的，必须知道损在哪**：发货进度与退款进度是两个正交维度，
+    而 ``status`` 只有一列——「部分发货且部分退款」表达不出来。所以这里定死
+    一个优先级：**退款态压过发货态**。理由是买家和客服看订单时，「钱退了没、
+    退了多少」比「发到哪一步」更要紧，也更容易因为看错而产生纠纷。
+
+    要同时知道两个维度，读行级列（``shipped_qty`` / ``refunded_qty``），
+    不要试图从 status 反推——反推不出来。
+
+    优先级（自上而下，命中即返回）::
+
+        1. 钱退完了            -> refunded
+        2. 整单取消            -> cancelled
+        3. 退了一部分          -> partially_refunded
+        4. 已妥投              -> delivered   （不由行级量决定，原样保留）
+        5. 行全发完            -> shipped
+        6. 行发了一部分        -> partially_shipped
+        7. 其余                -> 保持原状态（pending_payment / paid）
+
+    第 4 条是关键：``delivered`` 是承运商轨迹带来的、发货**之后**的状态，
+    行级量里没有任何信息能推出它。不显式保留就会被第 5 条打回 shipped，
+    妥投记录凭空消失。
+    """
+    total = int(getattr(order, "total_cents", 0) or 0)
+    refunded = int(getattr(order, "refunded_cents", 0) or 0)
+    status = order.status
+
+    if total > 0 and refunded >= total:
+        return REFUNDED
+    rows = list(items or [])
+    if rows and all(int(i.cancelled_qty or 0) >= int(i.qty or 0)
+                    for i in rows):
+        return CANCELLED
+    if refunded > 0:
+        return PARTIALLY_REFUNDED
+    if status == DELIVERED:
+        return DELIVERED
+    if not rows:
+        return status
+    shipped = sum(int(i.shipped_qty or 0) for i in rows)
+    ordered = sum(int(i.qty or 0) for i in rows)
+    if ordered > 0 and shipped >= ordered:
+        return SHIPPED
+    if shipped > 0:
+        return PARTIALLY_SHIPPED
+    return status
 
 
 class InvalidOrderTransition(Exception):

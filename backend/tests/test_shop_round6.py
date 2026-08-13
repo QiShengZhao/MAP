@@ -230,8 +230,8 @@ async def test_partial_refund_request_and_approval(client, db_session,
     assert captured["amount"] == part and captured["pi"] == "pi_r6"
 
     await db_session.refresh(order)
-    # 部分退款保留原状态，仅累计已退金额
-    assert order.status == "shipped"
+    # B1-4 起部分退款显式标成 partially_refunded，并累计已退金额
+    assert order.status == "partially_refunded"
     assert order.refunded_cents == part
 
     rr = await db_session.get(RefundRequest, rr_id)

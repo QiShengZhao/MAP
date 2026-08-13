@@ -5,8 +5,9 @@ const Shop = (() => {
 
   const money = (cents, cur = 'USD') => I18n.money(cents, cur);
   const when = iso => I18n.dateTime(iso);
-  const ORDER_STATUSES = ['pending_payment', 'paid', 'shipped', 'delivered',
-                          'cancelled', 'refunded'];
+  const ORDER_STATUSES = ['pending_payment', 'paid', 'partially_shipped',
+                          'shipped', 'delivered', 'cancelled',
+                          'partially_refunded', 'refunded'];
   const SHIPMENT_STATUSES = ['shipped', 'in_transit', 'out_for_delivery',
                              'delivered', 'exception', 'returned'];
   const REFUND_LABEL = {pending: 'refund.pending', approved: 'refund.approved',
@@ -1136,11 +1137,16 @@ const Shop = (() => {
   }
 
   /** 已发货 / 已妥投才谈得上退货（未发货直接走退款即可）。 */
-  const canReturn = o => ['shipped', 'delivered'].includes(o.status);
+  // 部分发货/部分退款的订单手里同样有货，退货入口不能因此消失。
+  const canReturn = o => ['partially_shipped', 'shipped', 'delivered',
+                          'partially_refunded'].includes(o.status);
 
-  /** 已付款、已发货、已妥投均可申请退款；已有待审批申请时不再重复入口。 */
+  /** 已付款、已发货、已妥投均可申请退款；已有待审批申请时不再重复入口。
+   *  与后端 REFUNDABLE_STATUSES 对齐：partially_refunded 必须在内，否则买家
+   *  第一次部分退款之后就再也申请不了第二次售后。 */
   const canRefund = o =>
-    ['paid', 'shipped', 'delivered'].includes(o.status) &&
+    ['paid', 'partially_shipped', 'shipped', 'delivered',
+     'partially_refunded'].includes(o.status) &&
     o.refund_request !== 'pending';
 
   /* ---------- 继续支付 / 取消订单 ---------- */

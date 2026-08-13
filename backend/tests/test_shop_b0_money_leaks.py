@@ -111,7 +111,10 @@ async def test_b0_2_stripe_partial_refund_is_recorded_not_marked_full(
 
     assert got == order.order_no
     assert order.refunded_cents == 800, "部分退款没有累计已退金额"
-    assert order.status == "shipped", "部分退款不该把订单置成全额 refunded"
+    # B1-4 起部分退款显式标成 partially_refunded（此前保持原状态，客服只能靠翻
+    # refunded_cents 才知道退过钱）。本条守的仍是同一件事：**不许当成全额退款**。
+    assert order.status == "partially_refunded"
+    assert order.status != "refunded", "部分退款不该把订单置成全额 refunded"
 
 
 async def test_b0_2_full_refund_still_flips_status(db_session):

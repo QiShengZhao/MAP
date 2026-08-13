@@ -68,7 +68,7 @@ export function ShopOrdersPage() {
         <div className="flex flex-wrap items-center gap-3">
           <select className={selectCls} value={status} onChange={(e) => setStatus(e.target.value)}>
             <option value="">全部状态</option>
-            {Object.entries({ pending_payment: "待付款", paid: "待发货", shipped: "运输中", delivered: "已完成", cancelled: "已取消", refunded: "已退款" }).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {Object.entries({ pending_payment: "待付款", paid: "待发货", partially_shipped: "部分发货", shipped: "运输中", delivered: "已完成", cancelled: "已取消", partially_refunded: "部分退款", refunded: "已退款" }).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
           <input className={`${inputCls} max-w-xs`} value={search} placeholder="订单号 / 买家邮箱"
             onChange={(e) => setSearch(e.target.value)}
@@ -95,7 +95,9 @@ export function ShopOrdersPage() {
             <Button variant="ghost" onClick={() => setDetailId(o.id)}>详情</Button>
              {o.status === "paid" && !o.shipment && <Link className="rounded-md px-2 py-1 text-sm text-accent hover:bg-surface" to="/fulfillment">去打单</Link>}
             {o.shipment && <Button variant="ghost" onClick={() => setTrackingId(o.shipment!.id)}>轨迹</Button>}
-            {(["paid", "shipped", "delivered"] as string[]).includes(o.status) && <Button variant="ghost" onClick={() => { if (window.confirm(`确认退款 ${o.order_no}？`)) refund.mutate(o.id); }}>退款</Button>}
+            {/* 与后端 REFUNDABLE_STATUSES 对齐；partially_refunded 必须在内，
+                否则第一次部分退款之后就再也点不出退款按钮。 */}
+            {(["paid", "partially_shipped", "shipped", "delivered", "partially_refunded"] as string[]).includes(o.status) && <Button variant="ghost" onClick={() => { if (window.confirm(`确认退款 ${o.order_no}？`)) refund.mutate(o.id); }}>退款</Button>}
           </div> },
         ]}
         rows={orders}

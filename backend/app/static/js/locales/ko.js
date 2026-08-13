@@ -149,9 +149,11 @@ I18n.register('ko', {
 
   'status.pending_payment': '결제 대기',
   'status.paid': '결제 완료',
+  'status.partially_shipped': '부분 발송',
   'status.shipped': '발송 완료',
   'status.delivered': '배송 완료',
   'status.cancelled': '취소됨',
+  'status.partially_refunded': '부분 환불',
   'status.refunded': '환불 완료',
   'status.in_transit': '배송 중',
   'status.out_for_delivery': '배달 출발',

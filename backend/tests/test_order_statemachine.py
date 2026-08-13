@@ -4,6 +4,8 @@
 直赋里，每处配一个临时 if——`ship_batch` 那处干脆没有守卫，创建批次到实际发货
 之间订单被取消或退款，发货照样把状态覆写成 shipped。
 """
+from types import SimpleNamespace
+
 import pytest
 from sqlalchemy import select, update
 
@@ -151,3 +153,126 @@ async def test_revival_path_works_end_to_end(db_session):
     fresh = await db_session.scalar(select(Order).where(
         Order.order_no == "SM-006"))
     assert fresh.status == sm.SHIPPED
+
+
+# ---------------------------------------------------------------- B1-4 派生
+def _ord(status="paid", total=10000, refunded=0):
+    return SimpleNamespace(status=status, total_cents=total,
+                           refunded_cents=refunded, order_no="D-1")
+
+
+def _item(qty=3, shipped=0, refunded=0, cancelled=0):
+    return SimpleNamespace(qty=qty, shipped_qty=shipped,
+                           refunded_qty=refunded, cancelled_qty=cancelled)
+
+
+def test_partial_refund_is_allowed_from_every_paid_state():
+    """收了钱且没退完的任何状态都能进入部分退款。"""
+    for s in (sm.PAID, sm.PARTIALLY_SHIPPED, sm.SHIPPED, sm.DELIVERED):
+        assert sm.can_transition(s, sm.PARTIALLY_REFUNDED), s
+
+
+def test_partial_refund_can_return_to_fulfilment():
+    """部分退款不终止履约：没退的那部分货还是要发出去。"""
+    assert sm.can_transition(sm.PARTIALLY_REFUNDED, sm.SHIPPED)
+    assert sm.can_transition(sm.PARTIALLY_REFUNDED, sm.PARTIALLY_SHIPPED)
+    assert sm.can_transition(sm.PARTIALLY_REFUNDED, sm.REFUNDED)
+
+
+def test_derive_all_lines_shipped_is_shipped():
+    assert sm.derive_status(_ord(), [_item(3, 3), _item(2, 2)]) == sm.SHIPPED
+
+
+def test_derive_some_lines_shipped_is_partially_shipped():
+    assert sm.derive_status(
+        _ord(), [_item(3, 1), _item(2, 0)]) == sm.PARTIALLY_SHIPPED
+
+
+def test_derive_full_refund_wins_over_shipping():
+    assert sm.derive_status(
+        _ord(refunded=10000), [_item(3, 3)]) == sm.REFUNDED
+
+
+def test_derive_partial_refund_dominates_shipping_state():
+    """退款态压过发货态——这是有损映射里定死的优先级，不是随手写的。
+
+    买家和客服看订单时，「钱退了没、退了多少」比「发到哪一步」更要紧，
+    也更容易因为看错而产生纠纷。要同时知道两个维度得读行级列。
+    """
+    assert sm.derive_status(
+        _ord(refunded=3000), [_item(3, 1)]) == sm.PARTIALLY_REFUNDED
+    assert sm.derive_status(
+        _ord(refunded=3000), [_item(3, 3)]) == sm.PARTIALLY_REFUNDED
+
+
+def test_derive_preserves_delivered():
+    """delivered 来自承运商轨迹，行级量里没有任何信息能推出它。
+
+    不显式保留就会被「行全发完 → shipped」打回去，妥投记录凭空消失。
+    """
+    assert sm.derive_status(
+        _ord(status=sm.DELIVERED), [_item(3, 3)]) == sm.DELIVERED
+
+
+def test_derive_all_lines_cancelled_is_cancelled():
+    assert sm.derive_status(
+        _ord(status=sm.CANCELLED), [_item(3, cancelled=3)]) == sm.CANCELLED
+
+
+def test_derive_keeps_status_when_nothing_shipped():
+    assert sm.derive_status(_ord(status=sm.PAID), [_item(3, 0)]) == sm.PAID
+    assert sm.derive_status(_ord(status=sm.PAID), []) == sm.PAID
+
+
+# ------------------------------------------------------- B1-5 状态集合契约
+# 这组用例守的是一个**已经真实发生过**的缺陷：B1-4 加了 partially_refunded，
+# 但散在 5 个文件、11 处的 `status in ("paid","shipped","delivered")` 白名单
+# 没跟着改——订单一旦部分退款，后续退款与 RMA 审批全被 409 挡死，Stripe 侧
+# 的第二次部分退款也不再记账（钱退了、账没记）。集合已收敛到状态机，下面把
+# 「新增状态必须归类」这件事变成会红的断言。
+
+def test_status_sets_only_contain_known_statuses():
+    for name in ("PAID_STATUSES", "REFUNDABLE_STATUSES", "SHIPPABLE_STATUSES"):
+        unknown = set(getattr(sm, name)) - set(sm.ALLOWED)
+        assert not unknown, f"{name} 里有状态机不认识的状态：{unknown}"
+
+
+def test_every_money_collected_status_counts_as_paid():
+    """凡是能退款的状态都收过钱，就必须计入营收口径。
+
+    漏一个的后果是营收报表里整笔订单凭空消失——不是少算退掉的那部分。
+    """
+    assert set(sm.REFUNDABLE_STATUSES) <= set(sm.PAID_STATUSES)
+
+
+def test_partial_states_are_classified():
+    """新增的两个部分态必须各就各位，否则就是又一次白名单漏改。"""
+    assert sm.PARTIALLY_REFUNDED in sm.REFUNDABLE_STATUSES, "部分退款后退不了款"
+    assert sm.PARTIALLY_REFUNDED in sm.PAID_STATUSES, "部分退款订单从营收消失"
+    assert sm.PARTIALLY_REFUNDED in sm.SHIPPABLE_STATUSES, "剩余货发不出去"
+    assert sm.PARTIALLY_SHIPPED in sm.REFUNDABLE_STATUSES
+    assert sm.PARTIALLY_SHIPPED in sm.PAID_STATUSES
+    assert sm.PARTIALLY_SHIPPED in sm.SHIPPABLE_STATUSES
+
+
+def test_terminal_and_unpaid_states_are_not_refundable():
+    """未付款/已取消/已退满都不该出现在退款或营收口径里。"""
+    for s in (sm.PENDING_PAYMENT, sm.CANCELLED, sm.REFUNDED):
+        assert s not in sm.REFUNDABLE_STATUSES, s
+        assert s not in sm.PAID_STATUSES, s
+
+
+def test_no_hardcoded_status_whitelist_survives():
+    """全库不许再出现手抄的三态白名单——本次 bug 的根因就是手抄。"""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    pattern = re.compile(r'"paid",\s*"shipped",\s*"delivered"')
+    offenders = []
+    for base in (root / "backend" / "app", root / "services"):
+        for path in base.rglob("*.py"):
+            if pattern.search(path.read_text(encoding="utf-8")):
+                offenders.append(str(path.relative_to(root)))
+    assert not offenders, (
+        f"这些文件仍手抄状态白名单，请改用 order_statemachine 里的集合：{offenders}")

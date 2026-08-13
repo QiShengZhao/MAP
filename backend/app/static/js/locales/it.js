@@ -149,9 +149,11 @@ I18n.register('it', {
 
   'status.pending_payment': 'In attesa di pagamento',
   'status.paid': 'Pagato',
+  'status.partially_shipped': 'Spedito parzialmente',
   'status.shipped': 'Spedito',
   'status.delivered': 'Consegnato',
   'status.cancelled': 'Annullato',
+  'status.partially_refunded': 'Rimborsato parzialmente',
   'status.refunded': 'Rimborsato',
   'status.in_transit': 'In transito',
   'status.out_for_delivery': 'In consegna',

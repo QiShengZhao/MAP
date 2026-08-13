@@ -149,9 +149,11 @@ I18n.register('zh-TW', {
 
   'status.pending_payment': '待付款',
   'status.paid': '已付款',
+  'status.partially_shipped': '部分出貨',
   'status.shipped': '已出貨',
   'status.delivered': '已送達',
   'status.cancelled': '已取消',
+  'status.partially_refunded': '部分退款',
   'status.refunded': '已退款',
   'status.in_transit': '運送中',
   'status.out_for_delivery': '派送中',

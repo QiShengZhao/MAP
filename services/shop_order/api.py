@@ -1180,8 +1180,9 @@ class RefundRequestIn(BaseModel):
     amount_cents: int | None = Field(None, ge=1)
 
 
-# 已付款、已发货、已妥投均可申请售后（跨境商品多在收货后才发现问题）
-REFUNDABLE_STATUSES = ("paid", "shipped", "delivered")
+# 已付款、已发货、已妥投均可申请售后（跨境商品多在收货后才发现问题）。
+# 已部分退款的订单也在内——剩余金额仍可再退，挡住会让第二次售后无路可走。
+REFUNDABLE_STATUSES = osm.REFUNDABLE_STATUSES
 
 
 @router.post("/orders/{order_id}/refund-request")
@@ -1574,7 +1575,7 @@ async def reconcile_stripe_refund(db, payment_intent: str,
         Order.waffo_order_id == payment_intent))
     if not order:
         return ""
-    if order.status not in ("paid", "shipped", "delivered"):
+    if order.status not in osm.REFUNDABLE_STATUSES:
         return order.order_no
 
     # amount_refunded 是 Stripe 对该 charge 的**累计**已退额而非本次增量，
@@ -1592,8 +1593,18 @@ async def reconcile_stripe_refund(db, payment_intent: str,
                             event_key=str(order.refunded_cents))
 
     if total and cumulative < total:
-        log.warning("partial refund on shop order %s (%s/%s), keeping status "
+        log.warning("partial refund on shop order %s (%s/%s), current status "
                     "%s", order.order_no, cumulative, total, order.status)
+        # 显式标出「已部分退款」；自环不在 ALLOWED 里，重复部分退款跳过迁移，
+        # 金额由 refunded_cents 累计。竞争失败也不算错——钱已按累计额记对了，
+        # 状态标记落后一步不影响资金结论。
+        if order.status != osm.PARTIALLY_REFUNDED:
+            try:
+                await osm.transition(db, order, osm.PARTIALLY_REFUNDED,
+                                     reason="partial refund via stripe")
+            except (osm.InvalidOrderTransition, osm.StaleOrderTransition):
+                log.warning("partial-refund status mark skipped on %s",
+                            order.order_no)
         return order.order_no
 
     was_unshipped = order.status == "paid"
