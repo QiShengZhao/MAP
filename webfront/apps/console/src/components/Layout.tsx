@@ -7,6 +7,7 @@ const NAV = [
   { to: "/shops", key: "商家审核 / 管理", icon: "🏪" },
   { to: "/payouts", key: "资金 / 提现", icon: "💰" },
   { to: "/billing", key: "Token 计费", icon: "💳" },
+  { to: "/ops", key: "平台运维", icon: "🖥️" },
 ];
 
 const TITLES: Record<string, string> = Object.fromEntries(NAV.map((n) => [n.to, n.key]));

@@ -300,6 +300,43 @@ async def observability_pipelines(auth: AuthContext = padm):
     return await pipeline_status()
 
 
+@router.get("/server-health")
+async def server_health(auth: AuthContext = padm):
+    """平台运维：宿主机负载 / 内存（Linux /proc 采样，非 Linux 降级返回基本信息）。"""
+    import os
+    import platform as _platform
+
+    info = {
+        "hostname": _platform.node(),
+        "cpu_count": os.cpu_count() or 0,
+        "load_avg": None,
+        "memory": None,
+    }
+    try:
+        load = open("/proc/loadavg").read().split()
+        info["load_avg"] = {
+            "1m": float(load[0]),
+            "5m": float(load[1]),
+            "15m": float(load[2]),
+        }
+    except Exception:
+        pass
+    try:
+        mem: dict[str, int] = {}
+        for line in open("/proc/meminfo"):
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            key = parts[0].rstrip(":")
+            if key in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
+                mem[key] = int(parts[1]) * 1024  # kB -> bytes
+        if mem:
+            info["memory"] = mem
+    except Exception:
+        pass
+    return info
+
+
 @router.get("/data-health")
 async def data_health(auth: AuthContext = padm, db=Depends(get_db)):
     """#42：关键业务表行数与基线告警（绿地 vs 管道断裂）。"""
