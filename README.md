@@ -27,8 +27,8 @@
 
 | 端 | 角色 | 入口 |
 |---|---|---|
-| 🛠 平台管理端（Admin / Console） | 平台运营、租户与商家治理、数据看板 | `/admin/` |
-| 🏪 商家后台（ERP） | 商家开店、商品上架、订单履约、库存 | `/erp/` |
+| 🛠 平台管理端（Admin / Console） | 商家审核/管理、资金提现、Token 计费、平台运维、日志管理、用户管理 | `/admin/` |
+| 🏪 商家后台（ERP） | 商家开店运营；平台账号额外获得平台级运营能力（双角色） | `/erp/` |
 | 🛒 买家商城前台（Storefront） | 跨境商品浏览、加购、下单、支付、工单 | `/store/` |
 
 **适合谁**：要为多个商家/品牌提供独立开店与跨店采购能力，且对**多租户数据隔离**、**合规审计**、**自动化运营**有硬性要求的团队。
@@ -75,6 +75,74 @@ alembic upgrade head                 # 需先有商品/分类数据
 PYTHONPATH=.. uvicorn app.main:app --reload
 # 浏览器打开 http://127.0.0.1:8000/store/
 ```
+
+---
+
+## 🏪 商家后台（ERP）与平台管理端（Admin）分工
+
+### ERP 商家后台（`/erp/`）
+
+ERP 已按业务域收口为 5 大分组 + 通用页，侧边栏结构如下：
+
+| 分组 | 内容 |
+|---|---|
+| 📊 总览 | 经营概览 / 关键指标 |
+| 🏭 货源 | 供应商 / 智能采购 / 数据采集 / 数据搬家 / 刊登上货 |
+| 🏬 库存 | 产品管理 / 库存管理 |
+| 🏪 商铺 | 商城订单 / 售后审批 / 优惠券 / 网站管理 / 渠道与分发 / 结算中心 |
+| 🚚 物流 | 物流承运商 / 打单发货 |
+| 👥 客户管理 | 客户管理（CRM）/ 客服工单 |
+| 📈 数据统计 | 销售/利润指标 + 运营埋点看板 + Agent 自然语言问数 |
+| 🤖 Agent 工作台 | Agent 运行、审批、供应源、AI 生成、Workflow（见下） |
+
+### ERP 双角色：平台账号 vs 普通商户
+
+ERP 同时服务**平台自营账号**和**普通商户账号**，区别在于账号权限：
+
+- 普通商户：只看到自己的货源 / 库存 / 商铺 / 物流 / 客户 / 数据统计。
+- 平台账号（`is_platform_admin=true`，即 JWT `padm` 声明）：额外在「Agent 工作台」看到平台专属能力，并带「平台账号」徽标。
+
+平台账号在 ERP「Agent 工作台」额外可见的平台模块：
+
+- 运行（跨租户运行监控）
+- 编排治理
+- MCP
+- 成员
+- 风控
+- 沙箱
+- 策略 / Agents / 技能
+
+后端所有平台模块接口均走 `require_platform_admin`（`padm`）鉴权，普通商户即使直接请求也会 `403`。
+
+### Admin 平台管理端（`/admin/`）
+
+Admin 只保留平台级职责，其余能力已下沉到 ERP：
+
+| 模块 | 说明 |
+|---|---|
+| 概览 | 平台总览 |
+| 商家审核 / 管理 | 入驻审核、冻结/解冻、抽成 |
+| 资金 / 提现 | 提现审核、打款/驳回 |
+| Token 计费 | 平台 vs 商家 token 用量、套餐/席位/优惠码 |
+| 平台运维 | 服务器 CPU/内存/磁盘/负载/运行时长、管道心跳、数据健康 |
+| 日志管理 | 按级别/关键词检索 api 进程最近日志 |
+| 用户管理 | 全部用户、授权/收回平台账号、禁用/启用 |
+
+### 统一埋点（`analytics_events`）
+
+平台内置一套自建埋点管道，替代对第三方 GA 的依赖，统一写入 `analytics_events`：
+
+| 来源 | 说明 | 上报端点 |
+|---|---|---|
+| 商城买家（`shopfront`） | `page_view` / `search` / 转化漏斗 | `POST /v1/shop/track` |
+| ERP 商家（`erp`） | `page_view` / `login` / `ship` / `purchase` / `ticket` | `POST /v1/erp/analytics/track` |
+
+ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使用行为与买家转化漏斗。
+
+### Token 计费（平台 vs 商家）
+
+- 每个租户的 `billing_accounts` 记录 `monthly_token_quota` 与 `tokens_used`。
+- `GET /v1/platform/token-usage` 返回平台自营用量与各商家用量明细，Admin「Token 计费」页直接展示。
 
 ---
 
@@ -820,6 +888,13 @@ GET    /v1/platform/automation/runs         自动化运行记录
 GET    /v1/platform/fx-rates                汇率
 GET    /v1/platform/inventory               库存
 GET    /v1/platform/observability/pipelines 数据管道
+GET    /v1/platform/server-health            服务器状态（CPU/内存/磁盘/负载）
+GET    /v1/platform/logs                     日志管理（api 进程最近日志）
+GET    /v1/platform/token-usage              Token 用量（平台 vs 商家）
+GET    /v1/platform/users                    用户列表
+PUT    /v1/platform/users/{id}/platform-admin  授权/收回平台账号
+POST   /v1/platform/users/{id}/disable       禁用用户
+POST   /v1/platform/users/{id}/enable        启用用户
 POST   /v1/platform/products/sync-waffo     同步 Waffo 商品
 GET    /v1/platform/products/{id}/waffo      Waffo 映射
 ```
@@ -981,6 +1056,8 @@ GET    /v1/erp/payouts                 提现
 GET    /v1/erp/crm/contacts            CRM 联系人
 GET    /v1/erp/stats/overview          经营概览
 GET    /v1/erp/commerce/overview       电商概览
+POST   /v1/erp/analytics/track          ERP 商家操作埋点
+GET    /v1/erp/analytics/overview       运营埋点看板聚合
 
 # 任务（采集 / 刊登 / 搬家）
 POST   /v1/erp/collection/tasks        采集任务
