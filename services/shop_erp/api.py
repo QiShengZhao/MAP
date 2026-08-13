@@ -863,6 +863,36 @@ async def approve_agent_run(run_id: str,
     return _agent_run_public(run)
 
 
+async def _capture_rejection_eval_case(tenant_id: str, decision_id: str,
+                                       reason: str, snapshot: dict) -> None:
+    """把驳回样本写进平台域的 ``eval_cases``（二期批次 A · N3）。
+
+    **必须另开平台会话**：``eval_cases`` 绑 PLATFORM，而本端点跑在 ERP 的
+    ``get_db_erp``（CATALOG）会话上；用后者写，分库那天这行就落进没有这张表
+    的库。同族的 ``usage_records`` 也是这么改的（erp_ai._record_token_usage）。
+
+    **调用时机在 ERP 事务提交之后**：``decision_id`` 指向 agent_decisions，
+    先有决策才谈得上引用它；反过来先写样本、ERP 再回滚，就留下一条指向不存在
+    决策的孤儿样本，而这类脏数据要等到批次 F 训练时才会暴露。
+
+    代价是丢样本的可能：决策已提交、样本写失败时不回滚、也不让请求变红——
+    驳回动作本身已经生效，报错会让管理员重试并撞上 409。改记 error 级日志，
+    让它可被告警发现，而不是把一次成功的审批变成失败。
+    """
+    from app.infra.db import session_for
+    from app.infra.db_bindings import PLATFORM
+    try:
+        async with session_for(PLATFORM) as pdb:
+            pdb.add(EvalCaseRecord(
+                tenant_id=tenant_id, domain="commerce", tags=["rejected"],
+                decision_id=decision_id, rejected_reason=reason,
+                input_snapshot=snapshot))
+            await pdb.commit()
+    except Exception:  # noqa: BLE001 —— 样本捕获失败不改变审批结论
+        log.exception("rejection eval case capture failed decision=%s",
+                      decision_id)
+
+
 @router.post("/agent/runs/{run_id}/reject")
 async def reject_agent_run(run_id: str, reason: str = "",
                            auth: AuthContext = Depends(_erp_admin),
@@ -908,19 +938,19 @@ async def reject_agent_run(run_id: str, reason: str = "",
     # objective/available_tools/playbook/clock，但批次 A 还没有真实的信号
     # 快照/记忆检索/剧本引擎，如实留空，把当下唯一拿得到的上下文
     # （ERP run 的 input/plan/output）存进 legacy 键，不假装有批次 F 才有的数据。
-    db.add(EvalCaseRecord(
-        tenant_id=auth.tenant_id, domain="commerce", tags=["rejected"],
-        decision_id=decision.id, rejected_reason=reason[:2000],
-        input_snapshot={
-            "signals": {}, "memory_hits": [], "objective": {},
-            "available_tools": [], "playbook": {"id": decision.playbook_id,
-                                                "version": 0},
-            "clock": _now().isoformat(),
-            "legacy_erp_context": {"input": run.input_json,
-                                   "plan": run.plan_json,
-                                   "output": run.output_json},
-        }))
+    snapshot = {
+        "signals": {}, "memory_hits": [], "objective": {},
+        "available_tools": [], "playbook": {"id": decision.playbook_id,
+                                            "version": 0},
+        "clock": _now().isoformat(),
+        "legacy_erp_context": {"input": run.input_json,
+                               "plan": run.plan_json,
+                               "output": run.output_json},
+    }
+    decision_id = decision.id
     await db.commit()
+    await _capture_rejection_eval_case(auth.tenant_id, decision_id,
+                                       reason[:2000], snapshot)
     return _agent_run_public(run)
 
 

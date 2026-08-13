@@ -71,13 +71,21 @@ async def agent_complete(tenant_id: str, db, system: str, user: str, *,
     return content
 
 
-def _record_token_usage(db, tenant_id: str, model: str, result) -> None:
+async def _record_token_usage(tenant_id: str, model: str, result) -> None:
     """把本次调用的 token 用量落 ``usage_records``（与 UsageTracker 同一口径）。
 
     只记 CostTimeseries 是不够的：``/v1/usage/summary`` 与 ``billing_reporter``
     向 Stripe 上报 metered usage 都读 ``UsageRecord``。ERP AI 不落这张表，
     后果不只是 Console 看不到用量——**这部分 token 成本平台自己吃了，租户侧
     收不到钱**（验收 #1「Console 可按租户查 ERP AI token 用量与花费」）。
+
+    **自开平台会话，不用调用方传进来的 ERP 会话**：``usage_records`` 绑
+    PLATFORM，而 ERP 的 ``get_db_erp`` 是 CATALOG 会话；用后者写，分库那天
+    这行就落进没有这张表的库（backend/tests/test_db_boundaries.py 现已把
+    shop_erp 纳入核算，同类错绑不会再静默溜过）。
+
+    独立事务另有一层好处：token 已经花掉了，计费凭据不该因为业务请求随后
+    回滚而一并消失。
 
     ``run_id`` 留空：ERP 智能点不隶属任何平台 Run，硬塞一个假 id 会让按 run
     归集的报表出现查不到的孤儿引用。``detail.source`` 标记来源，便于把 ERP AI
@@ -86,6 +94,8 @@ def _record_token_usage(db, tenant_id: str, model: str, result) -> None:
     不落库失败不抛：计量是旁路，绝不能反过来打断已经成功的业务调用。
     """
     from app.domain.models import UsageRecord
+    from app.infra.db import session_for
+    from app.infra.db_bindings import PLATFORM
 
     usage = getattr(result, "usage", None) or {}
     prompt = int(usage.get("prompt") or 0)
@@ -94,14 +104,17 @@ def _record_token_usage(db, tenant_id: str, model: str, result) -> None:
     if total <= 0:
         return
     try:
-        db.add(UsageRecord(
-            tenant_id=tenant_id, workspace_id="", run_id="", kind="tokens",
-            detail={"prompt": prompt, "completion": completion,
-                    "by_model": {model: total},
-                    "cost_usd": round(getattr(result, "cost_usd", 0.0) or 0.0,
-                                      6),
-                    "source": "erp_ai"},
-            quantity=total))
+        async with session_for(PLATFORM) as pdb:
+            pdb.add(UsageRecord(
+                tenant_id=tenant_id, workspace_id="", run_id="",
+                kind="tokens",
+                detail={"prompt": prompt, "completion": completion,
+                        "by_model": {model: total},
+                        "cost_usd": round(
+                            getattr(result, "cost_usd", 0.0) or 0.0, 6),
+                        "source": "erp_ai"},
+                quantity=total))
+            await pdb.commit()
     except Exception:  # noqa: BLE001 —— 计量失败不阻断业务
         log.warning("erp_ai usage record failed tenant=%s", tenant_id,
                     exc_info=True)
@@ -156,7 +169,7 @@ async def _agent_complete_meta(tenant_id: str, db, system: str, user: str, *,
         await BudgetGuard.settle(tenant_id, call_scope, est_cost,
                                  result.cost_usd)
         await CostTimeseries.record(tenant_id, result.cost_usd)
-        _record_token_usage(db, tenant_id, model, result)
+        await _record_token_usage(tenant_id, model, result)
         return result.content, {
             "model": model, "fallback": False,
             "latency_ms": int((time.perf_counter() - started) * 1000),

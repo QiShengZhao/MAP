@@ -54,16 +54,15 @@ ALLOWED_FOREIGN: dict[str, dict[str, set[str]]] = {
         bind.ORDER: {"AnalyticsEvent", "Order", "OrderItem", "RefundRequest",
                      "SellerLedgerEntry", "SellerPayout", "Shipment",
                      "ShopCoupon", "TrackingEvent"},
-        # ⚠️ 这四项性质不同，不是「显式跨库」而是**待定的归属问题**：
-        #   User / SellerShop —— platform 域实体，应随 platform_client 收敛
-        #     （shop_common 也在燃尽同一条）。
-        #   UsageRecord / EvalCaseRecord —— 与 agent_decisions 同一缺陷族：
-        #     绑 PLATFORM，写方却是 ERP 的 CATALOG 会话（erp_ai.py 的
-        #     _record_token_usage、api.py 的 reject_agent_run）。分库那天会写进
-        #     没有该表的库。但这两张表在平台侧**有真实读方**（/v1/usage/summary、
-        #     billing_reporter、评测集），照 agent_decisions 那样改绑 CATALOG 会
-        #     把平台侧读断掉，正解是写方改用平台会话/RPC。属跨线设计决策，
-        #     先入白名单冻住现状，不在此处静默改绑。
+        # UsageRecord / EvalCaseRecord：这两张表在平台侧有真实读方
+        #   （/v1/usage/summary、平台仪表盘、billing_reporter、批次 F 评测集），
+        #   所以**不能**像 agent_decisions 那样改绑 CATALOG——那会把平台侧的读
+        #   断掉。改的是写方：erp_ai._record_token_usage 与
+        #   api._capture_rejection_eval_case 现在都自开 session_for(PLATFORM)。
+        #   AST 分不出会话，故仍列在此处；性质与上面 ORDER 那批相同，是显式
+        #   跨库访问而非错绑。
+        # User / SellerShop：platform 域实体，应随 platform_client 收敛
+        #   （shop_common 也在燃尽同一条），这两项才是真正待清的。
         bind.PLATFORM: {"EvalCaseRecord", "SellerShop", "UsageRecord", "User"},
     },
 }
