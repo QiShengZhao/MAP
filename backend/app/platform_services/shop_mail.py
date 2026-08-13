@@ -109,6 +109,24 @@ async def notify_dispute(order, dispute_id: str, reason: str) -> None:
     await _send_admin(f"【MAP 商城】支付争议告警：订单 {order.order_no}", body)
 
 
+async def notify_refund_stuck(order, error: str) -> None:
+    """自动退款失败告警：买家的钱还在平台，必须人工退。
+
+    这条比一般告警更紧急——订单已确认无法履约（库存不足），钱却没退回去。
+    不告警就只能等买家投诉，而那时已经是资损 + 口碑双输。
+    """
+    if not _admin_emails():
+        return
+    body = (f"订单 {order.order_no} 自动退款失败，买家已付款但未退回。\n\n"
+            f"订单金额：{_money(order.total_cents, order.currency)}\n"
+            f"支付引用：{order.waffo_order_id or '（无）'}\n"
+            f"失败原因：{error or '未知'}\n\n"
+            f"该订单因库存不足无法履约，请立即在 Stripe Dashboard 或管理后台"
+            f"手工退款；退款完成后 webhook 会自动对账。\n— MAP 商城系统")
+    await _send_admin(f"【MAP 商城】自动退款失败待人工处理：{order.order_no}",
+                      body)
+
+
 async def notify_refund_request(db, order, reason: str) -> None:
     """买家退款申请：通知平台管理员到后台审批。"""
     if not _admin_emails():

@@ -1336,8 +1336,12 @@ async def create_return(order_id: str, req: ReturnRequestIn,
         tenant_id=auth.tenant_id, user_id=auth.user_id, order_id=order.id,
         rma_no=f"RMA-{int(time.time() * 1000)}-{random.randint(100, 999)}",
         reason=req.reason.strip(), items=items,
-        refund_amount_cents=min(suggested_refund_cents(items),
-                                order.total_cents))
+        # 传折扣与商品毛额，让建议退款额扣掉折扣分摊；不传就是按毛价超退
+        refund_amount_cents=min(
+            suggested_refund_cents(
+                items, discount_cents=int(order.discount_cents or 0),
+                subtotal_cents=int(order.subtotal_cents or 0)),
+            order.total_cents))
     db.add(rma)
     await db.commit()
     return _return_public(rma)
@@ -1477,9 +1481,13 @@ async def delete_address(address_id: str,
 async def reconcile_stripe_refund(db, payment_intent: str,
                                    amount_refunded: int = 0,
                                    amount_total: int = 0) -> str:
-    """Stripe 侧退款对账：按 payment_intent 反查订单并置 refunded。
+    """Stripe 侧退款对账：按 payment_intent 反查订单，按实退金额记账。
 
-    未发货（paid）回补库存；部分退款同样置 refunded 并记 warning。
+    与管理端退款（``_execute_order_refund``）走同一套记账口径：累计
+    ``refunded_cents`` → 冲回商家分账 → **退满才改状态**。此前对部分退款只打
+    一条 warning 就置全额 refunded，既不写 refunded_cents 也不冲回分账——
+    商家账上留着那笔已被退掉的销售额，是实打实的资损。
+
     返回命中订单号，未命中返回空串。"""
     if not payment_intent:
         return ""
@@ -1489,10 +1497,26 @@ async def reconcile_stripe_refund(db, payment_intent: str,
         return ""
     if order.status not in ("paid", "shipped", "delivered"):
         return order.order_no
-    if amount_total and amount_refunded and amount_refunded < amount_total:
-        log.warning("partial refund on shop order %s (%s/%s), "
-                    "marking refunded anyway", order.order_no,
-                    amount_refunded, amount_total)
+
+    # amount_refunded 是 Stripe 对该 charge 的**累计**已退额而非本次增量，
+    # 所以增量 = 累计 - 已记账；重复投递时增量为 0，天然幂等。管理端先退、
+    # webhook 后到的情况也因此不会重复冲账。
+    total = int(amount_total or order.total_cents or 0)
+    already = int(order.refunded_cents or 0)
+    cumulative = max(already, int(amount_refunded or 0))
+    delta = cumulative - already
+    if delta <= 0:
+        return order.order_no
+
+    order.refunded_cents = cumulative
+    await refund_settlement(db, order, delta,
+                            event_key=str(order.refunded_cents))
+
+    if total and cumulative < total:
+        log.warning("partial refund on shop order %s (%s/%s), keeping status "
+                    "%s", order.order_no, cumulative, total, order.status)
+        return order.order_no
+
     was_unshipped = order.status == "paid"
     order.status = "refunded"
     if was_unshipped:
@@ -1585,15 +1609,29 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
             log.info("shop order revived after cancel: %s", order_no)
             await _notify_paid(db, order)
         else:
-            order.status = "refunded"
+            # 库存不足无法复活 → 全额退款。**先退钱再改状态**：此前顺序是反的，
+            # 退款失败时订单仍显示 refunded，买家钱没回去却查不出问题。
+            # 同时必须写 refunded_cents，否则管理端看到「已退款但已退金额为 0」，
+            # 再退一次就是重复退款（_execute_order_refund 按它算可退余额）。
             log.warning("shop order paid but out of stock, auto-refund: %s",
                         order_no)
+            from app.platform_services.payment import get_payment_provider
             try:
-                from app.platform_services.payment import get_payment_provider
                 await get_payment_provider("stripe").refund(pay_order_id)
-            except Exception:
+            except Exception as e:  # noqa: BLE001
                 log.exception("auto refund failed order=%s pi=%s",
                               order_no, pay_order_id)
+                # 状态维持 cancelled——它如实描述了「未履约且未退款」。
+                # 钱还在平台手上，只能靠人工兜底，所以必须告警。
+                from app.platform_services.shop_mail import notify_refund_stuck
+                try:
+                    await notify_refund_stuck(order, str(e)[:500])
+                except Exception:  # noqa: BLE001 —— 告警失败不改变资金结论
+                    log.exception("refund stuck alert failed order=%s",
+                                  order_no)
+            else:
+                order.status = "refunded"
+                order.refunded_cents = int(order.total_cents or 0)
     return True
 
 

@@ -96,7 +96,25 @@ def build_return_items(order_items: list, requested: list) -> list:
     return out
 
 
-def suggested_refund_cents(items: list) -> int:
-    """按退货明细算建议退款额（仅商品价，不含运费——运费一般不退）。"""
-    return sum(int(i.get("unit_price_cents") or 0) * int(i.get("qty") or 0)
-               for i in items)
+def suggested_refund_cents(items: list, *, discount_cents: int = 0,
+                           subtotal_cents: int = 0) -> int:
+    """按退货明细算建议退款额（仅商品价，不含运费——运费一般不退）。
+
+    **必须扣掉折扣的分摊份额**：买家用券只付了折后价，按毛单价退就是超退。
+    此前不接受折扣参数，折扣订单每退一次都在多退，只被 ``order.total_cents``
+    的上限兜住——而那个上限只在退整单时才拦得住。
+
+    分摊按「本次退货毛额 / 订单商品毛额」的比例，是 B0 阶段的**近似**：
+    真正的分摊依据是下单时 ``_stripe_items_with_discount`` 的实际结果（余数
+    全甩最后一行，并非等比例），那份数据要等 B3-1 落库到
+    ``OrderItem.discount_cents`` 才拿得到。届时本函数改读行级值。
+    """
+    gross = sum(int(i.get("unit_price_cents") or 0) * int(i.get("qty") or 0)
+                for i in items)
+    if discount_cents <= 0 or subtotal_cents <= 0 or gross <= 0:
+        return gross
+    # 与 shop_tax 共用同一套舍入，避免同一条资金链路里两种舍入约定（B3-2 统一）
+    from app.platform_services.shop_tax import _round_div
+    share = min(_round_div(gross * discount_cents, subtotal_cents),
+                discount_cents)
+    return max(0, gross - share)
