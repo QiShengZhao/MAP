@@ -21,6 +21,8 @@ depends_on: Union[str, Sequence[str], None] = None
 def _has_column(table: str, column: str) -> bool:
     bind = op.get_bind()
     insp = sa.inspect(bind)
+    if table not in insp.get_table_names():
+        return False
     return column in [c["name"] for c in insp.get_columns(table)]
 
 
