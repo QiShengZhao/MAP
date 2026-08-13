@@ -12,7 +12,7 @@ from app.api.deps import AuthContext, require_platform_admin
 from app.domain.models import (BillingAccount, FxRate, OpsAutomationRun,
                                Product, ProductVariant, ProductZonePrice,
                                PurchaseOrder, PurchaseOrderLine, RiskRule,
-                               ShippingZone, Tenant, User)
+                               ShippingZone, Tenant)
 from app.infra.db import get_db
 
 log = logging.getLogger("api.platform.ops")
@@ -381,50 +381,6 @@ async def platform_logs(
     from app.platform_services.log_buffer import recent_logs
     limit = max(1, min(limit, 1000))
     return {"logs": recent_logs(level=level, query=query, limit=limit)}
-
-
-class PlatformAdminReq(BaseModel):
-    is_platform_admin: bool
-
-
-@router.get("/users")
-async def platform_users(auth: AuthContext = padm, db=Depends(get_db)):
-    """用户管理：全部用户，支持授权平台账号与禁用。"""
-    rows = (await db.execute(
-        select(User).order_by(User.created_at.desc()).limit(1000))).scalars().all()
-    return {"users": [
-        {
-            "user_id": u.id,
-            "email": u.email or u.phone or "",
-            "display_name": u.display_name or "",
-            "is_platform_admin": bool(u.is_platform_admin),
-            "disabled": u.disabled_at is not None,
-            "created_at": u.created_at.isoformat() if u.created_at else None,
-        }
-        for u in rows
-    ]}
-
-
-@router.put("/users/{user_id}/platform-admin")
-async def set_platform_admin(user_id: str, req: PlatformAdminReq,
-                             auth: AuthContext = padm, db=Depends(get_db)):
-    user = await db.get(User, user_id)
-    if not user:
-        raise HTTPException(404, "user not found")
-    user.is_platform_admin = req.is_platform_admin
-    await db.commit()
-    return {"ok": True, "is_platform_admin": bool(user.is_platform_admin)}
-
-
-@router.put("/users/{user_id}/disabled")
-async def set_user_disabled(user_id: str, disabled: bool,
-                            auth: AuthContext = padm, db=Depends(get_db)):
-    user = await db.get(User, user_id)
-    if not user:
-        raise HTTPException(404, "user not found")
-    user.disabled_at = datetime.utcnow() if disabled else None
-    await db.commit()
-    return {"ok": True, "disabled": user.disabled_at is not None}
 
 
 @router.get("/token-usage")
