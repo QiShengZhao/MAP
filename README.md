@@ -1,8 +1,8 @@
-# MAP · 跨境多商家电商 SaaS 平台
+# MAP · 多租户 AI Agent 基座 + 垂直 X 应用
 
 <div align="center">
 
-**Shopify 式 · 多商家自营开店 · 买家跨店采购 · 内置 AI Agent 自动化**
+**先 Agent 基座 · 再落地应用 · 首个 X App：跨境多商家电商**
 
 [![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)]()
 [![FastAPI](https://img.shields.io/badge/FastAPI-async-009688.svg)]()
@@ -11,9 +11,9 @@
 [![License](https://img.shields.io/badge/License-MIT-green.svg)]()
 [![Tests](https://img.shields.io/badge/tests-533%20passed-0A9EDC.svg)]()
 
-> 多商家租户隔离 · 商品/订单/履约微服务化 · 三端协同（平台 / 商家 / 买家）· 内置智能体自动化
+> 可隔离 / 可审批 / 可计量 / 可观测的 Agent 运行时 · 其上挂载电商等垂直应用 · 三端协同（平台 / 商家 / 买家）
 
-[快速开始](#-快速开始) · [三端协同](#-这是什么) · [商城前台](#-map-shop-商城前台) · [架构](#-架构总览) · [一期/二期](#-一期说明与二期规划) · [部署](#-部署) · [API](#-api-速查)
+[快速开始](#-快速开始) · [这是什么](#-这是什么) · [核心能力](#-核心能力) · [商城前台](#-map-shop-商城前台) · [架构](#-架构总览) · [一期/二期](#-一期说明与二期规划) · [部署](#-部署) · [API](#-api-速查)
 
 </div>
 
@@ -21,29 +21,36 @@
 
 ## 📌 这是什么
 
-一个**生产级的跨境多商家电商 SaaS 平台**（Shopify 式：多商家各自开店上架、买家跨店采购）。平台在电商核心（商品 / 订单 / 履约 / 支付）之上，内置了一套**可隔离、可审批、可计量、可观测的 AI Agent 自动化引擎**，用于客服、运营、数据等场景。
+一个**生产级的多租户 AI Agent 平台**：内核是可隔离、可审批、可计量、可观测的 Agent 运行时（Run / 沙箱 / 记忆 / Skill / 预算 / 风控）。**电商不是底座**，而是基座上的首个垂直 **X 应用**（Shopify 式：多商家开店、买家跨店采购；经营动作可升级为可治理的 Agent Run）。
 
-**三端协同**：
+**两层关系**：
+
+| 层 | 是什么 | 交付物 |
+|---|---|---|
+| **Agent 基座** | 平台内核：鉴权租户、Run 编排、工具沙箱、HITL、成本与审计 | `/v1/runs` · Worker · 审批 · 记忆 · Skill · Agent Client / Desktop |
+| **X 应用（电商）** | 挂在基座上的经营面：商品 / 订单 / 履约 / 支付 / ERP / 客服 | `/store/` · `/erp/` · `/admin/` + `shop-*` 微服务 |
+
+**电商三端**（X App 入口）：
 
 | 端 | 角色 | 入口 |
 |---|---|---|
 | 🛠 平台管理端（Admin / Console） | 平台运营、租户与商家治理、数据看板 | `/admin/` |
-| 🏪 商家后台（ERP） | 商家开店、商品上架、订单履约、库存 | `/erp/` |
+| 🏪 商家后台（ERP） | 商家开店、商品上架、订单履约、库存、Agent 运营 | `/erp/` |
 | 🛒 买家商城前台（Storefront） | 跨境商品浏览、加购、下单、支付、工单 | `/store/` |
 
-**适合谁**：要为多个商家/品牌提供独立开店与跨店采购能力，且对**多租户数据隔离**、**合规审计**、**自动化运营**有硬性要求的团队。
+**适合谁**：需要**可治理 Agent 自动化底座**，并要在其上挂载垂直业务（当前以跨境多商家电商为例）的团队——硬性要求含多租户隔离、合规审计、预算熔断与高风险动作审批。
 
 **平台解决的核心问题**：
 
 | 痛点 | 本平台的答案 |
 |---|---|
-| 多商家数据串台 | 应用层过滤 + PostgreSQL RLS 双重兜底 |
-| 商家/商品/订单耦合 | 微服务拆分：catalog / erp / order / support 独立部署 |
 | 高风险自动化操作不可控 | HITL 人工审批闸门 + 声明式风控引擎 + gVisor 沙箱 |
 | 模型/运营成本失控 | 三级预算硬熔断 + EWMA 烧钱预测 + 成本选路 |
 | 出问题无法追溯 | RunEvent 全链路审计 + OTel Tracing + 审计回放 |
 | 长任务崩溃丢进度 | RunState 检查点 + 崩溃续跑 + pause/resume |
 | Agent 无长期记忆 | 会话摘要 + 分级长期记忆 + 检索注入 + memory 工具 |
+| 多商家数据串台（X App） | 应用层过滤 + PostgreSQL RLS 双重兜底 |
+| 商家/商品/订单耦合（X App） | 微服务拆分：catalog / erp / order / support 独立部署 |
 
 ---
 
@@ -80,9 +87,9 @@ PYTHONPATH=.. uvicorn app.main:app --reload
 
 ## 🏗 架构总览
 
-定位：**Shopify 式多商家跨境电商 SaaS**，电商核心微服务化；其上内嵌可隔离 / 可审批 / 可计量的 **AI Agent 引擎**（客服、运营、ERP 自动化）。
+定位：**Agent 运行时基座 + 垂直 X 应用**。基座提供可隔离 / 可审批 / 可计量的 Run 引擎；首个 X App 为跨境多商家电商（catalog / order / erp / support 微服务化）。
 
-### 全站拓扑（电商 SaaS + 微服务）
+### 全站拓扑（Agent 基座 + 电商 X App）
 
 ```
 ┌─ 买家 ──────────────────┐  ┌─ 商家 ────────────┐  ┌─ 平台 ──────────────┐
@@ -220,6 +227,10 @@ PYTHONPATH=.. uvicorn app.main:app --reload
 
 ## ⭐ 核心能力
 
+> **基座优先，应用其上**：MAP 先建成可隔离 / 可审批 / 可计量 / 可观测的 **AI Agent 运行时基座**，再在其上落地垂直 **X 应用**。当前首个 X 应用是跨境多商家电商（Shopify 式三端）；电商复用同一套租户、审批、预算、审计与 Run 编排，而不是反过来。
+
+### A. Agent 基座（平台内核）
+
 <table>
 <tr><td width="50%" valign="top">
 
@@ -276,10 +287,13 @@ PYTHONPATH=.. uvicorn app.main:app --reload
 - OpenTelemetry Tracing
 - 管理员审计回放 + 路由仪表盘
 
+### 💳 平台计费（Stripe）
+阶梯 metered · 多币种 · 优惠券 · **双订阅模型**（年付 licensed ↔ 月付 metered）· 席位 proration
+
 </td></tr>
 </table>
 
-### 🔁 Run 状态机
+#### 🔁 Run 状态机
 
 ```
 queued ──► running ──► awaiting_approval ──► running
@@ -295,8 +309,44 @@ queued ──► running ──► awaiting_approval ──► running
 - **安全点暂停**：仅在 iteration 边界 / 审批间隙截停，保证检查点自洽
 - **PAUSED 是正常出口**：Worker ack 不进 DLQ，不污染失败率 EWMA
 
-### 💳 Stripe 计费
-阶梯 metered · 多币种 · 优惠券 · **双订阅模型**（年付底价+席位 licensed ↔ 月付 metered 用量）· 席位 proration（需配置 `STRIPE_*`）
+### B. 垂直应用 · 跨境电商（首个 X App）
+
+在 Agent 基座之上落地的经营面：多商家开店卖货、买家跨店采购；经营动作可升级为可审批的 Agent Run（补货、履约异常、采购巡检等）。
+
+<table>
+<tr><td width="50%" valign="top">
+
+### 🛒 买家商城（Storefront）
+- 入口 `/store/`：React SPA，游客亦可下单
+- 商品 / 分类 / 购物车 / 优惠券 / 地址簿
+- Stripe + Waffo 支付；运费分区与库存原子扣减
+- 约 20 语种 i18n、SEO（JSON-LD / sitemap / SSR 兜底）
+
+### 🏪 商家 ERP
+- 入口 `/erp/`：租户级唯一经营工作台
+- 商品 · SKU · 仓存台账 · 采购 PO · 履约发货
+- 刊登 / 搬家任务、营销券、售后审批、客服工单
+- **Agent 运营**：库存补货、已付未履约、供应商情报 → 走基座 Run / 审批
+
+</td><td width="50%" valign="top">
+
+### 🛠 平台治理（Admin）
+- 入口 `/admin/`：租户与商家治理、风控与运维看板
+- 不承载租户日常卖货（卖货在 ERP）
+
+### 📦 电商微服务边界
+| 服务 | 职责 |
+|---|---|
+| `shop-catalog` | 分类、商品、规格、评价 |
+| `shop-order` | 下单、支付、退款、运费、券 |
+| `shop-erp` | 商家后台 + `/mcp` |
+| `shop-support` | 客服工单 |
+
+### 🔗 卖货主路径
+`注册开店 → 上架 → 收款 → 履约 → 售后`；支付/取消/webhook 防资损（预检、复活、退款对账）
+
+</td></tr>
+</table>
 
 ---
 
