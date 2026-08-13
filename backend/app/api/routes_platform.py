@@ -1545,7 +1545,14 @@ async def ship_order(order_id: str, req: ShipIn, auth: AuthContext = padm,
     elif registration.registered:
         shipment.track17_registered = True
     db.add(shipment)
-    order.status = "shipped"
+    from services.shop_order import order_statemachine as osm
+    try:
+        await osm.transition(db, order, osm.SHIPPED, reason="admin ship")
+    except (osm.InvalidOrderTransition, osm.StaleOrderTransition) as e:
+        # 上面只查了「有没有 Shipment」，没查订单状态：已退款/已取消的订单
+        # 此前照样能被标记发货。现在由状态机兜住。
+        await db.rollback()
+        raise HTTPException(409, str(e))
     try:
         await db.commit()
     except IntegrityError:
@@ -1621,7 +1628,14 @@ async def _execute_order_refund(db, order, amount_cents: int = 0,
                             goods_cents=goods_cents)
     if partial:
         return refund, False
-    order.status = "refunded"
+    from services.shop_order import order_statemachine as osm
+    try:
+        await osm.transition(db, order, osm.REFUNDED, reason="admin refund")
+    except (osm.InvalidOrderTransition, osm.StaleOrderTransition) as e:
+        # 钱**已经**通过支付通道退出去了。这里绝不能吞掉异常静默返回——
+        # 调用方（管理端退款 / RMA 审批）会以为退款没发生。转 409 让人看见：
+        # 资金已动、状态未改，需要人工对账。
+        raise HTTPException(409, f"order changed concurrently: {e}")
     if was_unshipped and restock:
         from services.shop_order.api import _restock_order
         await _restock_order(db, order)

@@ -29,6 +29,7 @@ from app.infra.service_client import platform_client
 from app.security.hardening import rate_limit
 from services.shop_common import ensure_platform_shop, resolve_shop_id
 from services.shop_erp.events import enqueue_event
+from services.shop_order import order_statemachine as osm
 
 # 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表
 get_db = get_db_for(ORDER)
@@ -1060,7 +1061,13 @@ async def cancel_order(order_id: str, auth: AuthContext = Depends(get_auth),
     if order.status != "pending_payment":
         raise HTTPException(
             409, f"order not cancellable in status '{order.status}'")
-    order.status = "cancelled"
+    try:
+        await osm.transition(db, order, osm.CANCELLED, reason="buyer cancel")
+    except osm.StaleOrderTransition:
+        # 上面那个 if 只是读时快照，真正的判定在 CAS：买家点取消的同一刻支付
+        # webhook 到达，就会走到这里。钱已经收了，不能再当作未支付订单取消，
+        # 否则库存被回补而订单实际已成立。
+        raise HTTPException(409, "order changed concurrently, please retry")
     await _restock_order(db, order)
     await db.commit()
     await _enqueue_order_stock_events_after_commit(
@@ -1237,7 +1244,11 @@ async def confirm_receipt(order_id: str,
     if order.status != "shipped":
         raise HTTPException(
             409, f"order not confirmable in status '{order.status}'")
-    order.status = "delivered"
+    try:
+        await osm.transition(db, order, osm.DELIVERED,
+                             reason="buyer confirmed receipt")
+    except osm.StaleOrderTransition:
+        raise HTTPException(409, "order changed concurrently, please retry")
     shipment = await db.scalar(select(Shipment).where(
         Shipment.order_id == order.id))
     if shipment and shipment.status != "delivered":
@@ -1282,7 +1293,13 @@ async def guest_cancel_order(req: GuestLookupIn, db=Depends(get_db)):
     if order.status != "pending_payment":
         raise HTTPException(
             409, f"order not cancellable in status '{order.status}'")
-    order.status = "cancelled"
+    try:
+        await osm.transition(db, order, osm.CANCELLED, reason="buyer cancel")
+    except osm.StaleOrderTransition:
+        # 上面那个 if 只是读时快照，真正的判定在 CAS：买家点取消的同一刻支付
+        # webhook 到达，就会走到这里。钱已经收了，不能再当作未支付订单取消，
+        # 否则库存被回补而订单实际已成立。
+        raise HTTPException(409, "order changed concurrently, please retry")
     await _restock_order(db, order)
     await db.commit()
     await _enqueue_order_stock_events_after_commit(
@@ -1580,7 +1597,15 @@ async def reconcile_stripe_refund(db, payment_intent: str,
         return order.order_no
 
     was_unshipped = order.status == "paid"
-    order.status = "refunded"
+    try:
+        await osm.transition(db, order, osm.REFUNDED,
+                             reason="stripe-side full refund")
+    except osm.StaleOrderTransition:
+        # 状态被并发改走（例如管理端同时在退款）。分账冲回已按累计额幂等，
+        # 重复投递不会重复记账；这里如实返回，让 Stripe 的重试机制再走一遍。
+        log.warning("refund raced on order %s, another actor won",
+                    order.order_no)
+        return order.order_no
     if was_unshipped:
         await _restock_order(db, order)
     log.warning("shop order refunded via stripe side: %s (unshipped=%s)",
@@ -1656,9 +1681,19 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
         return False
     revived = False
     if order.status == "pending_payment":
-        order.status = "paid"
-        order.paid_at = datetime.utcnow()
-        order.waffo_order_id = pay_order_id  # 通用支付单号字段
+        try:
+            await osm.transition(
+                db, order, osm.PAID, reason="payment confirmed",
+                extra={"paid_at": datetime.utcnow(),
+                       # 通用支付单号字段，与状态同一条 UPDATE 落盘
+                       "waffo_order_id": pay_order_id})
+        except osm.StaleOrderTransition:
+            # 并发方（另一次 webhook 投递 / 超时取消任务）已经改走了状态。
+            # 重试也只会重复竞争，如实返回「订单存在」即可——真正的支付确认
+            # 由赢的那一方完成，重复计提由 _accrue_settlement 的幂等键兜住。
+            log.warning("confirm raced on order %s, another actor won",
+                        order_no)
+            return True
         await _bump_coupon_usage(db, order)
         await enqueue_event(
             db, tenant_id=order.tenant_id, event_type="order.paid",
@@ -1670,10 +1705,22 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
         log.info("shop order paid: %s", order_no)
         await _notify_paid(db, order)
     elif order.status == "cancelled":
+        # 支付单号先落：即使复活失败、走自动退款，也要留下它供人工对账
         order.waffo_order_id = pay_order_id
         if await _rededuct_stock(db, order):
-            order.status = "paid"
-            order.paid_at = datetime.utcnow()
+            try:
+                await osm.transition(db, order, osm.PAID,
+                                     reason="revived after cancel",
+                                     extra={"paid_at": datetime.utcnow()})
+            except osm.StaleOrderTransition:
+                # 关键：这条路径**必须回滚**。到这里 _rededuct_stock 已经扣过
+                # 一次库存，而赢的那一方也会扣一次；不丢弃我们这次，同一笔订单
+                # 就被扣了两遍库存。前一个分支没有这个问题（迁移之前没动过
+                # 任何东西），但这里有。
+                await db.rollback()
+                log.warning("revive raced on order %s, another actor won",
+                            order_no)
+                return True
             await _bump_coupon_usage(db, order)
             await enqueue_event(
                 db, tenant_id=order.tenant_id, event_type="order.paid",
@@ -1707,8 +1754,10 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
                     log.exception("refund stuck alert failed order=%s",
                                   order_no)
             else:
-                order.status = "refunded"
-                order.refunded_cents = int(order.total_cents or 0)
+                await osm.transition(
+                    db, order, osm.REFUNDED,
+                    reason="auto-refund: out of stock after late payment",
+                    extra={"refunded_cents": int(order.total_cents or 0)})
     await db.commit()
     if revived:
         await _enqueue_order_stock_events_after_commit(

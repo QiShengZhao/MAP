@@ -199,6 +199,7 @@ async def cancel_unpaid_shop_orders() -> int:
     资损防护：Stripe 会话有效期（~24h）长于订单超时（30min），
     取消前先查会话真实状态；已支付则确认收款，查询失败则下轮重试。
     """
+    from services.shop_order import order_statemachine as osm
     from services.shop_order.api import _restock_order, confirm_shop_order
     cutoff = datetime.utcnow() - timedelta(minutes=SHOP_PAYMENT_TIMEOUT_MINUTES)
     cancelled = 0
@@ -224,7 +225,16 @@ async def cancel_unpaid_shop_orders() -> int:
                         session.get("payment_intent") or "")
                     confirmed += 1
                     continue
-            order.status = "cancelled"
+            try:
+                await osm.transition(db, order, osm.CANCELLED,
+                                     reason="payment timeout")
+            except osm.StaleOrderTransition:
+                # 本轮读到的还是 pending_payment，但扫描与更新之间买家付款了。
+                # 跳过而不是重试：支付确认路径会把它推到 paid，这里再取消就是
+                # 把一笔已收款的订单作废并回补库存。
+                log.info("timeout cancel raced, order already moved: %s",
+                         order.order_no)
+                continue
             await _restock_order(db, order)
             cancelled += 1
         if cancelled or confirmed:
@@ -281,8 +291,16 @@ def _apply_tracking_status(shipment: Shipment, order: Order | None,
     if status == "delivered":
         shipment.status = "delivered"
         shipment.delivered_at = shipment.delivered_at or datetime.utcnow()
-        if order and order.status == "shipped":
-            order.status = "delivered"
+        # 这是唯一**不**走 osm.transition 的订单状态写入，原因是本函数按设计
+        # 是同步纯函数：它只对内存里的 ORM 对象做判定，不持有会话（17 处测试
+        # 都不带 DB 调它）。硬塞 CAS 需要注入会话并重写这批测试，超出 B1-2 的
+        # 范围。折中是**判定条件走状态机**，避免这里出现一份与状态机分叉的
+        # 硬编码规则；实际写入仍由调用方所在事务提交。
+        # 遗留风险：此处无 CAS，与并发退款同时发生时可能覆盖。B2 重做履约/
+        # 轨迹时连同 Shipment 一并收敛。
+        from services.shop_order import order_statemachine as _osm
+        if order and _osm.can_transition(order.status, _osm.DELIVERED):
+            order.status = _osm.DELIVERED
     elif status == "returned":
         shipment.status = "returned"
     elif status == "exception":

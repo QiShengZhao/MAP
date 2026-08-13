@@ -4160,6 +4160,10 @@ async def ship_batch(batch_id: str, body: ShipIn,
                     )).all():
                 order_items.setdefault(oi.order_id, []).append(
                     (oi.product_id, oi.variant_id, oi.qty))
+            # 局部导入：shop_order 侧已经 import 了 shop_erp.events，
+            # 顶层互引会成环
+            from services.shop_order import order_statemachine as osm
+            skipped: list[str] = []
             for i in items:
                 o = orders.get(i.order_id)
                 if not o:
@@ -4176,8 +4180,21 @@ async def ship_batch(batch_id: str, body: ShipIn,
                     ship.carrier = item_carrier or ship.carrier
                     ship.tracking_no = body.tracking.get(o.id, "") \
                         or ship.tracking_no
-                o.status = "shipped"
-                o.updated_at = now
+                # 批次创建时校验过订单是 paid，但**创建到实际发货之间订单可能
+                # 已被取消或退款**。此前这里没有任何状态守卫，照样覆写成
+                # shipped，于是已退款的订单被发货出库——货和钱两头空。
+                # 跳过而不是整批失败：一笔坏单不该阻断同批其余订单；但跳过时
+                # 必须连库存扣减一起跳过（continue 落在 atomic_adjust_stock 前）。
+                try:
+                    await osm.transition(s, o, osm.SHIPPED,
+                                         reason=f"batch {batch_id}",
+                                         extra={"updated_at": now})
+                except (osm.InvalidOrderTransition,
+                        osm.StaleOrderTransition) as e:
+                    log.warning("skip shipping order %s in batch %s: %s",
+                                o.order_no, batch_id, e)
+                    skipped.append(o.order_no)
+                    continue
                 i.status = "shipped"
                 i.tracking_no = body.tracking.get(o.id, "")
                 i.shipped_at = now
@@ -4189,12 +4206,12 @@ async def ship_batch(batch_id: str, body: ShipIn,
                 x.status == "shipped" for x in items) else "partial"
             batch.updated_at = now
             result_status = batch.status
-            shipped_count = len(items)
+            shipped_count = len(items) - len(skipped)
             record_audit(
                 s, auth, action="fulfillment_batch.shipped",
                 entity_type="fulfillment_batch", entity_id=batch_id,
                 after={"status": result_status, "shipped": shipped_count,
-                       "warehouse_id": wid})
+                       "skipped": skipped, "warehouse_id": wid})
             await s.commit()
         except InsufficientStockError as e:
             await s.rollback()
@@ -4209,7 +4226,10 @@ async def ship_batch(batch_id: str, body: ShipIn,
                          after={"error": str(e), "reason": "insufficient_stock"})
             await db.commit()
             raise HTTPException(409, str(e))
-    return {"ok": True, "status": result_status, "shipped": shipped_count}
+    # skipped 必须透出：批次里有订单因为已退款/已取消而没发，前端要能显示出来，
+    # 否则商家以为整批都发了，实际有单没动。
+    return {"ok": True, "status": result_status, "shipped": shipped_count,
+            "skipped": skipped}
 
 
 # ============================================================
