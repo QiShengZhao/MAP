@@ -6,8 +6,9 @@ import { erpApi, type ShopOrder } from "../api";
 import { Badge, Card, Modal, PageHeader, Table, fmtMoney, fmtTime, inputCls, selectCls, statusTone, useToast } from "../components/ui";
 
 const orderStatus = (s: string) => ({
-  pending_payment: "待付款", paid: "待发货", shipped: "运输中",
-  delivered: "已完成", cancelled: "已取消", refunded: "已退款",
+  pending_payment: "待付款", paid: "待发货", partially_shipped: "部分发货",
+  shipped: "运输中", delivered: "已完成", cancelled: "已取消",
+  partially_refunded: "部分退款", refunded: "已退款",
 }[s] ?? s);
 
 export function ShopOrdersPage() {
@@ -93,8 +94,9 @@ export function ShopOrdersPage() {
           { key: "created", label: "下单时间", render: (o) => fmtTime(o.created_at) },
           { key: "op", label: "操作", render: (o) => <div className="flex gap-2">
             <Button variant="ghost" onClick={() => setDetailId(o.id)}>详情</Button>
-             {o.status === "paid" && !o.shipment && <Link className="rounded-md px-2 py-1 text-sm text-accent hover:bg-surface" to="/fulfillment">去打单</Link>}
-            {o.shipment && <Button variant="ghost" onClick={() => setTrackingId(o.shipment!.id)}>轨迹</Button>}
+             {o.status === "paid" && !(o.shipments ?? []).length && <Link className="rounded-md px-2 py-1 text-sm text-accent hover:bg-surface" to="/fulfillment">去打单</Link>}
+            {/* 每个包裹一个轨迹入口；只给一个的话其余包裹的轨迹无从查看。 */}
+            {(o.shipments ?? []).map((s, i, arr) => <Button key={s.id} variant="ghost" onClick={() => setTrackingId(s.id)}>{arr.length > 1 ? `轨迹${i + 1}` : "轨迹"}</Button>)}
             {/* 与后端 REFUNDABLE_STATUSES 对齐；partially_refunded 必须在内，
                 否则第一次部分退款之后就再也点不出退款按钮。 */}
             {(["paid", "partially_shipped", "shipped", "delivered", "partially_refunded"] as string[]).includes(o.status) && <Button variant="ghost" onClick={() => { if (window.confirm(`确认退款 ${o.order_no}？`)) refund.mutate(o.id); }}>退款</Button>}
@@ -123,6 +125,6 @@ function OrderDetail({ order }: { order: ShopOrder }) {
     </div>
     <div className="rounded-lg bg-surface p-3">{order.items.map((item) => <div key={item.id} className="flex justify-between border-b border-border py-2 last:border-0"><span>{item.product_name}{item.variant_label ? ` · ${item.variant_label}` : ""} ×{item.qty}</span><span>{fmtMoney(item.unit_price_cents, order.currency)}</span></div>)}</div>
     <div className="grid gap-1 text-dim"><span>收件人：{address.name || "—"} {address.phone || ""}</span><span>地址：{[address.line1, address.line2, address.city, address.state, address.zip, address.country].filter(Boolean).join(", ") || "—"}</span></div>
-    {order.shipment && <div className="rounded-lg bg-surface p-3">物流：{order.shipment.carrier || "—"} · {order.shipment.tracking_no || "—"} · {order.shipment.status}</div>}
+    {(order.shipments ?? []).map(s => <div key={s.id} className="rounded-lg bg-surface p-3">物流：{s.carrier || "—"} · {s.tracking_no || "—"} · {s.status}</div>)}
   </div>;
 }

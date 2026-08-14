@@ -9,6 +9,7 @@
    回填函数，不写副本。
 """
 import importlib.util
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -184,3 +185,117 @@ async def test_backfill_skips_orders_without_shipments(db_session):
     assert written == 0
     assert await db_session.scalar(
         select(func.count()).select_from(ShipmentItem)) == 0
+
+
+# ------------------------------------------------- B2-2 多运单消费侧
+# 去掉唯一约束后，原来那批 db.scalar(select(Shipment)...) 不会报错，而是**静默
+# 取任意一条**。下面这几条守的就是「取任意一条」会造成的具体损害。
+
+def _fake_shipment(status="in_transit", sid="s1"):
+    from types import SimpleNamespace
+    return SimpleNamespace(id=sid, status=status, delivered_at=None,
+                           order_id="o1")
+
+
+def test_order_not_delivered_until_every_parcel_arrives():
+    """第一个包裹签收不得把整单标妥投。
+
+    订单妥投会启动售后窗口并影响结算——提前标记等于提前关掉买家的售后权利，
+    而剩下的货可能还在路上甚至还没出库。
+    """
+    from types import SimpleNamespace
+    from app.scheduling.scheduler import _apply_tracking_status
+
+    order = SimpleNamespace(id="o1", status="shipped")
+    first = _fake_shipment(sid="s1")
+    second = _fake_shipment(sid="s2")
+
+    _apply_tracking_status(first, order, "delivered", siblings=[second])
+    assert first.status == "delivered"
+    assert order.status == "shipped", "还有包裹在路上就把整单标妥投了"
+
+    _apply_tracking_status(second, order, "delivered", siblings=[first])
+    assert order.status == "delivered", "全部妥投后订单仍未收敛"
+
+
+def test_single_shipment_behaviour_is_unchanged():
+    """一单一运单是绝大多数情况，行为必须与 B2-1 之前完全一致。"""
+    from types import SimpleNamespace
+    from app.scheduling.scheduler import _apply_tracking_status
+
+    order = SimpleNamespace(id="o1", status="shipped")
+    _apply_tracking_status(_fake_shipment(), order, "delivered")
+    assert order.status == "delivered"
+
+
+def test_partially_shipped_order_never_flips_to_delivered():
+    """只发了一部分的订单，即便这个包裹妥投也不算整单妥投。
+
+    这一维不在 _apply_tracking_status 里判，由状态机的 ALLOWED 表兜住
+    （没有 partially_shipped -> delivered 这条边）。本用例把这个依赖钉死，
+    免得日后有人往表里随手补一条边。
+    """
+    from types import SimpleNamespace
+    from app.scheduling.scheduler import _apply_tracking_status
+
+    order = SimpleNamespace(id="o1", status="partially_shipped")
+    _apply_tracking_status(_fake_shipment(), order, "delivered")
+    assert order.status == "partially_shipped"
+
+
+async def test_confirm_receipt_marks_every_parcel(db_session):
+    """买家确认收货是对整单的确认，每个包裹都要标妥投。
+
+    此前是 scalar()，多运单下只标到任取的一条，其余永远停在 in_transit——
+    轨迹轮询会继续查它们，页面上也一直显示「还在路上」。
+    """
+    from services.shop_order.api import confirm_receipt
+    from types import SimpleNamespace
+
+    order = await _order_with_lines(db_session, "SI-007")
+    order.status = "shipped"
+    pt = await _platform(db_session)
+    for i, carrier in enumerate(("ups", "fedex")):
+        db_session.add(Shipment(tenant_id=pt.id, order_id=order.id,
+                                carrier=carrier, tracking_no=f"TRK-G{i}",
+                                status="in_transit"))
+    await db_session.commit()
+
+    await confirm_receipt(order.id,
+                          auth=SimpleNamespace(user_id=order.user_id),
+                          db=db_session)
+
+    rows = (await db_session.scalars(select(Shipment).where(
+        Shipment.order_id == order.id))).all()
+    assert [s.status for s in rows] == ["delivered", "delivered"]
+    assert all(s.delivered_at is not None for s in rows)
+
+
+async def test_order_detail_exposes_every_shipment(db_session):
+    """公开负载给出全部运单；单数字段保留但指向**最近**一条，不是任取一条。"""
+    from services.shop_order.api import _order_detail_payload
+
+    order = await _order_with_lines(db_session, "SI-008", qtys=(3, 2))
+    lines = await _lines(db_session, order)
+    pt = await _platform(db_session)
+    first = Shipment(tenant_id=pt.id, order_id=order.id, carrier="ups",
+                     tracking_no="TRK-H1",
+                     shipped_at=datetime(2026, 8, 10, 9, 0))
+    second = Shipment(tenant_id=pt.id, order_id=order.id, carrier="fedex",
+                      tracking_no="TRK-H2",
+                      shipped_at=datetime(2026, 8, 12, 9, 0))
+    db_session.add_all([first, second])
+    await db_session.flush()
+    db_session.add(ShipmentItem(tenant_id=pt.id, shipment_id=first.id,
+                                order_item_id=lines[0].id, qty=1))
+    await db_session.commit()
+
+    payload = await _order_detail_payload(db_session, order)
+
+    assert [s["tracking_no"] for s in payload["shipments"]] == ["TRK-H1",
+                                                               "TRK-H2"]
+    assert payload["shipment"]["tracking_no"] == "TRK-H2", "单数字段不是最近一条"
+    # 部分发货的意义在这份明细上：先发了哪一行、几件
+    assert payload["shipments"][0]["items"] == [
+        {"order_item_id": lines[0].id, "product_name": "货0", "qty": 1}]
+    assert payload["shipments"][1]["items"] == []

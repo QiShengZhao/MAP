@@ -4672,17 +4672,22 @@ async def _shop_order_context(db, orders: list[Order]):
         OrderItem.order_id.in_(ids)))).all()
     users = (await db.scalars(select(User).where(
         User.id.in_({o.user_id for o in orders if o.user_id})))).all()
-    shipments = (await db.scalars(select(Shipment).where(
-        Shipment.order_id.in_(ids)))).all()
+    shipments = (await db.scalars(select(Shipment)
+                                  .where(Shipment.order_id.in_(ids))
+                                  .order_by(Shipment.shipped_at))).all()
     by_order: dict[str, list] = {}
     for item in items:
         by_order.setdefault(item.order_id, []).append(item)
-    return by_order, {u.id: u for u in users}, {
-        s.order_id: s for s in shipments}
+    # 第三项是列表而非单条：原来的 {s.order_id: s} 在多运单下后一条会静默盖掉
+    # 前一条（B2-1 起 order_id 不再唯一），列表页的运单号会随查询顺序漂移。
+    ships_by_order: dict[str, list] = {}
+    for s in shipments:
+        ships_by_order.setdefault(s.order_id, []).append(s)
+    return by_order, {u.id: u for u in users}, ships_by_order
 
 
 def _shop_order_public(order: Order, items: list, buyer: User | None,
-                       shipment: Shipment | None) -> dict:
+                       shipments: list | None = None) -> dict:
     return {
         "id": order.id,
         "order_no": order.order_no,
@@ -4709,11 +4714,15 @@ def _shop_order_public(order: Order, items: list, buyer: User | None,
             "unit_price_cents": item.unit_price_cents,
             "qty": item.qty,
         } for item in items],
-        "shipment": None if not shipment else {
-            "id": shipment.id,
-            "carrier": shipment.carrier,
-            "tracking_no": shipment.tracking_no,
-            "status": shipment.status,
+        "shipments": [{"id": s.id, "carrier": s.carrier,
+                       "tracking_no": s.tracking_no, "status": s.status}
+                      for s in (shipments or [])],
+        # 兼容字段：取**最近**一条，不是任取一条
+        "shipment": None if not shipments else {
+            "id": shipments[-1].id,
+            "carrier": shipments[-1].carrier,
+            "tracking_no": shipments[-1].tracking_no,
+            "status": shipments[-1].status,
         },
         "paid_at": order.paid_at.isoformat() if order.paid_at else None,
         "created_at": order.created_at.isoformat(),
@@ -4739,7 +4748,7 @@ async def list_shop_orders(status: str = "", q: str = "",
         by_order, users, shipments = await _shop_order_context(db, orders)
         return {"orders": [_shop_order_public(
             order, by_order.get(order.id, []), users.get(order.user_id),
-            shipments.get(order.id)) for order in orders]}
+            shipments.get(order.id, [])) for order in orders]}
 
 
 @router.get("/shop/orders/export.csv")
@@ -4792,7 +4801,7 @@ async def shop_order_detail(order_id: str,
         by_order, users, shipments = await _shop_order_context(db, [order])
         return {"order": _shop_order_public(
             order, by_order.get(order.id, []), users.get(order.user_id),
-            shipments.get(order.id))}
+            shipments.get(order.id, []))}
 
 
 @router.get("/shop/shipments/{shipment_id}/tracking")

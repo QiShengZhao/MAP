@@ -1390,21 +1390,28 @@ async def delete_tax_rule(rule_id: str, auth: AuthContext = padm,
 async def _batch_order_context(db, orders: list):
     """订单列表页/导出共用：一次性批量加载订单行、买家、运单，消除 N+1。
 
-    返回 (items_by_order, user_by_id, shipment_by_order)。"""
+    返回 (items_by_order, user_by_id, shipments_by_order)。
+
+    第三项是**列表**而非单条。原来是 ``{s.order_id: s}``，B2-1 去掉 order_id
+    唯一约束后这种写法不会报错，而是后一条静默盖掉前一条——列表页上的运单号
+    会随查询顺序变来变去。
+    """
     items_by_order: dict[str, list] = {}
     user_by_id: dict[str, User] = {}
-    shipment_by_order: dict[str, Shipment] = {}
+    shipments_by_order: dict[str, list] = {}
     if not orders:
-        return items_by_order, user_by_id, shipment_by_order
+        return items_by_order, user_by_id, shipments_by_order
     order_ids = [o.id for o in orders]
     for it in (await db.scalars(select(OrderItem).where(
             OrderItem.order_id.in_(order_ids)))).all():
         items_by_order.setdefault(it.order_id, []).append(it)
     user_by_id = {u.id: u for u in (await db.scalars(select(User).where(
         User.id.in_({o.user_id for o in orders})))).all()}
-    shipment_by_order = {s.order_id: s for s in (await db.scalars(
-        select(Shipment).where(Shipment.order_id.in_(order_ids)))).all()}
-    return items_by_order, user_by_id, shipment_by_order
+    for s in (await db.scalars(
+            select(Shipment).where(Shipment.order_id.in_(order_ids))
+            .order_by(Shipment.shipped_at))).all():
+        shipments_by_order.setdefault(s.order_id, []).append(s)
+    return items_by_order, user_by_id, shipments_by_order
 
 
 @router.get("/orders")
@@ -1428,7 +1435,7 @@ async def list_orders(status: str = "", q: str = "",
     for o in rows:
         items = items_map.get(o.id, [])
         buyer = user_map.get(o.user_id)
-        shipment = shipment_map.get(o.id)
+        shipments = shipment_map.get(o.id, [])
         out.append({"id": o.id, "order_no": o.order_no, "status": o.status,
                     "is_test": bool(getattr(o, "is_test", False)),
                     "subtotal_cents": o.subtotal_cents,
@@ -1444,10 +1451,15 @@ async def list_orders(status: str = "", q: str = "",
                     "items": [{"product_name": i.product_name, "qty": i.qty,
                                "unit_price_cents": i.unit_price_cents}
                               for i in items],
-                    "shipment": None if not shipment else {
-                        "id": shipment.id, "carrier": shipment.carrier,
-                        "tracking_no": shipment.tracking_no,
-                        "status": shipment.status},
+                    "shipments": [{"id": s.id, "carrier": s.carrier,
+                                   "tracking_no": s.tracking_no,
+                                   "status": s.status} for s in shipments],
+                    # 兼容字段：取**最近**一条，不是任取一条
+                    "shipment": None if not shipments else {
+                        "id": shipments[-1].id,
+                        "carrier": shipments[-1].carrier,
+                        "tracking_no": shipments[-1].tracking_no,
+                        "status": shipments[-1].status},
                     "paid_at": o.paid_at.isoformat() if o.paid_at else None,
                     "created_at": o.created_at.isoformat()})
     return {"orders": out}

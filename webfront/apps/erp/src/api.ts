@@ -88,6 +88,8 @@ export interface ShopOrder {
   address: Record<string, string>; created_at: string; paid_at: string | null;
   items: Array<{ id: string; product_id: string; product_name: string; variant_id: string;
     variant_sku: string; variant_label: string; unit_price_cents: number; qty: number }>;
+  shipments: Array<{ id: string; carrier: string; tracking_no: string; status: string }>;
+  /** @deprecated 一单可能多个包裹（B2）。这里只是最近一条，请改用 shipments。 */
   shipment: { id: string; carrier: string; tracking_no: string; status: string } | null;
 }
 export interface ShopRefundRequest {

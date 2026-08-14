@@ -908,25 +908,32 @@ async def test_buyer_detail_serializes_historical_null_shipped_at():
             return self.rows
 
     class DB:
-        def __init__(self):
-            self.scalar_calls = 0
-            self.scalars_calls = 0
+        """按查询实体分派，不按调用次序。
+
+        次序型假 DB 会在任何一次查询重排时假失败，而重排通常是无害的——
+        B2-2 把运单查询从 scalar 改成 scalars 就绊倒过它一次。
+        """
+
+        rows = {"OrderItem": [], "Shipment": [shipment],
+                "TrackingEvent": [], "ShipmentItem": []}
 
         async def get(self, model, object_id):
             return order
 
         async def scalars(self, query):
-            self.scalars_calls += 1
-            return Result([] if self.scalars_calls == 1 else [])
+            entity = query.column_descriptions[0]["entity"]
+            return Result(self.rows.get(entity.__name__, []))
 
         async def scalar(self, query):
-            self.scalar_calls += 1
-            return shipment if self.scalar_calls == 1 else None
+            return None                      # 无退款申请
 
     result = await order_detail(
         "order-1", auth=SimpleNamespace(user_id="buyer-1"), db=DB())
     assert result["shipment"]["shipped_at"] is None
     assert result["shipment"]["delivered_at"] is None
+    # B2-2：复数字段是新契约，单数字段保留指向最近一条
+    assert len(result["shipments"]) == 1
+    assert result["shipments"][0]["shipped_at"] is None
 
 
 def test_shop_status_copy_and_empty_tracking_copy():

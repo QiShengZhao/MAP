@@ -19,9 +19,10 @@ from app.api.deps import AuthContext, get_auth, get_auth_optional
 from app.config import settings
 from app.domain.models import (AnalyticsEvent, BuyerAddress, Order, OrderItem,
                                Product, RefundRequest, ShippingZone, Shipment,
-                               ProductReview, ProductVariant, ReturnRequest,
-                               ShopCategory, ShopCoupon, ShopFunnelEvent,
-                               ShopSession, TaxRule, TrackingEvent)
+                               ShipmentItem, ProductReview, ProductVariant,
+                               ReturnRequest, ShopCategory, ShopCoupon,
+                               ShopFunnelEvent, ShopSession, TaxRule,
+                               TrackingEvent)
 from app.infra.db import get_db_for
 from app.infra.db_bindings import ORDER
 from app.infra.object_storage import object_storage
@@ -1146,31 +1147,64 @@ async def _order_detail_payload(db, order) -> dict:
     items = (await db.scalars(select(OrderItem).where(
         OrderItem.order_id == order.id))).all()
     d["items"] = [_order_item_public(i) for i in items]
-    shipment = await db.scalar(select(Shipment).where(
-        Shipment.order_id == order.id))
     rr = await db.scalar(select(RefundRequest).where(
         RefundRequest.order_id == order.id)
         .order_by(RefundRequest.created_at.desc()))
     d["refund_request"] = rr.status if rr else None
-    d["shipment"] = None
-    if shipment:
-        events = (await db.scalars(select(TrackingEvent).where(
-            TrackingEvent.shipment_id == shipment.id)
-            .order_by(TrackingEvent.occurred_at.desc()))).all()
-        d["shipment"] = {
-            "carrier": shipment.carrier, "tracking_no": shipment.tracking_no,
-            "status": shipment.status,
-            "shipped_at": (shipment.shipped_at.isoformat()
-                           if shipment.shipped_at else None),
-            "delivered_at": (shipment.delivered_at.isoformat()
-                             if shipment.delivered_at else None),
-            "events": [{"occurred_at": (e.occurred_at.isoformat()
-                                        if e.occurred_at else None),
-                        "location": e.location or "",
-                        "description": e.description or ""}
-                       for e in events],
-        }
+    d["shipments"] = await _shipments_public(db, order, items)
+    # 兼容字段：外部对接方可能仍在读单数 shipment。取**最近**一条而不是任意
+    # 一条——B2-1 去掉 order_id 唯一约束后，原来的 scalar() 会在多运单下静默
+    # 返回任取的一行，页面上就会出现「运单号时有时无、刷新一次换一个」。
+    d["shipment"] = d["shipments"][-1] if d["shipments"] else None
     return d
+
+
+async def _shipments_public(db, order, items) -> list[dict]:
+    """该订单的全部运单，按发出时间升序；含每个包裹装了哪几行、各几件。
+
+    部分发货的意义就在这份明细上：买家要能看出「三件里先发了一件、在路上，
+    另外两件还没出库」。只给一个订单级状态是答不了这个问题的。
+    """
+    shipments = (await db.scalars(
+        select(Shipment).where(Shipment.order_id == order.id)
+        .order_by(Shipment.shipped_at))).all()
+    if not shipments:
+        return []
+
+    # 一次取全，别在循环里查——运单数虽小，但订单详情是热路径。
+    ship_ids = [s.id for s in shipments]
+    events = (await db.scalars(
+        select(TrackingEvent).where(TrackingEvent.shipment_id.in_(ship_ids))
+        .order_by(TrackingEvent.occurred_at.desc()))).all()
+    lines = (await db.scalars(
+        select(ShipmentItem)
+        .where(ShipmentItem.shipment_id.in_(ship_ids)))).all()
+
+    events_by_ship: dict[str, list] = {}
+    for e in events:
+        events_by_ship.setdefault(e.shipment_id, []).append(e)
+    lines_by_ship: dict[str, list] = {}
+    for line in lines:
+        lines_by_ship.setdefault(line.shipment_id, []).append(line)
+    name_by_item = {i.id: i.product_name for i in items}
+
+    return [{
+        "id": s.id,
+        "carrier": s.carrier, "tracking_no": s.tracking_no,
+        "status": s.status,
+        "shipped_at": s.shipped_at.isoformat() if s.shipped_at else None,
+        "delivered_at": (s.delivered_at.isoformat()
+                         if s.delivered_at else None),
+        "items": [{"order_item_id": line.order_item_id,
+                   "product_name": name_by_item.get(line.order_item_id, ""),
+                   "qty": int(line.qty or 0)}
+                  for line in lines_by_ship.get(s.id, [])],
+        "events": [{"occurred_at": (e.occurred_at.isoformat()
+                                    if e.occurred_at else None),
+                    "location": e.location or "",
+                    "description": e.description or ""}
+                   for e in events_by_ship.get(s.id, [])],
+    } for s in shipments]
 
 
 # ---------- 售后与收货 ----------
@@ -1250,11 +1284,16 @@ async def confirm_receipt(order_id: str,
                              reason="buyer confirmed receipt")
     except osm.StaleOrderTransition:
         raise HTTPException(409, "order changed concurrently, please retry")
-    shipment = await db.scalar(select(Shipment).where(
-        Shipment.order_id == order.id))
-    if shipment and shipment.status != "delivered":
-        shipment.status = "delivered"
-        shipment.delivered_at = datetime.utcnow()
+    # 买家确认收货是对**整单**的确认，所以每个包裹都要标妥投。此前这里是
+    # scalar()，多运单下只会标到任取的一条，其余永远停在 in_transit——轨迹
+    # 轮询还会继续查它们，页面上也显示成「还在路上」。
+    now = datetime.utcnow()
+    shipments = (await db.scalars(select(Shipment).where(
+        Shipment.order_id == order.id))).all()
+    for shipment in shipments:
+        if shipment.status != "delivered":
+            shipment.status = "delivered"
+            shipment.delivered_at = now
     await db.commit()
     return {"ok": True, "status": "delivered"}
 

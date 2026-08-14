@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -275,8 +276,13 @@ def _tracking_event_key(occurred_at, location: str, description: str) -> tuple:
 
 
 def _apply_tracking_status(shipment: Shipment, order: Order | None,
-                           raw_status) -> str:
-    """单向应用承运商状态；异常只影响运单，不关闭订单。"""
+                           raw_status, *,
+                           siblings: Sequence[Shipment] = ()) -> str:
+    """单向应用承运商状态；异常只影响运单，不关闭订单。
+
+    ``siblings`` 是同一订单的**其他**运单。默认空序列＝一单一运单，行为与
+    B2-1 之前完全一致，既有那批不带 DB 的调用因此不受影响。
+    """
     status = normalize_carrier_status(raw_status)
     current = normalize_carrier_status(shipment.status)
     if current == "delivered":
@@ -298,8 +304,21 @@ def _apply_tracking_status(shipment: Shipment, order: Order | None,
         # 硬编码规则；实际写入仍由调用方所在事务提交。
         # 遗留风险：此处无 CAS，与并发退款同时发生时可能覆盖。B2 重做履约/
         # 轨迹时连同 Shipment 一并收敛。
+        #
+        # 多运单（B2-1 起可能出现）：**所有包裹都妥投才算订单妥投**。只看当前
+        # 这一条的话，第一个包裹签收就会把整单标成已完成——那会提前启动售后
+        # 窗口、提前触发结算，而剩下的货可能还在路上甚至还没出库。
+        #
+        # 另一个维度由状态机兜住而不在这里判：订单若只发了一部分
+        # （partially_shipped），ALLOWED 表里没有 partially_shipped ->
+        # delivered 这条边，can_transition 直接为假。发货进度与轨迹进度是两回
+        # 事，各自守在合适的层，不要在这里再抄一份行级判断。
         from services.shop_order import order_statemachine as _osm
-        if order and _osm.can_transition(order.status, _osm.DELIVERED):
+        others_delivered = all(
+            normalize_carrier_status(s.status) == "delivered"
+            for s in siblings)
+        if (order and others_delivered
+                and _osm.can_transition(order.status, _osm.DELIVERED)):
             order.status = _osm.DELIVERED
     elif status == "returned":
         shipment.status = "returned"
@@ -420,11 +439,20 @@ async def poll_shop_tracking() -> int:
                 Shipment.id.in_([item[0].id for item in work]))
             .with_for_update())).all()
         rows = {s.id: s for s in shipment_rows}
+        order_ids = {s.order_id for s in shipment_rows}
         order_rows = (await db.scalars(
-            select(Order).where(
-                Order.id.in_({s.order_id for s in shipment_rows}))
+            select(Order).where(Order.id.in_(order_ids))
             .with_for_update())).all()
         orders = {o.id: o for o in order_rows}
+        # 兄弟运单必须在**拿到订单行锁之后**再读。两个轮询进程各自处理同一
+        # 订单的不同包裹时，各自只锁住自己那条 shipment（互不相干），真正把
+        # 它们串起来的是上面这把订单锁；先读兄弟就会两边都看到「还有包裹没
+        # 到」，于是谁都不敢标妥投，订单永远停在 shipped。
+        sibling_rows = (await db.scalars(select(Shipment).where(
+            Shipment.order_id.in_(order_ids)))).all()
+        siblings_by_order: dict[str, list[Shipment]] = {}
+        for row in sibling_rows:
+            siblings_by_order.setdefault(row.order_id, []).append(row)
         for snapshot, registration, number, data in work:
             shipment = rows.get(snapshot.id)
             if shipment is None:
@@ -445,7 +473,9 @@ async def poll_shop_tracking() -> int:
                 status = data.get("status", "") if isinstance(data, dict) else ""
                 events = data.get("events", []) if isinstance(data, dict) else []
             order = orders.get(shipment.order_id)
-            _apply_tracking_status(shipment, order, status)
+            siblings = [s for s in siblings_by_order.get(shipment.order_id, [])
+                        if s.id != shipment.id]
+            _apply_tracking_status(shipment, order, status, siblings=siblings)
             if shipment.status == "shipped" and events:
                 shipment.status = "in_transit"
             changed = (await _append_tracking_events(db, shipment, events)

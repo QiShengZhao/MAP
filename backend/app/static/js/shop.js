@@ -541,10 +541,12 @@ const Shop = (() => {
       el('li', {}, `${i.product_name}` +
         (i.variant_label ? ` — ${i.variant_label}` : '') +
         ` ×${i.qty} — ` + money(i.unit_price_cents * i.qty, o.currency)))));
-    if (o.shipment) {
+    // 一单可能多个包裹（B2）。逐条列出，别只显示其中一个——买家看到的运单号
+    // 若随刷新变来变去，会以为系统在乱改他的订单。
+    for (const s of (o.shipments || (o.shipment ? [o.shipment] : []))) {
       box.appendChild(el('p', {class: 'dim'},
-        t('detail.tracking', {carrier: o.shipment.carrier || '—',
-                              trackingNo: o.shipment.tracking_no || '—'})));
+        t('detail.tracking', {carrier: s.carrier || '—',
+                              trackingNo: s.tracking_no || '—'})));
     }
     return box;
   }
@@ -1515,18 +1517,26 @@ const Shop = (() => {
     } else if (collected) {
       body.appendChild(el('p', {class: 'dim'}, t('detail.taxNote')));
     }
-    if (o.shipment) {
-      const s = o.shipment;
-      body.appendChild(el('h4', {style: 'margin:12px 0 6px'},
-        t('detail.tracking', {carrier: s.carrier || '—',
-                              trackingNo: s.tracking_no || '—'}) + ' ',
-        badge(s.status)));
-      body.appendChild(el('div', {style: 'margin-top:8px'},
-        ...(s.events || []).map(ev => el('div', {class: 'dim',
-          style: 'padding:3px 0;border-bottom:1px solid rgba(255,255,255,.05)'},
-          `${when(ev.occurred_at)} · ${ev.location || ''} · ${ev.description}`))));
-      if (!s.events?.length) {
-        body.appendChild(el('p', {class: 'dim'}, t('detail.noEvents')));
+    const parcels = o.shipments || (o.shipment ? [o.shipment] : []);
+    if (parcels.length) {
+      for (const s of parcels) {
+        body.appendChild(el('h4', {style: 'margin:12px 0 6px'},
+          t('detail.tracking', {carrier: s.carrier || '—',
+                                trackingNo: s.tracking_no || '—'}) + ' ',
+          badge(s.status)));
+        // 这个包裹里装了什么。部分发货时这是买家最想知道的一件事：哪几件
+        // 已经在路上、哪几件还没出库。只有一个包裹时不必赘述。
+        if (parcels.length > 1 && s.items?.length) {
+          body.appendChild(el('p', {class: 'dim'},
+            s.items.map(i => `${i.product_name} ×${i.qty}`).join('、')));
+        }
+        body.appendChild(el('div', {style: 'margin-top:8px'},
+          ...(s.events || []).map(ev => el('div', {class: 'dim',
+            style: 'padding:3px 0;border-bottom:1px solid rgba(255,255,255,.05)'},
+            `${when(ev.occurred_at)} · ${ev.location || ''} · ${ev.description}`))));
+        if (!s.events?.length) {
+          body.appendChild(el('p', {class: 'dim'}, t('detail.noEvents')));
+        }
       }
     } else if (o.status === 'paid') {
       body.appendChild(el('p', {class: 'dim'}, t('detail.notShipped')));

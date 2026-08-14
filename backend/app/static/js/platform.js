@@ -1487,11 +1487,14 @@ const Platform = (() => {
             {key: '_act', label: '操作', sortable: false, render: o => el('span', {class: 'toolbar'},
               el('button', {class: 'mini ghost',
                   onclick: () => orderDetailDlg(o)}, '详情'),
-              o.status === 'paid' && !o.shipment
+              o.status === 'paid'
+                  && !(o.shipments || (o.shipment ? [o.shipment] : [])).length
                 ? el('button', {class: 'mini', onclick: () => shipDlg(o)}, '发货') : null,
-              o.shipment
-                ? el('button', {class: 'mini ghost',
-                    onclick: () => trackingDlg(o.shipment)}, '轨迹') : null,
+              // 每个包裹一个轨迹入口。只给一个的话，其余包裹的轨迹无从查看。
+              ...(o.shipments || (o.shipment ? [o.shipment] : [])).map(
+                (s, i, arr) => el('button', {class: 'mini ghost',
+                    onclick: () => trackingDlg(s)},
+                  arr.length > 1 ? `轨迹${i + 1}` : '轨迹')),
               // 与后端 REFUNDABLE_STATUSES 对齐；partially_refunded 必须在内，
               // 否则第一次部分退款之后管理端就再也点不出退款按钮。
               ['paid', 'partially_shipped', 'shipped', 'delivered',
@@ -1527,9 +1530,16 @@ const Platform = (() => {
       row('收件人', `${a.name || ''} ${a.phone || ''}`.trim()),
       row('收货地址', [a.line1, a.line2, a.city, a.state, a.zip, a.country]
         .filter(Boolean).join(', ') || '—'),
-      o.shipment ? el('div', {},
-        el('hr', {style: 'margin:8px 0;opacity:.3'}),
-        row('物流', `${o.shipment.carrier} / ${o.shipment.tracking_no}（${o.shipment.status}）`)) : null);
+      // 多运单时逐条列出。只显示一条会让管理员以为其余包裹还没发出去，
+      // 进而重复发货。
+      ...(() => {
+        const ps = o.shipments || (o.shipment ? [o.shipment] : []);
+        if (!ps.length) return [];
+        return [el('div', {},
+          el('hr', {style: 'margin:8px 0;opacity:.3'}),
+          ...ps.map(s => row('物流',
+            `${s.carrier} / ${s.tracking_no}（${s.status}）`)))];
+      })());
     openModal(`订单详情 — ${o.order_no}`, body,
       el('button', {class: 'ghost', onclick: closeModal}, '关闭'));
   }
