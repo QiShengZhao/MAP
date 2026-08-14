@@ -1535,6 +1535,7 @@ async def create_return(order_id: str, req: ReturnRequestIn,
     """买家发起退货申请；可整单退，也可指定行与数量部分退。"""
     from app.platform_services.shop_rma import (build_return_items,
                                                 is_terminal,
+                                                refundable_tax_cents,
                                                 suggested_refund_cents)
     order = await _owned_order(db, order_id, auth)
     if order.status not in RETURNABLE_STATUSES:
@@ -1557,11 +1558,18 @@ async def create_return(order_id: str, req: ReturnRequestIn,
         tenant_id=auth.tenant_id, user_id=auth.user_id, order_id=order.id,
         rma_no=f"RMA-{int(time.time() * 1000)}-{random.randint(100, 999)}",
         reason=req.reason.strip(), items=items,
-        # 传折扣与商品毛额，让建议退款额扣掉折扣分摊；不传就是按毛价超退
+        # 传折扣与商品毛额，让建议退款额扣掉折扣分摊；不传就是按毛价超退。
+        # line_alloc_total 是该订单**所有行**的分摊之和：只有它与订单级折扣
+        # 对得上，才说明这单是 B3-1 之后下的、行级值可信，可以按行推导。
+        # 退款额 = 行净额 + 行税额（B3-3）。买家付过的税，货退了就该退给他；
+        # 但税**不进商家分账冲回**，审批退款时会把两部分分开传。
         refund_amount_cents=min(
             suggested_refund_cents(
                 items, discount_cents=int(order.discount_cents or 0),
-                subtotal_cents=int(order.subtotal_cents or 0)),
+                subtotal_cents=int(order.subtotal_cents or 0),
+                line_alloc_total=sum(int(i.discount_cents or 0)
+                                     for i in order_items))
+            + refundable_tax_cents(items),
             order.total_cents))
     db.add(rma)
     await db.commit()

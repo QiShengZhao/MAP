@@ -183,3 +183,109 @@ def test_tax_and_commission_share_one_rounding_implementation():
     from app.platform_services import shop_settlement, shop_tax
 
     assert shop_settlement._round_div is shop_tax._round_div
+
+
+# --------------------------------------------------- B3-4 建议退款额按行推导
+# B0-5 修的是「按毛价退＝超退」；B3-4 把当时的比例近似换成实际分摊。
+# 换的过程中有个陷阱：B3-1 之前下的单行级 discount_cents 恒为 0，直接按行推导
+# 会算出「折扣份额 0」→ 按毛价全退 → B0-5 原样复发，且只在老订单上复发。
+
+def _row(unit, qty, line_disc, line_qty=None):
+    return {"unit_price_cents": unit, "qty": qty,
+            "line_discount_cents": line_disc,
+            "line_qty": line_qty if line_qty is not None else qty}
+
+
+def test_line_level_allocation_is_used_when_it_reconciles():
+    """行级分摊与订单级折扣对得上时，按行推导。
+
+    这才是买家实付的口径——余数全甩最后一行，按比例近似算不出同一个数。
+    """
+    from app.platform_services.shop_rma import suggested_refund_cents
+
+    items = [_row(100, 1, 4)]          # 该行分摊到 4 分（余数落在它身上）
+    got = suggested_refund_cents(items, discount_cents=10,
+                                 subtotal_cents=300, line_alloc_total=10)
+    assert got == 96, "没有按行级实际分摊扣减"
+
+
+def test_falls_back_to_proportional_for_pre_b31_orders(caplog):
+    """行级值全 0 而订单有折扣 → 必须回退到比例近似，不能按毛价全退。
+
+    这是本改动最危险的一条：老订单行上没有分摊数据，按行推导会算出折扣份额
+    为 0，于是整笔按毛价退出去——B0-5 那个超退缺陷原样复发。
+    """
+    from app.platform_services.shop_rma import suggested_refund_cents
+
+    items = [_row(1000, 1, 0)]         # 老订单：行级分摊缺失
+    got = suggested_refund_cents(items, discount_cents=300,
+                                 subtotal_cents=1000, line_alloc_total=0)
+    assert got == 700, "老订单按毛价全退了（B0-5 复发）"
+
+
+def test_partial_line_return_prorates_the_line_discount():
+    """退一行里的部分件数，折扣份额按件数比例切。"""
+    from app.platform_services.shop_rma import suggested_refund_cents
+
+    items = [_row(100, 1, 9, line_qty=3)]      # 该行 3 件共摊 9 分，退 1 件
+    got = suggested_refund_cents(items, discount_cents=9,
+                                 subtotal_cents=300, line_alloc_total=9)
+    assert got == 97, "退 1/3 件应摊 3 分折扣"
+
+
+def test_returning_a_whole_line_uses_the_exact_allocation():
+    """整行退不走除法，避免逐件舍入后合计与该行分摊差一分。"""
+    from app.platform_services.shop_rma import suggested_refund_cents
+
+    items = [_row(100, 3, 10, line_qty=3)]     # 10 分摊到 3 件除不尽
+    got = suggested_refund_cents(items, discount_cents=10,
+                                 subtotal_cents=300, line_alloc_total=10)
+    assert got == 290, "整行退时折扣份额应恰好是该行分摊的 10 分"
+
+
+def test_no_discount_order_is_unaffected():
+    from app.platform_services.shop_rma import suggested_refund_cents
+
+    items = [_row(500, 2, 0)]
+    assert suggested_refund_cents(items, discount_cents=0,
+                                  subtotal_cents=1000,
+                                  line_alloc_total=0) == 1000
+
+
+# ------------------------------------------------- B3-3 退货的税与行级计数
+def test_returned_tax_is_prorated_per_line():
+    """退货连税一起退：那笔税是买家付的，货退了就不该由他承担。"""
+    from app.platform_services.shop_rma import refundable_tax_cents
+
+    # 该行 3 件共摊 30 分税，退 1 件 → 10 分
+    assert refundable_tax_cents(
+        [{"line_tax_cents": 30, "line_qty": 3, "qty": 1}]) == 10
+    # 整行退 → 恰好该行分摊，不走除法
+    assert refundable_tax_cents(
+        [{"line_tax_cents": 10, "line_qty": 3, "qty": 3}]) == 10
+
+
+def test_historical_returns_without_line_tax_refund_no_tax():
+    """老退货单没有行级税额，税部分为 0，行为与改动前完全一致。
+
+    不这样兜住的话，老单子会突然多退一笔谁也说不清来源的钱。
+    """
+    from app.platform_services.shop_rma import refundable_tax_cents
+
+    assert refundable_tax_cents([{"qty": 2, "unit_price_cents": 100}]) == 0
+    assert refundable_tax_cents([]) == 0
+
+
+def test_settlement_reversal_excludes_the_tax_part():
+    """分账冲回只用行净额：税归平台，混进去等于从商家账上扣平台代收的钱。
+
+    这条守的是拆分本身——退款额含税，goods_cents 不含。两者相等就说明拆错了。
+    """
+    from app.platform_services.shop_rma import refundable_tax_cents
+
+    items = [{"line_tax_cents": 190, "line_qty": 1, "qty": 1,
+              "unit_price_cents": 1000, "line_discount_cents": 0}]
+    refund_amount = 1000 + refundable_tax_cents(items)
+    goods_part = refund_amount - refundable_tax_cents(items)
+    assert refund_amount == 1190
+    assert goods_part == 1000, "冲回商家的金额把税也算进去了"

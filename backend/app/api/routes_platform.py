@@ -943,7 +943,13 @@ async def receive_return(return_id: str, auth: AuthContext = padm,
 
 
 async def _restock_return_items(db, r: ReturnRequest) -> int:
-    """按退货明细回补库存，有规格补到 SKU，无规格补到商品主档。"""
+    """按退货明细回补库存，有规格补到 SKU，无规格补到商品主档。
+
+    只加 ``stock``、**不动** ``reserved_stock``：退货是货已经出库又寄回来，
+    当初下单占的那笔预留在发货时就释放了，这里再减一次会把预留扣成负数，
+    进而让后续下单的可售量算多。这与 ``_restock_order``（取消未发货订单）
+    的处境相反——那边货没出过库，预留还挂着，必须一并释放。
+    """
     total = 0
     for line in (r.items or []):
         item = await db.get(OrderItem, line.get("order_item_id") or "")
@@ -961,6 +967,28 @@ async def _restock_return_items(db, r: ReturnRequest) -> int:
     return total
 
 
+async def _mark_lines_refunded(db, r: ReturnRequest) -> None:
+    """把退货件数累加进 ``OrderItem.refunded_qty``，并挡住超退。
+
+    累计不得超过该行订购量：同一订单可以有多张退货单（分批退），逐张各自
+    校验「不超过 qty」是不够的——两张各退一半都合法，加起来就退满了；再来
+    第三张仍会通过。这里按累计值判，才是真正的闸门。
+    """
+    for line in (r.items or []):
+        item = await db.get(OrderItem, line.get("order_item_id") or "")
+        if not item:
+            continue
+        qty = int(line.get("qty") or 0)
+        if qty <= 0:
+            continue
+        room = max(0, int(item.qty or 0) - int(item.refunded_qty or 0))
+        if qty > room:
+            raise HTTPException(
+                409, f"return qty {qty} exceeds unrefunded {room} "
+                     f"for {item.product_name}")
+        item.refunded_qty = int(item.refunded_qty or 0) + qty
+
+
 @router.post("/returns/{return_id}/refund")
 async def refund_return(return_id: str, auth: AuthContext = padm,
                         db=Depends(get_db)):
@@ -972,16 +1000,22 @@ async def refund_return(return_id: str, auth: AuthContext = padm,
     order = await db.get(Order, r.order_id)
     if not order:
         raise HTTPException(404, "order not found")
+    # refund_amount_cents = 行净额 + 行税额（B3-3）。冲回商家分账**只能用行净
+    # 额**：税与运费归平台、不进结算基数，把税一起冲走等于从商家账上扣掉平台
+    # 代收的钱。历史退货单没有行级税额，税部分为 0，两者相等，行为不变。
+    from app.platform_services.shop_rma import refundable_tax_cents
+    tax_part = refundable_tax_cents(r.items or [])
+    goods_part = max(0, int(r.refund_amount_cents or 0) - tax_part)
     try:
         # 退货已收到，库存在 receive 阶段回补过，这里只走退款。
-        # refund_amount_cents 由 suggested_refund_cents 算出，是**纯商品净额**
-        # （不含运费与税，且已扣折扣分摊），故整笔即 goods_cents：买家把货退了
-        # 就该按商品价冲回商家分账，而不是按「占订单总额的比例」切一刀。
         refund, _ = await _execute_order_refund(
             db, order, r.refund_amount_cents, restock=False,
-            goods_cents=r.refund_amount_cents)
+            goods_cents=goods_part)
     except PaymentError as e:
         raise HTTPException(502, f"refund failed: {e}")
+    # 行级已退件数：B1-3 建了这一列，此前没有任何写入方，行级派生因此看不到
+    # 退货进度。没有它，「退了几件、还剩几件」只能靠翻 RMA 单据推断。
+    await _mark_lines_refunded(db, r)
     r.status = REFUNDED
     r.refund_id = refund.get("id", "")
     r.refunded_at = datetime.utcnow()
