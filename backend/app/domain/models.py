@@ -926,6 +926,10 @@ class Order(Base):
     coupon_code: Mapped[str] = mapped_column(String(64), default="")
     # 已退金额（分）：支持多次部分退款累计，等于 total_cents 即全额退完
     refunded_cents: Mapped[int] = mapped_column(Integer, default=0)
+    # 已退金额里应冲减的销项税（分，累计）。退给买家的税要能在申报时冲掉，
+    # 否则平台按原始销项缴、退出去的税就成了净损失（B-TAX1 §4 差距 3）。
+    # 存量订单不回填：这里的 0 是「无记录」，refund_tax_ledger.py 据此排除。
+    refunded_tax_cents: Mapped[int] = mapped_column(Integer, default=0)
     # 税费快照：DDP 时已计入 total_cents；DDU 时仅记录预估，买家收货另付
     tax_cents: Mapped[int] = mapped_column(Integer, default=0)
     duty_cents: Mapped[int] = mapped_column(Integer, default=0)

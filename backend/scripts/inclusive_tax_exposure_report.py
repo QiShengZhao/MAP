@@ -39,23 +39,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 _MONEY_STATES = ("paid", "shipped", "delivered", "refunded", "completed")
 
 
-def is_inclusive_ddp_order(*, incoterm: str, tax_cents: int,
-                           subtotal_cents: int, shipping_fee_cents: int,
-                           discount_cents: int, duty_cents: int,
-                           total_cents: int) -> bool:
-    """这笔订单是否「算了税但没向买家多收」，即价内税模式。
-
-    直接读税规配置不可靠——规则可能在下单之后被改过。改从订单快照反推：
-    应付金额里没有税额的位置，税就是从商品价里倒推出来的。
-
-    DDU 排除在外：那种模式下税由承运商在派送时向买家收，平台既不代收也不
-    申报，不构成平台敞口。
-    """
-    if (incoterm or "DDP").upper() != "DDP" or int(tax_cents or 0) <= 0:
-        return False
-    without_tax = (int(subtotal_cents or 0) + int(shipping_fee_cents or 0)
-                   - int(discount_cents or 0) + int(duty_cents or 0))
-    return int(total_cents or 0) == without_tax
+# 判定本身在 B3-7 移进了生产模块——退款侧算「应冲减销项税」同样要判价内税，
+# 两处各留一份迟早会分叉。这里保留同名再导出，脚本与既有测试的用法不变。
+from app.platform_services.shop_tax import (  # noqa: E402
+    is_inclusive_ddp_order)
 
 
 async def _collect(since: str | None, limit: int | None) -> list[dict]:

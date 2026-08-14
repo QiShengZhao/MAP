@@ -154,6 +154,205 @@ async def test_inclusive_tax_order_reverses_the_full_goods_base(
         f"抽成没冲平：{book}")
 
 
+# ------------------------------------------- B3-6 含税报价不得重复退税
+# 口径见 docs/phase2/decisions/refund-tax.md（B-TAX1）不变量 2。
+# 这三条守的是同一件事：**买家拿回的钱不能多于他为这批货付出的钱**。断言一律
+# 从「买家实付」出发，不从分摊函数的返回值出发——后者正是要被检验的东西。
+
+async def _order_with_tax(client, db_session, monkeypatch, *, email,
+                          inclusive: bool, qty=2):
+    """下一单带税的、已发货的订单（已发货才谈得上退货）。"""
+    _, product = await _setup_shop(db_session)
+    db_session.add(TaxRule(tenant_id=product.tenant_id, country="US",
+                           rate_bps=1900, incoterm="DDP", kind="vat",
+                           price_includes_tax=inclusive))
+    await db_session.commit()
+    _, h = await _register(client, email, email.split("@")[0])
+    order = await _paid_order(client, db_session, monkeypatch, h, product,
+                              qty=qty, status="shipped")
+    line = await db_session.scalar(select(OrderItem).where(
+        OrderItem.order_id == order.id))
+    # 税规没被取到的话，下面所有断言都会在「税额恒 0」上恒真——测试全绿却什么
+    # 也没守住。这一句把空跑挡在门外。
+    assert order.tax_cents > 0, "税规没生效，本用例成了空跑"
+    return order, line, h
+
+
+async def _rma_refund_cents(client, headers, order, line, qty) -> int:
+    """走真链路建退货单，返回它算出的退款额。"""
+    r = await client.post(f"/v1/shop/orders/{order.id}/returns",
+                          headers=headers,
+                          json={"reason": "尺寸不合适",
+                                "items": [{"order_item_id": line.id,
+                                           "qty": qty}]})
+    assert r.status_code == 200, r.text
+    return int(r.json()["refund_amount_cents"])
+
+
+async def test_inclusive_price_return_does_not_refund_the_vat_twice(
+        client, db_session, monkeypatch):
+    """含税报价退 1 件：退款额 = 单价，一分不多。
+
+    含税报价下单价**本身含 VAT**。若行级还摊着一份税，退款额就成了「含税单价
+    + 再来一笔税」——实测多退约 15.97%（19% 税率）。这条是那个缺陷的直译。
+    """
+    order, line, h = await _order_with_tax(client, db_session, monkeypatch,
+                                           email="b36i@x.com", inclusive=True)
+    assert line.tax_cents == 0, "含税报价的行级税额必须是 0（税已在单价里）"
+
+    got = await _rma_refund_cents(client, h, order, line, qty=1)
+    assert got == line.unit_price_cents, (
+        f"退 1 件应恰好退回含税单价 {line.unit_price_cents}，实际 {got}")
+
+
+async def test_inclusive_price_full_return_excludes_the_shipping_fee(
+        client, db_session, monkeypatch):
+    """含税报价退整行：退款额 = 商品净额，运费不退。
+
+    这条单列是因为 ``min(..., total_cents)`` 会把「多退税」悄悄换成「多退运费」
+    ——退整单时退款额恰好被顶到订单总额，看着合理，实则连运费一起退了。
+    cap 不是保护，它只是把一种错换成另一种错。
+    """
+    order, line, h = await _order_with_tax(client, db_session, monkeypatch,
+                                           email="b36f@x.com", inclusive=True)
+    assert order.shipping_fee_cents > 0, "运费为 0 的话这条测试什么也没测"
+
+    got = await _rma_refund_cents(client, h, order, line, qty=line.qty)
+    assert got == order.subtotal_cents
+    assert got == order.total_cents - order.shipping_fee_cents, (
+        f"退整行把运费也退了：{got} vs 应为 "
+        f"{order.total_cents - order.shipping_fee_cents}")
+
+
+async def test_exclusive_price_return_still_refunds_the_tax(
+        client, db_session, monkeypatch):
+    """不含税报价：行为逐分不变——税照退，运费与运费那份税照旧不退。
+
+    B3-6 只该动含税报价这一支。这条钉住另一支没被顺手改坏：买家在货款之外
+    另付了税，货退了那笔税就该跟着回去（B-TAX1 不变量 1）。
+    """
+    order, line, h = await _order_with_tax(client, db_session, monkeypatch,
+                                           email="b36e@x.com", inclusive=False)
+    assert line.tax_cents > 0, "不含税报价的行级税额不该是 0，否则税退不出去"
+
+    got = await _rma_refund_cents(client, h, order, line, qty=line.qty)
+    assert got == line.unit_price_cents * line.qty + line.tax_cents
+    assert got < order.total_cents, "运费与运费那份税不该退"
+
+
+# --------------------------------------------- B3-7 退税必须留下可冲减的记录
+# 退给买家的税要能在申报时冲掉，否则平台按原始销项缴、这笔税就是净损失。
+# 这一组守的是「钱退了，账上有据」——只测记录本身，不测申报。
+
+async def _refund_all(client, padm, order):
+    r = await client.post(f"/v1/platform/orders/{order.id}/refund",
+                          headers=padm)
+    assert r.status_code == 200, r.text
+
+
+async def test_refunded_tax_is_recorded_for_exclusive_orders(
+        client, db_session, monkeypatch):
+    """价外税整单退：应冲减的销项税 = 订单代收的全部税额。"""
+    order, _line, _h = await _order_with_tax(client, db_session, monkeypatch,
+                                             email="b37e@x.com",
+                                             inclusive=False)
+    _patch_refund(monkeypatch, "re_t7e")
+    await _refund_all(client, await _make_admin(client, db_session), order)
+
+    await db_session.refresh(order)
+    assert order.refunded_tax_cents == order.tax_cents > 0, (
+        "整单退却没把代收的税记成应冲减，申报时这笔税冲不掉")
+
+
+async def test_refunded_tax_is_recorded_for_inclusive_orders(
+        client, db_session, monkeypatch):
+    """价内税整单退：税在价里，也必须记——否则 EU 订单的冲减全部丢失。
+
+    这一支最容易被漏：`refunded_cents` 里看不出税，行级税额又是 0（B3-6），
+    不从含税额里倒推就等于认定「EU 退货不产生任何销项冲减」。
+    """
+    order, _line, _h = await _order_with_tax(client, db_session, monkeypatch,
+                                             email="b37i@x.com",
+                                             inclusive=True)
+    _patch_refund(monkeypatch, "re_t7i")
+    await _refund_all(client, await _make_admin(client, db_session), order)
+
+    await db_session.refresh(order)
+    assert order.refunded_tax_cents == order.tax_cents > 0, (
+        "价内税退款没记冲减额，EU 订单的销项税将永远冲不掉")
+
+
+async def test_ddu_refund_records_no_creditable_tax(
+        client, db_session, monkeypatch):
+    """DDU：税由承运商向买家收，平台没代收也没申报，无税可冲。
+
+    这条挡的是反向的错——凭空冲减一笔从没缴过的税，比漏冲更麻烦。
+    """
+    _, product = await _setup_shop(db_session)
+    db_session.add(TaxRule(tenant_id=product.tenant_id, country="US",
+                           rate_bps=1900, incoterm="DDU", kind="vat"))
+    await db_session.commit()
+    _, h = await _register(client, "b37d@x.com", "b37d")
+    order = await _paid_order(client, db_session, monkeypatch, h, product,
+                              qty=2)
+    assert order.tax_cents > 0, "DDU 也该记录预估税额，否则本用例是空跑"
+    _patch_refund(monkeypatch, "re_t7d")
+    await _refund_all(client, await _make_admin(client, db_session), order)
+
+    await db_session.refresh(order)
+    assert order.refunded_tax_cents == 0, "DDU 凭空冲减了一笔没代收的税"
+
+
+async def test_repeated_partial_refunds_never_over_credit_the_tax(
+        client, db_session, monkeypatch):
+    """多次部分退：逐笔舍入累加不得超过订单代收的税额。
+
+    与 B3-5 那条「冲回不得超过计提基数」同构——冲减额一旦超过实际缴纳额，
+    就是向税务机关多要钱，性质比漏冲严重得多。
+    """
+    order, _line, _h = await _order_with_tax(client, db_session, monkeypatch,
+                                             email="b37m@x.com",
+                                             inclusive=False)
+    _patch_refund(monkeypatch, "re_t7m")
+    padm = await _make_admin(client, db_session)
+
+    slice_cents = max(1, order.total_cents // 7)
+    for _ in range(6):
+        r = await client.post(f"/v1/platform/orders/{order.id}/refund",
+                              headers=padm, json={"amount_cents": slice_cents})
+        assert r.status_code == 200, r.text
+
+    await db_session.refresh(order)
+    assert 0 < order.refunded_tax_cents <= order.tax_cents, (
+        f"冲减额 {order.refunded_tax_cents} 超过了代收税额 {order.tax_cents}")
+
+
+def test_ledger_flags_refunds_that_left_no_tax_record():
+    """台账把「代收了税、退了款、却没有退税记录」的订单单列出来。
+
+    混进汇总的话，「应冲减」被低估却看不出原因——而低估的方向恰恰是平台
+    多缴税。存量单（0086 之前）必然落在这一类，不能被静默吞掉。
+    """
+    from scripts.refund_tax_ledger import missing_tax_record, summarize
+
+    rows = [
+        {"country": "DE", "currency": "EUR", "incoterm": "DDP",
+         "refunded": 1000, "creditable_tax": 160, "tax_collected": 160,
+         "duty_unrefunded": 0},
+        {"country": "DE", "currency": "EUR", "incoterm": "DDP",
+         "refunded": 500, "creditable_tax": 0, "tax_collected": 80,
+         "duty_unrefunded": 20},          # 存量单：退了款没记税
+        {"country": "US", "currency": "EUR", "incoterm": "DDU",
+         "refunded": 300, "creditable_tax": 0, "tax_collected": 50,
+         "duty_unrefunded": 0},           # DDU 本就没有记录，不算异常
+    ]
+    assert summarize(rows)["DE"] == {"orders": 2, "refunded": 1500,
+                                     "tax": 160, "duty": 20,
+                                     "currency": "EUR"}
+    flagged = missing_tax_record(rows)
+    assert len(flagged) == 1 and flagged[0]["refunded"] == 500
+
+
 # ------------------------------------------------------ 多次部分退
 async def test_repeated_partial_refunds_never_exceed_the_base(
         client, db_session, monkeypatch):

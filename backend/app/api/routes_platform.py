@@ -1693,6 +1693,15 @@ async def _execute_order_refund(db, order, amount_cents: int = 0,
     was_unshipped = await _unshipped_units(db, order) > 0
     this_refund = amount_cents if partial else remaining
     order.refunded_cents = already + this_refund
+    # 退税台账（B3-7）：这笔退款让平台少欠税务机关多少。与 refunded_cents 同
+    # 事务写，两者必须同生共死——只退钱不记税，申报时就冲不掉这笔销项税。
+    # 上限是订单代收的税额：多次部分退各自舍入，累加可能溢出一两分。
+    from app.platform_services.shop_tax import creditable_tax_cents
+    tax_room = max(0, int(order.tax_cents or 0)
+                   - int(order.refunded_tax_cents or 0))
+    order.refunded_tax_cents = int(order.refunded_tax_cents or 0) + min(
+        tax_room, creditable_tax_cents(order, this_refund,
+                                       goods_cents=goods_cents))
     # 商家分账冲回：按累计已退金额幂等，支持多次部分退
     from services.shop_order.api import refund_settlement
     await refund_settlement(db, order, this_refund,

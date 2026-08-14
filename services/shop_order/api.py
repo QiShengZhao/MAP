@@ -518,8 +518,19 @@ def _goods_share_of_tax(tax, subtotal: int, discount: int, fee: int) -> int:
 
     DDU 下税费不计入应付（``collected`` 为假），行级税额一律 0：那笔钱平台
     根本没收，无从退起。
+
+    含税报价（``tax_included_in_price``）同样是 0，但理由不同——那笔税**收到了**，
+    只是它已经在 ``unit_price_cents`` 里。退货时行净额本身含税，再摊一份到行上，
+    「行净额 + 行税额」就把同一笔 VAT 退了两遍（B-TAX1 §4 差距 1，实测每退一行
+    多退约 15.97%）。这一列的语义是「买家在货款之外另付的、可单独退还的税」，
+    含税报价下它确实是零；订单级 ``order.tax_cents`` 不受影响，申报口径不变。
+
+    ⚠️ 将来若需要「发票行税额」（含税报价下也要显示价内税），**必须另开一列**，
+    不要把这一列改回去——退款额只能依赖「货款之外另付了多少」这个语义。
     """
     if not getattr(tax, "collected", False):
+        return 0
+    if getattr(tax, "tax_included_in_price", False):
         return 0
     total_tax = int(getattr(tax, "tax_cents", 0) or 0)
     if total_tax <= 0:
