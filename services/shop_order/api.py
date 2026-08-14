@@ -452,22 +452,98 @@ async def _resolve_variant(db, product, variant_id: str | None):
 
 
 # ---------- 优惠券 ----------
-def _stripe_items_with_discount(rows: list, discount_cents: int) -> list:
-    """构造 Stripe 行项目；折扣按比例分摊到单价（Stripe 不允许负数行）。
+def allocate_discount(rows: list, discount_cents: int) -> list[int]:
+    """把订单级折扣摊到各行，返回与 ``rows`` 等长的每行折扣额（分）。
 
-    rows: [(name, unit_price_cents, qty)]；多件展开为独立行避免除不尽。
+    二期批次 B · B3-1。这是**唯一**的折扣分摊来源：向买家收款（Stripe 行项目）
+    与落库的 ``OrderItem.discount_cents`` 都取自这里。
+
+    为什么不能事后按比例重算：**余数全部甩给最后一行**（下面那个
+    ``i == len(rows) - 1`` 分支）。所以退第一行和退最后一行，能退的折扣份额
+    并不相同。事后重算得到的数字与当初真正向买家收的钱对不上，差额会永久留在
+    账里——这正是 B3 要解决的「分摊依据」缺失。
+
+    rows: ``[(name, unit_price_cents, qty)]``
     """
-    if discount_cents <= 0:
-        return [{"name": nm, "unit_amount": up, "quantity": q}
-                for nm, up, q in rows]
+    if discount_cents <= 0 or not rows:
+        return [0] * len(rows)
     subtotal = sum(up * q for _, up, q in rows)
-    items, remaining = [], discount_cents
-    for i, (nm, up, q) in enumerate(rows):
+    if subtotal <= 0:
+        return [0] * len(rows)
+    cuts, remaining = [], discount_cents
+    for i, (_nm, up, q) in enumerate(rows):
         line_total = up * q
         cut = remaining if i == len(rows) - 1 \
             else line_total * discount_cents // subtotal
         cut = max(0, min(cut, line_total, remaining))
         remaining -= cut
+        cuts.append(cut)
+    return cuts
+
+
+def allocate_tax(rows: list, discounts: list[int], tax_cents: int) -> list[int]:
+    """把订单级税额摊到各行，返回每行税额（分）。
+
+    这是**分摊已经收上来的税**，不是逐行重算税。逐行重算会在 de minimis
+    边界上错（起征点按整单商品申报价值判定，拆到行上判就不是同一回事），
+    而且各行重算之和不等于订单实收税额，退款时必然对不上。
+
+    分摊基数是行净额（单价×件数 − 该行折扣），与税基「折扣后成交价」一致。
+    余数同样甩给最后一行，保证 ``sum(结果) == tax_cents`` 恒成立。
+    """
+    if tax_cents <= 0 or not rows:
+        return [0] * len(rows)
+    nets = [max(0, up * q - (discounts[i] if i < len(discounts) else 0))
+            for i, (_nm, up, q) in enumerate(rows)]
+    total_net = sum(nets)
+    if total_net <= 0:
+        return [0] * len(rows)
+    out, remaining = [], tax_cents
+    for i, net in enumerate(nets):
+        share = remaining if i == len(nets) - 1 \
+            else net * tax_cents // total_net
+        share = max(0, min(share, remaining))
+        remaining -= share
+        out.append(share)
+    return out
+
+
+def _goods_share_of_tax(tax, subtotal: int, discount: int, fee: int) -> int:
+    """订单税额里**归属商品**的那一份；运费那一份留在订单级，不摊到行。
+
+    税基是「折扣后商品 + 应税运费」（``shop_tax.compute_tax``）。全额摊到商品
+    行上，退货时就会把运费对应的税一并退掉——而运费本身按 B3 §5.3 定为**不退**。
+    税跟着运费走，运费不退、它的税也不退，否则每退一单都少收一点税，长期是净
+    流出。
+
+    DDU 下税费不计入应付（``collected`` 为假），行级税额一律 0：那笔钱平台
+    根本没收，无从退起。
+    """
+    if not getattr(tax, "collected", False):
+        return 0
+    total_tax = int(getattr(tax, "tax_cents", 0) or 0)
+    if total_tax <= 0:
+        return 0
+    net_goods = max(0, int(subtotal) - max(0, int(discount)))
+    base = int(getattr(tax, "taxable_base_cents", 0) or 0)
+    # 基数不含运费（shipping_taxable=False，或运费为 0）→ 税全归商品
+    if base <= net_goods or base <= 0:
+        return total_tax
+    return net_goods * total_tax // base
+
+
+def _stripe_items_with_discount(rows: list, discount_cents: int) -> list:
+    """构造 Stripe 行项目；折扣按 :func:`allocate_discount` 分摊到单价。
+
+    Stripe 不允许负数行，所以折扣是从单价里减掉的；多件展开为独立行避免
+    除不尽。分摊本身不在这里算——与落库值同源，见 :func:`allocate_discount`。
+    """
+    if discount_cents <= 0:
+        return [{"name": nm, "unit_amount": up, "quantity": q}
+                for nm, up, q in rows]
+    cuts = allocate_discount(rows, discount_cents)
+    items = []
+    for (nm, up, q), cut in zip(rows, cuts):
         base, extra = divmod(cut, q)
         for j in range(q):
             items.append({"name": nm,
@@ -827,11 +903,19 @@ async def create_order(req: CreateOrderIn,
         db, shop_id,
         [(p.id, (v.id if v is not None else ""), q) for p, v, q in lines],
         order.id)
-    for product, variant, n in lines:
+    # 行级分摊落库（B3-1）。折扣取的是**向买家收款时用的同一份**分摊结果，
+    # 不是事后按比例重算——余数全甩最后一行，重算对不上实收金额。
+    alloc_rows = [(product.name, _variant_price(product, variant), n)
+                  for product, variant, n in lines]
+    line_discounts = allocate_discount(alloc_rows, discount)
+    line_taxes = allocate_tax(alloc_rows, line_discounts,
+                              _goods_share_of_tax(tax, subtotal, discount, fee))
+    for idx, (product, variant, n) in enumerate(lines):
         db.add(OrderItem(
             tenant_id=owner_tenant, order_id=order.id,
             product_id=product.id, product_name=product.name,
             unit_price_cents=_variant_price(product, variant), qty=n,
+            discount_cents=line_discounts[idx], tax_cents=line_taxes[idx],
             variant_id=variant.id if variant is not None else "",
             variant_sku=variant.sku if variant is not None else "",
             variant_label=_variant_label(variant) if variant is not None else ""))

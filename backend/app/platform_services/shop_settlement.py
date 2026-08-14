@@ -20,6 +20,9 @@ from sqlalchemy import func, select
 from app.config import settings
 from app.domain.models import (Order, SellerLedgerEntry, SellerPayout,
                                SellerShop)
+# 金额舍入的**唯一**实现：半值进位、纯整数。税费链路一直用它，B3-2 起
+# 抽成也用它，两套约定并存造成的一两分差额就此消失。
+from app.platform_services.shop_tax import _round_div
 
 log = logging.getLogger(__name__)
 
@@ -65,10 +68,23 @@ def settlement_base_cents(order: Order) -> int:
 
 
 def commission_cents(base: int, rate_bps: int) -> int:
-    """平台抽成（四舍五入到分，非负且不超过基数）。"""
+    """平台抽成（半值进位到分，非负且不超过基数）。
+
+    二期批次 B · B3-2：改用 ``shop_tax._round_div``，与税费链路同一套舍入约定。
+    原来的 ``int(round(base * rate_bps / 10000))`` 有两个毛病：
+
+    1. ``round()`` 是**银行家舍入**——``round(0.5)`` 得 0 而 ``round(1.5)`` 得 2。
+       同样是「正好半分」，结果取决于整数部分的奇偶，说不出道理，也与税费那边
+       的半值进位不一致。两套约定并存，对账时永远差那么一两分。
+    2. 它走**浮点**。金额一律用整数分算正是为了不引入浮点误差，这里破了例。
+
+    改动会让「正好半分」的抽成额变化 1 分。既有台账不受影响（历史流水已落库），
+    冲回也改读台账实际值（见 ``_accrued_fee_cents``），所以计提在改动之前、
+    冲回在之后的订单不会两边对不上。
+    """
     if base <= 0 or rate_bps <= 0:
         return 0
-    return min(base, int(round(base * rate_bps / 10000)))
+    return min(base, _round_div(base * rate_bps, 10000))
 
 
 async def _seller_shop(db, tenant_id: str) -> SellerShop | None:
@@ -150,6 +166,26 @@ async def _accrued_rate_bps(db, seller: str, order_id: str) -> int | None:
         SellerLedgerEntry.entry_type == SALE))
 
 
+async def _accrued_fee_cents(db, seller: str, order_id: str) -> int | None:
+    """取该订单**实际计提**的抽成额（正数）；没有抽成流水时返回 None。
+
+    冲回必须以台账实录为准，不能重算。重算在两种情况下会与实录分叉：舍入
+    约定被改过（B3-2 就改了一次），或抽成公式将来演进。分叉出来的那一两分
+    永远冲不平，会一直挂在可提现余额里——数额小，但每笔都留一点，且没有任何
+    机制会把它清掉。
+
+    ``COMMISSION`` 流水的 ``amount_cents`` 记的是负数，这里取绝对值。
+    """
+    total = await db.scalar(
+        select(func.coalesce(func.sum(SellerLedgerEntry.amount_cents), 0))
+        .where(SellerLedgerEntry.tenant_id == seller,
+               SellerLedgerEntry.ref_id == order_id,
+               SellerLedgerEntry.entry_type == COMMISSION))
+    if total is None:
+        return None
+    return -int(total) if int(total) else None
+
+
 async def accrue_order_refund(db, order: Order, refunded_cents: int,
                               event_key: str = "", *,
                               goods_cents: int | None = None) -> dict:
@@ -190,9 +226,12 @@ async def accrue_order_refund(db, order: Order, refunded_cents: int,
     if goods_cents is not None:
         back_base = min(max(0, int(goods_cents)), remaining_base)
     else:
+        # 同样避开浮点与银行家舍入（B3-2）：先乘后除，一次整数半值进位。
+        # 原来的 int(round(base * (refunded/total))) 连做两次浮点运算，
+        # 大额订单上会积累出可见的分差。
         total = max(1, int(order.total_cents or 0))
-        ratio = min(1.0, refunded_cents / total)
-        back_base = min(int(round(base * ratio)), remaining_base)
+        capped = min(int(refunded_cents), total)
+        back_base = min(_round_div(base * capped, total), remaining_base)
 
     # 钱已退满 → 商品净额必须冲平，否则舍入残渣长期挂在可提现余额里
     order_total = int(order.total_cents or 0)
@@ -205,8 +244,12 @@ async def accrue_order_refund(db, order: Order, refunded_cents: int,
         rate = int(shop.commission_rate_bps or 0) if shop else 0
     rate = int(rate)
 
-    # 抽成按「累计应返还 − 已返还」算，逐笔舍入不会累积偏差
-    total_fee = commission_cents(base, rate)
+    # 抽成按「累计应返还 − 已返还」算，逐笔舍入不会累积偏差。
+    # total_fee 取台账**实录**而非重算（B3-2）：舍入约定改过之后，重算值会与
+    # 当初真正计提的那一笔差一分，冲不平的差额永远挂在可提现余额里。
+    total_fee = await _accrued_fee_cents(db, seller, order.id)
+    if total_fee is None:
+        total_fee = commission_cents(base, rate)
     target_fee_back = min(commission_cents(back_so_far + back_base, rate),
                           total_fee)
     back_fee = max(0, target_fee_back - fee_back_so_far)
