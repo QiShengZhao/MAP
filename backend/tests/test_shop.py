@@ -1189,6 +1189,13 @@ async def test_admin_refund(client, db_session, monkeypatch):
         Order.order_no == d2["order_no"]))
     o2.status = "shipped"
     o2.waffo_order_id = "pi_ref2"
+    # 行级量必须跟着状态一起改。B2-3 起「要不要回补库存」由 shipped_qty 决定
+    # 而不是订单状态——只改状态就是在伪造一个现实里不存在的自相矛盾状态：
+    # 号称已发货，行上却一件没发。
+    from app.domain.models import OrderItem
+    for line in (await db_session.scalars(select(OrderItem).where(
+            OrderItem.order_id == o2.id))).all():
+        line.shipped_qty = line.qty
     await db_session.commit()
     await db_session.refresh(product)
     stock_before = product.stock

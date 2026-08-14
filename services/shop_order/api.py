@@ -931,23 +931,44 @@ def _stock_target(item) -> tuple[object, str]:
     return (ProductVariant, vid) if vid else (Product, item.product_id)
 
 
-async def _restock_order(db, order) -> None:
-    """按订单行回补库存（买家取消 / 超时取消 / 未发货退款共用）。"""
+async def _unshipped_units(db, order) -> int:
+    """该订单还有多少件没发出去。0 表示整单已发完，退款时无货可补。"""
+    total = await db.scalar(
+        select(func.coalesce(
+            func.sum(OrderItem.qty - OrderItem.shipped_qty), 0))
+        .where(OrderItem.order_id == order.id))
+    return max(0, int(total or 0))
+
+
+async def _restock_order(db, order) -> int:
+    """按订单行回补**未发货**的量；返回回补总件数。
+
+    回补量是 ``qty - shipped_qty``，不是 ``qty``。B2-3 起部分发货真实存在，
+    按整单回补会把**已经发出去的货**也算回库存——账面有货、货架没货，接着就
+    是超卖。反过来，因为「状态不是 paid」就一件都不补，那些没发出去的货会从
+    库存里凭空消失。两头都是实打实的损失，所以只能按行算。
+
+    取消路径（买家取消 / 超时取消）上 ``shipped_qty`` 恒为 0，行为与此前一致。
+    """
     items = (await db.scalars(select(OrderItem).where(
         OrderItem.order_id == order.id))).all()
-    for it in items:
+    rows = [(it, max(0, int(it.qty or 0) - int(it.shipped_qty or 0)))
+            for it in items]
+    rows = [(it, back) for it, back in rows if back > 0]
+    for it, back in rows:
         model, rid = _stock_target(it)
         await db.execute(update(model).where(model.id == rid)
                          .values(
-                             stock=model.stock + it.qty,
+                             stock=model.stock + back,
                              reserved_stock=case(
-                                 (model.reserved_stock >= it.qty,
-                                  model.reserved_stock - it.qty),
+                                 (model.reserved_stock >= back,
+                                  model.reserved_stock - back),
                                  else_=0)))
     await _sync_order_stock_to_erp(
         db, order.seller_tenant_id or order.tenant_id,
-        [(it.product_id, (it.variant_id or ""), it.qty) for it in items],
+        [(it.product_id, (it.variant_id or ""), back) for it, back in rows],
         order.id, rollback=True)
+    return sum(back for _, back in rows)
 
 
 async def _rededuct_stock(db, order) -> bool:
@@ -1646,7 +1667,11 @@ async def reconcile_stripe_refund(db, payment_intent: str,
                             order.order_no)
         return order.order_no
 
-    was_unshipped = order.status == "paid"
+    # 「有没有未发货的部分要回补」不能再用状态判断：B2-3 起 partially_shipped
+    # 真实存在，按状态判会把「发了一半」当成「全发了」，未发的那部分就再也补
+    # 不回库存。改由行级量说话，回补多少也由行级量决定。
+    unshipped_units = await _unshipped_units(db, order)
+    was_unshipped = unshipped_units > 0
     try:
         await osm.transition(db, order, osm.REFUNDED,
                              reason="stripe-side full refund")

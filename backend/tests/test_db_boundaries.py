@@ -51,9 +51,12 @@ ALLOWED_FOREIGN: dict[str, dict[str, set[str]]] = {
     "shop_erp": {
         # 商家后台要看订单/履约/售后/分账，经 session_for(ORDER) 显式跨库读。
         # 这些是设计内的双会话访问，随 order 域 RPC 化逐条收敛。
+        # ShipmentItem 不是新增的债：它与 Shipment 同一条写入路径——ship_batch
+        # 在**同一个事务**里写运单、写运单明细、扣库存，三者拆开就会出现
+        # 「运单建了、明细没写」这类对不上的账。收敛时必须与 Shipment 一起走。
         bind.ORDER: {"AnalyticsEvent", "Order", "OrderItem", "RefundRequest",
                      "SellerLedgerEntry", "SellerPayout", "Shipment",
-                     "ShopCoupon", "TrackingEvent"},
+                     "ShipmentItem", "ShopCoupon", "TrackingEvent"},
         # UsageRecord / EvalCaseRecord：这两张表在平台侧有真实读方
         #   （/v1/usage/summary、平台仪表盘、billing_reporter、批次 F 评测集），
         #   所以**不能**像 agent_decisions 那样改绑 CATALOG——那会把平台侧的读

@@ -36,7 +36,7 @@ from typing import Literal
 from fastapi import (APIRouter, Depends, Header, HTTPException, Query, Request,
                      UploadFile)
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import Integer, String, cast, delete, func, or_, select, update
 
 from app.api.deps import AuthContext, get_auth, require_role
@@ -63,7 +63,7 @@ from app.domain.models import (
     AgentDecision, AnalyticsEvent, EvalCaseRecord,
     Order, OrderItem, Product, ProductVariant,
     RefundRequest, SellerLedgerEntry, SellerPayout, SellerShop,
-    Shipment, ShopCategory, ShopCoupon, TrackingEvent, User,
+    Shipment, ShipmentItem, ShopCategory, ShopCoupon, TrackingEvent, User,
 )
 from app.infra.db import get_db_for, session_factory, session_for
 from app.infra.db_bindings import CATALOG, ORDER
@@ -3801,12 +3801,22 @@ async def list_listing_tasks(status: str | None = Query(None),
 # 8. 打单发货（service 会话跨租户读买家订单）
 # ============================================================
 async def _merchant_orders(db_service, tid: str):
-    """本商户店铺的待发货订单（商品归属本商户租户）。"""
+    """本商户店铺的待发货订单（商品归属本商户租户）。
+
+    B2-3 起判据是两条而非一条：
+
+    1. 状态在 ``SHIPPABLE_STATUSES`` 内——**必须含 partially_shipped**，否则
+       部分发货之后剩下的货永远建不了第二个批次，发不出去。
+    2. 确实还有未发的行（``shipped_qty < qty``）。只看状态的话，已全发但被部分
+       退款的订单（状态是 partially_refunded）会一直挂在待发货列表里刷存在感。
+    """
     rows = await db_service.execute(
         select(Order, OrderItem)
         .join(OrderItem, OrderItem.order_id == Order.id)
         .join(Product, Product.id == OrderItem.product_id)
-        .where(Order.status == "paid", Order.is_test.is_(False),
+        .where(Order.status.in_(list(osm.SHIPPABLE_STATUSES)),
+               OrderItem.shipped_qty < OrderItem.qty,
+               Order.is_test.is_(False),
                Product.tenant_id == tid)
         .distinct(Order.id)
         .order_by(Order.id, Order.created_at.desc()))
@@ -4114,8 +4124,66 @@ async def cancel_fulfillment_batch(batch_id: str,
     return {"ok": True}
 
 
+class ShipLineIn(BaseModel):
+    order_item_id: str
+    qty: int = Field(..., ge=1)
+
+
+class ShipParcelIn(BaseModel):
+    """一次发货动作＝一个包裹。``items`` 省略表示把该单剩余未发的全部发出。"""
+
+    tracking_no: str = ""
+    carrier: str = ""
+    items: list[ShipLineIn] = Field(default_factory=list)
+
+
 class ShipIn(BaseModel):
-    tracking: dict[str, str] = Field(default_factory=dict)  # order_id -> tracking_no
+    tracking: dict[str, ShipParcelIn] = Field(default_factory=dict)
+
+    @field_validator("tracking", mode="before")
+    @classmethod
+    def _accept_legacy_shape(cls, v):
+        """旧形状 ``{order_id: "TRK123"}`` 继续可用＝整单发货、无行级子集。
+
+        ERP 前端与既有集成都在发这个形状。改成必填对象会**当场打断发货**，
+        而发货是不能停的动作——兼容成本远低于协调所有调用方同时升级。
+        """
+        if not isinstance(v, dict):
+            return v
+        return {k: ({"tracking_no": val} if isinstance(val, str) else val)
+                for k, val in v.items()}
+
+
+def _shipping_plan(lines: list, parcel: ShipParcelIn) -> list[tuple]:
+    """算出本次要发的 ``[(OrderItem, qty), ...]``；超发抛 ``ValueError``。
+
+    ``parcel.items`` 为空＝把该单**剩余未发**的全部发出（旧行为，也是整单发货
+    的自然表达）。剩余量取 ``qty - shipped_qty``，不是 ``qty``——否则对已部分
+    发货的订单再发一次会把整单的量又发一遍。
+
+    超发必须挡在写库之前：一旦 ``shipped_qty > qty``，行级派生会算出订单已全
+    发，而实际还有货没出库，且库存被多扣了一笔。
+    """
+    by_id = {line.id: line for line in lines}
+    remaining = {line.id: max(0, int(line.qty or 0) - int(line.shipped_qty or 0))
+                 for line in lines}
+
+    if not parcel.items:
+        return [(by_id[lid], qty) for lid, qty in remaining.items() if qty > 0]
+
+    plan: list[tuple] = []
+    wanted: dict[str, int] = {}
+    for want in parcel.items:
+        wanted[want.order_item_id] = wanted.get(want.order_item_id, 0) + want.qty
+    for line_id, qty in wanted.items():
+        if line_id not in by_id:
+            raise ValueError(f"order item {line_id} not in this order")
+        if qty > remaining[line_id]:
+            raise ValueError(
+                f"order item {line_id}: ship {qty} but only "
+                f"{remaining[line_id]} left unshipped")
+        plan.append((by_id[line_id], qty))
+    return plan
 
 
 @router.post("/fulfillment/batches/{batch_id}/ship")
@@ -4155,12 +4223,14 @@ async def ship_batch(batch_id: str, body: ShipIn,
                 select(Order).where(Order.id.in_(
                     [i.order_id for i in items]))
                 .with_for_update())).all()}
-            order_items = {}
+            # 必须锁行：本次要按 shipped_qty 判断「还剩几件没发」并累加它。
+            # 不锁的话两次并发发货会各自读到同一个旧值，双方都认为还有货可发，
+            # 于是同一批货被发两遍、库存也被扣两遍。
+            order_items: dict[str, list] = {}
             for oi in (await s.scalars(select(OrderItem).where(
                     OrderItem.order_id.in_([i.order_id for i in items]))
-                    )).all():
-                order_items.setdefault(oi.order_id, []).append(
-                    (oi.product_id, oi.variant_id, oi.qty))
+                    .with_for_update())).all():
+                order_items.setdefault(oi.order_id, []).append(oi)
             # 局部导入：shop_order 侧已经 import 了 shop_erp.events，
             # 顶层互引会成环
             from services.shop_order import order_statemachine as osm
@@ -4169,25 +4239,47 @@ async def ship_batch(batch_id: str, body: ShipIn,
                 o = orders.get(i.order_id)
                 if not o:
                     continue
-                item_carrier = i.carrier or batch.carrier
-                ship = await s.scalar(select(Shipment).where(
-                    Shipment.order_id == o.id))
-                if not ship:
-                    s.add(Shipment(tenant_id=o.tenant_id, order_id=o.id,
-                                   carrier=item_carrier,
-                                   tracking_no=body.tracking.get(o.id, ""),
-                                   shipped_at=now))
-                else:
-                    ship.carrier = item_carrier or ship.carrier
-                    ship.tracking_no = body.tracking.get(o.id, "") \
-                        or ship.tracking_no
+                parcel = body.tracking.get(o.id) or ShipParcelIn()
+                item_carrier = i.carrier or parcel.carrier or batch.carrier
+                lines = order_items.get(o.id, [])
+                try:
+                    plan = _shipping_plan(lines, parcel)
+                except ValueError as e:
+                    # 超发是**请求错误**而不是并发冲突，跳过并记原因；整批失败
+                    # 会连累同批其他好单。
+                    log.warning("skip order %s in batch %s: %s",
+                                o.order_no, batch_id, e)
+                    skipped.append(o.order_no)
+                    continue
+                if not plan:
+                    log.info("order %s already fully shipped, skip", o.order_no)
+                    skipped.append(o.order_no)
+                    continue
+
+                # 每次发货动作**新建**一条运单，不再覆写既有那条。覆写是 B2 之前
+                # 的老毛病：第二个包裹一发，上一个包裹的运单号就此消失，买家再也
+                # 查不到它的轨迹。
+                ship = Shipment(tenant_id=o.tenant_id, order_id=o.id,
+                                carrier=item_carrier,
+                                tracking_no=parcel.tracking_no,
+                                shipped_at=now)
+                s.add(ship)
+                await s.flush()
+
                 # 批次创建时校验过订单是 paid，但**创建到实际发货之间订单可能
                 # 已被取消或退款**。此前这里没有任何状态守卫，照样覆写成
                 # shipped，于是已退款的订单被发货出库——货和钱两头空。
                 # 跳过而不是整批失败：一笔坏单不该阻断同批其余订单；但跳过时
                 # 必须连库存扣减一起跳过（continue 落在 atomic_adjust_stock 前）。
+                #
+                # 目标状态由行级量**派生**，不再一律写死 shipped：只发了一部分
+                # 就该是 partially_shipped，否则买家看到「已发货」却收不到全部
+                # 货，客服也查不出还剩什么没发。
+                for line, qty in plan:
+                    line.shipped_qty = int(line.shipped_qty or 0) + qty
+                target = osm.derive_status(o, lines)
                 try:
-                    await osm.transition(s, o, osm.SHIPPED,
+                    await osm.transition(s, o, target,
                                          reason=f"batch {batch_id}",
                                          extra={"updated_at": now})
                 except (osm.InvalidOrderTransition,
@@ -4195,14 +4287,27 @@ async def ship_batch(batch_id: str, body: ShipIn,
                     log.warning("skip shipping order %s in batch %s: %s",
                                 o.order_no, batch_id, e)
                     skipped.append(o.order_no)
+                    # 状态没推进，本次发货整体作废：回滚行级累加，别让
+                    # shipped_qty 记上一笔并没有真正发出去的货。
+                    for line, qty in plan:
+                        line.shipped_qty = int(line.shipped_qty or 0) - qty
+                    await s.delete(ship)
                     continue
+
+                for line, qty in plan:
+                    s.add(ShipmentItem(tenant_id=o.tenant_id,
+                                       shipment_id=ship.id,
+                                       order_item_id=line.id, qty=qty))
                 i.status = "shipped"
-                i.tracking_no = body.tracking.get(o.id, "")
+                i.tracking_no = parcel.tracking_no
                 i.shipped_at = now
-                for pid, vid, qty in order_items.get(o.id, []):
+                # 库存只扣**本次实发**的量。按整单扣的话，部分发货第一次就把
+                # 剩余的货一起扣光，后面真发时库存已经不够。
+                for line, qty in plan:
                     await atomic_adjust_stock(
-                        s, tid, wid, pid, vid, -qty, "fulfill_out",
-                        "打单发货", ref_id=o.order_no, by=auth.user_id)
+                        s, tid, wid, line.product_id, line.variant_id, -qty,
+                        "fulfill_out", "打单发货", ref_id=o.order_no,
+                        by=auth.user_id)
             batch.status = "shipped" if all(
                 x.status == "shipped" for x in items) else "partial"
             batch.updated_at = now

@@ -20,7 +20,8 @@ from app.domain.models import (BillingAccount, Order, OrderItem, Product,
                                OpsAutomationRun,
                                RefundRequest, RiskIncident, Run, RunStatus,
                                SellerLedgerEntry, SellerPayout, SellerShop,
-                               Shipment, ShippingZone, ShopCoupon, ShopFunnelEvent,
+                               Shipment, ShipmentItem, ShippingZone,
+                               ShopCoupon, ShopFunnelEvent,
                                ShopImage,
                                ProductReview, ProductVariant,
                                ReturnRequest, ShopBlogPost, ShopCategory,
@@ -86,9 +87,13 @@ async def overview(tenant_id: str = "", by_tenant: int = 0,
                                    .where(*_order_scope(
                                        Order.created_at >= today_start,
                                        Order.status != "cancelled")))
+    # 待发货＝已付款 + 发了一部分。漏掉 partially_shipped 会让「还有货要发」
+    # 的订单从看板上消失，运营以为发完了。
     pending_ship = await db.scalar(select(func.count()).select_from(Order)
                                    .where(*_order_scope(
-                                       Order.status == "paid")))
+                                       Order.status.in_(
+                                           [osm.PAID,
+                                            osm.PARTIALLY_SHIPPED]))))
     open_refunds_q = select(func.count()).select_from(RefundRequest).where(
         RefundRequest.status == "pending")
     if filter_tid:
@@ -1561,6 +1566,19 @@ async def ship_order(order_id: str, req: ShipIn, auth: AuthContext = padm,
     elif registration.registered:
         shipment.track17_registered = True
     db.add(shipment)
+    await db.flush()
+    # 这条路是**整单发货**（ShipIn 没有行级子集参数），所以每行都发满。必须
+    # 回写行级量与运单明细：不写的话行上仍是 shipped_qty=0，退款时会被判成
+    # 「未发货」而整单回补库存——账面凭空多出根本没退回来的货。
+    lines = (await db.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id).with_for_update())).all()
+    for line in lines:
+        pending = max(0, int(line.qty or 0) - int(line.shipped_qty or 0))
+        if pending <= 0:
+            continue
+        line.shipped_qty = int(line.qty or 0)
+        db.add(ShipmentItem(tenant_id=order.tenant_id, shipment_id=shipment.id,
+                            order_item_id=line.id, qty=pending))
     try:
         await osm.transition(db, order, osm.SHIPPED, reason="admin ship")
     except (osm.InvalidOrderTransition, osm.StaleOrderTransition) as e:
@@ -1634,7 +1652,11 @@ async def _execute_order_refund(db, order, amount_cents: int = 0,
         raise HTTPException(400, "refund amount exceeds refundable balance")
     refund = await get_payment_provider("stripe").refund(
         pay_id, amount_cents=amount_cents if partial else 0)
-    was_unshipped = order.status == "paid"
+    # 「有没有未发货的部分要回补」不能再用状态判断：B2-3 起 partially_shipped
+    # 真实存在，按状态判会把「发了一半」当成「全发了」，未发的那部分就再也补
+    # 不回库存。改由行级量说话。
+    from services.shop_order.api import _unshipped_units
+    was_unshipped = await _unshipped_units(db, order) > 0
     this_refund = amount_cents if partial else remaining
     order.refunded_cents = already + this_refund
     # 商家分账冲回：按累计已退金额幂等，支持多次部分退
