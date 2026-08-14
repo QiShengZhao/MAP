@@ -895,6 +895,10 @@ async def create_order(req: CreateOrderIn,
         raise HTTPException(
             400, "order total too small after discount, adjust items/coupon")
     currency = lines[0][0].currency
+    # 汇率快照（B5-1）：此后 FxRate 怎么改都不影响这笔订单的折算结论。
+    # 不锁的话，运营改一次汇率就会改写历史订单的账。
+    from services.shop_common import lock_order_fx
+    fx_rate, base_usd = await lock_order_fx(db, currency, total)
     order_no = f"SHOP-{int(time.time() * 1000)}-{random.randint(100, 999)}"
     order = Order(tenant_id=owner_tenant, user_id=owner_user,
                   seller_tenant_id=shop_id,   # 卖家归属：分账与商家订单视图
@@ -907,6 +911,7 @@ async def create_order(req: CreateOrderIn,
                   coupon_code=coupon_code_used,
                   tax_cents=tax.tax_cents, duty_cents=tax.duty_cents,
                   tax_rate_bps=tax.rate_bps, incoterm=tax.incoterm,
+                  fx_rate_to_usd=fx_rate, base_amount_usd_cents=base_usd,
                   address=req.address.model_dump())
     db.add(order)
     await db.flush()

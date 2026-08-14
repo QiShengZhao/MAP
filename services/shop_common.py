@@ -469,6 +469,49 @@ async def _load_fx_rates(db) -> dict[str, float]:
     return {r.currency.upper(): float(r.rate_to_usd) for r in rows}
 
 
+def to_usd_cents(amount_cents: int, rate_to_usd: float) -> int:
+    """按锁定汇率把本币金额折成**整数美分**。
+
+    折算完立即取整：``FxRate.rate_to_usd`` 是 Float，让它在资金链路里继续传递，
+    每一次加总都会攒一点误差，最后对账差的那几分谁也说不清是哪来的
+    （batchB-plan §7.2 的告警就是这一条）。
+    """
+    amount = int(amount_cents or 0)
+    rate = float(rate_to_usd or 0)
+    if amount == 0 or rate <= 0:
+        return 0
+    # 冲回流水是负数，取整必须对称——正负两侧用不同的舍入方向，一笔订单的
+    # 入账与冲回就抹不平。round() 还是银行家舍入，这里统一半值进位。
+    sign = -1 if amount < 0 else 1
+    return sign * int((abs(amount) * rate * 2 + 1) // 2)
+
+
+async def lock_order_fx(db, currency: str,
+                        total_cents: int) -> tuple[float, int]:
+    """下单时锁定汇率，返回 ``(汇率, 折合美分)``（B5-1）。
+
+    锁定的意义：``fx_rates`` 更新即覆盖，而结算、对账、跨币种汇总都是事后才
+    发生的。不快照的话，下单后运营改一次汇率，这笔订单的折算结论就跟着变——
+    历史的账会因为今天的操作被改写。
+
+    未配置汇率的币种返回 ``(1.0, total_cents)``，与折算前的行为一致：宁可按
+    面值记，也不要拿一个猜出来的汇率去伪造精确度。
+    """
+    cur = (currency or "USD").upper()
+    if cur == "USD":
+        return 1.0, int(total_cents or 0)
+    rate = (await _load_fx_rates(db)).get(cur) or 0.0
+    if rate <= 0:
+        return 1.0, int(total_cents or 0)
+    return float(rate), to_usd_cents(total_cents, rate)
+
+
+# 汇率生效期历史（record_fx_change / fx_rate_at）在
+# ``app.platform_services.shop_fx``：``fx_rate_history`` 属 CATALOG 域，而本
+# 模块的跨库引用受 test_db_boundaries 的燃尽清单约束（只减不增）。读当前汇率
+# 的 FxRate 本就在清单里，所以 lock_order_fx 留在这里。
+
+
 async def resolve_market_zone(db, product: Product, *,
                               country: str | None = None,
                               zone_id: str | None = None):

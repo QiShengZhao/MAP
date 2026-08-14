@@ -86,6 +86,9 @@ TABLE_DB: dict[str, str] = {
     "purchase_order_lines": CATALOG,
     "ops_automation_runs": CATALOG,     # 低库存/汇率等运营自动化记录
     "fx_rates": CATALOG,
+    # 汇率生效期历史（B5-2）：必须与 fx_rates 同库——两者总是一起读写
+    # （改汇率＝封存旧段 + 覆写当前值），拆开就成了跨库事务。
+    "fx_rate_history": CATALOG,
     # ERP 商家运营域（shop_erp）：商品扩展/供应链/采集/上架/网站
     "erp_suppliers": CATALOG,
     "erp_product_extras": CATALOG,

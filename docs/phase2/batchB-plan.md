@@ -250,6 +250,12 @@ B1 要收敛 13 处散落的 `order.status = "..."` 进状态机。**先做 B1 �
 | B5-2 | 新建 `fx_rate_history`（生效期历史），保留旧值供对账回溯 | 2d |
 | B5-3 | 结算按快照汇率折算，跨币种加总前统一到 USD | 1d |
 
+> **B5 已交付**（2026-08-14，迁移 `0087`）。三处与计划的偏差，都是实施时才暴露的：
+>
+> 1. **`balance_cents` 的口径没改。** 计划说「跨币种加总前统一到 USD」，但那会直接改变商家看到的可提现金额——B0-1 的教训是这种切换不能静默做。改为**把真相加出来而不是改出来**：`currencies` 逐币种明细 + `mixed_currency` 标记 + `balance_usd_cents`（任一流水缺快照即为 `None`，不拿当前汇率凑数）。真要切换口径，先通知商家再改。
+> 2. **台账折算用订单快照汇率，不是记账当刻的。** 入账在支付时、冲回在退款时，两头各取当前汇率就永远冲不平。
+> 3. **写历史的代码在 `app/platform_services/shop_fx.py`，不在 `shop_common`。** 第一版写在后者，被 `test_db_boundaries` 拦下——`fx_rate_history` 属 CATALOG 域，而 `shop_common` 的跨库引用是**只减不增**的燃尽清单。加白名单能让测试变绿，但那是把债越背越多。已补 `test_history_writer_lives_on_the_platform_side` 钉住这一点。
+
 ⚠️ `FxRate.rate_to_usd` 是 `Float`。资金计算用浮点会累积误差——**`base_amount_usd_cents` 必须是整数分**，折算后立即取整落库，不要让浮点在链路里继续传递。
 
 ---

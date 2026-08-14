@@ -108,6 +108,11 @@ class SellerLedgerEntry(Base):
     order_no: Mapped[str] = mapped_column(String(32), default="")
     amount_cents: Mapped[int] = mapped_column(Integer, default=0)   # 正入负出
     currency: Mapped[str] = mapped_column(String(8), default="USD")
+    # 跨币种汇总用的快照（B5-3）。取自订单下单时锁定的汇率，**不是记账当刻的**
+    # ——否则同一笔订单的入账与冲回会用两个汇率，差额永远抹不平。
+    # 0 = 无快照（0087 之前的存量流水），汇总时据此拒绝跨币种相加。
+    fx_rate_to_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    usd_amount_cents: Mapped[int] = mapped_column(Integer, default=0)
     commission_rate_bps: Mapped[int] = mapped_column(Integer, default=0)
     memo: Mapped[str] = mapped_column(String(255), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
@@ -886,13 +891,41 @@ class OpsAutomationRun(Base):
 
 
 class FxRate(Base):
-    """兑美元汇率：1 外币 = rate_to_usd 美元（用于自动调价建议/折算）。"""
+    """兑美元汇率：1 外币 = rate_to_usd 美元（用于自动调价建议/折算）。
+
+    这是**当前值**，更新即覆盖。旧值不销毁——写进 :class:`FxRateHistory`
+    留档（B5-2），否则对账时无法回答「那天到底按什么汇率算的」。
+    """
     __tablename__ = "fx_rates"
     currency: Mapped[str] = mapped_column(String(8), primary_key=True)
     rate_to_usd: Mapped[float] = mapped_column(Float, default=1.0)
     source: Mapped[str] = mapped_column(String(32), default="static")
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
+
+
+class FxRateHistory(Base):
+    """汇率生效期历史（B5-2）：每次改汇率留一段，旧值可回溯。
+
+    ``effective_to`` 为空表示当前生效段。查某一时刻的汇率 =
+    ``effective_from <= t AND (effective_to IS NULL OR t < effective_to)``。
+
+    为什么必须留档：``fx_rates`` 更新即覆盖，而订单的资金结论（结算折算、
+    对账差异）是事后才复核的。旧值一销毁，「这笔订单当时按什么汇率入的账」
+    就永远回答不了——只能拿今天的汇率去解释昨天的账，差额无处可归。
+    订单侧另有 ``Order.fx_rate_to_usd`` 快照（B5-1），两者互为印证。
+    """
+    __tablename__ = "fx_rate_history"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    currency: Mapped[str] = mapped_column(String(8), index=True)
+    rate_to_usd: Mapped[float] = mapped_column(Float, default=1.0)
+    source: Mapped[str] = mapped_column(String(32), default="static")
+    effective_from: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                     index=True)
+    # 空 = 当前生效段
+    effective_to: Mapped[datetime | None] = mapped_column(DateTime,
+                                                          nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
 class Order(Base):
@@ -935,6 +968,11 @@ class Order(Base):
     duty_cents: Mapped[int] = mapped_column(Integer, default=0)
     tax_rate_bps: Mapped[int] = mapped_column(Integer, default=0)
     incoterm: Mapped[str] = mapped_column(String(8), default="DDP")
+    # 汇率快照（B5-1）：下单当刻锁定，此后 FxRate 怎么改都不影响这笔订单。
+    # base_amount_usd_cents 是**整数分**——折算完立即取整落库，不让浮点继续
+    # 在资金链路里传递（FxRate.rate_to_usd 是 Float，累加会攒出误差）。
+    fx_rate_to_usd: Mapped[float] = mapped_column(Float, default=1.0)
+    base_amount_usd_cents: Mapped[int] = mapped_column(Integer, default=0)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # 列表页排序 / 仪表盘趋势窗口过滤走此索引
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
