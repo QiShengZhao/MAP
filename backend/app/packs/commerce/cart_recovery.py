@@ -35,6 +35,10 @@ PLAYBOOK_ID = "commerce.cart.recovery"
 OBJECTIVE_ID = "commerce.growth.cart_recovery"
 SCORING_NAME = "commerce.cart_recovery.v1"
 
+# 触发阈值单独成常量：RSI 回合要把它作为「当前剧本参数」登记进
+# OutcomeSummary（L-A 参数级自改进的调整对象就是它）
+TRIGGER_THRESHOLD = 0.3
+
 
 def build_signals() -> tuple[SignalSpec, ...]:
     # 两个都是 internal——自家漏斗/订单表算出来的事实，无噪声模型、
@@ -118,7 +122,8 @@ def build_playbook() -> Playbook:
     return Playbook(
         id=PLAYBOOK_ID, version=1, domain=DOMAIN,
         # 守卫/触发表达式的变量名 = 信号名最后一段（pilot 里的映射约定）
-        trigger=Trigger.of(SIGNAL_ABANDONED_RATE, "abandoned_rate >= 0.3"),
+        trigger=Trigger.of(SIGNAL_ABANDONED_RATE,
+                           f"abandoned_rate >= {TRIGGER_THRESHOLD}"),
         activation_lag="1h",           # 券送达/消息触达后才开始起效
         observation_window="7d",       # 电商快反馈域：7 天结算
         attribution="holdout",
