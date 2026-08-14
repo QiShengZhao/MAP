@@ -365,10 +365,15 @@ await get_payment_provider(db, name)      # 加载通道配置 + 解密密钥
 |---|---|---|
 | B7-1 | 新建 `return_request_items` 子表（`return_request_id` / `order_item_id` / `requested_qty` / `received_qty` / `condition` / `disposition` / `refund_cents`），迁移时从 JSON 回填 | 2d |
 | B7-2 | 质检入库：按行录实收数量与品相，只回补 `disposition=resell` 的量 | 2d |
-| B7-3 | `_restock_return_items` 补 `reserved_stock` 处理（现在只加 `stock`） | 1d |
+| B7-3 | ~~`_restock_return_items` 补 `reserved_stock` 处理~~ **本条作废，见表后** | 0d |
 | B7-4 | 测试：实收少于申请、部分转售部分报废、质检拒收 | 1d |
 
 > `ReturnRequest.items` JSON **保留不删**——它是申请时的快照，子表是流程状态，职责不同。
+
+> **B7 已交付**（2026-08-14，迁移 `0088`）。两处偏差：
+>
+> 1. 🔴 **B7-3 作废，照它改会开一个资损口。** 计划说 `_restock_return_items` 要补 `reserved_stock` 处理。实测：退货的货**已经出过库**，下单时占的预留在发货时由 `fulfill_out`（`services/shop_erp/stock_ops.py:117-149`）释放过了——那里 `reserved_stock -= qty`，且只对预留未覆盖的部分扣 `stock`。退货回补时再减一次，预留会被扣成负数，后续下单的可售量随之算多。代码里原本就有一段注释讲清了这件事，是计划漏读了它。已加 `test_restock_never_touches_reserved_stock` 钉住——**勘误文字挡不住下一个照计划办事的人，测试可以**。
+> 2. **退款按实收封顶**（计划未列，本次一并做）。退款发生在 `received` 之后，此刻已知实收几件；仍按申请量退，质检就是白做的：买家申请退 3 件、只寄回 1 件，平台赔另外两件的货款。有质检数据才封顶（按件数比例，税与货款同比缩放以保持拆分自洽），没有的（旧单据、未录质检）行为不变。**「没质检」与「质检了但一件没收到」必须分开**——用 `received_qty` 全为 0 判断会把两者混成一个，旧单据的退款会全部变成 0，判据取的是 `disposition` 有没有被填过。
 
 ---
 

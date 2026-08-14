@@ -926,36 +926,127 @@ async def reject_return(return_id: str, req: ReturnRejectIn,
     return _return_admin(r)
 
 
+class ReturnInspectionIn(BaseModel):
+    order_item_id: str
+    received_qty: int = Field(..., ge=0, le=99)
+    condition: str = Field("", max_length=16)
+    disposition: str = Field("", max_length=16)
+    note: str = Field("", max_length=255)
+
+
+class ReceiveReturnIn(BaseModel):
+    """留空表示不做行级质检，沿用整单 ``restock`` 开关。"""
+    items: list[ReturnInspectionIn] | None = None
+
+
 @router.post("/returns/{return_id}/receive")
-async def receive_return(return_id: str, auth: AuthContext = padm,
-                         db=Depends(get_db)):
-    """仓库确认收到退货：此时才回补库存（钱与货必须都到位才动库存）。"""
+async def receive_return(return_id: str, body: ReceiveReturnIn | None = None,
+                         auth: AuthContext = padm, db=Depends(get_db)):
+    """仓库确认收到退货：此时才回补库存（钱与货必须都到位才动库存）。
+
+    B7-2 起可按行录质检结论（实收件数 / 品相 / 处置），**只回补判定可转售的
+    件数**。不传 ``items`` 时沿用旧行为：按申请量、由整单 ``restock`` 开关
+    决定——仓库还没接上质检流程时，行为逐件不变。
+    """
     from app.platform_services.shop_rma import RECEIVED
     r = await _get_return(db, return_id)
     _guard_transition(r.status, RECEIVED)
+    from app.platform_services import shop_rma as _rma_mod
+    rows = await _ensure_return_items(db, r)
+    if body is not None and body.items:
+        await _record_inspection(db, r, rows, body.items)
+    elif r.restock:
+        # 没有质检数据：复述旧口径——申请量即实收量，且全部可转售
+        for row in rows:
+            row.received_qty = row.requested_qty
+            row.disposition = _rma_mod.RESELL
     r.status = RECEIVED
     r.received_at = datetime.utcnow()
-    restocked = 0
-    if r.restock:
-        restocked = await _restock_return_items(db, r)
+    restocked = await _restock_return_items(db, r, rows)
     await db.commit()
-    return {**_return_admin(r), "restocked_units": restocked}
+    return {**_return_admin(r), "restocked_units": restocked,
+            "inspection": [_inspection_public(x) for x in rows]}
 
 
-async def _restock_return_items(db, r: ReturnRequest) -> int:
-    """按退货明细回补库存，有规格补到 SKU，无规格补到商品主档。
+def _inspection_public(row) -> dict:
+    return {"order_item_id": row.order_item_id,
+            "requested_qty": row.requested_qty,
+            "received_qty": row.received_qty,
+            "condition": row.condition, "disposition": row.disposition,
+            "note": row.note}
+
+
+async def _ensure_return_items(db, r: ReturnRequest) -> list:
+    """取该退货单的行级记录；存量单据首次访问时按 JSON 快照惰性补齐。
+
+    0088 已回填过一次，这里兜的是**回填之后、本次部署之前**新建的单据——
+    两个时间点之间建的退货单没有子表行。缺行时静默按申请量回补库存，会让
+    质检结论对不上账，所以宁可在这里补出来。
+    """
+    from app.domain.models import ReturnRequestItem
+
+    rows = list(await db.scalars(select(ReturnRequestItem).where(
+        ReturnRequestItem.return_request_id == r.id)))
+    if rows:
+        return rows
+    for line in (r.items or []):
+        oid = (line or {}).get("order_item_id") or ""
+        qty = int((line or {}).get("qty") or 0)
+        if not oid or qty <= 0:
+            continue
+        row = ReturnRequestItem(tenant_id=r.tenant_id, return_request_id=r.id,
+                                order_item_id=oid, requested_qty=qty)
+        db.add(row)
+        rows.append(row)
+    await db.flush()
+    return rows
+
+
+async def _record_inspection(db, r: ReturnRequest, rows: list,
+                             entries: list) -> None:
+    """把质检录入写进行级记录；校验不过转 400。"""
+    from app.platform_services import shop_rma as _rma_mod
+    by_item = {row.order_item_id: row for row in rows}
+    for e in entries:
+        row = by_item.get(e.order_item_id)
+        if row is None:
+            raise HTTPException(
+                400, f"order item not in this return: {e.order_item_id}")
+        try:
+            _rma_mod.validate_inspection(e.received_qty, row.requested_qty,
+                                         e.condition, e.disposition)
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+        row.received_qty = e.received_qty
+        row.condition = e.condition
+        row.disposition = e.disposition
+        row.note = e.note
+
+
+async def _restock_return_items(db, r: ReturnRequest, rows: list) -> int:
+    """按**质检结论**回补库存，有规格补到 SKU，无规格补到商品主档。
+
+    B7-2 起依据从「申请了几件」改成「实收几件、其中判定可转售几件」：报废件
+    加回库存等于把卖不出去的货算成可卖，超卖正是这么来的。
 
     只加 ``stock``、**不动** ``reserved_stock``：退货是货已经出库又寄回来，
-    当初下单占的那笔预留在发货时就释放了，这里再减一次会把预留扣成负数，
-    进而让后续下单的可售量算多。这与 ``_restock_order``（取消未发货订单）
-    的处境相反——那边货没出过库，预留还挂着，必须一并释放。
+    当初下单占的那笔预留在发货时（``fulfill_out``）就释放了，这里再减一次会
+    把预留扣成负数，进而让后续下单的可售量算多。这与 ``_restock_order``
+    （取消未发货订单）的处境相反——那边货没出过库，预留还挂着，必须一并释放。
+
+    ⚠️ batchB-plan §9.2 的 B7-3 写着「补 ``reserved_stock`` 处理」，**那条是错
+    的**，已在计划里勘误。照它改会引入一个负预留的资损口。
     """
+    from app.platform_services.shop_rma import RESELL
+
     total = 0
-    for line in (r.items or []):
-        item = await db.get(OrderItem, line.get("order_item_id") or "")
+    for row in rows:
+        if (row.disposition or "") != RESELL:
+            continue                # 报废/翻新件不回补可售库存
+        item = await db.get(OrderItem, row.order_item_id or "")
         if not item:
             continue
-        qty = int(line.get("qty") or 0)
+        qty = max(0, int(row.received_qty or 0))
         if qty <= 0:
             continue
         vid = getattr(item, "variant_id", "") or ""
@@ -965,6 +1056,23 @@ async def _restock_return_items(db, r: ReturnRequest) -> int:
                          .values(stock=model.stock + qty))
         total += qty
     return total
+
+
+async def _received_vs_requested(db, r: ReturnRequest) -> tuple[int, int]:
+    """(实收件数, 申请件数)。**没有质检数据时返回 (0, 0)**，表示不封顶。
+
+    区分「质检了、实收 0 件」和「没质检」很重要：前者该退 0，后者该按原额退。
+    用 ``received_qty`` 全为 0 来判会把两者混成一个——所以看 ``disposition``
+    有没有被填过，那是质检发生过的唯一痕迹。
+    """
+    from app.domain.models import ReturnRequestItem
+
+    rows = list(await db.scalars(select(ReturnRequestItem).where(
+        ReturnRequestItem.return_request_id == r.id)))
+    if not rows or not any((x.disposition or "") for x in rows):
+        return 0, 0
+    return (sum(max(0, int(x.received_qty or 0)) for x in rows),
+            sum(max(0, int(x.requested_qty or 0)) for x in rows))
 
 
 async def _mark_lines_refunded(db, r: ReturnRequest) -> None:
@@ -1004,13 +1112,23 @@ async def refund_return(return_id: str, auth: AuthContext = padm,
     # 额**：税与运费归平台、不进结算基数，把税一起冲走等于从商家账上扣掉平台
     # 代收的钱。历史退货单没有行级税额，税部分为 0，两者相等，行为不变。
     from app.platform_services.shop_rma import refundable_tax_cents
+    # 退款按**实收**封顶（B7-2 的延伸）。退款发生在 received 之后，此刻已经
+    # 知道实际收到几件——买家申请退 3 件、只寄回 1 件，仍按 3 件退就是拿质检
+    # 结论当摆设。有质检数据才封顶；没有的（旧单据、未录质检）行为不变。
+    from app.platform_services.shop_tax import _round_div
+    recv, req = await _received_vs_requested(db, r)
+    full = max(0, int(r.refund_amount_cents or 0))
+    amount = full if (req <= 0 or recv >= req) else _round_div(full * recv, req)
     tax_part = refundable_tax_cents(r.items or [])
-    goods_part = max(0, int(r.refund_amount_cents or 0) - tax_part)
+    if amount < full:
+        # 税与货款按同一个比例缩，拆分才自洽：分别取整会让
+        # goods_part = amount - tax_part 差出一两分，冲回商家的基数就偏了
+        tax_part = _round_div(tax_part * recv, req)
+    goods_part = max(0, amount - tax_part)
     try:
         # 退货已收到，库存在 receive 阶段回补过，这里只走退款。
         refund, _ = await _execute_order_refund(
-            db, order, r.refund_amount_cents, restock=False,
-            goods_cents=goods_part)
+            db, order, amount, restock=False, goods_cents=goods_part)
     except PaymentError as e:
         raise HTTPException(502, f"refund failed: {e}")
     # 行级已退件数：B1-3 建了这一列，此前没有任何写入方，行级派生因此看不到

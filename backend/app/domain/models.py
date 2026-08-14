@@ -1247,6 +1247,38 @@ class ProcessedWebhookEvent(Base):
                                                  index=True)
 
 
+class ReturnRequestItem(Base):
+    """退货单的行级质检记录（二期批次 B · B7-1）。
+
+    ``ReturnRequest.items`` 那份 JSON **保留不删**——它是买家申请当刻的快照，
+    回答「他说要退什么」。这张表回答的是另一个问题：「实际收到了什么、能不能
+    再卖」。两者职责不同，合并会让快照被后续质检覆写，申请依据就没了。
+
+    在这之前 ``receive_return`` 直接按**申请数量**回补库存：买家申请退 3 件、
+    实际寄回 1 件，库存照样加 3。质检结论没有落脚处，所以只能假设申请即事实。
+
+    - ``received_qty``：实收件数。0 且 ``disposition`` 为空 = 尚未质检。
+    - ``condition``：品相（``new`` / ``opened`` / ``damaged``），空 = 未记录。
+    - ``disposition``：处置（``resell`` 转售 / ``scrap`` 报废 /
+      ``refurbish`` 翻新）。**只有 resell 回补可售库存**——报废件加回库存
+      就是把卖不出去的货算成可卖，超卖由此而来。
+    """
+    __tablename__ = "return_request_items"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    return_request_id: Mapped[str] = mapped_column(
+        ForeignKey("return_requests.id"), index=True)
+    order_item_id: Mapped[str] = mapped_column(String(36), index=True)
+    requested_qty: Mapped[int] = mapped_column(Integer, default=0)
+    received_qty: Mapped[int] = mapped_column(Integer, default=0)
+    condition: Mapped[str] = mapped_column(String(16), default="")
+    disposition: Mapped[str] = mapped_column(String(16), default="")
+    # 该行应退金额（含税，与 items 快照的口径一致）；0 = 未单独核定
+    refund_cents: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
 class ReturnRequest(Base):
     """退货单（RMA）：把"退款"与"退货"这两件事接起来。
 

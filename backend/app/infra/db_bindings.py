@@ -138,6 +138,8 @@ TABLE_DB: dict[str, str] = {
     "buyer_addresses": ORDER,
     "refund_requests": ORDER,
     "return_requests": ORDER,
+    # 行级质检记录（B7-1）：与 return_requests 同库——收货与质检是一个事务
+    "return_request_items": ORDER,
     "shop_coupons": ORDER,
     "shipping_zones": ORDER,           # 运费是下单能力；Product.zone_id 降级为软引用
     "tax_rules": ORDER,
