@@ -258,6 +258,10 @@ const hi: Record<string, string> = {
   "product.submitReview": "समीक्षा भेजें",
   "product.reviewPendingReview": "धन्यवाद! आपकी समीक्षा समीक्षाधीन है।",
   "account.logout": "साइन आउट",
+  // 价税展示（B4-3）：欧盟 B2C 要求写明标价含税；未知税率时前端不渲染
+  "price.taxIncluded": "{pct}% कर सहित",
+  "price.taxExcluded": "कर अतिरिक्त",
+  "price.taxOnDelivery": "कर डिलीवरी पर देय",
 };
 
 export default hi;

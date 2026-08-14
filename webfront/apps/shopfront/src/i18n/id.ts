@@ -258,6 +258,10 @@ const id: Record<string, string> = {
   "product.submitReview": "Kirim ulasan",
   "product.reviewPendingReview": "Terima kasih! Ulasan Anda menunggu moderasi.",
   "account.logout": "Keluar",
+  // 价税展示（B4-3）：欧盟 B2C 要求写明标价含税；未知税率时前端不渲染
+  "price.taxIncluded": "Termasuk PPN {pct}%",
+  "price.taxExcluded": "Belum termasuk pajak",
+  "price.taxOnDelivery": "Pajak dibayar saat pengiriman",
 };
 
 export default id;

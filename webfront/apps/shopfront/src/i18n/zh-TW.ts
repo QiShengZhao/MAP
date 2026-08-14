@@ -258,6 +258,10 @@ const zh_TW: Record<string, string> = {
   "product.submitReview": "送出評價",
   "product.reviewPendingReview": "已收到，評價將於審核後顯示。",
   "account.logout": "登出",
+  // 价税展示（B4-3）：欧盟 B2C 要求写明标价含税；未知税率时前端不渲染
+  "price.taxIncluded": "含 {pct}% 加值稅",
+  "price.taxExcluded": "價格未含稅",
+  "price.taxOnDelivery": "稅費由承運商到付",
 };
 
 export default zh_TW;

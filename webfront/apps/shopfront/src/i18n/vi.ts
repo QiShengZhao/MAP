@@ -258,6 +258,10 @@ const vi: Record<string, string> = {
   "product.submitReview": "Gửi đánh giá",
   "product.reviewPendingReview": "Cảm ơn bạn! Đánh giá đang chờ duyệt.",
   "account.logout": "Đăng xuất",
+  // 价税展示（B4-3）：欧盟 B2C 要求写明标价含税；未知税率时前端不渲染
+  "price.taxIncluded": "Đã bao gồm {pct}% thuế GTGT",
+  "price.taxExcluded": "Chưa gồm thuế",
+  "price.taxOnDelivery": "Thuế trả khi nhận hàng",
 };
 
 export default vi;

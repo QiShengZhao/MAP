@@ -26,7 +26,7 @@ export function StickyBar({ p, onAdd }: { p: Product; onAdd: () => void }) {
         <Img src={p.image_url} alt={p.name} className="h-12 w-12 shrink-0 rounded-xl" />
         <div className="min-w-0 flex-1">
           <p className="truncate font-medium text-ink">{p.name}</p>
-          <PriceTag cents={p.price_cents} compare={p.compare_at_price_cents} currency={p.currency} from={p.price_from} />
+          <PriceTag cents={p.price_cents} compare={p.compare_at_price_cents} currency={p.currency} from={p.price_from} taxMode={p.display_mode} taxRateBps={p.tax_rate_bps} taxCollected={p.tax_collected} />
         </div>
         <button className="btn-primary shrink-0" disabled={!p.in_stock} onClick={onAdd}>
           {p.in_stock ? t("product.addToCart") : t("common.outOfStock")}

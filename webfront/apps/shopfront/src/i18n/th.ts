@@ -258,6 +258,10 @@ const th: Record<string, string> = {
   "product.submitReview": "ส่งรีวิว",
   "product.reviewPendingReview": "ขอบคุณ! รีวิวของคุณกำลังรอการตรวจสอบ",
   "account.logout": "ออกจากระบบ",
+  // 价税展示（B4-3）：欧盟 B2C 要求写明标价含税；未知税率时前端不渲染
+  "price.taxIncluded": "รวมภาษี {pct}% แล้ว",
+  "price.taxExcluded": "ยังไม่รวมภาษี",
+  "price.taxOnDelivery": "ชำระภาษีเมื่อรับสินค้า",
 };
 
 export default th;

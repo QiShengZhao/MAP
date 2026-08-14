@@ -148,7 +148,7 @@ export function ProductCard({ p }: { p: Product }) {
         )}
         <h3 className="line-clamp-2 font-medium text-ink group-hover:text-cobalt-700">{p.name}</h3>
         <div className="mt-auto flex items-end justify-between pt-3">
-          <PriceTag cents={p.price_cents} compare={p.compare_at_price_cents} currency={p.currency} from={p.price_from} />
+          <PriceTag cents={p.price_cents} compare={p.compare_at_price_cents} currency={p.currency} from={p.price_from} taxMode={p.display_mode} taxRateBps={p.tax_rate_bps} taxCollected={p.tax_collected} />
         </div>
       </div>
     </SmartLink>
@@ -161,21 +161,63 @@ export function PriceTag({
   currency,
   from,
   size = "md",
+  taxMode,
+  taxRateBps,
+  taxCollected,
 }: {
   cents: number;
   compare?: number;
   currency: string;
   from?: boolean;
   size?: "sm" | "md" | "lg";
+  /** "gross" = 标价已含税（欧盟 B2C 法定要求标注）；"net" = 税另计 */
+  taxMode?: "gross" | "net";
+  taxRateBps?: number;
+  /** false = 平台不代收（DDU），买家收货时另付承运商 */
+  taxCollected?: boolean;
 }) {
   const big = size === "lg" ? "text-2xl" : size === "sm" ? "text-sm" : "text-lg";
   return (
-    <div className="flex items-baseline gap-2">
-      {from && <span className="text-xs text-ink-faint">{from} </span>}
-      <span className={cn("font-semibold text-cobalt-700", big)}>{money(cents, currency)}</span>
-      {compare && compare > cents && <span className="text-sm text-ink-faint line-through">{money(compare, currency)}</span>}
+    <div className="flex flex-col gap-0.5">
+      <div className="flex items-baseline gap-2">
+        {from && <span className="text-xs text-ink-faint">{from} </span>}
+        <span className={cn("font-semibold text-cobalt-700", big)}>{money(cents, currency)}</span>
+        {compare && compare > cents && <span className="text-sm text-ink-faint line-through">{money(compare, currency)}</span>}
+      </div>
+      <TaxNote mode={taxMode} rateBps={taxRateBps} collected={taxCollected} />
     </div>
   );
+}
+
+/**
+ * 价格旁的税费标注（B4-3）。
+ *
+ * 欧盟 B2C 的价格标示指令要求向消费者展示含税价**并说明它已含税**；美国习惯
+ * 是标净价、结算时加税。两地的数字都对，但不写清楚是哪一种，买家就只能自己
+ * 猜——猜错的那部分会在结算页变成弃单。
+ *
+ * 税率未知（未传目的国、或目的地没配税规）时**什么都不显示**：宁可不声称，
+ * 也不要挂一个没人算过的比例上去。
+ */
+function TaxNote({
+  mode,
+  rateBps,
+  collected,
+}: {
+  mode?: "gross" | "net";
+  rateBps?: number;
+  collected?: boolean;
+}) {
+  const { t } = useI18n();
+  if (!mode || !rateBps) return null;
+  const pct = (rateBps / 100).toFixed(rateBps % 100 === 0 ? 0 : 2);
+  const label =
+    mode === "gross"
+      ? t("price.taxIncluded", { pct })
+      : collected === false
+        ? t("price.taxOnDelivery")
+        : t("price.taxExcluded");
+  return <span className="text-xs text-ink-faint">{label}</span>;
 }
 
 export function RatingStars({ value }: { value: number }) {

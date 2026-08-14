@@ -274,6 +274,10 @@ const en: Record<string, string> = {
   "account.logout": "Sign out",
   "seo.title": "MAP Shop — Cross-border marketplace",
   "seo.desc": "Global marketplace with transparent pricing, prepaid duties, and door-to-door tracking.",
+  // 价税展示（B4-3）：欧盟 B2C 要求写明标价含税；未知税率时前端不渲染
+  "price.taxIncluded": "Incl. {pct}% VAT",
+  "price.taxExcluded": "Excl. tax",
+  "price.taxOnDelivery": "Taxes due on delivery",
 };
 
 

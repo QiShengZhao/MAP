@@ -217,7 +217,7 @@ export function ProductPage() {
             </div>
           )}
           <div className="mt-4">
-            <PriceTag cents={p.price_cents} compare={p.compare_at_price_cents} currency={p.currency} from={p.price_from} size="lg" />
+            <PriceTag cents={p.price_cents} compare={p.compare_at_price_cents} currency={p.currency} from={p.price_from} taxMode={p.display_mode} taxRateBps={p.tax_rate_bps} taxCollected={p.tax_collected} size="lg" />
           </div>
           {p.description && <p className="mt-4 leading-relaxed text-ink-dim">{p.description}</p>}
 

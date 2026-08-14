@@ -296,14 +296,10 @@ async def _resolve_zone_for_products(db, products: list, country: str
     return zone
 
 
-async def _resolve_tax_rule(db, tenant_id: str, country: str):
-    """按目的国取税规；没有专属规则时回落到兜底规则（country=""）。"""
-    cc = (country or "").strip().upper()
-    rows = (await db.scalars(select(TaxRule).where(
-        TaxRule.tenant_id == tenant_id, TaxRule.active.is_(True),
-        TaxRule.country.in_([cc, ""])))).all()
-    exact = next((r for r in rows if (r.country or "").upper() == cc), None)
-    return exact or next((r for r in rows if not r.country), None)
+# 税规解析下单侧与展示侧共用一份（B4-1）。原实现在这里，展示侧当时全文不查
+# TaxRule——「结算按什么税算」和「页面上写什么价」由两段互不相识的代码决定。
+# 别再复制回来：这一批已经因为同一个模式踩过两次（B3-6、B5）。
+from services.shop_common import resolve_tax_rule as _resolve_tax_rule  # noqa: E402
 
 
 def _warn_inclusive_price_tax_gap(country: str, tax, subtotal: int) -> None:
