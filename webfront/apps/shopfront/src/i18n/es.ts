@@ -258,6 +258,10 @@ const es: Record<string, string> = {
   "product.submitReview": "Enviar opinión",
   "product.reviewPendingReview": "¡Gracias! Tu opinión está pendiente de moderación.",
   "account.logout": "Cerrar sesión",
+  // 价税展示（B4-3）：欧盟 B2C 要求写明标价含税；未知税率时前端不渲染
+  "price.taxIncluded": "IVA {pct}% incluido",
+  "price.taxExcluded": "sin impuestos",
+  "price.taxOnDelivery": "Impuestos a pagar en la entrega",
 };
 
 export default es;

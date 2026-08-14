@@ -112,6 +112,19 @@ def test_all_tax_goes_to_goods_when_shipping_is_not_taxable():
     assert _goods_share_of_tax(tax, subtotal=2000, discount=0, fee=500) == 200
 
 
+def test_no_line_tax_when_the_price_already_includes_it():
+    """含税报价：行级税额必须是 0，否则退货时同一笔 VAT 退两遍（B3-6）。
+
+    这里的 0 与 DDU 那条的 0 含义不同：DDU 是**没收到**，含税报价是**收到了、
+    但已经在单价里**。行净额本身含税，再摊一份到行上，「行净额 + 行税额」就多
+    退一整笔税——而 ``min(..., total_cents)`` 只在退整单时兜得住，部分退货完全
+    不受约束。
+    """
+    tax = TaxBreakdown(tax_cents=300, taxable_base_cents=3000, rate_bps=1000,
+                       tax_included_in_price=True)
+    assert _goods_share_of_tax(tax, subtotal=3000, discount=0, fee=0) == 0
+
+
 # ------------------------------------------------------------ 落库
 async def test_order_lines_persist_their_allocation(client, db_session,
                                                     monkeypatch):

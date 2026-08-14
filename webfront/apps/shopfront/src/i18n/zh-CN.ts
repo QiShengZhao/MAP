@@ -272,6 +272,10 @@ const zh: Record<string, string> = {
   "account.logout": "退出登录",
   "seo.title": "MAP Shop · 青花瓷跨境商城",
   "seo.desc": "MAP Shop 跨境多商家商城 —— 全球好物，青花瓷般典雅呈现。透明报价、预付税费、门到门实时追踪。",
+  // 价税展示（B4-3）：欧盟 B2C 要求写明标价含税；未知税率时前端不渲染
+  "price.taxIncluded": "含 {pct}% 增值税",
+  "price.taxExcluded": "价格未含税",
+  "price.taxOnDelivery": "税费由承运商到付",
 };
 
 

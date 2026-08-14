@@ -258,6 +258,10 @@ const ar: Record<string, string> = {
   "product.submitReview": "إرسال المراجعة",
   "product.reviewPendingReview": "شكرًا لك! مراجعتك قيد المراجعة.",
   "account.logout": "تسجيل الخروج",
+  // 价税展示（B4-3）：欧盟 B2C 要求写明标价含税；未知税率时前端不渲染
+  "price.taxIncluded": "شامل ضريبة القيمة المضافة {pct}%",
+  "price.taxExcluded": "غير شامل الضريبة",
+  "price.taxOnDelivery": "الضرائب مستحقة عند التسليم",
 };
 
 export default ar;

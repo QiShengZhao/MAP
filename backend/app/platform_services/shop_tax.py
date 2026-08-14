@@ -81,6 +81,70 @@ class TaxBreakdown:
         return d
 
 
+def is_inclusive_ddp_order(*, incoterm: str, tax_cents: int,
+                           subtotal_cents: int, shipping_fee_cents: int,
+                           discount_cents: int, duty_cents: int,
+                           total_cents: int) -> bool:
+    """这笔订单是否「算了税但没向买家多收」，即价内税模式。
+
+    直接读税规配置不可靠——规则可能在下单之后被改过。改从订单快照反推：
+    应付金额里没有税额的位置，税就是从商品价里倒推出来的。
+
+    DDU 排除在外：那种模式下税由承运商在派送时向买家收，平台既不代收也不申报。
+
+    （原在 ``scripts/inclusive_tax_exposure_report.py``，B3-7 移到生产模块——
+    退款侧也要靠它判价内税，而生产代码不该反向依赖 ``scripts/``。）
+    """
+    if (incoterm or DDP).upper() != DDP or int(tax_cents or 0) <= 0:
+        return False
+    without_tax = (int(subtotal_cents or 0) + int(shipping_fee_cents or 0)
+                   - int(discount_cents or 0) + int(duty_cents or 0))
+    return int(total_cents or 0) == without_tax
+
+
+def creditable_tax_cents(order, refund_cents: int, *,
+                         goods_cents: int | None = None) -> int:
+    """这笔退款里**应当冲减的销项税**（B-TAX1 §4 差距 3）。
+
+    退给买家的税不是平台自掏腰包——货退了成交额下降，销项税本就该冲减。但
+    冲减要有凭据：这个函数算的就是「这一笔退款让平台少欠税务机关多少」，由
+    调用方累加进 ``order.refunded_tax_cents``。不记的话，申报时只能按原始销项
+    缴，退出去的税就真成了平台的损失。
+
+    三种模式各有各的算法，不能合并：
+
+    - **DDU**：平台没代收，无税可冲，恒 0。
+    - **价内税**：税在单价里，退款额本身含税 → 从退款额里倒推 ``r/(1+r)``。
+      这一支不看 ``goods_cents``：含税报价下行级税额本就是 0（B3-6），拆分给
+      不出税，只能倒推。
+    - **价外税**：调用方知道拆分（RMA 传了 ``goods_cents``）就用拆分，退款额
+      减商品净额即税；不知道（管理端按金额直接退）只能按订单比例摊。
+
+    ⚠️ 全部只依赖**订单自身的落库快照**，不查 ``TaxRule``——税规可改，历史订单
+    的退税额不能随之漂移。
+    """
+    refund = max(0, int(refund_cents or 0))
+    total = int(getattr(order, "total_cents", 0) or 0)
+    tax_total = int(getattr(order, "tax_cents", 0) or 0)
+    if refund <= 0 or tax_total <= 0 or total <= 0:
+        return 0
+    if (getattr(order, "incoterm", DDP) or DDP).upper() != DDP:
+        return 0
+
+    if is_inclusive_ddp_order(
+            incoterm=getattr(order, "incoterm", DDP), tax_cents=tax_total,
+            subtotal_cents=getattr(order, "subtotal_cents", 0),
+            shipping_fee_cents=getattr(order, "shipping_fee_cents", 0),
+            discount_cents=getattr(order, "discount_cents", 0),
+            duty_cents=getattr(order, "duty_cents", 0), total_cents=total):
+        rate = max(0, int(getattr(order, "tax_rate_bps", 0) or 0))
+        return _round_div(refund * rate, BPS + rate) if rate else 0
+
+    if goods_cents is not None:
+        return max(0, refund - max(0, int(goods_cents)))
+    return _round_div(refund * tax_total, total)
+
+
 def compute_tax(rule, goods_cents: int, shipping_cents: int = 0,
                 discount_cents: int = 0) -> TaxBreakdown:
     """按目的国税规计算税费。

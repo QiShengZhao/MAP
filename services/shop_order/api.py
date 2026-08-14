@@ -296,14 +296,10 @@ async def _resolve_zone_for_products(db, products: list, country: str
     return zone
 
 
-async def _resolve_tax_rule(db, tenant_id: str, country: str):
-    """按目的国取税规；没有专属规则时回落到兜底规则（country=""）。"""
-    cc = (country or "").strip().upper()
-    rows = (await db.scalars(select(TaxRule).where(
-        TaxRule.tenant_id == tenant_id, TaxRule.active.is_(True),
-        TaxRule.country.in_([cc, ""])))).all()
-    exact = next((r for r in rows if (r.country or "").upper() == cc), None)
-    return exact or next((r for r in rows if not r.country), None)
+# 税规解析下单侧与展示侧共用一份（B4-1）。原实现在这里，展示侧当时全文不查
+# TaxRule——「结算按什么税算」和「页面上写什么价」由两段互不相识的代码决定。
+# 别再复制回来：这一批已经因为同一个模式踩过两次（B3-6、B5）。
+from services.shop_common import resolve_tax_rule as _resolve_tax_rule  # noqa: E402
 
 
 def _warn_inclusive_price_tax_gap(country: str, tax, subtotal: int) -> None:
@@ -518,8 +514,19 @@ def _goods_share_of_tax(tax, subtotal: int, discount: int, fee: int) -> int:
 
     DDU 下税费不计入应付（``collected`` 为假），行级税额一律 0：那笔钱平台
     根本没收，无从退起。
+
+    含税报价（``tax_included_in_price``）同样是 0，但理由不同——那笔税**收到了**，
+    只是它已经在 ``unit_price_cents`` 里。退货时行净额本身含税，再摊一份到行上，
+    「行净额 + 行税额」就把同一笔 VAT 退了两遍（B-TAX1 §4 差距 1，实测每退一行
+    多退约 15.97%）。这一列的语义是「买家在货款之外另付的、可单独退还的税」，
+    含税报价下它确实是零；订单级 ``order.tax_cents`` 不受影响，申报口径不变。
+
+    ⚠️ 将来若需要「发票行税额」（含税报价下也要显示价内税），**必须另开一列**，
+    不要把这一列改回去——退款额只能依赖「货款之外另付了多少」这个语义。
     """
     if not getattr(tax, "collected", False):
+        return 0
+    if getattr(tax, "tax_included_in_price", False):
         return 0
     total_tax = int(getattr(tax, "tax_cents", 0) or 0)
     if total_tax <= 0:
@@ -884,6 +891,10 @@ async def create_order(req: CreateOrderIn,
         raise HTTPException(
             400, "order total too small after discount, adjust items/coupon")
     currency = lines[0][0].currency
+    # 汇率快照（B5-1）：此后 FxRate 怎么改都不影响这笔订单的折算结论。
+    # 不锁的话，运营改一次汇率就会改写历史订单的账。
+    from services.shop_common import lock_order_fx
+    fx_rate, base_usd = await lock_order_fx(db, currency, total)
     order_no = f"SHOP-{int(time.time() * 1000)}-{random.randint(100, 999)}"
     order = Order(tenant_id=owner_tenant, user_id=owner_user,
                   seller_tenant_id=shop_id,   # 卖家归属：分账与商家订单视图
@@ -896,6 +907,7 @@ async def create_order(req: CreateOrderIn,
                   coupon_code=coupon_code_used,
                   tax_cents=tax.tax_cents, duty_cents=tax.duty_cents,
                   tax_rate_bps=tax.rate_bps, incoterm=tax.incoterm,
+                  fx_rate_to_usd=fx_rate, base_amount_usd_cents=base_usd,
                   address=req.address.model_dump())
     db.add(order)
     await db.flush()

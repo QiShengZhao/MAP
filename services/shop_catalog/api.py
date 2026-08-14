@@ -269,6 +269,26 @@ async def _rating_summary(db, product_ids: list[str]) -> dict:
 
 
 
+_TAX_KEYS = ("net_cents", "gross_cents", "tax_cents", "tax_rate_bps",
+             "display_mode", "tax_included_in_price", "tax_collected",
+             "tax_kind")
+
+
+def _tax_view(pricing: dict | None, display_cents: int) -> dict:
+    """商品 JSON 的价税展示字段（B4-2）。
+
+    **未传目的国时也要给全这几个键**，值回落到「按标价原样展示」。前端 pick()
+    是白名单式的，键时有时无会让 PriceTag 在某些页面上拿到 undefined——那种
+    缺陷只在特定路由 + 特定国家的组合下出现，最难复现。
+    """
+    if pricing:
+        return {k: pricing[k] for k in _TAX_KEYS if k in pricing}
+    return {"net_cents": display_cents, "gross_cents": display_cents,
+            "tax_cents": 0, "tax_rate_bps": 0, "display_mode": "net",
+            "tax_included_in_price": False, "tax_collected": False,
+            "tax_kind": ""}
+
+
 def _product_public(p: Product, variants: list, rating: dict | None = None,
                    lang: str = "", pricing: dict | None = None) -> dict:
     """商品公开视图；有规格时价格取最低价、库存取各 SKU 之和。
@@ -276,6 +296,7 @@ def _product_public(p: Product, variants: list, rating: dict | None = None,
     stock = sum(v.stock for v in variants) if variants else p.stock
     if pricing:
         return {
+            **_tax_view(pricing, pricing["price_cents"]),
             "id": p.id,
             "name": _localized(getattr(p, "names", None), lang, p.name),
             "description": _localized(getattr(p, "descriptions", None), lang,
@@ -300,6 +321,7 @@ def _product_public(p: Product, variants: list, rating: dict | None = None,
         }
     prices = [_variant_price(p, v) for v in variants] or [p.price_cents]
     return {
+        **_tax_view(None, min(prices)),
         "id": p.id,
         "name": _localized(getattr(p, "names", None), lang, p.name),
         "description": _localized(getattr(p, "descriptions", None), lang,

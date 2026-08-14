@@ -258,6 +258,10 @@ const ja: Record<string, string> = {
   "product.submitReview": "レビューを送信",
   "product.reviewPendingReview": "ありがとうございます。審査後に公開されます。",
   "account.logout": "ログアウト",
+  // 价税展示（B4-3）：欧盟 B2C 要求写明标价含税；未知税率时前端不渲染
+  "price.taxIncluded": "{pct}% 税込",
+  "price.taxExcluded": "税別価格",
+  "price.taxOnDelivery": "関税等は配送時にお支払い",
 };
 
 export default ja;

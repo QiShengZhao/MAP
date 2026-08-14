@@ -258,6 +258,10 @@ const ru: Record<string, string> = {
   "product.submitReview": "Отправить отзыв",
   "product.reviewPendingReview": "Спасибо! Отзыв появится после проверки.",
   "account.logout": "Выйти",
+  // 价税展示（B4-3）：欧盟 B2C 要求写明标价含税；未知税率时前端不渲染
+  "price.taxIncluded": "включая НДС {pct}%",
+  "price.taxExcluded": "без учёта налогов",
+  "price.taxOnDelivery": "Налоги оплачиваются при доставке",
 };
 
 export default ru;

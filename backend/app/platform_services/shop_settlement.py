@@ -100,6 +100,28 @@ async def _has_entry(db, ref_id: str, entry_type: str) -> bool:
         SellerLedgerEntry.entry_type == entry_type)))
 
 
+def _order_fx(order) -> float:
+    """记账用的汇率：只认**订单下单时锁定的那个**（B5-3）。
+
+    绝不能取记账当刻的汇率——入账在支付时、冲回在退款时，中间隔着几天。两头
+    各用各的汇率，同一笔订单的入账与冲回就抹不平，差额永久挂在商家余额里。
+
+    0 表示这笔订单没有快照（0087 之前的存量单）。这时宁可不写折算值，也不要
+    用今天的汇率补一个——那是把当前值伪装成历史事实。
+    """
+    rate = float(getattr(order, "fx_rate_to_usd", 0) or 0)
+    return rate if rate > 0 else 0.0
+
+
+def _usd_fields(amount_cents: int, rate: float) -> dict:
+    """台账行的美元折算字段；无快照时留 0（= 无记录，不参与跨币种汇总）。"""
+    if rate <= 0:
+        return {}
+    from services.shop_common import to_usd_cents
+    return {"fx_rate_to_usd": rate,
+            "usd_amount_cents": to_usd_cents(amount_cents, rate)}
+
+
 async def accrue_order_paid(db, order: Order) -> dict:
     """订单支付成功 → 写销售额入账 + 平台抽成出账（幂等）。
 
@@ -120,16 +142,18 @@ async def accrue_order_paid(db, order: Order) -> dict:
     base = settlement_base_cents(order)
     rate = int(shop.commission_rate_bps or 0)
     fee = commission_cents(base, rate)
+    fx = _order_fx(order)
     db.add(SellerLedgerEntry(
         tenant_id=seller, entry_type=SALE, ref_id=order.id,
         order_no=order.order_no, amount_cents=base, currency=order.currency,
-        commission_rate_bps=rate, memo="订单支付成功，商品净额入账"))
+        commission_rate_bps=rate, memo="订单支付成功，商品净额入账",
+        **_usd_fields(base, fx)))
     if fee:
         db.add(SellerLedgerEntry(
             tenant_id=seller, entry_type=COMMISSION, ref_id=order.id,
             order_no=order.order_no, amount_cents=-fee,
             currency=order.currency, commission_rate_bps=rate,
-            memo=f"平台抽成 {rate / 100:.2f}%"))
+            memo=f"平台抽成 {rate / 100:.2f}%", **_usd_fields(-fee, fx)))
     await db.flush()
     log.info("settlement accrued order=%s seller=%s base=%d fee=%d",
              order.order_no, seller, base, fee)
@@ -258,23 +282,32 @@ async def accrue_order_refund(db, order: Order, refunded_cents: int,
         return {"skipped": "nothing_left_to_reverse"}
 
     pct = (back_so_far + back_base) / base * 100 if base else 0
+    fx = _order_fx(order)      # 与入账同一个快照汇率，否则冲不平
     db.add(SellerLedgerEntry(
         tenant_id=seller, entry_type=REFUND, ref_id=ref,
         order_no=order.order_no, amount_cents=-back_base,
         currency=order.currency, commission_rate_bps=rate,
-        memo=f"退款冲回（累计 {pct:.0f}%）"))
+        memo=f"退款冲回（累计 {pct:.0f}%）", **_usd_fields(-back_base, fx)))
     if back_fee:
         db.add(SellerLedgerEntry(
             tenant_id=seller, entry_type=COMMISSION_REFUND, ref_id=ref,
             order_no=order.order_no, amount_cents=back_fee,
             currency=order.currency, commission_rate_bps=rate,
-            memo="退款返还平台抽成"))
+            memo="退款返还平台抽成", **_usd_fields(back_fee, fx)))
     await db.flush()
     return {"refund_base_cents": back_base, "commission_back_cents": back_fee}
 
 
 async def seller_balance(db, tenant_id: str) -> dict:
-    """商家结算总览：可提现余额 + 累计销售/抽成/退款/已提现。"""
+    """商家结算总览：可提现余额 + 累计销售/抽成/退款/已提现。
+
+    ⚠️ **``balance_cents`` 是按面值相加的**（历史行为，不改）。商家只有一种
+    结算币时它就是对的；有多种时，把欧元和美元直接相加得出的数字没有意义。
+    B5-3 不静默改写这个口径——那会直接改变商家看到的可提现金额——而是把真相
+    显式暴露出来：``currencies`` 给出逐币种明细，``mixed_currency`` 标出这笔
+    余额不可直接解读，``balance_usd_cents`` 给出按**下单时锁定汇率**折算的
+    美元合计（任一流水缺快照则为 None，不用当前汇率凑数）。
+    """
     rows = (await db.execute(
         select(SellerLedgerEntry.entry_type,
                func.coalesce(func.sum(SellerLedgerEntry.amount_cents), 0))
@@ -282,6 +315,7 @@ async def seller_balance(db, tenant_id: str) -> dict:
         .group_by(SellerLedgerEntry.entry_type))).all()
     by_type = {t: int(v or 0) for t, v in rows}
     balance = sum(by_type.values())
+    by_currency, balance_usd = await _balance_by_currency(db, tenant_id)
     pending = int(await db.scalar(
         select(func.coalesce(func.sum(SellerPayout.amount_cents), 0)).where(
             SellerPayout.tenant_id == tenant_id,
@@ -298,7 +332,44 @@ async def seller_balance(db, tenant_id: str) -> dict:
         "commission_refund_cents": by_type.get(COMMISSION_REFUND, 0),
         "payout_pending_cents": pending,                # 提现审核中（已冻结）
         "payout_paid_cents": paid_out,
+        # 以下三个是 B5-3 新增的诚实字段，既有键的语义一个没动
+        "currencies": by_currency,                      # {币种: 面值合计}
+        "mixed_currency": len(by_currency) > 1,
+        "balance_usd_cents": balance_usd,               # None = 有流水缺快照
     }
+
+
+async def _balance_by_currency(db, tenant_id: str) -> tuple[dict, int | None]:
+    """逐币种面值合计，以及按快照汇率折算的美元合计。
+
+    美元合计只在**每一条流水都有汇率快照**时才给得出。缺一条就返回 None：
+    用当前汇率给存量流水补一个数，会让一个半真半假的合计看起来像精确值——
+    而它恰恰会被用来判断能提现多少。
+    """
+    rows = (await db.execute(
+        select(SellerLedgerEntry.currency,
+               func.coalesce(func.sum(SellerLedgerEntry.amount_cents), 0),
+               func.coalesce(func.sum(SellerLedgerEntry.usd_amount_cents), 0),
+               func.count())
+        .where(SellerLedgerEntry.tenant_id == tenant_id)
+        .group_by(SellerLedgerEntry.currency))).all()
+    by_currency: dict[str, int] = {}
+    usd_total, complete = 0, True
+    for cur, amount, usd, _n in rows:
+        code = (cur or "USD").upper()
+        by_currency[code] = by_currency.get(code, 0) + int(amount or 0)
+        if code == "USD":
+            usd_total += int(amount or 0)
+            continue
+        usd_total += int(usd or 0)
+    missing = await db.scalar(
+        select(func.count()).where(
+            SellerLedgerEntry.tenant_id == tenant_id,
+            SellerLedgerEntry.currency != "USD",
+            SellerLedgerEntry.usd_amount_cents == 0,
+            SellerLedgerEntry.amount_cents != 0))
+    complete = not int(missing or 0)
+    return by_currency, (usd_total if complete else None)
 
 
 async def request_payout(db, tenant_id: str, amount_cents: int,

@@ -469,6 +469,49 @@ async def _load_fx_rates(db) -> dict[str, float]:
     return {r.currency.upper(): float(r.rate_to_usd) for r in rows}
 
 
+def to_usd_cents(amount_cents: int, rate_to_usd: float) -> int:
+    """按锁定汇率把本币金额折成**整数美分**。
+
+    折算完立即取整：``FxRate.rate_to_usd`` 是 Float，让它在资金链路里继续传递，
+    每一次加总都会攒一点误差，最后对账差的那几分谁也说不清是哪来的
+    （batchB-plan §7.2 的告警就是这一条）。
+    """
+    amount = int(amount_cents or 0)
+    rate = float(rate_to_usd or 0)
+    if amount == 0 or rate <= 0:
+        return 0
+    # 冲回流水是负数，取整必须对称——正负两侧用不同的舍入方向，一笔订单的
+    # 入账与冲回就抹不平。round() 还是银行家舍入，这里统一半值进位。
+    sign = -1 if amount < 0 else 1
+    return sign * int((abs(amount) * rate * 2 + 1) // 2)
+
+
+async def lock_order_fx(db, currency: str,
+                        total_cents: int) -> tuple[float, int]:
+    """下单时锁定汇率，返回 ``(汇率, 折合美分)``（B5-1）。
+
+    锁定的意义：``fx_rates`` 更新即覆盖，而结算、对账、跨币种汇总都是事后才
+    发生的。不快照的话，下单后运营改一次汇率，这笔订单的折算结论就跟着变——
+    历史的账会因为今天的操作被改写。
+
+    未配置汇率的币种返回 ``(1.0, total_cents)``，与折算前的行为一致：宁可按
+    面值记，也不要拿一个猜出来的汇率去伪造精确度。
+    """
+    cur = (currency or "USD").upper()
+    if cur == "USD":
+        return 1.0, int(total_cents or 0)
+    rate = (await _load_fx_rates(db)).get(cur) or 0.0
+    if rate <= 0:
+        return 1.0, int(total_cents or 0)
+    return float(rate), to_usd_cents(total_cents, rate)
+
+
+# 汇率生效期历史（record_fx_change / fx_rate_at）在
+# ``app.platform_services.shop_fx``：``fx_rate_history`` 属 CATALOG 域，而本
+# 模块的跨库引用受 test_db_boundaries 的燃尽清单约束（只减不增）。读当前汇率
+# 的 FxRate 本就在清单里，所以 lock_order_fx 留在这里。
+
+
 async def resolve_market_zone(db, product: Product, *,
                               country: str | None = None,
                               zone_id: str | None = None):
@@ -486,10 +529,91 @@ async def resolve_market_zone(db, product: Product, *,
     return _match_zone(zones, product, cc)
 
 
+async def resolve_tax_rule(db, tenant_id: str, country: str | None):
+    """按目的国取税规；没有专属规则时回落到兜底规则（country=""）。
+
+    **下单侧与展示侧共用这一个入口**（B4-1）。此前只有下单侧有，展示侧全文不查
+    TaxRule——于是「结算时按什么税算」和「页面上写的是什么价」由两段互不相识的
+    代码决定。各写一份的下场在这一批里见过两次了（B3-6 的价内税、B5 的汇率
+    历史）：不会报错，只会慢慢分叉。
+    """
+    from app.domain.models import TaxRule
+
+    cc = (country or "").strip().upper()
+    rows = (await db.scalars(select(TaxRule).where(
+        TaxRule.tenant_id == tenant_id, TaxRule.active.is_(True),
+        TaxRule.country.in_([cc, ""])))).all()
+    exact = next((r for r in rows if (r.country or "").upper() == cc), None)
+    return exact or next((r for r in rows if not r.country), None)
+
+
+# 无税规（或未传目的国）时的展示口径：就是今天的行为——标价原样显示，不声称
+# 任何含税信息。**不要**在这里编一个默认税率，那会让页面显示一个没人算过的数。
+_NO_TAX_DISPLAY = {"net_cents": 0, "gross_cents": 0, "tax_cents": 0,
+                   "tax_rate_bps": 0, "display_mode": "net",
+                   "tax_included_in_price": False, "tax_collected": False,
+                   "tax_kind": ""}
+
+
+async def _display_tax(db, product: Product, country: str | None,
+                       display_cents: int) -> dict:
+    """把展示价拆成净额/含税额（B4-1）。
+
+    **这是展示引擎，不是税率计算**：税率算法（含税倒推、de minimis、半值进位）
+    在 shop_tax 里已经对了且有 19 条单测，这里只回答「拿哪个数给用户看」。
+
+    两种报价模式的展示价含义本就不同，不能混为一谈：
+
+    - ``price_includes_tax=True``（欧盟 B2C 法定要求）：标价**就是**含税价，
+      net 要从里面倒推出来。今天页面上显示的数其实已经是含税价了，缺的只是
+      「incl. VAT」这个标签——B0-1 报的就是这个合规缺口。
+    - ``price_includes_tax=False``（美国习惯）：标价是净价，税在结算时加。
+
+    DDU 下平台不代收，税由承运商向买家收：展示仍用净价，但要让前端能标出
+    「税费到付」，否则买家以为标价就是到手价。
+    """
+    if not (country or "").strip() or display_cents <= 0:
+        return dict(_NO_TAX_DISPLAY, net_cents=max(0, display_cents),
+                    gross_cents=max(0, display_cents))
+    rule = await resolve_tax_rule(db, product.tenant_id, country)
+    if rule is None:
+        return dict(_NO_TAX_DISPLAY, net_cents=display_cents,
+                    gross_cents=display_cents)
+
+    from app.platform_services.shop_tax import compute_tax
+
+    # 展示的是单件商品价：不含运费、不含折扣，两者都在结算时才知道
+    tax = compute_tax(rule, display_cents)
+    inclusive = bool(tax.tax_included_in_price)
+    if inclusive:
+        net = max(0, display_cents - tax.tax_cents)
+        gross = display_cents
+    else:
+        net = display_cents
+        # 不代收（DDU）就不该把税加进展示价——那笔钱不经平台的手
+        gross = display_cents + (tax.tax_cents if tax.collected else 0)
+    return {
+        "net_cents": net,
+        "gross_cents": gross,
+        "tax_cents": tax.tax_cents,
+        "tax_rate_bps": tax.rate_bps,
+        # 含税报价即含税展示；其余按净价展示（美式标价、DDU 到付）
+        "display_mode": "gross" if inclusive else "net",
+        "tax_included_in_price": inclusive,
+        "tax_collected": bool(tax.collected),
+        "tax_kind": tax.kind or "",
+    }
+
+
 async def resolve_product_pricing(db, product: Product, variants: list | None = None,
                                   *, country: str | None = None,
                                   zone_id: str | None = None) -> dict:
-    """返回展示价：zone 本地标价优先，否则按汇率从主档折算。"""
+    """返回展示价：zone 本地标价优先，否则按汇率从主档折算。
+
+    B4-1 起额外产出税的展示口径（``net_cents`` / ``gross_cents`` /
+    ``display_mode`` 等）。``price_cents`` 的语义**没有变**——含税报价下它本就
+    是含税价，不含税报价下它本就是净价，改它会静默改变所有既有调用方看到的数。
+    """
     from app.domain.models import ProductZonePrice
 
     variants = variants or []
@@ -536,8 +660,10 @@ async def resolve_product_pricing(db, product: Product, variants: list | None = 
         row["price_cents"] = priced
         priced_variants.append(row)
 
+    tax_display = await _display_tax(db, product, country, display_min)
     return {
         "price_cents": display_min,
+        **tax_display,
         "currency": currency,
         "pricing_source": source,
         "zone_id": zone.id if zone else None,

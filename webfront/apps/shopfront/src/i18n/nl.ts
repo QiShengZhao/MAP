@@ -258,6 +258,10 @@ const nl: Record<string, string> = {
   "product.submitReview": "Review versturen",
   "product.reviewPendingReview": "Bedankt! Je review wordt nog beoordeeld.",
   "account.logout": "Uitloggen",
+  // 价税展示（B4-3）：欧盟 B2C 要求写明标价含税；未知税率时前端不渲染
+  "price.taxIncluded": "incl. {pct}% btw",
+  "price.taxExcluded": "excl. btw",
+  "price.taxOnDelivery": "Belasting bij levering verschuldigd",
 };
 
 export default nl;

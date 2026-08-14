@@ -29,6 +29,18 @@ export interface Product {
   badges?: string[];
   variants?: ProductVariant[];
   price_from?: boolean;
+  /* 价税展示（B4）。后端总是给全这几个键，可选是为了兼容 mock 与旧缓存响应。
+     price_cents 的语义没变：含税报价下它本就是含税价，不含税报价下是净价。
+     display_mode 决定要不要在价格旁标「含税」——这正是 EU B2C 的合规要求。 */
+  net_cents?: number;
+  gross_cents?: number;
+  tax_cents?: number;
+  tax_rate_bps?: number;
+  display_mode?: "gross" | "net";
+  tax_included_in_price?: boolean;
+  /** false = 平台不代收（DDU），买家收货时另付承运商 */
+  tax_collected?: boolean;
+  tax_kind?: string;
   created_at?: string;
   /** 运营标签，合集页按此取货 */
   tags?: string[];

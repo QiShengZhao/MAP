@@ -19,8 +19,13 @@ export function buildProductLd(p: Product, url: string) {
     brand: { "@type": "Brand", name: SITE.name },
     offers: {
       "@type": "Offer",
-      price: (p.price_cents / 100).toFixed(2),
+      /* JSON-LD 报的必须是买家实付价（B4-2）。含税报价下 price_cents 本就是
+         含税价、gross 与它相等；不含税报价下 gross = 净价 + 税，比标价高——
+         购物比价平台按这个数排序，报净价会让我们在结果里显得更便宜，到了
+         结算页却变贵，属于 Google Merchant 的价格不符。 */
+      price: ((p.gross_cents ?? p.price_cents) / 100).toFixed(2),
       priceCurrency: p.currency,
+      valueAddedTaxIncluded: p.display_mode === "gross",
       url,
       availability: p.in_stock
         ? "https://schema.org/InStock"

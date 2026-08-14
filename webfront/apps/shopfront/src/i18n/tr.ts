@@ -258,6 +258,10 @@ const tr: Record<string, string> = {
   "product.submitReview": "Yorumu gönder",
   "product.reviewPendingReview": "Teşekkürler! Yorumunuz incelemede.",
   "account.logout": "Çıkış yap",
+  // 价税展示（B4-3）：欧盟 B2C 要求写明标价含税；未知税率时前端不渲染
+  "price.taxIncluded": "%{pct} KDV dahil",
+  "price.taxExcluded": "vergiler hariç",
+  "price.taxOnDelivery": "Vergiler teslimatta ödenir",
 };
 
 export default tr;

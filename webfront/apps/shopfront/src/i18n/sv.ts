@@ -258,6 +258,10 @@ const sv: Record<string, string> = {
   "product.submitReview": "Skicka omdöme",
   "product.reviewPendingReview": "Tack! Ditt omdöme granskas.",
   "account.logout": "Logga ut",
+  // 价税展示（B4-3）：欧盟 B2C 要求写明标价含税；未知税率时前端不渲染
+  "price.taxIncluded": "inkl. {pct}% moms",
+  "price.taxExcluded": "exkl. moms",
+  "price.taxOnDelivery": "Skatter betalas vid leverans",
 };
 
 export default sv;

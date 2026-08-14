@@ -174,6 +174,11 @@ async def run_fx_reprice(db, tenant_id: str) -> OpsAutomationRun:
         for code, rate in DEFAULT_FX.items():
             row = await db.get(FxRate, code)
             prev = row.rate_to_usd if row else None
+            # 先封存旧段再覆写当前值（B5-2）。fx_rates 更新即销毁旧值，而
+            # 「那天按什么汇率算的」是事后对账才会问的问题——不留档就永远
+            # 答不上来，只能拿今天的汇率去解释昨天的账。
+            from app.platform_services.shop_fx import record_fx_change
+            await record_fx_change(db, code, rate, source="static")
             if row:
                 row.rate_to_usd = rate
                 row.source = "static"

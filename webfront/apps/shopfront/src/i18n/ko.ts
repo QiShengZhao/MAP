@@ -258,6 +258,10 @@ const ko: Record<string, string> = {
   "product.submitReview": "리뷰 등록",
   "product.reviewPendingReview": "감사합니다. 검토 후 게시됩니다.",
   "account.logout": "로그아웃",
+  // 价税展示（B4-3）：欧盟 B2C 要求写明标价含税；未知税率时前端不渲染
+  "price.taxIncluded": "부가세 {pct}% 포함",
+  "price.taxExcluded": "세금 별도",
+  "price.taxOnDelivery": "세금은 배송 시 납부",
 };
 
 export default ko;

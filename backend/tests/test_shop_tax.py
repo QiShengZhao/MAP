@@ -22,6 +22,66 @@ class Rule:
         self.tax_id = kw.get("tax_id", "")
 
 
+class _Order:
+    """最小订单桩：字段名与 Order 一致（只含算退税要用到的那些）。"""
+
+    def __init__(self, **kw):
+        self.subtotal_cents = kw.get("subtotal_cents", 10_000)
+        self.shipping_fee_cents = kw.get("shipping_fee_cents", 500)
+        self.discount_cents = kw.get("discount_cents", 0)
+        self.duty_cents = kw.get("duty_cents", 0)
+        self.tax_cents = kw.get("tax_cents", 0)
+        self.tax_rate_bps = kw.get("tax_rate_bps", 1900)
+        self.incoterm = kw.get("incoterm", DDP)
+        self.total_cents = kw.get("total_cents", 0)
+
+
+# ---------- B3-7：这笔退款应冲减多少销项税 ----------
+def test_creditable_tax_uses_the_split_when_the_caller_knows_it():
+    """价外税且调用方给了拆分（RMA）：退款额减商品净额就是税。"""
+    from app.platform_services.shop_tax import creditable_tax_cents
+
+    o = _Order(tax_cents=1_995, total_cents=12_495)      # 税另加在价上
+    assert creditable_tax_cents(o, 5_950, goods_cents=5_000) == 950
+
+
+def test_creditable_tax_falls_back_to_proration_without_a_split():
+    """管理端按金额直接退，没有行信息，只能按订单比例摊。
+
+    整单退时这个比例必然是 1，冲减额应恰好等于代收的全部税额——差一分都说明
+    比例算错了。
+    """
+    from app.platform_services.shop_tax import creditable_tax_cents
+
+    o = _Order(tax_cents=1_995, total_cents=12_495)
+    assert creditable_tax_cents(o, 12_495) == 1_995
+    # 退一半：6248 × 1995 / 12495 = 997.58 → 半值进位 998（与 _round_div 同源）
+    assert creditable_tax_cents(o, 6_248) == 998
+
+
+def test_creditable_tax_backs_it_out_of_inclusive_prices():
+    """价内税：退款额本身含税，从含税额里倒推 r/(1+r)。
+
+    这一支不能看 goods_cents——含税报价下行级税额是 0（B3-6），拆分给不出税。
+    照拆分算会得到 0，EU 订单的销项冲减就永远丢失。
+    """
+    from app.platform_services.shop_tax import creditable_tax_cents
+
+    # 10000 + 500 全含 19% VAT：total 里没有额外税额
+    o = _Order(tax_cents=1_676, total_cents=10_500)
+    assert creditable_tax_cents(o, 10_500) == 1_676
+    assert creditable_tax_cents(o, 10_500, goods_cents=10_500) == 1_676
+
+
+def test_no_creditable_tax_for_ddu():
+    """DDU 平台没代收，冲减恒 0——凭空冲一笔没缴过的税比漏冲更麻烦。"""
+    from app.platform_services.shop_tax import creditable_tax_cents
+
+    o = _Order(tax_cents=1_995, total_cents=10_500, incoterm=DDU)
+    assert creditable_tax_cents(o, 10_500) == 0
+    assert creditable_tax_cents(o, 5_000, goods_cents=4_000) == 0
+
+
 # ---------- 未配置税规 ----------
 def test_no_rule_means_no_tax():
     b = compute_tax(None, 10_000, 500)
