@@ -163,6 +163,22 @@ _SUBDOMAIN_SKIP = ("/v1/", "/internal/", "/js/", "/css/", "/releases/",
 
 @app.middleware("http")
 async def admin_host_rewrite(request: Request, call_next):
+    # 请求关联标识（B8-2）：领域事件的信封要能回答「这件事是哪次请求引发的」。
+    # 设在最外层中间件，重定向分支也才带得上——那些分支同样会被排查到。
+    from app.infra.trace import (get_trace_id, reset_trace_id, set_trace_id,
+                                 trace_id_from_headers)
+    token = set_trace_id(trace_id_from_headers(request.headers))
+    try:
+        response = await _admin_host_rewrite(request, call_next)
+        response.headers.setdefault("X-Request-Id", get_trace_id())
+        return response
+    finally:
+        # ContextVar 必须显式 reset：ASGI 服务器复用协程上下文，不 reset 会让
+        # 下一个请求继承上一个的 id——比没有 id 更糟，因为它看起来是对的。
+        reset_trace_id(token)
+
+
+async def _admin_host_rewrite(request: Request, call_next):
     host = (request.headers.get("host") or "").split(":")[0].lower()
     path = request.scope["path"]
     for prefix, base in _SUBDOMAIN_PREFIXES.items():

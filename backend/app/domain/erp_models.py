@@ -260,6 +260,9 @@ class ErpOutboxEvent(Base):
     aggregate_id: Mapped[str] = mapped_column(String(64), default="")
     idempotency_key: Mapped[str] = mapped_column(String(255))
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    # 引发这件事的请求（B8-2）。空 = 无关联记录（后台任务、存量行）——
+    # 不在写入时编一个随机值：那会让「同一次请求」的语义失真。
+    trace_id: Mapped[str] = mapped_column(String(64), default="")
     status: Mapped[str] = mapped_column(String(24), default="pending",
                                         index=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)

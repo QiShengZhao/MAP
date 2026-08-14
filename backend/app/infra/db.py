@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
@@ -64,10 +65,36 @@ def get_db_for(db_name: str):
             try:
                 yield session
             finally:
+                await _flush_domain_events(session)
                 await reset_context(session)
 
     _get_db_bound.__name__ = f"get_db_{db_name}"
     return _get_db_bound
+
+
+async def _flush_domain_events(session) -> None:
+    """会话结束时把订单领域事件写进 outbox（B8-3）。
+
+    收口选在这里，是因为它是**所有会话的必经之路**：状态机有 14 个调用点，
+    逐个在 commit 后补一行「记得发事件」，漏掉一处就是一类事件永远不发，而且
+    不会报错——这一批已经因为同样的散落判据踩过四次。
+
+    只在会话正常结束时发；回滚的事务里登记的事件会随会话一起丢弃，因此
+    「状态没改成功却发了事件」不可能发生。
+
+    ⚠️ outbox 表属 CATALOG 库、订单属 ORDER 库，所以补写走独立会话而非当前
+    会话（分库后 ORDER 库没有那张表会静默失败）。代价是这中间进程死掉会丢
+    事件——尽力而为，与既有的 inventory.adjusted 同一约定。
+    """
+    if not session.info.get("pending_order_events"):
+        return
+    try:
+        from services.shop_order.order_statemachine import (flush_order_events,
+                                                            take_pending_events)
+        await flush_order_events(take_pending_events(session))
+    except Exception:  # noqa: BLE001
+        # 事件补写失败绝不能反过来污染已经成功的业务请求
+        logging.getLogger("infra.db").exception("domain event flush failed")
 
 
 @asynccontextmanager
@@ -80,6 +107,7 @@ async def session_for(db_name: str):
         try:
             yield session
         finally:
+            await _flush_domain_events(session)
             await reset_context(session)
 
 

@@ -659,3 +659,52 @@ async def list_inventory(sku_level: int = 1, auth: AuthContext = padm,
     return {"items": rows,
             "sku_count": sum(1 for r in rows if r["level"] == "sku"),
             "low_stock_count": sum(1 for r in rows if r["low_stock"])}
+
+
+# ---------- 事件死信（二期批次 B · B8-6）----------
+# outbox 此前没有死信概念：重试耗尽（attempts >= max_attempts）的行永久停在
+# "failed"，既不再被发布循环选中，也没有任何端点看得到它——事件就这么无声无息
+# 地不见了，只有人工翻表才发现。这两个端点把「查得到」和「重投得了」补上。
+#
+# ⚠️ erp_outbox_events 属 CATALOG 库，本模块默认会话是 PLATFORM，所以这里显式
+# 用 session_for(CATALOG)，不要图省事传 Depends(get_db)。
+
+@router.get("/ops/outbox/dead")
+async def list_dead_letters(tenant_id: str = "", limit: int = 100,
+                            auth=padm):
+    """列出重试耗尽的领域事件。"""
+    from app.infra.db import session_for
+    from app.infra.db_bindings import CATALOG
+    from services.shop_erp.events import dead_letter_events
+
+    async with session_for(CATALOG) as db:
+        rows = await dead_letter_events(db, tenant_id=tenant_id,
+                                        limit=max(1, min(limit, 500)))
+        return {"events": [{
+            "id": e.id, "tenant_id": e.tenant_id, "type": e.event_type,
+            "aggregate_type": e.aggregate_type, "aggregate_id": e.aggregate_id,
+            "attempts": e.attempts, "last_error": e.last_error,
+            "trace_id": getattr(e, "trace_id", "") or "",
+            "created_at": e.created_at.isoformat() if e.created_at else "",
+        } for e in rows]}
+
+
+@router.post("/ops/outbox/{event_id}/replay")
+async def replay_dead_letter(event_id: str, auth=padm):
+    """把一条死信放回待发布队列。
+
+    重投**不改幂等键**：下游的去重仍然有效，重投一条已被消费过的事件不会造成
+    重复处理。所以这个操作是安全的——最坏情况是白发一次。
+    """
+    from app.infra.db import session_for
+    from app.infra.db_bindings import CATALOG
+    from services.shop_erp.events import replay_event
+
+    async with session_for(CATALOG) as db:
+        ok = await replay_event(db, event_id)
+        if not ok:
+            # 404 而不是静默成功：调用方点了「重投」却什么都没发生，
+            # 必须让他看见，否则会以为已经修好了
+            raise HTTPException(404, "dead-letter event not found")
+        await db.commit()
+    return {"replayed": event_id}

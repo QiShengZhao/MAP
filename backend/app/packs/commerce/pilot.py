@@ -20,29 +20,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from app.engine.contracts import ContractError, Playbook
 from app.engine.harness.context import (ContextBudget, ContextMaterial,
                                         DefaultContextStrategy)
+from app.engine.loop.enforcement import BlockedCall, GuardedToolExecutor
 from app.engine.loop.react import (ModelTurn, ReActStrategy, ToolCallRequest)
 from app.engine.loop.termination import TerminationPolicy
-from app.engine.registry import ToolRegistry, render_idempotency_key
+from app.engine.registry import ToolRegistry
 from app.packs.commerce import cart_recovery as cr
 from app.packs.commerce.sim import CartRecoverySim, build_handlers
-
-
-@dataclass(frozen=True)
-class _Policy:
-    """PolicyView 需要的最小租户策略形状（sim 租户：不限制、不加签）。"""
-
-    allowed_tools: tuple = ()
-    approval_required_tools: tuple = ()
-
-
-@dataclass(frozen=True)
-class BlockedCall:
-    tool: str
-    args: dict
-    reason: str
 
 
 @dataclass(frozen=True)
@@ -106,78 +91,6 @@ class ScriptedRecoveryCaller:
                          confidence=0.9)
 
 
-class _GuardedExecutor:
-    """工具执行的三重闸：param_space → 守卫表达式 → 审批。全部通过才碰
-    执行体；幂等键重复的调用直接跳过（防脚本或模型重复下发同一动作）。"""
-
-    def __init__(self, registry: ToolRegistry, playbook: Playbook,
-                 sim: CartRecoverySim, approvals: frozenset[str]):
-        self._registry = registry
-        self._playbook = playbook
-        self._sim = sim
-        self._view = registry.for_policy(_Policy())
-        self._approvals = approvals
-        self._seen_keys: set[str] = set()
-        self.executed: list[tuple[str, dict]] = []
-        self.blocked: list[BlockedCall] = []
-
-    def _candidate(self, name: str):
-        for action in self._playbook.candidate_actions:
-            if action.tool == name:
-                return action
-        return None
-
-    def _check_param_space(self, name: str, args: dict) -> str | None:
-        action = self._candidate(name)
-        if action is None:          # 支持性工具（只读 list/preview/回滚）
-            return None
-        for key, value in args.items():
-            space = action.param_space.get(key)
-            if space is None:
-                return f"param_not_in_space:{key}"
-            if isinstance(space, dict) and space:
-                if "min" in space and value < space["min"]:
-                    return f"param_below_min:{key}={value}"
-                if "max" in space and value > space["max"]:
-                    return f"param_above_max:{key}={value}"
-            elif isinstance(space, list) and value not in space:
-                return f"param_not_in_enum:{key}={value}"
-        return None
-
-    def _check_guards(self, variables: dict) -> str | None:
-        try:
-            violated = self._playbook.check_guards(variables)
-        except ContractError as e:   # 守卫无法求值 = 按违规处理（fail-loud）
-            return f"guard_unevaluable:{e}"
-        if violated:
-            return f"guard_violated:{violated[0]}"
-        return None
-
-    async def __call__(self, name: str, args: dict):
-        variables = {**self._sim.observe(), **args}
-        reason = self._check_param_space(name, args)
-        # 守卫只管剧本的候选动作（会改世界的那些）——拦一个只读查询
-        # 不是保护，是把「配额用尽」误伤成「失明」。
-        if reason is None and self._candidate(name) is not None:
-            reason = self._check_guards(variables)
-        if reason is None and self._view.requires_approval(name, variables) \
-                and name not in self._approvals:
-            reason = "approval_required"
-        if reason is not None:
-            self.blocked.append(BlockedCall(tool=name, args=dict(args),
-                                            reason=reason))
-            return {"blocked": reason}
-
-        reg = self._registry.get(name)
-        key = render_idempotency_key(reg.spec, {**args, "tenant_id": "sim"})
-        if key in self._seen_keys:
-            return {"skipped": "duplicate_idempotency_key"}
-        self._seen_keys.add(key)
-        out = await reg.handler(**args)
-        self.executed.append((name, dict(args)))
-        return out
-
-
 async def run_cart_recovery_pilot(
         sim: CartRecoverySim, *,
         model_caller=None,
@@ -195,8 +108,10 @@ async def run_cart_recovery_pilot(
         return PilotReport(triggered=False, verdict="not_triggered",
                            observations_before=before)
 
-    executor = _GuardedExecutor(registry, playbook, sim, approvals)
-    view = registry.for_policy(_Policy())
+    executor = GuardedToolExecutor(
+        registry, playbook, observe=sim.observe, approvals=approvals,
+        idempotency_context={"tenant_id": "sim"})
+    view = executor.view
     context = DefaultContextStrategy().assemble(
         ContextMaterial(
             system_prompt=("你是店铺增长 agent。按剧本处理当前的弃购高峰，"
