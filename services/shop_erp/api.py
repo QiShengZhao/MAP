@@ -3848,6 +3848,27 @@ async def fulfillment_orders(auth: AuthContext = Depends(get_auth),
         "items": by_order.get(o.id, [])} for o in orders]}
 
 
+def _batch_lines_conflict(open_line_ids: set, requested: list) -> bool:
+    """该订单是否已被在途批次占用（B2-4 按行判，不再一刀切按订单判）。
+
+    整单（空 ``order_item_id``）与任何行都冲突：一张「整单拣货」的单子已经把
+    这单全部的货认领走了，再开一张单会让仓库拣两遍。两边都指定行时，只有行
+    真正重叠才算冲突——把同一订单的不同行分到两个批次是**合法的拆单发货**，
+    一刀切拒绝会让部分发货在 ERP 侧根本走不通。
+
+    注：这道闸是操作层面的防重，不是资金/库存安全网——真正的安全网是
+    ``_shipping_plan`` 按剩余量判超发，即便这里放过了也不会多发货。
+    """
+    if not open_line_ids:
+        return False
+    if "" in open_line_ids:
+        return True
+    wanted = {(ln.get("order_item_id") or "") for ln in requested}
+    if not wanted or "" in wanted:
+        return True
+    return bool(wanted & open_line_ids)
+
+
 class BatchCreate(BaseModel):
     order_ids: list[str] = []          # 整批默认承运商时使用的订单列表
     carrier: str = ""                  # 整批默认承运商 id（items 未提供时生效）
@@ -3862,10 +3883,13 @@ async def create_fulfillment_batch(body: BatchCreate,
                                    db=Depends(get_db_erp)):
     # 归一化：优先用 items（订单级承运商），否则用 order_ids + 整批 carrier
     if body.items:
+        # lines 可选：[{order_item_id, qty}]。省略＝整单，与既有行为一致。
         items_in = [{"order_id": it.get("order_id"),
-                     "carrier": (it.get("carrier") or "")} for it in body.items]
+                     "carrier": (it.get("carrier") or ""),
+                     "lines": list(it.get("lines") or [])}
+                    for it in body.items]
     else:
-        items_in = [{"order_id": oid, "carrier": body.carrier}
+        items_in = [{"order_id": oid, "carrier": body.carrier, "lines": []}
                     for oid in body.order_ids]
     items_in = [it for it in items_in if it["order_id"]]
     if not items_in:
@@ -3887,8 +3911,14 @@ async def create_fulfillment_batch(body: BatchCreate,
             ErpFulfillmentItem.tenant_id == auth.tenant_id,
             ErpFulfillmentItem.order_id.in_(order_ids_in),
             ErpFulfillmentItem.status.in_(["pending", "printed"])))).all()
-        if existing:
-            raise HTTPException(409, "order already in a batch")
+        open_lines: dict[str, set] = {}
+        for row in existing:
+            open_lines.setdefault(row.order_id, set()).add(
+                row.order_item_id or "")
+        for it in items_in:
+            if _batch_lines_conflict(open_lines.get(it["order_id"], set()),
+                                     it["lines"]):
+                raise HTTPException(409, "order already in a batch")
         # 批次级承运商：全同则取该值，否则标记混合（__mixed__）
         carriers_seen = {it["carrier"] for it in items_in}
         batch_carrier = carriers_seen.pop() if len(carriers_seen) == 1 else "__mixed__"
@@ -3901,10 +3931,17 @@ async def create_fulfillment_batch(body: BatchCreate,
         await s.flush()
         for it in items_in:
             oid = it["order_id"]
-            s.add(ErpFulfillmentItem(
-                tenant_id=auth.tenant_id, batch_id=batch.id,
-                order_id=oid, order_no=valid[oid].order_no,
-                carrier=it["carrier"]))
+            # 指定行时一行一条，拣货单据此打印「拣哪几件」；不指定仍是一单一条
+            # （空 order_item_id ＝整单），与存量形态一致。
+            specs = ([{"order_item_id": ln.get("order_item_id") or "",
+                       "qty": int(ln.get("qty") or 0)} for ln in it["lines"]]
+                     or [{"order_item_id": "", "qty": 0}])
+            for spec in specs:
+                s.add(ErpFulfillmentItem(
+                    tenant_id=auth.tenant_id, batch_id=batch.id,
+                    order_id=oid, order_no=valid[oid].order_no,
+                    carrier=it["carrier"],
+                    order_item_id=spec["order_item_id"], qty=spec["qty"]))
         record_audit(s, auth, action="fulfillment_batch.created",
                      entity_type="fulfillment_batch", entity_id=batch.id,
                      after={"order_count": len(order_ids_in),
@@ -4235,13 +4272,30 @@ async def ship_batch(batch_id: str, body: ShipIn,
             # 顶层互引会成环
             from services.shop_order import order_statemachine as osm
             skipped: list[str] = []
+            # 按订单分组：B2-4 起一个订单在批次里可能有多条行级拣配记录，
+            # 逐条循环会给同一订单发出多条运单。一次发货动作＝一个包裹。
+            fitems_by_order: dict[str, list] = {}
             for i in items:
-                o = orders.get(i.order_id)
+                fitems_by_order.setdefault(i.order_id, []).append(i)
+            for order_id, fitems in fitems_by_order.items():
+                o = orders.get(order_id)
                 if not o:
                     continue
                 parcel = body.tracking.get(o.id) or ShipParcelIn()
-                item_carrier = i.carrier or parcel.carrier or batch.carrier
+                item_carrier = (fitems[0].carrier or parcel.carrier
+                                or batch.carrier)
                 lines = order_items.get(o.id, [])
+                # 计划来源优先级：请求体 > 批次登记的行 > 剩余全部。
+                # 批次登记的意图排在请求体之后，是因为实际装箱时可能临时改变
+                # （缺货、拆箱），以现场为准；但请求体没说时必须按拣货单来，
+                # 否则会把没打算发的货一并发出去。
+                if not parcel.items:
+                    spec = [ShipLineIn(order_item_id=f.order_item_id,
+                                       qty=int(f.qty or 0))
+                            for f in fitems
+                            if f.order_item_id and int(f.qty or 0) > 0]
+                    if spec:
+                        parcel = parcel.model_copy(update={"items": spec})
                 try:
                     plan = _shipping_plan(lines, parcel)
                 except ValueError as e:
@@ -4298,9 +4352,10 @@ async def ship_batch(batch_id: str, body: ShipIn,
                     s.add(ShipmentItem(tenant_id=o.tenant_id,
                                        shipment_id=ship.id,
                                        order_item_id=line.id, qty=qty))
-                i.status = "shipped"
-                i.tracking_no = parcel.tracking_no
-                i.shipped_at = now
+                for f in fitems:
+                    f.status = "shipped"
+                    f.tracking_no = parcel.tracking_no
+                    f.shipped_at = now
                 # 库存只扣**本次实发**的量。按整单扣的话，部分发货第一次就把
                 # 剩余的货一起扣光，后面真发时库存已经不够。
                 for line, qty in plan:

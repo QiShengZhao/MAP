@@ -276,3 +276,157 @@ def test_shipping_plan_sums_duplicate_lines_before_checking():
                                  {"order_item_id": "li-1", "qty": 2}])
     with pytest.raises(ValueError, match="only 3 left"):
         _shipping_plan([line], parcel)
+
+
+# ------------------------------------------------- B2-4 批次记录拣配意图
+# 建批次时就把「拣哪几件」落库，仓库照单拣货，发货调用不必再重述一遍。
+# 两处各说一套正是错发的来源：单子上写三件、系统里只发一件。
+
+async def test_batch_lines_drive_shipping_without_restating_them(client):
+    """批次登记了行级拣配，发货请求不带 items 也只发那几件。"""
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "ps7@x.com", "ps7")
+    tid = reg["tenant_id"]
+    pid = await _make_product(client, db_mod, tid, stock=10)
+    oid, line_ids = await _paid_order(db_mod, tid, reg["user_id"],
+                                      "SHOP-PS-007", [(pid, 3)])
+
+    r = await client.post("/v1/erp/fulfillment/batches", headers=h,
+                          json={"items": [{"order_id": oid,
+                                           "carrier": "17TRACK",
+                                           "lines": [{
+                                               "order_item_id": line_ids[0],
+                                               "qty": 1}]}]})
+    assert r.status_code == 200, r.text
+    batch_id = r.json()["id"]
+
+    r = await client.post(f"/v1/erp/fulfillment/batches/{batch_id}/ship",
+                          headers=h, json={"tracking": {oid: "TRK-B24"}})
+    assert r.status_code == 200, r.text
+
+    async with db_mod.SessionLocal() as s:
+        line = await s.get(OrderItem, line_ids[0])
+        assert line.shipped_qty == 1, "没按拣货单发货，把整单都发出去了"
+        order = await s.get(Order, oid)
+        assert order.status == "partially_shipped"
+        product = await s.scalar(select(Product).where(Product.id == pid))
+        assert product.stock == 9
+
+
+async def test_request_body_overrides_the_picking_slip(client):
+    """请求体优先于批次登记的意图：实际装箱可能因缺货/拆箱临时变化。"""
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "ps8@x.com", "ps8")
+    tid = reg["tenant_id"]
+    pid = await _make_product(client, db_mod, tid, stock=10)
+    oid, line_ids = await _paid_order(db_mod, tid, reg["user_id"],
+                                      "SHOP-PS-008", [(pid, 3)])
+
+    r = await client.post("/v1/erp/fulfillment/batches", headers=h,
+                          json={"items": [{"order_id": oid,
+                                           "carrier": "17TRACK",
+                                           "lines": [{
+                                               "order_item_id": line_ids[0],
+                                               "qty": 3}]}]})
+    batch_id = r.json()["id"]
+
+    r = await client.post(f"/v1/erp/fulfillment/batches/{batch_id}/ship",
+                          headers=h, json={"tracking": {oid: {
+                              "tracking_no": "TRK-B24B",
+                              "items": [{"order_item_id": line_ids[0],
+                                         "qty": 2}]}}})
+    assert r.status_code == 200, r.text
+
+    async with db_mod.SessionLocal() as s:
+        line = await s.get(OrderItem, line_ids[0])
+        assert line.shipped_qty == 2, "现场只装了 2 件，却按拣货单发了 3 件"
+
+
+async def test_one_shipment_per_order_even_with_many_picked_lines(client):
+    """一个订单在批次里有多条拣配记录，也只出一个包裹。
+
+    逐条循环会给同一订单发出多条运单——买家收到一个包裹却看到三个运单号。
+    """
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "ps9@x.com", "ps9")
+    tid = reg["tenant_id"]
+    p1 = await _make_product(client, db_mod, tid, stock=10)
+    p2 = await _make_product(client, db_mod, tid, stock=10)
+    oid, line_ids = await _paid_order(db_mod, tid, reg["user_id"],
+                                      "SHOP-PS-009", [(p1, 2), (p2, 1)])
+
+    r = await client.post("/v1/erp/fulfillment/batches", headers=h,
+                          json={"items": [{"order_id": oid,
+                                           "carrier": "17TRACK",
+                                           "lines": [
+                                               {"order_item_id": line_ids[0],
+                                                "qty": 2},
+                                               {"order_item_id": line_ids[1],
+                                                "qty": 1}]}]})
+    batch_id = r.json()["id"]
+    r = await client.post(f"/v1/erp/fulfillment/batches/{batch_id}/ship",
+                          headers=h, json={"tracking": {oid: "TRK-ONE"}})
+    assert r.status_code == 200, r.text
+
+    async with db_mod.SessionLocal() as s:
+        assert await s.scalar(select(func.count()).select_from(Shipment)
+                              .where(Shipment.order_id == oid)) == 1, (
+            "同一订单出了多条运单")
+        assert await s.scalar(
+            select(func.count()).select_from(ShipmentItem)
+            .where(ShipmentItem.order_item_id.in_(line_ids))) == 2
+        order = await s.get(Order, oid)
+        assert order.status == "shipped"
+
+
+async def test_disjoint_lines_may_live_in_two_batches(client):
+    """同一订单的不同行分到两个批次是合法拆单，不该被防重闸拒绝。"""
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "ps10@x.com", "ps10")
+    tid = reg["tenant_id"]
+    p1 = await _make_product(client, db_mod, tid, stock=10)
+    p2 = await _make_product(client, db_mod, tid, stock=10)
+    oid, line_ids = await _paid_order(db_mod, tid, reg["user_id"],
+                                      "SHOP-PS-010", [(p1, 1), (p2, 1)])
+
+    first = await client.post("/v1/erp/fulfillment/batches", headers=h,
+                              json={"items": [{"order_id": oid,
+                                               "lines": [{
+                                                   "order_item_id": line_ids[0],
+                                                   "qty": 1}]}]})
+    assert first.status_code == 200, first.text
+    second = await client.post("/v1/erp/fulfillment/batches", headers=h,
+                               json={"items": [{"order_id": oid,
+                                                "lines": [{
+                                                    "order_item_id": line_ids[1],
+                                                    "qty": 1}]}]})
+    assert second.status_code == 200, (
+        "不重叠的行被防重闸拒绝，ERP 侧就走不通拆单发货")
+
+
+async def test_overlapping_lines_are_still_refused(client):
+    """行重叠仍拒：同一件货被两张拣货单认领，仓库会拣两遍。"""
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "ps11@x.com", "ps11")
+    tid = reg["tenant_id"]
+    pid = await _make_product(client, db_mod, tid, stock=10)
+    oid, line_ids = await _paid_order(db_mod, tid, reg["user_id"],
+                                      "SHOP-PS-011", [(pid, 3)])
+
+    body = {"items": [{"order_id": oid,
+                       "lines": [{"order_item_id": line_ids[0], "qty": 1}]}]}
+    assert (await client.post("/v1/erp/fulfillment/batches", headers=h,
+                              json=body)).status_code == 200
+    r = await client.post("/v1/erp/fulfillment/batches", headers=h, json=body)
+    assert r.status_code == 409
+
+
+def test_whole_order_pick_conflicts_with_any_line():
+    """整单拣货已把这单全部的货认领走，再开任何单子都会让仓库拣两遍。"""
+    from services.shop_erp.api import _batch_lines_conflict
+
+    assert _batch_lines_conflict({""}, [{"order_item_id": "li-1"}])
+    assert _batch_lines_conflict({"li-1"}, [])          # 新请求是整单
+    assert _batch_lines_conflict({"li-1"}, [{"order_item_id": ""}])
+    assert not _batch_lines_conflict(set(), [{"order_item_id": "li-1"}])
+    assert not _batch_lines_conflict({"li-1"}, [{"order_item_id": "li-2"}])

@@ -744,6 +744,13 @@ class ErpFulfillmentItem(Base):
     tracking_no: Mapped[str] = mapped_column(String(128), default="")
     carrier: Mapped[str] = mapped_column(String(64), default="")  # 订单级承运商
     shipped_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # ---- 行级拣配（二期批次 B · B2-4）----
+    # 空 order_item_id ＝整单——存量行与「不指定行」的批次都是这个形态，
+    # 此时 qty 无意义。指定行时一行一条，拣货单据此打印「拣哪几件」。
+    # B2-3 的发货子集来自请求体；这两列让**建批次时**就把意图落库，仓库照单
+    # 拣货、发货调用不必再重述一遍——两处各说一套正是错发的来源。
+    order_item_id: Mapped[str] = mapped_column(String(36), default="")
+    qty: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class ErpCarrier(Base):
