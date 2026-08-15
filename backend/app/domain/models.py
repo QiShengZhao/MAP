@@ -955,6 +955,12 @@ class Order(Base):
     waffo_order_id: Mapped[str] = mapped_column(String(64), default="",
                                                 index=True)
     stripe_session_id: Mapped[str] = mapped_column(String(128), default="")
+    # B6-2：通道无关的收单标识。此前只有上面三个通道专有列，退款只能靠
+    # pi_ 前缀猜通道；接第二家收单后靠猜必然猜错。空值 = 存量旧单，
+    # 退款侧按 pi_ 前缀兜底推断（见 _execute_order_refund）。
+    payment_provider: Mapped[str] = mapped_column(String(16), default="")
+    payment_ref: Mapped[str] = mapped_column(String(128), default="",
+                                             index=True)
     discount_cents: Mapped[int] = mapped_column(Integer, default=0)
     coupon_code: Mapped[str] = mapped_column(String(64), default="")
     # 已退金额（分）：支持多次部分退款累计，等于 total_cents 即全额退完
@@ -1245,6 +1251,73 @@ class ProcessedWebhookEvent(Base):
     event_type: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  index=True)
+
+
+class PaymentChannel(Base):
+    """支付通道配置（二期批次 B · B6-4，batchB-plan §8.3）。
+
+    此前「通道」= 代码里的硬编码分支 + env 里的密钥：加通道要改代码、
+    换密钥要重新部署。这张表把通道变成数据；随之而来的纪律见
+    ``app/security/secret_box.py`` 的三条硬规则——**密文入库、明文永不
+    出库**：``secret_ciphertext`` 只在真正调用通道时解密，任何 API 响应
+    只回 ``secret_masked``。
+
+    - ``provider`` 与 ``Order.payment_provider`` 同宽（String(16)）：
+      订单按这个名字路由退款，两边必须装得下同一个值。
+    - ``countries`` / ``currencies``：ISO 大写列表，空 = 不限（B6-5 选路）。
+    - ``priority``：同一国家命中多个通道时的次序，小者先。
+    - ``key_version``：密文的信封版本（``secret_box.ENVELOPE_VERSION``），
+      随掩码一起回显，轮换排查时能看出哪些行还压着旧信封。
+    - ``last_error``：最近一次连通性自测/调用失败的摘要（B6-6 展示用）。
+    """
+    __tablename__ = "payment_channels"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    provider: Mapped[str] = mapped_column(String(16), unique=True)
+    display_name: Mapped[str] = mapped_column(String(128), default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    countries: Mapped[list] = mapped_column(JSON, default=list)
+    currencies: Mapped[list] = mapped_column(JSON, default=list)
+    priority: Mapped[int] = mapped_column(Integer, default=100)
+    secret_ciphertext: Mapped[str] = mapped_column(Text, default="")
+    secret_masked: Mapped[str] = mapped_column(String(64), default="")
+    key_version: Mapped[str] = mapped_column(String(8), default="")
+    capabilities: Mapped[dict] = mapped_column(JSON, default=dict)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class ReturnRequestItem(Base):
+    """退货单的行级质检记录（二期批次 B · B7-1）。
+
+    ``ReturnRequest.items`` 那份 JSON **保留不删**——它是买家申请当刻的快照，
+    回答「他说要退什么」。这张表回答的是另一个问题：「实际收到了什么、能不能
+    再卖」。两者职责不同，合并会让快照被后续质检覆写，申请依据就没了。
+
+    在这之前 ``receive_return`` 直接按**申请数量**回补库存：买家申请退 3 件、
+    实际寄回 1 件，库存照样加 3。质检结论没有落脚处，所以只能假设申请即事实。
+
+    - ``received_qty``：实收件数。0 且 ``disposition`` 为空 = 尚未质检。
+    - ``condition``：品相（``new`` / ``opened`` / ``damaged``），空 = 未记录。
+    - ``disposition``：处置（``resell`` 转售 / ``scrap`` 报废 /
+      ``refurbish`` 翻新）。**只有 resell 回补可售库存**——报废件加回库存
+      就是把卖不出去的货算成可卖，超卖由此而来。
+    """
+    __tablename__ = "return_request_items"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    return_request_id: Mapped[str] = mapped_column(
+        ForeignKey("return_requests.id"), index=True)
+    order_item_id: Mapped[str] = mapped_column(String(36), index=True)
+    requested_qty: Mapped[int] = mapped_column(Integer, default=0)
+    received_qty: Mapped[int] = mapped_column(Integer, default=0)
+    condition: Mapped[str] = mapped_column(String(16), default="")
+    disposition: Mapped[str] = mapped_column(String(16), default="")
+    # 该行应退金额（含税，与 items 快照的口径一致）；0 = 未单独核定
+    refund_cents: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
 class ReturnRequest(Base):

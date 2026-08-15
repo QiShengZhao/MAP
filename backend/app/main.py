@@ -81,7 +81,16 @@ async def lifespan(app: FastAPI):
     await object_storage.ensure_bucket()
     await bootstrap_platform_admins()
     await bootstrap_platform_tenant()
+    # B6-4：启用通道存了密文但主密钥缺失 → 生产启动即失败，
+    # 不要等第一笔订单在结算时才发现（batchB-plan §8.2）
+    from app.platform_services.payment.channels import startup_self_check
+    await startup_self_check()
     erp_outbox_worker = asyncio.create_task(outbox_loop())
+    event_signal_worker = None
+    if settings.EVENT_SIGNAL_FEED_ENABLED:
+        # B8 收尾：领域事件的第一个消费者（事件 → agent Signals），默认关闭
+        from app.packs.commerce.event_signal_feed import event_signal_feed_loop
+        event_signal_worker = asyncio.create_task(event_signal_feed_loop())
     erp_patrol_worker = asyncio.create_task(
         patrol_loop())
     erp_follow_up_worker = asyncio.create_task(
@@ -94,6 +103,8 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        if event_signal_worker is not None:
+            event_signal_worker.cancel()
         erp_outbox_worker.cancel()
         erp_patrol_worker.cancel()
         erp_follow_up_worker.cancel()
@@ -163,6 +174,22 @@ _SUBDOMAIN_SKIP = ("/v1/", "/internal/", "/js/", "/css/", "/releases/",
 
 @app.middleware("http")
 async def admin_host_rewrite(request: Request, call_next):
+    # 请求关联标识（B8-2）：领域事件的信封要能回答「这件事是哪次请求引发的」。
+    # 设在最外层中间件，重定向分支也才带得上——那些分支同样会被排查到。
+    from app.infra.trace import (get_trace_id, reset_trace_id, set_trace_id,
+                                 trace_id_from_headers)
+    token = set_trace_id(trace_id_from_headers(request.headers))
+    try:
+        response = await _admin_host_rewrite(request, call_next)
+        response.headers.setdefault("X-Request-Id", get_trace_id())
+        return response
+    finally:
+        # ContextVar 必须显式 reset：ASGI 服务器复用协程上下文，不 reset 会让
+        # 下一个请求继承上一个的 id——比没有 id 更糟，因为它看起来是对的。
+        reset_trace_id(token)
+
+
+async def _admin_host_rewrite(request: Request, call_next):
     host = (request.headers.get("host") or "").split(":")[0].lower()
     path = request.scope["path"]
     for prefix, base in _SUBDOMAIN_PREFIXES.items():

@@ -261,6 +261,12 @@ class Settings(BaseSettings):
     # （用新 ReAct 引擎独立回放同一段历史，只记日志对比，不改任何执行结果）。
     # 见 backend/app/execution/shadow_eval.py。
     LOOP_ENGINE_SHADOW_ENABLED: bool = False
+    # B8 收尾：领域事件 → agent Signals 的消费循环（outbox 表轮询）。
+    # 默认关闭；开启后 main.py 起常驻任务。见 app/packs/commerce/event_signal_feed.py。
+    EVENT_SIGNAL_FEED_ENABLED: bool = False
+    # B6-3 SecretBox 主密钥（逗号分隔的 Fernet key，第一个加密、其余仅解密
+    # ——轮换期新旧并存）。未配置时管理端拒绝录入通道密钥，绝不降级存明文。
+    SECRET_ENCRYPTION_KEYS: str = ""
     RUN_LOCK_TTL: int = 900
     PAUSED_RUN_MAX_DAYS: int = 7
     CHECKPOINT_S3_THRESHOLD_MESSAGES: int = 150

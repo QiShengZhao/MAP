@@ -195,7 +195,99 @@ async def transition(db, order: Order, to_status: str, *, reason: str = "",
     for key, val in values.items():
         setattr(order, key, val)
 
+    _record_domain_event(db, order, from_status, to_status, reason)
+
     if commit:
         await db.commit()
     log.info("order %s: %s -> %s (%s)", order.order_no, from_status,
              to_status, reason or "-")
+
+
+# ---------- 领域事件（B8-3）----------
+# 状态收敛到这里之后，「订单发生了什么」终于有了唯一的观测点。此前只有
+# order.created / order.paid 两个事件，取消、发货、妥投、退款全是静默的——
+# 下游想知道一单发货了没有，只能轮询数据库。
+#
+# ⚠️ 为什么不在事务里直接 enqueue：outbox 表（erp_outbox_events）属 CATALOG
+# 库，订单属 ORDER 库。在订单事务里写它，分库后 ORDER 库没有该表会**静默
+# 失败、事件丢失**。所以沿用既有做法（shop_order/api.py 的
+# _enqueue_order_stock_events_after_commit）：事务提交后用独立 CATALOG 会话
+# 补写。代价是「提交成功但补写前进程死掉」会丢事件——事件是尽力而为，业务
+# 数据不受影响。要真正的一致性，得给 ORDER 库单开一张 outbox 表（留批次 F
+# 与两套事件系统合一一并考虑）。
+
+STATUS_EVENTS = {
+    CANCELLED: "order.cancelled",
+    SHIPPED: "order.shipped",
+    PARTIALLY_SHIPPED: "order.shipped",        # 部分发货同类事件，payload 区分
+    DELIVERED: "order.delivered",
+    REFUNDED: "order.refunded",
+    PARTIALLY_REFUNDED: "order.refunded",      # 同上，payload 带 partial 标记
+}
+
+_PENDING_KEY = "pending_order_events"
+
+
+def _record_domain_event(db, order, from_status: str, to_status: str,
+                         reason: str) -> None:
+    """把待发事件挂在会话上，等提交成功后再真正入队。
+
+    挂在 ``session.info`` 而不是模块级列表：并发请求各有各的会话，模块级会把
+    别人的事件混进来。回滚的事务不会触发 after_commit，事件自然被丢弃——
+    「状态没改成功却发了事件」因此不可能发生。
+    """
+    event_type = STATUS_EVENTS.get(to_status)
+    if not event_type:
+        return
+    db.info.setdefault(_PENDING_KEY, []).append({
+        "tenant_id": (order.seller_tenant_id or order.tenant_id or ""),
+        "event_type": event_type,
+        # 幂等键带上目标状态：同一订单多次部分退款会各发一条，但同一个状态
+        # 迁移重放（重试、并发重入）只入队一次
+        "idempotency_key": f"order-status:{order.id}:{to_status}:"
+                           f"{order.refunded_cents or 0}",
+        "aggregate_type": "order",
+        "aggregate_id": order.id,
+        "payload": {
+            "order_id": order.id,
+            "order_no": order.order_no,
+            "from_status": from_status,
+            "to_status": to_status,
+            "partial": to_status in (PARTIALLY_SHIPPED, PARTIALLY_REFUNDED),
+            "total_cents": int(order.total_cents or 0),
+            "refunded_cents": int(order.refunded_cents or 0),
+            "currency": order.currency,
+            "reason": reason or "",
+        },
+    })
+
+
+async def flush_order_events(events: list) -> int:
+    """提交后把待发事件写进 outbox（独立 CATALOG 会话）。
+
+    失败只记日志：事件丢了要能查，但不能反过来让已经成功的业务操作报错——
+    调用方此刻已经 commit 过了，抛异常只会让客户端以为下单失败。
+    """
+    if not events:
+        return 0
+    from app.infra.db import session_for
+    from app.infra.db_bindings import CATALOG
+    from services.shop_erp.events import enqueue_event
+
+    written = 0
+    try:
+        async with session_for(CATALOG) as db:
+            for e in events:
+                await enqueue_event(db, **e)
+                written += 1
+            await db.commit()
+    except Exception:  # noqa: BLE001
+        log.exception("order domain events not enqueued: %s",
+                      [e["idempotency_key"] for e in events])
+        return 0
+    return written
+
+
+def take_pending_events(db) -> list:
+    """取出并清空会话上挂的待发事件。"""
+    return db.info.pop(_PENDING_KEY, [])

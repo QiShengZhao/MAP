@@ -365,10 +365,15 @@ await get_payment_provider(db, name)      # 加载通道配置 + 解密密钥
 |---|---|---|
 | B7-1 | 新建 `return_request_items` 子表（`return_request_id` / `order_item_id` / `requested_qty` / `received_qty` / `condition` / `disposition` / `refund_cents`），迁移时从 JSON 回填 | 2d |
 | B7-2 | 质检入库：按行录实收数量与品相，只回补 `disposition=resell` 的量 | 2d |
-| B7-3 | `_restock_return_items` 补 `reserved_stock` 处理（现在只加 `stock`） | 1d |
+| B7-3 | ~~`_restock_return_items` 补 `reserved_stock` 处理~~ **本条作废，见表后** | 0d |
 | B7-4 | 测试：实收少于申请、部分转售部分报废、质检拒收 | 1d |
 
 > `ReturnRequest.items` JSON **保留不删**——它是申请时的快照，子表是流程状态，职责不同。
+
+> **B7 已交付**（2026-08-14，迁移 `0088`）。两处偏差：
+>
+> 1. 🔴 **B7-3 作废，照它改会开一个资损口。** 计划说 `_restock_return_items` 要补 `reserved_stock` 处理。实测：退货的货**已经出过库**，下单时占的预留在发货时由 `fulfill_out`（`services/shop_erp/stock_ops.py:117-149`）释放过了——那里 `reserved_stock -= qty`，且只对预留未覆盖的部分扣 `stock`。退货回补时再减一次，预留会被扣成负数，后续下单的可售量随之算多。代码里原本就有一段注释讲清了这件事，是计划漏读了它。已加 `test_restock_never_touches_reserved_stock` 钉住——**勘误文字挡不住下一个照计划办事的人，测试可以**。
+> 2. **退款按实收封顶**（计划未列，本次一并做）。退款发生在 `received` 之后，此刻已知实收几件；仍按申请量退，质检就是白做的：买家申请退 3 件、只寄回 1 件，平台赔另外两件的货款。有质检数据才封顶（按件数比例，税与货款同比缩放以保持拆分自洽），没有的（旧单据、未录质检）行为不变。**「没质检」与「质检了但一件没收到」必须分开**——用 `received_qty` 全为 0 判断会把两者混成一个，旧单据的退款会全部变成 0，判据取的是 `disposition` 有没有被填过。
 
 ---
 
@@ -396,6 +401,14 @@ batch0-plan §9 要求批次 B 顺手留下「订单/库存/价格变更发领�
 | B8-4 | 库存事件：前台 4 处裸 SQL 收敛走 `atomic_adjust_stock` | 3d |
 | B8-5 | 价格事件：`price.changed`，9 处写入点覆盖 | 2d |
 | B8-6 | outbox DLQ + 管理端重投端点；`publish_pending_events` 补测试 | 2d |
+
+> **B8 已交付**（2026-08-14，迁移 `0089`）。四处与计划不同：
+>
+> 1. 🔴 **B8-4 无需再做——§10.1 的实测结论已过期。** 计划说「前台库存变更完全不发事件」，实测 `_enqueue_order_stock_events_after_commit`（`services/shop_order/api.py:2261`）已在 5 处调用，`inventory.adjusted` 照发，`ErpStockMovement` 也在订单事务内写。这是计划里标为 3 人日、风险最高（「改错会双重扣减」）的一项，实际不用动。
+> 2. **B8-1 的决策要补一条计划没考虑的约束**：outbox 表属 CATALOG 库、订单属 ORDER 库，而事务性 outbox 要求事件与业务改动**同事务**——跨库做不到。沿用既有做法（提交后经独立 CATALOG 会话补写），代价是「提交成功但补写前进程死掉」会丢事件。事件是尽力而为，业务数据不受影响。要真正的一致性，得给 ORDER 库单开一张 outbox 表——留批次 F 与「两套事件系统合一」一并考虑。
+> 3. **订单事件的补写点在 `get_db_for`/`session_for` 的 `finally`**，不是 14 个 `transition()` 调用点。逐点补一行「记得发事件」，漏掉一处就是一类事件永远不发、且不会报错——这一批已经因为同样的散落判据踩过四次。登记在状态机内部（唯一收口），补写在会话出口（必经之路）。
+> 4. **改 `dead` 终态必须同步改健康检查。** `ops_health` 原本把 `status == "failed"` 计为 critical；重试耗尽的行改成 `dead` 之后，若不同步加 `outbox_dead`，`outbox_failed` 会归零、告警反而变绿——**事件永久丢失的那一刻，告警恰好熄灭**。这正是本批次的招牌缺陷模式：加一个状态枚举值，散落的判据不报错、只静默做错事。
+> 5. **收尾（2026-08-14）：§10.1 的「零订阅者」已关闭。** 第一个消费者落在 `app/packs/commerce/event_signal_feed.py`：轮询 outbox 表（status=published，断点续读）而非订阅 Redis pub/sub——pub/sub 对没在听的消费者是丢失语义，表里的事件已经持久化，白给的 at-least-once 不用是浪费。把 `order.refunded`/`order.cancelled`/`price.changed` 折进三个契约信号（`commerce.order.refunded_cents` 等），供 agent Signals 消费；`EVENT_SIGNAL_FEED_ENABLED`（默认关）门控 main.py 常驻任务。⚠️ 消费口径的坑：`order.refunded` payload 里的 `refunded_cents` 是**订单累计值**（部分退款多条递增），聚合必须按订单取时间最新一条再跨订单求和——按事件求和会把同一笔退款重复计入。
 
 ⚠️ **B8-4 有两个选项，成本差很多**：收敛走 `atomic_adjust_stock` 更正确（前台库存变更从此有审计流水），但它涉及 `reserved_stock` 的释放语义（`stock_ops.py:117-149` 对 `fulfill_out` 有专门处理），**改错会双重扣减**。并行补发事件更快但留下两套库存写路径。**建议选收敛**，并把 `test_erp_reliability.py` 的库存原子性测试扩展到前台路径。
 

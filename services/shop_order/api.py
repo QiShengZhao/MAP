@@ -963,6 +963,7 @@ async def create_order(req: CreateOrderIn,
             raise HTTPException(502,
                                 f"checkout unavailable: {checkout.error}")
         order.stripe_session_id = checkout.provider_ref
+        order.payment_provider = "stripe"    # B6-2：通道在下单时就定了
         checkout_url, expires_at = checkout.checkout_url, None
     else:
         # Waffo 收银台：priceSnapshot 按订单实付总额动态定价（含运费）
@@ -984,6 +985,7 @@ async def create_order(req: CreateOrderIn,
             await db.rollback()
             raise HTTPException(502, f"checkout unavailable: {e}")
         order.waffo_session_id = session.get("sessionId", "")
+        order.payment_provider = "waffo"     # B6-2
         checkout_url = session.get("checkoutUrl")
         expires_at = session.get("expiresAt")
     await enqueue_event(
@@ -1164,6 +1166,7 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
         raise HTTPException(502,
                             f"checkout unavailable: {new_checkout.error}")
     order.stripe_session_id = new_checkout.provider_ref
+    order.payment_provider = "stripe"        # B6-2：重建收银台仍是 Stripe
     await db.commit()
     return {"order_no": order.order_no,
             "checkout_url": new_checkout.checkout_url, "paid": False}
@@ -1865,7 +1868,13 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
                 db, order, osm.PAID, reason="payment confirmed",
                 extra={"paid_at": datetime.utcnow(),
                        # 通用支付单号字段，与状态同一条 UPDATE 落盘
-                       "waffo_order_id": pay_order_id})
+                       "waffo_order_id": pay_order_id,
+                       # B6-2：通道无关引用。provider 若下单时没盖章
+                       # （存量在途单），按前缀兜底推断一次
+                       "payment_ref": pay_order_id,
+                       "payment_provider": order.payment_provider or (
+                           "stripe" if pay_order_id.startswith("pi_")
+                           else "waffo")})
         except osm.StaleOrderTransition:
             # 并发方（另一次 webhook 投递 / 超时取消任务）已经改走了状态。
             # 重试也只会重复竞争，如实返回「订单存在」即可——真正的支付确认
@@ -1886,6 +1895,11 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
     elif order.status == "cancelled":
         # 支付单号先落：即使复活失败、走自动退款，也要留下它供人工对账
         order.waffo_order_id = pay_order_id
+        order.payment_ref = pay_order_id     # B6-2
+        if not order.payment_provider:
+            order.payment_provider = ("stripe"
+                                      if pay_order_id.startswith("pi_")
+                                      else "waffo")
         if await _rededuct_stock(db, order):
             try:
                 await osm.transition(db, order, osm.PAID,

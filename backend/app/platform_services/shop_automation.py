@@ -215,6 +215,11 @@ async def run_fx_reprice(db, tenant_id: str) -> OpsAutomationRun:
             new_price = max(1, int(round(int(base) / rate)))
             old = p.price_cents
             if new_price != old:
+                # 汇率联动调价也要发事件（B8-5）：这是**自动**改价，比人工改价
+                # 更需要留痕——没人记得它什么时候动过谁的价。
+                await _emit_price_changed(
+                    tenant_id=p.tenant_id, product_id=p.id, old_cents=old,
+                    new_cents=new_price, currency=p.currency, source="fx_sync")
                 p.price_cents = new_price
                 actions.append({
                     "type": "fx_reprice",
@@ -250,3 +255,26 @@ async def run_kinds(db, tenant_id: str, kinds: list[str] | None = None) -> list[
         else:
             raise ValueError(f"unknown automation kind: {kind}")
     return out
+
+
+async def _emit_price_changed(*, tenant_id: str, product_id: str,
+                              old_cents: int, new_cents: int,
+                              currency: str = "", source: str = "") -> None:
+    """发一条 price.changed（B8-5），失败只记日志。
+
+    价格已经改成功了，事件发不出去不该让整个自动化作业失败——那会把一次成功
+    的调价变成一次回滚。
+    """
+    from app.infra.db import session_for
+    from app.infra.db_bindings import CATALOG
+    from services.shop_erp.events import enqueue_price_changed
+
+    try:
+        async with session_for(CATALOG) as db:
+            await enqueue_price_changed(
+                db, tenant_id=tenant_id or "", product_id=product_id,
+                old_cents=old_cents, new_cents=new_cents,
+                currency=currency, source=source)
+            await db.commit()
+    except Exception:  # noqa: BLE001
+        log.exception("price.changed not enqueued for %s", product_id)

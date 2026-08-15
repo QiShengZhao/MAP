@@ -71,6 +71,30 @@ class PaymentProvider:
         """校验 webhook 签名并解析事件；校验失败返回空 dict（falsy）。"""
         return {}
 
+    def normalize_webhook_event(self, event: dict) -> dict:
+        """把 provider 原生事件翻成规范形状（B6-1）。
+
+        handler 此前直读 ``obj.get("payment_intent")`` 等 Stripe 字段——
+        接第二家收单时，webhook 处理就要整段复制。规范形状::
+
+            {"kind":         "checkout_completed" | "refund" | "dispute"
+                             | ""   # 不认识或与收单无关，调用方应直接忽略
+             "event_id":     provider 事件号（幂等键）
+             "order_ref":    业务订单号（我们塞进 metadata 的那个）
+             "payment_ref":  收款引用（退款/对账用它定位订单）
+             "amount_cents": 本次事件涉及金额
+             "total_cents":  原始收款总额（退款对账区分全额/部分）
+             "dispute_ref":  争议单号
+             "reason":       争议原因
+             "raw":          原生事件（渐进迁移期兜底）}
+
+        默认实现一律 ``kind=""``——没写 normalizer 的 provider 其事件被
+        安全忽略，而不是被按 Stripe 的字段猜。
+        """
+        return {"kind": "", "event_id": "", "order_ref": "",
+                "payment_ref": "", "amount_cents": 0, "total_cents": 0,
+                "dispute_ref": "", "reason": "", "raw": event}
+
     def supported_methods(self, country: str) -> list[str]:
         """该地区可用的本地支付方式（批次 B/E 的本地支付入口）。"""
         return []

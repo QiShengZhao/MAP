@@ -16,7 +16,8 @@ from services.shop_erp.agent_tools import get_tool, safe_plan
 from services.shop_erp.agent_executor import execute_tool
 from services.shop_erp.audit import record_audit
 from services.shop_erp import erp_ai
-from services.shop_erp.events import enqueue_event
+from services.shop_erp.events import (enqueue_event,
+                                       enqueue_price_changed)
 from services.shop_erp.source_adapters import get_source_adapter
 
 
@@ -172,6 +173,13 @@ async def start_source_import(db, auth, payload: dict,
             if operation == "updated":
                 product.name = normalized["name"] or external_id
                 product.description = normalized["description"]
+                # Agent 自动改价比人工改价更需要留痕（B8-5）：没人记得
+                # 它什么时候动过谁的价，出了纠纷只能靠猜。
+                await enqueue_price_changed(
+                    db, tenant_id=auth.tenant_id, product_id=product.id,
+                    old_cents=product.price_cents,
+                    new_cents=normalized["price_cents"],
+                    currency=normalized["currency"], source="agent_import")
                 product.price_cents = normalized["price_cents"]
                 product.currency = normalized["currency"]
                 product.category_id = normalized["category_id"]
@@ -362,6 +370,10 @@ async def apply_source_update(db, auth, run: ErpAgentRun) -> dict:
     normalized = _normalize(run.input_json or {}, channel)
     product.name = normalized["name"] or product.name
     product.description = normalized["description"]
+    await enqueue_price_changed(
+        db, tenant_id=auth.tenant_id, product_id=product.id,
+        old_cents=product.price_cents, new_cents=normalized["price_cents"],
+        currency=normalized["currency"], source="agent_update")
     product.price_cents = normalized["price_cents"]
     product.currency = normalized["currency"]
     if normalized["images"]:
@@ -379,6 +391,10 @@ async def apply_source_update(db, auth, run: ErpAgentRun) -> dict:
         row = existing.get(variant["sku"])
         if row:
             row.options = variant["options"]
+            await enqueue_price_changed(
+                db, tenant_id=auth.tenant_id, product_id=product.id,
+                variant_id=row.id, old_cents=row.price_cents,
+                new_cents=variant["price_cents"], source="agent_update")
             row.price_cents = variant["price_cents"]
             row.weight_g = variant["weight_g"]
     await db.flush()

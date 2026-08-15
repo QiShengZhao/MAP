@@ -38,6 +38,49 @@ BUYER_TRANSITIONS = frozenset({
 })
 
 
+# ---------- 质检（B7-2）----------
+# 品相与处置是两件事：品相描述货物**是什么样**，处置决定**怎么办**。合并成
+# 一个字段（比如只留 "damaged"）会逼着调用方从品相推断处置，而「拆封过但
+# 完好」到底能不能转售是业务决策，不是品相的必然推论。
+NEW, OPENED, DAMAGED = "new", "opened", "damaged"
+CONDITIONS = frozenset({NEW, OPENED, DAMAGED})
+
+RESELL, SCRAP, REFURBISH = "resell", "scrap", "refurbish"
+DISPOSITIONS = frozenset({RESELL, SCRAP, REFURBISH})
+
+
+def resellable_units(rows) -> int:
+    """这批质检结论里可回补可售库存的件数。
+
+    **只有 ``resell`` 计入**。报废件加回库存等于把卖不出去的货算成可卖，超卖
+    正是这么来的；翻新件要走翻新流程后再单独入库，此刻也不可售。
+    """
+    return sum(max(0, int(getattr(r, "received_qty", 0) or 0))
+               for r in rows
+               if (getattr(r, "disposition", "") or "") == RESELL)
+
+
+def validate_inspection(received_qty: int, requested_qty: int,
+                        condition: str, disposition: str) -> None:
+    """校验一行质检录入；不合法抛 ValueError（调用方转 400）。
+
+    实收允许**少于**申请（少寄、丢件），但不允许多于——多出来的货不在这张
+    退货单的授权范围内，收下来会让退款额与实物脱钩，库存也凭空多一件。
+    """
+    if received_qty < 0:
+        raise ValueError("received qty must not be negative")
+    if received_qty > requested_qty:
+        raise ValueError(
+            f"received {received_qty} exceeds requested {requested_qty}")
+    if condition and condition not in CONDITIONS:
+        raise ValueError(f"unknown condition: {condition}")
+    if disposition and disposition not in DISPOSITIONS:
+        raise ValueError(f"unknown disposition: {disposition}")
+    if received_qty > 0 and not disposition:
+        # 收了货却不说怎么处置，库存就无从回补，单据会卡在「收到但没入账」
+        raise ValueError("disposition is required once units are received")
+
+
 class InvalidReturnTransition(Exception):
     """非法状态迁移；调用方转成 409。"""
 
