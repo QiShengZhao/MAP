@@ -266,6 +266,8 @@ slug 已在 C2。这里是剩下三块。
 | C7-3 | 删除前端抢权的 `public/robots.txt` / `sitemap.xml`（若仍存在）；canonical 与 C2 slug 对齐 | 1d |
 | C7-4 | 测试：社交 UA 返回含 og:title 的 HTML；浏览器 UA 仍是 SPA 壳 | 1d |
 
+> **C7 已交付**（2026-08-15）：社交 UA（Twitter/Facebook/WhatsApp/微信）走与 Google 相同的 SSR 壳，未写入 `AI_CRAWLER_UAS`。浏览器仍是 SPA，但首包已注入 og 标签。shopfront `public/robots.txt` / `sitemap.xml` 已删，权威留在后端。
+
 ---
 
 ## 10. 🪝 Agent 钩子（批次 C 的 Definition of Done）

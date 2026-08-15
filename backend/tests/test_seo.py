@@ -17,6 +17,7 @@ from app.domain.models import (
     PLATFORM_TENANT_SLUG, Base, Product, ProductReview, ProductVariant,
     ShopCategory, Tenant,
 )
+from app.infra.ai_crawler import AI_CRAWLER_UAS, detect_ai_crawler
 
 ROBOTS = Path(__file__).parent.parent / "app" / "static" / "robots.txt"
 AI_BOTS = ["GPTBot", "OAI-SearchBot", "ClaudeBot", "PerplexityBot",
@@ -35,14 +36,14 @@ def _ld_by_type(html: str, typ: str) -> list[dict]:
 
 @pytest.fixture()
 def _seo_engine():
-    """独立内存库：client 与 db_session（测试内造数）共用，收尾 dispose。"""
+    """独立内存库：client 与 seo_db（测试内造数）共用，收尾 dispose。"""
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     yield engine
     asyncio.run(engine.dispose())
 
 
 @pytest.fixture()
-def client(_seo_engine, monkeypatch):
+def seo_client(_seo_engine, monkeypatch):
     """独立 mini app（不触发 backend lifespan）+ 独立内存库（收尾 dispose）。"""
     from app.infra import db as db_mod
 
@@ -142,7 +143,7 @@ def client(_seo_engine, monkeypatch):
 
 
 @pytest.fixture()
-async def db_session(_seo_engine):
+async def seo_db(_seo_engine):
     """与 client 同一内存库的会话（测试内按 lang 造数用）。"""
     factory = async_sessionmaker(_seo_engine, expire_on_commit=False)
     async with factory() as s:
@@ -161,9 +162,9 @@ def test_robots_txt_allows_ai_crawlers():
     assert "Disallow: /admin/" in text
 
 
-def test_sitemap_contains_products_and_core_pages(client):
+def test_sitemap_contains_products_and_core_pages(seo_client):
     """sitemap 动态生成，含商品详情页 + 核心页 + lastmod。"""
-    r = client.get("/sitemap.xml")
+    r = seo_client.get("/sitemap.xml")
     assert r.status_code == 200
     assert "urlset" in r.text and "sitemaps.org" in r.text
     assert "/product/p-seo-1" in r.text and "/product/p-seo-2" in r.text
@@ -173,9 +174,9 @@ def test_sitemap_contains_products_and_core_pages(client):
     assert "lastmod" in r.text and "2026-" in r.text
 
 
-def test_llms_txt_plain_text_structure(client):
+def test_llms_txt_plain_text_structure(seo_client):
     """/llms.txt：纯文本（无 HTML/Markdown），五段结构齐全，链接真实可达。"""
-    r = client.get("/llms.txt")
+    r = seo_client.get("/llms.txt")
     assert r.status_code == 200
     assert "text/plain" in r.headers.get("content-type", "")
     txt = r.text
@@ -201,9 +202,9 @@ def test_llms_txt_plain_text_structure(client):
     assert "Rated 4.5 from 2 verified reviews" in txt
 
 
-def test_product_seo_page_dynamic_meta(client):
+def test_product_seo_page_dynamic_meta(seo_client):
     """商品 SSR 页：H1 唯一，title≤60，description≤160。"""
-    r = client.get("/product/p-seo-1")
+    r = seo_client.get("/product/p-seo-1")
     assert r.status_code == 200
     h = r.text
     assert h.count("<h1") == 1
@@ -216,9 +217,9 @@ def test_product_seo_page_dynamic_meta(client):
         assert marker in h, marker
 
 
-def test_product_schema_complete_and_consistent(client):
+def test_product_schema_complete_and_consistent(seo_client):
     """Product Schema：必填字段 + hasVariant + aggregateRating，且与页面一致。"""
-    h = client.get("/product/p-seo-1").text
+    h = seo_client.get("/product/p-seo-1").text
     blocks = _ld_by_type(h, "Product")
     assert len(blocks) == 1
     p = blocks[0]
@@ -248,9 +249,9 @@ def test_product_schema_complete_and_consistent(client):
     assert p["aggregateRating"]["reviewCount"] == "2"
 
 
-def test_organization_and_breadcrumb_on_product(client):
+def test_organization_and_breadcrumb_on_product(seo_client):
     """商品页含 Organization + BreadcrumbList，路径层级真实。"""
-    h = client.get("/product/p-seo-1").text
+    h = seo_client.get("/product/p-seo-1").text
     orgs = _ld_by_type(h, "Organization")
     assert len(orgs) == 1
     org = orgs[0]
@@ -268,9 +269,9 @@ def test_organization_and_breadcrumb_on_product(client):
     assert steps[2]["item"].endswith("/product/p-seo-1")
 
 
-def test_products_list_page_itemlist(client):
+def test_products_list_page_itemlist(seo_client):
     """列表页 ItemList：商品名称/链接/价格摘要，且与页面卡片一致。"""
-    r = client.get("/products")
+    r = seo_client.get("/products")
     assert r.status_code == 200
     h = r.text
     blocks = _ld_by_type(h, "ItemList")
@@ -292,22 +293,22 @@ def test_products_list_page_itemlist(client):
         "Home", "All Products"]
 
 
-def test_store_home_injects_org_and_breadcrumb(client):
+def test_store_home_injects_org_and_breadcrumb(seo_client):
     """store 首页注入 Organization + BreadcrumbList（数据真实）。"""
-    r = client.get("/store/")
+    r = seo_client.get("/store/")
     assert r.status_code == 200
     assert len(_ld_by_type(r.text, "Organization")) == 1
     crumbs = _ld_by_type(r.text, "BreadcrumbList")
     assert crumbs and crumbs[0]["itemListElement"][0]["name"] == "Home"
 
 
-def test_product_seo_page_404(client):
-    assert client.get("/product/not-exist").status_code == 404
+def test_product_seo_page_404(seo_client):
+    assert seo_client.get("/product/not-exist").status_code == 404
 
 
-def test_product_content_structure(client):
+def test_product_content_structure(seo_client):
     """商品页内容结构：TL;DR + Key Specs + FAQ + 内链（数据驱动）。"""
-    h = client.get("/product/p-seo-1").text
+    h = seo_client.get("/product/p-seo-1").text
     # TL;DR 结论先行：真实字段（名称/价格）
     assert 'class="tldr"' in h and "TL;DR:" in h
     assert "Wireless Noise Cancelling Headphones Pro" in h and "129.99" in h
@@ -327,9 +328,9 @@ def test_product_content_structure(client):
     assert "Compare with Budget Bluetooth Earbuds" in h  # 同分类相关商品
 
 
-def test_buying_guide_data_driven(client):
+def test_buying_guide_data_driven(seo_client):
     """购买指南：对比表 + 评分排序 + 推荐理由 + FAQ + 404。"""
-    r = client.get("/guides/headphones")
+    r = seo_client.get("/guides/headphones")
     assert r.status_code == 200
     h = r.text
     assert "2026 Best Headphones Buying Guide" in h
@@ -341,17 +342,17 @@ def test_buying_guide_data_driven(client):
     assert len(_ld_by_type(h, "FAQPage")) == 1
     assert _ld_by_type(h, "BreadcrumbList")[0]["itemListElement"][-1][
         "name"].startswith("2026 Best")
-    assert client.get("/guides/not-exist").status_code == 404
+    assert seo_client.get("/guides/not-exist").status_code == 404
 
 
-def test_bot_ua_gets_full_ssr_home(client):
+def test_bot_ua_gets_full_ssr_home(seo_client):
     """AI 爬虫 UA 访问 /store/ 返回完整 SSR HTML（含商品，非空白 SPA）。"""
     for ua in ["GPTBot/1.0 (+https://openai.com/gptbot)",
                "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) "
                "Chrome/120.0 Safari/537.36 ClaudeBot/1.0",
                "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
                "PerplexityBot/1.0"]:
-        r = client.get("/store/", headers={"User-Agent": ua})
+        r = seo_client.get("/store/", headers={"User-Agent": ua})
         assert r.status_code == 200
         assert "Featured Products" in r.text            # SSR 首页特征
         assert "Headphones" in r.text                   # 商品内容可见
@@ -360,17 +361,17 @@ def test_bot_ua_gets_full_ssr_home(client):
         assert len(_ld_by_type(r.text, "ItemList")) == 1
 
 
-def test_normal_ua_gets_spa_home(client):
+def test_normal_ua_gets_spa_home(seo_client):
     """普通浏览器 UA 访问 /store/ 返回 SPA（注入 JSON-LD，不重定向）。"""
-    r = client.get("/store/", headers={"User-Agent": "Mozilla/5.0 Chrome/120"})
+    r = seo_client.get("/store/", headers={"User-Agent": "Mozilla/5.0 Chrome/120"})
     assert r.status_code == 200
     assert 'id="root"' in r.text                      # React SPA 挂载点
     assert len(_ld_by_type(r.text, "Organization")) == 1  # 注入仍生效
 
 
-def test_category_page_itemlist_and_404(client):
+def test_category_page_itemlist_and_404(seo_client):
     """分类页：ItemList 按分类 + Breadcrumb（Home > 分类名）+ 404。"""
-    r = client.get("/category/headphones")
+    r = seo_client.get("/category/headphones")
     assert r.status_code == 200
     h = r.text
     assert "Headphones" in h
@@ -380,10 +381,10 @@ def test_category_page_itemlist_and_404(client):
     crumbs = _ld_by_type(h, "BreadcrumbList")[0]["itemListElement"]
     assert [s["name"] for s in crumbs] == ["Home", "Headphones"]
     assert crumbs[1]["item"].endswith("/category/headphones")
-    assert client.get("/category/not-exist").status_code == 404
+    assert seo_client.get("/category/not-exist").status_code == 404
 
 
-def test_html_size_under_100kb(client):
+def test_html_size_under_100kb(seo_client):
     """HTML 大小控制：所有 SSR 页 < 100KB（防内联膨胀）。"""
     pages = [
         ("/product/p-seo-1", {}),
@@ -393,18 +394,18 @@ def test_html_size_under_100kb(client):
         ("/store/", {"User-Agent": "Mozilla/5.0 Chrome/120"}),
     ]
     for path, headers in pages:
-        r = client.get(path, headers=headers)
+        r = seo_client.get(path, headers=headers)
         assert r.status_code == 200
         assert len(r.content) < 100 * 1024, f"{path} HTML {len(r.content)}B 超限"
 
 
-def test_product_cache_hits(client):
+def test_product_cache_hits(seo_client):
     """商品数据服务端缓存：命中后不再查库（simple_cache 生效）。"""
     from app.infra import simple_cache
     import asyncio
 
     # 第一次请求写入缓存
-    r1 = client.get("/products")
+    r1 = seo_client.get("/products")
     assert r1.status_code == 200
     # 直接验证缓存模块 get/set/包装（第二次调用不执行 fn）
     async def _check():
@@ -425,31 +426,108 @@ def test_product_cache_hits(client):
     assert r1.status_code == 200
 
 
-async def test_seo_product_page_localized(client, db_session):
+async def test_seo_product_page_localized(seo_client, seo_db):
     """商品 SSR 页按 ?lang= 输出本地化标题；含 hreflang 交替链接。"""
     from sqlalchemy import select
 
-    pt = await db_session.scalar(select(Tenant).where(
+    pt = await seo_db.scalar(select(Tenant).where(
         Tenant.slug == PLATFORM_TENANT_SLUG))
     if not pt:
         pt = Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
                     plan="enterprise")
-        db_session.add(pt)
-        await db_session.flush()
+        seo_db.add(pt)
+        await seo_db.flush()
     p = Product(tenant_id=pt.id, name="茶碗", price_cents=1999, stock=5,
                 active=True, category_id="c1",
                 names={"ja": "茶碗", "en": "Tea Bowl"})
-    db_session.add(p)
-    await db_session.commit()
+    seo_db.add(p)
+    await seo_db.commit()
 
-    r = client.get(f"/product/{p.id}")
+    r = seo_client.get(f"/product/{p.id}")
     assert r.status_code == 200
     assert "Tea Bowl" in r.text   # 无 lang：en 优先旧行为（plan 断言"茶碗"与旧行为矛盾）
 
-    r = client.get(f"/product/{p.id}?lang=ja")
+    r = seo_client.get(f"/product/{p.id}?lang=ja")
     assert "茶碗" in r.text
     assert 'hreflang="x-default"' in r.text
     assert 'hreflang="ja"' in r.text
 
-    r = client.get(f"/product/{p.id}?lang=en")
+    r = seo_client.get(f"/product/{p.id}?lang=en")
     assert "Tea Bowl" in r.text
+
+
+SOCIAL_UAS = [
+    "Twitterbot/1.0",
+    "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+    "Facebot/1.0",
+    "WhatsApp/2.23.1.76 A",
+    "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Version/4.0 Chrome/100.0.4896.127 "
+    "Mobile Safari/537.36 MicroMessenger/8.0.2.1860(0x28000234)",
+]
+
+_SHOPFRONT_PUBLIC = (
+    Path(__file__).resolve().parents[2]
+    / "webfront" / "apps" / "shopfront" / "public"
+)
+
+
+def test_social_tokens_not_in_ai_crawler_uas():
+    """社交 UA 不得写入 AI_CRAWLER_UAS（那份列表喂给 GA AI 爬虫指标）。"""
+    forbidden = (
+        "Twitterbot", "facebookexternalhit", "Facebot",
+        "WhatsApp", "MicroMessenger",
+    )
+    listed = {t.lower() for t in AI_CRAWLER_UAS}
+    for token in forbidden:
+        assert token.lower() not in listed, token
+        assert detect_ai_crawler(token) is None, token
+
+
+def test_social_ua_store_home_is_ssr_with_og_title(seo_client):
+    """社交爬虫访问 /store/ 拿到与 Google 相同的 SSR 壳，且含 og:title。"""
+    for ua in SOCIAL_UAS:
+        r = seo_client.get("/store/", headers={"User-Agent": ua})
+        assert r.status_code == 200, ua
+        assert "og:title" in r.text, ua
+        assert "Featured Products" in r.text, ua
+        assert '<div class="grid">' in r.text, ua
+        assert 'id="root"' not in r.text, ua
+
+
+def test_googlebot_ssr_home_has_og_title(seo_client):
+    """搜索爬虫 SSR 首页同样带 og:title（不依赖 React）。"""
+    r = seo_client.get("/store/", headers={
+        "User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; "
+                      "+http://www.google.com/bot.html)",
+    })
+    assert r.status_code == 200
+    assert "Featured Products" in r.text
+    assert "og:title" in r.text
+    assert "og:description" in r.text
+    assert "og:image" in r.text
+
+
+def test_browser_ua_spa_already_has_og_meta(seo_client):
+    """浏览器仍是 SPA 壳（有 React root），但首包 HTML 已含 og 标签。"""
+    r = seo_client.get("/store/", headers={"User-Agent": "Mozilla/5.0 Chrome/120"})
+    assert r.status_code == 200
+    assert 'id="root"' in r.text
+    assert "Featured Products" not in r.text
+    assert "og:title" in r.text
+    assert "og:description" in r.text
+    assert "og:image" in r.text
+
+
+def test_social_ua_product_page_has_og_title(seo_client):
+    """社交爬虫抓商品页也能直接读到 og:title。"""
+    r = seo_client.get("/product/p-seo-1", headers={"User-Agent": "Twitterbot/1.0"})
+    assert r.status_code == 200
+    assert "og:title" in r.text
+    assert "Wireless Noise Cancelling Headphones" in r.text
+
+
+def test_shopfront_public_does_not_steal_robots_or_sitemap():
+    """前端 public/ 不得再放 robots.txt / sitemap.xml（权威在后端 routes_seo）。"""
+    assert not (_SHOPFRONT_PUBLIC / "robots.txt").exists()
+    assert not (_SHOPFRONT_PUBLIC / "sitemap.xml").exists()
