@@ -1,4 +1,4 @@
-import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop, ContentItem } from "./types";
+import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop, ContentItem, ProductQuestion } from "./types";
 import { session } from "./session";
 import { analyticsSessionId } from "@/lib/analytics";
 import {
@@ -199,6 +199,16 @@ export const shopApi = {
         .then((r) => pick<any>(r, "reviews").map(toReview)),
       () => mockReviews(idOrSlug),
     ),
+
+  getProductQa: (idOrSlug: string, shop?: string): Promise<{ questions: ProductQuestion[] }> =>
+    req<{ questions: ProductQuestion[] }>(
+      `/v1/shop/ugc/products/${encodeURIComponent(idOrSlug)}/qa`,
+      { query: shop ? { shop } : undefined }),
+
+  askProductQuestion: (payload: { product_id: string; question: string }) =>
+    req<{ id: string; status: string }>("/v1/shop/ugc/questions", {
+      method: "POST", body: payload, auth: true,
+    }),
 
   /** 待评价清单：只有本人已妥投的订单行才能评价（后端强校验，防刷评） */
   getReviewableItems: () =>

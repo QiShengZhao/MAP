@@ -1,24 +1,14 @@
 import { useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useAuth, useI18n } from "@map/shared";
+import { CONSOLE_NAVIGATION } from "../navigation";
 
-const NAV = [
-  { to: "/", key: "概览", end: true, icon: "📊" },
-  { to: "/shops", key: "商家审核 / 管理", icon: "🏪" },
-  { to: "/payouts", key: "资金 / 提现", icon: "💰" },
-  { to: "/payments", key: "支付通道", icon: "🏦" },
-  { to: "/billing", key: "Token 计费", icon: "💳" },
-  { to: "/ops", key: "平台运维", icon: "🖥️" },
-  { to: "/logs", key: "日志管理", icon: "📄" },
-  { to: "/users", key: "用户管理", icon: "👥" },
-  { to: "/api-keys", key: "API Key 管理", icon: "🔑" },
-  { to: "/risk", key: "风险治理", icon: "🛡️" },
-  { to: "/workflow-governance", key: "Workflow 治理", icon: "🔁" },
-  { to: "/commerce/products", key: "商城商品", icon: "📦" },
-  { to: "/commerce/orders", key: "商城订单", icon: "🧾" },
-  { to: "/mcp", key: "MCP 服务", icon: "🔌" },
-  { to: "/runs", key: "运行记录", icon: "🧪" },
-];
+const NAV = CONSOLE_NAVIGATION.map((n) => ({
+  to: n.route,
+  key: n.label,
+  icon: n.icon ?? "•",
+  end: n.end ?? n.route === "/",
+}));
 
 const TITLES: Record<string, string> = Object.fromEntries(NAV.map((n) => [n.to, n.key]));
 

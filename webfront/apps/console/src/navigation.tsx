@@ -5,6 +5,8 @@ export interface ConsoleNavItem {
   permission: string;
   apiMethods: string[];
   status: "ready" | "partial";
+  icon?: string;
+  end?: boolean;
 }
 
 export const CONSOLE_NAVIGATION: ConsoleNavItem[] = [

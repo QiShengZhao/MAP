@@ -5,6 +5,8 @@ export interface ErpNavItem {
   permission: string;
   apiMethods: string[];
   status: "ready" | "partial";
+  icon?: string;
+  end?: boolean;
 }
 
 export const ERP_NAVIGATION: ErpNavItem[] = [

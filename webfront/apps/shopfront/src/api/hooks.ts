@@ -29,6 +29,24 @@ export const useReviews = (idOrSlug?: string) =>
     enabled: !!idOrSlug,
   });
 
+export const useProductQa = (idOrSlug?: string) =>
+  useQuery({
+    queryKey: ["product-qa", idOrSlug, currentLang()],
+    queryFn: () => shopApi.getProductQa(idOrSlug as string),
+    enabled: !!idOrSlug,
+  });
+
+export const useAskProductQuestion = (idOrSlug?: string) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { product_id: string; question: string }) =>
+      shopApi.askProductQuestion(payload),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["product-qa", idOrSlug] });
+    },
+  });
+};
+
 /** 待评价清单（需登录）：后端只放行本人已妥投的订单行 */
 export const useReviewableItems = () => {
   const loggedIn = useSession().isLoggedIn;

@@ -44,6 +44,20 @@ export interface Product {
   created_at?: string;
   /** 运营标签，合集页按此取货 */
   tags?: string[];
+  model?: ProductModel;
+}
+
+export interface ProductModel {
+  attributes: Array<{ key: string; value: unknown; attribute_def_id: string }>;
+  bundle_items: Array<{ child_id: string; qty: number }>;
+  relations: Array<{ to_id: string; kind: "accessory" | "substitute" | "related"; sort_order: number }>;
+}
+
+export interface ProductQuestion {
+  id: string;
+  question: string;
+  created_at: string;
+  answers: Array<{ id: string; body: string; role: "merchant" | "buyer"; created_at: string }>;
 }
 
 export interface Category {

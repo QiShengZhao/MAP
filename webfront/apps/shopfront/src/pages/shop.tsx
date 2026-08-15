@@ -8,8 +8,8 @@ import { useSeo } from "@/seo/useSeo";
 import { pageUrl } from "@/seo/site";
 import { buildProductLd, buildBreadcrumbLd } from "@/seo/schema";
 import {
-  useCategories, useCreateReview, useProduct, useProducts, useReviewableItems,
-  useReviews, useSession, useWishlist,
+  useAskProductQuestion, useCategories, useCreateReview, useProduct, useProducts,
+  useProductQa, useReviewableItems, useReviews, useSession, useWishlist,
 } from "@/api/hooks";
 import { shopApi } from "@/api/client";
 import { cn } from "@/lib/cn";
@@ -115,6 +115,8 @@ export function ProductPage() {
   const { t } = useI18n();
   const { data: p, isLoading } = useProduct(slug);
   const { data: reviews } = useReviews(slug);
+  const { data: qa } = useProductQa(slug);
+  const askQuestion = useAskProductQuestion(slug);
   const { add } = useCart();
   const { openCart } = useUI();
   const navigate = useNavigate();
@@ -266,7 +268,7 @@ export function ProductPage() {
           </button>
           {!p.in_stock && <p className="mt-3 text-sm text-err">{t("common.outOfStock")}</p>}
 
-          <div className="mt-6">
+           <div className="mt-6">
             <Accordion title={t("product.details")} defaultOpen>
               <p>{p.description || t("common.empty")}</p>
             </Accordion>
@@ -280,6 +282,39 @@ export function ProductPage() {
             <Accordion title={t("product.specs")}>
               <p>{t("product.specsLine", { sku: p.id, currency: p.currency })}</p>
             </Accordion>
+            {p.model?.attributes?.length ? (
+              <Accordion title="Product attributes">
+                <dl className="grid grid-cols-2 gap-2 text-sm">
+                  {p.model.attributes.map((attribute) => (
+                    <div key={attribute.attribute_def_id}>
+                      <dt className="text-ink-faint">{attribute.key}</dt>
+                      <dd className="text-ink-dim">{String(attribute.value ?? "")}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </Accordion>
+            ) : null}
+            {p.model?.bundle_items?.length ? (
+              <Accordion title="Bundle contents">
+                <ul className="space-y-1 text-sm text-ink-dim">
+                  {p.model.bundle_items.map((item) => (
+                    <li key={item.child_id}>{item.child_id} × {item.qty}</li>
+                  ))}
+                </ul>
+              </Accordion>
+            ) : null}
+            {p.model?.relations?.length ? (
+              <Accordion title="Related products">
+                <div className="flex flex-wrap gap-2">
+                  {p.model.relations.map((relation) => (
+                    <Link key={`${relation.kind}-${relation.to_id}`} to={`/product/${relation.to_id}`}
+                      className="chip text-xs">
+                      {relation.kind}: {relation.to_id}
+                    </Link>
+                  ))}
+                </div>
+              </Accordion>
+            ) : null}
           </div>
         </div>
       </div>
@@ -316,11 +351,59 @@ export function ProductPage() {
             </ul>
           )}
           <WriteReview productId={p.id} />
+          <AskQuestion productId={p.id} mutation={askQuestion} />
         </section>
         <RelatedProducts category={p.category} exclude={p.id} />
       </div>
+      {qa?.questions?.length ? (
+        <section className="mt-14">
+          <h2 className="font-serif text-2xl text-ink">Questions & answers</h2>
+          <div className="mt-4 space-y-3">
+            {qa.questions.map((question) => (
+              <article key={question.id} className="card-surface p-4">
+                <p className="font-medium text-ink">Q: {question.question}</p>
+                {question.answers.map((answer) => (
+                  <p key={answer.id} className="mt-2 text-sm text-ink-dim">
+                    A: {answer.body}
+                  </p>
+                ))}
+              </article>
+            ))}
+          </div>
+        </section>
+      ) : null}
       <StickyBar p={p} onAdd={() => { add(p, qty); openCart(); }} />
     </Container>
+  );
+}
+
+function AskQuestion({ productId, mutation }: {
+  productId: string;
+  mutation: ReturnType<typeof useAskProductQuestion>;
+}) {
+  const { isLoggedIn } = useSession();
+  const [question, setQuestion] = useState("");
+  if (!isLoggedIn) return null;
+  return (
+    <form className="mt-6 card-surface p-4" onSubmit={(event) => {
+      event.preventDefault();
+      const value = question.trim();
+      if (!value) return;
+      mutation.mutate({ product_id: productId, question: value });
+      setQuestion("");
+    }}>
+      <p className="font-medium text-ink">Ask a question</p>
+      <div className="mt-3 flex gap-2">
+        <input className="input min-w-0 flex-1" value={question}
+          onChange={(event) => setQuestion(event.target.value)}
+          placeholder="Ask about size, materials, or delivery" maxLength={1000} />
+        <button className="btn-primary" disabled={mutation.isPending || !question.trim()}>
+          {mutation.isPending ? "Sending…" : "Ask"}
+        </button>
+      </div>
+      {mutation.isSuccess && <p className="mt-2 text-xs text-jade">Question submitted for review.</p>}
+      {mutation.isError && <p className="mt-2 text-xs text-err">{(mutation.error as Error).message}</p>}
+    </form>
   );
 }
 
