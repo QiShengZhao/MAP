@@ -552,7 +552,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   ├── main.py                    # FastAPI 入口 + 静态资源托管
 │   │   ├── config.py                  # 全配置 + 生产环境强校验
 │   │   │
-│   │   ├── infra/                     # 基础设施层（db / redis / object_storage / cache / AI 爬虫埋点 …）
+│   │   ├── infra/                     # 基础设施层（db / redis / object_storage / cache / AI·社交爬虫 UA …）
 │   │   ├── domain/                    # 业务域模型（models.py · erp_models.py；全表 tenant_id）
 │   │   │
 │   │   ├── api/                       # 接入层（deps + 22× routes_*.py）

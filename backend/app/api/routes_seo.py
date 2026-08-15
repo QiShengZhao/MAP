@@ -14,6 +14,7 @@ llms.txt 同理：仅输出数据库中真实存在的分类/商品/指南/内�
 """
 import html as html_mod
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -49,11 +50,58 @@ _JSONLD_HOOK = "<!--SEO_JSON_LD-->"       # 静态首页注入占位符
 _CACHE_TTL = 60.0                          # 商品/列表/分类只读数据缓存（秒）
 
 # AI 爬虫 UA 识别复用 app.infra.ai_crawler（单一事实源，含中间件/埋点）
+# 社交爬虫另册：要 SSR 壳，但不进 AI_CRAWLER_UAS / GA AI 指标
 from app.infra.ai_crawler import detect_ai_crawler
+from app.infra.social_crawler import detect_social_crawler
+
+_STORE_OG_TITLE = "MAP Shop · 青花瓷跨境商城"
+_STORE_OG_DESC = (
+    "MAP cross-border store: first-party physical goods, "
+    "worldwide shipping, live tracking and secure payment."
+)
 
 
 def _is_bot(request: Request) -> bool:
-    return detect_ai_crawler(request.headers.get("user-agent")) is not None
+    ua = request.headers.get("user-agent")
+    return (detect_ai_crawler(ua) is not None
+            or detect_social_crawler(ua) is not None)
+
+
+def _store_og_image(base: str) -> str:
+    return f"{base}/store/og-default.svg"
+
+
+def _store_og_html(base: str) -> str:
+    """首页 og 标签（SSR 与 SPA 注入同源）。"""
+    e = html_mod.escape
+    return (
+        f'<meta property="og:type" content="website">\n'
+        f'<meta property="og:title" content="{e(_STORE_OG_TITLE)}">\n'
+        f'<meta property="og:description" content="{e(_STORE_OG_DESC)}">\n'
+        f'<meta property="og:url" content="{e(base)}/store/">\n'
+        f'<meta property="og:image" content="{e(_store_og_image(base))}">\n'
+        f'<meta name="twitter:card" content="summary_large_image">\n'
+    )
+
+
+def _upsert_meta(html: str, attr: str, name: str, content: str) -> str:
+    """替换或插入 <meta {attr}="name" content="...">，保证首包即有。"""
+    tag = f'<meta {attr}="{name}" content="{html_mod.escape(content)}">'
+    pat = re.compile(
+        rf'<meta\s+[^>]*{attr}=["\']{re.escape(name)}["\'][^>]*/?>',
+        re.I,
+    )
+    if pat.search(html):
+        return pat.sub(tag, html, count=1)
+    return html.replace("</head>", f"{tag}\n</head>", 1)
+
+
+def _upsert_title(html: str, title: str) -> str:
+    tag = f"<title>{html_mod.escape(title)}</title>"
+    if re.search(r"<title>.*?</title>", html, re.I | re.S):
+        return re.sub(r"<title>.*?</title>", tag, html, count=1,
+                      flags=re.I | re.S)
+    return html.replace("</head>", f"{tag}\n</head>", 1)
 
 
 def _clip(text: str, limit: int) -> str:
@@ -1114,10 +1162,11 @@ async def _store_home_ssr(db) -> HTMLResponse:
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>MAP Shop · 青花瓷跨境商城</title>
-<meta name="description" content="MAP cross-border store: first-party physical goods, worldwide shipping, live tracking and secure payment.">
+<title>{html_mod.escape(_STORE_OG_TITLE)}</title>
+<meta name="description" content="{html_mod.escape(_STORE_OG_DESC)}">
 <link rel="canonical" href="{base}/store/">
 <meta name="robots" content="index,follow">
+{_store_og_html(base)}
 {ld}
 <style>{_LIST_CSS}</style>
 </head>
@@ -1139,12 +1188,17 @@ async def _store_home_ssr(db) -> HTMLResponse:
 
 
 def _inject_home(path: str, org_name: str) -> HTMLResponse:
-    """读取静态首页，在 </head> 前注入 JSON-LD（占位符或直接插入）。"""
+    """读取静态首页，服务端注入 JSON-LD + document/og meta（不依赖 React hydrate）。"""
     file = _STATIC / path / "index.html"
     if not file.exists():
         raise HTTPException(status_code=404, detail="page not found")
     html = file.read_text(encoding="utf-8")
     base = _base_url()
+    html = _upsert_title(html, _STORE_OG_TITLE)
+    html = _upsert_meta(html, "name", "description", _STORE_OG_DESC)
+    html = _upsert_meta(html, "property", "og:title", _STORE_OG_TITLE)
+    html = _upsert_meta(html, "property", "og:description", _STORE_OG_DESC)
+    html = _upsert_meta(html, "property", "og:image", _store_og_image(base))
     ld = _ld_scripts([
         _org_schema(base, org_name),
         _breadcrumb([("Home", f"{base}/store/")]),
