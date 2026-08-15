@@ -98,7 +98,7 @@ commerce.md §5 的契约是独立表：`(tenant, env, query, results_count, cli
 | C1-5 | 零结果兜底：放宽到 trgm 相似 Top-N + 「您是不是要找」；**仍然记 `results_count=0`**（兜底不是命中） | 2d |
 | C1-6 | 测试：中英查询、零结果、分面计数、同义词展开、索引存在（跳过 sqlite） | 1d |
 
-> **C1-1/1-2/1-3/1-5/1-6 已交付**（2026-08-15，迁移 `0094`）：`services/shop_catalog/search.py` — SQLite LIKE + 分面 + 零结果 `suggestions`（`total` 仍为 0）；PG 走 tsvector / trgm。默认排序仍是 `created_at`，`sort=relevance` 才按相关度。**C1-4 同义词表本波未做**，留 `expand_query` 恒等钩子。
+> **C1 已交付**（2026-08-15）：C1-1/1-2/1-3/1-5/1-6 见迁移 `0094`。**C1-4** 见迁移 `0095`：`shop_search_synonyms` + `expand_query` 按租户展开；ERP ` /v1/erp/shop/search-synonyms` 只是薄封装。
 
 ### 3.3 关键约定
 
@@ -158,7 +158,7 @@ commerce.md §5 的契约是独立表：`(tenant, env, query, results_count, cli
 | C3-6 | 下单接入：试算与下单走引擎；行级折扣继续写 `OrderItem.discount_cents`（B3 口径） | 2d |
 | C3-7 | 资损测试：叠加上限、互斥、过期、并发用尽、折扣订单部分退（复用 B3 用例） | 2d |
 
-> **C3-1 已交付**（2026-08-15）：校验与下单改走 `apply_promos`；行级折扣仍用 B3 `allocate_discount`。券数学与 HTTP 形状未改。C3-2 规则表未做。
+> **C3-1/C3-2 已交付**（2026-08-15）：校验与下单走 `apply_promos`；`shop_promo_rules` 见迁移 `0096`，窗口内按 priority 加载，求值器仍返回 0。券数学未改。C3-3 六种求值器未做。
 
 ### 5.3 关键约定
 
