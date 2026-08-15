@@ -10,7 +10,10 @@ import pytest
 
 from app.domain.models import ShopCoupon
 from services.shop_order.api import allocate_discount
-from services.shop_order.promo_engine import PromoLine, apply_promos
+from services.shop_order.promo_engine import (
+    PromoLine, apply_promos, evaluate_rule, insert_promo_rule,
+    load_active_rules,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -198,3 +201,92 @@ async def test_validate_endpoint_keeps_current_json_shape(
     ok = await client.post("/v1/shop/coupons/validate", headers=bh,
                            json={"code": "save10", "subtotal_cents": 2000})
     assert ok.json() == {"ok": True, "discount_cents": 200, "message": ""}
+
+
+# ------------------------------------------------------------ C3-2 规则表（求值器仍是空操作）
+async def test_active_threshold_rule_does_not_change_totals(db_session):
+    """C3-2 只落表+加载；kind=threshold 本切片不得改券总额或行分摊。"""
+    await _add_coupon(db_session, code="SAVE10", kind="percent", value=10)
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="满 10 减 2",
+        kind="threshold", payload={"min_cents": 1000, "off_cents": 200},
+        priority=1, active=True)
+    lines = [_line("a", 2000), _line("b", 3000)]
+    result = await _apply(db_session, lines, code="SAVE10")
+    assert result.reason == ""
+    assert result.coupon_discount_cents == 500
+    rows = [(ln.product_id, ln.unit_price_cents, ln.qty) for ln in lines]
+    assert result.line_discount_cents == allocate_discount(rows, 500)
+
+
+async def test_active_threshold_without_coupon_stays_zero(db_session):
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="满减",
+        kind="threshold", payload={"min_cents": 100, "off_cents": 50})
+    result = await _apply(db_session, [_line("a", 2000)], code="")
+    assert result.reason == ""
+    assert result.coupon_discount_cents == 0
+    assert result.line_discount_cents == [0]
+
+
+async def test_expired_and_inactive_rules_are_not_loaded(db_session):
+    now = datetime.utcnow()
+    keep = await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="进行中",
+        kind="threshold", payload={}, priority=10, active=True)
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="已停用",
+        kind="threshold", payload={}, active=False)
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="已过期",
+        kind="threshold", payload={},
+        starts_at=now - timedelta(days=10),
+        ends_at=now - timedelta(hours=1), active=True)
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="未开始",
+        kind="flash", payload={},
+        starts_at=now + timedelta(days=1), active=True)
+    await insert_promo_rule(
+        db_session, tenant_id="other-tenant", name="别的店",
+        kind="threshold", payload={}, active=True)
+
+    loaded = await load_active_rules(db_session, TENANT)
+    assert [rule.id for rule in loaded] == [keep.id]
+
+
+async def test_active_rules_are_ordered_by_priority(db_session):
+    """与支付通道相同：priority 小者先。"""
+    late = await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="后",
+        kind="step", payload={}, priority=50)
+    early = await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="先",
+        kind="bogo", payload={}, priority=1)
+    mid = await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="中",
+        kind="bundle", payload={}, priority=10)
+
+    loaded = await load_active_rules(db_session, TENANT)
+    assert [rule.id for rule in loaded] == [early.id, mid.id, late.id]
+
+
+async def test_evaluate_rule_is_noop_for_known_and_unknown_kinds():
+    class _Rule:
+        def __init__(self, kind):
+            self.kind = kind
+            self.payload = {"off_cents": 999}
+
+    lines = [_line("a", 5000)]
+    for kind in ("threshold", "step", "bogo", "bundle", "flash",
+                 "member", "unknown-kind"):
+        assert evaluate_rule(_Rule(kind), lines, member_tier="gold") == 0
+
+
+async def test_unknown_kind_is_skipped_without_error(db_session):
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="尚未实现",
+        kind="not-a-real-kind", payload={"off_cents": 999}, active=True)
+    result = await _apply(db_session, [_line("a", 2000)], code="")
+    assert result.reason == ""
+    assert result.coupon_discount_cents == 0
+    assert result.line_discount_cents == [0]

@@ -1615,3 +1615,25 @@ class PlatformContent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
+
+
+class ShopPromoRule(Base):
+    """自动促销规则（C3-2 只落表；求值器是 C3-3）。
+
+    kind ∈ {threshold, step, bogo, bundle, flash, member}。未知 kind 加载后
+    跳过（0 折扣），不报错。payload 形状随 kind，本切片不解释。
+    priority 小者先（与 payment_channels 相同）。
+    """
+    __tablename__ = "shop_promo_rules"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    kind: Mapped[str] = mapped_column(String(16), default="threshold")
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    stack_group: Mapped[str] = mapped_column(String(64), default="")
+    exclusive: Mapped[bool] = mapped_column(default=False)
+    starts_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    priority: Mapped[int] = mapped_column(Integer, default=100)
+    active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

@@ -517,8 +517,8 @@ PYTHONPATH=.. python -m app.scheduling.scheduler                        # 终端
 
 ```bash
 cd backend
-alembic current                    # 当前 head：0094
-alembic history                    # 96 个版本，0001 初始 schema → … → 0094 product_search
+alembic current                    # 当前 head：0096（0095 由 C1-4 并行落地）
+alembic history                    # 0001 初始 schema → … → 0094 product_search → 0096 shop_promo_rules
 alembic revision --autogenerate -m "describe change"
 alembic upgrade head
 ```

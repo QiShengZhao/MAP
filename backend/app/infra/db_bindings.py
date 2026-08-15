@@ -144,6 +144,9 @@ TABLE_DB: dict[str, str] = {
     # 行级质检记录（B7-1）：与 return_requests 同库——收货与质检是一个事务
     "return_request_items": ORDER,
     "shop_coupons": ORDER,
+    # 自动促销规则（C3-2）：与 shop_coupons 同库——apply_promos 在同一
+    # ORDER 会话里加载窗口内规则；求值器是 C3-3，本切片只落表。
+    "shop_promo_rules": ORDER,
     "shipping_zones": ORDER,           # 运费是下单能力；Product.zone_id 降级为软引用
     "tax_rules": ORDER,
     # 商家分账：台账流水与提现单跟随交易（多商家结算）
