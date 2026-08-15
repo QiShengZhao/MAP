@@ -338,6 +338,7 @@ function WriteReview({ productId }: { productId: string }) {
   const [rating, setRating] = useState(5);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  const [photoUrls, setPhotoUrls] = useState("");
 
   if (!isLoggedIn) return null;
   const item = (reviewable ?? []).find((i: any) => i.product_id === productId);
@@ -355,7 +356,10 @@ function WriteReview({ productId }: { productId: string }) {
       className="mt-6 flex flex-col gap-3 card-surface p-4"
       onSubmit={(e) => {
         e.preventDefault();
-        create.mutate({ order_item_id: item.order_item_id, rating, title, body });
+        create.mutate({
+          order_item_id: item.order_item_id, rating, title, body,
+          photos: photoUrls.split(",").map((url) => url.trim()).filter(Boolean),
+        });
       }}
     >
       <p className="font-medium text-ink">{t("product.writeReview")}</p>
@@ -374,6 +378,7 @@ function WriteReview({ productId }: { productId: string }) {
       </div>
       <input className="input" maxLength={128} placeholder={t("product.reviewTitle")} value={title} onChange={(e) => setTitle(e.target.value)} />
       <textarea className="input min-h-24" maxLength={2000} placeholder={t("product.reviewBody")} value={body} onChange={(e) => setBody(e.target.value)} />
+      <input className="input" maxLength={2048} placeholder="Photo URLs (comma-separated)" value={photoUrls} onChange={(e) => setPhotoUrls(e.target.value)} />
       <button className="btn-primary" disabled={create.isPending}>{t("product.submitReview")}</button>
       {create.isError && <p className="text-sm text-err">{(create.error as Error).message}</p>}
     </form>

@@ -40,6 +40,12 @@ class StockAdjustIn(BaseModel):
     idempotency_key: str = Field("", max_length=128)
 
 
+class BundleLinesIn(BaseModel):
+    product_id: str
+    quantity: int = Field(gt=0, le=99)
+    tenant_id: str
+
+
 @router.post("/products-brief", dependencies=[Depends(verify_internal)])
 async def products_brief(req: IdsIn, db=Depends(get_db)):
     from sqlalchemy import select
@@ -47,6 +53,36 @@ async def products_brief(req: IdsIn, db=Depends(get_db)):
     rows = (await db.scalars(select(Product).where(
         Product.id.in_(req.product_ids)))).all()
     return {"products": [product_snapshot(p) for p in rows]}
+
+
+@router.post("/bundle-lines", dependencies=[Depends(verify_internal)])
+async def bundle_lines(req: BundleLinesIn, db=Depends(get_db)):
+    from sqlalchemy import select
+    from app.domain.c4_product_model import ProductBundleItem
+    from app.domain.models import Product
+    parent = await db.scalar(select(Product).where(
+        Product.id == req.product_id, Product.tenant_id == req.tenant_id))
+    if parent is None or getattr(parent, "product_kind", "simple") != "bundle":
+        return {"lines": []}
+    items = (await db.scalars(select(ProductBundleItem).where(
+        ProductBundleItem.parent_id == req.product_id,
+        ProductBundleItem.tenant_id == req.tenant_id))).all()
+    if not items:
+        raise HTTPException(409, "bundle has no child items")
+    children = (await db.scalars(select(Product).where(
+        Product.id.in_([item.child_id for item in items]),
+        Product.tenant_id == req.tenant_id, Product.active.is_(True)))).all()
+    by_id = {child.id: child for child in children}
+    lines = []
+    for item in items:
+        child = by_id.get(item.child_id)
+        if child is None:
+            raise HTTPException(409, f"bundle child unavailable: {item.child_id}")
+        qty = item.qty * req.quantity
+        if (child.stock or 0) - (child.reserved_stock or 0) < qty:
+            raise HTTPException(409, f"bundle child out of stock: {child.name}")
+        lines.append({"product_id": child.id, "qty": qty})
+    return {"lines": lines}
 
 
 @router.post("/variants-brief", dependencies=[Depends(verify_internal)])

@@ -1019,6 +1019,8 @@ class OrderItem(Base):
     # 必须有这两列；先建列，B3-1 再让下单流程写进来。
     discount_cents: Mapped[int] = mapped_column(Integer, default=0)
     tax_cents: Mapped[int] = mapped_column(Integer, default=0)
+    # C4 bundle composition snapshot: child product ids and per-parent qty.
+    bundle_components: Mapped[list] = mapped_column(JSON, default=list)
 
 
 class Shipment(Base):

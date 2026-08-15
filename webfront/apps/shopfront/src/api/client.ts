@@ -1,5 +1,6 @@
 import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop, ContentItem } from "./types";
 import { session } from "./session";
+import { analyticsSessionId } from "@/lib/analytics";
 import {
   mockCategories,
   mockProducts,
@@ -205,8 +206,13 @@ export const shopApi = {
 
   createReview: (payload: {
     order_item_id: string; rating: number; title?: string;
-    body?: string; display_name?: string;
+    body?: string; display_name?: string; photos?: string[];
   }) => req<any>("/v1/shop/reviews", { method: "POST", body: payload, auth: true }),
+
+  getStorefrontPage: (slug: string, sessionId = analyticsSessionId()) =>
+    req<any>(`/v1/shop/storefront/pages/${encodeURIComponent(slug)}`, {
+      query: { session_id: sessionId || undefined },
+    }),
 
   // ---------- 合集 / 促销 / 套装 ----------
   getCollection: (handle: string, params?: Record<string, any>): Promise<ProductListResult> =>

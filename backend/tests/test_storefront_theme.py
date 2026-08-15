@@ -3,6 +3,7 @@ import pytest
 
 from app.domain.c5_storefront_models import ErpWebsitePageVariant
 from app.domain.erp_models import ErpWebsitePage, ErpWebsiteSite
+from app.domain.models import SellerShop
 from services.shop_catalog.storefront import (
     landing_page, normalize_modules, select_variant, theme_tokens,
     upsert_page_variant)
@@ -79,3 +80,24 @@ async def test_unpublished_page_returns_none(db_session):
     result = await landing_page(db_session, tenant_id=TENANT, slug="draft",
                                 session_id="s1")
     assert result is None
+
+
+async def test_storefront_page_http_contract(client, db_session):
+    site = await _site(db_session)
+    page = await _page(db_session, site, content="legacy")
+    await upsert_page_variant(
+        db_session, tenant_id=TENANT, page_id=page.id, variant_id="hero",
+        modules=[{"type": "hero", "title": "Sale"}], traffic_pct=100,
+        published=True)
+    db_session.add(SellerShop(
+        tenant_id=TENANT, store_name="C5 Store", store_slug="c5-store",
+        status="active"))
+    await db_session.commit()
+
+    response = await client.get("/v1/shop/storefront/pages/home", params={
+        "shop": "c5-store", "session_id": "s1"})
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["modules"] == [{"type": "hero", "title": "Sale"}]
+    assert payload["variant_id"] == "hero"

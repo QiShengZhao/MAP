@@ -1,7 +1,7 @@
 // 平台内容渲染：顶部公告条 / 首页 banner 轮播 / CMS 落地页
 import { useParams } from "react-router-dom";
 import { useI18n } from "@/i18n";
-import { useContent } from "@/api/hooks";
+import { useContent, useStorefrontPage } from "@/api/hooks";
 import { SmartLink } from "@/router/SmartLink";
 import { Container } from "@/components/ui";
 
@@ -63,9 +63,23 @@ export function BannerCarousel() {
 export function CmsPage() {
   const { t } = useI18n();
   const { handle = "" } = useParams();
+  const storefront = useStorefrontPage(handle);
   const { data, isLoading } = useContent("cms_page");
   const page = (data ?? []).find((p) => p.handle === handle);
   const paragraphs = (page?.body ?? "").split(/\n\s*\n/).filter(Boolean);
+  if (storefront.isLoading || (storefront.isError && isLoading)) return null;
+  if (storefront.data) {
+    return (
+      <Container className="py-12">
+        <h1 className="font-serif text-3xl text-ink">{storefront.data.title}</h1>
+        <div className="mt-6 flex flex-col gap-8">
+          {(storefront.data.modules ?? []).map((module: Record<string, any>, i: number) => (
+            <StorefrontModule key={`${module.type}-${i}`} module={module} />
+          ))}
+        </div>
+      </Container>
+    );
+  }
   if (isLoading) return null;
   if (!page) {
     return (
@@ -82,4 +96,48 @@ export function CmsPage() {
       </div>
     </Container>
   );
+}
+
+function StorefrontModule({ module }: { module: Record<string, any> }) {
+  switch (module.type) {
+    case "hero":
+      return (
+        <section className="overflow-hidden rounded-2xl bg-cobalt-50">
+          {module.image_url && (
+            <img src={module.image_url} alt={module.title || ""}
+              className="h-56 w-full object-cover" />
+          )}
+          <div className="p-6">
+            {module.title && <h2 className="font-serif text-2xl text-ink">{module.title}</h2>}
+            {module.body && <p className="mt-2 whitespace-pre-wrap text-ink-dim">{module.body}</p>}
+          </div>
+        </section>
+      );
+    case "grid":
+      return (
+        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {(Array.isArray(module.items) ? module.items : []).map((item: Record<string, any>, i: number) => (
+            <div key={`${item.title || "item"}-${i}`} className="card-surface overflow-hidden">
+              {item.image_url && <img src={item.image_url} alt={item.title || ""} className="h-40 w-full object-cover" />}
+              <div className="p-4">
+                <h2 className="font-medium text-ink">{item.title || ""}</h2>
+                {item.body && <p className="mt-1 text-sm text-ink-dim">{item.body}</p>}
+              </div>
+            </div>
+          ))}
+        </section>
+      );
+    case "collection":
+      return (
+        <SmartLink to={`/shop?collection=${encodeURIComponent(module.handle || "")}`}
+          className="card-surface block p-6 transition hover:-translate-y-0.5">
+          <h2 className="font-serif text-2xl text-ink">{module.title || module.handle || "Shop collection"}</h2>
+          {module.body && <p className="mt-2 text-ink-dim">{module.body}</p>}
+        </SmartLink>
+      );
+    case "html":
+      return <div className="whitespace-pre-wrap leading-relaxed text-ink-dim">{module.html || ""}</div>;
+    default:
+      return null;
+  }
 }

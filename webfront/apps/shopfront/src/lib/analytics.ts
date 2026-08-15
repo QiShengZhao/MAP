@@ -1,6 +1,6 @@
 const SID_KEY = "mapshop.analytics.sid";
 
-function sessionId(): string {
+export function analyticsSessionId(): string {
   try {
     let sid = localStorage.getItem(SID_KEY);
     if (!sid) {
@@ -22,7 +22,7 @@ export function trackShopEvent(
   try {
     const body = JSON.stringify({
       event,
-      session_id: sessionId(),
+       session_id: analyticsSessionId(),
       path: window.location.pathname + window.location.search,
       meta,
     });

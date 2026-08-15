@@ -66,7 +66,7 @@ async def answer_question(req: AnswerIn,
     try:
         a = await create_product_answer(
             db, tenant_id=auth.tenant_id, question_id=req.question_id,
-            product_id="", user_id=auth.user_id, body=req.body, role=req.role)
+            user_id=auth.user_id, body=req.body, role=req.role)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     await db.commit()

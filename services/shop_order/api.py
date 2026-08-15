@@ -26,7 +26,7 @@ from app.domain.models import (AnalyticsEvent, BuyerAddress, Order, OrderItem,
 from app.infra.db import get_db_for
 from app.infra.db_bindings import ORDER
 from app.infra.object_storage import object_storage
-from app.infra.service_client import platform_client
+from app.infra.service_client import catalog_client, platform_client
 from app.security.hardening import rate_limit
 from services.shop_common import ensure_platform_shop, resolve_shop_id
 from services.shop_erp.events import enqueue_event
@@ -815,6 +815,27 @@ async def create_order(req: CreateOrderIn,
     # 任一行不足则回补已扣部分
     low_stock_hits: list[tuple[str, int, int]] = []
     deducted: list[tuple[object, str, int]] = []   # (模型, id, 数量)
+    stock_plan: list[tuple[object, object, int]] = []
+    bundle_components_by_parent: dict[str, list[dict]] = {}
+    for product, variant, n in lines:
+        if variant is None and getattr(product, "product_kind", "simple") == "bundle":
+            try:
+                child_lines = await catalog_client.bundle_lines(
+                    product.id, n, tenant_id=shop_id, db=db)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            child_products = await _load_products(
+                db, [line["product_id"] for line in child_lines])
+            if len(child_products) != len(child_lines):
+                raise HTTPException(409, "bundle child product unavailable")
+            bundle_components_by_parent[product.id] = [
+                {"product_id": line["product_id"], "qty": line["qty"] // n}
+                for line in child_lines]
+            stock_plan.extend(
+                (child_products[line["product_id"]], None, line["qty"])
+                for line in child_lines)
+        else:
+            stock_plan.append((product, variant, n))
 
     async def _rollback_deductions():
         for model, rid, q in deducted:
@@ -826,7 +847,7 @@ async def create_order(req: CreateOrderIn,
                                       model.reserved_stock - q),
                                      else_=0)))
 
-    for product, variant, n in lines:
+    for product, variant, n in stock_plan:
         model = ProductVariant if variant is not None else Product
         rid = variant.id if variant is not None else product.id
         before = variant.stock if variant is not None else product.stock
@@ -904,7 +925,8 @@ async def create_order(req: CreateOrderIn,
     await db.flush()
     await _sync_order_stock_to_erp(
         db, shop_id,
-        [(p.id, (v.id if v is not None else ""), q) for p, v, q in lines],
+        [(p.id, (v.id if v is not None else ""), q)
+         for p, v, q in stock_plan],
         order.id)
     # 行级分摊落库（B3-1）。折扣取的是**向买家收款时用的同一份**分摊结果，
     # 不是事后按比例重算——余数全甩最后一行，重算对不上实收金额。
@@ -922,7 +944,8 @@ async def create_order(req: CreateOrderIn,
             discount_cents=line_discounts[idx], tax_cents=line_taxes[idx],
             variant_id=variant.id if variant is not None else "",
             variant_sku=variant.sku if variant is not None else "",
-            variant_label=_variant_label(variant) if variant is not None else ""))
+            variant_label=_variant_label(variant) if variant is not None else "",
+            bundle_components=bundle_components_by_parent.get(product.id, [])))
 
     # 收银台：waffo 是数字商品专用分支（显式白名单）；其余一律走
     # PaymentProvider 选路，不再把 "stripe" 写死在下单路径里。
@@ -1027,6 +1050,19 @@ def _stock_target(item) -> tuple[object, str]:
     return (ProductVariant, vid) if vid else (Product, item.product_id)
 
 
+def _item_stock_rows(item, quantity: int) -> list[tuple[str, str, int]]:
+    """展开订单行的库存快照；普通行保持原 product/variant 目标。"""
+    components = getattr(item, "bundle_components", None) or []
+    if components:
+        return [(str(row["product_id"]), "", int(row["qty"]) * quantity)
+                for row in components]
+    return [(item.product_id, getattr(item, "variant_id", "") or "", quantity)]
+
+
+def _stock_target_row(product_id: str, variant_id: str):
+    return (ProductVariant, variant_id) if variant_id else (Product, product_id)
+
+
 async def _unshipped_units(db, order) -> int:
     """该订单还有多少件没发出去。0 表示整单已发完，退款时无货可补。"""
     total = await db.scalar(
@@ -1051,8 +1087,10 @@ async def _restock_order(db, order) -> int:
     rows = [(it, max(0, int(it.qty or 0) - int(it.shipped_qty or 0)))
             for it in items]
     rows = [(it, back) for it, back in rows if back > 0]
-    for it, back in rows:
-        model, rid = _stock_target(it)
+    stock_rows = [row for it, back in rows
+                  for row in _item_stock_rows(it, back)]
+    for product_id, variant_id, back in stock_rows:
+        model, rid = _stock_target_row(product_id, variant_id)
         await db.execute(update(model).where(model.id == rid)
                          .values(
                              stock=model.stock + back,
@@ -1062,7 +1100,7 @@ async def _restock_order(db, order) -> int:
                                  else_=0)))
     await _sync_order_stock_to_erp(
         db, order.seller_tenant_id or order.tenant_id,
-        [(it.product_id, (it.variant_id or ""), back) for it, back in rows],
+        stock_rows,
         order.id, rollback=True)
     return sum(back for _, back in rows)
 
@@ -1072,12 +1110,13 @@ async def _rededuct_stock(db, order) -> bool:
     items = (await db.scalars(select(OrderItem).where(
         OrderItem.order_id == order.id))).all()
     deducted: list = []
-    for it in items:
-        model, rid = _stock_target(it)
+    stock_rows = [row for it in items for row in _item_stock_rows(it, it.qty)]
+    for product_id, variant_id, quantity in stock_rows:
+        model, rid = _stock_target_row(product_id, variant_id)
         res = await db.execute(update(model).where(
-            model.id == rid, model.stock >= it.qty)
-            .values(stock=model.stock - it.qty,
-                    reserved_stock=model.reserved_stock + it.qty))
+            model.id == rid, model.stock >= quantity)
+            .values(stock=model.stock - quantity,
+                   reserved_stock=model.reserved_stock + quantity))
         if res.rowcount == 0:
             for m2, rid2, qty in deducted:
                 await db.execute(update(m2).where(m2.id == rid2)
@@ -1088,10 +1127,10 @@ async def _rededuct_stock(db, order) -> bool:
                                           m2.reserved_stock - qty),
                                          else_=0)))
             return False
-        deducted.append((model, rid, it.qty))
+        deducted.append((model, rid, quantity))
     await _sync_order_stock_to_erp(
         db, order.seller_tenant_id or order.tenant_id,
-        [(it.product_id, (it.variant_id or ""), it.qty) for it in items],
+        stock_rows,
         order.id, rollback=False)
     return True
 
@@ -2270,7 +2309,7 @@ async def _order_stock_rows(db, order) -> list[tuple[str, str, int]]:
     """订单行库存三元组（product_id, variant_id, qty）——补写事件用。"""
     items = (await db.scalars(select(OrderItem).where(
         OrderItem.order_id == order.id))).all()
-    return [(it.product_id, (it.variant_id or ""), it.qty) for it in items]
+    return [row for item in items for row in _item_stock_rows(item, item.qty)]
 
 
 async def _enqueue_order_stock_events_after_commit(seller_tid: str,

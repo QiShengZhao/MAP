@@ -45,7 +45,7 @@ export const useCreateReview = (productId?: string) => {
   return useMutation({
     mutationFn: (payload: {
       order_item_id: string; rating: number; title?: string;
-      body?: string; display_name?: string;
+      body?: string; display_name?: string; photos?: string[];
     }) => shopApi.createReview(payload),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["reviewable"] });
@@ -90,6 +90,14 @@ export const useContent = (type?: string) =>
     queryKey: ["content", type, currentLang()],
     queryFn: () => shopApi.getContent(type),
     staleTime: 60_000,
+  });
+
+export const useStorefrontPage = (slug?: string) =>
+  useQuery({
+    queryKey: ["storefront-page", slug, currentLang()],
+    queryFn: () => shopApi.getStorefrontPage(slug as string),
+    enabled: !!slug,
+    retry: false,
   });
 
 // ---------- 营销互动 ----------

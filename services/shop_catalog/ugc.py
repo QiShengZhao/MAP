@@ -67,7 +67,8 @@ async def set_question_status(db, *, tenant_id: str, question_id: str,
 
 
 async def create_product_answer(db, *, tenant_id: str, question_id: str,
-                                product_id: str, user_id: str, body: str,
+                                product_id: str | None = None,
+                                user_id: str, body: str,
                                 role: str = "merchant",
                                 status: str = "pending"):
     body = (body or "").strip()
@@ -75,6 +76,12 @@ async def create_product_answer(db, *, tenant_id: str, question_id: str,
         raise ValueError("answer cannot be empty")
     if role not in ("merchant", "buyer"):
         raise ValueError("role must be merchant or buyer")
+    question = await db.scalar(select(ProductQuestion).where(
+        ProductQuestion.tenant_id == tenant_id,
+        ProductQuestion.id == question_id))
+    if question is None:
+        raise ValueError("question not found")
+    product_id = question.product_id
     existing = await db.scalar(select(ProductAnswer).where(
         ProductAnswer.tenant_id == tenant_id,
         ProductAnswer.question_id == question_id,
@@ -139,4 +146,3 @@ async def public_qa(db, *, tenant_id: str, product_id: str) -> dict:
                 row for row in answers if row.question_id == q.id]],
         } for q in questions],
     }
-

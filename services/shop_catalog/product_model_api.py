@@ -1,10 +1,13 @@
 """C4 商品模型 HTTP 薄封装。"""
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from app.api.deps import AuthContext, get_auth, require_role
 from app.infra.db import get_db_for
 from app.infra.db_bindings import CATALOG
+from app.domain.models import Product
+from services.shop_common import resolve_shop_id
 from services.shop_catalog.product_model import (
     BundleStockError, create_attribute_def, get_product_model,
     list_attribute_defs, set_bundle_items, set_product_attributes,
@@ -118,6 +121,14 @@ async def erp_set_relations(product_id: str, req: RelationsIn,
 
 
 @public_router.get("/products/{product_id}")
-async def public_product_model(product_id: str, db=Depends(get_db_catalog)):
-    # 公开详情需要 tenant 上下文，沿用 query 参数是最小实现；实际由列表/详情 API 调用
-    return {"model": None, "note": "tenant context required"}
+async def public_product_model(product_id: str,
+                               shop: str | None = Query(None),
+                               db=Depends(get_db_catalog)):
+    tenant_id = await resolve_shop_id(db, shop)
+    product = await db.scalar(select(Product).where(
+        Product.tenant_id == tenant_id, Product.id == product_id,
+        Product.active.is_(True)))
+    if product is None:
+        raise HTTPException(404, "product not found")
+    return {"model": await get_product_model(
+        db, tenant_id=tenant_id, product_id=product_id)}

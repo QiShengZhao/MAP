@@ -2,6 +2,8 @@
 import pytest
 from sqlalchemy import select
 
+from app.domain.c4_product_model import ProductBundleItem
+from app.domain.c6_ugc_models import ProductAnswer
 from app.domain.models import (Order, OrderItem, Product, ProductReview,
                                ShippingZone, ShopCategory, Tenant, User,
                                PLATFORM_TENANT_SLUG)
@@ -87,6 +89,181 @@ async def _delivered_order(client, db_session, monkeypatch, headers, product):
     item = await db_session.scalar(select(OrderItem).where(
         OrderItem.order_id == order.id))
     return order, item
+
+
+async def test_bundle_checkout_deducts_children_and_keeps_parent_order_line(
+        client, db_session, monkeypatch):
+    pt, _, products = await _setup(db_session)
+    parent = Product(tenant_id=pt.id, name="Gift bundle", price_cents=3000,
+                     stock=0, product_kind="bundle", payment_provider="stripe")
+    child_a = Product(tenant_id=pt.id, name="Bundle mug", price_cents=1000,
+                      stock=5, payment_provider="stripe")
+    child_b = Product(tenant_id=pt.id, name="Bundle sticker", price_cents=500,
+                      stock=4, payment_provider="stripe")
+    db_session.add_all([parent, child_a, child_b])
+    await db_session.flush()
+    db_session.add_all([
+        ProductBundleItem(tenant_id=pt.id, parent_id=parent.id,
+                          child_id=child_a.id, qty=2),
+        ProductBundleItem(tenant_id=pt.id, parent_id=parent.id,
+                          child_id=child_b.id, qty=1),
+    ])
+    await db_session.commit()
+
+    _patch_stripe(monkeypatch)
+    from services.shop_order import api as shop_order_api
+    async def _skip_erp_sync(*args, **kwargs):
+        return None
+    monkeypatch.setattr(shop_order_api, "_sync_order_stock_to_erp",
+                        _skip_erp_sync)
+    async def _skip_event(*args, **kwargs):
+        return None
+    monkeypatch.setattr(shop_order_api, "enqueue_event", _skip_event)
+    response = await client.post("/v1/shop/orders", json={
+        "product_id": parent.id, "qty": 1, "guest_email": "bundle@x.test",
+        "address": ADDR,
+    })
+
+    assert response.status_code == 200, response.text
+    await db_session.refresh(parent)
+    await db_session.refresh(child_a)
+    await db_session.refresh(child_b)
+    assert parent.stock == 0
+    assert child_a.stock == 3
+    assert child_b.stock == 3
+    order = await db_session.get(Order, response.json()["order_id"])
+    item = await db_session.scalar(select(OrderItem).where(
+        OrderItem.order_id == order.id))
+    assert item.product_id == parent.id
+    assert {row["product_id"]: row["qty"] for row in item.bundle_components} == {
+        child_a.id: 2, child_b.id: 1}
+
+
+async def test_bundle_checkout_rolls_back_children_when_one_is_short(
+        client, db_session, monkeypatch):
+    pt, _, _ = await _setup(db_session)
+    parent = Product(tenant_id=pt.id, name="Short bundle", price_cents=3000,
+                     stock=0, product_kind="bundle", payment_provider="stripe")
+    child_a = Product(tenant_id=pt.id, name="Available child", price_cents=1000,
+                      stock=5, payment_provider="stripe")
+    child_b = Product(tenant_id=pt.id, name="Short child", price_cents=500,
+                      stock=0, payment_provider="stripe")
+    db_session.add_all([parent, child_a, child_b])
+    await db_session.flush()
+    db_session.add_all([
+        ProductBundleItem(tenant_id=pt.id, parent_id=parent.id,
+                          child_id=child_a.id, qty=2),
+        ProductBundleItem(tenant_id=pt.id, parent_id=parent.id,
+                          child_id=child_b.id, qty=1),
+    ])
+    await db_session.commit()
+
+    _patch_stripe(monkeypatch)
+    from services.shop_order import api as shop_order_api
+    async def _skip_erp_sync(*args, **kwargs):
+        return None
+    monkeypatch.setattr(shop_order_api, "_sync_order_stock_to_erp",
+                        _skip_erp_sync)
+    async def _skip_event(*args, **kwargs):
+        return None
+    monkeypatch.setattr(shop_order_api, "enqueue_event", _skip_event)
+    response = await client.post("/v1/shop/orders", json={
+        "product_id": parent.id, "qty": 1, "guest_email": "short@x.test",
+        "address": ADDR,
+    })
+
+    assert response.status_code == 409, response.text
+    await db_session.refresh(child_a)
+    assert child_a.stock == 5
+    assert await db_session.scalar(select(Order).where(
+        Order.guest_email == "short@x.test")) is None
+
+
+async def test_empty_bundle_is_rejected_from_checkout(client, db_session,
+                                                       monkeypatch):
+    pt, _, _ = await _setup(db_session)
+    parent = Product(tenant_id=pt.id, name="Empty bundle", price_cents=3000,
+                     stock=0, product_kind="bundle", payment_provider="stripe")
+    db_session.add(parent)
+    await db_session.commit()
+
+    _patch_stripe(monkeypatch)
+    from services.shop_order import api as shop_order_api
+    async def _skip_erp_sync(*args, **kwargs):
+        return None
+    monkeypatch.setattr(shop_order_api, "_sync_order_stock_to_erp",
+                        _skip_erp_sync)
+    async def _skip_event(*args, **kwargs):
+        return None
+    monkeypatch.setattr(shop_order_api, "enqueue_event", _skip_event)
+    response = await client.post("/v1/shop/orders", json={
+        "product_id": parent.id, "qty": 1, "guest_email": "empty@x.test",
+        "address": ADDR,
+    })
+
+    assert response.status_code == 409, response.text
+
+
+async def test_bundle_restock_uses_order_snapshot_not_parent_stock(
+        db_session, monkeypatch):
+    pt, _, _ = await _setup(db_session)
+    parent = Product(tenant_id=pt.id, name="Restock bundle", price_cents=3000,
+                     stock=0, product_kind="bundle", payment_provider="stripe")
+    child = Product(tenant_id=pt.id, name="Restock child", price_cents=1000,
+                    stock=3, reserved_stock=1, payment_provider="stripe")
+    db_session.add_all([parent, child])
+    await db_session.flush()
+    order = Order(tenant_id=pt.id, seller_tenant_id=pt.id,
+                  user_id="guest",
+                  guest_email="restock@x.test", order_no="BUNDLE-RESTOCK",
+                  total_cents=3000)
+    db_session.add(order)
+    await db_session.flush()
+    db_session.add(OrderItem(
+        tenant_id=pt.id, order_id=order.id, product_id=parent.id,
+        product_name=parent.name, qty=1, bundle_components=[
+            {"product_id": child.id, "qty": 1}]))
+    await db_session.commit()
+
+    from services.shop_order import api as shop_order_api
+    async def _skip_erp_sync(*args, **kwargs):
+        return None
+    monkeypatch.setattr(shop_order_api, "_sync_order_stock_to_erp",
+                        _skip_erp_sync)
+    back = await shop_order_api._restock_order(db_session, order)
+    await db_session.refresh(child)
+
+    assert back == 1
+    assert child.stock == 4
+    assert child.reserved_stock == 0
+
+
+async def test_ugc_answer_api_derives_product_from_question(client, db_session):
+    _, _, products = await _setup(db_session)
+    _, headers = await _register(client, "ugc-answer-api@x.com", "ugc-answer-api")
+
+    question_response = await client.post("/v1/shop/ugc/questions",
+        headers=headers,
+        json={"product_id": products["tee"].id, "question": "Does it fit?"})
+    assert question_response.status_code == 200, question_response.text
+    question_id = question_response.json()["id"]
+
+    answer_response = await client.post("/v1/shop/ugc/answers",
+        headers=headers,
+        json={"question_id": question_id, "body": "Yes."})
+    assert answer_response.status_code == 200, answer_response.text
+    answer = await db_session.get(ProductAnswer, answer_response.json()["id"])
+    assert answer.product_id == products["tee"].id
+
+
+async def test_public_product_model_api_returns_tenant_scoped_details(
+        client, db_session):
+    _, _, products = await _setup(db_session)
+    response = await client.get(
+        f"/v1/shop/catalog/model/products/{products['tee'].id}",
+        params={"shop": "platform"})
+    assert response.status_code == 200, response.text
+    assert response.json()["model"] is not None
 
 
 # ---------- 商品多语言（按国家/语言匹配） ----------

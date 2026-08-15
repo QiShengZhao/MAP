@@ -54,6 +54,17 @@ async def test_merchant_answer_publish(db_session):
     assert payload["questions"][0]["answers"][0]["body"] == "M"
 
 
+async def test_answer_uses_question_product_and_ignores_client_product(
+        db_session):
+    q = await create_product_question(
+        db_session, tenant_id=TENANT, product_id="real-product",
+        user_id="u1", question="size?", status="published")
+    answer = await create_product_answer(
+        db_session, tenant_id=TENANT, question_id=q.id, product_id="",
+        user_id="merchant1", body="M", role="merchant", status="published")
+    assert answer.product_id == "real-product"
+
+
 async def test_review_invite_emitted_once_per_item(db_session):
     order = Order(tenant_id=TENANT, seller_tenant_id=TENANT, user_id="u1",
                   order_no="SHOP-C6", total_cents=1000)

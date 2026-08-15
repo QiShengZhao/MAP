@@ -240,6 +240,42 @@ class CatalogClient(ServiceClient):
             out.setdefault(v.product_id, []).append(ns(variant_snapshot(v)))
         return out
 
+    async def bundle_lines(self, product_id: str, quantity: int, *,
+                           tenant_id: str, db=None) -> list[dict]:
+        """读取捆绑定义并校验子件库存，订单域不直查 catalog 表。"""
+        payload = {"product_id": product_id, "quantity": quantity,
+                   "tenant_id": tenant_id}
+        if self.remote:
+            data = await self._call("POST", "/internal/catalog/bundle-lines",
+                                    json=payload)
+            return data.get("lines", [])
+        from sqlalchemy import select
+        from app.domain.c4_product_model import ProductBundleItem
+        from app.domain.models import Product
+        parent = await db.scalar(select(Product).where(
+            Product.id == product_id, Product.tenant_id == tenant_id))
+        if parent is None or getattr(parent, "product_kind", "simple") != "bundle":
+            return []
+        items = (await db.scalars(select(ProductBundleItem).where(
+            ProductBundleItem.parent_id == product_id,
+            ProductBundleItem.tenant_id == tenant_id))).all()
+        if not items:
+            raise ValueError("bundle has no child items")
+        children = (await db.scalars(select(Product).where(
+            Product.id.in_([item.child_id for item in items]),
+            Product.tenant_id == tenant_id, Product.active.is_(True)))).all()
+        by_id = {child.id: child for child in children}
+        lines = []
+        for item in items:
+            child = by_id.get(item.child_id)
+            if child is None:
+                raise ValueError(f"bundle child unavailable: {item.child_id}")
+            qty = item.qty * quantity
+            if (child.stock or 0) - (child.reserved_stock or 0) < qty:
+                raise ValueError(f"bundle child out of stock: {child.name}")
+            lines.append({"product_id": child.id, "qty": qty})
+        return lines
+
     async def adjust_stock(self, lines: list[dict], *, release: bool = False,
                            idempotency_key: str = "", db=None) -> bool:
         """扣减（或回补）库存，整批原子成功/失败；False = 库存不足。
@@ -395,6 +431,7 @@ def product_snapshot(p) -> dict:
             "category_id": getattr(p, "category_id", "") or "",
             "zone_id": p.zone_id, "active": p.active,
             "payment_provider": getattr(p, "payment_provider", "waffo"),
+            "product_kind": getattr(p, "product_kind", "simple"),
             "waffo_product_id": p.waffo_product_id,
             "names": getattr(p, "names", None) or {},
             "descriptions": getattr(p, "descriptions", None) or {}}
