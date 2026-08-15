@@ -15,6 +15,18 @@ interface AuditRow {
   created_at: string;
 }
 
+function diffLines(before: Record<string, unknown>, after: Record<string, unknown>) {
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  return Array.from(keys).sort().map((key) => {
+    const b = JSON.stringify(before[key]);
+    const a = JSON.stringify(after[key]);
+    if (b === a) return { key, text: `${key}: ${b}`, tone: "" };
+    if (!(key in before)) return { key, text: `+ ${key}: ${a}`, tone: "text-ok" };
+    if (!(key in after)) return { key, text: `- ${key}: ${b}`, tone: "text-err" };
+    return { key, text: `~ ${key}: ${b} → ${a}`, tone: "text-accent" };
+  });
+}
+
 export function AuditPage() {
   const { api } = useAuth();
   const [actorKind, setActorKind] = useState("");
@@ -91,13 +103,10 @@ export function AuditPage() {
                     <tr className="border-t border-border bg-panel/40">
                       <td colSpan={5} className="px-4 py-3">
                         <div className="grid gap-3 md:grid-cols-2">
-                          <div>
-                            <p className="mb-1 text-xs font-medium text-dim">Before</p>
-                            <pre className="max-h-48 overflow-auto rounded-lg bg-bg p-3 text-xs leading-5">{JSON.stringify(r.before_json, null, 2)}</pre>
-                          </div>
-                          <div>
-                            <p className="mb-1 text-xs font-medium text-dim">After</p>
-                            <pre className="max-h-48 overflow-auto rounded-lg bg-bg p-3 text-xs leading-5">{JSON.stringify(r.after_json, null, 2)}</pre>
+                          <div className="max-h-64 overflow-auto rounded-lg bg-bg p-3 text-xs leading-5">
+                            {diffLines(r.before_json, r.after_json).map((line) => (
+                              <div key={line.key} className={`break-all ${line.tone}`}>{line.text}</div>
+                            ))}
                           </div>
                         </div>
                       </td>

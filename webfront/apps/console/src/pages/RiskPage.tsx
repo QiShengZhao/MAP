@@ -18,6 +18,7 @@ function RulesSection() {
   const qc = useQueryClient();
   const [err, setErr] = useState("");
   const [form, setForm] = useState({ name: "", expression: "", action: "block", enabled: true });
+  const [confirmImpact, setConfirmImpact] = useState(false);
 
   const { data, isLoading } = useQuery({
     queryKey: ["risk-rules"],
@@ -171,11 +172,19 @@ function RulesSection() {
             />
             启用
           </label>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={confirmImpact}
+              onChange={(e) => setConfirmImpact(e.target.checked)}
+            />
+            已确认该规则的阻断影响范围
+          </label>
         </div>
         <div className="mt-3 flex justify-end">
           <Button
             onClick={() => create.mutate()}
-            disabled={create.isPending || !form.name.trim() || !form.expression.trim()}
+            disabled={create.isPending || !form.name.trim() || !form.expression.trim() || !confirmImpact}
           >
             创建规则
           </Button>
