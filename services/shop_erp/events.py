@@ -130,6 +130,38 @@ async def publish_pending_events(limit: int = 100) -> int:
     return published
 
 
+async def enqueue_price_changed(db, *, tenant_id: str, product_id: str,
+                                old_cents: int, new_cents: int,
+                                variant_id: str = "", currency: str = "",
+                                source: str = "") -> None:
+    """商品/规格价格变更事件（B8-5）。
+
+    价格写入此前有 8 处、全部静默：运营手改、Agent 自动调价、汇率联动、批量
+    导入……下游想知道「这个价什么时候变的、谁改的」只能查审计日志，而审计日志
+    里没有旧值。
+
+    **价格没变就不发**：批量保存会把整张表原样写一遍，逐行发事件等于每次保存
+    刷屏几千条，真正的变更淹没在里面。
+
+    幂等键带 ``trace_id``：同一次请求重试（或同一事务里重复调用）只入队一条，
+    而「A 改成 B 再改回 A」是两次真实变更，各发各的。后台任务没有 trace 时退
+    回用时间戳——那种场景下宁可多发也不要漏发。
+    """
+    from app.infra.trace import get_trace_id
+
+    old_c, new_c = int(old_cents or 0), int(new_cents or 0)
+    if old_c == new_c:
+        return
+    stamp = get_trace_id() or _now().isoformat()
+    await enqueue_event(
+        db, tenant_id=tenant_id, event_type="price.changed",
+        idempotency_key=f"price:{product_id}:{variant_id}:{old_c}:{new_c}:{stamp}",
+        aggregate_type="product", aggregate_id=product_id,
+        payload={"product_id": product_id, "variant_id": variant_id,
+                 "old_cents": old_c, "new_cents": new_c,
+                 "currency": currency or "", "source": source or ""})
+
+
 async def dead_letter_events(db, *, tenant_id: str = "",
                              limit: int = 100) -> list:
     """列出重试耗尽的事件（B8-6）。按最近失败在前。"""

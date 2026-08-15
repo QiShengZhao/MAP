@@ -249,3 +249,72 @@ def test_every_meaningful_status_has_an_event_type():
                  osm.DELIVERED, osm.REFUNDED, osm.PARTIALLY_REFUNDED}
     missing = must_emit - set(osm.STATUS_EVENTS)
     assert not missing, f"这些状态没有配领域事件：{sorted(missing)}"
+
+
+# ------------------------------------------------------------ B8-5 价格事件
+async def test_price_change_emits_an_event_with_both_sides(db_session):
+    """事件要同时带旧值与新值。
+
+    只带新值的话，下游想知道「涨了还是跌了、涨了多少」就得自己维护一份历史——
+    而那正是发事件要替它省掉的事。审计日志里也没有旧值。
+    """
+    await ev.enqueue_price_changed(
+        db_session, tenant_id="t-pc", product_id="p-1",
+        old_cents=1999, new_cents=2499, currency="USD", source="manual")
+    await db_session.commit()
+
+    row = await db_session.scalar(select(ErpOutboxEvent).where(
+        ErpOutboxEvent.event_type == "price.changed",
+        ErpOutboxEvent.aggregate_id == "p-1"))
+    assert row is not None, "价格变了却没发事件"
+    assert row.payload["old_cents"] == 1999
+    assert row.payload["new_cents"] == 2499
+    assert row.payload["source"] == "manual"
+
+
+async def test_unchanged_price_emits_nothing(db_session):
+    """价格没变就不是变更。
+
+    批量保存会把整张表原样写一遍，逐行发事件等于每次保存刷屏几千条，真正的
+    变更淹没在里面——下游的告警也就跟着失效了。
+    """
+    await ev.enqueue_price_changed(
+        db_session, tenant_id="t-pc2", product_id="p-2",
+        old_cents=1999, new_cents=1999, source="batch")
+    await db_session.commit()
+    assert await db_session.scalar(select(ErpOutboxEvent).where(
+        ErpOutboxEvent.aggregate_id == "p-2")) is None
+
+
+async def test_price_events_dedupe_within_one_request(db_session):
+    """同一次请求里重复调用只入队一条，但真实的来回改价各发各的。"""
+    from app.infra.trace import reset_trace_id, set_trace_id
+
+    token = set_trace_id("req-price")
+    try:
+        for _ in range(2):          # 同一请求重试
+            await ev.enqueue_price_changed(
+                db_session, tenant_id="t-pc3", product_id="p-3",
+                old_cents=100, new_cents=200, source="manual")
+        # A→B 之后又 B→A，是两次真实变更
+        await ev.enqueue_price_changed(
+            db_session, tenant_id="t-pc3", product_id="p-3",
+            old_cents=200, new_cents=100, source="manual")
+        await db_session.commit()
+    finally:
+        reset_trace_id(token)
+
+    rows = list(await db_session.scalars(select(ErpOutboxEvent).where(
+        ErpOutboxEvent.aggregate_id == "p-3")))
+    assert len(rows) == 2, f"去重口径不对，落库 {len(rows)} 条"
+
+
+async def test_variant_price_event_carries_the_variant(db_session):
+    """规格价变更要能定位到 SKU，否则下游只知道「这个商品有个价变了」。"""
+    await ev.enqueue_price_changed(
+        db_session, tenant_id="t-pc4", product_id="p-4", variant_id="v-4",
+        old_cents=500, new_cents=600, source="variant_update")
+    await db_session.commit()
+    row = await db_session.scalar(select(ErpOutboxEvent).where(
+        ErpOutboxEvent.aggregate_id == "p-4"))
+    assert row.payload["variant_id"] == "v-4"

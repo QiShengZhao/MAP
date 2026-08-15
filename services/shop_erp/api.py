@@ -76,7 +76,7 @@ from services.shop_erp import erp_ai
 from services.shop_erp.audit import record_audit
 from services.shop_erp.agent_runtime import (
     _action, apply_source_update, start_source_import)
-from services.shop_erp.events import enqueue_event
+from services.shop_erp.events import enqueue_event, enqueue_price_changed
 from services.shop_erp.stock_ops import InsufficientStockError, atomic_adjust_stock
 from services.shop_erp.source_adapters import list_source_adapters
 from services.shop_erp.connectors import get_connector, channel_kind
@@ -1343,6 +1343,10 @@ async def batch_products(body: ProductBatchIn,
             elif body.action == "set_price":
                 if body.price_cents is None:
                     raise HTTPException(400, "set_price 需要 price_cents")
+                await enqueue_price_changed(
+                    db, tenant_id=auth.tenant_id, product_id=p.id,
+                    old_cents=p.price_cents, new_cents=body.price_cents,
+                    currency=body.currency or p.currency, source="batch")
                 p.price_cents = body.price_cents
                 if body.currency:
                     p.currency = body.currency
@@ -1470,6 +1474,10 @@ async def import_products(file: UploadFile,
                 supplier_cache[sname] = sid
         if existing:
             existing.name = name
+            await enqueue_price_changed(
+                db, tenant_id=auth.tenant_id, product_id=existing.id,
+                old_cents=existing.price_cents, new_cents=price,
+                currency=currency, source="import")
             existing.price_cents = price
             existing.currency = currency
             existing.category_id = cat
@@ -1640,6 +1648,10 @@ async def update_variant(product_id: str, variant_id: str,
         raise HTTPException(409, f"sku exists: {body.sku}")
     v.sku = body.sku
     v.options = body.options
+    await enqueue_price_changed(
+        db, tenant_id=auth.tenant_id, product_id=v.product_id,
+        variant_id=v.id, old_cents=v.price_cents,
+        new_cents=body.price_cents, source="variant_update")
     v.price_cents = body.price_cents
     v.stock = body.stock
     v.safety_stock = body.safety_stock
@@ -4454,6 +4466,12 @@ async def ops_health(auth: AuthContext = Depends(get_auth), db=Depends(get_db_er
         "outbox_failed": await db.scalar(select(func.count()).select_from(
             ErpOutboxEvent).where(ErpOutboxEvent.tenant_id == tid,
                                   ErpOutboxEvent.status == "failed")),
+        # 死信必须单独计数并计入 critical（B8-6）。重试耗尽的行从 "failed"
+        # 改成 "dead" 之后，这里不跟着加一项，outbox_failed 就会归零、健康
+        # 检查反而变绿——事件永久丢失的那一刻，告警恰好熄灭。
+        "outbox_dead": await db.scalar(select(func.count()).select_from(
+            ErpOutboxEvent).where(ErpOutboxEvent.tenant_id == tid,
+                                  ErpOutboxEvent.status == "dead")),
         "outbox_pending": await db.scalar(select(func.count()).select_from(
             ErpOutboxEvent).where(ErpOutboxEvent.tenant_id == tid,
                                   ErpOutboxEvent.status.in_(
@@ -4485,6 +4503,7 @@ async def ops_health(auth: AuthContext = Depends(get_auth), db=Depends(get_db_er
     }
     checks = {key: int(value or 0) for key, value in checks.items()}
     critical = (checks["outbox_failed"] or
+                checks["outbox_dead"] or
                 checks["overdue_purchase_orders"] or
                 checks["follow_ups_awaiting_connector"] or
                 checks["follow_ups_failed"])

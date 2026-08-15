@@ -283,6 +283,11 @@ async def upsert_product_zone_price(product_id: str, zone_id: str,
         ProductZonePrice.zone_id == zone_id))
     currency = (req.currency or getattr(z, "currency", None) or "USD").upper()
     if row:
+        await _emit_price_changed(tenant_id=getattr(z, "tenant_id", ""),
+                                  product_id=product_id,
+                                  old_cents=row.price_cents,
+                                  new_cents=req.price_cents,
+                                  currency=currency, source="zone_price")
         row.price_cents = req.price_cents
         row.currency = currency
     else:
@@ -708,3 +713,29 @@ async def replay_dead_letter(event_id: str, auth=padm):
             raise HTTPException(404, "dead-letter event not found")
         await db.commit()
     return {"replayed": event_id}
+
+
+async def _emit_price_changed(*, tenant_id: str, product_id: str,
+                              old_cents: int, new_cents: int,
+                              currency: str = "", source: str = "",
+                              variant_id: str = "") -> None:
+    """发一条 price.changed（B8-5）。
+
+    erp_outbox_events 属 CATALOG 库，本模块默认会话是 PLATFORM，所以走独立
+    会话。失败只记日志：价格已经改成功了，事件发不出去不该让请求报错。
+    """
+    from app.infra.db import session_for
+    from app.infra.db_bindings import CATALOG
+    from services.shop_erp.events import enqueue_price_changed
+
+    try:
+        async with session_for(CATALOG) as db:
+            await enqueue_price_changed(
+                db, tenant_id=tenant_id or "", product_id=product_id,
+                variant_id=variant_id, old_cents=old_cents,
+                new_cents=new_cents, currency=currency, source=source)
+            await db.commit()
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.getLogger("api.platform.ops").exception(
+            "price.changed not enqueued for %s", product_id)
