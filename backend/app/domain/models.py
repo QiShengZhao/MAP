@@ -955,6 +955,12 @@ class Order(Base):
     waffo_order_id: Mapped[str] = mapped_column(String(64), default="",
                                                 index=True)
     stripe_session_id: Mapped[str] = mapped_column(String(128), default="")
+    # B6-2：通道无关的收单标识。此前只有上面三个通道专有列，退款只能靠
+    # pi_ 前缀猜通道；接第二家收单后靠猜必然猜错。空值 = 存量旧单，
+    # 退款侧按 pi_ 前缀兜底推断（见 _execute_order_refund）。
+    payment_provider: Mapped[str] = mapped_column(String(16), default="")
+    payment_ref: Mapped[str] = mapped_column(String(128), default="",
+                                             index=True)
     discount_cents: Mapped[int] = mapped_column(Integer, default=0)
     coupon_code: Mapped[str] = mapped_column(String(64), default="")
     # 已退金额（分）：支持多次部分退款累计，等于 total_cents 即全额退完

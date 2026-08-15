@@ -1151,15 +1151,19 @@ async def test_admin_refund(client, db_session, monkeypatch):
     r = await client.post(f"/v1/platform/orders/{oid}/refund", headers=h)
     assert r.status_code == 409
 
-    # 置为已支付（非 Stripe 支付单号）→ 400
+    # 置为已支付但通道是 waffo（未接入在线退款）→ 400。
+    # B6-2 起退款按 payment_provider 列路由（不再猜 pi_ 前缀），
+    # 模拟 waffo 单要连通道列一起置，只改单号是自相矛盾的夹具
     order.status = "paid"
     order.waffo_order_id = "ORD_waffo_x"
+    order.payment_provider = "waffo"
     await db_session.commit()
     r = await client.post(f"/v1/platform/orders/{oid}/refund", headers=h)
     assert r.status_code == 400
 
     # Stripe 已支付 → 退款成功并回补库存
     order.waffo_order_id = "pi_ref1"
+    order.payment_provider = "stripe"
     await db_session.commit()
     calls = []
 

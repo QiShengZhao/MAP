@@ -1792,8 +1792,15 @@ async def _execute_order_refund(db, order, amount_cents: int = 0,
     构成就传（RMA 退的是纯商品价），不传则按订单总额比例分摊。
     管理端直接退款与售后审批通过共用；失败抛 PaymentError。"""
     from app.platform_services.payment import get_payment_provider
-    pay_id = order.waffo_order_id or ""  # Stripe 通道存 pi_*
-    if not pay_id.startswith("pi_"):
+    # B6-2：按订单落的通道列路由，不再用 pi_ 前缀猜通道。存量旧单
+    # （payment_provider 为空）按前缀兜底推断——判据与迁移 0090 的回填
+    # 同一套。未知/未接入的通道拿到的是 stub（provider=="stub"），仍走
+    # 原来的 400，文案不变。
+    pay_id = order.payment_ref or order.waffo_order_id or ""
+    provider_name = order.payment_provider or (
+        "stripe" if pay_id.startswith("pi_") else "")
+    provider = get_payment_provider(provider_name)
+    if not pay_id or provider.provider == "stub":
         raise HTTPException(400, "payment channel does not support online refund")
     already = getattr(order, "refunded_cents", 0) or 0
     remaining = order.total_cents - already
@@ -1802,7 +1809,7 @@ async def _execute_order_refund(db, order, amount_cents: int = 0,
     partial = bool(amount_cents and amount_cents < remaining)
     if amount_cents and amount_cents > remaining:
         raise HTTPException(400, "refund amount exceeds refundable balance")
-    refund = await get_payment_provider("stripe").refund(
+    refund = await provider.refund(
         pay_id, amount_cents=amount_cents if partial else 0)
     # 「有没有未发货的部分要回补」不能再用状态判断：B2-3 起 partially_shipped
     # 真实存在，按状态判会把「发了一半」当成「全发了」，未发的那部分就再也补
