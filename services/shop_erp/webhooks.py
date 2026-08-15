@@ -285,3 +285,25 @@ async def list_deliveries(auth: AuthContext = Depends(get_auth),
         if r.next_retry_at else None,
         "created_at": r.created_at.isoformat(),
     } for r in rows]}
+
+
+@router.post("/deliveries/{delivery_id}/retry")
+async def retry_delivery(delivery_id: str,
+                         auth: AuthContext = Depends(_erp_admin),
+                         db=Depends(get_db_erp)):
+    row = await db.scalar(select(WebhookDelivery).where(
+        WebhookDelivery.id == delivery_id,
+        WebhookDelivery.tenant_id == auth.tenant_id))
+    if row is None:
+        raise HTTPException(404, "delivery not found")
+    old_status = row.status
+    old_attempts = row.attempts
+    row.status = "pending"
+    row.attempts = 0
+    row.next_retry_at = None
+    record_audit(db, auth, action="webhook_delivery.retried",
+                 entity_type="webhook_deliveries", entity_id=row.id,
+                 before={"status": old_status, "attempts": old_attempts},
+                 after={"status": "pending", "attempts": 0})
+    await db.commit()
+    return {"ok": True, "status": row.status}

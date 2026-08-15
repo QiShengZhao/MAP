@@ -391,6 +391,8 @@ export function erpApi(api: ApiClient) {
       api.patch<WebhookSubscription>(`/v1/erp/webhooks/${id}`, body),
     deleteWebhookSubscription: (id: string) => api.del<{ ok: boolean }>(`/v1/erp/webhooks/${id}`),
     webhookDeliveries: () => api.get<{ deliveries: WebhookDelivery[] }>("/v1/erp/webhooks/deliveries"),
+    retryWebhookDelivery: (id: string) =>
+      api.post<{ ok: boolean; status: string }>(`/v1/erp/webhooks/deliveries/${id}/retry`, {}),
     importData: (body: Record<string, unknown>) => api.post<Record<string, unknown>>("/v1/erp/data-transfer/import", body),
     exportData: (body: Record<string, unknown>) => api.post<Record<string, unknown>>("/v1/erp/data-transfer/export", body),
     bindSite: (body: { shop_id: string; site_id: string; is_default?: boolean }) =>

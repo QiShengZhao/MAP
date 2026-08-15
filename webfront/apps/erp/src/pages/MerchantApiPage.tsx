@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, useAuth } from "@map/shared";
-import { erpApi, type MerchantApiKey, type WebhookSubscription } from "../api";
+import { erpApi, type MerchantApiKey, type WebhookSubscription, type WebhookDelivery } from "../api";
 import { Badge, Card, PageHeader, Table, inputCls, useToast } from "../components/ui";
 
 const DEFAULT_SCOPES = ["product.read", "order.read"];
@@ -21,6 +21,10 @@ export function MerchantApiPage() {
   const webhooks = useQuery({
     queryKey: ["erp", "webhooks"],
     queryFn: () => erpApi(api).webhookSubscriptions(),
+  });
+  const deliveries = useQuery({
+    queryKey: ["erp", "webhook-deliveries"],
+    queryFn: () => erpApi(api).webhookDeliveries(),
   });
   const createKey = useMutation({
     mutationFn: () => erpApi(api).createMerchantApiKey({
@@ -44,6 +48,14 @@ export function MerchantApiPage() {
       toast.ok("Webhook 订阅已创建");
     },
     onError: (error: any) => toast.err(error?.message ?? "创建 Webhook 失败"),
+  });
+  const retryDelivery = useMutation({
+    mutationFn: (id: string) => erpApi(api).retryWebhookDelivery(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["erp", "webhook-deliveries"] });
+      toast.ok("已重新入队");
+    },
+    onError: (error: any) => toast.err(error?.message ?? "重试失败"),
   });
 
   return (
@@ -97,6 +109,24 @@ export function MerchantApiPage() {
             rows={webhooks.data?.subscriptions ?? []}
           />
         </div>
+      </Card>
+      <Card title="投递记录" desc="失败或死信可手动重新入队。">
+        <Table<WebhookDelivery>
+          rowKey={(row) => row.id}
+          loading={deliveries.isLoading}
+          error={deliveries.isError ? "投递记录加载失败" : null}
+          onRetry={() => deliveries.refetch()}
+          empty="暂无投递记录"
+          cols={[
+            { key: "event_type", label: "事件", render: (row) => <code className="text-xs">{row.event_type}</code> },
+            { key: "status", label: "状态", render: (row) => <Badge tone={row.status === "success" ? "accent" : row.status === "dead" ? "err" : "warn"}>{row.status}</Badge> },
+            { key: "attempts", label: "尝试次数" },
+            { key: "action", label: "操作", action: true, render: (row) => row.status !== "success" ? (
+              <Button variant="ghost" disabled={retryDelivery.isPending} onClick={() => retryDelivery.mutate(row.id)}>重试</Button>
+            ) : "—" },
+          ]}
+          rows={deliveries.data?.deliveries ?? []}
+        />
       </Card>
     </div>
   );
