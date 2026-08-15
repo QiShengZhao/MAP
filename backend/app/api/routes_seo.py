@@ -3,7 +3,7 @@
 路由：
 - /sitemap.xml       动态生成：商品页 + 核心页，lastmod 与商品 updated_at 同步
 - /llms.txt          纯文本站点摘要（供 AI 模型直接读取，五段结构，随商品/指南自动更新）
-- /product/{id}      SSR 商品详情页：Organization + BreadcrumbList + Product（含
+- /product/{slug}    SSR 商品详情页（旧 /product/{id} 301 到当前 slug）：Organization + BreadcrumbList + Product（含
                     hasVariant/aggregateRating），title/description/canonical/og
 - /products          SSR 商品列表页：Organization + BreadcrumbList + ItemList
 - /store/ /site/ 注入 Organization + BreadcrumbList（React SPA 首页）
@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import func, select
 
 from app.config import settings
@@ -78,7 +78,14 @@ def _local_desc(p: Product, lang: str = "") -> str:
         return _localized(getattr(p, "descriptions", None), lang,
                           p.description or "")
     descriptions = p.descriptions or {}
-    return descriptions.get("en") or descriptions.get("zh") or p.description or ""
+    return (descriptions.get("en") or descriptions.get("zh")
+            or p.description or "")
+
+
+def _product_url_slug(p: Product) -> str:
+    """商品 URL 段：有 slug 用 slug，否则回落 id（存量未回填行）。"""
+    s = (getattr(p, "slug", None) or "").strip()
+    return s or str(p.id)
 
 
 # hreflang 交替链接的规范语种码（22 语 + x-default 指向无 lang 默认页）
@@ -320,7 +327,7 @@ async def sitemap_xml(db=Depends(get_db)):
     for p in products:
         urls.append(
             f"  <url>\n"
-            f"    <loc>{base}/product/{quote(str(p.id))}</loc>\n"
+            f"    <loc>{base}/product/{quote(_product_url_slug(p))}</loc>\n"
             f"    <lastmod>{_iso(p.updated_at)}</lastmod>\n"
             f"    <changefreq>weekly</changefreq>\n"
             f"    <priority>0.8</priority>\n"
@@ -416,7 +423,7 @@ async def llms_txt(db=Depends(get_db)):
         avg, cnt = rated.get(p.id, (0, 0))
         tag = f" (Rated {avg} from {cnt} verified reviews)" if cnt else ""
         out.append(
-            f"- {_local_name(p)}: {base}/product/{quote(str(p.id))} — "
+            f"- {_local_name(p)}: {base}/product/{quote(_product_url_slug(p))} — "
             f"{_clip(_local_desc(p) or _local_name(p), 110)}{tag}")
     out.append("")
     # 第五部分：核心内容页面（仅列出真实存在的页面，不编造 About/Help 等不存在的路由）
@@ -442,7 +449,7 @@ async def llms_txt(db=Depends(get_db)):
 
 
 # --------------------------------------------------------------------------
-# /product/{id}  商品详情 SSR 页（SEO）
+# /product/{slug}  商品详情 SSR 页（SEO；旧 id URL 301）
 # --------------------------------------------------------------------------
 @router.get("/product/{product_id}", response_class=HTMLResponse,
             include_in_schema=False)
@@ -458,14 +465,24 @@ async def product_seo_page(product_id: str, shop: str | None = None,
     async def _load():
         return (await db.scalars(select(Product).where(
             Product.tenant_id == shop_id, Product.id == product_id,
-            Product.active.is_(True)))).first()
+            Product.active.is_(True)))).first() or (
+            await db.scalars(select(Product).where(
+                Product.tenant_id == shop_id, Product.slug == product_id,
+                Product.active.is_(True)))).first()
 
     p = await cached(f"seo:product:{shop_id}:{product_id}", _CACHE_TTL, _load)
     if not p:
         raise HTTPException(status_code=404, detail="Product not found")
 
+    dest = _product_url_slug(p)
+    if product_id == p.id and dest != p.id:
+        loc = f"/product/{quote(dest)}"
+        if shop:
+            loc += f"?shop={quote(shop)}"
+        return RedirectResponse(url=loc, status_code=301)
+
     base = _base_url()
-    page_url = f"{base}/product/{quote(str(p.id))}" + (f"?shop={quote(shop)}" if shop else "")
+    page_url = f"{base}/product/{quote(dest)}" + (f"?shop={quote(shop)}" if shop else "")
     name = _local_name(p, lang)
     desc = _local_desc(p, lang) or f"{name} — first-party cross-border product with worldwide shipping."
     title = _clip(name, _TITLE_MAX - len(" | MAP Shop") - 1) + " | MAP Shop"
@@ -551,13 +568,13 @@ async def product_seo_page(product_id: str, shop: str | None = None,
         links.append(f'<a href="/guides/{quote(cat.slug)}" class="ilink">'
                      f'2026 Best {e(cat.name)} Buying Guide</a>')
     for r in related:
-        links.append(f'<a href="/product/{quote(str(r.id))}" class="ilink">'
+        links.append(f'<a href="/product/{quote(_product_url_slug(r))}" class="ilink">'
                      f'Compare with {e(_local_name(r))}</a>')
     links_html = "".join(links)
     related_ld = [
         {"@type": "ListItem", "position": i + 1,
          "name": _local_name(r),
-         "url": f"{base}/product/{quote(str(r.id))}"}
+         "url": f"{base}/product/{quote(_product_url_slug(r))}"}
         for i, r in enumerate(related)]
     # 相关商品 JSON-LD（ItemList，内链同源）
     if related_ld:
@@ -663,7 +680,7 @@ async def shop_seo_page(slug: str, lang: str | None = Query(None),
     list_items = []
     for i, p in enumerate(rows):
         name = _local_name(p)
-        url = f"{base}/product/{quote(str(p.id))}?shop={quote(shop.store_slug)}"
+        url = f"{base}/product/{quote(_product_url_slug(p))}?shop={quote(shop.store_slug)}"
         price = (p.price_cents or 0) / 100
         list_items.append({
             "@type": "ListItem", "position": i + 1, "name": name, "url": url,
@@ -737,7 +754,7 @@ def _card_html(p: Product, eager: bool = False) -> str:
                f'style="width:120px;height:120px;object-fit:cover;'
                f'border-radius:8px;flex:none">')
     return (
-        f'<a href="/product/{quote(str(p.id))}" class="card">'
+        f'<a href="/product/{quote(_product_url_slug(p))}" class="card">'
         f'{img}<div><strong>{html_mod.escape(name)}</strong>'
         f'<p class="dim">{html_mod.escape(desc)}</p>'
         f'<span class="price">{price:.2f} {html_mod.escape(p.currency or "USD")}</span>'
@@ -782,7 +799,7 @@ async def products_seo_page(db=Depends(get_db)):
     list_items = []
     for i, p in enumerate(rows):
         name = _local_name(p)
-        url = f"{base}/product/{quote(str(p.id))}"
+        url = f"{base}/product/{quote(_product_url_slug(p))}"
         price = (p.price_cents or 0) / 100
         list_items.append({
             "@type": "ListItem",
@@ -869,7 +886,7 @@ async def category_seo_page(slug: str, lang: str | None = Query(None),
     list_items = []
     for i, p in enumerate(rows):
         name = _local_name(p)
-        url = f"{base}/product/{quote(str(p.id))}"
+        url = f"{base}/product/{quote(_product_url_slug(p))}"
         price = (p.price_cents or 0) / 100
         list_items.append({
             "@type": "ListItem", "position": i + 1, "name": name, "url": url,
@@ -971,7 +988,7 @@ async def buying_guide_page(category_slug: str, lang: str | None = Query(None),
         name = _local_name(p)
         avg, cnt = rated.get(p.id, (0, 0))
         score = f"★ {avg} ({cnt})" if cnt else "—"
-        return (f"<tr><td><a href=\"/product/{quote(str(p.id))}\" "
+        return (f"<tr><td><a href=\"/product/{quote(_product_url_slug(p))}\" "
                 f"class=\"plink\">{html_mod.escape(name)}</a></td>"
                 f"<td>${(p.price_cents or 0) / 100:.2f}</td>"
                 f"<td>{score}</td>"
@@ -990,7 +1007,7 @@ async def buying_guide_page(category_slug: str, lang: str | None = Query(None),
         return (f'<div class="pick"><h3>{html_mod.escape(name)} — '
                 f'${(p.price_cents or 0) / 100:.2f}</h3>'
                 f'<p>{html_mod.escape(reason)} '
-                f'<a href="/product/{quote(str(p.id))}">View product →</a></p></div>')
+                f'<a href="/product/{quote(_product_url_slug(p))}">View product →</a></p></div>')
 
     picks = "".join(_pick(p) for p in ranked[:3])
     table = ("<table class=\"specs\"><thead><tr><th>Product</th><th>Price</th>"
@@ -999,7 +1016,7 @@ async def buying_guide_page(category_slug: str, lang: str | None = Query(None),
 
     list_items = [
         {"@type": "ListItem", "position": i + 1,
-         "name": _local_name(p), "url": f"{base}/product/{quote(str(p.id))}"}
+         "name": _local_name(p), "url": f"{base}/product/{quote(_product_url_slug(p))}"}
         for i, p in enumerate(ranked)]
     ld = _ld_scripts([
         _org_schema(base),
@@ -1078,7 +1095,7 @@ async def _store_home_ssr(db) -> HTMLResponse:
     list_items = []
     for i, p in enumerate(rows):
         name = _local_name(p)
-        url = f"{base}/product/{quote(str(p.id))}"
+        url = f"{base}/product/{quote(_product_url_slug(p))}"
         price = (p.price_cents or 0) / 100
         list_items.append({
             "@type": "ListItem", "position": i + 1, "name": name, "url": url,

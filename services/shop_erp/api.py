@@ -1054,6 +1054,13 @@ class ProductCreate(BaseModel):
     purchase_price_cents: int = Field(default=0, ge=0)
     supplier_id: str = ""
     active: bool = True            # False 为草稿（不校验上架条件）
+    slug: str | None = None
+
+
+async def _set_product_slug(db, p: Product, slug: str | None = None) -> None:
+    from services.shop_catalog.api import allocate_product_slug
+    p.slug = await allocate_product_slug(
+        db, p.tenant_id, p.name, slug=slug, exclude_id=getattr(p, "id", None))
 
 
 def _validate_listing_ready(*, name: str, price_cents: int,
@@ -1093,6 +1100,7 @@ async def create_product(body: ProductCreate,
                 stock=0 if wid else body.stock, safety_stock=body.safety_stock,
                 weight_g=body.weight_g, category_id=body.category_id,
                 option_names=body.option_names, active=body.active)
+    await _set_product_slug(db, p, body.slug)
     db.add(p)
     await db.flush()
     if body.stock > 0 and wid:
@@ -1244,6 +1252,7 @@ class ProductUpdate(BaseModel):
     active: bool | None = None
     names: dict | None = None            # 多语言 {locale: 名}（合并写）
     descriptions: dict | None = None     # 多语言 {locale: 描述}（合并写）
+    slug: str | None = None
 
 
 @router.put("/products/{product_id}")
@@ -1257,6 +1266,7 @@ async def update_product(product_id: str, body: ProductUpdate,
     names_patch = patch.pop("names", None)
     desc_patch = patch.pop("descriptions", None)
     stock_new = patch.pop("stock", None)
+    explicit_slug = patch.pop("slug", None)
     if names_patch:
         merged_names = dict(p.names or {})
         merged_names.update(names_patch)
@@ -1284,6 +1294,10 @@ async def update_product(product_id: str, body: ProductUpdate,
             p.stock = stock_new
     _validate_listing_ready(name=p.name, price_cents=p.price_cents,
                             category_id=p.category_id, active=p.active)
+    if explicit_slug is not None:
+        await _set_product_slug(db, p, explicit_slug)
+    elif not (p.slug or "").strip():
+        await _set_product_slug(db, p)
     await enqueue_event(db, tenant_id=tid, event_type="product.updated",
                         idempotency_key=f"product:{product_id}:updated:{_now().timestamp()}",
                         aggregate_type="product", aggregate_id=product_id,
@@ -1491,6 +1505,7 @@ async def import_products(file: UploadFile,
             p = Product(tenant_id=tid, name=name, price_cents=price,
                         currency=currency, category_id=cat, safety_stock=safety,
                         weight_g=weight, active=active)
+            await _set_product_slug(db, p)
             db.add(p)
             await db.flush()
             e = await _ensure_extra(db, tid, p.id)
@@ -3479,6 +3494,7 @@ async def create_collection_task(body: CollectionCreate,
                     price_cents=int(parsed.get("price_cents", 0) or 0),
                     currency=parsed.get("currency", "USD"),
                     image_url=(parsed.get("images") or [""])[0][:512])
+        await _set_product_slug(db, p)
         db.add(p)
         await db.flush()
         product_id = p.id
@@ -3565,6 +3581,7 @@ async def create_migration_task(body: MigrationCreate,
                          stock=0, safety_stock=p.safety_stock,
                          weight_g=p.weight_g, option_names=p.option_names,
                          category_id=body.target_category_id, active=False)
+            await _set_product_slug(db, np)
             db.add(np)
             await db.flush()
             created_ids.append(np.id)

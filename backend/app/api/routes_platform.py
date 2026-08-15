@@ -480,7 +480,8 @@ async def gateway_status(auth: AuthContext = padm, db=Depends(get_db)):
 # ==================== 跨境商城（平台自营） ====================
 
 def _product_public(p: Product) -> dict:
-    return {"id": p.id, "name": p.name, "description": p.description,
+    return {"id": p.id, "slug": getattr(p, "slug", None) or p.id,
+            "name": p.name, "description": p.description,
             "image_url": p.image_url, "price_cents": p.price_cents,
             "currency": p.currency, "stock": p.stock,
             "safety_stock": p.safety_stock, "weight_g": p.weight_g,
@@ -527,6 +528,7 @@ class ProductIn(BaseModel):
     # None 表示不修改（更新场景），创建时缺省为空 dict
     names: dict | None = None
     descriptions: dict | None = None
+    slug: str | None = None
 
 
 class ProductPatchIn(BaseModel):
@@ -552,6 +554,7 @@ class ProductPatchIn(BaseModel):
     descriptions: dict | None = None
     compare_at_price_cents: int | None = Field(default=None, ge=0)
     tags: list | None = None
+    slug: str | None = None
 
 
 class ProductBatchItem(BaseModel):
@@ -665,8 +668,12 @@ async def create_product(req: ProductIn, auth: AuthContext = padm,
                          db=Depends(get_db)):
     _validate_product_compliance(req)
     from services.shop_common import platform_tenant_id
+    from services.shop_catalog.api import allocate_product_slug
     ptid = await platform_tenant_id(db)
-    p = Product(tenant_id=ptid, **req.model_dump(exclude_none=True))
+    data = req.model_dump(exclude_none=True)
+    explicit = data.pop("slug", None)
+    p = Product(tenant_id=ptid, **data)
+    p.slug = await allocate_product_slug(db, ptid, p.name, slug=explicit)
     db.add(p)
     await db.commit()
     await _invalidate_catalog(db, ptid)
@@ -689,8 +696,18 @@ async def update_products_batch(req: ProductBatchIn,
                 Product.id == item.product_id, Product.tenant_id == ptid))
             if not product:
                 raise HTTPException(404, "product not found")
-            for key, value in product_req.model_dump(exclude_none=True).items():
+            dumped = product_req.model_dump(exclude_none=True)
+            explicit = dumped.pop("slug", None)
+            for key, value in dumped.items():
                 setattr(product, key, value)
+            from services.shop_catalog.api import allocate_product_slug
+            if explicit is not None:
+                product.slug = await allocate_product_slug(
+                    db, ptid, product.name, slug=explicit,
+                    exclude_id=product.id)
+            elif not (product.slug or "").strip():
+                product.slug = await allocate_product_slug(
+                    db, ptid, product.name, exclude_id=product.id)
             results.append({"product_id": item.product_id, "ok": True,
                             "product": _product_public(product)})
         except (HTTPException, ValueError) as exc:
@@ -720,8 +737,12 @@ async def create_products_batch(req: ProductBatchCreateIn,
                 _validate_product_compliance(product_req)
                 if item.variants:
                     product_req.stock = 0  # 库存下沉到规格层
-                p = Product(tenant_id=ptid, **product_req.model_dump(
-                    exclude_none=True))
+                p = Product(tenant_id=ptid, **{k: v for k, v in
+                    product_req.model_dump(exclude_none=True).items()
+                    if k != "slug"})
+                from services.shop_catalog.api import allocate_product_slug
+                p.slug = await allocate_product_slug(
+                    db, ptid, p.name, slug=product_req.slug)
                 db.add(p)
                 await db.flush()
                 created_variants = []
@@ -767,11 +788,13 @@ async def get_product(product_id: str, auth: AuthContext = padm,
 async def update_product(product_id: str, req: ProductPatchIn,
                          auth: AuthContext = padm, db=Depends(get_db)):
     from services.shop_common import platform_tenant_id
+    from services.shop_catalog.api import allocate_product_slug
     ptid = await platform_tenant_id(db)
     p = await db.get(Product, product_id)
     if not p or p.tenant_id != ptid:
         raise HTTPException(404, "product not found")
     data = req.model_dump(exclude_none=True)
+    explicit_slug = data.pop("slug", None)
     # 合并后的完整视图参与上架 + 合规校验（与创建/批量口径一致）
     merged = ProductIn(
         name=data.get("name", p.name),
@@ -801,6 +824,12 @@ async def update_product(product_id: str, req: ProductPatchIn,
     _validate_product_compliance(merged)
     for k, v in data.items():
         setattr(p, k, v)
+    if explicit_slug is not None:
+        p.slug = await allocate_product_slug(
+            db, ptid, p.name, slug=explicit_slug, exclude_id=p.id)
+    elif not (p.slug or "").strip():
+        p.slug = await allocate_product_slug(
+            db, ptid, p.name, exclude_id=p.id)
     await db.commit()
     await _invalidate_catalog(db, ptid)
     return _product_public(p)

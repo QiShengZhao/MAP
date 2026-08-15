@@ -3,6 +3,8 @@
 独立 FastAPI 应用，对外提供 /v1/shop/* 下的商品浏览能力。
 """
 import logging
+import re
+import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -35,6 +37,31 @@ router = APIRouter(prefix="/v1/shop", tags=["shop-catalog"])
 # 数百毫秒，进程内缓存可把 3~5s 的列表页降到毫秒级。商品变更后最多
 # TTL 内生效（前台可接受）。multi-worker 部署时各进程独立缓存，效果不减。
 _CACHE_TTL = 60.0
+
+
+def slugify_product_name(name: str) -> str:
+    """ASCII slug：小写、非字母数字压成连字符；中文名等空结果回落 p-{hex}。"""
+    s = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")[:80]
+    return s or f"p-{uuid.uuid4().hex[:8]}"
+
+
+async def allocate_product_slug(db, tenant_id: str, name: str, *,
+                                slug: str | None = None,
+                                exclude_id: str | None = None) -> str:
+    """在租户内分配唯一 slug。显式 slug 优先，冲突加 6 位 hex 短后缀。"""
+    base = slugify_product_name(slug or name)
+    q = select(Product.slug).where(
+        Product.tenant_id == tenant_id, Product.slug.is_not(None))
+    if exclude_id:
+        q = q.where(Product.id != exclude_id)
+    taken = {row[0] for row in (await db.execute(q)).all() if row[0]}
+    if base not in taken:
+        return base
+    for _ in range(16):
+        cand = f"{base}-{uuid.uuid4().hex[:6]}"
+        if cand not in taken:
+            return cand
+    return f"{base}-{uuid.uuid4().hex}"
 
 
 async def _cached_list(key: str, ttl: float, fn):
@@ -298,6 +325,7 @@ def _product_public(p: Product, variants: list, rating: dict | None = None,
         return {
             **_tax_view(pricing, pricing["price_cents"]),
             "id": p.id,
+            "slug": getattr(p, "slug", None) or p.id,
             "name": _localized(getattr(p, "names", None), lang, p.name),
             "description": _localized(getattr(p, "descriptions", None), lang,
                                        p.description or ""),
@@ -323,6 +351,7 @@ def _product_public(p: Product, variants: list, rating: dict | None = None,
     return {
         **_tax_view(None, min(prices)),
         "id": p.id,
+        "slug": getattr(p, "slug", None) or p.id,
         "name": _localized(getattr(p, "names", None), lang, p.name),
         "description": _localized(getattr(p, "descriptions", None), lang,
                                   p.description or ""),
@@ -342,6 +371,21 @@ def _product_public(p: Product, variants: list, rating: dict | None = None,
     }
 
 
+async def _resolve_public_product(db, shop_id: str, id_or_slug: str) -> Product:
+    """同一租户内按 id 或 slug 解析在售商品；都没有则 404。"""
+    p = await db.get(Product, id_or_slug)
+    if p is not None:
+        if p.tenant_id != shop_id or not p.active:
+            raise HTTPException(404, "product not found")
+        return p
+    p = (await db.scalars(select(Product).where(
+        Product.tenant_id == shop_id, Product.slug == id_or_slug,
+        Product.active.is_(True)))).first()
+    if not p:
+        raise HTTPException(404, "product not found")
+    return p
+
+
 @router.get("/products/{product_id}")
 async def product_detail(product_id: str, lang: str | None = Query(None),
                          shop: str | None = Query(None),
@@ -351,11 +395,10 @@ async def product_detail(product_id: str, lang: str | None = Query(None),
     """单品详情（免登录）：供商品详情页与分享链接使用。
     shop 传店铺 slug 或租户 id（缺省平台默认店铺）；商品必须属于该店铺。
     lang 传语种码时返回对应语言名称/描述，缺失回落英文；
-    country / zone_id 用于返回对应市场币种与折算价。"""
+    country / zone_id 用于返回对应市场币种与折算价。
+    product_id 可以是主键 id 或 slug（同一租户内解析）。"""
     shop_id = await resolve_shop_id(db, shop)
-    p = await db.get(Product, product_id)
-    if not p or p.tenant_id != shop_id or not p.active:
-        raise HTTPException(404, "product not found")
+    p = await _resolve_public_product(db, shop_id, product_id)
     variants = (await _load_variants(db, [p.id])).get(p.id, [])
     rating = (await _rating_summary(db, [p.id])).get(p.id)
     pricing = await resolve_product_pricing(
@@ -433,14 +476,17 @@ def _review_public(r: ProductReview) -> dict:
 
 @router.get("/products/{product_id}/reviews")
 async def list_product_reviews(product_id: str, limit: int = Query(50, le=200),
+                               shop: str | None = Query(None),
                                db=Depends(get_db)):
-    """商品评价列表（免登录）：只返回审核通过的。"""
+    """商品评价列表（免登录）：只返回审核通过的。id 或 slug 均可。"""
+    shop_id = await resolve_shop_id(db, shop)
+    p = await _resolve_public_product(db, shop_id, product_id)
     rows = (await db.scalars(select(ProductReview).where(
-        ProductReview.product_id == product_id,
+        ProductReview.product_id == p.id,
         ProductReview.status == "published")
         .order_by(ProductReview.created_at.desc()).limit(limit))).all()
-    summary = (await _rating_summary(db, [product_id])).get(
-        product_id, {"average": 0, "count": 0})
+    summary = (await _rating_summary(db, [p.id])).get(
+        p.id, {"average": 0, "count": 0})
     buckets = {n: 0 for n in range(1, 6)}
     for r in rows:
         buckets[r.rating] = buckets.get(r.rating, 0) + 1

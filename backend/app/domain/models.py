@@ -701,10 +701,13 @@ class Product(Base):
     __table_args__ = (
         # (tenant_id, name)：覆盖等值/前缀查询与排序；前导通配符 ILIKE 仍需 pg_trgm
         Index("ix_products_tenant_name", "tenant_id", "name"),
+        UniqueConstraint("tenant_id", "slug", name="uq_products_tenant_slug"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     name: Mapped[str] = mapped_column(String(255))
+    # URL 标识；同一租户唯一。空/NULL 仅留给未回填的存量行（多 NULL 不冲突）
+    slug: Mapped[str | None] = mapped_column(String(128), nullable=True, default=None)
     description: Mapped[str] = mapped_column(Text, default="")
     # 多语言文案：names/descriptions 存 {locale: 文案}，缺省回退 name/description
     names: Mapped[dict] = mapped_column(JSON, default=dict)
