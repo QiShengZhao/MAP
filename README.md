@@ -517,8 +517,8 @@ PYTHONPATH=.. python -m app.scheduling.scheduler                        # 终端
 
 ```bash
 cd backend
-alembic current                    # 当前 head：0091
-alembic history                    # 93 个版本，0001 初始 schema → … → 0091 payment_channels
+alembic current                    # 当前 head：0093
+alembic history                    # 95 个版本，0001 初始 schema → … → 0093 product_slug
 alembic revision --autogenerate -m "describe change"
 alembic upgrade head
 ```
@@ -591,7 +591,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   └── versions/
 │   │       ├── 20250611_0001_initial_schema.py
 │   │       ├── ……                       #   中间版本（RLS / 记忆 / 电商 / 履约 / ERP merge …）
-│   │       └── 20260814_0091_payment_channels.py         #   最新 head（共 93 个版本）
+│   │       └── 20260814_0093_product_slug.py             #   最新 head（共 95 个版本）
 │   ├── sidecar/ (watcher.py · Dockerfile)
 │   ├── browser/Dockerfile             # Headless Chromium
 │   ├── sandbox/Dockerfile             # 沙箱主镜像
@@ -984,7 +984,7 @@ PUT    /v1/policy                 更新策略
 # SEO / 页面渲染（SSR，无统一前缀）
 GET    /sitemap.xml               站点地图
 GET    /llms.txt                  LLMs 索引
-GET    /product/{id}              商品详情页（SSR）
+GET    /product/{slug}            商品详情页（SSR；旧 /product/{id} 301 到 slug）
 GET    /shop/{slug}               店铺页（SSR）
 GET    /products                  商品列表页（SSR）
 GET    /category/{slug}           分类页（SSR）
@@ -1002,7 +1002,7 @@ GET    /site/                     官网入口
 # 商品目录（shop_catalog）
 GET    /v1/shop/categories                分类树
 GET    /v1/shop/products                  商品列表（搜索/排序/分页）
-GET    /v1/shop/products/{id}             商品详情
+GET    /v1/shop/products/{id_or_slug}     商品详情（id 或 slug）
 GET    /v1/shop/shops                     店铺列表
 GET    /v1/shop/shops/{slug}              店铺详情
 GET    /v1/shop/collections/{handle}      商品合集（sale/new/trending/all 或运营标签）

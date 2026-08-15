@@ -193,6 +193,9 @@ async def start_source_import(db, auth, payload: dict,
             category_id=normalized["category_id"], image_url=(
                 normalized["images"][0] if normalized["images"] else ""),
             stock=0, active=False)
+        from services.shop_catalog.api import allocate_product_slug
+        product.slug = await allocate_product_slug(
+            db, auth.tenant_id, product.name)
         db.add(product)
     await db.flush()
     extra = await db.scalar(select(ErpProductExtra).where(
