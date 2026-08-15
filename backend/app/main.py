@@ -82,6 +82,11 @@ async def lifespan(app: FastAPI):
     await bootstrap_platform_admins()
     await bootstrap_platform_tenant()
     erp_outbox_worker = asyncio.create_task(outbox_loop())
+    event_signal_worker = None
+    if settings.EVENT_SIGNAL_FEED_ENABLED:
+        # B8 收尾：领域事件的第一个消费者（事件 → agent Signals），默认关闭
+        from app.packs.commerce.event_signal_feed import event_signal_feed_loop
+        event_signal_worker = asyncio.create_task(event_signal_feed_loop())
     erp_patrol_worker = asyncio.create_task(
         patrol_loop())
     erp_follow_up_worker = asyncio.create_task(
@@ -94,6 +99,8 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        if event_signal_worker is not None:
+            event_signal_worker.cancel()
         erp_outbox_worker.cancel()
         erp_patrol_worker.cancel()
         erp_follow_up_worker.cancel()

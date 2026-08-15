@@ -408,6 +408,7 @@ batch0-plan §9 要求批次 B 顺手留下「订单/库存/价格变更发领�
 > 2. **B8-1 的决策要补一条计划没考虑的约束**：outbox 表属 CATALOG 库、订单属 ORDER 库，而事务性 outbox 要求事件与业务改动**同事务**——跨库做不到。沿用既有做法（提交后经独立 CATALOG 会话补写），代价是「提交成功但补写前进程死掉」会丢事件。事件是尽力而为，业务数据不受影响。要真正的一致性，得给 ORDER 库单开一张 outbox 表——留批次 F 与「两套事件系统合一」一并考虑。
 > 3. **订单事件的补写点在 `get_db_for`/`session_for` 的 `finally`**，不是 14 个 `transition()` 调用点。逐点补一行「记得发事件」，漏掉一处就是一类事件永远不发、且不会报错——这一批已经因为同样的散落判据踩过四次。登记在状态机内部（唯一收口），补写在会话出口（必经之路）。
 > 4. **改 `dead` 终态必须同步改健康检查。** `ops_health` 原本把 `status == "failed"` 计为 critical；重试耗尽的行改成 `dead` 之后，若不同步加 `outbox_dead`，`outbox_failed` 会归零、告警反而变绿——**事件永久丢失的那一刻，告警恰好熄灭**。这正是本批次的招牌缺陷模式：加一个状态枚举值，散落的判据不报错、只静默做错事。
+> 5. **收尾（2026-08-14）：§10.1 的「零订阅者」已关闭。** 第一个消费者落在 `app/packs/commerce/event_signal_feed.py`：轮询 outbox 表（status=published，断点续读）而非订阅 Redis pub/sub——pub/sub 对没在听的消费者是丢失语义，表里的事件已经持久化，白给的 at-least-once 不用是浪费。把 `order.refunded`/`order.cancelled`/`price.changed` 折进三个契约信号（`commerce.order.refunded_cents` 等），供 agent Signals 消费；`EVENT_SIGNAL_FEED_ENABLED`（默认关）门控 main.py 常驻任务。⚠️ 消费口径的坑：`order.refunded` payload 里的 `refunded_cents` 是**订单累计值**（部分退款多条递增），聚合必须按订单取时间最新一条再跨订单求和——按事件求和会把同一笔退款重复计入。
 
 ⚠️ **B8-4 有两个选项，成本差很多**：收敛走 `atomic_adjust_stock` 更正确（前台库存变更从此有审计流水），但它涉及 `reserved_stock` 的释放语义（`stock_ops.py:117-149` 对 `fulfill_out` 有专门处理），**改错会双重扣减**。并行补发事件更快但留下两套库存写路径。**建议选收敛**，并把 `test_erp_reliability.py` 的库存原子性测试扩展到前台路径。
 
