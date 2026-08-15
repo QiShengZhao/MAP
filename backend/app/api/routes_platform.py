@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from app.api.deps import AuthContext, require_platform_admin
 from app.config import settings
 from app.domain.models import (BillingAccount, Order, OrderItem, Product,
-                               OpsAutomationRun,
+                               OpsAutomationRun, PaymentChannel,
                                RefundRequest, RiskIncident, Run, RunStatus,
                                SellerLedgerEntry, SellerPayout, SellerShop,
                                Shipment, ShipmentItem, ShippingZone,
@@ -1540,6 +1540,161 @@ async def delete_tax_rule(rule_id: str, auth: AuthContext = padm,
     if not r:
         raise HTTPException(404, "tax rule not found")
     await db.delete(r)
+    await db.commit()
+    return {"ok": True}
+
+
+# ---------- 支付通道（二期批次 B · B6-4） ----------
+# 三条硬规则（secret_box.py）在路由层的落点：
+#   写入即加密（require_secret_box，主密钥未配置 = 503 拒绝存储，不降级）；
+#   读取永不回显明文（响应只有 secret_masked + key_version，密文也不出）；
+#   读写记审计（复用 record_audit，快照里同样只有掩码）。
+class PaymentChannelIn(BaseModel):
+    # 与 Order.payment_provider 同宽同风格：小写标识符，当路由键用
+    provider: str = Field(..., min_length=2, max_length=16,
+                          pattern=r"^[a-z][a-z0-9_]*$")
+    display_name: str = Field("", max_length=128)
+    enabled: bool = False
+    countries: list[str] = Field(default_factory=list)
+    currencies: list[str] = Field(default_factory=list)
+    priority: int = Field(100, ge=0, le=10_000)
+    capabilities: dict = Field(default_factory=dict)
+    # 明文只进不出。更新时空串 = 保持现有密文不变；要抹掉用 clear_secret。
+    secret: str = Field("", max_length=1024)
+    clear_secret: bool = False
+
+
+def _channel_public(c: PaymentChannel) -> dict:
+    # 有意不含 secret_ciphertext：密文出 API 等于把「拿到 DB 备份 ≠ 拿到
+    # 密钥」的边界送出去一半，掩码 + 信封版本足够管理端排查。
+    return {"id": c.id, "provider": c.provider,
+            "display_name": c.display_name, "enabled": c.enabled,
+            "countries": c.countries, "currencies": c.currencies,
+            "priority": c.priority, "capabilities": c.capabilities,
+            "secret_masked": c.secret_masked, "key_version": c.key_version,
+            "has_secret": bool(c.secret_ciphertext),
+            "last_error": c.last_error,
+            "updated_at": c.updated_at.isoformat() if c.updated_at else ""}
+
+
+def _channel_codes(values: list[str], width: int) -> list[str]:
+    out: list[str] = []
+    for v in values:
+        v = (v or "").strip().upper()
+        if not v:
+            continue
+        if len(v) != width:
+            raise HTTPException(400, f"expected ISO code of length {width}: {v!r}")
+        if v not in out:
+            out.append(v)
+    return out
+
+
+def _store_secret(c: PaymentChannel, secret: str) -> None:
+    from app.security.secret_box import (ENVELOPE_VERSION, SecretBoxError,
+                                         require_secret_box)
+    try:
+        box = require_secret_box()
+    except SecretBoxError as e:
+        # 主密钥未配置/坏配置 → 拒绝存储并把原因说清，绝不降级存明文
+        raise HTTPException(503, str(e))
+    c.secret_ciphertext = box.encrypt(secret)
+    c.secret_masked = box.mask(secret)
+    c.key_version = ENVELOPE_VERSION
+
+
+@router.get("/payment-channels")
+async def list_payment_channels(auth: AuthContext = padm, db=Depends(get_db)):
+    from app.security.secret_box import SecretBoxError, get_secret_box
+    from services.shop_erp.audit import record_audit
+    rows = (await db.scalars(select(PaymentChannel).order_by(
+        PaymentChannel.priority, PaymentChannel.provider))).all()
+    record_audit(db, auth, action="payment_channel.viewed",
+                 entity_type="payment_channel",
+                 metadata={"providers": [c.provider for c in rows]})
+    await db.commit()
+    try:
+        configured = get_secret_box() is not None
+    except SecretBoxError:
+        # 坏配置对「能不能录入」的答案同样是不能；具体报错留给写路径给出
+        configured = False
+    return {"channels": [_channel_public(c) for c in rows],
+            "secret_box_configured": configured}
+
+
+@router.post("/payment-channels")
+async def create_payment_channel(req: PaymentChannelIn,
+                                 auth: AuthContext = padm,
+                                 db=Depends(get_db)):
+    from services.shop_erp.audit import record_audit
+    dup = await db.scalar(select(PaymentChannel).where(
+        PaymentChannel.provider == req.provider))
+    if dup:
+        raise HTTPException(409, "payment channel already exists")
+    c = PaymentChannel(
+        provider=req.provider, display_name=req.display_name,
+        enabled=req.enabled,
+        countries=_channel_codes(req.countries, 2),
+        currencies=_channel_codes(req.currencies, 3),
+        priority=req.priority, capabilities=req.capabilities)
+    if req.secret:
+        _store_secret(c, req.secret)
+    db.add(c)
+    await db.flush()
+    record_audit(db, auth, action="payment_channel.created",
+                 entity_type="payment_channel", entity_id=c.provider,
+                 after=_channel_public(c))
+    await db.commit()
+    return _channel_public(c)
+
+
+@router.put("/payment-channels/{provider}")
+async def update_payment_channel(provider: str, req: PaymentChannelIn,
+                                 auth: AuthContext = padm,
+                                 db=Depends(get_db)):
+    from services.shop_erp.audit import record_audit
+    c = await db.scalar(select(PaymentChannel).where(
+        PaymentChannel.provider == provider))
+    if not c:
+        raise HTTPException(404, "payment channel not found")
+    if req.provider != provider:
+        # 订单按 provider 名路由退款；改名等于让存量订单指向不存在的通道
+        raise HTTPException(400, "provider is immutable; create a new channel")
+    before = _channel_public(c)
+    c.display_name = req.display_name
+    c.enabled = req.enabled
+    c.countries = _channel_codes(req.countries, 2)
+    c.currencies = _channel_codes(req.currencies, 3)
+    c.priority = req.priority
+    c.capabilities = req.capabilities
+    if req.clear_secret:
+        c.secret_ciphertext = ""
+        c.secret_masked = ""
+        c.key_version = ""
+    elif req.secret:
+        _store_secret(c, req.secret)
+    record_audit(db, auth, action="payment_channel.updated",
+                 entity_type="payment_channel", entity_id=c.provider,
+                 before=before, after=_channel_public(c))
+    await db.commit()
+    return _channel_public(c)
+
+
+@router.delete("/payment-channels/{provider}")
+async def delete_payment_channel(provider: str, auth: AuthContext = padm,
+                                 db=Depends(get_db)):
+    from services.shop_erp.audit import record_audit
+    c = await db.scalar(select(PaymentChannel).where(
+        PaymentChannel.provider == provider))
+    if not c:
+        raise HTTPException(404, "payment channel not found")
+    if c.enabled:
+        # 在线通道直接删掉会让选路与存量订单退款当场失去目标——先停用
+        raise HTTPException(409, "disable the channel before deleting it")
+    record_audit(db, auth, action="payment_channel.deleted",
+                 entity_type="payment_channel", entity_id=c.provider,
+                 before=_channel_public(c))
+    await db.delete(c)
     await db.commit()
     return {"ok": True}
 

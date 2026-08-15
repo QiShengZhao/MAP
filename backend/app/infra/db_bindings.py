@@ -147,6 +147,10 @@ TABLE_DB: dict[str, str] = {
     "seller_ledger_entries": ORDER,
     "seller_payouts": ORDER,
     "processed_webhook_events": ORDER,  # 支付回调幂等表，跟随交易
+    # 支付通道配置（B6-4）：与 shipping_zones / tax_rules 同理——收款选路
+    # 是下单能力，管理端低频写、交易域逐单读（B6-5 的 get_payment_provider
+    # 拿调用方会话查它），跟随交易域才不会让每笔下单跨库。
+    "payment_channels": ORDER,
     "erp_fulfillment_batches": ORDER,   # ERP 打单发货（履约）
     "erp_fulfillment_items": ORDER,
 

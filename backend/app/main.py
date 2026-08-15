@@ -81,6 +81,10 @@ async def lifespan(app: FastAPI):
     await object_storage.ensure_bucket()
     await bootstrap_platform_admins()
     await bootstrap_platform_tenant()
+    # B6-4：启用通道存了密文但主密钥缺失 → 生产启动即失败，
+    # 不要等第一笔订单在结算时才发现（batchB-plan §8.2）
+    from app.platform_services.payment.channels import startup_self_check
+    await startup_self_check()
     erp_outbox_worker = asyncio.create_task(outbox_loop())
     event_signal_worker = None
     if settings.EVENT_SIGNAL_FEED_ENABLED:

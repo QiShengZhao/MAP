@@ -516,8 +516,8 @@ PYTHONPATH=.. python -m app.scheduling.scheduler                        # 终端
 
 ```bash
 cd backend
-alembic current                    # 当前 head：0077
-alembic history                    # 79 个版本，0001 初始 schema → … → 0077 shop_content_marketing
+alembic current                    # 当前 head：0091
+alembic history                    # 93 个版本，0001 初始 schema → … → 0091 payment_channels
 alembic revision --autogenerate -m "describe change"
 alembic upgrade head
 ```
@@ -571,7 +571,8 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   ├── eventbus/                  # Kafka 事件总线（relay / audit / risk / dlq）
 │   │   ├── risk/                      # 风控规则引擎（expression · engine）
 │   │   ├── platform_services/         # 策略 / 用量 / 计费 / Artifact / 电商适配（tax/rma/stripe/waffo…）
-│   │   ├── security/                  # JWT 轮换 · headers · 限流 · 密码
+│   │   │   └── payment/               #   支付通道（channels 选路自检 · stripe · base）
+│   │   ├── security/                  # JWT 轮换 · headers · 限流 · 密码 · SecretBox
 │   │   ├── observability/             # Tracing 等
 │   │   ├── engine/                    # Phase2 域包合约（contracts · registry）
 │   │   ├── i18n/                      # 站点文案（site_texts）
@@ -589,7 +590,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   └── versions/
 │   │       ├── 20250611_0001_initial_schema.py
 │   │       ├── ……                       #   中间版本（RLS / 记忆 / 电商 / 履约 / ERP merge …）
-│   │       └── 20260810_0077_shop_content_marketing.py   #   最新 head（共 79 个版本）
+│   │       └── 20260814_0091_payment_channels.py         #   最新 head（共 93 个版本）
 │   ├── sidecar/ (watcher.py · Dockerfile)
 │   ├── browser/Dockerfile             # Headless Chromium
 │   ├── sandbox/Dockerfile             # 沙箱主镜像
