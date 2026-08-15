@@ -1,0 +1,93 @@
+"""二期批次 E · E1 通知中心多通道模型。
+
+通知中心把「发什么、怎么发、发给谁、发没发出去」四件事拆成三张表：
+
+- ``notification_providers``：通道级配置（LINE / KakaoTalk / WhatsApp 等），
+  密钥/发件人/模板变量都塞在 ``config`` JSON 里，加通道不重新部署。
+- ``notification_preferences``：按用户 × 通道的偏好开关与联系目标，
+  同一条业务通知据此路由到用户愿意接收的通道。
+- ``notification_messages``：发送 outbox，事务内落库、幂等去重、失败重试，
+  重试耗尽进入 ``dead`` 终态（与 erp_outbox_events 同一套语义）。
+"""
+from datetime import datetime
+
+from sqlalchemy import (Boolean, DateTime, Integer, JSON, String, Text,
+                        UniqueConstraint)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.domain.models import Base, now, uid
+
+
+NOTIFICATION_CHANNELS: frozenset[str] = frozenset({
+    "email", "in_app", "line", "kakaotalk", "whatsapp",
+})
+
+
+class NotificationProvider(Base):
+    """通知通道配置：一个租户一个通道一条配置。"""
+    __tablename__ = "notification_providers"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "code",
+                         name="uq_notification_providers_tenant_code"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    code: Mapped[str] = mapped_column(String(64))
+    channel: Mapped[str] = mapped_column(String(24), index=True)
+    display_name: Mapped[str] = mapped_column(String(128), default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    secret_ciphertext: Mapped[str] = mapped_column(Text, default="")
+    secret_masked: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class NotificationPreference(Base):
+    """用户 × 通道的接收偏好：关闭即跳过该通道，contact 是该通道的送达地址。"""
+    __tablename__ = "notification_preferences"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "user_id", "channel",
+                         name="uq_notification_prefs_tenant_user_channel"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    channel: Mapped[str] = mapped_column(String(24))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    contact_id: Mapped[str] = mapped_column(String(36), default="")
+    preferences: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+class NotificationMessage(Base):
+    """通知发送 outbox：幂等键去重，失败重试，耗尽进入 dead。"""
+    __tablename__ = "notification_messages"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key",
+                         name="uq_notification_messages_tenant_idem"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    provider_id: Mapped[str] = mapped_column(String(36), index=True)
+    channel: Mapped[str] = mapped_column(String(24), index=True)
+    recipient: Mapped[str] = mapped_column(String(255), default="")
+    subject: Mapped[str] = mapped_column(String(255), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="pending",
+                                        index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3)
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    next_retry_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)

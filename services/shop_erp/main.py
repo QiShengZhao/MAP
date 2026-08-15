@@ -26,6 +26,10 @@ from services.shop_erp import webhooks as erp_webhooks
 from services.shop_erp import merchant_api as erp_merchant_api
 from services.shop_erp import inventory_integrity_api
 from services.shop_erp import data_transfer_api
+from services.shop_erp import apac_market_api
+from services.shop_erp import notifications_api
+from services.shop_erp import membership_api
+from services.shop_erp import b2b_api
 from services.shop_erp.events import outbox_loop
 from services.shop_erp.purchase_patrol import patrol_loop
 from services.shop_erp.supplier_follow_up import follow_up_loop
@@ -82,6 +86,15 @@ app.include_router(erp_webhooks.router)
 app.include_router(erp_merchant_api.router)
 app.include_router(inventory_integrity_api.router)
 app.include_router(data_transfer_api.router)
+app.include_router(apac_market_api.notifications_router)
+app.include_router(apac_market_api.customers_router)
+app.include_router(apac_market_api.b2b_router)
+app.include_router(apac_market_api.payments_router)
+app.include_router(apac_market_api.tax_router)
+app.include_router(apac_market_api.carriers_router)
+app.include_router(notifications_api.router)
+app.include_router(membership_api.router)
+app.include_router(b2b_api.router)
 app.include_router(order_operations_api.router)
 
 

@@ -217,3 +217,9 @@ D6（数据迁移 + 多店铺，3 周）      ── 依赖 D5 的权限与 D1 �
 | 会员主档 / 积分 | 批次 E | 会员价只读传入 tier |
 | 亚太本地支付 | 批次 E | 与亚太税务/物流一并做 |
 | 引擎与 Agent 舰队 | 批次 F | 批次 D 只做 agent 服务账号与事件钩子 |
+
+## 15. 批次 D 收口状态
+
+> **D0-D6 已完成（2026-08-15）**。D0/D1 订单操作与拆合单、D2 分仓路由、D3 预售/缺货/批次库存、D4 商户 API/Webhook、D5 细粒度权限与 agent 服务账号、D6 数据迁入迁出与多店铺/多站点均已合入 `origin/main`。迁移 head 为 `0104`；D 专用验收集 `test_order_operations.py`、`test_warehouse_routing.py`、`test_openapi_webhooks.py`、`test_inventory_integrity.py`、`test_roles.py`、`test_data_transfer.py`、`test_db_boundaries.py`、`test_migrations.py` 共 53 项通过。
+
+> D 批次明确顺延项仍按 §14 执行，不把批次 E/F 能力计入 D 的完成范围。

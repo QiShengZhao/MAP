@@ -119,6 +119,35 @@ TABLE_DB: dict[str, str] = {
     "product_import_refs": CATALOG,
     "data_export_jobs": CATALOG,
     "shop_site_bindings": CATALOG,
+    # 批次 E · E4 亚太支付/税务/承运商路由
+    "payment_methods": ORDER,
+    "apac_tax_rules": ORDER,
+    "apac_carrier_routes": CATALOG,
+    # 批次 E · E1 通知（支持域）
+    "notification_providers": SUPPORT,
+    "notification_preferences": SUPPORT,
+    "notification_messages": SUPPORT,
+    # 批次 E · E2 会员 / E3 B2B
+    "customer_profiles": CATALOG,
+    "customer_points_ledgers": CATALOG,
+    "customer_store_credits": CATALOG,
+    "customer_subscriptions": CATALOG,
+    "b2b_price_tiers": CATALOG,
+    "b2b_quote_requests": CATALOG,
+    "b2b_quote_lines": CATALOG,
+    # 批次 E · E1 通知中心多通道
+    "notification_providers": CATALOG,
+    "notification_preferences": CATALOG,
+    "notification_messages": CATALOG,
+    # 批次 E · E2 客户与会员
+    "customer_profiles": CATALOG,
+    "customer_points_ledgers": CATALOG,
+    "customer_store_credits": CATALOG,
+    "customer_subscriptions": CATALOG,
+    # 批次 E · E3 B2B 批发
+    "b2b_price_tiers": CATALOG,
+    "b2b_quote_requests": CATALOG,
+    "b2b_quote_lines": CATALOG,
     "erp_product_images": CATALOG,
     "erp_collection_tasks": CATALOG,
     "erp_migration_tasks": CATALOG,
@@ -194,6 +223,10 @@ TABLE_DB: dict[str, str] = {
     "support_tickets": SUPPORT,
     "support_messages": SUPPORT,
     "support_reply_templates": SUPPORT,
+    # 批次 E · E1 通知中心多通道
+    "notification_providers": SUPPORT,
+    "notification_preferences": SUPPORT,
+    "notification_messages": SUPPORT,
 }
 
 

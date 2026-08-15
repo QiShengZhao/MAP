@@ -20,6 +20,10 @@ from app.domain import d3_inventory_integrity  # noqa: F401
 from app.domain import d5_roles  # noqa: F401
 from app.domain import d4_openapi_models  # noqa: F401
 from app.domain import d6_data_transfer  # noqa: F401
+from app.domain import e1_notifications  # noqa: F401
+from app.domain import e2_customers  # noqa: F401
+from app.domain import e3_b2b  # noqa: F401
+from app.domain import e4_apac  # noqa: F401
 
 SERVICES = Path(__file__).resolve().parents[2] / "services"
 
