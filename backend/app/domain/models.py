@@ -699,7 +699,9 @@ class ShippingZone(Base):
 class Product(Base):
     __tablename__ = "products"
     __table_args__ = (
-        # (tenant_id, name)：覆盖等值/前缀查询与排序；前导通配符 ILIKE 仍需 pg_trgm
+        # (tenant_id, name)：覆盖等值/前缀查询与排序。
+        # PG 搜索：0094 加 pg_trgm GIN + generated search_vector（不映射到 ORM，
+        # SQLite 无此列；查询见 services.shop_catalog.search）
         Index("ix_products_tenant_name", "tenant_id", "name"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)

@@ -24,6 +24,7 @@ from services.shop_common import (
     _variant_price, _variant_public, _variant_weight, platform_tenant_id,
     resolve_shop_id, _resolve_variant, resolve_product_pricing,
 )
+from services.shop_catalog.search import apply_search
 
 # 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表
 get_db = get_db_for(CATALOG)
@@ -134,50 +135,71 @@ async def list_products(category: str | None = Query(None),
     async def _load():
         stmt = select(Product).where(Product.tenant_id == shop_id,
                                      Product.active.is_(True))
-        empty = {"products": [], "total": 0, "page": page, "page_size": page_size}
+        empty_facets = {
+            "categories": [],
+            "price_buckets": [],
+            "tags": [],
+        }
+        empty = {"products": [], "total": 0, "page": page, "page_size": page_size,
+                 "facets": empty_facets, "fallback": False,
+                 "suggestions": [], "did_you_mean": None}
         if category:
             ids = await _category_subtree_ids(db, shop_id, category)
             if not ids:
                 return empty
             stmt = stmt.where(Product.category_id.in_(ids))
-        if q and q.strip():
-            kw = f"%{q.strip().lower()}%"
-            stmt = stmt.where(or_(func.lower(Product.name).like(kw),
-                                  func.lower(Product.description).like(kw)))
         if on_sale:
             stmt = stmt.where(Product.compare_at_price_cents > Product.price_cents)
         wanted_tag = (collection or tag or "").strip()
         if wanted_tag:
             stmt = stmt.where(_tag_filter(wanted_tag))
 
-        total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+        outcome = await apply_search(db, stmt, q, sort)
+
+        async def _public_list(rows):
+            variants = await _load_variants(db, [p.id for p in rows])
+            ratings = await _rating_summary(db, [p.id for p in rows])
+            if (sort or "").strip() == "rating":
+                rows = sorted(rows, key=lambda p: (
+                    -(ratings.get(p.id) or {}).get("average", 0),
+                    -(ratings.get(p.id) or {}).get("count", 0)))
+            lng = _resolve_lang(request, lang)
+            out = []
+            for p in rows:
+                vs = variants.get(p.id, [])
+                pricing = None
+                if country or zone_id:
+                    pricing = await resolve_product_pricing(
+                        db, p, vs, country=country, zone_id=zone_id)
+                out.append(_product_public(p, vs, ratings.get(p.id), lng, pricing))
+            return out
+
+        if outcome.fallback:
+            suggestions = await _public_list(outcome.suggestion_rows)
+            return {
+                "products": [], "total": 0, "page": page, "page_size": page_size,
+                "facets": outcome.facets, "fallback": True,
+                "suggestions": suggestions,
+                "did_you_mean": outcome.did_you_mean,
+            }
+
         # rating 排序要先拿到评分聚合，无法在 SQL 里一次排完（评价在另一张表且
         # 只统计 published）——取当前页再按评分重排，避免为排序把全表拉进内存
         order = {
             "new": Product.created_at.desc(),
             "price_asc": Product.price_cents.asc(),
             "price_desc": Product.price_cents.desc(),
+            "relevance": outcome.relevance_order or Product.created_at.desc(),
         }.get((sort or "").strip(), Product.created_at.desc())
-        rows = (await db.scalars(stmt.order_by(order)
+        if not isinstance(order, tuple):
+            order = (order,)
+        rows = (await db.scalars(outcome.stmt.order_by(*order)
                                  .offset((page - 1) * page_size)
                                  .limit(page_size))).all()
-        variants = await _load_variants(db, [p.id for p in rows])
-        ratings = await _rating_summary(db, [p.id for p in rows])
-        if (sort or "").strip() == "rating":
-            rows = sorted(rows, key=lambda p: (
-                -(ratings.get(p.id) or {}).get("average", 0),
-                -(ratings.get(p.id) or {}).get("count", 0)))
-        lng = _resolve_lang(request, lang)
-        out = []
-        for p in rows:
-            vs = variants.get(p.id, [])
-            pricing = None
-            if country or zone_id:
-                pricing = await resolve_product_pricing(
-                    db, p, vs, country=country, zone_id=zone_id)
-            out.append(_product_public(p, vs, ratings.get(p.id), lng, pricing))
-        return {"products": out, "total": total, "page": page,
-                "page_size": page_size}
+        out = await _public_list(rows)
+        return {"products": out, "total": outcome.total, "page": page,
+                "page_size": page_size, "facets": outcome.facets,
+                "fallback": False, "suggestions": [], "did_you_mean": None}
 
     return await _cached(key, _CACHE_TTL, _load)
 
