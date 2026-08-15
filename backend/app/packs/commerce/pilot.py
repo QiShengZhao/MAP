@@ -94,14 +94,16 @@ class ScriptedRecoveryCaller:
 async def run_cart_recovery_pilot(
         sim: CartRecoverySim, *,
         model_caller=None,
-        approvals: frozenset[str] = frozenset()) -> PilotReport:
+        approvals: frozenset[str] = frozenset(),
+        playbook=None) -> PilotReport:
     """跑一次完整闭环。``sim`` 需已 ``reset()``；``approvals`` 是人审已
-    授权的工具名集合（模拟 HITL 批准结果——审批流本身不在本试点范围）。"""
+    授权的工具名集合（模拟 HITL 批准结果——审批流本身不在本试点范围）；
+    ``playbook`` 可传入 RSI apply 产出的新版剧本（默认用 pack 内置 v1）。"""
     pack = cr.build_pack()
     registry = ToolRegistry()
     registry.register_pack(pack, handlers=build_handlers(sim))
     registry.seal()
-    playbook = pack.playbooks[0]
+    playbook = playbook or pack.playbooks[0]
 
     before = sim.observe()
     if not playbook.trigger.condition.evaluate(before):

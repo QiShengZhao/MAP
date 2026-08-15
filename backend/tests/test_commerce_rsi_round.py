@@ -6,7 +6,10 @@
 """
 from app.engine.rsi.guard import RSIChangeKind
 from app.packs.commerce import cart_recovery as cr
-from app.packs.commerce.rsi_round import run_first_rsi_round
+from app.packs.commerce.pilot import run_cart_recovery_pilot
+from app.packs.commerce.rsi_round import (TIGHTEN_STEP, apply_round,
+                                          run_first_rsi_round)
+from app.packs.commerce.sim import CartRecoverySim
 
 
 async def test_adverse_round_produces_gated_tighten_proposal():
@@ -51,3 +54,45 @@ async def test_round_is_deterministic():
     b = await run_first_rsi_round(episodes=8, recovery_factor=0.5)
     assert a.summaries == b.summaries
     assert a.proposals == b.proposals
+
+
+# ---------------------------------------------------------------- apply 步骤
+
+async def test_apply_round_lands_tightened_v2_with_rollback():
+    round_report = await run_first_rsi_round(episodes=24, recovery_factor=0.0)
+    result = await apply_round(round_report)
+    assert result is not None and result.applied
+
+    new = result.new_playbook
+    assert new.id == cr.PLAYBOOK_ID
+    assert new.version == 2
+    expected_threshold = round(cr.TRIGGER_THRESHOLD + TIGHTEN_STEP, 3)
+    assert str(expected_threshold) in new.trigger.condition.source
+    # 回滚位就是当前生效的 v1
+    assert result.old_playbook.version == 1
+    assert result.eval_report.gate_passed
+
+
+async def test_tightened_playbook_actually_changes_behavior():
+    """elevated 场景（弃购率 0.32）卡在新旧触发线之间：v1(0.3) 触发，
+    收紧后的 v2(0.35) 不触发——参数改进落到了行为上，不只是落在文档里。"""
+    round_report = await run_first_rsi_round(episodes=24, recovery_factor=0.0)
+    result = await apply_round(round_report)
+
+    sim_v1 = CartRecoverySim()
+    sim_v1.reset("elevated", 3)
+    before = await run_cart_recovery_pilot(sim_v1,
+                                           playbook=result.old_playbook)
+    assert before.triggered
+
+    sim_v2 = CartRecoverySim()
+    sim_v2.reset("elevated", 3)
+    after = await run_cart_recovery_pilot(sim_v2,
+                                          playbook=result.new_playbook)
+    assert not after.triggered
+    assert after.verdict == "not_triggered"
+
+
+async def test_apply_round_is_noop_without_proposals():
+    round_report = await run_first_rsi_round(episodes=24, recovery_factor=1.0)
+    assert await apply_round(round_report) is None

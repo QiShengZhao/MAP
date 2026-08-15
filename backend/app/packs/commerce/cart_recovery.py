@@ -118,12 +118,15 @@ def build_tools() -> tuple[ToolSpec, ...]:
     )
 
 
-def build_playbook() -> Playbook:
+def build_playbook(threshold: float = TRIGGER_THRESHOLD,
+                   version: int = 1) -> Playbook:
+    """``threshold``/``version`` 参数化是给 RSI apply 的 rebuild 钩子用的
+    （L-A 调的就是这个触发阈值，落地即新版本剧本）。"""
     return Playbook(
-        id=PLAYBOOK_ID, version=1, domain=DOMAIN,
+        id=PLAYBOOK_ID, version=version, domain=DOMAIN,
         # 守卫/触发表达式的变量名 = 信号名最后一段（pilot 里的映射约定）
         trigger=Trigger.of(SIGNAL_ABANDONED_RATE,
-                           f"abandoned_rate >= {TRIGGER_THRESHOLD}"),
+                           f"abandoned_rate >= {threshold}"),
         activation_lag="1h",           # 券送达/消息触达后才开始起效
         observation_window="7d",       # 电商快反馈域：7 天结算
         attribution="holdout",

@@ -40,7 +40,9 @@ _DEFAULT_PARAMS = {
     "recovery_factor": 1.0,        # 整体乘子，±50% 扰动测试拧这个
 }
 
-_SCENARIO_RATE = {"high_abandonment": 0.45, "calm": 0.15}
+#  elevated 卡在 v1 触发线(0.3)与 RSI 收紧一档后的新线(0.35)之间——
+#  专门用来验证「应用了收紧提案后行为真的变了」
+_SCENARIO_RATE = {"high_abandonment": 0.45, "elevated": 0.32, "calm": 0.15}
 
 
 @dataclass

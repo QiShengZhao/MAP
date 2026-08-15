@@ -20,12 +20,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app.engine.eval.runner import SuiteReport, run_suite
+from app.engine.rsi.apply import ApplyResult, apply_threshold_proposal
 from app.engine.rsi.guard import RSIProposal
 from app.engine.rsi.outcomes import OutcomeRecord, summarize
 from app.engine.rsi.propose import OutcomeSummary, generate_proposals
 from app.packs.commerce import cart_recovery as cr
 from app.packs.commerce.pilot import run_cart_recovery_pilot
 from app.packs.commerce.sim import CartRecoverySim
+
+# L-A 一次收紧一档：触发线抬 0.05（少触发 = 更保守）。步长是领域策略，
+# 不是引擎常量——别的剧本的「一档」完全可以是另一个量纲。
+TIGHTEN_STEP = 0.05
 
 
 @dataclass(frozen=True)
@@ -76,3 +81,24 @@ async def run_first_rsi_round(*, episodes: int = 24,
         proposals=tuple(proposals),
         eval_report=eval_report,
         ready_to_apply=bool(proposals) and eval_report.gate_passed)
+
+
+async def apply_round(report: RsiRoundReport) -> ApplyResult | None:
+    """把一轮的提案落成新版剧本（L-A 自动档，无需人审）。
+
+    没有可应用的提案返回 None；有则走引擎 apply 全流程（二次 L-X 闸、
+    方向核验、重建 v+1、Eval Gate 复核），返回带回滚位的结果。"""
+    if not report.ready_to_apply:
+        return None
+    [proposal] = report.proposals      # 当前一个剧本一个参数
+    [summary] = report.summaries
+    return await apply_threshold_proposal(
+        proposal,
+        old_playbook=cr.build_playbook(),
+        old_value=summary.current_threshold,
+        new_value=round(summary.current_threshold + TIGHTEN_STEP, 3),
+        tighter_direction="up",        # 触发线抬高 = 更少行动 = 保守
+        rebuild=lambda value, version: cr.build_playbook(
+            threshold=value, version=version),
+        eval_suite=cr.build_eval_suite(),
+        decider=cr.default_decider)
