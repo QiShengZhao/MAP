@@ -32,6 +32,9 @@ from services.shop_support import api as micro_support
 from services.shop_erp import api as micro_erp
 from services.shop_erp import workflow_api as micro_erp_workflow
 from services.shop_erp import promo_rules_api as micro_promo_rules
+from services.shop_erp import openapi as micro_openapi
+from services.shop_erp import order_operations_api as micro_order_ops
+from services.shop_erp import webhooks as micro_webhooks
 from services.shop_erp.events import outbox_loop
 from services.shop_erp.purchase_patrol import patrol_loop
 from services.shop_erp.supplier_follow_up import follow_up_loop
@@ -161,6 +164,9 @@ app.include_router(micro_support.shop_router)   # 前台联系表单 /v1/shop/co
 app.include_router(micro_erp.router)
 app.include_router(micro_erp_workflow.router)
 app.include_router(micro_promo_rules.router)
+app.include_router(micro_openapi.router)
+app.include_router(micro_webhooks.router)
+app.include_router(micro_order_ops.router)
 # 电商域内部端点也聚合进来：混合拓扑（部分服务已拆出、其余留在单体）时，
 # 拆出去的服务经 *_SERVICE_URL 指回单体即可取数
 from services.shop_catalog import internal_api as catalog_internal  # noqa: E402

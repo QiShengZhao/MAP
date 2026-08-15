@@ -68,6 +68,8 @@ class ErpWarehouse(Base):
     name: Mapped[str] = mapped_column(String(128))
     code: Mapped[str] = mapped_column(String(32))
     region: Mapped[str] = mapped_column(String(64), default="")   # CN / US / EU ...
+    priority: Mapped[int] = mapped_column(Integer, default=0)
+    carriers: Mapped[list] = mapped_column(JSON, default=list)
     is_default: Mapped[bool] = mapped_column(default=False)
     active: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
@@ -285,6 +287,8 @@ class ErpAuditEvent(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     actor_id: Mapped[str] = mapped_column(String(36), index=True)
+    # 批次 D · D5：审计必须能区分人 / agent，不能混在同一 actor 空间。
+    actor_kind: Mapped[str] = mapped_column(String(16), default="user")
     action: Mapped[str] = mapped_column(String(64), index=True)
     entity_type: Mapped[str] = mapped_column(String(64), default="")
     entity_id: Mapped[str] = mapped_column(String(64), default="")

@@ -1011,6 +1011,8 @@ class OrderItem(Base):
     # 批次 D · 拆单/改品/补发：原始订购量与原始订单行，审计可回追。
     original_qty: Mapped[int | None] = mapped_column(Integer, nullable=True)
     original_item_id: Mapped[str] = mapped_column(String(36), default="")
+    # 批次 D · D1 拆单：原行已拆出数量（qty 保持原始订购量不变，用于资损回追）。
+    allocated_qty: Mapped[int] = mapped_column(Integer, default=0)
     # 规格快照：variant 可能被改名或下架，订单必须留存下单时的样子
     variant_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     variant_sku: Mapped[str] = mapped_column(String(64), default="")
@@ -1064,6 +1066,8 @@ class Shipment(Base):
     # 去掉唯一约束后，「这单发过货没有」不能再用「有没有 Shipment」判断，
     # 要看 OrderItem.shipped_qty；读取侧也不能再假定 scalar() 只有一条。
     order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), index=True)
+    # 批次 D · D2 分仓路由：本运单从哪个仓发出。
+    warehouse_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     carrier: Mapped[str] = mapped_column(String(64), default="")
     tracking_no: Mapped[str] = mapped_column(String(128), default="", index=True)
     track17_num: Mapped[str] = mapped_column(String(64), default="")  # 17TRACK 注册号
@@ -1091,6 +1095,9 @@ class ShipmentItem(Base):
                                              index=True)
     order_item_id: Mapped[str] = mapped_column(ForeignKey("order_items.id"),
                                                index=True)
+    # 批次 D · D2 分仓路由：该行商品从哪个仓发出。
+    warehouse_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True, default=None, server_default=None)
     qty: Mapped[int] = mapped_column(Integer, default=0)
 
 

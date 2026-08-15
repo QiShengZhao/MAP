@@ -132,6 +132,10 @@ TABLE_DB: dict[str, str] = {
     "erp_website_pages": CATALOG,
     "erp_website_i18n": CATALOG,
     "erp_website_seo": CATALOG,
+    # 批次 D · D4 商户开放 API + Webhook
+    "merchant_api_keys": CATALOG,
+    "webhook_subscriptions": CATALOG,
+    "webhook_deliveries": CATALOG,
     # ERP CRM（跨境 B2B 客户管理 + Agent 智能）
     "crm_contacts": CATALOG,
     "crm_interactions": CATALOG,

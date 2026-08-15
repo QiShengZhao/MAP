@@ -20,6 +20,9 @@ from services.shop_erp import api as erp_api
 from services.shop_erp import workflow_api as erp_workflow_api
 from services.shop_erp import mcp_server as erp_mcp
 from services.shop_erp import promo_rules_api
+from services.shop_erp import openapi as erp_openapi
+from services.shop_erp import order_operations_api
+from services.shop_erp import webhooks as erp_webhooks
 from services.shop_erp.events import outbox_loop
 from services.shop_erp.purchase_patrol import patrol_loop
 from services.shop_erp.supplier_follow_up import follow_up_loop
@@ -67,6 +70,9 @@ app.include_router(erp_api.router)
 app.include_router(erp_workflow_api.router)
 app.include_router(erp_mcp.router)  # MCP：编排 agent 调用 ERP 业务工具
 app.include_router(promo_rules_api.router)
+app.include_router(erp_openapi.router)
+app.include_router(erp_webhooks.router)
+app.include_router(order_operations_api.router)
 
 
 @app.get("/healthz")
