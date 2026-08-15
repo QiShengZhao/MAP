@@ -171,6 +171,35 @@ export interface ErpShopProfile {
   product_total: number; product_active: number;
   frontend_visible: boolean; storefront_url: string; hint: string;
 }
+export interface ApacSetupSchema {
+  version: string;
+  mode: { type: string; enum: string[] };
+  request_id: { type: string; required: boolean };
+  properties: Record<string, { type: string; item: string }>;
+  secrets: string[];
+  idempotency: string;
+}
+export interface ApacSetupResult {
+  request_id: string;
+  ok: boolean;
+  mode: "preview" | "apply";
+  counts: Record<string, number>;
+  errors: string[];
+}
+export interface MerchantApiKey {
+  id: string; name: string; key_prefix: string; secret_masked: string;
+  scopes: string[]; enabled: boolean; last_used_at: string | null; created_at: string;
+  plain_key?: string;
+}
+export interface WebhookSubscription {
+  id: string; url: string; events: string[]; enabled: boolean;
+  created_at: string; updated_at: string;
+}
+export interface WebhookDelivery {
+  id: string; subscription_id: string; event_type: string; event_id: string;
+  status: string; attempts: number; last_error: string; next_retry_at: string | null;
+  created_at: string;
+}
 // 商家结算台账流水（/v1/erp/settlement/ledger）
 export interface LedgerEntry {
   id: string; entry_type: string; ref_id: string; order_no: string;
@@ -339,6 +368,33 @@ export function erpApi(api: ApiClient) {
     cancelBatch: (id: string) => api.post<{ ok: boolean }>(`/v1/erp/fulfillment/batches/${id}/cancel`, {}),
     shipBatch: (id: string, tracking: Record<string, string>) => api.post<{ ok: boolean; status: string; shipped: number }>(`/v1/erp/fulfillment/batches/${id}/ship`, { tracking }),
     // 商城运营补充：不重复实现 ERP 已有商品/采购/履约页面
+    splitOrder: (orderId: string, body: { order_item_id: string; qty: number; reason?: string }) =>
+      api.post<{ ok: boolean; child_order_id: string }>(`/v1/erp/orders/${orderId}/split`, body),
+    mergeOrders: (body: { order_ids: string[]; reason?: string }) =>
+      api.post<{ ok: boolean; order_id: string }>("/v1/erp/orders/merge", body),
+    changeOrderAddress: (orderId: string, body: { address: Record<string, unknown>; reason?: string }) =>
+      api.patch<{ ok: boolean; order_id: string }>(`/v1/erp/orders/${orderId}/address`, body),
+    replaceOrderItem: (orderId: string, itemId: string, body: { replacement_product_id: string; reason?: string }) =>
+      api.patch<{ ok: boolean; order_item_id: string }>(`/v1/erp/orders/${orderId}/items/${itemId}`, body),
+    reshipOrder: (orderId: string, body: { order_item_id: string; qty?: number; reason?: string }) =>
+      api.post<{ ok: boolean; child_order_id: string }>(`/v1/erp/orders/${orderId}/reship`, body),
+    merchantApiKeys: () => api.get<{ keys: MerchantApiKey[] }>("/v1/erp/merchant-api-keys"),
+    createMerchantApiKey: (body: { name: string; scopes: string[] }) =>
+      api.post<MerchantApiKey>("/v1/erp/merchant-api-keys", body),
+    setMerchantApiKeyEnabled: (id: string, enabled: boolean) =>
+      api.patch<MerchantApiKey>(`/v1/erp/merchant-api-keys/${id}?enabled=${enabled}`, {}),
+    revokeMerchantApiKey: (id: string) => api.del<{ ok: boolean }>(`/v1/erp/merchant-api-keys/${id}`),
+    webhookSubscriptions: () => api.get<{ subscriptions: WebhookSubscription[] }>("/v1/erp/webhooks"),
+    createWebhookSubscription: (body: { url: string; events: string[]; secret?: string }) =>
+      api.post<WebhookSubscription>("/v1/erp/webhooks", body),
+    updateWebhookSubscription: (id: string, body: { enabled?: boolean; events?: string[]; secret?: string }) =>
+      api.patch<WebhookSubscription>(`/v1/erp/webhooks/${id}`, body),
+    deleteWebhookSubscription: (id: string) => api.del<{ ok: boolean }>(`/v1/erp/webhooks/${id}`),
+    webhookDeliveries: () => api.get<{ deliveries: WebhookDelivery[] }>("/v1/erp/webhooks/deliveries"),
+    importData: (body: Record<string, unknown>) => api.post<Record<string, unknown>>("/v1/erp/data-transfer/import", body),
+    exportData: (body: Record<string, unknown>) => api.post<Record<string, unknown>>("/v1/erp/data-transfer/export", body),
+    bindSite: (body: { shop_id: string; site_id: string; is_default?: boolean }) =>
+      api.post<Record<string, unknown>>("/v1/erp/data-transfer/bind-site", body),
     shopOrders: (p?: { status?: string; q?: string }) => api.get<{ orders: ShopOrder[] }>("/v1/erp/shop/orders", q(p)),
     shopOrder: (id: string) => api.get<{ order: ShopOrder }>(`/v1/erp/shop/orders/${id}`),
     shopShipmentTracking: (id: string) => api.get<ShopTracking>(`/v1/erp/shop/shipments/${id}/tracking`),
@@ -404,6 +460,9 @@ export function erpApi(api: ApiClient) {
     websiteSeoRobots: (siteId: string) => api.get<{ site_id: string; content: string; extends_platform: boolean }>(`/v1/erp/website/seo/${siteId}/robots`),
     generateWebsiteSeo: (siteId: string, body?: Record<string, unknown>) => api.post<{ ok: boolean; generated: number; skipped: number; failed: number; ai_enabled: boolean }>(`/v1/erp/website/seo/${siteId}/generate`, body ?? {}),
     // 商家店铺面板
+    apacSetupSchema: () => api.get<ApacSetupSchema>("/v1/erp/apac/setup/schema"),
+    apacSetup: (body: Record<string, unknown>) =>
+      api.post<ApacSetupResult>("/v1/erp/apac/setup", body),
     erpShopProfile: () => api.get<ErpShopProfile>("/v1/erp/shop-profile"),
     shopApply: (body: { store_name: string; store_slug?: string; store_logo?: string; description?: string; contact_email?: string; store_names?: Record<string, string> }) =>
       api.post<{ ok: boolean; shop_id: string; status: string; store_slug: string }>("/v1/erp/shop-apply", body),

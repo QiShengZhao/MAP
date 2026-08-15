@@ -11,6 +11,21 @@ import { LogsPage } from "./pages/LogsPage";
 import { UsersPage } from "./pages/UsersPage";
 import { ApiKeysPage } from "./pages/ApiKeysPage";
 import { PaymentChannelsPage } from "./pages/PaymentChannelsPage";
+import { RiskPage } from "./pages/RiskPage";
+import { WorkflowGovernancePage } from "./pages/WorkflowGovernancePage";
+import { CommerceBlogPage } from "./pages/CommerceBlogPage";
+import { CommerceContentPage } from "./pages/CommerceContentPage";
+import { CommerceCouponsPage } from "./pages/CommerceCouponsPage";
+import { CommerceOrdersPage } from "./pages/CommerceOrdersPage";
+import { CommerceProductsPage } from "./pages/CommerceProductsPage";
+import { CommerceCategoriesPage } from "./pages/CommerceCategoriesPage";
+import { ConfigPage } from "./pages/ConfigPage";
+import { SandboxesPage } from "./pages/SandboxesPage";
+import { McpPage } from "./pages/McpPage";
+import { MembersPage } from "./pages/MembersPage";
+import { RunsPage } from "./pages/RunsPage";
+import { WorkflowRunsPage } from "./pages/WorkflowRunsPage";
+import { WorkflowEditorPage } from "./pages/WorkflowEditorPage";
 
 function NoAdminNotice() {
   const { logout } = useAuth();
@@ -60,6 +75,21 @@ export function App() {
         <Route path="/users" element={<UsersPage />} />
         <Route path="/api-keys" element={<ApiKeysPage />} />
         <Route path="/payments" element={<PaymentChannelsPage />} />
+        <Route path="/risk" element={<RiskPage />} />
+        <Route path="/workflow-governance" element={<WorkflowGovernancePage />} />
+        <Route path="/config" element={<ConfigPage />} />
+        <Route path="/sandboxes" element={<SandboxesPage />} />
+        <Route path="/mcp" element={<McpPage />} />
+        <Route path="/members" element={<MembersPage />} />
+        <Route path="/runs" element={<RunsPage />} />
+        <Route path="/workflow-runs" element={<WorkflowRunsPage />} />
+        <Route path="/workflows/:workflowId/edit" element={<WorkflowEditorPage />} />
+        <Route path="/commerce/products" element={<CommerceProductsPage />} />
+        <Route path="/commerce/categories" element={<CommerceCategoriesPage />} />
+        <Route path="/commerce/orders" element={<CommerceOrdersPage />} />
+        <Route path="/commerce/coupons" element={<CommerceCouponsPage />} />
+        <Route path="/commerce/content" element={<CommerceContentPage />} />
+        <Route path="/commerce/blog" element={<CommerceBlogPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

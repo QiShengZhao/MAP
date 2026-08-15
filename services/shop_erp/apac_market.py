@@ -24,6 +24,7 @@ from app.domain.e4_apac import (
     PaymentMethod)
 from app.infra import db as db_mod
 from app.infra.db_bindings import CATALOG, ORDER, SUPPORT
+from app.security.secret_box import require_secret_box
 
 log = logging.getLogger("shop_erp.apac_market")
 
@@ -37,6 +38,138 @@ _COUNTRY_REGIME = {
     "MY": "my_sst",
 }
 _DEFAULT_CHANNEL = "email"
+
+APAC_SETUP_SCHEMA = {
+    "version": "1",
+    "mode": {"type": "string", "enum": ["preview", "apply"]},
+    "request_id": {"type": "string", "required": True},
+    "properties": {
+        "providers": {"type": "array", "item": "notification_provider"},
+        "preferences": {"type": "array", "item": "notification_preference"},
+        "customer_profiles": {"type": "array", "item": "customer_profile"},
+        "price_tiers": {"type": "array", "item": "b2b_price_tier"},
+        "payment_methods": {"type": "array", "item": "payment_method"},
+        "tax_rules": {"type": "array", "item": "apac_tax_rule"},
+        "carrier_routes": {"type": "array", "item": "carrier_route"},
+    },
+    "secrets": ["providers[].secret"],
+    "idempotency": "All entries are tenant-scoped upserts; repeat request_id is safe.",
+}
+
+
+def apac_setup_schema() -> dict:
+    """Return the machine-readable setup contract for UI and agents."""
+    return APAC_SETUP_SCHEMA.copy()
+
+
+def validate_apac_setup(config: dict) -> list[str]:
+    """Validate the declarative setup payload without touching a database."""
+    errors: list[str] = []
+    for row in config.get("providers", []):
+        if row.get("channel") not in NOTIFICATION_CHANNELS:
+            errors.append(f"providers.channel unsupported: {row.get('channel')}")
+    for row in config.get("preferences", []):
+        if row.get("channel") not in NOTIFICATION_CHANNELS:
+            errors.append(f"preferences.channel unsupported: {row.get('channel')}")
+    for row in config.get("customer_profiles", []):
+        if row.get("tier", TIER_BRONZE) not in CUSTOMER_TIERS:
+            errors.append(f"customer_profiles.tier unsupported: {row.get('tier')}")
+    for row in config.get("price_tiers", []):
+        if int(row.get("min_qty", 0) or 0) < 1:
+            errors.append("price_tiers.min_qty must be positive")
+        if int(row.get("unit_price_cents", 0) or 0) < 0:
+            errors.append("price_tiers.unit_price_cents must be non-negative")
+    for row in config.get("payment_methods", []):
+        if row.get("code") not in PAYMENT_METHODS:
+            errors.append(f"payment_methods.code unsupported: {row.get('code')}")
+    for row in config.get("tax_rules", []):
+        country = str(row.get("country", "")).upper()
+        if country not in _COUNTRY_REGIME:
+            errors.append(f"tax_rules.country unsupported: {country}")
+        if row.get("regime") not in TAX_REGIMES:
+            errors.append(f"tax_rules.regime unsupported: {row.get('regime')}")
+        if int(row.get("rate_bps", -1) or -1) < 0:
+            errors.append("tax_rules.rate_bps must be non-negative")
+    for row in config.get("carrier_routes", []):
+        if len(str(row.get("country", ""))) != 2:
+            errors.append("carrier_routes.country must be ISO-2")
+        if not str(row.get("carrier_code", "")).strip():
+            errors.append("carrier_routes.carrier_code is required")
+    return errors
+
+
+async def configure_apac_setup(*, support_db, catalog_db, order_db,
+                               tenant_id: str, config: dict,
+                               dry_run: bool = False) -> dict:
+    """Apply one declarative, repeat-safe E1-E4 setup request."""
+    errors = validate_apac_setup(config)
+    counts = {
+        "providers": len(config.get("providers", [])),
+        "preferences": len(config.get("preferences", [])),
+        "customer_profiles": len(config.get("customer_profiles", [])),
+        "price_tiers": len(config.get("price_tiers", [])),
+        "payment_methods": len(config.get("payment_methods", [])),
+        "tax_rules": len(config.get("tax_rules", [])),
+        "carrier_routes": len(config.get("carrier_routes", [])),
+    }
+    if errors or dry_run:
+        return {"ok": not errors, "mode": "preview", "counts": counts,
+                "errors": errors}
+
+    for row in config.get("providers", []):
+        await register_provider(
+            support_db, tenant_id=tenant_id, code=row["code"],
+            channel=row["channel"], display_name=row.get("display_name", ""),
+            enabled=row.get("enabled", True), config=row.get("config", {}),
+            secret=row.get("secret", ""),
+            secret_ciphertext=row.get("secret_ciphertext", ""),
+            secret_masked=row.get("secret_masked", ""))
+    for row in config.get("preferences", []):
+        await set_preference(
+            support_db, tenant_id=tenant_id, user_id=row["user_id"],
+            channel=row["channel"], enabled=row.get("enabled", True),
+            contact_id=row.get("contact_id", ""),
+            preferences=row.get("preferences", {}))
+    await support_db.commit()
+
+    for row in config.get("customer_profiles", []):
+        await get_or_create_profile(
+            catalog_db, tenant_id=tenant_id, contact_id=row["contact_id"],
+            user_id=row.get("user_id", ""), tier=row.get("tier", TIER_BRONZE))
+    for row in config.get("price_tiers", []):
+        await upsert_price_tier(
+            catalog_db, tenant_id=tenant_id, product_id=row.get("product_id", ""),
+            variant_id=row.get("variant_id", ""), name=row.get("name", ""),
+            min_qty=row["min_qty"], unit_price_cents=row["unit_price_cents"],
+            currency=row.get("currency", "USD"), active=row.get("active", True))
+    for row in config.get("carrier_routes", []):
+        await upsert_carrier_route(
+            catalog_db, tenant_id=tenant_id, country=row["country"],
+            carrier_code=row["carrier_code"],
+            service_level=row.get("service_level", "standard"),
+            priority=row.get("priority", 100),
+            cod_supported=row.get("cod_supported", False),
+            active=row.get("active", True), config=row.get("config", {}))
+    await catalog_db.commit()
+
+    for row in config.get("payment_methods", []):
+        await register_payment_method(
+            order_db, tenant_id=tenant_id, code=row["code"],
+            display_name=row.get("display_name", ""), kind=row.get("kind", "wallet"),
+            countries=row.get("countries", []), currencies=row.get("currencies", []),
+            cod=row.get("cod", False), enabled=row.get("enabled", True),
+            config=row.get("config", {}))
+    for row in config.get("tax_rules", []):
+        await upsert_apac_tax_rule(
+            order_db, tenant_id=tenant_id, country=row["country"],
+            regime=row["regime"], rate_bps=row["rate_bps"],
+            de_minimis_cents=row.get("de_minimis_cents", 0),
+            registration_threshold_cents=row.get("registration_threshold_cents", 0),
+            reverse_charge=row.get("reverse_charge", False),
+            invoice_required=row.get("invoice_required", False),
+            active=row.get("active", True), notes=row.get("notes", ""))
+    await order_db.commit()
+    return {"ok": True, "mode": "apply", "counts": counts, "errors": []}
 
 
 def _uid() -> str:
@@ -60,6 +193,7 @@ def _dt(value) -> datetime | None:
 async def register_provider(db, *, tenant_id: str, code: str,
                             channel: str, display_name: str = "",
                             enabled: bool = True, config: dict | None = None,
+                            secret: str = "",
                             secret_ciphertext: str = "",
                             secret_masked: str = "") -> NotificationProvider:
     if channel not in NOTIFICATION_CHANNELS:
@@ -75,6 +209,9 @@ async def register_provider(db, *, tenant_id: str, code: str,
     row.display_name = display_name
     row.enabled = enabled
     row.config = config or {}
+    if secret:
+        secret_ciphertext = require_secret_box().encrypt(secret)
+        secret_masked = secret[:4] + "••••" + secret[-4:]
     if secret_ciphertext:
         row.secret_ciphertext = secret_ciphertext
         row.secret_masked = secret_masked or (code[-4:] if code else "")

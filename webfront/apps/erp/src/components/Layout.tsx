@@ -7,6 +7,8 @@ const NAV = [
   { to: "/sourcing", key: "货源", icon: "🏭" },
   { to: "/stock", key: "库存", icon: "🏬" },
   { to: "/store", key: "商铺", icon: "🏪" },
+  { to: "/apac-setup", key: "亚太一键配置", icon: "🌏" },
+  { to: "/integrations", key: "开放 API / Webhook", icon: "🔗" },
   { to: "/logistics", key: "物流", icon: "🚚" },
   { to: "/customers", key: "客户管理", icon: "👥" },
   { to: "/stats", key: "数据统计", icon: "📈" },

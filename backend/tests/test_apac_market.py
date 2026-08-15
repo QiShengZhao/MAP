@@ -101,3 +101,62 @@ async def test_apac_payment_tax_carrier(db_session):
     routes = await apac.route_carrier(
         db_session, tenant_id=TENANT, country="SG", cod=True)
     assert [r.carrier_code for r in routes] == ["ninja"]
+
+
+async def test_apac_setup_schema_and_validation_are_agent_friendly():
+    schema = apac.apac_setup_schema()
+    assert schema["version"] == "1"
+    assert "providers" in schema["properties"]
+    errors = apac.validate_apac_setup({
+        "providers": [{"code": "line", "channel": "unknown"}],
+        "payment_methods": [{"code": "unknown"}],
+    })
+    assert any("channel" in error for error in errors)
+    assert any("payment_methods" in error for error in errors)
+
+
+async def test_apac_setup_applies_all_sections_idempotently(db_session):
+    config = {
+        "providers": [{"code": "line-main", "channel": "line"}],
+        "preferences": [{"user_id": "u1", "channel": "line"}],
+        "customer_profiles": [{"contact_id": "c1", "tier": "silver"}],
+        "price_tiers": [{"product_id": "p1", "min_qty": 10,
+                          "unit_price_cents": 900}],
+        "payment_methods": [{"code": "paynow", "countries": ["SG"]}],
+        "tax_rules": [{"country": "SG", "regime": "sg_gst",
+                        "rate_bps": 900}],
+        "carrier_routes": [{"country": "SG", "carrier_code": "ninja"}],
+    }
+    first = await apac.configure_apac_setup(
+        support_db=db_session, catalog_db=db_session, order_db=db_session,
+        tenant_id=TENANT, config=config, dry_run=False)
+    second = await apac.configure_apac_setup(
+        support_db=db_session, catalog_db=db_session, order_db=db_session,
+        tenant_id=TENANT, config=config, dry_run=False)
+    assert first["ok"] is True
+    assert second["ok"] is True
+    assert first["counts"] == second["counts"]
+    assert first["counts"] == {
+        "providers": 1, "preferences": 1, "customer_profiles": 1,
+        "price_tiers": 1, "payment_methods": 1, "tax_rules": 1,
+        "carrier_routes": 1,
+    }
+
+
+async def test_apac_setup_http_contract_is_previewable(client):
+    from test_shop import _register
+
+    _, headers = await _register(client, "e-setup-api@x.com", "e-setup-api")
+    schema = await client.get("/v1/erp/apac/setup/schema", headers=headers)
+    assert schema.status_code == 200, schema.text
+    assert schema.json()["version"] == "1"
+
+    preview = await client.post(
+        "/v1/erp/apac/setup", headers=headers, json={
+            "mode": "preview", "request_id": "setup-preview-1",
+            "providers": [{"code": "line", "channel": "line"}],
+            "payment_methods": [{"code": "paynow", "countries": ["SG"]}],
+        })
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["mode"] == "preview"
+    assert preview.json()["counts"]["providers"] == 1

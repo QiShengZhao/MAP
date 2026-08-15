@@ -4,6 +4,7 @@
 ORDER 库——每张表各自依赖对应会话，不在同一个 router 里混库。
 """
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -39,6 +40,7 @@ class ProviderIn(BaseModel):
     display_name: str = ""
     enabled: bool = True
     config: dict = Field(default_factory=dict)
+    secret: str = Field(default="", max_length=256)
     secret_ciphertext: str = ""
     secret_masked: str = ""
 
@@ -70,7 +72,7 @@ async def add_provider(req: ProviderIn,
             db, tenant_id=auth.tenant_id, code=req.code, channel=req.channel,
             display_name=req.display_name, enabled=req.enabled,
             config=req.config, secret_ciphertext=req.secret_ciphertext,
-            secret_masked=req.secret_masked)
+            secret=req.secret, secret_masked=req.secret_masked)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     await db.commit()
@@ -315,7 +317,7 @@ payments_router = APIRouter(prefix="/v1/erp/apac/payments",
 tax_router = APIRouter(prefix="/v1/erp/apac/taxes",
                        tags=["shop-erp-apac-taxes"])
 carriers_router = APIRouter(prefix="/v1/erp/apac/carriers",
-                            tags=["shop-erp-apac-carriers"])
+                             tags=["shop-erp-apac-carriers"])
 
 
 class PaymentMethodIn(BaseModel):
@@ -349,6 +351,48 @@ class CarrierRouteIn(BaseModel):
     cod_supported: bool = False
     active: bool = True
     config: dict = Field(default_factory=dict)
+
+
+# ---------------- E · one-click agent/frontend setup ----------------
+setup_router = APIRouter(prefix="/v1/erp/apac/setup",
+                         tags=["shop-erp-apac-setup"])
+
+
+class CustomerProfileSetupIn(BaseModel):
+    contact_id: str = Field(min_length=1, max_length=36)
+    user_id: str = ""
+    tier: str = "bronze"
+
+
+class ApacSetupIn(BaseModel):
+    mode: Literal["preview", "apply"] = "preview"
+    request_id: str = Field(min_length=1, max_length=128)
+    providers: list[ProviderIn] = Field(default_factory=list)
+    preferences: list[PreferenceIn] = Field(default_factory=list)
+    customer_profiles: list[CustomerProfileSetupIn] = Field(
+        default_factory=list)
+    price_tiers: list[TierIn] = Field(default_factory=list)
+    payment_methods: list[PaymentMethodIn] = Field(default_factory=list)
+    tax_rules: list[TaxRuleIn] = Field(default_factory=list)
+    carrier_routes: list[CarrierRouteIn] = Field(default_factory=list)
+
+
+@setup_router.get("/schema")
+async def setup_schema(auth: AuthContext = Depends(_erp_admin)):
+    return apac.apac_setup_schema()
+
+
+@setup_router.post("")
+async def configure_setup(req: ApacSetupIn,
+                          auth: AuthContext = Depends(_erp_admin),
+                          support_db=Depends(get_db_support),
+                          catalog_db=Depends(get_db_catalog),
+                          order_db=Depends(get_db_order)):
+    config = req.model_dump()
+    result = await apac.configure_apac_setup(
+        support_db=support_db, catalog_db=catalog_db, order_db=order_db,
+        tenant_id=auth.tenant_id, config=config, dry_run=req.mode == "preview")
+    return {"request_id": req.request_id, **result}
 
 
 @payments_router.put("/methods")

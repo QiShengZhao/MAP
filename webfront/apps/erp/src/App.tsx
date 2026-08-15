@@ -14,6 +14,8 @@ import { AgentPage } from "./pages/AgentPage";
 import { WorkflowEditorPage } from "./pages/agent/WorkflowEditorPage";
 import { WorkflowRunsPage } from "./pages/agent/WorkflowRunsPage";
 import { StorePage } from "./pages/StorePage";
+import { ApacSetupPage } from "./pages/ApacSetupPage";
+import { MerchantApiPage } from "./pages/MerchantApiPage";
 
 function usePageTracking() {
   const { api } = useAuth();
@@ -63,6 +65,8 @@ export function App() {
         <Route path="/agent/workflow-runs" element={<Navigate to="/agent?tab=runs" replace />} />
         <Route path="/agent/workflow-runs/:runId" element={<WorkflowRunsPage />} />
         <Route path="/store" element={<StorePage />} />
+        <Route path="/apac-setup" element={<ApacSetupPage />} />
+        <Route path="/integrations" element={<MerchantApiPage />} />
         <Route path="/shop-orders" element={<Navigate to="/store?tab=orders" replace />} />
         <Route path="/after-sale" element={<Navigate to="/store?tab=after-sale" replace />} />
         <Route path="/coupons" element={<Navigate to="/store?tab=coupons" replace />} />

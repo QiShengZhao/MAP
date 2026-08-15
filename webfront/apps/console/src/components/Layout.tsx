@@ -12,6 +12,12 @@ const NAV = [
   { to: "/logs", key: "日志管理", icon: "📄" },
   { to: "/users", key: "用户管理", icon: "👥" },
   { to: "/api-keys", key: "API Key 管理", icon: "🔑" },
+  { to: "/risk", key: "风险治理", icon: "🛡️" },
+  { to: "/workflow-governance", key: "Workflow 治理", icon: "🔁" },
+  { to: "/commerce/products", key: "商城商品", icon: "📦" },
+  { to: "/commerce/orders", key: "商城订单", icon: "🧾" },
+  { to: "/mcp", key: "MCP 服务", icon: "🔌" },
+  { to: "/runs", key: "运行记录", icon: "🧪" },
 ];
 
 const TITLES: Record<string, string> = Object.fromEntries(NAV.map((n) => [n.to, n.key]));

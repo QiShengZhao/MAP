@@ -66,6 +66,31 @@ E 的主题是「**欧美之外的市场能真实成交、触达与服务**」�
 | E4-4 | 物流承运商适配器骨架 |
 | E4-5 | 测试：支付方式、税率边界、承运商路由 |
 
+## 2.5 一键配置接口（Frontend / Agent）
+
+前端和 Agent 不需要分别调用 E1-E4 的多个管理接口，统一使用：
+
+- `GET /v1/erp/apac/setup/schema`：返回版本化字段、枚举、secret 字段和幂等语义。
+- `POST /v1/erp/apac/setup`：提交同一份 JSON 配置；`mode=preview` 只校验并返回计划，`mode=apply` 执行配置。
+
+请求使用 `request_id` 作为调用方幂等标识。各资源采用租户内 upsert，重复提交不会重复创建 provider、偏好、会员档案、价阶、支付方式、税规或承运商路由。通知 provider 的 `secret` 只接受 HTTPS 请求中的明文，服务端使用 `SecretBox` 加密后保存，响应永不回传。
+
+```json
+{
+  "mode": "apply",
+  "request_id": "apac-store-sg-v1",
+  "providers": [{"code": "line-main", "channel": "line"}],
+  "preferences": [{"user_id": "u1", "channel": "line"}],
+  "customer_profiles": [{"contact_id": "c1", "tier": "silver"}],
+  "price_tiers": [{"product_id": "p1", "min_qty": 10, "unit_price_cents": 900}],
+  "payment_methods": [{"code": "paynow", "countries": ["SG"]}],
+  "tax_rules": [{"country": "SG", "regime": "sg_gst", "rate_bps": 900}],
+  "carrier_routes": [{"country": "SG", "carrier_code": "ninja"}]
+}
+```
+
+跨 SUPPORT/CATALOG/ORDER 三个逻辑库无法使用单一数据库事务，因此 apply 返回每个 section 的计数和错误；Agent 应在收到错误后按 `request_id` 重试，已经成功的 section 会幂等 upsert。
+
 ## 3. 🪝 Agent 钩子
 
 - 通知/会员/B2B 的写入均发领域事件；agent 后续做召回、报价与触达时直接消费。

@@ -184,6 +184,7 @@ app.include_router(micro_apac.b2b_router)
 app.include_router(micro_apac.payments_router)
 app.include_router(micro_apac.tax_router)
 app.include_router(micro_apac.carriers_router)
+app.include_router(micro_apac.setup_router)
 app.include_router(micro_order_ops.router)
 # 电商域内部端点也聚合进来：混合拓扑（部分服务已拆出、其余留在单体）时，
 # 拆出去的服务经 *_SERVICE_URL 指回单体即可取数
