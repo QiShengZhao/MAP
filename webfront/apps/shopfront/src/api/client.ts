@@ -169,6 +169,10 @@ export const shopApi = {
   getCategories: (): Promise<Category[]> =>
     withMock(req<any>("/v1/shop/categories").then(flattenCategories), () => mockCategories),
 
+  /** C5 店铺装修主题 token：落到 CSS 变量，后台无站点时静默回落默认值 */
+  getStorefrontTheme: () =>
+    req<any>("/v1/shop/storefront/theme").catch(() => null),
+
   // ---------- 商家店铺 ----------
   /** 店铺详情（免登录）：店名按当前语种本地化（后端 ?lang=），含在售商品数 */
   getShop: (slug: string): Promise<Shop> =>

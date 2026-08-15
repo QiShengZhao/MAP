@@ -425,8 +425,12 @@ async def product_detail(product_id: str, lang: str | None = Query(None),
     rating = (await _rating_summary(db, [p.id])).get(p.id)
     pricing = await resolve_product_pricing(
         db, p, variants, country=country, zone_id=zone_id)
-    return _product_public(p, variants, rating, _resolve_lang(request, lang),
+    from services.shop_catalog.product_model import get_product_model
+    model = await get_product_model(db, tenant_id=shop_id, product_id=p.id)
+    data = _product_public(p, variants, rating, _resolve_lang(request, lang),
                            pricing)
+    data["model"] = model
+    return data
 
 
 # ---------- 商家店铺（Shopify 式多商家：买家逛店铺入口） ----------
@@ -479,6 +483,7 @@ class ReviewIn(BaseModel):
     title: str = Field("", max_length=128)
     body: str = Field("", max_length=2000)
     display_name: str = Field("", max_length=64)
+    photos: list = Field(default_factory=list)
 
 
 
@@ -489,6 +494,7 @@ def _review_public(r: ProductReview) -> dict:
     return {"id": r.id, "rating": r.rating, "title": r.title, "body": r.body,
             "display_name": r.display_name or "Anonymous",
             "variant_sku": r.variant_sku, "reply": r.reply,
+            "photos": list(getattr(r, "photos", None) or []),
             "created_at": r.created_at.isoformat()}
 
 
@@ -565,13 +571,18 @@ async def create_review(req: ReviewIn, auth: AuthContext = Depends(get_auth),
         raise HTTPException(409, "this item has already been reviewed")
     user = await platform_client.user_brief(auth.user_id, db=db)
     name = req.display_name.strip() or user["email"].split("@")[0]
+    from services.shop_catalog.ugc import validate_review_photos
+    try:
+        photos = validate_review_photos(req.photos)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     review = ProductReview(
         tenant_id=auth.tenant_id, product_id=item["product_id"],
         variant_sku=item["variant_sku"],
         user_id=auth.user_id, order_id=item["order_id"],
         order_item_id=req.order_item_id,
         rating=req.rating, title=req.title.strip(), body=req.body.strip(),
-        display_name=name)
+        display_name=name, photos=photos)
     db.add(review)
     await db.commit()
     return {"ok": True, "review_id": review.id, "status": review.status}

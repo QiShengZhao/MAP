@@ -851,26 +851,25 @@ async def create_order(req: CreateOrderIn,
     subtotal = sum(_variant_price(p, v) * n for p, v, n in lines)
     fee = _quote_fee(zone, total_qty, _total_weight(lines))
     provider = getattr(lines[0][0], "payment_provider", "waffo") or "waffo"
-    # 优惠券：下单时重新校验，折扣快照进订单（仅 Stripe 实体商品）
+    # 促销：自动规则先算，优惠券后算；折扣快照进订单。优惠券仍仅限实体商品。
     discount = 0
     coupon_code_used = ""
     promo = None
-    if req.coupon_code:
-        if provider == "waffo":
-            raise HTTPException(
-                400, "coupons currently support physical products only")
-        promo = await apply_promos(
-            db, tenant_id=shop_id,
-            lines=[PromoLine(product_id=p.id, qty=n,
-                             unit_price_cents=_variant_price(p, v))
-                   for p, v, n in lines],
-            coupon_code=req.coupon_code)
-        if promo.reason:
-            raise HTTPException(400, promo.reason)
-        if promo.coupon_discount_cents > subtotal:
-            raise HTTPException(
-                400, "coupon discount exceeds order subtotal")
-        discount = promo.coupon_discount_cents
+    if provider == "waffo" and req.coupon_code:
+        raise HTTPException(
+            400, "coupons currently support physical products only")
+    promo = await apply_promos(
+        db, tenant_id=shop_id,
+        lines=[PromoLine(product_id=p.id, qty=n,
+                         unit_price_cents=_variant_price(p, v))
+               for p, v, n in lines],
+        coupon_code=(req.coupon_code or "") if provider != "waffo" else "")
+    if promo.reason:
+        raise HTTPException(400, promo.reason)
+    if promo.coupon_discount_cents > subtotal:
+        raise HTTPException(400, "coupon discount exceeds order subtotal")
+    discount = max(0, min(promo.total_discount_cents, subtotal))
+    if req.coupon_code and promo.coupon_discount_cents > 0:
         coupon_code_used = req.coupon_code.strip().upper()
     # 税费：按目的国税规计算并快照进订单（DDP 计入应付，DDU 仅记录预估）
     from app.platform_services.shop_tax import compute_tax

@@ -738,6 +738,8 @@ class Product(Base):
     compare_at_price_cents: Mapped[int] = mapped_column(Integer, default=0)
     # 运营标签（如 ["kits", "new"]）：合集 /collections/{handle} 按标签取货
     tags: Mapped[list] = mapped_column(JSON, default=list)
+    # 商品类型：simple（普通）/ bundle（捆绑，子件在 product_bundle_items）
+    product_kind: Mapped[str] = mapped_column(String(16), default="simple")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
 
@@ -796,6 +798,7 @@ class ProductReview(Base):
     rating: Mapped[int] = mapped_column(Integer, default=5)   # 1-5
     title: Mapped[str] = mapped_column(String(128), default="")
     body: Mapped[str] = mapped_column(Text, default="")
+    photos: Mapped[list] = mapped_column(JSON, default=list)  # 图评，最多 6 张 URL
     display_name: Mapped[str] = mapped_column(String(64), default="")
     status: Mapped[str] = mapped_column(String(16), default="pending",
                                         index=True)

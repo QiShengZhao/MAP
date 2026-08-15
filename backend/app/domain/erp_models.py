@@ -802,6 +802,8 @@ class ErpWebsiteSite(Base):
     # 导航菜单与首页轮播（站点级 JSON 配置）
     nav_menus: Mapped[dict] = mapped_column(JSON, default=dict)
     banners: Mapped[list] = mapped_column(JSON, default=list)
+    # 主题 token：{primary, font, radius, ...}，前台读取落到 CSS 变量
+    theme: Mapped[dict] = mapped_column(JSON, default=dict)
     note: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,

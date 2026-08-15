@@ -18,6 +18,7 @@ import { Spinner } from "@/components/ui";
 import { HomePage } from "@/components/home";
 import { AnnouncementBar } from "@/components/content";
 import { trackShopEvent } from "@/lib/analytics";
+import { shopApi } from "@/api/client";
 
 // 路由级代码分割：除首屏 HomePage 外全部按需加载，首屏 JS 体积显著下降。
 const ShopPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.ShopPage })));
@@ -65,6 +66,22 @@ function PageViewTracker() {
   return null;
 }
 
+function StorefrontTheme() {
+  useEffect(() => {
+    let alive = true;
+    shopApi.getStorefrontTheme().then((data) => {
+      if (!alive || !data?.theme) return;
+      const root = document.documentElement;
+      const theme = data.theme as Record<string, string>;
+      if (theme.primary) root.style.setProperty("--theme-primary", theme.primary);
+      if (theme.font) root.style.setProperty("--theme-font", theme.font);
+      if (theme.radius) root.style.setProperty("--theme-radius", theme.radius);
+    }).catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
+  return null;
+}
+
 // 懒加载路由切换时的兜底骨架，避免布局抖动（CLS）
 function RouteFallback() {
   return (
@@ -100,6 +117,7 @@ export default function App() {
           <UIProvider>
             <BrowserRouter basename={ROUTER_BASENAME}>
               <GlobalSeo />
+              <StorefrontTheme />
               <ScrollToTop />
               <PageViewTracker />
               <Routes>

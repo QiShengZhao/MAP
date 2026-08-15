@@ -19,6 +19,7 @@ from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddl
 from services.shop_erp import api as erp_api
 from services.shop_erp import workflow_api as erp_workflow_api
 from services.shop_erp import mcp_server as erp_mcp
+from services.shop_erp import promo_rules_api
 from services.shop_erp.events import outbox_loop
 from services.shop_erp.purchase_patrol import patrol_loop
 from services.shop_erp.supplier_follow_up import follow_up_loop
@@ -65,6 +66,7 @@ app.add_middleware(
 app.include_router(erp_api.router)
 app.include_router(erp_workflow_api.router)
 app.include_router(erp_mcp.router)  # MCP：编排 agent 调用 ERP 业务工具
+app.include_router(promo_rules_api.router)
 
 
 @app.get("/healthz")

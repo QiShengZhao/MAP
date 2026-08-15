@@ -13,6 +13,9 @@ from pathlib import Path
 from app.infra import db_bindings as bind
 from app.domain import models
 from app.domain import erp_models  # noqa: F401  确保 erp_* 表进入登记检查
+from app.domain import c4_product_model  # noqa: F401
+from app.domain import c5_storefront_models  # noqa: F401
+from app.domain import c6_ugc_models  # noqa: F401
 
 SERVICES = Path(__file__).resolve().parents[2] / "services"
 
@@ -56,7 +59,8 @@ ALLOWED_FOREIGN: dict[str, dict[str, set[str]]] = {
         # 「运单建了、明细没写」这类对不上的账。收敛时必须与 Shipment 一起走。
         bind.ORDER: {"AnalyticsEvent", "Order", "OrderItem", "RefundRequest",
                      "SellerLedgerEntry", "SellerPayout", "Shipment",
-                     "ShipmentItem", "ShopCoupon", "TrackingEvent"},
+                     "ShipmentItem", "ShopCoupon", "ShopPromoRule",
+                     "TrackingEvent"},
         # UsageRecord / EvalCaseRecord：这两张表在平台侧有真实读方
         #   （/v1/usage/summary、平台仪表盘、billing_reporter、批次 F 评测集），
         #   所以**不能**像 agent_decisions 那样改绑 CATALOG——那会把平台侧的读

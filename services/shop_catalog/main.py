@@ -15,6 +15,7 @@ from app.config import settings
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from services.shop_catalog import api as catalog_api
+from services.shop_catalog import product_model_api, storefront_api, ugc_api
 
 
 @asynccontextmanager
@@ -43,6 +44,12 @@ app.add_middleware(
 )
 
 app.include_router(catalog_api.router)
+app.include_router(product_model_api.erp_router)
+app.include_router(product_model_api.public_router)
+app.include_router(storefront_api.erp_router)
+app.include_router(storefront_api.public_router)
+app.include_router(ugc_api.erp_router)
+app.include_router(ugc_api.public_router)
 
 # 内部端点：仅服务间可调（X-Internal-Token），Ingress 不路由 /internal/*
 from services.shop_catalog import internal_api as catalog_internal  # noqa: E402

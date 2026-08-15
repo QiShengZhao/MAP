@@ -285,6 +285,16 @@ async def flush_order_events(events: list) -> int:
         log.exception("order domain events not enqueued: %s",
                       [e["idempotency_key"] for e in events])
         return 0
+    # 妥投后补发评价邀请（C6-2）。与订单状态事件一样尽力而为，失败不影响订单。
+    for e in events:
+        if e.get("event_type") == "order.delivered":
+            try:
+                from services.shop_order.review_invite import (
+                    enqueue_review_invites_for_order_id)
+                await enqueue_review_invites_for_order_id(e["aggregate_id"])
+            except Exception:  # noqa: BLE001
+                log.exception("review invites not enqueued: %s",
+                              e.get("aggregate_id"))
     return written
 
 

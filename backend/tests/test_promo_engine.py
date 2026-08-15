@@ -11,8 +11,8 @@ import pytest
 from app.domain.models import ShopCoupon
 from services.shop_order.api import allocate_discount
 from services.shop_order.promo_engine import (
-    PromoLine, apply_promos, evaluate_rule, insert_promo_rule,
-    load_active_rules,
+    PromoLine, apply_promos, create_promo_rule, evaluate_rule,
+    insert_promo_rule, load_active_rules, set_promo_active,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -204,8 +204,8 @@ async def test_validate_endpoint_keeps_current_json_shape(
 
 
 # ------------------------------------------------------------ C3-2 规则表（求值器仍是空操作）
-async def test_active_threshold_rule_does_not_change_totals(db_session):
-    """C3-2 只落表+加载；kind=threshold 本切片不得改券总额或行分摊。"""
+async def test_threshold_rule_stacks_before_coupon(db_session):
+    """自动满减先算，优惠券后算；行级分摊是两者合计。"""
     await _add_coupon(db_session, code="SAVE10", kind="percent", value=10)
     await insert_promo_rule(
         db_session, tenant_id=TENANT, name="满 10 减 2",
@@ -214,19 +214,23 @@ async def test_active_threshold_rule_does_not_change_totals(db_session):
     lines = [_line("a", 2000), _line("b", 3000)]
     result = await _apply(db_session, lines, code="SAVE10")
     assert result.reason == ""
+    assert result.auto_discount_cents == 200
     assert result.coupon_discount_cents == 500
     rows = [(ln.product_id, ln.unit_price_cents, ln.qty) for ln in lines]
-    assert result.line_discount_cents == allocate_discount(rows, 500)
+    assert result.total_discount_cents == 700
+    assert result.line_discount_cents == allocate_discount(rows, 700)
 
 
-async def test_active_threshold_without_coupon_stays_zero(db_session):
+async def test_threshold_without_coupon_discounts_auto(db_session):
     await insert_promo_rule(
         db_session, tenant_id=TENANT, name="满减",
         kind="threshold", payload={"min_cents": 100, "off_cents": 50})
     result = await _apply(db_session, [_line("a", 2000)], code="")
     assert result.reason == ""
     assert result.coupon_discount_cents == 0
-    assert result.line_discount_cents == [0]
+    assert result.auto_discount_cents == 50
+    assert result.total_discount_cents == 50
+    assert result.line_discount_cents == [50]
 
 
 async def test_expired_and_inactive_rules_are_not_loaded(db_session):
@@ -270,16 +274,12 @@ async def test_active_rules_are_ordered_by_priority(db_session):
     assert [rule.id for rule in loaded] == [early.id, mid.id, late.id]
 
 
-async def test_evaluate_rule_is_noop_for_known_and_unknown_kinds():
+async def test_evaluate_rule_unknown_kind_is_zero():
     class _Rule:
-        def __init__(self, kind):
-            self.kind = kind
-            self.payload = {"off_cents": 999}
+        kind = "unknown-kind"
+        payload = {"off_cents": 999}
 
-    lines = [_line("a", 5000)]
-    for kind in ("threshold", "step", "bogo", "bundle", "flash",
-                 "member", "unknown-kind"):
-        assert evaluate_rule(_Rule(kind), lines, member_tier="gold") == 0
+    assert evaluate_rule(_Rule(), [_line("a", 5000)]) == 0
 
 
 async def test_unknown_kind_is_skipped_without_error(db_session):
@@ -290,3 +290,108 @@ async def test_unknown_kind_is_skipped_without_error(db_session):
     assert result.reason == ""
     assert result.coupon_discount_cents == 0
     assert result.line_discount_cents == [0]
+
+
+# ------------------------------------------------------------ C3-3 求值器
+async def test_step_discount_groups_and_caps(db_session):
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="满 500 减 100",
+        kind="step", payload={"step_cents": 500, "off_cents": 100,
+                              "max_off_cents": 250}, priority=1)
+    result = await _apply(db_session, [_line("a", 2000)], code="")
+    assert result.auto_discount_cents == 250
+
+
+async def test_flash_discount_percent(db_session):
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="限时 9 折",
+        kind="flash", payload={"off_percent": 10}, priority=1)
+    result = await _apply(db_session, [_line("a", 1999)], code="")
+    assert result.auto_discount_cents == 199
+
+
+async def test_member_discount_requires_matching_tier(db_session):
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="会员价",
+        kind="member", payload={"tier": "gold", "off_percent": 20}, priority=1)
+    plain = await _apply(db_session, [_line("a", 2000)], code="")
+    gold = await _apply(db_session, [_line("a", 2000)], code="",
+                        member_tier="gold")
+    assert plain.auto_discount_cents == 0
+    assert gold.auto_discount_cents == 400
+
+
+async def test_bundle_discount_requires_all_products(db_session):
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="套装减 300",
+        kind="bundle", payload={"product_ids": ["a", "b"], "off_cents": 300},
+        priority=1)
+    missing = await _apply(db_session, [_line("a", 2000)], code="")
+    full = await _apply(db_session, [_line("a", 2000), _line("b", 3000)],
+                        code="")
+    assert missing.auto_discount_cents == 0
+    assert full.auto_discount_cents == 300
+
+
+async def test_bogo_discount_is_cheapest_free_units(db_session):
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="买二免一",
+        kind="bogo", payload={"buy_qty": 2, "free_qty": 1}, priority=1)
+    lines = [_line("a", 1000, qty=2), _line("b", 2000, qty=1)]
+    result = await _apply(db_session, lines, code="")
+    # 一组 3 件，免最便宜的 1 件 = 1000
+    assert result.auto_discount_cents == 1000
+    assert sum(result.line_discount_cents) == 1000
+
+
+# ------------------------------------------------------------ C3-4 叠加与互斥
+async def test_exclusive_rule_wins_and_blocks_others(db_session):
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="互斥满减",
+        kind="threshold", payload={"min_cents": 100, "off_cents": 100},
+        priority=1, exclusive=True)
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="普通折扣",
+        kind="flash", payload={"off_percent": 50}, priority=2)
+    result = await _apply(db_session, [_line("a", 1000)], code="")
+    assert result.auto_discount_cents == 100
+    assert result.applied_rules and result.applied_rules[0]
+
+
+async def test_exclusive_rule_after_others_replaces_them(db_session):
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="普通折扣",
+        kind="flash", payload={"off_percent": 50}, priority=2)
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="互斥满减",
+        kind="threshold", payload={"min_cents": 100, "off_cents": 100},
+        priority=1, exclusive=True)
+    result = await _apply(db_session, [_line("a", 1000)], code="")
+    assert result.auto_discount_cents == 100
+
+
+async def test_non_exclusive_rules_stack(db_session):
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="满减",
+        kind="threshold", payload={"min_cents": 100, "off_cents": 100},
+        priority=1)
+    await insert_promo_rule(
+        db_session, tenant_id=TENANT, name="九折",
+        kind="flash", payload={"off_percent": 10}, priority=2)
+    result = await _apply(db_session, [_line("a", 1000)], code="")
+    assert result.auto_discount_cents == 200
+
+
+# ------------------------------------------------------------ C3-5 服务层 API
+async def test_create_and_set_promo_rule_service(db_session):
+    rule = await create_promo_rule(
+        db_session, tenant_id=TENANT, name="满减",
+        kind="threshold", payload={"min_cents": 100, "off_cents": 50})
+    assert rule.id
+    await db_session.flush()
+    toggled = await set_promo_active(db_session, rule_id=rule.id,
+                                     tenant_id=TENANT, active=False)
+    assert toggled.active is False
+    other = await set_promo_active(db_session, rule_id=rule.id,
+                                   tenant_id="other", active=True)
+    assert other is None

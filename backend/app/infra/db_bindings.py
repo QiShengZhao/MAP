@@ -72,6 +72,17 @@ TABLE_DB: dict[str, str] = {
     "products": CATALOG,
     # 搜索同义词（C1-4）：catalog 查询展开，ERP 经服务层写入
     "shop_search_synonyms": CATALOG,
+    # C4 商品模型：类目属性 / 商品属性赋值 / 捆绑子件 / 商品关系
+    "shop_attribute_defs": CATALOG,
+    "product_attributes": CATALOG,
+    "product_bundle_items": CATALOG,
+    "product_relations": CATALOG,
+    # C5 店铺装修：CMS 页面 A/B 版本
+    "erp_website_page_variants": CATALOG,
+    # C6 评价 UGC：商品 Q&A 与评价邀请幂等表
+    "product_questions": CATALOG,
+    "product_answers": CATALOG,
+    "review_invite_outbox": CATALOG,
     "product_variants": CATALOG,
     "product_zone_prices": CATALOG,    # 按市场 zone 的本地标价
     "shop_categories": CATALOG,
