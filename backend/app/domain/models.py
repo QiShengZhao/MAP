@@ -940,6 +940,12 @@ class Order(Base):
     __tablename__ = "orders"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)  # 买家租户
+    # 批次 D · 拆单/合单/补发：子单指向父单；original=普通订单。
+    parent_order_id: Mapped[str] = mapped_column(String(36), default="",
+                                                  index=True)
+    order_kind: Mapped[str] = mapped_column(String(16), default="original")
+    # original / split / merged / reshipment
+    change_reason: Mapped[str] = mapped_column(Text, default="")
     # 卖家租户（多商家：单店结算，一单只属一个店铺；历史订单=平台自营）
     seller_tenant_id: Mapped[str] = mapped_column(String(36), default="",
                                                   index=True)
@@ -1002,6 +1008,9 @@ class OrderItem(Base):
     product_name: Mapped[str] = mapped_column(String(255), default="")  # 快照
     unit_price_cents: Mapped[int] = mapped_column(Integer, default=0)   # 快照
     qty: Mapped[int] = mapped_column(Integer, default=1)
+    # 批次 D · 拆单/改品/补发：原始订购量与原始订单行，审计可回追。
+    original_qty: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    original_item_id: Mapped[str] = mapped_column(String(36), default="")
     # 规格快照：variant 可能被改名或下架，订单必须留存下单时的样子
     variant_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     variant_sku: Mapped[str] = mapped_column(String(64), default="")
@@ -1021,6 +1030,28 @@ class OrderItem(Base):
     tax_cents: Mapped[int] = mapped_column(Integer, default=0)
     # C4 bundle composition snapshot: child product ids and per-parent qty.
     bundle_components: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class OrderOperation(Base):
+    """批次 D · 订单操作审计：拆单/合单/改址/改品/补发。"""
+    __tablename__ = "order_operations"
+    __table_args__ = (
+        Index("ix_order_operations_order_created", "order_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    order_id: Mapped[str] = mapped_column(String(36), index=True)
+    order_item_id: Mapped[str] = mapped_column(String(36), default="")
+    operation: Mapped[str] = mapped_column(String(24), index=True)
+    # split / merge / address_change / item_replace / reshipment
+    before_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    after_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    actor_id: Mapped[str] = mapped_column(String(36), default="")
+    actor_kind: Mapped[str] = mapped_column(String(16), default="user")
+    # user / agent
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 index=True)
 
 
 class Shipment(Base):

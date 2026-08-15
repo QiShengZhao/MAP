@@ -140,6 +140,8 @@ TABLE_DB: dict[str, str] = {
     # ---------------- order ----------------
     "orders": ORDER,
     "order_items": ORDER,
+    # 批次 D · 订单操作审计（拆单/合单/改址/改品/补发）
+    "order_operations": ORDER,
     "shipments": ORDER,
     # 必须与 shipments / order_items 同库：B2-3 在同一事务里同时写运单明细和
     # OrderItem.shipped_qty，跨库就没有事务可言，明细与汇总会对不上账。
