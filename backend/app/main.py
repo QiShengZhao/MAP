@@ -38,6 +38,7 @@ from services.shop_erp import order_operations_api as micro_order_ops
 from services.shop_erp import webhooks as micro_webhooks
 from services.shop_erp import merchant_api as micro_merchant_api
 from services.shop_erp import inventory_integrity_api as micro_inventory
+from services.shop_erp import data_transfer_api as micro_data_transfer
 from services.shop_erp.events import outbox_loop
 from services.shop_erp.purchase_patrol import patrol_loop
 from services.shop_erp.supplier_follow_up import follow_up_loop
@@ -175,6 +176,7 @@ app.include_router(micro_openapi.router)
 app.include_router(micro_webhooks.router)
 app.include_router(micro_merchant_api.router)
 app.include_router(micro_inventory.router)
+app.include_router(micro_data_transfer.router)
 app.include_router(micro_order_ops.router)
 # 电商域内部端点也聚合进来：混合拓扑（部分服务已拆出、其余留在单体）时，
 # 拆出去的服务经 *_SERVICE_URL 指回单体即可取数

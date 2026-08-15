@@ -19,6 +19,7 @@ from app.domain import c6_ugc_models  # noqa: F401
 from app.domain import d3_inventory_integrity  # noqa: F401
 from app.domain import d5_roles  # noqa: F401
 from app.domain import d4_openapi_models  # noqa: F401
+from app.domain import d6_data_transfer  # noqa: F401
 
 SERVICES = Path(__file__).resolve().parents[2] / "services"
 

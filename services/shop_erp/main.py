@@ -25,6 +25,7 @@ from services.shop_erp import order_operations_api
 from services.shop_erp import webhooks as erp_webhooks
 from services.shop_erp import merchant_api as erp_merchant_api
 from services.shop_erp import inventory_integrity_api
+from services.shop_erp import data_transfer_api
 from services.shop_erp.events import outbox_loop
 from services.shop_erp.purchase_patrol import patrol_loop
 from services.shop_erp.supplier_follow_up import follow_up_loop
@@ -80,6 +81,7 @@ app.include_router(erp_openapi.router)
 app.include_router(erp_webhooks.router)
 app.include_router(erp_merchant_api.router)
 app.include_router(inventory_integrity_api.router)
+app.include_router(data_transfer_api.router)
 app.include_router(order_operations_api.router)
 
 

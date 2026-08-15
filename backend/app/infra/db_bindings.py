@@ -114,6 +114,11 @@ TABLE_DB: dict[str, str] = {
     "erp_presale_windows": CATALOG,
     "erp_backorders": CATALOG,
     "erp_inventory_lots": CATALOG,
+    # 批次 D · D6 数据迁入迁出与站点绑定
+    "data_import_batches": CATALOG,
+    "product_import_refs": CATALOG,
+    "data_export_jobs": CATALOG,
+    "shop_site_bindings": CATALOG,
     "erp_product_images": CATALOG,
     "erp_collection_tasks": CATALOG,
     "erp_migration_tasks": CATALOG,
