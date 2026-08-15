@@ -395,6 +395,14 @@ export function erpApi(api: ApiClient) {
     exportData: (body: Record<string, unknown>) => api.post<Record<string, unknown>>("/v1/erp/data-transfer/export", body),
     bindSite: (body: { shop_id: string; site_id: string; is_default?: boolean }) =>
       api.post<Record<string, unknown>>("/v1/erp/data-transfer/bind-site", body),
+    inventorySellable: (productId: string, variantId = "") =>
+      api.get<{ sellable: boolean }>(`/v1/erp/inventory-integrity/sellable/${productId}`, { variant_id: variantId }),
+    setPresaleWindow: (body: Record<string, unknown>) =>
+      api.put<{ ok: boolean; id: string }>("/v1/erp/inventory-integrity/presale", body),
+    registerBackorder: (body: Record<string, unknown>) =>
+      api.post<{ ok: boolean; backorder_id: string }>("/v1/erp/inventory-integrity/backorders", body),
+    allocateLot: (body: Record<string, unknown>) =>
+      api.post<{ allocated: Array<{ lot_id: string; qty: number }> }>("/v1/erp/inventory-integrity/lots/allocate", body),
     shopOrders: (p?: { status?: string; q?: string }) => api.get<{ orders: ShopOrder[] }>("/v1/erp/shop/orders", q(p)),
     shopOrder: (id: string) => api.get<{ order: ShopOrder }>(`/v1/erp/shop/orders/${id}`),
     shopShipmentTracking: (id: string) => api.get<ShopTracking>(`/v1/erp/shop/shipments/${id}/tracking`),
@@ -463,6 +471,26 @@ export function erpApi(api: ApiClient) {
     apacSetupSchema: () => api.get<ApacSetupSchema>("/v1/erp/apac/setup/schema"),
     apacSetup: (body: Record<string, unknown>) =>
       api.post<ApacSetupResult>("/v1/erp/apac/setup", body),
+    notificationProvider: (body: Record<string, unknown>) => api.post("/v1/erp/notifications/providers", body),
+    notificationPreference: (body: Record<string, unknown>) => api.put("/v1/erp/notifications/preferences", body),
+    enqueueNotification: (body: Record<string, unknown>) => api.post("/v1/erp/notifications/messages", body),
+    dispatchNotifications: () => api.post<{ handled: number }>("/v1/erp/notifications/dispatch", {}),
+    adjustCustomerPoints: (body: Record<string, unknown>) => api.post("/v1/erp/customers/points", body),
+    adjustStoreCredit: (body: Record<string, unknown>) => api.post("/v1/erp/customers/store-credit", body),
+    createCustomerSubscription: (body: Record<string, unknown>) => api.post("/v1/erp/customers/subscriptions", body),
+    transitionCustomerSubscription: (id: string, action: string) => api.post(`/v1/erp/customers/subscriptions/${id}/transition`, { action }),
+    saveB2bPriceTier: (body: Record<string, unknown>) => api.put("/v1/erp/b2b/price-tiers", body),
+    createB2bQuote: (body: Record<string, unknown>) => api.post("/v1/erp/b2b/quotes", body),
+    submitB2bQuote: (id: string) => api.post(`/v1/erp/b2b/quotes/${id}/submit`, {}),
+    approveB2bQuote: (id: string) => api.post(`/v1/erp/b2b/quotes/${id}/approve`, {}),
+    declineB2bQuote: (id: string) => api.post(`/v1/erp/b2b/quotes/${id}/decline`, {}),
+    expireB2bQuotes: () => api.post<{ expired: number }>("/v1/erp/b2b/quotes/expire", {}),
+    saveApacPaymentMethod: (body: Record<string, unknown>) => api.put("/v1/erp/apac/payments/methods", body),
+    apacPaymentMethods: (params?: Record<string, string | number | boolean | undefined>) => api.get("/v1/erp/apac/payments/methods", params),
+    saveApacTaxRule: (body: Record<string, unknown>) => api.put("/v1/erp/apac/taxes/rules", body),
+    apacTaxRate: (country: string, amount_cents = 0) => api.get("/v1/erp/apac/taxes/rate", { country, amount_cents }),
+    saveApacCarrierRoute: (body: Record<string, unknown>) => api.put("/v1/erp/apac/carriers/routes", body),
+    apacCarrierRoutes: (country: string, cod = false) => api.get("/v1/erp/apac/carriers/route", { country, cod }),
     erpShopProfile: () => api.get<ErpShopProfile>("/v1/erp/shop-profile"),
     shopApply: (body: { store_name: string; store_slug?: string; store_logo?: string; description?: string; contact_email?: string; store_names?: Record<string, string> }) =>
       api.post<{ ok: boolean; shop_id: string; status: string; store_slug: string }>("/v1/erp/shop-apply", body),

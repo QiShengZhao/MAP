@@ -16,6 +16,14 @@ import { WorkflowRunsPage } from "./pages/agent/WorkflowRunsPage";
 import { StorePage } from "./pages/StorePage";
 import { ApacSetupPage } from "./pages/ApacSetupPage";
 import { MerchantApiPage } from "./pages/MerchantApiPage";
+import { OrderOperationsPage } from "./pages/OrderOperationsPage";
+import { WarehouseRoutingPage } from "./pages/WarehouseRoutingPage";
+import { InventoryIntegrityPage } from "./pages/InventoryIntegrityPage";
+import { DataTransferPage } from "./pages/DataTransferPage";
+import { NotificationsPage } from "./pages/NotificationsPage";
+import { MemberPage } from "./pages/MemberPage";
+import { B2bPage } from "./pages/B2bPage";
+import { ApacPaymentsPage } from "./pages/ApacPaymentsPage";
 
 function usePageTracking() {
   const { api } = useAuth();
@@ -66,7 +74,15 @@ export function App() {
         <Route path="/agent/workflow-runs/:runId" element={<WorkflowRunsPage />} />
         <Route path="/store" element={<StorePage />} />
         <Route path="/apac-setup" element={<ApacSetupPage />} />
+        <Route path="/apac-payments" element={<ApacPaymentsPage />} />
         <Route path="/integrations" element={<MerchantApiPage />} />
+        <Route path="/order-operations" element={<OrderOperationsPage />} />
+        <Route path="/warehouse-routing" element={<WarehouseRoutingPage />} />
+        <Route path="/inventory-integrity" element={<InventoryIntegrityPage />} />
+        <Route path="/data-transfer" element={<DataTransferPage />} />
+        <Route path="/notifications" element={<NotificationsPage />} />
+        <Route path="/members" element={<MemberPage />} />
+        <Route path="/b2b" element={<B2bPage />} />
         <Route path="/shop-orders" element={<Navigate to="/store?tab=orders" replace />} />
         <Route path="/after-sale" element={<Navigate to="/store?tab=after-sale" replace />} />
         <Route path="/coupons" element={<Navigate to="/store?tab=coupons" replace />} />
