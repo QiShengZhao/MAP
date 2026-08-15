@@ -119,6 +119,8 @@
 - 密钥只回 `secret_masked`；主密钥缺失时拒绝存储，不落明文。
 - Webhook 用 `ErpOutboxEvent` 复用现有可靠发布与重试，不另造一套消息系统。
 
+> **D4 收口状态（2026-08-15）**：D4-1 至 D4-4 已落地。商户 API Key 通过 `/v1/merchant/*` 校验 tenant/scope；限流使用 Redis 共享桶；Webhook dispatcher 扫描已发布 outbox，按订阅匹配投递、签名、重试和 dead；D4 测试集覆盖 HTTP 鉴权、scope、租户隔离、Redis 限流、签名、双订阅投递幂等和迁移边界。D4-5 的自动化证据已补齐，待在远端环境执行一次完整 Redis/PostgreSQL 验收。
+
 ## 7. D5 · 细粒度权限与 agent 服务账号（2 周）
 
 ### 7.1 任务

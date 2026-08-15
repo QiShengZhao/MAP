@@ -20,7 +20,8 @@ from app.api import (routes_auth, routes_workspace, routes_run, routes_stream,
                      routes_sandbox, routes_admin, routes_billing,
                      routes_risk, routes_internal, routes_ws, routes_memory,
                      routes_platform, routes_platform_ops, routes_seo,
-                     routes_workflow, routes_mcp, routes_platform_agent)
+                     routes_workflow, routes_mcp, routes_platform_agent,
+                     routes_agent_accounts)
 # 电商微服务路由（应用层拆分：代码在 services/ 独立目录；
 # 单进程部署时经此聚合兼容，独立部署时由各微服务进程承载）
 from services.shop_catalog import api as micro_catalog
@@ -35,6 +36,8 @@ from services.shop_erp import promo_rules_api as micro_promo_rules
 from services.shop_erp import openapi as micro_openapi
 from services.shop_erp import order_operations_api as micro_order_ops
 from services.shop_erp import webhooks as micro_webhooks
+from services.shop_erp import merchant_api as micro_merchant_api
+from services.shop_erp import inventory_integrity_api as micro_inventory
 from services.shop_erp.events import outbox_loop
 from services.shop_erp.purchase_patrol import patrol_loop
 from services.shop_erp.supplier_follow_up import follow_up_loop
@@ -104,6 +107,8 @@ async def lifespan(app: FastAPI):
         follow_up_loop())
     erp_tracking_worker = asyncio.create_task(
         purchase_tracking_loop())
+    from services.shop_erp.webhooks import webhook_dispatch_loop
+    webhook_worker = asyncio.create_task(webhook_dispatch_loop())
     if settings.EVENT_BUS == "kafka":
         from app.eventbus.kafka_client import ensure_topics
         await ensure_topics()
@@ -116,9 +121,10 @@ async def lifespan(app: FastAPI):
         erp_patrol_worker.cancel()
         erp_follow_up_worker.cancel()
         erp_tracking_worker.cancel()
+        webhook_worker.cancel()
         await asyncio.gather(erp_outbox_worker, erp_patrol_worker,
                              erp_follow_up_worker,
-                             erp_tracking_worker,
+                             erp_tracking_worker, webhook_worker,
                              return_exceptions=True)
         deregister_app(nacos_handle)
     if settings.EVENT_BUS == "kafka":
@@ -148,7 +154,8 @@ for r in (routes_auth, routes_workspace, routes_run, routes_stream,
           routes_agent, routes_policy, routes_sandbox, routes_admin,
           routes_billing, routes_risk, routes_internal, routes_ws,
           routes_memory, routes_platform, routes_platform_ops, routes_seo,
-          routes_workflow, routes_mcp, routes_platform_agent):
+          routes_workflow, routes_mcp, routes_platform_agent,
+          routes_agent_accounts):
     app.include_router(r.router)
 # 电商微服务路由聚合（兼容单进程部署与现有测试）
 app.include_router(micro_catalog.router)
@@ -166,6 +173,8 @@ app.include_router(micro_erp_workflow.router)
 app.include_router(micro_promo_rules.router)
 app.include_router(micro_openapi.router)
 app.include_router(micro_webhooks.router)
+app.include_router(micro_merchant_api.router)
+app.include_router(micro_inventory.router)
 app.include_router(micro_order_ops.router)
 # 电商域内部端点也聚合进来：混合拓扑（部分服务已拆出、其余留在单体）时，
 # 拆出去的服务经 *_SERVICE_URL 指回单体即可取数

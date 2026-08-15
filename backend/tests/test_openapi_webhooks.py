@@ -5,8 +5,10 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.domain.d4_openapi_models import (MerchantApiKey,
-                                          WebhookDelivery,
-                                          WebhookSubscription)
+                                           WebhookDelivery,
+                                           WebhookSubscription)
+from app.domain.erp_models import ErpOutboxEvent
+from app.domain.models import Product
 from app.security.secret_box import SecretBoxError
 from services.shop_erp.openapi import (
     KEY_PREFIX, _hash_key, _mask, _validate_scopes, check_merchant_rate,
@@ -60,13 +62,39 @@ async def test_rate_limit_blocks_after_window_limit(db_session):
             path = "/v1/merchant/orders"
         url = _URL()
 
+    key_id = f"k-{new_api_key_plain()[-8:]}"
     for _ in range(3):
-        await check_merchant_rate(_Req(), tenant_id=TENANT, key_id="k",
+        await check_merchant_rate(_Req(), tenant_id=TENANT, key_id=key_id,
                                   limit=3)
     with pytest.raises(HTTPException) as exc:
-        await check_merchant_rate(_Req(), tenant_id=TENANT, key_id="k",
+        await check_merchant_rate(_Req(), tenant_id=TENANT, key_id=key_id,
                                   limit=3)
     assert exc.value.status_code == 429
+
+
+async def test_distributed_rate_limit_shares_redis_counter(monkeypatch):
+    class FakeRedis:
+        def __init__(self):
+            self.values = {}
+
+        async def incr(self, key):
+            self.values[key] = self.values.get(key, 0) + 1
+            return self.values[key]
+
+        async def expire(self, key, seconds):
+            return True
+
+        async def ttl(self, key):
+            return 17
+
+    import app.platform_services.ratelimit as ratelimit
+    monkeypatch.setattr(ratelimit, "redis_client", FakeRedis())
+    first = await ratelimit.allow_distributed("merchant:tenant:key:path",
+                                             limit=1, window=60)
+    second = await ratelimit.allow_distributed("merchant:tenant:key:path",
+                                              limit=1, window=60)
+    assert first == (True, 0)
+    assert second == (False, 17)
 
 
 def test_signature_roundtrip_and_reject():
@@ -142,3 +170,58 @@ async def test_deliver_webhook_retries_then_dead(db_session):
     assert row.attempts == MAX_ATTEMPTS
     assert row.status == "dead"
     assert row.next_retry_at is None
+
+
+async def test_merchant_business_api_enforces_key_and_scope(
+        client, db_session):
+    plain = new_api_key_plain()
+    product = Product(tenant_id=TENANT, name="Merchant product",
+                      price_cents=1000, stock=3, active=True)
+    db_session.add_all([
+        MerchantApiKey(tenant_id=TENANT, name="merchant-read",
+                       key_hash=_hash_key(plain), key_prefix=plain[:8],
+                       secret_masked=_mask(plain), scopes=["product.read"]),
+        product,
+    ])
+    await db_session.commit()
+
+    headers = {"Authorization": f"Bearer {plain}"}
+    products = await client.get("/v1/merchant/products", headers=headers)
+    assert products.status_code == 200, products.text
+    assert products.json()["products"][0]["id"] == product.id
+
+    denied = await client.post("/v1/merchant/webhooks", headers=headers,
+                               json={"url": "https://example.com/hook"})
+    assert denied.status_code == 403
+
+    missing = await client.get("/v1/merchant/products")
+    assert missing.status_code == 401
+
+
+async def test_webhook_dispatcher_delivers_matching_published_outbox(
+        db_session, monkeypatch):
+    sub = await create_subscription(
+        db_session, tenant_id=TENANT, url="https://example.com/hook",
+        events=["order.paid"])
+    second_sub = await create_subscription(
+        db_session, tenant_id=TENANT, url="https://example.com/second",
+        events=["order.paid"])
+    event = ErpOutboxEvent(
+        tenant_id=TENANT, event_type="order.paid", aggregate_type="order",
+        aggregate_id="order-1", idempotency_key="order-1:paid",
+        payload={"order_id": "order-1"}, status="published")
+    db_session.add(event)
+    await db_session.commit()
+
+    calls = []
+
+    async def fake_deliver(db, **kwargs):
+        calls.append(kwargs["event_id"])
+        return "success"
+
+    import services.shop_erp.webhooks as webhooks
+    monkeypatch.setattr(webhooks, "deliver_webhook", fake_deliver)
+    delivered = await webhooks.dispatch_outbox_webhooks(db_session)
+
+    assert delivered == 2
+    assert calls == [f"{event.id}:{sub.id}", f"{event.id}:{second_sub.id}"]

@@ -7,6 +7,7 @@
 import hashlib
 import secrets
 from datetime import datetime
+from dataclasses import dataclass
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -16,7 +17,8 @@ from app.api.deps import AuthContext, get_auth, require_role
 from app.domain.d4_openapi_models import MerchantApiKey
 from app.infra.db import get_db_for
 from app.infra.db_bindings import CATALOG
-from app.platform_services.ratelimit import allow as rate_allow
+from app.platform_services.ratelimit import (RateLimitUnavailable,
+                                              allow_distributed)
 from services.shop_erp.audit import record_audit
 
 
@@ -71,6 +73,43 @@ def _validate_scopes(scopes: list[str]) -> list[str]:
     return out
 
 
+@dataclass(frozen=True)
+class MerchantContext:
+    tenant_id: str
+    key_id: str
+    scopes: frozenset[str]
+
+
+async def get_merchant_context(request: Request,
+                               db=Depends(get_db_erp)) -> MerchantContext:
+    """Authenticate a merchant Bearer key and apply the shared rate bucket."""
+    auth = (request.headers.get("authorization") or "").split(" ", 1)
+    if len(auth) != 2 or auth[0].lower() != "bearer":
+        raise HTTPException(
+            401, "merchant bearer token required",
+            headers={"WWW-Authenticate": "Bearer"})
+    row = await db.scalar(select(MerchantApiKey).where(
+        MerchantApiKey.key_hash == _hash_key(auth[1]),
+        MerchantApiKey.enabled.is_(True)))
+    if row is None or not auth[1].startswith(KEY_PREFIX):
+        raise HTTPException(
+            401, "invalid merchant credentials",
+            headers={"WWW-Authenticate": "Bearer"})
+    await check_merchant_rate(
+        request, tenant_id=row.tenant_id, key_id=row.id)
+    row.last_used_at = datetime.utcnow()
+    await db.commit()
+    return MerchantContext(row.tenant_id, row.id, frozenset(row.scopes or []))
+
+
+def require_merchant_scope(scope: str):
+    async def dependency(ctx: MerchantContext = Depends(get_merchant_context)):
+        if scope not in ctx.scopes:
+            raise HTTPException(403, f"merchant scope required: {scope}")
+        return ctx
+    return dependency
+
+
 async def verify_merchant_api_key(db, *, tenant_id: str,
                                   plain: str) -> MerchantApiKey | None:
     """校验商户 API Key；命中后刷新 last_used_at（由调用方 commit）。"""
@@ -88,10 +127,17 @@ async def verify_merchant_api_key(db, *, tenant_id: str,
 async def check_merchant_rate(request: Request, *, tenant_id: str,
                               key_id: str, limit: int = 120,
                               window: float = 60.0) -> None:
-    """按 租户 + key + 端点 的桶做限流。进程内实现，测试确定性优先。"""
+    """按租户 + key + endpoint 的 Redis 共享桶做限流。"""
     key = f"merchant:{tenant_id}:{key_id}:{request.url.path}"
-    if not rate_allow(key, limit=limit, window=window):
-        raise HTTPException(429, "rate limit exceeded")
+    try:
+        allowed, retry_after = await allow_distributed(
+            key, limit=limit, window=window)
+    except RateLimitUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    if not allowed:
+        raise HTTPException(
+            429, "rate limit exceeded",
+            headers={"Retry-After": str(retry_after)})
 
 
 @router.get("")

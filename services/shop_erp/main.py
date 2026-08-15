@@ -23,6 +23,8 @@ from services.shop_erp import promo_rules_api
 from services.shop_erp import openapi as erp_openapi
 from services.shop_erp import order_operations_api
 from services.shop_erp import webhooks as erp_webhooks
+from services.shop_erp import merchant_api as erp_merchant_api
+from services.shop_erp import inventory_integrity_api
 from services.shop_erp.events import outbox_loop
 from services.shop_erp.purchase_patrol import patrol_loop
 from services.shop_erp.supplier_follow_up import follow_up_loop
@@ -39,6 +41,8 @@ async def lifespan(app: FastAPI):
     patrol = asyncio.create_task(patrol_loop())
     follow_up = asyncio.create_task(follow_up_loop())
     tracking = asyncio.create_task(purchase_tracking_loop())
+    webhook_worker = asyncio.create_task(
+        erp_webhooks.webhook_dispatch_loop())
     try:
         yield
     finally:
@@ -46,7 +50,9 @@ async def lifespan(app: FastAPI):
         patrol.cancel()
         follow_up.cancel()
         tracking.cancel()
+        webhook_worker.cancel()
         await asyncio.gather(worker, patrol, follow_up, tracking,
+                             webhook_worker,
                              return_exceptions=True)
         deregister_app(nacos_handle)
 
@@ -72,6 +78,8 @@ app.include_router(erp_mcp.router)  # MCP：编排 agent 调用 ERP 业务工具
 app.include_router(promo_rules_api.router)
 app.include_router(erp_openapi.router)
 app.include_router(erp_webhooks.router)
+app.include_router(erp_merchant_api.router)
+app.include_router(inventory_integrity_api.router)
 app.include_router(order_operations_api.router)
 
 

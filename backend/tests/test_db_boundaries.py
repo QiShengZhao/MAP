@@ -16,6 +16,8 @@ from app.domain import erp_models  # noqa: F401  确保 erp_* 表进入登记检
 from app.domain import c4_product_model  # noqa: F401
 from app.domain import c5_storefront_models  # noqa: F401
 from app.domain import c6_ugc_models  # noqa: F401
+from app.domain import d3_inventory_integrity  # noqa: F401
+from app.domain import d5_roles  # noqa: F401
 from app.domain import d4_openapi_models  # noqa: F401
 
 SERVICES = Path(__file__).resolve().parents[2] / "services"

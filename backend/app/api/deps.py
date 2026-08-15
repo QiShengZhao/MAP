@@ -1,6 +1,7 @@
 """依赖链：①JWT(kid 轮换) → ②TenantMember 校验 → ③Workspace 校验（RLS 兜底）。"""
 import json
 import logging
+import hashlib
 from dataclasses import dataclass
 
 import jwt as pyjwt
@@ -9,7 +10,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.models import TenantMember, User, Workspace, WorkspaceMember
+from app.domain.d5_roles import AgentServiceAccount, TENANT_ROLES
+from app.domain.models import (TenantMember, User, Workspace, WorkspaceMember,
+                               now)
 from app.infra.db import get_db, set_tenant_context, tenant_session
 from app.infra.redis_client import get_redis
 from app.security.jwt_keys import verify
@@ -26,6 +29,8 @@ class AuthContext:
     role: str
     jti: str = ""
     is_platform_admin: bool = False
+    # D5-4：审计必须能区分「人类用户」和「agent 服务账号」，不允许混同。
+    actor_kind: str = "user"   # user / agent
 
     @property
     def tenant_role(self) -> str:
@@ -34,6 +39,36 @@ class AuthContext:
     @property
     def is_admin(self) -> bool:
         return self.role in ("owner", "admin")
+
+
+def _hash_agent_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+async def get_agent_account(request: Request,
+                            db: AsyncSession = Depends(get_db)) -> AuthContext:
+    """agent 服务账号鉴权：读 ``X-Agent-Token``，按哈希反查账号并设置租户上下文。
+
+    默认最小权限：agent 账号只能拿到它声明的那一个角色，不继承 owner/admin
+    的隐含能力；调用方若要更细的 scope 校验，用返回的 ``role`` 再收窄。
+    """
+    token = request.headers.get("X-Agent-Token", "").strip()
+    if not token:
+        raise HTTPException(401, "missing agent token")
+    acct = await db.scalar(select(AgentServiceAccount).where(
+        AgentServiceAccount.token_hash == _hash_agent_token(token),
+        AgentServiceAccount.active.is_(True)))
+    if acct is None:
+        raise HTTPException(401, "invalid agent token")
+    await set_tenant_context(db, acct.tenant_id)
+    acct.last_used_at = now()
+    await db.flush()
+    ctx = AuthContext(user_id=acct.id, tenant_id=acct.tenant_id,
+                      role=acct.role, actor_kind="agent")
+    request.state.tenant_id = ctx.tenant_id
+    request.state.user_id = ctx.user_id
+    request.state.actor_kind = "agent"
+    return ctx
 
 
 async def get_auth(request: Request,

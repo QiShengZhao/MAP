@@ -42,6 +42,8 @@ TABLE_DB: dict[str, str] = {
     "sandbox_sessions": PLATFORM,
     "billing_accounts": PLATFORM,
     "api_keys": PLATFORM,              # new-api 调用密钥（一租户多 key）
+    # 批次 D · D5：agent 服务账号是身份域，随平台库（鉴权在平台会话）。
+    "agent_service_accounts": PLATFORM,
     "usage_report_cursors": PLATFORM,
     "risk_rules": PLATFORM,
     "risk_incidents": PLATFORM,
@@ -108,6 +110,10 @@ TABLE_DB: dict[str, str] = {
     "erp_warehouses": CATALOG,
     "erp_inventory": CATALOG,
     "erp_stock_movements": CATALOG,
+    # 批次 D · D3 库存完整性
+    "erp_presale_windows": CATALOG,
+    "erp_backorders": CATALOG,
+    "erp_inventory_lots": CATALOG,
     "erp_product_images": CATALOG,
     "erp_collection_tasks": CATALOG,
     "erp_migration_tasks": CATALOG,

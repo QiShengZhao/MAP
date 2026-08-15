@@ -5,6 +5,8 @@
 """
 import hashlib
 import hmac
+import asyncio
+import logging
 from datetime import datetime, timedelta
 
 import httpx
@@ -29,6 +31,7 @@ _erp_admin = require_role("owner", "admin")
 MAX_ATTEMPTS = 5
 SIGNATURE_HEADER = "X-Map-Signature"
 EVENT_ID_HEADER = "X-Map-Event-Id"
+log = logging.getLogger("shop_erp.webhooks")
 
 
 class SubscriptionIn(BaseModel):
@@ -76,6 +79,48 @@ def _decrypt_secret(subscription: WebhookSubscription) -> str:
 
 def _next_retry(attempts: int) -> datetime:
     return datetime.utcnow() + timedelta(seconds=min(2 ** attempts, 300))
+
+
+async def dispatch_outbox_webhooks(db, *, limit: int = 100) -> int:
+    """投递已发布 outbox 事件到匹配的商户订阅。"""
+    from app.domain.erp_models import ErpOutboxEvent
+
+    events = (await db.scalars(select(ErpOutboxEvent).where(
+        ErpOutboxEvent.status == "published")
+        .order_by(ErpOutboxEvent.created_at).limit(limit))).all()
+    delivered = 0
+    for event in events:
+        subscriptions = (await db.scalars(select(WebhookSubscription).where(
+            WebhookSubscription.tenant_id == event.tenant_id,
+            WebhookSubscription.enabled.is_(True)))).all()
+        for subscription in subscriptions:
+            events_filter = set(subscription.events or [])
+            if events_filter and event.event_type not in events_filter:
+                continue
+            await deliver_webhook(
+                db, subscription=subscription, event_type=event.event_type,
+                event_id=f"{event.id}:{subscription.id}",
+                payload=event.payload or {})
+            delivered += 1
+    if delivered:
+        await db.commit()
+    return delivered
+
+
+async def webhook_dispatch_loop(interval: float = 15.0) -> None:
+    """后台轮询 outbox；投递失败不终止后续轮询。"""
+    from app.infra.db import session_for
+    from app.infra.db_bindings import CATALOG
+
+    while True:
+        try:
+            async with session_for(CATALOG) as db:
+                await dispatch_outbox_webhooks(db)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("webhook dispatcher iteration failed")
+        await asyncio.sleep(interval)
 
 
 def _public(subscription: WebhookSubscription) -> dict:

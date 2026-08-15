@@ -8,6 +8,13 @@ from __future__ import annotations
 import time
 from collections import defaultdict, deque
 
+from app.config import settings
+from app.infra.redis_client import redis_client
+
+
+class RateLimitUnavailable(RuntimeError):
+    """Redis is unavailable for a production rate-limit decision."""
+
 _WINDOW = 60.0  # 滑动窗口（秒）
 _buckets: dict[str, deque] = defaultdict(deque)
 
@@ -22,3 +29,20 @@ def allow(key: str, limit: int = 60, window: float = _WINDOW) -> bool:
         return False
     dq.append(now)
     return True
+
+
+async def allow_distributed(key: str, limit: int = 60,
+                            window: float = _WINDOW) -> tuple[bool, int]:
+    """Redis-backed counter shared by all workers; returns (allowed, retry)."""
+    try:
+        count = int(await redis_client.incr(key))
+        if count == 1:
+            await redis_client.expire(key, max(1, int(window)))
+        if count <= limit:
+            return True, 0
+        ttl = int(await redis_client.ttl(key))
+        return False, max(1, ttl)
+    except Exception as exc:  # noqa: BLE001
+        if settings.ENV == "test":
+            return allow(key, limit=limit, window=window), int(window)
+        raise RateLimitUnavailable("Redis rate limiter unavailable") from exc

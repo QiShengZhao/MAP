@@ -3,6 +3,7 @@ from pydantic import BaseModel
 from sqlalchemy import select, func
 from app.infra.db import get_db
 from app.api.deps import require_admin
+from app.domain.d5_roles import TENANT_ROLES
 from app.domain.models import (TenantMember, User, Run, RunStatus, RunEvent,
                                UsageRecord)
 
@@ -29,6 +30,8 @@ async def set_role(user_id: str, req: RoleReq, auth=Depends(require_admin),
         raise HTTPException(404)
     if m.role == "owner":
         raise HTTPException(400, "cannot change owner role")
+    if req.role not in TENANT_ROLES:
+        raise HTTPException(422, f"unknown role: {req.role}")
     m.role = req.role
     await db.commit()
     return {"ok": True}
