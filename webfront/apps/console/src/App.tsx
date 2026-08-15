@@ -26,6 +26,7 @@ import { MembersPage } from "./pages/MembersPage";
 import { RunsPage } from "./pages/RunsPage";
 import { WorkflowRunsPage } from "./pages/WorkflowRunsPage";
 import { WorkflowEditorPage } from "./pages/WorkflowEditorPage";
+import { AuditPage } from "./pages/AuditPage";
 
 function NoAdminNotice() {
   const { logout } = useAuth();
@@ -72,6 +73,7 @@ export function App() {
         <Route path="/billing" element={<BillingPage />} />
         <Route path="/ops" element={<OpsPage />} />
         <Route path="/logs" element={<LogsPage />} />
+        <Route path="/audit" element={<AuditPage />} />
         <Route path="/users" element={<UsersPage />} />
         <Route path="/api-keys" element={<ApiKeysPage />} />
         <Route path="/payments" element={<PaymentChannelsPage />} />

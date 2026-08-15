@@ -396,6 +396,34 @@ async def list_incidents(tenant_id: str | None = None, limit: int = 100,
              "created_at": i.created_at.isoformat()} for i in rows]
 
 
+@router.get("/audit")
+async def list_platform_audit(tenant_id: str | None = None,
+                              actor_kind: str | None = None,
+                              limit: int = 200, auth: AuthContext = padm,
+                              db=Depends(get_db)):
+    """平台级审计：区分人类与 agent 操作。"""
+    from app.domain.erp_models import ErpAuditEvent
+    q = select(ErpAuditEvent)
+    if tenant_id:
+        q = q.where(ErpAuditEvent.tenant_id == tenant_id)
+    if actor_kind:
+        q = q.where(ErpAuditEvent.actor_kind == actor_kind)
+    rows = (await db.scalars(
+        q.order_by(ErpAuditEvent.created_at.desc()).limit(limit))).all()
+    return [{
+        "id": r.id,
+        "tenant_id": r.tenant_id,
+        "actor_id": r.actor_id,
+        "actor_kind": getattr(r, "actor_kind", "user"),
+        "action": r.action,
+        "entity_type": r.entity_type,
+        "entity_id": r.entity_id,
+        "before_json": r.before_json,
+        "after_json": r.after_json,
+        "created_at": r.created_at.isoformat(),
+    } for r in rows]
+
+
 # ---------- 模型网关与租户模型策略 ----------
 class ModelPolicyReq(BaseModel):
     allowed_models: list[str] = []

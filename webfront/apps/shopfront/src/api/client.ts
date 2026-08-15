@@ -193,6 +193,10 @@ export const shopApi = {
     withMock(req<Product>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}`),
              () => mockProduct(idOrSlug)),
 
+  getShippingQuote: (country: string, items: string) =>
+    req<{ currency: string; subtotal_cents: number; shipping_fee_cents: number; total_cents: number; tax: { payable_cents: number; tax_cents: number } }>(
+      "/v1/shop/quote", { query: { country, items } }),
+
   getReviews: (idOrSlug: string): Promise<Review[]> =>
     withMock(
       req<any>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}/reviews`)

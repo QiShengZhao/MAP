@@ -33,4 +33,6 @@ export const CONSOLE_NAVIGATION: ConsoleNavItem[] = [
     apiMethods: ["listWorkflows", "listWorkflowRuns"], status: "ready" },
   { route: "/logs", label: "Logs & Ops", permission: "platform.ops",
     apiMethods: ["logs", "opsHealth"], status: "ready" },
+  { route: "/audit", label: "Audit Trail", permission: "platform.audit",
+    apiMethods: ["platformAudit"], status: "ready" },
 ];

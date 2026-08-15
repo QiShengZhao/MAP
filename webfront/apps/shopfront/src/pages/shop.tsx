@@ -1,4 +1,5 @@
 import { useState, useEffect, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useI18n } from "@/i18n";
 import { useCart } from "@/state/cart";
@@ -555,6 +556,13 @@ export function CheckoutPage() {
   const [done, setDone] = useState(false);
   const [form, setForm] = useState({ email: "", name: "", country: "", address: "", city: "" });
   const set = (k: keyof typeof form) => (e: any) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const quoteItems = items.map((item) => `${item.productId}:${item.qty}`).join(",");
+  const quote = useQuery({
+    queryKey: ["checkout-quote", form.country, quoteItems],
+    queryFn: () => shopApi.getShippingQuote(form.country, quoteItems),
+    enabled: form.country.length === 2 && items.length > 0,
+    retry: false,
+  });
 
   // 挂载即上报，而不是挂在两处 navigate("/checkout") 上——直接粘链接进来的
   // 访客同样要算进漏斗，否则 begin_checkout 会系统性少计。
@@ -579,7 +587,10 @@ export function CheckoutPage() {
     e.preventDefault();
     const payload = {
       guest_email: form.email,
-      shipping: { name: form.name, country: form.country, address: form.address, city: form.city },
+      address: {
+        name: form.name, country: form.country, line1: form.address,
+        city: form.city, state: "", zip: "", phone: "", line2: "",
+      },
       items: items.map((i) => ({ product_id: i.productId, qty: i.qty })),
       currency,
     };
@@ -625,6 +636,14 @@ export function CheckoutPage() {
               <span className="text-ink-dim">{t("cart.subtotal")}</span>
               <span className="text-xl font-semibold text-cobalt-700">{money(subtotalCents, currency)}</span>
             </div>
+            {quote.data && (
+              <div className="mt-3 space-y-1 border-t border-line pt-3 text-sm text-ink-dim">
+                <div className="flex justify-between"><span>Shipping</span><span>{money(quote.data.shipping_fee_cents, quote.data.currency)}</span></div>
+                <div className="flex justify-between"><span>Tax</span><span>{money(quote.data.tax.payable_cents, quote.data.currency)}</span></div>
+                <div className="flex justify-between font-medium text-ink"><span>Total</span><span>{money(quote.data.total_cents, quote.data.currency)}</span></div>
+              </div>
+            )}
+            {quote.isError && form.country.length === 2 && <p className="mt-2 text-xs text-err">Shipping quote unavailable for this country.</p>}
             <button className="btn-primary mt-4 w-full" type="submit">{t("checkout.placeOrder")}</button>
           </div>
         </form>
