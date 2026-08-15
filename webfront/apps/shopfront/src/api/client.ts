@@ -197,6 +197,10 @@ export const shopApi = {
     req<{ currency: string; subtotal_cents: number; shipping_fee_cents: number; total_cents: number; tax: { payable_cents: number; tax_cents: number } }>(
       "/v1/shop/quote", { query: { country, items } }),
 
+  getPaymentMethods: (country: string, currency: string) =>
+    req<{ methods: Array<{ code: string; display_name: string; kind: string; cod: boolean }> }>(
+      "/v1/shop/payment-methods", { query: { country, currency } }),
+
   getReviews: (idOrSlug: string): Promise<Review[]> =>
     withMock(
       req<any>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}/reviews`)

@@ -563,6 +563,12 @@ export function CheckoutPage() {
     enabled: form.country.length === 2 && items.length > 0,
     retry: false,
   });
+  const paymentMethods = useQuery({
+    queryKey: ["checkout-payment-methods", form.country, currency],
+    queryFn: () => shopApi.getPaymentMethods(form.country, currency),
+    enabled: form.country.length === 2,
+    retry: false,
+  });
 
   // 挂载即上报，而不是挂在两处 navigate("/checkout") 上——直接粘链接进来的
   // 访客同样要算进漏斗，否则 begin_checkout 会系统性少计。
@@ -644,6 +650,17 @@ export function CheckoutPage() {
               </div>
             )}
             {quote.isError && form.country.length === 2 && <p className="mt-2 text-xs text-err">Shipping quote unavailable for this country.</p>}
+            {paymentMethods.data?.methods?.length ? (
+              <div className="mt-4 border-t border-line pt-3">
+                <p className="text-xs font-medium text-ink">Available payment methods</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {paymentMethods.data.methods.map((method) => (
+                    <span key={method.code} className="chip text-xs">{method.display_name || method.code}</span>
+                  ))}
+                </div>
+                <p className="mt-2 text-[11px] text-ink-faint">The hosted checkout will show the available method options.</p>
+              </div>
+            ) : null}
             <button className="btn-primary mt-4 w-full" type="submit">{t("checkout.placeOrder")}</button>
           </div>
         </form>

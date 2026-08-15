@@ -23,6 +23,7 @@ from app.domain.models import (AnalyticsEvent, BuyerAddress, Order, OrderItem,
                                ReturnRequest, ShopCategory, ShopCoupon,
                                ShopFunnelEvent, ShopSession, TaxRule,
                                TrackingEvent)
+from app.domain.e4_apac import PaymentMethod
 from app.infra.db import get_db_for
 from app.infra.db_bindings import ORDER
 from app.infra.object_storage import object_storage
@@ -721,6 +722,30 @@ async def list_shipping_zones(db=Depends(get_db)):
                        "base_fee_cents": z.base_fee_cents,
                        "addl_item_fee_cents": z.addl_item_fee_cents}
                       for z in rows]}
+
+
+@router.get("/payment-methods")
+async def list_payment_methods(country: str = "", currency: str = "",
+                               cod: bool | None = Query(None),
+                               shop: str | None = Query(None),
+                               db=Depends(get_db)):
+    """买家结算前读取商家已配置的亚太支付方式。"""
+    tenant_id = await resolve_shop_id(db, shop)
+    rows = (await db.scalars(select(PaymentMethod).where(
+        PaymentMethod.tenant_id == tenant_id,
+        PaymentMethod.enabled.is_(True)))).all()
+    out = []
+    for row in rows:
+        if country and row.countries and country.upper() not in row.countries:
+            continue
+        if currency and row.currencies and currency.upper() not in row.currencies:
+            continue
+        if cod is not None and row.cod is not cod:
+            continue
+        out.append({"code": row.code, "display_name": row.display_name,
+                    "kind": row.kind, "countries": row.countries,
+                    "currencies": row.currencies, "cod": row.cod})
+    return {"methods": out}
 
 
 # ---------- 下单（支持已登录与访客） ----------

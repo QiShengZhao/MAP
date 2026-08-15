@@ -4,6 +4,7 @@ from sqlalchemy import select
 
 from app.domain.c4_product_model import ProductBundleItem
 from app.domain.c6_ugc_models import ProductAnswer
+from app.domain.e4_apac import PaymentMethod
 from app.domain.models import (Order, OrderItem, Product, ProductReview,
                                ShippingZone, ShopCategory, Tenant, User,
                                PLATFORM_TENANT_SLUG)
@@ -264,6 +265,23 @@ async def test_public_product_model_api_returns_tenant_scoped_details(
         params={"shop": "platform"})
     assert response.status_code == 200, response.text
     assert response.json()["model"] is not None
+
+
+async def test_public_payment_methods_filter_by_country_and_currency(
+        client, db_session):
+    pt, _, _ = await _setup(db_session)
+    db_session.add_all([
+        PaymentMethod(tenant_id=pt.id, code="paynow", display_name="PayNow",
+                      countries=["SG"], currencies=["SGD"], enabled=True),
+        PaymentMethod(tenant_id=pt.id, code="cod", display_name="COD",
+                      countries=["MY"], currencies=["MYR"], cod=True,
+                      enabled=True),
+    ])
+    await db_session.commit()
+    response = await client.get("/v1/shop/payment-methods", params={
+        "shop": "platform", "country": "SG", "currency": "SGD"})
+    assert response.status_code == 200, response.text
+    assert [row["code"] for row in response.json()["methods"]] == ["paynow"]
 
 
 # ---------- 商品多语言（按国家/语言匹配） ----------
