@@ -20,7 +20,32 @@ class StripePaymentProvider(PaymentProvider):
     env_required = ("STRIPE_SHOP_KEY",)
 
     def available(self) -> bool:
-        return bool(settings.STRIPE_SHOP_KEY)
+        return bool(self._secret or settings.STRIPE_SHOP_KEY)
+
+    def _api_key(self) -> str:
+        return self._secret or settings.STRIPE_SHOP_KEY
+
+    def _client(self):
+        """有注入密钥就显式传入；否则走 ``StripeShopClient()`` 的 env 回落。
+
+        既有测试靠 monkeypatch ``StripeShopClient.__init__ = lambda self: None``
+        假装已配置——那种补丁不接受 ``api_key=`` 关键字。没注入密钥时必须
+        零参数构造，补丁才继续生效。
+        """
+        from app.platform_services.stripe_shop import StripeShopClient
+        if self._secret:
+            return StripeShopClient(api_key=self._secret)
+        return StripeShopClient()
+
+    async def ping(self) -> dict:
+        if not self.available():
+            return {"ok": False, "error": "provider not configured"}
+        from app.platform_services.stripe_shop import StripeShopError
+        try:
+            await self._client().ping()
+        except StripeShopError as e:
+            return {"ok": False, "error": str(e)[:500]}
+        return {"ok": True, "error": ""}
 
     async def create_checkout(
             self, *, order_no: str, currency: str, items: list[dict],
@@ -33,10 +58,9 @@ class StripePaymentProvider(PaymentProvider):
         # 未配置时抛 StripeShopError，交给下面统一的 except 转译。提前用
         # settings.STRIPE_SHOP_KEY 判断会绕开测试对 StripeShopClient.__init__
         # 的 monkeypatch（那正是既有测试模拟「已配置」的方式）。
-        from app.platform_services.stripe_shop import (StripeShopClient,
-                                                       StripeShopError)
+        from app.platform_services.stripe_shop import StripeShopError
         try:
-            session = await StripeShopClient().create_checkout_session(
+            session = await self._client().create_checkout_session(
                 order_no, currency, items,
                 shipping_fee_cents=shipping_fee_cents,
                 allowed_countries=allowed_countries,
@@ -53,20 +77,18 @@ class StripePaymentProvider(PaymentProvider):
     async def retrieve(self, provider_ref: str) -> dict:
         if not provider_ref:
             return {}
-        from app.platform_services.stripe_shop import (StripeShopClient,
-                                                       StripeShopError)
+        from app.platform_services.stripe_shop import StripeShopError
         try:
-            return await StripeShopClient().get_session(provider_ref)
+            return await self._client().get_session(provider_ref)
         except StripeShopError as e:
             raise PaymentError(str(e)) from e
 
     async def refund(self, provider_ref: str, amount_cents: int = 0) -> dict:
         if not provider_ref:
             return {"ok": False, "error": "empty provider_ref"}
-        from app.platform_services.stripe_shop import (StripeShopClient,
-                                                       StripeShopError)
+        from app.platform_services.stripe_shop import StripeShopError
         try:
-            return await StripeShopClient().create_refund(
+            return await self._client().create_refund(
                 provider_ref, amount_cents=amount_cents)
         except StripeShopError as e:
             raise PaymentError(str(e)) from e

@@ -8,7 +8,7 @@ import pytest
 
 from app.platform_services.payment import (CheckoutResult, PaymentError,
                                            PaymentProvider,
-                                           get_payment_provider)
+                                           instantiate_provider)
 
 _ITEMS = [{"name": "Kit", "amount_cents": 1999, "qty": 1}]
 
@@ -40,13 +40,13 @@ async def test_unconfigured_provider_read_paths_are_inert():
 
 def test_unknown_provider_name_degrades_to_stub():
     """未知通道名返回安全桩而不是 KeyError——配错名字不该是 500。"""
-    p = get_payment_provider("adyen")       # 批次 B 才实现
+    p = instantiate_provider("adyen")       # 批次 B 才实现
     assert p.available() is False
-    assert get_payment_provider("").available() is False
+    assert instantiate_provider("").available() is False
 
 
 def test_stripe_provider_is_registered():
-    p = get_payment_provider("stripe")
+    p = instantiate_provider("stripe")
     assert p.provider == "stripe"
     assert p.env_required == ("STRIPE_SHOP_KEY",)
 
@@ -54,10 +54,10 @@ def test_stripe_provider_is_registered():
 def test_stripe_available_follows_credentials(monkeypatch):
     from app.config import settings
     monkeypatch.setattr(settings, "STRIPE_SHOP_KEY", "", raising=False)
-    assert get_payment_provider("stripe").available() is False
+    assert instantiate_provider("stripe").available() is False
     monkeypatch.setattr(settings, "STRIPE_SHOP_KEY", "sk_test_x",
                         raising=False)
-    assert get_payment_provider("stripe").available() is True
+    assert instantiate_provider("stripe").available() is True
 
 
 def test_stripe_webhook_separates_bad_signature_from_bad_payload(monkeypatch):
@@ -68,7 +68,7 @@ def test_stripe_webhook_separates_bad_signature_from_bad_payload(monkeypatch):
     Stripe 会一直重投一份永远解析不了的报文。
     """
     from app.platform_services import stripe_shop
-    p = get_payment_provider("stripe")
+    p = instantiate_provider("stripe")
 
     monkeypatch.setattr(stripe_shop, "verify_webhook_signature",
                         lambda payload, sig: False)
@@ -94,6 +94,6 @@ async def test_stripe_errors_are_translated_to_payment_error(monkeypatch):
     monkeypatch.setattr(stripe_shop.StripeShopClient,
                         "create_checkout_session", boom)
     with pytest.raises(PaymentError):
-        await get_payment_provider("stripe").create_checkout(
+        await instantiate_provider("stripe").create_checkout(
             order_no="SHOP-TEST-2", currency="EUR", items=_ITEMS,
             success_url="https://example.test/ok")

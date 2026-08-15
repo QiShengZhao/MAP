@@ -213,3 +213,55 @@ async def test_startup_self_check_fails_production_without_key(
         await startup_self_check()
     monkeypatch.setattr(settings, "ENV", "test")
     await startup_self_check()        # 不抛，只告警
+
+
+# ---------- B6-6 连通性自测 ----------
+
+async def test_probe_writes_last_error_and_never_echoes_secret(
+        client, db_session, master_key, monkeypatch):
+    hdr = await _make_admin(client, db_session)
+    await client.post("/v1/platform/payment-channels",
+                      json=_payload(provider="stripe", enabled=True),
+                      headers=hdr)
+
+    async def _fail(self):
+        return {"ok": False, "error": "stripe down"}
+
+    from app.platform_services.payment.stripe import StripePaymentProvider
+    monkeypatch.setattr(StripePaymentProvider, "ping", _fail)
+
+    r = await client.post("/v1/platform/payment-channels/stripe/probe",
+                          headers=hdr)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is False
+    assert "stripe down" in (body.get("last_error") or body.get("error") or "")
+    dump = json.dumps(body)
+    assert SECRET not in dump
+    assert "secret_ciphertext" not in body
+
+
+async def test_probe_success_clears_last_error(
+        client, db_session, master_key, monkeypatch):
+    hdr = await _make_admin(client, db_session)
+    await client.post("/v1/platform/payment-channels",
+                      json=_payload(provider="stripe", enabled=True),
+                      headers=hdr)
+    # 先造一条失败记录
+    row = await db_session.scalar(select(PaymentChannel).where(
+        PaymentChannel.provider == "stripe"))
+    row.last_error = "old failure"
+    await db_session.commit()
+
+    async def _ok(self):
+        return {"ok": True, "error": ""}
+
+    from app.platform_services.payment.stripe import StripePaymentProvider
+    monkeypatch.setattr(StripePaymentProvider, "ping", _ok)
+
+    r = await client.post("/v1/platform/payment-channels/stripe/probe",
+                          headers=hdr)
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True
+    await db_session.refresh(row)
+    assert row.last_error == ""

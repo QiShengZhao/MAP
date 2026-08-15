@@ -177,7 +177,10 @@ async def test_b0_3_failed_auto_refund_does_not_claim_refunded(db_session,
         async def refund(self, *a, **kw):
             raise RuntimeError("stripe down")
 
-    monkeypatch.setattr(pay_mod, "get_payment_provider", lambda name: _Boom())
+    async def _fake_boom(db, name="", **kw):
+        return _Boom()
+
+    monkeypatch.setattr(pay_mod, "get_payment_provider", _fake_boom)
     alerted = {}
 
     async def _alert(o, err):
@@ -210,7 +213,10 @@ async def test_b0_3_successful_auto_refund_records_amount(db_session,
         async def refund(self, *a, **kw):
             return {"id": "re_ok"}
 
-    monkeypatch.setattr(pay_mod, "get_payment_provider", lambda name: _Ok())
+    async def _fake_ok(db, name="", **kw):
+        return _Ok()
+
+    monkeypatch.setattr(pay_mod, "get_payment_provider", _fake_ok)
 
     await order_api.confirm_shop_order(db_session, order.order_no, "pi_b0")
     await db_session.commit()

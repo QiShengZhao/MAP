@@ -122,6 +122,16 @@ class StripeShopClient:
                                    data=data, auth=(self.api_key, ""))
         return self._check(resp)
 
+    async def ping(self) -> dict:
+        """用一把密钥打 ``GET /v1/balance``——Stripe 官方的「这把 key 还能用吗」。
+
+        管理端连通性自测走这里，不创建任何收款对象。
+        """
+        async with httpx.AsyncClient(timeout=self.timeout) as http:
+            resp = await http.get(f"{self.base_url}/v1/balance",
+                                  auth=(self.api_key, ""))
+        return self._check(resp)
+
 
 def verify_webhook_signature(payload: bytes, sig_header: str,
                              secret: str = "", tolerance: int = 300) -> bool:

@@ -38,9 +38,17 @@ class PaymentProvider:
     provider: str = "stub"
     env_required: tuple[str, ...] = ()
 
+    def __init__(self, secret: str = ""):
+        # B6-5：通道表解密出的密钥。空串 = 没有注入，子类可回落 env。
+        self._secret = secret
+
     def available(self) -> bool:
         """凭据是否已配置。False 时调用方不应发起真实请求。"""
         return False
+
+    async def ping(self) -> dict:
+        """连通性自测（B6-6）。成功 ``{ok: True}``；失败不抛，返回 error。"""
+        return {"ok": False, "error": "provider not configured"}
 
     async def create_checkout(
             self, *, order_no: str, currency: str, items: list[dict],

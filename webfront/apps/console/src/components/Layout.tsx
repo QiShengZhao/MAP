@@ -6,6 +6,7 @@ const NAV = [
   { to: "/", key: "概览", end: true, icon: "📊" },
   { to: "/shops", key: "商家审核 / 管理", icon: "🏪" },
   { to: "/payouts", key: "资金 / 提现", icon: "💰" },
+  { to: "/payments", key: "支付通道", icon: "🏦" },
   { to: "/billing", key: "Token 计费", icon: "💳" },
   { to: "/ops", key: "平台运维", icon: "🖥️" },
   { to: "/logs", key: "日志管理", icon: "📄" },

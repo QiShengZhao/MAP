@@ -34,7 +34,7 @@
 
 | 端 | 角色 | 入口 |
 |---|---|---|
-| 🛠 平台管理端（Admin / Console） | 商家审核/管理、资金提现、Token 计费、平台运维、日志管理、用户管理 | `/admin/` |
+| 🛠 平台管理端（Admin / Console） | 商家审核/管理、资金提现、支付通道、Token 计费、平台运维、日志管理、用户管理 | `/admin/` |
 | 🏪 商家后台（ERP） | 商家开店运营；平台账号额外获得平台级运营能力（双角色） | `/erp/` |
 | 🛒 买家商城前台（Storefront） | 跨境商品浏览、加购、下单、支付、工单 | `/store/` |
 
@@ -130,6 +130,7 @@ Admin 只保留平台级职责，其余能力已下沉到 ERP：
 | 概览 | 平台总览 |
 | 商家审核 / 管理 | 入驻审核、冻结/解冻、抽成 |
 | 资金 / 提现 | 提现审核、打款/驳回 |
+| 支付通道 | 收单通道配置、密钥加密录入、国家/币种选路、连通性自测 |
 | Token 计费 | 平台 vs 商家 token 用量、套餐/席位/优惠码 |
 | 平台运维 | 服务器 CPU/内存/磁盘/负载/运行时长、管道心跳、数据健康 |
 | 日志管理 | 按级别/关键词检索 api 进程最近日志 |
@@ -571,7 +572,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   ├── eventbus/                  # Kafka 事件总线（relay / audit / risk / dlq）
 │   │   ├── risk/                      # 风控规则引擎（expression · engine）
 │   │   ├── platform_services/         # 策略 / 用量 / 计费 / Artifact / 电商适配（tax/rma/stripe/waffo…）
-│   │   │   └── payment/               #   支付通道（channels 选路自检 · stripe · base）
+│   │   │   └── payment/               #   支付通道（选路 · 自检 · 轮换 · stripe · base）
 │   │   ├── security/                  # JWT 轮换 · headers · 限流 · 密码 · SecretBox
 │   │   ├── observability/             # Tracing 等
 │   │   ├── engine/                    # Phase2 域包合约（contracts · registry）
@@ -595,7 +596,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   ├── browser/Dockerfile             # Headless Chromium
 │   ├── sandbox/Dockerfile             # 沙箱主镜像
 │   ├── flink/ (Dockerfile · risk_job.py · configure-flink.sh)
-│   ├── scripts/ (init_db.py · init_stripe.py · seed_shop.py · check_rls.py · …)
+│   ├── scripts/ (init_db.py · init_stripe.py · seed_shop.py · check_rls.py · rotate_channel_secrets.py · …)
 │   ├── deploy/ (k8s.yaml · k8s-local.yaml · k8s-shop.yaml · gvisor-runtimeclass.yaml · postgres-init.sql)
 │   ├── tests/                         # pytest + fakeredis + aiosqlite
 │   ├── requirements.txt · requirements-dev.txt · requirements-flink.txt
@@ -926,6 +927,11 @@ POST   /v1/platform/shops/{id}/suspend     封禁
 GET    /v1/platform/shops/{id}/settlement  结算单
 GET    /v1/platform/payouts                提现记录
 POST   /v1/platform/payouts/{id}/settle     打款
+GET    /v1/platform/payment-channels       支付通道列表
+POST   /v1/platform/payment-channels       新建通道（密钥加密入库）
+PUT    /v1/platform/payment-channels/{p}   更新通道
+DELETE /v1/platform/payment-channels/{p}   删除（须先停用）
+POST   /v1/platform/payment-channels/{p}/probe  连通性自测
 
 # 风控 / 模型策略 / 网关
 GET    /v1/platform/incidents               事件列表

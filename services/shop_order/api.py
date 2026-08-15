@@ -813,7 +813,7 @@ async def create_order(req: CreateOrderIn,
         variant = await _resolve_variant(db, product, vid)
         lines.append((product, variant, n))
     if len(lines) > 1 and any(
-            (getattr(p, "payment_provider", "waffo") or "waffo") != "stripe"
+            (getattr(p, "payment_provider", "waffo") or "waffo") == "waffo"
             for p, _, _ in lines):
         raise HTTPException(
             400, "multi-item orders currently support physical products only")
@@ -869,7 +869,7 @@ async def create_order(req: CreateOrderIn,
     discount = 0
     coupon_code_used = ""
     if req.coupon_code:
-        if provider != "stripe":
+        if provider == "waffo":
             raise HTTPException(
                 400, "coupons currently support physical products only")
         coupon, discount, msg = await _validate_coupon(
@@ -932,21 +932,26 @@ async def create_order(req: CreateOrderIn,
             variant_sku=variant.sku if variant is not None else "",
             variant_label=_variant_label(variant) if variant is not None else ""))
 
-    # 收银台：实体商品走 Stripe Checkout（Waffo 税类不含实体商品），
-    # 数字商品保留 Waffo priceSnapshot 动态定价（仅单行）
+    # 收银台：waffo 是数字商品专用分支（显式白名单）；其余一律走
+    # PaymentProvider 选路，不再把 "stripe" 写死在下单路径里。
     user = await platform_client.user_brief(
         auth.user_id, db=db) if auth else None
     buyer_email = (user["email"] if user else None) or (guest_email or None)
     success_url = _orders_page_url()
-    if provider == "stripe":
+    if provider != "waffo":
         from app.platform_services.payment import (PaymentError,
                                                     get_payment_provider)
-        # 行项目名带规格，买家在 Stripe 收银台能看清买的是哪个 SKU
+        acquirer = await get_payment_provider(
+            db, country=req.address.country, currency=currency)
+        if not acquirer.available() or acquirer.provider == "stub":
+            await db.rollback()
+            raise HTTPException(
+                502, "no payment channel available for this region")
         stripe_items = _stripe_items_with_discount(
             [(p.name + (f" — {_variant_label(v)}" if v is not None else ""),
               _variant_price(p, v), n) for p, v, n in lines], discount)
         try:
-            checkout = await get_payment_provider("stripe").create_checkout(
+            checkout = await acquirer.create_checkout(
                 order_no=order_no, currency=currency,
                 items=stripe_items,
                 shipping_fee_cents=fee,
@@ -954,6 +959,7 @@ async def create_order(req: CreateOrderIn,
                 allowed_countries=[c.upper() for c in (zone.countries or [])],
                 customer_email=buyer_email,
                 success_url=success_url,
+                country=req.address.country,
                 metadata={"tenant_id": owner_tenant, "kind": "shop"})
         except PaymentError as e:
             await db.rollback()
@@ -963,7 +969,7 @@ async def create_order(req: CreateOrderIn,
             raise HTTPException(502,
                                 f"checkout unavailable: {checkout.error}")
         order.stripe_session_id = checkout.provider_ref
-        order.payment_provider = "stripe"    # B6-2：通道在下单时就定了
+        order.payment_provider = acquirer.provider
         checkout_url, expires_at = checkout.checkout_url, None
     else:
         # Waffo 收银台：priceSnapshot 按订单实付总额动态定价（含运费）
@@ -1117,9 +1123,10 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
     if not order.stripe_session_id:
         raise HTTPException(400, "order payment channel unavailable")
     from app.platform_services.payment import PaymentError, get_payment_provider
+    acquirer = await get_payment_provider(db, order.payment_provider or "stripe")
     session: dict = {}
     try:
-        session = await get_payment_provider("stripe").retrieve(
+        session = await acquirer.retrieve(
             order.stripe_session_id)
     except PaymentError:
         session = {}
@@ -1150,7 +1157,7 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
           it.unit_price_cents, it.qty) for it in items],
         order.discount_cents if order.coupon_code else 0)
     try:
-        new_checkout = await get_payment_provider("stripe").create_checkout(
+        new_checkout = await acquirer.create_checkout(
             order_no=order.order_no, currency=order.currency,
             items=stripe_items,
             shipping_fee_cents=order.shipping_fee_cents,
@@ -1166,7 +1173,7 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
         raise HTTPException(502,
                             f"checkout unavailable: {new_checkout.error}")
     order.stripe_session_id = new_checkout.provider_ref
-    order.payment_provider = "stripe"        # B6-2：重建收银台仍是 Stripe
+    order.payment_provider = acquirer.provider
     await db.commit()
     return {"order_no": order.order_no,
             "checkout_url": new_checkout.checkout_url, "paid": False}
@@ -1934,7 +1941,9 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
                         order_no)
             from app.platform_services.payment import get_payment_provider
             try:
-                await get_payment_provider("stripe").refund(pay_order_id)
+                acquirer = await get_payment_provider(
+                    db, order.payment_provider or "stripe")
+                await acquirer.refund(pay_order_id)
             except Exception as e:  # noqa: BLE001
                 log.exception("auto refund failed order=%s pi=%s",
                               order_no, pay_order_id)

@@ -1699,6 +1699,35 @@ async def delete_payment_channel(provider: str, auth: AuthContext = padm,
     return {"ok": True}
 
 
+@router.post("/payment-channels/{provider}/probe")
+async def probe_payment_channel(provider: str, auth: AuthContext = padm,
+                                db=Depends(get_db)):
+    """连通性自测（B6-6）：解密密钥、调 provider.ping()，结果写进 last_error。
+
+    明文永不出响应。失败只记 last_error，不 500——管理员要看的是
+    「这通道现在能不能用」，不是栈。
+    """
+    from app.platform_services.payment import get_payment_provider
+    from services.shop_erp.audit import record_audit
+    c = await db.scalar(select(PaymentChannel).where(
+        PaymentChannel.provider == provider))
+    if not c:
+        raise HTTPException(404, "payment channel not found")
+    inst = await get_payment_provider(db, c.provider)
+    result = await inst.ping()
+    c.last_error = "" if result.get("ok") else (
+        result.get("error") or "probe failed")[:500]
+    record_audit(db, auth, action="payment_channel.probed",
+                 entity_type="payment_channel", entity_id=c.provider,
+                 after={"ok": bool(result.get("ok")),
+                        "last_error": c.last_error})
+    await db.commit()
+    body = _channel_public(c)
+    body["ok"] = bool(result.get("ok"))
+    body["error"] = c.last_error
+    return body
+
+
 async def _batch_order_context(db, orders: list):
     """订单列表页/导出共用：一次性批量加载订单行、买家、运单，消除 N+1。
 
@@ -1947,14 +1976,14 @@ async def _execute_order_refund(db, order, amount_cents: int = 0,
     构成就传（RMA 退的是纯商品价），不传则按订单总额比例分摊。
     管理端直接退款与售后审批通过共用；失败抛 PaymentError。"""
     from app.platform_services.payment import get_payment_provider
-    # B6-2：按订单落的通道列路由，不再用 pi_ 前缀猜通道。存量旧单
-    # （payment_provider 为空）按前缀兜底推断——判据与迁移 0090 的回填
+    # B6-2 / B6-5：按订单落的通道列路由。选路加载该通道密钥；停用也不换家。
+    # 存量旧单（payment_provider 为空）按前缀兜底推断——判据与迁移 0090 的回填
     # 同一套。未知/未接入的通道拿到的是 stub（provider=="stub"），仍走
     # 原来的 400，文案不变。
     pay_id = order.payment_ref or order.waffo_order_id or ""
     provider_name = order.payment_provider or (
         "stripe" if pay_id.startswith("pi_") else "")
-    provider = get_payment_provider(provider_name)
+    provider = await get_payment_provider(db, provider_name)
     if not pay_id or provider.provider == "stub":
         raise HTTPException(400, "payment channel does not support online refund")
     already = getattr(order, "refunded_cents", 0) or 0

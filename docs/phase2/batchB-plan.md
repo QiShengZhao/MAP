@@ -340,6 +340,12 @@ await get_payment_provider(db, name)      # 加载通道配置 + 解密密钥
 | B6-6 | 管理端页面：通道列表 / 启停 / 国家币种路由 / 密钥录入（掩码回显）/ 连通性自测按钮 | 2d |
 | B6-7 | 主密钥轮换脚本 + 测试（加密往返、轮换后旧密文仍可解、掩码不泄露、主密钥缺失拒绝存储、明文不出 API、审计落库） | 1d |
 
+> **B6-5 / B6-6 / B6-7 已交付**（2026-08-14）：
+>
+> 1. 工厂改为 `await get_payment_provider(db, name, country=, currency=)`；`instantiate_provider` 只做注册表查找。下单走国家选路，退款/继续支付/超时预检按订单已绑通道加载密钥，**停用也不换家**。`product.payment_provider == "waffo"` 仍是数字商品白名单，其余走 `PaymentProvider`。
+> 2. `POST /v1/platform/payment-channels/{provider}/probe` + Console `/payments` 页（列表/启停/密钥录入/自测）。明文永不出 API。
+> 3. `scripts/rotate_channel_secrets.py`（默认 dry-run，`--apply` 落盘）；`SecretBox.reencrypt` 把密文滚到新钥。
+
 ### 8.4 关键约定
 
 - **选路必须有兜底。** 三级回落的最后一级是「默认通道」，且**任一级都不能返回未配置的通道**——`available()=False` 的通道要在选路阶段就被跳过，而不是等到 `create_checkout` 才失败。现有行为是下单直接 502，商户会以为是自己的问题。

@@ -448,6 +448,29 @@ export interface AdminContent {
   updated_at: string;
 }
 
+export interface PaymentChannel {
+  id: string;
+  provider: string;
+  display_name: string;
+  enabled: boolean;
+  countries: string[];
+  currencies: string[];
+  priority: number;
+  capabilities: Record<string, unknown>;
+  secret_masked: string;
+  key_version: string;
+  has_secret: boolean;
+  last_error: string;
+  updated_at: string;
+  ok?: boolean;
+  error?: string;
+}
+
+export interface PaymentChannelList {
+  channels: PaymentChannel[];
+  secret_box_configured: boolean;
+}
+
 export interface AuditEvent {
   seq: number;
   type: string;

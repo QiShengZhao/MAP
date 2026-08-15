@@ -214,8 +214,9 @@ async def cancel_unpaid_shop_orders() -> int:
                 from app.platform_services.payment import (
                     PaymentError, get_payment_provider)
                 try:
-                    session = await get_payment_provider(
-                        "stripe").retrieve(order.stripe_session_id)
+                    acquirer = await get_payment_provider(
+                        db, order.payment_provider or "stripe")
+                    session = await acquirer.retrieve(order.stripe_session_id)
                 except PaymentError:
                     log.warning("stripe pre-check failed, retry next tick: %s",
                                 order.order_no)

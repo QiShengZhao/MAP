@@ -10,6 +10,7 @@ import { OpsPage } from "./pages/OpsPage";
 import { LogsPage } from "./pages/LogsPage";
 import { UsersPage } from "./pages/UsersPage";
 import { ApiKeysPage } from "./pages/ApiKeysPage";
+import { PaymentChannelsPage } from "./pages/PaymentChannelsPage";
 
 function NoAdminNotice() {
   const { logout } = useAuth();
@@ -58,6 +59,7 @@ export function App() {
         <Route path="/logs" element={<LogsPage />} />
         <Route path="/users" element={<UsersPage />} />
         <Route path="/api-keys" element={<ApiKeysPage />} />
+        <Route path="/payments" element={<PaymentChannelsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

@@ -358,8 +358,8 @@ async def stripe_shop_webhook(request: Request):
     与订阅账单的 /webhook 分离：独立验签密钥（STRIPE_SHOP_WEBHOOK_SECRET）。
     事件：checkout.session.completed（确认订单）、charge.refunded（退款对账）、
     charge.dispute.created（争议告警）。"""
-    from app.platform_services.payment import PaymentError, get_payment_provider
-    provider = get_payment_provider("stripe")
+    from app.platform_services.payment import PaymentError, instantiate_provider
+    provider = instantiate_provider("stripe")
     payload = await request.body()
     try:
         event = provider.verify_webhook(

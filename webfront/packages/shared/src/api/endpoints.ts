@@ -22,6 +22,8 @@ import type {
   Memory,
   Message,
   PauseStatus,
+  PaymentChannel,
+  PaymentChannelList,
   PayoutList,
   RiskIncident,
   RiskRule,
@@ -285,6 +287,17 @@ export function adminApi(api: ApiClient) {
       api.put<AdminContent>(`/v1/platform/content/${id}`, body),
     deletePlatformContent: (id: string) =>
       api.del<{ ok: boolean }>(`/v1/platform/content/${id}`),
+    // 支付通道（平台管理端配置收单，密钥加密入库）
+    listPaymentChannels: () =>
+      api.get<PaymentChannelList>("/v1/platform/payment-channels"),
+    createPaymentChannel: (body: Record<string, unknown>) =>
+      api.post<PaymentChannel>("/v1/platform/payment-channels", body),
+    updatePaymentChannel: (provider: string, body: Record<string, unknown>) =>
+      api.put<PaymentChannel>(`/v1/platform/payment-channels/${provider}`, body),
+    deletePaymentChannel: (provider: string) =>
+      api.del<{ ok: boolean }>(`/v1/platform/payment-channels/${provider}`),
+    probePaymentChannel: (provider: string) =>
+      api.post<PaymentChannel>(`/v1/platform/payment-channels/${provider}/probe`, {}),
   };
 }
 
