@@ -359,37 +359,40 @@ async def stripe_shop_webhook(request: Request):
     事件：checkout.session.completed（确认订单）、charge.refunded（退款对账）、
     charge.dispute.created（争议告警）。"""
     from app.platform_services.payment import PaymentError, get_payment_provider
+    provider = get_payment_provider("stripe")
     payload = await request.body()
     try:
-        event = get_payment_provider("stripe").verify_webhook(
+        event = provider.verify_webhook(
             payload, request.headers.get("stripe-signature", ""))
     except PaymentError:
         return Response("Invalid signature", status_code=400)
     if not event:
         return Response("OK", status_code=200)  # 报文损坏不重试
-    etype = event.get("type", "")
-    obj = event.get("data", {}).get("object", {})
+    # B6-1：handler 只消费规范形状，不再直读 Stripe 原生字段——接第二家
+    # 收单时这段逻辑原样复用，差异全部消化在各 provider 的 normalizer 里。
+    # （mode!=payment 的订阅事件在 normalizer 里归为 kind=""，此处统一忽略）
+    norm = provider.normalize_webhook_event(event)
+    kind = norm["kind"]
 
     # 事件级幂等：Stripe 会重投，先落唯一键把重复事件直接短路
-    event_id = event.get("id") or ""
+    event_id = norm["event_id"]
     if event_id:
         try:
             async with db_mod.session_factory() as db:
                 if not await claim_webhook_event(db, "stripe_shop",
-                                                 event_id, etype):
+                                                 event_id,
+                                                 event.get("type", "")):
                     log.info("duplicate stripe shop webhook ignored: %s",
                              event_id)
                     return Response("OK", status_code=200)
         except Exception:
             log.exception("webhook idempotency check failed, processing anyway")
 
-    if etype == "checkout.session.completed":
-        if obj.get("mode") != "payment":  # 只处理一次性付款（防混入订阅事件）
-            return Response("OK", status_code=200)
-        order_no = (obj.get("metadata") or {}).get("order_no", "")
-        pay_id = obj.get("payment_intent") or obj.get("id") or ""
+    if kind == "checkout_completed":
+        order_no = norm["order_ref"]
+        pay_id = norm["payment_ref"]
         log.info("stripe shop webhook: order=%s payment=%s amount=%s",
-                 order_no, pay_id, obj.get("amount_total"))
+                 order_no, pay_id, norm["amount_cents"])
         if not order_no.startswith("SHOP-"):
             return Response("OK", status_code=200)
         try:
@@ -404,23 +407,21 @@ async def stripe_shop_webhook(request: Request):
             return Response("Processing failed", status_code=500)
         return Response("OK", status_code=200)
 
-    if etype in ("charge.refunded", "charge.dispute.created"):
-        pi = obj.get("payment_intent") or ""
+    if kind in ("refund", "dispute"):
+        pi = norm["payment_ref"]
         try:
             async with db_mod.session_factory() as db:
-                if etype == "charge.refunded":
+                if kind == "refund":
                     from services.shop_order.api import reconcile_stripe_refund
                     hit = await reconcile_stripe_refund(
-                        db, pi, obj.get("amount_refunded") or 0,
-                        obj.get("amount") or 0)
+                        db, pi, norm["amount_cents"], norm["total_cents"])
                     if not hit:
                         log.info("charge.refunded not matched to shop order: "
                                  "%s", pi)
                 else:
                     from services.shop_order.api import notify_stripe_dispute
                     hit = await notify_stripe_dispute(
-                        db, pi, obj.get("id") or "",
-                        obj.get("reason") or "")
+                        db, pi, norm["dispute_ref"], norm["reason"])
                     if not hit:
                         log.info("dispute not matched to shop order: %s", pi)
                 await db.commit()

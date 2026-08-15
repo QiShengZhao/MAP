@@ -84,5 +84,41 @@ class StripePaymentProvider(PaymentProvider):
         except Exception:
             return {}
 
+    def normalize_webhook_event(self, event: dict) -> dict:
+        """Stripe 原生事件 → 规范形状（B6-1）。
+
+        ``mode != "payment"`` 的 checkout 事件归为 ``kind=""``：商城与订阅
+        账单共用一个 Stripe 账号，订阅事件会混进来——「这是不是一次性收款」
+        是 Stripe 的概念，理应在 normalizer 里消化，不该让业务 handler 记得
+        去查 ``mode`` 字段。
+        """
+        etype = event.get("type", "")
+        obj = (event.get("data") or {}).get("object") or {}
+        out = {"kind": "", "event_id": event.get("id") or "",
+               "order_ref": "", "payment_ref": "", "amount_cents": 0,
+               "total_cents": 0, "dispute_ref": "", "reason": "",
+               "raw": event}
+        if etype == "checkout.session.completed":
+            if obj.get("mode") != "payment":
+                return out
+            out.update(
+                kind="checkout_completed",
+                order_ref=(obj.get("metadata") or {}).get("order_no", ""),
+                payment_ref=obj.get("payment_intent") or obj.get("id") or "",
+                amount_cents=int(obj.get("amount_total") or 0))
+        elif etype == "charge.refunded":
+            out.update(
+                kind="refund",
+                payment_ref=obj.get("payment_intent") or "",
+                amount_cents=int(obj.get("amount_refunded") or 0),
+                total_cents=int(obj.get("amount") or 0))
+        elif etype == "charge.dispute.created":
+            out.update(
+                kind="dispute",
+                payment_ref=obj.get("payment_intent") or "",
+                dispute_ref=obj.get("id") or "",
+                reason=obj.get("reason") or "")
+        return out
+
     def supported_methods(self, country: str) -> list[str]:
         return ["card"]
