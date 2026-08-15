@@ -31,6 +31,7 @@ from app.security.hardening import rate_limit
 from services.shop_common import ensure_platform_shop, resolve_shop_id
 from services.shop_erp.events import enqueue_event
 from services.shop_order import order_statemachine as osm
+from services.shop_order.promo_engine import PromoLine, apply_promos
 
 # 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表
 get_db = get_db_for(ORDER)
@@ -559,37 +560,6 @@ def _stripe_items_with_discount(rows: list, discount_cents: int) -> list:
     return items
 
 
-def _coupon_discount(coupon: ShopCoupon, subtotal_cents: int) -> int:
-    if coupon.kind == "percent":
-        return subtotal_cents * coupon.value // 100
-    return coupon.value  # 超出小计由调用方拒绝下单
-
-
-async def _validate_coupon(db, code: str, subtotal_cents: int,
-                           tenant_id: str = ""):
-    """返回 (coupon, discount_cents, message)；message 非空即不可用。"""
-    code = (code or "").strip().upper()
-    if not code:
-        return None, 0, ""
-    query = select(ShopCoupon).where(ShopCoupon.code == code)
-    if tenant_id:
-        query = query.where(ShopCoupon.tenant_id == tenant_id)
-    c = await db.scalar(query)
-    if not c or not c.active:
-        return None, 0, "优惠券不存在或已停用"
-    if c.expires_at and c.expires_at < datetime.utcnow():
-        return None, 0, "优惠券已过期"
-    if c.max_uses and c.used_count >= c.max_uses:
-        return None, 0, "优惠券已被领完"
-    if subtotal_cents < c.min_subtotal_cents:
-        return None, 0, (f"需满 {_money_str(c.min_subtotal_cents)} 才可使用")
-    return c, _coupon_discount(c, subtotal_cents), ""
-
-
-def _money_str(cents: int) -> str:
-    return f"{cents / 100:.2f}"
-
-
 class CouponValidateIn(BaseModel):
     code: str = Field(..., max_length=64)
     subtotal_cents: int = Field(..., ge=0)
@@ -600,14 +570,18 @@ async def validate_coupon(req: CouponValidateIn,
                           auth: AuthContext = Depends(get_auth),
                           db=Depends(get_db)):
     """结算前校验优惠券，返回可用性与折扣金额。"""
-    _, discount, msg = await _validate_coupon(
-        db, req.code, req.subtotal_cents, await platform_tenant_id(db))
-    if msg:
-        return {"ok": False, "discount_cents": 0, "message": msg}
-    if discount > req.subtotal_cents:
+    promo = await apply_promos(
+        db, tenant_id=await platform_tenant_id(db),
+        lines=[PromoLine(product_id="", qty=1,
+                         unit_price_cents=req.subtotal_cents)],
+        coupon_code=req.code)
+    if promo.reason:
+        return {"ok": False, "discount_cents": 0, "message": promo.reason}
+    if promo.coupon_discount_cents > req.subtotal_cents:
         return {"ok": False, "discount_cents": 0,
                 "message": "优惠券面额超过订单金额"}
-    return {"ok": True, "discount_cents": discount, "message": ""}
+    return {"ok": True, "discount_cents": promo.coupon_discount_cents,
+            "message": ""}
 
 
 # ---------- 浏览（免登录） ----------
@@ -868,18 +842,24 @@ async def create_order(req: CreateOrderIn,
     # 优惠券：下单时重新校验，折扣快照进订单（仅 Stripe 实体商品）
     discount = 0
     coupon_code_used = ""
+    promo = None
     if req.coupon_code:
         if provider == "waffo":
             raise HTTPException(
                 400, "coupons currently support physical products only")
-        coupon, discount, msg = await _validate_coupon(
-            db, req.coupon_code, subtotal, shop_id)
-        if msg:
-            raise HTTPException(400, msg)
-        if discount > subtotal:
+        promo = await apply_promos(
+            db, tenant_id=shop_id,
+            lines=[PromoLine(product_id=p.id, qty=n,
+                             unit_price_cents=_variant_price(p, v))
+                   for p, v, n in lines],
+            coupon_code=req.coupon_code)
+        if promo.reason:
+            raise HTTPException(400, promo.reason)
+        if promo.coupon_discount_cents > subtotal:
             raise HTTPException(
                 400, "coupon discount exceeds order subtotal")
-        coupon_code_used = coupon.code
+        discount = promo.coupon_discount_cents
+        coupon_code_used = req.coupon_code.strip().upper()
     # 税费：按目的国税规计算并快照进订单（DDP 计入应付，DDU 仅记录预估）
     from app.platform_services.shop_tax import compute_tax
     tax = compute_tax(await _resolve_tax_rule(db, shop_id,
@@ -919,7 +899,8 @@ async def create_order(req: CreateOrderIn,
     # 不是事后按比例重算——余数全甩最后一行，重算对不上实收金额。
     alloc_rows = [(product.name, _variant_price(product, variant), n)
                   for product, variant, n in lines]
-    line_discounts = allocate_discount(alloc_rows, discount)
+    line_discounts = (promo.line_discount_cents if promo is not None
+                      else allocate_discount(alloc_rows, discount))
     line_taxes = allocate_tax(alloc_rows, line_discounts,
                               _goods_share_of_tax(tax, subtotal, discount, fee))
     for idx, (product, variant, n) in enumerate(lines):

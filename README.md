@@ -615,7 +615,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   ├── Dockerfile.microservice
 │   ├── shop_catalog/                  # 商品目录（:8010）— main · api · internal_api
 │   ├── shop_erp/                      # 商家后台（:8040）— api + agent_* · stock_ops · connectors …
-│   ├── shop_order/                    # 订单（:8011）— main · api · internal_api
+│   ├── shop_order/                    # 订单（:8011）— main · api · internal_api · promo_engine
 │   └── shop_support/                  # 客服（逻辑 :8012）— api · support_flow
 │
 ├── client/desktop/                # 💻 Tauri 桌面端（壳，加载服务端 /desktop/）

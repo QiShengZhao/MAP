@@ -4,7 +4,6 @@
 商品 / 平台租户数据一律经 service_client 获取，不再直接 select 外域表。
 """
 import hashlib
-from datetime import datetime
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -409,9 +408,8 @@ def _stripe_items_with_discount(rows: list, discount_cents: int) -> list:
 
 
 def _coupon_discount(coupon: ShopCoupon, subtotal_cents: int) -> int:
-    if coupon.kind == "percent":
-        return subtotal_cents * coupon.value // 100
-    return coupon.value  # 超出小计由调用方拒绝下单
+    from services.shop_order.promo_engine import _coupon_discount as _engine_disc
+    return _engine_disc(coupon, subtotal_cents)
 
 
 
@@ -420,19 +418,19 @@ def _coupon_discount(coupon: ShopCoupon, subtotal_cents: int) -> int:
 
 async def _validate_coupon(db, code: str, subtotal_cents: int):
     """返回 (coupon, discount_cents, message)；message 非空即不可用。"""
-    code = (code or "").strip().upper()
-    if not code:
+    from services.shop_order.promo_engine import PromoLine, apply_promos
+    result = await apply_promos(
+        db, tenant_id="",
+        lines=[PromoLine(product_id="", qty=1,
+                         unit_price_cents=subtotal_cents)],
+        coupon_code=code or "")
+    code_n = (code or "").strip().upper()
+    if not code_n:
         return None, 0, ""
-    c = await db.scalar(select(ShopCoupon).where(ShopCoupon.code == code))
-    if not c or not c.active:
-        return None, 0, "优惠券不存在或已停用"
-    if c.expires_at and c.expires_at < datetime.utcnow():
-        return None, 0, "优惠券已过期"
-    if c.max_uses and c.used_count >= c.max_uses:
-        return None, 0, "优惠券已被领完"
-    if subtotal_cents < c.min_subtotal_cents:
-        return None, 0, (f"需满 {_money_str(c.min_subtotal_cents)} 才可使用")
-    return c, _coupon_discount(c, subtotal_cents), ""
+    if result.reason:
+        return None, 0, result.reason
+    c = await db.scalar(select(ShopCoupon).where(ShopCoupon.code == code_n))
+    return c, result.coupon_discount_cents, ""
 
 
 
