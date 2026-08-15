@@ -517,8 +517,8 @@ PYTHONPATH=.. python -m app.scheduling.scheduler                        # 终端
 
 ```bash
 cd backend
-alembic current                    # 当前 head：0094
-alembic history                    # 96 个版本，0001 初始 schema → … → 0094 product_search
+alembic current                    # 当前 head：0095
+alembic history                    # 97 个版本，0001 初始 schema → … → 0095 search_synonyms
 alembic revision --autogenerate -m "describe change"
 alembic upgrade head
 ```
@@ -613,7 +613,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 ├── services/                      # 🛒 电商微服务（应用层拆分，共享数据库）
 │   ├── shop_common.py                 # catalog / erp / order 共享辅助
 │   ├── Dockerfile.microservice
-│   ├── shop_catalog/                  # 商品目录（:8010）— main · api · search · internal_api
+│   ├── shop_catalog/                  # 商品目录（:8010）— main · api · search · synonyms · internal_api
 │   ├── shop_erp/                      # 商家后台（:8040）— api + agent_* · stock_ops · connectors …
 │   ├── shop_order/                    # 订单（:8011）— main · api · internal_api · promo_engine · search_queries
 │   └── shop_support/                  # 客服（逻辑 :8012）— api · support_flow
@@ -1101,6 +1101,9 @@ GET    /v1/erp/shop/orders             商家订单
 POST   /v1/erp/shop/orders/{id}/refund 退款
 GET    /v1/erp/shop/coupons            商家优惠券
 PUT    /v1/erp/shop/coupons/{id}       编辑
+GET    /v1/erp/shop/search-synonyms    搜索同义词
+POST   /v1/erp/shop/search-synonyms    写入同义词
+DELETE /v1/erp/shop/search-synonyms/{id} 删除同义词
 
 # 智能体采购（agent）
 GET    /v1/erp/agent/source-offers     货源报价

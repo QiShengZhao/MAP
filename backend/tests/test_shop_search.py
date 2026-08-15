@@ -82,13 +82,18 @@ def _names(body):
     return [p["name"] for p in body["products"]]
 
 
-# ---------- C1-4 钩子（本波默认恒等） ----------
+# ---------- C1-4 钩子：空/未知词仍恒等；有同义词则展开 ----------
 def test_expand_query_is_identity_hook():
     from services.shop_catalog.search import expand_query
     assert expand_query("  Tea Kit  ") == ["Tea Kit"]
     assert expand_query("") == []
     assert expand_query("   ") == []
     assert expand_query("无线") == ["无线"]
+    assert expand_query("无线", []) == ["无线"]
+    out = expand_query("充电", [("charger", ["充电", "wireless charger"])])
+    assert out[0] == "充电"
+    assert "charger" in out
+    assert "wireless charger" in out
 
 
 # ---------- C1-6：CJK + ASCII ----------

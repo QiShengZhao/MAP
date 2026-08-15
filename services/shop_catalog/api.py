@@ -181,7 +181,7 @@ async def list_products(category: str | None = Query(None),
         if wanted_tag:
             stmt = stmt.where(_tag_filter(wanted_tag))
 
-        outcome = await apply_search(db, stmt, q, sort)
+        outcome = await apply_search(db, stmt, q, sort, tenant_id=shop_id)
 
         async def _public_list(rows):
             variants = await _load_variants(db, [p.id for p in rows])

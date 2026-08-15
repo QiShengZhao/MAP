@@ -6926,3 +6926,57 @@ async def crm_overview(auth: AuthContext = Depends(_erp_operator),
     return {"total_contacts": int(total or 0), "at_risk": int(at_risk or 0),
             "open_tasks": int(open_tasks or 0),
             "by_status": {s: int(n) for s, n in by_status}}
+
+
+# ============================================================
+# C1-4 搜索同义词：服务层在 shop_catalog.synonyms，此处仅薄封装
+# ============================================================
+class ShopSearchSynonymIn(BaseModel):
+    term: str
+    aliases: list[str] = []
+
+
+def _search_synonym_public(row) -> dict:
+    return {
+        "id": row.id,
+        "term": row.term,
+        "aliases": list(row.aliases or []),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+@router.get("/shop/search-synonyms")
+async def list_shop_search_synonyms(auth: AuthContext = Depends(get_auth),
+                                    db=Depends(get_db_erp)):
+    from services.shop_catalog.synonyms import list_synonyms
+    rows = await list_synonyms(db, tenant_id=auth.tenant_id)
+    return {"synonyms": [_search_synonym_public(row) for row in rows]}
+
+
+@router.post("/shop/search-synonyms")
+async def upsert_shop_search_synonym(req: ShopSearchSynonymIn,
+                                     auth: AuthContext = Depends(_erp_admin),
+                                     db=Depends(get_db_erp)):
+    from services.shop_catalog.synonyms import upsert_synonym
+    try:
+        row = await upsert_synonym(
+            db, tenant_id=auth.tenant_id, term=req.term, aliases=req.aliases)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    await db.commit()
+    await invalidate_prefix(f"cat:list:{auth.tenant_id}|")
+    return _search_synonym_public(row)
+
+
+@router.delete("/shop/search-synonyms/{synonym_id}")
+async def delete_shop_search_synonym(synonym_id: str,
+                                     auth: AuthContext = Depends(_erp_admin),
+                                     db=Depends(get_db_erp)):
+    from services.shop_catalog.synonyms import delete_synonym
+    ok = await delete_synonym(
+        db, tenant_id=auth.tenant_id, synonym_id=synonym_id)
+    if not ok:
+        raise HTTPException(404, "synonym not found")
+    await db.commit()
+    await invalidate_prefix(f"cat:list:{auth.tenant_id}|")
+    return {"ok": True}

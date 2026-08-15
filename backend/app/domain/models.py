@@ -1615,3 +1615,21 @@ class PlatformContent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
+
+
+class ShopSearchSynonym(Base):
+    """站内搜索同义词（C1-4）。
+
+    查询命中 ``term`` 或任一 alias（去首尾、大小写不敏感）时，展开为
+    原文 + term + 全部 alias。按 ``tenant_id`` 隔离。
+    """
+    __tablename__ = "shop_search_synonyms"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "term",
+                         name="uq_shop_search_synonyms_tenant_term"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    term: Mapped[str] = mapped_column(String(128))
+    aliases: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

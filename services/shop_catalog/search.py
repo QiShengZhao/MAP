@@ -1,16 +1,19 @@
 """Catalog search: PG tsvector + trgm, SQLite LIKE, facets, zero-result fallback.
 
-C1-4 synonyms are next week; ``expand_query`` is the hook (identity this wave).
-Default ranking stays ``created_at`` desc unless ``sort=relevance``.
+C1-4: ``expand_query`` unions tenant synonyms (term + aliases). Without a
+match the hook stays identity. Default ranking stays ``created_at`` desc
+unless ``sort=relevance``.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
 from sqlalchemy import String, func, literal_column, or_, select
 
 from app.domain.models import Product
+from services.shop_catalog.synonyms import load_synonym_pairs
 
 # (key, min_inclusive, max_exclusive-or-None)
 PRICE_BUCKETS: tuple[tuple[str, int, int | None], ...] = (
@@ -26,12 +29,39 @@ FALLBACK_MIN_RATIO = 0.35
 _SUGGEST_SCAN_CAP = 200
 
 
-def expand_query(q: str) -> list[str]:
-    """C1-4 hook: return alternative query strings. Default is identity."""
+def expand_query(
+    q: str,
+    synonyms: Sequence[tuple[str, Sequence[str]]] | None = None,
+) -> list[str]:
+    """Expand q with matching synonym groups. Unknown/empty stays identity.
+
+    Match is trim + case-insensitive against ``term`` or any alias. Result is
+    original q first, then term + aliases, case-insensitively deduped.
+    """
     text_q = (q or "").strip()
     if not text_q:
         return []
-    return [text_q]
+    out = [text_q]
+    if not synonyms:
+        return out
+    needle = text_q.casefold()
+    seen = {needle}
+    for term, aliases in synonyms:
+        term_s = (term or "").strip()
+        members = [term_s] if term_s else []
+        for raw in aliases or []:
+            alias = (raw or "").strip()
+            if alias:
+                members.append(alias)
+        if not any(m.casefold() == needle for m in members):
+            continue
+        for member in members:
+            key = member.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(member)
+    return out
 
 
 @dataclass
@@ -187,9 +217,11 @@ async def _suggest(db, stmt, query: str, dialect: str) -> list:
 
 
 async def apply_search(db, stmt, q: str | None,
-                       sort: str | None = None) -> SearchOutcome:
+                       sort: str | None = None,
+                       tenant_id: str | None = None) -> SearchOutcome:
     """Filter ``stmt`` by q. Zero primary hits → suggestions, total stays 0."""
-    terms = expand_query(q or "")
+    pairs = await load_synonym_pairs(db, tenant_id) if tenant_id else []
+    terms = expand_query(q or "", pairs)
     dialect = dialect_name(db)
     want_relevance = (sort or "").strip() == "relevance"
 

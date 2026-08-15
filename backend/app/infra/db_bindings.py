@@ -70,6 +70,8 @@ TABLE_DB: dict[str, str] = {
 
     # ---------------- catalog ----------------
     "products": CATALOG,
+    # 搜索同义词（C1-4）：catalog 查询展开，ERP 经服务层写入
+    "shop_search_synonyms": CATALOG,
     "product_variants": CATALOG,
     "product_zone_prices": CATALOG,    # 按市场 zone 的本地标价
     "shop_categories": CATALOG,
