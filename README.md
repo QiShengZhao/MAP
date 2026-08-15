@@ -517,8 +517,8 @@ PYTHONPATH=.. python -m app.scheduling.scheduler                        # 终端
 
 ```bash
 cd backend
-alembic current                    # 当前 head：0093
-alembic history                    # 95 个版本，0001 初始 schema → … → 0093 product_slug
+alembic current                    # 当前 head：0094
+alembic history                    # 96 个版本，0001 初始 schema → … → 0094 product_search
 alembic revision --autogenerate -m "describe change"
 alembic upgrade head
 ```
@@ -615,7 +615,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   ├── Dockerfile.microservice
 │   ├── shop_catalog/                  # 商品目录（:8010）— main · api · search · internal_api
 │   ├── shop_erp/                      # 商家后台（:8040）— api + agent_* · stock_ops · connectors …
-│   ├── shop_order/                    # 订单（:8011）— main · api · internal_api · promo_engine
+│   ├── shop_order/                    # 订单（:8011）— main · api · internal_api · promo_engine · search_queries
 │   └── shop_support/                  # 客服（逻辑 :8012）— api · support_flow
 │
 ├── client/desktop/                # 💻 Tauri 桌面端（壳，加载服务端 /desktop/）
@@ -631,7 +631,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │
 ├── docs/                          # 设计与阶段文档
 │   ├── phase1/ (plans · specs · seo · summary …)
-│   ├── phase2/ (plan · batch0 · dev · engine)
+│   ├── phase2/ (plan · batch0 · batchB · batchC · decisions · dev · engine)
 │   └── microservices/
 │
 ├── .cursor/rules/                 # AI 强制约定（含 readme-structure-sync.mdc）
@@ -1001,7 +1001,7 @@ GET    /site/                     官网入口
 ```http
 # 商品目录（shop_catalog）
 GET    /v1/shop/categories                分类树
-GET    /v1/shop/products                  商品列表（搜索/排序/分页）
+GET    /v1/shop/products                  商品列表（q 搜索/分面/零结果兜底/排序/分页）
 GET    /v1/shop/products/{id_or_slug}     商品详情（id 或 slug）
 GET    /v1/shop/shops                     店铺列表
 GET    /v1/shop/shops/{slug}              店铺详情
@@ -1257,7 +1257,7 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 
 ## 🗺 一期说明与二期规划
 
-> 权威长文：一期 [`docs/phase1/summary.md`](docs/phase1/summary.md) · 二期 [`docs/phase2/plan.md`](docs/phase2/plan.md) · 批次 A [`docs/phase2/batch0-plan.md`](docs/phase2/batch0-plan.md) · 北极星 [`docs/microservices/2030_agent_native_architecture.md`](docs/microservices/2030_agent_native_architecture.md)
+> 权威长文：一期 [`docs/phase1/summary.md`](docs/phase1/summary.md) · 二期 [`docs/phase2/plan.md`](docs/phase2/plan.md) · 批次 A [`docs/phase2/batch0-plan.md`](docs/phase2/batch0-plan.md) · 批次 B [`docs/phase2/batchB-plan.md`](docs/phase2/batchB-plan.md) · 批次 C [`docs/phase2/batchC-plan.md`](docs/phase2/batchC-plan.md) · 北极星 [`docs/microservices/2030_agent_native_architecture.md`](docs/microservices/2030_agent_native_architecture.md)
 
 ### 一期说明（已交付 · 约 2026-06 → 2026-08）
 

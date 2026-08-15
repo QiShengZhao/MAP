@@ -152,7 +152,7 @@ class PaymentProvider:
 
 | 模块 | 关键约定 |
 |---|---|
-| **站内搜索** | 现状几乎为零：商品仅 `ix_products_tenant_name` 一个 B-tree（`models.py:537`），`ilike` 只用于 `SellerShop`。先上 PG `tsvector` + `pg_trgm`；**20 语种相关性**不达标再评估 Meilisearch/Typesense |
+| **站内搜索** | ⚠️ 勘误：前台已有 `GET /products?q=`（`LOWER LIKE`）+ `/search` 页，不是从零。缺 tsvector/分面/同义词/零结果兜底。先上 PG `tsvector` + `pg_trgm`；**20 语种相关性**不达标再评估 Meilisearch/Typesense。任务级计划见 `docs/phase2/batchC-plan.md` |
 | | 🪝 **搜索词必须落表**（见 §5） |
 | **促销引擎** | 现只有 percent/fixed 券。要做满减/阶梯/买赠/捆绑/限时/会员价 + **叠加与互斥规则** |
 | | 🪝 **规则必须可程序化创建**，不能只有 UI 配置路径（见 §5） |

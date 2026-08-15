@@ -48,8 +48,9 @@ FUNNEL_EVENTS = frozenset({
 })
 
 # 统一埋点白名单：漏斗事件 + 买家前台额外行为（旧漏斗表只写前者）
+# search_click：搜索结果点击，回填 shop_search_queries.clicked_product_id（C0）
 ANALYTICS_EVENTS = frozenset({
-    "page_view", "search", "product_view", "add_to_cart",
+    "page_view", "search", "search_click", "product_view", "add_to_cart",
     "begin_checkout", "payment_redirect", "payment_success", "payment_fail",
 })
 
@@ -186,6 +187,17 @@ async def track_funnel(req: FunnelTrackIn, request: Request,
         path=(req.path or "")[:255],
         meta=analytics_meta,
     ))
+    # C0：搜索词独立落表。analytics_events 继续双写（看板不破），
+    # 新表才是需求信号。空 query 的 search 不落表，见 search_queries.py。
+    if req.event == "search":
+        from services.shop_order.search_queries import record_search
+        await record_search(db, tenant_id=ptid, session_id=session_id,
+                            meta=meta)
+    elif req.event == "search_click":
+        from services.shop_order.search_queries import record_search_click
+        await record_search_click(
+            db, tenant_id=ptid, session_id=session_id,
+            product_id=req.product_id, meta=meta)
     # 保留旧漏斗表，overview 的 shop.funnel 仍从 shop_funnel_events 聚合
     if req.event not in FUNNEL_EVENTS:
         await db.commit()

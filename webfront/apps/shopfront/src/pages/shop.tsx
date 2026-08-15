@@ -552,8 +552,11 @@ export function SearchPage() {
   const q = params.get("q") || "";
   const { data, isLoading } = useProducts(q ? { q } : {});
   useEffect(() => {
-    if (q) trackShopEvent("search", { query: q });
-  }, [q]);
+    // 等列表回来再报，才能带上 results_count。未知用后端默认 -1；
+    // 0 是「零命中」，必须等 total 到了才能写。
+    if (!q || isLoading || !data) return;
+    trackShopEvent("search", { query: q, results_count: data.total });
+  }, [q, isLoading, data]);
   return (
     <Container className="py-8">
       <Breadcrumbs items={[{ label: t("nav.search") }]} />
@@ -566,7 +569,7 @@ export function SearchPage() {
         <EmptyState title={t("common.empty")} hint="Try a different keyword." />
       ) : (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-          {data.items.map((p) => <ProductCard key={p.id} p={p} />)}
+          {data.items.map((p) => <ProductCard key={p.id} p={p} searchQuery={q} />)}
         </div>
       )}
     </Container>

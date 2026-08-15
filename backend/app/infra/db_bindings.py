@@ -135,6 +135,9 @@ TABLE_DB: dict[str, str] = {
     "shop_funnel_events": ORDER,       # 转化漏斗埋点，跟随交易域
     "shop_sessions": ORDER,            # 会话级归因聚合，跟随漏斗事件
     "analytics_events": ORDER,         # 统一埋点（买家 + 商家），跟随交易域
+    # 搜索词需求信号（C0）：跟漏斗走 ORDER——写入点是 /v1/shop/track，
+    # catalog 的 list_products 知道 total 但不能直写外域表。
+    "shop_search_queries": ORDER,
     "buyer_addresses": ORDER,
     "refund_requests": ORDER,
     "return_requests": ORDER,

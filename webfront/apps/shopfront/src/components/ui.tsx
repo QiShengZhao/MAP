@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, type ReactNode } from "react";
 import { SmartLink } from "@/router/SmartLink";
 import { cn } from "@/lib/cn";
 import { money, discountPct } from "@/lib/format";
+import { trackShopEvent } from "@/lib/analytics";
 import { useI18n } from "@/i18n";
 import { useCart } from "@/state/cart";
 import { useUI } from "@/state/ui";
@@ -96,7 +97,7 @@ function ProductImage({ p, className }: { p: Product; className?: string }) {
   return <Img src={p.image_url} alt={p.name} className={cn("h-full w-full", className)} />;
 }
 
-export function ProductCard({ p }: { p: Product }) {
+export function ProductCard({ p, searchQuery }: { p: Product; searchQuery?: string }) {
   const { t } = useI18n();
   const { add } = useCart();
   const { openCart } = useUI();
@@ -105,7 +106,15 @@ export function ProductCard({ p }: { p: Product }) {
   const slug = p.slug || p.id;
   const lowStock = p.in_stock && p.stock != null && p.stock <= 10;
   return (
-    <SmartLink to={`/product/${slug}`} className="group card-surface flex flex-col overflow-hidden transition-all duration-300 hover:-translate-y-1 hover:shadow-lift">
+    <SmartLink
+      to={`/product/${slug}`}
+      onClick={() => {
+        if (searchQuery) {
+          trackShopEvent("search_click", { query: searchQuery, product_id: p.id });
+        }
+      }}
+      className="group card-surface flex flex-col overflow-hidden transition-all duration-300 hover:-translate-y-1 hover:shadow-lift"
+    >
       <div className="relative aspect-[4/5] overflow-hidden">
         <ProductImage p={p} className="transition-transform duration-500 group-hover:scale-105" />
         <div className="absolute left-3 top-3 flex flex-col gap-1.5">

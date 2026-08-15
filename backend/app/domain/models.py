@@ -1163,6 +1163,35 @@ class AnalyticsEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
 
 
+class ShopSearchQuery(Base):
+    """站内搜索词（需求信号，不是行为日志）。
+
+    与 ``analytics_events.meta.query`` 职责不同：那边是看板用的 JSON 埋点，
+    这边是给选品 agent 用的「用户搜了什么、命中几条、点了哪件」。query 必须
+    是独立列——零结果（``results_count=0``）要能按词扫，埋在 JSON 里扫不起。
+
+    ``results_count=-1`` 表示未知（上报时结果还没回来），**不要用 0 表示未知**，
+    0 是「搜了但目录没有」，那正是最值钱的信号（docs/phase2/batchC-plan.md §2）。
+    """
+    __tablename__ = "shop_search_queries"
+    __table_args__ = (
+        Index("ix_shop_search_queries_tenant_env_created",
+              "tenant_id", "env", "created_at"),
+        Index("ix_shop_search_queries_tenant_norm",
+              "tenant_id", "query_norm"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    env: Mapped[str] = mapped_column(String(8), default="prod")
+    session_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    query: Mapped[str] = mapped_column(String(128), default="")
+    query_norm: Mapped[str] = mapped_column(String(128), default="")
+    results_count: Mapped[int] = mapped_column(Integer, default=-1)
+    clicked_product_id: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 index=True)
+
+
 class ShopCoupon(Base):
     __tablename__ = "shop_coupons"
     __table_args__ = (UniqueConstraint("tenant_id", "code",
