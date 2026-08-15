@@ -18,7 +18,7 @@ _DEFAULT_VERSIONS = os.path.normpath(os.path.join(_HERE, "..", "alembic", "versi
 _REV_RE = re.compile(r'revision\s*:\s*str\s*=\s*["\']([^"\']+)["\']')
 # down_revision 可能跨多行（merge 元组的 `(` 换行），故取 down_revision 到
 # branch_labels 之间的整段文本再抽取所有引号 id，兼容单值与元组。
-_DOWN_RE = re.compile(r'down_revision\b.*?(?=branch_labels)', re.S)
+_DOWN_RE = re.compile(r'^down_revision\b.*?(?=branch_labels)', re.S | re.M)
 _QUOTED = re.compile(r'["\']([^"\']+)["\']')
 
 
