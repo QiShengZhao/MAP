@@ -284,7 +284,7 @@ export function ProductPage() {
               <p>{t("product.specsLine", { sku: p.id, currency: p.currency })}</p>
             </Accordion>
             {p.model?.attributes?.length ? (
-              <Accordion title="Product attributes">
+              <Accordion title="商品属性">
                 <dl className="grid grid-cols-2 gap-2 text-sm">
                   {p.model.attributes.map((attribute) => (
                     <div key={attribute.attribute_def_id}>
@@ -296,7 +296,7 @@ export function ProductPage() {
               </Accordion>
             ) : null}
             {p.model?.bundle_items?.length ? (
-              <Accordion title="Bundle contents">
+              <Accordion title="捆绑内容">
                 <ul className="space-y-1 text-sm text-ink-dim">
                   {p.model.bundle_items.map((item) => (
                     <li key={item.child_id}>{item.child_id} × {item.qty}</li>
@@ -305,7 +305,7 @@ export function ProductPage() {
               </Accordion>
             ) : null}
             {p.model?.relations?.length ? (
-              <Accordion title="Related products">
+              <Accordion title="相关商品">
                 <div className="flex flex-wrap gap-2">
                   {p.model.relations.map((relation) => (
                     <Link key={`${relation.kind}-${relation.to_id}`} to={`/product/${relation.to_id}`}
@@ -358,7 +358,7 @@ export function ProductPage() {
       </div>
       {qa?.questions?.length ? (
         <section className="mt-14">
-          <h2 className="font-serif text-2xl text-ink">Questions & answers</h2>
+          <h2 className="font-serif text-2xl text-ink">常见问答</h2>
           <div className="mt-4 space-y-3">
             {qa.questions.map((question) => (
               <article key={question.id} className="card-surface p-4">
@@ -393,16 +393,16 @@ function AskQuestion({ productId, mutation }: {
       mutation.mutate({ product_id: productId, question: value });
       setQuestion("");
     }}>
-      <p className="font-medium text-ink">Ask a question</p>
+      <p className="font-medium text-ink">我要提问</p>
       <div className="mt-3 flex gap-2">
         <input className="input min-w-0 flex-1" value={question}
           onChange={(event) => setQuestion(event.target.value)}
-          placeholder="Ask about size, materials, or delivery" maxLength={1000} />
+          placeholder="问问尺寸、材质或配送问题" maxLength={1000} />
         <button className="btn-primary" disabled={mutation.isPending || !question.trim()}>
-          {mutation.isPending ? "Sending…" : "Ask"}
+          {mutation.isPending ? "提交中…" : "提问"}
         </button>
       </div>
-      {mutation.isSuccess && <p className="mt-2 text-xs text-jade">Question submitted for review.</p>}
+      {mutation.isSuccess && <p className="mt-2 text-xs text-jade">问题已提交审核。</p>}
       {mutation.isError && <p className="mt-2 text-xs text-err">{(mutation.error as Error).message}</p>}
     </form>
   );
@@ -462,7 +462,7 @@ function WriteReview({ productId }: { productId: string }) {
       </div>
       <input className="input" maxLength={128} placeholder={t("product.reviewTitle")} value={title} onChange={(e) => setTitle(e.target.value)} />
       <textarea className="input min-h-24" maxLength={2000} placeholder={t("product.reviewBody")} value={body} onChange={(e) => setBody(e.target.value)} />
-      <input className="input" maxLength={2048} placeholder="Photo URLs (comma-separated)" value={photoUrls} onChange={(e) => setPhotoUrls(e.target.value)} />
+      <input className="input" maxLength={2048} placeholder="图片链接，英文逗号分隔" value={photoUrls} onChange={(e) => setPhotoUrls(e.target.value)} />
       <button className="btn-primary" disabled={create.isPending}>{t("product.submitReview")}</button>
       {create.isError && <p className="text-sm text-err">{(create.error as Error).message}</p>}
     </form>
@@ -644,21 +644,21 @@ export function CheckoutPage() {
             </div>
             {quote.data && (
               <div className="mt-3 space-y-1 border-t border-line pt-3 text-sm text-ink-dim">
-                <div className="flex justify-between"><span>Shipping</span><span>{money(quote.data.shipping_fee_cents, quote.data.currency)}</span></div>
-                <div className="flex justify-between"><span>Tax</span><span>{money(quote.data.tax.payable_cents, quote.data.currency)}</span></div>
-                <div className="flex justify-between font-medium text-ink"><span>Total</span><span>{money(quote.data.total_cents, quote.data.currency)}</span></div>
+                <div className="flex justify-between"><span>运费</span><span>{money(quote.data.shipping_fee_cents, quote.data.currency)}</span></div>
+                <div className="flex justify-between"><span>税费</span><span>{money(quote.data.tax.payable_cents, quote.data.currency)}</span></div>
+                <div className="flex justify-between font-medium text-ink"><span>合计</span><span>{money(quote.data.total_cents, quote.data.currency)}</span></div>
               </div>
             )}
-            {quote.isError && form.country.length === 2 && <p className="mt-2 text-xs text-err">Shipping quote unavailable for this country.</p>}
+            {quote.isError && form.country.length === 2 && <p className="mt-2 text-xs text-err">当前国家无法计算运费。</p>}
             {paymentMethods.data?.methods?.length ? (
               <div className="mt-4 border-t border-line pt-3">
-                <p className="text-xs font-medium text-ink">Available payment methods</p>
+                <p className="text-xs font-medium text-ink">可用支付方式</p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   {paymentMethods.data.methods.map((method) => (
                     <span key={method.code} className="chip text-xs">{method.display_name || method.code}</span>
                   ))}
                 </div>
-                <p className="mt-2 text-[11px] text-ink-faint">The hosted checkout will show the available method options.</p>
+                <p className="mt-2 text-[11px] text-ink-faint">托管收银台将展示可用的支付方式。</p>
               </div>
             ) : null}
             <button className="btn-primary mt-4 w-full" type="submit">{t("checkout.placeOrder")}</button>

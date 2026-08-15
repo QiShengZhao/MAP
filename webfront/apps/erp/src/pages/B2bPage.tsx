@@ -43,7 +43,7 @@ export function B2bPage() {
       </Card>
       <Card title="创建报价">
         <div className="grid gap-3 md:grid-cols-2">
-          <input className={inputCls} value={contactId} onChange={(e) => setContactId(e.target.value)} placeholder="Contact ID" />
+          <input className={inputCls} value={contactId} onChange={(e) => setContactId(e.target.value)} placeholder="联系人 ID" />
           <textarea className={`${inputCls} min-h-[140px] font-mono text-xs`} value={quoteText} onChange={(e) => setQuoteText(e.target.value)} />
         </div>
         <Button className="mt-3" disabled={quote.isPending} onClick={() => quote.mutate()}>创建报价</Button>

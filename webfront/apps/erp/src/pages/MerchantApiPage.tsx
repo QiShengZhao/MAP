@@ -70,7 +70,7 @@ export function MerchantApiPage() {
           </Button>
         </div>
       </Card>
-      <Card title="API Keys" desc="数据库只保存 hash，页面只显示掩码。">
+      <Card title="API Key 列表" desc="数据库只保存 hash，页面只显示掩码。">
         <Table<MerchantApiKey>
           rowKey={(row) => row.id}
           loading={keys.isLoading}
@@ -80,7 +80,7 @@ export function MerchantApiPage() {
           cols={[
             { key: "name", label: "名称", render: (row) => <b>{row.name}</b> },
             { key: "masked", label: "掩码", render: (row) => <code className="text-xs">{row.secret_masked}</code> },
-            { key: "scopes", label: "Scopes", render: (row) => <span className="text-xs">{row.scopes.join(", ")}</span> },
+            { key: "scopes", label: "权限范围", render: (row) => <span className="text-xs">{row.scopes.join(", ")}</span> },
             { key: "status", label: "状态", render: (row) => <Badge tone={row.enabled ? "accent" : "neutral"}>{row.enabled ? "启用" : "停用"}</Badge> },
           ]}
           rows={keys.data?.keys ?? []}
@@ -102,7 +102,7 @@ export function MerchantApiPage() {
             onRetry={() => webhooks.refetch()}
             empty="暂无 Webhook 订阅"
             cols={[
-              { key: "url", label: "URL", render: (row) => <code className="text-xs">{row.url}</code> },
+              { key: "url", label: "回调地址", render: (row) => <code className="text-xs">{row.url}</code> },
               { key: "events", label: "事件", render: (row) => <span className="text-xs">{row.events.length ? row.events.join(", ") : "全部事件"}</span> },
               { key: "status", label: "状态", render: (row) => <Badge tone={row.enabled ? "accent" : "neutral"}>{row.enabled ? "启用" : "停用"}</Badge> },
             ]}

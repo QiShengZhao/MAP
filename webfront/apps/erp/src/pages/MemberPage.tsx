@@ -40,7 +40,7 @@ export function MemberPage() {
       <PageHeader title="客户与会员" desc="积分、储值和订阅复购。" />
       <Card title="会员参数">
         <div className="grid gap-3 md:grid-cols-4">
-          <input className={inputCls} value={contactId} onChange={(e) => setContactId(e.target.value)} placeholder="Contact ID" />
+          <input className={inputCls} value={contactId} onChange={(e) => setContactId(e.target.value)} placeholder="联系人 ID" />
           <input className={inputCls} value={points} onChange={(e) => setPoints(e.target.value)} type="number" />
           <input className={inputCls} value={credit} onChange={(e) => setCredit(e.target.value)} type="number" />
           <input className={inputCls} value={productId} onChange={(e) => setProductId(e.target.value)} placeholder="订阅商品 ID" />
