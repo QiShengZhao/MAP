@@ -133,6 +133,14 @@ TABLE_DB: dict[str, str] = {
     # 见该模型 docstring）。
     "annotation_tasks": PLATFORM,          # lane P / 3B5-1
 
+    # PreferencePair（三期批次 3B5-3，app.domain.preference_models）：
+    # Preference Pool 暂存表（PG 待迁 3E Dataset Registry 清单，与
+    # reward_records/annotation_tasks 同精神），随平台库——两条入池通路
+    # （auto_rejection/human_annotation）产出的都是治理/评测侧概念，不属于
+    # 任何单一业务域，origin_case_id/origin_task_id 分别指向同随 PLATFORM
+    # 的 eval_registry_cases/annotation_tasks（见该模型 docstring）。
+    "preference_pairs": PLATFORM,          # lane P / 3B5-3
+
     # ---------------- catalog ----------------
     "products": CATALOG,
     # 搜索同义词（C1-4）：catalog 查询展开，ERP 经服务层写入

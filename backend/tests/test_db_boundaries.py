@@ -30,6 +30,7 @@ from app.domain import eval_models  # noqa: F401
 from app.domain import guard_models  # noqa: F401  3A0-8b guard_targets/exogenous_shocks
 from app.domain import reward_models  # noqa: F401  3B3-1
 from app.domain import annotation_models  # noqa: F401  3B5-1
+from app.domain import preference_models  # noqa: F401  3B5-3
 
 SERVICES = Path(__file__).resolve().parents[2] / "services"
 
