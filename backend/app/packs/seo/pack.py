@@ -259,8 +259,18 @@ def build_eval_suite() -> EvalSuite:
         baseline_score=0.8,
         gate_threshold=1.0,
         variance_ceiling=0.25,
-        # 同 commerce 的理由：集子目前只有 1 个 case，held-out 留到扩容后再开
-        held_out_ratio=0.0)
+        # 处置更新（TASK 3B6-2，batch3B-plan.md 开工复核结论②点名的两处
+        # 遗留之一）：上一版这里的注释（"集子目前只有 1 个 case，held-out
+        # 留到扩容后再开"）与 cart_recovery.py 的实际处置结论相反——那次
+        # 复核发现"留到扩容后再开"正是问题本身：held_out_ratio=0.0 让
+        # 防过拟合机制在唯一真正会跑的领域上从未生效过，不是"暂时没必要
+        # 开"，是"配了个假开关"。处置与 commerce/pricing.py 同款：改回
+        # 引擎默认 0.2，不再显式声明。当前唯一 case 的 id 按稳定哈希落在
+        # visible 桶（``held_out.is_held_out`` 决定论、只看 case.id），
+        # 本集子目前仍是全量可见——held_out_ratio 非零之后，未来任何新增
+        # case 都有约 20% 概率被划入保留集，防过拟合机制从「配置声明」
+        # 变成「真的可能生效」。
+        )
 
 
 def build_pack() -> DomainPack:

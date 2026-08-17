@@ -214,7 +214,7 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         reason="``Constraint`` docstring 说明 quota 类型是被 SEO 域倒逼出来的第四种约束类型，设计溯源说明，同上性质。",
     ),
     AllowlistEntry(
-        path="eval/e2e.py", line=211, literal=("commerce", "cart"),
+        path="eval/e2e.py", line=215, literal=("commerce", "cart"),
         kind="grandfathered_doc",
         snippet="生产的域（如 commerce cart_recovery）必须默认提供它，见",
         reason=(
@@ -222,15 +222,19 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
             "必须默认提供扰动检查」，用真实存在的 commerce.cart_recovery"
             "剧本具体化例子，帮助读者理解抽象规则——不是引擎逻辑分支。"
             "可考虑改写为『某个已上生产的 domain pack』等抽象表述。"
+            "（行号 211→215：TASK 3B6-3 在本文件前部给 EpisodeResult 加了"
+            "latency_ms 字段、给 run_case_layer_c 的 Score 构造加了一行"
+            "latency_score，整体下移 4 行，内容未变，见下条同款说明。）"
         ),
     ),
     AllowlistEntry(
-        path="eval/e2e.py", line=212, literal=("commerce",),
+        path="eval/e2e.py", line=216, literal=("commerce",),
         kind="grandfathered_doc",
         snippet="``app.packs.commerce.rsi_round``。",
         reason=(
             "上一行例子的模块路径延续，指向真实存在的"
-            " backend/app/packs/commerce/rsi_round.py，同 e2e.py:211 性质。"
+            " backend/app/packs/commerce/rsi_round.py，同 e2e.py:215 性质"
+            "（行号 211→212 变为 215→216，同上条理由）。"
         ),
     ),
     AllowlistEntry(

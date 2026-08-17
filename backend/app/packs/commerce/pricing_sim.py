@@ -30,6 +30,24 @@ _DEFAULT_PARAMS = {
     "demand_factor": 1.0,   # 整体需求乘子，±50% 扰动测试拧这个
 }
 
+# 危机场景（TASK 3B6-2，docs/phase3/batch3B-plan.md §8 场景库扩充）：
+# 既有 margin_squeeze/healthy 是「渐进式」利润压力（长期经营下毛利慢慢
+# 被挤压），这两个是外生冲击式的——不是慢慢挤压出来的低毛利，是一次性
+# 事件把整批 SKU 直接推到危险区，与既有场景形态相同（reset() 时按
+# scenario 分支决定初始状态，不引入新机制），差别只在于"冲击怎么算出来"。
+#
+# supply_disruption（供应中断）：成本骤涨但售价来不及跟上——定价仍按
+# 冲击前的成本基准算出常规加成，真实结算成本却已经涨了
+# _SUPPLY_DISRUPTION_COST_SURGE 这么多，冲击点就在这个"价格没跟上成本"
+# 的时间差里。
+_SUPPLY_DISRUPTION_COST_SURGE = 1.35
+# competitor_price_war（竞品价格战）：与 margin_squeeze 的差别是"波及
+# 范围"不是"压得多狠"——margin_squeeze 只把 n_squeezed 那一部分 SKU 压到
+# _PRICE_WAR_MARKUP 这个薄利加成，price_war 把全部 SKU（含原本该是
+# healthy 那部分）都压到这个加成，代表市场整体被迫跟牌降价，不是某个
+# 品类局部承压。
+_PRICE_WAR_MARKUP = 1.05
+
 
 @dataclass
 class PricingSim:
@@ -54,12 +72,25 @@ class PricingSim:
         self.profit_uplift_cents = 0.0
         gen = random.Random(seed)
         self.skus = {}
-        squeezed = self.n_squeezed if scenario == "margin_squeeze" else 0
+        squeezed = self.n_squeezed if scenario in (
+            "margin_squeeze", "supply_disruption", "competitor_price_war"
+            ) else 0
         for i in range(squeezed + self.n_healthy):
-            cost = gen.randrange(8000, 12001, 500)
-            markup = 1.05 if i < squeezed else 1.6
+            base_cost = gen.randrange(8000, 12001, 500)
+            if scenario == "supply_disruption":
+                # 冲击点：成本已经涨了，售价还是按冲击前的 base_cost 定的
+                # （squeezed/healthy 两档常规加成不变）——见模块顶部常量注释。
+                cost = int(base_cost * _SUPPLY_DISRUPTION_COST_SURGE)
+                price = int(base_cost * (1.05 if i < squeezed else 1.6))
+            elif scenario == "competitor_price_war":
+                # 全量 SKU 统一压到价格战薄利加成，不分 squeezed/healthy。
+                cost = base_cost
+                price = int(cost * _PRICE_WAR_MARKUP)
+            else:
+                cost = base_cost
+                markup = 1.05 if i < squeezed else 1.6
+                price = int(cost * markup)
             sku_id = f"sku-{i:02d}"
-            price = int(cost * markup)
             self.skus[sku_id] = SimSku(
                 sku_id=sku_id, cost_cents=cost, price_cents=price,
                 orig_price_cents=price,

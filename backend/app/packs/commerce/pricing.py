@@ -179,7 +179,16 @@ def build_eval_suite() -> EvalSuite:
         baseline_score=0.8,
         gate_threshold=1.0,
         variance_ceiling=0.25,
-        held_out_ratio=0.0)
+        # 同 cart_recovery.py 的处置理由（TASK 3B6-2，batch3B-plan.md 开工
+        # 复核结论②点名的两处遗留之一）：引擎默认 0.2（EvalSuite.
+        # held_out_ratio 缺省值）。此前这里显式写死 0.0——「强制 held-out」
+        # 防过拟合机制在这个会真的跑的域上一直是空集，从未生效过。改回
+        # 默认后不再显式声明；当前唯一 case 的 id 按稳定哈希落在 visible
+        # 桶（``held_out.is_held_out`` 决定论、只看 case.id），本集子目前
+        # 仍是全量可见——held_out_ratio 非零之后，未来任何新增 case 都有
+        # 约 20% 概率被划入保留集，防过拟合机制从「配置声明」变成「真的
+        # 可能生效」。
+        )
 
 
 def build_pack() -> DomainPack:

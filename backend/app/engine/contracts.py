@@ -573,6 +573,12 @@ class Score:
     # 参考项：记录但**不进门禁**——否则 RSI 会被锁死在历史策略上，
     # 自改进退化为模仿过去。
     historical_agreement: float = 0.0
+    # 软项（TASK 3B6-3）：观测延迟换算出的 [0,1] 分量，走与 self_consistency/
+    # action_efficiency 完全相同的「打分函数自报，引擎只搬运」机制——本字段
+    # 不参与 hard_pass/gate() 的硬性判定，是否计入 soft_score 由调用方传给
+    # gate() 的 soft_score 本身决定（默认 default_soft_score 不含它，见
+    # engine/eval/runner.py）。默认 0.0 不改变任何既有调用点的既有行为。
+    latency_score: float = 0.0
 
     @property
     def hard_pass(self) -> bool:

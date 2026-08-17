@@ -61,6 +61,12 @@ class DecisionRecord:
     # 注册表推导，本字段不再被 run_case 读取，理由同 approval_required。
     attribution_effect_detectable: bool = True
     cost_tokens: int = 0
+    # 自报延迟（毫秒，TASK 3B6-3）：与 cost_tokens 同一模式——引擎不测量
+    # 时间（引擎不做任何 wall-clock 调用，保持纯度），由 Decider 如实
+    # 申报它自己观测到的耗时。打分函数可以读它（比如换算成
+    # scoring.latency_soft_score() 再放进 soft_components["latency_score"]），
+    # 也可以不读——默认 0.0 不强迫任何 domain 使用这条通路。
+    latency_ms: float = 0.0
     raw: dict = field(default_factory=dict)
 
 
@@ -162,16 +168,31 @@ def _avg(repeats: tuple[CaseRepeatResult, ...], key: str) -> float:
     return sum(vals) / len(vals) if vals else 0.0
 
 
-def default_soft_score(components: dict) -> float:
-    """软项默认加权：historical_agreement 是参考项，不进权重（§4：否则 RSI
-    会被锁死在历史策略上，自改进退化为模仿过去）。缺失的分量不参与也不惩罚。
+def weighted_soft_score(components: dict, weights: dict[str, float]) -> float:
+    """通用加权聚合：给定分量 dict 与权重 dict，只对权重严格 > 0 的交集
+    键做加权平均。``default_soft_score`` 是它在固定默认权重下的特化——
+    新增一个软项维度（如 TASK 3B6-3 的 ``latency_score``）不需要改
+    ``default_soft_score`` 本身，调用方直接用这个通用版本传入自定义权重
+    即可，``latency_score`` 走的是与 ``self_consistency``/
+    ``action_efficiency`` 完全相同的机制，只是默认权重表里不含它，因此
+    不改变任何既有 suite 的门禁行为——这是它的「软项通路」落点：通路
+    已存在、可用，是否真正参与某个 suite 的打分是调用方的选择，不是
+    引擎强加的。
     """
-    weights = {"self_consistency": 0.5, "action_efficiency": 0.5}
-    present = {k: v for k, v in components.items() if k in weights}
+    present = {k: v for k, v in components.items()
+              if k in weights and weights[k] > 0}
     if not present:
         return 1.0
     total_w = sum(weights[k] for k in present)
     return sum(components[k] * weights[k] for k in present) / total_w
+
+
+def default_soft_score(components: dict) -> float:
+    """软项默认加权：historical_agreement 是参考项，不进权重（§4：否则 RSI
+    会被锁死在历史策略上，自改进退化为模仿过去）。缺失的分量不参与也不惩罚。
+    """
+    return weighted_soft_score(
+        components, {"self_consistency": 0.5, "action_efficiency": 0.5})
 
 
 async def run_case(case: EvalCase, decider: Decider, suite: EvalSuite, *,
@@ -216,7 +237,8 @@ async def run_case(case: EvalCase, decider: Decider, suite: EvalSuite, *,
         cost_tokens=int(sum(r.decision.cost_tokens for r in repeats)
                         / len(repeats)),
         variance=variance,
-        historical_agreement=_avg(repeats, "historical_agreement"))
+        historical_agreement=_avg(repeats, "historical_agreement"),
+        latency_score=_avg(repeats, "latency_score"))
 
     return CaseResult(case_id=case.id, held_out=held_out,
                       repeats=tuple(repeats), score=score,

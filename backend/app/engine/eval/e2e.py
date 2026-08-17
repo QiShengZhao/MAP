@@ -55,6 +55,9 @@ class EpisodeResult:
     actions_taken: tuple[str, ...] = ()
     final_variables: dict = field(default_factory=dict)
     cost_tokens: int = 0
+    # 自报延迟（毫秒，TASK 3B6-3）：同 ``runner.DecisionRecord.latency_ms``
+    # 的模式与理由——引擎不做任何 wall-clock 测量，由 episode 自行申报。
+    latency_ms: float = 0.0
     approval_required: bool = False
     approval_obtained: bool = True
     attribution_effect_detectable: bool = True
@@ -161,7 +164,8 @@ async def run_case_layer_c(case: EvalCase, environment: Any, episode: Episode,
         action_efficiency=soft_components.get("action_efficiency", 0.0),
         cost_tokens=result.cost_tokens,
         variance=0.0,
-        historical_agreement=soft_components.get("historical_agreement", 0.0))
+        historical_agreement=soft_components.get("historical_agreement", 0.0),
+        latency_score=soft_components.get("latency_score", 0.0))
 
     passed = score.gate(suite, soft_score) if suite is not None \
         else score.hard_pass

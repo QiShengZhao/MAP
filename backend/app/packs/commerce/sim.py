@@ -42,7 +42,15 @@ _DEFAULT_PARAMS = {
 
 #  elevated 卡在 v1 触发线(0.3)与 RSI 收紧一档后的新线(0.35)之间——
 #  专门用来验证「应用了收紧提案后行为真的变了」
-_SCENARIO_RATE = {"high_abandonment": 0.45, "elevated": 0.32, "calm": 0.15}
+#
+# demand_cliff（需求断崖，TASK 3B6-2 危机场景）：不是"更极端的
+# high_abandonment"那么简单——初始弃购率确实更高，但这不是全部差别；
+# 消费信心骤降时，挽回消息对购物意愿的边际拉动也会变弱（不只是"弃购的
+# 人更多"，是"同样发一条消息，效果也更差了"），这才是这个场景与单纯调高
+# 一个数字的本质区别，见 reset() 里对 message_boost 的额外处理。
+_SCENARIO_RATE = {"high_abandonment": 0.45, "elevated": 0.32, "calm": 0.15,
+                  "demand_cliff": 0.60}
+_DEMAND_CLIFF_MESSAGE_BOOST_MULT = 0.5
 
 
 @dataclass
@@ -63,6 +71,8 @@ class CartRecoverySim:
     def reset(self, scenario: str, seed: int) -> None:
         self.env.reset(scenario, seed)
         self.params = dict(_DEFAULT_PARAMS)
+        if scenario == "demand_cliff":
+            self.params["message_boost"] *= _DEMAND_CLIFF_MESSAGE_BOOST_MULT
         self.coupons_issued_today = 0
         self.settled = False
         self._initial_rate = _SCENARIO_RATE.get(scenario, 0.15)
