@@ -107,6 +107,13 @@ Acceptance: 新事件含全部 v3 字段；audit-writer/relay/Flink 无重启故
 > · 迁移链本波再经两次跨会话重挂（0114→0140、0113→0114），终态单头 0113；跨会话测试期望集漂移两次（divergence/sim_regression timer），均一行修正。
 > · **W1 剩余**：3A1-3 影子两周调度、3A2（Doris——真机等 3A0-1）、3A3 Lake 分桶、3A4 Flink sink、3A7 业务域 ODS、3A6-2 retention、3A6-3 端点迁移。
 
+> **W1 数据面波验收记录（2026-08-17，Fable；提交 c64e54e/10908e6/3A2 波）**：
+> · **3A0-1 定案**：ADR-01——数据面本机 Docker、64G 宿主；顺带清场：本机原有 ~30 个他项目容器（含占着 9000/9092/5432/6379 的同名中间件）经用户授权全部 stop，恢复清单在 scratchpad。
+> · 3A3 通过（真实 MinIO）——三桶 + Parquet 双写 + 事件归档。验收修三处：**漏 `lake` 导入会被外层 except 吞成静默不写**、集成断言靠固定 run id 的陈旧对象**假绿**（清桶后重验 24/24）、作业清单漏登记。MinIO 该版本**静默丢弃** `AbortIncompleteMultipartUpload` 生命周期规则（读回校验发现）。
+> · 3A2/3A7 通过（真机复核，非采信报告）：FE+BE healthy（FE 2G→3G，实测 99.7% OOM 风险后上调，现 68%）；`SHOW TABLES`=**37**（12 dim/15 fact/6 ods/1 dwd/3 mv）；routine load 实数据 3/6/6/4 且 3 行 `success=false` 提取正确；pg_sync 14 job 行数与 PG 一致且重跑幂等；对账 16/16 活数据绿、Doris 停机时正确 skip。**11 项真机偏离**入 ADR-02（MoW 分区列须入 key、`window` 保留字→`settle_window`、routine load WHERE 只见目标列、`INSERT...SELECT` 按位置对齐）。
+> · 3A5 遗留 flake 定位并根治（`caplog` 依赖 root 传播被全局 logging 状态污染；行为断言一直是对的）——**全量套件 exit 0**。
+> · 新任务 **3A2-6**（domain-events 连续摄取收口）：不在验收时顺手注册未验证的循环。
+
 **TASK 3A0-4 · 版本表迁移**
 
 ```
@@ -187,6 +194,7 @@ outbox 发布循环（`events.py:81-119`）：轮询 + 指数退避 + DEAD 终�
 | 3A2-3 | 接入管道：routine load（run-events/domain-events→事实表）+ PG 批同步（decisions/outcomes/版本表→dim/fact，分钟级）；**顺手开 PG `wal_level=logical`（预埋，ADR-03）** | 4d |
 | 3A2-4 | 首批 3 个 MV（租户×日成本 / 租户×剧本×日命中率 / 模型×日调用与失败率）+ **PG↔Doris 对账测试**（行数+金额，Data Quality Test） | 3d |
 | 3A2-5 | 分析查询服务层（统一拼租户谓词 + env 谓词，禁止透传原始 SQL） | 2d |
+| 3A2-6 | **domain-events 连续摄取收口**（3A2 验收立项）：Doris routine load 不支持 Avro（真机报错实证），`analytics/ingest/domain_events_bridge.py` 已有 Avro→JSON 桥且**一次性模式已验证**；本任务=连续 `bridge_loop()` 的验证 + 开关 + 注册（DLQ/位点/重启语义按 relay/audit consumer 骨架）。**开工前置**：`DOMAIN_EVENTS_KAFKA_ENABLED` 开 staging（否则无源可消费） | 2d |
 
 ### 4.3 关键约定
 
