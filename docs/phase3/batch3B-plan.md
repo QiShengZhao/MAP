@@ -1,6 +1,9 @@
 # 三期批次 3B · Evaluation Intelligence（任务级实施计划）
 
-日期：2026-08-17（v1.2，开工回填）· 状态：**开工**（2026-08-17，Fable 审查 / Sonnet 开发；首波 = 3B0-1 + 3B4-1，迁移号按 parallel-plan §4 重定基线后 0117 起）
+日期：2026-08-17（v1.3，波次进度回填）· 状态：**进行中**（Fable 审查 / Sonnet 开发）
+
+> **已合入 main（2026-08-17，均经审查+主树复验）**：3B0-1（b3cc887）· 3B0-2（1fcb6bf+5b5b9a4+ceaae0d，api.py 委托切换 7123086，白名单燃尽 EvalCaseRecord）· 3B0-3（18d775a，**H5 已冻结** 87e9884）· 3B1-1/2（ebefc6c+946d641）· 3B2-2（f52471c，三态回退判定）· 3B3-1（91a4385，出口验收 #6 落地）· 3B4-1（2a86a5d）· 3B6-0（fe7668f，前置小任务）。
+> **未动**：3B2-1（等 H2 `decision.settled` 在产）· 3B2-3 · 3B3-2/3 · 3B4-2/3 · 3B5 · 3B6-1/2/3 · 3B0-4（F 线，H5 已解锁）。
 
 > **开工复核结论（2026-08-17，轨2 规定动作「commerce suite held-out 空集」）**：
 > ① 空 held-out 集下 `SuiteReport._pass_rate` 返回 **1.0**（`engine/eval/runner.py:75-76`）——零覆盖显示为满分，
