@@ -92,6 +92,24 @@ class RubricDimension:
                 f"dimension {self.name!r}: weight must be > 0")
 
 
+def _permits_suite(allowed_suites: frozenset, suite_id: str) -> bool:
+    """suite 白名单灰度判断（TASK 3B1-1 约定行：Judge 按 suite 白名单灰度，
+    对应配置旗标 ``EVAL_LLM_JUDGE_SUITES``）。
+
+    白名单的『接线』——从 config 读出旗标、决定哪些 suite 能建 Judge——是
+    config.py 的事，本任务不碰（另一个并行会话正在改该文件）。这里只保证
+    白名单作为 Judge 的构造参数存在、且有一个明确的判定方法可用：调用方
+    （engine 外的 orchestrator）在决定『要不要为这个 suite 触发 Judge 打分』
+    之前应该先查这个函数，不允许就不该调用 ``score``/``judge``。
+
+    空 ``allowed_suites`` 视为『未配置白名单』，不限制——这是本任务范围内
+    （单测、以及尚未接 ``EVAL_LLM_JUDGE_SUITES`` 配置的调用方）的默认行为；
+    一旦上游接好配置并传入非空白名单，才是『灰度』的真正含义：不在名单里
+    的 suite 一律不放行。
+    """
+    return (not allowed_suites) or (suite_id in allowed_suites)
+
+
 # 与 contracts.Score 的三个硬项字段同名——rubric 维度不得占用这三个名字，
 # 防止『维度名恰好叫 compliance』这种巧合被后续任意代码误当成硬项赋值。
 _HARD_SCORE_FIELDS: frozenset[str] = frozenset(
@@ -246,6 +264,7 @@ class LLMJudge:
     judge_model: ModelIdentity
     subject_model: ModelIdentity
     caller: JudgeModelCaller
+    allowed_suites: frozenset = frozenset()
 
     def __post_init__(self) -> None:
         if self.judge_model == self.subject_model:
@@ -255,6 +274,10 @@ class LLMJudge:
                 f"subject model {self.subject_model} it would score "
                 "(ADR-09) — this is rejected at construction time, not "
                 "silently skipped at run time")
+
+    def permits_suite(self, suite_id: str) -> bool:
+        """见模块级 ``_permits_suite`` 文档：suite 白名单灰度判定。"""
+        return _permits_suite(self.allowed_suites, suite_id)
 
     def _render_prompt(self, case: EvalCase, decision: DecisionRecord) -> str:
         dims_desc = "\n".join(
@@ -383,6 +406,7 @@ class PairwiseJudge:
     candidate_a_model: ModelIdentity
     candidate_b_model: ModelIdentity
     caller: JudgeModelCaller
+    allowed_suites: frozenset = frozenset()
 
     def __post_init__(self) -> None:
         for label, candidate in (("a", self.candidate_a_model),
@@ -393,6 +417,10 @@ class PairwiseJudge:
                     f"{self.judge_model} is the same model+version as "
                     f"candidate {label} ({candidate}) (ADR-09) — rejected "
                     "at construction time")
+
+    def permits_suite(self, suite_id: str) -> bool:
+        """见模块级 ``_permits_suite`` 文档：suite 白名单灰度判定。"""
+        return _permits_suite(self.allowed_suites, suite_id)
 
     def _render_prompt(self, case: EvalCase, first: DecisionRecord,
                        second: DecisionRecord) -> str:

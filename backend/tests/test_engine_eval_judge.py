@@ -116,6 +116,33 @@ def test_model_identity_rejects_empty_fields():
         ModelIdentity(model="m", version="")
 
 
+# ------------------------------------------------------- suite 白名单灰度
+
+def test_permits_suite_defaults_to_unrestricted_when_no_whitelist_given():
+    judge = LLMJudge(rubric=_rubric(), judge_model=_judge_model(),
+                     subject_model=_subject_model(), caller=_json_caller({}))
+    assert judge.permits_suite("any.suite") is True
+
+
+def test_permits_suite_restricts_to_configured_whitelist():
+    judge = LLMJudge(rubric=_rubric(), judge_model=_judge_model(),
+                     subject_model=_subject_model(), caller=_json_caller({}),
+                     allowed_suites=frozenset({"commerce.enabled_suite"}))
+    assert judge.permits_suite("commerce.enabled_suite") is True
+    assert judge.permits_suite("commerce.other_suite") is False
+
+
+def test_pairwise_permits_suite_restricts_to_configured_whitelist():
+    judge = PairwiseJudge(
+        rubric=_rubric(), judge_model=_judge_model(),
+        candidate_a_model=ModelIdentity(model="cand-a", version="v1"),
+        candidate_b_model=ModelIdentity(model="cand-b", version="v1"),
+        caller=_json_caller({}),
+        allowed_suites=frozenset({"commerce.enabled_suite"}))
+    assert judge.permits_suite("commerce.enabled_suite") is True
+    assert judge.permits_suite("commerce.other_suite") is False
+
+
 # -------------------------------------------------------------- 自评守卫
 
 def test_llm_judge_rejects_same_model_and_version_as_subject():
