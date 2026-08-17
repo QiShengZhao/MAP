@@ -104,6 +104,14 @@ TABLE_DB: dict[str, str] = {
     "eval_registry_results": PLATFORM,     # lane P / 3B0-1
     "eval_registry_thresholds": PLATFORM,  # lane P / 3B0-1
 
+    # RewardSpec（三期批次 3B3-1，app.domain.reward_models）：Evaluation 与
+    # Reward 分离（§13）——Reward 是优化算法用的目标信号，与 Eval 同性质
+    # 随平台库（引擎/平台级治理概念,不属于任何单一业务域）；改动整表都是
+    # L-X 禁改区（ADR-10，见 app.engine.rsi.guard.ProtectedResource.
+    # REWARD_SPEC），唯一合法写入通路是 app.infra.reward_repo.
+    # apply_reward_update。
+    "reward_specs": PLATFORM,              # lane P / 3B3-1
+
     # ---------------- catalog ----------------
     "products": CATALOG,
     # 搜索同义词（C1-4）：catalog 查询展开，ERP 经服务层写入

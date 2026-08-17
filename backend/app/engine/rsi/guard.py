@@ -38,6 +38,12 @@ class ProtectedResource(str, Enum):
     # 抬高自己的红线。两者与 gate_threshold 同性质，一律只读。
     PACING_RULES = "pacing_rules"
     GUARD_METRICS = "guard_metrics"
+    # 三期批次 3B3-1（ADR-10）：改 RewardSpec/RewardVersion＝改优化算法的
+    # 目标信号本身——与 EVAL_GATE_THRESHOLD 同性质（判据/目标类禁改区），
+    # RSI 对它无论方向一律只读。落地见
+    # app.domain.reward_models.RewardApprovalCredential /
+    # app.infra.reward_repo.apply_reward_update（唯一合法写入通路）。
+    REWARD_SPEC = "reward_spec"
 
 
 class RSIChangeKind(str, Enum):
