@@ -100,6 +100,13 @@ Acceptance: 新事件含全部 v3 字段；audit-writer/relay/Flink 无重启故
 > · 3A0-7 通过：`docs/phase2/batchF-plan.md` 追溯性收口，F-1..F-30 与提交 1:1 核对无缺号，二期文档惯例断点闭合。
 > · 组 0 收官：**P1–P5 全部落地、H1/H2 冻结、转-6 闭环**；迁移链再经两次冲突（0115/0112）自愈，终态单头 0112。剩 3A0-1（外部资源，用户侧）。
 
+> **W1 首波验收记录（2026-08-17，Fable；提交 45180da/4dbb1d7/9ef6fff/f4a25bd/e8e663b）**：
+> · 3A1 通过——domain-events 双写（Redis 逐字节不变、Kafka 独立位点 `kafka_published_at` + 不相交查询、flag 默认关）+ 影子对比工具；顺带揪出并修复 3B 已提交 0140 的 SQLite 反模式（跨线主干修复 45180da，3B 待确认）。
+> · 3A6-1 通过——**H8 冻结**（EdgeType 15 值全覆盖 §28 + 两钩子）；settler/版本监听两写入方幂等策略各有据；「CATALOG 会话写 PLATFORM 表」债务已文档化，进 3H 分库复核。
+> · 3A5 通过——retrieval/model.call/saga 事件 + env 实证常量（Runner/Workflow 纯 prod 路径）；**`EVENT_SCHEMA_V3_ENABLED` 的 prod 前置解除**；Σmodel.call==Run.usage 对账不变量有测试。验收裁定：成本四元组经 bus 契约层提升进 v3 顶层列（e8e663b，Runner.emit 签名不动）。已知缺口记账：Critic 模型调用无遥测且不进 usage（既有，归 3B 成本口径核查）、workflow agent 节点模型调用因 db_lock 并发约束无遥测（归 3C6-2 Run 解耦）。
+> · 迁移链本波再经两次跨会话重挂（0114→0140、0113→0114），终态单头 0113；跨会话测试期望集漂移两次（divergence/sim_regression timer），均一行修正。
+> · **W1 剩余**：3A1-3 影子两周调度、3A2（Doris——真机等 3A0-1）、3A3 Lake 分桶、3A4 Flink sink、3A7 业务域 ODS、3A6-2 retention、3A6-3 端点迁移。
+
 **TASK 3A0-4 · 版本表迁移**
 
 ```

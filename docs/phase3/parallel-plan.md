@@ -91,8 +91,8 @@
 | 0110 | — | notification_idem_channel（二期 B-E-1） | **已用** 8f82f0a |
 | 0111 | P | 3A0-4 版本表四张（agent/workflow/skill/playbook） | **已用（本任务）**（down_revision=0117——链条 0110→0117→0111→0116 单头，号序≠链序，验收校准见迁移文件内注释） |
 | 0112 | P | 3A0-6 治理字段 + training_consent | **已用**（`tenant_policies` 加 `training_consent` 列；down_revision=0115——链条 0110→0117→0111→0116→0137→0115→0112 单头。落地时先挂 0137（当时实测 head），随即与同一工作树内并行的 3A0-8b 会话（0115，同样挂 0137）撞出双头，按「后落地者重挂」协议改挂 0115 之后收敛，见迁移文件内注释） |
-| 0113 | P | 3A6-1 lineage_edges | 预留 |
-| 0114 | D | 3A1-2 outbox 加 `kafka_published_at` 列 | 预留 |
+| 0113 | P | 3A6-1 lineage_edges | **已用**（`20260817_0113_lineage_edges.py`，down_revision="0114"——落地时实测 head 已是 0114（3A1-2 与本任务并行落地，见 0114 行记录：其落地时 0113 尚不存在，故它先挂到了当时的 0140，随后本迁移落地时真实 head 已变成 0114，本迁移据此挂载，`python -m alembic heads` 单头输出 = 0113，链条 0108→…→0140→0114→0113）。号序≠链序已成惯例。本任务未提交 git，提交号留待用户/后续流程接手） |
+| 0114 | D | 3A1-2 outbox 加 `kafka_published_at` 列 | **已用**（3A1-2，`20260817_0114_domain_events_kafka_published_at.py`，down_revision="0140"——任务书原文预期挂 0113（3A6-1 lineage_edges 并行落地），但落地时实测 0113 在本 worktree 不存在、真实 head 是 0140（`python -m alembic heads` 单头输出，链条 0108→…→0119→0140，见该文件内 docstring 与本表逐行「已用」记录），号序≠链序已成惯例，故按当时真实 head 挂载；若 0113 后续落地，按「后落地者重挂」协议改链并回写本表，见 0114 迁移文件内注释） |
 | 0115 | P | 3A0-8b GuardTarget 持久化（`guard_targets`）+ 外生冲击持久化（`exogenous_shocks`，顺手处理 settler.py 同款零调用方问题） | **已用**（3A0-8b，`20260817_0115_guard_targets.py`，down_revision="0137"——验收当日实测真实 head 为 0137，链条 0108→0109→0110→0117→0111→0116→0137 单头，非号段表面顺序暗示的 0114；号序≠链序已成惯例。0112（3A0-6）随后重挂到本迁移之后收敛双头，链条现为 0137→0115→0112，见 0112 行内注释。本任务未提交 git，提交号留待用户/后续流程接手） |
 | 0116 | P | 3A0-5 Outcome 结算器窄通路：decision_outcomes 加 window 列（+ Unique(decision_id, window)） | **已用**（3A0-5，down_revision=0111——0111 若尚未落地，验收时需按当时真实 head 调整并回写本表） |
 | 0117 | P | 3B0-1 EvalRegistry 表组（六表） | **已用** b3cc887（down_revision=0110） |
