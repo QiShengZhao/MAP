@@ -78,6 +78,17 @@ create_case_version replay: case id unchanged=True
 
 出口验收 #1/#2/#3 由真实代码路径（service/trigger_run、settler、compute_reward、
 cluster/promote、divergence 周报）在同一进程内贯通取证，全部断言通过
-（`ACCEPT_3B_EXIT: ALL ASSERTIONS PASSED`）。已知问题一条：脚本在 stdout 重定向下
-挂起（不影响判定，欠 3H 排查）；prod 环境的持续留痕由已注册的定时任务
+（`ACCEPT_3B_EXIT: ALL ASSERTIONS PASSED`）。prod 环境的持续留痕由已注册的定时任务
 （divergence 周报、sim 周回归）自然产生。
+
+## 附录 · 运行环境两悬案的根因（验收 agent 独立跑完全程后补交，2026-08-18）
+
+1. **「重定向下挂起」已根因并修复**：脚本自建的 aiosqlite AsyncEngine 未
+   `dispose()`，非守护线程使解释器挂在 `threading._shutdown()`——逻辑早已跑完但
+   stdout 缓冲未 flush，表现为假挂起（`backend/tests/conftest.py::_dispose_app_engines`
+   文档过的同款坑）。修复：`_run_and_dispose()` 在同一 event loop 内显式 dispose；
+   修复版在重定向下两遍独立进程均 `EXITCODE=0`（本仓当前版本即修复版）。
+2. **worktree 内 `.venv-test` 偶发起不来的会话级悬案**：直接调用
+   `.venv-test\Scripts\python.exe` 会被环境以 `STATUS_STACK_BUFFER_OVERRUN` 终止，
+   而 `coverage.exe`/`pytest.exe` 等 entry-point 包装不受影响——规避方案：worktree
+   内用 `coverage run` / `pytest` 包一层调用。

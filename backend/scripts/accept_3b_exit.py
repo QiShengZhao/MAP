@@ -99,6 +99,18 @@ os.environ.setdefault("EVENT_BUS", "redis")
 os.environ.setdefault("STRIPE_SHOP_KEY", "sk_test_accept3b")
 os.environ.setdefault("REQUIRE_EMAIL_CODE", "false")
 
+# 输出重定向到文件/管道时 stdout 默认整段缓冲，正常退出前不会落盘——
+# 这里强制行缓冲，配合下方 main() 末尾显式 dispose 引擎，两者共同解决
+# "脚本其实已经跑完但看起来像卡住" 的假象（根因见 main() 里的说明）。
+# encoding="utf-8" 同时解决 Windows 控制台默认代码页（如 cp936）导致本
+# 文件里的中文横幅在终端/日志里花屏乱码的问题——脚本逻辑本身不受影响
+# （纯展示层），但花屏会污染证据文档，这里显式钉死 UTF-8。
+try:
+    sys.stdout.reconfigure(line_buffering=True, encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+except AttributeError:  # pragma: no cover - 极早期 Python 3 无 reconfigure
+    pass
+
 from sqlalchemy import func, select  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
@@ -204,10 +216,22 @@ async def _count(session_factory, model, **filters) -> int:
         return (await s.execute(stmt)).scalar_one()
 
 
+# 建出的引擎需要在进程退出前显式 dispose——见 backend/tests/conftest.py
+# ``_dispose_app_engines`` 夹具的文档字符串：aiosqlite 的 Connection 是
+# 非守护 threading.Thread 子类，没人 dispose 时工作线程不退出，主线程会
+# 卡死在解释器关闭阶段的 threading._shutdown() join 上（症状：脚本其实
+# 已经跑完全部逻辑、print 缓冲区里也有内容，但进程永不退出、stdout 也
+# 因为从未走到正常退出的 flush 而看起来"什么都没输出"——本脚本第一次
+# 实际执行就踩中了这个坑，见证据文档"环境说明/断点"一节）。
+_ENGINE = None
+
+
 async def main() -> int:
+    global _ENGINE
     # ---------------------------------------------------------- fresh sqlite
     _hr("0. fresh sqlite 建库（仿 backend/tests/conftest.py 的 db_engine 夹具）")
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    _ENGINE = engine
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
@@ -563,5 +587,26 @@ async def main() -> int:
     return 0
 
 
+async def _run_and_dispose() -> int:
+    """跑 main()，无论成功/异常都在**同一个** asyncio 事件循环关闭前把引擎
+    dispose 掉——见 ``_ENGINE`` 上方注释。必须在同一个 ``asyncio.run()`` 内
+    完成 dispose（dispose 本身是协程，事件循环关闭后再调不掉了），所以这里
+    不能简单地在 ``if __name__`` 块里事后再包一层 asyncio.run。"""
+    try:
+        return await main()
+    finally:
+        if _ENGINE is not None:
+            await _ENGINE.dispose()
+        # db_mod.engine 是 import 时用本脚本设置的 DATABASE_URL 建的模块级
+        # 默认引擎（本脚本从未真正用它——SessionLocal 已被替换成 _ENGINE
+        # 对应的 factory——但只要它存在就同样可能持有未 dispose 的连接池，
+        # 同一坑，一并清理，与 conftest.py ``_dispose_app_engines`` 同一
+        # 防御范围）。
+        try:
+            await db_mod.engine.dispose()
+        except Exception:  # noqa: BLE001 - 收尾清理不该反过来让脚本报错退出
+            pass
+
+
 if __name__ == "__main__":
-    raise SystemExit(asyncio.run(main()))
+    raise SystemExit(asyncio.run(_run_and_dispose()))
