@@ -13,6 +13,7 @@ from app.domain.models import (ApprovalRequest, ApprovalStatus, Message, Run,
 from app.execution.pause import PauseController
 from app.execution.run_statemachine import (StaleTransition, TERMINAL,
                                             transition)
+from app.execution.session_discipline import SessionDiscipline
 from app.infra.db import tenant_session
 from app.infra.redis_client import redis_client
 from app.observability.tracing import tracer
@@ -67,13 +68,18 @@ class RunOutcome:
 
 
 class Runner:
-    def __init__(self, tenant_id, run_id, workspace_id=""):
+    def __init__(self, tenant_id, run_id, workspace_id="", *, discipline: SessionDiscipline | None = None):
         self.tenant_id, self.run_id, self.workspace_id = tenant_id, run_id, workspace_id
         self.seq = 0
         self.pause_ctl: PauseController | None = None
         self._pending_approval = None
         self._loop_ctx: dict = {}
         self._tool_results: dict[str, str] = {}
+        # session 纪律注入点（批次F wave-6 任务O，见 session_discipline.py）：
+        # 缺省为 exclusive()——无锁直通 + 直接 commit，等价于改造前的行为。
+        # 未来 workflow agent 节点复用 Runner、传入共享 session 的锁/延迟提交
+        # 策略时才会用到非默认值；本波不改变任何默认路径的行为。
+        self._discipline = discipline or SessionDiscipline.exclusive()
 
     async def emit(self, db, type_, payload):
         from app.eventbus.bus import build_run_event, publish_run_event
@@ -121,19 +127,20 @@ class Runner:
                         return run.status.value
 
                     if run.status == RunStatus.queued:
-                        try:
-                            await transition(db, self.run_id, "queued", "running",
-                                             reason="resume" if resume else "start",
-                                             commit=False)
-                        except StaleTransition:
-                            await db.refresh(run)
-                            if run.status.value in TERMINAL:
-                                return run.status.value
-                            raise
-                        run.trace_id = format(span.get_span_context().trace_id, "032x")
-                        await self.emit(db, "run.started" if not resume else "run.resumed",
-                                        {"run_id": self.run_id})
-                        await db.commit()
+                        async with self._discipline.lock():
+                            try:
+                                await transition(db, self.run_id, "queued", "running",
+                                                 reason="resume" if resume else "start",
+                                                 commit=False)
+                            except StaleTransition:
+                                await db.refresh(run)
+                                if run.status.value in TERMINAL:
+                                    return run.status.value
+                                raise
+                            run.trace_id = format(span.get_span_context().trace_id, "032x")
+                            await self.emit(db, "run.started" if not resume else "run.resumed",
+                                            {"run_id": self.run_id})
+                            await self._discipline.commit(db)
 
                     policy = await PolicyService.get(db, self.tenant_id)
                     usage = UsageMeter(self.tenant_id, self.workspace_id, self.run_id)
@@ -171,13 +178,14 @@ class Runner:
                             await StateService.clear(db, self.tenant_id, self.run_id)
                             outcome = loop_outcome or RunOutcome.COMPLETED
                     except RunCancelled:
-                        try:
-                            await transition(db, self.run_id, run.status.value,
-                                             "cancelled", reason="user cancel", commit=False)
-                        except StaleTransition:
-                            pass
-                        await self.emit(db, "run.cancelled", {})
-                        await db.commit()
+                        async with self._discipline.lock():
+                            try:
+                                await transition(db, self.run_id, run.status.value,
+                                                 "cancelled", reason="user cancel", commit=False)
+                            except StaleTransition:
+                                pass
+                            await self.emit(db, "run.cancelled", {})
+                            await self._discipline.commit(db)
                         outcome = RunOutcome.CANCELLED
                     except GuardrailBlocked as e:
                         await self._fail(db, run, f"guardrail blocked: {e}", usage)
@@ -190,19 +198,21 @@ class Runner:
                         if outcome != RunOutcome.PAUSED:
                             await SandboxManager.release_for_run(
                                 self.tenant_id, run.session_id, usage)
-                            await usage.flush(db)
-                            run.usage = usage.snapshot()
-                            if outcome != RunOutcome.CANCELLED:
-                                refreshed = await db.get(Run, self.run_id)
-                                if refreshed and refreshed.status.value not in TERMINAL:
-                                    run.finished_at = datetime.utcnow()
-                            await db.commit()
+                            async with self._discipline.lock():
+                                await usage.flush(db)
+                                run.usage = usage.snapshot()
+                                if outcome != RunOutcome.CANCELLED:
+                                    refreshed = await db.get(Run, self.run_id)
+                                    if refreshed and refreshed.status.value not in TERMINAL:
+                                        run.finished_at = datetime.utcnow()
+                                await self._discipline.commit(db)
                         else:
                             await SandboxManager.release_for_run(
                                 self.tenant_id, run.session_id, usage)
-                            await usage.flush(db)
-                            run.usage = usage.snapshot()
-                            await db.commit()
+                            async with self._discipline.lock():
+                                await usage.flush(db)
+                                run.usage = usage.snapshot()
+                                await self._discipline.commit(db)
         finally:
             await self.pause_ctl.stop()
         return outcome
@@ -222,14 +232,15 @@ class Runner:
                                      paused_from=paused_from, reason=reason, usage=usage)
                 return RunOutcome.PAUSED
 
-            await StateService.checkpoint(db, self.tenant_id, self.run_id,
-                                          current_agent=current.name, turn=turn,
-                                          history=history, seq=self.seq,
-                                          usage_partial=usage.snapshot(),
-                                          pending_tool_call=self._pending_approval,
-                                          tool_results=self._tool_results,
-                                          commit=False)
-            await db.commit()
+            async with self._discipline.lock():
+                await StateService.checkpoint(db, self.tenant_id, self.run_id,
+                                              current_agent=current.name, turn=turn,
+                                              history=history, seq=self.seq,
+                                              usage_partial=usage.snapshot(),
+                                              pending_tool_call=self._pending_approval,
+                                              tool_results=self._tool_results,
+                                              commit=False)
+                await self._discipline.commit(db)
             paused_from = "running"
 
             est_p, est_c = router.estimate_tokens(history)
@@ -385,20 +396,21 @@ class Runner:
             "pending_approval": self._pending_approval, "paused_from": paused_from,
             "tool_results": self._tool_results,
         }, version=0)
-        existing = await load_checkpoint(db, self.run_id)
-        if existing:
-            cp.version = existing.version
-        await save_checkpoint(db, cp, commit=False)
-        try:
-            await transition(db, self.run_id, paused_from, "paused", reason=reason, commit=False)
-        except StaleTransition:
-            refreshed = await db.get(Run, self.run_id)
-            if refreshed and refreshed.status.value in TERMINAL:
-                return
-            raise
-        await self.emit(db, "run.paused", {"reason": reason, "paused_from": paused_from,
-                                           "iteration": turn})
-        await db.commit()
+        async with self._discipline.lock():
+            existing = await load_checkpoint(db, self.run_id)
+            if existing:
+                cp.version = existing.version
+            await save_checkpoint(db, cp, commit=False)
+            try:
+                await transition(db, self.run_id, paused_from, "paused", reason=reason, commit=False)
+            except StaleTransition:
+                refreshed = await db.get(Run, self.run_id)
+                if refreshed and refreshed.status.value in TERMINAL:
+                    return
+                raise
+            await self.emit(db, "run.paused", {"reason": reason, "paused_from": paused_from,
+                                               "iteration": turn})
+            await self._discipline.commit(db)
         log.info("run %s paused at iteration %d (%s)", self.run_id, turn, reason)
 
     async def _restore_from_checkpoint(self, db, run, agents, usage):
@@ -579,24 +591,30 @@ class Runner:
         import asyncio
         import time
 
-        approval = ApprovalRequest(
-            tenant_id=self.tenant_id, run_id=self.run_id,
-            tool_call_id=call.id, tool_name=call.name, tool_args=call.args,
-            requested_by=run.user_id)
-        db.add(approval)
-        await db.flush()
-        self._pending_approval = {"approval_id": approval.id,
-                                  "tool_call": {"id": call.id, "name": call.name,
-                                                "args": call.args}}
-        try:
-            await transition(db, self.run_id, "running", "awaiting_approval",
-                             reason="approval", commit=False)
-        except StaleTransition:
-            pass
-        await self.emit(db, "approval.required",
-                        {"approval_id": approval.id, "tool": call.name, "args": call.args})
-        await db.commit()
+        async with self._discipline.lock():
+            approval = ApprovalRequest(
+                tenant_id=self.tenant_id, run_id=self.run_id,
+                tool_call_id=call.id, tool_name=call.name, tool_args=call.args,
+                requested_by=run.user_id)
+            db.add(approval)
+            await db.flush()
+            self._pending_approval = {"approval_id": approval.id,
+                                      "tool_call": {"id": call.id, "name": call.name,
+                                                    "args": call.args}}
+            try:
+                await transition(db, self.run_id, "running", "awaiting_approval",
+                                 reason="approval", commit=False)
+            except StaleTransition:
+                pass
+            await self.emit(db, "approval.required",
+                            {"approval_id": approval.id, "tool": call.name, "args": call.args})
+            await self._discipline.commit(db)
 
+        # 注意：下面这段长轮询（最长 1 小时，每 5 秒 poll 一次 redis/db）
+        # 故意不放进 lock() 里——它大部分时间在 asyncio.sleep，如果持锁
+        # sleep 会长时间占住共享 session，饿死其他协程。db.get() 是只读，
+        # 不需要互斥保护；真正的写操作（下面的 transition+emit+commit）
+        # 会在拿到结果后单独再进一次 lock()。
         key = ApprovalService._key(self.tenant_id, self.run_id, call.id)
         deadline = time.monotonic() + 3600
         approved = False
@@ -624,15 +642,16 @@ class Runner:
         if not decided:
             approved = False
 
-        try:
-            await transition(db, self.run_id, "awaiting_approval", "running",
-                             reason="approval decided", commit=False)
-        except StaleTransition:
-            pass
-        self._pending_approval = None
-        await self.emit(db, "approval.decided",
-                        {"approval_id": approval.id, "approved": approved})
-        await db.commit()
+        async with self._discipline.lock():
+            try:
+                await transition(db, self.run_id, "awaiting_approval", "running",
+                                 reason="approval decided", commit=False)
+            except StaleTransition:
+                pass
+            self._pending_approval = None
+            await self.emit(db, "approval.decided",
+                            {"approval_id": approval.id, "approved": approved})
+            await self._discipline.commit(db)
         return approved
 
     async def _run_sub_agent(self, db, agent, tools, policy, usage, question, max_turns=8) -> str:
@@ -665,54 +684,56 @@ class Runner:
         return json.dumps({"error": "sub-agent max turns exceeded"})
 
     async def _finish(self, db, run, content, usage):
-        msg = Message(tenant_id=self.tenant_id, session_id=run.session_id,
-                      run_id=self.run_id, role="assistant",
-                      content={"text": content})
-        db.add(msg)
-        await db.flush()
-        rows = (await db.execute(select(Message)
-            .where(Message.session_id == run.session_id)
-            .order_by(Message.created_at))).scalars().all()
-        await MemoryService.update_session_summary(
-            db,
-            tenant_id=self.tenant_id,
-            workspace_id=self.workspace_id,
-            session_id=run.session_id,
-            messages=[
-                {"id": m.id, "role": m.role, "content": m.content}
-                for m in rows if m.role in ("user", "assistant")
-            ],
-        )
-        await MemoryService.capture_candidates(
-            db,
-            tenant_id=self.tenant_id,
-            workspace_id=self.workspace_id,
-            session_id=run.session_id,
-            run_id=self.run_id,
-            user_id=run.user_id,
-            messages=[
-                {"id": m.id, "role": m.role, "content": m.content}
-                for m in rows[-6:]
-            ],
-        )
-        try:
-            await transition(db, self.run_id, run.status.value, "completed",
-                             reason="done", commit=False)
-        except StaleTransition:
-            run.status = RunStatus.completed
-        await self.emit(db, "run.completed",
-                        {"content": content, "usage": usage.snapshot()})
-        await db.commit()
+        async with self._discipline.lock():
+            msg = Message(tenant_id=self.tenant_id, session_id=run.session_id,
+                          run_id=self.run_id, role="assistant",
+                          content={"text": content})
+            db.add(msg)
+            await db.flush()
+            rows = (await db.execute(select(Message)
+                .where(Message.session_id == run.session_id)
+                .order_by(Message.created_at))).scalars().all()
+            await MemoryService.update_session_summary(
+                db,
+                tenant_id=self.tenant_id,
+                workspace_id=self.workspace_id,
+                session_id=run.session_id,
+                messages=[
+                    {"id": m.id, "role": m.role, "content": m.content}
+                    for m in rows if m.role in ("user", "assistant")
+                ],
+            )
+            await MemoryService.capture_candidates(
+                db,
+                tenant_id=self.tenant_id,
+                workspace_id=self.workspace_id,
+                session_id=run.session_id,
+                run_id=self.run_id,
+                user_id=run.user_id,
+                messages=[
+                    {"id": m.id, "role": m.role, "content": m.content}
+                    for m in rows[-6:]
+                ],
+            )
+            try:
+                await transition(db, self.run_id, run.status.value, "completed",
+                                 reason="done", commit=False)
+            except StaleTransition:
+                run.status = RunStatus.completed
+            await self.emit(db, "run.completed",
+                            {"content": content, "usage": usage.snapshot()})
+            await self._discipline.commit(db)
 
     async def _fail(self, db, run, reason, usage):
-        try:
-            await transition(db, self.run_id, run.status.value, "failed",
-                             reason=reason[:200], extra={"error": reason[:2000]},
-                             commit=False)
-        except StaleTransition:
-            run.status, run.error = RunStatus.failed, reason[:2000]
-        await self.emit(db, "run.failed", {"reason": reason, "usage": usage.snapshot()})
-        await db.commit()
+        async with self._discipline.lock():
+            try:
+                await transition(db, self.run_id, run.status.value, "failed",
+                                 reason=reason[:200], extra={"error": reason[:2000]},
+                                 commit=False)
+            except StaleTransition:
+                run.status, run.error = RunStatus.failed, reason[:2000]
+            await self.emit(db, "run.failed", {"reason": reason, "usage": usage.snapshot()})
+            await self._discipline.commit(db)
 
     async def _build_history(self, db, run, agent) -> list:
         skills = (await db.execute(select(Skill).where(
