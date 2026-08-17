@@ -215,6 +215,73 @@ class RewardSpec(Base):
     proposal_ref: Mapped[str] = mapped_column(String(128), default="")
 
 
+class RewardRecord(Base):
+    """3B3-2 PG 暂存：一次 (``decision_id``, ``RewardSpec`` 版本) 的 reward
+    计算结果 = 一行（docs/phase3/batch3B-plan.md §5，TASK 3B3-2）。
+
+    ## 这是 PG 暂存，不是 fact_rewards
+
+    ``fact_rewards`` 全仓零建表（仅 docs 提及，见 ``docs/phase3/plan.md``/
+    ``batch3A-plan.md``/``batch3B-plan.md``），归 D 线 3I。本表是那张表
+    落地前的 PG 暂存——与 batch3B「Hard Example 先落 PG 待迁清单」
+    （3B4-3，同精神）一致：D 线建 ``fact_rewards`` 后，本表数据整体搬迁，
+    唯一写入方（``app.intelligence.reward.compute.persist_reward``）到时候
+    切换写入目标即可，不改上游 ``compute_reward`` 纯函数——计算与落库分离
+    正是为了让这次搬迁只碰 ``persist_reward`` 一个函数。
+
+    ## 列语义
+
+    ``reward_version`` 冗余存 ``RewardSpec.version``（不是只留 FK 拼查）：
+    这是 batch3B-plan.md §「后续批次钩子」明定的钩子——3F RM 训练要按
+    版本切数据，这一列必须能被直接过滤，不必每次 join ``reward_specs``。
+
+    ``spec_key`` 同样冗余存（而不是只从 FK 查出来的行取）：与
+    ``reward_version`` 一起构成幂等键的一部分，且是最常见的过滤维度
+    （"某个 reward 定义下的所有结算"）。
+
+    ``eval_run_id`` 可空——不是每个 reward 计算都必然有对应的
+    ``EvalRegistryRun``（比如纯 outcome 驱动、不经过 eval suite 的场景）；
+    有值时不建 FK 约束（``eval_registry_runs`` 是另一张随 PLATFORM 库的表，
+    但本表刻意不建跨表外键，避免"eval run 被清理/归档"反过来卡住 reward
+    记录的写入——两张表的生命周期不应该互相锁死）。
+
+    ``components`` 存 ``RewardComputation.components``（每个具名信号的
+    加权贡献值，dict[str, float]）——与 ``RewardSpec.terms`` 的结构化设计
+    同一精神：可查询、可审计，不必重新求值就能看出"这个 scalar 由哪些
+    信号、各贡献多少"。``sum(components.values()) == scalar_value`` 恒成立
+    （``compute_reward`` 的构造不变量，见 ``app.intelligence.reward.
+    compute``）。
+
+    ## 幂等键
+
+    ``(decision_id, spec_key, reward_version)``——同一决策对同一
+    RewardSpec 版本重复计算（比如上游重跑/补算）是原地更新，不新增行，
+    与 ``EvalRegistryResult`` 的 ``(run_id, case_id)`` 幂等（见
+    ``app.infra.eval_registry_repo.persist_result``）同一精神。不含
+    ``tenant_id``——``decision_id`` 本身已是全局唯一标识，租户信息是
+    decision 的派生属性，不需要重复参与身份判定。
+    """
+
+    __tablename__ = "reward_records"
+    __table_args__ = (
+        UniqueConstraint("decision_id", "spec_key", "reward_version",
+                         name="uq_reward_records_decision_spec_version"),
+        Index("ix_reward_records_spec_version", "spec_key", "reward_version"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    decision_id: Mapped[str] = mapped_column(String(36), index=True)
+    spec_key: Mapped[str] = mapped_column(String(128))
+    reward_version: Mapped[int] = mapped_column()
+    eval_run_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True, default=None)
+    scalar_value: Mapped[float] = mapped_column(default=0.0)
+    components: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
 def build_default_composite_template(
         *, tenant_id: str = "",
         created_by: str = "system:seed") -> RewardSpec:

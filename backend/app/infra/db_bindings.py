@@ -112,6 +112,14 @@ TABLE_DB: dict[str, str] = {
     # apply_reward_update。
     "reward_specs": PLATFORM,              # lane P / 3B3-1
 
+    # RewardRecord（三期批次 3B3-2，app.domain.reward_models）：Reward 计算
+    # 窄通路的落点——EvalResult + DecisionOutcome → reward → reward_records。
+    # 随平台库，与 reward_specs/eval_registry_* 同性质（引擎/平台级治理，
+    # 不属于任何单一业务域）。这是 D 线 3I 建 fact_rewards 前的 PG 暂存
+    # （与 3B4-3「Hard Example 先落 PG 待迁清单」同精神），唯一合法写入
+    # 通路是 app.intelligence.reward.compute.persist_reward。
+    "reward_records": PLATFORM,            # lane P / 3B3-2
+
     # ---------------- catalog ----------------
     "products": CATALOG,
     # 搜索同义词（C1-4）：catalog 查询展开，ERP 经服务层写入
