@@ -17,3 +17,5 @@ from __future__ import annotations
 
 # P · 3A0-8 · guard_metrics 定时消费器（结项结转-6）。
 from app.scheduling import guard_metrics_job  # noqa: F401
+# P · 3A0-5 · Outcome 结算器窄通路（学习链第一断点）。
+from app.intelligence.outcome import settler as outcome_settler_job  # noqa: F401

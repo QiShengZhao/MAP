@@ -11,6 +11,7 @@ PIPELINE_KEYS = (
     "audit-writer",
     "risk-consumer",
     "scheduler",
+    "outcome_settler",  # lane P 3A0-5：结算器心跳（写入在 settler，此处仅展示注册）
 )
 HEARTBEAT_TTL = 120  # 秒；超过视为失联
 

@@ -379,12 +379,22 @@ class DecisionOutcome(Base):
     宁可丢样本，不可喂噪声，所以有 ``feeds_rsi`` 这道显式闸门。
     """
     __tablename__ = "decision_outcomes"
-    __table_args__ = (Index("ix_decision_outcomes_tenant_settle",
-                            "tenant_id", "settle_at"),)
+    __table_args__ = (
+        Index("ix_decision_outcomes_tenant_settle", "tenant_id", "settle_at"),
+        # 3A0-5：多窗口留接口（7d/30d/90d 各自独立行），窄通路本次只写
+        # window="primary"。Unique 是重入幂等的最后一道防线——settler 的
+        # 查询已经用「无对应 outcome 行」做筛选，这里是并发/重试兜底。
+        UniqueConstraint("decision_id", "window",
+                         name="uq_decision_outcomes_decision_window"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     decision_id: Mapped[str] = mapped_column(String(36), index=True)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     env: Mapped[str] = mapped_column(String(8), default="prod")
+    # 3A0-5：结算窗口标识。默认 "primary" = playbook.observation_window
+    # 那一行；7d/30d/90d 等额外窗口留接口，本任务不实现（batch3A-plan.md
+    # §2.3 TASK 3A0-5「Failure Cases」）。
+    window: Mapped[str] = mapped_column(String(16), default="primary")
     settle_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     settled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     observed_signal: Mapped[str] = mapped_column(String(128), default="")

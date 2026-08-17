@@ -357,6 +357,14 @@ class Settings(BaseSettings):
     GUARD_METRICS_TIMER_ENABLED: bool = True
     GUARD_METRICS_INTERVAL_SEC: int = 300
 
+    # 3A0-5：Outcome 结算器窄通路（学习链第一断点——decision_outcomes 建表
+    # 至今零写入方，settle_at 无人扫，feeds_rsi 恒 False）。默认开：与
+    # guard_metrics 定时器同一止血逻辑，关闭没有任何副作用（不写库、不发
+    # 事件），开着才是「不再继续丢数据」的默认态。见
+    # app/intelligence/outcome/settler.py。
+    OUTCOME_SETTLER_ENABLED: bool = True
+    OUTCOME_SETTLER_INTERVAL_SEC: int = 300
+
     @field_validator("JWT_KEYS", "CORS_ORIGINS", "TRUSTED_HOSTS", mode="before")
     @classmethod
     def _parse_json_list_or_dict(cls, v: Any):

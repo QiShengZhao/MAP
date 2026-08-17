@@ -1,0 +1,501 @@
+"""Outcome 结算器窄通路（3A0-5）——学习链第一断点。
+
+``decision_outcomes`` 建表至今零写入方（batch3A-plan.md §0）：``settle_at``
+无人扫、``feeds_rsi`` 恒 False，``engine/rsi/outcomes.py::summarize()`` 常年
+吃空集。本模块是那个唯一写入方，链路：
+
+    scheduler tick（或手动调用 ``run_once``）
+      -> 扫 ``agent_decisions`` 里「已生效（acted_at 非空）、未被驳回/取消、
+         结算时刻已到、且还没有 primary 窗口结算行」的候选（单批 ≤500）
+      -> per-domain ``OutcomeResolver.observe()`` 取当前观测值
+      -> 判 verdict（hit/miss/inconclusive/confounded，规则见下方
+         「verdict 判定规则」与 ``OutcomeSettler._resolve_verdict``）
+      -> 写一行 ``DecisionOutcome``（CATALOG 会话，与 outbox 事件同一事务）
+      -> 尽力回填同 ``decision_id`` 的 ``AgentTrajectory.outcome_verdict``
+         （PLATFORM 会话，独立事务——两库不通，失败只记日志见
+         ``services/shop_erp/api.py::_capture_rejection_eval_case`` 同款
+         「两阶段尽力而为」先例）
+      -> 经 ERP outbox ``enqueue_event("decision.settled", ...)`` 发事件
+
+== H2 冻结物：``decision.settled`` 事件体 ==============================
+
+事件体字段共 12 个，其中 **8 个是 H2 正式冻结、下游可依赖的契约字段**
+（parallel-plan.md §5 H2：P → E / D / 3B）：
+
+    decision_id      str    对应 agent_decisions.id
+    window           str    本任务只产出 "primary"；多窗口是预留值域
+    verdict          str    hit | miss | inconclusive | confounded
+    observed_delta   float | None   观测值 - 基线；confounded/取数未遂时为 None
+    baseline_value   float | None   反事实基线（本任务固定 baseline_source=
+                                    "history"，取自决策快照里的信号值）
+    feeds_rsi        bool   仅 verdict ∈ {hit, miss} 为 True
+    env              str    sim | prod，与 decision 一致
+    tenant_id        str
+
+其余 5 个字段（domain / playbook_id / observed_signal / confounded_reason /
+settled_at）是本任务顺手带上的调试/下游便利信息，**不在 H2 冻结承诺范围
+内**，未来可能调整或移除，下游不应把它们当契约依赖，只应依赖上面那 8 个。
+
+违约处理走 parallel-plan.md §5 底部的「变更单」流程，不静默改字段。
+
+== verdict 判定规则 ====================================================
+
+1. **baseline 缺失** → ``confounded`` / ``confounded_reason="baseline_missing"``。
+   baseline 固定取自 ``decision.snapshot_json["signals"][expected_signal]``
+   （决策时点快照，``baseline_source="history"``——3D 前的历史基线口径按
+   batch3A-plan.md §2.3 TASK 3A0-5 明定）。快照没捕获这个信号（比如批次 F
+   引擎前的 legacy 决策，``snapshot_json.signals`` 恒为空）就没有反事实可比，
+   这是结构性缺失，不重试。
+2. **外生冲击命中** → ``confounded`` / ``confounded_reason=<shock 原因>``。
+   查 ``registered_exogenous_shocks()``（进程内注册表，见下方「已知局限」）。
+3. **取数失败**（``OutcomeResolver.observe`` 抛 ``ResolverError``）→ 重试；
+   同一 ``decision_id`` 连续失败达到 ``max_resolve_attempts``（默认 3，跨
+   tick 累计，进程内内存计数）才转终态 ``inconclusive``，之前的失败**不
+   落任何行**——让下一轮 tick 自然重新扫到它。
+4. **噪声地板未过**（``SignalSpec.is_detectable`` 判否，仅对声明了
+   ``NoiseModel`` 的 external 信号生效）→ ``inconclusive``。
+5. 否则按 ``expected_direction`` + ``expected_min_delta`` 判 hit/miss：
+   方向对且 ``abs(delta) >= expected_min_delta`` → ``hit``；否则 ``miss``。
+   （防御性兜底：``expected_direction`` 未声明时也判 ``inconclusive``，不
+   在四态判定规则之列，纯粹是不让脏数据把结算器打炸。）
+
+``feeds_rsi`` 仅在 verdict ∈ {hit, miss} 时置 True——这是 RSI 训练信号的
+准入闸门（``DecisionOutcome.feeds_rsi`` 字段本身的既有语义，本模块只是
+第一个真正执行它的写入方）。
+
+== 幂等与批量语义 ======================================================
+
+- 候选查询本身就是幂等的准入闸：``NOT EXISTS`` 一行
+  ``decision_outcomes(decision_id, window="primary")`` 的子查询——已结算的
+  决策不会被再次选中，不需要额外的「已处理」标记。
+- ``Unique(decision_id, window)``（迁移 0116）是并发/重试下的最后一道防线：
+  两个进程同时选中同一决策时，后提交的一方 flush 时撞唯一键，本模块捕获
+  ``IntegrityError`` 后回滚该决策的这一小段事务、记日志、跳过，不影响本批
+  其余决策的处理。
+- 每个决策独立开关（写 DecisionOutcome + enqueue_event）与提交：一个决策
+  的失败不牵连同批其它决策（不共享未提交的事务状态）。
+- 单批 ≤500（``DEFAULT_BATCH_LIMIT``）：候选查询本身按 ``acted_at`` 升序，
+  最老的最先处理；若候选数达到批大小上限，视为落后信号（``capped=True``），
+  由调用方（tick 循环）记警告日志。
+
+== 观测值取数的真实来源与局限 ==========================================
+
+commerce 域走 ``CommerceOutcomeResolver``，读
+``app/packs/commerce/event_signal_feed.py`` 的进程内滚动窗单例。这条通道
+**不是**通用的信号仓库——它只覆盖三个租户级聚合信号（退款额/取消数/改价
+次数），窗口固定 7d/1d，且只反映真实生产 ERP outbox 事件（sim 环境的仿真
+事件不经过它）。详细局限见 ``resolvers.py::CommerceOutcomeResolver`` 的
+docstring；此处只强调一条对本任务验收最关键的推论：**当前没有任何 domain
+的 Playbook 引擎在生产真正写 status="executed" 的 AgentDecision**（批次 F
+才落地），所以本结算器在真实生产环境里现在扫到的候选集是空的——这是
+「窄通路」的字面含义：管子先接好，等上游真正来水。
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from app.config import settings
+from app.domain.models import AgentDecision, AgentTrajectory, DecisionOutcome
+from app.infra import db as db_mod
+from app.infra.db_bindings import CATALOG, PLATFORM
+from app.intelligence.outcome.resolvers import (OutcomeResolver, ResolverError,
+                                                default_resolvers)
+from app.scheduling import registry
+from services.shop_erp.events import enqueue_event
+
+log = logging.getLogger("outcome-settler")
+
+WINDOW_PRIMARY = "primary"
+DEFAULT_BATCH_LIMIT = 500
+DEFAULT_MAX_RESOLVE_ATTEMPTS = 3
+# 候选超集拉取上限：查询按 acted_at 升序拉这么多「结构上有资格」的决策，
+# 再在内存里按真正的 settle_at（acted_at + lag + window）过滤「已到期」。
+# 比 batch limit 更宽，是为了不让「前面一堆还没到期的」把真正到期的挤出
+# 单次拉取窗口之外。
+_CANDIDATE_SCAN_LIMIT = 4000
+
+
+class _StillRetrying(Exception):
+    """内部信号：取数失败但未到重试上限，本轮不落任何行，静默跳过。"""
+
+
+# ---------------------------------------------------------------- 外生冲击
+
+@dataclass(frozen=True)
+class ExogenousShock:
+    """confounded 规则库最小集之一：已知的外生冲击窗口（如支付通道故障、
+    第三方平台核心算法更新）。``domain`` 与 ``AgentDecision.domain`` 对应。
+
+    **当前没有任何生产调用方注册它**——这是本任务交付时的已知缺口（与
+    3A0-8 的 GuardTarget 在验收前的状态同款：先建好判定 + 注册入口，真正
+    在事件发生时喂数据是另一个任务的范围，见任务报告）。
+    """
+
+    domain: str
+    reason: str
+    starts_at: datetime
+    ends_at: datetime
+
+
+_shocks: list[ExogenousShock] = []
+
+
+def register_exogenous_shock(shock: ExogenousShock) -> None:
+    _shocks.append(shock)
+
+
+def registered_exogenous_shocks() -> tuple[ExogenousShock, ...]:
+    return tuple(_shocks)
+
+
+def _reset_exogenous_shocks_for_tests() -> None:
+    _shocks.clear()
+
+
+def _active_shock(domain: str, window_start: datetime,
+                  window_end: datetime) -> str:
+    for s in _shocks:
+        if s.domain == domain and s.starts_at <= window_end \
+                and s.ends_at >= window_start:
+            return s.reason
+    return ""
+
+
+# ---------------------------------------------------------------- 判定辅助
+
+def _settle_at(decision: AgentDecision) -> datetime:
+    """结算时刻 = acted_at + activation_lag_sec + observation_window_sec
+    （与 ``engine.contracts.Playbook.settle_offset_seconds`` 同一口径，
+    只是这里从已落库的决策行取值，不依赖内存中的 Playbook 对象）。"""
+    offset = (decision.activation_lag_sec or 0) \
+        + (decision.observation_window_sec or 0)
+    return decision.acted_at + timedelta(seconds=offset)
+
+
+def _baseline_value(decision: AgentDecision) -> float | None:
+    """baseline_source 固定为 "history"：取自决策时点快照里的信号值
+    （3D 实验平台落地前的口径，见 batch3A-plan.md §2.3）。"""
+    signals = (decision.snapshot_json or {}).get("signals") or {}
+    raw = signals.get(decision.expected_signal)
+    if raw is None:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _direction_ok(direction: str, delta: float) -> bool:
+    if direction == "up":
+        return delta >= 0
+    if direction == "down":
+        return delta <= 0
+    return False
+
+
+def _judge_hit_miss(decision: AgentDecision, delta: float) -> str:
+    if decision.expected_direction not in ("up", "down"):
+        # 不在四态判定规则的规格清单里——纯防御：没声明方向的决策没有
+        # 可判定的预期，判 inconclusive 而不是编一个方向出来。
+        return "inconclusive"
+    if _direction_ok(decision.expected_direction, delta) \
+            and abs(delta) >= decision.expected_min_delta:
+        return "hit"
+    return "miss"
+
+
+@dataclass(frozen=True)
+class _Verdict:
+    verdict: str
+    observed_delta: float | None
+    baseline_value: float | None
+    baseline_source: str
+    observed_signal: str
+    confounded_reason: str
+    notes: str
+
+    @property
+    def feeds_rsi(self) -> bool:
+        return self.verdict in ("hit", "miss")
+
+
+# ---------------------------------------------------------------- 结算主体
+
+@dataclass
+class SettleOutcome:
+    decision_id: str
+    verdict: str
+    feeds_rsi: bool
+
+
+@dataclass
+class SettleBatchResult:
+    candidates: int
+    settled: list[SettleOutcome] = field(default_factory=list)
+    still_retrying: int = 0
+    capped: bool = False
+
+
+class OutcomeSettler:
+    """结算器实例。持有域 Resolver 注册表 + 跨 tick 的重试计数（进程内
+    内存态——重启即清零，与本任务其它「窄通路」内存态组件同一取舍，见
+    模块 docstring「已知局限」）。"""
+
+    def __init__(self, resolvers: dict[str, OutcomeResolver] | None = None,
+                max_resolve_attempts: int = DEFAULT_MAX_RESOLVE_ATTEMPTS):
+        self.resolvers = resolvers if resolvers is not None \
+            else default_resolvers()
+        self.max_resolve_attempts = max_resolve_attempts
+        self._fail_counts: dict[str, int] = {}
+
+    def _reset_for_tests(self) -> None:
+        self._fail_counts.clear()
+
+    async def _due_candidates(self, cdb, *, now: datetime,
+                              limit: int) -> list[AgentDecision]:
+        outcome_exists = (
+            select(DecisionOutcome.id)
+            .where(DecisionOutcome.decision_id == AgentDecision.id,
+                   DecisionOutcome.window == WINDOW_PRIMARY)
+            .exists())
+        stmt = (
+            select(AgentDecision)
+            .where(AgentDecision.status.not_in(["rejected", "cancelled"]),
+                   AgentDecision.acted_at.isnot(None),
+                   ~outcome_exists)
+            .order_by(AgentDecision.acted_at)
+            .limit(_CANDIDATE_SCAN_LIMIT))
+        rows = (await cdb.scalars(stmt)).all()
+        due = [d for d in rows if _settle_at(d) <= now]
+        return due[:limit]
+
+    async def _resolve_verdict(self, decision: AgentDecision, *,
+                               now: datetime) -> _Verdict:
+        """判 verdict；取数仍在重试窗口内时抛 ``_StillRetrying``（调用方
+        据此跳过本轮，不落任何行）。"""
+        baseline = _baseline_value(decision)
+        if baseline is None:
+            return _Verdict(
+                verdict="confounded", observed_delta=None,
+                baseline_value=None, baseline_source="",
+                observed_signal=decision.expected_signal,
+                confounded_reason="baseline_missing",
+                notes="决策快照未捕获 expected_signal 的决策时点值，"
+                     "无反事实基线可比")
+
+        shock_reason = _active_shock(decision.domain, decision.acted_at, now)
+        if shock_reason:
+            return _Verdict(
+                verdict="confounded", observed_delta=None,
+                baseline_value=baseline, baseline_source="history",
+                observed_signal=decision.expected_signal,
+                confounded_reason=shock_reason,
+                notes=f"observation window 命中已注册外生冲击：{shock_reason}")
+
+        resolver = self.resolvers.get(decision.domain)
+        if resolver is None:
+            # 没有域 Resolver 是配置缺口，不是「这次取数失败」——同样归入
+            # confounded（结构性，不可判定），不占重试预算。
+            return _Verdict(
+                verdict="confounded", observed_delta=None,
+                baseline_value=baseline, baseline_source="history",
+                observed_signal=decision.expected_signal,
+                confounded_reason="no_resolver_for_domain",
+                notes=f"domain={decision.domain!r} 未注册 OutcomeResolver")
+
+        try:
+            resolved = await resolver.observe(decision, now=now)
+        except ResolverError as exc:
+            attempts = self._fail_counts.get(decision.id, 0) + 1
+            self._fail_counts[decision.id] = attempts
+            if attempts < self.max_resolve_attempts:
+                raise _StillRetrying from exc
+            self._fail_counts.pop(decision.id, None)
+            return _Verdict(
+                verdict="inconclusive", observed_delta=None,
+                baseline_value=baseline, baseline_source="history",
+                observed_signal=decision.expected_signal,
+                confounded_reason="",
+                notes=f"取数连续失败 {attempts} 次（上限 "
+                     f"{self.max_resolve_attempts}）：{exc}")
+        self._fail_counts.pop(decision.id, None)
+
+        delta = resolved.value - baseline
+        if resolved.spec is not None and not resolved.spec.is_detectable(delta):
+            return _Verdict(
+                verdict="inconclusive", observed_delta=delta,
+                baseline_value=baseline, baseline_source="history",
+                observed_signal=decision.expected_signal,
+                confounded_reason="",
+                notes="观测变化未超出信号噪声地板（min_detectable_effect）")
+
+        verdict = _judge_hit_miss(decision, delta)
+        notes = "" if verdict in ("hit", "miss") else \
+            "expected_direction 未声明，无法判定 hit/miss"
+        return _Verdict(
+            verdict=verdict, observed_delta=delta, baseline_value=baseline,
+            baseline_source="history", observed_signal=decision.expected_signal,
+            confounded_reason="", notes=notes)
+
+    async def _settle_one(self, cdb, decision: AgentDecision, *,
+                          now: datetime) -> SettleOutcome | None:
+        try:
+            v = await self._resolve_verdict(decision, now=now)
+        except _StillRetrying:
+            return None
+
+        outcome = DecisionOutcome(
+            decision_id=decision.id, tenant_id=decision.tenant_id,
+            env=decision.env, window=WINDOW_PRIMARY,
+            settle_at=_settle_at(decision), settled_at=now,
+            observed_signal=v.observed_signal, observed_delta=v.observed_delta,
+            baseline_value=v.baseline_value, baseline_source=v.baseline_source,
+            verdict=v.verdict, confounded_reason=v.confounded_reason,
+            feeds_rsi=v.feeds_rsi, notes=v.notes)
+        cdb.add(outcome)
+        try:
+            await cdb.flush()
+        except IntegrityError:
+            # Unique(decision_id, window) 撞键：另一个进程/协程已经先结算了
+            # 这条决策（重入幂等的最后一道防线，不是本模块的 bug）。
+            await cdb.rollback()
+            log.info("outcome settle race: decision %s already settled "
+                     "elsewhere, skipping", decision.id)
+            return None
+
+        await enqueue_event(
+            cdb, tenant_id=decision.tenant_id, event_type="decision.settled",
+            idempotency_key=f"decision.settled:{decision.id}:{WINDOW_PRIMARY}",
+            aggregate_type="agent_decision", aggregate_id=decision.id,
+            payload=_settled_event_payload(decision, outcome))
+        await cdb.commit()
+
+        await _backfill_trajectory(decision.id, v.verdict)
+        return SettleOutcome(decision_id=decision.id, verdict=v.verdict,
+                             feeds_rsi=v.feeds_rsi)
+
+    async def run_once(self, *, now: datetime | None = None,
+                       batch_limit: int = DEFAULT_BATCH_LIMIT
+                       ) -> SettleBatchResult:
+        """跑一轮：扫候选 → 逐条判定 → 落库/发事件。每条决策独立事务，
+        互不牵连（见模块 docstring「幂等与批量语义」）。"""
+        now = now or datetime.utcnow()
+        async with db_mod.session_for(CATALOG) as cdb:
+            candidates = await self._due_candidates(
+                cdb, now=now, limit=batch_limit)
+            result = SettleBatchResult(
+                candidates=len(candidates),
+                capped=len(candidates) >= batch_limit)
+            for decision in candidates:
+                settled = await self._settle_one(cdb, decision, now=now)
+                if settled is None:
+                    result.still_retrying += 1
+                else:
+                    result.settled.append(settled)
+        return result
+
+
+def _settled_event_payload(decision: AgentDecision,
+                           outcome: DecisionOutcome) -> dict:
+    """``decision.settled`` 事件体——见模块 docstring「H2 冻结物」。"""
+    return {
+        # ---- H2 冻结字段（8，consumer 可依赖） ----
+        "decision_id": decision.id,
+        "window": outcome.window,
+        "verdict": outcome.verdict,
+        "observed_delta": outcome.observed_delta,
+        "baseline_value": outcome.baseline_value,
+        "feeds_rsi": outcome.feeds_rsi,
+        "env": outcome.env,
+        "tenant_id": outcome.tenant_id,
+        # ---- 非冻结补充字段（调试/下游便利，可能变更） ----
+        "domain": decision.domain,
+        "playbook_id": decision.playbook_id,
+        "observed_signal": outcome.observed_signal,
+        "confounded_reason": outcome.confounded_reason,
+        "settled_at": outcome.settled_at.isoformat()
+        if outcome.settled_at else "",
+    }
+
+
+async def _backfill_trajectory(decision_id: str, verdict: str) -> None:
+    """回填同 ``decision_id`` 的 ``AgentTrajectory.outcome_verdict``。
+
+    独立 PLATFORM 会话、独立事务——``agent_trajectories`` 与
+    ``agent_decisions``/``decision_outcomes`` 不同库（db_bindings.py），
+    没有跨库事务可言。失败只记日志，不回滚已经成功的结算写入：outcome
+    行本身才是权威结论，轨迹回填是它的一个衍生投影，晚一点点不影响
+    ``decision_outcomes`` 的正确性（与 ``_capture_rejection_eval_case``
+    同一取舍）。
+    """
+    from sqlalchemy import update
+    try:
+        async with db_mod.session_for(PLATFORM) as pdb:
+            await pdb.execute(
+                update(AgentTrajectory)
+                .where(AgentTrajectory.decision_id == decision_id)
+                .values(outcome_verdict=verdict))
+            await pdb.commit()
+    except Exception:  # noqa: BLE001 —— 回填失败不能反过来污染已成功的结算
+        log.exception("trajectory outcome_verdict backfill failed "
+                     "decision=%s", decision_id)
+
+
+# ---------------------------------------------------------------- 调度接线
+
+_settler: OutcomeSettler | None = None
+
+
+def get_outcome_settler() -> OutcomeSettler:
+    global _settler
+    if _settler is None:
+        _settler = OutcomeSettler()
+    return _settler
+
+
+async def run_outcome_settler_tick() -> SettleBatchResult | None:
+    """一次完整结算轮次；flag 关闭时直接返回 None，不碰数据库——与
+    ``guard_metrics_job.run_guard_metrics_tick`` 同一「关掉就是真关掉」
+    的纪律。"""
+    if not settings.OUTCOME_SETTLER_ENABLED:
+        return None
+    result = await get_outcome_settler().run_once()
+    if result.capped:
+        log.warning(
+            "outcome settler hit batch limit (%d candidates) — "
+            "backlog likely growing faster than settle rate",
+            result.candidates)
+    from app.platform_services.pipeline_health import beat
+    try:
+        await beat("outcome_settler")
+    except Exception:  # noqa: BLE001 —— 心跳失败不该打断结算本身
+        log.exception("outcome settler heartbeat failed")
+    return result
+
+
+async def outcome_settler_loop() -> None:
+    """常驻循环：``OUTCOME_SETTLER_INTERVAL_SEC``（默认 300s）跑一轮。"""
+    interval = max(settings.OUTCOME_SETTLER_INTERVAL_SEC, 1)
+    while True:
+        try:
+            await run_outcome_settler_tick()
+        except Exception:  # noqa: BLE001
+            log.exception("outcome settler tick failed")
+        await asyncio.sleep(interval)
+
+
+def register() -> None:
+    """挂进调度注册器（parallel-plan §3-4）。由
+    ``app.scheduling.job_modules`` 在 import 时调用一次。"""
+    registry.register(registry.Job(
+        name="outcome_settler_timer", fn=outcome_settler_loop,
+        kind="background"))
+
+
+register()
