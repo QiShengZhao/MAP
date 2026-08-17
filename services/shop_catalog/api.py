@@ -220,6 +220,9 @@ async def list_products(category: str | None = Query(None),
         }.get((sort or "").strip(), Product.created_at.desc())
         if not isinstance(order, tuple):
             order = (order,)
+        # created_at 可能同毫秒打平（批量建品）；无副键时 OFFSET 分页顺序未定义，
+        # 同一商品会跨页重复/丢失。id 仅保证稳定，不承诺打平时的先后语义
+        order = (*order, Product.id.desc())
         rows = (await db.scalars(outcome.stmt.order_by(*order)
                                  .offset((page - 1) * page_size)
                                  .limit(page_size))).all()

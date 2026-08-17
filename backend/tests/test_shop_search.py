@@ -206,12 +206,16 @@ async def test_search_query_narrows_facets(client, db_session):
 # ---------- 默认排序仍是 created_at desc ----------
 async def test_default_sort_is_created_at_not_relevance(client, db_session):
     pt = await _platform(db_session)
+    # created_at 显式错开：两次 commit 靠墙钟可能同毫秒打平，排序断言会抖
+    from datetime import datetime, timedelta
+    t0 = datetime(2026, 1, 1, 12, 0, 0)
     older = Product(tenant_id=pt.id, name="Alpha Mug", price_cents=100,
-                    stock=1, payment_provider="stripe")
+                    stock=1, payment_provider="stripe", created_at=t0)
     db_session.add(older)
     await db_session.commit()
     newer = Product(tenant_id=pt.id, name="Beta Mug", price_cents=100,
-                    stock=1, payment_provider="stripe")
+                    stock=1, payment_provider="stripe",
+                    created_at=t0 + timedelta(minutes=1))
     db_session.add(newer)
     await db_session.commit()
 
