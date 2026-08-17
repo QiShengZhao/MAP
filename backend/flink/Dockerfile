@@ -18,3 +18,4 @@ COPY backend/flink/configure-flink.sh /opt/flink/configure-flink.sh
 RUN chmod +x /opt/flink/configure-flink.sh
 
 COPY backend/flink/risk_job.py /opt/jobs/risk_job.py
+COPY backend/flink/metrics_transform.py /opt/jobs/metrics_transform.py

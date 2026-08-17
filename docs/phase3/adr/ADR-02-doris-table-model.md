@@ -152,6 +152,92 @@ SELECT ...`，全部依赖列名对齐，不依赖位置。
 `skill_versions`（不是 `skills` 主表）。本任务照字面实现，只记录这个
 不对称，不做修正（改动命名超出本任务授权范围）。
 
+### 12. `fact_risk_metrics`：第 16 张事实表 + risk-metrics「实际不是 Avro」的发现（3A4-1）
+
+治「`risk-metrics` 24h 即焚、消费端内存攒批即弃」（`plan.md` §2.2 断点 4 /
+`batch3A-plan.md` §4.4「3A4-1」）。任务下达时的前提是"`risk-metrics` 是
+Avro（`eventbus/schemas.py::RISK_METRIC_V1`），Doris routine load 不支持
+Avro，所以要像 domain-events 那样新开一个 `risk-metrics-json` 桥接
+topic"——**实测这个前提不成立**：
+
+- `backend/flink/risk_job.py` 的 `KafkaSink` 用的是 `SimpleStringSchema` +
+  `json.dumps(...)`，从来没有调用过 `avro_encode()`。
+- `eventbus/schemas.py` 的 `SUBJECTS["risk-metrics-value"] = RISK_METRIC_V1`
+  只是 schema registry 的**声明性契约**（这个 dict 本身不驱动任何序列化行
+  为），全仓 grep `avro_encode\(` 只有两处调用点——`"run-events-value"`
+  （`eventbus/bus.py`）和 `"domain-events-value"`（`analytics/ingest/
+  test_producer.py`），从未传过 `"risk-metrics-value"`。
+- `app.eventbus.risk_consumer.py`（docker-compose 里跑着的生产服务
+  `risk-consumer`）直接 `json.loads(m.value)` 消费这个 topic——如果它真是
+  Confluent Avro wire format（首字节固定 `0x00`），这行代码会对每条消息
+  抛异常，而这是条一直在跑的生产链路。
+
+三处证据互相印证：`risk-metrics` 从上线第一天起就是纯 JSON，`RISK_METRIC_V1`
+这个 Avro schema 声明只是**未落地的意图**，不是运行时事实。据此改变实施
+路线：**不新开 `risk-metrics-json` 桥接 topic**，直接对既有 `risk-metrics`
+建 `format=json` 的 routine load（`rl_fact_risk_metrics`，见
+`backend/analytics/ingest/routine_load.py`）。这跟 domain-events 的处理
+（真 Avro，需要 `domain_events_bridge.py` 转码，见「偏离 5」）看似同构、
+实则不同——不能把"个案 A 需要桥接"当成"这一类问题都需要桥接"的通用结论,
+每次都要拿实测证据核对前提，不能照搬结构相似的旧方案。
+
+新表 `fact_risk_metrics`（第 16 张，`fact_domain_events` 是第 15 张，见
+「偏离 4」）：`DUPLICATE KEY(tenant_id, dt, metric)`，按天分区
+（`dynamic_partition.start=-90`，日分区表统一口径），`hash(tenant_id)` 4
+桶（低基数 topic，同 `fact_handoffs`/`fact_failures` 的桶数选择）。
+`dims_json` 列是维度扩展预留位——`risk_job.py` 当前恒发 `dims: {}`，未启
+用，不是遗漏。
+
+风控实时判定路径（`risk_consumer.py` 的内存攒批 `WindowBuckets`）**行为不
+变**——本任务不改 `risk_consumer.py`（任务边界明确排除），routine load
+只是给 `risk-metrics` topic 多接了一个独立消费组（`doris_rl_fact_risk_metrics`），
+Kafka 原生支持同一 topic 被多个消费组各自独立消费，互不干扰，同
+`run-events-json` 早已是 `rl_fact_agent_runs`/`rl_fact_model_calls` 等
+六个 routine load job 共享同一 topic 的既有模式。
+
+### 13. checkpoint 迁 S3（MinIO）：真机验证与两个环境坑（3A4-2）
+
+`FLINK_CHECKPOINT_URI` 指向 `s3://map-flink-checkpoints/checkpoints/`——
+新建独立桶（不复用 `map-raw`）：Flink checkpoint 是运维态、由 Flink 自己
+按 `state.checkpoints.num-retained` 滚动清理的临时状态文件，跟 `map-raw`
+"一旦写入不做原地改写"的不可变 Lake 语义（`app/infra/lake.py` 模块
+docstring）不是一回事，混进同一个桶会让 Lake 的"不可变前缀约定"名不副
+实。桶用 `docker exec map-minio-1 mc mb local/map-flink-checkpoints`
+手工建的（同「偏离 9」`map-doris-cold` 的先例——CREATE 类操作要求桶提前
+存在）。
+
+配置侧：`backend/flink/configure-flink.sh` 只在 `FLINK_CHECKPOINT_URI`
+真是 `s3://` 前缀时才追加 `s3.endpoint`/`s3.path.style.access`/
+`s3.access-key`/`s3.secret-key` 四项（不污染本地 `file://` 路径）；
+`use_path_style=true` 必须显式开——原因与「偏离 9」的 Doris 冷存储 S3
+Resource 一致（MinIO 没有 virtual-hosted 寻址需要的通配 DNS）。
+`flink-s3-fs-hadoop-1.18.1.jar` 已在 `backend/flink/Dockerfile` 里下载
+进 `/opt/flink/lib`（这版 Dockerfile 早于本任务就已就位，本任务未改这
+段），无需新增插件。
+
+**真机验证踩到的两个坑（如实记录）**：
+
+1. `configure-flink.sh` 的 shebang 行被本机某个环节转成了 CRLF
+   （`#!/bin/bash\r\n`），容器 `exec` 报 `no such file or directory`——
+   这是 CRLF 场景下经典的"解释器名字多了一个 `\r`，内核找不到这个可执行
+   文件"症状，不是脚本内容本身的问题。用 `tr -d '\r'` 清洗后重新 build
+   即解决。`git show HEAD:...` 确认仓库里提交的版本本来就是纯 LF——是
+   本机某个写回环节（不是本任务的编辑操作本身）引入的 CRLF，具体机制
+   未查证到底，但现象和修复方法已经确认且可复现。
+2. `docker-compose.yml` 里 `kafka` 服务的 `ports: ["19092:9092"]`
+   实际上映射错了容器端口——`KAFKA_ADVERTISED_LISTENERS` 把
+   `PLAINTEXT_HOST` 端口设成了 `19092`（不是 `9092`），Confluent 镜像在
+   未显式设置 `KAFKA_LISTENERS` 时会让实际监听端口跟随
+   `ADVERTISED_LISTENERS` 里的端口号（容器内真正监听 `29092`/`19092`，
+   `9092` 上没有任何进程）。宿主 `19092→9092` 的转发因此打到一个空端口，
+   TCP 层面能连上（docker-proxy 先接受连接再尝试转发到后端），但后端
+   连接失败后立即被关闭，表现为"连接建立、发第一个请求后立即断开"。
+   这不在本任务允许改动的服务范围内（`kafka` 不是 flink 相关服务，边界
+   明确「别动别人的服务」），**未修复**，只记录现象和根因，供接手这个
+   映射的批次参考。本任务的验证绕过办法：不走宿主端口，改用
+   `docker exec map-kafka-1 kafka-console-producer/consumer --bootstrap-server
+   localhost:29092`（容器内网端口，一直工作正常）直接生产/消费验证事件。
+
 ### 11. 六张维度表暂无 3A 阶段上游（新识别的钩子，非 batch3A-plan 原有清单）
 
 `dim_model`/`dim_model_version`/`dim_prompt_version`/`dim_tool`/

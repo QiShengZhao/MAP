@@ -1,6 +1,6 @@
 """3A2-3 ①：routine load 定义脚本（run-events / domain-events → 事实表）。
 
-两种摄取机制，分开走（原因见各自 job 定义前的注释）：
+三种摄取机制，分开走（原因见各自 job 定义前的注释）：
 
 1. run-events 系（fact_agent_runs/fact_model_calls/fact_tool_calls/
    fact_retrievals/fact_handoffs）：消费 ``run-events-json`` topic
@@ -19,6 +19,21 @@
    新增的桥接 topic（复用 ``app.eventbus.avro_serde.avro_decode`` 真实解码
    ``domain-events`` 的 Avro 消息，转发出 JSON），与 run-events 系同一套
    format=json 机制，不碰 eventbus/。
+
+3. risk-metrics（3A4-1 新增，fact_risk_metrics）：**不需要桥接**——
+   ``eventbus/schemas.py`` 的 ``SUBJECTS["risk-metrics-value"]`` 虽然声明了
+   ``RISK_METRIC_V1`` 这个 Avro schema，但全仓没有任何生产者真的对这个
+   subject 调用过 ``avro_encode()``；``backend/flink/risk_job.py`` 的
+   ``KafkaSink`` 用的是 ``SimpleStringSchema`` + ``json.dumps``，
+   ``app.eventbus.risk_consumer.py`` 消费同一个 topic 时也是直接
+   ``json.loads(m.value)``——如果这个 topic 真是 Confluent Avro wire
+   format，risk_consumer 每条消息都会在 ``json.loads`` 处抛异常，而它是
+   docker-compose 里跑着的生产服务（``risk-consumer``），这本身就是
+   "topic 实际是 JSON" 的运行时证据。所以 risk-metrics 直接按 format=json
+   建 routine load，不必像 domain-events 那样先经一个桥接 topic 转码——
+   两者看似同构（"Doris 不支持 Avro，所以要转 JSON"），但 risk-metrics 从
+   一开始就不是 Avro，不存在"转"的必要。详见
+   ``docs/phase3/adr/ADR-02-doris-table-model.md``。
 
 Kafka broker 地址一律 ``kafka:29092``（compose 内网，容器间通信）——这是
 Doris BE 发起消费连接时用的地址，不是本脚本自己连 Kafka（本脚本只通过
@@ -193,6 +208,38 @@ FROM KAFKA (
     "kafka_broker_list" = "{KAFKA_BROKER_LIST}",
     "kafka_topic" = "domain-events-json",
     "property.group.id" = "doris_rl_fact_domain_events",
+    "property.kafka_default_offsets" = "OFFSET_BEGINNING"
+);
+""".strip(),
+
+    # ---------------------------------------------------------- risk-metrics
+    # 直接消费既有 ``risk-metrics`` topic（本来就是 JSON，见本文件模块
+    # docstring 第 3 节）——不新开桥接 topic。temp 列名故意跟目标列错开
+    # （window_start_ms/window_end_ms/dims_raw），因为目标列 window_start/
+    # window_end 是 DATETIME（需要 from_unixtime 转换）、dims_json 需要
+    # 从源字段 dims 改名，直接同名会被"目标列=源列"的映射规则覆盖成不做
+    # 转换（同 run-events 系 ts_ms→event_ts 的既有处理手法）。tenant_id/
+    # metric/value 三列源列/目标列同名、无需转换，直接原样列在 COLUMNS 里。
+    "rl_fact_risk_metrics": f"""
+CREATE ROUTINE LOAD map_analytics.rl_fact_risk_metrics ON fact_risk_metrics
+COLUMNS(tenant_id, window_start_ms, window_end_ms, metric, value, dims_raw,
+        dt = from_unixtime(window_start_ms/1000, '%Y-%m-%d'),
+        window_start = from_unixtime(window_start_ms/1000),
+        window_end = from_unixtime(window_end_ms/1000),
+        dims_json = dims_raw,
+        loaded_at = now())
+PROPERTIES (
+    "desired_concurrent_number" = "1",
+    "format" = "json",
+    "jsonpaths" = "[\\"$.tenant_id\\",\\"$.window_start\\",\\"$.window_end\\",\\"$.metric\\",\\"$.value\\",\\"$.dims\\"]",
+    "strip_outer_array" = "false",
+    "max_batch_interval" = "5",
+    "max_error_number" = "1000"
+)
+FROM KAFKA (
+    "kafka_broker_list" = "{KAFKA_BROKER_LIST}",
+    "kafka_topic" = "risk-metrics",
+    "property.group.id" = "doris_rl_fact_risk_metrics",
     "property.kafka_default_offsets" = "OFFSET_BEGINNING"
 );
 """.strip(),

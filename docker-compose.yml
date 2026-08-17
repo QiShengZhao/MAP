@@ -213,7 +213,13 @@ services:
     # 宿主 9092 被占用（同 postgres/redis 注释），改宿主 19092；容器内网监听
     # 名 kafka:29092 不变——Doris routine load / analytics 摄取脚本一律走
     # kafka:29092，与本条无关。
-    ports: ["19092:9092"]
+    # 宿主端口必须映到容器**真实监听**的 19092（PLAINTEXT_HOST），不是 9092：
+    # 改 KAFKA_ADVERTISED_LISTENERS 的 PLAINTEXT_HOST 端口后，镜像派生出的
+    # listeners 是 0.0.0.0:29092 + 0.0.0.0:19092，9092 上没有监听者。映到 9092
+    # 时 docker-proxy 仍接受 TCP 连接、后面却是空的——客户端表现为「TCP 连得上
+    # 但 bootstrap 立刻断开」，两个并行会话各自把它误判成 Windows 网络坑并绕过
+    # （3A4/3A1-3 验收查实，2026-08-17）。
+    ports: ["19092:19092"]
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
@@ -309,6 +315,12 @@ services:
     environment:
       FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-file:///opt/flink/checkpoints}
       FLINK_DEPLOYMENT_TARGET: ${FLINK_DEPLOYMENT_TARGET:-local}
+      # 3A4-2：checkpoint 迁 S3（MinIO）——只在 FLINK_CHECKPOINT_URI 是 s3://
+      # 时才被 configure-flink.sh 用到（见该脚本）；默认值对齐仓库其余服务
+      # 统一用的本机 MinIO 凭据（.env 的 S3_ACCESS_KEY/S3_SECRET_KEY 同值）。
+      FLINK_S3_ENDPOINT: ${FLINK_S3_ENDPOINT:-http://minio:9000}
+      FLINK_S3_ACCESS_KEY: ${FLINK_S3_ACCESS_KEY:-minioadmin}
+      FLINK_S3_SECRET_KEY: ${FLINK_S3_SECRET_KEY:-minioadmin}
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: flink-jobmanager
         jobmanager.memory.process.size: 768m
@@ -316,7 +328,7 @@ services:
         restart-strategy.exponential-delay.max-backoff: 60s
     volumes:
       - flink-checkpoints:/opt/flink/checkpoints
-    depends_on: [kafka]
+    depends_on: [kafka, minio]
     healthcheck:
       test: ["CMD", "curl", "-fs", "http://localhost:8081/overview"]
       interval: 10s
@@ -330,6 +342,11 @@ services:
     command: taskmanager
     environment:
       FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-file:///opt/flink/checkpoints}
+      # 同 flink-jobmanager：TaskManager 才是真正把 state 写进 S3 的一侧
+      # （JobManager 只协调 checkpoint 元数据），两边都需要这三个变量。
+      FLINK_S3_ENDPOINT: ${FLINK_S3_ENDPOINT:-http://minio:9000}
+      FLINK_S3_ACCESS_KEY: ${FLINK_S3_ACCESS_KEY:-minioadmin}
+      FLINK_S3_SECRET_KEY: ${FLINK_S3_SECRET_KEY:-minioadmin}
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: flink-jobmanager
         taskmanager.numberOfTaskSlots: 4
@@ -343,7 +360,7 @@ services:
         taskmanager.memory.jvm-overhead.max: 64m
     volumes:
       - flink-checkpoints:/opt/flink/checkpoints
-    depends_on: [flink-jobmanager]
+    depends_on: [flink-jobmanager, minio]
     deploy: { replicas: 1 }
   flink-submit:
     build: { context: ., dockerfile: backend/flink/Dockerfile }

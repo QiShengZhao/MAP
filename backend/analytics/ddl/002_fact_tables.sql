@@ -508,3 +508,42 @@ PROPERTIES (
   "dynamic_partition.buckets" = "8",
   "dynamic_partition.replication_num" = "1"
 );
+
+-- ============================================================
+-- fact_risk_metrics：3A4-1 新增，第 16 张事实表——治「risk-metrics 24h 即焚、
+-- 消费端内存攒批即弃」（plan.md §2.2 断点 4 / batch3A-plan.md §4.4「3A4-1」）。
+-- 智能层事实表，命名并入同一 fact_ 命名空间（§6.5 规则 2），不新开前缀。
+--
+-- 上游：Flink risk_job.py 的 1 分钟窗口聚合，7 个指标（tool_call_rate/
+-- error_rate/cost_per_min/distinct_tools/sandbox_exec_rate/approval_denied/
+-- token_rate，见 backend/flink/metrics_transform.py EXPECTED_METRICS），
+-- 每个 (tenant_id, window) 展开成 7 行落 Kafka risk-metrics topic（JSON，
+-- 不是 Avro——原因见 routine_load.py 模块 docstring「risk-metrics 实际
+-- 序列化形态」一节 / ADR-02），直接对该 topic 建 routine load，不经桥接。
+--
+-- Key/分区/分桶照 §7.2 惯例：事件类高频追加、不可变 → Duplicate Key；
+-- 按天分区 + 动态分区；hash(tenant_id) 分桶。retention 按「明细事实热 90
+-- 天」口径（ADR-02「Retention 落地映射」一节，日分区表统一 start=-90）。
+CREATE TABLE IF NOT EXISTS fact_risk_metrics (
+  tenant_id     VARCHAR(36)  NOT NULL,
+  dt            DATE         NOT NULL COMMENT '分区键：DATE(window_start)',
+  metric        VARCHAR(32)  NOT NULL COMMENT 'tool_call_rate|error_rate|cost_per_min|distinct_tools|sandbox_exec_rate|approval_denied|token_rate',
+  window_start  DATETIME     COMMENT '1 分钟窗口起点',
+  window_end    DATETIME     COMMENT '1 分钟窗口终点',
+  value         DOUBLE,
+  dims_json     STRING       COMMENT '预留维度扩展位；risk_job.py 当前恒发 {}，未启用',
+  loaded_at     DATETIME     COMMENT '本行落 Doris 的时间'
+) ENGINE=OLAP
+DUPLICATE KEY(tenant_id, dt, metric)
+PARTITION BY RANGE(dt) ()
+DISTRIBUTED BY HASH(tenant_id) BUCKETS 4
+PROPERTIES (
+  "replication_num" = "1",
+  "dynamic_partition.enable" = "true",
+  "dynamic_partition.time_unit" = "DAY",
+  "dynamic_partition.start" = "-90",
+  "dynamic_partition.end" = "3",
+  "dynamic_partition.prefix" = "p",
+  "dynamic_partition.buckets" = "4",
+  "dynamic_partition.replication_num" = "1"
+);

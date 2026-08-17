@@ -2,14 +2,45 @@
 
 run-events ──keyBy(tenant_id)──> 1min 滚动窗口(允许 10s 乱序) ──> risk-metrics
 
+risk-metrics 的落 Kafka 序列化形态是纯 JSON（``SimpleStringSchema`` +
+``json.dumps``），**不是** Confluent Avro wire format——``eventbus/
+schemas.py`` 的 ``SUBJECTS["risk-metrics-value"] = RISK_METRIC_V1`` 只是
+schema registry 的声明性契约，全仓没有任何一处对这个 subject 调用过
+``avro_encode()``（跟 ``run-events-value``/``domain-events-value`` 不同，
+后两者是真实 Avro，见 ``eventbus/bus.py``/``analytics/ingest/
+test_producer.py``）；``app.eventbus.risk_consumer.py`` 直接
+``json.loads(m.value)`` 消费本 topic 也是证据——如果是真 Avro，这行代码
+每条消息都会抛异常。3A4 给 risk-metrics 接 Doris 时，据此不新开一个
+"risk-metrics-json" 桥接 topic（不像 domain-events 那样需要桥接——
+domain-events 是真 Avro，risk-metrics 不是），直接对现有 ``risk-metrics``
+topic 建 format=json 的 routine load 即可，详见
+``backend/analytics/ingest/routine_load.py`` 与
+``docs/phase3/adr/ADR-02-doris-table-model.md``。
+
+聚合算法（parse_event / 7 指标计算 / 记录展开）拆在
+``metrics_transform.py``——纯函数，不依赖 pyflink，供
+``backend/tests/test_flink_metrics_sink.py`` 脱离 pyflink 直接单测（pyflink
+是几百 MB 的重依赖，只在本 Dockerfile 构建出的运行镜像里装，测试 venv/CI
+都没有）。本文件只保留"怎么把这些纯函数接进 Flink DataStream API"的胶水
+代码，计算逻辑不在这里重复。
+
 提交:
   flink run -py flink/risk_job.py \
     -pyreq requirements-flink.txt \
     --kafka-bootstrap kafka:9092
 """
 import argparse
-import json
 import logging
+import os
+import sys
+
+# metrics_transform.py 与本文件同目录（Dockerfile 把两个文件一起 COPY 到
+# /opt/jobs/），显式把本文件所在目录塞进 sys.path——不依赖"flink run 的 cwd
+# 恰好是这个目录"这种脆弱假设，也不依赖 PyFlink 的 -pyFiles 分发机制（Python
+# UDF 走 cloudpickle 序列化，通常能把闭包引用的函数对象一并带到 TaskManager
+# worker 进程，但 jobmanager/taskmanager 本就是同一份镜像构建出来的，两边
+# 文件系统天然都有这个文件，走本地 import 更直接、行为更容易预判）。
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from pyflink.common import Duration, Time, Types, WatermarkStrategy
 from pyflink.common.serialization import SimpleStringSchema
@@ -20,69 +51,18 @@ from pyflink.datastream.connectors.kafka import (
 from pyflink.datastream.functions import ProcessWindowFunction
 from pyflink.datastream.window import TumblingEventTimeWindows
 
+from metrics_transform import (aggregate_metrics, build_metric_records,
+                                parse_event, serialize_metric_record)
+
 log = logging.getLogger("flink.risk")
-
-FAIL_EVENTS = {"tool.failed", "run.failed", "guardrail.blocked", "budget.exceeded"}
-
-
-def parse_event(raw: str):
-    try:
-        ev = json.loads(raw)
-        payload = ev.get("payload")
-        p = json.loads(payload) if isinstance(payload, str) else (payload or {})
-        return (
-            ev["tenant_id"],
-            int(ev["ts_ms"]),
-            ev["event_type"],
-            p.get("tool_name") or "",
-            float(ev.get("cost_usd") or p.get("cost_usd") or 0.0),
-            int(p.get("total_tokens") or 0),
-        )
-    except Exception:
-        return None
 
 
 class AggregateWindow(ProcessWindowFunction):
     def process(self, key, ctx: ProcessWindowFunction.Context, elements):
-        tool_calls = errors = sandbox_execs = approval_denied = total = 0
-        cost = 0.0
-        tokens = 0
-        tools: set[str] = set()
-
-        for (_tid, _ts, etype, tool, c, tok) in elements:
-            total += 1
-            cost += c
-            tokens += tok
-            if etype == "tool.call":
-                tool_calls += 1
-                if tool:
-                    tools.add(tool)
-            if etype in FAIL_EVENTS:
-                errors += 1
-            if etype == "sandbox.exec":
-                sandbox_execs += 1
-            if etype == "approval.rejected":
-                approval_denied += 1
-
+        metrics = aggregate_metrics(elements)
         ws, we = ctx.window().start, ctx.window().end
-        metrics = {
-            "tool_call_rate": float(tool_calls),
-            "error_rate": errors / total if total else 0.0,
-            "cost_per_min": cost,
-            "distinct_tools": float(len(tools)),
-            "sandbox_exec_rate": float(sandbox_execs),
-            "approval_denied": float(approval_denied),
-            "token_rate": float(tokens),
-        }
-        for name, value in metrics.items():
-            yield json.dumps({
-                "tenant_id": key,
-                "window_start": ws,
-                "window_end": we,
-                "metric": name,
-                "value": value,
-                "dims": {},
-            })
+        for record in build_metric_records(key, ws, we, metrics):
+            yield serialize_metric_record(record)
 
 
 def build_job(bootstrap: str, source_topic: str = "run-events-json",
@@ -90,6 +70,12 @@ def build_job(bootstrap: str, source_topic: str = "run-events-json",
     env = StreamExecutionEnvironment.get_execution_environment()
     env.set_parallelism(2)
     env.enable_checkpointing(30_000)
+    # 官方文档标准做法：显式把 metrics_transform.py 挂进 Flink 的 python 依赖
+    # 分发机制，保证 UDF（AggregateWindow.process 内部调用的 aggregate_metrics
+    # 等）在 TaskManager worker 进程里一定能 import 到——不完全依赖上面
+    # sys.path 的本地文件系统假设（同镜像天然成立，但显式声明更不脆弱）。
+    env.add_python_file(os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "metrics_transform.py"))
 
     source = (KafkaSource.builder()
               .set_bootstrap_servers(bootstrap)
