@@ -1,0 +1,303 @@
+# 三期批次 3A · Data Foundation（任务级实施计划）
+
+日期：2026-08-17（v1.3：v1.1 按 F-13..F-30 收口复核；v1.2 增组 3A7 业务域接入；v1.3 按二期正式结项 `phase2-closure.md` 增 3A0-8 并确认旗标已生产打开）
+周期：**10 周** · 工作量约 **70 人日** · 需约 **1.4 人并行** · 并行边界见 `parallel-plan.md`
+上游：`docs/phase3/plan.md` §19.1 · 输入文档 §7–§11/§26/§28/§33–§34 · `docs/phase2/decisions/topology.md`（T-BIZ4）
+
+> 本文档的输入是 **2026-08-16 对现网代码的实测**（三路审计），不是对上游文档的转述。
+> 凡与上游文档冲突处以本文档为准，冲突项列在 §0。
+
+---
+
+## §0 现状（实测）
+
+| 领域 | 现状 | 要补的缺口 |
+|---|---|---|
+| 事件 schema | Avro `RunEvent` v2：payload 为 JSON string、**无 env / 版本四元组 / step 成本字段**（`eventbus/schemas.py:12`） | schema v3（3A0-3） |
+| 领域事件 | ERP 39 种事件走 outbox→Redis pub/sub（`services/shop_erp/events.py:106-108`），**不进 Kafka**，与平台 run 事件双总线并行 | domain-events sink（3A1） |
+| 结算 | `decision_outcomes` **无任何写入方**；`settle_at` 无人扫；`feeds_rsi` 永远 False | 结算器（3A0-5） |
+| 版本 | `AgentDef`/`WorkflowDef`/`Skill` 无版本字段，`instructions` 就地覆盖即丢（`models.py:522-535,1545-1567,512-520`）；Playbook 只有 YAML+内存对象 | 版本表（3A0-4） |
+| 轨迹 | 归档管道生产级已调度；但 `context_digest` 三字段留空（`trajectory_archive.py:76-79`）、`tool_version=1` 硬编码（`:35`）、`outcome_verdict` 永不回填（`:86-88`） | 回填 + 接注册表（3A0-6/3A5-2） |
+| 指标 | `risk-metrics` 24h 即焚、消费端内存攒批即弃；`ops_metrics` 零起点（全仓无物化视图）；12 个分析端点 PG 直查 + Redis 缓存，`stats_trend` 用 service 会话旁路 RLS 后手工过滤（`api.py:4690`） | Doris + sink（3A2/3A4/3A6-3） |
+| Lake | 单桶 `agent-artifacts` 混装；轨迹 `trajectories/{env}/{tenant}/{y}/{m}/{d}/` NDJSON 分区已是雏形 | 三桶 + Parquet（3A3） |
+| CDC | 零；PG 未开 `wal_level=logical` | 预埋（3A2-3 附带） |
+| retrieval 信号 | 无 `retrieval.*` 事件（memory 检索是普通 tool.call）——fact_retrievals 无上游 | runner 增发（3A5-1） |
+| 拓扑 | T-BIZ4 定案单机 VPS、K8s 已删；数据面资源诉求必然命中其重估触发条件 | 重估定案（3A0-1） |
+| 二期收口 | 二期已正式结项（`phase2-closure.md`，15d1ba9）：**六个引擎旗标已生产打开且稳定**；SEO pack 已入库（F-14）但 CI 无断言；引擎六不变量无 CI 断言；batchF 计划文档仍缺；**guard_metrics 只有手动触发点（结转-6，prod 正在裸奔）** | 3A0-2/3A0-7/3A0-8 |
+
+## §1 准入判据（优先级严格递减）
+
+| 类 | 判据 | 任务 |
+|---|---|---|
+| **正在流失数据**（不可追溯） | 事件缺 env/成本历史不可补采；样本缺 consent 合规上只能弃用；版本每覆盖一次丢一版；决策无结算每天过期 | 3A0-3 / 3A0-6 / 3A0-4 / 3A0-5 |
+| **外部关键路径** | 数据面机器资源采购/租用周期不受本仓控制 | 3A0-1（第一周启动） |
+| **二期硬判据无证据** | 「第二 domain 0 行引擎改动」无 git/CI 证明 | 3A0-2 |
+| **结构性断点** | 双总线不通、指标层不存在、血缘零起点 | 3A1 / 3A2 / 3A6 |
+
+---
+
+## §2 组 3A0 · 前置（二期承接 + 不可追溯五项）
+
+### 2.1 现状（实测）
+
+见 §0「结算 / 版本 / 事件 schema / 二期收口」四行。补充：`agent_decisions` 唯一写入方是人工驳回端点（`services/shop_erp/api.py:921-936`，`playbook_id="legacy:{agent_type}"` 占位）；`engine/rsi/outcomes.py` 的 `summarize()` 只统计 `feeds_rsi=True`，当前恒为空集。
+
+### 2.2 任务
+
+| ID | 内容 | 预估 |
+|---|---|---|
+| 3A0-1 | T-BIZ4 重估定案：交易面/数据面分离方案、资源采购/租用启动，出 **ADR-01**（修订 T-BIZ4 适用范围而非废止） | 2d（+外部周期） |
+| 3A0-2 | CI 增两断言：①「packs/ 变更不改 engine/」grep 判据（SEO pack 本体已入库 F-14，只补断言）②引擎六不变量断言（F遗-9） | 1d |
+| 3A0-3 | 🔶 事件 schema v3：`RUN_EVENT_V3` + `DOMAIN_EVENT_V1` 定稿注册（ADR-23） | 3d |
+| 3A0-4 | 🔶 版本表迁移：`agent_versions` / `workflow_versions` / `skill_versions` / `playbooks`（持久化）四表（P4） | 3d |
+| 3A0-5 | 🔶 Outcome 结算器窄通路：settle 调度 + commerce 域 Resolver（P5） | 5d |
+| 3A0-6 | context_digest 回填（P2）+ Sample 治理字段与 `TenantPolicy.training_consent`（P3，ADR-20） | 4d |
+| 3A0-7 | 补 `docs/phase2/batchF-plan.md` 收口文档（F-1..F-30 事实回填；旗标灰度已由结项前完成并生产打开，不再是任务） | 1d |
+| 3A0-8 | 🔶 **guard_metrics 定时消费器（结项结转-6）**：scheduler（注册器化后）周期评估守护指标 → 劣化调 F-24 回滚执行器 → 告警复用 burn_monitor 通道。**prod 旗标已全开而守护指标只有手动触发点（`execution/guard_metrics_hook.py`）——正在裸奔，与 3A0-1 并列第一优先** | 2d |
+| 3A0-8b | 🔶 **GuardTarget 持久化 + apply 接线**（3A0-8 验收发现的收尾）：①`guard_targets` 表（序列化 apply_result/回滚位，迁移号 **0115** 缓冲号占用）+ 定时器从表加载；②四条 apply 成功路径（rsi_round/structure/text/code path）落 register——E/P 协作，E 线部分动 `packs/`。**没有它，定时器每轮评估数为 0，转-6 未真正闭环** | 3d |
+
+### 2.3 关键任务 §47 规格展开（🔶 三项）
+
+**TASK 3A0-3 · 事件 schema v3**
+
+```
+Bounded Context: Trajectory/Analytics    Aggregate: RunEvent/DomainEvent
+Goal: Avro 事件携带 env、agent/playbook/prompt/workflow/tool 版本、step 级 tokens/cost/latency
+Why: 事件侧不带则历史不可补采（P1）；Doris 全部事实表依赖这些列
+Current: RUN_EVENT_V2（payload string、无 env）；领域事件无 Avro schema
+Target: V3 subject 注册（BACKWARD：只追加带默认值字段）；DOMAIN_EVENT_V1 复用 outbox 信封字段
+Schema: env(default "prod")、agent_version(default "")、playbook_version、prompt_version、
+        workflow_version、tool_version、tokens_in/out(default 0)、cost_usd(default 0)、latency_ms(default 0)
+Events: run-events 升 v3；domain-events 新建 v1
+Dependencies: 无（先于 3A1/3A2）    Backward Compat: v2 消费者不受影响（默认值）
+Migration: 无 DB 迁移；Schema Registry subject 演进
+Tests First: serde 往返、v2 消费者读 v3、缺省值断言、env 必为 sim|prod 枚举校验
+Failure Cases: 未知 env 值 fail-loud；生产者未填版本时默认空串不阻塞（记 metric 报警）
+Feature Flag: EVENT_SCHEMA_V3_ENABLED（生产者侧灰度）    Rollback: 降回 v2 序列化，消费兼容
+Acceptance: 新事件含全部 v3 字段；audit-writer/relay/Flink 无重启故障
+```
+
+> **3A0-3 验收记录（2026-08-17，Fable）**：已交付（11 新测试 + 39 既有全绿），两处偏差已裁定：
+> ① `cost_usd` **不追加**——v2 已有同名 nullable 字段，实测 Avro 同名双字段解码静默互覆（「静默做错事」的 schema 层形态）；复用 v2 字段，flag 开时未传兜底 0.0，类型保持 nullable。规格原文的「cost_usd(double, default 0)」以此为准修正。
+> ② `DOMAIN_EVENT_V1` 补 `event_id`（必填，映射 outbox `envelope["id"]`）——规格原文漏列，冻结前补齐（返修中）。
+> 🔴 **部署约束**：`EVENT_SCHEMA_V3_ENABLED` 在 prod 开启的前置 = **3A5-1 env 接线完成**——当前 env 零真实调用点，先开 flag 会把 sim 事件错标为 prod，污染 env 隔离。ADR-23 正式文件随 3A0-7 落（冻结物暂为 schemas.py 顶部注释）。
+
+> **W0 首波验收记录（2026-08-17，Fable；提交 c1106d5/1b680a7/7262100）**：
+> · 3A0-3 通过（一轮返修补 event_id；12+39 测试绿）——**H1 契约冻结**。
+> · 3A0-8 按交付范围通过（注册器四层等价证据、92/92 依赖测试绿、缺数据只告警不回滚）；**关键限制如实上报**：GuardTarget 为进程内存态且零生产调用方（apply 在 worker 进程、定时器在 scheduler 进程，跨进程不可见）→ 新任务 **3A0-8b**（持久化 + 接线），转-6 在 8b 落地前不算闭环。
+> · 3A0-2 通过（12 断言 + 漂移检测 allowlist + diff gate）；顺手修正 `engine/__init__.py` 失效 docstring 引用；9 处文档性领域词 grandfathered 保留，Constraint↔GUARDRAILS 映射固化归入 3C6-3。
+> · config.py 双泳道段并发碰撞按 §3 协议自然化解（两段独立追加），随 3A0-3 一次入库。
+
+**TASK 3A0-4 · 版本表迁移**
+
+```
+Bounded Context: Deployment/Governance    Aggregate: AgentVersion/WorkflowVersion/SkillVersion/Playbook
+Goal: 四张版本表；主表更新时自动落版本行；Playbook 从 YAML 加载态获得持久化 Authority
+Why: instructions 就地覆盖即丢（P4）；回滚执行器（3D3）与全部 lineage 的前置
+Schema: 各表含 id/entity_id/version/内容快照(JSON)/created_by/created_at/change_reason；
+        版本号自增且 (entity_id, version) 唯一；存量数据回填为 v1
+Migration: 迁移号 **0111**（parallel-plan §4 于 2026-08-17 重定基线：实况 head=0110，0109/0110 已被二期 F-28/B-E-1 占用）；登记 db_bindings→PLATFORM
+Tests First: 更新主表自动 +1 版本；并发更新版本连续性；回填 v1 幂等；RLS 隔离
+Failure Cases: 直写主表绕过版本钩子 → 以统一 service 层收口，测试断言无旁路
+Feature Flag: 无（记录类，常开）    Rollback: 只加表不改主表结构，可安全回退
+Acceptance: 改一次 AgentDef.instructions 产生一条 agent_versions；dim_agent_version 可同步
+```
+
+**TASK 3A0-5 · Outcome 结算器窄通路**
+
+```
+Bounded Context: Outcome    Aggregate: DecisionOutcome/OutcomeResolver
+Goal: scheduler 周期扫 agent_decisions 中 settle_at 到期未结算者 → 调 domain Resolver 取观测值
+      → 写 DecisionOutcome(verdict) → 回填 AgentTrajectory.outcome_verdict 与 feeds_rsi
+Why: 学习链源头断点（P5）；RSI/Reward/Preference/背离监控共同前置
+Current: 表在、无写入方；contracts.Playbook.settle_offset_seconds 已表达观测窗口
+Domain Rules: verdict ∈ hit/miss/inconclusive/confounded；expected_direction+min_delta 判定；
+      baseline_source=history（3D 前）；confounded 规则库最小集（数据缺失/外生事件标记）
+Events: decision.settled（domain-events，v1）
+Dependencies: 3A0-3（事件）    Migration: 无新表
+Tests First: 到期结算/未到期不动/重入幂等（Unique(decision_id,window)）/verdict 四态各一例/
+      feeds_rsi 仅 hit|miss 置 True/租户与 env 隔离
+Failure Cases: Signals 取数失败 → inconclusive + 重试上限；驳回决策（status=rejected）不结算；
+      多窗口（7d/30d/90d）各自独立行
+Performance: 单批 ≤500 决策/轮，落后告警    Feature Flag: OUTCOME_SETTLER_ENABLED（默认开 staging）
+Rollback: 关 flag 即停，无副作用    Observability: 结算延迟/成功率进 pipeline_health
+Acceptance: feeds_rsi=True 真实样本 >0；rsi/outcomes.summarize() 吃到真实数据
+```
+
+### 2.4 关键约定
+
+- **P1–P5 全部在本组完成，不许滑批**——这是本批次存在的第一理由。
+- 3A0-1 若资源两周内不落地：3A2 全组用**本机 compose 单节点 Doris** 先行表模型开发，不阻塞；切换只是重部署。
+- consent 默认 `none`；历史无 consent 数据显式标记 `consent_scope=absent`，**不做追溯认定**。
+
+---
+
+## §3 组 3A1 · 事件总线合一
+
+### 3.1 现状（实测）
+
+outbox 发布循环（`events.py:81-119`）：轮询 + 指数退避 + DEAD 终态 + Redis publish；信封已有 schema_version/trace_id/aggregate 字段。Kafka 侧 `ensure_topics()` 集中管理 topic。
+
+### 3.2 任务
+
+| ID | 内容 | 预估 |
+|---|---|---|
+| 3A1-1 | `domain-events` topic（12 分区 / 30d 保留 / key=tenant_id）+ DOMAIN_EVENT_V1 Avro 化 | 2d |
+| 3A1-2 | outbox 发布循环加 Kafka sink（**双写**：Redis 保留 SSE；Kafka 失败不阻塞 Redis 路径，独立重试位点列 `kafka_published_at`） | 2d |
+| 3A1-3 | 影子消费对比两周（Kafka 侧 vs outbox 表逐条核对）→ 出对比报告 → 下游（Doris/结算）切 Kafka | 2d |
+
+### 3.3 关键约定
+
+- **PG outbox 表仍是唯一事实源**（ADR-24）；Kafka 是传输，不是 Authority——双写 ≠ Authority Redundancy。
+- 消费者对未知 event_type **fail-loud 进 DLQ**，不静默跳过（「静默做错事」预防）。
+
+---
+
+## §4 组 3A2 · Doris
+
+### 4.1 现状（实测）
+
+零存量。上游就绪度：run-events（有）、domain-events（3A1）、PG 批同步源表（decisions/outcomes/版本表）随 3A0 齐备。
+
+### 4.2 任务
+
+| ID | 内容 | 预估 |
+|---|---|---|
+| 3A2-1 | Doris 部署（compose，ADR-01 定的形态；FE+BE 单节点起步，冷存储指向 MinIO） | 2d |
+| 3A2-2 | DDL 入仓版本化（`analytics/ddl/`）：12 维 + 3A 波次 10 事实表（`plan.md` §7.1，含 dim_experiment/fact_evaluations 等空表先建） | 4d |
+| 3A2-3 | 接入管道：routine load（run-events/domain-events→事实表）+ PG 批同步（decisions/outcomes/版本表→dim/fact，分钟级）；**顺手开 PG `wal_level=logical`（预埋，ADR-03）** | 4d |
+| 3A2-4 | 首批 3 个 MV（租户×日成本 / 租户×剧本×日命中率 / 模型×日调用与失败率）+ **PG↔Doris 对账测试**（行数+金额，Data Quality Test） | 3d |
+| 3A2-5 | 分析查询服务层（统一拼租户谓词 + env 谓词，禁止透传原始 SQL） | 2d |
+
+### 4.3 关键约定
+
+- Key/分区/分桶严格按 `plan.md` §7.1；偏离须先改 ADR-02，不许代码先行。
+- **Doris 职责禁区**（输入文档 §7）写进 ADR-02 与 review checklist：不承担交易/支付/租户身份/Runtime 状态机。
+- 对账不平 → 阻塞出口验收，不允许「先上线后补账」。
+
+---
+
+## §5 组 3A3 · Raw Lake
+
+| ID | 内容 | 预估 |
+|---|---|---|
+| 3A3-1 | 三桶分层：`map-raw` / `map-datasets` / `map-models`；不可变前缀 + 生命周期策略（ADR-04/21） | 2d |
+| 3A3-2 | 轨迹 Parquet 双写（NDJSON 保留；同分区布局） | 2d |
+| 3A3-3 | 事件归档 job：Kafka（两 topic）→ `map-raw/events/{topic}/{env}/{dt}/` NDJSON | 2d |
+
+约定：现有 `agent-artifacts` 桶不动（artifact/checkpoint 原地）；轨迹归档新写入切 `map-raw`，旧对象不搬迁（记录分界时间）。
+
+## §6 组 3A4 · Flink 扩展
+
+| ID | 内容 | 预估 |
+|---|---|---|
+| 3A4-1 | 指标 sink：`risk-metrics` → Doris（治「24h 即焚」；risk_consumer 实时判定逻辑不动） | 2d |
+| 3A4-2 | checkpoint 迁 S3（`FLINK_CHECKPOINT_URI` 已支持，改配置 + 恢复验证） | 1d |
+
+## §7 组 3A5 · 信号补齐
+
+| ID | 内容 | 预估 |
+|---|---|---|
+| 3A5-1 | runner 增发 `retrieval.*`（召回条目数/分数/来源 memory_ids）与 `model.call` step 事件（v3 成本字段落值） | 2d |
+| 3A5-2 | 轨迹 `tool_version` 接统一工具注册表（替换 `_LEGACY_TOOL_VERSION=1`） | 1d |
+
+约定：`model.delta` 流式事件不进轨迹归档（保持现状）；step 成本以 `model.call` 聚合为准，run 级 `Run.usage` 口径不变（对账测试覆盖两口径一致性）。
+
+## §8 组 3A6 · 血缘与治理
+
+| ID | 内容 | 预估 |
+|---|---|---|
+| 3A6-1 | `lineage_edges` 通用边表 + 首批写入方（Trajectory→Decision、Outcome→Decision、AgentVersion→组件版本）（ADR-22） | 3d |
+| 3A6-2 | Retention 落地：Doris 分区 TTL、Lake 生命周期、PG 明细清理任务；**删除级联设计**（租户删除请求 → Lake/Doris/PG 三层，留审计）（ADR-21） | 3d |
+| 3A6-3 | 分析端点第一批迁 Doris（stats/overview、stats/trend、analytics/overview）：显式租户谓词 + 新旧对照测试（治 C-5 旁路 RLS 先例） | 3d |
+
+---
+
+## §9 组 3A7 · 业务域接入与数仓分层约定（v1.2 新增，数据中台 3I 的前置）
+
+### 9.1 现状（实测）
+
+业务数据（orders/order_items/products/inventory/customers/shop_funnel_events/analytics_events）全在 PG OLTP，无任何同步与分层；12 个统计端点直查这些表（`services/shop_erp/api.py:4635-4742`）。3A2-3 的批同步管道与 3A1 的 domain-events 流即其接入通道，本组只是扩接入面 + 定分层约定。
+
+### 9.2 任务
+
+| ID | 内容 | 预估 |
+|---|---|---|
+| 3A7-1 | 业务域 ODS 批同步：六域表（orders/order_items/products/inventory/customers/funnel）→ Doris `ods_*`（复用 3A2-3 管道；含 env 与租户列；对账测试覆盖） | 4d |
+| 3A7-2 | 🔶 数仓分层命名约定定稿（`ods_/dwd_/dws_/ads_` 前缀，智能层事实表并入同一命名空间；**ADR-25 与 3I0 共用**）+ DWD 首表 `dwd_order_item_detail`（订单明细宽表，验证分层链路） | 2d |
+
+### 9.3 关键约定
+
+- **分层命名从本批次第一张 DDL 就执行**——命名错了后补 = 全部重建（不可追溯项的近亲）；3A2-2 的 DDL 按此约定回改。
+- 本组只做 ODS + 一张 DWD 验证表；DWS/ADS/指标注册表/取数服务全部在 3I，不在本批次夹带。
+- 业务域同步是**只读旁路**：对 OLTP 无写、无 schema 变更，失败不影响交易面。
+
+## 🪝 后续批次钩子（本批次 Definition of Done 的一部分）
+
+| 钩子 | 落在 | 不留的代价 |
+|---|---|---|
+| `dim_experiment` / `fact_evaluations` / `fact_rewards` / `fact_training_samples` 空表先建 | 3A2-2 | 3B/3D/3E 接入时改 DDL 版本 |
+| `decision.settled` 事件进 domain-events | 3A0-5 | 3B Business Eval / 背离监控无订阅源 |
+| lineage_edges 的 edge_type 枚举含全部 §28 环节 | 3A6-1 | 后续平台接入改枚举（静默做错事风险） |
+| Sample 治理字段全 12 项（含暂不消费的 label_source/redaction_version） | 3A0-6 | 3E Dataset Factory 建表返工 |
+| consent 三态含 `own_models`（三期只用 none/shared 判定） | 3A0-6 | 租户自有模型训练（后续）改枚举 |
+| 全部 DDL 走 `ods_/dwd_/dws_/ads_` 命名（v1.2） | 3A2-2/3A7-2 | 3I 数仓分层与指标注册表要重建表 |
+| ODS 六域表含 env 与租户列（v1.2） | 3A7-1 | 3I 的 DWS/报表无法按 env 隔离 |
+
+## 排期与依赖
+
+```
+周1    3A0-1(定案+启动采购) · 3A0-8(裸奔止血) · 3A0-2 · 3A0-3
+周2    3A0-4 · 3A0-5 起 · 3A1-1
+周3    3A0-5 完 · 3A0-6 · 3A1-2
+周4    3A0-7 · 3A1-3(影子两周起) · 3A2-1
+周5-6  3A2-2 · 3A2-3 · 3A3-1..3
+周7    3A2-4 · 3A4-1..2
+周8    3A2-5 · 3A5-1..2
+周9    3A6-1..3 · 3A7-1
+周10   3A7-2 · 对账/验收/缓冲 · batch3B/3I 前实测复核
+```
+
+依赖：3A0-3 → 3A1/3A2/3A5；3A0-4 → dim 同步与 3A6-1；3A0-5 → fact_outcomes；3A1-3 影子期与 3A2 并行不阻塞。
+
+## 出口验收（全绿才进 3B）
+
+| # | 验收项 | 怎么验 |
+|---|---|---|
+| 1 | P1–P5 全部上线 | 新事件含 v3 字段；`select count(*) from decision_outcomes` >0；改 AgentDef 产生版本行；样本治理字段存在；新轨迹 context_digest 非空率 ≥95% |
+| 2 | feeds_rsi 真实样本 >0 | SQL + `rsi/outcomes.summarize()` 单测跑真实数据 |
+| 3 | 0 行引擎改动判据 CI 绿 | CI 日志含两断言通过 |
+| 4 | 事件进 Doris ≤5min | 注入标记事件计时 |
+| 5 | PG↔Doris 对账通过 | Data Quality Test 套件绿 |
+| 6 | 双总线影子对比零差异 | 对比报告入 `docs/phase3/evidence/` |
+| 7 | 三个分析端点 Doris 版与 PG 版结果一致且带租户谓词 | 对照测试 + grep 无裸 SQL |
+| 8 | ADR-01/03/04/20/21/22/23/24 + ADR-25（分层命名部分）定稿 | 文件存在且状态=已定案 |
+| 9 | 业务域 ODS 六表可查且对账通过；全部 DDL 遵循分层命名（v1.2） | 对账套件绿 + DDL grep 无未加前缀表 |
+
+## 风险
+
+| 风险 | 缓解 |
+|---|---|
+| 🔴 数据面资源延期 | 本机单节点先行；切换=重部署，DDL/管道代码不变 |
+| 🟠 Doris 学习曲线（团队首个 OLAP 组件） | 3A2-1 起即写 runbook；对账测试兜底正确性 |
+| 🟠 双写增加 outbox 循环故障面 | Kafka sink 失败不阻塞 Redis；独立位点独立重试 |
+| 🟡 v3 字段生产者漏填 | 默认值不阻塞 + 漏填率 metric 报警 |
+
+## 与并行会话的边界
+
+| 文件/区域 | 归属 |
+|---|---|
+| `eventbus/` `analytics/` `intelligence/` `backend/flink/` | 本批次独占 |
+| `domain/models.py` 新表段、alembic 新迁移号 | 先声明再占用（并行会话协作协议，冲突改挂并记录） |
+| `services/shop_erp/api.py` | 只动三个分析端点，不碰其余（6299 行大文件，最小 diff） |
+
+## 明确不做（顺延）
+
+| 项 | 去向 | 理由 |
+|---|---|---|
+| Debezium/Connect 部署 | ADR-03 触发条件 | outbox+批同步已覆盖；单机组件克制 |
+| fact_evaluations/rewards/experiments/training_samples 数据接入 | 3B/3D/3E | 空表先建，上游未生 |
+| 全部 12 个分析端点迁移 | 3B 起随平台逐步 | 先证明三个的正确性范式 |
+| Doris 多副本/HA | 3H | 先通再硬化 |
+
+🔴 本批次若发现契约表达不了某类东西，**记录进 ADR 待决项，不改契约**（沿二期 batch0-plan §8 纪律）。
