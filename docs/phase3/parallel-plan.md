@@ -94,7 +94,7 @@
 | 0113 | P | 3A6-1 lineage_edges | 预留 |
 | 0114 | D | 3A1-2 outbox 加 `kafka_published_at` 列 | 预留 |
 | 0115–0116 | P/D | 3A 缓冲（含 3A0-8 如需状态表、3A7 辅助表） | 预留 |
-| 0117 | P | 3B0-1 EvalRegistry 表组 | **占用中**（3B 会话，down_revision=0110；A 线如先落号需协调重挂） |
+| 0117 | P | 3B0-1 EvalRegistry 表组（六表） | **已用** b3cc887（down_revision=0110） |
 | 0118–0119 | P | 3B3 Reward 两表 · 3B5 标注表 | 预留 |
 | 0120 | E | 3B4 failure 辅助表（如需） | 预留 |
 | 0121–0123 | D | 3I0 Metric Registry · 3I4 DQ 结果表 · 3I5 catalog（如落 PG） | 预留 |
