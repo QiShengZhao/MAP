@@ -124,7 +124,10 @@ def test_original_background_jobs_plus_guard_metrics_timer_registered():
                  # app.intelligence.eval_registry.divergence_job。
                  "eval_divergence_report_timer",
                  # 3B6-1：90 天 sim 定期回归（3B 会话注册）。
-                 "sim_regression_timer"}
+                 "sim_regression_timer",
+                 # 3A3-3：事件归档 job（run-events + domain-events →
+                 # map-raw/events/，见 app.eventbus.event_archiver）。
+                 "event_archiver_timer"}
 
 
 def test_register_rejects_duplicate_job_name(_isolated_job_registry):
