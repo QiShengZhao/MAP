@@ -341,6 +341,22 @@ class Settings(BaseSettings):
     FLINK_CHECKPOINT_URI: str = "file:///opt/flink/checkpoints"
     PLATFORM_ADMIN_EMAILS: str = ""
 
+    # --- lane D flags ---
+    # 3A0-3：事件 schema v3（RUN_EVENT_V3，见 app/eventbus/schemas.py）。默认
+    # False——staging 先行验证 audit-writer/relay/Flink 不因新字段重启故障，
+    # prod 由部署层开（batch3A-plan §2.3 Feature Flag 行）。关闭时
+    # build_run_event()/publish_run_event() 与升级前逐字节等价。
+    EVENT_SCHEMA_V3_ENABLED: bool = False
+
+    # --- lane P flags ---
+    # 3A0-8（二期结项结转-6）：guard_metrics 定时消费器。F-23/F-24 把
+    # 「评估+告警」「劣化→回滚」都接线完成了，但截至本任务之前只有手动
+    # 触发点（execution/guard_metrics_hook.py）——prod 六个引擎旗标已全部
+    # 打开，守护指标却靠人手动调用才生效，等于裸奔。默认开 = 止血项，
+    # 不是常规灰度开关。
+    GUARD_METRICS_TIMER_ENABLED: bool = True
+    GUARD_METRICS_INTERVAL_SEC: int = 300
+
     @field_validator("JWT_KEYS", "CORS_ORIGINS", "TRUSTED_HOSTS", mode="before")
     @classmethod
     def _parse_json_list_or_dict(cls, v: Any):

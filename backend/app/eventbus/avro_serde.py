@@ -67,8 +67,11 @@ def registry() -> SchemaRegistryClient:
     return _registry
 
 
-async def avro_encode(subject: str, record: dict) -> bytes:
-    schema = SUBJECTS[subject]
+async def avro_encode(subject: str, record: dict, schema: dict | None = None) -> bytes:
+    """``schema`` 显式传入时覆盖 ``SUBJECTS[subject]``——同一 subject 下的
+    BACKWARD 演进（如 run-events-value 从 v2 灰度到 v3）靠这个口子，不必新开
+    subject。省略时行为与此前完全一致。"""
+    schema = schema or SUBJECTS[subject]
     sid = await registry().register(subject, schema)
     buf = io.BytesIO()
     fastavro.schemaless_writer(buf, fastavro.parse_schema(schema), record)
