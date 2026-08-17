@@ -97,7 +97,7 @@
 | 0116 | P | 3A0-5 Outcome 结算器窄通路：decision_outcomes 加 window 列（+ Unique(decision_id, window)） | **已用**（3A0-5，down_revision=0111——0111 若尚未落地，验收时需按当时真实 head 调整并回写本表） |
 | 0117 | P | 3B0-1 EvalRegistry 表组（六表） | **已用** b3cc887（down_revision=0110） |
 | 0118 | P | 3B3-1 reward_specs（单表并版本） | **已用** 91a4385（down_revision=0112；预挂 A 链顶策略首次全程无撞车落地，链条单头 head=0118 已验） |
-| 0119 | P | 3B5-1 标注任务表 | **占用中**（3B 会话第三波，down=0138） |
+| 0119 | P | 3B5-1 annotation_tasks | **已用** 7249581（down=0138，链单头 head=0119 已验） |
 | 0120 | E | 3B4 failure 辅助表（如需） | 预留 |
 | 0121–0123 | D | 3I0 Metric Registry · 3I4 DQ 结果表 · 3I5 catalog（如落 PG） | 预留 |
 | 0124–0125 | E | 3C0 OptimizationJob/Candidate 表（含转-4 审计字段） | 预留 |
