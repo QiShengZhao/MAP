@@ -96,7 +96,8 @@
 | 0115 | P | 3A0-8b GuardTarget 持久化（`guard_targets`）+ 外生冲击持久化（`exogenous_shocks`，顺手处理 settler.py 同款零调用方问题） | **已用**（3A0-8b，`20260817_0115_guard_targets.py`，down_revision="0137"——验收当日实测真实 head 为 0137，链条 0108→0109→0110→0117→0111→0116→0137 单头，非号段表面顺序暗示的 0114；号序≠链序已成惯例。0112（3A0-6）随后重挂到本迁移之后收敛双头，链条现为 0137→0115→0112，见 0112 行内注释。本任务未提交 git，提交号留待用户/后续流程接手） |
 | 0116 | P | 3A0-5 Outcome 结算器窄通路：decision_outcomes 加 window 列（+ Unique(decision_id, window)） | **已用**（3A0-5，down_revision=0111——0111 若尚未落地，验收时需按当时真实 head 调整并回写本表） |
 | 0117 | P | 3B0-1 EvalRegistry 表组（六表） | **已用** b3cc887（down_revision=0110） |
-| 0118–0119 | P | 3B3 Reward 两表 · 3B5 标注表 | 预留 |
+| 0118 | P | 3B3-1 reward_specs（单表并版本） | **占用中**（3B 会话，down_revision=0112——按本表 A 链声明预挂 0115→0112 之后，避免 0137 复刻双头；0115/0112 落 main 前该迁移暂不合入） |
+| 0119 | P | 3B5 标注表 | 预留 |
 | 0120 | E | 3B4 failure 辅助表（如需） | 预留 |
 | 0121–0123 | D | 3I0 Metric Registry · 3I4 DQ 结果表 · 3I5 catalog（如落 PG） | 预留 |
 | 0124–0125 | E | 3C0 OptimizationJob/Candidate 表（含转-4 审计字段） | 预留 |
