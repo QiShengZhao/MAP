@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import time
 from datetime import datetime
 from uuid import uuid4
 
@@ -78,6 +79,51 @@ _EVIDENCE_TOOL_VERSION = 1
 # 体系）。用一个显式的、一眼能看出"这是接线层承认的语义缺口"的哨兵值，
 # 而不是编一个假的 objective id 或留空字符串糊弄过去。
 _EVIDENCE_NO_OBJECTIVE = "unset:runner-has-no-domain-objective"
+
+
+# ============================================================================
+# 三期 3A5-1a：retrieval.* 信号补齐（docs/phase3/batch3A-plan.md §7）。
+# memory_search 是 agent.runtime.tools.ToolRegistry 里注册的普通 tool.call，
+# 检索结果混在 tool.result.output 里没有专门的事件承载——fact_retrievals
+# 这类下游事实表没有上游信号。两个名字都认：legacy 注册表登记的是
+# "memory_search"，统一注册表（app/packs/platform/tools.py）声明的新名是
+# "platform.memory.search"；3C6-1 核实生产 Runner 实际切换到哪张注册表之
+# 前，两个都收（同 trajectory_archive.py 的 _MEMORY_SEARCH_TOOL_NAMES 一致
+# 的理由，不是巧合重复）。
+# ============================================================================
+_RETRIEVAL_TOOL_NAMES = frozenset({"memory_search", "platform.memory.search"})
+
+
+def _parse_retrieval_result(output: str) -> dict | None:
+    """从 memory_search 的工具输出里解析出「召回条目数/ids/分数」。
+
+    真实数据源：``agent/runtime/tools.py::memory_search`` 返回
+    ``[{"id": ..., "scope": ..., "kind": ..., "title": ..., "content": ...,
+    "confidence": ...}, ...]``，``ToolRegistry.execute()`` 把它
+    ``json.dumps`` 成字符串——所以这里要 ``json.loads`` 解回来。
+
+    "分数"字段的诚实标注：memory_search 的返回形状里唯一贴近"相关性分数"
+    的字段是 ``confidence``（写入记忆时人为/agent 给的置信度），不是
+    ``agent/memory/service.py::_score()`` 内部用来排序的词法匹配分数——
+    那个分数在排序后即被丢弃，从未随结果返回给调用方，工具输出里根本拿
+    不到。用 ``confidence`` 是"这个字段确实存在于真实返回值里"的诚实选择，
+    不是假装它是检索相关性分数。
+
+    解析失败或形状不对（不是列表——例如工具被拦截时输出的
+    ``{"error": ...}``）时返回 ``None``，调用方据此跳过 emit，不产生
+    一条"假装有检索结果"的事件。
+    """
+    try:
+        items = json.loads(output)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(items, list):
+        return None
+    memory_ids = [str(item["id"]) for item in items
+                  if isinstance(item, dict) and item.get("id")]
+    scores = [item.get("confidence") for item in items
+              if isinstance(item, dict)]
+    return {"count": len(items), "memory_ids": memory_ids, "scores": scores}
 
 
 def _evidence_result_dict(output: str) -> dict:
@@ -219,6 +265,28 @@ class Runner:
         self._discipline = discipline or SessionDiscipline.exclusive()
 
     async def emit(self, db, type_, payload):
+        """``env="prod"``（三期 3A5-1a）：Runner 是生产 agent 执行路径本身，
+        不存在切到 sim 的分支——sim/prod 隔离是 RSI self-improve 评测
+        （engine/rsi/**）的概念，那条路径根本不经过这个 Runner（同
+        ``_record_evidence`` 已经做过的同一判定，这里只是把它也接到事件
+        总线上）。显式传参而不是依赖 ``build_run_event`` 「未传参兜底成
+        prod」的隐式默认值——3A0-3 冻结记录明确把
+        `EVENT_SCHEMA_V3_ENABLED` 在生产开启的前置条件定为「env 有真实
+        调用点」，见 docs/phase3/batch3A-plan.md §2.3 部署约束一节。
+
+        没有把 tokens_in/tokens_out/cost_usd/latency_ms 也做成本方法的
+        显式参数往 v3 顶层列转发（尽管 ``build_run_event`` 已经支持）：
+        这个方法签名被全仓测试套件大量 monkeypatch 成
+        ``capture_emit(db, type_, payload)`` 这个固定 3 参数形状（见
+        ``tests/test_runner_loop_engine.py`` 等）来断言"发生过哪些事
+        件"，调用点一旦传关键字参数，换上 stub 的测试会在真实调用处直接
+        ``TypeError``。model.call 的 tokens_in/out/cost_usd/latency_ms
+        因此只落在 ``payload`` 字典里（trajectory_archive.py 的
+        model.call step 分支也是从 payload 取值，不依赖顶层列）——v3
+        顶层列这几个字段对 model.call 事件保持默认值，是本次任务在
+        "不动 Runner.emit 调用约定" 与 "populate 顶层列" 之间的取舍，
+        如实记在这里，不是遗漏。
+        """
         from app.eventbus.bus import build_run_event, publish_run_event
 
         self.seq += 1
@@ -226,7 +294,8 @@ class Runner:
             event = build_run_event(
                 run_id=self.run_id, tenant_id=self.tenant_id, seq=self.seq,
                 event_type=type_, payload=payload,
-                workspace_id=self.workspace_id or None)
+                workspace_id=self.workspace_id or None,
+                env="prod")
             await publish_run_event(event)
             return
 
@@ -428,16 +497,30 @@ class Runner:
                         db, self.tenant_id):
                     raise GuardrailBlocked(
                         "monthly model token quota exceeded")
+                _model_call_started = time.monotonic()
                 result = await router.chat(current.model, history, schemas,
                                            on_delta=on_delta,
                                            on_provider=on_provider,
                                            tenant_id=self.tenant_id,
                                            tenant_token=tenant_token)
+                _model_call_latency_ms = int(
+                    (time.monotonic() - _model_call_started) * 1000)
             usage.add_tokens(result.usage, model=current.model,
                              provider=result.provider, cost_usd=result.cost_usd)
             await usage.check_token_quota(policy)
             await BudgetGuard.settle(self.tenant_id, self.run_id, est_cost, result.cost_usd)
             await CostTimeseries.record(self.tenant_id, result.cost_usd)
+            # 3A5-1a：model.call step 事件——tokens_in/out + cost_usd +
+            # latency_ms + model 名，紧随 usage 记账之后发，与
+            # Run.usage（UsageMeter.add_tokens 的累计口径）同源同值，
+            # 保证「跨 run 汇总 model.call 应与 Run.usage 对账一致」
+            # （batch3A-plan.md §7 约定）。
+            await self.emit(db, "model.call", {
+                "model": current.model, "provider": result.provider,
+                "tokens_in": result.usage.get("prompt", 0),
+                "tokens_out": result.usage.get("completion", 0),
+                "cost_usd": result.cost_usd,
+                "latency_ms": _model_call_latency_ms})
 
             if not result.tool_calls:
                 await self._finish(db, run, result.content, usage)
@@ -668,13 +751,24 @@ class Runner:
                     db, self.tenant_id):
                 raise GuardrailBlocked(
                     "monthly model token quota exceeded")
+            _started = time.monotonic()
             result = await router.chat(current.model, list(messages),
                                        list(tool_schemas),
                                        tenant_id=self.tenant_id,
                                        tenant_token=tenant_token)
+            _latency_ms = int((time.monotonic() - _started) * 1000)
             usage.add_tokens(result.usage, model=current.model,
                              provider=result.provider,
                              cost_usd=result.cost_usd)
+            # 3A5-1a：非 REACT 范式（Plan-Execute/Reflexion/Debate）同样要
+            # 落 model.call step 事件——见 _agent_loop 主循环同一注释，字段
+            # 口径与那边一致，只是这里没有 model.provider/model.delta 的
+            # 流式回调可借。
+            await self.emit(db, "model.call", {
+                "model": current.model, "provider": result.provider,
+                "tokens_in": result.usage.get("prompt", 0),
+                "tokens_out": result.usage.get("completion", 0),
+                "cost_usd": result.cost_usd, "latency_ms": _latency_ms})
             return loop_react.ModelTurn(
                 content=result.content or "",
                 tool_calls=tuple(
@@ -900,6 +994,24 @@ class Runner:
                 return True
         return False
 
+    async def _emit_retrieval_result(self, db, call, output: str, *,
+                                     cached: bool) -> None:
+        """3A5-1a：紧随 memory_search 的 ``tool.result`` 发一条
+        ``retrieval.result``——两个调用点（缓存命中 / 真实执行）共用同一份
+        解析+落事件逻辑，避免各自维护一份容易漂移。解析不出真实检索结果
+        （形状不对，比如工具被拦截时的 ``{"error": ...}``）时不 emit，见
+        ``_parse_retrieval_result`` 文档字符串。"""
+        retrieval = _parse_retrieval_result(output)
+        if retrieval is None:
+            return
+        await self.emit(db, "retrieval.result", {
+            "tool_call_id": call.id,
+            "query": call.args.get("query", ""),
+            "scope": call.args.get("scope"),
+            "cached": cached,
+            **retrieval,
+        })
+
     async def _execute_tool(self, db, run, tools, policy, usage, call, *,
                             evidence: "_TurnEvidenceCollector | None" = None) -> str:
         """``evidence``（默认 ``None``）：批次F wave-7 任务R 接线点——不为
@@ -912,6 +1024,8 @@ class Runner:
             await self.emit(db, "tool.result", {
                 "id": call.id, "name": call.name, "output": output[:4000], "cached": True,
             })
+            if call.name in _RETRIEVAL_TOOL_NAMES:
+                await self._emit_retrieval_result(db, call, output, cached=True)
             if evidence is not None:
                 # 命中缓存＝这次调用此前已经真实执行完成过；若它当时需要
                 # 审批，能走到"执行完成并缓存结果"这一步就说明当时已经
@@ -977,6 +1091,8 @@ class Runner:
         usage.add_tool_call(call.name)
         await self.emit(db, "tool.result", {"id": call.id, "name": call.name,
                                             "output": output[:4000]})
+        if call.name in _RETRIEVAL_TOOL_NAMES:
+            await self._emit_retrieval_result(db, call, output, cached=False)
         if evidence is not None:
             evidence.tool_calls.append(ToolCallEvidence(
                 name=call.name, version=_EVIDENCE_TOOL_VERSION,
@@ -1196,12 +1312,21 @@ class Runner:
                     db, self.tenant_id):
                 raise GuardrailBlocked(
                     "monthly model token quota exceeded")
+            _started = time.monotonic()
             result = await router.chat(agent.model, sub_history,
                                        tools.schemas(only=agent.tool_names),
                                        tenant_id=self.tenant_id,
                                        tenant_token=tenant_token)
+            _latency_ms = int((time.monotonic() - _started) * 1000)
             usage.add_tokens(result.usage, model=agent.model,
                              provider=result.provider, cost_usd=result.cost_usd)
+            # 3A5-1a：子agent 调用同样是一次真实模型调用，同一口径落
+            # model.call（见 _agent_loop 主循环同一注释）。
+            await self.emit(db, "model.call", {
+                "model": agent.model, "provider": result.provider,
+                "tokens_in": result.usage.get("prompt", 0),
+                "tokens_out": result.usage.get("completion", 0),
+                "cost_usd": result.cost_usd, "latency_ms": _latency_ms})
             if not result.tool_calls:
                 await self.emit(db, "agent.tool.end",
                                 {"agent": agent.name, "answer": result.content[:1000]})

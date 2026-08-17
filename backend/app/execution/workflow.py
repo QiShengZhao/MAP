@@ -1330,9 +1330,16 @@ class WorkflowEngine:
             comp_tool = str(comp.get("tool") or "")
             if not comp_tool:
                 await self._emit(db, "saga.compensation.skipped",
-                                 {"node": key,
+                                 {"run_id": self.run_id, "node": key,
                                   "reason": "no compensation declared"})
                 continue
+            # 转-1（结转，phase2-closure.md「Saga 补偿成功率无度量」）：
+            # 事件本身在 F-6/F-22 已经落地，缺的是把 run_id/结果补进 payload
+            # ——没有这两项，下游（3A2 Doris fact 表）拼不出「按 run/工具
+            # 维度的补偿成功率」，只能数事件条数、算不出成功率。output 提前
+            # 初始化为 None：异常可能发生在真正调用 comp_tool 之前（模板渲
+            # 染/JSON 解析阶段），此时 except 分支不该引用一个未绑定的变量。
+            output: str | None = None
             try:
                 # map 子节点实例（"#" 格式）没有 "@"，_render_ctx 会原样
                 # 返回外层 ctx——那里没有该元素的 item/index/兄弟节点输出
@@ -1371,11 +1378,17 @@ class WorkflowEngine:
                     raise RuntimeError(str(parsed["error"])[:500])
                 compensated.append(key)
                 await self._emit(db, "saga.compensation.completed",
-                                 {"node": key, "tool": comp_tool})
+                                 {"run_id": self.run_id, "node": key,
+                                  "tool": comp_tool,
+                                  "result": output[:2000]
+                                  if isinstance(output, str) else None})
             except Exception as exc:  # noqa: BLE001 — 补偿失败要继续补别的
                 compensation_failed.append(key)
                 await self._emit(db, "saga.compensation.failed",
-                                 {"node": key, "tool": comp_tool,
+                                 {"run_id": self.run_id, "node": key,
+                                  "tool": comp_tool,
+                                  "result": output[:2000]
+                                  if isinstance(output, str) else None,
                                   "error": str(exc)[:500]})
         return compensated, compensation_failed
 
@@ -2418,12 +2431,24 @@ class WorkflowEngine:
 
     # ---------- 基础设施 ----------
     async def _emit(self, db, type_, payload):
+        """``env="prod"``（三期 3A5-1a）：WorkflowEngine 与 Runner 同属生产
+        执行路径——RSI self-improve 的仿真沙箱（engine/rsi/**）跑在独立的
+        域实例/沙箱桥接里，不经过 WorkflowEngine（本仓没有一条
+        ``WorkflowRun`` 由 sim 路径触发的调用链，见 ``WorkflowEngine.start``
+        的调用点：routes_workflow.py 的 HTTP 触发 / worker.py 的队列消费 /
+        agent.runtime.tools.py 的 platform.workflow.trigger 工具 / 本文件
+        自身的子流程调用，全部是生产路径）。显式传参而不是依赖
+        ``build_run_event`` 「未传参兜底成 prod」的隐式默认值——3A0-3 冻结
+        记录明确把 `EVENT_SCHEMA_V3_ENABLED` 在生产开启的前置条件定为
+        「env 有真实调用点」，见 docs/phase3/batch3A-plan.md §2.3 部署约束
+        一节（与 ``Runner.emit`` 的同一处理是同一次接线，不是各自决定）。
+        """
         if settings.EVENT_BUS == "kafka":
             self.seq += 1
             from app.eventbus.bus import build_run_event, publish_run_event
             event = build_run_event(
                 run_id=self.run_id, tenant_id=self.tenant_id, seq=self.seq,
-                event_type=type_, payload=payload)
+                event_type=type_, payload=payload, env="prod")
             await publish_run_event(event)
             return
         async with self._db_lock:

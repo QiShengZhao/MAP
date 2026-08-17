@@ -73,12 +73,19 @@ from app.domain.models import AgentDecision, AgentTrajectory, Run, RunEvent, Run
 
 log = logging.getLogger("trajectory-archive")
 
-# 一个 step 由「模型产出 / 工具调用 / 终局」构成；这些之外的事件（心跳、审批、
-# 暂停等）不进轨迹——它们描述运行时状态而非决策过程，喂进训练只是噪声。
-_STEP_EVENTS = frozenset({"tool.call", "run.completed", "run.failed"})
+# 一个 step 由「模型产出 / 工具调用 / 检索 / 终局」构成；这些之外的事件
+# （心跳、审批、暂停等）不进轨迹——它们描述运行时状态而非决策过程，喂进
+# 训练只是噪声。retrieval.result / model.call 是三期 3A5-1 新增的信号事件
+# （runner.py），model.delta（流式增量文本）依旧排除——保持现状不变
+# （batch3A-plan.md §7 约定：「model.delta 流式事件不进轨迹归档」）。
+_STEP_EVENTS = frozenset({"tool.call", "run.completed", "run.failed",
+                          "retrieval.result", "model.call"})
 
-# 工具语义版本。批次 F 的 ToolSpec 落地后从注册表取真实版本；在那之前统一记 1，
-# 但**必须记**——留空的话将来无法区分「v1 的语义」和「忘了记」。
+# 工具语义版本回落值。三期 3A5-2 起，真实版本改从统一工具注册表
+# （engine/registry.py + packs/assembly.py，见 _tool_version() 下方）按工具名
+# 查询；这个常量只在查不到（未注册/翻译不出统一名/注册表装配失败）时用作
+# 回落——**必须回落到一个值**，留空的话将来无法区分「v1 的语义」和「忘了
+# 记」。
 _LEGACY_TOOL_VERSION = 1
 
 # memory_search 工具在两套注册表下的调用名（见模块 docstring
@@ -88,6 +95,50 @@ _LEGACY_TOOL_VERSION = 1
 # "platform.memory.search"。3C6-1 核实生产 Runner 实际消费哪张表之前，
 # 两个都识别，不赌哪个已经切完。
 _MEMORY_SEARCH_TOOL_NAMES = frozenset({"memory_search", "platform.memory.search"})
+
+# 三期 3A5-2：进程内缓存的 (统一注册表实例, legacy_name→unified_name 映射)
+# 二元组，首次查询时装配、此后复用——build_unified_registry() 默认不绑定
+# handler（不传 bind_platform_handlers/bind_erp_handlers），只做元数据查询
+# 用，不会拖起 SandboxManager/MemoryService 等重依赖；但仍是「装配四个
+# domain pack」的真实工作，每条轨迹 step 都重建一遍没必要，缓存一次进程
+# 生命周期内足够（注册表内容由代码常量决定，不会在运行期变化）。
+_unified_registry_cache: tuple | None = None
+
+
+def _unified_registry() -> tuple:
+    global _unified_registry_cache
+    if _unified_registry_cache is None:
+        from app.packs.assembly import build_unified_registry, legacy_name_map
+        _unified_registry_cache = (build_unified_registry(), legacy_name_map())
+    return _unified_registry_cache
+
+
+def _tool_version(name: str) -> int:
+    """按工具名查统一注册表（``engine/registry.py::ToolRegistry``）里登记的
+    最新版本；查不到（工具名翻译不出统一名、统一名未注册、注册表装配失败
+    等任何原因）一律回落 ``_LEGACY_TOOL_VERSION`` 并记 debug 日志——回落本
+    身不是错误，只是「这个工具还没被统一注册表收编」的如实反映，不能因为
+    查不到就让整条轨迹归档失败（同模块顶部「归档是旁路，不能带崩主流程」
+    的纪律），也不能因为查不到就假装有一个版本号（同 tool_call.version
+    「必须记」的纪律——1 是唯一诚实的占位，不是抬高确定性）。
+
+    事件里的 ``tool.call.name`` 是旧注册表（``agent/runtime/tools.py``）的
+    调用名（如 ``"memory_search"``），统一注册表登记的是新名（如
+    ``"platform.memory.search"``）——先经 ``legacy_name_map()`` 翻译；翻译
+    不出时假设事件里已经是统一名，直接按原名查（同 ``_MEMORY_SEARCH_TOOL_
+    NAMES`` 两个都认的理由：3C6-1 核实生产 Runner 实际切换到哪张注册表之
+    前，两种名字都可能出现在事件流里）。
+    """
+    if not name:
+        return _LEGACY_TOOL_VERSION
+    try:
+        registry, name_map = _unified_registry()
+        unified_name = name_map.get(name, name)
+        return registry.get(unified_name).spec.version
+    except Exception as exc:  # noqa: BLE001 — 查询失败只降级，不阻断归档
+        log.debug("tool_version lookup failed for %r, falling back to %d: %s",
+                  name, _LEGACY_TOOL_VERSION, exc)
+        return _LEGACY_TOOL_VERSION
 
 
 def _memory_ids_from_tool_result(payload: dict) -> list[str]:
@@ -182,6 +233,12 @@ def build_steps(run: Run, events: list[RunEvent], *,
             "messages": [],
             "tool_call": None,
             "tool_result": None,
+            # 三期 3A5-1：retrieval.result / model.call 各自的结构化载荷，
+            # 默认 None——只在对应事件类型的 step 上被填充（见下方分支），
+            # 其余 step 类型保持这两个键存在但为空，下游按 dict 取值不用
+            # 分类型判空。
+            "retrieval": None,
+            "model_call": None,
             "model": model,
             "prompt_tokens": int(usage.get("prompt_tokens", 0) or 0),
             "completion_tokens": int(usage.get("completion_tokens", 0) or 0),
@@ -191,12 +248,40 @@ def build_steps(run: Run, events: list[RunEvent], *,
         }
         if e.type == "tool.call":
             step["tool_call"] = {"name": p.get("name", ""),
-                                 "version": _LEGACY_TOOL_VERSION,
+                                 "version": _tool_version(p.get("name", "")),
                                  "args": p.get("args", {})}
             res = results.get(p.get("id", ""))
             if res is not None:
                 step["tool_result"] = {"ok": True,
                                        "output": res.get("output", "")}
+        elif e.type == "retrieval.result":
+            # runner.py::_emit_retrieval_result 落的 retrieval.result 事件
+            # ——紧随触发它的 memory_search tool.call/tool.result 之后，独
+            # 立成一个 step（不是替代 tool.call 那个 step，两者都在，粒度
+            # 不同：tool.call 是「工具调用发生了」，这个 step 是「这次检索
+            # 具体命中了什么」结构化数据）。
+            step["role"] = "retrieval"
+            step["retrieval"] = {
+                "tool_call_id": p.get("tool_call_id", ""),
+                "query": p.get("query", ""),
+                "count": p.get("count", 0),
+                "memory_ids": list(p.get("memory_ids") or []),
+                "scores": list(p.get("scores") or []),
+            }
+        elif e.type == "model.call":
+            # runner.py 的 model.call 事件——tokens_in/out + cost_usd +
+            # latency_ms + model 名的 step 级快照，与本 step 顶层沿用
+            # model.provider 带来的会话级 model 字段并存（那是「本轮用的
+            # 模型」，这里是「这一次具体调用的成本/延迟」）。
+            step["role"] = "model"
+            step["model_call"] = {
+                "model": p.get("model", ""),
+                "provider": p.get("provider", ""),
+                "tokens_in": p.get("tokens_in", 0),
+                "tokens_out": p.get("tokens_out", 0),
+                "cost_usd": p.get("cost_usd", 0.0),
+                "latency_ms": p.get("latency_ms", 0),
+            }
         else:
             step["role"] = "final"
             step["messages"] = [{"role": "assistant",
