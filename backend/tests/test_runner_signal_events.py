@@ -24,6 +24,7 @@ tool_version 改接统一工具注册表、retrieval.result/model.call 进 step
 的 ``wf_env``/``make_workflow``/``run_workflow`` 脚手架——只测新增接线，
 不重新验证已经被覆盖的子系统。
 """
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -602,19 +603,42 @@ def test_tool_version_resolves_from_unified_registry(monkeypatch):
 
 
 def test_tool_version_falls_back_to_1_and_logs_debug_when_unknown(
-        monkeypatch, caplog):
+        monkeypatch):
     from app.engine.registry import ToolRegistry as UnifiedRegistry
     from app.platform_services import trajectory_archive as ta
 
     monkeypatch.setattr(ta, "_unified_registry",
                         lambda: (UnifiedRegistry(), {}))
 
-    with caplog.at_level("DEBUG", logger="trajectory-archive"):
+    # 不用 caplog：它依赖记录传播到 root 上 pytest 装的 handler，全量套件里
+    # 会被别处的 logging 全局状态污染（实测本例整套跑时 records 为空、单跑
+    # 与窄组合都正常）。自挂 handler 到目标 logger + 临时清掉全局 disable，
+    # 断言就只依赖本模块自己的行为，与套件顺序无关。
+    records: list[logging.LogRecord] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    lg = logging.getLogger("trajectory-archive")
+    handler = _Capture(level=logging.DEBUG)
+    prev_level, prev_disabled = lg.level, lg.disabled
+    prev_global = logging.root.manager.disable
+    lg.addHandler(handler)
+    lg.setLevel(logging.DEBUG)
+    lg.disabled = False
+    logging.disable(logging.NOTSET)
+    try:
         version = ta._tool_version("commerce.sku.nonexistent")
+    finally:
+        lg.removeHandler(handler)
+        lg.setLevel(prev_level)
+        lg.disabled = prev_disabled
+        logging.disable(prev_global)
 
     assert version == 1
-    assert any("tool_version lookup failed" in r.message
-               for r in caplog.records)
+    assert any("tool_version lookup failed" in r.getMessage()
+               for r in records)
 
 
 def test_tool_version_empty_name_short_circuits(monkeypatch):

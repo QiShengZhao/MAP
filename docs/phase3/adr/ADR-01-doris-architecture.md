@@ -21,6 +21,19 @@
 | 交易面（现网） | VPS `/opt/map` compose 单体 | 原状不动，T-BIZ4 有效 |
 | 数据面 + 全栈验证 | **本机 Docker Compose**（仓库 `docker-compose.yml` 扩展） | Doris FE+BE 单节点；复用既有 kafka/flink/minio/pg；三期全部集成验证在此进行 |
 
+**本机实况（2026-08-17 实测，验证期发现）**：这台机器同时承载着另一套完整项目栈——
+IoT/EasyAIoT（`iot-*` 12 个）、流媒体（srs/zlmediakit/fuxa/nodered）、以及一批与 MAP
+同名同端口的中间件（`kafka-server`/`nacos-server`/`minio-server`/`postgres-server`/
+`redis-server`），共约 30 个容器，占住了 9000/9092/5432/6379/8848/80/8080 等全部默认端口。
+
+- **处置（用户授权 2026-08-17）**：非 MAP 容器已全部 `docker stop`（未删除，可恢复）；
+  恢复清单见会话 scratchpad 的 `stopped-containers.txt`，`docker start <名字...>` 即可回滚。
+- **MAP compose 端口已重映射**（因冲突期定下，端口释放后不回改以免 churn）：
+  postgres `5433`、redis `6380`、minio `29000/29001`、nacos `18848/19848`；
+  Doris 端口以 3A2 最终 compose 为准，落定后回填本文件。
+- **教训**：本机不是干净宿主，任何「起不来」先查是不是撞了别的项目的容器/端口，
+  再怀疑配置。
+
 约束与已知坑（来自本机运维史）：
 - 端口避开 80/8080（wslrelay 遮 80 的旧坑）；Doris 用默认 8030(FE http)/9030(FE query)/8040(BE)，冲突时在 compose 显式改映射并记录于本文件。
 - kubectl context 抢占坑与本方案无关（纯 compose，不碰 K8s）。
