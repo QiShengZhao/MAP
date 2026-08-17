@@ -141,6 +141,16 @@ TABLE_DB: dict[str, str] = {
     # 的 eval_registry_cases/annotation_tasks（见该模型 docstring）。
     "preference_pairs": PLATFORM,          # lane P / 3B5-3
 
+    # LineageEdge（三期批次 3A6-1，app.domain.lineage_models，ADR-22）：
+    # 通用血缘边表，随平台库——与 eval_registry_*/reward_*/guard_targets
+    # 同性质（治理/可观测性概念，不属于任何单一业务域）。src_id/dst_id
+    # 裸字符串、不建物理外键（血缘链横跨全部逻辑库与未来 Doris/Lake，见
+    # 该模型模块 docstring）。已知限制：首批写入方①
+    # （intelligence.outcome.settler._backfill_trajectory）经 CATALOG 会话
+    # 写入本表——分库前物理上仍是同一个库，安全；分库当天需连带收敛（与
+    # guard_targets/exogenous_shocks 等既有「暂时同库」先例同一处境）。
+    "lineage_edges": PLATFORM,             # lane P / 3A6-1
+
     # ---------------- catalog ----------------
     "products": CATALOG,
     # 搜索同义词（C1-4）：catalog 查询展开，ERP 经服务层写入

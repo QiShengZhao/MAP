@@ -49,6 +49,13 @@ already-computed 的 flush 依赖图之外的操作，行为未定义）；
 逐个检查 ``session.dirty`` 里是不是 AgentDef/WorkflowDef/Skill 实例——
 但技术上是文档认可、可靠可用的写法。
 
+3A6-1 追加：``AgentVersion`` 每次自动落版本行时，若存在前一版本，同一
+``before_flush`` 里再搭车写一条 ``AgentVersion(n) -> AgentVersion(n-1)``
+血缘边（``lineage_edges``，H8 冻结写入方，见
+``_record_agent_version_lineage_edge`` 与 ``app.intelligence.lineage``
+模块 docstring）——只覆盖 ``AgentVersion``，不含 Workflow/Skill/Playbook
+三张版本表的版本链。
+
 RLS：四张表都带 ``tenant_id`` 列，``app.infra.db.RLS_SQL``
 在迁移里对全部「有 ``tenant_id`` 列的基表」动态扫描并启用
 ``ENABLE/FORCE ROW LEVEL SECURITY`` + ``tenant_isolation`` 策略，新表
@@ -57,6 +64,7 @@ RLS：四张表都带 ``tenant_id`` 列，``app.infra.db.RLS_SQL``
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Any
 
@@ -65,7 +73,11 @@ from sqlalchemy import (DateTime, Integer, JSON, String, Text,
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from sqlalchemy.orm.attributes import get_history
 
+from app.domain.lineage_models import EdgeType
 from app.domain.models import AgentDef, Base, Skill, WorkflowDef, now, uid
+from app.intelligence.lineage import record_edge_sync
+
+log = logging.getLogger("version-models")
 
 # ---------- 三张主表各自的「内容列」清单 ----------
 # 有意排除 id（主键，不是内容）、tenant_id（理论上不会变，变了也不该算
@@ -221,12 +233,52 @@ def _record_version(session: Session, target: Any, version_cls: type,
     if snapshot is None:
         return
     next_version = _next_version(session, version_cls, target.id)
+    # id 显式生成（而不是交给列的 default=uid 延迟到 flush 时解析）：
+    # 3A6-1 的 AgentVersion(n)->AgentVersion(n-1) 血缘边需要在这一行真正
+    # 落库前就知道它的 id，见下方 _record_agent_version_lineage_edge。
+    new_id = uid()
     session.add(version_cls(
-        tenant_id=target.tenant_id, entity_id=target.id,
+        id=new_id, tenant_id=target.tenant_id, entity_id=target.id,
         version=next_version, content_snapshot=snapshot,
         created_by=str(session.info.get("version_created_by") or ""),
         change_reason=str(session.info.get("version_change_reason") or ""),
     ))
+    if version_cls is AgentVersion and next_version > 1:
+        _record_agent_version_lineage_edge(
+            session, target=target, new_id=new_id, next_version=next_version)
+
+
+def _record_agent_version_lineage_edge(
+        session: Session, *, target: Any, new_id: str,
+        next_version: int) -> None:
+    """写一条 ``AgentVersion(n) -> AgentVersion(n-1)`` 血缘边（3A6-1 首批
+    写入方②，H8）。只对 ``AgentVersion`` 生效——``WorkflowVersion``/
+    ``SkillVersion``/``PlaybookVersion`` 的版本链不在本任务范围内（任务
+    原文只点名 AgentVersion，未来若要扩展，同样的调用可以照抄）。
+
+    ``next_version == 1`` 时没有前一版本可指，不产生边（该实体第一次被
+    追踪，是链的起点）。best-effort：查询/写入任何一步失败都只记日志，
+    不能反过来打断正在进行的主 flush（AgentDef 的更新 + 本条版本行）——
+    与 ``intelligence.outcome.settler._backfill_trajectory`` 同一取舍，
+    只是这里是同步上下文（``before_flush``），见
+    ``app.intelligence.lineage`` 模块 docstring「两个写入函数」一节。
+    """
+    try:
+        prev_id = session.execute(select(AgentVersion.id).where(
+            AgentVersion.entity_id == target.id,
+            AgentVersion.version == next_version - 1)).scalar()
+        if prev_id is None:
+            # 结构性缺口（比如回填 v1 之前就有更早的版本号被跳过），不是
+            # 这次调用的错误——没有前一版本行就没有边可挂，安静跳过。
+            return
+        record_edge_sync(
+            session, tenant_id=target.tenant_id, src_type="agent_version",
+            src_id=new_id, dst_type="agent_version", dst_id=prev_id,
+            edge_type=EdgeType.AGENT_VERSION_SUPERSEDES)
+    except Exception:  # noqa: BLE001 —— best-effort，不得打断主版本写入
+        log.exception(
+            "agent_version lineage edge failed entity=%s version=%s",
+            target.id, next_version)
 
 
 def _version_before_flush(session: Session, flush_context: Any,

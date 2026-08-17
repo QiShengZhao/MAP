@@ -12,9 +12,10 @@
          「verdict 判定规则」与 ``OutcomeSettler._resolve_verdict``）
       -> 写一行 ``DecisionOutcome``（CATALOG 会话，与 outbox 事件同一事务）
       -> 尽力回填同 ``decision_id`` 的 ``AgentTrajectory.outcome_verdict``
-         （PLATFORM 会话，独立事务——两库不通，失败只记日志见
-         ``services/shop_erp/api.py::_capture_rejection_eval_case`` 同款
-         「两阶段尽力而为」先例）
+         并搭车写一条 ``Outcome -> Decision`` 血缘边（3A6-1 首批写入方①，
+         H8，见 ``_backfill_trajectory``）（PLATFORM 会话，独立事务——两库
+         不通，失败只记日志见 ``services/shop_erp/api.py::
+         _capture_rejection_eval_case`` 同款「两阶段尽力而为」先例）
       -> 经 ERP outbox ``enqueue_event("decision.settled", ...)`` 发事件
 
 == H2 冻结物：``decision.settled`` 事件体 ==============================
@@ -102,9 +103,11 @@ from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.domain import guard_models
+from app.domain.lineage_models import EdgeType
 from app.domain.models import AgentDecision, AgentTrajectory, DecisionOutcome
 from app.infra import db as db_mod
 from app.infra.db_bindings import CATALOG, PLATFORM
+from app.intelligence.lineage import record_edge
 from app.intelligence.outcome.resolvers import (OutcomeResolver, ResolverError,
                                                 default_resolvers)
 from app.scheduling import registry
@@ -399,7 +402,9 @@ class OutcomeSettler:
             payload=_settled_event_payload(decision, outcome))
         await cdb.commit()
 
-        await _backfill_trajectory(decision.id, v.verdict)
+        await _backfill_trajectory(
+            decision_id=decision.id, verdict=v.verdict,
+            outcome_id=outcome.id, tenant_id=decision.tenant_id)
         return SettleOutcome(decision_id=decision.id, verdict=v.verdict,
                              feeds_rsi=v.feeds_rsi)
 
@@ -447,15 +452,25 @@ def _settled_event_payload(decision: AgentDecision,
     }
 
 
-async def _backfill_trajectory(decision_id: str, verdict: str) -> None:
-    """回填同 ``decision_id`` 的 ``AgentTrajectory.outcome_verdict``。
+async def _backfill_trajectory(decision_id: str, verdict: str, *,
+                               outcome_id: str, tenant_id: str) -> None:
+    """回填同 ``decision_id`` 的 ``AgentTrajectory.outcome_verdict``，并
+    搭车写一条 ``Outcome -> Decision`` 血缘边（3A6-1 首批写入方①，H8）。
 
     独立 PLATFORM 会话、独立事务——``agent_trajectories`` 与
     ``agent_decisions``/``decision_outcomes`` 不同库（db_bindings.py），
-    没有跨库事务可言。失败只记日志，不回滚已经成功的结算写入：outcome
-    行本身才是权威结论，轨迹回填是它的一个衍生投影，晚一点点不影响
-    ``decision_outcomes`` 的正确性（与 ``_capture_rejection_eval_case``
-    同一取舍）。
+    没有跨库事务可言；``lineage_edges`` 同随 PLATFORM 库（见
+    ``app.domain.lineage_models`` 模块 docstring「表归属」一节），本函数
+    已经开着一个 PLATFORM 会话去做轨迹回填，血缘边搭这趟车同一事务一并
+    提交，不额外开连接。两个写入（轨迹回填 + 血缘边）共享同一次
+    ``commit``：``record_edge`` 内部用 SAVEPOINT 吸收唯一约束冲突（见
+    ``app.intelligence.lineage`` 模块 docstring），不会因为边已存在就
+    连累轨迹回填一起回滚。
+
+    整体仍是 best-effort：失败只记日志，不回滚已经成功的结算写入——
+    outcome 行本身才是权威结论，轨迹回填与血缘边都只是它的衍生投影，
+    晚一点点不影响 ``decision_outcomes`` 的正确性（与
+    ``_capture_rejection_eval_case`` 同一取舍）。
     """
     from sqlalchemy import update
     try:
@@ -464,10 +479,14 @@ async def _backfill_trajectory(decision_id: str, verdict: str) -> None:
                 update(AgentTrajectory)
                 .where(AgentTrajectory.decision_id == decision_id)
                 .values(outcome_verdict=verdict))
+            await record_edge(
+                pdb, tenant_id=tenant_id, src_type="outcome",
+                src_id=outcome_id, dst_type="decision", dst_id=decision_id,
+                edge_type=EdgeType.OUTCOME_TO_DECISION)
             await pdb.commit()
     except Exception:  # noqa: BLE001 —— 回填失败不能反过来污染已成功的结算
-        log.exception("trajectory outcome_verdict backfill failed "
-                     "decision=%s", decision_id)
+        log.exception("trajectory outcome_verdict backfill / lineage edge "
+                     "failed decision=%s", decision_id)
 
 
 # ---------------------------------------------------------------- 调度接线
