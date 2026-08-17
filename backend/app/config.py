@@ -261,6 +261,29 @@ class Settings(BaseSettings):
     # （用新 ReAct 引擎独立回放同一段历史，只记日志对比，不改任何执行结果）。
     # 见 backend/app/execution/shadow_eval.py。
     LOOP_ENGINE_SHADOW_ENABLED: bool = False
+    # 批次F 阶段一：三重终止条件接线开关（docs/phase2/plan.md §2.1）。默认关闭
+    # = _agent_loop 执行路径与现状逐字节等价（唯一差异是多一条纯函数模块的
+    # import）。开启后每轮工具调用处理完毕会调用
+    # app.engine.loop.termination.evaluate 判定是否提前终止；本阶段只喂真实
+    # 的 cost_usd_spent（来自 UsageMeter），没有置信度/边际收益信号来源，
+    # 一律传 0.0 / 空 tuple（明确表示「未知」，不会被误判为已达标）——不在
+    # 这一阶段伪造数据。见 backend/app/execution/runner.py::_agent_loop。
+    LOOP_ENGINE_TERMINATION_ENABLED: bool = False
+    # LOOP_ENGINE_TERMINATION_ENABLED 开启时喂给 TerminationPolicy 的成本硬顶
+    # （美元）。0 = 不设成本终止（传 float("inf")，即这一判据在阶段一实质
+    # 禁用）；>0 才作为 max_cost_usd 生效。刻意不用 termination.py 里
+    # TerminationPolicy 的默认值 2.0——那是「每个 run 强制 $2 硬顶」的产品
+    # 决策，不该靠一个纯函数的默认参数静默生效，必须显式配置才算数。
+    LOOP_ENGINE_MAX_COST_USD: float = 0.0
+    # 批次F 阶段一：同一轮内多个 tool_calls 并发执行开关。默认关闭 = 逐个
+    # await（现状）。开启且这一轮的 tool_calls 全部是「无需审批的普通工具
+    # 调用」（不含 handoff/子agent/命中缓存）且全部命中
+    # runner._PARALLEL_SAFE_TOOLS 白名单（已核实这些 handler 只碰沙箱、不碰
+    # ctx.db——AsyncSession 不支持并发使用）时才用 asyncio.gather 并发跑，
+    # 写回历史的顺序仍按模型给出的调用顺序——任何一个调用需要审批，或掺杂
+    # handoff/子agent/白名单外的工具，整轮退回现有的串行路径（保守取舍，见
+    # backend/app/execution/runner.py 里对应注释）。
+    LOOP_ENGINE_PARALLEL_TOOLS: bool = False
     # B8 收尾：领域事件 → agent Signals 的消费循环（outbox 表轮询）。
     # 默认关闭；开启后 main.py 起常驻任务。见 app/packs/commerce/event_signal_feed.py。
     EVENT_SIGNAL_FEED_ENABLED: bool = False

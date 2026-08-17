@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from datetime import datetime
@@ -5,6 +6,7 @@ from datetime import datetime
 from sqlalchemy import func, select
 
 from app.config import settings
+from app.engine.loop import termination as loop_termination
 from app.domain.models import (ApprovalRequest, ApprovalStatus, Message, Run,
                                RunEvent, RunStatus, Skill)
 from app.execution.pause import PauseController
@@ -35,6 +37,21 @@ Rules:
 2. Never fabricate tool results. If a tool fails, report honestly.
 3. Commands run inside an isolated sandbox; produced files become artifacts.
 """
+
+
+# LOOP_ENGINE_PARALLEL_TOOLS 白名单：只有这些工具的 handler 才允许在
+# asyncio.gather 里并发跑 tools.execute()。核对来源是
+# agent/runtime/tools.py 里每个 @ToolRegistry.register 的 handler 实测：
+# run_command/write_file/read_file/web_fetch/browser_visit/
+# browser_screenshot 全部只经 SandboxManager 摸沙箱，从不碰 ctx.db、也不
+# 调 ctx.emit。同文件里 save_artifact/memory_search/memory_write/
+# memory_update/memory_forget 等都直接用 ctx.db 读写——SQLAlchemy
+# AsyncSession 不支持并发使用，绝不能把它们放进这张表。新增工具默认不在
+# 白名单里（安全侧兜底），要并行必须显式加进来并重新核对其 handler。
+_PARALLEL_SAFE_TOOLS = frozenset({
+    "run_command", "write_file", "read_file",
+    "web_fetch", "browser_visit", "browser_screenshot",
+})
 
 
 class RunCancelled(Exception):
@@ -267,27 +284,94 @@ class Runner:
                 return RunOutcome.COMPLETED
 
             history.append(result.as_message())
-            for call in result.tool_calls:
+
+            # LOOP_ENGINE_PARALLEL_TOOLS（默认关闭，关闭时下面这段永远不执行，
+            # 走的是原有的串行 for-call 路径）：只有当这一轮的全部 tool_calls
+            # 都是「无需审批的普通工具调用」（没有缓存命中、没有 handoff、
+            # 没有子agent调用——那几种都会改变 current agent 或依赖顺序副
+            # 作用，混进并发会打乱历史/审批语义）且全部命中
+            # _PARALLEL_SAFE_TOOLS 白名单（已核实这些 handler 只碰沙箱、不碰
+            # ctx.db；其余工具可能直接用 ctx.db 读写，AsyncSession 不支持并发
+            # 使用，混进去会间歇性 InvalidRequestError 或错乱 flush）时才用
+            # asyncio.gather 并发跑。任何一个调用命中 requires_approval，或
+            # 有工具不在白名单内，整轮退回串行——并行绕过审批是不可接受的。
+            use_parallel = (
+                settings.LOOP_ENGINE_PARALLEL_TOOLS
+                and len(result.tool_calls) > 1
+                and all(
+                    not self._history_has_tool_result(history, c.id)
+                    and not agents.parse_handoff(c.name)
+                    and not agents.parse_agent_tool(c.name)
+                    and c.name in _PARALLEL_SAFE_TOOLS
+                    for c in result.tool_calls)
+                and not any(tools.requires_approval(c.name, policy)
+                           for c in result.tool_calls)
+            )
+            if use_parallel:
                 await self._check_cancel()
-                if self._history_has_tool_result(history, call.id):
-                    continue
-                target = agents.parse_handoff(call.name)
-                if target:
-                    current = agents.get(target)
-                    await self.emit(db, "agent.handoff",
-                                    {"to": target, "reason": call.args.get("reason", "")})
-                    history.append({"role": "tool", "tool_call_id": call.id,
-                                    "content": json.dumps({"handoff": target, "ok": True})})
-                    continue
-                sub = agents.parse_agent_tool(call.name)
-                if sub:
-                    output = await self._run_sub_agent(
-                        db, agents.get(sub), tools, policy, usage,
-                        call.args.get("question", ""))
+                outputs = await self._execute_tools_parallel(
+                    db, run, tools, policy, usage, result.tool_calls)
+                for call, output in zip(result.tool_calls, outputs):
                     history.append({"role": "tool", "tool_call_id": call.id, "content": output})
-                    continue
-                output = await self._execute_tool(db, run, tools, policy, usage, call)
-                history.append({"role": "tool", "tool_call_id": call.id, "content": output})
+            else:
+                for call in result.tool_calls:
+                    await self._check_cancel()
+                    if self._history_has_tool_result(history, call.id):
+                        continue
+                    target = agents.parse_handoff(call.name)
+                    if target:
+                        current = agents.get(target)
+                        await self.emit(db, "agent.handoff",
+                                        {"to": target, "reason": call.args.get("reason", "")})
+                        history.append({"role": "tool", "tool_call_id": call.id,
+                                        "content": json.dumps({"handoff": target, "ok": True})})
+                        continue
+                    sub = agents.parse_agent_tool(call.name)
+                    if sub:
+                        output = await self._run_sub_agent(
+                            db, agents.get(sub), tools, policy, usage,
+                            call.args.get("question", ""))
+                        history.append({"role": "tool", "tool_call_id": call.id, "content": output})
+                        continue
+                    output = await self._execute_tool(db, run, tools, policy, usage, call)
+                    history.append({"role": "tool", "tool_call_id": call.id, "content": output})
+
+            # LOOP_ENGINE_TERMINATION_ENABLED（默认关闭，关闭时 termination.evaluate
+            # 完全不会被调用，执行路径与现状逐字节等价）：每轮工具调用处理完
+            # 之后判定是否提前终止。本阶段只有 cost_usd_spent 是真实信号
+            # （来自 UsageMeter 累计花费）；置信度/边际收益没有可靠信号来源，
+            # confidence 传 0.0、confidence_threshold 显式传 float("inf")——
+            # 不依赖「0.0 恰好小于默认阈值 0.85」这种巧合，而是明确声明「本
+            # 阶段禁用 confidence_reached 判据」。成本硬顶同理：不吃
+            # TerminationPolicy.max_cost_usd 的默认值 2.0（那是每个 run 强制
+            # 加 $2 硬顶的产品决策，不该靠纯函数默认参数静默生效），只有
+            # LOOP_ENGINE_MAX_COST_USD 显式配置成 >0 才会真正让
+            # cost_exceeded 生效，否则同样传 float("inf") 视为「本阶段不设
+            # 成本终止」。marginal_gain_history 传空 tuple，
+            # marginal_gain_decay 因此在真实生产流量里目前也不会被触发——
+            # 三个判据里阶段一只有 cost_exceeded 在配置后才会真正生效（下一
+            # 阶段接入 Context Assembly / Critic 后再喂真实置信度信号）。
+            if settings.LOOP_ENGINE_TERMINATION_ENABLED:
+                max_cost = (settings.LOOP_ENGINE_MAX_COST_USD
+                           if settings.LOOP_ENGINE_MAX_COST_USD > 0 else float("inf"))
+                decision = loop_termination.evaluate(
+                    loop_termination.TerminationState(
+                        turn=turn,
+                        confidence=0.0,
+                        cost_usd_spent=usage.cost_usd,
+                    ),
+                    loop_termination.TerminationPolicy(
+                        max_turns=settings.MAX_AGENT_TURNS,
+                        confidence_threshold=float("inf"),
+                        max_cost_usd=max_cost,
+                    ),
+                )
+                if decision.should_stop:
+                    await self.emit(db, "loop.terminated",
+                                    {"reason": decision.reason, "turn": turn,
+                                     "cost_usd": usage.cost_usd})
+                    await self._finish(db, run, result.content, usage)
+                    return RunOutcome.COMPLETED
 
         await self._fail(db, run, "max agent turns exceeded", usage)
         return RunOutcome.FAILED
@@ -371,6 +455,73 @@ class Runner:
         await self.emit(db, "tool.result", {"id": call.id, "name": call.name,
                                             "output": output[:4000]})
         return output
+
+    async def _execute_tools_parallel(self, db, run, tools, policy, usage, calls) -> list[str]:
+        """并行分支专用：与 ``_execute_tool`` 逐条路径行为对应，但拆成三段，
+        确保同一个 AsyncSession（``db``）的所有使用都留在串行段——
+        SQLAlchemy AsyncSession 不支持并发使用，混进 gather 会间歇性抛
+        InvalidRequestError 或让 flush 错乱。只有已知不碰 ctx.db 的白名单
+        工具（见 ``_PARALLEL_SAFE_TOOLS``）的 ``tools.execute`` 本体会被并发。
+
+        三段：
+        1. 串行逐个 emit ``tool.call``＋Guardrails/Policy 检查——命中
+           ``self._tool_results`` 缓存或被 guardrail 拦截的直接在这一段
+           定案（各自的 emit 已经发出），不进第二段。
+        2. 并发跑第一段判定为「需要真正执行」的那些 ``tools.execute``（不
+           碰 db，只碰沙箱）。
+        3. 串行按调用顺序逐个补发 ``tool.result``＋``usage.add_tool_call``、
+           写回 ``self._tool_results`` 缓存。
+
+        调用方（``_agent_loop``）已经保证这批 calls 里没有一个
+        ``requires_approval``，所以这里不重复走 ``_request_approval`` 那条
+        长轮询审批路径。
+        """
+        pending: dict[str, dict] = {}
+        for call in calls:
+            if call.id in self._tool_results:
+                output = self._tool_results[call.id]
+                await self.emit(db, "tool.result", {
+                    "id": call.id, "name": call.name, "output": output[:4000], "cached": True,
+                })
+                pending[call.id] = {"outcome": "done", "output": output}
+                continue
+            await self.emit(db, "tool.call",
+                            {"id": call.id, "name": call.name, "args": call.args})
+            try:
+                await Guardrails.check_tool_call(policy, call)
+                PolicyService.check_tool_allowed(policy, call.name)
+            except GuardrailBlocked as e:
+                await self.emit(db, "tool.blocked", {"name": call.name, "reason": str(e)})
+                pending[call.id] = {"outcome": "done",
+                                    "output": json.dumps({"error": f"blocked by guardrail: {e}"})}
+                continue
+            pending[call.id] = {"outcome": "run", "output": None}
+
+        to_run = [c for c in calls if pending[c.id]["outcome"] == "run"]
+        if to_run:
+            ctx = ToolContext(tenant_id=self.tenant_id, run_id=self.run_id,
+                              session_id=run.session_id, db=db, emit=self.emit, usage=usage,
+                              workspace_id=self.workspace_id, user_id=run.user_id)
+
+            async def _run_one(call):
+                with tracer.start_as_current_span(f"tool.{call.name}"):
+                    return await tools.execute(ctx, call)
+
+            outputs = await asyncio.gather(*(_run_one(c) for c in to_run))
+            for call, output in zip(to_run, outputs):
+                pending[call.id]["output"] = output
+
+        results = []
+        for call in calls:
+            entry = pending[call.id]
+            output = entry["output"]
+            if entry["outcome"] == "run":
+                self._tool_results[call.id] = output
+                usage.add_tool_call(call.name)
+                await self.emit(db, "tool.result", {"id": call.id, "name": call.name,
+                                                    "output": output[:4000]})
+            results.append(output)
+        return results
 
     async def _request_approval(self, db, run, call):
         import asyncio
