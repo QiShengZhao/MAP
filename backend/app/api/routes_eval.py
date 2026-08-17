@@ -1,6 +1,11 @@
 """EvalRegistry API：suite CRUD / case CRUD / 触发 run / 查结果 / gate 状态
 （三期批次 3B0-3，docs/phase3/batch3B-plan.md §2）。
 
+``GET /suites/{suite_key}/regression``（三期批次 3B2-2，docs/phase3/
+batch3B-plan.md §4）是本文件之后追加的唯一新端点——只加端点，不改
+3B0-3 既有端点；判定逻辑全在 ``app.intelligence.eval_registry.
+regression.detect_regression``，本文件同既定分工只做 HTTP 形状转换。
+
 风格对照 ``app.api.routes_platform_ops``（鉴权 deps、``padm =
 Depends(require_platform_admin)``、``tenant_id: str = ""`` 查询参数
 惯例——见该文件 ``list_dead_letters``）：EvalRegistry 落在 PLATFORM 库
@@ -31,7 +36,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.api.deps import AuthContext, require_platform_admin
@@ -41,6 +46,7 @@ from app.domain.eval_models import (EvalRegistryError,
 from app.infra.db import get_db
 from app.infra import eval_registry_repo as repo
 from app.intelligence.eval_registry import service as svc
+from app.intelligence.eval_registry import regression as regr
 
 router = APIRouter(prefix="/v1/eval", tags=["eval-registry"])
 padm = Depends(require_platform_admin)
@@ -265,6 +271,43 @@ async def list_results(run_id: str, tenant_id: str = "",
                        auth: AuthContext = padm, db=Depends(get_db)):
     results = await svc.list_results(db, run_id=run_id, tenant_id=tenant_id)
     return {"results": [svc.result_public(r) for r in results]}
+
+
+# ---------------------------------------------------------------- 回归基线检测（3B2-2）
+
+@router.get("/suites/{suite_key}/regression")
+async def suite_regression(
+        suite_key: str, tenant_id: str = "",
+        min_baseline_samples: int = Query(
+            regr.DEFAULT_MIN_BASELINE_SAMPLES, ge=2, le=1000),
+        k: float = Query(regr.DEFAULT_K, gt=0, le=10),
+        auth: AuthContext = padm, db=Depends(get_db)):
+    """最近一次 run 相对历史 gate 通过基线的回退判定（``app.intelligence.
+    eval_registry.regression.detect_regression``，见该模块 docstring 的
+    判据/阈值说明）。三态（``regressed``/``no_regression``/``insufficient_
+    baseline``）与每个率（pass_rate/visible_pass_rate/held_out_pass_rate）
+    的独立判定明细都在响应体里，不折叠成一个布尔。
+
+    404：suite 不存在，或 suite 存在但还没有任何 run（没有候选可判）。
+    """
+    versions = await svc.suite_versions(db, suite_key=suite_key,
+                                        tenant_id=tenant_id)
+    if not versions:
+        raise HTTPException(404, f"suite not found: {suite_key!r}")
+    latest_runs = await svc.list_runs(db, suite_key=suite_key,
+                                      tenant_id=tenant_id, limit=1)
+    if not latest_runs:
+        raise HTTPException(404, f"no runs found for suite: {suite_key!r}")
+    try:
+        verdict = await regr.detect_regression(
+            db, suite_key=suite_key, tenant_id=tenant_id,
+            candidate_run_id=latest_runs[0].id,
+            min_baseline_samples=min_baseline_samples, k=k)
+    except regr.RegressionNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except regr.RegressionInputError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return verdict.to_dict()
 
 
 # ---------------------------------------------------------------- gate 状态 / 阈值
