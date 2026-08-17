@@ -269,12 +269,14 @@ async def test_backfill_reconciles_with_dual_write_without_duplicating(
 # ============================================================ 迁移文件本身
 
 def test_migration_declares_correct_chain_position():
-    """迁移号与 down_revision 按 docs/phase3/parallel-plan.md §4 预分配
-    的自由池首号占用：0137,down_revision=0117（3B0-1,P 泳道当前 head）。
+    """迁移号按 docs/phase3/parallel-plan.md §4 自由池首号占用：0137。
+    down_revision=0116：初版挂 0117 与并行 A 会话的 0111（同挂 0117）分叉
+    成双头，按「后落地者重挂」惯例改挂 A 链顶 0116——链条
+    0110→0117→0111→0116→0137 单头（详见迁移文件头「链条校准」注释）。
     """
     mod = _load_migration()
     assert mod.revision == "0137"
-    assert mod.down_revision == "0117"
+    assert mod.down_revision == "0116"
 
 
 def test_migration_downgrade_is_honest_noop():

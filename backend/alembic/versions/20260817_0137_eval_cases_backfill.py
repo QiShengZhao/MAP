@@ -1,8 +1,13 @@
 """三期批次 3B0-2：``eval_cases`` 存量行迁入 ``eval_registry_cases``。
 
-迁移号按 docs/phase3/parallel-plan.md §4 预分配表取自由池首号：0137，
-down_revision=0117（3B0-1 EvalRegistry 表组，本迁移链当前的 P 泳道 head；
-占用后已回写 §4 表状态列）。
+迁移号按 docs/phase3/parallel-plan.md §4 预分配表取自由池首号：0137。
+
+链条校准（2026-08-17，3B 会话/Fable）：初版 down=0117 与并行 A 会话已校准
+的 0111（down=0117）在 0117 上分叉成双头；按「后落地者重挂」惯例改挂
+0116（3A0-5，A 链顶）。链条 0110→0117→0111→0116→0137 单头；号序≠链序，
+先例见 0111 文件头注释与 parallel-plan §4。本迁移只依赖 0117 建的
+``eval_registry_cases``，与 0111/0116 的内容（版本表 / window 列）无依赖，
+挂其后仅为链形线性。
 
 **为什么选 alembic 数据迁移而不是独立脚本**（对照
 ``backend/scripts/split_databases.py`` 的先例考虑过后否决）：
@@ -46,7 +51,7 @@ from alembic import op
 from sqlalchemy import inspect
 
 revision: str = "0137"
-down_revision: Union[str, None] = "0117"
+down_revision: Union[str, None] = "0116"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
