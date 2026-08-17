@@ -110,11 +110,28 @@ def build_tools() -> tuple[ToolSpec, ...]:
         _spec("inventory.adjust", "调整实物库存",
               risk="critical", approval=ApprovalRule.mandatory(),
               reversibility="reversible",
+              # 批次 F 收尾：燃尽 UNBOUND_TOOLS 的「schema 扩字段过审」项。
+              # 旧执行体 services/shop_erp/stock_ops.py:atomic_adjust_stock
+              # 的必需参数——之前只声明了 product_id/variant_id/delta，
+              # 少了 warehouse_id（调哪个仓）、mtype（记账用的库存流水类型，
+              # 如 manual_adjust/fulfill_out）、reason（审计要看的调整原因）
+              # 三个字段，导致这三者只能由 handler 内部编默认值，那是业务
+              # 判断不是参数适配。语义与风险：warehouse_id 缺失或指向不存在
+              # 的仓不会静默创建新库存记录（atomic_adjust_stock 首次建仓
+              # 逻辑本身受行锁保护），但选错仓会扣错仓的库存——三个字段都
+              # 设为必需，不给隐式默认值，逼调用方（LLM/剧本）显式决定，
+              # 而不是让 handler 猜「该扣哪个仓」这种资损敏感判断。
               input_schema={"type": "object", "properties": {
                   "product_id": {"type": "string"},
                   "variant_id": {"type": "string"},
-                  "delta": {"type": "integer"}},
-                  "required": ["product_id", "delta"]}),
+                  "warehouse_id": {"type": "string"},
+                  "delta": {"type": "integer"},
+                  "mtype": {"type": "string"},
+                  "reason": {"type": "string"},
+                  "ref_id": {"type": "string"},
+                  "to_warehouse_id": {"type": "string"}},
+                  "required": ["product_id", "delta", "warehouse_id",
+                               "mtype", "reason"]}),
         _spec("fulfillment.prepare", "分析已支付订单并准备履约建议",
               risk="medium", approval=ApprovalRule.never(),
               reversibility="reversible"),

@@ -15,6 +15,7 @@ from app.domain.erp_models import (
     ErpAgentAction, ErpAgentApproval, ErpAgentRun, ErpReplenishmentPlan,
 )
 from app.packs.commerce.erp_triggers import TRIGGER_TABLE
+from services.shop_erp import erp_pure as pure
 
 
 def _now() -> datetime:
@@ -48,10 +49,6 @@ async def dispatch_event(db, event) -> str | None:
         if not po_id:
             return None
         milestone = event.event_type.split(".", 1)[1]
-        status_map = {"issued": "awaiting_confirmation",
-                      "confirmed": "tracking",
-                      "cancelled": "completed",
-                      "received": "completed"}
         now = _now()
         key = f"purchase-order-track:{po_id}"
         run = await db.scalar(select(ErpAgentRun).where(
@@ -60,7 +57,7 @@ async def dispatch_event(db, event) -> str | None:
         if run is None:
             run = ErpAgentRun(
                 tenant_id=event.tenant_id, agent_type="purchase_order_monitor",
-                status=status_map.get(milestone, "tracking"),
+                status=pure.PURCHASE_TRACK_STATUS_MAP.get(milestone, "tracking"),
                 intent="Track purchase order execution milestones",
                 idempotency_key=key, requested_by="system:purchase-agent",
                 input_json=payload, plan_json={"steps": ["purchase.track"]},
@@ -69,11 +66,14 @@ async def dispatch_event(db, event) -> str | None:
                              "milestones": []}, started_at=now)
             db.add(run)
             await db.flush()
-        milestones = list(run.output_json.get("milestones") or [])
-        milestones.append({"event": milestone, "at": now.isoformat()})
-        run.output_json = {**run.output_json, "milestones": milestones,
-                           "status": status_map.get(milestone, run.status)}
-        run.status = status_map.get(milestone, run.status)
+        # 里程碑追加 + 状态推导已提炼为 erp_pure.build_purchase_track_output
+        # （委托，不是复制两份）——同一个函数也是统一注册表
+        # commerce.purchase.track handler 的执行体，见该函数 docstring。
+        track_fields = pure.build_purchase_track_output(
+            milestone, run.output_json.get("milestones") or [],
+            run.status, now.isoformat())
+        run.output_json = {**run.output_json, **track_fields}
+        run.status = track_fields["status"]
         if milestone in ("received", "cancelled"):
             run.completed_at = now
         action = ErpAgentAction(

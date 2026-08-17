@@ -20,7 +20,7 @@ from datetime import datetime
 from sqlalchemy import case, select, update
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.erp_models import ErpInventory, ErpStockMovement
+from app.domain.erp_models import ErpInventory, ErpStockMovement, ErpWarehouse
 from app.domain.models import Product, ProductVariant, uid
 from services.shop_erp.events import enqueue_event
 
@@ -179,6 +179,51 @@ async def atomic_adjust_stock(db, tid: str, warehouse_id: str,
                  "warehouse_id": warehouse_id, "delta": delta,
                  "new_qty": new_qty, "ref_id": ref_id})
     return new_qty
+
+
+async def query_available_inventory(db, auth, args: dict) -> dict:
+    """按仓库聚合的可用/预占库存查询（只读）。
+
+    旧执行体：``services/shop_erp/mcp_server.py:_handle_tool`` 里
+    ``name == "inventory.get_available"`` 分支的内联查询——批次 F 收尾把
+    它原样搬到这里（委托，不是复制两份），``mcp_server.py`` 改为调用本
+    函数；统一注册表的 ``commerce.inventory.get_available`` handler
+    （``backend/app/packs/commerce/erp_handlers.py``）同样委托本函数，
+    两处消费方共享同一个查询实现，不会再各自维护一份、悄悄漂移。
+    """
+    product_id = str(args.get("product_id") or "") or None
+    keyword = str(args.get("keyword") or "").strip() or None
+    low_only = bool(args.get("low_stock_only"))
+    q = select(ErpInventory).where(ErpInventory.tenant_id == auth.tenant_id)
+    if keyword or low_only:
+        q = q.join(Product, Product.id == ErpInventory.product_id)
+    if product_id:
+        q = q.where(ErpInventory.product_id == product_id)
+    if keyword:
+        q = q.where(Product.name.ilike(f"%{keyword}%"))
+    if low_only:
+        q = q.where((ErpInventory.qty - ErpInventory.locked_qty)
+                    <= Product.safety_stock)
+    rows = (await db.scalars(
+        q.order_by(ErpInventory.updated_at.desc()).limit(200))).all()
+    warehouses = {w.id: w for w in (await db.scalars(select(
+        ErpWarehouse).where(
+            ErpWarehouse.tenant_id == auth.tenant_id))).all()}
+    products = {p.id: p for p in (await db.scalars(select(Product).where(
+        Product.tenant_id == auth.tenant_id,
+        Product.id.in_([r.product_id for r in rows])))).all()}
+    return {"items": [{
+        "id": r.id, "product_id": r.product_id,
+        "product_name": products.get(r.product_id).name
+        if r.product_id in products else "",
+        "variant_id": r.variant_id,
+        "warehouse": warehouses.get(r.warehouse_id).name
+        if r.warehouse_id in warehouses else "",
+        "qty": r.qty, "locked_qty": r.locked_qty,
+        "available": r.qty - r.locked_qty,
+        "safety_stock": products.get(r.product_id).safety_stock
+        if r.product_id in products else 0,
+    } for r in rows]}
 
 
 async def _init_inventory(db, tid: str, warehouse_id: str, product_id: str,

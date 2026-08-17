@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import pytest
 
+# 注册 ERP 表到 Base.metadata（conftest 的 db_engine 用 create_all 建表，
+# 必须先 import 这个模块——同 test_erp_api.py 顶部的同一理由）。
+from app.domain import erp_models  # noqa: F401
 from app.engine.registry import RegistryError
 from app.packs import assembly
 from app.packs.commerce import cart_recovery, erp_handlers, erp_tools, pricing
@@ -133,7 +136,8 @@ def test_publish_carries_compensation(registry):
 
 
 def test_erp_handlers_delegate_to_legacy():
-    """已收编的 9 个 ERP 执行体 = 旧世界同一批纯函数（委托，非复制）。
+    """已收编的 9 个「无需 db/auth」ERP 执行体 = 旧世界同一批纯函数
+    （委托，非复制）。
 
     ``erp_handlers._erp_handlers()`` 内部包了一层薄适配（从统一 input
     dict 里取字段），本身不能拿函数恒等比较；这里只断言它们能正确调用
@@ -145,6 +149,13 @@ def test_erp_handlers_delegate_to_legacy():
     replenishment.generate_plan）委托的是从 DB 写入/审批流里新提炼出来的
     ``services/shop_erp/erp_pure.py`` 纯函数——同样按「产出与提炼出的
     纯函数直接调用一致」校验委托关系。
+
+    二期收口第一波新绑的另外 6 个（listing.publish/unpublish、
+    inventory.adjust、inventory.get_available、purchase.follow_up、
+    purchase.track）需要真实 db/auth（``ErpSession``），不适合这个不碰
+    数据库的测试——见 ``test_erp_session_bound_handlers_delegate_to_legacy``。
+    这里只断言 ``build_erp_handlers()`` 现在真的把全部 15 个（16 个统一
+    工具减去仍未绑的 ``commerce.product.create_draft``）都交回来了。
     """
     import asyncio
 
@@ -157,7 +168,10 @@ def test_erp_handlers_delegate_to_legacy():
         "commerce.compliance.check", "commerce.pricing.calculate",
         "commerce.pricing.recheck", "commerce.fulfillment.prepare",
         "commerce.fulfillment.recover", "commerce.purchase.create_draft",
-        "commerce.replenishment.generate_plan"}
+        "commerce.replenishment.generate_plan", "commerce.listing.publish",
+        "commerce.listing.unpublish", "commerce.inventory.adjust",
+        "commerce.inventory.get_available", "commerce.purchase.follow_up",
+        "commerce.purchase.track"}
 
     payload = {"source_channel": "1688", "title": "t", "price_cents": 1000}
     assert asyncio.run(bound["commerce.source.snapshot.capture"](payload)) == {
@@ -218,14 +232,114 @@ def test_erp_handlers_delegate_to_legacy():
     assert plan_via_handler == pure.build_replenishment_plan_fields(plan_item)
 
 
+async def test_erp_session_bound_handlers_delegate_to_legacy(db_session):
+    """二期收口第一波新绑的 6 个 ERP 执行体：委托真实 db 写入/查询函数，
+    不是照着旧逻辑另写一份。用 ``ErpSession`` 注入一个真实的（测试用）
+    ``AsyncSession`` + ``AuthContext``，验证产出的数据库状态/返回值与
+    直接调用被委托的旧函数一致。
+
+    ``inventory.adjust`` 额外验证「缺 ``__session__`` 时 fail-loud」——
+    不能悄悄用 ``db=None`` 或编造的 auth 蒙混过去（见 ``_require_session``
+    的设计初衷）。
+    """
+    from sqlalchemy import select
+
+    from app.api.deps import AuthContext
+    from app.domain.erp_models import ErpPurchaseOrder, ErpSupplierFollowUpTask
+    from app.domain.models import Product
+    from services.shop_erp import erp_pure as pure
+    from services.shop_erp.stock_ops import query_available_inventory
+
+    bound = erp_handlers.build_erp_handlers()
+    auth = AuthContext(user_id="u1", tenant_id="t1", role="owner")
+    session = erp_handlers.ErpSession(db=db_session, auth=auth)
+
+    with pytest.raises(ValueError):
+        await bound["commerce.inventory.adjust"]({"product_id": "x"})
+
+    # inventory.adjust：与直接调用 atomic_adjust_stock 产出一致（首个仓
+    # 继承主档存量 10，再叠加 delta=5 → 两处都应变成 15）。
+    product = Product(tenant_id="t1", name="p1", price_cents=100, stock=10,
+                      safety_stock=2, category_id="c1", active=True)
+    db_session.add(product)
+    await db_session.flush()
+    adjust_out = await bound["commerce.inventory.adjust"]({
+        "__session__": session, "product_id": product.id, "variant_id": "",
+        "warehouse_id": "wh1", "delta": 5, "mtype": "manual_adjust",
+        "reason": "test"})
+    assert adjust_out["new_qty"] == 15
+    refreshed = await db_session.get(Product, product.id)
+    assert refreshed.stock == 15
+
+    # inventory.get_available：与直接调用 query_available_inventory 一致
+    via_handler = await bound["commerce.inventory.get_available"]({
+        "__session__": session, "product_id": product.id})
+    direct = await query_available_inventory(
+        db_session, auth, {"product_id": product.id})
+    assert via_handler == direct
+    assert via_handler["items"][0]["available"] == 15
+
+    # listing.publish / listing.unpublish：与直接调用 _create_listing_task
+    # 一致（AI 文案生成在测试环境无网关配置，降级为商品名，与
+    # test_erp_listing_publish_fallback 同一条降级路径）。
+    publish_out = await bound["commerce.listing.publish"]({
+        "__session__": session, "product_id": product.id})
+    assert publish_out["published"] is True
+    refreshed = await db_session.get(Product, product.id)
+    assert refreshed.active is True
+    unpublish_out = await bound["commerce.listing.unpublish"]({
+        "__session__": session, "product_id": product.id})
+    # "published" 在 _create_listing_task 里字面意思是「任务本身跑成功了」
+    # （``task.status == "succeeded"``），unpublish 动作跑成功同样是 True——
+    # 真正的『product 是否还挂着』看 Product.active。
+    assert unpublish_out["published"] is True
+    refreshed = await db_session.get(Product, product.id)
+    assert refreshed.active is False
+
+    # purchase.follow_up：与直接调用 ensure_follow_up_task 一致；
+    # supplier_id 按 po_id 查出（approve_agent_run 原分支同一步查找）。
+    po = ErpPurchaseOrder(tenant_id="t1", po_no="PO-TEST-1", supplier_id="s1",
+                          status="issued", total_cents=0)
+    db_session.add(po)
+    await db_session.flush()
+    follow_up_out = await bound["commerce.purchase.follow_up"]({
+        "__session__": session, "po_id": po.id, "run_id": "run-1"})
+    task = await db_session.scalar(select(ErpSupplierFollowUpTask).where(
+        ErpSupplierFollowUpTask.tenant_id == "t1",
+        ErpSupplierFollowUpTask.run_id == "run-1"))
+    assert task is not None
+    assert follow_up_out == {"task_id": task.id, "status": task.status,
+                             "provider": task.provider}
+    assert task.supplier_id == "s1"
+
+    # purchase.track：与直接调用 erp_pure.build_purchase_track_output 一致
+    track_out = await bound["commerce.purchase.track"]({
+        "milestone": "confirmed", "milestones": [], "status": "x",
+        "now": "2026-01-01T00:00:00"})
+    assert track_out == pure.build_purchase_track_output(
+        "confirmed", [], "x", "2026-01-01T00:00:00")
+
+
 def test_registry_seals_when_all_handlers_bound():
     """封口燃尽：绑上平台 + 已收编的 ERP 执行体后，seal() 的失败清单
     要么为空（全绑齐），要么恰好等于「诚实未绑清单」——``erp_handlers.
     UNBOUND_TOOLS`` 加上本任务范围之外、``build_unified_registry`` 从不
-    绑定执行体的两个试点 pack（``cart_recovery`` / ``pricing``，任务 L
-    只负责平台与 ERP 收口，这两个 pack 的执行体绑定不在本次范围内）。
-    诚实清单，不能多也不能少。
+    绑定执行体的两个试点 pack（``cart_recovery`` / ``pricing``，这两个
+    pack 的执行体是给仿真环境用的 ``sim.build_handlers(sim)``，不是真实
+    ERP 数据，绑定不在本次范围内——见 ``assembly.build_unified_registry``
+    模块 docstring）。诚实清单，不能多也不能少。
+
+    二期收口第一波把 ``erp_handlers.UNBOUND_TOOLS`` 从 7 个燃尽到只剩 1 个
+    （``commerce.product.create_draft``，理由见该字典）；下面钉死这个数字，
+    回归就会立刻炸——不允许在不更新这条断言、不写清楚新理由的情况下悄悄
+    再涨回去。等这个字典真正清零、两个试点 pack 也接上真实执行体之后，
+    ``expected_unbound`` 会变成空集，测试自动切到「seal() 直接成功」那个
+    分支，不需要再改这个测试。
     """
+    assert set(erp_handlers.UNBOUND_TOOLS) == {"commerce.product.create_draft"}, (
+        "UNBOUND_TOOLS 的燃尽状态变了，请更新这条断言并确认新增/减少的"
+        "每一项都有具体理由（见 erp_handlers.UNBOUND_TOOLS 逐条注记）")
+
     registry = assembly.build_unified_registry(
         bind_platform_handlers=True, bind_erp_handlers=True)
     expected_unbound = (set(erp_handlers.UNBOUND_TOOLS)

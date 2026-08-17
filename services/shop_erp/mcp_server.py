@@ -21,12 +21,12 @@ from sqlalchemy import select
 
 from app.api.deps import AuthContext, get_auth
 from app.domain.erp_models import (
-    ErpInventory, ErpPurchaseOrder, ErpSupplier, ErpSupplierOffer,
-    ErpWarehouse,
+    ErpPurchaseOrder, ErpSupplier, ErpSupplierOffer,
 )
 from app.domain.models import Product
 from app.infra.db import get_db_for
 from app.infra.db_bindings import CATALOG
+from services.shop_erp.stock_ops import query_available_inventory
 
 log = logging.getLogger("shop_erp.mcp")
 router = APIRouter(prefix="/mcp", tags=["mcp"])
@@ -185,40 +185,11 @@ async def _handle_tool(auth: AuthContext, db, name: str, args: dict) -> dict:
         } for p in rows]}
 
     if name == "inventory.get_available":
-        product_id = str(args.get("product_id") or "") or None
-        keyword = str(args.get("keyword") or "").strip() or None
-        low_only = bool(args.get("low_stock_only"))
-        q = select(ErpInventory).where(
-            ErpInventory.tenant_id == auth.tenant_id)
-        if keyword or low_only:
-            q = q.join(Product, Product.id == ErpInventory.product_id)
-        if product_id:
-            q = q.where(ErpInventory.product_id == product_id)
-        if keyword:
-            q = q.where(Product.name.ilike(f"%{keyword}%"))
-        if low_only:
-            q = q.where((ErpInventory.qty - ErpInventory.locked_qty)
-                        <= Product.safety_stock)
-        rows = (await db.scalars(
-            q.order_by(ErpInventory.updated_at.desc()).limit(200))).all()
-        warehouses = {w.id: w for w in (await db.scalars(select(
-            ErpWarehouse).where(
-                ErpWarehouse.tenant_id == auth.tenant_id))).all()}
-        products = {p.id: p for p in (await db.scalars(select(Product).where(
-            Product.tenant_id == auth.tenant_id,
-            Product.id.in_([r.product_id for r in rows])))).all()}
-        return {"items": [{
-            "id": r.id, "product_id": r.product_id,
-            "product_name": products.get(r.product_id).name
-            if r.product_id in products else "",
-            "variant_id": r.variant_id,
-            "warehouse": warehouses.get(r.warehouse_id).name
-            if r.warehouse_id in warehouses else "",
-            "qty": r.qty, "locked_qty": r.locked_qty,
-            "available": r.qty - r.locked_qty,
-            "safety_stock": products.get(r.product_id).safety_stock
-            if r.product_id in products else 0,
-        } for r in rows]}
+        # 查询已提炼到 stock_ops.py（委托，不是复制两份）——批次 F 收尾把
+        # 这段接进统一注册表的 commerce.inventory.get_available handler
+        # 时顺带做的移动，见 stock_ops.query_available_inventory 的
+        # docstring。
+        return await query_available_inventory(db, auth, args)
 
     if name == "replenishment.suggest":
         from services.shop_erp.api import purchase_suggestions

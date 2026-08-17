@@ -137,6 +137,48 @@ def pick_best_supplier_offer(offers: list, reliability: dict[str, list[int]]):
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# commerce.purchase.track
+# ---------------------------------------------------------------------------
+
+# 里程碑 -> 采购单跟踪状态。旧执行体：
+# services/shop_erp/agent_dispatch.py:dispatch_event 里 purchase_order.*
+# 前缀分支内联的 status_map 字面量，逐字搬移。公开（不加下划线）是因为
+# agent_dispatch.py 自己也要用它给新建的 run 定初始状态（见该模块），两处
+# 共用同一张表，不重复抄一份造成漂移。
+PURCHASE_TRACK_STATUS_MAP: dict[str, str] = {
+    "issued": "awaiting_confirmation",
+    "confirmed": "tracking",
+    "cancelled": "completed",
+    "received": "completed",
+}
+
+
+def build_purchase_track_output(milestone: str, existing_milestones: list,
+                                 current_status: str,
+                                 now_iso: str) -> dict[str, Any]:
+    """采购单里程碑追加后的新 ``milestones`` 列表 + 新状态。
+
+    旧执行体：``services/shop_erp/agent_dispatch.py`` 的 ``dispatch_event``
+    里 ``purchase_order.*`` 前缀分支（未收编进
+    ``app.packs.commerce.erp_triggers.TRIGGER_TABLE``——见该模块
+    ``UNCOLLECTED_EVENT_TYPES`` 的理由：这是有状态多事件累加器，与
+    TRIGGER_TABLE『按 event_type 精确查表、单次派发』的模型不匹配，本次
+    任务不动 TRIGGER_TABLE 结构）里 ``milestones.append(...)`` +
+    ``status_map.get(...)`` 这两行，逐行搬移。这一小块是纯计算（给定当前
+    output_json 里的 milestones 和这次里程碑，算出新 milestones/status），
+    与「该不该新建/复用哪个 ErpAgentRun」的控制流无关，所以能在不碰
+    TRIGGER_TABLE 结构的前提下单独抽出——``commerce.purchase.track``
+    handler（``backend/app/packs/commerce/erp_handlers.py``）与
+    ``agent_dispatch.py`` 原分支共用这一个函数。ErpAgentRun 的建/复用、
+    ErpAgentAction 记账仍留在 ``agent_dispatch.py`` 原地不动。
+    """
+    milestones = list(existing_milestones) + [
+        {"event": milestone, "at": now_iso}]
+    return {"milestones": milestones,
+            "status": PURCHASE_TRACK_STATUS_MAP.get(milestone, current_status)}
+
+
 def build_replenishment_plan_fields(item: dict) -> dict[str, Any]:
     """把一条补货建议（purchase_suggestions 的 item）固化成计划字段。
 

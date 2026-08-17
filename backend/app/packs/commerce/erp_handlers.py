@@ -1,5 +1,5 @@
 """ERP 工具的执行体绑定（批次 F · wave-5 · 任务 L，A0 收尾；
-wave-7 · 任务 S，TOP#8 燃尽）。
+wave-7 · 任务 S，TOP#8 燃尽；二期收口第一波，UNBOUND_TOOLS 7→1 封口）。
 
 与 ``packs/assembly.py`` 的 ``_platform_handlers()`` 同一策略：**委托**旧世界
 已经在跑的函数对象，不复制逻辑、不改行为。但 ERP 与平台工具的旧执行体形态
@@ -15,19 +15,82 @@ UNBOUND_TOOLS 逐条重新过了一遍，把其中「内嵌纯计算/决策，�
 调用点改为调用提炼出的函数（委托，不是复制两份），再接上统一注册表——
 新增 5 个绑定（``pricing.recheck`` / ``fulfillment.prepare`` /
 ``fulfillment.recover`` / ``purchase.create_draft`` /
-``replenishment.generate_plan``）。
+``replenishment.generate_plan``），剩 7 个。
 
-其余 7 个工具读完代码后确认「执行体本质上是带副作用的业务流程，没有可再
-剥离的纯计算」或者「schema 与旧执行体所需参数不匹配」，理由见
-``UNBOUND_TOOLS``——每一条都指向读到的具体代码位置、还剩什么副作用、
-以及后续怎么绑（绑定方案 + 前置条件），不是「没找到就跳过」。
+本波（二期收口第一波）把 7 个里能诚实绑定的 6 个收编：
+
+- **session 注入约定**（``ErpSession`` / ``_require_session``，见下）：
+  之前 ``listing.publish`` / ``listing.unpublish`` / ``inventory.adjust`` /
+  ``inventory.get_available`` / ``purchase.follow_up`` 卡的是「统一注册表
+  没有能提供真实 db/auth 会话的调用约定」——现在约定落地：调用方（持有
+  真实 ``AsyncSession`` 与已鉴权 ``AuthContext`` 的编排层）在调用前把
+  ``ErpSession`` 实例塞进 ``payload["__session__"]``，handler 只读不造。
+  这不是新造一层「ToolContext」类型（那个已经被 ``agent/runtime/tools.py``
+  占用，语义是给 Runner 的沙箱/emit/usage 那一整套，与 ERP handler 需要的
+  db+auth 不是一回事，硬套会引入不相关字段），而是延续本模块已有的
+  「payload 里取字段」的薄适配惯例，只是新增一个约定俗成的保留键。
+- **schema 扩字段**（``inventory.adjust``，见 ``erp_tools.py``）：补上
+  ``warehouse_id`` / ``mtype`` / ``reason`` 三个必需字段，不给默认值。
+- **纯计算再提炼**（``purchase.track``）：``agent_dispatch.py`` 的
+  ``purchase_order.*`` 前缀分支里「里程碑追加 + 状态推导」那一小段与
+  「该不该新建/复用 run」的控制流无关，单独抽成
+  ``erp_pure.build_purchase_track_output``，不触碰
+  ``erp_triggers.TRIGGER_TABLE`` 结构（那部分仍然诚实地留在
+  ``erp_triggers.UNCOLLECTED_EVENT_TYPES`` 里，见该模块）。
+
+剩 1 个（``commerce.product.create_draft``）读完代码后确认：``start_source_
+import`` 里「product 落地」那一段与快照/审批/记账等其余 ~150 行共享同一批
+局部变量、同一个事务，硬抽出来要么留下第二份实现（双写偏差），要么得先把
+run/action 记账职责整体上移——那是比本波范围大得多的重构，诚实标注理由，
+不冒险绑。
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
 from app.engine.registry import Handler
+
+
+@dataclass(frozen=True)
+class ErpSession:
+    """ERP handler 的 db/auth 会话注入约定（本波新增）。
+
+    统一注册表的 handler 协议是 ``(payload: dict) -> awaitable``（见模块
+    docstring）；凡是要碰真实数据库的 ERP 工具，db/auth 绝不能在本模块里
+    现造——那等于编造鉴权/会话获取的业务逻辑，是「诚实绑定」明确禁止的。
+    约定：调用方（持有真实 ``AsyncSession`` 与已经验证过的
+    ``app.api.deps.AuthContext`` 的编排层——工作流节点、未来
+    dispatch_event 收编、或任何组装真实执行环境的入口）在调用前构造一个
+    ``ErpSession`` 塞进 ``payload["__session__"]``。
+
+    字段类型故意不标注为 ``AsyncSession`` / ``AuthContext`` 的具体类型
+    （用 ``Any``）——避免本模块顶层因此拉起 FastAPI/DB 依赖链，与模块现有
+    的延迟 import 策略一致。
+    """
+
+    db: Any
+    auth: Any
+
+
+def _require_session(payload: dict) -> ErpSession:
+    """从 payload 里取出调用方注入的真实会话；缺失时 fail-loud。
+
+    宁可让这次工具调用直接报错，也不能悄悄用 ``db=None`` 造成诡异的下游
+    异常，或者现造一个假 ``auth`` 蒙混过去——同 ``engine/registry.py``
+    ``_validate_key_template`` 的 fail-loud 立场一致。
+    """
+    session = payload.get("__session__")
+    if (not isinstance(session, ErpSession) or session.db is None
+            or session.auth is None):
+        raise ValueError(
+            "this commerce.* handler touches real ERP data and requires "
+            "an ErpSession (db + auth) injected via payload['__session__']; "
+            "construct it from the caller's already-authenticated "
+            "AsyncSession/AuthContext — never fabricate one inside "
+            "erp_handlers.py (see ErpSession docstring)")
+    return session
 
 # 统一名 → 未绑定理由。key 用统一注册表名（commerce.*），与
 # ``registry.seal()`` 失败清单里 "{name} v{version}: no handler bound"
@@ -43,81 +106,21 @@ UNBOUND_TOOLS: dict[str, str] = {
         " upsert、ErpSupplierOffer 记账与价格历史追加、外部事件入队"
         "（enqueue_price_changed/enqueue_event）。这些判定读的是当次查询"
         "出来的行（previous_snapshot、product、existing_variants），离开"
-        "这次查询就不成立，不是能预先算好塞进 input dict 的纯函数参数。"
-        "绑定方案：等 TOP#8 dispatch_event 改造给统一注册表加上『handler"
-        "可声明需要 db/auth session 注入』的调用约定后，把 start_source_"
-        "import 里『product 落地』这一段（去掉 run/action 记账，那部分"
-        "该由调用方/engine 侧统一记，不能留在 handler 里重复记两次）注册"
-        "为 handler；前置：session 注入约定 + run/action 记账职责上移。"),
-    "commerce.listing.publish": (
-        "旧执行体是 services/shop_erp/api.py:_create_listing_task —— 确实"
-        "是可 import 的标准函数，但签名是 (ListingCreate, AuthContext, db)，"
-        "统一注册表当前没有能提供真实 AuthContext/db 会话的调用约定；"
-        "为了凑参数而现造一个 AuthContext 已经越过「薄适配」，是编造"
-        "鉴权/会话获取的业务逻辑。绑定方案：统一注册表加上 db/auth session"
-        "注入约定后，直接委托 _create_listing_task 本体，只做入参从统一"
-        "payload 到 ListingCreate 的薄适配；前置：(a) 调用约定能传真实"
-        "AuthContext（tenant_id 从谁来、是否允许 system 身份代跑）"
-        "(b) db 会话来自同一个 CATALOG 绑定库，不能现造一个假会话。"),
-    "commerce.inventory.adjust": (
-        "旧执行体 services/shop_erp/stock_ops.py:atomic_adjust_stock 确实"
-        "是独立函数，但它的必需参数（warehouse_id、mtype、reason）不在"
-        "本工具声明的 input_schema（product_id/variant_id/delta）里——替"
-        "它们编默认值是业务判断（该扣哪个仓、按什么movement类型记账），"
-        "不是薄参数适配。绑定方案：待 erp_tools.py 的 input_schema 补上"
-        "warehouse_id/mtype/reason 三个必需字段（本次任务不改 ToolSpec，"
-        "留给走 schema 变更审的人）后，直接委托 atomic_adjust_stock 本体；"
-        "前置：schema 扩字段 + 决定谁来兜底 warehouse_id 默认值（读到"
-        "_default_warehouse 有默认仓兜底逻辑，可参考但不能替 schema 决策"
-        "本身）。"),
-    "commerce.inventory.get_available": (
-        "旧执行体是 services/shop_erp/mcp_server.py:_handle_tool 里"
-        "`name == \"inventory.get_available\"` 的一段内联查询代码，依赖"
-        "该 dispatcher 函数体内已经拿到的 auth/db，不是独立函数；且这条"
-        "MCP 分支只读暴露给编排引擎，与本工具在 ERP 业务侧的语义同名但"
-        "不是同一个「旧执行体」。已拆净分析：这条只读查询没有可抽的决策"
-        "逻辑——全部是 SQLAlchemy 查询拼接 + 关联表（ErpWarehouse/Product）"
-        "映射，不是计算，抽不出纯函数。绑定方案：只能整体委托（建议先把"
-        "这段提成独立函数 query_available_inventory(db, auth, args) 供"
-        "mcp_server.py 和统一注册表共用）；前置：db/auth 注入约定，以及"
-        "『这条工具该绑 MCP 侧只读实现还是另建 ERP 业务侧同名查询』的产品"
-        "语义判断——当前两处代码完全独立，绑哪个不是本任务能替定的。"),
-    "commerce.purchase.track": (
-        "工具声明的语义是『采购单生命周期里程碑』，对应旧世界的是"
-        "agent_dispatch.py 里 `purchase_order.*` 前缀匹配分支——"
-        "erp_triggers.py 的 UNCOLLECTED_EVENT_TYPES 已经明确记录这是个"
-        "有状态多事件累加器，本阶段特意不收编。purchase_tracking.py 的 "
-        "poll_purchase_shipment 名字相近但语义不同（是运单物流轮询，不是"
-        "采购单里程碑），拿它顶替会挂错 handler、误导执行体来源。绑定"
-        "方案：留到 TRIGGER_TABLE 支持『按 event_type 前缀匹配 + 在已有"
-        "run.output_json['milestones'] 上追加』这种非精确查表模型的下一"
-        "阶段（和 Playbook DSL 一起设计），本任务不动 TRIGGER_TABLE 结构"
-        "所以不能提前收编；前置：TRIGGER_TABLE 的匹配模型扩展。"),
-    "commerce.purchase.follow_up": (
-        "旧执行体拆成两半：purchase_patrol.py:_escalate_overdue 只建"
-        "proposed 状态的 run/action（不执行 follow_up 本身）；真正发送"
-        "跟进请求的 supplier_follow_up.py:send_follow_up 需要先查"
-        "ErpSupplierFollowUpTask/ErpChannelConnection 两张表拼出 task/"
-        "connection 对象，这些查表逻辑本身就是业务判断，不是薄适配能"
-        "跳过的参数转换。已拆净分析：_escalate_overdue 里唯一的纯计算是"
-        "days_late = max(0, int((now - po.expected_at).total_seconds()"
-        "// 86400))，这一步产出的是『生成 proposed 状态跟进任务』阶段的"
-        "展示字段，不是 purchase.follow_up 工具本身的执行体，抽出来意义"
-        "有限。真正的『发起跟进』发生在 approve_agent_run 通过之后调用"
-        "send_follow_up(task, connection)——task/connection 该选哪个是"
-        "业务判断，不是把已有局部变量传进去的薄适配。绑定方案：db/auth"
-        "session 注入约定就位后，直接委托 send_follow_up 本体，handler"
-        "内部只做『按 po_id 查 task/connection』这一步的薄适配；前置：注入"
-        "约定 + 确认『查 task/connection』允许放在 handler 侧（如果这一步"
-        "本身要走审批链就不能这么简化）。"),
-    "commerce.listing.unpublish": (
-        "本次迁移新增声明（旧目录本没有下架工具，见 erp_tools.py 模块"
-        "注记）。它的『真正执行体』理论上可以复用 _create_listing_task"
-        "(action=\"unpublish\")，但拦路的是与 commerce.listing.publish"
-        "完全相同的 AuthContext/db 会话缺口——同一理由，不重复展开。"
-        "绑定方案：与 commerce.listing.publish 共用同一次 session 注入"
-        "约定落地后一并接线（同一个 _create_listing_task，只是 action 参数"
-        "不同），无需单独设计；前置同 listing.publish 那条。"),
+        "这次查询就不成立，不是能预先算好塞进 input dict 的纯函数参数——"
+        "且这一段和 snapshot/审批/记账共用同一批局部变量（run、product、"
+        "operation……）、同一个事务，物理上嵌在 start_source_import 中段。"
+        "二期收口第一波已经把『session 注入约定』这个前置条件补上了（见"
+        "本模块 ``ErpSession``/``_require_session``，listing.publish 等 5"
+        "个工具正是靠它解封的）——但 product.create_draft 还卡着另一个更大"
+        "的前置：要把这段抽成可独立调用的 handler，要么把 start_source_"
+        "import 剩余部分也跟着重构成『调用同一个 handler + 处理审批/记账』"
+        "的形态（牵动整个 260 行函数与它的既有测试覆盖面），要么在原地留一"
+        "份『抽出去的』代码同时留一份『start_source_import 里的』代码——"
+        "后者正是「诚实绑定」明确禁止的双写偏差温床。绑定方案不变：先把"
+        "run/action 记账职责从 start_source_import 内联逻辑里上移到调用方/"
+        "engine 侧（这是比本波范围大得多的独立重构，不在这波任务里做），"
+        "『product 落地』这一段再注册为 handler；前置：run/action 记账职责"
+        "上移（session 注入约定已满足，不再是阻碍）。"),
 }
 
 
@@ -131,8 +134,11 @@ def _erp_handlers() -> dict[str, Handler]:
     任务 L 绑了 4 个：旧世界里唯一存在、且真正独立、无需 db/auth 的纯函数
     （``_hash_payload`` / ``_normalize`` / ``_checks``）。
     任务 S 从内嵌在 DB 写入/审批流里的代码中提炼出 5 个新的纯计算函数
-    （见 ``services/shop_erp/erp_pure.py``），补齐到 9 个。其余见
-    ``UNBOUND_TOOLS`` 逐条理由。
+    （见 ``services/shop_erp/erp_pure.py``），补齐到 9 个。二期收口第一波
+    靠『session 注入约定』（``ErpSession``）与两处小提炼
+    （``stock_ops.query_available_inventory`` /
+    ``erp_pure.build_purchase_track_output``）又绑了 6 个，补齐到 15 个。
+    只剩 ``commerce.product.create_draft`` 见 ``UNBOUND_TOOLS`` 的理由。
     """
     from services.shop_erp import agent_runtime as ar
     from services.shop_erp import erp_pure as pure
@@ -223,6 +229,116 @@ def _erp_handlers() -> dict[str, Handler]:
         # `item`（purchase_suggestions 产出的一条补货建议）。
         return pure.build_replenishment_plan_fields(payload)
 
+    # ---------------------------------------------------------------
+    # 以下 6 个是二期收口第一波新绑的执行体（UNBOUND_TOOLS 7→1）。
+    # 除 purchase.track 外都需要真实 db/auth——按 ErpSession 约定从
+    # payload["__session__"] 取，取不到就 fail-loud（见 _require_session）。
+    # 每个函数体内部才 import 各自需要的旧模块（而不是在 _erp_handlers()
+    # 顶部一次性 import）：services.shop_erp.api 会拉起 FastAPI router 与
+    # 一大票依赖，只有真正调用这些 handler 时才值得付这个初始化成本，与
+    # 已有的 ar/pure 延迟 import 是同一策略在函数体粒度上的延伸。
+    # ---------------------------------------------------------------
+
+    async def _listing_publish(payload: dict) -> dict[str, Any]:
+        # 旧执行体：services/shop_erp/api.py:_create_listing_task
+        # (ListingCreate(action="publish"), auth, db)，直接委托——db/auth
+        # 来自 ErpSession，不由本函数现造。这里只做统一 payload 到
+        # ListingCreate 的薄适配。
+        from services.shop_erp.api import ListingCreate, _create_listing_task  # noqa: SLF001
+
+        session = _require_session(payload)
+        body = ListingCreate(
+            product_id=str(payload.get("product_id") or ""),
+            action="publish",
+            target_channel=str(payload.get("channel") or "self"))
+        return await _create_listing_task(body, session.auth, session.db)  # noqa: SLF001
+
+    async def _listing_unpublish(payload: dict) -> dict[str, Any]:
+        # 旧执行体：同上的 _create_listing_task，只是 action="unpublish"——
+        # 这是 commerce.listing.publish 的补偿工具（erp_tools.py 迁移新增
+        # 声明），与 publish 共用同一个函数对象，不是第二份实现。
+        from services.shop_erp.api import ListingCreate, _create_listing_task  # noqa: SLF001
+
+        session = _require_session(payload)
+        body = ListingCreate(
+            product_id=str(payload.get("product_id") or ""),
+            action="unpublish",
+            target_channel=str(payload.get("channel") or "self"))
+        return await _create_listing_task(body, session.auth, session.db)  # noqa: SLF001
+
+    async def _inventory_adjust(payload: dict) -> dict[str, Any]:
+        # 旧执行体：services/shop_erp/stock_ops.py:atomic_adjust_stock，
+        # 直接委托。warehouse_id/mtype/reason 现在是 input_schema 的必需
+        # 字段（见 erp_tools.py 的『schema 扩字段』改动），不再需要
+        # handler 自己编默认值。
+        from services.shop_erp.stock_ops import atomic_adjust_stock
+
+        session = _require_session(payload)
+        new_qty = await atomic_adjust_stock(
+            session.db, session.auth.tenant_id,
+            str(payload.get("warehouse_id") or ""),
+            str(payload.get("product_id") or ""),
+            str(payload.get("variant_id") or ""),
+            int(payload.get("delta") or 0),
+            str(payload.get("mtype") or ""),
+            str(payload.get("reason") or ""),
+            ref_id=str(payload.get("ref_id") or ""),
+            by=str(getattr(session.auth, "user_id", "") or ""),
+            to_warehouse_id=str(payload.get("to_warehouse_id") or ""))
+        return {"new_qty": new_qty}
+
+    async def _inventory_get_available(payload: dict) -> dict[str, Any]:
+        # 旧执行体：原内嵌在 services/shop_erp/mcp_server.py:_handle_tool
+        # 的 inventory.get_available 分支，本波已提炼为 stock_ops.
+        # query_available_inventory（委托，不是复制两份）——mcp_server.py
+        # 与本 handler 现在共用同一个函数。只读，不需要写权限判断。
+        from services.shop_erp.stock_ops import query_available_inventory
+
+        session = _require_session(payload)
+        return await query_available_inventory(session.db, session.auth, payload)
+
+    async def _purchase_follow_up(payload: dict) -> dict[str, Any]:
+        # 旧执行体：services/shop_erp/supplier_follow_up.py:
+        # ensure_follow_up_task——对应 erp_tools.py 声明的工具语义『对
+        # 逾期采购单生成供应商催交/跟进动作』（生成任务，不是发送 webhook；
+        # 真正发 webhook 的 send_follow_up 由 follow_up_loop 后台工作者
+        # 异步调用，见 approve_agent_run 里 purchase.follow_up 分支同样只
+        # 调 ensure_follow_up_task，不直接调 send_follow_up）。supplier_id
+        # 缺省时按 po_id 查一次 ErpPurchaseOrder 取得——这是 approve_agent_
+        # run 原分支就有的同一步简单查找，不是新造的业务判断。
+        from sqlalchemy import select
+
+        from app.domain.erp_models import ErpPurchaseOrder
+        from services.shop_erp.supplier_follow_up import ensure_follow_up_task
+
+        session = _require_session(payload)
+        po_id = str(payload.get("po_id") or "")
+        run_id = str(payload.get("run_id") or "")
+        supplier_id = str(payload.get("supplier_id") or "")
+        if po_id and not supplier_id:
+            po = await session.db.scalar(select(ErpPurchaseOrder).where(
+                ErpPurchaseOrder.tenant_id == session.auth.tenant_id,
+                ErpPurchaseOrder.id == po_id))
+            supplier_id = po.supplier_id if po else ""
+        task = await ensure_follow_up_task(
+            session.db, tenant_id=session.auth.tenant_id, run_id=run_id,
+            purchase_order_id=po_id, supplier_id=supplier_id,
+            request_json={"run_id": run_id, "po_id": po_id})
+        return {"task_id": task.id, "status": task.status,
+                "provider": task.provider}
+
+    async def _purchase_track(payload: dict) -> dict[str, Any]:
+        # 旧执行体：services/shop_erp/agent_dispatch.py 的
+        # purchase_order.* 前缀分支里的里程碑追加逻辑，已提炼为
+        # erp_pure.build_purchase_track_output（纯函数，不需要 db/auth）。
+        from datetime import datetime
+
+        now_iso = str(payload.get("now") or datetime.utcnow().isoformat())
+        return pure.build_purchase_track_output(
+            str(payload.get("milestone") or ""),
+            list(payload.get("milestones") or []),
+            str(payload.get("status") or ""), now_iso)
+
     return {
         "commerce.source.snapshot.capture": _snapshot_capture,
         "commerce.product.normalize": _product_normalize,
@@ -233,12 +349,26 @@ def _erp_handlers() -> dict[str, Handler]:
         "commerce.fulfillment.recover": _fulfillment_recover,
         "commerce.purchase.create_draft": _purchase_create_draft,
         "commerce.replenishment.generate_plan": _replenishment_generate_plan,
+        "commerce.listing.publish": _listing_publish,
+        "commerce.listing.unpublish": _listing_unpublish,
+        "commerce.inventory.adjust": _inventory_adjust,
+        "commerce.inventory.get_available": _inventory_get_available,
+        "commerce.purchase.follow_up": _purchase_follow_up,
+        "commerce.purchase.track": _purchase_track,
     }
 
 
 def build_erp_handlers() -> dict[str, Handler]:
     """对外入口：供 ``assembly.build_unified_registry(bind_erp_handlers=True)``
-    调用。返回值不包含 ``UNBOUND_TOOLS`` 里的工具名——那些工具的
-    ``handler`` 仍是 ``None``，seal() 会照实报「no handler bound」。
+    调用。返回值不包含 ``UNBOUND_TOOLS`` 里的工具名（现在只剩
+    ``commerce.product.create_draft``）——那个工具的 ``handler`` 仍是
+    ``None``，seal() 会照实报「no handler bound」。
+
+    二期收口第一波新绑的 6 个里，5 个（listing.publish/unpublish、
+    inventory.adjust、inventory.get_available、purchase.follow_up）在真正
+    被调用时要求 payload 里带 ``ErpSession``（见 ``_require_session``）——
+    没带会在调用时抛 ``ValueError``，而不是在这里、在 seal() 时报错：
+    seal() 只检查『handler 是不是 None』，不检查『handler 被调用时会不会
+    因为拿不到会话而失败』，这两者是不同阶段的校验，职责不重叠。
     """
     return _erp_handlers()
