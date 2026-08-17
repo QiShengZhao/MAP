@@ -151,6 +151,34 @@ async def test_build_run_event_v3_respects_explicit_values(monkeypatch):
     assert event["cost_usd"] == 0.5
 
 
+async def test_model_call_payload_promotes_to_v3_columns(monkeypatch):
+    """3A5 验收裁定：Runner.emit 签名被测试桩钉死，model.call 的成本四元组
+    只能随 payload 走——build_run_event 在契约层把它们提升到 v3 顶层列
+    （仅 model.call；显式参数优先；其他事件类型不提升）。"""
+    monkeypatch.setattr(settings, "EVENT_SCHEMA_V3_ENABLED", True)
+    payload = {"model": "m", "tokens_in": 180, "tokens_out": 50,
+               "cost_usd": 0.03, "latency_ms": 420}
+    event = bus.build_run_event(
+        run_id="r5", tenant_id="t5", seq=1, event_type="model.call",
+        payload=payload)
+    assert (event["tokens_in"], event["tokens_out"]) == (180, 50)
+    assert event["cost_usd"] == 0.03
+    assert event["latency_ms"] == 420
+
+    # 显式参数优先于 payload
+    event2 = bus.build_run_event(
+        run_id="r5", tenant_id="t5", seq=2, event_type="model.call",
+        payload=payload, tokens_in=1)
+    assert event2["tokens_in"] == 1
+    assert event2["tokens_out"] == 50  # 未显式传的仍提升
+
+    # 非白名单事件类型不提升
+    event3 = bus.build_run_event(
+        run_id="r5", tenant_id="t5", seq=3, event_type="tool.call",
+        payload=payload)
+    assert event3["tokens_in"] == 0 and event3["cost_usd"] == 0.0
+
+
 async def test_build_run_event_unknown_env_fails_loud(monkeypatch):
     """Failure Case（batch3A-plan §2.3）：未知 env 值必须 fail-loud，不能悄悄
     混进 Doris 的分区键。"""

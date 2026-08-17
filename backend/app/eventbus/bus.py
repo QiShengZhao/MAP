@@ -13,6 +13,9 @@ from app.infra.redis_client import get_redis
 
 log = logging.getLogger("eventbus.bus")
 
+# payload→v3 顶层列提升的事件类型白名单（窄范围，见 build_run_event 内注释）。
+_PAYLOAD_PROMOTED_TYPES = {"model.call"}
+
 
 def build_run_event(*, run_id: str, tenant_id: str, seq: int, event_type: str,
                     payload: dict[str, Any], workspace_id: str | None = None,
@@ -64,6 +67,20 @@ def build_run_event(*, run_id: str, tenant_id: str, seq: int, event_type: str,
     # 兜成 0.0，而不是让它继续裸露成 None。显式传了值就尊重调用方。
     if event["cost_usd"] is None:
         event["cost_usd"] = 0.0
+
+    if event_type in _PAYLOAD_PROMOTED_TYPES:
+        # H1 意图守护（3A5 验收裁定，2026-08-17）：Runner.emit 的调用约定被
+        # 全仓测试桩钉死为 3 参数，成本四元组只能随 payload 走——在契约层把
+        # model.call 的 payload 数值提升到 v3 顶层列，3A2 的 fact_model_calls
+        # 摄取才不必解析 payload JSON。仅在调用方未显式传参时提升（显式优先）。
+        if tokens_in is None:
+            event["tokens_in"] = int(payload.get("tokens_in") or 0)
+        if tokens_out is None:
+            event["tokens_out"] = int(payload.get("tokens_out") or 0)
+        if latency_ms is None:
+            event["latency_ms"] = int(payload.get("latency_ms") or 0)
+        if cost_usd is None:
+            event["cost_usd"] = float(payload.get("cost_usd") or 0.0)
     return event
 
 

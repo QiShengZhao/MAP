@@ -122,7 +122,9 @@ def test_original_background_jobs_plus_guard_metrics_timer_registered():
                  "outcome_settler_timer",
                  # 3B2-1：Eval-prod 背离监控周报定时任务，见
                  # app.intelligence.eval_registry.divergence_job。
-                 "eval_divergence_report_timer"}
+                 "eval_divergence_report_timer",
+                 # 3B6-1：90 天 sim 定期回归（3B 会话注册）。
+                 "sim_regression_timer"}
 
 
 def test_register_rejects_duplicate_job_name(_isolated_job_registry):
