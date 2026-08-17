@@ -301,6 +301,23 @@ class Settings(BaseSettings):
     # 的初始取值，不是引擎侧的默认判据——engine/loop/critic.py 的
     # should_block 本身不带默认值，必须由调用方显式传入。
     LOOP_ENGINE_CRITIC_MIN_CONFIDENCE: float = 0.7
+    # 批次F wave-5 任务M：workflow agent 节点接入统一 Runner 循环开关。默认
+    # 关闭 = execution/workflow.py::WorkflowEngine._run_agent 执行路径与现状
+    # 逐字节等价（唯一差异是多包一层 if 判断）。开启后 _run_agent 委托
+    # _run_agent_unified：JSON 输出解析/skill 注入改走
+    # execution/agent_loop_common.py 的共享纯函数，并接入
+    # app.engine.loop.termination（与 runner.py::Runner._agent_loop 用的是
+    # 同一个纯函数模块）在 LOOP_ENGINE_TERMINATION_ENABLED 开启时按 cost_usd
+    # 判定提前终止。精读结论：runner.py 的 Runner._agent_loop 深度耦合 Run
+    # 领域模型（session_id 取历史、MemoryService、按 run_id 做的
+    # checkpoint/BudgetGuard）且自行 db.commit、假设独占 session，与
+    # workflow 多协程共享同一 db session（受 _db_lock 保护）的纪律冲突——
+    # 直接把 Runner 整个循环类接进 workflow 节点在不改 runner.py 的前提下
+    # 判定不安全，因此本开关只接线两套循环中可安全共享的纯函数部分，月度
+    # 配额检查/usage 记账/max_turns/mcp 工具暴露仍在 _run_agent_unified 内
+    # 显式重做以保证与关闭态语义等价。见
+    # backend/app/execution/workflow.py::_run_agent_unified 的详细说明。
+    WORKFLOW_AGENT_NODE_UNIFIED_RUNNER: bool = False
     # B8 收尾：领域事件 → agent Signals 的消费循环（outbox 表轮询）。
     # 默认关闭；开启后 main.py 起常驻任务。见 app/packs/commerce/event_signal_feed.py。
     EVENT_SIGNAL_FEED_ENABLED: bool = False

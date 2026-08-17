@@ -26,6 +26,10 @@ from app.config import settings
 from app.domain.models import (ApprovalRequest, ApprovalStatus, RunEvent,
                                Skill, WorkflowDef, WorkflowNodeRun,
                                WorkflowRun)
+from app.engine.loop import termination as loop_termination
+from app.execution.agent_loop_common import (extract_json_object as
+                                              _shared_extract_json_object,
+                                              inject_skill_instructions)
 from app.infra.db import tenant_session
 from app.infra.redis_client import redis_client
 from app.platform_services.billing import BillingService
@@ -1327,6 +1331,13 @@ class WorkflowEngine:
     # ---------- 节点执行 ----------
     async def _run_agent(self, db, run, node, ctx, agents, tools, policy,
                          usage, mcp_tools) -> dict:
+        # WORKFLOW_AGENT_NODE_UNIFIED_RUNNER 默认关闭：下面这层 if 是关闭态
+        # 与开启态之间唯一的分叉，关闭时原路径逐字节不变。开启态委托
+        # _run_agent_unified（见该方法文档字符串——为何不是直接调用
+        # runner.py 的统一 Runner、以及本委托到底"统一"了哪些部分）。
+        if settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER:
+            return await self._run_agent_unified(
+                db, run, node, ctx, agents, tools, policy, usage, mcp_tools)
         agent = agents.get(node.get("agent_name") or agents.default_name)
         prompt = render_template(node.get("prompt", ""), ctx)
         max_turns = max(1, int(node.get("max_turns") or 8))
@@ -1373,6 +1384,133 @@ class WorkflowEngine:
                     db, run, tools, policy, usage, call, mcp_tools)
                 history.append({"role": "tool", "tool_call_id": call.id,
                                 "content": output})
+        raise TimeoutError(
+            f"agent node max turns exceeded: {node.get('name')}")
+
+    async def _run_agent_unified(self, db, run, node, ctx, agents, tools,
+                                 policy, usage, mcp_tools) -> dict:
+        """WORKFLOW_AGENT_NODE_UNIFIED_RUNNER 开启时的 agent 节点执行路径。
+
+        为什么不是"直接调用 runner.py 的统一 Runner"：精读
+        Runner._agent_loop（execution/runner.py）后判定，把它整体接进
+        workflow 节点在不改 runner.py 的前提下做不到安全，原因有二：
+
+        1. 领域模型耦合。Runner._agent_loop 从 `Run.session_id` 拉
+           Message 历史、走 MemoryService 做记忆检索、按 `run_id` 维度
+           做 StateService.checkpoint / BudgetGuard.reserve、用
+           AgentRegistry.virtual_tool_schemas 处理 handoff/子agent。
+           workflow 节点没有这些概念——一次 WorkflowRun 里可能有多个
+           agent 节点先后/并行跑，节点之间不共享"session"，也不该共享
+           同一个 run_id 维度的预算/checkpoint 记账。要接进来只能伪造一
+           个 `Run` 行（数据语义错误，且这行"假 Run"会污染其查询/统计）。
+
+        2. session 并发纪律冲突。Runner._agent_loop 内部直接
+           `await db.commit()`、`StateService.checkpoint(..., commit=False)`
+           后紧跟 `await db.commit()`，全程假设自己独占这个 db session。
+           workflow 的 db session 由 `_db_lock` 保护、被同一时刻并行执行
+           的其它节点协程共享（见 `_execute_node` 里的注释）；把一个"假设
+           独占 session、随时自行 commit"的循环接进来，会在并行节点场景
+           下重演 F-5 那次因 session 并发问题被打回的事故。
+
+        因此本函数不是"调用 Runner"，而是把 Runner 循环里**不依赖 Run
+        领域模型、不自行接管 session 提交**的纯部分对齐过来：
+          - JSON 输出解析、skill 注入 → 抽到 execution/agent_loop_common.py，
+            与 runner.py 未来如果也想复用可以共用同一份实现（本次不改
+            runner.py，只是把可共享的部分放到公共位置）；
+          - 提前终止判据 → 直接复用 app.engine.loop.termination.evaluate，
+            与 runner.py::Runner._agent_loop 用的是同一个纯函数模块（不
+            是复制），LOOP_ENGINE_TERMINATION_ENABLED 开启时按 cost_usd
+            生效，语义、判据顺序、参数取值方式（LOOP_ENGINE_MAX_COST_USD
+            未显式配置时传 float("inf") 视为不设成本终止）都与
+            runner.py 保持一致，避免"同名开关两种含义"。
+
+        其余六项语义在本函数内逐一显式重做，与 _run_agent（旗标关闭时的
+        原路径）保持等价，不借助 Runner 也不静默丢失：
+          - skill 注入：_db_lock 内查 Skill 表，同原路径；
+          - 月度配额：BillingService.check_monthly_quota，命中即
+            GuardrailBlocked，同原路径；
+          - usage 记账：usage.add_tokens 逐轮记，同原路径；
+          - 工具 schema 集合：tools.schemas(only=agent.tool_names) +
+            （node.get("mcp", True) 时）mcp_tools，同原路径；
+          - JSON 输出解析：extract_json_object，与原路径的
+            _extract_json_object 逐字节等价（独立实现，见
+            agent_loop_common.py 顶部说明）；
+          - max_turns：node.get("max_turns")，超出同样 raise
+            TimeoutError，同原路径；唯一新增的提前返回路径是终止策略
+            触发时，返回值同样经 extract_json_object 处理，不改变"输出
+            要么是解析出的 dict、要么是 {"text": ...}"这条约定。
+
+        本函数未接入的 Runner 能力（诚实列出，供后续 wave 参考）：
+        LOOP_ENGINE_PARALLEL_TOOLS（并行工具）、LOOP_ENGINE_CRITIC_ENABLED
+        （Critic）、LOOP_ENGINE_SHADOW_ENABLED（影子评测）。三者在 Runner
+        里都还依赖 `Run`/`self._loop_ctx` 或者（并行工具场景下）
+        ctx.db 的独占访问假设，同样卡在上面第 2 点的 session 并发纪律
+        上，本波"极度克制"范围内未展开，留给后续 wave 在把 Runner 的
+        session 假设也理清楚之后再接。
+        """
+        agent = agents.get(node.get("agent_name") or agents.default_name)
+        prompt = render_template(node.get("prompt", ""), ctx)
+        max_turns = max(1, int(node.get("max_turns") or 8))
+        system = agent.instructions
+        skill_names = [s for s in (node.get("skills") or []) if s]
+        if skill_names:  # Skill = 业务 SOP，按节点配置注入，同原路径
+            async with self._db_lock:
+                skills = (await db.execute(select(Skill).where(
+                    Skill.tenant_id == self.tenant_id,
+                    Skill.enabled == True,  # noqa: E712
+                    Skill.name.in_(skill_names)))).scalars().all()
+            system = inject_skill_instructions(system, skills)
+        history = [{"role": "system", "content": system},
+                   {"role": "user", "content": prompt}]
+        router = ModelRouter.get()
+        tenant_token = await BillingService.get_tenant_newapi_token(
+            db, self.tenant_id)
+        schemas = tools.schemas(only=agent.tool_names)
+        if node.get("mcp", True):  # 默认暴露租户 MCP 业务工具，同原路径
+            schemas += list(mcp_tools.values())
+        # 与 runner.py::Runner._agent_loop 相同的取值方式：0 视为「不设
+        # 成本终止」，不吃 TerminationPolicy 默认值 2.0。
+        max_cost = (settings.LOOP_ENGINE_MAX_COST_USD
+                   if settings.LOOP_ENGINE_MAX_COST_USD > 0 else float("inf"))
+        for turn in range(max_turns):
+            if not await BillingService.check_monthly_quota(
+                    db, self.tenant_id):
+                raise GuardrailBlocked(
+                    "monthly model token quota exceeded")
+            result = await router.chat(agent.model, history, schemas,
+                                       tenant_id=self.tenant_id,
+                                       tenant_token=tenant_token)
+            usage.add_tokens(result.usage, model=agent.model,
+                             provider=result.provider,
+                             cost_usd=result.cost_usd)
+            if not result.tool_calls:
+                parsed = _shared_extract_json_object(result.content)
+                if parsed is not None:
+                    return parsed
+                return {"text": result.content}
+            history.append(result.as_message())
+            for call in result.tool_calls:
+                output = await self._execute_tool(
+                    db, run, tools, policy, usage, call, mcp_tools)
+                history.append({"role": "tool", "tool_call_id": call.id,
+                                "content": output})
+            if settings.LOOP_ENGINE_TERMINATION_ENABLED:
+                decision = loop_termination.evaluate(
+                    loop_termination.TerminationState(
+                        turn=turn, confidence=0.0,
+                        cost_usd_spent=usage.cost_usd),
+                    loop_termination.TerminationPolicy(
+                        max_turns=max_turns, confidence_threshold=float("inf"),
+                        max_cost_usd=max_cost))
+                if decision.should_stop:
+                    await self._emit(db, "loop.terminated",
+                                     {"reason": decision.reason, "turn": turn,
+                                      "cost_usd": usage.cost_usd,
+                                      "node": node.get("id")})
+                    parsed = _shared_extract_json_object(result.content)
+                    if parsed is not None:
+                        return parsed
+                    return {"text": result.content}
         raise TimeoutError(
             f"agent node max turns exceeded: {node.get('name')}")
 
