@@ -45,12 +45,14 @@ system prompt 拼接、few-shot 示例替换，或者压根不调真实 LLM 只�
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from app.engine.contracts import ContractError, EvalSuite, Playbook
 from app.engine.eval.change_gate import (ChangeDescriptor, ChangeGateReport,
                                          ChangeType, gate_change)
 from app.engine.eval.e2e import PerturbationCheck
 from app.engine.eval.runner import Decider
+from app.engine.registry import ToolRegistry
 from app.engine.rsi.deployment_history import DeploymentHistoryRepo
 from app.engine.rsi.guard import (RSIPermissionError, RSIProposal,
                                   assert_rsi_may_apply)
@@ -122,7 +124,9 @@ async def apply_prompt_variant(
         playbook: Playbook,
         human_confirmed: bool,
         history_repo: DeploymentHistoryRepo | None = None,
-        perturbation: PerturbationCheck | None = None) -> TextApplyResult:
+        perturbation: PerturbationCheck | None = None,
+        registry: ToolRegistry | None = None,
+        policy: Any = None) -> TextApplyResult:
     """把一个 prompt 变体推上线。见模块 docstring 的流程与差异说明。
 
     ``playbook`` 用于限速判定——prompt 变体依附在某个剧本的执行路径
@@ -135,6 +139,11 @@ async def apply_prompt_variant(
     ``history_repo``/``perturbation`` 同 ``apply.py``：前者缺省不持久化
     这次部署（向后兼容），传了则在 applied=True 后写回一条记录；后者
     缺省跳过扰动门，传了则 ``gate_change`` 必须让扰动门跑赢才放行。
+
+    ``registry``/``policy``（TASK 3B2-3b）：透传给 ``gate_change``，供硬项
+    事实的注册表推导使用；缺省 ``None`` 时退回 ``engine.eval.facts`` 的
+    过渡期默认值。本模块域无关，注册表实例由调用方（domain pack）提供，
+    通常是那份已经为同一 ``suite`` 装配好的注册表，直接复用即可。
     """
     # 0. 部署限速——与 L-A 通路同一道闸，文本级改动不享受豁免
     assert_pacing_allows(playbook, pacing)
@@ -159,7 +168,8 @@ async def apply_prompt_variant(
                      or f"prompt {variant.prompt_id} v{variant.parent_version}"
                         f"->v{variant.version}"))
     report = await gate_change(descriptor, suite, decider,
-                               perturbation=perturbation)
+                               perturbation=perturbation,
+                               registry=registry, policy=policy)
 
     if not report.approved:
         return TextApplyResult(

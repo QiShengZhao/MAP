@@ -54,12 +54,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from app.engine.contracts import ContractError, EvalSuite, Playbook, ToolSpec
 from app.engine.eval.change_gate import (ChangeDescriptor, ChangeGateReport,
                                          ChangeType, gate_change)
 from app.engine.eval.e2e import PerturbationCheck
 from app.engine.eval.runner import Decider
+from app.engine.registry import ToolRegistry
 from app.engine.rsi.deployment_history import DeploymentHistoryRepo
 from app.engine.rsi.guard import (RSIPermissionError, RSIProposal,
                                   assert_rsi_may_apply)
@@ -194,12 +196,20 @@ async def apply_tool_code_change(
         playbook: Playbook,
         human_confirmed: bool,
         history_repo: DeploymentHistoryRepo | None = None,
-        perturbation: PerturbationCheck | None = None) -> ToolCodeApplyResult:
+        perturbation: PerturbationCheck | None = None,
+        registry: ToolRegistry | None = None,
+        policy: Any = None) -> ToolCodeApplyResult:
     """把一次工具代码改动推上线。见模块 docstring 的流程与差异说明。
 
     ``history_repo``/``perturbation`` 同 ``apply.py``：前者缺省不持久化
     这次部署，传了则在 applied=True 后写回一条记录；后者缺省跳过扰动
     门，传了则 ``gate_change`` 必须让扰动门跑赢才放行。
+
+    ``registry``/``policy``（TASK 3B2-3b）：透传给 ``gate_change``（继而
+    透传给 ``run_suite``），供 ``suite``/``decider`` 产出的决策做硬项事实
+    的注册表推导；缺省 ``None`` 时退回 ``engine.eval.facts`` 的过渡期默认
+    值。本模块域无关，注册表实例由调用方（domain pack）提供——通常是那
+    份已经为同一 ``suite`` 装配好的注册表，直接复用即可。
 
     ``playbook`` 用于限速判定——与 ``text_path.apply_prompt_variant`` 同
     一用法：新工具依附在某条剧本的候选动作里，重部署间隔约束跟着这条
@@ -251,7 +261,7 @@ async def apply_tool_code_change(
     gate_report = await gate_change(
         descriptor, suite, decider,
         human_approved=human_confirmed, sandbox_passed=sandbox.passed,
-        perturbation=perturbation)
+        perturbation=perturbation, registry=registry, policy=policy)
 
     if gate_report.eval_report is None:
         # 步骤 0/3 已经核验过沙箱证据与人审；走到这里说明本模块的前置

@@ -7,11 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from app.engine.contracts import (CandidateAction, ContractError, EvalCase,
-                                  EvalSuite, ExpectedEffect, Expr, Playbook,
-                                  Snapshot, Trigger)
+from app.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
+                                  EvalCase, EvalSuite, ExpectedEffect, Expr,
+                                  Playbook, Snapshot, ToolSpec, Trigger)
 from app.engine.eval import scoring as scoring_registry
 from app.engine.eval.runner import DecisionRecord
+from app.engine.registry import ToolRegistry
 from app.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
 from app.engine.rsi.levels import SelfImproveLevel
@@ -146,6 +147,47 @@ async def test_gate_red_returns_not_applied():
     assert result.reason == "eval_gate_failed"
     assert result.rollback_to_version is None
     assert calls["n"] == 1  # gate 跑过（红），只是没通过
+
+
+# ---------------------------------------------------------------- 3B2-3b：注册表接线
+
+
+def _registry_requiring_approval() -> ToolRegistry:
+    registry = ToolRegistry()
+    registry.register(ToolSpec(
+        name="alpha.thing.adjust", version=1, domain="alpha",
+        description="adjust the alpha thing (test-only)",
+        input_schema={"type": "object", "properties": {}},
+        output_schema={"type": "object"},
+        risk="high", approval=ApprovalRule.mandatory(),
+        reversibility="reversible",
+        idempotency_key="alpha-thing-adjust-{run_id}"))
+    return registry
+
+
+async def test_registry_present_and_missing_approval_fails_gate_for_real():
+    """TASK 3B2-3b：``apply_prompt_variant`` 把 ``registry``/``policy``
+    透传给 ``gate_change``。工具契约要求强制审批但 decider 没拿到审批时，
+    真实注册表推导必须把 gate 判红；不接 registry 时同一个 decider（同一
+    份 ``_suite()``，A 层断言本身宽松）反而能过——证明红是 registry 接线
+    的效果。"""
+    async def unapproved_decider(snapshot):
+        return DecisionRecord(action="alpha.thing.adjust",
+                              variables={"value": 0}, approval_obtained=False)
+
+    result = await apply_prompt_variant(
+        _variant(), proposal=_proposal(), suite=_suite(),
+        decider=unapproved_decider, pacing=_pacing(), playbook=_playbook(),
+        human_confirmed=True, registry=_registry_requiring_approval())
+    assert result.applied is False
+    assert result.reason == "eval_gate_failed"
+    assert result.rollback_to_version is None
+
+    baseline = await apply_prompt_variant(
+        _variant(), proposal=_proposal(), suite=_suite(),
+        decider=unapproved_decider, pacing=_pacing(), playbook=_playbook(),
+        human_confirmed=True)
+    assert baseline.applied is True
 
 
 # ---------------------------------------------------------------- 版本谱系

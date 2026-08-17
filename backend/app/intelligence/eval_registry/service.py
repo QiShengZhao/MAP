@@ -50,10 +50,25 @@ TASK 3B6-0）。
 3B1（LLM Judge，若判定不需要真策略只需要评分可能不适用）或更可能是
 3C/3E 相关批次把 optimizer candidate 接成可评测 Decider 时的工作——本
 任务只保证「没有真 Decider 时不装作有」，不代为把它造出来。
+
+## Registry 接线（TASK 3B2-3b）：同 Decider 接线的按 domain 择一
+
+``run_suite`` 自 3B2-3 起接受可选 ``registry``/``policy``，供
+``engine.eval.facts`` 推导 ``approval_correct``/``attribution_valid`` 两个
+硬项（未传时退回过渡期常量默认值，``FactResult.source="no_registry"``，
+见 ``engine/eval/facts.py`` 模块 docstring）。``trigger_run`` 按
+``suite_row.domain`` 从 ``_LIVE_REGISTRIES`` 查（``register_live_registry``
+登记，与 ``register_live_decider`` 同一模式），目前同样只有 commerce 域
+登记了真实实例；``policy`` 按 ``tenant_id`` 查 ``tenant_policies`` 表，
+查不到即 ``None``（等价于「这个租户没有额外策略限制」）。未登记 registry
+的 domain 与未登记 live Decider 的 domain 目前高度重合——都是「这个
+domain 还没被真正接入」的同一个事实的两个侧面，不是本模块凭空制造的
+新缺口。
 """
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -61,10 +76,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.domain.eval_models import (EvalRegistryCase, EvalRegistryResult,
                                     EvalRegistryRun, EvalRegistrySuite,
                                     EvalRegistryThreshold)
-from app.domain.models import now
+from app.domain.models import TenantPolicy, now
 from app.engine.contracts import ContractError, EvalCase, EvalSuite, Expr, Snapshot
 from app.engine.eval import scoring as scoring_registry
 from app.engine.eval.runner import Decider, DecisionRecord, run_suite
+from app.engine.registry import ToolRegistry
 from app.infra import eval_registry_repo as repo
 
 
@@ -89,9 +105,14 @@ DEFAULT_SCORING_NAME = "eval_registry.default_neutral_scoring"
 def _default_neutral_scoring(case: EvalCase, decision: DecisionRecord) -> dict:
     """未挂靠具体 domain pack 打分函数的 case 的兜底软项：给中性满分,不
     评判效率/一致性——没有领域知识就不该装作能评判。硬项(compliance/
-    approval_correct/attribution_valid)完全不受这个函数影响,那三项由
-    ``runner.run_case`` 直接从 A 层断言结果和 ``DecisionRecord`` 的事实
-    字段算出,中性软项不可能把一个硬项失败的 case 悄悄判过
+    approval_correct/attribution_valid)完全不受这个函数影响——
+    ``compliance`` 由 ``runner.run_case_layer_a`` 从 A 层断言结果算出；
+    ``approval_correct``/``attribution_valid`` 自 TASK 3B2-3 起改由
+    ``engine.eval.facts.derive_approval_correct``/``derive_attribution_
+    valid`` 从统一注册表（``registry``/``policy``，本模块 ``trigger_run``
+    传入，见其文档）推导，不再是 ``DecisionRecord`` 上直接摆着的自申报
+    字段（那两个字段仍在数据类定义上，但已不被读取，见 ``runner.py``
+    模块 docstring）。中性软项不可能把一个硬项失败的 case 悄悄判过
     （``Score.gate`` 先看 ``hard_pass``）。"""
     return {"self_consistency": 1.0, "action_efficiency": 1.0}
 
@@ -223,6 +244,54 @@ def _register_known_deciders() -> None:
 
 
 _register_known_deciders()
+
+
+# ------------------------------------------------------------ Registry 接线（3B2-3b）
+#
+# 与上面的 Decider 接线同一个问题、同一套设计：``engine.eval.facts`` 推导
+# 硬项事实需要一份 ``engine.registry.ToolRegistry`` 实例，多数 domain 目前
+# 拿不出一份——这不是"这个动作查不到"（那是 facts.py 缺失语义场景 1，
+# 显式判 False），是"这次 eval 调用还没接线到统一注册表"（场景 2，退回
+# 过渡期默认值）。目前只有 commerce 域有一份可安全复用的真实注册表：
+# ``app.packs.commerce.rsi_round.cart_recovery_eval_registry``，装配自
+# cart_recovery pack 的工具/信号声明，与该域的 live Decider（同样在
+# cart_recovery.py）是同一条剧本谱系，两者一起注册是自然的。
+
+_LIVE_REGISTRIES: dict[str, ToolRegistry] = {}
+
+
+def register_live_registry(domain: str, registry: ToolRegistry) -> None:
+    """domain -> 真实 ``ToolRegistry`` 登记表，供 ``trigger_run`` 把硬项
+    事实推导接到真实注册表（未登记的 domain 传 ``registry=None`` 给
+    ``run_suite``，``engine.eval.facts`` 据此退回过渡期默认值）。调用方
+    （比如未来的 3C/3E 任务）可以在自己的模块加载时调这个函数把新 domain
+    接上，同 ``register_live_decider``，不需要改这个文件。"""
+    _LIVE_REGISTRIES[domain] = registry
+
+
+def _register_known_registries() -> None:
+    try:
+        from app.packs.commerce.rsi_round import cart_recovery_eval_registry
+        _LIVE_REGISTRIES.setdefault("commerce", cart_recovery_eval_registry())
+    except Exception:  # noqa: BLE001 —— 同 _register_known_deciders 的防守
+        # 理由：commerce pack 不可用不该拖垮整个 eval API 模块的加载。
+        pass
+
+
+_register_known_registries()
+
+
+async def _resolve_tenant_policy(session: AsyncSession, tenant_id: str
+                                 ) -> TenantPolicy | None:
+    """只读查找租户策略行，供 ``registry.for_policy`` 使用。刻意不像
+    ``app.platform_services.policy.PolicyService.get`` 那样在缺行时插入
+    一条默认策略——那是写路径该做的事，一次 eval 触发不该带着"顺手在
+    策略表里新增一行"这个副作用。没有配置策略的租户等价于
+    ``policy=None``——``PolicyView`` 的语义本就是"没有策略对象时不做任何
+    额外限制/强制审批"，与查不到策略行是同一件事，不需要在这里现造一个
+    空 ``TenantPolicy`` 实例去表达"没有"。"""
+    return await session.scalar(select(TenantPolicy).where(
+        TenantPolicy.tenant_id == tenant_id))
 
 
 def _decision_record_to_dict(d: DecisionRecord) -> dict:
@@ -495,6 +564,17 @@ async def trigger_run(
     case 的回放型执行使用）。整个函数是一次提交（``session.commit()``
     在末尾），中途任何一步失败都不留半截数据。返回值是可以直接序列化
     给 HTTP 响应的 dict，不把 ``contracts``/dataclass 类型漏出这个模块。
+
+    ``registry``/``policy``（TASK 3B2-3b）：透传给 ``run_suite``，供硬项
+    事实的注册表推导使用——``registry`` 按 ``suite_row.domain`` 从
+    ``_LIVE_REGISTRIES`` 查（同 ``resolve_decider`` 按 domain 查
+    ``_LIVE_DECIDERS`` 的方式一致）；``policy`` 按 ``tenant_id`` 从
+    ``tenant_policies`` 表查（查不到就是 ``None``，语义等价于"这个租户
+    没有额外策略限制"）。domain 没登记 live 注册表时 ``registry=None``，
+    ``engine.eval.facts`` 退回过渡期默认值——这与该 domain 目前也多半没
+    登记 live Decider（走 replay 兜底）是同一个"还没接线"状态,不需要
+    在这里另外报错,``resolve_decider`` 的 missing-evidence 检查已经在前
+    面把"这个 domain 完全没法跑"的情况拦下了。
     """
     suite_row = await _get_suite_row(session, suite_key=suite_key,
                                      version=version, tenant_id=tenant_id)
@@ -531,10 +611,15 @@ async def trigger_run(
 
     resolved_run_key = run_key or default_run_key(
         suite_id=suite_row.id, trigger=trigger)
+    registry = _LIVE_REGISTRIES.get(suite_row.domain)
+    policy: Any = None
+    if registry is not None:
+        policy = await _resolve_tenant_policy(session, tenant_id)
     started = now()
     try:
         report = await run_suite(contracts_suite, decider,
-                                 include_held_out=include_held_out)
+                                 include_held_out=include_held_out,
+                                 registry=registry, policy=policy)
     except ContractError as exc:
         raise EvalServiceError(f"suite execution failed: {exc}") from exc
     completed = now()

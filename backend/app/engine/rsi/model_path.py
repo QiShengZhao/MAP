@@ -47,12 +47,14 @@ MODEL 不在 ``levels.REQUIRES_HUMAN_REVIEW`` 里（只有 L-C 及以上强制�
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from app.engine.contracts import ContractError, EvalSuite, Playbook
 from app.engine.eval.change_gate import (ChangeDescriptor, ChangeGateReport,
                                          ChangeType, gate_change)
 from app.engine.eval.e2e import PerturbationCheck
 from app.engine.eval.runner import Decider
+from app.engine.registry import ToolRegistry
 from app.engine.rsi.deployment_history import DeploymentHistoryRepo
 from app.engine.rsi.guard import (RSIPermissionError, RSIProposal,
                                   assert_rsi_may_apply)
@@ -114,7 +116,9 @@ async def apply_model_route_change(
         pacing: PacingContext,
         playbook: Playbook,
         history_repo: DeploymentHistoryRepo | None = None,
-        perturbation: PerturbationCheck | None = None
+        perturbation: PerturbationCheck | None = None,
+        registry: ToolRegistry | None = None,
+        policy: Any = None
         ) -> ModelRouteApplyResult:
     """把一次模型选路配置改动推上线。见模块 docstring 的流程说明。
 
@@ -126,6 +130,17 @@ async def apply_model_route_change(
     ``history_repo``/``perturbation`` 同其余三条窄通路：前者缺省不
     持久化这次部署，传了则在 applied=True 后写回一条记录；后者缺省
     跳过扰动门，传了则 ``gate_change`` 必须让扰动门跑赢才放行。
+
+    ``registry``/``policy``（TASK 3B2-3b）：透传给 ``gate_change``，供硬项
+    事实的注册表推导使用；缺省 ``None`` 时退回 ``engine.eval.facts`` 的
+    过渡期默认值。**本参数目前没有任何领域调用点会传非 ``None`` 值**——
+    与本模块其余三个姊妹通路不同，全仓至今没有任何 domain pack 真的构造
+    过一次 MODEL 改动去调用 ``apply_model_route_change``（模块 docstring
+    「缺口是什么」一节：闸有，路没有，仅测试直接调用）。TODO(3C)：等第一
+    个真实 MODEL 改动调用点出现（大概率是某个 domain 的模型路由配置
+    pack），从那个调用点仿照本模块其余三条窄通路在各自 domain pack 侧
+    的接法，接一份真实注册表进来；在那之前这里维持 no_registry 是诚实的
+    现状描述，不是遗漏。
     """
     # 0. 部署限速——四条窄通路共用同一道闸，模型选路改动不享受豁免
     assert_pacing_allows(playbook, pacing)
@@ -142,7 +157,8 @@ async def apply_model_route_change(
                      or f"model route {change.target}: "
                         f"{change.old_model_id} -> {change.new_model_id}"))
     gate_report = await gate_change(descriptor, suite, decider,
-                                    perturbation=perturbation)
+                                    perturbation=perturbation,
+                                    registry=registry, policy=policy)
 
     if gate_report.eval_report is None:
         # MODEL 不在 REQUIRES_HUMAN_REVIEW/REQUIRES_SANDBOX_AND_TESTS 里

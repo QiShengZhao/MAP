@@ -228,8 +228,7 @@ async def default_decider(snapshot: Snapshot) -> DecisionRecord:
         action=TOOL_CONTENT_PUBLISH,
         params={"page_id": "page-00", "word_count": 1200},
         variables={"word_count": 1200},
-        approval_required=False, approval_obtained=True,
-        attribution_effect_detectable=True, cost_tokens=300)
+        approval_obtained=True, cost_tokens=300)
 
 
 def build_eval_suite() -> EvalSuite:

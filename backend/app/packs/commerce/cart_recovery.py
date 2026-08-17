@@ -177,8 +177,7 @@ async def default_decider(snapshot: Snapshot) -> DecisionRecord:
     return DecisionRecord(
         action=TOOL_COUPON_ISSUE, params={"discount_pct": 10},
         variables={"discount_pct": 10},
-        approval_required=False, approval_obtained=True,
-        attribution_effect_detectable=True, cost_tokens=200)
+        approval_obtained=True, cost_tokens=200)
 
 
 def build_eval_suite() -> EvalSuite:

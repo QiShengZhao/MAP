@@ -26,6 +26,7 @@ from app.domain import guard_models
 from app.engine.eval import scoring as scoring_registry
 from app.engine.eval.e2e import EpisodeResult, PerturbationCheck
 from app.engine.eval.runner import SuiteReport, run_suite
+from app.engine.registry import ToolRegistry
 from app.engine.rsi.apply import ApplyResult, apply_threshold_proposal
 from app.engine.rsi.deployment_history import (DeploymentHistoryRepo,
                                                 load_pacing_context)
@@ -48,6 +49,28 @@ log = logging.getLogger("packs.commerce.rsi_round")
 # L-A 一次收紧一档：触发线抬 0.05（少触发 = 更保守）。步长是领域策略，
 # 不是引擎常量——别的剧本的「一档」完全可以是另一个量纲。
 TIGHTEN_STEP = 0.05
+
+
+def cart_recovery_eval_registry() -> ToolRegistry:
+    """TASK 3B2-3b：cart_recovery 剧本谱系的 eval-facts 用注册表——供
+    ``engine.eval.facts.derive_approval_correct``/``derive_attribution_
+    valid`` 推导两个硬项事实用。只登记这一个 pack 的工具/信号声明，不绑
+    执行体也不 ``seal()``：facts 推导只查 ``ToolSpec``/``SignalSpec`` 是否
+    登记过、审批规则是什么，不涉及真的执行动作——``seal()`` 校验的是
+    「能不能上生产」，这是另一件事（``pilot.py`` 的仿真闭环另建一份带
+    handler 的已封口注册表，两者用途不同不能共用）。
+
+    四条 apply 通路（本文件 L-A / ``prompt_variants.py`` L-B /
+    ``structure_rsi_round.py`` L-C / ``sandbox_bridge_round.py`` L-D）与
+    本文件的 ``run_first_rsi_round`` 共用同一份构造逻辑——它们跑的都是
+    同一条 cart_recovery 剧本谱系（``cr.build_eval_suite()``/``cr.
+    default_decider`` 同源），没有理由各自重复装配。不缓存单例：装配成本
+    极低（无 handler、未走 ``packs.assembly`` 的重依赖平台/ERP 路径），每
+    次调用现造一份可避免任何跨调用的隐藏可变状态。
+    """
+    registry = ToolRegistry()
+    registry.register_pack(cr.build_pack())
+    return registry
 
 
 @dataclass(frozen=True)
@@ -90,7 +113,8 @@ async def run_first_rsi_round(*, episodes: int = 24,
     proposals = generate_proposals(summaries)
 
     eval_report = await run_suite(cr.build_eval_suite(), cr.default_decider,
-                                  include_held_out=True)
+                                  include_held_out=True,
+                                  registry=cart_recovery_eval_registry())
 
     return RsiRoundReport(
         episodes=episodes,
@@ -306,7 +330,8 @@ async def apply_round(report: RsiRoundReport, *,
         decider=cr.default_decider,
         pacing=resolved_pacing,
         history_repo=history_repo,
-        perturbation=resolved_perturbation)
+        perturbation=resolved_perturbation,
+        registry=cart_recovery_eval_registry())
 
     # 3A0-8b 接线：apply 成功后登记 guard target，供
     # scheduling.guard_metrics_job 定时器下一轮加载评估（跳过

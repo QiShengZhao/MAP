@@ -151,8 +151,7 @@ async def default_decider(snapshot: Snapshot) -> DecisionRecord:
         params={"change_pct": 15, "price_cents": 12075},
         variables={"change_pct": 15, "price_cents": 12075,
                    "cost_cents": 10500},
-        approval_required=False, approval_obtained=True,
-        attribution_effect_detectable=True, cost_tokens=200)
+        approval_obtained=True, cost_tokens=200)
 
 
 def build_eval_suite() -> EvalSuite:

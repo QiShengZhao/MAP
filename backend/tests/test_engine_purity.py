@@ -238,13 +238,13 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         ),
     ),
     AllowlistEntry(
-        path="rsi/code_path.py", line=86, literal=("erp",),
+        path="rsi/code_path.py", line=88, literal=("erp",),
         kind="coincidence",
         snippet="log_excerpt: str",
         reason="`log_excerpt` 字段名中的 'erp' 是 'exc-erp-t' 的词内子串巧合，与领域词 ERP 系统无关。",
     ),
     AllowlistEntry(
-        path="rsi/model_path.py", line=69, literal=("commerce", "cart"),
+        path="rsi/model_path.py", line=71, literal=("commerce", "cart"),
         kind="grandfathered_doc",
         snippet='``"commerce.cart_recovery.decider.model"``）——``change_gate.',
         reason=(

@@ -29,7 +29,8 @@ from app.engine.rsi.levels import SelfImproveLevel
 from app.engine.rsi.pacing import PacingContext
 from app.engine.rsi.sandbox_bridge import run_pytest_in_sandbox
 from app.packs.commerce import cart_recovery as cr
-from app.packs.commerce.rsi_round import (register_guard_target_for_round,
+from app.packs.commerce.rsi_round import (cart_recovery_eval_registry,
+                                          register_guard_target_for_round,
                                           sim_pacing)
 
 _COMPOSITE_TOOLS_PATH = Path(__file__).resolve().parent / "composite_tools.py"
@@ -89,7 +90,8 @@ async def apply_code_round(*, human_confirmed: bool,
         change, sandbox=sandbox, proposal=proposal,
         suite=cr.build_eval_suite(), decider=cr.default_decider,
         pacing=resolved_pacing, playbook=playbook,
-        human_confirmed=human_confirmed)
+        human_confirmed=human_confirmed,
+        registry=cart_recovery_eval_registry())
 
     if result.applied:
         await register_guard_target_for_round(

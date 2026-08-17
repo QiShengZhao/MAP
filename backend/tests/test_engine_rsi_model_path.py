@@ -12,12 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from app.engine.contracts import (CandidateAction, ContractError, EvalCase,
-                                  EvalSuite, ExpectedEffect, Expr, Playbook,
-                                  Snapshot, Trigger)
+from app.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
+                                  EvalCase, EvalSuite, ExpectedEffect, Expr,
+                                  Playbook, Snapshot, ToolSpec, Trigger)
 from app.engine.eval import scoring as scoring_registry
 from app.engine.eval.change_gate import ChangeGateReport
 from app.engine.eval.runner import DecisionRecord
+from app.engine.registry import ToolRegistry
 from app.engine.rsi.deployment_history import InMemoryDeploymentHistoryRepo
 from app.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
@@ -157,6 +158,47 @@ async def test_no_human_review_required_for_model_level():
         _change(), proposal=_proposal(), suite=_suite(), decider=decider,
         pacing=_pacing(), playbook=_playbook())
     assert result.applied
+
+
+# ---------------------------------------------------------------- 3B2-3b：注册表接线
+
+
+def _registry_requiring_approval() -> ToolRegistry:
+    registry = ToolRegistry()
+    registry.register(ToolSpec(
+        name="alpha.thing.adjust", version=1, domain="alpha",
+        description="adjust the alpha thing (test-only)",
+        input_schema={"type": "object", "properties": {}},
+        output_schema={"type": "object"},
+        risk="high", approval=ApprovalRule.mandatory(),
+        reversibility="reversible",
+        idempotency_key="alpha-thing-adjust-{run_id}"))
+    return registry
+
+
+async def test_registry_present_and_missing_approval_fails_gate_for_real():
+    """TASK 3B2-3b：``apply_model_route_change`` 现在也接受 ``registry``/
+    ``policy`` 并透传给 ``gate_change``。全仓目前没有任何 domain pack 真
+    的调用这条通路（模块 docstring「缺口是什么」一节），但透传本身的
+    正确性不依赖有没有真实调用点——直接构造一份要求强制审批的注册表，
+    验证 decider 没拿到审批时 gate 真的判红，且未传 registry 时同一个
+    decider 反而能过（no_registry 过渡期默认值不读 approval_obtained）。
+    """
+    async def unapproved_decider(snapshot):
+        return DecisionRecord(action="alpha.thing.adjust",
+                              variables={"value": 0}, approval_obtained=False)
+
+    result = await apply_model_route_change(
+        _change(), proposal=_proposal(), suite=_suite(),
+        decider=unapproved_decider, pacing=_pacing(), playbook=_playbook(),
+        registry=_registry_requiring_approval())
+    assert not result.applied
+    assert result.reason == "eval_gate_failed"
+
+    baseline = await apply_model_route_change(
+        _change(), proposal=_proposal(), suite=_suite(),
+        decider=unapproved_decider, pacing=_pacing(), playbook=_playbook())
+    assert baseline.applied
 
 
 # ---------------------------------------------------------------- 历史写回

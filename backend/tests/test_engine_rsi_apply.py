@@ -5,9 +5,10 @@ import pytest
 
 from app.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
                                   EvalCase, EvalSuite, ExpectedEffect, Expr,
-                                  Playbook, Snapshot, Trigger)
+                                  Playbook, Snapshot, ToolSpec, Trigger)
 from app.engine.eval import scoring as scoring_registry
 from app.engine.eval.runner import DecisionRecord
+from app.engine.registry import ToolRegistry
 from app.engine.rsi.apply import apply_threshold_proposal
 from app.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
@@ -147,3 +148,53 @@ async def test_rebuild_version_skip_is_refused():
             new_value=0.35, tighter_direction="up",
             rebuild=lambda v, ver: _playbook(threshold=v, version=ver + 5),
             eval_suite=_suite(), decider=_decider, pacing=_pacing())
+
+
+# ---------------------------------------------------------- 3B2-3b：注册表接线
+
+def _registry_requiring_approval() -> ToolRegistry:
+    """``alpha.thing.adjust`` 在这份注册表里被声明成强制审批的工具——
+    与 ``_decider`` 默认不报告 ``approval_obtained`` 拿到审批的场景配合，
+    验证 ``approval_correct`` 真的由 ``PolicyView.requires_approval`` 推导，
+    不是常量。"""
+    registry = ToolRegistry()
+    registry.register(ToolSpec(
+        name="alpha.thing.adjust", version=1, domain="alpha",
+        description="adjust the alpha thing (test-only)",
+        input_schema={"type": "object", "properties": {}},
+        output_schema={"type": "object"},
+        risk="high", approval=ApprovalRule.mandatory(),
+        reversibility="reversible",
+        idempotency_key="alpha-thing-adjust-{run_id}"))
+    return registry
+
+
+async def _unapproved_decider(snapshot):
+    return DecisionRecord(action="alpha.thing.adjust",
+                          variables={"value": 0}, approval_obtained=False)
+
+
+async def test_registry_present_and_missing_approval_fails_gate_for_real():
+    """TASK 3B2-3b：``apply_threshold_proposal`` 现在真的把 ``registry``
+    透传到 ``gate_change``/``run_suite``。没接 registry 时两个硬项退回
+    常量 True（no_registry 过渡期默认值），这条 case 本会通过；接上
+    registry 后，工具契约要求强制审批但 decider 没拿到审批，
+    ``approval_correct`` 必须被判 False，把 gate 真的判红——不是通过
+    A 层断言失败（``_suite()`` 的断言本身是宽松的 ``value <= 1``），
+    是通过真实的注册表审批规则。"""
+    result = await apply_threshold_proposal(
+        _proposal(), old_playbook=_playbook(), old_value=0.3, new_value=0.35,
+        tighter_direction="up", rebuild=_rebuild,
+        eval_suite=_suite(), decider=_unapproved_decider, pacing=_pacing(),
+        registry=_registry_requiring_approval())
+    assert not result.applied
+    assert result.reason == "eval_gate_failed"
+    assert result.new_playbook is None
+    # 对照：不接 registry 时同一个"没拿到审批"的 decider 反而能过闸
+    # （no_registry 过渡期默认值不读 approval_obtained）——证明红是
+    # registry 接线的效果，不是 decider/suite 本身就会失败。
+    baseline = await apply_threshold_proposal(
+        _proposal(), old_playbook=_playbook(), old_value=0.3, new_value=0.35,
+        tighter_direction="up", rebuild=_rebuild,
+        eval_suite=_suite(), decider=_unapproved_decider, pacing=_pacing())
+    assert baseline.applied

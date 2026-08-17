@@ -82,12 +82,14 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+from typing import Any
 
 from app.engine.contracts import ContractError, EvalSuite, Playbook
 from app.engine.eval.change_gate import (ChangeDescriptor, ChangeGateReport,
                                          ChangeType, gate_change)
 from app.engine.eval.e2e import PerturbationCheck
 from app.engine.eval.runner import Decider
+from app.engine.registry import ToolRegistry
 from app.engine.rsi.deployment_history import DeploymentHistoryRepo
 from app.engine.rsi.guard import (RSIPermissionError, RSIProposal,
                                   assert_rsi_may_apply)
@@ -232,7 +234,9 @@ async def apply_structure_change(
         pacing: PacingContext,
         human_confirmed: bool,
         history_repo: DeploymentHistoryRepo | None = None,
-        perturbation: PerturbationCheck | None = None) -> StructureApplyResult:
+        perturbation: PerturbationCheck | None = None,
+        registry: ToolRegistry | None = None,
+        policy: Any = None) -> StructureApplyResult:
     """把一次剧本结构改动推上线。见模块 docstring 的流程与判据说明。
 
     ``pacing`` 按旧版剧本判定——与 ``apply.py``/``text_path.py``/
@@ -243,6 +247,11 @@ async def apply_structure_change(
     ``history_repo``/``perturbation`` 同 ``apply.py``：前者缺省不持久化
     这次部署，传了则在 applied=True 后写回一条记录；后者缺省跳过扰动
     门，传了则 ``gate_change`` 必须让扰动门跑赢才放行。
+
+    ``registry``/``policy``（TASK 3B2-3b）：透传给 ``gate_change``，供硬项
+    事实的注册表推导使用；缺省 ``None`` 时退回 ``engine.eval.facts`` 的
+    过渡期默认值。本模块域无关，注册表实例由调用方（domain pack）提供，
+    通常是那份已经为同一 ``suite`` 装配好的注册表，直接复用即可。
     """
     # 0. 部署限速——四条窄通路共用同一道闸，结构级改动不享受豁免
     assert_pacing_allows(change.old_playbook, pacing)
@@ -275,7 +284,7 @@ async def apply_structure_change(
             f" | structure diff: {change.diff.summary()}"))
     gate_report = await gate_change(
         descriptor, suite, decider, human_approved=human_confirmed,
-        perturbation=perturbation)
+        perturbation=perturbation, registry=registry, policy=policy)
 
     if gate_report.eval_report is None:
         # 步骤 2 已经核验过人审；走到这里说明本模块的前置检查与

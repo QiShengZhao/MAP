@@ -17,13 +17,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 
 from app.engine.contracts import ContractError, EvalSuite, Playbook
 from app.engine.eval.change_gate import (ChangeDescriptor, ChangeType,
                                          gate_change)
 from app.engine.eval.e2e import PerturbationCheck
 from app.engine.eval.runner import Decider, SuiteReport
+from app.engine.registry import ToolRegistry
 from app.engine.rsi.deployment_history import DeploymentHistoryRepo
 from app.engine.rsi.guard import (RSIChangeKind, RSIPermissionError,
                                   RSIProposal, assert_rsi_may_apply,
@@ -56,7 +57,9 @@ async def apply_threshold_proposal(
         pacing: PacingContext,
         human_approved: bool = False,
         history_repo: DeploymentHistoryRepo | None = None,
-        perturbation: PerturbationCheck | None = None) -> ApplyResult:
+        perturbation: PerturbationCheck | None = None,
+        registry: ToolRegistry | None = None,
+        policy: Any = None) -> ApplyResult:
     """把一个 TIGHTEN 提案落成新版剧本。见模块 docstring 的流程与失败通道。
 
     ``pacing`` 是必填的——限速是门禁不是选项，可选参数就是可绕过的门禁
@@ -73,6 +76,12 @@ async def apply_threshold_proposal(
 
     ``perturbation`` 缺省 ``None``——见 ``change_gate.gate_change`` 的
     文档：传了就必须让 ±50% 扰动门跑赢才放行。
+
+    ``registry``/``policy``（TASK 3B2-3b）：透传给 ``gate_change``（继而
+    透传给 ``run_suite``），供硬项事实的注册表推导使用。本模块域无关，
+    不知道去哪找一份真实注册表实例——那是调用方（domain pack）的事，
+    调用方通常已有一份为其 eval suite 装配好的注册表可以复用。缺省
+    ``None`` 时退回 ``engine.eval.facts`` 文档的过渡期默认值。
     """
     if tighter_direction not in ("up", "down"):
         raise ContractError(
@@ -126,7 +135,7 @@ async def apply_threshold_proposal(
                          target=old_playbook.id,
                          description=proposal.description),
         eval_suite, decider, human_approved=human_approved,
-        perturbation=perturbation)
+        perturbation=perturbation, registry=registry, policy=policy)
     if gate_report.eval_report is None:
         # 层级前置拒绝不该走到这里——步骤 2 已核验人审；走到了说明两处
         # 判定不一致，这必须响，不能包装成「eval 没过」。

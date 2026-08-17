@@ -30,7 +30,8 @@ from app.engine.rsi.structure_path import (PlaybookStructureChange,
                                            StructureApplyResult,
                                            apply_structure_change)
 from app.packs.commerce import cart_recovery as cr
-from app.packs.commerce.rsi_round import (register_guard_target_for_round,
+from app.packs.commerce.rsi_round import (cart_recovery_eval_registry,
+                                          register_guard_target_for_round,
                                           sim_pacing)
 
 
@@ -121,7 +122,8 @@ async def apply_structure_round(
     result = await apply_structure_change(
         change, proposal=report.structure_proposal.proposal,
         suite=cr.build_eval_suite(), decider=cr.default_decider,
-        pacing=resolved_pacing, human_confirmed=human_confirmed)
+        pacing=resolved_pacing, human_confirmed=human_confirmed,
+        registry=cart_recovery_eval_registry())
 
     # 3A0-8b 接线：apply 成功后登记 guard target（四条通路之一，见
     # rsi_round.register_guard_target_for_round 的共用说明）。

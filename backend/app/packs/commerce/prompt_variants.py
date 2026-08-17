@@ -61,8 +61,7 @@ def build_variant_decider(variant: PromptVariant):
         return DecisionRecord(
             action=cr.TOOL_COUPON_ISSUE, params={"discount_pct": discount_pct},
             variables={"discount_pct": discount_pct},
-            approval_required=False, approval_obtained=True,
-            attribution_effect_detectable=True, cost_tokens=200)
+            approval_obtained=True, cost_tokens=200)
 
     return decider
 
@@ -84,7 +83,8 @@ async def run_lb_round(human_confirmed: bool) -> TextApplyResult:
     result = await apply_prompt_variant(
         variant, proposal=proposal, suite=cr.build_eval_suite(),
         decider=decider, pacing=pacing, playbook=playbook,
-        human_confirmed=human_confirmed)
+        human_confirmed=human_confirmed,
+        registry=rsi_round.cart_recovery_eval_registry())
 
     # 3A0-8b 接线：apply 成功后登记 guard target（四条通路之一，见
     # rsi_round.register_guard_target_for_round 的共用说明）。

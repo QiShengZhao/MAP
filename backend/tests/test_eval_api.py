@@ -193,6 +193,48 @@ async def test_trigger_run_without_live_decider_or_evidence_reports_gap(
     assert "no live Decider" in r.text
 
 
+async def test_trigger_run_uses_real_registry_and_fails_gate_on_missing_approval(
+        client, db_session):
+    """TASK 3B2-3b：``trigger_run`` 现在按 ``suite_row.domain`` 查
+    ``_LIVE_REGISTRIES``，commerce 域已登记一份真实注册表（装配自
+    cart_recovery pack）。``commerce.message.send_recovery`` 是不可逆工具，
+    契约构造期强制审批；若 live decider 上报 ``approval_obtained=False``，
+    真实注册表推导必须把 ``approval_correct`` 判 False，连带把这次 run 的
+    ``gate_passed`` 判红——不是 no_registry 过渡期「decider 自己说了算」
+    的常量 True（``test_trigger_run_persists_and_is_idempotent_by_run_key``
+    覆盖的是不接 registry 也会通过的旧行为，这里补上"registry 在场且事实
+    为 False 时真的会红"的另一半）。"""
+    from app.engine.eval.runner import DecisionRecord
+
+    original = eval_service._LIVE_DECIDERS.get("commerce")
+
+    async def _unapproved_send(snapshot):
+        return DecisionRecord(
+            action="commerce.message.send_recovery",
+            params={"cart_id": "cart-1", "tone": "gentle"},
+            variables={"discount_pct": 10},
+            approval_obtained=False, cost_tokens=50)
+
+    eval_service.register_live_decider("commerce", _unapproved_send)
+    try:
+        h = await _make_admin(client, db_session, "gate-red-admin@x.com")
+        await _create_case(client, h, "case-gate-red-1")
+        await _create_suite(client, h, "suite-gate-red-1",
+                            [{"case_key": "case-gate-red-1", "version": 1}])
+
+        r = await client.post("/v1/eval/suites/suite-gate-red-1/runs",
+                              headers=h, json={"trigger": "manual"})
+        assert r.status_code == 201, r.text
+        body = r.json()
+        assert body["decider_mode"] == "live"
+        assert body["gate_passed"] is False
+    finally:
+        if original is not None:
+            eval_service.register_live_decider("commerce", original)
+        else:
+            eval_service._LIVE_DECIDERS.pop("commerce", None)
+
+
 async def test_frozen_gate_rejects_new_run(client, db_session):
     h = await _make_admin(client, db_session)
     await _create_case(client, h, "case-frozen-1")
