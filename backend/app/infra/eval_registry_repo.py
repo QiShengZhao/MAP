@@ -23,12 +23,13 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.eval_models import (EvalRegistryCase,
                                     EvalRegistryDivergenceReport,
-                                    EvalRegistryError, EvalRegistryResult,
+                                    EvalRegistryError, EvalRegistryEvaluator,
+                                    EvalRegistryResult,
                                     EvalRegistryRun, EvalRegistrySuite,
                                     EvalRegistryThreshold,
                                     ThresholdApprovalCredential,
@@ -71,6 +72,31 @@ async def create_suite_version(
     session.add(suite)
     await session.flush()
     return suite
+
+
+async def create_evaluator_version(
+        session: AsyncSession, *, evaluator_key: str, kind: str,
+        config: dict, tenant_id: str = "", description: str = "",
+        status: str = "active") -> EvalRegistryEvaluator:
+    """新建一个 evaluator 版本行（append-only,与 ``create_suite_version``
+    同一纪律:同 ``(tenant_id, evaluator_key)`` 下版本号自动递增,**永远
+    新增,不原地改**——这里没有"配置没变就复用旧版本行"的去重逻辑,
+    调用方（3B1-3 的 judge 注册 helper）每次调用都会拿到一个新版本行,
+    "换 judge 模型 = 新 EvaluatorVersion 行"（batch3B-plan.md §5 风险表)
+    这条约束由此在持久层物理落实,不依赖上层"记得调用前先比较一下"。
+    """
+    stmt = select(func.max(EvalRegistryEvaluator.version)).where(
+        EvalRegistryEvaluator.tenant_id == tenant_id,
+        EvalRegistryEvaluator.evaluator_key == evaluator_key)
+    max_version = (await session.execute(stmt)).scalar_one_or_none() or 0
+
+    row = EvalRegistryEvaluator(
+        tenant_id=tenant_id, evaluator_key=evaluator_key,
+        version=max_version + 1, kind=kind, config=config,
+        description=description, status=status)
+    session.add(row)
+    await session.flush()
+    return row
 
 
 async def persist_run(

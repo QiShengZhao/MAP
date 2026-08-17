@@ -365,6 +365,19 @@ class Settings(BaseSettings):
     OUTCOME_SETTLER_ENABLED: bool = True
     OUTCOME_SETTLER_INTERVAL_SEC: int = 300
 
+    # --- lane E flags (3B) ---
+    # 3B1-3：LLM Judge / Pairwise Judge 的 suite 白名单灰度（JSON 数组
+    # 文本，如 '["commerce.pricing"]'）。**策略语义在服务层，不在这里**：
+    # 解析结果为空列表 → 不触发 Judge 调用（prod 默认关，与
+    # ERP_AI_ENABLED 等旗标"默认关闭、显式开启才生效"的惯例一致）；非空
+    # → 传给 Judge 构造函数的 allowed_suites 参数。解析与"默认配置下不调
+    # Judge"这条策略判断在 app.runtime.judge_adapter
+    # （parse_allowed_suites/judge_enabled_for_suite），engine 侧
+    # ``app.engine.eval.judge._permits_suite`` 对"空 frozenset=不限制"的
+    # 机制语义不受本旗标影响——那是已构造好的 Judge 内部的判定,与"要不要
+    # 构造 Judge"这个更早的服务层决策是两层不同的默认方向,互不覆盖。
+    EVAL_LLM_JUDGE_SUITES: str = "[]"
+
     @field_validator("JWT_KEYS", "CORS_ORIGINS", "TRUSTED_HOSTS", mode="before")
     @classmethod
     def _parse_json_list_or_dict(cls, v: Any):
