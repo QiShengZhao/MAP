@@ -126,6 +126,13 @@ TABLE_DB: dict[str, str] = {
     # 通路是 app.intelligence.reward.compute.persist_reward。
     "reward_records": PLATFORM,            # lane P / 3B3-2
 
+    # AnnotationTask（三期批次 3B5-1，app.domain.annotation_models）：标注
+    # 任务分发/领取/提交，随平台库——标注员是平台侧人力，任务与
+    # eval_registry_*/reward_* 同性质（引擎/平台级治理概念，不属于任何
+    # 单一业务域），score/label 提交联动写 eval_registry_results（同库，
+    # 见该模型 docstring）。
+    "annotation_tasks": PLATFORM,          # lane P / 3B5-1
+
     # ---------------- catalog ----------------
     "products": CATALOG,
     # 搜索同义词（C1-4）：catalog 查询展开，ERP 经服务层写入
