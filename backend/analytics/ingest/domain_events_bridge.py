@@ -1,5 +1,6 @@
 """3A2-3 ①附：domain-events Avro→JSON 桥接（真实验证过程中发现的必要件，
-不是原计划的一部分——记入 ADR-02「domain-events 摄取偏离」）。
+不是原计划的一部分——记入 ADR-02「domain-events 摄取偏离」）。3A2-6 把常驻
+模式补齐、验证、注册进 background job（batch3A-plan §3.2 TASK 3A2-6）。
 
 **为什么需要这个模块**：Doris routine load 原生只支持 CSV/JSON 两种消息
 格式；Avro/Protobuf 需要额外部署「Doris Kafka Connector」（一个独立的
@@ -22,13 +23,29 @@ auto-create，不需要额外建 topic 的步骤）。之后 Doris 侧对
 ``domain-events-json`` 建 JSON 格式的 routine load，机制与
 ``rl_fact_agent_runs`` 等完全一致（见 ``routine_load.py``）。
 
-**已知限制（如实记录，不是假装做完）**：本模块只提供 ``run_bridge_once()``
-（消费一个有限时间窗口内的消息后返回，供验证脚本调用）和
-``bridge_loop()``（持续运行版，供未来接入 scheduler）——**当前未注册进
-``app.scheduling.job_modules``**（3A2-3 交付时只挂了
-``analytics.ingest.pg_sync`` 一个新 job，遵守任务边界「job_modules.py
-追加一行」的字面约束；domain-events 桥接要变成生产常驻链路，需要再追加
-一行 import，这是本次验收后的已知后续任务，不是本次假装完成）。
+**两种运行模式**：
+
+1. ``run_bridge_once()``——一次性模式，消费一个有限时间窗口内的消息后返回。
+   供验证脚本调用，3A2-3 交付时已用真机验证过（见任务报告）。消费组
+   ``domain-events-bridge-verify``，走宿主发布端口默认值。
+
+2. ``bridge_loop()``（3A2-6 补齐并验证）——常驻循环版，接入
+   ``app.scheduling.registry`` 作为 background job：独立消费组
+   ``GROUP = "domain-events-bridge"``（与上面验证用的组不同，互不干扰，
+   也不与 ``event-archiver``/``domain-events-shadow`` 共享位点）、手动
+   commit（``_process_batch`` 里"整批全部转发成功才提交"，转发失败异常
+   直接冒泡，位点停在上一次成功提交处——同 ``event_archiver`` "先落盘再
+   提交"的纪律，只是这里"落盘"目标是 ``BRIDGED_TOPIC`` 而不是对象存储）、
+   解码失败的单条消息进 DLQ（不拖累同批其余消息，也不阻塞位点推进）、
+   心跳 ``pipeline_health.beat("domain_events_bridge")``。开关
+   ``settings.DOMAIN_EVENTS_BRIDGE_ENABLED``（默认 False，见
+   ``app/config.py`` lane D 段）——关闭时 ``_run_once`` 入口就短路返回，
+   不连接 Kafka，同 ``event_archiver_loop``"关掉就是真关掉"的纪律。生产
+   注册（``register()``，由 ``app.scheduling.job_modules`` import 时触发）
+   走 ``settings.KAFKA_BOOTSTRAP``（compose 内网 ``kafka:29092``）；本机从
+   宿主直接验证时，通过环境变量/monkeypatch 临时改
+   ``settings.KAFKA_BOOTSTRAP`` 为宿主发布端口，不改 ``app/config.py``
+   默认值。
 """
 from __future__ import annotations
 
@@ -47,6 +64,10 @@ log = logging.getLogger("analytics.domain_events_bridge")
 KAFKA_BOOTSTRAP_HOST = "127.0.0.1:19092"  # 宿主发布端口；容器内网用 kafka:29092
 SOURCE_TOPIC = "domain-events"
 BRIDGED_TOPIC = "domain-events-json"
+GROUP = "domain-events-bridge"  # 常驻模式独立消费组（3A2-6）——与
+# "domain-events-bridge-verify"（一次性验证脚本）、"event-archiver"、
+# "domain-events-shadow" 都不共享位点，互不干扰、各自独立重放。
+HEARTBEAT_INTERVAL_SEC = 30
 
 
 async def run_bridge_once(*, timeout_sec: float = 15.0,
@@ -89,39 +110,110 @@ async def run_bridge_once(*, timeout_sec: float = 15.0,
     return n
 
 
-async def bridge_loop(bootstrap: str = "kafka:29092") -> None:
-    """常驻版（供未来接入 scheduler；当前未注册，见模块 docstring）：持续
-    消费 domain-events，逐条解码转发，不设超时退出。"""
+# ------------------------------------------------------------- 常驻模式（3A2-6）
+
+async def _process_batch(consumer, producer, batch: dict) -> None:
+    """处理一次 ``getmany()`` 拿到的一批消息：逐条解码，解码失败的进 DLQ
+    （不拖累同批其余消息，也算"已处理"）；解码成功的转发到
+    ``BRIDGED_TOPIC``。**只有整批消息都处理完（转发或进 DLQ）才提交位点**
+    ——``producer.send_and_wait`` 抛异常会直接从这个函数冒泡出去，调用方
+    看到异常就不会走到下面的 ``consumer.commit()``，位点停在上一次成功
+    提交处，重启/重连后这批消息会被重新消费（宁可重复转发，不可丢失，
+    同 ``event_archiver`` "攒批与提交位点"一节的取舍）。
+
+    抽成独立函数是为了不依赖真实 Kafka 连接就能测试"写失败不提交"这条
+    位点语义——测试直接传假的 consumer/producer/batch 进来。
+    """
+    from app.eventbus.avro_serde import avro_decode
+    from app.eventbus.dlq import send_to_dlq
+
+    has_messages = False
+    for _tp, msgs in batch.items():
+        for m in msgs:
+            has_messages = True
+            try:
+                decoded = await avro_decode(m.value)
+            except Exception as e:  # noqa: BLE001
+                log.warning("domain-events bridge decode failed, "
+                           "routed to DLQ: %s", e)
+                await send_to_dlq(m, e, GROUP)
+                continue
+            await producer.send_and_wait(
+                BRIDGED_TOPIC,
+                value=json.dumps(decoded, ensure_ascii=False).encode(),
+                key=m.key)
+    if has_messages:
+        await consumer.commit()
+
+
+async def _run_once() -> None:
+    """一次完整的「连接 -> 消费 -> 断开」生命周期（同
+    ``event_archiver._run_once`` 的分层：本函数只在异常时整体退出，外层
+    ``bridge_loop`` 负责接住、退避、重连）。flag 关闭时立即返回、不连接
+    Kafka——"关掉就是真关掉"。"""
+    from app.config import settings
+    if not settings.DOMAIN_EVENTS_BRIDGE_ENABLED:
+        return
+
     from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
 
-    from app.eventbus.avro_serde import avro_decode
+    from app.eventbus.kafka_client import _security_kwargs
+    from app.platform_services.pipeline_health import beat
 
     consumer = AIOKafkaConsumer(
-        SOURCE_TOPIC, bootstrap_servers=bootstrap,
-        group_id="domain-events-bridge", enable_auto_commit=False,
-        auto_offset_reset="latest")
-    producer = AIOKafkaProducer(bootstrap_servers=bootstrap)
+        SOURCE_TOPIC, bootstrap_servers=settings.KAFKA_BOOTSTRAP,
+        group_id=GROUP, enable_auto_commit=False,
+        auto_offset_reset="earliest", **_security_kwargs())
+    producer = AIOKafkaProducer(bootstrap_servers=settings.KAFKA_BOOTSTRAP,
+                                **_security_kwargs())
     await consumer.start()
     await producer.start()
+    log.info("domain-events bridge started group=%s %s -> %s",
+             GROUP, SOURCE_TOPIC, BRIDGED_TOPIC)
+    # None 哨兵而非 0.0：保证进程刚起来的第一轮就无条件心跳一次，不依赖
+    # ``asyncio.get_event_loop().time()`` 的绝对基准值恰好够大——生产环境
+    # 这个基准值（单调时钟）几乎总是远大于 HEARTBEAT_INTERVAL_SEC，但显式
+    # 哨兵让这条逻辑不必依赖这个假设，也更容易脱离真实事件循环单测。
+    last_beat: float | None = None
     try:
         while True:
-            batch = await consumer.getmany(timeout_ms=500)
-            for _tp, msgs in batch.items():
-                for m in msgs:
-                    try:
-                        decoded = await avro_decode(m.value)
-                    except Exception:  # noqa: BLE001
-                        log.exception("domain-events bridge decode failed")
-                        continue
-                    await producer.send_and_wait(
-                        BRIDGED_TOPIC,
-                        value=json.dumps(decoded, ensure_ascii=False).encode(),
-                        key=m.key)
-            if batch:
-                await consumer.commit()
+            now = asyncio.get_event_loop().time()
+            if last_beat is None or now - last_beat > HEARTBEAT_INTERVAL_SEC:
+                await beat("domain_events_bridge")
+                last_beat = now
+
+            batch = await consumer.getmany(timeout_ms=1000)
+            await _process_batch(consumer, producer, batch)
     finally:
         await consumer.stop()
         await producer.stop()
+
+
+async def bridge_loop() -> None:
+    """常驻循环：``_run_once`` 内部是一个理论上不返回的无限循环，只有异常
+    （Kafka 断连、DLQ 转发失败等）会让它退出——退出后这里接住、记日志、
+    退避重连（同 ``event_archiver_loop``）。flag 关闭时 ``_run_once``
+    立即返回，本循环原地空转，不建立任何 Kafka 连接。"""
+    from app.config import settings
+    while True:
+        try:
+            await _run_once()
+        except Exception:  # noqa: BLE001
+            log.exception("domain-events bridge crashed, restarting after "
+                          "backoff")
+        await asyncio.sleep(5 if settings.DOMAIN_EVENTS_BRIDGE_ENABLED else 30)
+
+
+def register() -> None:
+    """挂进调度注册器（parallel-plan §3-4）。由
+    ``app.scheduling.job_modules`` 在 import 时调用一次。"""
+    from app.scheduling import registry
+
+    registry.register(registry.Job(
+        name="domain_events_bridge_timer", fn=bridge_loop, kind="background"))
+
+
+register()
 
 
 def main() -> None:

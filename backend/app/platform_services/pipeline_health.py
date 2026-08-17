@@ -12,6 +12,19 @@ PIPELINE_KEYS = (
     "risk-consumer",
     "scheduler",
     "outcome_settler",  # lane P 3A0-5：结算器心跳（写入在 settler，此处仅展示注册）
+    # 3A2-6：domain-events Avro→JSON 桥接常驻模式（analytics/ingest/
+    # domain_events_bridge.py）。心跳每 ≤30s 一次（HEARTBEAT_INTERVAL_SEC），
+    # 用默认 HEARTBEAT_TTL 即可，不需要专属阈值。DOMAIN_EVENTS_BRIDGE_ENABLED
+    # 默认关闭——关闭期间这个 key 会一直 stale，是预期状态，不是故障
+    # （同下面 domain_events_shadow 一节的说明）。
+    "domain_events_bridge",
+    # 3A1-3：domain-events 影子对比调度（app/eventbus/
+    # domain_events_shadow.py）。DOMAIN_EVENTS_SHADOW_REPORT_ENABLED 默认
+    # 关闭——两个新 key 默认关闭期间会让 pipeline_status() 整体 status 落
+    # 到 "degraded"（unhealthy>0，因为从未 beat 过）；这是刻意的可见性
+    # 取舍（任务边界要求把新 job 注册进 PIPELINE_KEYS），提醒这两条通路
+    # 存在但还没打开，而不是像 event_archiver 那样完全不出现在健康面板里。
+    "domain_events_shadow",
 )
 HEARTBEAT_TTL = 120  # 秒；超过视为失联
 # 慢周期管道的专属失联阈值（默认 HEARTBEAT_TTL 只适合 ≤60s 周期的消费者/调度器）。
@@ -19,7 +32,30 @@ HEARTBEAT_TTL = 120  # 秒；超过视为失联
 # 会在两次 tick 之间反复闪 degraded（3A0-6 验收发现）。阈值 = 2×间隔 + 缓冲。
 PIPELINE_TTLS: dict = {
     "outcome_settler": 660,
+    # domain_events_shadow 每 DOMAIN_EVENTS_SHADOW_INTERVAL_SEC（默认
+    # 3600s）才 beat 一次——同 outcome_settler 同一算法：2×间隔 + 缓冲。
+    "domain_events_shadow": 7260,
 }
+
+
+# 管道 → 控制它是否运行的 settings 开关。关闭中的管道缺心跳是预期状态，
+# 不该计入 unhealthy（见 pipeline_status 内注释）。没登记的管道视为常开。
+_PIPELINE_FLAGS: dict = {
+    "domain_events_bridge": "DOMAIN_EVENTS_BRIDGE_ENABLED",
+    "domain_events_shadow": "DOMAIN_EVENTS_SHADOW_REPORT_ENABLED",
+    "outcome_settler": "OUTCOME_SETTLER_ENABLED",
+}
+
+
+def _is_disabled(name: str) -> bool:
+    flag = _PIPELINE_FLAGS.get(name)
+    if not flag:
+        return False
+    try:
+        from app.config import settings
+        return not bool(getattr(settings, flag, True))
+    except Exception:  # noqa: BLE001 — 取不到配置时按「常开」处理，宁可误报
+        return False
 
 
 def _key(name: str) -> str:
@@ -43,24 +79,34 @@ async def pipeline_status(redis=None) -> dict:
     now = time.time()
     pipes = []
     unhealthy = 0
+    disabled_count = 0
     for name in PIPELINE_KEYS:
         raw = await redis.get(_key(name))
         ts = float(raw) if raw else 0.0
         age = (now - ts) if ts else None
         ttl = PIPELINE_TTLS.get(name, HEARTBEAT_TTL)
         stale = ts == 0 or (age is not None and age > ttl)
-        if stale:
+        disabled = _is_disabled(name)
+        # 关闭中的管道不算「失联」——否则默认关的新通路会让整体 status 永远
+        # 是 degraded，健康面板失去信号价值（3A1-3/3A2-6 验收发现：两个默认关
+        # 的 key 一进 PIPELINE_KEYS 就把面板钉死在 degraded）。关闭是预期状态，
+        # 单独用 disabled 表达；一旦开启，缺心跳照常算失联。
+        if stale and not disabled:
             unhealthy += 1
+        if disabled:
+            disabled_count += 1
         pipes.append({
             "name": name,
             "last_beat_at": ts or None,
             "age_seconds": round(age, 1) if age is not None else None,
-            "stale": stale,
-            "ok": not stale,
+            "stale": stale and not disabled,
+            "disabled": disabled,
+            "ok": disabled or not stale,
         })
     return {
         "pipelines": pipes,
         "unhealthy": unhealthy,
-        "healthy": len(pipes) - unhealthy,
+        "disabled": disabled_count,
+        "healthy": len(pipes) - unhealthy - disabled_count,
         "status": "ok" if unhealthy == 0 else "degraded",
     }

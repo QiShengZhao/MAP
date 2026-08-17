@@ -125,9 +125,20 @@ def test_original_background_jobs_plus_guard_metrics_timer_registered():
                  "eval_divergence_report_timer",
                  # 3B6-1：90 天 sim 定期回归（3B 会话注册）。
                  "sim_regression_timer",
+                 # 3A2-3：PG→Doris 批同步（见 analytics.ingest.pg_sync）。
+                 # 预先存在的登记缺口（job_modules.py 在 b52d819 已经 import
+                 # 了 pg_sync，但这份清单断言当时没同步更新）——本次顺手补
+                 # 上，不是本任务新增的 job。
+                 "analytics_pg_sync",
                  # 3A3-3：事件归档 job（run-events + domain-events →
                  # map-raw/events/，见 app.eventbus.event_archiver）。
-                 "event_archiver_timer"}
+                 "event_archiver_timer",
+                 # 3A2-6：domain-events Avro→JSON 桥接常驻模式（见
+                 # analytics.ingest.domain_events_bridge）。
+                 "domain_events_bridge_timer",
+                 # 3A1-3：domain-events 影子对比两周调度（见
+                 # app.eventbus.domain_events_shadow）。
+                 "domain_events_shadow_report_timer"}
 
 
 def test_register_rejects_duplicate_job_name(_isolated_job_registry):

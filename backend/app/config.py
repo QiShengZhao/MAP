@@ -379,6 +379,37 @@ class Settings(BaseSettings):
     # kafka 拓扑上的协作点，见任务报告）。
     EVENT_ARCHIVER_ENABLED: bool = False
 
+    # 3A6-3：ERP 统计端点第一批切至 Doris 查询服务层
+    # （app/analytics/service.py）的总开关。默认 False——本机
+    # docker-compose 栈验证期间显式开启（同 ADR-01 惯例），prod 开启前置
+    # 是 3A7 ODS/DWD 数据质量 + 3I0 Metric Registry 口径拍板都过了。
+    # 开启后，stats/overview 与 stats/trend 两个端点各自在自己的取数
+    # 分支里 try Doris、except 时记 warning 日志并回落 PG 直查旧实现——
+    # 不静默返回空数据，也不让 Doris 故障变成用户可见的 500。
+    # analytics/overview 端点不受本旗标影响：它读的 analytics_events 表
+    # 没有对应的 Doris ODS 表（3A7-1 六域表是 orders/order_items/
+    # products/inventory/customers/shop_funnel_events，与
+    # analytics_events 是两张不同语义的表，见
+    # backend/analytics/ddl/003_ods_tables.sql），补一张
+    # ods_analytics_events 需要新增 DDL，超出 3A6-3 的文件边界（只允许
+    # pg_sync.py 字段级追加），因此该端点本批次固定走 PG，留给下一批。
+    ANALYTICS_VIA_DORIS_ENABLED: bool = False
+
+    # 3A2-6：domain-events Avro→JSON 桥接（analytics/ingest/
+    # domain_events_bridge.py）的常驻模式。一次性模式（run_bridge_once）
+    # 3A2-3 交付时已真机验证；常驻 bridge_loop() 默认关闭——需要
+    # DOMAIN_EVENTS_KAFKA_ENABLED 先开（否则 domain-events topic 无源可
+    # 消费），且 Doris 侧 rl_fact_domain_events routine load 已指向
+    # domain-events-json 才有意义打开。关闭时不建立任何 Kafka 连接。
+    DOMAIN_EVENTS_BRIDGE_ENABLED: bool = False
+
+    # 3A1-3：domain-events 影子对比两周调度（app/eventbus/
+    # domain_events_shadow.py）。按周期消费 domain-events + 取同窗口 outbox
+    # 候选做逐条核对，落报告到 docs/phase3/evidence/。默认关闭——同上，
+    # 依赖 DOMAIN_EVENTS_KAFKA_ENABLED 先打开才有真实双写流量可比对。
+    DOMAIN_EVENTS_SHADOW_REPORT_ENABLED: bool = False
+    DOMAIN_EVENTS_SHADOW_INTERVAL_SEC: int = 3600
+
     # --- lane P flags ---
     # 3A0-8（二期结项结转-6）：guard_metrics 定时消费器。F-23/F-24 把
     # 「评估+告警」「劣化→回滚」都接线完成了，但截至本任务之前只有手动

@@ -29,3 +29,10 @@ from analytics.ingest import pg_sync  # noqa: F401,E402
 # P · 3A3-3 · 事件归档 job（run-events + domain-events → map-raw/events/，
 # 独立消费组 event-archiver）。flag 默认关，见 app/eventbus/event_archiver.py。
 from app.eventbus import event_archiver  # noqa: F401
+# P · 3A2-6 · domain-events Avro→JSON 桥接常驻模式（独立消费组
+# domain-events-bridge）。flag 默认关，见
+# analytics/ingest/domain_events_bridge.py。
+from analytics.ingest import domain_events_bridge  # noqa: F401,E402
+# P · 3A1-3 · domain-events 影子对比两周调度（独立消费组
+# domain-events-shadow）。flag 默认关，见 app/eventbus/domain_events_shadow.py。
+from app.eventbus import domain_events_shadow  # noqa: F401
