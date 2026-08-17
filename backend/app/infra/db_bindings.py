@@ -55,6 +55,12 @@ TABLE_DB: dict[str, str] = {
     "workflow_versions": PLATFORM,     # lane P 3A0-4
     "skill_versions": PLATFORM,        # lane P 3A0-4
     "playbooks": PLATFORM,             # lane P 3A0-4
+    # GuardTarget 持久化（3A0-8b）：随平台库——与 rsi_deployment_records/
+    # eval_registry_* 同性质，RSI 守护指标是引擎/平台级治理概念，不属于
+    # 任何单一业务域。写方是 packs/commerce 各 round 文件（各自开
+    # session_for(PLATFORM)），读方是 scheduling.guard_metrics_job 定时器
+    # （同样 session_for(PLATFORM)）。
+    "guard_targets": PLATFORM,         # lane P 3A0-8b
     "risk_rules": PLATFORM,
     "risk_incidents": PLATFORM,
     "workflow_defs": PLATFORM,       # 编排定义/运行记录/节点执行 + MCP 连接
@@ -76,6 +82,14 @@ TABLE_DB: dict[str, str] = {
     # 走 service_client RPC，不要直连。
     "agent_decisions": CATALOG,
     "decision_outcomes": CATALOG,
+    # 外生冲击持久化（3A0-8b，顺手处理 settler.py 同款"零调用方"问题）。
+    # 概念上与 guard_targets 同属治理概念，但**唯一读方**
+    # （intelligence.outcome.settler._active_shock）已经持有
+    # session_for(CATALOG) 会话（同一批次里扫 agent_decisions/
+    # decision_outcomes 用的那个），按本文件既定的"表随访问方会话"规则
+    # （与上面 agent_decisions 同一先例）归 CATALOG，避免结算器每条决策
+    # 额外开一个跨库会话。运维直写走 CATALOG 库。
+    "exogenous_shocks": CATALOG,       # lane P 3A0-8b
     # 轨迹归档由 backend/app/scheduling/scheduler.py 的平台会话写，故随平台。
     "agent_trajectories": PLATFORM,
     "eval_cases": PLATFORM,

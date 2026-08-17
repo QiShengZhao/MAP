@@ -20,6 +20,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
+import logging
+
+from app.domain import guard_models
 from app.engine.eval import scoring as scoring_registry
 from app.engine.eval.e2e import EpisodeResult, PerturbationCheck
 from app.engine.eval.runner import SuiteReport, run_suite
@@ -27,13 +30,20 @@ from app.engine.rsi.apply import ApplyResult, apply_threshold_proposal
 from app.engine.rsi.deployment_history import (DeploymentHistoryRepo,
                                                 load_pacing_context)
 from app.engine.rsi.guard import RSIProposal
+from app.engine.rsi.guard_metrics import GuardMetric
 from app.engine.rsi.pacing import PacingContext, PacingPolicy
 from app.engine.rsi.outcomes import OutcomeRecord, summarize
 from app.engine.rsi.propose import OutcomeSummary, generate_proposals
 from app.engine.contracts import EvalCase, Expr, Playbook, Snapshot
 from app.packs.commerce import cart_recovery as cr
+from app.packs.commerce.event_signal_feed import (SIGNAL_CANCEL_COUNT,
+                                                   SIGNAL_REFUNDED_CENTS,
+                                                   get_event_signal_feed)
 from app.packs.commerce.pilot import run_cart_recovery_pilot
 from app.packs.commerce.sim import CartRecoverySim
+from app.scheduling import guard_metrics_job
+
+log = logging.getLogger("packs.commerce.rsi_round")
 
 # L-A 一次收紧一档：触发线抬 0.05（少触发 = 更保守）。步长是领域策略，
 # 不是引擎常量——别的剧本的「一档」完全可以是另一个量纲。
@@ -122,6 +132,82 @@ async def sim_pacing_from_repo(history_repo: DeploymentHistoryRepo,
         history_repo, SIM_PACING_POLICY, env="sim", now=now or _SIM_EPOCH)
 
 
+# --------------------------------------------------- 守护目标接线（3A0-8b）
+#
+# 四条 apply 通路（本文件 L-A / prompt_variants.py L-B /
+# structure_rsi_round.py L-C / sandbox_bridge_round.py L-D）共用同一套
+# "盯什么、怎么取当前值"——它们都是同一条 cart_recovery 剧本谱系下的
+# 部署，用同一批真实事件源信号（``event_signal_feed``）做守护天经地义，
+# 没理由四条通路各发明一套；放在本文件（而不是四个文件各写一份或再建
+# 一个新的共享文件）是因为其余三个 round 文件本就已经从本文件 import
+# ``sim_pacing`` 建立了依赖关系（见本文件顶部注释），本模块已经是这条
+# commerce RSI round 家族事实上的共享工具锚点。
+GUARD_METRIC_SOURCE_KIND = "commerce.event_signal_feed"
+
+# 占位阈值——domain owner 应按真实业务量级调优，这里只保证"有一组能真的
+# 取到值、真的会在明显劣化时触发"的默认护栏，不是最终产品判断。
+_GUARD_TOLERANCE_REFUNDED_CENTS = 5000.0
+_GUARD_TOLERANCE_CANCEL_COUNT = 5.0
+
+
+def cart_recovery_guard_metrics() -> tuple[GuardMetric, ...]:
+    """cart_recovery 剧本谱系的默认守护指标：7 日退款额、1 日取消数不得
+    （相对部署时点的基线）明显走高。刻意不用
+    ``guard_metrics_hook.default_guard_metrics()`` 的通用兜底信号名
+    （``conversion_rate``/``refund_rate``）——``event_signal_feed`` 压根不
+    产这两个名字的信号，用了就是「配置了但从来取不到值」的死护栏，比没有
+    守护指标更危险（``evaluate_guard_metrics`` 对缺数据 fail loud，死护栏
+    会让定时器每轮都报缺数据，而不是真的评估到东西）。
+    """
+    return (
+        GuardMetric(signal=SIGNAL_REFUNDED_CENTS, healthy_direction="down",
+                   max_degradation=_GUARD_TOLERANCE_REFUNDED_CENTS),
+        GuardMetric(signal=SIGNAL_CANCEL_COUNT, healthy_direction="down",
+                   max_degradation=_GUARD_TOLERANCE_CANCEL_COUNT),
+    )
+
+
+def _cart_recovery_guard_baseline(tenant_id: str) -> dict:
+    """注册时刻捕获的基线快照——守护指标的 baseline 本该是"部署那一刻"
+    的值，不是评估时刻现造的。"""
+    return get_event_signal_feed().signals(tenant_id)
+
+
+def _commerce_event_signal_metric_source(row):
+    """``GUARD_METRIC_SOURCE_KIND`` 的真实实现：baseline 是注册时刻存进
+    ``row.baseline_json`` 的快照，current 每次评估都重新读
+    ``event_signal_feed`` 的当前滚动窗——两者用同一套信号名，真实反映
+    "部署以来这些信号有没有变差"，不是摆设。"""
+    tenant_id = (row.metric_source_config_json or {}).get("tenant_id", "")
+    baseline = dict(row.baseline_json or {})
+
+    async def _source():
+        return baseline, get_event_signal_feed().signals(tenant_id)
+    return _source
+
+
+guard_metrics_job.register_metric_source_kind(
+    GUARD_METRIC_SOURCE_KIND, _commerce_event_signal_metric_source)
+
+
+async def register_guard_target_for_round(
+        apply_result, *, env: str, target_id: str, playbook: Playbook,
+        tenant_id: str = "") -> None:
+    """apply 成功后落 ``guard_targets`` 一行——四条通路（本文件 L-A /
+    ``prompt_variants.py`` L-B / ``structure_rsi_round.py`` L-C /
+    ``sandbox_bridge_round.py`` L-D）的共同接线点。真正的持久化/
+    best-effort 语义在 ``guard_models.register_guard_target_for_apply``；
+    本函数只负责补上 commerce 领域「该盯哪些指标、去哪取值、基线是什么」
+    这几件 domain 侧才知道的事。
+    """
+    await guard_models.register_guard_target_for_apply(
+        apply_result, env=env, target_id=target_id, playbook=playbook,
+        tenant_id=tenant_id, metrics=cart_recovery_guard_metrics(),
+        metric_source_kind=GUARD_METRIC_SOURCE_KIND,
+        metric_source_config={"tenant_id": tenant_id},
+        baseline=_cart_recovery_guard_baseline(tenant_id))
+
+
 def _score_cart_recovery_episode(case: EvalCase, episode: EpisodeResult
                                  ) -> dict:
     """C 层扰动检查用的软项打分：本检查只关心「±50% 扰动下动作是否还
@@ -208,7 +294,7 @@ async def apply_round(report: RsiRoundReport, *,
     else:
         resolved_perturbation = perturbation
 
-    return await apply_threshold_proposal(
+    result = await apply_threshold_proposal(
         proposal,
         old_playbook=old_playbook,
         old_value=summary.current_threshold,
@@ -221,3 +307,12 @@ async def apply_round(report: RsiRoundReport, *,
         pacing=resolved_pacing,
         history_repo=history_repo,
         perturbation=resolved_perturbation)
+
+    # 3A0-8b 接线：apply 成功后登记 guard target，供
+    # scheduling.guard_metrics_job 定时器下一轮加载评估（跳过
+    # applied=False——见 register_guard_target_for_apply 的早退检查）。
+    if result.applied:
+        await register_guard_target_for_round(
+            result, env=resolved_pacing.env, target_id=result.new_playbook.id,
+            playbook=result.new_playbook)
+    return result

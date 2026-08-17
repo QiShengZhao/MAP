@@ -30,7 +30,8 @@ from app.engine.rsi.structure_path import (PlaybookStructureChange,
                                            StructureApplyResult,
                                            apply_structure_change)
 from app.packs.commerce import cart_recovery as cr
-from app.packs.commerce.rsi_round import sim_pacing
+from app.packs.commerce.rsi_round import (register_guard_target_for_round,
+                                          sim_pacing)
 
 
 def build_single_step_playbook(version: int = 1) -> Playbook:
@@ -116,7 +117,16 @@ async def apply_structure_round(
     new_playbook = _add_message_step(old_playbook)
     change = PlaybookStructureChange(old_playbook=old_playbook,
                                      new_playbook=new_playbook)
-    return await apply_structure_change(
+    resolved_pacing = pacing or sim_pacing()
+    result = await apply_structure_change(
         change, proposal=report.structure_proposal.proposal,
         suite=cr.build_eval_suite(), decider=cr.default_decider,
-        pacing=pacing or sim_pacing(), human_confirmed=human_confirmed)
+        pacing=resolved_pacing, human_confirmed=human_confirmed)
+
+    # 3A0-8b 接线：apply 成功后登记 guard target（四条通路之一，见
+    # rsi_round.register_guard_target_for_round 的共用说明）。
+    if result.applied:
+        await register_guard_target_for_round(
+            result, env=resolved_pacing.env, target_id=new_playbook.id,
+            playbook=new_playbook)
+    return result

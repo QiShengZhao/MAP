@@ -79,7 +79,17 @@ async def run_lb_round(human_confirmed: bool) -> TextApplyResult:
                      f"v{variant.parent_version}->v{variant.version}: "
                      "强调优惠本身划算，收敛紧迫感话术"))
     decider = build_variant_decider(variant)
-    return await apply_prompt_variant(
+    pacing = rsi_round.sim_pacing()
+    playbook = cr.build_playbook()
+    result = await apply_prompt_variant(
         variant, proposal=proposal, suite=cr.build_eval_suite(),
-        decider=decider, pacing=rsi_round.sim_pacing(),
-        playbook=cr.build_playbook(), human_confirmed=human_confirmed)
+        decider=decider, pacing=pacing, playbook=playbook,
+        human_confirmed=human_confirmed)
+
+    # 3A0-8b 接线：apply 成功后登记 guard target（四条通路之一，见
+    # rsi_round.register_guard_target_for_round 的共用说明）。
+    if result.applied:
+        await rsi_round.register_guard_target_for_round(
+            result, env=pacing.env, target_id=variant.prompt_id,
+            playbook=playbook)
+    return result

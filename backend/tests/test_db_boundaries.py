@@ -27,6 +27,7 @@ from app.domain import e4_apac  # noqa: F401
 from app.domain import rsi_models  # noqa: F401
 from app.domain import version_models  # noqa: F401  3A0-4 版本表四张
 from app.domain import eval_models  # noqa: F401
+from app.domain import guard_models  # noqa: F401  3A0-8b guard_targets/exogenous_shocks
 
 SERVICES = Path(__file__).resolve().parents[2] / "services"
 
