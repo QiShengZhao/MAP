@@ -27,11 +27,12 @@ from app.domain.models import (ApprovalRequest, ApprovalStatus, RunEvent,
                                Skill, WorkflowDef, WorkflowNodeRun,
                                WorkflowRun)
 from app.engine.loop import critic as loop_critic
-from app.engine.loop import termination as loop_termination
 from app.execution.agent_loop_common import (PARALLEL_SAFE_TOOLS,
                                               extract_json_object as
                                               _shared_extract_json_object,
                                               inject_skill_instructions)
+from app.execution.runner import Runner
+from app.execution.session_discipline import SessionDiscipline
 from app.infra.db import tenant_session
 from app.infra.redis_client import redis_client
 from app.platform_services.billing import BillingService
@@ -1566,98 +1567,33 @@ class WorkflowEngine:
                                  policy, usage, mcp_tools) -> dict:
         """WORKFLOW_AGENT_NODE_UNIFIED_RUNNER 开启时的 agent 节点执行路径。
 
-        为什么不是"直接调用 runner.py 的统一 Runner"：精读
-        Runner._agent_loop（execution/runner.py）后判定，把它整体接进
-        workflow 节点在不改 runner.py 的前提下做不到安全，原因有二：
+        批次F 收口任务一（F-17 那堵墙的拆除点）：agent 节点的"工具调用决
+        策循环"骨架不再是 workflow.py 自己维护的第三份实现，而是真正委托
+        给 ``execution/runner.py::Runner.run_agent_turns``——见该方法文档
+        字符串，那里详细说明了拆到什么程度、为什么这个程度是安全的边界。
+        本函数现在只做三件事：
 
-        1. 领域模型耦合。Runner._agent_loop 从 `Run.session_id` 拉
-           Message 历史、走 MemoryService 做记忆检索、按 `run_id` 维度
-           做 StateService.checkpoint / BudgetGuard.reserve、用
-           AgentRegistry.virtual_tool_schemas 处理 handoff/子agent。
-           workflow 节点没有这些概念——一次 WorkflowRun 里可能有多个
-           agent 节点先后/并行跑，节点之间不共享"session"，也不该共享
-           同一个 run_id 维度的预算/checkpoint 记账。要接进来只能伪造一
-           个 `Run` 行（数据语义错误，且这行"假 Run"会污染其查询/统计）。
+        1. 组装这条 agent 节点特有的素材：渲染 prompt、按节点配置注入
+           skill、拼工具 schema 集合（内置工具 + 可选 MCP 工具）——这些
+           与循环骨架无关，是"这条边"的业务参数，理应留在这里。
+        2. 用闭包把 workflow 已有的、经受过 F-22/F-23 测试检验的执行原
+           语（``self._execute_tool``/``self._execute_tools_parallel_
+           unified``/``self._emit``，都不改一个字）包成
+           ``run_agent_turns`` 期望的 hook 形状，传进去。
+        3. 构造一个真正的 ``Runner`` 实例（``discipline`` 指向本
+           ``WorkflowEngine`` 的 ``_db_lock``、commit 策略为 no-op——这个
+           方法本身不摸 db，见 ``run_agent_turns`` 文档字符串，但实例化
+           时仍然给出正确的纪律，而不是让它退化成默认的"假装独占 session"
+           那个值）来跑这个循环，再把返回的最终文本按原有约定解析成
+           dict（``{"text": ...}`` 兜底）。
 
-        2. session 并发纪律冲突。Runner._agent_loop 内部直接
-           `await db.commit()`、`StateService.checkpoint(..., commit=False)`
-           后紧跟 `await db.commit()`，全程假设自己独占这个 db session。
-           workflow 的 db session 由 `_db_lock` 保护、被同一时刻并行执行
-           的其它节点协程共享（见 `_execute_node` 里的注释）；把一个"假设
-           独占 session、随时自行 commit"的循环接进来，会在并行节点场景
-           下重演 F-5 那次因 session 并发问题被打回的事故。
-
-        因此本函数不是"调用 Runner"，而是把 Runner 循环里**不依赖 Run
-        领域模型、不自行接管 session 提交**的纯部分对齐过来：
-          - JSON 输出解析、skill 注入 → 抽到 execution/agent_loop_common.py，
-            与 runner.py 未来如果也想复用可以共用同一份实现（本次不改
-            runner.py，只是把可共享的部分放到公共位置）；
-          - 提前终止判据 → 直接复用 app.engine.loop.termination.evaluate，
-            与 runner.py::Runner._agent_loop 用的是同一个纯函数模块（不
-            是复制），LOOP_ENGINE_TERMINATION_ENABLED 开启时按 cost_usd
-            生效，语义、判据顺序、参数取值方式（LOOP_ENGINE_MAX_COST_USD
-            未显式配置时传 float("inf") 视为不设成本终止）都与
-            runner.py 保持一致，避免"同名开关两种含义"。
-
-        其余六项语义在本函数内逐一显式重做，与 _run_agent（旗标关闭时的
-        原路径）保持等价，不借助 Runner 也不静默丢失：
-          - skill 注入：_db_lock 内查 Skill 表，同原路径；
-          - 月度配额：BillingService.check_monthly_quota，命中即
-            GuardrailBlocked，同原路径；
-          - usage 记账：usage.add_tokens 逐轮记，同原路径；
-          - 工具 schema 集合：tools.schemas(only=agent.tool_names) +
-            （node.get("mcp", True) 时）mcp_tools，同原路径；
-          - JSON 输出解析：extract_json_object，与原路径的
-            _extract_json_object 逐字节等价（独立实现，见
-            agent_loop_common.py 顶部说明）；
-          - max_turns：node.get("max_turns")，超出同样 raise
-            TimeoutError，同原路径；唯一新增的提前返回路径是终止策略
-            触发时，返回值同样经 extract_json_object 处理，不改变"输出
-            要么是解析出的 dict、要么是 {"text": ...}"这条约定。
-
-        批次F wave-7 任务Q 子任务1 接线（此前诚实列为未接入，现已补上）：
-          - LOOP_ENGINE_CRITIC_ENABLED（Critic）：只复用
-            ``app.engine.loop.critic`` 的纯函数（``CriticPrompt``/
-            ``parse_verdict``/``should_block``），不 import runner.py 的
-            私有 ``_run_critic``——那个方法从 ``self._loop_ctx`` 取
-            ``current agent``，是上面第 1 点讲的 Run 循环状态耦合的一部
-            分。workflow 侧新增 ``WorkflowEngine._run_critic``，模型调用
-            /上下文拼装自建，``current agent`` 通过参数显式传入
-            （``agent.model``），不依赖任何跨节点共享状态。接线点在
-            ``_execute_tool`` 里：工具调用需要审批（``tools.
-            requires_approval``）且 Critic 开启时，审批之前先跑一次
-            Critic，否决则该调用不执行（``critic.blocked``），放行则
-            ``critic.passed``，模型故障降级放行且 ``critic.unavailable``
-            ——与 runner.py::Runner._execute_tool 的判定顺序、三态语义逐
-            条对齐。只有本函数会给 ``_execute_tool`` 传非空
-            ``critic_model``，``_run_tool``/``_run_agent`` 都不传，保持
-            "旗标只影响统一路径"。
-          - LOOP_ENGINE_PARALLEL_TOOLS（并行工具）：对齐 runner.py 的三段
-            式纪律（第 5-5 节任务定案）——同一轮多个 tool_calls，且旗标
-            开启，且全部命中 ``agent_loop_common.PARALLEL_SAFE_TOOLS`` 白
-            名单（与 runner.py 共享同一份常量，见该模块顶部说明），且没
-            有一个需要审批时，才用 ``_execute_tools_parallel_unified``：
-            串行做 emit/guardrail 判定 → ``asyncio.gather`` 只并发纯执行
-            段（不碰 db）→ 串行按原顺序写回 history/usage/缓存。任何一
-            个工具不在白名单，或命中需要审批，整轮退回串行——workflow
-            的 db session 由 ``self._db_lock`` 保护、被同一时刻并行执行
-            的其它节点协程共享，并发段绝不碰 db 是这条纪律的核心。
-
-        仍未接入（第三项，判定后确认可以安全接、已一并接线，非本函数遗
-        留缺口——留这段说明是因为上一版文档在这里写的是"诚实搁置"，避免
-        误导后来者）：
-          - LOOP_ENGINE_SHADOW_ENABLED（影子评测）：精读
-            ``execution/shadow_eval.py``/``engine/loop/replay.py`` 后发
-            现 ``shadow_evaluate_run``/``replay_run`` 只需要
-            ``tenant_id``/``run_id``（仅当日志标签用，不反查 ``Run`` 表）
-            /``history``/``tools``/``model``/``tenant_token``，并不像上面
-            第 1 点说的那样耦合 ``Run`` 领域模型或 ``self._loop_ctx``——
-            那是 Runner 主循环本身的耦合，不是影子评测这一附属功能的耦
-            合。因此在自然完成分支（无 tool_calls）复用同一套接线：
-            ``self.run_id`` 当标签传入（是 WorkflowRun 的 id，不是 agent
-            Run 的 id，但 shadow_eval 只把它当日志相关字段写，不做任何
-            按 id 反查 ``Run`` 表的操作，语义上没有错配）。同 runner.py，
-            全程自己兜底异常/超时，不影响真实响应。
+        Critic（``LOOP_ENGINE_CRITIC_ENABLED``）/并行工具（``LOOP_ENGINE_
+        PARALLEL_TOOLS``）/影子评测（``LOOP_ENGINE_SHADOW_ENABLED``）三项
+        F-22/F-23 已经接好的能力，语义与旗标行为不因这次重构而改变——
+        ``_execute_tool``/``_run_critic``/``_execute_tools_parallel_
+        unified``/``_run_critic`` 等承载这些能力的方法本体完全没动，
+        只是现在由 ``Runner.run_agent_turns`` 按正确的顺序调用它们，而不
+        是由 workflow.py 自己内联的 for 循环调用。
         """
         agent = agents.get(node.get("agent_name") or agents.default_name)
         prompt = render_template(node.get("prompt", ""), ctx)
@@ -1679,82 +1615,73 @@ class WorkflowEngine:
         schemas = tools.schemas(only=agent.tool_names)
         if node.get("mcp", True):  # 默认暴露租户 MCP 业务工具，同原路径
             schemas += list(mcp_tools.values())
-        # 与 runner.py::Runner._agent_loop 相同的取值方式：0 视为「不设
-        # 成本终止」，不吃 TerminationPolicy 默认值 2.0。
-        max_cost = (settings.LOOP_ENGINE_MAX_COST_USD
-                   if settings.LOOP_ENGINE_MAX_COST_USD > 0 else float("inf"))
-        for turn in range(max_turns):
-            if not await BillingService.check_monthly_quota(
-                    db, self.tenant_id):
-                raise GuardrailBlocked(
-                    "monthly model token quota exceeded")
-            result = await router.chat(agent.model, history, schemas,
-                                       tenant_id=self.tenant_id,
-                                       tenant_token=tenant_token)
-            usage.add_tokens(result.usage, model=agent.model,
-                             provider=result.provider,
-                             cost_usd=result.cost_usd)
-            if not result.tool_calls:
-                if settings.LOOP_ENGINE_SHADOW_ENABLED:
-                    # 二期引擎接入验证：默认关闭，开启时也在真实完成逻辑
-                    # 之后才触发，且自己兜底全部异常（见 shadow_eval.py）
-                    # ——不会影响、不会延迟、不会阻断上面这行已经产生的
-                    # 真实结果。见本函数文档字符串"仍未接入"一节——判定
-                    # 后确认可以安全接。
-                    from app.execution.shadow_eval import shadow_evaluate_run
-                    await shadow_evaluate_run(
-                        tenant_id=self.tenant_id, run_id=self.run_id,
-                        history=list(history), tools=list(schemas),
-                        model=agent.model, tenant_token=tenant_token)
-                parsed = _shared_extract_json_object(result.content)
-                if parsed is not None:
-                    return parsed
-                return {"text": result.content}
-            history.append(result.as_message())
-            calls = result.tool_calls
-            # LOOP_ENGINE_PARALLEL_TOOLS：见本函数文档字符串。cache 命中
-            # （call.id in self._tool_results）的调用不排除并行判定之
-            # 外——runner.py 的白名单判定同样不排除缓存命中，缓存命中在
-            # _execute_tools_parallel_unified 第一段就地短路，不影响是否
-            # 满足并行条件。
-            use_parallel = (
-                settings.LOOP_ENGINE_PARALLEL_TOOLS
-                and len(calls) > 1
-                and all(c.name in PARALLEL_SAFE_TOOLS for c in calls)
-                and not any(tools.requires_approval(c.name, policy)
-                           for c in calls))
-            if use_parallel:
-                outputs = await self._execute_tools_parallel_unified(
-                    db, run, tools, policy, usage, calls)
-                for call, output in zip(calls, outputs):
-                    history.append({"role": "tool", "tool_call_id": call.id,
-                                    "content": output})
-            else:
-                for call in calls:
-                    output = await self._execute_tool(
-                        db, run, tools, policy, usage, call, mcp_tools,
-                        critic_model=agent.model)
-                    history.append({"role": "tool", "tool_call_id": call.id,
-                                    "content": output})
-            if settings.LOOP_ENGINE_TERMINATION_ENABLED:
-                decision = loop_termination.evaluate(
-                    loop_termination.TerminationState(
-                        turn=turn, confidence=0.0,
-                        cost_usd_spent=usage.cost_usd),
-                    loop_termination.TerminationPolicy(
-                        max_turns=max_turns, confidence_threshold=float("inf"),
-                        max_cost_usd=max_cost))
-                if decision.should_stop:
-                    await self._emit(db, "loop.terminated",
-                                     {"reason": decision.reason, "turn": turn,
-                                      "cost_usd": usage.cost_usd,
-                                      "node": node.get("id")})
-                    parsed = _shared_extract_json_object(result.content)
-                    if parsed is not None:
-                        return parsed
-                    return {"text": result.content}
-        raise TimeoutError(
-            f"agent node max turns exceeded: {node.get('name')}")
+
+        async def _check_quota():
+            return await BillingService.check_monthly_quota(db, self.tenant_id)
+
+        async def _execute_serial(call):
+            return await self._execute_tool(
+                db, run, tools, policy, usage, call, mcp_tools,
+                critic_model=agent.model)
+
+        async def _execute_parallel(calls):
+            return await self._execute_tools_parallel_unified(
+                db, run, tools, policy, usage, calls)
+
+        async def _on_terminated(*, reason, turn, cost_usd):
+            await self._emit(db, "loop.terminated",
+                             {"reason": reason, "turn": turn,
+                              "cost_usd": cost_usd, "node": node.get("id")})
+
+        shadow_hook = None
+        if settings.LOOP_ENGINE_SHADOW_ENABLED:
+            # 二期引擎接入验证：默认关闭，开启时也在真实完成逻辑之后才
+            # 触发，且自己兜底全部异常（见 shadow_eval.py）——不会影响、
+            # 不会延迟、不会阻断已经产生的真实结果。
+            async def shadow_hook(*, history, schemas):
+                from app.execution.shadow_eval import shadow_evaluate_run
+                await shadow_evaluate_run(
+                    tenant_id=self.tenant_id, run_id=self.run_id,
+                    history=history, tools=schemas,
+                    model=agent.model, tenant_token=tenant_token)
+
+        # discipline：本方法本身不做任何 db 读写（全部 db 触碰都在上面
+        # 几个闭包内部，闭包已经在用 self._db_lock 这份正确的并发纪律），
+        # 见 Runner.run_agent_turns 文档字符串"workflow 侧不再要求独占
+        # session"一节。这里仍然显式构造正确的 SessionDiscipline（而不是
+        # 让 Runner 默认落到 SessionDiscipline.exclusive()）：commit_fn
+        # 是 no-op——workflow 自己的提交时机由 _persist()/_execute_node()
+        # 统一管理，不该让这个 Runner 实例额外触发一次独立 commit。
+        async def _no_commit(_db):
+            return None
+
+        turn_runner = Runner(
+            self.tenant_id, self.run_id,
+            discipline=SessionDiscipline(
+                lock_factory=lambda: self._db_lock, commit_fn=_no_commit))
+        try:
+            content = await turn_runner.run_agent_turns(
+                model=agent.model, history=history, schemas=schemas,
+                tenant_token=tenant_token, router=router, usage=usage,
+                max_turns=max_turns, check_quota=_check_quota,
+                execute_serial=_execute_serial,
+                execute_parallel=_execute_parallel,
+                parallel_enabled=settings.LOOP_ENGINE_PARALLEL_TOOLS,
+                parallel_whitelist=PARALLEL_SAFE_TOOLS,
+                requires_approval=lambda name: tools.requires_approval(
+                    name, policy),
+                termination_enabled=settings.LOOP_ENGINE_TERMINATION_ENABLED,
+                max_cost_usd_setting=settings.LOOP_ENGINE_MAX_COST_USD,
+                on_terminated=_on_terminated, shadow_hook=shadow_hook)
+        except TimeoutError:
+            # run_agent_turns 是域无关的通用消息；这里换回节点级别的、
+            # 与旗标关闭时原路径逐字节一致的报错文案。
+            raise TimeoutError(
+                f"agent node max turns exceeded: {node.get('name')}") from None
+        parsed = _shared_extract_json_object(content)
+        if parsed is not None:
+            return parsed
+        return {"text": content}
 
     async def _run_tool(self, db, run, node, ctx, tools, policy, usage,
                         mcp_tools, node_key=None) -> dict:

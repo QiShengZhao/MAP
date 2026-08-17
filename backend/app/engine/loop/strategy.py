@@ -1,11 +1,17 @@
 """LoopStrategy 接口（docs/phase2/plan.md §2.1）：循环范式可插拔。
 
-现状：``execution/runner.py`` 只有一种循环范式（tool-calling 直到无
-tool_calls 或 max_turns），范式选择硬编码，无法按任务类型切换、无法被
-Eval Harness B 层对比打分。这里先把「循环范式是一个可互换的策略对象」
-在类型层面立住——``LoopStrategy.run()`` 的具体实现（真正调度 model_router
-+ Context Assembly + 工具执行）是 Loop Engine 接线到 runner.py 的工作，
-批次F 做；本模块不猜那份实现，只固定接口与四种范式的标识。
+现状（二期收口第一波已接线）：四种范式全部有真实实现——REACT 是
+``execution/runner.py::Runner._agent_loop`` 里原有的硬编码循环（想一步、
+做一步），PLAN_EXECUTE/REFLEXION/DEBATE 分别是 ``plan_execute.py``/
+``reflexion.py``/``debate.py`` 里的真实实现，均有独立测试（见
+``tests/test_engine_loop_strategies.py``）。``execution/runner.py`` 已经
+按 per-run 配置字段 ``run.agent_config["paradigm"]`` 做选路（见
+``Runner._resolve_paradigm``/``Runner._agent_loop_via_strategy``）：缺省
+或配置成 ``"react"`` 时走原有硬编码循环，逐字节不变；配置成其它合法值
+时委托给对应 Strategy 真实驱动，模型调用/工具执行仍复用生产的
+``ModelRouter``/``self._execute_tool``。本模块只固定 Protocol 契约与四种
+范式的标识，不重复实现选路细节（选路细节的诚实范围边界见
+``Runner._agent_loop_via_strategy`` 文档字符串）。
 """
 from __future__ import annotations
 
@@ -22,7 +28,11 @@ class LoopParadigm(str, Enum):
 
 @runtime_checkable
 class LoopStrategy(Protocol):
-    """批次F 接线时的目标接口。当前只是类型契约，无运行时实现。"""
+    """LoopStrategy 契约：``paradigm`` 标识 + 统一的 ``run()`` 签名。四个
+    具体实现见 react.py/plan_execute.py/reflexion.py/debate.py；
+    ``execution/runner.py::Runner._agent_loop_via_strategy`` 是它们在生产
+    环境的选路调用点（REACT 除外——它是 runner.py 自己的硬编码循环，不
+    经这张选路表）。"""
 
     paradigm: LoopParadigm
 

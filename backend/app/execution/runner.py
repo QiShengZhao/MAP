@@ -2,15 +2,22 @@ import asyncio
 import json
 import logging
 from datetime import datetime
+from uuid import uuid4
 
 from sqlalchemy import func, select
 
 from app.config import settings
 from app.engine.contracts import Snapshot
+from app.engine.harness.context import AssembledContext
 from app.engine.harness.evidence import (CriticObjection, EvidenceRecord,
                                          ToolCallEvidence)
 from app.engine.loop import critic as loop_critic
+from app.engine.loop import react as loop_react
 from app.engine.loop import termination as loop_termination
+from app.engine.loop.debate import DebateStrategy
+from app.engine.loop.plan_execute import PlanExecuteStrategy
+from app.engine.loop.reflexion import ReflexionStrategy
+from app.engine.loop.strategy import LoopParadigm
 from app.domain.models import (ApprovalRequest, ApprovalStatus, Message, Run,
                                RunEvent, RunStatus, Skill)
 from app.execution.pause import PauseController
@@ -28,6 +35,7 @@ from agent.runtime.agents import AgentRegistry
 from app.runtime.approval import ApprovalService
 from app.runtime.budget import BudgetExceeded, BudgetGuard
 from app.runtime.guardrails import GuardrailBlocked, Guardrails
+from app.runtime.model_provider import ToolCall
 from app.runtime.model_router import ModelRouter
 from app.runtime.sandbox import SandboxManager
 from agent.runtime.state import StateService, load_checkpoint, save_checkpoint, Checkpoint
@@ -125,6 +133,64 @@ class _TurnEvidenceCollector:
         if self.critic_objection is None:
             self.critic_objection = CriticObjection(
                 reason=reason, confidence=confidence)
+
+
+# ============================================================================
+# 二期收口第一波（F-24/F-25）：agent 循环里被 Runner._agent_loop 与
+# workflow.py::WorkflowEngine._run_agent_unified 各自实现过一份、逻辑本该
+# 完全一致的两处判定，收成这里的两个纯函数——不做任何 db/网络/self 状态
+# 访问，是"第三套循环"教训（见 agent_loop_common.py 顶部说明）在决策层面
+# 的收口：判据只应该有一份，不该有两条路径各抄一遍、谁改了谁忘改另一边。
+#
+# 两条路径都从这里调用（Runner._agent_loop 就地替换原有内联表达式，行为
+# 逐字节不变，见调用处注释；WorkflowEngine 经 Runner.run_agent_turns 间接
+# 调用），因此"Runner 驱动 workflow agent 节点"这句话在这两个判定点上是
+# 字面成立的——不是文档层面的类比，是同一段被执行的代码。
+# ============================================================================
+
+def _parallel_eligible(calls, *, enabled: bool, whitelist: frozenset,
+                       requires_approval, exclude=None) -> bool:
+    """判定这一轮 tool_calls 是否满足并行执行的全部前提条件：
+    开关打开、调用数 > 1、（可选）没有一个命中调用方追加的排除判据、全部
+    命中白名单、没有一个需要审批。``exclude``（默认 None=恒不排除）供
+    Runner._agent_loop 传入"已在历史里缓存过 / 是 handoff / 是子agent
+    调用"这三条 ReAct 循环特有的排除判据——workflow 统一路径没有这些概
+    念，传默认值即可，语义上与原 workflow.py 内联判定逐字节一致。"""
+    if not enabled or len(calls) <= 1:
+        return False
+    if exclude is not None and any(exclude(c) for c in calls):
+        return False
+    if not all(c.name in whitelist for c in calls):
+        return False
+    if any(requires_approval(c.name) for c in calls):
+        return False
+    return True
+
+
+def _evaluate_termination(*, turn: int, cost_usd_spent: float, max_turns: int,
+                          max_cost_usd_setting: float):
+    """``loop_termination.evaluate`` 的统一参数构造：``max_cost_usd_setting``
+    未显式配置（<=0）时视为"本阶段不设成本终止"（``float("inf")``），不
+    偷偷吃 ``TerminationPolicy`` 的默认值 2.0（那是走私的产品决策）；
+    ``confidence`` 判据同样禁用（阶段一没有真实置信度信号来源，见调用
+    处）。两条路径必须共享同一份构造——同名开关不能有两种含义。"""
+    max_cost = max_cost_usd_setting if max_cost_usd_setting > 0 else float("inf")
+    return loop_termination.evaluate(
+        loop_termination.TerminationState(
+            turn=turn, confidence=0.0, cost_usd_spent=cost_usd_spent),
+        loop_termination.TerminationPolicy(
+            max_turns=max_turns, confidence_threshold=float("inf"),
+            max_cost_usd=max_cost))
+
+
+# LoopParadigm 选路（批次F 收口任务二）：只有 PLAN_EXECUTE/REFLEXION/DEBATE
+# 三种非默认范式需要查表实例化——REACT 是默认现行为，走 _agent_loop 原有
+# 硬编码循环，不经过这张表（见 Runner._resolve_paradigm 的调用处）。
+_PARADIGM_STRATEGIES = {
+    LoopParadigm.PLAN_EXECUTE: PlanExecuteStrategy,
+    LoopParadigm.REFLEXION: ReflexionStrategy,
+    LoopParadigm.DEBATE: DebateStrategy,
+}
 
 
 class RunCancelled(Exception):
@@ -290,6 +356,27 @@ class Runner:
 
     async def _agent_loop(self, db, run, agents, current, tools,
                           policy, usage, history, start_turn=0) -> str:
+        # 范式选路点（批次F 收口任务二，docs/phase2/plan.md §6 指标）：
+        # 默认（run.agent_config 未配置 paradigm，或配置成非法值）解析为
+        # LoopParadigm.REACT，直接落到下面这条现有硬编码循环——逐字节不
+        # 变，这也是为什么选路判断放在 for 循环之外只做一次，而不是每轮
+        # 都判一次：不这样做的话，哪怕只是多一次 dict.get + 枚举比较，都
+        # 不叫"零行为变化"意义上的绝对零开销，虽然实际不影响可观察行为，
+        # 但把它放在循环外是更干净的写法。
+        #
+        # 只在从头开始（start_turn == 0）时才可能走非 REACT 分支——见
+        # _agent_loop_via_strategy 文档字符串"诚实的范围边界"一节：四种
+        # 策略的 run() 是一次性整体执行的形状，不是逐轮可恢复的单元，断点
+        # 续跑（start_turn > 0，来自暂停恢复/checkpoint）时统一退回 REACT
+        # 硬编码循环从当前 turn 继续跑，不会重新执行整个策略。
+        paradigm = self._resolve_paradigm(run)
+        if paradigm is not LoopParadigm.REACT and start_turn == 0:
+            await self._check_cancel()
+            final_content = await self._agent_loop_via_strategy(
+                db, run, current, tools, policy, usage, history, paradigm)
+            await self._finish(db, run, final_content, usage)
+            return RunOutcome.COMPLETED
+
         router = ModelRouter.get()
         tenant_token = await BillingService.get_tenant_newapi_token(
             db, self.tenant_id)
@@ -386,18 +473,20 @@ class Runner:
             # 使用，混进去会间歇性 InvalidRequestError 或错乱 flush）时才用
             # asyncio.gather 并发跑。任何一个调用命中 requires_approval，或
             # 有工具不在白名单内，整轮退回串行——并行绕过审批是不可接受的。
-            use_parallel = (
-                settings.LOOP_ENGINE_PARALLEL_TOOLS
-                and len(result.tool_calls) > 1
-                and all(
-                    not self._history_has_tool_result(history, c.id)
-                    and not agents.parse_handoff(c.name)
-                    and not agents.parse_agent_tool(c.name)
-                    and c.name in _PARALLEL_SAFE_TOOLS
-                    for c in result.tool_calls)
-                and not any(tools.requires_approval(c.name, policy)
-                           for c in result.tool_calls)
-            )
+            # 判定逻辑已收进模块级 _parallel_eligible（批次F 收口任务一），
+            # 与 workflow.py 经 Runner.run_agent_turns 共享同一份——这里只
+            # 是把原来的内联表达式换成对它的调用，exclude 闭包携带 ReAct
+            # 循环特有的三条排除判据（缓存命中/handoff/子agent），判定结果
+            # 与改造前逐字节一致。
+            use_parallel = _parallel_eligible(
+                result.tool_calls,
+                enabled=settings.LOOP_ENGINE_PARALLEL_TOOLS,
+                whitelist=_PARALLEL_SAFE_TOOLS,
+                requires_approval=lambda name: tools.requires_approval(name, policy),
+                exclude=lambda c: (
+                    self._history_has_tool_result(history, c.id)
+                    or bool(agents.parse_handoff(c.name))
+                    or bool(agents.parse_agent_tool(c.name))))
             # 批次F wave-7 任务R：只有开关打开时才真的构造 collector 并
             # 把它传进各分支——关闭时全程传 None，_execute_tool 等方法的
             # 证据收集分支整体跳过，本轮不产生任何 evidence 相关的额外
@@ -485,20 +574,13 @@ class Runner:
             # 三个判据里阶段一只有 cost_exceeded 在配置后才会真正生效（下一
             # 阶段接入 Context Assembly / Critic 后再喂真实置信度信号）。
             if settings.LOOP_ENGINE_TERMINATION_ENABLED:
-                max_cost = (settings.LOOP_ENGINE_MAX_COST_USD
-                           if settings.LOOP_ENGINE_MAX_COST_USD > 0 else float("inf"))
-                decision = loop_termination.evaluate(
-                    loop_termination.TerminationState(
-                        turn=turn,
-                        confidence=0.0,
-                        cost_usd_spent=usage.cost_usd,
-                    ),
-                    loop_termination.TerminationPolicy(
-                        max_turns=settings.MAX_AGENT_TURNS,
-                        confidence_threshold=float("inf"),
-                        max_cost_usd=max_cost,
-                    ),
-                )
+                # 参数构造已收进模块级 _evaluate_termination（批次F 收口
+                # 任务一），与 workflow.py 经 Runner.run_agent_turns 共享
+                # 同一份——行为与改造前逐字节一致。
+                decision = _evaluate_termination(
+                    turn=turn, cost_usd_spent=usage.cost_usd,
+                    max_turns=settings.MAX_AGENT_TURNS,
+                    max_cost_usd_setting=settings.LOOP_ENGINE_MAX_COST_USD)
                 if decision.should_stop:
                     await self.emit(db, "loop.terminated",
                                     {"reason": decision.reason, "turn": turn,
@@ -508,6 +590,209 @@ class Runner:
 
         await self._fail(db, run, "max agent turns exceeded", usage)
         return RunOutcome.FAILED
+
+    def _resolve_paradigm(self, run) -> LoopParadigm:
+        """范式选路点（批次F 收口任务二）：读取 per-run 配置字段
+        ``run.agent_config["paradigm"]``。缺省（未配置/空串）或值不是
+        ``LoopParadigm`` 的合法成员，都判定为 ``LoopParadigm.REACT``——
+        这是当前硬编码循环对应的范式标识，"未配置"与"显式配置成 react"
+        因此完全等价，都走同一条路径。
+
+        RSI 可优化的口（留给将来，非本次任务范围）：L-A 结构级参数优化
+        以后如果想把"该用哪种循环范式"也纳入自动调参候选，只需要让
+        self-improve pipeline 按任务类型/历史表现挑选一个值写回
+        ``agent_config["paradigm"]``——这条选路本身不用改，读的就是这个
+        字段。本次不实现自动选择逻辑本身（那是 engine/rsi/ 的职责，本次
+        任务边界明确不含 engine/rsi/**）。
+        """
+        raw = (run.agent_config or {}).get("paradigm")
+        if not raw:
+            return LoopParadigm.REACT
+        try:
+            return LoopParadigm(str(raw))
+        except ValueError:
+            log.warning("run %s: unknown loop paradigm %r, falling back to react",
+                       self.run_id, raw)
+            return LoopParadigm.REACT
+
+    async def _agent_loop_via_strategy(self, db, run, current, tools, policy,
+                                       usage, history, paradigm) -> str:
+        """``_resolve_paradigm`` 选出非 REACT 范式时的执行分支：真正实例化
+        对应的 ``engine/loop/{plan_execute,reflexion,debate}.py`` 策略
+        （均已有完整实现+独立测试，见 tests/test_engine_loop_strategies.py）
+        并驱动它跑完整个决策循环——不是把 ReAct 硬编码循环的形状强行套
+        用到别的范式上，也不是重新发明一遍这几个策略已经实现过的逻辑。
+
+        安全语义不因换范式而降级：工具执行/审批/Guardrail/Critic 全部
+        复用生产的 ``self._execute_tool``（与 REACT 路径同一实现），模型
+        调用复用同一个 ``ModelRouter``，usage/cost 记账方式相同。
+
+        诚实的范围边界（本次接线不含，注释说明留给后来者，而不是假装
+        已经做到）：
+        - 这四种策略的 ``run()`` 是"一次性整体执行"的形状（见各自模块
+          docstring：Plan-Execute 一次定完整计划，Reflexion/Debate 内部
+          自己控制重试/候选轮次），不像 ReAct 每轮都可以被外部打断。
+          ``PauseController``/``StateService`` 逐轮 checkpoint 这两项
+          REACT 路径特有的中途可恢复能力，在非 REACT 范式下退化为"整个
+          策略跑完前不可中途暂停恢复"（``_agent_loop`` 调用处只在进入
+          这个分支前检查一次取消请求）。这是范式本身的设计形状决定的，
+          不是接线遗漏；真要做到细粒度可恢复，要等这些策略自己暴露分步
+          API——不在本次任务范围（engine/loop/ 的这几个策略实现本身也
+          不该为了这个改）。
+        - ``LOOP_ENGINE_TERMINATION_ENABLED``/``LOOP_ENGINE_PARALLEL_
+          TOOLS``/``LOOP_ENGINE_CRITIC_ENABLED``/``LOOP_ENGINE_EVIDENCE_
+          ENABLED``/``LOOP_ENGINE_SHADOW_ENABLED`` 这几个 REACT 循环专用
+          的旗标本次不接入这个分支——ReAct 已经有自己的三重终止条件
+          （见 ``ReActStrategy.run`` 内部对 ``termination.evaluate`` 的调
+          用，用的是策略自带的 ``TerminationPolicy`` 默认值，不是 Runner
+          的 settings），Plan-Execute/Reflexion/Debate 各自的控制流形状
+          （一次计划/批判重试上限/候选数）跟这几个旗标的语义不是一一对
+          应关系，强行接入需要重新设计每个策略的内部循环，超出"给一个
+          选路口"这次任务的范围。
+        - 预算记账：不是逐轮 ``BudgetGuard.reserve``/``settle``（那是
+          REACT 循环逐轮估算的形状），审批需要时仍会经过
+          ``self._execute_tool`` 里已有的判定链，只是不做本次调用前的
+          预算预留——同样是诚实列为未接入，不是悄悄跳过又不说。
+        - handoff / 子agent：不传 ``agents.virtual_tool_schemas(current)``
+          进 schema 集合，模型看不到 handoff/子agent 这两类虚拟工具，等
+          价于这两个能力在这条分支下没有开放——与 workflow.py 统一路径
+          （``_run_agent_unified``）现状一致，不是本次新引入的缺口。
+        """
+        router = ModelRouter.get()
+        tenant_token = await BillingService.get_tenant_newapi_token(
+            db, self.tenant_id)
+        schemas = tuple(tools.schemas(only=current.tool_names))
+
+        async def _model_caller(messages, tool_schemas):
+            if not await BillingService.check_monthly_quota(
+                    db, self.tenant_id):
+                raise GuardrailBlocked(
+                    "monthly model token quota exceeded")
+            result = await router.chat(current.model, list(messages),
+                                       list(tool_schemas),
+                                       tenant_id=self.tenant_id,
+                                       tenant_token=tenant_token)
+            usage.add_tokens(result.usage, model=current.model,
+                             provider=result.provider,
+                             cost_usd=result.cost_usd)
+            return loop_react.ModelTurn(
+                content=result.content or "",
+                tool_calls=tuple(
+                    loop_react.ToolCallRequest(
+                        id=c.id, name=c.name, args=dict(c.args))
+                    for c in result.tool_calls),
+                # 没有真实置信度信号来源（同 Runner 自身 REACT 路径的
+                # termination 接线，见 _evaluate_termination 调用处注
+                # 释）——诚实传 0.0，不编造一个假信号。
+                confidence=0.0, cost_usd=result.cost_usd)
+
+        async def _tool_executor(name, args):
+            call = ToolCall(id=f"paradigm-{uuid4().hex[:12]}", name=name,
+                            args=args)
+            return await self._execute_tool(
+                db, run, tools, policy, usage, call)
+
+        strategy = _PARADIGM_STRATEGIES[paradigm](_model_caller, _tool_executor)
+        context = AssembledContext(
+            messages=tuple(history), included_memory_ids=(),
+            dropped_memory_ids=(), token_estimate=0, truncated=False)
+        result = await strategy.run(context=context, tools=schemas)
+        await self.emit(db, "loop.paradigm_selected",
+                        {"paradigm": paradigm.value})
+        return result.final_content
+
+    async def run_agent_turns(
+            self, *, model: str, history: list, schemas: list,
+            tenant_token: str, router, usage, max_turns: int,
+            check_quota, execute_serial, execute_parallel=None,
+            parallel_enabled: bool = False,
+            parallel_whitelist: frozenset = frozenset(),
+            requires_approval=lambda name: False,
+            termination_enabled: bool = False,
+            max_cost_usd_setting: float = 0.0,
+            on_terminated=None, shadow_hook=None) -> str:
+        """Runner 驱动的通用"工具调用决策循环"骨架（批次F 收口任务一，
+        F-17 那堵墙的拆除点）：模型调用 -> 无 tool_calls 则收尾 -> 有则按
+        并行/串行判定分发执行 -> 每轮工具处理完检查终止策略。
+
+        这是 ``WorkflowEngine._run_agent_unified``（旗标
+        WORKFLOW_AGENT_NODE_UNIFIED_RUNNER 开启时）与 Runner 自身
+        ``_agent_loop`` 的 REACT 分支共享的循环形状——并行判定
+        （``_parallel_eligible``）与终止判定（``_evaluate_termination``）
+        字面上是同一份函数、同一次调用，不是两份分别维护、容易漂移的拷
+        贝（"第三套循环"教训的收口，见 agent_loop_common.py 顶部说明）。
+
+        为什么不是"把 workflow 整个接到 Run 领域模型上"（F-17/F-22 判定
+        过的更深路线）：``execute_serial``/``execute_parallel``（工具真正
+        怎么被执行，含 guardrail/审批/Critic 判定链）与 ``on_terminated``/
+        ``shadow_hook``（终止/影子评测的落地方式，含事件怎么 emit）仍然
+        由调用方注入——workflow 侧传入的是 ``WorkflowEngine`` 自己已有的
+        ``_execute_tool``/``_execute_tools_parallel_unified``/``_emit``，
+        不是 Runner 的同名方法。原因是 Runner 那几个方法内部会调用
+        ``run_statemachine.transition(db, self.run_id, ...)`` 操作
+        ``Run`` 表的状态机、``self.emit`` 有自己独立的 ``seq`` 计数器——
+        直接复用会拿 workflow 的 ``run_id``（一个 ``WorkflowRun.id``）去
+        查/改 ``Run`` 表（查不到对应行，语义错误），或让两条独立的 seq
+        计数器同时往同一个 ``run_id`` 的事件流里写 seq，产生重复序号。
+        这正是 F-17 精读结论"Run 模型耦合"那堵墙在工具执行这一层依然存
+        在的部分——本次收口拆掉的是"循环骨架必须各自重新实现一份"这堵
+        墙，工具执行的 leaf 操作因为线粒度更细的原因仍然保持域各自实
+        现，诚实记在这里，不是遗留疏漏。
+
+        ``workflow 侧不再要求独占 session/自行 commit``（任务描述原话）
+        在这个设计里是结构性满足的：本方法自身不做任何 db 读写/commit——
+        全部 db 触碰都发生在调用方注入的 hook 内部（``execute_serial``
+        等），而那些 hook 本来就已经在用调用方自己正确的并发纪律
+        （``WorkflowEngine._db_lock``）。这比"传一个 SessionDiscipline 对
+        象、内部按它 lock/commit"更彻底——本方法根本不需要知道 session
+        怎么被保护，因为它压根不摸 session。调用方（见
+        ``WorkflowEngine._run_agent_unified``）仍然会构造一个带正确
+        ``SessionDiscipline``（lock_factory 指向自己的 ``_db_lock``、
+        commit_fn 是 no-op）的 ``Runner`` 实例来调这个方法——这是"Runner
+        循环真正在驱动"这句话的字面落地，也让这个 Runner 实例未来若要用
+        到会碰 db 的其它 Runner 能力时，纪律已经是对的，不用另外接线。
+        """
+        for turn in range(max_turns):
+            if not await check_quota():
+                raise GuardrailBlocked("monthly model token quota exceeded")
+            result = await router.chat(model, history, schemas,
+                                       tenant_id=self.tenant_id,
+                                       tenant_token=tenant_token)
+            usage.add_tokens(result.usage, model=model,
+                             provider=result.provider,
+                             cost_usd=result.cost_usd)
+            if not result.tool_calls:
+                if shadow_hook is not None:
+                    await shadow_hook(history=list(history),
+                                      schemas=list(schemas))
+                return result.content
+            history.append(result.as_message())
+            calls = result.tool_calls
+            if execute_parallel is not None and _parallel_eligible(
+                    calls, enabled=parallel_enabled,
+                    whitelist=parallel_whitelist,
+                    requires_approval=requires_approval):
+                outputs = await execute_parallel(calls)
+                for call, output in zip(calls, outputs):
+                    history.append({"role": "tool", "tool_call_id": call.id,
+                                    "content": output})
+            else:
+                for call in calls:
+                    output = await execute_serial(call)
+                    history.append({"role": "tool", "tool_call_id": call.id,
+                                    "content": output})
+            if termination_enabled:
+                decision = _evaluate_termination(
+                    turn=turn, cost_usd_spent=usage.cost_usd,
+                    max_turns=max_turns,
+                    max_cost_usd_setting=max_cost_usd_setting)
+                if decision.should_stop:
+                    if on_terminated is not None:
+                        await on_terminated(reason=decision.reason,
+                                            turn=turn, cost_usd=usage.cost_usd)
+                    return result.content
+        raise TimeoutError(
+            f"agent turn loop exceeded max_turns={max_turns}")
 
     async def _record_evidence(self, db, current, schemas, reasoning,
                                collector: "_TurnEvidenceCollector") -> None:

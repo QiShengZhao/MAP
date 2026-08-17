@@ -691,3 +691,102 @@ async def test_shadow_eval_off_by_default_not_called(wf_env, monkeypatch):
 
     assert outcome == "completed"
     assert shadow_calls == []
+
+
+# --------------------------------------------------- 批次F 收口任务一（F-17）
+# 旗标开启时，agent 节点真正由 execution/runner.py::Runner.run_agent_turns
+# 驱动，而不是 workflow.py 自己重新实现一份循环（"第三套循环"教训的收
+# 口）。下面两个测试直接钉住这条委托关系本身，而不只是钉行为等价。
+
+async def test_flag_on_really_delegates_to_runner_run_agent_turns(
+        wf_env, monkeypatch):
+    """旗标开启时：
+    1. 真的构造了一个 Runner 实例，tenant_id/run_id 与当前 WorkflowRun 一致；
+    2. Runner 实例的 SessionDiscipline 不是默认的 exclusive()（那个默认值
+       是 nullcontext 直通 + 真实 db.commit()，用在共享 session 上是危险
+       的）——lock 工厂返回的是一个真正的互斥对象，commit_fn 也不是会真
+       的 db.commit() 的默认实现；
+    3. Runner.run_agent_turns 确实被调用了一次，且 model/max_turns 等参数
+       与节点配置吻合。"""
+    import contextlib
+
+    import app.execution.workflow as wf_mod
+    from app.execution.runner import Runner as RealRunner
+    from app.execution.session_discipline import (
+        _default_commit as real_default_commit)
+
+    env = wf_env
+    settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER = True
+    init_calls = []
+    turn_calls = []
+
+    real_init = RealRunner.__init__
+
+    def spy_init(self, tenant_id, run_id, workspace_id="", *, discipline=None):
+        init_calls.append({"tenant_id": tenant_id, "run_id": run_id,
+                           "discipline": discipline})
+        real_init(self, tenant_id, run_id, workspace_id, discipline=discipline)
+    monkeypatch.setattr(RealRunner, "__init__", spy_init)
+
+    real_run_agent_turns = RealRunner.run_agent_turns
+
+    async def spy_run_agent_turns(self, **kw):
+        turn_calls.append(kw)
+        return await real_run_agent_turns(self, **kw)
+    monkeypatch.setattr(RealRunner, "run_agent_turns", spy_run_agent_turns)
+
+    await make_agent(env.factory, "delegate1", "闲聊助手")
+    wf = await make_workflow(env.factory, "delegate-check", nodes=[
+        {"id": "n1", "name": "闲聊", "type": "agent",
+         "agent_name": "delegate1", "prompt": "你好", "max_turns": 5},
+    ], edges=[])
+    env.router.responses = [{"content": "你好呀"}]
+
+    outcome, run, nodes = await run_workflow(env, wf)
+
+    assert outcome == "completed"
+    assert len(init_calls) == 1
+    assert init_calls[0]["tenant_id"] == TENANT
+    assert init_calls[0]["run_id"] == run.id
+    discipline = init_calls[0]["discipline"]
+    assert discipline is not None
+    # lock 工厂给的是真正的互斥对象（WorkflowEngine._db_lock），不是
+    # SessionDiscipline.exclusive() 默认的 nullcontext 直通。
+    assert not isinstance(discipline.lock(), contextlib.nullcontext)
+    # commit_fn 不是会真的 db.commit() 的默认实现——workflow 自己的提交
+    # 时机由 _persist()/_execute_node() 统一管理，Runner 这里不该越权提交。
+    assert discipline.commit_fn is not real_default_commit
+
+    assert len(turn_calls) == 1
+    assert turn_calls[0]["model"] == "gpt-4o-mini"
+    assert turn_calls[0]["max_turns"] == 5
+
+
+async def test_flag_off_never_touches_runner(wf_env, monkeypatch):
+    """旗标关闭（默认）：_run_agent 走原路径，完全不构造 Runner、不调用
+    run_agent_turns——关闭态与 Runner 模块零接触，不只是"行为看起来一样"。
+    """
+    from app.execution.runner import Runner as RealRunner
+
+    env = wf_env
+    assert settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER is False
+    turn_calls = []
+
+    real_run_agent_turns = RealRunner.run_agent_turns
+
+    async def spy_run_agent_turns(self, **kw):
+        turn_calls.append(kw)
+        return await real_run_agent_turns(self, **kw)
+    monkeypatch.setattr(RealRunner, "run_agent_turns", spy_run_agent_turns)
+
+    await make_agent(env.factory, "nodeleg", "闲聊助手")
+    wf = await make_workflow(env.factory, "no-delegate", nodes=[
+        {"id": "n1", "name": "闲聊", "type": "agent",
+         "agent_name": "nodeleg", "prompt": "你好", "max_turns": 1},
+    ], edges=[])
+    env.router.responses = [{"content": "你好呀"}]
+
+    outcome, run, nodes = await run_workflow(env, wf)
+
+    assert outcome == "completed"
+    assert turn_calls == []
