@@ -48,6 +48,13 @@ TABLE_DB: dict[str, str] = {
     # RSI 部署史（二期收口批次）：pacing 的两条限速规则要读的历史，随
     # 平台库——RSI 是引擎/平台级治理概念，不属于任何单一业务域。
     "rsi_deployment_records": PLATFORM,
+    # 版本表（3A0-4，P4 不可追溯项）：AgentDef/WorkflowDef/Skill 更新时
+    # 自动落版本行 + Playbook YAML 加载态的持久化 Authority。随平台库——
+    # 与它们各自的主表同库同性质，不属于任何业务域。
+    "agent_versions": PLATFORM,        # lane P 3A0-4
+    "workflow_versions": PLATFORM,     # lane P 3A0-4
+    "skill_versions": PLATFORM,        # lane P 3A0-4
+    "playbooks": PLATFORM,             # lane P 3A0-4
     "risk_rules": PLATFORM,
     "risk_incidents": PLATFORM,
     "workflow_defs": PLATFORM,       # 编排定义/运行记录/节点执行 + MCP 连接
