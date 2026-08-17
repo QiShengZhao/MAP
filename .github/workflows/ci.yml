@@ -38,6 +38,106 @@ jobs:
       - name: Run unit tests
         run: cd backend && python -m pytest tests/ -q --cov=app --cov-report=term-missing --cov-fail-under=40
 
+  engine-purity:
+    name: engine purity (0-line diff gate)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # diff 判据要看 base..head 的提交历史，浅克隆下 diff 会退化——
+          # 见下方 "PR diff gate" 步骤里的局限说明。
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+
+      - name: Install dependencies
+        run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+
+      - name: Run engine purity tests (domain-literal ban + six invariants)
+        run: cd backend && python -m pytest tests/test_engine_purity.py -v --no-cov
+
+      - name: PR diff gate — packs change must not touch engine/
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # 局限 1（两种触发路径）：
+          #   - pull_request：用 PR 的 base/head SHA 做 diff，覆盖面完整，
+          #     包括跨多个 commit 的改动。
+          #   - push（含直接推到 main、codex/** 分支）：只能退化为
+          #     HEAD~1..HEAD，即"只看这一次 push 的最后一个 commit"。
+          #     一次 push 带多个 commit 时，更早的 commit 引入的 engine/
+          #     改动不会被本判据看到——这是本判据在 push 触发下已知的盲区，
+          #     没有更便宜的修法（更精确需要记录"上一次 CI 跑到哪个 SHA"
+          #     这类跨次状态，超出本次 3A0-2 范围）。
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+            HEAD="${{ github.event.pull_request.head.sha }}"
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            BASE="HEAD~1"
+            HEAD="HEAD"
+          else
+            echo "unrecognized event ${{ github.event_name }}, skipping diff gate"
+            exit 0
+          fi
+
+          # 局限 2：base ref 取不到时（首个 commit 无父提交、fork PR 极端情况
+          # 下 checkout 没能拿到 base SHA 等），判据整体跳过而不是报错——
+          # 这意味着这类边缘情况下即使 packs+engine 同时改动也不会被拦截。
+          # 显式打印原因，不静默过。
+          if ! git rev-parse "$BASE" >/dev/null 2>&1; then
+            echo "::warning::base ref '$BASE' not resolvable (首个 commit 或历史不完整) — 0 行引擎改动判据本次跳过，未做检查"
+            exit 0
+          fi
+
+          CHANGED="$(git diff --name-only "$BASE" "$HEAD")"
+          echo "changed files ($BASE..$HEAD):"
+          echo "$CHANGED"
+
+          PACKS_CHANGED="$(echo "$CHANGED" | grep -c '^backend/app/packs/' || true)"
+          ENGINE_CHANGED="$(echo "$CHANGED" | grep -c '^backend/app/engine/' || true)"
+
+          if [ "$PACKS_CHANGED" -eq 0 ]; then
+            echo "backend/app/packs/** 未变更，0 行引擎改动判据本次不适用（跳过）"
+            exit 0
+          fi
+
+          if [ "$ENGINE_CHANGED" -eq 0 ]; then
+            echo "backend/app/packs/** 有变更，backend/app/engine/** 无变更 — 判据满足"
+            exit 0
+          fi
+
+          # engine/ 确实被动了；检查 [engine-change] 豁免标记（对 base..head
+          # 范围内的每个 commit message 逐一检查，而不只是最后一个 commit，
+          # 因为 push 场景下 BASE=HEAD~1 时该范围本就只有一个 commit，
+          # PR 场景下范围可能覆盖多个 commit）。
+          EXEMPT=0
+          for sha in $(git log --format=%H "$BASE".."$HEAD"); do
+            MSG="$(git log -1 --format=%B "$sha")"
+            if echo "$MSG" | grep -qF '[engine-change]'; then
+              EXEMPT=1
+            fi
+          done
+
+          if [ "$EXEMPT" -eq 1 ]; then
+            echo "::warning::[engine-change] 豁免已使用 —— packs 改动伴随的 engine/ 改动本次放行。这是引擎自身合法演进的通道，非自动免检：请人工复核这次改动是否真的是引擎层本身的合法演进，而不是把领域逻辑泄漏进了引擎。"
+            echo "=================================================="
+            echo "  [engine-change] EXEMPTION USED — manual review required"
+            echo "=================================================="
+            exit 0
+          fi
+
+          echo "::error::backend/app/packs/** 有变更，但 backend/app/engine/** 也被改动 — 0 行引擎改动判据失败。若这确实是引擎自身的合法演进（而非领域逻辑泄漏进引擎)，请在提交信息中加入 [engine-change] 显式豁免。"
+          echo "engine/ 下被改动的文件："
+          echo "$CHANGED" | grep '^backend/app/engine/' || true
+          exit 1
+
   postgres-security:
     name: PostgreSQL RLS
     runs-on: ubuntu-latest
