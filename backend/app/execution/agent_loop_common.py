@@ -24,6 +24,30 @@ import re
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```")
 
 
+# LOOP_ENGINE_PARALLEL_TOOLS 白名单（批次F wave-7 任务Q 从 runner.py 挪来
+# ——原定义／核对来源见下，未删改一字，只是搬家）：只有这些工具的
+# handler 才允许在 asyncio.gather 里并发跑 tools.execute()。核对来源是
+# agent/runtime/tools.py 里每个 @ToolRegistry.register 的 handler 实测：
+# run_command/write_file/read_file/web_fetch/browser_visit/
+# browser_screenshot 全部只经 SandboxManager 摸沙箱，从不碰 ctx.db、也不
+# 调 ctx.emit。同文件里 save_artifact/memory_search/memory_write/
+# memory_update/memory_forget 等都直接用 ctx.db 读写——SQLAlchemy
+# AsyncSession 不支持并发使用，绝不能把它们放进这张表。新增工具默认不在
+# 白名单里（安全侧兜底），要并行必须显式加进来并重新核对其 handler。
+#
+# 挪到这里的原因：runner.py::Runner._agent_loop 与 workflow.py::
+# WorkflowEngine._run_agent_unified（旗标 WORKFLOW_AGENT_NODE_UNIFIED_
+# RUNNER 开启时）都要做同一件事——判定"这轮 tool_calls 能否安全并发执
+# 行"，判据必须是同一张表，否则两条路径谁改了白名单谁忘改另一边，会悄
+# 悄产生"同一个工具在一条路径能并行、另一条路径不能"的行为分裂。
+# runner.py 从这里 import 而不是本地定义（唯一改动），workflow.py 直接
+# import 使用，不建第二份拷贝。
+PARALLEL_SAFE_TOOLS = frozenset({
+    "run_command", "write_file", "read_file",
+    "web_fetch", "browser_visit", "browser_screenshot",
+})
+
+
 def extract_json_object(text: str):
     """把 LLM 文本解析为 JSON 对象：整体解析 → ```json 代码块 → 首尾花括号
     子串。逻辑与 workflow.py 模块级 `_extract_json_object` 逐字节等价

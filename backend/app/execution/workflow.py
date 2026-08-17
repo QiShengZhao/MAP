@@ -26,8 +26,10 @@ from app.config import settings
 from app.domain.models import (ApprovalRequest, ApprovalStatus, RunEvent,
                                Skill, WorkflowDef, WorkflowNodeRun,
                                WorkflowRun)
+from app.engine.loop import critic as loop_critic
 from app.engine.loop import termination as loop_termination
-from app.execution.agent_loop_common import (extract_json_object as
+from app.execution.agent_loop_common import (PARALLEL_SAFE_TOOLS,
+                                              extract_json_object as
                                               _shared_extract_json_object,
                                               inject_skill_instructions)
 from app.infra.db import tenant_session
@@ -597,6 +599,21 @@ class WorkflowEngine:
         # 时间戳排序更可靠——同一批 gather 内时钟分辨率可能不够）；
         # resume 时用已持久化行的 finished_at 兜底重建
         self._completed_order: list[str] = []
+        # 批次F wave-7 任务Q 子任务2：map 子节点补偿账本。
+        # _map_child_rows：child_key(`child#map:idx`) -> WorkflowNodeRun
+        # 行对象，_get_or_create_map_child_row 是唯一写入口（新建/复用都
+        # 登记），供 _run_saga_compensation 判定该实例是否真的 completed
+        # ——主调度的 `rows` 字典只含顶层节点，查不到 map 子实例，需要这
+        # 张单独的表。resume 时从持久化行统一重建（见 _run_graph）。
+        self._map_child_rows: dict = {}
+        # _map_completed_ctx：child_key -> 该子节点实例完成那一刻用于渲染
+        # 的上下文（即 _run_map 里的 elem_ctx，含 map 自身 item/index 与
+        # 同一元素内先跑完的兄弟 body 节点输出）——补偿时的 compensation
+        # args 模板必须按"当时"的上下文渲染，不能用触发 Saga 时刻的外层
+        # ctx（那里没有 item/index 这些 map 内部细节）。resume 时从持久化
+        # 的 row.input["ctx"]（_execute_node 执行时已经落库的同一份渲染
+        # 上下文）重建，不额外加字段、不需要数据库迁移。
+        self._map_completed_ctx: dict = {}
 
     @staticmethod
     def _new_loop_state() -> dict:
@@ -714,6 +731,22 @@ class WorkflowEngine:
                 rows.items(),
                 key=lambda kv: kv[1].finished_at or datetime.min)
             if row.status == "completed"]
+        # map 子节点补偿账本重建（resume 场景，见 __init__ 里
+        # _map_child_rows/_map_completed_ctx 的说明）：上面的 `rows` 查询
+        # 是 `WHERE run_id = self.run_id` 全量拉取，没有按 node_id 形状过
+        # 滤，所以本来就已经含着历史进程创建的 map 子实例行（node_id 形如
+        # "child#map:idx"，见 _map_inst_key）——用 "#" 且不含 "@" 识别出
+        # 这些行（"@" 是 loop 实例的分隔符，map 不支持嵌套在 loop 内，两
+        # 种格式不会同时出现，校验已保证）。ctx 从 row.input["ctx"] 还原
+        # ——那是 _execute_node 执行这个子节点时落库的同一份 elem_ctx，
+        # 与本次新鲜完成时缓存的内容逐字节等价。
+        self._map_child_rows = {
+            nid: row for nid, row in rows.items()
+            if "#" in nid and "@" not in nid}
+        self._map_completed_ctx = {
+            nid: dict((row.input or {}).get("ctx") or {})
+            for nid, row in self._map_child_rows.items()
+            if row.status == "completed"}
         await self._emit(db, "workflow.started",
                          {"workflow_id": workflow.id, "resume": resume})
         try:
@@ -1239,6 +1272,25 @@ class WorkflowEngine:
         await self._persist(db, run, ctx)
         return True
 
+    def _saga_lookup(self, graph, rows, key: str):
+        """按补偿账本 key 反查 (row, node_def) 二元组。
+
+        批次F wave-7 任务Q 子任务2：key 有两种形状——
+        - 普通节点 / loop 实例（`nid` 或 `nid@loop:round`）：走原逻辑，
+          从主调度的 ``rows`` 字典 + ``base()``（只切 "@"）取值；
+        - map 子节点实例（`child#map:idx`，见 ``_map_inst_key``）：主调度
+          的 ``rows`` 字典里查不到（那些行只在 ``_get_or_create_map_child_
+          row`` 里按需创建/查询，不进入顶层 ``rows``），改从
+          ``self._map_child_rows`` 查行、剥离 "#" 后缀取原始子节点定义。
+        两种格式互斥（"#" 与 "@" 不会同时出现在同一个 key 里——map 不支持
+        嵌套在 loop 内，校验已保证），判断顺序不影响正确性。
+        """
+        if "#" in key and "@" not in key:
+            child_id = key.split("#", 1)[0]
+            return self._map_child_rows.get(key), graph.node_defs.get(
+                child_id, {})
+        return rows.get(key), graph.node_defs.get(base(key), {})
+
     async def _run_saga_compensation(self, db, run, graph, ctx, rows,
                                      tools, policy, mcp_tools,
                                      usage) -> tuple[list[str], list[str]]:
@@ -1252,19 +1304,27 @@ class WorkflowEngine:
           静默跳过等于制造无痕的资损口子，必须 emit 事件留痕；
         - 单个补偿失败不阻断其余节点的补偿（避免本可回滚的部分也留在
           失坏状态，扩大而不是缩小资损面）。
+
+        批次F wave-7 任务Q 子任务2 补上 map 子节点：``self._completed_
+        order`` 本就是全量真实完成顺序（``_execute_node`` 对任何 node_key
+        ——含 map 子实例——完成时都会无条件 append，见该方法注释），此前
+        只是查找阶段（``rows.get``/``node_defs.get(base(key))``）认不出
+        "#" 格式的 key 而把它们静默滤掉。这里换成 ``_saga_lookup`` 统一
+        处理两种 key 形状，map 子实例与主图节点在同一个逆序遍历里天然按
+        真实完成时间交错——不需要为 map 单独开一个补偿阶段。
         """
         # 按真正完成的逆序：后完成的动作往往依赖先完成动作的结果，撤销
         # 顺序必须相反，否则可能对着已经不存在的前置状态做补偿
-        completed = [
-            key for key in reversed(self._completed_order)
-            if (row := rows.get(key)) is not None
-            and row.status == "completed"
-            and str(graph.node_defs.get(base(key), {}).get("type"))
-            == "tool"]
+        completed = []
+        for key in reversed(self._completed_order):
+            row, node_def = self._saga_lookup(graph, rows, key)
+            if row is not None and row.status == "completed" \
+                    and str(node_def.get("type")) == "tool":
+                completed.append(key)
         compensated: list[str] = []
         compensation_failed: list[str] = []
         for key in completed:
-            node = graph.node_defs.get(base(key), {})
+            _row, node = self._saga_lookup(graph, rows, key)
             comp = node.get("compensation") or {}
             comp_tool = str(comp.get("tool") or "")
             if not comp_tool:
@@ -1273,7 +1333,17 @@ class WorkflowEngine:
                                   "reason": "no compensation declared"})
                 continue
             try:
-                rctx = self._render_ctx(ctx, key)
+                # map 子节点实例（"#" 格式）没有 "@"，_render_ctx 会原样
+                # 返回外层 ctx——那里没有该元素的 item/index/兄弟节点输出
+                # 这些细节。改用完成那一刻缓存/重建的 elem_ctx（见
+                # __init__ 与 _run_graph 里 _map_completed_ctx 的说明），
+                # 缺失时兜底回外层 ctx（不该发生：能进 completed 列表说明
+                # 一定是 "completed" 状态，_map_completed_ctx 必然已写入，
+                # 这里的 or ctx 只是防御性写法，不掩盖真实缺口）。
+                if "#" in key and "@" not in key:
+                    rctx = self._map_completed_ctx.get(key) or ctx
+                else:
+                    rctx = self._render_ctx(ctx, key)
                 rendered = render_template(
                     json.dumps(comp.get("args") or {}, ensure_ascii=False),
                     rctx, json_mode=True)
@@ -1545,13 +1615,49 @@ class WorkflowEngine:
             触发时，返回值同样经 extract_json_object 处理，不改变"输出
             要么是解析出的 dict、要么是 {"text": ...}"这条约定。
 
-        本函数未接入的 Runner 能力（诚实列出，供后续 wave 参考）：
-        LOOP_ENGINE_PARALLEL_TOOLS（并行工具）、LOOP_ENGINE_CRITIC_ENABLED
-        （Critic）、LOOP_ENGINE_SHADOW_ENABLED（影子评测）。三者在 Runner
-        里都还依赖 `Run`/`self._loop_ctx` 或者（并行工具场景下）
-        ctx.db 的独占访问假设，同样卡在上面第 2 点的 session 并发纪律
-        上，本波"极度克制"范围内未展开，留给后续 wave 在把 Runner 的
-        session 假设也理清楚之后再接。
+        批次F wave-7 任务Q 子任务1 接线（此前诚实列为未接入，现已补上）：
+          - LOOP_ENGINE_CRITIC_ENABLED（Critic）：只复用
+            ``app.engine.loop.critic`` 的纯函数（``CriticPrompt``/
+            ``parse_verdict``/``should_block``），不 import runner.py 的
+            私有 ``_run_critic``——那个方法从 ``self._loop_ctx`` 取
+            ``current agent``，是上面第 1 点讲的 Run 循环状态耦合的一部
+            分。workflow 侧新增 ``WorkflowEngine._run_critic``，模型调用
+            /上下文拼装自建，``current agent`` 通过参数显式传入
+            （``agent.model``），不依赖任何跨节点共享状态。接线点在
+            ``_execute_tool`` 里：工具调用需要审批（``tools.
+            requires_approval``）且 Critic 开启时，审批之前先跑一次
+            Critic，否决则该调用不执行（``critic.blocked``），放行则
+            ``critic.passed``，模型故障降级放行且 ``critic.unavailable``
+            ——与 runner.py::Runner._execute_tool 的判定顺序、三态语义逐
+            条对齐。只有本函数会给 ``_execute_tool`` 传非空
+            ``critic_model``，``_run_tool``/``_run_agent`` 都不传，保持
+            "旗标只影响统一路径"。
+          - LOOP_ENGINE_PARALLEL_TOOLS（并行工具）：对齐 runner.py 的三段
+            式纪律（第 5-5 节任务定案）——同一轮多个 tool_calls，且旗标
+            开启，且全部命中 ``agent_loop_common.PARALLEL_SAFE_TOOLS`` 白
+            名单（与 runner.py 共享同一份常量，见该模块顶部说明），且没
+            有一个需要审批时，才用 ``_execute_tools_parallel_unified``：
+            串行做 emit/guardrail 判定 → ``asyncio.gather`` 只并发纯执行
+            段（不碰 db）→ 串行按原顺序写回 history/usage/缓存。任何一
+            个工具不在白名单，或命中需要审批，整轮退回串行——workflow
+            的 db session 由 ``self._db_lock`` 保护、被同一时刻并行执行
+            的其它节点协程共享，并发段绝不碰 db 是这条纪律的核心。
+
+        仍未接入（第三项，判定后确认可以安全接、已一并接线，非本函数遗
+        留缺口——留这段说明是因为上一版文档在这里写的是"诚实搁置"，避免
+        误导后来者）：
+          - LOOP_ENGINE_SHADOW_ENABLED（影子评测）：精读
+            ``execution/shadow_eval.py``/``engine/loop/replay.py`` 后发
+            现 ``shadow_evaluate_run``/``replay_run`` 只需要
+            ``tenant_id``/``run_id``（仅当日志标签用，不反查 ``Run`` 表）
+            /``history``/``tools``/``model``/``tenant_token``，并不像上面
+            第 1 点说的那样耦合 ``Run`` 领域模型或 ``self._loop_ctx``——
+            那是 Runner 主循环本身的耦合，不是影子评测这一附属功能的耦
+            合。因此在自然完成分支（无 tool_calls）复用同一套接线：
+            ``self.run_id`` 当标签传入（是 WorkflowRun 的 id，不是 agent
+            Run 的 id，但 shadow_eval 只把它当日志相关字段写，不做任何
+            按 id 反查 ``Run`` 表的操作，语义上没有错配）。同 runner.py，
+            全程自己兜底异常/超时，不影响真实响应。
         """
         agent = agents.get(node.get("agent_name") or agents.default_name)
         prompt = render_template(node.get("prompt", ""), ctx)
@@ -1589,16 +1695,47 @@ class WorkflowEngine:
                              provider=result.provider,
                              cost_usd=result.cost_usd)
             if not result.tool_calls:
+                if settings.LOOP_ENGINE_SHADOW_ENABLED:
+                    # 二期引擎接入验证：默认关闭，开启时也在真实完成逻辑
+                    # 之后才触发，且自己兜底全部异常（见 shadow_eval.py）
+                    # ——不会影响、不会延迟、不会阻断上面这行已经产生的
+                    # 真实结果。见本函数文档字符串"仍未接入"一节——判定
+                    # 后确认可以安全接。
+                    from app.execution.shadow_eval import shadow_evaluate_run
+                    await shadow_evaluate_run(
+                        tenant_id=self.tenant_id, run_id=self.run_id,
+                        history=list(history), tools=list(schemas),
+                        model=agent.model, tenant_token=tenant_token)
                 parsed = _shared_extract_json_object(result.content)
                 if parsed is not None:
                     return parsed
                 return {"text": result.content}
             history.append(result.as_message())
-            for call in result.tool_calls:
-                output = await self._execute_tool(
-                    db, run, tools, policy, usage, call, mcp_tools)
-                history.append({"role": "tool", "tool_call_id": call.id,
-                                "content": output})
+            calls = result.tool_calls
+            # LOOP_ENGINE_PARALLEL_TOOLS：见本函数文档字符串。cache 命中
+            # （call.id in self._tool_results）的调用不排除并行判定之
+            # 外——runner.py 的白名单判定同样不排除缓存命中，缓存命中在
+            # _execute_tools_parallel_unified 第一段就地短路，不影响是否
+            # 满足并行条件。
+            use_parallel = (
+                settings.LOOP_ENGINE_PARALLEL_TOOLS
+                and len(calls) > 1
+                and all(c.name in PARALLEL_SAFE_TOOLS for c in calls)
+                and not any(tools.requires_approval(c.name, policy)
+                           for c in calls))
+            if use_parallel:
+                outputs = await self._execute_tools_parallel_unified(
+                    db, run, tools, policy, usage, calls)
+                for call, output in zip(calls, outputs):
+                    history.append({"role": "tool", "tool_call_id": call.id,
+                                    "content": output})
+            else:
+                for call in calls:
+                    output = await self._execute_tool(
+                        db, run, tools, policy, usage, call, mcp_tools,
+                        critic_model=agent.model)
+                    history.append({"role": "tool", "tool_call_id": call.id,
+                                    "content": output})
             if settings.LOOP_ENGINE_TERMINATION_ENABLED:
                 decision = loop_termination.evaluate(
                     loop_termination.TerminationState(
@@ -1790,21 +1927,27 @@ class WorkflowEngine:
            时不 raise，返回 {results, errors, count}，errors[i] 为
            None 或错误信息，results[i] 为该元素成功时的输出（失败元素
            为 None）——节点本身算完成。
-        5. 与 Saga 补偿的交互：读过 _run_saga_compensation 后判定——它
-           只回滚 self._completed_order 中 graph.node_defs[...].type
-           == "tool" 的节点，按该顺序做逆序补偿。map 节点自己的类型是
-           "map" 不是 "tool"，不会被补偿函数选中；map 内部私有子节点的
-           实例 key（`#` 格式）也从未出现在 self._completed_order 里
-           （本函数不追加，因为它们不是主调度节点，_execute_node 内部
-           虽然仍会 `self._completed_order.append(node_key)`，但这不会
-           被 _run_saga_compensation 用到——它只按 self._completed_order
-           里的 key 反查 `graph.node_defs.get(base(key))`，`base("b1#
-           mp:0")` 因为没有 "@" 会原样返回 "b1#mp:0"，在 node_defs 里查
-           不到，天然被忽略，不会被误补偿）。这意味着：**map 内部子节点
-           即使声明了 compensation，本波也不会被 Saga 补偿覆盖**——诚实
-           写在这里：map×Saga 补偿的组合是已知缺口，不在本波范围内，
-           后续 wave 若要接线，需要让 _run_saga_compensation 也能识别
-           `#` 格式的 key 并展开对应 map 的 body 定义。
+        5. 与 Saga 补偿的交互（批次F wave-7 任务Q 子任务2 接线，此前是
+           已知缺口，现已补上）：map 节点自己的类型是 "map" 不是 "tool"，
+           不会被 _run_saga_compensation 当成可补偿节点选中——map 这个
+           节点本身不需要补偿，需要补偿的是它内部**已完成**的 body 子
+           节点。子节点实例 key（`#` 格式）与 self._completed_order 的
+           关系：_execute_node 对任何 node_key（含 map 子实例）完成时都
+           无条件 append，所以 self._completed_order 里天然已经按真实完
+           成顺序混着主图节点与 map 子实例；缺的只是 _run_saga_
+           compensation 原本的查找逻辑（`rows.get`/`node_defs.get(base(
+           key))`）认不出 "#" 格式。现在换成 `_saga_lookup` 统一处理两
+           种 key 形状——`rows` 字典（顶层节点）查不到的 "#" 格式 key 改
+           查 `self._map_child_rows`（`_get_or_create_map_child_row` 维
+           护，resume 时从持久化行重建），渲染补偿 args 用的上下文也不
+           是触发 Saga 时刻的外层 ctx（那里没有该元素的 item/index），
+           而是完成那一刻缓存/重建的 `self._map_completed_ctx[key]`
+           （即当时的 elem_ctx，含 item/index 与同一元素内先跑完的兄弟
+           body 节点输出）。失败语义随之天然成立，不需要额外分支：
+           fail-fast 中断时已经完成的元素——它们的子节点已经真的
+           "completed" 落库，会被补偿；continue_on_error 时失败的元素从
+           未到达 `_execute_node` 的成功落库分支，不会进入 self.
+           _completed_order，不会被补偿，成功的元素则一样会被补偿。
         """
         map_id = base(node_key)  # node_key 本身不含 "@"（校验已禁止
                                   # map 嵌套在 loop 内），base() 是恒等映射
@@ -1864,6 +2007,15 @@ class WorkflowEngine:
                             if not continue_on_error:
                                 stop = True
                             return
+                        # Saga 补偿账本（批次F wave-7 任务Q 子任务2）：记下
+                        # 这个子节点实例完成那一刻的渲染上下文（在下面
+                        # elem_ctx[child_id] 写入自己的输出之前拍快照，与
+                        # _execute_node 自己落库 row.input["ctx"] 时用的是
+                        # 同一个 elem_ctx，逐字节等价）。是否真的需要补偿
+                        # （有没有声明 compensation、类型是不是 tool）留给
+                        # _run_saga_compensation 在触发时判定——这里不重复
+                        # 那份判断，只管"忠实存下当时的上下文"。
+                        self._map_completed_ctx[child_key] = dict(elem_ctx)
                         # 逐节点提交：map 内部进度可独立于所在轮次落库，
                         # resume 时按已完成子实例跳过（见文档字符串第 3
                         # 条）。commit 会把本协程 + 并发中的其它元素协程
@@ -1898,13 +2050,19 @@ class WorkflowEngine:
         """map 子节点实例行：按 (run_id, node_id=child_key) 查库复用，
         不存在则新建——resume 语义的落地点（见 _run_map 文档字符串第 3
         条）。所有 select/db.add/flush 都在 _db_lock 临界区内，遵守
-        并发落库纪律（workflow.py 顶部 L1286 附近的注释）。"""
+        并发落库纪律（workflow.py 顶部 L1286 附近的注释）。
+
+        同时登记进 self._map_child_rows（批次F wave-7 任务Q 子任务2 新增
+        ——Saga 补偿账本用它判定 map 子实例是否真的 completed，见
+        _saga_lookup）：这是本函数唯一的 map 子实例行入口，新建/复用两条
+        路径都要登记，否则本进程内新创建的行永远进不了补偿账本。"""
         from app.domain.models import WorkflowNodeRun
         async with self._db_lock:
             existing = (await db.execute(select(WorkflowNodeRun).where(
                 WorkflowNodeRun.run_id == self.run_id,
                 WorkflowNodeRun.node_id == child_key))).scalar_one_or_none()
             if existing is not None:
+                self._map_child_rows[child_key] = existing
                 return existing
             node_def = graph.node_defs[child_id]
             child_row = WorkflowNodeRun(
@@ -1915,6 +2073,7 @@ class WorkflowEngine:
                 node_type=str(node_def.get("type", "agent")), iter=idx + 1)
             db.add(child_row)
             await db.flush()
+            self._map_child_rows[child_key] = child_row
             return child_row
 
     async def _run_approval(self, db, run, node, ctx) -> dict:
@@ -2104,7 +2263,16 @@ class WorkflowEngine:
                      workflow.id, target.name)
 
     async def _execute_tool(self, db, run, tools, policy, usage, call,
-                            mcp_tools=None) -> str:
+                            mcp_tools=None, *, critic_model: str = "") -> str:
+        """``critic_model``（批次F wave-7 任务Q 子任务1 新增，默认空串=不
+        跑 Critic）：非空且该调用命中 ``requires_approval`` 且
+        ``settings.LOOP_ENGINE_CRITIC_ENABLED`` 开启时，审批之前先跑一次
+        Critic 否决判定。只有 ``_run_agent_unified``（旗标
+        WORKFLOW_AGENT_NODE_UNIFIED_RUNNER 开启时的统一路径）会传非空
+        model；tool 节点（``_run_tool``）与非统一路径的 agent 节点
+        （``_run_agent``）都不传，保持"两项都只在旗标开启的统一路径生
+        效，关闭态零 diff"——不因为全局打开 LOOP_ENGINE_CRITIC_ENABLED
+        就意外影响这些路径。"""
         if str(call.name).startswith("mcp."):
             await self._emit(db, "tool.call",
                              {"id": call.id, "name": call.name,
@@ -2126,7 +2294,16 @@ class WorkflowEngine:
             await self._emit(db, "tool.blocked",
                              {"name": call.name, "reason": str(exc)})
             return json.dumps({"error": f"blocked by guardrail: {exc}"})
-        if tools.requires_approval(call.name, policy):
+        needs_approval = tools.requires_approval(call.name, policy)
+        # 顺序对齐 runner.py::Runner._execute_tool：guardrail 先判（上面已
+        # 过），再判是否需要审批，需要审批且 Critic 开启时先跑 Critic——
+        # Critic 否决则这次调用不执行，直接返回错误，不进入审批流程。
+        if needs_approval and critic_model and \
+                settings.LOOP_ENGINE_CRITIC_ENABLED:
+            blocked, reason = await self._run_critic(db, call, critic_model)
+            if blocked:
+                return json.dumps({"error": f"blocked by critic: {reason}"})
+        if needs_approval:
             if not await self._request_approval(db, run, call):
                 raise PermissionError(
                     f"tool rejected or expired: {call.name}")
@@ -2148,6 +2325,127 @@ class WorkflowEngine:
                          {"id": call.id, "name": call.name,
                           "output": output[:4000]})
         return output
+
+    async def _run_critic(self, db, call, model: str) -> tuple[bool, str]:
+        """批次F wave-7 任务Q 子任务1：把 runner.py::Runner._run_critic 的
+        判定语义搬到 workflow 侧，只复用 ``app.engine.loop.critic`` 的纯
+        函数（``CriticPrompt``/``parse_verdict``/``should_block``）——不
+        import runner.py 的私有方法，因为 runner._run_critic 从
+        ``self._loop_ctx`` 取 ``current agent``，workflow 这边没有那个循
+        环上下文概念（每个 agent 节点各自独立、不共享跨节点的循环状态），
+        改由调用方（``_execute_tool``）显式传入 ``model`` 参数。模型调用
+        本身走 ``ModelRouter``，与 runner 一致；任何异常（模型不可用、超
+        时、限流……）一律降级为放行，但必须显式 emit "critic.unavailable"
+        （不能悄悄冒充"Critic 说 OK"，见 engine/loop/critic.py 的
+        ``CriticVerdict`` 文档）。返回 ``(是否拦下, 拦下理由)``。"""
+        prompt = loop_critic.CriticPrompt(
+            action_name=call.name, args=dict(call.args), risk_level="high")
+        verdict = loop_critic.CriticVerdict.unavailable()
+        if model:
+            try:
+                router = ModelRouter.get()
+                tenant_token = await BillingService.get_tenant_newapi_token(
+                    db, self.tenant_id)
+                result = await router.chat(
+                    model, list(prompt.to_messages()), (),
+                    tenant_id=self.tenant_id, tenant_token=tenant_token)
+                verdict = loop_critic.parse_verdict(result.content)
+            except Exception as exc:  # noqa: BLE001 — Critic 故障要降级放行
+                log.warning("critic unavailable for workflow run=%s call=%s: %s",
+                           self.run_id, call.name, exc)
+                verdict = loop_critic.CriticVerdict.unavailable()
+
+        if not verdict.available:
+            await self._emit(db, "critic.unavailable", {"name": call.name})
+            return False, ""
+        if loop_critic.should_block(
+                verdict, min_confidence=settings.LOOP_ENGINE_CRITIC_MIN_CONFIDENCE):
+            objection = verdict.objection
+            await self._emit(db, "critic.blocked", {
+                "name": call.name, "reason": objection.reason,
+                "confidence": objection.confidence})
+            return True, objection.reason
+        await self._emit(db, "critic.passed",
+                         {"name": call.name, "critic_ran": True})
+        return False, ""
+
+    async def _execute_tools_parallel_unified(self, db, run, tools, policy,
+                                              usage, calls) -> list[str]:
+        """批次F wave-7 任务Q 子任务1：``_run_agent_unified`` 专用的并行
+        工具执行路径，对齐 runner.py::Runner._execute_tools_parallel 的
+        三段式纪律（调用方 ``_run_agent_unified`` 已经保证这批 calls 全部
+        命中 PARALLEL_SAFE_TOOLS 白名单、没有一个 requires_approval，这里
+        不重复判定）：
+
+        1. 串行逐个 emit ``tool.call`` + Guardrails/Policy 检查——命中
+           ``self._tool_results`` 缓存或被 guardrail 拦截的直接在这一段
+           定案，不进第二段；
+        2. 并发跑第一段判定为"需要真正执行"的那些 ``tools.execute``（白
+           名单已保证只碰沙箱、不碰 ``db``）；
+        3. 串行按调用顺序逐个补发 ``tool.result``、写回
+           ``self._tool_results`` 缓存、``usage.add_tool_call``——所有碰
+           ``db``/``self`` 状态的操作都留在串行段，并发段（第 2 段）绝不
+           碰 ``db``，遵守 workflow.py 顶部"gather 并行节点共享同一
+           AsyncSession"的纪律（``self._db_lock`` 保护的正是这条纪律，
+           这里第 2 段完全不进临界区，因为它压根不碰 db）。
+        """
+        pending: dict[str, dict] = {}
+        for call in calls:
+            if call.id in self._tool_results:
+                output = self._tool_results[call.id]
+                await self._emit(db, "tool.result", {
+                    "id": call.id, "name": call.name,
+                    "output": output[:4000], "cached": True})
+                pending[call.id] = {"outcome": "done", "output": output}
+                continue
+            await self._emit(db, "tool.call",
+                             {"id": call.id, "name": call.name,
+                              "args": call.args})
+            try:
+                await Guardrails.check_tool_call(policy, call)
+                PolicyService.check_tool_allowed(policy, call.name)
+            except GuardrailBlocked as exc:
+                await self._emit(db, "tool.blocked",
+                                 {"name": call.name, "reason": str(exc)})
+                pending[call.id] = {
+                    "outcome": "done",
+                    "output": json.dumps(
+                        {"error": f"blocked by guardrail: {exc}"})}
+                continue
+            pending[call.id] = {"outcome": "run", "output": None}
+
+        to_run = [c for c in calls if pending[c.id]["outcome"] == "run"]
+        if to_run:
+            ctx = ToolContext(tenant_id=self.tenant_id, run_id=self.run_id,
+                              session_id=f"wf-{self.run_id}", db=db,
+                              emit=self._emit, usage=usage)
+
+            async def _run_one(call):
+                return await tools.execute(ctx, call)
+
+            outputs = await asyncio.gather(*(_run_one(c) for c in to_run))
+            for call, output in zip(to_run, outputs):
+                pending[call.id]["output"] = output
+
+        results = []
+        for call in calls:
+            entry = pending[call.id]
+            output = entry["output"]
+            if entry["outcome"] == "run":
+                try:
+                    parsed = json.loads(output)
+                    is_error = isinstance(parsed, dict) and \
+                        set(parsed.keys()) == {"error"}
+                except (json.JSONDecodeError, TypeError):
+                    is_error = False
+                if not is_error:
+                    self._tool_results[call.id] = output
+                usage.add_tool_call(call.name)
+                await self._emit(db, "tool.result",
+                                 {"id": call.id, "name": call.name,
+                                  "output": output[:4000]})
+            results.append(output)
+        return results
 
     async def _request_approval(self, db, run, call) -> bool:
         approval = ApprovalRequest(

@@ -51,9 +51,10 @@ async def make_workflow(factory, name, nodes, edges, enabled=True):
         enabled=enabled, on_complete=[]))
 
 
-def _register_tool(name, handler):
+def _register_tool(name, handler, high_risk=False):
     ToolRegistry._tools[name] = ToolDef(
-        name, {"name": name, "description": "", "parameters": {}}, handler)
+        name, {"name": name, "description": "", "parameters": {}}, handler,
+        high_risk=high_risk)
 
 
 def _unregister_tool(name):
@@ -141,17 +142,35 @@ async def run_workflow(env, wf, payload=None):
     return outcome, run2, {r.node_id: r for r in rows}
 
 
+async def _events(env, run_id):
+    from sqlalchemy import select
+    from app.domain.models import RunEvent
+    async with env.factory() as db:
+        rows = (await db.execute(
+            select(RunEvent).where(RunEvent.run_id == run_id)
+            .order_by(RunEvent.seq))).scalars().all()
+    return rows
+
+
 @pytest.fixture(autouse=True)
 def _reset_flags():
-    """每个测试前后都强制复位两个开关，避免跨测试污染
+    """每个测试前后都强制复位所有开关，避免跨测试污染
     （pytest-asyncio 每个 test 独立事件循环，但 settings 是进程级单例）。"""
     orig_unified = settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER
     orig_term = settings.LOOP_ENGINE_TERMINATION_ENABLED
     orig_cost = settings.LOOP_ENGINE_MAX_COST_USD
+    orig_parallel = settings.LOOP_ENGINE_PARALLEL_TOOLS
+    orig_critic = settings.LOOP_ENGINE_CRITIC_ENABLED
+    orig_critic_conf = settings.LOOP_ENGINE_CRITIC_MIN_CONFIDENCE
+    orig_shadow = settings.LOOP_ENGINE_SHADOW_ENABLED
     yield
     settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER = orig_unified
     settings.LOOP_ENGINE_TERMINATION_ENABLED = orig_term
     settings.LOOP_ENGINE_MAX_COST_USD = orig_cost
+    settings.LOOP_ENGINE_PARALLEL_TOOLS = orig_parallel
+    settings.LOOP_ENGINE_CRITIC_ENABLED = orig_critic
+    settings.LOOP_ENGINE_CRITIC_MIN_CONFIDENCE = orig_critic_conf
+    settings.LOOP_ENGINE_SHADOW_ENABLED = orig_shadow
 
 
 # ---------------------------------------------------------------- 旗标关闭
@@ -296,3 +315,379 @@ async def test_flag_on_termination_enabled_stops_early(wf_env):
         assert len(env.router.calls) == 1
     finally:
         _unregister_tool("wf_unified_sum2")
+
+
+# --------------------------------------------------------- 批次F wave-7 任务Q
+# 子任务1：Critic + 并行工具接入统一路径（WORKFLOW_AGENT_NODE_UNIFIED_
+# RUNNER 开启时）。两个旗标各自默认关闭，语义对齐见 workflow.py
+# WorkflowEngine._run_agent_unified 文档字符串（唯一权威来源）。
+
+async def test_critic_blocks_high_risk_tool_call(wf_env, monkeypatch):
+    """Critic 否决：高风险工具调用需要审批 + Critic 开启，模型给出高置信
+    度反对时，这次调用不执行（handler 不应被调用），emit critic.blocked，
+    审批流程完全不会被触发。"""
+    import app.execution.workflow as wf_mod
+    env = wf_env
+    settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER = True
+    settings.LOOP_ENGINE_CRITIC_ENABLED = True
+    called = []
+
+    async def _risky(ctx):
+        called.append(True)
+        return {"ok": True}
+    _register_tool("wf_critic_risky", _risky, high_risk=True)
+
+    async def _boom_approval(*a, **kw):
+        raise AssertionError("critic 拦下后不应再走审批流程")
+    monkeypatch.setattr(wf_mod.WorkflowEngine, "_request_approval",
+                        _boom_approval)
+    try:
+        await make_agent(env.factory, "risker", "高风险操作助手",
+                         tools=["wf_critic_risky"])
+        wf = await make_workflow(env.factory, "critic-block", nodes=[
+            {"id": "n1", "name": "高危操作", "type": "agent",
+             "agent_name": "risker", "prompt": "执行高危操作", "max_turns": 3},
+        ], edges=[])
+        env.router.responses = [
+            {"content": "", "tool_calls": [
+                ToolCall(id="call-1", name="wf_critic_risky", args={})]},
+            {"content": '{"objection": "涉及不可逆资金操作", '
+                        '"confidence": 0.9}'},
+            {"content": '{"done": true}'},
+        ]
+
+        outcome, run, nodes = await run_workflow(env, wf)
+
+        assert outcome == "completed"
+        assert nodes["n1"].output == {"done": True}
+        assert called == []  # 工具 handler 从未被真正执行
+        events = await _events(env, run.id)
+        blocked = [e for e in events if e.type == "critic.blocked"]
+        assert len(blocked) == 1
+        assert blocked[0].payload["name"] == "wf_critic_risky"
+        assert blocked[0].payload["reason"] == "涉及不可逆资金操作"
+        # 第二轮历史里工具结果应带上"blocked by critic"错误
+        second_history = env.router.calls[2][1]
+        tool_msgs = [m for m in second_history if m.get("role") == "tool"]
+        assert "blocked by critic" in tool_msgs[0]["content"]
+    finally:
+        _unregister_tool("wf_critic_risky")
+
+
+async def test_critic_passes_high_risk_tool_call(wf_env, monkeypatch):
+    """Critic 放行：无反对意见时不拦下，仍然要走既有审批流程（放行不是
+    审批的替代），审批通过后工具正常执行，emit critic.passed。"""
+    import app.execution.workflow as wf_mod
+    env = wf_env
+    settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER = True
+    settings.LOOP_ENGINE_CRITIC_ENABLED = True
+    called = []
+
+    async def _risky(ctx):
+        called.append(True)
+        return {"ok": True}
+    _register_tool("wf_critic_pass", _risky, high_risk=True)
+
+    approval_calls = []
+
+    async def _auto_approve(self, db, run, call):
+        approval_calls.append(call.name)
+        return True
+    monkeypatch.setattr(wf_mod.WorkflowEngine, "_request_approval",
+                        _auto_approve)
+    try:
+        await make_agent(env.factory, "risker2", "高风险操作助手",
+                         tools=["wf_critic_pass"])
+        wf = await make_workflow(env.factory, "critic-pass", nodes=[
+            {"id": "n1", "name": "高危操作", "type": "agent",
+             "agent_name": "risker2", "prompt": "执行高危操作", "max_turns": 3},
+        ], edges=[])
+        env.router.responses = [
+            {"content": "", "tool_calls": [
+                ToolCall(id="call-1", name="wf_critic_pass", args={})]},
+            {"content": '{"objection": null, "confidence": 0.0}'},
+            {"content": '{"done": true}'},
+        ]
+
+        outcome, run, nodes = await run_workflow(env, wf)
+
+        assert outcome == "completed"
+        assert nodes["n1"].output == {"done": True}
+        assert called == [True]  # 工具真的执行了
+        assert approval_calls == ["wf_critic_pass"]  # 审批流程仍然跑了
+        events = await _events(env, run.id)
+        passed = [e for e in events if e.type == "critic.passed"]
+        assert len(passed) == 1 and passed[0].payload["critic_ran"] is True
+    finally:
+        _unregister_tool("wf_critic_pass")
+
+
+async def test_critic_unavailable_degrades_to_approval_flow(wf_env,
+                                                            monkeypatch):
+    """Critic 模型故障（这里用响应不是合法 JSON 模拟解析失败）：降级放行，
+    emit critic.unavailable（不能悄悄冒充"Critic 说 OK"），仍然正常走审批
+    流程执行工具。"""
+    import app.execution.workflow as wf_mod
+    env = wf_env
+    settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER = True
+    settings.LOOP_ENGINE_CRITIC_ENABLED = True
+    called = []
+
+    async def _risky(ctx):
+        called.append(True)
+        return {"ok": True}
+    _register_tool("wf_critic_unavail", _risky, high_risk=True)
+
+    async def _auto_approve(self, db, run, call):
+        return True
+    monkeypatch.setattr(wf_mod.WorkflowEngine, "_request_approval",
+                        _auto_approve)
+    try:
+        await make_agent(env.factory, "risker3", "高风险操作助手",
+                         tools=["wf_critic_unavail"])
+        wf = await make_workflow(env.factory, "critic-unavail", nodes=[
+            {"id": "n1", "name": "高危操作", "type": "agent",
+             "agent_name": "risker3", "prompt": "执行高危操作", "max_turns": 3},
+        ], edges=[])
+        env.router.responses = [
+            {"content": "", "tool_calls": [
+                ToolCall(id="call-1", name="wf_critic_unavail", args={})]},
+            {"content": "这不是合法 JSON，模型故障/输出异常"},
+            {"content": '{"done": true}'},
+        ]
+
+        outcome, run, nodes = await run_workflow(env, wf)
+
+        assert outcome == "completed"
+        assert nodes["n1"].output == {"done": True}
+        assert called == [True]  # 降级放行，工具照常执行
+        events = await _events(env, run.id)
+        unavailable = [e for e in events if e.type == "critic.unavailable"]
+        assert len(unavailable) == 1
+        assert not any(e.type in ("critic.blocked", "critic.passed")
+                      for e in events)
+    finally:
+        _unregister_tool("wf_critic_unavail")
+
+
+async def test_critic_off_by_default_no_events(wf_env):
+    """LOOP_ENGINE_CRITIC_ENABLED 默认关闭：即便工具高风险需要审批，也不
+    应该有任何 critic.* 事件（旗标关闭态零 diff）。"""
+    env = wf_env
+    settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER = True
+    assert settings.LOOP_ENGINE_CRITIC_ENABLED is False
+
+    async def _low_risk(ctx, a, b):
+        return {"sum": a + b}
+    _register_tool("wf_critic_off", _low_risk, high_risk=False)
+    try:
+        await make_agent(env.factory, "adder", "算术助手",
+                         tools=["wf_critic_off"])
+        wf = await make_workflow(env.factory, "critic-off", nodes=[
+            {"id": "n1", "name": "求和", "type": "agent",
+             "agent_name": "adder", "prompt": "算 1+2", "max_turns": 3},
+        ], edges=[])
+        env.router.responses = [
+            {"content": "", "tool_calls": [
+                ToolCall(id="call-1", name="wf_critic_off",
+                         args={"a": 1, "b": 2})]},
+            {"content": '{"result": 3}'},
+        ]
+
+        outcome, run, nodes = await run_workflow(env, wf)
+
+        assert outcome == "completed"
+        assert nodes["n1"].output == {"result": 3}
+        events = await _events(env, run.id)
+        assert not any(e.type.startswith("critic.") for e in events)
+    finally:
+        _unregister_tool("wf_critic_off")
+
+
+# ---------------------------------------------------------- 并行工具白名单
+
+async def test_parallel_tools_run_concurrently_when_all_whitelisted(wf_env):
+    """LOOP_ENGINE_PARALLEL_TOOLS 开启 + 全部命中白名单 + 无需审批：
+    多个 tool_calls 真的并发执行（peak concurrency > 1）。"""
+    env = wf_env
+    settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER = True
+    settings.LOOP_ENGINE_PARALLEL_TOOLS = True
+    import asyncio
+    current = {"n": 0, "peak": 0}
+
+    async def _slow(ctx, **kw):
+        current["n"] += 1
+        current["peak"] = max(current["peak"], current["n"])
+        await asyncio.sleep(0.03)
+        current["n"] -= 1
+        return {"ok": True}
+    # read_file / write_file 都在 agent_loop_common.PARALLEL_SAFE_TOOLS 里
+    _register_tool("read_file", _slow)
+    _register_tool("write_file", _slow)
+    try:
+        await make_agent(env.factory, "parallel1", "并行工具助手",
+                         tools=["read_file", "write_file"])
+        wf = await make_workflow(env.factory, "parallel-on", nodes=[
+            {"id": "n1", "name": "并发", "type": "agent",
+             "agent_name": "parallel1", "prompt": "读写", "max_turns": 3},
+        ], edges=[])
+        env.router.responses = [
+            {"content": "", "tool_calls": [
+                ToolCall(id="call-1", name="read_file", args={}),
+                ToolCall(id="call-2", name="write_file", args={})]},
+            {"content": '{"done": true}'},
+        ]
+
+        outcome, run, nodes = await run_workflow(env, wf)
+
+        assert outcome == "completed"
+        assert nodes["n1"].output == {"done": True}
+        assert current["peak"] == 2  # 两个调用确实并发执行过
+        # 结果仍按原调用顺序写回历史
+        second_history = env.router.calls[1][1]
+        tool_msgs = [m for m in second_history if m.get("role") == "tool"]
+        assert [m["tool_call_id"] for m in tool_msgs] == ["call-1", "call-2"]
+    finally:
+        _unregister_tool("read_file")
+        _unregister_tool("write_file")
+
+
+async def test_parallel_tools_fall_back_to_serial_when_not_all_whitelisted(
+        wf_env):
+    """一个工具不在白名单（PARALLEL_SAFE_TOOLS）里：整轮退回串行，即便旗标
+    开启——峰值并发不应超过 1。"""
+    env = wf_env
+    settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER = True
+    settings.LOOP_ENGINE_PARALLEL_TOOLS = True
+    import asyncio
+    current = {"n": 0, "peak": 0}
+
+    async def _slow(ctx, **kw):
+        current["n"] += 1
+        current["peak"] = max(current["peak"], current["n"])
+        await asyncio.sleep(0.02)
+        current["n"] -= 1
+        return {"ok": True}
+    _register_tool("read_file", _slow)
+    _register_tool("wf_not_whitelisted", _slow)  # 不在白名单
+    try:
+        await make_agent(env.factory, "parallel2", "并行工具助手",
+                         tools=["read_file", "wf_not_whitelisted"])
+        wf = await make_workflow(env.factory, "parallel-fallback", nodes=[
+            {"id": "n1", "name": "混合", "type": "agent",
+             "agent_name": "parallel2", "prompt": "读写", "max_turns": 3},
+        ], edges=[])
+        env.router.responses = [
+            {"content": "", "tool_calls": [
+                ToolCall(id="call-1", name="read_file", args={}),
+                ToolCall(id="call-2", name="wf_not_whitelisted", args={})]},
+            {"content": '{"done": true}'},
+        ]
+
+        outcome, run, nodes = await run_workflow(env, wf)
+
+        assert outcome == "completed"
+        assert nodes["n1"].output == {"done": True}
+        assert current["peak"] == 1  # 从未并发过，整轮退回串行
+    finally:
+        _unregister_tool("read_file")
+        _unregister_tool("wf_not_whitelisted")
+
+
+async def test_parallel_tools_off_by_default_stays_serial(wf_env):
+    """LOOP_ENGINE_PARALLEL_TOOLS 默认关闭：即便多个工具都在白名单里，也
+    不应并发执行（旗标关闭态零 diff，走原有串行 for-call 路径）。"""
+    env = wf_env
+    settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER = True
+    assert settings.LOOP_ENGINE_PARALLEL_TOOLS is False
+    import asyncio
+    current = {"n": 0, "peak": 0}
+
+    async def _slow(ctx, **kw):
+        current["n"] += 1
+        current["peak"] = max(current["peak"], current["n"])
+        await asyncio.sleep(0.02)
+        current["n"] -= 1
+        return {"ok": True}
+    _register_tool("read_file", _slow)
+    _register_tool("write_file", _slow)
+    try:
+        await make_agent(env.factory, "parallel3", "并行工具助手",
+                         tools=["read_file", "write_file"])
+        wf = await make_workflow(env.factory, "parallel-off", nodes=[
+            {"id": "n1", "name": "顺序", "type": "agent",
+             "agent_name": "parallel3", "prompt": "读写", "max_turns": 3},
+        ], edges=[])
+        env.router.responses = [
+            {"content": "", "tool_calls": [
+                ToolCall(id="call-1", name="read_file", args={}),
+                ToolCall(id="call-2", name="write_file", args={})]},
+            {"content": '{"done": true}'},
+        ]
+
+        outcome, run, nodes = await run_workflow(env, wf)
+
+        assert outcome == "completed"
+        assert current["peak"] == 1
+    finally:
+        _unregister_tool("read_file")
+        _unregister_tool("write_file")
+
+
+# ------------------------------------------------------------------ 影子评测
+
+async def test_shadow_eval_fires_when_enabled_without_affecting_output(
+        wf_env, monkeypatch):
+    """LOOP_ENGINE_SHADOW_ENABLED 开启时（批次F wave-7 任务Q 接线，判定后
+    确认不深度耦合 Run 领域模型，见 _run_agent_unified 文档字符串）：自然
+    完成分支触发一次影子评测，且完全不影响真实返回结果。"""
+    env = wf_env
+    settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER = True
+    settings.LOOP_ENGINE_SHADOW_ENABLED = True
+    shadow_calls = []
+
+    async def _fake_shadow(**kw):
+        shadow_calls.append(kw)
+    # shadow_evaluate_run 是 _run_agent_unified 函数体内的 lazy import
+    # （`from app.execution.shadow_eval import shadow_evaluate_run`）——
+    # patch 目标模块本身的属性，调用时刻的 from-import 才会取到桩函数。
+    import app.execution.shadow_eval as shadow_mod
+    monkeypatch.setattr(shadow_mod, "shadow_evaluate_run", _fake_shadow)
+    await make_agent(env.factory, "shadow1", "闲聊助手")
+    wf = await make_workflow(env.factory, "shadow-on", nodes=[
+        {"id": "n1", "name": "闲聊", "type": "agent",
+         "agent_name": "shadow1", "prompt": "你好", "max_turns": 1},
+    ], edges=[])
+    env.router.responses = [{"content": "你好呀"}]
+
+    outcome, run, nodes = await run_workflow(env, wf)
+
+    assert outcome == "completed"
+    assert nodes["n1"].output == {"text": "你好呀"}  # 真实结果不受影响
+    assert len(shadow_calls) == 1
+    assert shadow_calls[0]["run_id"] == run.id
+    assert shadow_calls[0]["model"] == "gpt-4o-mini"
+
+
+async def test_shadow_eval_off_by_default_not_called(wf_env, monkeypatch):
+    """默认关闭：不触发影子评测（零行为变化）。"""
+    env = wf_env
+    settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER = True
+    assert settings.LOOP_ENGINE_SHADOW_ENABLED is False
+    shadow_calls = []
+
+    async def _fake_shadow(**kw):
+        shadow_calls.append(kw)
+    import app.execution.shadow_eval as shadow_mod
+    monkeypatch.setattr(shadow_mod, "shadow_evaluate_run", _fake_shadow)
+    await make_agent(env.factory, "shadow2", "闲聊助手")
+    wf = await make_workflow(env.factory, "shadow-off", nodes=[
+        {"id": "n1", "name": "闲聊", "type": "agent",
+         "agent_name": "shadow2", "prompt": "你好", "max_turns": 1},
+    ], edges=[])
+    env.router.responses = [{"content": "你好呀"}]
+
+    outcome, run, nodes = await run_workflow(env, wf)
+
+    assert outcome == "completed"
+    assert shadow_calls == []

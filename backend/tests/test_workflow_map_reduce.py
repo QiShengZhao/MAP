@@ -310,6 +310,236 @@ async def test_engine_map_resume_skips_completed(wf_env):
         _unregister_tool("wf_map_resume")
 
 
+# ---------- Saga 补偿（批次F wave-7 任务Q 子任务2） ----------
+#
+# map 子节点补偿的判定/渲染语义见 app/execution/workflow.py
+# WorkflowEngine._run_saga_compensation 与 _run_map 文档字符串第 5 条
+# （唯一权威来源，这里不复述）。CFG_ON 用法与 test_workflow_saga.py 一致
+# （无 id 的哨兵节点承载 compensate_on_failure 开关）。
+
+CFG_ON = {"compensate_on_failure": True}
+
+
+async def test_saga_compensates_map_children_in_reverse_order(wf_env):
+    """整体失败触发 Saga：map 内已完成的子节点实例按完成逆序补偿，
+    compensation 的 args 模板按该实例当时的上下文（item/index）渲染。"""
+    env = wf_env
+    comp_calls = []
+
+    async def _item(ctx, item):
+        return {"processed": item}
+
+    async def _comp(ctx, item):
+        comp_calls.append(item)
+        return {"ok": True}
+
+    async def _boom(ctx):
+        raise RuntimeError("downstream failure")
+
+    _register_tool("wf_map_saga_item", _item)
+    _register_tool("wf_map_saga_comp", _comp)
+    _register_tool("wf_map_saga_boom", _boom)
+    try:
+        wf = await make_workflow(env.factory, "saga-map-reverse", nodes=[
+            CFG_ON,
+            {"id": "m", "name": "扇出", "type": "map",
+             "items": "{{trigger.items}}", "body": ["b"],
+             "max_concurrency": 1},  # 串行化，保证完成顺序确定
+            {"id": "b", "name": "处理", "type": "tool",
+             "tool_name": "wf_map_saga_item",
+             "args": {"item": "{{m.output.item}}"},
+             "compensation": {"tool": "wf_map_saga_comp",
+                              "args": {"item": "{{m.output.item}}"}}},
+            {"id": "boom", "name": "故障", "type": "tool",
+             "tool_name": "wf_map_saga_boom"},
+        ], edges=[{"from": "m", "to": "boom"}])
+
+        outcome, run, nodes = await run_workflow(
+            env, wf, payload={"items": [10, 20, 30]})
+
+        assert outcome == "failed"
+        assert nodes["m"].status == "completed"
+        assert nodes["boom"].status == "failed"
+        # 完成顺序 10 -> 20 -> 30；补偿逆序 30 -> 20 -> 10
+        assert comp_calls == [30, 20, 10]
+        saga = run.context["__saga_compensation__"]
+        assert saga["compensated"] == ["b#m:2", "b#m:1", "b#m:0"]
+        assert saga["compensation_failed"] == []
+    finally:
+        _unregister_tool("wf_map_saga_item")
+        _unregister_tool("wf_map_saga_comp")
+        _unregister_tool("wf_map_saga_boom")
+
+
+async def test_saga_map_fail_fast_only_compensates_completed_elements(wf_env):
+    """fail-fast：已完成的元素参与补偿；失败的、从未派发的元素不参与。"""
+    env = wf_env
+    comp_calls = []
+
+    async def _maybe_boom(ctx, item):
+        if item == 2:
+            return {"error": "boom-2"}
+        return {"item": item}
+
+    async def _comp(ctx, item):
+        comp_calls.append(item)
+        return {"ok": True}
+
+    _register_tool("wf_map_saga_ff", _maybe_boom)
+    _register_tool("wf_map_saga_ff_comp", _comp)
+    try:
+        wf = await make_workflow(env.factory, "saga-map-failfast", nodes=[
+            CFG_ON,
+            {"id": "m", "name": "扇出", "type": "map",
+             "items": "{{trigger.items}}", "body": ["b"],
+             "max_concurrency": 1},
+            {"id": "b", "name": "处理", "type": "tool",
+             "tool_name": "wf_map_saga_ff",
+             "args": {"item": "{{m.output.item}}"},
+             "compensation": {"tool": "wf_map_saga_ff_comp",
+                              "args": {"item": "{{m.output.item}}"}}},
+        ], edges=[])
+
+        outcome, run, nodes = await run_workflow(
+            env, wf, payload={"items": [1, 2, 3, 4]})
+
+        assert outcome == "failed"
+        assert nodes["m"].status == "failed"
+        assert nodes["b#m:0"].status == "completed"
+        assert nodes["b#m:1"].status == "failed"
+        assert "b#m:2" not in nodes  # 3/4 从未派发
+        assert "b#m:3" not in nodes
+        saga = run.context["__saga_compensation__"]
+        assert saga["compensated"] == ["b#m:0"]
+        assert saga["compensation_failed"] == []
+        assert comp_calls == [1]
+    finally:
+        _unregister_tool("wf_map_saga_ff")
+        _unregister_tool("wf_map_saga_ff_comp")
+
+
+async def test_saga_map_continue_on_error_compensates_only_successes(wf_env):
+    """continue_on_error=True：失败元素从未 completed，不补偿；
+    成功元素即便 map 节点自身已 completed，整体工作流后续失败时仍要补偿。"""
+    env = wf_env
+    comp_calls = []
+
+    async def _partial(ctx, item):
+        if item == 2:
+            return {"error": "boom-2"}
+        return {"item": item}
+
+    async def _comp(ctx, item):
+        comp_calls.append(item)
+        return {"ok": True}
+
+    async def _boom(ctx):
+        raise RuntimeError("downstream failure")
+
+    _register_tool("wf_map_saga_coe", _partial)
+    _register_tool("wf_map_saga_coe_comp", _comp)
+    _register_tool("wf_map_saga_coe_boom", _boom)
+    try:
+        wf = await make_workflow(env.factory, "saga-map-coe", nodes=[
+            CFG_ON,
+            {"id": "m", "name": "扇出", "type": "map",
+             "items": "{{trigger.items}}", "body": ["b"],
+             "max_concurrency": 3, "continue_on_error": True},
+            {"id": "b", "name": "处理", "type": "tool",
+             "tool_name": "wf_map_saga_coe",
+             "args": {"item": "{{m.output.item}}"},
+             "compensation": {"tool": "wf_map_saga_coe_comp",
+                              "args": {"item": "{{m.output.item}}"}}},
+            {"id": "boom", "name": "故障", "type": "tool",
+             "tool_name": "wf_map_saga_coe_boom"},
+        ], edges=[{"from": "m", "to": "boom"}])
+
+        outcome, run, nodes = await run_workflow(
+            env, wf, payload={"items": [1, 2, 3]})
+
+        assert outcome == "failed"
+        assert nodes["m"].status == "completed"  # continue_on_error 不失败
+        assert nodes["boom"].status == "failed"
+        assert nodes["b#m:1"].status == "failed"  # item 2 失败元素
+        saga = run.context["__saga_compensation__"]
+        assert set(saga["compensated"]) == {"b#m:0", "b#m:2"}
+        assert "b#m:1" not in saga["compensated"]
+        assert saga["compensation_failed"] == []
+        assert set(comp_calls) == {1, 3}
+    finally:
+        _unregister_tool("wf_map_saga_coe")
+        _unregister_tool("wf_map_saga_coe_comp")
+        _unregister_tool("wf_map_saga_coe_boom")
+
+
+async def test_saga_map_resume_rebuilds_ledger_for_prior_completions(wf_env):
+    """resume：崩溃前已完成的子实例（本进程从未执行过 _execute_node）也要
+    能参与补偿，args 从持久化的 row.input["ctx"] 还原渲染，不是空/缺省值。
+    """
+    env = wf_env
+    comp_calls = []
+
+    async def _resume_item(ctx, item):
+        if item == "c":
+            return {"error": "boom-c"}
+        return {"item": item}
+
+    async def _comp(ctx, item):
+        comp_calls.append(item)
+        return {"ok": True}
+
+    _register_tool("wf_map_saga_resume", _resume_item)
+    _register_tool("wf_map_saga_resume_comp", _comp)
+    try:
+        wf = await make_workflow(env.factory, "saga-map-resume", nodes=[
+            CFG_ON,
+            {"id": "m", "name": "扇出", "type": "map",
+             "items": "{{trigger.items}}", "body": ["b"],
+             "max_concurrency": 1},
+            {"id": "b", "name": "处理", "type": "tool",
+             "tool_name": "wf_map_saga_resume",
+             "args": {"item": "{{m.output.item}}"},
+             "compensation": {"tool": "wf_map_saga_resume_comp",
+                              "args": {"item": "{{m.output.item}}"}}},
+        ], edges=[])
+        async with env.factory() as db:
+            run = await WorkflowEngine.start(
+                db, tenant_id=TENANT, workflow=wf,
+                payload={"items": ["a", "b", "c"]})
+        # 模拟"崩溃前已完成第 1 个元素（index 0 = 'a'）"：预先落库一条已
+        # 完成的子实例行，input["ctx"] 还原 _execute_node 当时会写入的同
+        # 一份渲染上下文（含 map 自身的 item/index，补偿模板要用它）。
+        async with env.factory() as db:
+            db.add(WorkflowNodeRun(
+                tenant_id=TENANT, run_id=run.id, workflow_id=wf.id,
+                node_id="b#m:0", node_name="处理 元素1", node_type="tool",
+                status="completed", output={"item": "a"}, iter=1,
+                input={"ctx": {"m": {"status": "completed", "output": {
+                    "item": "a", "index": 0, "count": 3}}}}))
+            await db.commit()
+
+        outcome = await WorkflowEngine(TENANT, run.id).execute()
+        async with env.factory() as db:
+            run2 = await db.get(WorkflowRun, run.id)
+            rows = (await db.execute(select(WorkflowNodeRun).where(
+                WorkflowNodeRun.run_id == run.id))).scalars().all()
+        nodes = {r.node_id: r for r in rows}
+
+        assert outcome == "failed"
+        assert nodes["m"].status == "failed"  # 'c' fail-fast
+        assert nodes["b#m:0"].status == "completed"  # 恢复前已完成
+        assert nodes["b#m:1"].status == "completed"  # 本次新完成
+        assert nodes["b#m:2"].status == "failed"
+        saga = run2.context["__saga_compensation__"]
+        # 本次新完成的 'b'（index1）比崩溃前就完成的 'a'（index0）更晚
+        # 完成，补偿逆序中排在前面
+        assert saga["compensated"] == ["b#m:1", "b#m:0"]
+        assert comp_calls == ["b", "a"]
+    finally:
+        _unregister_tool("wf_map_saga_resume")
+        _unregister_tool("wf_map_saga_resume_comp")
+
+
 async def test_engine_map_reduce_sum(wf_env):
     """reduce=sum：复用既有 _aggregate（join 同款），不新造表达式语言。"""
     env = wf_env
