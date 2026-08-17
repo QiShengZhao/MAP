@@ -39,6 +39,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import Integer, String, cast, delete, func, or_, select, update
 
+from app.analytics import service as analytics_service
 from app.api.deps import AuthContext, get_auth, require_role
 from app.config import settings
 from app.domain.erp_models import (
@@ -4613,16 +4614,28 @@ async def analytics_track(body: AnalyticsTrackIn,
     return Response(status_code=204)
 
 
-@router.get("/stats/overview")
-async def stats_overview(auth: AuthContext = Depends(get_auth),
-                         db=Depends(get_db_erp)):
-    tid = auth.tenant_id
-    cache_key = f"erp:stats:overview:{tid}"
-    cached = await _cache_get_json(cache_key)
-    if cached is not None:
-        return cached
-    since = _now() - timedelta(days=30)
-    rows = (await db.execute(
+async def _stats_overview_product_rows(db, tid: str, since: datetime):
+    """(product_id, sold_qty, gmv_cents) 三元组列表——stats_overview 用来算
+    sold_30d/gmv_cents/top_products 排序基数。
+
+    3A6-3：``ANALYTICS_VIA_DORIS_ENABLED`` 开且 Doris 查询成功时走
+    ``app.analytics.service``（走 Doris ``dwd_order_item_detail``）；旗标关
+    或 Doris 查询抛异常（不可达/查询失败）都回落本函数下半段的 PG 直查
+    ——原实现原样保留，不是"Doris 不行就返回空"，降级后用户看到的仍是
+    正确数字，只是取数路径换回旧的。product/cost/pending_listing_tasks
+    这几块**不**跟着搬（见 stats_overview 调用处注释），只有这个聚合
+    子查询迁移。
+    """
+    if settings.ANALYTICS_VIA_DORIS_ENABLED:
+        try:
+            doris_rows = analytics_service.stats_overview_product_sales(
+                tid, since=since, status_in=osm.PAID_STATUSES)
+            return [(r["product_id"], int(r["total_qty"] or 0),
+                    int(r["total_gmv_cents"] or 0)) for r in doris_rows]
+        except Exception:  # noqa: BLE001
+            log.warning("stats_overview: Doris query failed, falling back "
+                       "to PG direct query", exc_info=True)
+    return (await db.execute(
         select(OrderItem.product_id, func.sum(OrderItem.qty),
                func.sum(OrderItem.qty * OrderItem.unit_price_cents))
         .join(Order, Order.id == OrderItem.order_id)
@@ -4630,6 +4643,29 @@ async def stats_overview(auth: AuthContext = Depends(get_auth),
                Order.created_at >= since,
                Order.status.in_(list(osm.PAID_STATUSES)))
         .group_by(OrderItem.product_id))).all()
+
+
+@router.get("/stats/overview")
+async def stats_overview(auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db_erp)):
+    """商户 30 日销售总览：销量/GMV/毛利/待刊登任务数/热销榜。
+
+    3A6-3：销量/GMV 聚合（``_stats_overview_product_rows``）第一批切到
+    Doris 查询服务层，flag ``ANALYTICS_VIA_DORIS_ENABLED`` 控制、默认关。
+    商品主档（Product）、采购成本（ErpProductExtra）、待刊登任务计数
+    （ErpListingTask）三块**保持直查 PG**——它们在 Doris 侧没有对应 ODS
+    表（3A7-1 六域表不含商品扩展属性/刊登任务；见
+    backend/analytics/ddl/003_ods_tables.sql），且都是按租户键值直读的小
+    表/计数，不是这个端点真正的分析负载，本来就不该为了"全迁"而新建一条
+    没有数据源的 Doris 管道。
+    """
+    tid = auth.tenant_id
+    cache_key = f"erp:stats:overview:{tid}"
+    cached = await _cache_get_json(cache_key)
+    if cached is not None:
+        return cached
+    since = _now() - timedelta(days=30)
+    rows = await _stats_overview_product_rows(db, tid, since)
     sold_map = {pid: (q, g) for pid, q, g in rows}
     prods = (await db.scalars(select(Product).where(
         Product.tenant_id == tid))).all()
@@ -4658,29 +4694,61 @@ async def stats_overview(auth: AuthContext = Depends(get_auth),
     return result
 
 
+async def _stats_trend_daily_agg(db, tid: str, since: datetime) -> dict:
+    """{date_str: (qty, gmv_cents)}——stats_trend 按日聚合基数。
+
+    3A6-3 治 C-5：原实现另开一个 ``session_factory()`` 服务级会话
+    （``app.is_service='true'``，旁路 RLS）去读 Order/OrderItem/Product 再
+    手工按 ``Product.tenant_id`` 过滤——"过滤逻辑分散在调用方"的旁路模式，
+    是 app/analytics/service.py 模块 docstring 点名要治的先例。现在：
+
+    - Doris 分支（``ANALYTICS_VIA_DORIS_ENABLED`` 开且查询成功）：走
+      ``app.analytics.service.stats_trend_daily()`` → ``run_query()`` 的
+      强制谓词入口，tenant_id 由服务层拼死，端点层碰不到 WHERE 拼接。
+    - PG 回落分支（旗标关，或 Doris 查询异常）：复用请求本身注入的
+      ``db``（``Depends(get_db_erp)``，与本文件其余端点同一条纪律），不再
+      另开旁路会话——过滤仍显式写 ``Product.tenant_id == tid``，但读写的
+      是同一个会话，不存在"用一个能看全租户的会话去手工挑"的旁路形状。
+    """
+    if settings.ANALYTICS_VIA_DORIS_ENABLED:
+        try:
+            doris_rows = analytics_service.stats_trend_daily(
+                tid, since=since, status_in=osm.PAID_STATUSES)
+            return {str(r["dt"]): (int(r["total_qty"] or 0),
+                                   int(r["total_gmv_cents"] or 0))
+                   for r in doris_rows}
+        except Exception:  # noqa: BLE001
+            log.warning("stats_trend: Doris query failed, falling back "
+                       "to PG direct query", exc_info=True)
+    rows = (await db.execute(
+        select(func.date(Order.created_at), func.sum(OrderItem.qty),
+               func.sum(OrderItem.qty * OrderItem.unit_price_cents))
+        .join(OrderItem, OrderItem.order_id == Order.id)
+        .join(Product, Product.id == OrderItem.product_id)
+        .where(Product.tenant_id == tid,
+               Order.created_at >= since,
+               Order.is_test.is_(False),
+               Order.status.in_(list(osm.PAID_STATUSES)))
+        .group_by(func.date(Order.created_at)))).all()
+    return {str(d): (int(q or 0), int(g or 0)) for d, q, g in rows}
+
+
 @router.get("/stats/trend")
 async def stats_trend(days: int = Query(7, ge=3, le=90),
                       auth: AuthContext = Depends(get_auth),
                       db=Depends(get_db_erp)):
-    """近 N 日销售趋势（本商户店铺订单，按日聚合销量/GMV）。"""
+    """近 N 日销售趋势（本商户店铺订单，按日聚合销量/GMV）。
+
+    3A6-3：聚合逻辑搬进 ``_stats_trend_daily_agg``（治 C-5，见其文档字符
+    串）——本函数只负责缓存与按日期序列补零，不再直接碰 DB 会话。
+    """
     tid = auth.tenant_id
     cache_key = f"erp:stats:trend:{tid}:{days}"
     cached = await _cache_get_json(cache_key)
     if cached is not None:
         return cached
     since = _now() - timedelta(days=days - 1)
-    async with session_factory() as s:
-        rows = (await s.execute(
-            select(func.date(Order.created_at), func.sum(OrderItem.qty),
-                   func.sum(OrderItem.qty * OrderItem.unit_price_cents))
-            .join(OrderItem, OrderItem.order_id == Order.id)
-            .join(Product, Product.id == OrderItem.product_id)
-            .where(Product.tenant_id == tid,
-                   Order.created_at >= since,
-                   Order.is_test.is_(False),
-                   Order.status.in_(list(osm.PAID_STATUSES)))
-            .group_by(func.date(Order.created_at)))).all()
-    agg = {str(d): (int(q or 0), int(g or 0)) for d, q, g in rows}
+    agg = await _stats_trend_daily_agg(db, tid, since)
     out = []
     for i in range(days - 1, -1, -1):
         day = (_now() - timedelta(days=i)).date()
@@ -4726,6 +4794,17 @@ async def analytics_overview(days: int = Query(7, ge=3, le=90),
     """统一数据分析看板：ERP 商家使用行为 + 商城买家行为。
 
     ERP 段按当前租户隔离；买家段为平台商城全量（当前平台自营单商家模式）。
+
+    3A6-3：本端点**没有**跟 stats/overview、stats/trend 一起切 Doris——它读
+    的 ``AnalyticsEvent``（``analytics_events`` 表）在 Doris 侧没有对应
+    ODS 表。3A7-1 已建的六域表是 orders/order_items/products/inventory/
+    customers/shop_funnel_events（见 backend/analytics/ddl/003_ods_tables.
+    sql），``shop_funnel_events`` 只是转化漏斗兼容表，与 ``analytics_events``
+    是两张列结构、语义都不同的表（没有 source/actor 等字段），不能拿来
+    顶替。补一张 ``ods_analytics_events`` + 对应 pg_sync job 需要新增
+    DDL，超出本任务允许改动的文件边界（只许 pg_sync.py 字段级追加，不含
+    新表/新 DDL）——因此固定走 PG，`ANALYTICS_VIA_DORIS_ENABLED` 对本端点
+    不生效，留给下一批次（先补 ODS 表）。
     """
     tid = auth.tenant_id
     since = _now() - timedelta(days=days - 1)
