@@ -18,7 +18,7 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, Callable, Literal, Protocol, runtime_checkable
 
 from app.risk.expression import ExpressionError, SafeExpression
 
@@ -595,6 +595,12 @@ class DomainPack:
 
     接入新 domain 时若发现必须改引擎，**先停下来**——那是引擎被前一个 domain
     污染的信号，应该修引擎，而不是在 domain 里绕。
+
+    ``environment`` 是六件套的第五件：仿真环境的**工厂**（不是实例——
+    环境往往持状态且构建有成本，pack 声明「怎么造」，用的时候再造）。
+    早期版本漏了这个槽位，Environment 靠约定挂在 pack 外，六件套落码成了
+    五件套——接第二个 domain 时这就是契约缺口。带剧本的 pack 理应可仿真；
+    纯工具 pack（如平台通用工具）可以不带。
     """
 
     name: str
@@ -603,8 +609,14 @@ class DomainPack:
     playbooks: tuple[Playbook, ...]
     objectives: tuple[Objective, ...] = ()
     eval_suites: tuple[EvalSuite, ...] = ()
+    environment: Callable[[], "Environment"] | None = None
 
     def __post_init__(self) -> None:
+        if self.environment is not None and not callable(self.environment):
+            raise ContractError(
+                f"pack {self.name!r}: environment must be a zero-arg factory "
+                f"returning an Environment, got "
+                f"{type(self.environment).__name__}")
         for kind, items in (("tool", self.tools), ("signal", self.signals),
                             ("playbook", self.playbooks)):
             for item in items:

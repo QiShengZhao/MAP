@@ -183,10 +183,12 @@ def build_eval_suite() -> EvalSuite:
 
 
 def build_pack() -> DomainPack:
+    from app.packs.commerce.pricing_sim import PricingSim
     return DomainPack(
         name=DOMAIN,
         tools=build_tools(),
         signals=build_signals(),
         playbooks=(build_playbook(),),
         objectives=(build_objective(),),
-        eval_suites=(build_eval_suite(),))
+        eval_suites=(build_eval_suite(),),
+        environment=PricingSim)
