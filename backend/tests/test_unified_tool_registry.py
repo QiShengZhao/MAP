@@ -16,7 +16,7 @@ import pytest
 
 from app.engine.registry import RegistryError
 from app.packs import assembly
-from app.packs.commerce import erp_tools
+from app.packs.commerce import cart_recovery, erp_handlers, erp_tools, pricing
 from app.packs.platform import tools as platform_tools
 
 RISK_ORDER = ("low", "medium", "high", "critical")
@@ -130,3 +130,70 @@ def test_publish_carries_compensation(registry):
     assert spec.reversibility == "compensable"
     assert spec.compensation is not None
     registry.get(spec.compensation.tool)   # 补偿工具必须已注册
+
+
+def test_erp_handlers_delegate_to_legacy():
+    """已收编的 4 个 ERP 执行体 = 旧世界同一批纯函数（委托，非复制）。
+
+    ``erp_handlers._erp_handlers()`` 内部包了一层薄适配（从统一 input
+    dict 里取字段），本身不能拿函数恒等比较；这里只断言它们能正确调用
+    到旧函数、产出与旧函数直接调用一致的结果——即委托关系成立。
+    """
+    import asyncio
+
+    from services.shop_erp import agent_runtime as ar
+
+    bound = erp_handlers.build_erp_handlers()
+    assert set(bound) == {
+        "commerce.source.snapshot.capture", "commerce.product.normalize",
+        "commerce.compliance.check", "commerce.pricing.calculate"}
+
+    payload = {"source_channel": "1688", "title": "t", "price_cents": 1000}
+    assert asyncio.run(bound["commerce.source.snapshot.capture"](payload)) == {
+        "snapshot_hash": ar._hash_payload(payload)}  # noqa: SLF001
+
+    normalized_via_handler = asyncio.run(
+        bound["commerce.product.normalize"](payload))
+    assert normalized_via_handler == ar._normalize(payload, "1688")  # noqa: SLF001
+
+    checks_via_handler = asyncio.run(
+        bound["commerce.compliance.check"](normalized_via_handler))
+    assert checks_via_handler == ar._checks(normalized_via_handler)  # noqa: SLF001
+
+    pricing_via_handler = asyncio.run(
+        bound["commerce.pricing.calculate"](normalized_via_handler))
+    expected = ar._checks(normalized_via_handler)  # noqa: SLF001
+    assert pricing_via_handler == {"margin": expected["estimated_margin"],
+                                   "warnings": expected["warnings"]}
+
+
+def test_registry_seals_when_all_handlers_bound():
+    """封口燃尽：绑上平台 + 已收编的 ERP 执行体后，seal() 的失败清单
+    要么为空（全绑齐），要么恰好等于「诚实未绑清单」——``erp_handlers.
+    UNBOUND_TOOLS`` 加上本任务范围之外、``build_unified_registry`` 从不
+    绑定执行体的两个试点 pack（``cart_recovery`` / ``pricing``，任务 L
+    只负责平台与 ERP 收口，这两个 pack 的执行体绑定不在本次范围内）。
+    诚实清单，不能多也不能少。
+    """
+    registry = assembly.build_unified_registry(
+        bind_platform_handlers=True, bind_erp_handlers=True)
+    expected_unbound = (set(erp_handlers.UNBOUND_TOOLS)
+                        | {t.name for t in cart_recovery.build_pack().tools}
+                        | {t.name for t in pricing.build_pack().tools})
+    if not expected_unbound:
+        registry.seal()   # 应该直接成功，不抛
+        return
+    with pytest.raises(RegistryError) as exc:
+        registry.seal()
+    problems = [line.strip() for line in
+               str(exc.value).splitlines()[1:] if line.strip()]
+    unbound_names = set()
+    for problem in problems:
+        assert problem.endswith("no handler bound"), (
+            f"封口失败清单出现了非「no handler bound」的问题：{problem}")
+        name = problem.split(" v", 1)[0]
+        unbound_names.add(name)
+    assert unbound_names == expected_unbound, (
+        "seal() 失败清单与诚实未绑清单不一致：\n"
+        f"清单多出 {unbound_names - expected_unbound}\n"
+        f"清单缺少 {expected_unbound - unbound_names}")

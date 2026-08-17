@@ -6,21 +6,25 @@
 - ``packs/commerce/erp_tools.py`` ERP 业务 15+1 工具（契约收编自旧目录）
 - ``packs/commerce/cart_recovery.py`` / ``pricing.py`` 首批 agent 的试点工具
 
-**迁移期注册表不封口**：``seal()`` 要求所有工具绑定执行体，而 ERP 工具的
-执行体还内嵌在 ``agent_runtime.py`` 的流程 lambda 里（拆出来是 TOP#8
-dispatch_event 改造的事）。当前不变量退一步为：**元数据必须完全一致**——
-``seal()`` 的失败清单里只允许出现「no handler bound」，任何交叉引用问题
-（preview 缺失、补偿工具未注册、效果信号未登记）都是立即要修的 bug。
-``tests/test_unified_tool_registry.py`` 把这条固化为断言。
+批次 F wave-5 任务 L（A0 收尾）之前，注册表不封口：``seal()`` 要求所有
+工具绑定执行体，而 ERP 工具的执行体大部分还内嵌在 ``agent_runtime.py`` 的
+流程 lambda、``api.py`` 的审批端点分支等地方，拆干净是 TOP#8
+dispatch_event 改造的事。任务 L 把能诚实绑定的 4 个 ERP 纯函数执行体
+（``packs/commerce/erp_handlers.py``）接了进来，其余 12 个逐条记在
+``erp_handlers.UNBOUND_TOOLS`` 里——**当前不变量**：``seal()`` 的失败清单
+只允许出现「no handler bound」，且清单必须与 ``UNBOUND_TOOLS`` 的 key 集合
+一致；任何交叉引用问题（preview 缺失、补偿工具未注册、效果信号未登记）
+都是立即要修的 bug。``tests/test_unified_tool_registry.py`` 把这条固化
+为断言。
 
-平台工具的执行体直接委托旧注册表的 handler——同一个函数对象，不是复制：
-双写期两边行为天然一致，切流只是换查表处。
+平台工具与已收编的 4 个 ERP 工具的执行体，都是直接委托旧世界的函数对象
+（同一个 function，不是复制）：双写期两边行为天然一致，切流只是换查表处。
 """
 from __future__ import annotations
 
 from app.engine.registry import Handler, ToolRegistry
 from app.packs.commerce import cart_recovery, pricing
-from app.packs.commerce import erp_tools
+from app.packs.commerce import erp_handlers, erp_tools
 from app.packs.platform import tools as platform_tools
 
 
@@ -39,17 +43,22 @@ def _platform_handlers() -> dict[str, Handler]:
     return out
 
 
-def build_unified_registry(*, bind_platform_handlers: bool = False
-                           ) -> ToolRegistry:
-    """装配统一注册表（不封口，见模块注记）。
+def build_unified_registry(*, bind_platform_handlers: bool = False,
+                           bind_erp_handlers: bool = False) -> ToolRegistry:
+    """装配统一注册表（默认不封口，见模块注记）。
 
-    ``bind_platform_handlers=True`` 时绑定平台工具执行体；默认不绑，
-    供只做元数据校验的场景使用（避免重依赖导入）。
+    ``bind_platform_handlers=True`` 时绑定平台工具执行体；
+    ``bind_erp_handlers=True`` 时绑定 ERP 工具里已收编的 4 个执行体
+    （见 ``erp_handlers.build_erp_handlers``）。两者默认都不绑，供只做
+    元数据校验的场景使用（避免重依赖导入）。即便两者都 True，
+    ``erp_handlers.UNBOUND_TOOLS`` 里的工具仍然没有 handler——
+    ``registry.seal()`` 会照实报错，不是本函数的 bug。
     """
     registry = ToolRegistry()
-    handlers = _platform_handlers() if bind_platform_handlers else {}
-    registry.register_pack(platform_tools.build_pack(), handlers)
-    registry.register_pack(erp_tools.build_pack())
+    platform_handlers = _platform_handlers() if bind_platform_handlers else {}
+    erp_bound = erp_handlers.build_erp_handlers() if bind_erp_handlers else {}
+    registry.register_pack(platform_tools.build_pack(), platform_handlers)
+    registry.register_pack(erp_tools.build_pack(), erp_bound)
     registry.register_pack(cart_recovery.build_pack())
     registry.register_pack(pricing.build_pack())
     return registry
