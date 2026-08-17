@@ -64,10 +64,13 @@ def upgrade() -> None:
                       sa.ForeignKey("annotation_tasks.id"), nullable=True),
             sa.Column("created_at", sa.DateTime(), nullable=False),
             sa.Column("updated_at", sa.DateTime(), nullable=False),
+            # 跨线修复（2026-08-17，Fable/3A 验收）：唯一约束内联——原先的
+            # create_table 后接 op.create_unique_constraint 在 SQLite 上抛
+            # NotImplementedError（0118 自己的 docstring 警告过的反模式），
+            # test_migrations 三例全红。内联写法双方言等价，downgrade 不受影响。
+            sa.UniqueConstraint("tenant_id", "pair_key",
+                                name="uq_preference_pairs_tenant_key"),
         )
-        op.create_unique_constraint(
-            "uq_preference_pairs_tenant_key", "preference_pairs",
-            ["tenant_id", "pair_key"])
         op.create_index(
             "ix_preference_pairs_tenant_status",
             "preference_pairs", ["tenant_id", "status"])
