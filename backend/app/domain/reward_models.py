@@ -82,6 +82,7 @@ Outcome / Human Preference / Business / Safety Penalty / Cost Penalty，
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -100,9 +101,20 @@ VALID_REWARD_KINDS: frozenset[str] = frozenset({
 DEFAULT_COMPOSITE_SPEC_KEY = "default_composite"
 
 # plan.md §9.3 参考公式的字面表达（原始文本，不编译）。
+#
+# 数值字面量必须与 DEFAULT_COMPOSITE_TERMS 对应项经
+# ``reconstruct_expr_from_terms`` 重构后的规范化文本逐字符相等（3B3-3
+# expr↔terms 一致性校验，见下方该函数与 ``validate_expr_terms_consistency``）
+# ——因此这里写 "0.2" 而不是 "0.20"：``str(float(0.20))`` 的规范形式是
+# "0.2"，两者数值相同但字面文本不同，规范化比对只做空白/大小写不敏感，
+# 不做数值格式宽松（如 "0.20" 与 "0.2" 视为一致），这是校验函数本身的
+# 定案取舍（见其 docstring「数值格式规范」一节）——所以这条模板常量的
+# 写法要跟随校验规则改，不是校验规则跟随模板改（3B3-3 任务书原话：
+# "既有 build_default_composite_template() 的 expr/terms 必须能过校验，
+# 不过就修模板，不放松校验"）。
 DEFAULT_COMPOSITE_OBJECTIVE_EXPR = (
-    "correctness*0.35 + business_value*0.25 + user_satisfaction*0.20 "
-    "+ safety*0.20 - normalized_cost_penalty - latency_penalty"
+    "correctness*0.35 + business_value*0.25 + user_satisfaction*0.2 "
+    "+ safety*0.2 - normalized_cost_penalty - latency_penalty"
 )
 
 # 与 DEFAULT_COMPOSITE_OBJECTIVE_EXPR 一一对应的结构化拆解。
@@ -117,7 +129,131 @@ DEFAULT_COMPOSITE_TERMS: tuple[dict, ...] = (
 
 
 class RewardRegistryError(Exception):
-    """RewardSpec 构造期契约违反（如 ``kind`` 不在 ``VALID_REWARD_KINDS``）。"""
+    """RewardSpec 构造期契约违反（如 ``kind`` 不在 ``VALID_REWARD_KINDS``，
+    或 ``objective_expr``/``terms`` 漂移——见下方 ``validate_expr_terms_
+    consistency``）。"""
+
+
+# --------------------------------------------------------- expr↔terms 一致性（3B3-3）
+#
+# ## 背景：为什么两份表达会漂移
+#
+# 3B3-1 落库时存了两份表达同一件事的数据：``objective_expr``（公式字面
+# 文本，供人读）与 ``terms``（结构化拆解，供 3B3-2 ``compute_reward``
+# 计算）。3B3-2 定案「``terms`` 是计算权威，``objective_expr`` 不参与
+# 计算」——这个定案本身没有问题（计算侧只信一份数据源，没有「两个来源
+# 算出两个不同答案」的风险），但它引入了一个新的风险面：``objective_expr``
+# 完全脱离计算路径之后，没有任何东西再逼着它和 ``terms`` 保持一致。有人
+# 手改了 ``terms`` 里某一项权重（比如从 0.35 调到 0.40）却忘了同步改
+# ``objective_expr`` 的文本，或者反过来在 ``objective_expr`` 里手滑改错
+# 数字——两种情况下系统都不会报错：计算结果（按 ``terms``）是「新」的，
+# 但审计时人读的公式文本（``objective_expr``）却还是「旧」的，两者互相
+# 矛盾却都能正常落库。这正是 ADR-10「改 reward 定义＝改优化目标，必须
+# 让人能看懂目标是什么」这条要求实质性落空的场景——人审时读的是
+# ``objective_expr``，如果它和真正参与计算的 ``terms`` 对不上，人审这
+# 道闸就是在审一份假文档。
+#
+# ## 校验时机：构造期（落版本前），不是运行期
+#
+# 与 ``apply_reward_update`` 的 ``kind`` 校验同一原则：漂移必须在写入
+# 发生之前拦，不能等到某次 ``compute_reward`` 调用时才被动发现——那时
+# 错误的版本可能已经参与过好几次真实计算，产出的 reward 已经进了下游。
+#
+# ## 规范化比对规则（供 3B3-3 报告引用）
+#
+# 1. **重构方向**：只从 ``terms`` → 规范化表达文本，不反向解析
+#    ``objective_expr``（``objective_expr`` 是自由文本，不值得为了这一条
+#    校验去写一个真正的表达式 parser——需要保证的只是「有没有人让它们
+#    分道扬镳」，不是「``objective_expr`` 本身语法正确」）。
+# 2. **顺序**：按 ``terms`` 列表的原始顺序逐项拼接，不重新排序——顺序
+#    本身也是「表达是否一致」的一部分（``a - b`` 与 ``-b + a`` 数值相同
+#    但字面表达不同，人工审计读起来是两种叙述）。
+# 3. **单项文本**：``weight == 1.0`` 时只写 ``name``（不写 ``*1.0`` 后缀）
+#    ——``DEFAULT_COMPOSITE_TERMS`` 里两个惩罚项权重都是 1.0，字面公式里
+#    写的也是 ``- normalized_cost_penalty`` 而不是
+#    ``- normalized_cost_penalty*1.0``，这条规则让重构结果贴合「人类实际
+#    会怎么写这个公式」。``weight != 1.0`` 时写 ``name*weight``，数值格式
+#    走 Python 默认 ``str(float(...))``（整数值省去尾随 ``.0``，如
+#    ``2.0`` 写成 ``2``；非整数值走最短可回读表示，如 ``0.35``）。
+# 4. **首项前缀**：第一项若 ``sign == "-"`` 则加前导 ``-``，``sign == "+"``
+#    则不加前导符号（人类写公式的第一项通常不写多余的 ``+``）；非首项
+#    一律写 ``" + "``/``" - "`` 连接。
+# 5. **规范化比对**：拼接结果与 ``objective_expr`` 各自过一次「去除全部
+#    空白字符 + 转小写」再逐字符比较——空白与大小写差异不算漂移（人工
+#    敲公式时的换行/缩进/大小写习惯不该触发误报），但**数值字面量格式
+#    差异算漂移**（如 ``0.20`` 与 ``0.2``，尽管数值相等，字面文本不等）
+#    ——本函数做的是「文本表达一致性」审计，不是「数值语义等价」判定，
+#    后者需要真正解析表达式，超出这条轻量校验的设计目标；调用方若想让
+#    某个模板通过校验，写法上跟随规则 3 的格式约定即可（本次交付已按
+#    此修正 ``DEFAULT_COMPOSITE_OBJECTIVE_EXPR``，见其常量定义处的说明，
+#    不放松校验规则本身）。
+# 6. **空 terms**：``terms`` 为空列表时本函数直接放行，不报错——没有
+#    结构化数据可比对，「一致性」这个问题本身不适用（这不代表允许空
+#    ``terms``；``compute_reward`` 已经对空 ``terms`` 单独报
+#    ``RewardComputationError``，两处校验各司其职）。
+
+def reconstruct_expr_from_terms(terms: list[dict]) -> str:
+    """从结构化 ``terms`` 重构规范表达文本，规则见本节模块级注释 1-4。
+
+    ``terms`` 中任一项缺 ``name``/``weight`` 或 ``sign`` 不在 ``{"+","-"}``
+    视为结构损坏，直接拒绝重构（不产出一个基于残缺数据拼出来的、看似
+    合理实则误导的文本）。
+    """
+    parts: list[str] = []
+    for index, term in enumerate(terms):
+        name = term.get("name")
+        weight = term.get("weight")
+        sign = term.get("sign")
+        if not name or weight is None or sign not in ("+", "-"):
+            raise RewardRegistryError(
+                "cannot reconstruct objective_expr from a malformed term "
+                f"(need non-empty name/weight/sign in {{'+','-'}}): {term!r}")
+        weight_f = float(weight)
+        if weight_f == 1.0:
+            token = str(name)
+        else:
+            weight_text = (str(int(weight_f)) if weight_f == int(weight_f)
+                           else str(weight_f))
+            token = f"{name}*{weight_text}"
+        if index == 0:
+            parts.append(f"-{token}" if sign == "-" else token)
+        else:
+            parts.append(f" - {token}" if sign == "-" else f" + {token}")
+    return "".join(parts)
+
+
+def _normalize_expr_text(text: str) -> str:
+    """去空白 + 转小写，供规范化比对使用（规则 5）。"""
+    return re.sub(r"\s+", "", text or "").lower()
+
+
+def validate_expr_terms_consistency(
+        objective_expr: str, terms: list[dict] | None) -> None:
+    """``objective_expr`` 与 ``terms`` 的一致性校验（3B3-3，``apply_reward_
+    update`` 落版本前调用）。不一致（或 ``terms`` 结构损坏导致无法重构）
+    一律 ``RewardRegistryError``，错误信息里同时给出两份规范化文本（以及
+    重构出的原始文本）供人工比对定位差异点。
+
+    ``terms`` 为空（``None``/``[]``）时直接放行，见本节模块级注释「6」。
+    """
+    if not terms:
+        return
+    reconstructed = reconstruct_expr_from_terms(terms)
+    normalized_reconstructed = _normalize_expr_text(reconstructed)
+    normalized_expr = _normalize_expr_text(objective_expr)
+    if normalized_reconstructed != normalized_expr:
+        raise RewardRegistryError(
+            "objective_expr / terms drift detected — refusing to persist "
+            "this RewardSpec version (terms is the sole computational "
+            "authority per 3B3-2; objective_expr is what a human reviewer "
+            "reads to understand the optimization target — letting the two "
+            "diverge means the approval reviewer is signing off on a "
+            "different formula than the one that actually runs).\n"
+            f"  terms-derived expr (normalized):     {normalized_reconstructed!r}\n"
+            f"  objective_expr (normalized):         {normalized_expr!r}\n"
+            f"  terms-derived expr (raw, for audit):  {reconstructed!r}\n"
+            f"  objective_expr (raw, for audit):      {objective_expr!r}"
+        )
 
 
 @dataclass(frozen=True)

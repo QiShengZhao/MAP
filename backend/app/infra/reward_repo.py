@@ -22,7 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.reward_models import (RewardApprovalCredential,
                                       RewardApprovalError, RewardRegistryError,
-                                      RewardSpec, VALID_REWARD_KINDS)
+                                      RewardSpec, VALID_REWARD_KINDS,
+                                      validate_expr_terms_consistency)
 
 
 async def apply_reward_update(
@@ -47,6 +48,11 @@ async def apply_reward_update(
     ``kind`` 必须落在 ``VALID_REWARD_KINDS``（§13 八种 Reward 类型）里，
     否则构造期直接 ``RewardRegistryError``——防止拼写错误的 kind 悄悄
     落库成为事实上的"新类型"。
+
+    ``objective_expr``/``terms`` 一致性校验（3B3-3）在版本号解析、插入
+    之前执行——``validate_expr_terms_consistency`` 不一致时抛
+    ``RewardRegistryError``，这一版直接不落库（与 ``kind`` 校验同一时机
+    原则：构造期拦，不是运行期才发现两份表达已经说了不同的话）。
     """
     if credential is None:
         raise RewardApprovalError(
@@ -56,6 +62,7 @@ async def apply_reward_update(
     if kind not in VALID_REWARD_KINDS:
         raise RewardRegistryError(
             f"reward spec kind {kind!r} is not one of {sorted(VALID_REWARD_KINDS)}")
+    validate_expr_terms_consistency(objective_expr, terms)
 
     stmt = select(func.max(RewardSpec.version)).where(
         RewardSpec.tenant_id == tenant_id, RewardSpec.spec_key == spec_key)
