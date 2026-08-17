@@ -18,10 +18,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from app.engine.eval.runner import SuiteReport, run_suite
 from app.engine.rsi.apply import ApplyResult, apply_threshold_proposal
 from app.engine.rsi.guard import RSIProposal
+from app.engine.rsi.pacing import PacingContext, PacingPolicy
 from app.engine.rsi.outcomes import OutcomeRecord, summarize
 from app.engine.rsi.propose import OutcomeSummary, generate_proposals
 from app.packs.commerce import cart_recovery as cr
@@ -83,11 +85,27 @@ async def run_first_rsi_round(*, episodes: int = 24,
         ready_to_apply=bool(proposals) and eval_report.gate_passed)
 
 
-async def apply_round(report: RsiRoundReport) -> ApplyResult | None:
+# sim 的限速上下文：周上限给足（sim 的意义就是快速迭代），间隔规则由
+# 调用方传入的部署史驱动——空史 = 首次部署，天然放行。时间用固定虚拟
+# 起点，与 sim 的决定论一致；prod 接线时必须换成真实部署史 + 真实时钟。
+SIM_PACING_POLICY = PacingPolicy(weekly_cap=100)
+_SIM_EPOCH = datetime(2026, 1, 1)
+
+
+def sim_pacing(history: tuple = (), now: datetime | None = None
+               ) -> PacingContext:
+    return PacingContext(policy=SIM_PACING_POLICY, now=now or _SIM_EPOCH,
+                         env="sim", history=history)
+
+
+async def apply_round(report: RsiRoundReport, *,
+                      pacing: PacingContext | None = None
+                      ) -> ApplyResult | None:
     """把一轮的提案落成新版剧本（L-A 自动档，无需人审）。
 
-    没有可应用的提案返回 None；有则走引擎 apply 全流程（二次 L-X 闸、
-    方向核验、重建 v+1、Eval Gate 复核），返回带回滚位的结果。"""
+    没有可应用的提案返回 None；有则走引擎 apply 全流程（限速 → 二次
+    L-X 闸 → 方向核验 → 重建 v+1 → Eval Gate 复核），返回带回滚位的
+    结果。``pacing`` 缺省用 sim 上下文（空部署史）。"""
     if not report.ready_to_apply:
         return None
     [proposal] = report.proposals      # 当前一个剧本一个参数
@@ -101,4 +119,5 @@ async def apply_round(report: RsiRoundReport) -> ApplyResult | None:
         rebuild=lambda value, version: cr.build_playbook(
             threshold=value, version=version),
         eval_suite=cr.build_eval_suite(),
-        decider=cr.default_decider)
+        decider=cr.default_decider,
+        pacing=pacing or sim_pacing())

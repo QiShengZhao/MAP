@@ -24,6 +24,7 @@ from app.engine.eval.runner import Decider, SuiteReport, run_suite
 from app.engine.rsi.guard import (RSIChangeKind, RSIPermissionError,
                                   RSIProposal, assert_rsi_may_apply,
                                   requires_human_review)
+from app.engine.rsi.pacing import PacingContext, assert_pacing_allows
 
 # (新参数值, 新版本号) -> 新版剧本。由 domain pack 提供——引擎不知道
 # 怎么用一个阈值重建出完整的领域剧本。
@@ -46,12 +47,20 @@ async def apply_threshold_proposal(
         tighter_direction: Literal["up", "down"],
         rebuild: RebuildFn,
         eval_suite: EvalSuite, decider: Decider,
+        pacing: PacingContext,
         human_approved: bool = False) -> ApplyResult:
-    """把一个 TIGHTEN 提案落成新版剧本。见模块 docstring 的流程与失败通道。"""
+    """把一个 TIGHTEN 提案落成新版剧本。见模块 docstring 的流程与失败通道。
+
+    ``pacing`` 是必填的——限速是门禁不是选项，可选参数就是可绕过的门禁
+    （plan.md §2.4.3：能力可以是雏形，门禁不能是雏形）。
+    """
     if tighter_direction not in ("up", "down"):
         raise ContractError(
             f"tighter_direction must be 'up' or 'down', "
             f"got {tighter_direction!r}")
+
+    # 0. 部署限速——快过环境反馈速率的改进复利的是噪声（D15）
+    assert_pacing_allows(old_playbook, pacing)
 
     # 1. L-X 闸，第二次——生成侧过了闸不免检，写路径必须自己再问一次
     assert_rsi_may_apply(proposal)

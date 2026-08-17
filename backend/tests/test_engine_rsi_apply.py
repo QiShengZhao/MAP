@@ -1,4 +1,6 @@
 """engine/rsi/apply.py：L-A 提案落地的门禁与流程。"""
+from datetime import datetime
+
 import pytest
 
 from app.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
@@ -10,6 +12,14 @@ from app.engine.rsi.apply import apply_threshold_proposal
 from app.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
 from app.engine.rsi.levels import SelfImproveLevel
+from app.engine.rsi.pacing import PacingContext, PacingPolicy
+
+
+def _pacing() -> PacingContext:
+    """空部署史 = 首次部署，限速放行；限速自身的行为在
+    test_engine_rsi_pacing.py 单测。"""
+    return PacingContext(policy=PacingPolicy(weekly_cap=10),
+                         now=datetime(2026, 1, 1), env="sim")
 
 
 def _playbook(threshold: float = 0.3, version: int = 1) -> Playbook:
@@ -59,7 +69,7 @@ async def test_applies_tighten_with_green_gate():
     result = await apply_threshold_proposal(
         _proposal(), old_playbook=_playbook(), old_value=0.3, new_value=0.35,
         tighter_direction="up", rebuild=_rebuild,
-        eval_suite=_suite(), decider=_decider)
+        eval_suite=_suite(), decider=_decider, pacing=_pacing())
     assert result.applied
     assert result.new_playbook.version == 2
     assert "0.35" in result.new_playbook.trigger.condition.source
@@ -70,7 +80,7 @@ async def test_red_gate_returns_not_applied_instead_of_raising():
     result = await apply_threshold_proposal(
         _proposal(), old_playbook=_playbook(), old_value=0.3, new_value=0.35,
         tighter_direction="up", rebuild=_rebuild,
-        eval_suite=_suite(passing=False), decider=_decider)
+        eval_suite=_suite(passing=False), decider=_decider, pacing=_pacing())
     assert not result.applied
     assert result.reason == "eval_gate_failed"
     assert result.new_playbook is None
@@ -81,7 +91,7 @@ async def test_value_moving_the_loosening_way_is_refused():
         await apply_threshold_proposal(
             _proposal(), old_playbook=_playbook(), old_value=0.3,
             new_value=0.25, tighter_direction="up", rebuild=_rebuild,
-            eval_suite=_suite(), decider=_decider)
+            eval_suite=_suite(), decider=_decider, pacing=_pacing())
 
 
 async def test_non_tighten_proposal_is_refused():
@@ -89,7 +99,7 @@ async def test_non_tighten_proposal_is_refused():
         await apply_threshold_proposal(
             _proposal(kind=RSIChangeKind.NEUTRAL), old_playbook=_playbook(),
             old_value=0.3, new_value=0.35, tighter_direction="up",
-            rebuild=_rebuild, eval_suite=_suite(), decider=_decider)
+            rebuild=_rebuild, eval_suite=_suite(), decider=_decider, pacing=_pacing())
 
 
 async def test_protected_resource_is_refused_at_apply_time_too():
@@ -99,7 +109,7 @@ async def test_protected_resource_is_refused_at_apply_time_too():
             _proposal(resource=ProtectedResource.EVAL_GATE_THRESHOLD),
             old_playbook=_playbook(), old_value=0.3, new_value=0.35,
             tighter_direction="up", rebuild=_rebuild,
-            eval_suite=_suite(), decider=_decider)
+            eval_suite=_suite(), decider=_decider, pacing=_pacing())
 
 
 async def test_lc_requires_human_approval():
@@ -108,13 +118,13 @@ async def test_lc_requires_human_approval():
             _proposal(level=SelfImproveLevel.L_C.value),
             old_playbook=_playbook(), old_value=0.3, new_value=0.35,
             tighter_direction="up", rebuild=_rebuild,
-            eval_suite=_suite(), decider=_decider)
+            eval_suite=_suite(), decider=_decider, pacing=_pacing())
 
     result = await apply_threshold_proposal(
         _proposal(level=SelfImproveLevel.L_C.value),
         old_playbook=_playbook(), old_value=0.3, new_value=0.35,
         tighter_direction="up", rebuild=_rebuild,
-        eval_suite=_suite(), decider=_decider, human_approved=True)
+        eval_suite=_suite(), decider=_decider, human_approved=True, pacing=_pacing())
     assert result.applied
 
 
@@ -127,7 +137,7 @@ async def test_rebuild_identity_drift_is_refused():
         await apply_threshold_proposal(
             _proposal(), old_playbook=_playbook(), old_value=0.3,
             new_value=0.35, tighter_direction="up", rebuild=bad_rebuild,
-            eval_suite=_suite(), decider=_decider)
+            eval_suite=_suite(), decider=_decider, pacing=_pacing())
 
 
 async def test_rebuild_version_skip_is_refused():
@@ -136,4 +146,4 @@ async def test_rebuild_version_skip_is_refused():
             _proposal(), old_playbook=_playbook(), old_value=0.3,
             new_value=0.35, tighter_direction="up",
             rebuild=lambda v, ver: _playbook(threshold=v, version=ver + 5),
-            eval_suite=_suite(), decider=_decider)
+            eval_suite=_suite(), decider=_decider, pacing=_pacing())

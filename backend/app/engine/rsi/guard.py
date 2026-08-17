@@ -33,6 +33,11 @@ class ProtectedResource(str, Enum):
     RISK_DSL = "risk_dsl"
     EVAL_GATE_THRESHOLD = "eval_gate_threshold"
     LEVEL_TABLE = "level_table"
+    # 门禁层的另外两件（plan.md §2.4.1 限速 / §2.4.2 守护指标）：
+    # RSI 改自己的限速 = 学会绕过环境反馈速率；改守护容忍度 = 学会
+    # 抬高自己的红线。两者与 gate_threshold 同性质，一律只读。
+    PACING_RULES = "pacing_rules"
+    GUARD_METRICS = "guard_metrics"
 
 
 class RSIChangeKind(str, Enum):
