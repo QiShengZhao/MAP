@@ -23,6 +23,9 @@ from app.intelligence.outcome import settler as outcome_settler_job  # noqa: F40
 from app.intelligence.eval_registry import divergence_job  # noqa: F401
 # P · 3B6-1 · 90 天 sim 定期回归定时任务。
 from app.intelligence.eval_registry import sim_regression  # noqa: F401
+# P · 3A2-3 · PG→Doris 批同步（decisions/outcomes/版本表→dim/fact；
+# 3A7-1 业务域六表→ods_*），分钟级。
+from analytics.ingest import pg_sync  # noqa: F401,E402
 # P · 3A3-3 · 事件归档 job（run-events + domain-events → map-raw/events/，
 # 独立消费组 event-archiver）。flag 默认关，见 app/eventbus/event_archiver.py。
 from app.eventbus import event_archiver  # noqa: F401

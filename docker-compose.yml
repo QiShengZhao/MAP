@@ -135,10 +135,16 @@ services:
       POSTGRES_USER: agent_admin
       POSTGRES_PASSWORD: agent_admin
       POSTGRES_DB: agent_platform
+    # ADR-03 预埋：CDC（Debezium）按 ADR-03 触发条件后置，但 wal_level=logical
+    # 现在就开——等真需要时再改数据库参数要重启，不如现在顺手做（3A2-3 附带）。
+    command: ["postgres", "-c", "wal_level=logical"]
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./backend/deploy/postgres-init.sql:/docker-entrypoint-initdb.d/10-runtime-role.sql:ro
-    ports: ["127.0.0.1:5432:5432"]
+    # 3A2 本机验证期间宿主 5432 被本机另一 docker-compose 项目（非 MAP，容器名
+    # postgres-server 等，与本仓无关）占用，端口改本机 5433，容器内部仍是
+    # 5432（服务间用 postgres:5432 互访不受影响）。见 ADR-02 部署实况一节。
+    ports: ["127.0.0.1:5433:5432"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U agent_admin -d agent_platform"]
       interval: 5s
@@ -147,7 +153,8 @@ services:
   redis:
     image: redis:7
     restart: unless-stopped
-    ports: ["127.0.0.1:6379:6379"]
+    # 同上：宿主 6379 被占用，改宿主 6380（容器内仍是 6379）。
+    ports: ["127.0.0.1:6380:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -160,7 +167,10 @@ services:
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
-    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    # 同上：宿主 9000/9001 被占用（19000/19001 也另被本机其它进程占用，实测
+    # 探测后改用 29000/29001），容器内仍是 9000/9001；Doris 冷存储 S3
+    # Resource 走容器内网 minio:9000，不受影响。
+    ports: ["127.0.0.1:29000:9000", "127.0.0.1:29001:9001"]
     volumes: ["miniodata:/data"]
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:9000/minio/health/live"]
@@ -171,7 +181,8 @@ services:
   nacos:
     image: nacos/nacos-server:v2.3.2
     restart: unless-stopped
-    ports: ["127.0.0.1:8848:8848", "127.0.0.1:9848:9848"]
+    # 同上：宿主 8848/9848 被占用，改宿主 18848/19848（容器内端口不变）。
+    ports: ["127.0.0.1:18848:8848", "127.0.0.1:19848:9848"]
     environment:
       MODE: standalone
       # 开发环境：关闭鉴权（控制台直接访问 nacos/nacos、API 免登录）。
@@ -199,17 +210,27 @@ services:
     restart: unless-stopped
     mem_limit: 1g
     depends_on: [zookeeper]
-    ports: ["9092:9092"]
+    # 宿主 9092 被占用（同 postgres/redis 注释），改宿主 19092；容器内网监听
+    # 名 kafka:29092 不变——Doris routine load / analytics 摄取脚本一律走
+    # kafka:29092，与本条无关。
+    ports: ["19092:9092"]
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:19092
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_HEAP_OPTS: "-Xms512M -Xmx512M"
+    # 探活改用容器内网监听端口 29092（PLAINTEXT，未改动过）而不是 9092——
+    # KAFKA_ADVERTISED_LISTENERS 的 PLAINTEXT_HOST 端口改成 19092 后
+    # （见上方注释），confluent 镜像自动派生的 KAFKA_LISTENERS 也会跟着把
+    # PLAINTEXT_HOST 绑到容器内的 19092，容器内部再探 localhost:9092 会
+    # 连不上（实测复现：kafka-broker-api-versions 报 "Connection to node -1
+    # could not be established"，健康检查一直 unhealthy，实际 broker 工作
+    # 完全正常，是探活端口没跟着改）。
     healthcheck:
-      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:29092 >/dev/null 2>&1"]
       interval: 10s
       timeout: 10s
       retries: 12
@@ -362,9 +383,116 @@ services:
       SANDBOX_BACKEND: local
       JWT_SECRET: test-secret-key-at-least-32-bytes-long!!
       DATABASE_URL: "sqlite+aiosqlite:///:memory:"
+  # ---- Doris（三期 3A2，ADR-01 定案：本机 compose，FE+BE 单节点）----
+  # FE_SERVERS/BE_ADDR 只认 IPv4（entrypoint 脚本正则校验过，容器名会
+  # fail-loud），所以 doris-fe/doris-be 额外挂在下面新建的静态 IP 网络
+  # doris-net 上做选举寻址；同时也要挂默认网络（compose 项目自带的那个）
+  # 才能用容器名解析 minio/kafka/schema-registry——只挂 doris-net 的话，
+  # BE 发起的 CREATE RESOURCE pingS3 会报
+  # "UnknownHostException: minio"（doris-net 是本文件新建的独立网络，
+  # 默认网络上的服务名在其它网络里天然不可见，这是实测踩出来的，不是
+  # 猜测）。routine load 消费 kafka:29092、S3 Resource 连 minio:9000 都
+  # 靠这条默认网络成员关系。
+  doris-fe:
+    image: apache/doris:fe-4.0.8
+    restart: unless-stopped
+    # ADR-01 的 2G 是"起步"值；`docker stats` 实测跑起来后常驻在 2GiB 限额
+    # 的 99.7%（JVM 堆 1536m 之外，Doris FE 自身还有 metaspace/off-heap/
+    # BDBJE 页缓存等开销），几乎没有安全余量，任何查询高峰都可能被 cgroup
+    # OOM kill。按实测结果上调到 3G，堆仍留 1536m 不变，只是给非堆开销
+    # 让出空间——记入 ADR-02「资源实测」一节。
+    mem_limit: 3g
+    networks:
+      default: {}
+      doris-net:
+        ipv4_address: 172.30.0.10
+    # 镜像内置 fe.conf 默认堆 8G，超过 ADR-01 的 2G 限额；镜像 ENTRYPOINT 是
+    # `bash init_fe.sh`（相对路径，靠 PATH 命中 /usr/local/bin/init_fe.sh，
+    # 镜像 Dockerfile 原样如此，不是本仓自造），这里在它之前先把本仓覆盖版
+    # fe.conf 复制进容器路径，覆盖镜像自带的默认堆配置，再原样 exec 原
+    # entrypoint——不改镜像、不改 Doris 自身的初始化/选主逻辑。
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        cp /doris-conf/fe.conf /opt/apache-doris/fe/conf/fe.conf
+        exec bash init_fe.sh
+    environment:
+      FE_SERVERS: fe1:172.30.0.10:9010
+      FE_ID: "1"
+    volumes:
+      - ./backend/analytics/doris/fe.conf:/doris-conf/fe.conf:ro
+      - doris-fe-meta:/opt/apache-doris/fe/doris-meta
+      - doris-fe-log:/opt/apache-doris/fe/log
+    # 8030(http)/9030(query,mysql 协议) 对外；9020(rpc)/9010(edit_log) 只供
+    # doris-be 走容器内网访问，不发布到宿主（9010 在本机另被占用，见
+    # ADR-02 部署实况）。
+    ports: ["127.0.0.1:8030:8030", "127.0.0.1:9030:9030"]
+    # 实测坑：健康检查原写 `mysql ... SELECT 1`——即便是常量表达式，这个
+    # Doris 版本的查询执行也会路由到 BE 节点，零 BE 时报
+    # "No backend available as scan node"，FE 永远拿不到 healthy，而
+    # doris-be 的 depends_on 又是 `condition: service_healthy` 等 FE
+    # healthy 才启动 → 死锁（FE 等 BE 让查询能跑，BE 等 FE healthy 才启动）。
+    # 改用 `/api/health` HTTP 接口——只反映 FE 自身是否已完成选主/元数据
+    # 加载，不依赖 BE 是否已注册，语义上也更准确（FE 健康 ≠ 集群有 BE）。
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8030/api/health >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+  doris-be:
+    image: apache/doris:be-4.0.8
+    restart: unless-stopped
+    mem_limit: 4g
+    depends_on:
+      doris-fe:
+        condition: service_healthy
+    networks:
+      default: {}
+      doris-net:
+        ipv4_address: 172.30.0.11
+    # 同 doris-fe：镜像 ENTRYPOINT 是 `bash entry_point.sh`（原样，Dockerfile
+    # 定义），这里先落本仓覆盖版 be.conf（mem_limit 绝对值，避免容器里读到
+    # 宿主机总内存算出过大的默认值）再 exec 原 entrypoint。
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        cp /doris-conf/be.conf /opt/apache-doris/be/conf/be.conf
+        exec bash entry_point.sh
+    environment:
+      FE_SERVERS: fe1:172.30.0.10:9010
+      BE_ADDR: 172.30.0.11:9050
+    volumes:
+      - ./backend/analytics/doris/be.conf:/doris-conf/be.conf:ro
+      - doris-be-storage:/opt/apache-doris/be/storage
+      - doris-be-log:/opt/apache-doris/be/log
+    # 8040(webserver) 对外供状态查看；be_port/heartbeat/brpc 只供 FE 走
+    # 容器内网访问。
+    ports: ["127.0.0.1:8040:8040"]
+    # 实测坑：CMD-SHELL 走的是 /bin/sh，这个镜像里 /bin/sh -> dash，不支持
+    # /dev/tcp（bash 专属语法），健康检查一直 ExitCode=2；`docker exec ...
+    # bash -c '...'` 手工验证却是 0——两者跑的不是同一个 shell。改用 CMD
+    # 数组形式显式点 bash，绕开 CMD-SHELL 的隐式 /bin/sh 包装。
+    healthcheck:
+      test: ["CMD", "bash", "-c", "(exec 3<>/dev/tcp/127.0.0.1/9060) 2>/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+networks:
+  doris-net:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
 volumes:
   pgdata: {}
   miniodata: {}
   flink-checkpoints: {}
   newapidata: {}
   nacosdata: {}
+  doris-fe-meta: {}
+  doris-fe-log: {}
+  doris-be-storage: {}
+  doris-be-log: {}
