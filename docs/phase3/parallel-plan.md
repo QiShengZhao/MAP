@@ -77,6 +77,7 @@
 | 9 | `webfront/` | F 线独占；后端 API 冻结前用 mock 契约开发（§5） |
 | 10 | 提交纪律 | 沿二期协议：提交前 `git log --oneline -3` + `git status` 确认边界；工作树混入他线文件 → 停下协调，**不整树提交**（B0 事故根因）。另：工作区现存 workbuddy/ 整目录未提交删除——**删 `wb_admin.py` 会永久搞死 `test_shop_i18n`**，处置前先与用户确认 |
 | 11 | `docs/phase3/` 本目录 | 规划文档改动单独提交（`docs(phase3): ...`），不与代码混提 |
+| 12 | 🔴 **`git stash` / `git checkout --` / `git reset` 一律禁止** | 共享工作树里这些命令**会连带卷走其他会话的未提交改动**——2026-08-17 真实发生：domain-events 会话 stash 后，仍在运行的 3A4 会话的 flink 改动被退回 HEAD（所幸对方重做且更完整，无净损失，stash@{0} 留作安全网）。要临时收起自己的改动：**复制到 scratchpad**，不要动 git 索引。要看干净版本：`git show HEAD:<path>` 输出到临时文件，不要动工作树。 |
 
 ## §4 迁移号预分配（head = `0110`，2026-08-17 重定基线 by 3B 会话）
 
