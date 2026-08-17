@@ -35,6 +35,34 @@ async def test_notification_preferences_and_idempotent_enqueue(db_session):
     assert len(rows2) == 1
 
 
+async def test_multi_channel_enqueue_fans_out_and_stays_idempotent(db_session):
+    """B-E-1：同一通知按用户偏好同时发 line + whatsapp 两个通道，
+    两行都要落地（不因为共用 idempotency_key 撞唯一键），且重放不重复。"""
+    await apac.register_provider(
+        db_session, tenant_id=TENANT, code="line-main", channel="line",
+        enabled=True)
+    await apac.register_provider(
+        db_session, tenant_id=TENANT, code="wa-main", channel="whatsapp",
+        enabled=True)
+    await apac.set_preference(
+        db_session, tenant_id=TENANT, user_id="u2", channel="line",
+        enabled=True)
+    await apac.set_preference(
+        db_session, tenant_id=TENANT, user_id="u2", channel="whatsapp",
+        enabled=True)
+
+    rows = await apac.enqueue_notification(
+        db_session, tenant_id=TENANT, user_id="u2", subject="Ship",
+        body="Shipped", idempotency_key="ntf-multi-1")
+    assert {r.channel for r in rows} == {"line", "whatsapp"}
+
+    replay = await apac.enqueue_notification(
+        db_session, tenant_id=TENANT, user_id="u2", subject="Ship",
+        body="Shipped", idempotency_key="ntf-multi-1")
+    assert {r.channel for r in replay} == {"line", "whatsapp"}
+    assert {r.id for r in replay} == {r.id for r in rows}  # 没造新行
+
+
 async def test_points_and_store_credit_ledgers(db_session):
     profile = await apac.adjust_points(
         db_session, tenant_id=TENANT, contact_id="c1", delta=10,

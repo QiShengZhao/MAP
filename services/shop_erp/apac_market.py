@@ -267,16 +267,21 @@ async def enqueue_notification(db, *, tenant_id: str, user_id: str = "",
                                idempotency_key: str = "",
                                payload: dict | None = None) -> list[NotificationMessage]:
     key = idempotency_key or f"ntf:{_uid()}"
-    existing = (await db.scalars(select(NotificationMessage).where(
+    # 幂等键在通道内唯一（约束是 tenant_id+idempotency_key+channel），
+    # 不是整个事件唯一——已有的通道跳过，缺的通道补上，而不是「有任何一行
+    # 就整批短路」。否则某通道首次 flush 失败后重试，会把其余通道永久
+    # 漏发（B-E-1）。
+    existing = list((await db.scalars(select(NotificationMessage).where(
         NotificationMessage.tenant_id == tenant_id,
-        NotificationMessage.idempotency_key == key))).all()
-    if existing:
-        return existing
+        NotificationMessage.idempotency_key == key))).all())
+    existing_channels = {m.channel for m in existing}
 
     channels = await _preferred_channels(
         db, tenant_id=tenant_id, user_id=user_id, contact_id=contact_id)
-    messages: list[NotificationMessage] = []
+    messages: list[NotificationMessage] = list(existing)
     for channel in channels:
+        if channel in existing_channels:
+            continue
         provider = await _provider_for_channel(
             db, tenant_id=tenant_id, channel=channel)
         if provider is None:

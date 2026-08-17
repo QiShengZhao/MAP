@@ -67,8 +67,11 @@ class NotificationMessage(Base):
     """通知发送 outbox：幂等键去重，失败重试，耗尽进入 dead。"""
     __tablename__ = "notification_messages"
     __table_args__ = (
-        UniqueConstraint("tenant_id", "idempotency_key",
-                         name="uq_notification_messages_tenant_idem"),
+        # channel 必须在唯一键内：一次 enqueue 可能按用户偏好同时发多个
+        # 通道，同一个 idempotency_key 会产生多行（每通道一行），不含
+        # channel 的约束会在第二个通道 flush 时撞唯一键（B-E-1 修复）。
+        UniqueConstraint("tenant_id", "idempotency_key", "channel",
+                         name="uq_notification_messages_tenant_idem_channel"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
