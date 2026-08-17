@@ -89,11 +89,12 @@
 |---|---|---|---|
 | 0109 | — | rsi_deployment_records（二期 F-28） | **已用** 9dc8f24 |
 | 0110 | — | notification_idem_channel（二期 B-E-1） | **已用** 8f82f0a |
-| 0111 | P | 3A0-4 版本表四张（agent/workflow/skill/playbook） | 预留 |
+| 0111 | P | 3A0-4 版本表四张（agent/workflow/skill/playbook） | **已用（本任务）**（down_revision=0117——链条 0110→0117→0111→0116 单头，号序≠链序，验收校准见迁移文件内注释） |
 | 0112 | P | 3A0-6 治理字段 + training_consent | 预留 |
 | 0113 | P | 3A6-1 lineage_edges | 预留 |
 | 0114 | D | 3A1-2 outbox 加 `kafka_published_at` 列 | 预留 |
-| 0115–0116 | P/D | 3A 缓冲（含 3A0-8 如需状态表、3A7 辅助表） | 预留 |
+| 0115 | P/D | 3A 缓冲（含 3A0-8 如需状态表、3A7 辅助表） | 预留 |
+| 0116 | P | 3A0-5 Outcome 结算器窄通路：decision_outcomes 加 window 列（+ Unique(decision_id, window)） | **已用**（3A0-5，down_revision=0111——0111 若尚未落地，验收时需按当时真实 head 调整并回写本表） |
 | 0117 | P | 3B0-1 EvalRegistry 表组（六表） | **已用** b3cc887（down_revision=0110） |
 | 0118–0119 | P | 3B3 Reward 两表 · 3B5 标注表 | 预留 |
 | 0120 | E | 3B4 failure 辅助表（如需） | 预留 |
@@ -104,7 +105,8 @@
 | 0130–0134 | P | 3E Dataset Registry 四表 · Model Registry 八实体 · Training 元数据 | 预留 |
 | 0135 | E | 3F 策略表（如需） | 预留 |
 | 0136 | P | 3G 触发器/白名单表 | 预留 |
-| 0137+ | — | 自由池（占用前回本表登记） |  |
+| 0137 | P | 3B0-2 eval_cases 存量回填（数据迁移） | **已用** 1fcb6bf+5b5b9a4（down=0116——初版挂 0117 与 0111 分叉双头，后落地者重挂 A 链顶；⚠️ 0116/0111 落 main 前此链在纯 git 历史上悬空） |
+| 0138+ | — | 自由池（占用前回本表登记） |  |
 
 规则：占用时把「预留」改为「已用 + 提交号」；并行会话看到状态不符先协调再动；跨号段借用必须改本表，不许口头。
 
