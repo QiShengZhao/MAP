@@ -13,6 +13,7 @@ import { ApiKeysPage } from "./pages/ApiKeysPage";
 import { PaymentChannelsPage } from "./pages/PaymentChannelsPage";
 import { RiskPage } from "./pages/RiskPage";
 import { WorkflowGovernancePage } from "./pages/WorkflowGovernancePage";
+import { EvalPage } from "./pages/EvalPage";
 import { CommerceBlogPage } from "./pages/CommerceBlogPage";
 import { CommerceContentPage } from "./pages/CommerceContentPage";
 import { CommerceCouponsPage } from "./pages/CommerceCouponsPage";
@@ -80,6 +81,8 @@ export function App() {
         <Route path="/payments" element={<PaymentChannelsPage />} />
         <Route path="/risk" element={<RiskPage />} />
         <Route path="/workflow-governance" element={<WorkflowGovernancePage />} />
+        <Route path="/eval" element={<EvalPage />} />
+        <Route path="/eval/:suiteKey" element={<EvalPage />} />
         <Route path="/config" element={<ConfigPage />} />
         <Route path="/sandboxes" element={<SandboxesPage />} />
         <Route path="/mcp" element={<McpPage />} />

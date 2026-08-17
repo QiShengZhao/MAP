@@ -526,6 +526,161 @@ export interface BillingOverview {
   [k: string]: unknown;
 }
 
+// ── Eval Registry（3B0-4，见 backend/app/api/routes_eval.py）──
+// 三个通过率（pass_rate/visible_pass_rate/held_out_pass_rate）是
+// float|null——null 表示样本不足（3B6-0 语义），前端消费方必须显示
+// 「样本不足」，不得当 0 或 100% 渲染。
+
+export interface EvalCaseRef {
+  case_key: string;
+  version: number;
+}
+
+export interface EvalSuite {
+  id: string;
+  suite_key: string;
+  version: number;
+  domain: string;
+  description: string;
+  case_refs: EvalCaseRef[];
+  status: string;
+  created_at: string | null;
+  created_by: string | null;
+}
+
+export interface EvalSuiteDetail {
+  suite_key: string;
+  latest_version: number;
+  versions: EvalSuite[];
+}
+
+export interface EvalRun {
+  id: string;
+  suite_id: string;
+  run_key: string;
+  trigger: string;
+  change_type: string | null;
+  candidate_id: string | null;
+  include_held_out: boolean;
+  gate_passed: boolean | null;
+  pass_rate: number | null;
+  visible_pass_rate: number | null;
+  held_out_pass_rate: number | null;
+  started_at: string | null;
+  completed_at: string | null;
+  decider_mode: string;
+}
+
+export interface EvalResult {
+  id: string;
+  run_id: string;
+  case_id: string;
+  evaluator_id: string;
+  held_out: boolean;
+  passed: boolean | null;
+  soft_score: number | null;
+  compliance: boolean | null;
+  approval_correct: boolean | null;
+  attribution_valid: boolean | null;
+  self_consistency: number | null;
+  action_efficiency: number | null;
+  cost_tokens: number | null;
+  variance: number | null;
+  historical_agreement: number | null;
+  violated_assertions: string[];
+  evidence: Record<string, unknown>;
+}
+
+export interface EvalRunDetail extends EvalRun {
+  results: EvalResult[];
+}
+
+export interface EvalThreshold {
+  suite_key: string;
+  configured: boolean;
+  baseline_score?: number | null;
+  gate_threshold?: number | null;
+  variance_ceiling?: number | null;
+  held_out_ratio?: number | null;
+  gate_status?: string;
+  frozen_reason?: string;
+  frozen_at?: string | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
+}
+
+export interface EvalGateStatus extends EvalThreshold {
+  latest_suite_version: number;
+  latest_run: EvalRun | null;
+}
+
+/** 三态：regressed / no_regression / insufficient_baseline（见
+ * app.intelligence.eval_registry.regression 模块 docstring）。 */
+export type EvalRegressionStatus =
+  | "regressed"
+  | "no_regression"
+  | "insufficient_baseline";
+
+export interface EvalMetricVerdict {
+  metric: string;
+  status: EvalRegressionStatus;
+  candidate_value: number | null;
+  baseline_n: number;
+  baseline_mean: number | null;
+  baseline_std: number | null;
+  cutoff: number | null;
+  detail: string;
+}
+
+export interface EvalRegressionVerdict {
+  suite_key: string;
+  tenant_id: string;
+  run_id: string | null;
+  status: EvalRegressionStatus;
+  metrics: Record<string, EvalMetricVerdict>;
+  min_baseline_samples: number;
+  k: number;
+}
+
+/** 四态：diverged / aligned / insufficient_samples / not_applicable，
+ * 外加还没有任何周报时的 no_report_yet（见
+ * app.intelligence.eval_registry.divergence 模块 docstring）。 */
+export type EvalDivergenceStatus =
+  | "diverged"
+  | "aligned"
+  | "insufficient_samples"
+  | "not_applicable"
+  | "no_report_yet";
+
+export interface EvalDivergenceReport {
+  status: EvalDivergenceStatus;
+  id?: string;
+  suite_key?: string;
+  domain?: string;
+  report_key?: string;
+  window_days?: number;
+  window_start?: string | null;
+  window_end?: string | null;
+  eval_run_count?: number;
+  eval_pass_rate?: number | null;
+  prod_settled_count?: number;
+  prod_hit_count?: number;
+  prod_miss_count?: number;
+  prod_hit_rate?: number | null;
+  gap?: number | null;
+  divergence_threshold?: number;
+  min_settled_samples?: number;
+  correlation?: number | null;
+  correlation_n_buckets?: number;
+  alerted?: boolean;
+  gate_frozen?: boolean;
+  detail?: string;
+  generated_at?: string | null;
+  // 只读查询时由 routes_eval.suite_divergence 合并进来的当前 gate 状态。
+  gate_status?: string;
+  frozen_reason?: string;
+}
+
 export interface ApiError {
   status: number;
   code?: string;

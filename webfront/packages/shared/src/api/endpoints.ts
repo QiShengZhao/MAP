@@ -19,6 +19,13 @@ import type {
   BillingOverview,
   BudgetForecast,
   BudgetStatus,
+  EvalDivergenceReport,
+  EvalGateStatus,
+  EvalRegressionVerdict,
+  EvalRun,
+  EvalRunDetail,
+  EvalSuite,
+  EvalSuiteDetail,
   LoginResponse,
   McpServerDef,
   Member,
@@ -323,6 +330,34 @@ export function adminApi(api: ApiClient) {
         "/v1/annotation/tasks/reclaim-expired",
         staleAfterSeconds !== undefined ? { stale_after_seconds: staleAfterSeconds } : {},
       ),
+    // Eval Registry（3B0-4，/v1/eval/*，padm 鉴权，见 routes_eval.py）
+    listEvalSuites: (params?: { domain?: string; tenant_id?: string }) =>
+      api.get<{ suites: EvalSuite[] }>("/v1/eval/suites", params),
+    getEvalSuite: (suiteKey: string, params?: { tenant_id?: string }) =>
+      api.get<EvalSuiteDetail>(`/v1/eval/suites/${suiteKey}`, params),
+    listEvalRuns: (suiteKey: string, params?: { tenant_id?: string; limit?: number }) =>
+      api.get<{ runs: EvalRun[] }>(`/v1/eval/suites/${suiteKey}/runs`, params),
+    getEvalRun: (runId: string, params?: { tenant_id?: string }) =>
+      api.get<EvalRunDetail>(`/v1/eval/runs/${runId}`, params),
+    triggerEvalRun: (
+      suiteKey: string,
+      body: {
+        version?: number;
+        trigger?: string;
+        run_key?: string;
+        include_held_out?: boolean;
+        candidate_id?: string;
+        change_type?: string;
+      },
+    ) => api.post<EvalRun>(`/v1/eval/suites/${suiteKey}/runs`, body),
+    evalGateStatus: (suiteKey: string, params?: { tenant_id?: string }) =>
+      api.get<EvalGateStatus>(`/v1/eval/suites/${suiteKey}/gate`, params),
+    evalRegression: (
+      suiteKey: string,
+      params?: { tenant_id?: string; min_baseline_samples?: number; k?: number },
+    ) => api.get<EvalRegressionVerdict>(`/v1/eval/suites/${suiteKey}/regression`, params),
+    evalDivergence: (suiteKey: string, params?: { tenant_id?: string }) =>
+      api.get<EvalDivergenceReport>(`/v1/eval/suites/${suiteKey}/divergence`, params),
   };
 }
 
