@@ -90,10 +90,10 @@
 | 0109 | — | rsi_deployment_records（二期 F-28） | **已用** 9dc8f24 |
 | 0110 | — | notification_idem_channel（二期 B-E-1） | **已用** 8f82f0a |
 | 0111 | P | 3A0-4 版本表四张（agent/workflow/skill/playbook） | **已用（本任务）**（down_revision=0117——链条 0110→0117→0111→0116 单头，号序≠链序，验收校准见迁移文件内注释） |
-| 0112 | P | 3A0-6 治理字段 + training_consent | 预留 |
+| 0112 | P | 3A0-6 治理字段 + training_consent | **已用**（`tenant_policies` 加 `training_consent` 列；down_revision=0115——链条 0110→0117→0111→0116→0137→0115→0112 单头。落地时先挂 0137（当时实测 head），随即与同一工作树内并行的 3A0-8b 会话（0115，同样挂 0137）撞出双头，按「后落地者重挂」协议改挂 0115 之后收敛，见迁移文件内注释） |
 | 0113 | P | 3A6-1 lineage_edges | 预留 |
 | 0114 | D | 3A1-2 outbox 加 `kafka_published_at` 列 | 预留 |
-| 0115 | P/D | 3A 缓冲（含 3A0-8 如需状态表、3A7 辅助表） | 预留 |
+| 0115 | P | 3A0-8b GuardTarget 持久化（`guard_targets`）+ 外生冲击持久化（`exogenous_shocks`，顺手处理 settler.py 同款零调用方问题） | **已用**（3A0-8b，`20260817_0115_guard_targets.py`，down_revision="0137"——验收当日实测真实 head 为 0137，链条 0108→0109→0110→0117→0111→0116→0137 单头，非号段表面顺序暗示的 0114；号序≠链序已成惯例。0112（3A0-6）随后重挂到本迁移之后收敛双头，链条现为 0137→0115→0112，见 0112 行内注释。本任务未提交 git，提交号留待用户/后续流程接手） |
 | 0116 | P | 3A0-5 Outcome 结算器窄通路：decision_outcomes 加 window 列（+ Unique(decision_id, window)） | **已用**（3A0-5，down_revision=0111——0111 若尚未落地，验收时需按当时真实 head 调整并回写本表） |
 | 0117 | P | 3B0-1 EvalRegistry 表组（六表） | **已用** b3cc887（down_revision=0110） |
 | 0118–0119 | P | 3B3 Reward 两表 · 3B5 标注表 | 预留 |
@@ -118,7 +118,7 @@
 | H2 | `decision.settled` 事件体 + `feeds_rsi` 语义 | P → E / D / 3B | W1 中（3A0-5 定稿即冻） | 事件 Avro + `DecisionOutcome` 列语义注释 |
 | H3 | Metric Registry API（指标名+维度+窗口取数） | D → P（3D Metric）/ E（SignalSpec 换源）/ F（报表） | W2 第 1 周末（3I0-1） | `analytics/metrics/` 接口签名 + 首批指标名清单 |
 | H4 | Data API 端点契约 | D → F / X 应用 | W2 中（3I2-1） | OpenAPI 片段 + 谓词注入语义 |
-| H5 | EvalRegistry 实体与 API（含 candidate_id 可空外键） | P → E / F / 3D | W2 第 2 周 | `intelligence/` 模型 + 路由签名 |
+| H5 | EvalRegistry 实体与 API（含 candidate_id 可空外键） | P → E / F / 3D | **已冻结 2026-08-17**（3B0-1/3B0-3 合入，b3cc887+18d775a） | `domain/eval_models.py`（六表）+ `api/routes_eval.py`（/v1/eval/*，require_platform_admin；run 响应三率 float\|null=样本不足语义；candidate_id 可空已线贯 trigger_run）。冻结后改动=变更单进 ADR 待决项 |
 | H6 | RewardSpec 计算接口（版本化、L-X 内） | P → E / 3E | W2 中 | `engine/reward/` 协议类 |
 | H7 | OptimizationJob/Candidate 状态机（含转-4 审计字段） | E → P / F | W3 第 1 周 | `engine/` 契约 dataclass |
 | H8 | lineage_edges 写入约定（edge_type 全枚举） | P → 全部写入方 | W1 中（3A6-1） | 枚举 + 写入 helper |
