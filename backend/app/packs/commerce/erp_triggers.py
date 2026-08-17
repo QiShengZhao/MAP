@@ -39,6 +39,7 @@ from sqlalchemy import select
 from app.domain.erp_models import ErpAgentAction, ErpAgentApproval, ErpAgentRun
 from app.domain.models import Product, ProductVariant
 from app.packs.commerce.erp_tools import LEGACY_NAME_MAP
+from services.shop_erp import erp_pure as pure
 from services.shop_erp.agent_tools import get_tool
 
 
@@ -118,9 +119,8 @@ async def _handle_order_paid(db, event, trigger: EventTrigger) -> str | None:
         idempotency_key=key, requested_by="system:order-agent",
         input_json=input_json,
         plan_json={"steps": ["fulfillment.prepare"]},
-        output_json={"order_id": order_id, "order_no": payload.get("order_no"),
-                     "recommendation": "ready_for_batch_fulfillment",
-                     "revived": bool(payload.get("revived"))},
+        output_json=pure.build_fulfillment_prepare_output(
+            order_id, payload.get("order_no"), payload.get("revived")),
         started_at=_now(), completed_at=_now())
     db.add(run)
     await db.flush()
@@ -196,19 +196,14 @@ async def _handle_supplier_offer_changed(db, event, trigger: EventTrigger) -> st
         return None
     old_cost = float(payload.get("old_landed_cost_cents") or 0)
     new_cost = float(payload.get("new_landed_cost_cents") or 0)
-    margin = ((product.price_cents - new_cost) / product.price_cents
-              if product.price_cents else 0)
     input_json = trigger.build_input(payload)
     run = ErpAgentRun(
         tenant_id=event.tenant_id, agent_type="supplier_price_monitor",
         status="completed", intent="Recheck Shop margin after supplier price change",
         idempotency_key=key, requested_by="system:pricing-agent",
-        input_json=input_json, output_json={
-            "product_id": product_id, "old_cost": old_cost,
-            "new_cost": new_cost, "margin": round(margin, 4),
-            "risk": "high" if margin < 0.25 else "low",
-            "recommendation": ("review Shop price" if margin < 0.25
-                                else "no action")},
+        input_json=input_json,
+        output_json=pure.recheck_margin(
+            product_id, product.price_cents, old_cost, new_cost),
         started_at=_now(), completed_at=_now())
     db.add(run)
     await db.flush()

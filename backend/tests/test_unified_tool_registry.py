@@ -133,20 +133,31 @@ def test_publish_carries_compensation(registry):
 
 
 def test_erp_handlers_delegate_to_legacy():
-    """已收编的 4 个 ERP 执行体 = 旧世界同一批纯函数（委托，非复制）。
+    """已收编的 9 个 ERP 执行体 = 旧世界同一批纯函数（委托，非复制）。
 
     ``erp_handlers._erp_handlers()`` 内部包了一层薄适配（从统一 input
     dict 里取字段），本身不能拿函数恒等比较；这里只断言它们能正确调用
     到旧函数、产出与旧函数直接调用一致的结果——即委托关系成立。
+
+    任务 L 绑的 4 个（snapshot/normalize/compliance/pricing.calculate）
+    委托旧世界本来就独立的纯函数；任务 S 新绑的 5 个（pricing.recheck /
+    fulfillment.prepare / fulfillment.recover / purchase.create_draft /
+    replenishment.generate_plan）委托的是从 DB 写入/审批流里新提炼出来的
+    ``services/shop_erp/erp_pure.py`` 纯函数——同样按「产出与提炼出的
+    纯函数直接调用一致」校验委托关系。
     """
     import asyncio
 
     from services.shop_erp import agent_runtime as ar
+    from services.shop_erp import erp_pure as pure
 
     bound = erp_handlers.build_erp_handlers()
     assert set(bound) == {
         "commerce.source.snapshot.capture", "commerce.product.normalize",
-        "commerce.compliance.check", "commerce.pricing.calculate"}
+        "commerce.compliance.check", "commerce.pricing.calculate",
+        "commerce.pricing.recheck", "commerce.fulfillment.prepare",
+        "commerce.fulfillment.recover", "commerce.purchase.create_draft",
+        "commerce.replenishment.generate_plan"}
 
     payload = {"source_channel": "1688", "title": "t", "price_cents": 1000}
     assert asyncio.run(bound["commerce.source.snapshot.capture"](payload)) == {
@@ -165,6 +176,46 @@ def test_erp_handlers_delegate_to_legacy():
     expected = ar._checks(normalized_via_handler)  # noqa: SLF001
     assert pricing_via_handler == {"margin": expected["estimated_margin"],
                                    "warnings": expected["warnings"]}
+
+    recheck_payload = {"product_id": "p1", "price_cents": 1000,
+                       "old_landed_cost_cents": 700,
+                       "new_landed_cost_cents": 900}
+    recheck_via_handler = asyncio.run(
+        bound["commerce.pricing.recheck"](recheck_payload))
+    assert recheck_via_handler == pure.recheck_margin("p1", 1000, 700, 900)
+
+    prepare_payload = {"order_id": "o1", "order_no": "ORD-1", "revived": True}
+    prepare_via_handler = asyncio.run(
+        bound["commerce.fulfillment.prepare"](prepare_payload))
+    assert prepare_via_handler == pure.build_fulfillment_prepare_output(
+        "o1", "ORD-1", True)
+
+    recover_via_handler = asyncio.run(
+        bound["commerce.fulfillment.recover"](
+            {"run_output": {"order_id": "o1"}}))
+    assert recover_via_handler == pure.build_fulfillment_recover_result(
+        {"order_id": "o1"})["action_output"]
+
+    create_draft_payload = {
+        "available_stock": 2, "safety_stock": 10,
+        "supplier_offers": [{
+            "id": "offer-1", "landed_cost_cents": 500, "unit_cost_cents": 500,
+            "fx_rate_to_usd": 1.0, "lead_time_days": 5, "quality_score": 4,
+            "moq": 10, "supplier_id": "s1", "source_channel": "1688",
+            "currency": "USD"}],
+        "supplier_reliability": {}}
+    create_draft_via_handler = asyncio.run(
+        bound["commerce.purchase.create_draft"](create_draft_payload))
+    assert create_draft_via_handler["recommended_qty"] == (
+        pure.calc_replenishment_qty(2, 10))
+    assert create_draft_via_handler["supplier_offer_id"] == "offer-1"
+
+    plan_item = {"suggest_qty": 20, "stock": 3, "reserved_stock": 1,
+                "on_order": 0, "velocity_daily": 0.5, "reorder_point": 8,
+                "urgency": "urgent", "sold_30d": 15}
+    plan_via_handler = asyncio.run(
+        bound["commerce.replenishment.generate_plan"](plan_item))
+    assert plan_via_handler == pure.build_replenishment_plan_fields(plan_item)
 
 
 def test_registry_seals_when_all_handlers_bound():

@@ -73,6 +73,7 @@ from app.infra.simple_cache import invalidate_prefix
 from services.shop_common import platform_tenant_id
 from services.shop_order import order_statemachine as osm
 from services.shop_erp import erp_ai
+from services.shop_erp import erp_pure as pure
 from services.shop_erp.audit import record_audit
 from services.shop_erp.agent_runtime import (
     _action, apply_source_update, start_source_import)
@@ -147,26 +148,7 @@ async def _best_supplier_offer(db, tid: str, product_id: str,
         if not po.expected_at or po.received_at <= po.expected_at:
             stats[1] += 1
 
-    def weighted_cost(item):
-        base = ((item.landed_cost_cents or item.unit_cost_cents)
-                * max(item.fx_rate_to_usd, 0.0001)
-                * (1 + min(item.lead_time_days, 365) / 1000)
-                * (1 + max(0, 3 - item.quality_score) / 100))
-        total, on_time = reliability.get(item.supplier_id, [0, 0])
-        return base * (1 + (1 - on_time / total) * 0.2 if total else 1)
-
-    offer = min(rows, key=lambda item: (
-        weighted_cost(item),
-        item.moq))
-    score = ((offer.landed_cost_cents or offer.unit_cost_cents)
-             * max(offer.fx_rate_to_usd, 0.0001))
-    total, on_time = reliability.get(offer.supplier_id, [0, 0])
-    reliability_note = (f" on_time={on_time}/{total}" if total
-                        else " on_time=unrated")
-    reason = (f"{offer.source_channel}; landed={offer.landed_cost_cents}"
-              f" {offer.currency}; lead_time={offer.lead_time_days}d;"
-              f" quality={offer.quality_score}/5;{reliability_note}")
-    return offer, round(score, 4), reason
+    return pure.pick_best_supplier_offer(rows, reliability)
 
 
 async def _require_supplier(db, tid: str, supplier_id: str) -> None:
@@ -692,17 +674,16 @@ async def approve_agent_run(run_id: str,
     if not action:
         raise HTTPException(422, "agent action not found")
     if action.tool_name == "fulfillment.recover":
+        recover_result = pure.build_fulfillment_recover_result(run.output_json)
         approval.status = "approved"
         approval.reviewed_by = auth.user_id
         approval.reviewed_at = _now()
         action.status = "succeeded"
-        action.output_json = {"approved": True,
-                              "recommendation": "retry after stock review"}
+        action.output_json = recover_result["action_output"]
         action.completed_at = _now()
         run.status = "completed"
         run.completed_at = _now()
-        run.output_json = {**(run.output_json or {}),
-                           "approved_for_manual_retry": True}
+        run.output_json = recover_result["run_output"]
         record_audit(db, auth, action="agent.fulfillment.recovery.approved",
                      entity_type="agent_run", entity_id=run.id,
                      after=run.output_json)
@@ -802,7 +783,7 @@ async def approve_agent_run(run_id: str,
     if action.tool_name == "purchase.create_draft":
         stock = int((run.output_json or {}).get("available_stock", 0))
         safety = int((run.output_json or {}).get("safety_stock", 0))
-        qty = max(5, safety * 2 - stock)
+        qty = pure.calc_replenishment_qty(stock, safety)
         variant_id = str((run.output_json or {}).get("variant_id", ""))
         offer, score, supplier_reason = await _best_supplier_offer(
             db, auth.tenant_id, product_id, variant_id)
@@ -2371,17 +2352,15 @@ async def generate_replenishment_plans(auth: AuthContext = Depends(_erp_operator
                 variant_id=item.get("variant_id", ""))
             db.add(plan)
             created += 1
-        urgency = item.get("urgency", "ok")
-        plan.recommended_qty = int(item["suggest_qty"])
-        plan.available_stock = int(item["stock"])
-        plan.reserved_stock = int(item.get("reserved_stock", 0))
-        plan.on_order = int(item.get("on_order", 0))
-        plan.forecast_daily = float(item.get("velocity_daily", 0))
-        plan.reorder_point = int(item.get("reorder_point", 0))
-        plan.confidence = {"urgent": 0.95, "soon": 0.8, "ok": 0.6}.get(
-            urgency, 0.5)
-        plan.reason = (f"{urgency}; 近30日销量 {item['sold_30d']}，"
-                       f"库存 {item['stock']}，在途 {item.get('on_order', 0)}")
+        fields = pure.build_replenishment_plan_fields(item)
+        plan.recommended_qty = fields["recommended_qty"]
+        plan.available_stock = fields["available_stock"]
+        plan.reserved_stock = fields["reserved_stock"]
+        plan.on_order = fields["on_order"]
+        plan.forecast_daily = fields["forecast_daily"]
+        plan.reorder_point = fields["reorder_point"]
+        plan.confidence = fields["confidence"]
+        plan.reason = fields["reason"]
         offer, score, supplier_reason = await _best_supplier_offer(
             db, auth.tenant_id, item["product_id"], item.get("variant_id", ""))
         plan.supplier_offer_id = offer.id if offer else ""
