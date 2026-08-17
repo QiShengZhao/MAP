@@ -19,7 +19,8 @@
     "build:erp": "npm run build --workspace @map/erp",
     "build:shopfront": "npm run build --workspace @map/shopfront",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "lint": "npm run lint --workspaces --if-present"
+    "lint": "npm run lint --workspaces --if-present",
+    "route-smoke": "node scripts/run-route-smoke.mjs"
   },
   "devDependencies": {
     "typescript": "^5.6.3"

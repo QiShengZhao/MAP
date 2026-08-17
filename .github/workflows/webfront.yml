@@ -1,0 +1,55 @@
+name: Frontend CI
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+# 只在前端相关改动时触发，避免每次后端改动都跑一遍 npm install/build
+on:
+  push:
+    branches: [main, "codex/**"]
+    paths:
+      - "webfront/**"
+      - ".github/workflows/webfront.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "webfront/**"
+      - ".github/workflows/webfront.yml"
+
+concurrency:
+  group: webfront-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  typecheck-and-build:
+    name: typecheck + route smoke + build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: webfront
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: webfront/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck all workspaces
+        run: npm run typecheck
+
+      - name: Route registry smoke (erp + console navigation)
+        run: npm run route-smoke
+
+      - name: Build ERP
+        run: npm run build:erp
+
+      - name: Build Console
+        run: npm run build:console
+
+      - name: Build Shopfront
+        run: npm run build:shopfront
