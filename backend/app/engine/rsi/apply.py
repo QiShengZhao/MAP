@@ -20,10 +20,13 @@ from dataclasses import dataclass
 from typing import Callable, Literal
 
 from app.engine.contracts import ContractError, EvalSuite, Playbook
-from app.engine.eval.runner import Decider, SuiteReport, run_suite
+from app.engine.eval.change_gate import (ChangeDescriptor, ChangeType,
+                                         gate_change)
+from app.engine.eval.runner import Decider, SuiteReport
 from app.engine.rsi.guard import (RSIChangeKind, RSIPermissionError,
                                   RSIProposal, assert_rsi_may_apply,
                                   requires_human_review)
+from app.engine.rsi.levels import SelfImproveLevel
 from app.engine.rsi.pacing import PacingContext, assert_pacing_allows
 
 # (新参数值, 新版本号) -> 新版剧本。由 domain pack 提供——引擎不知道
@@ -97,13 +100,26 @@ async def apply_threshold_proposal(
             f"rebuild must bump version exactly once: "
             f"{old_playbook.version} -> {new_playbook.version}")
 
-    # 5. Eval Gate 复核（含 held-out——最终门禁必须全量）
-    report = await run_suite(eval_suite, decider, include_held_out=True)
-    if not report.gate_passed:
+    # 5. 统一改动准入闸（F-9 gate_change：内部 run_suite 强制含 held-out）。
+    # 不再直接调 run_suite——四类改动共用一个闸口，避免「同一门禁两处
+    # 判定」随时间漂移出两套标准。剧本阈值改动按定义是 PLAYBOOK 类。
+    gate_report = await gate_change(
+        ChangeDescriptor(change_type=ChangeType.PLAYBOOK,
+                         rsi_level=SelfImproveLevel(proposal.level),
+                         target=old_playbook.id,
+                         description=proposal.description),
+        eval_suite, decider, human_approved=human_approved)
+    if gate_report.eval_report is None:
+        # 层级前置拒绝不该走到这里——步骤 2 已核验人审；走到了说明两处
+        # 判定不一致，这必须响，不能包装成「eval 没过」。
+        raise ContractError(
+            f"change gate rejected before eval ({gate_report.reason}) — "
+            "apply-side prechecks and gate prechecks have diverged")
+    if not gate_report.approved:
         return ApplyResult(applied=False, reason="eval_gate_failed",
                            old_playbook=old_playbook, new_playbook=None,
-                           eval_report=report)
+                           eval_report=gate_report.eval_report)
 
     return ApplyResult(applied=True, reason="applied",
                        old_playbook=old_playbook, new_playbook=new_playbook,
-                       eval_report=report)
+                       eval_report=gate_report.eval_report)
