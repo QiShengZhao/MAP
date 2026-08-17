@@ -81,7 +81,9 @@ ALLOWED_FOREIGN: dict[str, dict[str, set[str]]] = {
         #   跨库访问而非错绑。
         # User / SellerShop：platform 域实体，应随 platform_client 收敛
         #   （shop_common 也在燃尽同一条），这两项才是真正待清的。
-        bind.PLATFORM: {"EvalCaseRecord", "SellerShop", "UsageRecord", "User"},
+        # EvalCaseRecord 已燃尽（3B0-2：捕获写移入
+        # app.intelligence.eval_registry.capture，api.py 不再直接 import）。
+        bind.PLATFORM: {"SellerShop", "UsageRecord", "User"},
     },
 }
 

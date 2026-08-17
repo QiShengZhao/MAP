@@ -60,7 +60,7 @@ from app.domain.erp_models import (
     CrmContact, CrmInteraction, CrmTask,
 )
 from app.domain.models import (
-    AgentDecision, AnalyticsEvent, EvalCaseRecord,
+    AgentDecision, AnalyticsEvent,
     Order, OrderItem, Product, ProductVariant,
     RefundRequest, SellerLedgerEntry, SellerPayout, SellerShop,
     Shipment, ShipmentItem, ShopCategory, ShopCoupon, TrackingEvent, User,
@@ -863,12 +863,14 @@ async def _capture_rejection_eval_case(tenant_id: str, decision_id: str,
     """
     from app.infra.db import session_for
     from app.infra.db_bindings import PLATFORM
+    from app.intelligence.eval_registry.capture import capture_rejection_case
     try:
         async with session_for(PLATFORM) as pdb:
-            pdb.add(EvalCaseRecord(
-                tenant_id=tenant_id, domain="commerce", tags=["rejected"],
-                decision_id=decision_id, rejected_reason=reason,
-                input_snapshot=snapshot))
+            # 3B0-2 委托切换：双写旧 eval_cases（字段级不变）+ 新
+            # eval_registry_cases，弃用封口在 3B 出口（plan §3.3）。
+            await capture_rejection_case(
+                pdb, tenant_id=tenant_id, decision_id=decision_id,
+                reason=reason, snapshot=snapshot)
             await pdb.commit()
     except Exception:  # noqa: BLE001 —— 样本捕获失败不改变审批结论
         log.exception("rejection eval case capture failed decision=%s",
