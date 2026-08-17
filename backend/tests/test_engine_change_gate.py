@@ -3,13 +3,14 @@
 """
 import pytest
 
-from app.engine.contracts import ContractError, EvalCase, EvalSuite, Expr, Snapshot
+from app.engine.contracts import (ContractError, EvalCase, EvalSuite, Expr,
+                                  Score, Snapshot)
 from app.engine.eval import scoring
 from app.engine.eval.change_gate import (ALLOWED_LEVELS, ChangeDescriptor,
                                           ChangeGateReport, ChangeType,
                                           gate_change)
 from app.engine.eval.e2e import EpisodeResult, PerturbationCheck
-from app.engine.eval.runner import DecisionRecord, SuiteReport
+from app.engine.eval.runner import CaseResult, DecisionRecord, SuiteReport
 from app.engine.rsi.levels import SelfImproveLevel
 
 pytestmark = pytest.mark.asyncio
@@ -178,10 +179,23 @@ async def test_eval_gate_failed_rejected():
 async def test_gate_change_forces_include_held_out(monkeypatch):
     calls = {}
 
+    def _passing_result(held_out: bool) -> CaseResult:
+        score = Score(compliance=True, approval_correct=True,
+                     attribution_valid=True)
+        return CaseResult(case_id="commerce.case1", held_out=held_out,
+                          repeats=(), score=score, soft_score=1.0,
+                          passed=True)
+
     async def _fake_run_suite(suite, decider, *, include_held_out=False,
                               held_out_salt="", soft_score_fn=None):
         calls["include_held_out"] = include_held_out
-        return SuiteReport(suite_id=suite.id, results=())
+        # 非空、全通过的结果集——只验证「forced include_held_out」这一件
+        # 事，不依赖空集 gate_passed 的真空语义（TASK 3B6-0 之后空集显式
+        # 判假，见 test_gate_change_forces_include_held_out_but_no_results
+        # _fails_closed）。
+        return SuiteReport(suite_id=suite.id,
+                           results=(_passing_result(False),
+                                    _passing_result(True)))
 
     import app.engine.eval.change_gate as change_gate_mod
     monkeypatch.setattr(change_gate_mod, "run_suite", _fake_run_suite)
@@ -191,8 +205,27 @@ async def test_gate_change_forces_include_held_out(monkeypatch):
                                   target="commerce.decider.model_v2")
     report = await gate_change(descriptor, _suite(), _good_decider)
     assert calls["include_held_out"] is True
-    # 空结果集的 gate_passed 按 all([]) 为真 —— 确认 fake 生效即可
     assert report.approved is True
+
+
+async def test_gate_change_fails_closed_on_empty_eval_results(monkeypatch):
+    """TASK 3B6-0：suite 没有产出任何结果（空 results）必须显式拒绝，
+    不能被 ``all(())`` 的真空语义悄悄放行成「过闸」。"""
+    async def _fake_run_suite(suite, decider, *, include_held_out=False,
+                              held_out_salt="", soft_score_fn=None):
+        return SuiteReport(suite_id=suite.id, results=())
+
+    import app.engine.eval.change_gate as change_gate_mod
+    monkeypatch.setattr(change_gate_mod, "run_suite", _fake_run_suite)
+
+    descriptor = ChangeDescriptor(change_type=ChangeType.MODEL,
+                                  rsi_level=SelfImproveLevel.L_A,
+                                  target="commerce.decider.model_v2")
+    report = await gate_change(descriptor, _suite(), _good_decider)
+    assert report.approved is False
+    assert report.reason == "eval_gate_failed"
+    assert report.eval_report.gate_passed is False
+    assert report.eval_report.pass_rate is None
 
 
 # ---------------------------------------------------------------- ±50% 扰动门

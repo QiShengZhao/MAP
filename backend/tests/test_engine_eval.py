@@ -5,10 +5,11 @@ held-out 划分的稳定性与不可见性。
 """
 import pytest
 
-from app.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
+from app.engine.contracts import EvalCase, EvalSuite, Expr, Score, Snapshot
 from app.engine.eval import scoring
 from app.engine.eval.held_out import is_held_out, split_cases
-from app.engine.eval.runner import DecisionRecord, run_case, run_suite
+from app.engine.eval.runner import (CaseResult, DecisionRecord, SuiteReport,
+                                    run_case, run_suite)
 
 pytestmark = pytest.mark.asyncio
 
@@ -146,8 +147,73 @@ async def test_run_suite_include_held_out_toggle():
     assert len(full.held_out) > 0
     assert full.gate_passed is True
     assert full.pass_rate == 1.0
+    assert full.visible_count == len(full.visible)
+    assert full.held_out_count == len(full.held_out)
+    assert full.visible_count + full.held_out_count == 20
 
 
 def test_scoring_registry_unknown_raises():
     with pytest.raises(KeyError, match="no scoring function"):
         scoring.get("does.not.exist")
+
+
+# --------------------------------------------------- TASK 3B6-0：空集语义
+
+
+def _passing_case_result(case_id: str, held_out: bool) -> CaseResult:
+    score = Score(compliance=True, approval_correct=True,
+                 attribution_valid=True)
+    return CaseResult(case_id=case_id, held_out=held_out, repeats=(),
+                      score=score, soft_score=1.0, passed=True)
+
+
+def test_pass_rate_family_is_none_on_empty_results():
+    """空 ``results`` 三个率都必须是 ``None``，不是真空的 1.0——「没有
+    样本」和「全部通过」必须可区分（TASK 3B6-0）。"""
+    report = SuiteReport(suite_id="commerce.suite", results=())
+    assert report.pass_rate is None
+    assert report.visible_pass_rate is None
+    assert report.held_out_pass_rate is None
+    assert report.visible_count == 0
+    assert report.held_out_count == 0
+
+
+def test_gate_passed_false_on_empty_results():
+    """空 ``results`` 的 ``gate_passed`` 必须显式为 False——``all(())``
+    的真空真值不能被当作「过闸」，否则零覆盖会被伪装成通过。"""
+    report = SuiteReport(suite_id="commerce.suite", results=())
+    assert report.gate_passed is False
+
+
+def test_held_out_pass_rate_none_when_held_out_set_empty_but_suite_passes():
+    """held-out 子集为空（如 ``held_out_ratio=0.0``），但 visible 子集全部
+    通过：``held_out_pass_rate`` 报 None（样本不足），``visible_pass_rate``/
+    ``pass_rate`` 仍是正常的 1.0；整体 ``gate_passed`` 不受 held-out 空集
+    影响（它按「是否有任意 case 未过」判定，不是按 held_out 子集是否非
+    空判定）。"""
+    results = (_passing_case_result("c1", held_out=False),
+              _passing_case_result("c2", held_out=False))
+    report = SuiteReport(suite_id="commerce.suite", results=results)
+    assert report.held_out_count == 0
+    assert report.held_out_pass_rate is None
+    assert report.visible_count == 2
+    assert report.visible_pass_rate == 1.0
+    assert report.pass_rate == 1.0
+    assert report.gate_passed is True
+
+
+async def test_run_suite_held_out_ratio_zero_yields_none_held_out_rate():
+    """端到端版本：真的用 ``held_out_ratio=0.0`` 跑一遍 ``run_suite``，
+    确认 held-out 分桶真的是空的、``held_out_pass_rate`` 因此是 None。"""
+    scoring.register("test.stub",
+                     lambda case, d: {"self_consistency": 1.0,
+                                      "action_efficiency": 1.0})
+    cases = [_case(f"commerce.case{i}", n_repeats=1) for i in range(5)]
+    suite = _suite(*cases, baseline_score=0.5, gate_threshold=1.0,
+                  held_out_ratio=0.0)
+    report = await run_suite(suite, _good_decider, include_held_out=True)
+    assert report.held_out_count == 0
+    assert report.held_out_pass_rate is None
+    assert report.visible_count == 5
+    assert report.pass_rate == 1.0
+    assert report.gate_passed is True

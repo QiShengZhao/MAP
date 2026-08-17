@@ -70,27 +70,51 @@ class SuiteReport:
     def held_out(self) -> tuple[CaseResult, ...]:
         return tuple(r for r in self.results if r.held_out)
 
-    @staticmethod
-    def _pass_rate(results: tuple[CaseResult, ...]) -> float:
-        return (sum(1 for r in results if r.passed) / len(results)
-                if results else 1.0)
+    @property
+    def visible_count(self) -> int:
+        return len(self.visible)
 
     @property
-    def pass_rate(self) -> float:
+    def held_out_count(self) -> int:
+        return len(self.held_out)
+
+    @staticmethod
+    def _pass_rate(results: tuple[CaseResult, ...]) -> float | None:
+        """空集返回 ``None``，不是 1.0——「没有样本」和「全部通过」是两回事，
+        必须可区分（TASK 3B6-0：held-out 空集此前显示满分，把零覆盖伪装成
+        100% 通过，是本仓库「判据静默做错事」模式在评测层的变体）。持久化/
+        展示层看到 ``None`` 应渲染「样本不足 / not_applicable」，不能当 0
+        或 1 处理。"""
+        return (sum(1 for r in results if r.passed) / len(results)
+                if results else None)
+
+    @property
+    def pass_rate(self) -> float | None:
         return self._pass_rate(self.results)
 
     @property
-    def visible_pass_rate(self) -> float:
+    def visible_pass_rate(self) -> float | None:
         return self._pass_rate(self.visible)
 
     @property
-    def held_out_pass_rate(self) -> float:
+    def held_out_pass_rate(self) -> float | None:
         return self._pass_rate(self.held_out)
 
     @property
     def gate_passed(self) -> bool:
-        """整体是否过闸：全部 case（含 held-out）都必须过。"""
-        return all(r.passed for r in self.results)
+        """整体是否过闸：全部 case（含 held-out）都必须过，且必须至少有
+        一个 case 产出结果。
+
+        空 ``results`` 显式判 False，不做真空 True（``all(())`` 天然为
+        真，若不特判会把「suite 没有跑出任何样本」悄悄放行成「过闸」）。
+        普查未发现任何依赖「空 suite 应该过闸」的合法路径——
+        ``change_gate.gate_change`` 与 ``rsi_round.run_first_rsi_round``
+        都只在真的跑过 eval 后才看这个字段，没有调用方期待零样本时放行；
+        ``EvalSuite``（contracts 层，本任务不改）也没有保证 ``cases`` 非空
+        的构造期校验，所以运行期必须在这里兜底，而不是假设永远有样本。
+        零样本理应是「没法判定，别放行」，与硬项/方差门禁一样对待——
+        样本不足不能被静默计成合格。"""
+        return bool(self.results) and all(r.passed for r in self.results)
 
 
 def run_case_layer_a(case: EvalCase, decision: DecisionRecord
