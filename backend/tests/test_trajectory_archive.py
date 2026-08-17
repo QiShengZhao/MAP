@@ -109,7 +109,7 @@ async def test_build_steps_keeps_the_three_mandated_fields(db_session):
 async def test_archive_writes_jsonl_and_row(db_session, monkeypatch):
     captured = {}
 
-    async def fake_put(key, data, mime="application/octet-stream"):
+    async def fake_put(key, data, mime="application/octet-stream", bucket=None):
         captured["key"], captured["data"], captured["mime"] = key, data, mime
 
     from app.infra import object_storage as os_mod
@@ -177,7 +177,7 @@ async def test_rebuild_script_produces_training_samples(db_session,
     """出口验收 #6：从归档重建出 (context, action, outcome) 三元组。"""
     blob = {}
 
-    async def fake_put(key, data, mime="application/octet-stream"):
+    async def fake_put(key, data, mime="application/octet-stream", bucket=None):
         blob["data"] = data
 
     from app.infra import object_storage as os_mod
@@ -308,7 +308,7 @@ async def test_archive_run_wires_real_decision_signals_and_memory_ids(
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     monkeypatch.setattr(db_mod, "SessionLocal", factory)
 
-    async def fake_put(key, data, mime="application/octet-stream"):
+    async def fake_put(key, data, mime="application/octet-stream", bucket=None):
         return None
 
     from app.infra import object_storage as os_mod
@@ -390,7 +390,7 @@ async def test_archive_then_settle_backfills_the_same_trajectory_row(
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     monkeypatch.setattr(db_mod, "SessionLocal", factory)
 
-    async def fake_put(key, data, mime="application/octet-stream"):
+    async def fake_put(key, data, mime="application/octet-stream", bucket=None):
         return None
 
     from app.infra import object_storage as os_mod

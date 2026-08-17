@@ -359,6 +359,26 @@ class Settings(BaseSettings):
     # producer、不写 kafka_published_at。
     DOMAIN_EVENTS_KAFKA_ENABLED: bool = False
 
+    # 3A3-1：Raw Lake 三桶分层（batch3A-plan §5，plan.md §6.1 L2）。现有
+    # `agent-artifacts`（S3_BUCKET）桶不动——artifact/checkpoint/商品图仍
+    # 原地；这三个是新桶，见 app/infra/lake.py 模块 docstring 的分层与不可
+    # 变前缀约定。
+    LAKE_RAW_BUCKET: str = "map-raw"
+    LAKE_DATASETS_BUCKET: str = "map-datasets"
+    LAKE_MODELS_BUCKET: str = "map-models"
+
+    # 3A3-2：轨迹归档 NDJSON 之外追加同分区布局的 Parquet 双写（map-raw/
+    # trajectories/...），见 app/platform_services/trajectory_archive.py。
+    # 默认开——本机 compose 栈验证期（ADR-01），失败不影响 NDJSON 主路径
+    # （best-effort 惯例，同 S3 put 失败仍落库的既有纪律）。
+    TRAJECTORY_PARQUET_ENABLED: bool = True
+
+    # 3A3-3：事件归档 job（app/eventbus/event_archiver.py）——消费
+    # run-events + domain-events 两 topic，攒批落 map-raw/events/。默认
+    # 关闭：等 3A2 会话的本机 kafka 栈验证通过后再开（与该会话在 compose/
+    # kafka 拓扑上的协作点，见任务报告）。
+    EVENT_ARCHIVER_ENABLED: bool = False
+
     # --- lane P flags ---
     # 3A0-8（二期结项结转-6）：guard_metrics 定时消费器。F-23/F-24 把
     # 「评估+告警」「劣化→回滚」都接线完成了，但截至本任务之前只有手动

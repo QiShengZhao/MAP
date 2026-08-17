@@ -176,6 +176,128 @@ def trajectory_key(env: str, tenant_id: str, run_id: str,
             f"{run_id}.jsonl")
 
 
+def trajectory_parquet_key(env: str, tenant_id: str, run_id: str,
+                           when: datetime) -> str:
+    """三期 3A3-2：与 ``trajectory_key`` 完全同一分区布局，仅扩展名不同——
+    Parquet 副本要能和 NDJSON 副本按同一套 (env, tenant, y, m, d, run_id)
+    坐标对上，下游工具按 run_id 找一条轨迹时不用记两套路径规则。落 map-raw
+    桶（``app.infra.lake.RAW_BUCKET``），与 NDJSON 落哪个桶是两件独立的事
+    ——见 ``lake.py`` 模块 docstring「轨迹归档的分界时间」一节。
+    """
+    return (f"trajectories/{env}/{tenant_id}/{when:%Y}/{when:%m}/{when:%d}/"
+            f"{run_id}.parquet")
+
+
+# 三期 3A3-2：Parquet 双写的列 schema，逐列对齐 build_steps() 产出的 step
+# 字段名——下游工具照着 step dict 的键名就能在 Parquet 里找到对应列，不用
+# 另外维护一张映射表。嵌套结构（context_digest.signals/tool_call/
+# tool_result/retrieval/model_call/messages）没有展开成 Parquet struct 列：
+# 这些字段形状会随事件类型变化（tool.call 才有 tool_call，retrieval.result
+# 才有 retrieval……），把它们摊成 struct 列要么大量列全 null、要么跨行 schema
+# 不统一，两者都比"JSON 字符串列，需要时按需 json.loads"更难用。这与
+# NDJSON 落盘时"messages/tool_call 等字段本来就是 dict/list"的语义一致，
+# 只是 Parquet 列式存储要求每行同构，JSON 字符串是这个约束下最不失真的选择
+# ——不是偷懒，是"过早决定训练格式，两年后真要用时格式往往不对"这条纪律
+# （模块 docstring 开头）在列式格式上的延伸。
+def _steps_to_parquet_bytes(steps: list[dict], *, tenant_id: str,
+                            env: str) -> bytes:
+    import io
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    def _dump(v):
+        return None if v is None else json.dumps(v, ensure_ascii=False)
+
+    schema = pa.schema([
+        ("run_id", pa.string()),
+        ("step", pa.int64()),
+        ("ts", pa.string()),
+        ("role", pa.string()),
+        # context_digest 三键（模块 docstring「context_digest 三字段回填
+        # 状态」）各自一列：signals 形状不定，仍走 JSON 字符串；memory_ids
+        # 本身就是同构的字符串列表，Parquet 原生 list<string> 装得下，没有
+        # JSON 字符串化的必要。
+        ("context_digest_signals", pa.string()),
+        ("context_digest_memory_ids", pa.list_(pa.string())),
+        ("context_digest_objective_id", pa.string()),
+        ("messages", pa.string()),
+        ("tool_call", pa.string()),
+        ("tool_result", pa.string()),
+        ("retrieval", pa.string()),
+        ("model_call", pa.string()),
+        ("model", pa.string()),
+        ("prompt_tokens", pa.int64()),
+        ("completion_tokens", pa.int64()),
+        # decision_id/env/tenant 三键——batch3A-plan §5 3A3-2 交付项明确要求
+        # 的列（decision_id 已是 step 字段，env/tenant 是 run 级属性，按列
+        # 重复写进每一行，换取"不用联表就能按 env/tenant 过滤一个 Parquet
+        # 文件"的可查询性）。
+        ("decision_id", pa.string()),
+        ("outcome_verdict", pa.string()),
+        ("env", pa.string()),
+        ("tenant_id", pa.string()),
+    ])
+    columns = {
+        "run_id": [s.get("run_id", "") for s in steps],
+        "step": [int(s.get("step", 0) or 0) for s in steps],
+        "ts": [s.get("ts", "") for s in steps],
+        "role": [s.get("role", "") for s in steps],
+        "context_digest_signals": [
+            _dump((s.get("context_digest") or {}).get("signals"))
+            for s in steps],
+        "context_digest_memory_ids": [
+            list((s.get("context_digest") or {}).get("memory_ids") or [])
+            for s in steps],
+        "context_digest_objective_id": [
+            (s.get("context_digest") or {}).get("objective_id", "")
+            for s in steps],
+        "messages": [_dump(s.get("messages")) for s in steps],
+        "tool_call": [_dump(s.get("tool_call")) for s in steps],
+        "tool_result": [_dump(s.get("tool_result")) for s in steps],
+        "retrieval": [_dump(s.get("retrieval")) for s in steps],
+        "model_call": [_dump(s.get("model_call")) for s in steps],
+        "model": [s.get("model", "") for s in steps],
+        "prompt_tokens": [int(s.get("prompt_tokens", 0) or 0) for s in steps],
+        "completion_tokens": [int(s.get("completion_tokens", 0) or 0)
+                              for s in steps],
+        "decision_id": [s.get("decision_id", "") for s in steps],
+        "outcome_verdict": [s.get("outcome_verdict") for s in steps],
+        "env": [env] * len(steps),
+        "tenant_id": [tenant_id] * len(steps),
+    }
+    table = pa.table(columns, schema=schema)
+    buf = io.BytesIO()
+    pq.write_table(table, buf)
+    return buf.getvalue()
+
+
+async def _write_trajectory_parquet(run: Run, steps: list[dict], *,
+                                    env: str, when: datetime) -> None:
+    """三期 3A3-2：NDJSON 主路径之外的 best-effort 双写。失败只记日志——
+    这份 steps 已经在 NDJSON 里保真落了一份（或者 NDJSON 也失败了但已经
+    落库，见 ``archive_run`` 里 S3 失败仍落库的同一纪律），Parquet 这份
+    丢了不是"数据真的丢了"，是"这次没有列式副本"，不值得为它拖垮或重试
+    整条归档主路径。"""
+    if not settings.TRAJECTORY_PARQUET_ENABLED:
+        return
+    try:
+        from app.infra import lake
+        from app.infra.object_storage import object_storage
+
+        key = trajectory_parquet_key(env, run.tenant_id, run.id, when)
+        body = _steps_to_parquet_bytes(steps, tenant_id=run.tenant_id, env=env)
+        await lake.ensure_buckets((lake.RAW_BUCKET,))
+        await object_storage.put(key, body,
+                                 mime="application/vnd.apache.parquet",
+                                 bucket=lake.RAW_BUCKET)
+        log.info("archived trajectory parquet run=%s key=%s rows=%d",
+                 run.id, key, len(steps))
+    except Exception:
+        log.warning("trajectory parquet write failed run=%s", run.id,
+                    exc_info=True)
+
+
 def build_steps(run: Run, events: list[RunEvent], *,
                 signals: dict | None = None) -> list[dict]:
     """RunEvent 序列 → 可蒸馏的 step 列表。
@@ -361,14 +483,26 @@ async def archive_run(db, run: Run, *, env: str = "prod") -> bool:
         body = "\n".join(json.dumps(s, ensure_ascii=False)
                          for s in steps).encode("utf-8")
         try:
+            from app.infra import lake
             from app.infra.object_storage import object_storage
-            await object_storage.put(key, body, mime="application/x-ndjson")
+            # 3A3 验收裁定（2026-08-17）：NDJSON 新写入随 Parquet 一并落
+            # map-raw——batch3A-plan §5 的约定是「轨迹归档新写入切到 map-raw，
+            # 旧对象不搬迁」。分界时间 = 本提交上线时刻；此前的 NDJSON 仍在
+            # agent-artifacts，按约定不迁移。
+            await object_storage.put(key, body, mime="application/x-ndjson",
+                                     bucket=lake.RAW_BUCKET)
         except Exception:
             # S3 不可用时仍然落库：turns 里已经有完整轨迹，S3 只是给离线管道
             # 用的那一份。两者都丢才是真的丢数据。
             log.warning("trajectory s3 put failed run=%s key=%s", run.id, key,
                         exc_info=True)
             key = ""
+
+        # 三期 3A3-2：NDJSON 主路径之后追加 Parquet 双写，best-effort，见
+        # _write_trajectory_parquet 的 docstring。不放进上面的 try/except
+        # ——那个 except 只覆盖 NDJSON 的失败语义（降级为 key=""），Parquet
+        # 有自己独立的失败处理，两条路径不共享同一个 except 分支。
+        await _write_trajectory_parquet(run, steps, env=env, when=when)
 
         db.add(AgentTrajectory(
             tenant_id=run.tenant_id, env=env, run_id=run.id,
