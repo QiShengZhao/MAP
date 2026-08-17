@@ -26,6 +26,18 @@ TOPICS = {
     "run-events-json": dict(partitions=6, rf=settings.KAFKA_RF, config={
         "retention.ms": str(3600 * 1000),
     }),
+    # 三期 3A1-1：ERP 领域事件（DOMAIN_EVENT_V1）的 Kafka 落点。12 分区对齐
+    # run-events 的既有规模；30d 保留给下游批同步/对账留出补采窗口（比
+    # run-events 的 7d 更长——领域事件是业务事实，补采代价比运行时事件更
+    # 高）。生产者侧按 tenant_id 做消息 key（见
+    # services/shop_erp/events.py 的 Kafka sink），本 dict 只声明 topic
+    # 级配置，不含分区键——分区键是生产者调用 send_and_wait(key=...) 时
+    # 决定的。
+    "domain-events": dict(partitions=12, rf=settings.KAFKA_RF, config={
+        "retention.ms": str(30 * 24 * 3600 * 1000),
+        "cleanup.policy": "delete",
+        "min.insync.replicas": str(min(2, settings.KAFKA_RF)),
+    }),
 }
 
 

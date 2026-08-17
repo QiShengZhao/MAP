@@ -5,7 +5,12 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import select, update
 
+from app.config import settings
 from app.domain.erp_models import ErpOutboxEvent
+from app.eventbus import bus
+from app.eventbus.avro_serde import avro_encode
+from app.eventbus.kafka_client import KafkaProducerHolder
+from app.eventbus.schemas import DOMAIN_EVENT_V1
 from app.infra import db as db_mod
 from app.infra.db_bindings import CATALOG
 from app.infra.redis_client import redis_client
@@ -110,6 +115,21 @@ async def publish_pending_events(limit: int = 100) -> int:
                 event.published_at = _now()
                 event.last_error = ""
                 published += 1
+                if settings.DOMAIN_EVENTS_KAFKA_ENABLED:
+                    # Kafka sink（3A1-2）：独立 try/except，绝不并入下面
+                    # Redis/dispatch 的失败处理——Kafka 抖动不该把一条已经
+                    # 成功发布到 Redis 的事件误判成需要退避重试的 Redis
+                    # 失败。kafka_published_at 是它唯一的落点，失败时留空,
+                    # 由 publish_pending_domain_events_to_kafka() 独立重试。
+                    try:
+                        await _publish_domain_event_to_kafka(event)
+                        event.kafka_published_at = _now()
+                        _kafka_fail_counts.pop(event.id, None)
+                        _kafka_next_retry_at.pop(event.id, None)
+                    except Exception as kexc:  # noqa: BLE001
+                        log.warning("ERP outbox Kafka sink failed %s: %s",
+                                    event.id, kexc)
+                        _note_kafka_failure(event.id)
             except Exception as exc:  # noqa: BLE001
                 event.last_error = str(exc)[:2000]
                 if event.attempts >= event.max_attempts:
@@ -128,6 +148,88 @@ async def publish_pending_events(limit: int = 100) -> int:
                                 event.id, exc)
         await db.commit()
     return published
+
+
+# ------------------------------------------------------------ Kafka sink (3A1-2)
+# 领域事件到 Kafka domain-events topic 的双写。设计约束（batch3A-plan §3.3，
+# ADR-24）：PG outbox 表仍是唯一事实源，Kafka 只是传输——Kafka 失败绝不能
+# 反过来影响 Redis 路径的状态机（status/attempts/available_at 只服务
+# Redis，上面 publish_pending_events() 的 Redis 分支一行未改）。
+#
+# 重试退避状态是进程内存态，不落库：本任务边界只许 ErpOutboxEvent 加
+# kafka_published_at 一列，装不下每行的失败计数/下次重试时刻。退避形状复用
+# Redis 路径同一公式（``min(3600, 2 ** min(n, 10))``）。进程重启相当于退避
+# 清零——对「终将发出」的领域事件语义无害，比因退避状态丢失而永久卡住更
+# 安全。
+_kafka_fail_counts: dict[str, int] = {}
+_kafka_next_retry_at: dict[str, datetime] = {}
+
+
+def _note_kafka_failure(event_id: str) -> None:
+    fails = _kafka_fail_counts.get(event_id, 0) + 1
+    _kafka_fail_counts[event_id] = fails
+    _kafka_next_retry_at[event_id] = _now() + timedelta(
+        seconds=min(3600, 2 ** min(fails, 10)))
+
+
+async def _publish_domain_event_to_kafka(event) -> None:
+    """把一条 outbox 事件编码为 DOMAIN_EVENT_V1 并发到 Kafka。
+
+    只做编码 + 发送，不碰 event 的任何 Redis 路径字段——调用方负责在成功时
+    写 ``kafka_published_at``，失败时记录重试状态。``event_id`` 取 outbox
+    行 id（``build_domain_event`` 强制要求非空，下游 audit 幂等/Doris 去重/
+    结算消费都靠它）。
+    """
+    envelope = build_envelope(event)
+    record = bus.build_domain_event(envelope)
+    value = await avro_encode("domain-events-value", record,
+                              schema=DOMAIN_EVENT_V1)
+    producer = await KafkaProducerHolder.get()
+    await producer.send_and_wait(
+        settings.KAFKA_TOPIC_DOMAIN_EVENTS,
+        value=value,
+        key=event.tenant_id.encode(),
+        headers=[("content-type", b"avro"),
+                 ("event-id", record["event_id"].encode())],
+    )
+
+
+async def publish_pending_domain_events_to_kafka(limit: int = 100) -> int:
+    """Kafka sink 的独立重试通路。
+
+    与 ``publish_pending_events()`` 的 Redis 选择条件
+    （``status IN ('pending', 'failed')``）互不相交——本函数只选
+    ``status == 'published'`` 且 ``kafka_published_at IS NULL`` 的行，同一行
+    不会被两个函数同时处理，不存在竞态。覆盖两类场景：上面双写在同一轮里
+    失败、需要下一轮重试；以及 flag 从关到开之后的历史积压（那些事件早就
+    Redis 发布过，Kafka 从未追上）。
+    """
+    if not settings.DOMAIN_EVENTS_KAFKA_ENABLED:
+        return 0
+    sent = 0
+    now = _now()
+    async with db_mod.session_for(CATALOG) as db:
+        rows = (await db.scalars(select(ErpOutboxEvent).where(
+            ErpOutboxEvent.status == "published",
+            ErpOutboxEvent.kafka_published_at.is_(None))
+            .with_for_update(skip_locked=True)
+            .order_by(ErpOutboxEvent.created_at).limit(limit))).all()
+        for event in rows:
+            next_at = _kafka_next_retry_at.get(event.id)
+            if next_at is not None and next_at > now:
+                continue
+            try:
+                await _publish_domain_event_to_kafka(event)
+                event.kafka_published_at = _now()
+                _kafka_fail_counts.pop(event.id, None)
+                _kafka_next_retry_at.pop(event.id, None)
+                sent += 1
+            except Exception as exc:  # noqa: BLE001
+                _note_kafka_failure(event.id)
+                log.warning("ERP outbox Kafka retry failed %s: %s",
+                           event.id, exc)
+        await db.commit()
+    return sent
 
 
 async def enqueue_price_changed(db, *, tenant_id: str, product_id: str,
@@ -195,5 +297,12 @@ async def outbox_loop() -> None:
             await publish_pending_events()
         except Exception:  # noqa: BLE001
             log.exception("ERP outbox loop failed")
+        try:
+            # Kafka 独立重试通路（3A1-2）：自己的 try/except，与上面 Redis
+            # 主循环互不影响——它内部已经按 DOMAIN_EVENTS_KAFKA_ENABLED
+            # 短路，flag 关时是一次几乎零成本的 no-op。
+            await publish_pending_domain_events_to_kafka()
+        except Exception:  # noqa: BLE001
+            log.exception("ERP outbox Kafka retry loop failed")
         import asyncio
         await asyncio.sleep(2)

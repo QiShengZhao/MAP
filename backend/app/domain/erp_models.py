@@ -273,6 +273,13 @@ class ErpOutboxEvent(Base):
     locked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DateTime,
                                                           nullable=True)
+    # 三期 3A1-2：Kafka sink（domain-events topic）独立位点。与上面的
+    # Redis 路径（status/attempts/available_at/published_at）完全隔离——
+    # Kafka 失败不改这些字段,也不影响 Redis 重试;这一列只在 Kafka 侧真正
+    # 发送成功时才写。None = 尚未双写到 Kafka（可能是 flag 关、可能是还在
+    # 排队重试）。见 services/shop_erp/events.py 的 Kafka sink 小节。
+    kafka_published_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True)
     last_error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,

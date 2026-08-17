@@ -348,6 +348,17 @@ class Settings(BaseSettings):
     # build_run_event()/publish_run_event() 与升级前逐字节等价。
     EVENT_SCHEMA_V3_ENABLED: bool = False
 
+    # 3A1-1：ERP 领域事件（DOMAIN_EVENT_V1）落地的 Kafka topic 名，见
+    # app/eventbus/kafka_client.py TOPICS["domain-events"]。
+    KAFKA_TOPIC_DOMAIN_EVENTS: str = "domain-events"
+
+    # 3A1-2：outbox 发布循环的 Kafka sink 双写开关。默认 False——影子期先在
+    # staging 打开观察（batch3A-plan §3.2）；PG outbox 表仍是唯一事实源
+    # （ADR-24），Kafka 只是传输。关闭时 Redis 路径（services/shop_erp/
+    # events.py::publish_pending_events）与升级前逐字节等价：不调用 Kafka
+    # producer、不写 kafka_published_at。
+    DOMAIN_EVENTS_KAFKA_ENABLED: bool = False
+
     # --- lane P flags ---
     # 3A0-8（二期结项结转-6）：guard_metrics 定时消费器。F-23/F-24 把
     # 「评估+告警」「劣化→回滚」都接线完成了，但截至本任务之前只有手动
