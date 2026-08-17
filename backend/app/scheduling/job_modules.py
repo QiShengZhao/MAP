@@ -1,0 +1,19 @@
+"""各泳道 job 模块的 import 聚合点（parallel-plan §3-4 的落点）。
+
+``registry.py`` 只提供机制（``register(job)``），谁的 job 什么时候真正
+登记进注册表，取决于谁的模块被 import 过。``scheduler.py`` 在 W0 之后
+只 import 本模块**一次**——本模块负责把「还有哪些泳道挂了定时任务」这件
+事从 scheduler.py 搬出来。
+
+之后任何泳道新增一个定时任务：在自己包内建一个模块，顶层调用
+``registry.register(Job(...))``（参见 ``guard_metrics_job.py`` 的写法），
+再在下面追加一行 import——全程不需要打开 ``scheduler.py``。
+
+导入顺序即注册顺序；background job 之间没有顺序依赖（各自独立
+``create_task``），所以这里的顺序目前只影响 tick job（如果未来某条泳道
+注册 tick job）的相对位置。
+"""
+from __future__ import annotations
+
+# P · 3A0-8 · guard_metrics 定时消费器（结项结转-6）。
+from app.scheduling import guard_metrics_job  # noqa: F401

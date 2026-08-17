@@ -18,6 +18,10 @@ from app.infra.redis_client import get_redis, redis_client
 from app.platform_services.carriers import (
     RegistrationResult, get_carrier_adapter, normalize_carrier_status)
 from app.platform_services.notifications import send_webhook
+from app.scheduling import registry
+# import 本行触发各泳道 job 模块的顶层注册副作用（parallel-plan §3-4）；
+# 此后新增定时任务只需要在 job_modules.py 里加一行 import，不再编辑本文件。
+from app.scheduling import job_modules  # noqa: F401
 from app.scheduling.queue import RunQueue
 
 log = logging.getLogger("scheduler")
@@ -541,25 +545,51 @@ async def resume_scanner_loop():
         await asyncio.sleep(30)
 
 
+# ==================== 注册器接线（W0 一次性改造，parallel-plan §3-4）====
+#
+# 下面这批 register() 调用是把改造前 main() 里硬编码的两串 job（tick 阶段
+# 顺序调用 + 后台常驻 create_task）原样搬进注册器——函数本体一个字没动，
+# 顺序、异常处理边界（tick 阶段共享一个 try/except）、各自的 sleep 间隔全部
+# 不变。此后任何新 job（本任务的 guard_metrics_timer 是第一个）走
+# job_modules.py 那条路子注册，不再在这里加代码。
+
+
+async def _beat_scheduler() -> None:
+    from app.platform_services.pipeline_health import beat
+    await beat("scheduler")
+
+
+async def _recover_unqueued_and_log() -> None:
+    recovered = await recover_unqueued_runs()
+    if recovered:
+        log.warning("re-dispatched %d queued runs", recovered)
+
+
+registry.register(registry.Job("recover_stuck_runs", recover_stuck_runs, kind="tick"))
+registry.register(registry.Job("expire_stale_approvals", expire_stale_approvals, kind="tick"))
+registry.register(registry.Job("cancel_unpaid_shop_orders", cancel_unpaid_shop_orders, kind="tick"))
+registry.register(registry.Job("scan_support_sla_breaches", scan_support_sla_breaches, kind="tick"))
+registry.register(registry.Job("run_shop_ops_automations", run_shop_ops_automations, kind="tick"))
+registry.register(registry.Job("beat_scheduler", _beat_scheduler, kind="tick"))
+registry.register(registry.Job("recover_unqueued_runs", _recover_unqueued_and_log, kind="tick"))
+
+registry.register(registry.Job("resume_scanner_loop", resume_scanner_loop, kind="background"))
+registry.register(registry.Job("stale_paused_scanner_loop", stale_paused_scanner_loop, kind="background"))
+registry.register(registry.Job("shop_tracking_loop", shop_tracking_loop, kind="background"))
+registry.register(registry.Job("trajectory_archive_loop", trajectory_archive_loop, kind="background"))
+
+
 async def main():
     logging.basicConfig(level=logging.INFO)
     await RunQueue.ensure_group()
-    asyncio.create_task(resume_scanner_loop())
-    asyncio.create_task(stale_paused_scanner_loop())
-    asyncio.create_task(shop_tracking_loop())
-    asyncio.create_task(trajectory_archive_loop())
+    # 强引用持有，防止极端情况下事件循环把没人引用的 task 提前 GC 掉
+    # （改造前 asyncio.create_task(...) 的返回值同样未被持有；这里是纯粹
+    # 的健壮性改进，不是行为变化，见 registry.start_background_jobs 注释）。
+    global _background_tasks
+    _background_tasks = registry.start_background_jobs()
     while True:
         try:
-            await recover_stuck_runs()
-            await expire_stale_approvals()
-            await cancel_unpaid_shop_orders()
-            await scan_support_sla_breaches()
-            await run_shop_ops_automations()
-            from app.platform_services.pipeline_health import beat
-            await beat("scheduler")
-            recovered = await recover_unqueued_runs()
-            if recovered:
-                log.warning("re-dispatched %d queued runs", recovered)
+            await registry.run_tick_jobs()
         except Exception:
             log.exception("scheduler tick failed")
         await asyncio.sleep(60)
