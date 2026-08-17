@@ -228,14 +228,23 @@ class WorkflowGraph:
 
     节点类型：
     - agent / tool / condition : 基础节点
-    - loop                  : 循环（对 items 逐项执行循环体）
+    - loop                  : 循环（对 items 逐项执行循环体，全图统一
+                              调度，支持嵌套/条件分支/join）
+    - map                   : 批次 F 新增——对 items 列表做有界并发扇出
+                              （见 WorkflowEngine._run_map 文档字符串）
     - join                  : 聚合（收集循环/多分支输出）
     - approval              : 人工审批（等待 approve/reject）
     边可带 when(true/false) 或 on_error(true，失败容错分支)。
     """
 
     NODE_TYPES = ("agent", "tool", "condition", "loop", "join",
-                  "approval", "workflow")
+                  "approval", "workflow", "map")
+    # map 节点 body 允许的子节点类型：map 不接入主调度器（_ready/
+    # _advance_loops/_join），body 节点由 WorkflowEngine._run_map 直接
+    # 调用 _execute_node 执行，因此不支持依赖主调度器状态的节点类型
+    # （loop/join/approval/workflow/嵌套 map）——诚实缩小范围，见该方法
+    # 文档字符串。
+    MAP_BODY_TYPES = ("agent", "tool", "condition")
 
     def __init__(self, nodes: list, edges: list):
         nodes = nodes or []
@@ -338,6 +347,81 @@ class WorkflowGraph:
                     raise WorkflowValidationError(
                         f"approval 节点 {node.get('name')} 的 timeout_sec "
                         f"必须为正数") from None
+            elif ntype == "map":
+                map_nid = str(node.get("id"))
+                if self._in_any_loop_body(map_nid):
+                    raise WorkflowValidationError(
+                        f"map 节点 {node.get('name')} 不能位于任何 loop "
+                        f"的循环体内（本波不支持 map 嵌套在 loop 内）")
+                if not node.get("items"):
+                    raise WorkflowValidationError(
+                        f"map 节点 {node.get('name')} 缺少 items 表达式")
+                body = node.get("body") or []
+                if not isinstance(body, list) or not body:
+                    raise WorkflowValidationError(
+                        f"map 节点 {node.get('name')} 的 body 必须是非空"
+                        f"节点 id 列表")
+                for bid in body:
+                    bid = str(bid)
+                    if bid == map_nid:
+                        raise WorkflowValidationError(
+                            f"map 节点 {node.get('name')} 的 body 不能包含"
+                            f"自身")
+                    bdef = self.node_defs.get(bid)
+                    if not bdef:
+                        raise WorkflowValidationError(
+                            f"map 节点 {node.get('name')} 的 body 引用不"
+                            f"存在的节点: {bid}")
+                    if bdef.get("type") not in self.MAP_BODY_TYPES:
+                        raise WorkflowValidationError(
+                            f"map 节点 {node.get('name')} 的 body 节点 "
+                            f"{bid} 类型必须是 "
+                            f"{'/'.join(self.MAP_BODY_TYPES)}"
+                            f"（本波不支持 body 内嵌 loop/join/approval/"
+                            f"workflow/map）")
+                    if self.in_edges.get(bid) or self.out_edges.get(bid):
+                        raise WorkflowValidationError(
+                            f"map 节点 {node.get('name')} 的 body 节点 "
+                            f"{bid} 不能被图中的边引用——map 的 body 是私有"
+                            f"子图，只能由 map 节点自身管理")
+                try:
+                    max_conc = int(node.get("max_concurrency") or 5)
+                except (TypeError, ValueError):
+                    raise WorkflowValidationError(
+                        f"map 节点 {node.get('name')} 的 max_concurrency "
+                        f"必须是整数") from None
+                if not (1 <= max_conc <= 20):
+                    raise WorkflowValidationError(
+                        f"map 节点 {node.get('name')} 的 max_concurrency "
+                        f"必须在 1~20 之间")
+                reduce_mode = str(node.get("reduce") or "collect")
+                if reduce_mode not in ("collect", "sum", "avg", "concat"):
+                    raise WorkflowValidationError(
+                        f"map 节点 {node.get('name')} 的 reduce 必须是 "
+                        f"collect/sum/avg/concat: {reduce_mode}")
+                coe = node.get("continue_on_error")
+                if coe is not None and not isinstance(coe, bool):
+                    raise WorkflowValidationError(
+                        f"map 节点 {node.get('name')} 的 continue_on_error "
+                        f"必须是布尔值")
+        # map body 节点是私有子图：不允许与循环体或其它 map body 重叠
+        # 占用（map 不支持嵌套，规则比 loop 简单得多，单独校验）
+        map_bodies = self.map_bodies()
+        if map_bodies:
+            loop_owned = {bid for body in self.loop_bodies().values()
+                         for bid in body}
+            seen: dict[str, str] = {}
+            for owner, body in map_bodies.items():
+                for bid in body:
+                    if bid in loop_owned:
+                        raise WorkflowValidationError(
+                            f"map 节点 {owner} 的 body 节点 {bid} 已属于"
+                            f"某个 loop 的循环体，不能复用")
+                    if bid in seen and seen[bid] != owner:
+                        raise WorkflowValidationError(
+                            f"节点 {bid} 同时属于多个 map 的 body: "
+                            f"{seen[bid]}, {owner}")
+                    seen[bid] = owner
         # 节点不允许同时属于多个平级循环体（嵌套除外）
         for nid, node in self.node_defs.items():
             owners = [lid for lid, body in self.loop_bodies().items()
@@ -413,6 +497,16 @@ class WorkflowGraph:
                     if bid not in bodies[str(node["source"])]:
                         bodies[str(node["source"])].append(bid)
         return bodies
+
+    def map_bodies(self) -> dict[str, list[str]]:
+        """全部 map 节点声明的私有 body：{map_id: [子节点id...]}。
+
+        与 loop_body() 不同——不是从图边推导，而是节点定义里显式声明的
+        `body` 字段（map 不接入主调度器，见 WorkflowEngine._run_map）。
+        """
+        return {nid: [str(b) for b in (node.get("body") or [])]
+                for nid, node in self.node_defs.items()
+                if node.get("type") == "map"}
 
     def _in_any_loop_body(self, nid: str) -> bool:
         return any(nid in body for body in self.loop_bodies().values())
@@ -605,6 +699,13 @@ class WorkflowEngine:
             else:
                 ctx.setdefault(nid, {"status": "pending"})
         self._loop_bodies = graph.loop_bodies()
+        # map 的私有 body 复用 self._loop_bodies 做“in_body”排除——
+        # _ready()/missing 完整性检查都通过 self._loop_bodies 判断某节点
+        # 是否由容器节点私有管理、不该出现在主调度的原始节点空间；map 不
+        # 往 self._loop_state 注册任何 key，因此循环实例空间调度
+        # （_advance_loops/_ready 的“循环实例空间”分支）不会误把 map
+        # body 当成循环轮次去调度，两套机制互不干扰。
+        self._loop_bodies.update(graph.map_bodies())
         self._init_loop_state(graph, rows)
         # resume：已持久化的完成节点按 finished_at 重建顺序兜底
         # （本次新完成的节点由 _execute_node 按真实完成顺序追加）
@@ -1280,6 +1381,10 @@ class WorkflowEngine:
                 elif ntype == "workflow":
                     output = await self._run_workflow_node(
                         db, run, node, rctx, node_key)
+                elif ntype == "map":
+                    output = await self._run_map(
+                        db, run, node, rctx, row, node_key, agents, tools,
+                        policy, usage, mcp_tools)
                 else:
                     raise WorkflowValidationError(
                         f"unknown node type: {ntype}")
@@ -1623,6 +1728,194 @@ class WorkflowEngine:
             text = sep.join(str(scalar(r)) for r in results)
             return {"text": text, "count": count}
         return {"results": results, "count": count}
+
+    @staticmethod
+    def _map_inst_key(map_id: str, child_id: str, idx: int) -> str:
+        """map 子节点实例 key：与 loop 的 `nid@loop:round` 格式故意不同
+        （用 `#` 分隔、无 `@`），确保 parse_inst_key/_render_ctx 等一整套
+        循环机制不会把它误认成循环实例——两套机制在“形状”上就互不相交，
+        不依赖调用顺序或额外判断，见 _run_map 文档字符串第 2 条。"""
+        return f"{child_id}#{map_id}:{idx}"
+
+    async def _run_map(self, db, run, node, ctx, row, node_key, agents,
+                       tools, policy, usage, mcp_tools) -> dict:
+        """map 节点：对 items 列表做有界并发扇出，body 节点序列按元素
+        独立执行，reduce 归并结果（批次 F 动态图第一块 primitive）。
+
+        与 loop 的关键差异（为什么不直接扩展 loop，请读完再改）：
+        loop 的循环体由主调度器（_ready/_advance_loops/_join_ready/
+        _propagate_skips + _run_graph 结尾的 missing 完整性检查）统一
+        接入全图调度，换来嵌套/条件分支/join 的完整表达力，但天然没有
+        并发上限，失败语义也只能复用整图的失败/on_error 容错。要给
+        map 加"有界并发 + fail-fast/continue_on_error"若同样接入主调度
+        器，需要同时改造上面五处共享状态——F-5/F-17 两波都是在这类并发
+        改造上因 session 纪律翻车。本波选择更保守、审计成本低的边界：
+
+        1. body 是私有子图，不进主调度器。map 的 body 节点（校验时已
+           强制要求它们在图里 0 条边、类型只能是 agent/tool/condition）
+           完全由本函数自己驱动执行——按 node["body"] 声明的顺序对每个
+           元素串行跑（这是能力上的简化，不是并发上的简化：元素之间才
+           是并发维度），每个元素的 body 链用 asyncio.Semaphore(
+           max_concurrency) 控温。这样 _ready()/_advance_loops() 等主
+           调度状态完全不需要认识"map"这个概念，零风险接触既有 loop
+           调度逻辑。
+        2. 子节点实例 key 用 `#` 分隔（见 _map_inst_key），不是 loop 的
+           `@`——这不是审美选择：_init_loop_state 只要在任何持久化行的
+           node_id 里看到 "@" 就会把它当成循环实例去解析并往
+           self._loop_state 里写入轮次计数；如果 map 子实例也用 "@"，
+           一旦 resume 时这些行已经落库，_init_loop_state 会把 map 的
+           id 误当成一个"total=0 但 rounds>0"的循环去登记，_ready() 的
+           循环实例空间分支会据此重新把这些子节点当成"就绪的循环实例"
+           派给主 gather 再跑一遍——与本函数内部的执行重复调度，且
+           `rows.get(那个 key)` 在主调度侧根本查不到对应的 WorkflowNodeRun
+           （这些行只在本函数内部按需创建/查询，不在 _run_graph 的顶层
+           `rows` 字典里），会在 _execute_node 里对 None 取属性直接崩溃。
+           实测这个坑只有在“resume 且已有 map 子实例行落库”时才会触发，
+           首次执行不会暴露——所以用不同分隔符从形状上斩断，而不是加
+           更多判断去防它。
+        3. resume：子节点实例行按 (run_id, node_id=_map_inst_key(...))
+           直接查库判定是否已完成（同 loop“不重跑已完成实例”的语义），
+           每完成一个子节点即 commit（而不是等一整轮），保证 map 内部
+           进度能在崩溃后逐节点续跑，不必整个 map 从头重来。
+        4. 失败语义（写在这里是唯一权威来源，其余地方不复述）：
+           默认（continue_on_error 未开启）fail-fast——任一元素失败，
+           不再启动新的子节点执行（对已获得并发槽、正在执行中的兄弟
+           不做 asyncio.Task.cancel() 强行打断：打断可能发生在
+           _db_lock 临界区或工具调用途中，为保状态一致宁可让它跑完当前
+           这一步，是协作式取消而不是抢占式），随后本函数整体 raise，
+           复用 _execute_node 既有的 retry/failed 落库路径——map 节点
+           本身按普通节点失败处理，可以挂 on_error 容错边，也能被
+           compensate_on_failure 覆盖到（因为它和其它节点一样只是"这个
+           节点失败了"，Saga 补偿判定见下一条）。continue_on_error=True
+           时不 raise，返回 {results, errors, count}，errors[i] 为
+           None 或错误信息，results[i] 为该元素成功时的输出（失败元素
+           为 None）——节点本身算完成。
+        5. 与 Saga 补偿的交互：读过 _run_saga_compensation 后判定——它
+           只回滚 self._completed_order 中 graph.node_defs[...].type
+           == "tool" 的节点，按该顺序做逆序补偿。map 节点自己的类型是
+           "map" 不是 "tool"，不会被补偿函数选中；map 内部私有子节点的
+           实例 key（`#` 格式）也从未出现在 self._completed_order 里
+           （本函数不追加，因为它们不是主调度节点，_execute_node 内部
+           虽然仍会 `self._completed_order.append(node_key)`，但这不会
+           被 _run_saga_compensation 用到——它只按 self._completed_order
+           里的 key 反查 `graph.node_defs.get(base(key))`，`base("b1#
+           mp:0")` 因为没有 "@" 会原样返回 "b1#mp:0"，在 node_defs 里查
+           不到，天然被忽略，不会被误补偿）。这意味着：**map 内部子节点
+           即使声明了 compensation，本波也不会被 Saga 补偿覆盖**——诚实
+           写在这里：map×Saga 补偿的组合是已知缺口，不在本波范围内，
+           后续 wave 若要接线，需要让 _run_saga_compensation 也能识别
+           `#` 格式的 key 并展开对应 map 的 body 定义。
+        """
+        map_id = base(node_key)  # node_key 本身不含 "@"（校验已禁止
+                                  # map 嵌套在 loop 内），base() 是恒等映射
+        items_expr = str(node.get("items", "")).strip()
+        rendered = render_template(items_expr, ctx, json_mode=True)
+        try:
+            items = json.loads(rendered) if rendered else []
+        except json.JSONDecodeError:
+            raise WorkflowValidationError(
+                f"map 节点 {node.get('name')} 的 items 渲染结果不是合法 "
+                f"JSON: {items_expr}") from None
+        if not isinstance(items, list):
+            raise WorkflowValidationError(
+                f"map 节点 {node.get('name')} 的 items 表达式必须渲染为 "
+                f"list，实际类型: {type(items).__name__}")
+        if not items:
+            return {"results": [], "errors": [], "count": 0}
+
+        body = [str(b) for b in (node.get("body") or [])]
+        max_conc = max(1, min(20, int(node.get("max_concurrency") or 5)))
+        continue_on_error = bool(node.get("continue_on_error", False))
+        reduce_mode = str(node.get("reduce") or "collect")
+        graph = self._graph
+
+        sem = asyncio.Semaphore(max_conc)
+        stop = False  # fail-fast 协作式停止标志（闭包读写，单事件循环无需锁）
+        results: list = [None] * len(items)
+        errors: list = [None] * len(items)
+
+        async def run_one(idx: int) -> None:
+            nonlocal stop
+            if stop:
+                return
+            async with sem:
+                if stop:
+                    return
+                elem_ctx = dict(ctx)
+                elem_ctx[map_id] = {"status": "completed", "output": {
+                    "item": items[idx], "index": idx, "count": len(items)}}
+                last_output: dict = {}
+                for child_id in body:
+                    if stop and not continue_on_error:
+                        return
+                    child_key = self._map_inst_key(map_id, child_id, idx)
+                    child_row = await self._get_or_create_map_child_row(
+                        db, graph, child_id, child_key, idx)
+                    if child_row.status == "completed":
+                        last_output = child_row.output or {}
+                    else:
+                        try:
+                            last_output = await self._execute_node(
+                                db, run, None, graph.node_defs[child_id],
+                                elem_ctx, child_row, agents, tools, policy,
+                                usage, mcp_tools, node_key=child_key)
+                        except Exception as exc:  # noqa: BLE001
+                            errors[idx] = str(exc)[:500]
+                            if not continue_on_error:
+                                stop = True
+                            return
+                        # 逐节点提交：map 内部进度可独立于所在轮次落库，
+                        # resume 时按已完成子实例跳过（见文档字符串第 3
+                        # 条）。commit 会把本协程 + 并发中的其它元素协程
+                        # 此刻已 flush 的改动一起落盘，这与主调度器每轮
+                        # 末尾 _persist() 的提交粒度是同一纪律，不冲突。
+                        async with self._db_lock:
+                            await db.commit()
+                    elem_ctx[child_id] = {"status": "completed",
+                                          "output": last_output}
+                results[idx] = last_output
+
+        await asyncio.gather(*[run_one(i) for i in range(len(items))])
+
+        if any(e is not None for e in errors) and not continue_on_error:
+            first = next(e for e in errors if e is not None)
+            raise RuntimeError(
+                f"map 节点 {node.get('name')} 元素执行失败（fail-fast，"
+                f"已停止派发未开始的元素): {first}")
+
+        if reduce_mode == "collect":
+            return {"results": results, "errors": errors, "count": len(items)}
+        agg_node = {"aggregate": reduce_mode}
+        if node.get("separator"):
+            agg_node["separator"] = node["separator"]
+        output = self._aggregate(
+            agg_node, [r for r in results if r is not None])
+        output["errors"] = errors
+        return output
+
+    async def _get_or_create_map_child_row(self, db, graph, child_id,
+                                           child_key, idx):
+        """map 子节点实例行：按 (run_id, node_id=child_key) 查库复用，
+        不存在则新建——resume 语义的落地点（见 _run_map 文档字符串第 3
+        条）。所有 select/db.add/flush 都在 _db_lock 临界区内，遵守
+        并发落库纪律（workflow.py 顶部 L1286 附近的注释）。"""
+        from app.domain.models import WorkflowNodeRun
+        async with self._db_lock:
+            existing = (await db.execute(select(WorkflowNodeRun).where(
+                WorkflowNodeRun.run_id == self.run_id,
+                WorkflowNodeRun.node_id == child_key))).scalar_one_or_none()
+            if existing is not None:
+                return existing
+            node_def = graph.node_defs[child_id]
+            child_row = WorkflowNodeRun(
+                tenant_id=self.tenant_id, run_id=self.run_id,
+                workflow_id=getattr(self, "_workflow_id", ""),
+                node_id=child_key,
+                node_name=f"{node_def.get('name', child_id)} 元素{idx + 1}",
+                node_type=str(node_def.get("type", "agent")), iter=idx + 1)
+            db.add(child_row)
+            await db.flush()
+            return child_row
 
     async def _run_approval(self, db, run, node, ctx) -> dict:
         """approval 节点：创建审批请求并等待人工 approve/reject。
