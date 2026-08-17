@@ -7,7 +7,8 @@
 > **第三波已合入（2026-08-17 夜）**：3B3-3（3a025d6，expr↔terms 一致性校验上线即抓出默认模板格式漂移+Process Reward 契约,**H6 已冻结** 68d7162）· 3B4-3（5ff968e，Hard Example 复用 eval_registry_cases 不建表,0140 释放）· 3B5-1（7249581，标注任务 CAS 状态机+EvalResult 联动;0119）。组 3B0/3B3/3B4 全组完成。
 > **收尾波已合入（2026-08-17 深夜）**：3B1-3（f52168c）· 3B2-3+3B2-3b（4b82019+85c6c4e，注册表事实全调用点接线，model_path 诚实 TODO）· 3B5-3（15b86b5）· 3B6-1/2/3（sim 逐位复现 F-25、SEO 首次过 C 层、held_out 两处 0.0 处置、触发器契约）。
 > **出口验收 7/7 ✅（2026-08-17）**：#1/#2/#3 真实链路证据见 `evidence/2026-08-17-3b-exit-acceptance.md`（af2abf0）;#4/#6 类型层+测试;#5 sim 周任务在线;#7 ADR-09/10 已定案（2844ba2）。**后端侧批次完成**。
-> **批次仅剩（F 线）**：3B0-4 EvalPage · 3B5-2 标注工作台。遗留台账：3B2-1 无 kill-switch、背离阈值/窗口未 API 化、验收脚本重定向挂起（欠 3H）、model_path registry 接线（TODO 3C）。
+> **F 线已完成（2026-08-18 凌晨）**：3B0-4 EvalPage（7424faf——null 三率统一渲染「样本不足」，阈值只读+L-X 提示，SVG 趋势图零新依赖）· 3B5-2 标注工作台（ce5ce76——四态看板/原子领取 409 显式/三类表单，preference 对比借鉴 erp 审批形态不跨 app import）；权威构建 f0a99be（route-smoke console=24）。**批次 3B 全量完成（21/21 + 验收证据）**。
+> 遗留台账（均有归属）：3B2-1 无 kill-switch、背离阈值/窗口未 API 化、验收脚本重定向挂起（欠 3H）、model_path registry 接线（TODO 3C）、annotation 过期回收无定时 job（前端有手动按钮，定时化随需求）。F 线其余页面（Playbooks/RsiPage 等 H7、DataCatalogPage 等 H4）契约未冻结，归 3C/3I 波次。
 
 > **开工复核结论（2026-08-17，轨2 规定动作「commerce suite held-out 空集」）**：
 > ① 空 held-out 集下 `SuiteReport._pass_rate` 返回 **1.0**（`engine/eval/runner.py:75-76`）——零覆盖显示为满分，
