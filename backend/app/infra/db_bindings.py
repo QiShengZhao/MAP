@@ -72,6 +72,16 @@ TABLE_DB: dict[str, str] = {
     # 轨迹归档由 backend/app/scheduling/scheduler.py 的平台会话写，故随平台。
     "agent_trajectories": PLATFORM,
     "eval_cases": PLATFORM,
+    # EvalRegistry 持久化模型层（三期批次 3B0-1，app.domain.eval_models）：
+    # 11 实体合并落成的 6 张表，全部随平台库——Eval 是引擎/平台级治理
+    # 概念（RSI 门禁 + 人类改动回归床 + Domain Pack 校验），不属于任何
+    # 单一业务域，判定权威仍是 app.engine.contracts.Score.gate()。
+    "eval_registry_suites": PLATFORM,      # lane P / 3B0-1
+    "eval_registry_cases": PLATFORM,       # lane P / 3B0-1
+    "eval_registry_evaluators": PLATFORM,  # lane P / 3B0-1
+    "eval_registry_runs": PLATFORM,        # lane P / 3B0-1
+    "eval_registry_results": PLATFORM,     # lane P / 3B0-1
+    "eval_registry_thresholds": PLATFORM,  # lane P / 3B0-1
 
     # ---------------- catalog ----------------
     "products": CATALOG,
