@@ -42,6 +42,8 @@ LEGACY_NAME_MAP = {
     "browser_visit": "platform.browser.visit",
     "browser_screenshot": "platform.browser.screenshot",
     "deploy_to_production": "platform.deploy.production",
+    "trigger_workflow": "platform.workflow.trigger",
+    "workflow_preview": "platform.workflow.preview",
 }
 
 _SCOPE_ENUM = {"type": "string",
@@ -196,6 +198,48 @@ def build_tools() -> tuple[ToolSpec, ...]:
                 arg_mapping={"service": "$input.service",
                              "version": "$input.previous_version"}),
             idempotency_key="{run_id}:{service}:{version}"),
+        ToolSpec(
+            name="platform.workflow.trigger", version=1, domain=DOMAIN,
+            description="Trigger a workflow run from inside an agent "
+                        "(agent-as-orchestrator direction: an agent's tool "
+                        "can itself be a graph). wait=False returns "
+                        "immediately with the queued run id/status; "
+                        "wait=True polls until the run reaches a terminal "
+                        "state or a timeout, then returns the run's output "
+                        "context. HIGH RISK - requires approval; preview "
+                        "with workflow_preview first.",
+            input_schema={"type": "object", "properties": {
+                "workflow_id": {"type": "string"},
+                "inputs": {"type": "object", "default": {}},
+                "wait": {"type": "boolean", "default": False}},
+                "required": ["workflow_id"]},
+            output_schema={"type": "object"},
+            # 旧表 high_risk=True → 强制审批，不减弱（同 deploy 一档）。
+            risk="high", approval=ApprovalRule.mandatory(),
+            # 判 irreversible 的口径（模块注记原则 3）：动作发出后外部世界
+            # 是否已改变且不受你控制。触发一个 workflow run 会异步执行图里
+            # 任意的 agent / tool / 嵌套 workflow 节点——这些节点各自的
+            # reversibility 本工具完全不掌握，也没有一个通用的"撤销这次
+            # workflow run"动作（不像 deploy 那样可以再部署回上一版本）。
+            # 所以不能诚实地声明 compensable：没有唯一、通用的补偿工具能
+            # 覆盖"图里发生了什么"。按「发起了一个不受本工具控制的过程」
+            # 处理，判 irreversible，配合强制审批 + 只读 preview
+            # （platform.workflow.preview）让人在批准前至少看到图结构与
+            # 节点风险摘要。
+            reversibility="irreversible",
+            preview="platform.workflow.preview",
+            idempotency_key="{run_id}:{tool_call_id}"),
+        ToolSpec(
+            name="platform.workflow.preview", version=1, domain=DOMAIN,
+            description="Preview a workflow's graph structure and node "
+                        "risk summary before triggering it. Read-only.",
+            input_schema={"type": "object", "properties": {
+                "workflow_id": {"type": "string"}},
+                "required": ["workflow_id"]},
+            output_schema={"type": "object"},
+            risk="low", approval=ApprovalRule.never(),
+            reversibility="reversible",       # 只读，无副作用
+            idempotency_key="{run_id}:{tool_call_id}"),
     )
 
 

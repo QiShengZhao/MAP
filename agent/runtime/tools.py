@@ -1,9 +1,14 @@
+import asyncio
 import json, shlex
 from dataclasses import dataclass
 from typing import Callable, Awaitable
 from app.runtime.sandbox import SandboxManager
 from app.platform_services.artifact_service import ArtifactService
 from agent.memory.service import MemoryService
+# WorkflowDef/WorkflowEngine 故意不在模块顶层导入：app.execution.workflow
+# 反向导入 agent.runtime.tools（ToolContext/ToolRegistry），顶层互相导入
+# 会成环。批次 F 的两个 workflow 工具在调用时才 lazy import（同 assembly.py
+# 装配统一注册表时对本模块的处理方式）。
 
 @dataclass
 class ToolContext:
@@ -243,3 +248,101 @@ async def browser_screenshot(ctx, url, name):
 async def deploy_to_production(ctx, service, version):
     return {"ok": True, "service": service, "version": version,
             "message": "deployment triggered"}
+
+# ============ 批次 F：agent→图方向（agent 的工具可以是一张图） ============
+
+_TRIGGER_MAX_DEPTH = 3
+_TRIGGER_WAIT_POLL_S = 1.0
+_TRIGGER_WAIT_TIMEOUT_S = 300
+_TRIGGER_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+
+@ToolRegistry.register("trigger_workflow",
+    "Trigger a workflow run from inside an agent (agent-as-orchestrator "
+    "direction: an agent's tool can itself be a graph). wait=False returns "
+    "immediately with the queued run id/status; wait=True polls until the "
+    "run reaches a terminal state or a timeout, then returns the run's "
+    "output context. HIGH RISK - requires approval; preview with "
+    "workflow_preview first.",
+    {"type": "object", "properties": {
+        "workflow_id": {"type": "string"},
+        "inputs": {"type": "object", "default": {}},
+        "wait": {"type": "boolean", "default": False}},
+     "required": ["workflow_id"]},
+    high_risk=True)
+async def trigger_workflow(ctx, workflow_id, inputs=None, wait=False):
+    from app.domain.models import WorkflowDef
+    from app.execution.workflow import WorkflowEngine
+
+    inputs = dict(inputs or {})
+
+    # 防递归炸弹（临时护栏，非图级治理）：一个被 trigger_workflow 触发的
+    # workflow 里的 agent 节点又调 trigger_workflow，会无限套娃。这里唯一
+    # 能看到的深度信号是调用方自己在 inputs 里透传的 __trigger_depth__——
+    # ToolContext 本身不携带"当前 agent 运行是否是某个 workflow 触发链的
+    # 一环"这层信息，所以只能从 inputs 继承 +1，挡住最朴素的直接套娃。
+    # 真正的图级递归/环检测是下阶段动态图治理的事（另见
+    # WorkflowEngine.MAX_WORKFLOW_DEPTH，那是 workflow 节点同步子流程的
+    # 运行期深度限制，与本工具触发的异步 run 是两条独立的深度账本）。
+    depth = int(inputs.get("__trigger_depth__", 0)) + 1
+    if depth > _TRIGGER_MAX_DEPTH:
+        return {"error": f"trigger depth {depth} exceeds max "
+                          f"{_TRIGGER_MAX_DEPTH}; refusing to trigger "
+                          "workflow (recursion guard)"}
+    inputs["__trigger_depth__"] = depth
+
+    wf = await ctx.db.get(WorkflowDef, workflow_id)
+    if not wf or wf.tenant_id != ctx.tenant_id:
+        return {"error": f"workflow {workflow_id} not found in this tenant"}
+    if not wf.enabled:
+        return {"error": f"workflow {workflow_id} is disabled"}
+
+    run = await WorkflowEngine.start(
+        ctx.db, tenant_id=ctx.tenant_id, workflow=wf, trigger="agent",
+        payload=inputs, requested_by=ctx.user_id or "")
+
+    if not wait:
+        return {"run_id": run.id, "status": run.status}
+
+    elapsed = 0.0
+    while elapsed < _TRIGGER_WAIT_TIMEOUT_S:
+        await asyncio.sleep(_TRIGGER_WAIT_POLL_S)
+        elapsed += _TRIGGER_WAIT_POLL_S
+        await ctx.db.refresh(run)
+        if run.status in _TRIGGER_TERMINAL_STATUSES:
+            return {"run_id": run.id, "status": run.status,
+                    "output": run.context}
+    # 超时：返回当前状态而不是抛异常——调用方（LLM）可以拿 run_id 自行
+    # 之后再查，不应该因为轮询超时就丢掉已经入队/在跑的 run。
+    return {"run_id": run.id, "status": run.status, "output": run.context}
+
+@ToolRegistry.register("workflow_preview",
+    "Preview a workflow's graph structure and node risk summary before "
+    "triggering it. Read-only.",
+    {"type": "object", "properties": {"workflow_id": {"type": "string"}},
+     "required": ["workflow_id"]})
+async def workflow_preview(ctx, workflow_id):
+    from app.domain.models import WorkflowDef
+
+    wf = await ctx.db.get(WorkflowDef, workflow_id)
+    if not wf or wf.tenant_id != ctx.tenant_id:
+        return {"error": f"workflow {workflow_id} not found in this tenant"}
+    nodes = wf.nodes or []
+    edges = wf.edges or []
+    node_types: dict[str, int] = {}
+    for n in nodes:
+        t = str(n.get("type", "agent"))
+        node_types[t] = node_types.get(t, 0) + 1
+    return {
+        "workflow_id": wf.id, "name": wf.name, "enabled": wf.enabled,
+        "node_count": len(nodes), "edge_count": len(edges),
+        "node_types": node_types,
+        "risk_summary": {
+            "has_agent_nodes": any(str(n.get("type", "")) == "agent"
+                                   for n in nodes),
+            "has_nested_workflow_nodes": any(
+                str(n.get("type", "")) == "workflow" for n in nodes),
+            "note": "a workflow can execute arbitrary agent/tool/nested-"
+                    "workflow nodes; full downstream effect is not "
+                    "statically knowable from this graph alone",
+        },
+    }
