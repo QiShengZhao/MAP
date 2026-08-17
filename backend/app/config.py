@@ -284,6 +284,23 @@ class Settings(BaseSettings):
     # handoff/子agent/白名单外的工具，整轮退回现有的串行路径（保守取舍，见
     # backend/app/execution/runner.py 里对应注释）。
     LOOP_ENGINE_PARALLEL_TOOLS: bool = False
+    # 批次F 阶段一：Critic 节点接线开关（docs/phase2/plan.md §2.1 交付第2条）。
+    # 默认关闭 = _execute_tool 执行路径与现状逐字节等价。开启后，对
+    # tools.requires_approval 为 True 的高风险调用，在现有审批判定之前
+    # 先过一次 Critic（模型调用走 ModelRouter，做一次批判性提问，要求
+    # 返回 {objection, confidence}）。Critic 反对且置信度达
+    # LOOP_ENGINE_CRITIC_MIN_CONFIDENCE 阈值 → 直接拦下、不执行、不进入
+    # 审批流；否则照常走现有审批流。模型不可用或响应解析失败一律降级为
+    # 放行（不能让 Critic 故障拖垮主流程），但会显式 emit
+    # "critic.unavailable"，不会悄悄冒充成功放行。见
+    # backend/app/engine/loop/critic.py、
+    # backend/app/execution/runner.py::Runner._run_critic。
+    LOOP_ENGINE_CRITIC_ENABLED: bool = False
+    # LOOP_ENGINE_CRITIC_ENABLED 开启时，Critic 反对意见需要达到多高置信度
+    # 才真正拦下调用（低于阈值的反对视为噪声，只留痕不拦）。0.7 是产品侧
+    # 的初始取值，不是引擎侧的默认判据——engine/loop/critic.py 的
+    # should_block 本身不带默认值，必须由调用方显式传入。
+    LOOP_ENGINE_CRITIC_MIN_CONFIDENCE: float = 0.7
     # B8 收尾：领域事件 → agent Signals 的消费循环（outbox 表轮询）。
     # 默认关闭；开启后 main.py 起常驻任务。见 app/packs/commerce/event_signal_feed.py。
     EVENT_SIGNAL_FEED_ENABLED: bool = False

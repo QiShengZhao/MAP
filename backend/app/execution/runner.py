@@ -6,6 +6,7 @@ from datetime import datetime
 from sqlalchemy import func, select
 
 from app.config import settings
+from app.engine.loop import critic as loop_critic
 from app.engine.loop import termination as loop_termination
 from app.domain.models import (ApprovalRequest, ApprovalStatus, Message, Run,
                                RunEvent, RunStatus, Skill)
@@ -439,7 +440,12 @@ class Runner:
         except GuardrailBlocked as e:
             await self.emit(db, "tool.blocked", {"name": call.name, "reason": str(e)})
             return json.dumps({"error": f"blocked by guardrail: {e}"})
-        if tools.requires_approval(call.name, policy):
+        needs_approval = tools.requires_approval(call.name, policy)
+        if needs_approval and settings.LOOP_ENGINE_CRITIC_ENABLED:
+            blocked, reason = await self._run_critic(db, call)
+            if blocked:
+                return json.dumps({"error": f"blocked by critic: {reason}"})
+        if needs_approval:
             approved = await self._request_approval(db, run, call)
             if approved is None:
                 return json.dumps({"error": "paused during approval"})
@@ -455,6 +461,52 @@ class Runner:
         await self.emit(db, "tool.result", {"id": call.id, "name": call.name,
                                             "output": output[:4000]})
         return output
+
+    async def _run_critic(self, db, call) -> tuple[bool, str]:
+        """批次F Critic 节点接线（docs/phase2/plan.md §2.1）：高风险动作
+        执行前强制自我批判。只在 ``_execute_tool`` 判定 ``requires_approval``
+        为 True、且 ``LOOP_ENGINE_CRITIC_ENABLED`` 开启时被调用。返回
+        ``(是否拦下, 拦下理由)``。
+
+        模型调用/响应解析由 ``app.engine.loop.critic`` 提供的纯函数负责
+        判定（prompt 构造、JSON 解析），引擎本身不直连 LLM——这里只是把
+        ``ModelRouter`` 接成一个 ``CriticCaller``。任何异常（模型不可用、
+        超时、限流……）一律降级为放行：Critic 是否否决只应该拖慢/挡住
+        高风险动作，绝不能因为 Critic 自己故障就拖垮整个 run（同 erp_ai
+        的降级哲学），但必须显式 emit "critic.unavailable"，不能悄悄冒充
+        「Critic 说 OK」。
+        """
+        current = self._loop_ctx.get("current")
+        model = getattr(current, "model", "") or ""
+        prompt = loop_critic.CriticPrompt(
+            action_name=call.name, args=dict(call.args), risk_level="high")
+        verdict = loop_critic.CriticVerdict.unavailable()
+        if model:
+            try:
+                router = ModelRouter.get()
+                tenant_token = await BillingService.get_tenant_newapi_token(
+                    db, self.tenant_id)
+                result = await router.chat(
+                    model, list(prompt.to_messages()), (),
+                    tenant_id=self.tenant_id, tenant_token=tenant_token)
+                verdict = loop_critic.parse_verdict(result.content)
+            except Exception as e:
+                log.warning("critic unavailable for run=%s call=%s: %s",
+                           self.run_id, call.name, e)
+                verdict = loop_critic.CriticVerdict.unavailable()
+
+        if not verdict.available:
+            await self.emit(db, "critic.unavailable", {"name": call.name})
+            return False, ""
+        if loop_critic.should_block(
+                verdict, min_confidence=settings.LOOP_ENGINE_CRITIC_MIN_CONFIDENCE):
+            objection = verdict.objection
+            await self.emit(db, "critic.blocked", {
+                "name": call.name, "reason": objection.reason,
+                "confidence": objection.confidence})
+            return True, objection.reason
+        await self.emit(db, "critic.passed", {"name": call.name, "critic_ran": True})
+        return False, ""
 
     async def _execute_tools_parallel(self, db, run, tools, policy, usage, calls) -> list[str]:
         """并行分支专用：与 ``_execute_tool`` 逐条路径行为对应，但拆成三段，
