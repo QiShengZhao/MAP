@@ -27,6 +27,7 @@ import { RunsPage } from "./pages/RunsPage";
 import { WorkflowRunsPage } from "./pages/WorkflowRunsPage";
 import { WorkflowEditorPage } from "./pages/WorkflowEditorPage";
 import { AuditPage } from "./pages/AuditPage";
+import { AnnotationPage } from "./pages/AnnotationPage";
 
 function NoAdminNotice() {
   const { logout } = useAuth();
@@ -85,6 +86,7 @@ export function App() {
         <Route path="/members" element={<MembersPage />} />
         <Route path="/runs" element={<RunsPage />} />
         <Route path="/workflow-runs" element={<WorkflowRunsPage />} />
+        <Route path="/annotation" element={<AnnotationPage />} />
         <Route path="/workflows/:workflowId/edit" element={<WorkflowEditorPage />} />
         <Route path="/commerce/products" element={<CommerceProductsPage />} />
         <Route path="/commerce/categories" element={<CommerceCategoriesPage />} />

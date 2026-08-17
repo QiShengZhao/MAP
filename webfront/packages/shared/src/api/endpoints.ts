@@ -10,6 +10,9 @@ import type {
   AdminShopList,
   AdminShopSettlement,
   Agent,
+  AnnotationSubmitResult,
+  AnnotationTask,
+  AnnotationTaskType,
   Approval,
   Artifact,
   AuditEvent,
@@ -298,6 +301,28 @@ export function adminApi(api: ApiClient) {
       api.del<{ ok: boolean }>(`/v1/platform/payment-channels/${provider}`),
     probePaymentChannel: (provider: string) =>
       api.post<PaymentChannel>(`/v1/platform/payment-channels/${provider}/probe`, {}),
+
+    // 标注任务（3B5-2，backend/app/api/routes_annotation.py，padm 鉴权；
+    // tenant_id 惯例同 routes_eval：留空即落 PLATFORM 库的跨租户桶，见该
+    // 路由模块 docstring，故这里不暴露 tenant_id 参数）。
+    listAnnotationTasks: (query?: { status?: string; task_type?: string }) =>
+      api.get<{ tasks: AnnotationTask[] }>("/v1/annotation/tasks", query),
+    createAnnotationTask: (body: {
+      task_type: AnnotationTaskType;
+      run_id?: string;
+      case_id?: string;
+      decision_id?: string;
+      instructions?: string;
+    }) => api.post<AnnotationTask>("/v1/annotation/tasks", body),
+    claimAnnotationTask: (id: string) =>
+      api.post<AnnotationTask>(`/v1/annotation/tasks/${id}/claim`, {}),
+    submitAnnotationTask: (id: string, payload: Record<string, unknown>) =>
+      api.post<AnnotationSubmitResult>(`/v1/annotation/tasks/${id}/submit`, { payload }),
+    reclaimExpiredAnnotationTasks: (staleAfterSeconds?: number) =>
+      api.post<{ expired: AnnotationTask[]; count: number }>(
+        "/v1/annotation/tasks/reclaim-expired",
+        staleAfterSeconds !== undefined ? { stale_after_seconds: staleAfterSeconds } : {},
+      ),
   };
 }
 

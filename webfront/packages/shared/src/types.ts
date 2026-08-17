@@ -532,3 +532,56 @@ export interface ApiError {
   message: string;
   detail?: unknown;
 }
+
+// ---- 标注任务（3B5-2，backend/app/api/routes_annotation.py，platform_admin 鉴权）----
+
+export type AnnotationTaskType = "score" | "label" | "preference_pair";
+export type AnnotationTaskStatus = "pending" | "claimed" | "submitted" | "expired";
+
+/** 提交联动的 EvalRegistryResult 最小表示，仅 score/label 类提交后非空。 */
+export interface AnnotationEvalResult {
+  id: string;
+  run_id: string | null;
+  case_id: string | null;
+  evaluator_id: string;
+  held_out: boolean;
+  passed: boolean;
+  soft_score: number;
+  compliance: boolean;
+  approval_correct: boolean;
+  attribution_valid: boolean;
+  self_consistency: number;
+  action_efficiency: number;
+  cost_tokens: number;
+  variance: number;
+  historical_agreement: number;
+  violated_assertions: string[];
+  evidence: Record<string, unknown>;
+}
+
+export interface AnnotationTask {
+  id: string;
+  task_type: AnnotationTaskType;
+  status: AnnotationTaskStatus;
+  target_run_id: string | null;
+  target_case_id: string | null;
+  target_decision_id: string | null;
+  instructions: string;
+  claimed_by: string;
+  claimed_at: string | null;
+  claim_ttl_seconds: number;
+  submitted_by: string;
+  submitted_at: string | null;
+  submission_payload: Record<string, unknown>;
+  expired_at: string | null;
+  eval_result_id: string | null;
+  consent_scope: string;
+  source: string;
+  created_by: string;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface AnnotationSubmitResult extends AnnotationTask {
+  eval_result: AnnotationEvalResult | null;
+}
