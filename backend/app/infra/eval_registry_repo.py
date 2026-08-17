@@ -26,9 +26,11 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.eval_models import (EvalRegistryCase, EvalRegistryError,
-                                    EvalRegistryResult, EvalRegistryRun,
-                                    EvalRegistrySuite, EvalRegistryThreshold,
+from app.domain.eval_models import (EvalRegistryCase,
+                                    EvalRegistryDivergenceReport,
+                                    EvalRegistryError, EvalRegistryResult,
+                                    EvalRegistryRun, EvalRegistrySuite,
+                                    EvalRegistryThreshold,
                                     ThresholdApprovalCredential,
                                     ThresholdApprovalError)
 from app.domain.models import now
@@ -206,7 +208,7 @@ async def apply_threshold_update(
 async def freeze_gate(
         session: AsyncSession, threshold: EvalRegistryThreshold, *,
         reason: str) -> EvalRegistryThreshold:
-    """3B2-1（背离监控，未实现）的落点钩子：背离超阈时冻结该 suite 的
+    """3B2-1（背离监控）的落点钩子：背离超阈时冻结该 suite 的
     gate 资格，状态落在这张表。冻结不需要审批凭据——冻结是"让门禁更严"
     （与 RSI guard 的 tighten 不对称规则同精神：收紧不需要人审，放松
     才需要）；解冻走 ``apply_threshold_update(unfreeze=True)`` 同一条
@@ -217,3 +219,59 @@ async def freeze_gate(
     threshold.frozen_at = now()
     await session.flush()
     return threshold
+
+
+async def persist_divergence_report(
+        session: AsyncSession, *, suite_key: str, report_key: str,
+        tenant_id: str = "", domain: str = "", status: str,
+        window_days: int, window_start: datetime, window_end: datetime,
+        eval_run_count: int = 0, eval_pass_rate: float | None = None,
+        prod_settled_count: int = 0, prod_hit_count: int = 0,
+        prod_miss_count: int = 0, prod_hit_rate: float | None = None,
+        gap: float | None = None, divergence_threshold: float = 0.0,
+        min_settled_samples: int = 0, correlation: float | None = None,
+        correlation_n_buckets: int = 0, alerted: bool = False,
+        gate_frozen: bool = False, detail: str = "",
+        ) -> tuple[EvalRegistryDivergenceReport, bool]:
+    """幂等落库一份背离监控周报行（3B2-1）。
+
+    同一 ``(tenant_id, suite_key, report_key)`` 重复调用是原地更新，不
+    新增行——``report_key`` 按 ISO 日历周分桶（见
+    ``app.intelligence.eval_registry.divergence`` 模块 docstring），同一
+    自然周内的重跑/补跑应该落成同一行，这是「周报」这个概念本身要求的
+    幂等边界，与 ``persist_run`` 的幂等语义同源。
+
+    返回 ``(row, created)``——``created`` 供调用方判断这是不是这份报告
+    第一次落库：告警只应该在**首次**生成某一周的报告时触发（见
+    ``divergence.py`` 的告警去重理由），重跑/补跑同一份已存在的报告不该
+    重新告警一次；freeze_gate 的调用与此无关（背离状态下每次都可以安全
+    地重新收紧，收紧本身是幂等操作），调用方据此各自决定。
+    """
+    stmt = select(EvalRegistryDivergenceReport).where(
+        EvalRegistryDivergenceReport.tenant_id == tenant_id,
+        EvalRegistryDivergenceReport.suite_key == suite_key,
+        EvalRegistryDivergenceReport.report_key == report_key)
+    existing = (await session.execute(stmt)).scalar_one_or_none()
+    fields = dict(
+        domain=domain, status=status, window_days=window_days,
+        window_start=window_start, window_end=window_end,
+        eval_run_count=eval_run_count, eval_pass_rate=eval_pass_rate,
+        prod_settled_count=prod_settled_count,
+        prod_hit_count=prod_hit_count, prod_miss_count=prod_miss_count,
+        prod_hit_rate=prod_hit_rate, gap=gap,
+        divergence_threshold=divergence_threshold,
+        min_settled_samples=min_settled_samples, correlation=correlation,
+        correlation_n_buckets=correlation_n_buckets, alerted=alerted,
+        gate_frozen=gate_frozen, detail=detail, generated_at=now())
+    if existing is not None:
+        for key, value in fields.items():
+            setattr(existing, key, value)
+        await session.flush()
+        return existing, False
+
+    row = EvalRegistryDivergenceReport(
+        tenant_id=tenant_id, suite_key=suite_key, report_key=report_key,
+        **fields)
+    session.add(row)
+    await session.flush()
+    return row, True

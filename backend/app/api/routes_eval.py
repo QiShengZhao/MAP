@@ -2,9 +2,11 @@
 （三期批次 3B0-3，docs/phase3/batch3B-plan.md §2）。
 
 ``GET /suites/{suite_key}/regression``（三期批次 3B2-2，docs/phase3/
-batch3B-plan.md §4）是本文件之后追加的唯一新端点——只加端点，不改
-3B0-3 既有端点；判定逻辑全在 ``app.intelligence.eval_registry.
-regression.detect_regression``，本文件同既定分工只做 HTTP 形状转换。
+batch3B-plan.md §4）与 ``GET /suites/{suite_key}/divergence``（三期批次
+3B2-1，同 §4）是本文件之后追加的两个新端点——只加端点，不改既有端点；
+判定逻辑分别在 ``app.intelligence.eval_registry.regression.
+detect_regression`` 与 ``...divergence.detect_divergence``，本文件同
+既定分工只做 HTTP 形状转换。
 
 风格对照 ``app.api.routes_platform_ops``（鉴权 deps、``padm =
 Depends(require_platform_admin)``、``tenant_id: str = ""`` 查询参数
@@ -38,15 +40,17 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from app.api.deps import AuthContext, require_platform_admin
-from app.domain.eval_models import (EvalRegistryError,
+from app.domain.eval_models import (EvalRegistryError, EvalRegistryThreshold,
                                     ThresholdApprovalCredential,
                                     ThresholdApprovalError)
 from app.infra.db import get_db
 from app.infra import eval_registry_repo as repo
 from app.intelligence.eval_registry import service as svc
 from app.intelligence.eval_registry import regression as regr
+from app.intelligence.eval_registry import divergence as div
 
 router = APIRouter(prefix="/v1/eval", tags=["eval-registry"])
 padm = Depends(require_platform_admin)
@@ -308,6 +312,41 @@ async def suite_regression(
     except regr.RegressionInputError as exc:
         raise HTTPException(422, str(exc)) from exc
     return verdict.to_dict()
+
+
+# ---------------------------------------------------------------- 背离监控（3B2-1）
+
+@router.get("/suites/{suite_key}/divergence")
+async def suite_divergence(suite_key: str, tenant_id: str = "",
+                           auth: AuthContext = padm, db=Depends(get_db)):
+    """最近一份已落库的背离监控周报（``app.intelligence.eval_registry.
+    divergence``，见该模块 docstring 的判据/四态说明）+ 当前 gate 冻结
+    状态。只读——不触发新的判定/告警/冻结（那是定时任务
+    ``divergence_job.run_divergence_report_tick`` 或未来的手动触发端点
+    的事，本任务只交付"查最近一次判定"这一个端点，见任务交付物 #3）。
+
+    404：suite 不存在。suite 存在但还没有任何周报时不是 404——返回
+    ``{"status": "no_report_yet"}``（``div.report_public(None)``），因为
+    "suite 存在、周报还没跑到"是一个合法状态，不是"资源找不到"。
+    """
+    versions = await svc.suite_versions(db, suite_key=suite_key,
+                                        tenant_id=tenant_id)
+    if not versions:
+        raise HTTPException(404, f"suite not found: {suite_key!r}")
+    report = await div.latest_report(db, suite_key=suite_key,
+                                     tenant_id=tenant_id)
+    result = div.report_public(report)
+    # 只读查询——不用 get_or_create_threshold（那个会插入一行,GET 端点
+    # 不该有写副作用),与 svc.gate_status 对未配置 threshold 的既有处理
+    # 同一形状（None 时报 "unconfigured"）。
+    threshold_row = await db.scalar(select(EvalRegistryThreshold).where(
+        EvalRegistryThreshold.tenant_id == tenant_id,
+        EvalRegistryThreshold.suite_key == suite_key))
+    result["gate_status"] = (threshold_row.gate_status
+                             if threshold_row is not None else "unconfigured")
+    result["frozen_reason"] = (threshold_row.frozen_reason
+                               if threshold_row is not None else "")
+    return result
 
 
 # ---------------------------------------------------------------- gate 状态 / 阈值

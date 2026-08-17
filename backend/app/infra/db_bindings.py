@@ -103,6 +103,12 @@ TABLE_DB: dict[str, str] = {
     "eval_registry_runs": PLATFORM,        # lane P / 3B0-1
     "eval_registry_results": PLATFORM,     # lane P / 3B0-1
     "eval_registry_thresholds": PLATFORM,  # lane P / 3B0-1
+    # Eval-prod 背离监控周报（三期批次 3B2-1，app.domain.eval_models.
+    # EvalRegistryDivergenceReport）：判定读取跨 CATALOG（agent_decisions/
+    # decision_outcomes）与 PLATFORM（eval_registry_runs）两库，但判定
+    # 结论本身随 PLATFORM——与上面六张 eval_registry_* 表同一治理概念，
+    # 见该模型 docstring。
+    "eval_registry_divergence_reports": PLATFORM,  # lane P / 3B2-1
 
     # RewardSpec（三期批次 3B3-1，app.domain.reward_models）：Evaluation 与
     # Reward 分离（§13）——Reward 是优化算法用的目标信号，与 Eval 同性质

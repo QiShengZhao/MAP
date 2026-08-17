@@ -19,3 +19,5 @@ from __future__ import annotations
 from app.scheduling import guard_metrics_job  # noqa: F401
 # P · 3A0-5 · Outcome 结算器窄通路（学习链第一断点）。
 from app.intelligence.outcome import settler as outcome_settler_job  # noqa: F401
+# P · 3B2-1 · Eval-prod 背离监控周报定时任务。
+from app.intelligence.eval_registry import divergence_job  # noqa: F401

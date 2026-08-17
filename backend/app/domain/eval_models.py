@@ -360,3 +360,80 @@ class EvalRegistryThreshold(Base):
     approval_reason: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class EvalRegistryDivergenceReport(Base):
+    """Eval-prod 背离监控周报（三期批次 3B2-1，batch3B-plan.md §4）——本任务
+    新增的第 7 张物理表，不在 3B0-1 原始「11 实体 → 6 张表」映射之列。
+
+    背离监控（``app.intelligence.eval_registry.divergence``）比较的是「suite
+    近窗口的 eval 分数」与「同期 prod 结算 verdict（``DecisionOutcome``，
+    CATALOG 库）」——这条判定的两个输入分别来自两个不同的逻辑库
+    （eval_registry_* 随 PLATFORM，agent_decisions/decision_outcomes 随
+    CATALOG），判定结果本身却只有一个自然的家：它是 Eval 治理产物，与
+    ``eval_registry_thresholds`` 的 gate 冻结状态是同一类"引擎/平台级治理
+    概念"（db_bindings.py 对 eval_registry_* 六张表的既有归属理由同样适用
+    于这张表），所以随 PLATFORM，不随 CATALOG——不能因为判定用到了 CATALOG
+    的数据就把结论也搬过去，那样会让"这个 suite 现在背离没有"这个问题的
+    权威答案分裂在两个库里。
+
+    ``report_key`` 是幂等键：``{suite_id}:{ISO 年-周}``（如
+    ``"<uuid>:2026-W34"``）——用 ISO 日历周而不是原始时间戳分桶，是因为
+    这本来就是一份「周报」,同一自然周内不管定时任务被 tick 了几次
+    （见 ``divergence_job.py`` 的每日巡检节奏)、还是被人工重跑,都应该
+    落成同一行的原地更新,而不是每 tick 一行——``eval_registry_repo.
+    persist_divergence_report`` 对同一 ``(tenant_id, suite_key,
+    report_key)`` 的重复调用是原地更新,不新增行,与 ``persist_run`` 同一
+    幂等语义。
+
+    ``status`` 是背离监控的四态之一（``diverged``/``aligned``/
+    ``insufficient_samples``/``not_applicable``,判定规则见
+    ``divergence.py`` 模块 docstring),字符串而非布尔——不确定性
+    （样本不足/suite 无 prod 对应）与确定性结论（背离/一致）必须可区分,
+    不能被压扁成"过 / 不过"两态。
+
+    ``alerted``/``gate_frozen`` 记录的是"这份报告生成时实际发生了什么副
+    作用"（是否真的发过一次告警、是否真的调用过一次
+    ``eval_registry_repo.freeze_gate``),供审计复核——不是判定输入,只是
+    执行记录。``detail`` 是人类可读的一句话摘要,与 ``regression.
+    MetricVerdict.detail``/``RegressionVerdict`` 同一"判据要能被非统计
+    背景的人看懂"的取舍。
+    """
+
+    __tablename__ = "eval_registry_divergence_reports"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "suite_key", "report_key",
+            name="uq_eval_registry_divergence_tenant_suite_report"),
+        Index("ix_eval_registry_divergence_tenant_suite",
+             "tenant_id", "suite_key"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    suite_key: Mapped[str] = mapped_column(String(128))
+    domain: Mapped[str] = mapped_column(String(32), default="")
+    report_key: Mapped[str] = mapped_column(String(160), default="")
+    status: Mapped[str] = mapped_column(String(24), default="")
+    window_days: Mapped[int] = mapped_column(default=0)
+    window_start: Mapped[datetime] = mapped_column(DateTime)
+    window_end: Mapped[datetime] = mapped_column(DateTime)
+    eval_run_count: Mapped[int] = mapped_column(default=0)
+    eval_pass_rate: Mapped[float | None] = mapped_column(
+        nullable=True, default=None)
+    prod_settled_count: Mapped[int] = mapped_column(default=0)
+    prod_hit_count: Mapped[int] = mapped_column(default=0)
+    prod_miss_count: Mapped[int] = mapped_column(default=0)
+    prod_hit_rate: Mapped[float | None] = mapped_column(
+        nullable=True, default=None)
+    gap: Mapped[float | None] = mapped_column(nullable=True, default=None)
+    divergence_threshold: Mapped[float] = mapped_column(default=0.0)
+    min_settled_samples: Mapped[int] = mapped_column(default=0)
+    correlation: Mapped[float | None] = mapped_column(
+        nullable=True, default=None)
+    correlation_n_buckets: Mapped[int] = mapped_column(default=0)
+    alerted: Mapped[bool] = mapped_column(default=False)
+    gate_frozen: Mapped[bool] = mapped_column(default=False)
+    detail: Mapped[str] = mapped_column(Text, default="")
+    generated_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
