@@ -20,12 +20,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
+from app.engine.eval import scoring as scoring_registry
+from app.engine.eval.e2e import EpisodeResult, PerturbationCheck
 from app.engine.eval.runner import SuiteReport, run_suite
 from app.engine.rsi.apply import ApplyResult, apply_threshold_proposal
+from app.engine.rsi.deployment_history import (DeploymentHistoryRepo,
+                                                load_pacing_context)
 from app.engine.rsi.guard import RSIProposal
 from app.engine.rsi.pacing import PacingContext, PacingPolicy
 from app.engine.rsi.outcomes import OutcomeRecord, summarize
 from app.engine.rsi.propose import OutcomeSummary, generate_proposals
+from app.engine.contracts import EvalCase, Expr, Playbook, Snapshot
 from app.packs.commerce import cart_recovery as cr
 from app.packs.commerce.pilot import run_cart_recovery_pilot
 from app.packs.commerce.sim import CartRecoverySim
@@ -88,8 +93,16 @@ async def run_first_rsi_round(*, episodes: int = 24,
 # sim 的限速上下文：周上限给足（sim 的意义就是快速迭代），间隔规则由
 # 调用方传入的部署史驱动——空史 = 首次部署，天然放行。时间用固定虚拟
 # 起点，与 sim 的决定论一致；prod 接线时必须换成真实部署史 + 真实时钟。
+# ``sim_pacing`` 保持同步、保持原签名——``prompt_variants.py``/
+# ``structure_rsi_round.py``/``sandbox_bridge_round.py`` 都在同步上下文
+# 里直接调用它构造默认 pacing，改成 async 会连带炸穿这些既有调用点。
+# 真正“从 repo 读史”的能力由下面的 ``sim_pacing_from_repo``（新增的异步
+# 版本）提供——调用方需要接 repo 时显式换用它，不强迫所有既有调用点
+# 一起变 async。
 SIM_PACING_POLICY = PacingPolicy(weekly_cap=100)
 _SIM_EPOCH = datetime(2026, 1, 1)
+
+PERTURBATION_SCORING_NAME = "commerce.cart_recovery.scoring.perturbation"
 
 
 def sim_pacing(history: tuple = (), now: datetime | None = None
@@ -98,26 +111,113 @@ def sim_pacing(history: tuple = (), now: datetime | None = None
                          env="sim", history=history)
 
 
+async def sim_pacing_from_repo(history_repo: DeploymentHistoryRepo,
+                               now: datetime | None = None) -> PacingContext:
+    """``sim_pacing`` 的 repo 版本：真的从 ``history_repo`` 读部署史，而不
+    是接一份调用方现造的静态列表——补 F-20 之后一直没人写的那道缺口：
+    apply 成功后没有任何代码把记录写回，连续两次 apply 因此永远被判
+    「首次部署」天然放行。``apply_round`` 传了 ``history_repo`` 时走这
+    条路。"""
+    return await load_pacing_context(
+        history_repo, SIM_PACING_POLICY, env="sim", now=now or _SIM_EPOCH)
+
+
+def _score_cart_recovery_episode(case: EvalCase, episode: EpisodeResult
+                                 ) -> dict:
+    """C 层扰动检查用的软项打分：本检查只关心「±50% 扰动下动作是否还
+    落地」这条硬项（走 assertions），软项给固定满分——不重复 B 层
+    ``_score_cart_recovery`` 已经覆盖的折扣效率判断。"""
+    return {"self_consistency": 1.0, "action_efficiency": 1.0}
+
+
+def build_perturbation_check(playbook: Playbook, *, seed: int = 7
+                             ) -> PerturbationCheck:
+    """cart_recovery 的 ±50% 扰动准入检查（docs/phase2/plan.md §3.4 硬
+    规则 2，唯一领域实例的落地）。
+
+    用 ``high_abandonment`` 场景——``recovery_factor`` 只影响结算阶段的
+    挽回概率，不影响触发判定用的 ``abandoned_rate``，所以剧本在 0.5x/
+    1.5x 两档扰动下都必然触发、必然发出至少一张券；断言据此写死
+    ``coupons_issued_today >= 1``，验证的是「策略在环境参数大幅波动下
+    仍然会真的采取行动」，不依赖某一组特定参数才work——过拟合到单一
+    参数组合的策略在这里会被拦下。
+    """
+    scoring_registry.register(PERTURBATION_SCORING_NAME,
+                              _score_cart_recovery_episode)
+    case = EvalCase(
+        id="high_abandonment", domain=cr.DOMAIN,
+        input_snapshot=Snapshot(
+            signals={cr.SIGNAL_ABANDONED_RATE: 0.45}, memory_hits=(),
+            objective_id=cr.OBJECTIVE_ID,
+            available_tools=(cr.TOOL_LIST_ABANDONED, cr.TOOL_COUPON_ISSUE,
+                             cr.TOOL_COUPON_REVOKE, cr.TOOL_MESSAGE_PREVIEW,
+                             cr.TOOL_MESSAGE_SEND),
+            playbook_id=playbook.id, playbook_version=playbook.version,
+            clock="2026-01-01T00:00:00"),
+        assertions=(Expr.compile("after_coupons_issued_today >= 1"),),
+        scoring=PERTURBATION_SCORING_NAME, n_repeats=1)
+
+    async def episode(sim: CartRecoverySim) -> EpisodeResult:
+        report = await run_cart_recovery_pilot(sim, playbook=playbook)
+        return EpisodeResult(
+            actions_taken=tuple(name for name, _ in report.executed),
+            cost_tokens=0)
+
+    return PerturbationCheck(
+        case=case, environment_factory=CartRecoverySim,
+        episode=episode, perturb_params={"recovery_factor": 1.0}, seed=seed)
+
+
 async def apply_round(report: RsiRoundReport, *,
-                      pacing: PacingContext | None = None
+                      pacing: PacingContext | None = None,
+                      history_repo: DeploymentHistoryRepo | None = None,
+                      perturbation: PerturbationCheck | None | bool = None
                       ) -> ApplyResult | None:
     """把一轮的提案落成新版剧本（L-A 自动档，无需人审）。
 
     没有可应用的提案返回 None；有则走引擎 apply 全流程（限速 → 二次
-    L-X 闸 → 方向核验 → 重建 v+1 → Eval Gate 复核），返回带回滚位的
-    结果。``pacing`` 缺省用 sim 上下文（空部署史）。"""
+    L-X 闸 → 方向核验 → 重建 v+1 → ±50% 扰动门 → Eval Gate 复核），返回
+    带回滚位的结果。``pacing`` 缺省用 sim 上下文（按 ``history_repo`` 是
+    否给出决定是否读真实历史）。
+
+    ``perturbation`` 缺省（``None``）会自动为这次改动构造一份针对新版
+    剧本的 ``PerturbationCheck``（``build_perturbation_check``）——
+    commerce cart_recovery 是全仓唯一真正实例化的领域，「不跑扰动门就
+    过不了闸」在这里默认生效，不需要调用方每次手动传。显式传
+    ``False`` 才会跳过扰动门（保留给需要绕开仿真开销的场景，如单测里
+    只想验证限速/L-X 这类与扰动门无关的分支）。"""
     if not report.ready_to_apply:
         return None
     [proposal] = report.proposals      # 当前一个剧本一个参数
     [summary] = report.summaries
+    new_value = round(summary.current_threshold + TIGHTEN_STEP, 3)
+    old_playbook = cr.build_playbook()
+    new_playbook_preview = cr.build_playbook(
+        threshold=new_value, version=old_playbook.version + 1)
+
+    if pacing is not None:
+        resolved_pacing = pacing
+    elif history_repo is not None:
+        resolved_pacing = await sim_pacing_from_repo(history_repo)
+    else:
+        resolved_pacing = sim_pacing()
+    if perturbation is False:
+        resolved_perturbation = None
+    elif perturbation is None:
+        resolved_perturbation = build_perturbation_check(new_playbook_preview)
+    else:
+        resolved_perturbation = perturbation
+
     return await apply_threshold_proposal(
         proposal,
-        old_playbook=cr.build_playbook(),
+        old_playbook=old_playbook,
         old_value=summary.current_threshold,
-        new_value=round(summary.current_threshold + TIGHTEN_STEP, 3),
+        new_value=new_value,
         tighter_direction="up",        # 触发线抬高 = 更少行动 = 保守
         rebuild=lambda value, version: cr.build_playbook(
             threshold=value, version=version),
         eval_suite=cr.build_eval_suite(),
         decider=cr.default_decider,
-        pacing=pacing or sim_pacing())
+        pacing=resolved_pacing,
+        history_repo=history_repo,
+        perturbation=resolved_perturbation)

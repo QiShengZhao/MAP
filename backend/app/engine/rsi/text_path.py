@@ -49,11 +49,14 @@ from dataclasses import dataclass
 from app.engine.contracts import ContractError, EvalSuite, Playbook
 from app.engine.eval.change_gate import (ChangeDescriptor, ChangeGateReport,
                                          ChangeType, gate_change)
+from app.engine.eval.e2e import PerturbationCheck
 from app.engine.eval.runner import Decider
+from app.engine.rsi.deployment_history import DeploymentHistoryRepo
 from app.engine.rsi.guard import (RSIPermissionError, RSIProposal,
                                   assert_rsi_may_apply)
 from app.engine.rsi.levels import SelfImproveLevel
-from app.engine.rsi.pacing import PacingContext, assert_pacing_allows
+from app.engine.rsi.pacing import (DeploymentRecord, PacingContext,
+                                   assert_pacing_allows)
 
 
 @dataclass(frozen=True)
@@ -117,7 +120,9 @@ async def apply_prompt_variant(
         suite: EvalSuite, decider: Decider,
         pacing: PacingContext,
         playbook: Playbook,
-        human_confirmed: bool) -> TextApplyResult:
+        human_confirmed: bool,
+        history_repo: DeploymentHistoryRepo | None = None,
+        perturbation: PerturbationCheck | None = None) -> TextApplyResult:
     """把一个 prompt 变体推上线。见模块 docstring 的流程与差异说明。
 
     ``playbook`` 用于限速判定——prompt 变体依附在某个剧本的执行路径
@@ -126,6 +131,10 @@ async def apply_prompt_variant(
 
     ``human_confirmed`` 为假直接抛 ``RSIPermissionError``——这是 L-B
     雏形定义本身要求的，不是可选项，也不通过默认参数悄悄放行。
+
+    ``history_repo``/``perturbation`` 同 ``apply.py``：前者缺省不持久化
+    这次部署（向后兼容），传了则在 applied=True 后写回一条记录；后者
+    缺省跳过扰动门，传了则 ``gate_change`` 必须让扰动门跑赢才放行。
     """
     # 0. 部署限速——与 L-A 通路同一道闸，文本级改动不享受豁免
     assert_pacing_allows(playbook, pacing)
@@ -149,12 +158,19 @@ async def apply_prompt_variant(
         description=(proposal.description
                      or f"prompt {variant.prompt_id} v{variant.parent_version}"
                         f"->v{variant.version}"))
-    report = await gate_change(descriptor, suite, decider)
+    report = await gate_change(descriptor, suite, decider,
+                               perturbation=perturbation)
 
     if not report.approved:
         return TextApplyResult(
             applied=False, reason=report.reason, variant=variant,
             gate_report=report, rollback_to_version=None)
+
+    if history_repo is not None:
+        await history_repo.record(DeploymentRecord(
+            playbook_id=playbook.id, env=pacing.env, deployed_at=pacing.now,
+            level=SelfImproveLevel.L_B.value,
+            change_summary=descriptor.description))
 
     return TextApplyResult(
         applied=True, reason="applied", variant=variant,

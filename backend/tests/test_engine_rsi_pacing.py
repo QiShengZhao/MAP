@@ -159,3 +159,82 @@ async def test_apply_refuses_paced_out_deployment_before_running_eval():
             decider=counting_decider,
             pacing=_ctx([_record(days_ago=1)]))
     assert not calls, "限速拦截后不得再消耗 Eval 成本"
+
+
+async def test_second_apply_is_blocked_by_recorded_deployment_history():
+    """端到端验证 DeploymentHistoryRepo 补上的缺口：此前全仓没有任何代码
+    在 apply 成功后把这次部署写回任何地方，导致连续两次 apply 每次都被
+    判「首次部署」天然放行。这里用 ``InMemoryDeploymentHistoryRepo`` +
+    ``load_pacing_context`` 走一遍真实链路：第一次 apply 成功、通过
+    ``history_repo`` 写回历史；紧接着（同一个 repo）发起的第二次 apply
+    必须在 ``assert_pacing_allows`` 就被拦下——decider 一次都不该被调用，
+    这是限速「先撞闸再谈 eval」纪律的延伸：限速本身要先看得见真实历史，
+    不能永远读到一份空列表。"""
+    from app.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
+    from app.engine.eval import scoring as scoring_registry
+    from app.engine.eval.runner import DecisionRecord
+    from app.engine.rsi.apply import apply_threshold_proposal
+    from app.engine.rsi.deployment_history import (InMemoryDeploymentHistoryRepo,
+                                                    load_pacing_context)
+    from app.engine.rsi.guard import RSIChangeKind, RSIProposal
+
+    scoring_registry.register(
+        "alpha.pacing2.scoring", lambda case, d: {"self_consistency": 1.0,
+                                                   "action_efficiency": 1.0})
+    suite = EvalSuite(
+        id="alpha.pacing2.suite",
+        cases=(EvalCase(
+            id="alpha.pacing2.case", domain="alpha",
+            input_snapshot=Snapshot(
+                signals={}, memory_hits=(), objective_id="alpha.obj",
+                available_tools=("alpha.thing.adjust",),
+                playbook_id="alpha.play.one", playbook_version=1,
+                clock="2026-01-01"),
+            assertions=(Expr.compile("value <= 1"),),
+            scoring="alpha.pacing2.scoring", n_repeats=1),),
+        baseline_score=0.5, held_out_ratio=0.0)
+
+    calls = []
+
+    async def counting_decider(snapshot):
+        calls.append(1)
+        return DecisionRecord(action="alpha.thing.adjust",
+                              variables={"value": 0})
+
+    def _rebuild(value: float, version: int):
+        return Playbook(
+            id="alpha.play.one", version=version, domain="alpha",
+            trigger=Trigger.of("alpha.metric.rate", f"rate >= {value}"),
+            activation_lag="0s", observation_window="7d",
+            attribution="holdout",
+            candidate_actions=(CandidateAction(tool="alpha.thing.adjust"),),
+            expected_effect=ExpectedEffect(signal="alpha.metric.gain",
+                                           direction="up", min_delta=1.0))
+
+    repo = InMemoryDeploymentHistoryRepo()
+    policy = PacingPolicy(weekly_cap=10)
+
+    first_pacing = await load_pacing_context(repo, policy, env="prod", now=NOW)
+    result = await apply_threshold_proposal(
+        RSIProposal(level="L-A", change_kind=RSIChangeKind.TIGHTEN,
+                    description="tighten"),
+        old_playbook=_playbook(), old_value=0.3, new_value=0.35,
+        tighter_direction="up", rebuild=_rebuild,
+        eval_suite=suite, decider=counting_decider, pacing=first_pacing,
+        history_repo=repo)
+    assert result.applied
+    assert len(calls) == 1
+
+    # 同一个 repo，立刻发起第二次 apply——若历史真的写回了，pacing 规则 1
+    # （重部署间隔，默认 policy 下远大于 1 小时）必须拦住这次调用。
+    second_pacing = await load_pacing_context(
+        repo, policy, env="prod", now=NOW + timedelta(hours=1))
+    with pytest.raises(PacingViolation, match="minimum redeploy interval"):
+        await apply_threshold_proposal(
+            RSIProposal(level="L-A", change_kind=RSIChangeKind.TIGHTEN,
+                        description="tighten again"),
+            old_playbook=_playbook(), old_value=0.3, new_value=0.35,
+            tighter_direction="up", rebuild=_rebuild,
+            eval_suite=suite, decider=counting_decider, pacing=second_pacing,
+            history_repo=repo)
+    assert len(calls) == 1, "第二次 apply 必须在 decider 之前被 pacing 拦住"

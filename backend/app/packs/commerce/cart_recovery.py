@@ -208,8 +208,15 @@ def build_eval_suite() -> EvalSuite:
         baseline_score=0.8,
         gate_threshold=1.0,
         variance_ceiling=0.25,
-        # 集子目前只有 1 个 case，全部可见；扩到 ≥5 个后升回 0.2
-        held_out_ratio=0.0)
+        # 引擎默认 0.2（EvalSuite.held_out_ratio 的缺省值）。此前这里显式
+        # 写死 0.0——「强制 held-out」在全仓唯一真正实例化的领域上含的是
+        # 空集，held-out 防过拟合机制在实际会跑的地方从未生效过。改回
+        # 默认后不再显式声明；当前唯一 case 的 id 按稳定哈希落在 visible
+        # 桶（``held_out.is_held_out`` 决定论、只看 case.id），所以本集
+        # 子目前仍是全量可见——held_out_ratio 非零之后，未来任何新增
+        # case 都有约 20% 概率被划入保留集，防过拟合机制从「配置声明」
+        # 变成「真的可能生效」。
+        )
 
 
 def build_pack() -> DomainPack:

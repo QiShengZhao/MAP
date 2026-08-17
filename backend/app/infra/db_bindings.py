@@ -45,6 +45,9 @@ TABLE_DB: dict[str, str] = {
     # 批次 D · D5：agent 服务账号是身份域，随平台库（鉴权在平台会话）。
     "agent_service_accounts": PLATFORM,
     "usage_report_cursors": PLATFORM,
+    # RSI 部署史（二期收口批次）：pacing 的两条限速规则要读的历史，随
+    # 平台库——RSI 是引擎/平台级治理概念，不属于任何单一业务域。
+    "rsi_deployment_records": PLATFORM,
     "risk_rules": PLATFORM,
     "risk_incidents": PLATFORM,
     "workflow_defs": PLATFORM,       # 编排定义/运行记录/节点执行 + MCP 连接

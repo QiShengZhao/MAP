@@ -22,12 +22,15 @@ from typing import Callable, Literal
 from app.engine.contracts import ContractError, EvalSuite, Playbook
 from app.engine.eval.change_gate import (ChangeDescriptor, ChangeType,
                                          gate_change)
+from app.engine.eval.e2e import PerturbationCheck
 from app.engine.eval.runner import Decider, SuiteReport
+from app.engine.rsi.deployment_history import DeploymentHistoryRepo
 from app.engine.rsi.guard import (RSIChangeKind, RSIPermissionError,
                                   RSIProposal, assert_rsi_may_apply,
                                   requires_human_review)
 from app.engine.rsi.levels import SelfImproveLevel
-from app.engine.rsi.pacing import PacingContext, assert_pacing_allows
+from app.engine.rsi.pacing import (DeploymentRecord, PacingContext,
+                                   assert_pacing_allows)
 
 # (新参数值, 新版本号) -> 新版剧本。由 domain pack 提供——引擎不知道
 # 怎么用一个阈值重建出完整的领域剧本。
@@ -51,11 +54,25 @@ async def apply_threshold_proposal(
         rebuild: RebuildFn,
         eval_suite: EvalSuite, decider: Decider,
         pacing: PacingContext,
-        human_approved: bool = False) -> ApplyResult:
+        human_approved: bool = False,
+        history_repo: DeploymentHistoryRepo | None = None,
+        perturbation: PerturbationCheck | None = None) -> ApplyResult:
     """把一个 TIGHTEN 提案落成新版剧本。见模块 docstring 的流程与失败通道。
 
     ``pacing`` 是必填的——限速是门禁不是选项，可选参数就是可绕过的门禁
-    （plan.md §2.4.3：能力可以是雏形，门禁不能是雏形）。
+    （plan.md §2.4.3：能力可以是雏形，门禁不能是雏形）。``pacing.history``
+    要读哪来的历史由调用方决定（见 ``app.engine.rsi.deployment_history.
+    load_pacing_context``），本函数只消费一个已经构造好的
+    ``PacingContext``，不自己去查表。
+
+    ``history_repo`` 缺省 ``None``——不传就是不持久化这次部署（与本参数
+    引入前的行为完全一致）；传了，apply 成功后会把这次部署写回
+    ``repo.record()``，下一次调用方用同一个 repo 构造 ``pacing`` 时就能
+    看见这条历史，让限速规则 1（重部署间隔）真正生效，而不是每次都被
+    判「首次部署」。
+
+    ``perturbation`` 缺省 ``None``——见 ``change_gate.gate_change`` 的
+    文档：传了就必须让 ±50% 扰动门跑赢才放行。
     """
     if tighter_direction not in ("up", "down"):
         raise ContractError(
@@ -108,7 +125,8 @@ async def apply_threshold_proposal(
                          rsi_level=SelfImproveLevel(proposal.level),
                          target=old_playbook.id,
                          description=proposal.description),
-        eval_suite, decider, human_approved=human_approved)
+        eval_suite, decider, human_approved=human_approved,
+        perturbation=perturbation)
     if gate_report.eval_report is None:
         # 层级前置拒绝不该走到这里——步骤 2 已核验人审；走到了说明两处
         # 判定不一致，这必须响，不能包装成「eval 没过」。
@@ -116,9 +134,15 @@ async def apply_threshold_proposal(
             f"change gate rejected before eval ({gate_report.reason}) — "
             "apply-side prechecks and gate prechecks have diverged")
     if not gate_report.approved:
-        return ApplyResult(applied=False, reason="eval_gate_failed",
+        return ApplyResult(applied=False, reason=gate_report.reason,
                            old_playbook=old_playbook, new_playbook=None,
                            eval_report=gate_report.eval_report)
+
+    if history_repo is not None:
+        await history_repo.record(DeploymentRecord(
+            playbook_id=old_playbook.id, env=pacing.env,
+            deployed_at=pacing.now, level=str(proposal.level),
+            change_summary=proposal.description))
 
     return ApplyResult(applied=True, reason="applied",
                        old_playbook=old_playbook, new_playbook=new_playbook,

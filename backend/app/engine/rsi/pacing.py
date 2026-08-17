@@ -54,12 +54,21 @@ class PacingPolicy:
 
 @dataclass(frozen=True)
 class DeploymentRecord:
-    """一次自改进部署的最小审计记录。"""
+    """一次自改进部署的最小审计记录。
+
+    ``level``/``change_summary`` 是可选的审计元数据（供持久化层落库用，
+    如 ``app.engine.rsi.deployment_history.DeploymentHistoryRepo`` 的
+    SQLAlchemy 实现要落进 ``rsi_deployment_records`` 表的 level/摘要列）——
+    ``assert_pacing_allows`` 的两条规则都只读 ``playbook_id``/``env``/
+    ``deployed_at``，不依赖这两个字段，留空不影响限速判定本身。
+    """
 
     playbook_id: str
     env: str
     deployed_at: datetime
     tenant_id: str = ""
+    level: str = ""
+    change_summary: str = ""
 
 
 @dataclass(frozen=True)

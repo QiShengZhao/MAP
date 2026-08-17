@@ -24,6 +24,7 @@ from app.domain import e1_notifications  # noqa: F401
 from app.domain import e2_customers  # noqa: F401
 from app.domain import e3_b2b  # noqa: F401
 from app.domain import e4_apac  # noqa: F401
+from app.domain import rsi_models  # noqa: F401
 
 SERVICES = Path(__file__).resolve().parents[2] / "services"
 

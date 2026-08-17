@@ -58,11 +58,14 @@ from dataclasses import dataclass
 from app.engine.contracts import ContractError, EvalSuite, Playbook, ToolSpec
 from app.engine.eval.change_gate import (ChangeDescriptor, ChangeGateReport,
                                          ChangeType, gate_change)
+from app.engine.eval.e2e import PerturbationCheck
 from app.engine.eval.runner import Decider
+from app.engine.rsi.deployment_history import DeploymentHistoryRepo
 from app.engine.rsi.guard import (RSIPermissionError, RSIProposal,
                                   assert_rsi_may_apply)
 from app.engine.rsi.levels import SelfImproveLevel
-from app.engine.rsi.pacing import PacingContext, assert_pacing_allows
+from app.engine.rsi.pacing import (DeploymentRecord, PacingContext,
+                                   assert_pacing_allows)
 
 
 @dataclass(frozen=True)
@@ -189,8 +192,14 @@ async def apply_tool_code_change(
         suite: EvalSuite, decider: Decider,
         pacing: PacingContext,
         playbook: Playbook,
-        human_confirmed: bool) -> ToolCodeApplyResult:
+        human_confirmed: bool,
+        history_repo: DeploymentHistoryRepo | None = None,
+        perturbation: PerturbationCheck | None = None) -> ToolCodeApplyResult:
     """把一次工具代码改动推上线。见模块 docstring 的流程与差异说明。
+
+    ``history_repo``/``perturbation`` 同 ``apply.py``：前者缺省不持久化
+    这次部署，传了则在 applied=True 后写回一条记录；后者缺省跳过扰动
+    门，传了则 ``gate_change`` 必须让扰动门跑赢才放行。
 
     ``playbook`` 用于限速判定——与 ``text_path.apply_prompt_variant`` 同
     一用法：新工具依附在某条剧本的候选动作里，重部署间隔约束跟着这条
@@ -241,7 +250,8 @@ async def apply_tool_code_change(
                      or f"tool {change.new_tool.name} code change"))
     gate_report = await gate_change(
         descriptor, suite, decider,
-        human_approved=human_confirmed, sandbox_passed=sandbox.passed)
+        human_approved=human_confirmed, sandbox_passed=sandbox.passed,
+        perturbation=perturbation)
 
     if gate_report.eval_report is None:
         # 步骤 0/3 已经核验过沙箱证据与人审；走到这里说明本模块的前置
@@ -253,8 +263,14 @@ async def apply_tool_code_change(
 
     if not gate_report.approved:
         return ToolCodeApplyResult(
-            applied=False, reason="eval_gate_failed", change=change,
+            applied=False, reason=gate_report.reason, change=change,
             gate_report=gate_report, rollback=None)
+
+    if history_repo is not None:
+        await history_repo.record(DeploymentRecord(
+            playbook_id=playbook.id, env=pacing.env, deployed_at=pacing.now,
+            level=SelfImproveLevel.L_D.value,
+            change_summary=descriptor.description))
 
     rollback = (ToolRollback.restore(change.old_tool)
                 if change.old_tool is not None

@@ -49,7 +49,14 @@ proposal`` 只服务 L-A 剧本阈值这一种改动（数值方向核验 + 重�
    门禁必须全量含 held-out（docs/phase2/engine/eval-harness.md §6：
    held-out 只在最终 gate 用）。``gate_passed`` 为假 →
    ``reason="eval_gate_failed"``。
-3. 全过 → ``approved=True``，``reason="approved"``。
+3. B 层过闸后，若调用方传入了 ``perturbation``（``e2e.
+   PerturbationCheck``），再跑一次 ``e2e.run_perturbation_gate``（±50%
+   参数扰动，plan.md §3.4 硬规则 2）——不通过 →
+   ``reason="perturbation_gate_failed"``。不传 ``perturbation`` 则跳过
+   这一步，退回只看 B 层的旧行为（兼容尚未接上仿真 Environment 的改动
+   类型）。「不跑扰动门就过不了闸」精确的含义在此：**一旦传了
+   ``perturbation``，approval 就不可能绕开它**，没有半路放行的分支。
+4. 全过 → ``approved=True``，``reason="approved"``。
 
 拒绝一律走返回值，不抛异常——与 ``apply.py`` 的约定一致：「门禁拦下是
 正当结局，不是程序错误」。唯一的例外是 ``ChangeDescriptor`` 自身构造
@@ -63,6 +70,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from app.engine.contracts import ContractError, EvalSuite
+from app.engine.eval.e2e import PerturbationCheck, run_perturbation_gate
 from app.engine.eval.runner import Decider, SuiteReport, run_suite
 from app.engine.rsi.levels import (REQUIRES_HUMAN_REVIEW,
                                    REQUIRES_SANDBOX_AND_TESTS,
@@ -128,7 +136,7 @@ class ChangeGateReport:
 
     approved: bool
     reason: str  # approved | human_review_required | sandbox_tests_required
-                 # | eval_gate_failed
+                 # | eval_gate_failed | perturbation_gate_failed
     descriptor: ChangeDescriptor
     eval_report: SuiteReport | None
 
@@ -136,7 +144,8 @@ class ChangeGateReport:
 async def gate_change(
         descriptor: ChangeDescriptor, suite: EvalSuite, decider: Decider, *,
         human_approved: bool = False,
-        sandbox_passed: bool | None = None) -> ChangeGateReport:
+        sandbox_passed: bool | None = None,
+        perturbation: PerturbationCheck | None = None) -> ChangeGateReport:
     """四类改动共用的准入闸。见模块 docstring 的流程说明。"""
     if descriptor.rsi_level in REQUIRES_HUMAN_REVIEW and not human_approved:
         return ChangeGateReport(
@@ -154,6 +163,16 @@ async def gate_change(
         return ChangeGateReport(
             approved=False, reason="eval_gate_failed",
             descriptor=descriptor, eval_report=report)
+
+    if perturbation is not None:
+        pert_report = await run_perturbation_gate(
+            perturbation.case, perturbation.environment_factory,
+            perturbation.episode, perturb_params=perturbation.perturb_params,
+            seed=perturbation.seed, factors=perturbation.factors, suite=suite)
+        if not pert_report.passed:
+            return ChangeGateReport(
+                approved=False, reason="perturbation_gate_failed",
+                descriptor=descriptor, eval_report=report)
 
     return ChangeGateReport(
         approved=True, reason="approved", descriptor=descriptor,

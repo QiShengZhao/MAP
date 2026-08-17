@@ -8,6 +8,7 @@ from app.engine.eval import scoring
 from app.engine.eval.change_gate import (ALLOWED_LEVELS, ChangeDescriptor,
                                           ChangeGateReport, ChangeType,
                                           gate_change)
+from app.engine.eval.e2e import EpisodeResult, PerturbationCheck
 from app.engine.eval.runner import DecisionRecord, SuiteReport
 from app.engine.rsi.levels import SelfImproveLevel
 
@@ -192,6 +193,128 @@ async def test_gate_change_forces_include_held_out(monkeypatch):
     assert calls["include_held_out"] is True
     # 空结果集的 gate_passed 按 all([]) 为真 —— 确认 fake 生效即可
     assert report.approved is True
+
+
+# ---------------------------------------------------------------- ±50% 扰动门
+#
+# docs/phase2/plan.md §3.4 硬规则 2：sim→prod 前必须过 ±50% 扰动。
+# ``e2e.run_perturbation_gate`` 此前是座孤岛（全仓唯一引用它的地方是它
+# 自己的测试）；下面几条验证它已经真的接进 ``gate_change``——「不跑扰动
+# 门就过不了闸」精确的含义是：一旦调用方传了 ``perturbation``，
+# ``approved=True`` 就不可能绕开 ``run_perturbation_gate`` 产生。
+
+
+def _perturbation_check() -> PerturbationCheck:
+    async def _episode(environment):
+        return EpisodeResult()
+
+    return PerturbationCheck(
+        case=_case("commerce.perturbation.case"),
+        environment_factory=lambda: object(),
+        episode=_episode, perturb_params={"factor": 1.0}, seed=1)
+
+
+async def test_gate_change_skips_perturbation_when_not_provided(monkeypatch):
+    """防退化：不传 ``perturbation`` 时必须退回只看 B 层的旧行为——
+    ``run_perturbation_gate`` 一次都不该被调用。这是本次接线不能悄悄把
+    扰动门变成所有改动都强制要跑的全局前置条件（多数改动类型目前还没有
+    仿真 Environment 可用）。"""
+    calls = {"n": 0}
+
+    async def _fake_run_perturbation_gate(*args, **kwargs):
+        calls["n"] += 1
+        raise AssertionError(
+            "run_perturbation_gate 不该在未提供 perturbation 时被调用")
+
+    import app.engine.eval.change_gate as change_gate_mod
+    monkeypatch.setattr(change_gate_mod, "run_perturbation_gate",
+                        _fake_run_perturbation_gate)
+
+    descriptor = ChangeDescriptor(change_type=ChangeType.MODEL,
+                                  rsi_level=SelfImproveLevel.L_A,
+                                  target="commerce.decider.model_v2")
+    report = await gate_change(descriptor, _suite(), _good_decider)
+    assert report.approved is True
+    assert calls["n"] == 0
+
+
+async def test_gate_change_requires_perturbation_to_pass(monkeypatch):
+    """提供了 perturbation——即便 B 层 suite 全绿，扰动门没跑赢也一律
+    拒绝：B 层通过之后 approval 还要再过这一关，没有半路放行的分支。"""
+    calls = {}
+
+    class _FakePerturbationReport:
+        passed = False
+
+    async def _fake_run_perturbation_gate(case, environment_factory, episode,
+                                          *, perturb_params, seed, factors,
+                                          suite=None):
+        calls["args"] = (case.id, perturb_params, seed, factors,
+                         suite is not None)
+        return _FakePerturbationReport()
+
+    import app.engine.eval.change_gate as change_gate_mod
+    monkeypatch.setattr(change_gate_mod, "run_perturbation_gate",
+                        _fake_run_perturbation_gate)
+
+    descriptor = ChangeDescriptor(change_type=ChangeType.MODEL,
+                                  rsi_level=SelfImproveLevel.L_A,
+                                  target="commerce.decider.model_v2")
+    check = _perturbation_check()
+    report = await gate_change(descriptor, _suite(), _good_decider,
+                               perturbation=check)
+    assert report.approved is False
+    assert report.reason == "perturbation_gate_failed"
+    # eval_report 仍然是 B 层那份（已经跑过、已经绿），不是 None——扰动门
+    # 是 B 层之后的额外一关，不是取代 B 层的前置拒绝。
+    assert report.eval_report is not None
+    assert report.eval_report.gate_passed is True
+    assert calls["args"] == (check.case.id, check.perturb_params, check.seed,
+                             check.factors, True)
+
+
+async def test_gate_change_approves_when_perturbation_passes(monkeypatch):
+    class _FakePerturbationReport:
+        passed = True
+
+    async def _fake_run_perturbation_gate(*args, **kwargs):
+        return _FakePerturbationReport()
+
+    import app.engine.eval.change_gate as change_gate_mod
+    monkeypatch.setattr(change_gate_mod, "run_perturbation_gate",
+                        _fake_run_perturbation_gate)
+
+    descriptor = ChangeDescriptor(change_type=ChangeType.MODEL,
+                                  rsi_level=SelfImproveLevel.L_A,
+                                  target="commerce.decider.model_v2")
+    report = await gate_change(descriptor, _suite(), _good_decider,
+                               perturbation=_perturbation_check())
+    assert report.approved is True
+    assert report.reason == "approved"
+
+
+async def test_gate_change_perturbation_not_run_when_b_layer_already_red(
+        monkeypatch):
+    """B 层没过就不该再跑扰动门（省成本，与 held-out/沙箱前置项同精神：
+    早失败早停，不做多余的仿真开销）。"""
+    calls = {"n": 0}
+
+    async def _fake_run_perturbation_gate(*args, **kwargs):
+        calls["n"] += 1
+        raise AssertionError("B 层未过时不该再跑扰动门")
+
+    import app.engine.eval.change_gate as change_gate_mod
+    monkeypatch.setattr(change_gate_mod, "run_perturbation_gate",
+                        _fake_run_perturbation_gate)
+
+    descriptor = ChangeDescriptor(change_type=ChangeType.MODEL,
+                                  rsi_level=SelfImproveLevel.L_A,
+                                  target="commerce.decider.model_v2")
+    report = await gate_change(descriptor, _suite(gate_threshold=1.0),
+                               _bad_decider, perturbation=_perturbation_check())
+    assert report.approved is False
+    assert report.reason == "eval_gate_failed"
+    assert calls["n"] == 0
 
 
 # ---------------------------------------------------------------- 构造期校验

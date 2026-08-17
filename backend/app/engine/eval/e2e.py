@@ -190,3 +190,33 @@ async def run_perturbation_gate(
         factor_reports[factor] = await run_case_layer_c(
             case, environment, episode, seed=seed, suite=suite, perturb=scaled)
     return PerturbationReport(case_id=case.id, factor_reports=factor_reports)
+
+
+@dataclass(frozen=True)
+class PerturbationCheck:
+    """把 ``run_perturbation_gate`` 接进 ``change_gate.gate_change`` 的规格
+    对象（docs/phase2/plan.md §3.4 硬规则 2：sim→prod 前必须过 ±50% 扰动）。
+
+    这里之前是座孤岛——本模块只提供 ``run_perturbation_gate`` 这个函数，
+    全仓唯一引用它的地方是它自己的测试；四条 apply 通路和统一门禁
+    ``change_gate.gate_change`` 都不知道它的存在。``PerturbationCheck``
+    是补上「接进闸」这一步的载体：``gate_change`` 收到非空的
+    ``perturbation`` 参数时，B 层 suite 过闸之后必须再让扰动门跑赢才放行
+    ——B 层绿但扰动门没跑 / 跑了没全过，一律不批准（见 ``change_gate.
+    gate_change`` 的 ``perturbation_gate_failed`` 分支）。「不跑扰动门就
+    过不了闸」在这里精确的含义是：一旦调用方提供了 ``PerturbationCheck``，
+    approval 就必须经过扰动门，没有旁路——不提供则退回当前行为（纯 B 层
+    suite 判定），这是给尚未接上仿真 Environment 的改动类型（多数
+    L-B/L-C/L-D 场景）留的兼容口，不代表扰动门本身是可选的：真正跑到
+    生产的域（如 commerce cart_recovery）必须默认提供它，见
+    ``app.packs.commerce.rsi_round``。
+
+    字段与 ``run_perturbation_gate`` 的形参一一对应，此处不重复解释。
+    """
+
+    case: EvalCase
+    environment_factory: Callable[[], Any]
+    episode: Episode
+    perturb_params: dict
+    seed: int
+    factors: tuple[float, ...] = (0.5, 1.5)

@@ -262,7 +262,8 @@ async def test_gate_precheck_divergence_raises_contract_error(monkeypatch):
     from app.engine.rsi import code_path
 
     async def _fake_gate_change(descriptor, suite, decider, *,
-                                human_approved=False, sandbox_passed=None):
+                                human_approved=False, sandbox_passed=None,
+                                perturbation=None):
         return ChangeGateReport(approved=False, reason="human_review_required",
                                 descriptor=descriptor, eval_report=None)
 

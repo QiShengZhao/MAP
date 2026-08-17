@@ -86,11 +86,14 @@ from dataclasses import dataclass, field
 from app.engine.contracts import ContractError, EvalSuite, Playbook
 from app.engine.eval.change_gate import (ChangeDescriptor, ChangeGateReport,
                                          ChangeType, gate_change)
+from app.engine.eval.e2e import PerturbationCheck
 from app.engine.eval.runner import Decider
+from app.engine.rsi.deployment_history import DeploymentHistoryRepo
 from app.engine.rsi.guard import (RSIPermissionError, RSIProposal,
                                   assert_rsi_may_apply)
 from app.engine.rsi.levels import SelfImproveLevel
-from app.engine.rsi.pacing import PacingContext, assert_pacing_allows
+from app.engine.rsi.pacing import (DeploymentRecord, PacingContext,
+                                   assert_pacing_allows)
 
 
 def _step_signature(playbook: Playbook) -> tuple[str, ...]:
@@ -227,13 +230,19 @@ async def apply_structure_change(
         proposal: RSIProposal,
         suite: EvalSuite, decider: Decider,
         pacing: PacingContext,
-        human_confirmed: bool) -> StructureApplyResult:
+        human_confirmed: bool,
+        history_repo: DeploymentHistoryRepo | None = None,
+        perturbation: PerturbationCheck | None = None) -> StructureApplyResult:
     """把一次剧本结构改动推上线。见模块 docstring 的流程与判据说明。
 
     ``pacing`` 按旧版剧本判定——与 ``apply.py``/``text_path.py``/
     ``code_path.py`` 同一用法：限速约束跟着旧版剧本的 settle 窗口走，
     结构改动不享受比其它层级更宽松的节奏豁免（改的是编排拓扑，风险不
     会比参数改动更低）。
+
+    ``history_repo``/``perturbation`` 同 ``apply.py``：前者缺省不持久化
+    这次部署，传了则在 applied=True 后写回一条记录；后者缺省跳过扰动
+    门，传了则 ``gate_change`` 必须让扰动门跑赢才放行。
     """
     # 0. 部署限速——四条窄通路共用同一道闸，结构级改动不享受豁免
     assert_pacing_allows(change.old_playbook, pacing)
@@ -265,7 +274,8 @@ async def apply_structure_change(
             f"{proposal.description or ('playbook ' + change.new_playbook.id + ' structure change')}"
             f" | structure diff: {change.diff.summary()}"))
     gate_report = await gate_change(
-        descriptor, suite, decider, human_approved=human_confirmed)
+        descriptor, suite, decider, human_approved=human_confirmed,
+        perturbation=perturbation)
 
     if gate_report.eval_report is None:
         # 步骤 2 已经核验过人审；走到这里说明本模块的前置检查与
@@ -277,8 +287,14 @@ async def apply_structure_change(
 
     if not gate_report.approved:
         return StructureApplyResult(
-            applied=False, reason="eval_gate_failed", change=change,
+            applied=False, reason=gate_report.reason, change=change,
             gate_report=gate_report, rollback=None)
+
+    if history_repo is not None:
+        await history_repo.record(DeploymentRecord(
+            playbook_id=change.new_playbook.id, env=pacing.env,
+            deployed_at=pacing.now, level=SelfImproveLevel.L_C.value,
+            change_summary=descriptor.description))
 
     return StructureApplyResult(
         applied=True, reason="applied", change=change,
