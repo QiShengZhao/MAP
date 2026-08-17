@@ -3,7 +3,8 @@
 日期：2026-08-17（v1.3，波次进度回填）· 状态：**进行中**（Fable 审查 / Sonnet 开发）
 
 > **已合入 main（2026-08-17，均经审查+主树复验）**：3B0-1（b3cc887）· 3B0-2（1fcb6bf+5b5b9a4+ceaae0d，api.py 委托切换 7123086，白名单燃尽 EvalCaseRecord）· 3B0-3（18d775a，**H5 已冻结** 87e9884）· 3B1-1/2（ebefc6c+946d641）· 3B2-2（f52471c，三态回退判定）· 3B3-1（91a4385，出口验收 #6 落地）· 3B4-1（2a86a5d）· 3B6-0（fe7668f，前置小任务）。
-> **未动**：3B2-1（等 H2 `decision.settled` 在产）· 3B2-3 · 3B3-2/3 · 3B4-2/3 · 3B5 · 3B6-1/2/3 · 3B0-4（F 线，H5 已解锁）。
+> **第二波已合入（2026-08-17 晚）**：3B2-1（f4edfbc，🔶背离监控在线——四态判定/20 样本地板/diverged→freeze_gate+告警/ISO 周报幂等/注册器定时任务；0138）· 3B4-2（93b69dc，聚类+LLM 归类端口，建议不覆写启发式判定）· 3B3-2（71d3b15，reward 计算纯函数+PG 暂存 reward_records；0139）。
+> **未动**：3B2-3 · 3B3-3（**必办追加**：expr↔terms 一致性校验或正式降格 expr 为文档）· 3B4-3 · 3B5 · 3B6-1/2/3 · 3B0-4（F 线）。3B2-1 遗留：无 kill-switch flag（config.py 冻结中，后续补）、阈值 0.30/窗口 14d 为常量未 API 化。
 
 > **开工复核结论（2026-08-17，轨2 规定动作「commerce suite held-out 空集」）**：
 > ① 空 held-out 集下 `SuiteReport._pass_rate` 返回 **1.0**（`engine/eval/runner.py:75-76`）——零覆盖显示为满分，
