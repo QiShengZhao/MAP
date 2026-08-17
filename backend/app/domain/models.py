@@ -518,6 +518,13 @@ class TenantPolicy(Base):
     max_tokens_per_day: Mapped[int] = mapped_column(BigInteger, default=1_000_000)
     max_cost_per_day_usd: Mapped[float] = mapped_column(default=50.0)
     max_cost_per_run_usd: Mapped[float] = mapped_column(default=2.0)
+    # 三期批次 3A0-6（P3 不可追溯项，ADR-20）：某租户的 agent 数据是否允许
+    # 训练共享模型必须是明确 Policy，不是默认行为——三态 none/own_models/
+    # shared_models，默认 none。三期只判定 none/shared_models（consent 非
+    # shared_models 一律拒绝进共享数据集）；own_models 枚举值先占位，判定
+    # 逻辑留给后续「租户自有模型训练」批次（见 batch3A-plan.md §9「后续批次
+    # 钩子」）。读取/硬闸函数见 app.intelligence.governance.consent。
+    training_consent: Mapped[str] = mapped_column(String(16), default="none")
 
 class Skill(Base):
     __tablename__ = "skills"

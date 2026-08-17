@@ -101,6 +101,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
+from app.domain import guard_models
 from app.domain.models import AgentDecision, AgentTrajectory, DecisionOutcome
 from app.infra import db as db_mod
 from app.infra.db_bindings import CATALOG, PLATFORM
@@ -132,9 +133,14 @@ class ExogenousShock:
     """confounded 规则库最小集之一：已知的外生冲击窗口（如支付通道故障、
     第三方平台核心算法更新）。``domain`` 与 ``AgentDecision.domain`` 对应。
 
-    **当前没有任何生产调用方注册它**——这是本任务交付时的已知缺口（与
-    3A0-8 的 GuardTarget 在验收前的状态同款：先建好判定 + 注册入口，真正
-    在事件发生时喂数据是另一个任务的范围，见任务报告）。
+    **进程内注册表本身仍是零生产调用方**（3A0-8b 只补了持久化读路径，
+    没有新增任何 domain 侧在真实外生事件发生时调用 ``register_exogenous_
+    shock`` 或写 ``exogenous_shocks`` 表的生产代码——运维 SQL 直写该表是
+    3A0-8b 明确的交付范围，"谁在事件发生时自动登记"仍是空白，见任务
+    报告）。``_active_shock`` 现在会额外查
+    ``app.domain.guard_models.ExogenousShockRecord`` 持久化表（3A0-8b），
+    运维可以绕开代码直接写库登记一次冲击，settler 下一轮就能读到——这条
+    路径本身是真实、可用的，只是"自动发现外生事件并登记"这半仍未实现。
     """
 
     domain: str
@@ -158,13 +164,27 @@ def _reset_exogenous_shocks_for_tests() -> None:
     _shocks.clear()
 
 
-def _active_shock(domain: str, window_start: datetime,
-                  window_end: datetime) -> str:
+async def _active_shock(cdb, *, tenant_id: str, env: str, domain: str,
+                        window_start: datetime, window_end: datetime) -> str:
+    """外生冲击命中检查——两个来源合并（3A0-8b：持久化落地，见
+    ``app.domain.guard_models.ExogenousShockRecord``）：
+
+    1. 进程内注册表（``_shocks``，本模块既有的测试注入通道，保持原样，
+       不带 tenant_id/env 过滤——``test_verdict_confounded_exogenous_
+       shock`` 等既有测试直接依赖这个精确行为，不作改动）。
+    2. 持久化表（运维 SQL 登记，无 API，见 ``batch3A-plan.md`` §2.3
+       TASK 3A0-8b「顺手做」条目）——settler 已经持有 ``cdb``（CATALOG
+       会话），复用同一会话查询，不额外开连接。命名与既有内存注册表的
+       ``domain`` 字段对齐（详见 ``guard_models.ExogenousShockRecord``
+       docstring 里对任务原文「signal」列名的偏差说明）。
+    """
     for s in _shocks:
         if s.domain == domain and s.starts_at <= window_end \
                 and s.ends_at >= window_start:
             return s.reason
-    return ""
+    return await guard_models.active_exogenous_shock_reason(
+        cdb, tenant_id=tenant_id, env=env, domain=domain,
+        window_start=window_start, window_end=window_end)
 
 
 # ---------------------------------------------------------------- 判定辅助
@@ -275,7 +295,7 @@ class OutcomeSettler:
         due = [d for d in rows if _settle_at(d) <= now]
         return due[:limit]
 
-    async def _resolve_verdict(self, decision: AgentDecision, *,
+    async def _resolve_verdict(self, cdb, decision: AgentDecision, *,
                                now: datetime) -> _Verdict:
         """判 verdict；取数仍在重试窗口内时抛 ``_StillRetrying``（调用方
         据此跳过本轮，不落任何行）。"""
@@ -289,7 +309,10 @@ class OutcomeSettler:
                 notes="决策快照未捕获 expected_signal 的决策时点值，"
                      "无反事实基线可比")
 
-        shock_reason = _active_shock(decision.domain, decision.acted_at, now)
+        shock_reason = await _active_shock(
+            cdb, tenant_id=decision.tenant_id, env=decision.env,
+            domain=decision.domain, window_start=decision.acted_at,
+            window_end=now)
         if shock_reason:
             return _Verdict(
                 verdict="confounded", observed_delta=None,
@@ -346,7 +369,7 @@ class OutcomeSettler:
     async def _settle_one(self, cdb, decision: AgentDecision, *,
                           now: datetime) -> SettleOutcome | None:
         try:
-            v = await self._resolve_verdict(decision, now=now)
+            v = await self._resolve_verdict(cdb, decision, now=now)
         except _StillRetrying:
             return None
 
