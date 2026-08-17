@@ -97,7 +97,7 @@
 | 0116 | P | 3A0-5 Outcome 结算器窄通路：decision_outcomes 加 window 列（+ Unique(decision_id, window)） | **已用**（3A0-5，down_revision=0111——0111 若尚未落地，验收时需按当时真实 head 调整并回写本表） |
 | 0117 | P | 3B0-1 EvalRegistry 表组（六表） | **已用** b3cc887（down_revision=0110） |
 | 0118 | P | 3B3-1 reward_specs（单表并版本） | **已用** 91a4385（down_revision=0112；预挂 A 链顶策略首次全程无撞车落地，链条单头 head=0118 已验） |
-| 0119 | P | 3B5 标注表 | 预留 |
+| 0119 | P | 3B5-1 标注任务表 | **占用中**（3B 会话第三波，down=0138） |
 | 0120 | E | 3B4 failure 辅助表（如需） | 预留 |
 | 0121–0123 | D | 3I0 Metric Registry · 3I4 DQ 结果表 · 3I5 catalog（如落 PG） | 预留 |
 | 0124–0125 | E | 3C0 OptimizationJob/Candidate 表（含转-4 审计字段） | 预留 |
@@ -109,7 +109,8 @@
 | 0137 | P | 3B0-2 eval_cases 存量回填（数据迁移） | **已用** 1fcb6bf+5b5b9a4（down=0116——初版挂 0117 与 0111 分叉双头，后落地者重挂 A 链顶；⚠️ 0116/0111 落 main 前此链在纯 git 历史上悬空） |
 | 0138 | P | 3B2-1 eval_registry_divergence_reports | **已用** f4edfbc（down=0139，链单头 head=0138 已验） |
 | 0139 | P | 3B3-2 reward_records（PG 暂存，3E 前） | **已用** 71d3b15（down=0118，链单头已验） |
-| 0140+ | — | 自由池（占用前回本表登记） |  |
+| 0140 | E/P | 3B4-3 hard_examples（PG 暂存待迁清单） | **占用中**（3B 会话第三波，预挂 down=0119） |
+| 0141+ | — | 自由池（占用前回本表登记） |  |
 
 规则：占用时把「预留」改为「已用 + 提交号」；并行会话看到状态不符先协调再动；跨号段借用必须改本表，不许口头。
 
