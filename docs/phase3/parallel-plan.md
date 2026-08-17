@@ -122,7 +122,7 @@
 | H3 | Metric Registry API（指标名+维度+窗口取数） | D → P（3D Metric）/ E（SignalSpec 换源）/ F（报表） | W2 第 1 周末（3I0-1） | `analytics/metrics/` 接口签名 + 首批指标名清单 |
 | H4 | Data API 端点契约 | D → F / X 应用 | W2 中（3I2-1） | OpenAPI 片段 + 谓词注入语义 |
 | H5 | EvalRegistry 实体与 API（含 candidate_id 可空外键） | P → E / F / 3D | **已冻结 2026-08-17**（3B0-1/3B0-3 合入，b3cc887+18d775a） | `domain/eval_models.py`（六表）+ `api/routes_eval.py`（/v1/eval/*，require_platform_admin；run 响应三率 float\|null=样本不足语义；candidate_id 可空已线贯 trigger_run）。冻结后改动=变更单进 ADR 待决项 |
-| H6 | RewardSpec 计算接口（版本化、L-X 内） | P → E / 3E | W2 中 | `engine/reward/` 协议类 |
+| H6 | RewardSpec 计算接口（版本化、L-X 内） | P → E / 3E | **已冻结 2026-08-17**（91a4385+71d3b15+3a025d6） | `engine/reward/contracts.py`（ProcessRewardSignal+ProcessRewardProvider；step 形态刻意留 dict 待 3F 定稿）+ `intelligence/reward/compute.py` 签名 + `reward_repo.apply_reward_update`（凭据强制+expr↔terms 一致性校验）。冻结后改动=变更单进 ADR 待决项 |
 | H7 | OptimizationJob/Candidate 状态机（含转-4 审计字段） | E → P / F | W3 第 1 周 | `engine/` 契约 dataclass |
 | H8 | lineage_edges 写入约定（edge_type 全枚举） | P → 全部写入方 | W1 中（3A6-1） | 枚举 + 写入 helper |
 | H9 | Experiment Assignment 接口（按单元取臂） | P → E / D | W4 第 1 周 | `intelligence/experiment/` 协议 |
