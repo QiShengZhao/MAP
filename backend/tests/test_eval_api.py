@@ -351,11 +351,14 @@ async def test_register_live_decider_hook_is_used_over_replay(
     domain = "hook-test-domain"
 
     async def _fixed_decider(snapshot):
+        # TASK 3B2-3：approval_correct/attribution_valid 改由
+        # engine.eval.facts 从注册表推导，不再读 approval_required/
+        # attribution_effect_detectable 这两个自申报字段——这里不传，
+        # 靠 run_suite 未接 registry 时的显式过渡期默认值（见 facts.py）。
         return DecisionRecord(
             action="noop", params={"discount_pct": 8},
-            variables={"discount_pct": 8}, approval_required=False,
-            approval_obtained=True, attribution_effect_detectable=True,
-            cost_tokens=1)
+            variables={"discount_pct": 8},
+            approval_obtained=True, cost_tokens=1)
 
     eval_service.register_live_decider(domain, _fixed_decider)
     try:

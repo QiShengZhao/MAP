@@ -187,7 +187,8 @@ async def test_gate_change_forces_include_held_out(monkeypatch):
                           passed=True)
 
     async def _fake_run_suite(suite, decider, *, include_held_out=False,
-                              held_out_salt="", soft_score_fn=None):
+                              held_out_salt="", registry=None, policy=None,
+                              soft_score_fn=None):
         calls["include_held_out"] = include_held_out
         # 非空、全通过的结果集——只验证「forced include_held_out」这一件
         # 事，不依赖空集 gate_passed 的真空语义（TASK 3B6-0 之后空集显式
@@ -212,7 +213,8 @@ async def test_gate_change_fails_closed_on_empty_eval_results(monkeypatch):
     """TASK 3B6-0：suite 没有产出任何结果（空 results）必须显式拒绝，
     不能被 ``all(())`` 的真空语义悄悄放行成「过闸」。"""
     async def _fake_run_suite(suite, decider, *, include_held_out=False,
-                              held_out_salt="", soft_score_fn=None):
+                              held_out_salt="", registry=None, policy=None,
+                              soft_score_fn=None):
         return SuiteReport(suite_id=suite.id, results=())
 
     import app.engine.eval.change_gate as change_gate_mod

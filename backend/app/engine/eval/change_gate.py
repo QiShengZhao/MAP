@@ -68,10 +68,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import Any
 
 from app.engine.contracts import ContractError, EvalSuite
 from app.engine.eval.e2e import PerturbationCheck, run_perturbation_gate
 from app.engine.eval.runner import Decider, SuiteReport, run_suite
+from app.engine.registry import ToolRegistry
 from app.engine.rsi.levels import (REQUIRES_HUMAN_REVIEW,
                                    REQUIRES_SANDBOX_AND_TESTS,
                                    SelfImproveLevel)
@@ -145,8 +147,15 @@ async def gate_change(
         descriptor: ChangeDescriptor, suite: EvalSuite, decider: Decider, *,
         human_approved: bool = False,
         sandbox_passed: bool | None = None,
-        perturbation: PerturbationCheck | None = None) -> ChangeGateReport:
-    """四类改动共用的准入闸。见模块 docstring 的流程说明。"""
+        perturbation: PerturbationCheck | None = None,
+        registry: ToolRegistry | None = None,
+        policy: Any = None) -> ChangeGateReport:
+    """四类改动共用的准入闸。见模块 docstring 的流程说明。
+
+    ``registry``/``policy``（TASK 3B2-3）：透传给 ``run_suite``，供硬项
+    事实的注册表推导使用（``registry=None`` 时退回 ``engine.eval.facts``
+    文档的过渡期默认值，不影响本函数既有的判定流程）。
+    """
     if descriptor.rsi_level in REQUIRES_HUMAN_REVIEW and not human_approved:
         return ChangeGateReport(
             approved=False, reason="human_review_required",
@@ -158,7 +167,8 @@ async def gate_change(
             approved=False, reason="sandbox_tests_required",
             descriptor=descriptor, eval_report=None)
 
-    report = await run_suite(suite, decider, include_held_out=True)
+    report = await run_suite(suite, decider, include_held_out=True,
+                             registry=registry, policy=policy)
     if not report.gate_passed:
         return ChangeGateReport(
             approved=False, reason="eval_gate_failed",

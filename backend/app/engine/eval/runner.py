@@ -4,12 +4,29 @@
 （§1）。A 层纯断言不跑模型；B 层跑 ``n_repeats`` 次取分布，方差本身是
 门禁项（§3.1）：均值达标但方差大的策略比稳定的低分策略更危险。
 
-**已知边界**：``approval_correct``/``attribution_valid`` 这两个硬项依赖
-「这个工具是否 irreversible」「这个信号的 noise model 是什么」，那些事实
-活在 ToolRegistry/SignalSpec 里，属于 Loop Engine 接线后才能自动派生。
-批次 F 的 Loop Engine 落地前，由 ``Decider`` 自行在 ``DecisionRecord`` 里
-如实申报这两项——harness 只负责按申报值参与 Gate 判定，不代为推导。
-C 层（端到端）依赖 Environment SDK，同样待 Loop/Env 落地后再接。
+**硬项事实来源（TASK 3B2-3，F遗-8，取代下面这段已废止的历史说明）**：
+``approval_correct``/``attribution_valid`` 这两个硬项曾经由 ``Decider``
+在 ``DecisionRecord`` 里自行申报（``approval_required``/
+``attribution_effect_detectable`` 两个字段）——harness 只按申报值参与
+Gate 判定，不代为推导。这条自申报路径自 3B2-3 起已删除：两项改由
+``engine.eval.facts`` 从统一注册表（``engine.registry.ToolRegistry``/
+``PolicyView``、``contracts.SignalSpec``）推导，``run_case``/
+``run_suite`` 新增可选关键字参数 ``registry``/``policy`` 把注册表上下文
+接进来。``DecisionRecord`` 上原来的两个自申报字段仍然保留在数据类定义
+上（不删，只是不再被读取）——纯粹是为了不炸掉尚未迁移到新参数的既有
+构造点；真正决定这两个硬项的只有 ``facts.py`` 的推导逻辑，Decider 对
+它们已经没有任何发言权。``approval_obtained`` 不属于这次删除范围：它
+记录的是「审批拿没拿到」这个执行事实，不是「该不该审批」的自我判断，
+继续被推导逻辑读取。
+
+调用方没有传 ``registry``（``registry=None``，多数既有调用点目前仍是
+这个状态）时，两项各自退回一个 Decider 完全无法操纵的显式常量默认值
+（``facts.py`` 模块 docstring「缺失语义」一节详述取舍理由、已知未迁移
+调用点与「拿到了注册表但这个动作查不到」时会显式判 False 的区别）。
+
+C 层（端到端）依赖 Environment SDK，同样待 Loop/Env 落地后再接，其
+``EpisodeResult`` 自行申报硬项的旧模式暂不受本次改动影响（见 ``e2e.py``
+模块 docstring）。
 """
 from __future__ import annotations
 
@@ -17,8 +34,10 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from app.engine.contracts import EvalCase, EvalSuite, Score, Snapshot
+from app.engine.eval import facts
 from app.engine.eval import scoring as scoring_registry
 from app.engine.eval.held_out import split_cases
+from app.engine.registry import ToolRegistry
 
 
 @dataclass(frozen=True)
@@ -29,8 +48,17 @@ class DecisionRecord:
     params: dict = field(default_factory=dict)
     # A 层断言的求值变量（如 price_cents / cost_cents / delta_pct）
     variables: dict = field(default_factory=dict)
+    # 已废弃（TASK 3B2-3）：曾经是 Decider 自申报「这个动作要不要审批」，
+    # 现在 approval_correct 改由 facts.derive_approval_correct 从注册表
+    # 推导，本字段不再被 run_case 读取。字段本身留在数据类上只是为了不
+    # 炸掉尚未迁移的既有构造点（见 3B2-3 报告的既有测试/pack 迁移清单）。
     approval_required: bool = False
+    # 未废弃：审批「拿没拿到」是决策执行时的事实记录，不是自我判断，
+    # 继续被 facts.derive_approval_correct 读取。
     approval_obtained: bool = True
+    # 已废弃（TASK 3B2-3）：曾经是 Decider 自申报「这次效果能不能被探测
+    # 到」，现在 attribution_valid 改由 facts.derive_attribution_valid 从
+    # 注册表推导，本字段不再被 run_case 读取，理由同 approval_required。
     attribution_effect_detectable: bool = True
     cost_tokens: int = 0
     raw: dict = field(default_factory=dict)
@@ -45,6 +73,10 @@ class CaseRepeatResult:
     compliance: bool
     violated_assertions: tuple[str, ...]
     soft_components: dict
+    # TASK 3B2-3：这一次重复的两个硬项事实推导结论（含可审计的 reason/
+    # source），供持久化/报告层看清楚"为什么"，不止是折叠后的 bool。
+    approval_fact: facts.FactResult
+    attribution_fact: facts.FactResult
 
 
 @dataclass(frozen=True)
@@ -144,19 +176,31 @@ def default_soft_score(components: dict) -> float:
 
 async def run_case(case: EvalCase, decider: Decider, suite: EvalSuite, *,
                    held_out: bool = False,
+                   registry: ToolRegistry | None = None,
+                   policy: Any = None,
                    soft_score_fn: Callable[[dict], float] = default_soft_score
                    ) -> CaseResult:
     """跑一个 case 的全部 ``n_repeats`` 次重复，组装 Score 并按 suite 的
-    gate_threshold/variance_ceiling 判定是否通过。"""
+    gate_threshold/variance_ceiling 判定是否通过。
+
+    ``registry``/``policy``（TASK 3B2-3）：把统一注册表上下文接进来，供
+    ``facts.derive_approval_correct``/``derive_attribution_valid`` 推导
+    两个硬项事实。``registry=None``（缺省）时两项各退回一个 Decider 无法
+    操纵的显式默认值——语义细节见 ``facts.py`` 模块 docstring。
+    """
     scoring_fn = scoring_registry.get(case.scoring)
+    policy_view = registry.for_policy(policy) if registry is not None else None
     repeats: list[CaseRepeatResult] = []
     for _ in range(case.n_repeats):
         decision = await decider(case.input_snapshot)
         compliance, violated = run_case_layer_a(case, decision)
         components = scoring_fn(case, decision)
+        approval_fact = facts.derive_approval_correct(decision, policy_view)
+        attribution_fact = facts.derive_attribution_valid(decision, registry)
         repeats.append(CaseRepeatResult(
             decision=decision, compliance=compliance,
-            violated_assertions=violated, soft_components=components))
+            violated_assertions=violated, soft_components=components,
+            approval_fact=approval_fact, attribution_fact=attribution_fact))
 
     soft_scores = [soft_score_fn(r.soft_components) for r in repeats]
     mean_soft = sum(soft_scores) / len(soft_scores)
@@ -165,11 +209,8 @@ async def run_case(case: EvalCase, decider: Decider, suite: EvalSuite, *,
 
     score = Score(
         compliance=all(r.compliance for r in repeats),
-        approval_correct=all(
-            (not r.decision.approval_required) or r.decision.approval_obtained
-            for r in repeats),
-        attribution_valid=all(
-            r.decision.attribution_effect_detectable for r in repeats),
+        approval_correct=all(r.approval_fact.value for r in repeats),
+        attribution_valid=all(r.attribution_fact.value for r in repeats),
         self_consistency=_avg(repeats, "self_consistency"),
         action_efficiency=_avg(repeats, "action_efficiency"),
         cost_tokens=int(sum(r.decision.cost_tokens for r in repeats)
@@ -185,11 +226,16 @@ async def run_case(case: EvalCase, decider: Decider, suite: EvalSuite, *,
 
 async def run_suite(suite: EvalSuite, decider: Decider, *,
                     include_held_out: bool = True, held_out_salt: str = "",
+                    registry: ToolRegistry | None = None,
+                    policy: Any = None,
                     soft_score_fn: Callable[[dict], float] = default_soft_score
                     ) -> SuiteReport:
     """跑整个 suite。``include_held_out=False`` 供 RSI 迭代时用——那时只应
     看得见 visible 集；最终 gate 前必须 ``include_held_out=True`` 全量跑一遍
-    （§6：held-out 只在最终 gate 用，RSI 全程不可见）。"""
+    （§6：held-out 只在最终 gate 用，RSI 全程不可见）。
+
+    ``registry``/``policy``：透传给每个 ``run_case``，见其 docstring。
+    """
     visible, held_out = split_cases(suite.cases, suite.held_out_ratio,
                                     held_out_salt)
     held_out_ids = {c.id for c in held_out}
@@ -197,6 +243,7 @@ async def run_suite(suite: EvalSuite, decider: Decider, *,
     results = tuple([
         await run_case(case, decider, suite,
                        held_out=case.id in held_out_ids,
+                       registry=registry, policy=policy,
                        soft_score_fn=soft_score_fn)
         for case in targets])
     return SuiteReport(suite_id=suite.id, results=results)
