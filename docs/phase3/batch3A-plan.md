@@ -88,6 +88,11 @@ Acceptance: 新事件含全部 v3 字段；audit-writer/relay/Flink 无重启故
 > · 3A0-2 通过（12 断言 + 漂移检测 allowlist + diff gate）；顺手修正 `engine/__init__.py` 失效 docstring 引用；9 处文档性领域词 grandfathered 保留，Constraint↔GUARDRAILS 映射固化归入 3C6-3。
 > · config.py 双泳道段并发碰撞按 §3 协议自然化解（两段独立追加），随 3A0-3 一次入库。
 
+> **W0 第二波验收记录（2026-08-17，Fable；提交 7b694cf/b9e5e97）**：
+> · 3A0-4 通过（before_flush 会话级监听——对规格「service 层收口」的偏离有据，接受；版本行存**前像**；`is_default` 裁定为非内容列——统一 ORM/批量两路径语义，routes_agent 兄弟重置的 Core UPDATE 绕过问题就地消解）。`created_by/change_reason` 暂空（session.info 通道已留，api 侧接线归 3C0-1 审计留痕一并做）。
+> · 3A0-5 通过——**H2 契约冻结**（decision.settled 九字段 + feeds_rsi 语义，settler.py docstring）；「窄通路=管子接好等来水」如实定位：候选集在 Playbook 引擎写 executed 决策前为空。外生冲击注册表零调用方 → 并入 3A0-8b。
+> · **迁移链跨会话冲突两次均在协议内化解**：0111 重挂 0117 之后（我方未提交侧改链）、3B 的 0137 自行重挂 0116 之后——链条 0110→0117→0111→0116→0137 单头，零 merge 迁移。号序≠链序已成惯例，记入 §4。
+
 **TASK 3A0-4 · 版本表迁移**
 
 ```
