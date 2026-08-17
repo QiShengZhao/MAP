@@ -234,6 +234,7 @@ class WorkflowGraph:
                   "approval", "workflow")
 
     def __init__(self, nodes: list, edges: list):
+        nodes = nodes or []
         self.node_defs = {str(n["id"]): n for n in nodes if n.get("id")}
         self.edges = edges or []
         self.out_edges: dict[str, list] = {}
@@ -242,11 +243,26 @@ class WorkflowGraph:
             src, dst = str(edge.get("from", "")), str(edge.get("to", ""))
             self.out_edges.setdefault(src, []).append(edge)
             self.in_edges.setdefault(dst, []).append(edge)
+        # 工作流级配置（如 compensate_on_failure）：没有专门的 DB 列承载，
+        # 复用既有 nodes JSON 列，以“无 id”的哨兵条目携带——node_defs 的
+        # 构建本就按惯例过滤掉无 id 的条目（见上），零侵入、旧工作流不受影响。
+        self._config = next(
+            (n for n in nodes
+             if not n.get("id") and "compensate_on_failure" in n), {})
+
+    @property
+    def compensate_on_failure(self) -> bool:
+        """Saga 补偿开关：默认 False，存量工作流行为零变化（批次 F）。"""
+        return bool(self._config.get("compensate_on_failure", False))
 
     def validate(self, agents: set | None = None,
                  tools: set | None = None) -> None:
         if not self.node_defs:
             raise WorkflowValidationError("编排至少需要一个节点")
+        raw_flag = self._config.get("compensate_on_failure")
+        if raw_flag is not None and not isinstance(raw_flag, bool):
+            raise WorkflowValidationError(
+                "compensate_on_failure 必须是布尔值")
         for node in self.node_defs.values():
             ntype = node.get("type")
             if ntype not in self.NODE_TYPES:
@@ -265,6 +281,13 @@ class WorkflowGraph:
                     raise WorkflowValidationError(
                         f"tool 节点 {node.get('name')} 引用的工具不存在: "
                         f"{tool_name}")
+                comp = node.get("compensation")
+                if comp is not None and (
+                        not isinstance(comp, dict) or
+                        not str(comp.get("tool") or "")):
+                    raise WorkflowValidationError(
+                        f"tool 节点 {node.get('name')} 的 compensation "
+                        f"字段必须是 {{tool, args}} 且 tool 非空")
             elif ntype == "condition":
                 if not node.get("expression"):
                     raise WorkflowValidationError(
@@ -472,6 +495,10 @@ class WorkflowEngine:
         self._loop_state: dict[tuple[str, str], dict] = {}
         # gather 并行节点共享同一 AsyncSession：串行化所有 flush/commit
         self._db_lock = asyncio.Lock()
+        # Saga 补偿的逆序依据：节点真正完成的先后顺序（比 finished_at
+        # 时间戳排序更可靠——同一批 gather 内时钟分辨率可能不够）；
+        # resume 时用已持久化行的 finished_at 兜底重建
+        self._completed_order: list[str] = []
 
     @staticmethod
     def _new_loop_state() -> dict:
@@ -575,6 +602,13 @@ class WorkflowEngine:
                 ctx.setdefault(nid, {"status": "pending"})
         self._loop_bodies = graph.loop_bodies()
         self._init_loop_state(graph, rows)
+        # resume：已持久化的完成节点按 finished_at 重建顺序兜底
+        # （本次新完成的节点由 _execute_node 按真实完成顺序追加）
+        self._completed_order = [
+            nid for nid, row in sorted(
+                rows.items(),
+                key=lambda kv: kv[1].finished_at or datetime.min)
+            if row.status == "completed"]
         await self._emit(db, "workflow.started",
                          {"workflow_id": workflow.id, "resume": resume})
         try:
@@ -607,7 +641,8 @@ class WorkflowEngine:
                 if failed:
                     if not await self._handle_failure(
                             db, run, graph, ctx, rows, ready, results,
-                            usage):
+                            usage, tools=tools, policy=policy,
+                            mcp_tools=mcp_tools):
                         await usage.flush(db)
                         return "failed"
             in_body = {nid for body in self._loop_bodies.values()
@@ -1022,9 +1057,16 @@ class WorkflowEngine:
                                     break
 
     async def _handle_failure(self, db, run, graph, ctx, rows, ready,
-                              results, usage) -> bool:
+                              results, usage, tools=None, policy=None,
+                              mcp_tools=None) -> bool:
         """节点失败处理：有 on_error 容错边则执行修复分支；否则整体中止。
-        返回 False 表示已整体失败（调用方结束）。"""
+        返回 False 表示已整体失败（调用方结束）。
+
+        无修复分支（整体中止）且工作流开启 compensate_on_failure 时，先对
+        已成功完成的 tool 节点执行 Saga 补偿（见 ``_run_saga_compensation``），
+        再落 failed——补偿不改变终态，只降低资损面（对齐
+        engine/graph/dag.py 的 Saga 判定语义，接线到生产执行路径）。
+        """
         failed_keys = [nid for nid, res in zip(ready, results)
                        if isinstance(res, Exception)]
         recovery: list[str] = []
@@ -1046,8 +1088,18 @@ class WorkflowEngine:
             run.status, run.error = "failed", \
                 ("; ".join(errs)[:2000] or "node failed")
             run.finished_at = datetime.utcnow()
-            await self._emit(db, "workflow.failed",
-                             {"error": run.error})
+            event_payload = {"error": run.error}
+            if graph.compensate_on_failure:
+                compensated, comp_failed = \
+                    await self._run_saga_compensation(
+                        db, run, graph, ctx, rows, tools, policy,
+                        mcp_tools, usage)
+                ctx["__saga_compensation__"] = {
+                    "compensated": compensated,
+                    "compensation_failed": comp_failed}
+                event_payload["compensated"] = compensated
+                event_payload["compensation_failed"] = comp_failed
+            await self._emit(db, "workflow.failed", event_payload)
             await self._persist(db, run, ctx)
             return False
         # 容错：失败节点的正常下游递归 skipped（排除修复分支）
@@ -1081,6 +1133,75 @@ class WorkflowEngine:
                          {"node": failed_keys, "recovery": recovery})
         await self._persist(db, run, ctx)
         return True
+
+    async def _run_saga_compensation(self, db, run, graph, ctx, rows,
+                                     tools, policy, mcp_tools,
+                                     usage) -> tuple[list[str], list[str]]:
+        """整体失败时对已成功完成的 tool 节点按完成逆序执行 Saga 补偿。
+
+        判定语义对齐 ``engine/graph/dag.py`` 的 ``Graph._compensate``：
+        - 只回滚**已完成**的 ``tool`` 节点（agent/其余节点类型不在批次 F
+          范围内，见任务范围）；
+        - 补偿动作来自节点级 ``compensation: {tool, args}``；节点没声明的
+          跳过——但 dag.py 是纯判定层可以静默，这里是接线到生产的执行路径，
+          静默跳过等于制造无痕的资损口子，必须 emit 事件留痕；
+        - 单个补偿失败不阻断其余节点的补偿（避免本可回滚的部分也留在
+          失坏状态，扩大而不是缩小资损面）。
+        """
+        # 按真正完成的逆序：后完成的动作往往依赖先完成动作的结果，撤销
+        # 顺序必须相反，否则可能对着已经不存在的前置状态做补偿
+        completed = [
+            key for key in reversed(self._completed_order)
+            if (row := rows.get(key)) is not None
+            and row.status == "completed"
+            and str(graph.node_defs.get(base(key), {}).get("type"))
+            == "tool"]
+        compensated: list[str] = []
+        compensation_failed: list[str] = []
+        for key in completed:
+            node = graph.node_defs.get(base(key), {})
+            comp = node.get("compensation") or {}
+            comp_tool = str(comp.get("tool") or "")
+            if not comp_tool:
+                await self._emit(db, "saga.compensation.skipped",
+                                 {"node": key,
+                                  "reason": "no compensation declared"})
+                continue
+            try:
+                rctx = self._render_ctx(ctx, key)
+                rendered = render_template(
+                    json.dumps(comp.get("args") or {}, ensure_ascii=False),
+                    rctx, json_mode=True)
+                args = json.loads(rendered)
+                if comp_tool.startswith("mcp."):
+                    output = await mcp_call_tool(
+                        db, self.tenant_id, comp_tool, args)
+                else:
+                    call = ToolCall(id=f"saga-{key}", name=comp_tool,
+                                    args=args)
+                    tool_ctx = ToolContext(
+                        tenant_id=self.tenant_id, run_id=self.run_id,
+                        session_id=f"wf-saga-{self.run_id}", db=db,
+                        emit=self._emit, usage=usage)
+                    registry = tools if tools is not None else \
+                        ToolRegistry.for_tenant(policy)
+                    output = await registry.execute(tool_ctx, call)
+                try:
+                    parsed = json.loads(output)
+                except (json.JSONDecodeError, TypeError):
+                    parsed = None
+                if isinstance(parsed, dict) and \
+                        set(parsed.keys()) == {"error"}:
+                    raise RuntimeError(str(parsed["error"])[:500])
+                compensated.append(key)
+                await self._emit(db, "saga.compensation.completed",
+                                 {"node": key, "tool": comp_tool})
+            except Exception as exc:  # noqa: BLE001 — 补偿失败要继续补别的
+                compensation_failed.append(key)
+                await self._emit(db, "saga.compensation.failed",
+                                 {"node": key, "tool": comp_tool,
+                                  "error": str(exc)[:500]})
+        return compensated, compensation_failed
 
     def _render_ctx(self, ctx: dict, node_key: str) -> dict:
         """循环实例的渲染上下文：把各层同轮实例条目别名映射为原始节点 id，
@@ -1167,6 +1288,7 @@ class WorkflowEngine:
                     row.finished_at = datetime.utcnow()
                     row.error = ""
                     await db.flush()
+                    self._completed_order.append(node_key)
                 await self._emit(db, "workflow.node.completed",
                                  {"node": node_key,
                                   "name": node.get("name"),
@@ -1660,7 +1782,14 @@ class WorkflowEngine:
 
     async def _persist(self, db, run, ctx):
         async with self._db_lock:
-            run.context = ctx
+            # 新对象引用而非原地复用 ctx：_run_graph 在同一次执行内会
+            # 多次调用 _persist 传入同一个（持续被原地修改的）ctx 字典；
+            # 若直接 `run.context = ctx` 重复赋值同一引用，SQLAlchemy 对
+            # 明文 JSON 列的脏检测在“前后是同一对象”时可能判定无变化而
+            # 跳过 UPDATE，导致除首次外的后续持久化静默丢失（Saga 补偿
+            # 清单等尾轮写入即会命中这个坑）。拷贝成新对象保证每次都能
+            # 被正确标记为脏并落库。
+            run.context = dict(ctx)
             await db.commit()
 
     async def _check_cancel(self):
