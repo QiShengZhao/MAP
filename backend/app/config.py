@@ -301,6 +301,15 @@ class Settings(BaseSettings):
     # 的初始取值，不是引擎侧的默认判据——engine/loop/critic.py 的
     # should_block 本身不带默认值，必须由调用方显式传入。
     LOOP_ENGINE_CRITIC_MIN_CONFIDENCE: float = 0.7
+    # 批次F wave-7 任务R 子任务1：结构化证据链接线开关
+    # （docs/phase2/plan.md §2.3 交付第4条，见
+    # backend/app/engine/harness/evidence.py 的形状 + backend/app/execution/
+    # runner.py::Runner._record_evidence 的接线）。默认关闭 = _agent_loop
+    # 执行路径与现状逐字节等价（不构造/不落 evidence.recorded 事件，唯一
+    # 差异是循环体内多几行纯计算的 if 判断）。开启后每个「决策轮」
+    # （一次模型响应+其工具调用处理完毕）落一条 RunEvent
+    # （type="evidence.recorded"，payload=EvidenceRecord.to_dict()）。
+    LOOP_ENGINE_EVIDENCE_ENABLED: bool = False
     # 批次F wave-5 任务M：workflow agent 节点接入统一 Runner 循环开关。默认
     # 关闭 = execution/workflow.py::WorkflowEngine._run_agent 执行路径与现状
     # 逐字节等价（唯一差异是多包一层 if 判断）。开启后 _run_agent 委托

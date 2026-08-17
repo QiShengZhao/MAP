@@ -6,6 +6,9 @@ from datetime import datetime
 from sqlalchemy import func, select
 
 from app.config import settings
+from app.engine.contracts import Snapshot
+from app.engine.harness.evidence import (CriticObjection, EvidenceRecord,
+                                         ToolCallEvidence)
 from app.engine.loop import critic as loop_critic
 from app.engine.loop import termination as loop_termination
 from app.domain.models import (ApprovalRequest, ApprovalStatus, Message, Run,
@@ -41,19 +44,87 @@ Rules:
 """
 
 
-# LOOP_ENGINE_PARALLEL_TOOLS 白名单：只有这些工具的 handler 才允许在
-# asyncio.gather 里并发跑 tools.execute()。核对来源是
-# agent/runtime/tools.py 里每个 @ToolRegistry.register 的 handler 实测：
-# run_command/write_file/read_file/web_fetch/browser_visit/
-# browser_screenshot 全部只经 SandboxManager 摸沙箱，从不碰 ctx.db、也不
-# 调 ctx.emit。同文件里 save_artifact/memory_search/memory_write/
-# memory_update/memory_forget 等都直接用 ctx.db 读写——SQLAlchemy
-# AsyncSession 不支持并发使用，绝不能把它们放进这张表。新增工具默认不在
-# 白名单里（安全侧兜底），要并行必须显式加进来并重新核对其 handler。
-_PARALLEL_SAFE_TOOLS = frozenset({
-    "run_command", "write_file", "read_file",
-    "web_fetch", "browser_visit", "browser_screenshot",
-})
+# LOOP_ENGINE_PARALLEL_TOOLS 白名单：批次F wave-7 任务Q 挪到
+# execution/agent_loop_common.py 作为 workflow.py 与 runner.py 共享的
+# 常量（原定义/核对来源见那边的注释），这里只 import，避免两条路径的
+# 白名单各自维护一份、悄悄漂移。
+from app.execution.agent_loop_common import PARALLEL_SAFE_TOOLS as _PARALLEL_SAFE_TOOLS
+
+
+# ============================================================================
+# 批次F wave-7 任务R 子任务1：结构化证据链接线（docs/phase2/plan.md §2.3）。
+# engine/harness/evidence.py 的 EvidenceRecord/ToolCallEvidence/CriticObjection
+# 形状已钉死，这里只做"接线"——把 _agent_loop 每轮已经产生的真实信息拼装
+# 成证据对象，落一条 RunEvent，全程受 LOOP_ENGINE_EVIDENCE_ENABLED 门控
+# （默认 False = 零行为变化，见 config.py 对应注释）。
+# ============================================================================
+
+# agent.runtime.tools.ToolDef（Runner 实际使用的运行时工具注册表）没有
+# engine.contracts.ToolSpec 那样的显式版本号语义——诚实处理：不编造版本
+# 追踪能力，统一记 1；若未来 ToolDef 引入真实版本号，这里要跟着换成真实值，
+# 不能让这个常量长期冒充"真的在追踪版本"。
+_EVIDENCE_TOOL_VERSION = 1
+
+# Snapshot.objective_id 在 Runner 这一层没有对应的领域目标 id 概念（Runner
+# 跑的是 agent 配置驱动的对话循环，不是 engine 侧的 playbook/objective
+# 体系）。用一个显式的、一眼能看出"这是接线层承认的语义缺口"的哨兵值，
+# 而不是编一个假的 objective id 或留空字符串糊弄过去。
+_EVIDENCE_NO_OBJECTIVE = "unset:runner-has-no-domain-objective"
+
+
+def _evidence_result_dict(output: str) -> dict:
+    """工具输出是字符串（多数是 JSON dumps，但不保证）；
+    ToolCallEvidence.result 要求 dict|None。尽力解析成 dict，解析不出来时
+    诚实地把原始字符串包一层，而不是丢弃信息或伪造结构。"""
+    try:
+        parsed = json.loads(output)
+    except (TypeError, ValueError):
+        return {"raw": output}
+    if isinstance(parsed, dict):
+        return parsed
+    return {"value": parsed}
+
+
+class _TurnEvidenceCollector:
+    """接线专用的可变容器：收集"一轮决策"内的工具调用证据与 Critic 判定，
+    用完即弃——不是 engine.harness.evidence 里那些不可变值对象本身，只是
+    组装 EvidenceRecord 前的临时脚手架。
+
+    用显式参数传递（而不是 ``self.xxx`` 实例状态）是因为 ``_execute_tool``
+    也被 ``_run_sub_agent`` 复用：子agent 内部触发的工具调用是它自己的
+    嵌套决策循环，不该被记进父决策轮的证据里。不传 collector（默认
+    ``None``）时 ``_execute_tool``/``_execute_tools_parallel``/``_run_critic``
+    里所有证据收集分支整体跳过，行为与接线前完全一致——这也是
+    ``_run_sub_agent`` 调 ``_execute_tool`` 时不传 collector 的原因。
+
+    ``critic_ran``/``critic_objection`` 的折叠规则（记在这里而不是分散在
+    调用点）：Critic 的判定粒度是"每次高风险工具调用"，EvidenceRecord 的
+    critic 槽位粒度是"每决策轮一条"。本轮只要有任意一次调用真的跑过
+    Critic（``_run_critic`` 被调用），``critic_ran`` 就记 True；若其中任意
+    一次给出了反对意见，取本轮遇到的第一条反对意见填进 ``critic_objection``
+    （EvidenceRecord 的 critic 槽位设计上就不支持"这轮有多条反对"，所以
+    这里必须做取舍，选"第一条"而不是"最后一条"或"合并"，因为反对意见一
+    出现该次调用就已经被拦下、不会再有后续同轮调用被放行到执行）。
+    Critic "不可用"（模型故障/解析失败，见 loop/critic.py 的
+    ``CriticVerdict.available``）这一态在 evidence.py 的三态模型里没有独立
+    槽位——只能记 critic_ran=True、critic=None，与"跑过、无异议放行"在
+    证据序列化面上不可区分。这是 evidence.py 现有形状本身的表达力上限，
+    不是接线层能修的（engine/** 本次任务只读，形状不合适已在任务报告里
+    提出，不在这里动手改形状）。
+    """
+
+    def __init__(self) -> None:
+        self.tool_calls: list[ToolCallEvidence] = []
+        self.critic_ran: bool = False
+        self.critic_objection: CriticObjection | None = None
+
+    def record_critic_ran(self) -> None:
+        self.critic_ran = True
+
+    def record_critic_objection(self, reason: str, confidence: float) -> None:
+        if self.critic_objection is None:
+            self.critic_objection = CriticObjection(
+                reason=reason, confidence=confidence)
 
 
 class RunCancelled(Exception):
@@ -283,6 +354,14 @@ class Runner:
 
             if not result.tool_calls:
                 await self._finish(db, run, result.content, usage)
+                if settings.LOOP_ENGINE_EVIDENCE_ENABLED:
+                    # 批次F wave-7 任务R：无 tool_calls 的这一轮同样是一次
+                    # 完整的决策（模型直接给出最终结论），也要留证据——
+                    # collector 是空的（没有工具调用，Critic 也不可能跑，
+                    # 因为 Critic 只在 requires_approval 的工具调用前触发）。
+                    await self._record_evidence(
+                        db, current, schemas, result.content,
+                        _TurnEvidenceCollector())
                 if settings.LOOP_ENGINE_SHADOW_ENABLED:
                     # 二期引擎接入验证：默认关闭，开启时也在真实完成逻辑
                     # 之后才触发，且自己兜底全部异常（见 shadow_eval.py）
@@ -319,10 +398,26 @@ class Runner:
                 and not any(tools.requires_approval(c.name, policy)
                            for c in result.tool_calls)
             )
+            # 批次F wave-7 任务R：只有开关打开时才真的构造 collector 并
+            # 把它传进各分支——关闭时全程传 None，_execute_tool 等方法的
+            # 证据收集分支整体跳过，本轮不产生任何 evidence 相关的额外
+            # 状态或事件。
+            turn_evidence = _TurnEvidenceCollector() \
+                if settings.LOOP_ENGINE_EVIDENCE_ENABLED else None
             if use_parallel:
                 await self._check_cancel()
-                outputs = await self._execute_tools_parallel(
-                    db, run, tools, policy, usage, result.tool_calls)
+                # evidence kwarg 只在开关打开时才传——关闭时完全不碰这个
+                # 参数（连 None 都不显式传），保证任何替换了
+                # ``_execute_tools_parallel``/``_execute_tool`` 的调用方
+                # （包括既有测试里的 6 参数 stub）在开关关闭时的调用签名
+                # 与接线前逐字节一致。
+                if turn_evidence is not None:
+                    outputs = await self._execute_tools_parallel(
+                        db, run, tools, policy, usage, result.tool_calls,
+                        evidence=turn_evidence)
+                else:
+                    outputs = await self._execute_tools_parallel(
+                        db, run, tools, policy, usage, result.tool_calls)
                 for call, output in zip(result.tool_calls, outputs):
                     history.append({"role": "tool", "tool_call_id": call.id, "content": output})
             else:
@@ -335,8 +430,17 @@ class Runner:
                         current = agents.get(target)
                         await self.emit(db, "agent.handoff",
                                         {"to": target, "reason": call.args.get("reason", "")})
+                        handoff_output = json.dumps({"handoff": target, "ok": True})
                         history.append({"role": "tool", "tool_call_id": call.id,
-                                        "content": json.dumps({"handoff": target, "ok": True})})
+                                        "content": handoff_output})
+                        if turn_evidence is not None:
+                            # handoff 不经过工具注册表，也没有审批概念——
+                            # approval_required/obtained 如实记 False。
+                            turn_evidence.tool_calls.append(ToolCallEvidence(
+                                name=call.name, version=_EVIDENCE_TOOL_VERSION,
+                                args=dict(call.args),
+                                result=_evidence_result_dict(handoff_output),
+                                approval_required=False, approval_obtained=False))
                         continue
                     sub = agents.parse_agent_tool(call.name)
                     if sub:
@@ -344,9 +448,26 @@ class Runner:
                             db, agents.get(sub), tools, policy, usage,
                             call.args.get("question", ""))
                         history.append({"role": "tool", "tool_call_id": call.id, "content": output})
+                        if turn_evidence is not None:
+                            # 子agent 调用同样不走本轮的工具审批流（它自己
+                            # 内部的工具调用有自己独立的、这里不追踪的审批/
+                            # 执行过程，见 _TurnEvidenceCollector docstring）。
+                            turn_evidence.tool_calls.append(ToolCallEvidence(
+                                name=call.name, version=_EVIDENCE_TOOL_VERSION,
+                                args={"question": call.args.get("question", "")},
+                                result=_evidence_result_dict(output),
+                                approval_required=False, approval_obtained=False))
                         continue
-                    output = await self._execute_tool(db, run, tools, policy, usage, call)
+                    if turn_evidence is not None:
+                        output = await self._execute_tool(
+                            db, run, tools, policy, usage, call, evidence=turn_evidence)
+                    else:
+                        output = await self._execute_tool(db, run, tools, policy, usage, call)
                     history.append({"role": "tool", "tool_call_id": call.id, "content": output})
+
+            if settings.LOOP_ENGINE_EVIDENCE_ENABLED:
+                await self._record_evidence(
+                    db, current, schemas, result.content, turn_evidence)
 
             # LOOP_ENGINE_TERMINATION_ENABLED（默认关闭，关闭时 termination.evaluate
             # 完全不会被调用，执行路径与现状逐字节等价）：每轮工具调用处理完
@@ -387,6 +508,62 @@ class Runner:
 
         await self._fail(db, run, "max agent turns exceeded", usage)
         return RunOutcome.FAILED
+
+    async def _record_evidence(self, db, current, schemas, reasoning,
+                               collector: "_TurnEvidenceCollector") -> None:
+        """批次F wave-7 任务R：把本轮已经收集好的证据组装成
+        ``EvidenceRecord`` 并落一条 ``RunEvent``（event="evidence.recorded"，
+        payload=``EvidenceRecord.to_dict()``）。只在
+        ``settings.LOOP_ENGINE_EVIDENCE_ENABLED`` 打开时被调用（调用点见
+        ``_agent_loop``），走现有 ``self.emit`` 机制，因此自动遵守
+        ``self._discipline`` 的 session 纪律——``emit`` 内部直接 ``db.add``
+        + ``flush``，不涉及本方法自己去拿锁/commit。
+
+        Snapshot 里拿不到的字段诚实处理（不编造数据），理由集中写在
+        ``Snapshot`` 构造那几行旁边，不重复展开：
+
+        - ``signals={}``：Runner 这一层不持有任何经济信号，那是 domain 侧
+          的东西。
+        - ``memory_hits=()``：记忆检索是会话级别一次性做的（见
+          ``_build_history``），拿不到"这一轮特定命中了哪些 memory"这个
+          粒度，宁可留空也不把会话级结果套成本轮命中。
+        - ``objective_id``：记 ``_EVIDENCE_NO_OBJECTIVE`` 哨兵值——Runner
+          没有 engine 侧 playbook/objective 体系里那种领域目标 id。
+        - ``playbook_id``/``playbook_version``：Runner 用 agent 配置驱动
+          循环，没有真正的 playbook 版本控制；用 ``agent:<name>`` 作为
+          最接近的替代物，版本固定记 1，不假装有版本追踪能力。
+        - ``available_tools``/``clock``：真实数据（本轮实际喂给模型的工具
+          schema 名称列表 / 本轮时间戳）。
+
+        ``env`` 恒为 ``"prod"``：Runner 是生产 agent 执行路径本身，不存在
+        切到 sim 的分支——sim/prod 隔离是 RSI self-improve 评测（另见
+        ``engine/rsi/pacing.py``）的概念，那条路径根本不经过这个 Runner。
+        """
+        available_tools = tuple(
+            (s.get("function") or {}).get("name", "") for s in schemas)
+        now_iso = datetime.utcnow().isoformat() + "Z"
+        snapshot = Snapshot(
+            signals={},
+            memory_hits=(),
+            objective_id=_EVIDENCE_NO_OBJECTIVE,
+            available_tools=available_tools,
+            playbook_id=f"agent:{current.name}",
+            playbook_version=1,
+            clock=now_iso,
+        )
+        record = EvidenceRecord(
+            snapshot=snapshot,
+            reasoning=reasoning or "",
+            tool_calls=tuple(collector.tool_calls),
+            critic=collector.critic_objection,
+            critic_ran=collector.critic_ran,
+            env="prod",
+            run_id=self.run_id,
+            playbook_id=f"agent:{current.name}",
+            playbook_version=1,
+            created_at=now_iso,
+        )
+        await self.emit(db, "evidence.recorded", record.to_dict())
 
     async def _do_pause(self, db, run, current, turn, history, *, paused_from, reason, usage):
         cp = Checkpoint(run_id=self.run_id, tenant_id=self.tenant_id, data={
@@ -438,12 +615,28 @@ class Runner:
                 return True
         return False
 
-    async def _execute_tool(self, db, run, tools, policy, usage, call) -> str:
+    async def _execute_tool(self, db, run, tools, policy, usage, call, *,
+                            evidence: "_TurnEvidenceCollector | None" = None) -> str:
+        """``evidence``（默认 ``None``）：批次F wave-7 任务R 接线点——不为
+        None 时把这次调用的完整证据（含审批状态）追加进去。``None`` 时
+        （比如 ``_run_sub_agent`` 调用本方法处理子agent 自己的工具调用）
+        整段证据收集逻辑跳过，不做任何多余工作，行为与接线前完全一致。
+        """
         if call.id in self._tool_results:
             output = self._tool_results[call.id]
             await self.emit(db, "tool.result", {
                 "id": call.id, "name": call.name, "output": output[:4000], "cached": True,
             })
+            if evidence is not None:
+                # 命中缓存＝这次调用此前已经真实执行完成过；若它当时需要
+                # 审批，能走到"执行完成并缓存结果"这一步就说明当时已经
+                # 获批——不可能是"未批先执行"，否则不会有缓存结果。
+                cached_needs_approval = tools.requires_approval(call.name, policy)
+                evidence.tool_calls.append(ToolCallEvidence(
+                    name=call.name, version=_EVIDENCE_TOOL_VERSION,
+                    args=dict(call.args), result=_evidence_result_dict(output),
+                    approval_required=cached_needs_approval,
+                    approval_obtained=cached_needs_approval))
             return output
         await self.emit(db, "tool.call", {"id": call.id, "name": call.name, "args": call.args})
         try:
@@ -451,17 +644,44 @@ class Runner:
             PolicyService.check_tool_allowed(policy, call.name)
         except GuardrailBlocked as e:
             await self.emit(db, "tool.blocked", {"name": call.name, "reason": str(e)})
-            return json.dumps({"error": f"blocked by guardrail: {e}"})
+            blocked_output = json.dumps({"error": f"blocked by guardrail: {e}"})
+            if evidence is not None:
+                # Guardrail 拦截发生在审批判定之前——这次调用压根没走到
+                # "是否需要审批"这一步，approval_required 记 False 如实
+                # 反映"审批机制根本没被触发"，而不是伪造一个 True/False。
+                evidence.tool_calls.append(ToolCallEvidence(
+                    name=call.name, version=_EVIDENCE_TOOL_VERSION,
+                    args=dict(call.args), result=_evidence_result_dict(blocked_output),
+                    approval_required=False, approval_obtained=False))
+            return blocked_output
         needs_approval = tools.requires_approval(call.name, policy)
         if needs_approval and settings.LOOP_ENGINE_CRITIC_ENABLED:
-            blocked, reason = await self._run_critic(db, call)
+            blocked, reason = await self._run_critic(db, call, evidence)
             if blocked:
+                if evidence is not None:
+                    # Critic 拦下＝没有真正执行——同 evidence.py 构造期的
+                    # 不变量，未批（这里等价于"被 Critic 否决，根本没进入
+                    # 审批流"）就不该有 result。
+                    evidence.tool_calls.append(ToolCallEvidence(
+                        name=call.name, version=_EVIDENCE_TOOL_VERSION,
+                        args=dict(call.args), result=None,
+                        approval_required=True, approval_obtained=False))
                 return json.dumps({"error": f"blocked by critic: {reason}"})
         if needs_approval:
             approved = await self._request_approval(db, run, call)
             if approved is None:
+                if evidence is not None:
+                    evidence.tool_calls.append(ToolCallEvidence(
+                        name=call.name, version=_EVIDENCE_TOOL_VERSION,
+                        args=dict(call.args), result=None,
+                        approval_required=True, approval_obtained=False))
                 return json.dumps({"error": "paused during approval"})
             if not approved:
+                if evidence is not None:
+                    evidence.tool_calls.append(ToolCallEvidence(
+                        name=call.name, version=_EVIDENCE_TOOL_VERSION,
+                        args=dict(call.args), result=None,
+                        approval_required=True, approval_obtained=False))
                 return json.dumps({"error": "rejected or expired by approver"})
         ctx = ToolContext(tenant_id=self.tenant_id, run_id=self.run_id,
                           session_id=run.session_id, db=db, emit=self.emit, usage=usage,
@@ -472,9 +692,15 @@ class Runner:
         usage.add_tool_call(call.name)
         await self.emit(db, "tool.result", {"id": call.id, "name": call.name,
                                             "output": output[:4000]})
+        if evidence is not None:
+            evidence.tool_calls.append(ToolCallEvidence(
+                name=call.name, version=_EVIDENCE_TOOL_VERSION,
+                args=dict(call.args), result=_evidence_result_dict(output),
+                approval_required=needs_approval, approval_obtained=needs_approval))
         return output
 
-    async def _run_critic(self, db, call) -> tuple[bool, str]:
+    async def _run_critic(self, db, call,
+                          evidence: "_TurnEvidenceCollector | None" = None) -> tuple[bool, str]:
         """批次F Critic 节点接线（docs/phase2/plan.md §2.1）：高风险动作
         执行前强制自我批判。只在 ``_execute_tool`` 判定 ``requires_approval``
         为 True、且 ``LOOP_ENGINE_CRITIC_ENABLED`` 开启时被调用。返回
@@ -488,6 +714,12 @@ class Runner:
         的降级哲学），但必须显式 emit "critic.unavailable"，不能悄悄冒充
         「Critic 说 OK」。
         """
+        if evidence is not None:
+            # 批次F wave-7 任务R：Critic 真的被调用了（不论最终判定是否
+            # 可用/放行/拦下），这轮的 critic_ran 就该记 True——"跑没跑"
+            # 与"说了什么"是两件独立的事，见 _TurnEvidenceCollector 的
+            # docstring。
+            evidence.record_critic_ran()
         current = self._loop_ctx.get("current")
         model = getattr(current, "model", "") or ""
         prompt = loop_critic.CriticPrompt(
@@ -516,11 +748,14 @@ class Runner:
             await self.emit(db, "critic.blocked", {
                 "name": call.name, "reason": objection.reason,
                 "confidence": objection.confidence})
+            if evidence is not None:
+                evidence.record_critic_objection(objection.reason, objection.confidence)
             return True, objection.reason
         await self.emit(db, "critic.passed", {"name": call.name, "critic_ran": True})
         return False, ""
 
-    async def _execute_tools_parallel(self, db, run, tools, policy, usage, calls) -> list[str]:
+    async def _execute_tools_parallel(self, db, run, tools, policy, usage, calls, *,
+                                      evidence: "_TurnEvidenceCollector | None" = None) -> list[str]:
         """并行分支专用：与 ``_execute_tool`` 逐条路径行为对应，但拆成三段，
         确保同一个 AsyncSession（``db``）的所有使用都留在串行段——
         SQLAlchemy AsyncSession 不支持并发使用，混进 gather 会间歇性抛
@@ -539,6 +774,11 @@ class Runner:
         调用方（``_agent_loop``）已经保证这批 calls 里没有一个
         ``requires_approval``，所以这里不重复走 ``_request_approval`` 那条
         长轮询审批路径。
+
+        ``evidence``（默认 ``None``，同 ``_execute_tool`` 的接线点）：不为
+        None 时给这批 calls 逐条追加证据。因为调用方已经保证批内没有
+        ``requires_approval`` 的调用，approval_required/obtained 在这条分支
+        里恒为 False——不是遗漏，是这条路径本身的不变量。
         """
         pending: dict[str, dict] = {}
         for call in calls:
@@ -584,6 +824,11 @@ class Runner:
                 usage.add_tool_call(call.name)
                 await self.emit(db, "tool.result", {"id": call.id, "name": call.name,
                                                     "output": output[:4000]})
+            if evidence is not None:
+                evidence.tool_calls.append(ToolCallEvidence(
+                    name=call.name, version=_EVIDENCE_TOOL_VERSION,
+                    args=dict(call.args), result=_evidence_result_dict(output),
+                    approval_required=False, approval_obtained=False))
             results.append(output)
         return results
 
