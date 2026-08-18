@@ -152,10 +152,12 @@ def test_erp_handlers_delegate_to_legacy():
 
     二期收口第一波新绑的另外 6 个（listing.publish/unpublish、
     inventory.adjust、inventory.get_available、purchase.follow_up、
-    purchase.track）需要真实 db/auth（``ErpSession``），不适合这个不碰
-    数据库的测试——见 ``test_erp_session_bound_handlers_delegate_to_legacy``。
-    这里只断言 ``build_erp_handlers()`` 现在真的把全部 15 个（16 个统一
-    工具减去仍未绑的 ``commerce.product.create_draft``）都交回来了。
+    purchase.track）以及三期 3C6-1 绑掉的最后一个
+    （``commerce.product.create_draft``，委托提炼出的
+    ``agent_runtime.persist_product_draft``）需要真实 db/auth
+    （``ErpSession``），不适合这个不碰数据库的测试——见
+    ``test_erp_session_bound_handlers_delegate_to_legacy``。
+    这里只断言 ``build_erp_handlers()`` 现在真的把全部 16 个都交回来了。
     """
     import asyncio
 
@@ -165,6 +167,7 @@ def test_erp_handlers_delegate_to_legacy():
     bound = erp_handlers.build_erp_handlers()
     assert set(bound) == {
         "commerce.source.snapshot.capture", "commerce.product.normalize",
+        "commerce.product.create_draft",
         "commerce.compliance.check", "commerce.pricing.calculate",
         "commerce.pricing.recheck", "commerce.fulfillment.prepare",
         "commerce.fulfillment.recover", "commerce.purchase.create_draft",
@@ -329,14 +332,16 @@ def test_registry_seals_when_all_handlers_bound():
     ERP 数据，绑定不在本次范围内——见 ``assembly.build_unified_registry``
     模块 docstring）。诚实清单，不能多也不能少。
 
-    二期收口第一波把 ``erp_handlers.UNBOUND_TOOLS`` 从 7 个燃尽到只剩 1 个
-    （``commerce.product.create_draft``，理由见该字典）；下面钉死这个数字，
-    回归就会立刻炸——不允许在不更新这条断言、不写清楚新理由的情况下悄悄
-    再涨回去。等这个字典真正清零、两个试点 pack 也接上真实执行体之后，
-    ``expected_unbound`` 会变成空集，测试自动切到「seal() 直接成功」那个
-    分支，不需要再改这个测试。
+    三期 3C6-1 把 ``erp_handlers.UNBOUND_TOOLS`` 燃尽清零（最后一个
+    ``commerce.product.create_draft`` 委托提炼出的
+    ``agent_runtime.persist_product_draft`` 绑上）；下面钉死空集，回归就会
+    立刻炸——不允许在不更新这条断言、不写清楚新理由的情况下悄悄再涨回去。
+    ``expected_unbound`` 现在只剩两个试点 pack 的工具；等它们也接上真实
+    执行体之后 ``expected_unbound`` 变成空集，测试自动切到「seal() 直接
+    成功」那个分支，不需要再改这个测试。生产装配（不含试点 pack）的
+    「seal() 必须直接成功」另见 ``test_production_registry_seals_fully``。
     """
-    assert set(erp_handlers.UNBOUND_TOOLS) == {"commerce.product.create_draft"}, (
+    assert set(erp_handlers.UNBOUND_TOOLS) == set(), (
         "UNBOUND_TOOLS 的燃尽状态变了，请更新这条断言并确认新增/减少的"
         "每一项都有具体理由（见 erp_handlers.UNBOUND_TOOLS 逐条注记）")
 
@@ -362,3 +367,100 @@ def test_registry_seals_when_all_handlers_bound():
         "seal() 失败清单与诚实未绑清单不一致：\n"
         f"清单多出 {unbound_names - expected_unbound}\n"
         f"清单缺少 {expected_unbound - unbound_names}")
+
+
+def test_production_registry_seals_fully():
+    """三期 3C6-1 全量封口：生产装配（平台 + ERP，两个 pack 全绑执行体、
+    不含仿真执行体的试点 pack）``seal()`` 必须直接成功——16/16 ERP +
+    14/14 平台，每个工具 handler 非 None，且封口后运行期不可再注册。"""
+    from app.engine.contracts import ApprovalRule, ToolSpec
+
+    registry = assembly.build_production_registry()
+
+    expected = (set(platform_tools.LEGACY_NAME_MAP.values())
+                | set(erp_tools.LEGACY_NAME_MAP.values())
+                | {"commerce.listing.unpublish"})
+    assert set(registry.names()) == expected
+    for name in expected:
+        assert registry.get(name).handler is not None, (
+            f"{name}: 生产注册表封口后仍存在未绑执行体——seal() 不该放行")
+
+    with pytest.raises(RegistryError):
+        registry.register(ToolSpec(
+            name="platform.test.after_seal", version=1, domain="platform",
+            description="must be rejected",
+            input_schema={"type": "object"}, output_schema={"type": "object"},
+            risk="low", approval=ApprovalRule.never(),
+            reversibility="reversible",
+            idempotency_key="{run_id}:{tool_call_id}"))
+
+
+async def test_product_create_draft_handler_delegates_to_persist(
+        db_session, monkeypatch):
+    """三期 3C6-1 最后一个绑定：``commerce.product.create_draft`` 委托
+    ``agent_runtime.persist_product_draft``（``start_source_import`` 原调用
+    点用的同一个函数对象）。三点校验：
+
+    1. 委托关系是**函数对象层面**成立的——monkeypatch 掉
+       ``agent_runtime.persist_product_draft``，handler 的调用必须打到
+       补丁上（说明 handler 不是自带第二份实现）。
+    2. ``__session__`` 保留键在进入落地段前被剥掉——落地段会把 payload
+       原样写进 ``ErpSupplierOffer.payload``（JSON 列），带着会话对象进去
+       是序列化炸弹。
+    3. 真实落库结果与 ``start_source_import`` 「product 落地」段语义一致：
+       草稿商品 active=False、operation=created、供应商报价入账；
+       输出形状 = 旧 ``_action(..., "product.create_draft")`` 的
+       output_json 逐字段。
+    """
+    from sqlalchemy import select
+
+    from app.api.deps import AuthContext
+    from app.domain.erp_models import ErpSupplierOffer
+    from app.domain.models import Product
+    from services.shop_erp import agent_runtime as ar
+
+    bound = erp_handlers.build_erp_handlers()
+    auth = AuthContext(user_id="u1", tenant_id="t1", role="owner")
+    session = erp_handlers.ErpSession(db=db_session, auth=auth)
+
+    # 缺会话 fail-loud（同其余 ErpSession handler 的约定）
+    with pytest.raises(ValueError):
+        await bound["commerce.product.create_draft"]({
+            "source_channel": "1688", "external_product_id": "ext-1"})
+    # 缺必填字段 fail-loud（复刻 start_source_import 的同一入口校验）
+    with pytest.raises(ValueError):
+        await bound["commerce.product.create_draft"]({
+            "__session__": session, "source_channel": "1688"})
+
+    payload = {"__session__": session, "source_channel": "1688",
+               "external_product_id": "ext-1", "title": "draft product",
+               "price_cents": 2000, "supplier_cost_cents": 800,
+               "currency": "usd"}
+
+    seen: dict = {}
+    real_persist = ar.persist_product_draft
+
+    async def _spy(db, auth_, **kwargs):
+        seen["kwargs"] = kwargs
+        return await real_persist(db, auth_, **kwargs)
+
+    monkeypatch.setattr(ar, "persist_product_draft", _spy)
+    out = await bound["commerce.product.create_draft"](payload)
+
+    assert "kwargs" in seen, "handler 没有委托 agent_runtime.persist_product_draft"
+    assert "__session__" not in seen["kwargs"]["payload"], (
+        "__session__ 保留键必须在进入落地段前剥掉（会被写进 "
+        "ErpSupplierOffer.payload JSON 列）")
+
+    product = await db_session.get(Product, out["product_id"])
+    assert product is not None
+    assert product.name == "draft product"
+    assert product.active is False
+    assert out == {"product_id": product.id, "active": False,
+                   "operation": "created"}
+    offer = await db_session.scalar(select(ErpSupplierOffer).where(
+        ErpSupplierOffer.tenant_id == "t1",
+        ErpSupplierOffer.external_product_id == "ext-1"))
+    assert offer is not None
+    assert offer.product_id == product.id
+    assert "__session__" not in (offer.payload or {})

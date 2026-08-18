@@ -11,13 +11,17 @@
 流程 lambda、``api.py`` 的审批端点分支等地方，拆干净是 TOP#8
 dispatch_event 改造的事。任务 L 把能诚实绑定的 4 个 ERP 纯函数执行体
 （``packs/commerce/erp_handlers.py``）接了进来，其余 12 个逐条记在
-``erp_handlers.UNBOUND_TOOLS`` 里——**当前不变量**：``seal()`` 的失败清单
-只允许出现「no handler bound」，且清单必须与 ``UNBOUND_TOOLS`` 的 key 集合
-一致；任何交叉引用问题（preview 缺失、补偿工具未注册、效果信号未登记）
-都是立即要修的 bug。``tests/test_unified_tool_registry.py`` 把这条固化
-为断言。
+``erp_handlers.UNBOUND_TOOLS`` 里；任务 S 与二期收口第一波燃尽到 1 个；
+三期 3C6-1 绑掉最后一个（``commerce.product.create_draft``），
+``UNBOUND_TOOLS`` 清零，ERP 执行体 16/16 全绑——``build_production_
+registry()`` 自此可以真正 ``seal()`` 成功。**当前不变量**：默认装配
+（``build_unified_registry``，含未绑执行体的试点 pack）``seal()`` 的失败
+清单只允许出现「no handler bound」，且清单必须与 ``UNBOUND_TOOLS`` ∪
+试点 pack 工具集一致；任何交叉引用问题（preview 缺失、补偿工具未注册、
+效果信号未登记）都是立即要修的 bug。``tests/test_unified_tool_registry.py``
+把这条固化为断言。
 
-平台工具与已收编的 4 个 ERP 工具的执行体，都是直接委托旧世界的函数对象
+平台工具与已收编 ERP 工具的执行体，都是直接委托旧世界的函数对象
 （同一个 function，不是复制）：双写期两边行为天然一致，切流只是换查表处。
 """
 from __future__ import annotations
@@ -62,6 +66,32 @@ def build_unified_registry(*, bind_platform_handlers: bool = False,
     registry.register_pack(cart_recovery.build_pack())
     registry.register_pack(pricing.build_pack())
     return registry
+
+
+def build_production_registry() -> ToolRegistry:
+    """生产装配（三期 3C6-1）：平台 + ERP 两个 pack 全量绑定执行体并封口。
+
+    与 ``build_unified_registry`` 的两点差别，都是刻意的：
+
+    - **不含 ``cart_recovery`` / ``pricing`` 两个试点 pack**——它们的执行体
+      是仿真环境的 ``sim.build_handlers(sim)``（作用在 sim 世界对象上），
+      把仿真执行体绑进生产注册表等于让假 handler 冒充真的，「诚实绑定」
+      明确禁止；试点 pack 的契约声明校验继续由 ``build_unified_registry``
+      + 既有测试覆盖，不因此失守。
+    - **``seal()`` 必须成功**：``erp_handlers.UNBOUND_TOOLS`` 已清零
+      （ERP 16/16，平台 14/14），封口失败是立即要修的 bug，没有可吞的
+      合法场景——所以这里直接让 ``RegistryError`` 往上炸，不 try/except。
+
+    返回的是封口后的注册表：不可再注册、跨引用校验（preview 只读性、补偿
+    工具存在性、效果信号登记）已全部通过。生产切换（Runner 换查表处）见
+    ``app/execution/tool_registry_bridge.py``——本函数只负责装配，不做
+    切换决策。
+    """
+    registry = ToolRegistry()
+    registry.register_pack(platform_tools.build_pack(), _platform_handlers())
+    registry.register_pack(erp_tools.build_pack(),
+                           erp_handlers.build_erp_handlers())
+    return registry.seal()
 
 
 def legacy_name_map() -> dict[str, str]:

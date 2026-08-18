@@ -96,67 +96,33 @@ def _checks(normalized: dict) -> dict:
             "estimated_margin": round(margin, 4)}
 
 
-async def start_source_import(db, auth, payload: dict,
-                              existing_run_id: str = "") -> dict:
-    started_clock = time.perf_counter()
-    channel = str(payload.get("source_channel") or "unknown").strip().lower()
-    external_id = str(payload.get("external_product_id") or "").strip()
-    if not channel or not external_id:
-        raise ValueError("source_channel and external_product_id are required")
-    snapshot_hash = _hash_payload(payload)
-    idempotency = str(payload.get("idempotency_key") or
-                      f"source-import:{channel}:{external_id}:{snapshot_hash}")
-    existing = await db.scalar(select(ErpAgentRun).where(
-        ErpAgentRun.tenant_id == auth.tenant_id,
-        ErpAgentRun.idempotency_key == idempotency))
-    if existing:
-        if existing.status != "queued" or existing.id != existing_run_id:
-            return {"run_id": existing.id, "status": existing.status,
-                    **(existing.output_json or {})}
-        run = existing
-        run.status = "running"
-        run.started_at = _now()
-    else:
-        run = ErpAgentRun(
-            tenant_id=auth.tenant_id, agent_type="source_import",
-            status="running", intent="Import and prepare a supplier product",
-            idempotency_key=idempotency, requested_by=auth.user_id,
-            input_json=payload, started_at=_now())
-        db.add(run)
-        await db.flush()
-    try:
-        normalized = _normalize(payload, channel)
-    except ValueError:
-        run.status = "failed"
-        run.error = f"unsupported source channel: {channel}"
-        await db.commit()
-        raise
-    checks = _checks(normalized)
-    memories = (await db.scalars(select(ErpAgentMemory).where(
-        ErpAgentMemory.tenant_id == auth.tenant_id,
-        ErpAgentMemory.agent_type == "source_import",
-        ErpAgentMemory.scope_key == channel)
-        .order_by(ErpAgentMemory.importance.desc(),
-                  ErpAgentMemory.created_at.desc()).limit(10))).all()
-    memory_payload = [m.content_json for m in memories]
-    model_plan = await erp_ai.plan_source_import(
-        auth.tenant_id, db, normalized, checks, memory=memory_payload)
-    plan = safe_plan(model_plan)
-    await execute_tool(
-        db, auth, run.id, "source.snapshot.capture",
-        {"source_channel": channel, "external_product_id": external_id},
-        lambda _: {"snapshot_hash": snapshot_hash})
-    normalized = await execute_tool(
-        db, auth, run.id, "product.normalize", payload,
-        lambda _: _normalize(payload, channel))
-    checks = await execute_tool(
-        db, auth, run.id, "compliance.check", normalized,
-        lambda _: _checks(normalized))
-    await execute_tool(
-        db, auth, run.id, "pricing.calculate", normalized,
-        lambda _: {"margin": checks["estimated_margin"],
-                    "warnings": checks["warnings"]})
+async def persist_product_draft(db, auth, *, payload: dict, normalized: dict,
+                                channel: str, external_id: str) -> dict:
+    """「product 落地」段（三期 3C6-1 从 ``start_source_import`` 中段原样
+    提炼，语句逐字节搬运、顺序不变、不加不减）：按 previous_snapshot 判定
+    created/updated/proposed_update 三态、Product/ProductVariant upsert、
+    ErpProductExtra 维护、ErpSupplierOffer 记账与价格历史追加、报价变化
+    收集（changed_offers）。
 
+    提炼理由：这是统一注册表 ``commerce.product.create_draft`` 的旧执行体
+    本体。二期收口第一波把它记在 ``erp_handlers.UNBOUND_TOOLS`` 里，卡点是
+    「抽出去要么双写一份，要么先把 run/action 记账职责上移」——3C6-1 实测
+    重读后确认：本段自身**不含**任何 run/action/审批记账（``_action`` 调用、
+    ``ErpAgentApproval``、``run.output_json`` 都在本段边界之外），共享的只是
+    局部变量的**值**（payload/normalized/channel/external_id 四个输入与
+    product/operation/offer_ids/changed_offers 四个输出），因此可以按
+    ``stock_ops.query_available_inventory`` / ``erp_pure.*`` 既有先例做
+    「提炼 + 原调用点委托」——``start_source_import`` 改为调用本函数（同一
+    函数对象，不是第二份实现），统一注册表 handler 委托的也是本函数。
+
+    事务语义不变：本函数只 ``flush`` 不 ``commit``，所有写入都留在调用方
+    的当前事务里；``db``/``auth`` 由调用方注入（``start_source_import``
+    传自己的，统一注册表侧按 ``ErpSession`` 约定注入），本函数不现造。
+
+    返回 ``{"product", "operation", "offer_ids", "changed_offers"}``——
+    正是原先这段代码留给 ``start_source_import`` 后续语句消费的四个局部
+    变量。
+    """
     previous_snapshot = await db.scalar(select(ErpSourceSnapshot).where(
         ErpSourceSnapshot.tenant_id == auth.tenant_id,
         ErpSourceSnapshot.source_channel == channel,
@@ -298,6 +264,81 @@ async def start_source_import(db, auth, payload: dict,
                 "old_landed_cost_cents": previous_landed,
                 "new_landed_cost_cents": offer.landed_cost_cents,
                 "currency": offer.currency})
+    return {"product": product, "operation": operation,
+            "offer_ids": offer_ids, "changed_offers": changed_offers}
+
+
+async def start_source_import(db, auth, payload: dict,
+                              existing_run_id: str = "") -> dict:
+    started_clock = time.perf_counter()
+    channel = str(payload.get("source_channel") or "unknown").strip().lower()
+    external_id = str(payload.get("external_product_id") or "").strip()
+    if not channel or not external_id:
+        raise ValueError("source_channel and external_product_id are required")
+    snapshot_hash = _hash_payload(payload)
+    idempotency = str(payload.get("idempotency_key") or
+                      f"source-import:{channel}:{external_id}:{snapshot_hash}")
+    existing = await db.scalar(select(ErpAgentRun).where(
+        ErpAgentRun.tenant_id == auth.tenant_id,
+        ErpAgentRun.idempotency_key == idempotency))
+    if existing:
+        if existing.status != "queued" or existing.id != existing_run_id:
+            return {"run_id": existing.id, "status": existing.status,
+                    **(existing.output_json or {})}
+        run = existing
+        run.status = "running"
+        run.started_at = _now()
+    else:
+        run = ErpAgentRun(
+            tenant_id=auth.tenant_id, agent_type="source_import",
+            status="running", intent="Import and prepare a supplier product",
+            idempotency_key=idempotency, requested_by=auth.user_id,
+            input_json=payload, started_at=_now())
+        db.add(run)
+        await db.flush()
+    try:
+        normalized = _normalize(payload, channel)
+    except ValueError:
+        run.status = "failed"
+        run.error = f"unsupported source channel: {channel}"
+        await db.commit()
+        raise
+    checks = _checks(normalized)
+    memories = (await db.scalars(select(ErpAgentMemory).where(
+        ErpAgentMemory.tenant_id == auth.tenant_id,
+        ErpAgentMemory.agent_type == "source_import",
+        ErpAgentMemory.scope_key == channel)
+        .order_by(ErpAgentMemory.importance.desc(),
+                  ErpAgentMemory.created_at.desc()).limit(10))).all()
+    memory_payload = [m.content_json for m in memories]
+    model_plan = await erp_ai.plan_source_import(
+        auth.tenant_id, db, normalized, checks, memory=memory_payload)
+    plan = safe_plan(model_plan)
+    await execute_tool(
+        db, auth, run.id, "source.snapshot.capture",
+        {"source_channel": channel, "external_product_id": external_id},
+        lambda _: {"snapshot_hash": snapshot_hash})
+    normalized = await execute_tool(
+        db, auth, run.id, "product.normalize", payload,
+        lambda _: _normalize(payload, channel))
+    checks = await execute_tool(
+        db, auth, run.id, "compliance.check", normalized,
+        lambda _: _checks(normalized))
+    await execute_tool(
+        db, auth, run.id, "pricing.calculate", normalized,
+        lambda _: {"margin": checks["estimated_margin"],
+                    "warnings": checks["warnings"]})
+
+    # 「product 落地」段已提炼为 persist_product_draft（三期 3C6-1）——
+    # 这里调用的是同一个函数对象，statement 级逐字节搬运，不是第二份实现；
+    # 统一注册表 commerce.product.create_draft 的 handler 委托的也是它。
+    landing = await persist_product_draft(
+        db, auth, payload=payload, normalized=normalized,
+        channel=channel, external_id=external_id)
+    product = landing["product"]
+    operation = landing["operation"]
+    offer_ids = landing["offer_ids"]
+    changed_offers = landing["changed_offers"]
     _action(db, auth, run.id, "product.create_draft", status="succeeded",
             input_json=normalized,
             output_json={"product_id": product.id, "active": False,

@@ -38,11 +38,19 @@ UNBOUND_TOOLS 逐条重新过了一遍，把其中「内嵌纯计算/决策，�
   ``erp_triggers.TRIGGER_TABLE`` 结构（那部分仍然诚实地留在
   ``erp_triggers.UNCOLLECTED_EVENT_TYPES`` 里，见该模块）。
 
-剩 1 个（``commerce.product.create_draft``）读完代码后确认：``start_source_
-import`` 里「product 落地」那一段与快照/审批/记账等其余 ~150 行共享同一批
-局部变量、同一个事务，硬抽出来要么留下第二份实现（双写偏差），要么得先把
-run/action 记账职责整体上移——那是比本波范围大得多的重构，诚实标注理由，
-不冒险绑。
+三期 3C6-1（本波）绑掉最后 1 个（``commerce.product.create_draft``）：
+二期记录的卡点是「抽出去要么双写一份，要么先把 run/action 记账职责上移」。
+实测重读 ``start_source_import`` 后确认：「product 落地」段（previous_
+snapshot 三态判定 → Product/ProductVariant upsert → ErpSupplierOffer 记账
+与价格历史）自身**不含** run/action/审批记账——``_action`` 调用、
+``ErpAgentApproval``、``run.output_json`` 全在该段边界之外，两边共享的只是
+四个输入值（payload/normalized/channel/external_id）与四个输出值（product/
+operation/offer_ids/changed_offers）。因此按本模块既有先例（``stock_ops.
+query_available_inventory`` / ``erp_pure.*``）做「提炼 + 原调用点委托」即可，
+不需要动 run/action 记账：段落整体提炼为 ``agent_runtime.persist_product_
+draft``（statement 级逐字节搬运），``start_source_import`` 原地改为调用它
+（同一函数对象），本模块 handler 也委托它。``UNBOUND_TOOLS`` 自此清零，
+seal 16/16。
 """
 from __future__ import annotations
 
@@ -95,33 +103,15 @@ def _require_session(payload: dict) -> ErpSession:
 # 统一名 → 未绑定理由。key 用统一注册表名（commerce.*），与
 # ``registry.seal()`` 失败清单里 "{name} v{version}: no handler bound"
 # 的 name 字段直接对应，方便测试逐条核对。
-UNBOUND_TOOLS: dict[str, str] = {
-    "commerce.product.create_draft": (
-        "已拆净分析：读完 agent_runtime.py:start_source_import 全部 ~260 行"
-        "后，可抽的纯计算已经被抽干净——快照哈希(_hash_payload)、标准化"
-        "(_normalize)、合规检查(_checks)三段在任务 L 阶段就各自绑成独立"
-        "工具（source.snapshot.capture/product.normalize/compliance.check）"
-        "了。create_draft 自己名下剩的是纯 DB 副作用：按 previous_snapshot"
-        "判定 created/updated/proposed_update 三态、Product/ProductVariant"
-        " upsert、ErpSupplierOffer 记账与价格历史追加、外部事件入队"
-        "（enqueue_price_changed/enqueue_event）。这些判定读的是当次查询"
-        "出来的行（previous_snapshot、product、existing_variants），离开"
-        "这次查询就不成立，不是能预先算好塞进 input dict 的纯函数参数——"
-        "且这一段和 snapshot/审批/记账共用同一批局部变量（run、product、"
-        "operation……）、同一个事务，物理上嵌在 start_source_import 中段。"
-        "二期收口第一波已经把『session 注入约定』这个前置条件补上了（见"
-        "本模块 ``ErpSession``/``_require_session``，listing.publish 等 5"
-        "个工具正是靠它解封的）——但 product.create_draft 还卡着另一个更大"
-        "的前置：要把这段抽成可独立调用的 handler，要么把 start_source_"
-        "import 剩余部分也跟着重构成『调用同一个 handler + 处理审批/记账』"
-        "的形态（牵动整个 260 行函数与它的既有测试覆盖面），要么在原地留一"
-        "份『抽出去的』代码同时留一份『start_source_import 里的』代码——"
-        "后者正是「诚实绑定」明确禁止的双写偏差温床。绑定方案不变：先把"
-        "run/action 记账职责从 start_source_import 内联逻辑里上移到调用方/"
-        "engine 侧（这是比本波范围大得多的独立重构，不在这波任务里做），"
-        "『product 落地』这一段再注册为 handler；前置：run/action 记账职责"
-        "上移（session 注入约定已满足，不再是阻碍）。"),
-}
+#
+# 三期 3C6-1 清零。最后一项 ``commerce.product.create_draft`` 的二期卡点
+# 记录（「与 run/action 记账共享局部变量/事务，抽出去要么双写要么先上移
+# 记账职责」）经实测重读推翻——「product 落地」段自身不含记账语句，按
+# 既有「提炼 + 原调用点委托」先例绑定即可，见模块 docstring 3C6-1 一节
+# 与 ``agent_runtime.persist_product_draft`` 的提炼说明；完整历史理由见
+# git 历史中本字典的旧条目。此后任何工具想进这个字典，必须带上同样具体
+# 的、指认到代码行为的理由——空泛的「太复杂」不算。
+UNBOUND_TOOLS: dict[str, str] = {}
 
 
 def _erp_handlers() -> dict[str, Handler]:
@@ -138,7 +128,8 @@ def _erp_handlers() -> dict[str, Handler]:
     靠『session 注入约定』（``ErpSession``）与两处小提炼
     （``stock_ops.query_available_inventory`` /
     ``erp_pure.build_purchase_track_output``）又绑了 6 个，补齐到 15 个。
-    只剩 ``commerce.product.create_draft`` 见 ``UNBOUND_TOOLS`` 的理由。
+    三期 3C6-1 提炼 ``agent_runtime.persist_product_draft`` 绑掉最后的
+    ``commerce.product.create_draft``，补齐到 16/16 全量。
     """
     from services.shop_erp import agent_runtime as ar
     from services.shop_erp import erp_pure as pure
@@ -327,6 +318,36 @@ def _erp_handlers() -> dict[str, Handler]:
         return {"task_id": task.id, "status": task.status,
                 "provider": task.provider}
 
+    async def _product_create_draft(payload: dict) -> dict[str, Any]:
+        # 旧执行体：agent_runtime.start_source_import 中段的「product 落地」
+        # 段，三期 3C6-1 已提炼为 agent_runtime.persist_product_draft
+        # （statement 级逐字节搬运；start_source_import 原调用点现在调用的
+        # 就是同一个函数对象——委托，不是复制两份）。db/auth 按 ErpSession
+        # 约定注入；channel/normalized 的推导逐字符复刻 start_source_import
+        # 的写法（同 _product_normalize 的一致性理由），包括入口处对
+        # source_channel/external_product_id 的必填校验——落地段在旧世界
+        # 永远跑在这条校验之后，保持同一前置条件是忠实，不是新增逻辑。
+        session = _require_session(payload)
+        # __session__ 是调用约定的保留键，不是工具输入的一部分；落地段会把
+        # payload 原样写进 ErpSupplierOffer.payload（JSON 列），必须先剥掉，
+        # 否则 ErpSession（携带 AsyncSession/AuthContext）会在 flush 时因
+        # 不可 JSON 序列化直接炸，或者更糟——把会话对象序列化进业务表。
+        clean = {k: v for k, v in payload.items() if k != "__session__"}
+        channel = str(clean.get("source_channel") or "unknown").strip().lower()
+        external_id = str(clean.get("external_product_id") or "").strip()
+        if not channel or not external_id:
+            raise ValueError(
+                "source_channel and external_product_id are required")
+        normalized = ar._normalize(clean, channel)  # noqa: SLF001
+        landing = await ar.persist_product_draft(
+            session.db, session.auth, payload=clean, normalized=normalized,
+            channel=channel, external_id=external_id)
+        # 返回形状 = 旧世界 _action(..., "product.create_draft") 的
+        # output_json 逐字段（含 active 恒为 False 的原样语义——草稿落地
+        # 从不直接上架，上架走 listing.publish 的审批流）。
+        return {"product_id": landing["product"].id, "active": False,
+                "operation": landing["operation"]}
+
     async def _purchase_track(payload: dict) -> dict[str, Any]:
         # 旧执行体：services/shop_erp/agent_dispatch.py 的
         # purchase_order.* 前缀分支里的里程碑追加逻辑，已提炼为
@@ -341,6 +362,7 @@ def _erp_handlers() -> dict[str, Handler]:
 
     return {
         "commerce.source.snapshot.capture": _snapshot_capture,
+        "commerce.product.create_draft": _product_create_draft,
         "commerce.product.normalize": _product_normalize,
         "commerce.compliance.check": _compliance_check,
         "commerce.pricing.calculate": _pricing_calculate,
@@ -360,15 +382,15 @@ def _erp_handlers() -> dict[str, Handler]:
 
 def build_erp_handlers() -> dict[str, Handler]:
     """对外入口：供 ``assembly.build_unified_registry(bind_erp_handlers=True)``
-    调用。返回值不包含 ``UNBOUND_TOOLS`` 里的工具名（现在只剩
-    ``commerce.product.create_draft``）——那个工具的 ``handler`` 仍是
-    ``None``，seal() 会照实报「no handler bound」。
+    调用。三期 3C6-1 起 ``UNBOUND_TOOLS`` 清零，返回值覆盖 ERP pack 全部
+    16 个工具（15 个旧目录迁移 + 1 个新增补偿工具 listing.unpublish）。
 
-    二期收口第一波新绑的 6 个里，5 个（listing.publish/unpublish、
-    inventory.adjust、inventory.get_available、purchase.follow_up）在真正
-    被调用时要求 payload 里带 ``ErpSession``（见 ``_require_session``）——
-    没带会在调用时抛 ``ValueError``，而不是在这里、在 seal() 时报错：
-    seal() 只检查『handler 是不是 None』，不检查『handler 被调用时会不会
-    因为拿不到会话而失败』，这两者是不同阶段的校验，职责不重叠。
+    需要真实 db/auth 的 handler（listing.publish/unpublish、
+    inventory.adjust、inventory.get_available、purchase.follow_up、
+    product.create_draft）在真正被调用时要求 payload 里带 ``ErpSession``
+    （见 ``_require_session``）——没带会在调用时抛 ``ValueError``，而不是
+    在这里、在 seal() 时报错：seal() 只检查『handler 是不是 None』，不检查
+    『handler 被调用时会不会因为拿不到会话而失败』，这两者是不同阶段的
+    校验，职责不重叠。
     """
     return _erp_handlers()
