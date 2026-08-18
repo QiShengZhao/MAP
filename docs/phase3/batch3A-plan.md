@@ -138,6 +138,34 @@ Acceptance: 新事件含全部 v3 字段；audit-writer/relay/Flink 无重启故
 >
 > **3A 收尾清单**：①判据 6 的两周影子窗口（墙钟，需开 `DOMAIN_EVENTS_KAFKA_ENABLED` 后自然积累）②`ods_analytics_events` DDL + pg_sync job → 迁 `analytics/overview` ③补 6 篇 ADR ④`ods_*` 表补 `create_history_partition`（3A6-3 实测：历史日期数据会让整批 executemany 失败且被 `run_all` 吞成 `-1`）⑤Lake `events/` 前缀混租户 → 无法按租户删（ADR-21 已记）。
 
+> **W2 收尾波 · 出口复核（2026-08-17，Fable）——8/9 绿，判据 6 受墙钟阻塞，仍不签字**
+>
+> 收尾清单五项：②③④⑤ 全部完成并真机验证；① 未做，原因见下。
+>
+> | # | 判据 | W1 | W2 | 依据 |
+> |---|---|---|---|---|
+> | 6 | 双总线影子对比零差异 | ⚠️ | ⚠️ **仍未达** | 见下「判据 6 为什么这一轮做不了」 |
+> | 7 | 三分析端点迁移一致 | ⚠️ 2/3 | ✅ **3/3** | 同数据分别走 PG/Doris 路径构造最终 JSON，**逐字节一致**；测试 17/17 |
+> | 8 | 九篇 ADR 定稿 | ⚠️ 3/9 | ✅ **9/9** | 补 03/04/20/22/23/24/25，全部转「已定案」；注意判据要的是 01/03/04/20/21/22/23/24+25，**不含 02** |
+>
+> 其余判据（1/2/3/4/5/9）维持 W1 的绿，本波复跑对账套件 16/16 仍绿。
+>
+> **判据 6 为什么这一轮做不了（不是没做，是做不了）**：影子对比需要真实双写流量，而流量来自应用层。实测 compose 里**只有基础设施在跑，api/worker/scheduler/shop-erp 一个都没起**，没有 domain 事件生产者，开旗标也积累不出任何东西。且两周是墙钟约束，本会话内无解。另外此刻不宜起应用层——`pg_sync` 是无旗标的常驻注册 job，一起就会与正在做 PG↔Doris 行数对账的并行任务抢同一批数据。**结论：判据 6 的前置是「部署应用层 + 起两周表」，属于运维动作，不是开发缺口。**
+>
+> **本波真机验证暴露的问题**（同样纸面发现不了）：
+> · **本机有两个 MinIO，3A3 的 Lake 验证跑在了错的那个上**。`map3a3-minio-verify`（手工 `docker run`，0.0.0.0:19000）持有全部 Lake 桶；compose 部署里的 `map-minio-1`（127.0.0.1:29000）**一个 Lake 桶都没有**。且前者因 git-bash 的 MSYS 路径改写实际服务 `D:/setup/Git/data`（容器可写层），挂载的卷是空的——`docker rm` 即永久丢数据。Lake 改造已全部改以 `map-minio-1` 为准。**连带更正**：compose 里「19000/19001 被本机其它进程占用」这句永久注释不实，占用者正是这个我方临时容器（16:50 创建，端口 remap 19:57 提交）——与 kafka `19092:9092` 同一形态：**我们自己制造的障碍被当成环境事实**。
+> · **`rl_fact_domain_events` 被 W1 那次「MoW 冷存策略修复」静默杀掉**。DROP TABLE 把 routine load 置为 CANCELLED（`msg='table does not exist'`），表重建后 Doris 不会自动恢复；而 `SHOW ROUTINE LOAD`（不带 ALL）**不列 CANCELLED**，所以复核时看到「6 个全 RUNNING、一切正常」，实际 `fact_domain_events` 一直 0 行入库。**修一个东西静默弄坏相邻的东西。** 已恢复，生命周期陷阱与恢复办法写进 `routine_load.py`。
+> · **Flink 的 S3 checkpoint 只活在容器内存里**：`.env` 与 compose 默认值都还是 `file://`，`docker compose up -d` 一重建就静默退回本地盘。已固化，并补 `minio-init` 幂等建桶（桶不存在时 Flink 是静默失败）。
+> · **Avro BACKWARD 兼容是死代码**：`set_compatibility()` 与 `SCHEMA_COMPAT_MODE` 全仓除声明处外无任何调用/读取点，Schema Registry 显示的 BACKWARD 只是它自身默认值。**我们以为有的 schema 演进护栏只靠人工纪律**（记入 ADR-23）。
+> · **`analytics/overview` 买家分解此前很可能从未在真 Postgres 上跑通**：`GROUP BY meta["product_id"]` 用裸 json 表达式——PG 的 `json`（非 `jsonb`）无相等/GROUP BY 算子直接报错；补 `.as_string()` 后 SELECT/GROUP BY 各建一次表达式又生成两个 bind 占位符再报 GroupingError。两个 bug 都只在换用真 asyncpg 后暴露，SQLite 测试永远发现不了。
+> · **又一次差点假绿**：`ods_analytics_events` 初版漏 `create_history_partition`，当时 PG 163 / Doris 163 对得上，**纯因测试数据全在当月**。补挂后用可证伪方式重做对账（插 95 天前的历史行）才算数。
+>
+> **本波新增的未决项**（不阻塞 3A，但要有人认领）：
+> · **没有任何东西监控 routine load 存活**——一个 job 被取消 = 该表静默断流，不报警也不出现在默认列表里。应接进 `pipeline_health.py`（用 `SHOW ALL ROUTINE LOAD` 判 State）。
+> · **本机验证库从未跑过迁移**：`alembic_version` 表不存在、`pg_policies` 为 0、全部表 `relrowsecurity=f`。RLS 只在 alembic 迁移里施加（`db.py::RLS_SQL`），库是 `create_all()` 建的。**不是生产缺陷**，但意味着**本机上所有「RLS 隔离验证通过」的结论都是空的**——通过的是应用层谓词。要不要在本机装 RLS（`RLS_SQL` 幂等可单独执行）有连带风险（FORCE + GUC 未设会让查询返空），留给用户决定。
+> · 事件信封缺 `tenant_id` 时落 `_unassigned` 哨兵前缀，这类事件按定义无法按租户删除（ADR-21 已记）。
+> · `fact_agent_runs`/`fact_domain_events` 因 MoW 结构性不兼容冷存分层（ADR-21 已记，非遗漏）。
+
 **TASK 3A0-4 · 版本表迁移**
 
 ```
