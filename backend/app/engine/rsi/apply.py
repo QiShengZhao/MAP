@@ -20,8 +20,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
 from app.engine.contracts import ContractError, EvalSuite, Playbook
-from app.engine.eval.change_gate import (ChangeDescriptor, ChangeType,
-                                         gate_change)
+from app.engine.eval.change_gate import (ChangeDescriptor, ChangeGateReport,
+                                         ChangeType, gate_change)
 from app.engine.eval.e2e import PerturbationCheck
 from app.engine.eval.runner import Decider, SuiteReport
 from app.engine.registry import ToolRegistry
@@ -45,6 +45,10 @@ class ApplyResult:
     old_playbook: Playbook           # 回滚位：出问题时切回它即可
     new_playbook: Playbook | None
     eval_report: SuiteReport
+    # 3C0-2：gate_change 的完整批文透传给调用方——统一 OptimizationJob 的
+    # apply 留痕需要它（mark_applied 只认这份报告作 apply 证据）。缺省
+    # None 仅为向后兼容旧调用方的构造姿势；本模块两条 return 路径都会带上。
+    gate_report: ChangeGateReport | None = None
 
 
 async def apply_threshold_proposal(
@@ -145,7 +149,8 @@ async def apply_threshold_proposal(
     if not gate_report.approved:
         return ApplyResult(applied=False, reason=gate_report.reason,
                            old_playbook=old_playbook, new_playbook=None,
-                           eval_report=gate_report.eval_report)
+                           eval_report=gate_report.eval_report,
+                           gate_report=gate_report)
 
     if history_repo is not None:
         await history_repo.record(DeploymentRecord(
@@ -155,4 +160,5 @@ async def apply_threshold_proposal(
 
     return ApplyResult(applied=True, reason="applied",
                        old_playbook=old_playbook, new_playbook=new_playbook,
-                       eval_report=gate_report.eval_report)
+                       eval_report=gate_report.eval_report,
+                       gate_report=gate_report)
