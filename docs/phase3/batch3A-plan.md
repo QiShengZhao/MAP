@@ -114,6 +114,30 @@ Acceptance: 新事件含全部 v3 字段；audit-writer/relay/Flink 无重启故
 > · 3A5 遗留 flake 定位并根治（`caplog` 依赖 root 传播被全局 logging 状态污染；行为断言一直是对的）——**全量套件 exit 0**。
 > · 新任务 **3A2-6**（domain-events 连续摄取收口）：不在验收时顺手注册未验证的循环。
 
+> **W1 收官 · 批次 3A 出口逐条对表（2026-08-17，Fable）——主体完成，出口未全绿，不签字**
+>
+> | # | 判据 | 实况 |
+> |---|---|---|
+> | 1 | P1–P5 全部上线 | ✅ |
+> | 2 | `feeds_rsi` 真实样本 >0 | ✅ **=1**（decision_outcomes 1 行，学习链首条真实结算） |
+> | 3 | 0 行引擎改动判据 CI 绿 | ✅ |
+> | 4 | 事件进 Doris ≤5min | ✅ routine load 实测 |
+> | 5 | PG↔Doris 对账 | ✅ 16/16（期间修掉 6 条孤儿，见下） |
+> | 6 | 双总线影子对比零差异 | ⚠️ **未达**：机制在、首份真实报告已出，但含两处已解释漂移；两周窗口未跑（墙钟约束） |
+> | 7 | 三分析端点迁移一致 | ⚠️ **2/3**：`analytics/overview` 因 `analytics_events` 无 ODS 表未迁（需新 DDL + pg_sync job） |
+> | 8 | ADR 定稿 | ⚠️ **3/9**：ADR-01/02/21 已定案；03(CDC)/04(Lake)/20(Tenant Training Policy)/22(Lineage)/23(Event Schema v3)/24(Event Bus) 待补 |
+> | 9 | 业务域 ODS + 分层命名 | ✅ 6 表 + 分层前缀全覆盖 |
+>
+> **本波真机验证暴露、且已修的问题**（纸面 DDL 一个都发现不了）：
+> · `pg_sync` **只 upsert、从不传播删除** → PG 删过的行永久留在 Doris，对账漂移（实测差 3702，顺藤查出 6 条孤儿含派生 DWD 一条）。已清扫恢复；**归属已定**：稳态漂移归 pg_sync 未来的对账清扫，删除触发的漂移归 `deletion.py` 直删（ADR-21）。
+> · compose 里 kafka 端口映射 `19092:9092` 指向**容器无监听端口**（真实监听 29092/19092）；docker-proxy 照样接受 TCP，客户端表现为「连得上、bootstrap 立刻断」——**两个并行会话各自误判为 Windows 网络坑并绕过**。改 `19092:19092` 后宿主直连通过。
+> · Doris 在 **MoW 表**上表级 `dynamic_partition.storage_policy` **静默接受且不可撤销**（分区级有校验、表级没有）；`fact_domain_events` 误设后属性清除与删分区两条路都被挡，最终 DROP + 重建才干净。与 MinIO 静默丢生命周期规则同一形态。
+> · `risk-metrics` **本就是纯 JSON 不是 Avro**（三条独立证据），任务书前提被执行者推翻——直接建 format=json routine load，不需要桥接 topic。
+>
+> **并行事故**：一会话在共享树 `git stash`，卷走仍在运行会话的 flink 改动（对方已重做且更完整，无净损失，stash@{0} 留存）。协议已补禁令（parallel-plan §3-12）。
+>
+> **3A 收尾清单**：①判据 6 的两周影子窗口（墙钟，需开 `DOMAIN_EVENTS_KAFKA_ENABLED` 后自然积累）②`ods_analytics_events` DDL + pg_sync job → 迁 `analytics/overview` ③补 6 篇 ADR ④`ods_*` 表补 `create_history_partition`（3A6-3 实测：历史日期数据会让整批 executemany 失败且被 `run_all` 吞成 `-1`）⑤Lake `events/` 前缀混租户 → 无法按租户删（ADR-21 已记）。
+
 **TASK 3A0-4 · 版本表迁移**
 
 ```
