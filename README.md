@@ -13,7 +13,7 @@
 
 > 可隔离 / 可审批 / 可计量 / 可观测的 Agent 运行时 · 其上挂载电商等垂直应用 · 三端协同（平台 / 商家 / 买家）
 
-[快速开始](#-快速开始) · [这是什么](#-这是什么) · [核心能力](#-核心能力) · [商城前台](#-map-shop-商城前台) · [架构](#-架构总览) · [一期/二期](#-一期说明与二期规划) · [部署](#-部署) · [API](#-api-速查)
+[快速开始](#-快速开始) · [这是什么](#-这是什么) · [核心能力](#-核心能力) · [商城前台](#-map-shop-商城前台) · [架构](#-架构总览) · [一期/二期/三期](#-一期说明与二期三期规划) · [部署](#-部署) · [API](#-api-速查)
 
 </div>
 
@@ -162,8 +162,8 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 
 ```
 ┌─ 买家 ──────────────────┐  ┌─ 商家 ────────────┐  ┌─ 平台 ──────────────┐
-│ /shopfront/ 原生 SPA     │  │ /erp/ React 产物  │  │ /admin/ React 产物  │
-│ /store/ React 并行验收   │  │ erp.* → /erp/     │  │ admin.* → /admin/   │
+│ /store/ React SPA        │  │ /erp/ React 产物  │  │ /admin/ React 产物  │
+│ shopfront → /store/      │  │ erp.* → /erp/     │  │ admin.* → /admin/   │
 └────────────┬────────────┘  └─────────┬─────────┘  └──────────┬──────────┘
              └─────────────────────────┼────────────────────────┘
                                        ▼
@@ -186,7 +186,7 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
       sandbox-reaper · burn-monitor · billing-reporter
             │
       PostgreSQL(RLS) · Redis · MinIO · Kafka(+ZK+Schema Registry)
-      Nacos · Flink · NewAPI(LLM 网关)
+      Nacos · Flink · Doris(FE+BE) · NewAPI(LLM 网关)
 ```
 
 | 部署要点 | 说明 |
@@ -195,7 +195,8 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 | **单进程模式** | `backend/app/main.py` `include_router` 直接挂载 catalog/order/erp/support（兼容本地与测试） |
 | **拆分模式** | 各 `shop-*` / `agent` 独立进程；经 Nacos 注册发现，或 `*_SERVICE_URL` 指对端 |
 | **数据** | 电商微服务**共享** Postgres（应用层拆分）；全表 `tenant_id` + RLS |
-| **Phase2** | `backend/app/engine` 为域包合约/注册层（进行中），**不是**独立 compose 服务 |
+| **引擎** | `backend/app/engine` 为 Loop / Graph / Harness / RSI / Eval（二期已结项），**不是**独立 compose 服务 |
+| **数据面** | 本机 compose：`doris-fe` + `doris-be` 单节点（[ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md)）；交易面可独立于数据面运行。宿主端口见[快速开始](#-快速开始) |
 
 | 组件 | 职责 |
 |------|------|
@@ -205,7 +206,8 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 | **worker** | 消费 Run 队列，执行 Agent 主循环（compose replicas=3） |
 | **scheduler** | 卡住 Run 恢复、审批过期、paused Run 自动 requeue |
 | **event-relay / audit-writer / risk-consumer** | Kafka 事件分流、审计落库、风控评估 |
-| **Flink** | 1 分钟窗口指标聚合 → risk-metrics |
+| **Flink** | 1 分钟窗口 7 指标聚合 → `risk-metrics`（JSON）；`flink-submit` 自动提交作业 |
+| **Doris** | 分析仓（事实 / ODS / DWD / MV）；routine load 消费 JSON topic；查询走 `app.analytics`（强制 tenant/env 谓词） |
 | **sandbox-reaper** | 清理过期沙箱 |
 | **burn-monitor / billing-reporter** | 预算燃烧率、Stripe 用量上报 |
 | **nacos / new-api** | 配置与服务注册（可关）；LLM 网关 |
@@ -353,6 +355,7 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 
 ### 📊 全链路可观测
 - RunEvent 全量审计（Kafka→PG 幂等）
+- 分析事实 Kafka JSON → Doris（routine load）
 - OpenTelemetry Tracing
 - 管理员审计回放 + 路由仪表盘
 
@@ -427,12 +430,13 @@ queued ──► running ──► awaiting_approval ──► running
 | **数据库** | PostgreSQL 16 · SQLAlchemy async · **Alembic 迁移** · **RLS** |
 | **缓存/锁/队列** | Redis 7（分布式锁 / 配额 / pub-sub 桥接） |
 | **事件总线** | Kafka + Schema Registry / Avro + DLQ（可降级 Redis） |
-| **流计算** | Apache Flink（1 分钟窗口聚合 → risk-metrics） |
+| **流计算** | Apache Flink（1 分钟窗口 7 指标 → `risk-metrics` JSON） |
+| **分析仓** | Apache Doris 4.0（本机 compose 单节点 FE+BE；routine load / PG 批同步） |
 | **沙箱** | Kubernetes + gVisor RuntimeClass + NetworkPolicy |
 | **对象存储** | S3 / MinIO |
 | **模型** | 多 Provider（OpenAI / Anthropic / vLLM）+ 成本选路 + 熔断 |
 | **计费** | Stripe |
-| **可观测** | OpenTelemetry + RunEvent 审计 |
+| **可观测** | OpenTelemetry + RunEvent 审计 + Doris 分析仓 |
 | **前端（商城/商家/管理静态端）** | 原生 JS + CSS（零构建工具，后端 `StaticFiles` 托管） |
 | **前端（React 工作台）** | Vite + React + TypeScript + TailwindCSS（`webfront/` npm workspaces） |
 
@@ -468,9 +472,11 @@ docker compose --profile tools run --rm db-migrate
 | 🖥 控制台 | http://localhost:8000 |
 | 📖 API 文档 | http://localhost:8000/docs |
 | ❤️ 健康检查 | http://localhost:8000/healthz |
-| 🗄 MinIO Console | http://localhost:9001（minioadmin / minioadmin） |
+| 🗄 MinIO Console | http://localhost:29001（minioadmin / minioadmin） |
 
-### 完整模式（Kafka + Flink + 事件消费者）
+> **宿主端口**（容器内端口不变，容器互访仍用服务名）：Postgres `5433`、Redis `6380`、MinIO `29000/29001`、Nacos `18848/19848`、Kafka `19092`。原因见 [ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md)。
+
+### 完整模式（Kafka + Flink + Doris + 事件消费者）
 
 ```bash
 docker compose up -d
@@ -481,8 +487,10 @@ docker compose --profile tools run --rm db-migrate
 |---|---|
 | 🌊 Flink UI | http://localhost:8082 |
 | 📋 Schema Registry | http://localhost:8081 |
+| 📊 Doris FE HTTP / MySQL | http://localhost:8030 · `localhost:9030` |
+| 🗄 MinIO API / Console | http://localhost:29000 / http://localhost:29001 |
 
-> `flink-submit` 会在 JobManager 就绪后自动提交 `risk-metric-aggregation` 作业。
+> `flink-submit` 会在 JobManager 就绪后自动提交 `risk-metric-aggregation` 作业。Doris 表与 routine load 由 `backend/analytics/` 脚本创建（见该目录 DDL / ingest）。
 
 ### 第一次使用
 
@@ -501,10 +509,10 @@ python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 cp .env.example .env
 
-# 改 DATABASE_URL / REDIS_URL / S3_ENDPOINT 为 localhost
+# 改 DATABASE_URL / REDIS_URL / S3_ENDPOINT 为 localhost（宿主端口，不是容器内端口）
 docker compose up -d postgres redis minio
 cd backend
-DATABASE_URL=postgresql+asyncpg://agent_admin:agent_admin@localhost:5432/agent_platform \
+DATABASE_URL=postgresql+asyncpg://agent_admin:agent_admin@localhost:5433/agent_platform \
   python scripts/init_db.py
 
 # 后端代码在 backend/ 下运行，根目录 agent 包通过 PYTHONPATH 注入
@@ -517,8 +525,8 @@ PYTHONPATH=.. python -m app.scheduling.scheduler                        # 终端
 
 ```bash
 cd backend
-alembic current                    # 当前 head：0096
-alembic history                    # 98 个版本，0001 初始 schema → … → 0096 shop_promo_rules
+alembic current                    # 当前 head：0140
+alembic history                    # 125 个版本，0001 初始 schema → … → 0140 preference_pairs
 alembic revision --autogenerate -m "describe change"
 alembic upgrade head
 ```
@@ -575,7 +583,10 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   │   └── payment/               #   支付通道（选路 · 自检 · 轮换 · stripe · base）
 │   │   ├── security/                  # JWT 轮换 · headers · 限流 · 密码 · SecretBox
 │   │   ├── observability/             # Tracing 等
-│   │   ├── engine/                    # Phase2 域包合约（contracts · registry）
+│   │   ├── engine/                    # 二期四引擎（loop · graph · harness · rsi · eval · reward · failure）
+│   │   ├── packs/                     # Domain Pack（commerce · seo · platform）
+│   │   ├── intelligence/              # 三期智能层（eval_registry · outcome · reward · lineage · governance）
+│   │   ├── analytics/                 # 分析查询服务层（强制 tenant/env 谓词；3I Data API 地基）
 │   │   ├── i18n/                      # 站点文案（site_texts）
 │   │   │
 │   │   └── static/                    # StaticFiles 统一托管（React 构建产物 + 静态站点）
@@ -591,11 +602,16 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   └── versions/
 │   │       ├── 20250611_0001_initial_schema.py
 │   │       ├── ……                       #   中间版本（RLS / 记忆 / 电商 / 履约 / ERP merge …）
-│   │       └── 20260814_0093_product_slug.py             #   最新 head（共 95 个版本）
+│   │       └── 20260817_0140_preference_pairs.py         #   最新 head（共 125 个版本）
+│   ├── analytics/                     # 三期数据面（与 app/analytics 查询层分开）
+│   │   ├── ddl/                       #   000 库 → 007 冷热策略（维/事实/ODS/DWD/MV）
+│   │   ├── ingest/                    #   routine_load · pg_sync · domain_events_bridge
+│   │   ├── doris/ (fe.conf · be.conf)
+│   │   └── doris_client.py
 │   ├── sidecar/ (watcher.py · Dockerfile)
 │   ├── browser/Dockerfile             # Headless Chromium
 │   ├── sandbox/Dockerfile             # 沙箱主镜像
-│   ├── flink/ (Dockerfile · risk_job.py · configure-flink.sh)
+│   ├── flink/ (Dockerfile · risk_job.py · metrics_transform.py · configure-flink.sh)
 │   ├── scripts/ (init_db.py · init_stripe.py · seed_shop.py · check_rls.py · rotate_channel_secrets.py · …)
 │   ├── deploy/ (k8s.yaml · k8s-local.yaml · k8s-shop.yaml · gvisor-runtimeclass.yaml · postgres-init.sql)
 │   ├── tests/                         # pytest + fakeredis + aiosqlite
@@ -631,7 +647,8 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │
 ├── docs/                          # 设计与阶段文档
 │   ├── phase1/ (plans · specs · seo · summary …)
-│   ├── phase2/ (plan · batch0 · batchB · batchC · decisions · dev · engine)
+│   ├── phase2/ (plan · batch0 · batchB · batchC · batchF · decisions · engine)
+│   ├── phase3/ (plan · batch3A–3I · adr · evidence · parallel-plan)
 │   └── microservices/
 │
 ├── .cursor/rules/                 # AI 强制约定（含 readme-structure-sync.mdc）
@@ -656,7 +673,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 | `SANDBOX_BACKEND` | `k8s` / `docker` / `local` | **`local`** | 沙箱后端 |
 | `ROUTE_STRATEGY` | `cost` / `round_robin` / `manual` | `cost` | 模型路由策略 |
 | `SANDBOX_RUNTIME_FALLBACK` | `true` / `false` | `true` | 模型 failover |
-| `RELAY_MIRROR_JSON` | `true` / `false` | compose 内 `true` | 镜像 JSON 流给 Flink |
+| `RELAY_MIRROR_JSON` | `true` / `false` | compose 内 `true` | 镜像 JSON 流给 Flink / Doris routine load |
 | `NACOS_ENABLED` | `true` / `false` | **`false`** | Nacos 配置中心 + 注册中心开关 |
 
 ### 🌀 Nacos（配置中心 + 注册中心）
@@ -670,7 +687,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 # 1. 启动基础设施（含 nacos）
 docker compose up -d postgres redis minio nacos
 
-# 2. 首次发布初始配置到 Nacos（后续在 Nacos 控制台 http://localhost:8848/nacos 修改）
+# 2. 首次发布初始配置到 Nacos（后续在 Nacos 控制台 http://localhost:18848/nacos 修改）
 docker compose --profile tools run --rm nacos-init
 
 # 3. 启用 Nacos 后启动服务
@@ -678,7 +695,7 @@ docker compose --profile tools run --rm nacos-init
 docker compose up -d api agent shop-catalog shop-order shop-support
 ```
 
-- Nacos 控制台：http://localhost:8848/nacos（默认账号 `nacos` / `nacos`）
+- Nacos 控制台：http://localhost:18848/nacos（默认账号 `nacos` / `nacos`）
 - `NACOS_ENABLED=false`（默认）时行为与拆分前完全一致，全部走本地 `.env`
 - Nacos 不可达时**静默降级**：服务仍按本地配置启动（注册失败不阻塞，心跳失败自动忽略）
 
@@ -1160,7 +1177,7 @@ docker compose up -d
 docker compose --profile tools run --rm db-migrate
 ```
 
-**Compose 进程清单**：`api` · `worker×3` · `scheduler` · `sandbox-reaper` · `burn-monitor` · `billing-reporter` · `event-relay×2` · `audit-writer×2` · `risk-consumer` · Flink 三件套 · Postgres · Redis · MinIO · Kafka
+**Compose 进程清单**：`api` · `worker×3` · `scheduler` · `sandbox-reaper` · `burn-monitor` · `billing-reporter` · `event-relay×2` · `audit-writer×2` · `risk-consumer` · Flink 三件套 · `doris-fe` · `doris-be` · Postgres · Redis · MinIO · Kafka · Nacos · NewAPI
 
 ### Kubernetes（生产）
 
@@ -1216,6 +1233,8 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | `test_queue_reliability.py` · `test_runner_reliability.py` | 队列接管 / Worker 可靠性 |
 | `test_billing_reliability.py` · `test_security_regressions.py` | 计费上报 / 安全回归 |
 | `test_db_security.py` | RLS 策略存在性 |
+| `test_flink_metrics_sink.py` | Flink 7 指标 JSON 形状与 `risk_consumer` 口径交叉校验（不依赖 pyflink） |
+| `test_event_schema_v3.py` | RunEvent v3 / DomainEvent 序列化 |
 
 设计文档见 [`docs/phase1/specs/`](docs/phase1/specs/)（记忆架构、Skill 目录、控制台 UI）。
 
@@ -1246,6 +1265,9 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | 事件只写 Kafka，relay/audit 分流 | Runner 主循环低延迟，审计与实时解耦 |
 | 外层 Avro 强 schema + 内层 JSON payload | 开放式 Agent 事件与强类型的折中 |
 | 风控评估在平台侧而非 Flink | 规则热更新无需重启流作业 |
+| 交易面与数据面分离（ADR-01） | 云侧 VPS 扛不住 Doris；分析栈本机 compose，故障不伤交易 |
+| `risk-metrics` 走 JSON 而非 Avro | 生产者本就是 `SimpleStringSchema`；Doris 直连现 topic，无需桥接 |
+| 分析查询强制拼 tenant/env 谓词 | 杜绝调用方旁路过滤；查询层（`app.analytics`）与灌数层（`backend/analytics`）分家 |
 | 席位用 Stripe 双订阅 | 绕开混合计费周期限制，proration 交给 Stripe |
 | RLS + 应用层双重租户过滤 | 业务代码漏写 tenant_id 时数据库兜底 |
 | Resume 走 `paused→queued` 重新入队 | 复用 Worker 锁/并发/接管，无第二条执行路径 |
@@ -1258,9 +1280,9 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 
 ---
 
-## 🗺 一期说明与二期规划
+## 🗺 一期说明与二期三期规划
 
-> 权威长文：一期 [`docs/phase1/summary.md`](docs/phase1/summary.md) · 二期 [`docs/phase2/plan.md`](docs/phase2/plan.md) · 批次 A [`docs/phase2/batch0-plan.md`](docs/phase2/batch0-plan.md) · 批次 B [`docs/phase2/batchB-plan.md`](docs/phase2/batchB-plan.md) · 批次 C [`docs/phase2/batchC-plan.md`](docs/phase2/batchC-plan.md) · 北极星 [`docs/microservices/2030_agent_native_architecture.md`](docs/microservices/2030_agent_native_architecture.md)
+> 权威长文：一期 [`docs/phase1/summary.md`](docs/phase1/summary.md) · 二期 [`docs/phase2/plan.md`](docs/phase2/plan.md) · 二期结项 [`docs/phase2/decisions/phase2-closure.md`](docs/phase2/decisions/phase2-closure.md) · 三期 [`docs/phase3/plan.md`](docs/phase3/plan.md) · 北极星 [`docs/microservices/2030_agent_native_architecture.md`](docs/microservices/2030_agent_native_architecture.md)
 
 ### 一期说明（已交付 · 约 2026-06 → 2026-08）
 
@@ -1295,9 +1317,11 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 
 </details>
 
-### 二期规划（进行中 · v5：电商基建优先）
+### 二期（已结项 · 2026-08-17）
 
-**一句话**：一期建了底座（隔离/队列/沙箱/计费/审批）；二期建 **Agent 四引擎**，并用跨境电商把引擎跑穿——但 **v5 重排为先补电商动作空间，引擎与舰队后移**。
+**一句话**：一期建了底座（隔离/队列/沙箱/计费/审批）；二期建成 **Agent 四引擎**，并用跨境电商把引擎跑穿——v5 曾重排为先补电商动作空间，引擎与舰队在批次 F 收口。
+
+结项决策见 [`docs/phase2/decisions/phase2-closure.md`](docs/phase2/decisions/phase2-closure.md)：不等电商 prod 经营指标满足才结项，那类指标改为三期持续监控。
 
 ```
 ┌──────────── X 应用层 ────────────┐
@@ -1329,11 +1353,27 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | **C · 转化** | ~10 周 | 站内搜索（含搜索词落表）· 促销引擎（可程序化）· 商品模型 · 装修/UGC · SSR |
 | **D · 履约与平台化** | ~10 周 | 分仓/库存完整性 · 开放 API+Webhook · 细粒度权限（含 agent 身份）· 多店多站 |
 | **E · 客户渠道与亚太** | ~8 周 | 通知中心（LINE/Kakao/WhatsApp）· 会员/B2B · 亚太支付/税务/物流 |
-| **F · 引擎与 Agent** | 顺延 | 契约落码 · 四引擎 · Eval · 仿真器 · Agent 舰队 · RSI 雏形 · SEO domain 证伪 |
+| **F · 引擎与 Agent** | 已交付 | 契约落码 · 四引擎 · Eval · 仿真器 · Agent 舰队 · RSI 雏形 · SEO domain 证伪 |
 
-批次 **A–E ≈ 9 个月**，之后接 F。代价：Agent 自动化运营主能力在 F 才见效；若需中途验证，可在 C 后插 4 周单 agent 试点。
+批次 **A–F 已合入 main**。电商 prod 列指标改为三期持续监控，不挡结项。
 
 **二期明确不做**：通用 Agent 市场、任意业务无契约接入、放开 RSI 改自身安全边界、把电商特例写进引擎层。
+
+### 三期规划（进行中 · Agent Intelligence & Learning Platform）
+
+**一句话**：从 Agent 执行平台演进为学习系统——数据地基（Doris）+ Eval/Reward + 双闭环（实验/训练）。
+
+权威：[`docs/phase3/plan.md`](docs/phase3/plan.md) · 批次计划 [`docs/phase3/`](docs/phase3/) · 数据面 [ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md) / [ADR-02](docs/phase3/adr/ADR-02-doris-table-model.md)
+
+| 批次 | 内容 | 文档状态 |
+|---|---|---|
+| **3A 数据地基** | `domain-events` · Doris 事实/ODS/DWD · Flink→Doris sink · Lake · 查询服务层 | 进行中（本机 compose） |
+| **3B Eval 智能** | EvalRegistry · Judge · 背离监控 · Reward · 标注 | 已完成 |
+| **3C–3G** | 统一执行 / 实验 / 训练 / 工作台 / 自动化 | 规划中 |
+| **3I 数据中台** | Metric Registry · DWS · Data API（指标口径唯一） | 与 3B 并行规划 |
+| **3H Hardening** | 压测 / HA / 安全 / DR | 收口批次 |
+
+**数据面部署（ADR-01）**：本机 Docker Compose 单节点 Doris FE+BE；交易面（VPS）与数据面分离，数据面故障不伤交易。查询只走 `app.analytics`（强制 tenant/env 谓词），X 应用不直连 Doris。
 
 ---
 
@@ -1347,10 +1387,12 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | 403 tenant paused | 风控页解除租户暂停 |
 | 429 throttled | 见 `/v1/risk/pause/status` |
 | Kafka 事件不通 | 检查 `event-relay` / `risk-consumer` 日志；容器内 `KAFKA_BOOTSTRAP=kafka:29092` |
+| Doris 起不来 / 无 BE | `docker compose logs doris-fe doris-be`；FE HTTP `:8030`，查询口 `:9030` |
+| 本机连不上 Postgres/Redis/MinIO | 宿主端口是 `5433` / `6380` / `29000`，不是容器内默认口 |
 
 ```bash
 docker compose logs -f api worker scheduler
-docker compose logs -f risk-consumer flink-jobmanager
+docker compose logs -f risk-consumer flink-jobmanager doris-fe
 ```
 
 ---
