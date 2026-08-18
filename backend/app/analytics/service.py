@@ -24,6 +24,11 @@ SQL"这个约束在机制上能立住，后续在此基础上加宽。
 只是列名从 tenant_id/env 换成调用方通过 ``AnalyticsQuery.status_column``
 声明的列）。分析端点第一批迁移（stats/overview、stats/trend）的查询函数
 加在文件底部。
+
+3A6-4（3A 收尾清单第②项）：加宽第三处——``AnalyticsQuery.extra_where``，
+一段查询作者在源码里写死的固定 WHERE 片段（不是调用方字符串，跟
+select_columns/group_by 同一信任级别），补 analytics/overview 端点迁移
+（``ods_analytics_events``，见 ddl/008_ods_analytics_events.sql）。
 """
 from __future__ import annotations
 
@@ -62,6 +67,14 @@ class AnalyticsQuery:
     声明列名，调用方只给值"的分工——列名永远不是调用方能控制的字符串。
     留空表示这个查询不支持对应的过滤维度（调用方传了会 ValueError，而不是
     悄悄忽略）。
+
+    ``extra_where``（3A6-4 新增）：一段**查询作者在本文件里写死**的固定
+    WHERE 片段（例如 ``"source = 'erp' AND event = 'page_view'"``）——不是
+    调用方在运行时传入的字符串，是本模块源码里的字面量常量，跟
+    ``select_columns``/``group_by``/``order_by`` 属于同一类"author-declared
+    constant"，不违反"调用方不能传 SQL 片段"的纪律。analytics/overview 的
+    10 个聚合口径都建立在同一张 ``ods_analytics_events`` 表上、只是
+    source/event 取值不同，用这个字段避免给每个变体单开一套过滤机制。
     """
     table: str
     select_columns: tuple[str, ...]
@@ -69,6 +82,7 @@ class AnalyticsQuery:
     order_by: str = ""
     time_column: str = ""
     status_column: str = ""
+    extra_where: str = ""
 
 
 def _quote_identifier_value(value: str) -> str:
@@ -140,6 +154,12 @@ def run_query(query: AnalyticsQuery, *, tenant_id: str,
             raise ValueError("status_in must be non-empty when provided")
         values = ", ".join(_quote_identifier_value(v) for v in status_in)
         where += f" AND {query.status_column} IN ({values})"
+    if query.extra_where:
+        # author-declared 固定片段（见 AnalyticsQuery.extra_where 文档字符
+        # 串）——直接拼接，不经 _quote_identifier_value：它本来就不是一个
+        # "值"，是查询作者写的 SQL 条件表达式，跟 select_columns/group_by/
+        # order_by 同一信任级别（模块源码常量，非调用方输入）。
+        where += f" AND ({query.extra_where})"
     cols = ", ".join(query.select_columns)
     sql = f"SELECT {cols} FROM {query.table} WHERE {where}"
     if query.group_by:
@@ -267,3 +287,179 @@ def stats_overview_product_sales(tenant_id: str, *, since: datetime,
     """
     return run_query(STATS_OVERVIEW_PRODUCT_SALES, tenant_id=tenant_id,
                      env=None, since=since, status_in=status_in, limit=limit)
+
+
+# --------------------------------------------------- 3A6-4 analytics/overview
+# 3A 收尾清单第②项：补齐第三个分析端点（services/shop_erp/api.py::
+# analytics_overview）的 Doris 查询服务层。全部 10 个聚合都读同一张
+# ``ods_analytics_events``（ddl/008_ods_analytics_events.sql）——统一埋点
+# 表，source='erp' 是商家段、source='shopfront' 是买家段。
+#
+# env 固定传 "prod"：ods_analytics_events 批同步时 env 列本身就固定写
+# 'prod'（该表没有原生 env/is_test 列，见 008 号 DDL 头注释），这里显式传
+# "prod" 而不是 None，是为了让"这条查询的 env 维度是什么口径"在调用点可读
+# ——即使当前是纯 no-op 过滤（因为源头就只有一种取值），也不留一个"到底
+# 筛不筛"要去翻 DDL 才能确认的空白。
+#
+# tenant_id 由调用方（services/shop_erp/api.py::analytics_overview）决定传
+# 什么值——ERP 段传发起请求的商户自己的 tenant_id；买家段传
+# ``services.shop_common.platform_tenant_id()``（平台自营租户 id，买家段
+# 本就是"平台商城全量"口径，不是本商户自己的数据，见该端点文档字符串）。
+# 本模块不对"哪种业务语义该传哪个 tenant_id"做任何特判——run_query() 的
+# "每次查询都必须有非空 tenant_id"这条纪律统一适用，调用方想查哪个租户就
+# 传哪个，服务层只管把这一个值强制拼进 WHERE，不因为"这次语义是全量"就开
+# 一个不需要 tenant_id 的口子（那正是 C-5 教训要堵的旁路形状）。
+def _source_count_query(*, source: str, event: str = "") -> AnalyticsQuery:
+    """构造"某 source（+可选某 event）下的总行数"查询——
+    erp_page_views/buyer_page_views/buyer_searches/erp_active_users 四个
+    指标共用同一个 COUNT 形状，只是 source/event/SELECT 表达式不同，用这个
+    小构造函数收敛，避免每个都手写一遍 extra_where 拼接容易漏改。
+    ``source``/``event`` 是调用点传入的字面量（见下面几个常量定义），不是
+    运行时调用方能控制的字符串。"""
+    where = f"source = '{source}'"
+    if event:
+        where += f" AND event = '{event}'"
+    return AnalyticsQuery(
+        table="ods_analytics_events",
+        select_columns=("COUNT(*) AS cnt",),
+        time_column="created_at",
+        extra_where=where,
+    )
+
+
+def _source_event_group_query(*, source: str, extra: str = "") -> AnalyticsQuery:
+    """构造"某 source 下按 event 分组计数"查询——erp_events（商家端事件
+    分布）与 funnel（买家端转化漏斗）共用同一形状。"""
+    where = f"source = '{source}'"
+    if extra:
+        where += f" AND {extra}"
+    return AnalyticsQuery(
+        table="ods_analytics_events",
+        select_columns=("event", "COUNT(*) AS cnt"),
+        group_by=("event",),
+        time_column="created_at",
+        extra_where=where,
+    )
+
+
+ERP_PAGE_VIEWS = _source_count_query(source="erp", event="page_view")
+ERP_ACTIVE_USERS = AnalyticsQuery(
+    table="ods_analytics_events",
+    select_columns=("COUNT(DISTINCT actor) AS cnt",),
+    time_column="created_at",
+    extra_where="source = 'erp'",
+)
+ERP_EVENT_COUNTS = _source_event_group_query(source="erp")
+ERP_TOP_PAGES = AnalyticsQuery(
+    table="ods_analytics_events",
+    select_columns=("path", "COUNT(*) AS cnt"),
+    group_by=("path",),
+    order_by="cnt DESC",
+    time_column="created_at",
+    extra_where="source = 'erp' AND event = 'page_view' AND path != ''",
+)
+# dt 是 ods_analytics_events 的物理分区列（DATE(created_at)，批同步时算
+# 好），直接 GROUP BY dt 不需要再对 created_at 做 DATE() 转换——同
+# STATS_TREND_DAILY 的处理。
+ERP_PV_BY_DAY = AnalyticsQuery(
+    table="ods_analytics_events",
+    select_columns=("dt", "COUNT(*) AS cnt"),
+    group_by=("dt",),
+    order_by="dt",
+    time_column="created_at",
+    extra_where="source = 'erp' AND event = 'page_view'",
+)
+
+BUYER_PAGE_VIEWS = _source_count_query(source="shopfront", event="page_view")
+BUYER_SEARCHES = _source_count_query(source="shopfront", event="search")
+BUYER_EVENT_COUNTS = _source_event_group_query(source="shopfront")
+# meta 是 STRING 列（JSON 序列化文本，见 008 号 DDL），用 get_json_string()
+# 取字段——GROUP BY 用与 SELECT 里一致的完整表达式而不是别名，避免依赖
+# "GROUP BY 别名"这种方言差异行为（Doris/MySQL 支持，但显式表达式更稳）。
+# 原 PG 实现对 meta 缺失 product_id/query 的行不是在 SQL 里排除，而是拿到
+# 结果后在 Python 侧 ``if pid``/``if q`` 过滤（services/shop_erp/api.py
+# analytics_overview）——这意味着"取 TOP 10 之后再过滤空值"，理论上可能让
+# 有效结果少于 10 条。这是原实现已有的行为，本次迁移原样保留（不顺手在
+# SQL 层加 WHERE product_id IS NOT NULL "修好"它——那是静默改口径，即使
+# 修的方向是对的，也不是这次迁移的授权范围）。
+BUYER_TOP_PRODUCTS = AnalyticsQuery(
+    table="ods_analytics_events",
+    select_columns=("get_json_string(meta, '$.product_id') AS product_id",
+                    "COUNT(*) AS cnt"),
+    group_by=("get_json_string(meta, '$.product_id')",),
+    order_by="cnt DESC",
+    time_column="created_at",
+    extra_where="source = 'shopfront' AND event = 'product_view'",
+)
+BUYER_TOP_SEARCHES = AnalyticsQuery(
+    table="ods_analytics_events",
+    select_columns=("get_json_string(meta, '$.query') AS query",
+                    "COUNT(*) AS cnt"),
+    group_by=("get_json_string(meta, '$.query')",),
+    order_by="cnt DESC",
+    time_column="created_at",
+    extra_where="source = 'shopfront' AND event = 'search'",
+)
+
+
+def analytics_overview_erp(tenant_id: str, *, since: datetime) -> dict:
+    """analytics/overview 端点 ERP 段（商家自己的使用行为）全部聚合，一次
+    发起 5 条 ``run_query()`` 调用，每条都各自强制拼 ``tenant_id`` 谓词
+    ——``tenant_id`` 就是发起请求的商户自己的 tenant_id（调用方传值）。
+
+    返回结构对齐调用方（services/shop_erp/api.py::analytics_overview）原
+    有的取数形状，未经过任何格式化——把"Doris 行 → 响应 JSON 字段"的整形
+    留给端点层做（跟 stats_trend_daily/stats_overview_product_sales 的既有
+    分工一致：service 层只管取数，端点层管拼响应）。
+    """
+    pv = run_query(ERP_PAGE_VIEWS, tenant_id=tenant_id, env="prod",
+                   since=since, limit=1)
+    au = run_query(ERP_ACTIVE_USERS, tenant_id=tenant_id, env="prod",
+                   since=since, limit=1)
+    events = run_query(ERP_EVENT_COUNTS, tenant_id=tenant_id, env="prod",
+                       since=since, limit=1000)
+    top_pages = run_query(ERP_TOP_PAGES, tenant_id=tenant_id, env="prod",
+                          since=since, limit=10)
+    pv_by_day = run_query(ERP_PV_BY_DAY, tenant_id=tenant_id, env="prod",
+                          since=since, limit=1000)
+    return {
+        "page_views": int(pv[0]["cnt"]) if pv else 0,
+        "active_users": int(au[0]["cnt"]) if au else 0,
+        "events": events,
+        "top_pages": top_pages,
+        "pv_by_day": pv_by_day,
+    }
+
+
+def analytics_overview_buyer(tenant_id: str, *, since: datetime) -> dict:
+    """analytics/overview 端点买家段（商城访客行为）全部聚合。
+
+    ``tenant_id`` 由调用方传入——原 PG 实现的买家段查询**不筛 tenant_id**
+    （见 services/shop_erp/api.py::analytics_overview 文档字符串："买家段
+    为平台商城全量"），但 analytics_events 里所有 source='shopfront' 的行
+    实际上都只会写一个 tenant_id（平台自营租户，
+    ``services.shop_order.api`` 埋点写入时用的是
+    ``platform_tenant_id()``，唯一写入点，见该模块），所以传平台自营租户
+    id 作为 tenant_id 参数，在结果集合上与"不筛"完全等价——同时不需要在
+    ``run_query()`` 里为"这次不筛租户"开一个特例口子（那正是 C-5 教训要堵
+    的旁路形状：一旦"某些查询可以不筛租户"成为合法路径，就总有人会在不该
+    用的地方也传"不筛"）。调用方（端点层）负责决定传商户自己的 tenant_id
+    还是平台自营租户 id，本函数不关心这个决定背后的业务语义。
+    """
+    pv = run_query(BUYER_PAGE_VIEWS, tenant_id=tenant_id, env="prod",
+                   since=since, limit=1)
+    sr = run_query(BUYER_SEARCHES, tenant_id=tenant_id, env="prod",
+                   since=since, limit=1)
+    funnel = run_query(BUYER_EVENT_COUNTS, tenant_id=tenant_id, env="prod",
+                       since=since, limit=1000)
+    top_products = run_query(BUYER_TOP_PRODUCTS, tenant_id=tenant_id,
+                             env="prod", since=since, limit=10)
+    top_searches = run_query(BUYER_TOP_SEARCHES, tenant_id=tenant_id,
+                             env="prod", since=since, limit=10)
+    return {
+        "page_views": int(pv[0]["cnt"]) if pv else 0,
+        "searches": int(sr[0]["cnt"]) if sr else 0,
+        "funnel": funnel,
+        "top_products": top_products,
+        "top_searches": top_searches,
+    }

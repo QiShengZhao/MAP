@@ -4788,118 +4788,221 @@ async def stats_ask(body: AskIn, auth: AuthContext = Depends(get_auth),
     return {"question": body.question, **result}
 
 
-@router.get("/analytics/overview")
-async def analytics_overview(days: int = Query(7, ge=3, le=90),
-                             auth: AuthContext = Depends(get_auth)):
-    """统一数据分析看板：ERP 商家使用行为 + 商城买家行为。
+async def _analytics_overview_erp_agg(db, tid: str, since: datetime) -> dict:
+    """ERP 段（商家自己的使用行为）聚合原始数据——PG/Doris 两条实现都产出
+    同一个中间形状（``events``/``top_pages``/``pv_by_day`` 是
+    ``[{"event"/"path"/"dt": ..., "cnt": ...}, ...]`` 的行列表，不是最终
+    响应形状），下游 ``_analytics_overview_shape`` 只认这一份统一格式、不
+    关心数据来自哪条分支——避免"Doris 路径和 PG 路径各自整形，两边悄悄长
+    出不同的空值/排序处理"这种最容易漏测的分叉。
 
-    ERP 段按当前租户隔离；买家段为平台商城全量（当前平台自营单商家模式）。
-
-    3A6-3：本端点**没有**跟 stats/overview、stats/trend 一起切 Doris——它读
-    的 ``AnalyticsEvent``（``analytics_events`` 表）在 Doris 侧没有对应
-    ODS 表。3A7-1 已建的六域表是 orders/order_items/products/inventory/
-    customers/shop_funnel_events（见 backend/analytics/ddl/003_ods_tables.
-    sql），``shop_funnel_events`` 只是转化漏斗兼容表，与 ``analytics_events``
-    是两张列结构、语义都不同的表（没有 source/actor 等字段），不能拿来
-    顶替。补一张 ``ods_analytics_events`` + 对应 pg_sync job 需要新增
-    DDL，超出本任务允许改动的文件边界（只许 pg_sync.py 字段级追加，不含
-    新表/新 DDL）——因此固定走 PG，`ANALYTICS_VIA_DORIS_ENABLED` 对本端点
-    不生效，留给下一批次（先补 ODS 表）。
+    3A6-4（3A 收尾清单第②项）：Doris 分支走
+    ``app.analytics.service.analytics_overview_erp()``（``ods_analytics_
+    events``，ddl/008_ods_analytics_events.sql）；旗标关或 Doris 查询异常
+    都回落本函数下半段的 PG 直查——与 stats_overview/stats_trend 同一降级
+    哲学，不返回空数据。
     """
-    tid = auth.tenant_id
-    since = _now() - timedelta(days=days - 1)
+    if settings.ANALYTICS_VIA_DORIS_ENABLED:
+        try:
+            return analytics_service.analytics_overview_erp(tid, since=since)
+        except Exception:  # noqa: BLE001
+            log.warning("analytics_overview: ERP-segment Doris query "
+                       "failed, falling back to PG direct query",
+                       exc_info=True)
     erp_where = (AnalyticsEvent.source == "erp",
                  AnalyticsEvent.tenant_id == tid,
                  AnalyticsEvent.created_at >= since)
+    page_views = await db.scalar(select(func.count()).select_from(
+        AnalyticsEvent).where(*erp_where,
+                              AnalyticsEvent.event == "page_view"))
+    active_users = await db.scalar(select(func.count(
+        func.distinct(AnalyticsEvent.actor))).select_from(
+        AnalyticsEvent).where(*erp_where))
+    event_rows = (await db.execute(
+        select(AnalyticsEvent.event, func.count()).where(*erp_where)
+        .group_by(AnalyticsEvent.event))).all()
+    top_page_rows = (await db.execute(
+        select(AnalyticsEvent.path, func.count()).where(
+            *erp_where, AnalyticsEvent.event == "page_view",
+            AnalyticsEvent.path != "")
+        .group_by(AnalyticsEvent.path)
+        .order_by(func.count().desc()).limit(10))).all()
+    pv_rows = (await db.execute(
+        select(func.date(AnalyticsEvent.created_at), func.count())
+        .where(*erp_where, AnalyticsEvent.event == "page_view")
+        .group_by(func.date(AnalyticsEvent.created_at)))).all()
+    return {
+        "page_views": int(page_views or 0),
+        "active_users": int(active_users or 0),
+        "events": [{"event": e, "cnt": int(c or 0)} for e, c in event_rows],
+        "top_pages": [{"path": p, "cnt": int(c or 0)}
+                      for p, c in top_page_rows],
+        "pv_by_day": [{"dt": d, "cnt": int(c or 0)} for d, c in pv_rows],
+    }
+
+
+async def _analytics_overview_buyer_agg(db, ptid: str,
+                                        since: datetime) -> dict:
+    """买家段（商城访客行为）聚合原始数据，返回形状同上。
+
+    PG 分支**不筛 tenant_id**——原实现如此（买家段是"平台商城全量"口径，
+    见本端点主体文档字符串），本次迁移的 PG 回落分支原样保留，不顺手加上
+    过滤（即使加了在当前唯一埋点写入路径下是 no-op，见下方 Doris 分支注释
+    ——但"加不加"这件事本身不该在一次迁移任务里悄悄改变 PG 分支的查询
+    语义，那正是本仓最忌讳的"顺手改口径"）。
+
+    Doris 分支必须传 tenant_id（``run_query()`` 的强制纪律），调用方
+    （``analytics_overview`` 主体）传的是 ``platform_tenant_id()``——
+    ``analytics_events`` 里 source='shopfront' 的行只有唯一一个写入点
+    （``services/shop_order/api.py`` 埋点端点），写入时 tenant_id 恒等于
+    平台自营租户 id，所以"筛 tenant_id=ptid"与原 PG 分支"不筛"在结果集合
+    上完全等价，不是口径变化，是把"PG 端本就成立的隐含不变量"显式喂给一个
+    要求非空 tenant_id 的入口。
+    """
+    if settings.ANALYTICS_VIA_DORIS_ENABLED:
+        try:
+            return analytics_service.analytics_overview_buyer(
+                ptid, since=since)
+        except Exception:  # noqa: BLE001
+            log.warning("analytics_overview: buyer-segment Doris query "
+                       "failed, falling back to PG direct query",
+                       exc_info=True)
     buyer_where = (AnalyticsEvent.source == "shopfront",
                    AnalyticsEvent.created_at >= since)
+    page_views = await db.scalar(select(func.count()).select_from(
+        AnalyticsEvent).where(*buyer_where,
+                              AnalyticsEvent.event == "page_view"))
+    searches = await db.scalar(select(func.count()).select_from(
+        AnalyticsEvent).where(*buyer_where,
+                              AnalyticsEvent.event == "search"))
+    funnel_rows = (await db.execute(
+        select(AnalyticsEvent.event, func.count()).where(*buyer_where)
+        .group_by(AnalyticsEvent.event))).all()
+    # 3A6-4 真机验证顺带挖到的既有缺陷（两层，都是本次真机验证才暴露的，
+    # SQLite 测试环境下两层都不会报错）：
+    # 第一层——GROUP BY 之前必须跟 SELECT 一样调 .as_string()：原实现
+    # （迁移前）GROUP BY 用的是裸 ``AnalyticsEvent.meta["product_id"]``
+    # （json 类型表达式，不是 ``.as_string()`` 之后的 text），真机 asyncpg
+    # 驱动对着 PG 的 json 列（不是 jsonb）GROUP BY 直接抛
+    # ``UndefinedFunctionError: could not identify an equality operator for
+    # type json``——json 类型没有默认的相等/GROUP BY 算子（jsonb 才有）。
+    # 第二层——SELECT 和 GROUP BY 各自新建一个
+    # ``AnalyticsEvent.meta["product_id"].as_string()`` 表达式对象时，
+    # asyncpg 的 extended protocol 会把 JSON path 字面量 'product_id' 编译
+    # 成两个不同的 bind 参数占位符（``$1``/``$5``），PG 校验 GROUP BY 时按
+    # "SELECT 列表达式必须逐一出现在 GROUP BY 里"逐节点比对，两个不同占位
+    # 符即使值相同也判定不匹配，报
+    # ``GroupingError: column "analytics_events.meta" must appear in the
+    # GROUP BY clause``。修法是只构造一次表达式对象、SELECT/GROUP BY 复用
+    # 同一个 Python 对象，编译期自然产出同一个 bind 参数。
+    # 两层修法都只是"让这条查询能跑"，product_id/query 在写入时永远是字符
+    # 串（见 services/shop_order/api.py 埋点端点），分组结果不因此改变，
+    # 不是口径变化。
+    product_id_expr = AnalyticsEvent.meta["product_id"].as_string()
+    prod_rows = (await db.execute(
+        select(product_id_expr, func.count())
+        .where(*buyer_where, AnalyticsEvent.event == "product_view")
+        .group_by(product_id_expr)
+        .order_by(func.count().desc()).limit(10))).all()
+    query_expr = AnalyticsEvent.meta["query"].as_string()
+    search_rows = (await db.execute(
+        select(query_expr, func.count())
+        .where(*buyer_where, AnalyticsEvent.event == "search")
+        .group_by(query_expr)
+        .order_by(func.count().desc()).limit(10))).all()
+    return {
+        "page_views": int(page_views or 0),
+        "searches": int(searches or 0),
+        "funnel": [{"event": e, "cnt": int(c or 0)} for e, c in funnel_rows],
+        "top_products": [{"product_id": pid, "cnt": int(c or 0)}
+                         for pid, c in prod_rows],
+        "top_searches": [{"query": q, "cnt": int(c or 0)}
+                         for q, c in search_rows],
+    }
 
-    async with session_for(ORDER) as s:
-        erp_page_views = await s.scalar(select(func.count()).select_from(
-            AnalyticsEvent).where(*erp_where,
-                                   AnalyticsEvent.event == "page_view"))
-        erp_active_users = await s.scalar(select(func.count(
-            func.distinct(AnalyticsEvent.actor))).select_from(
-            AnalyticsEvent).where(*erp_where))
 
-        erp_event_rows = (await s.execute(
-            select(AnalyticsEvent.event, func.count()).where(*erp_where)
-            .group_by(AnalyticsEvent.event))).all()
-        erp_events = {name: 0 for name in ERP_ANALYTICS_EVENTS}
-        for name, cnt in erp_event_rows:
-            if name in erp_events:
-                erp_events[name] = int(cnt or 0)
+def _analytics_overview_shape(days: int, erp_agg: dict,
+                              buyer_agg: dict) -> dict:
+    """把 ``_analytics_overview_erp_agg``/``_analytics_overview_buyer_agg``
+    的中间行列表，整形成端点最终响应——这段整形逻辑（零值补全、TOP-10 空值
+    过滤、按日期序列补零）只写一遍，PG/Doris 两条数据来源共用，是本次迁移
+    唯一的"逻辑"所在（两个 agg 函数只负责取数）。"""
+    erp_events = {name: 0 for name in ERP_ANALYTICS_EVENTS}
+    for row in erp_agg["events"]:
+        if row["event"] in erp_events:
+            erp_events[row["event"]] = int(row["cnt"] or 0)
 
-        top_pages_rows = (await s.execute(
-            select(AnalyticsEvent.path, func.count()).where(
-                *erp_where, AnalyticsEvent.event == "page_view",
-                AnalyticsEvent.path != "")
-            .group_by(AnalyticsEvent.path)
-            .order_by(func.count().desc()).limit(10))).all()
-
-        pv_rows = (await s.execute(
-            select(func.date(AnalyticsEvent.created_at), func.count())
-            .where(*erp_where, AnalyticsEvent.event == "page_view")
-            .group_by(func.date(AnalyticsEvent.created_at)))).all()
-        pv_by_day = {str(d): int(c or 0) for d, c in pv_rows}
-
-        buyer_page_views = await s.scalar(select(func.count()).select_from(
-            AnalyticsEvent).where(*buyer_where,
-                                   AnalyticsEvent.event == "page_view"))
-        buyer_searches = await s.scalar(select(func.count()).select_from(
-            AnalyticsEvent).where(*buyer_where,
-                                   AnalyticsEvent.event == "search"))
-
-        funnel_names = ("product_view", "add_to_cart", "begin_checkout",
-                        "payment_success", "payment_fail")
-        funnel_rows = (await s.execute(
-            select(AnalyticsEvent.event, func.count()).where(*buyer_where)
-            .group_by(AnalyticsEvent.event))).all()
-        funnel = {name: 0 for name in funnel_names}
-        for name, cnt in funnel_rows:
-            if name in funnel:
-                funnel[name] = int(cnt or 0)
-
-        prod_rows = (await s.execute(
-            select(AnalyticsEvent.meta["product_id"].as_string(), func.count())
-            .where(*buyer_where, AnalyticsEvent.event == "product_view")
-            .group_by(AnalyticsEvent.meta["product_id"])
-            .order_by(func.count().desc()).limit(10))).all()
-        top_products = [{"product_id": pid, "count": int(cnt or 0)}
-                        for pid, cnt in prod_rows if pid]
-
-        search_rows = (await s.execute(
-            select(AnalyticsEvent.meta["query"].as_string(), func.count())
-            .where(*buyer_where, AnalyticsEvent.event == "search")
-            .group_by(AnalyticsEvent.meta["query"])
-            .order_by(func.count().desc()).limit(10))).all()
-        top_searches = [{"query": q, "count": int(cnt or 0)}
-                        for q, cnt in search_rows if q]
-
+    pv_by_day = {str(row["dt"]): int(row["cnt"] or 0)
+                for row in erp_agg["pv_by_day"]}
     pv_trend = []
     for i in range(days - 1, -1, -1):
         day = (_now() - timedelta(days=i)).date()
         pv_trend.append({"date": day.strftime("%m-%d"),
                          "count": pv_by_day.get(str(day), 0)})
 
+    funnel_names = ("product_view", "add_to_cart", "begin_checkout",
+                    "payment_success", "payment_fail")
+    funnel = {name: 0 for name in funnel_names}
+    for row in buyer_agg["funnel"]:
+        if row["event"] in funnel:
+            funnel[row["event"]] = int(row["cnt"] or 0)
+
+    # 原 PG 实现在拿到 TOP 10 之后才用 ``if pid``/``if q`` 过滤空值——理论
+    # 上可能让最终结果少于 10 条，这是既有行为，两条数据来源都原样保留。
+    top_products = [{"product_id": row["product_id"],
+                     "count": int(row["cnt"] or 0)}
+                    for row in buyer_agg["top_products"] if row["product_id"]]
+    top_searches = [{"query": row["query"], "count": int(row["cnt"] or 0)}
+                    for row in buyer_agg["top_searches"] if row["query"]]
+
     return {
         "days": days,
         "erp": {
-            "page_views": int(erp_page_views or 0),
-            "active_users": int(erp_active_users or 0),
+            "page_views": int(erp_agg["page_views"] or 0),
+            "active_users": int(erp_agg["active_users"] or 0),
             "events": erp_events,
-            "top_pages": [{"path": p, "count": int(c or 0)}
-                          for p, c in top_pages_rows],
+            "top_pages": [{"path": row["path"], "count": int(row["cnt"] or 0)}
+                          for row in erp_agg["top_pages"]],
             "pv_trend": pv_trend,
         },
         "buyer": {
-            "page_views": int(buyer_page_views or 0),
-            "searches": int(buyer_searches or 0),
+            "page_views": int(buyer_agg["page_views"] or 0),
+            "searches": int(buyer_agg["searches"] or 0),
             "funnel": funnel,
             "top_products": top_products,
             "top_searches": top_searches,
         },
     }
+
+
+@router.get("/analytics/overview")
+async def analytics_overview(days: int = Query(7, ge=3, le=90),
+                             auth: AuthContext = Depends(get_auth),
+                             db=Depends(get_db_erp)):
+    """统一数据分析看板：ERP 商家使用行为 + 商城买家行为。
+
+    ERP 段按当前租户隔离；买家段为平台商城全量（当前平台自营单商家模式）。
+
+    3A6-4（3A 收尾清单第②项，接续 3A6-3）：补上了 ``ods_analytics_events``
+    （ddl/008_ods_analytics_events.sql）+ pg_sync job，本端点现在跟
+    stats/overview、stats/trend 一样受 ``ANALYTICS_VIA_DORIS_ENABLED``
+    控制——旗标关（默认）固定走 PG；开且 Doris 查询成功走
+    ``app.analytics.service`` 的强制租户谓词入口；Doris 查询异常回落 PG，
+    不返回空数据（同一降级哲学，见 ``_analytics_overview_erp_agg``/
+    ``_analytics_overview_buyer_agg`` 文档字符串）。
+
+    治 C-5：原实现开一个 ``session_for(ORDER)`` 服务级会话
+    （``app.is_service='true'``，旁路 RLS）读 ``AnalyticsEvent`` 再手工按
+    ``AnalyticsEvent.tenant_id`` 过滤——与 stats_trend 迁移前的旧实现同一
+    旁路形状。现在改用请求本身注入的 ``db``（``Depends(get_db_erp)``，与
+    本文件其余端点同一纪律），PG 分支不再开旁路会话。
+    """
+    tid = auth.tenant_id
+    since = _now() - timedelta(days=days - 1)
+    ptid = await platform_tenant_id(db)
+    erp_agg = await _analytics_overview_erp_agg(db, tid, since)
+    buyer_agg = await _analytics_overview_buyer_agg(db, ptid, since)
+    return _analytics_overview_shape(days, erp_agg, buyer_agg)
 
 
 # ============================================================
