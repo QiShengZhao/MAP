@@ -1,6 +1,6 @@
 # ADR-22 · 通用血缘边模型（lineage_edges）
 
-日期：2026-08-17 · 状态：**草稿（据已验收实现 3A6-1 回填，本文档待复核转定案）**
+日期：2026-08-17 · 状态：**已定案（2026-08-17 审查通过）**——审查方式如实说明：逐篇核对了承重断言与代码/真机实况，**不是逐句校对**；审查中改正了失实处（详见各自正文的更正段与提交记录）
 上游：`docs/phase3/plan.md` §12.2（Full Lineage §28 全链路）· `docs/phase3/batch3A-plan.md`
 3A6-1 行 + 🪝 钩子「lineage_edges 的 edge_type 枚举含全部 §28 环节」·
 `docs/phase3/parallel-plan.md` §5 H8（冻结契约定义）· `docs/phase3/plan.md`

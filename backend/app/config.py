@@ -386,13 +386,14 @@ class Settings(BaseSettings):
     # 开启后，stats/overview 与 stats/trend 两个端点各自在自己的取数
     # 分支里 try Doris、except 时记 warning 日志并回落 PG 直查旧实现——
     # 不静默返回空数据，也不让 Doris 故障变成用户可见的 500。
-    # analytics/overview 端点不受本旗标影响：它读的 analytics_events 表
-    # 没有对应的 Doris ODS 表（3A7-1 六域表是 orders/order_items/
-    # products/inventory/customers/shop_funnel_events，与
-    # analytics_events 是两张不同语义的表，见
-    # backend/analytics/ddl/003_ods_tables.sql），补一张
-    # ods_analytics_events 需要新增 DDL，超出 3A6-3 的文件边界（只允许
-    # pg_sync.py 字段级追加），因此该端点本批次固定走 PG，留给下一批。
+    # 【2026-08-17 更新】原注释写的是「analytics/overview 端点不受本旗标
+    # 影响……本批次固定走 PG，留给下一批」——那一批已经做完（3A 收尾清单
+    # 第②项）：ods_analytics_events 已建（backend/analytics/ddl/
+    # 008_ods_analytics_events.sql）+ pg_sync job 已接，analytics/overview
+    # 现在**复用本旗标**（没有新增字段），行为与另两个端点一致：开启后
+    # try Doris、except 记 warning 并回落 PG 直查旧实现。
+    # 所以本旗标现在覆盖 stats/overview、stats/trend、analytics/overview
+    # 三个端点。
     ANALYTICS_VIA_DORIS_ENABLED: bool = False
 
     # 3A2-6：domain-events Avro→JSON 桥接（analytics/ingest/

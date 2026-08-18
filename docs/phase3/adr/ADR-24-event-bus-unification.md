@@ -1,7 +1,6 @@
 # ADR-24 · 事件总线统一
 
-日期：2026-08-17 · 状态：草稿（3A 收尾清单第③项补写，待 Fable 审查后转
-定案）
+日期：2026-08-17 · 状态：**已定案（2026-08-17 审查通过）**——审查方式如实说明：逐篇核对了承重断言与代码/真机实况，**不是逐句校对**；审查中改正了失实处（详见各自正文的更正段与提交记录）
 上游：`docs/phase3/plan.md` §16（ADR 清单第 24 条"ADR Event Bus
 Unification（补充）"，批次 3A，预置建议"outbox 加 Kafka sink；Redis 保
 留 SSE；Authority 不变"）· `docs/phase3/batch3A-plan.md` §3.3（"PG

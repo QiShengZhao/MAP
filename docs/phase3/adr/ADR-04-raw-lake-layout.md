@@ -1,7 +1,6 @@
 # ADR-04 · Raw Lake 分层
 
-日期：2026-08-17 · 状态：草稿（3A 收尾清单第③项补写，待 Fable 审查后转定
-案）
+日期：2026-08-17 · 状态：**已定案（2026-08-17 审查通过）**——审查方式如实说明：逐篇核对了承重断言与代码/真机实况，**不是逐句校对**；审查中改正了失实处（详见各自正文的更正段与提交记录）
 上游：`docs/phase3/plan.md` §16（ADR 清单第 04 条"ADR Raw Lake"，批次
 3A，预置建议"三桶分层 + NDJSON/Parquet 双格式 + 沿用轨迹分区
 layout"）· `docs/phase3/batch3A-plan.md` §5（3A3-1/2/3）·
@@ -42,11 +41,17 @@ Object Lock/WORM 技术手段），生命周期规则目前只配置了一条对
 点**：
 
 1. **事件归档**（`event_archiver.py`）：消费 `run-events` + `domain-
-   events` 两个 topic，按 `(topic, env, 小时)` 攒批，落 **NDJSON**
-   对象，key 为
-   `events/{topic}/{env}/{yyyy}/{mm}/{dd}/{HH}/{batch_id}.ndjson`
-   （`event_archiver.py:79-89`）。**只有 NDJSON 一种格式，没有 Parquet
-   副本**。
+   events` 两个 topic，按 `(topic, env, tenant_id, 小时)` 攒批，落
+   **NDJSON** 对象，key 为
+   `events/{env}/{tenant_id}/{topic}/{yyyy}/{mm}/{dd}/{HH}/{batch_id}.ndjson`。
+   **只有 NDJSON 一种格式，没有 Parquet 副本**。
+
+   > **2026-08-17 更新**：本 ADR 落笔时该 key 还是
+   > `events/{topic}/{env}/{yyyy}/...`（无 `tenant_id` 段），并列在下方
+   > 「未决问题」第 1 条。该问题已在同批次 3A 收尾第⑤项解决并合入
+   > （提交 `586136e`），`tenant_id` 提到第 2 段与 `trajectories/` 对齐，
+   > 攒批键同步加入 `tenant_id`。上面写的是**修复后**的现状。事件信封缺
+   > `tenant_id` 时落 `_unassigned` 哨兵前缀。
 2. **轨迹归档**（`trajectory_archive.py`）：NDJSON 主路径
    （`trajectory_key()`）之外，追加 **Parquet** best-effort 双写
    （`trajectory_parquet_key()`，`trajectory_archive.py:179-188`，用
@@ -71,8 +76,9 @@ NDJSON 副本本次交付时点还没有真正搬进新的三桶分层布局，�
 
 - `trajectories/{env}/{tenant}/{y}/{m}/{d}/{run_id}.jsonl|.parquet`：
   `archive_run()` 用"这个 run 是否已有 AgentTrajectory 行"做幂等判据。
-- `events/{topic}/{env}/{y}/{m}/{d}/{H}/{batch_id}.ndjson`：`batch_id`
-  按落盘时刻 + 随机后缀生成，同一个 key 理论上不会被两次写命中。
+- `events/{env}/{tenant_id}/{topic}/{y}/{m}/{d}/{H}/{batch_id}.ndjson`：
+  `batch_id` 按落盘时刻 + 随机后缀生成，同一个 key 理论上不会被两次写
+  命中。（键布局于 2026-08-17 变更，见上方「事件归档」条目的更新说明。）
 
 （均见 `lake.py:30-41`「不可变前缀约定」一节）
 
@@ -161,29 +167,41 @@ MinIO 自己的实现限制，不是本仓代码的问题（`lake.py:52-65`）�
 
 ## 未决问题
 
-1. **Lake `events/` 前缀混租户存放，无法按租户前缀删除**：
-   `event_archiver.py::event_archive_key()`（`event_archiver.py:79-
-   89`）按 `(topic, env, 小时)` 攒批，同一个 NDJSON 对象混装多个租户
-   的事件行，路径
-   `events/{topic}/{env}/{yyyy}/{mm}/{dd}/{HH}/{batch_id}.ndjson` 里没
-   有 `tenant_id` 段。这与 `trajectories/{env}/{tenant_id}/...` 形成
-   对比——后者有干净的租户前缀，可以精确前缀删除；`events/...` 做不
-   到，要么接受"删不干净"的合规缺口，要么做对象重写（读出、按行过
-   滤、重写，代价高很多），要么重新设计归档 key 布局（更大的架构改
-   动）。`deletion.py` 的 `LAKE_TARGETS` 把这个前缀标记为
-   `EXCLUDED_RED_LINE`，不设计自动执行路径（`deletion.py:276-286`）。
-   `ADR-21` §6.6 已提及同一问题。**本 ADR 撰写时另有 agent 正在并行处
-   理这个问题——本节只如实描述问题本身与影响，不代表该问题在本 ADR
-   落笔时已被解决，本 ADR 不对其修复状态做任何断言。**
+1. ~~**Lake `events/` 前缀混租户存放，无法按租户前缀删除**~~
+   —— **已解决（2026-08-17，提交 `586136e`）**。原问题：
+   `event_archive_key()` 按 `(topic, env, 小时)` 攒批，同一个 NDJSON
+   对象混装多个租户的事件行，路径里没有 `tenant_id` 段，与
+   `trajectories/{env}/{tenant_id}/...` 形成对比——后者可精确前缀删除，
+   `events/...` 做不到。当时列出三条路：接受合规缺口 / 对象重写 /
+   重设计 key 布局。
+
+   **实际取的是第三条 + 第二条的组合**：key 布局改为
+   `events/{env}/{tenant_id}/{topic}/...`（攒批键同步加
+   `tenant_id`），存量走就地重写（`lake.migrate_legacy_event_objects()`：
+   读旧对象 → 按 `tenant_id` 分组 → 全部新对象写成功后才删旧对象）。
+   否掉"保留旧前缀 + 删除时全扫"是因为那样会永久留下两条删除代码路径，
+   且旧数据的合规缺口永不闭合。`deletion.py` 的 `LAKE_TARGETS` 里
+   `events/` 与 `trajectories/` 均已从 `EXCLUDED_RED_LINE`/
+   `INTERFACE_ONLY` 转为 `EXECUTABLE`。跨租户误删已真机验证（删租户 A
+   后 A 的前缀列举为空、B 的对象一个不少）。`ADR-21` §6.6 同步转为
+   已解决。
+
+   **残留**：事件信封缺 `tenant_id` 时落 `_unassigned` 哨兵前缀并告警
+   （`event_archiver.py::_extract_tenant_id`）——不误记进真实租户、也不
+   挡整批归档，但这类事件按定义无法按租户删除。已记入 ADR-21。
 2. 轨迹 NDJSON 何时真正搬到 `map-raw` 桶（与 Parquet 副本同桶）未定，
    留给下一个有权限改 `test_trajectory_archive.py` 的批次（`lake.py`
    模块 docstring「轨迹归档的分界时间」一节）。
 3. Object Lock/WORM 是否要上、保留期多长、legal hold 用不用——
    `lake.py` 明确"这里先不做这个不可逆决定"，需要专门的 ADR 过一遍这
    些问题，本 ADR 不是那个 ADR。
-4. `object_storage.py` 缺"按前缀列出对象"能力——Lake 层前缀删除的执
-   行器（未来实现）需要这个方法（`deletion.py:271-275` 引用），不在
-   相关任务允许改动的文件范围内。
+4. ~~`object_storage.py` 缺"按前缀列出对象"能力~~ —— **已解决（同上，
+   `586136e`）**，但**未按原设想的方式解决**：没有改
+   `object_storage.py` 本身（仍不在相关任务的文件范围内），而是在
+   `lake.py` 里新增 `list_prefix()`/`delete_prefix()`，经
+   `object_storage._client()` 访问底层客户端——与既有测试的访问方式
+   一致。代价是碰了一个私有成员，如实记录；将来若 `object_storage.py`
+   可改，这两个函数应下沉过去。`ADR-21` §6.7 同步转为已解决。
 5. 事件归档是否要补 Parquet 副本（对齐轨迹的双格式模式）未定，当前
    `event_archiver.py` 只有 NDJSON 一条路径，本 ADR 不拍板是否要补
    齐。
