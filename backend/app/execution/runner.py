@@ -25,6 +25,7 @@ from app.execution.pause import PauseController
 from app.execution.run_statemachine import (StaleTransition, TERMINAL,
                                             transition)
 from app.execution.session_discipline import SessionDiscipline
+from app.execution.tool_registry_bridge import resolve_tool_registry
 from app.infra.db import tenant_session
 from app.infra.redis_client import redis_client
 from app.observability.tracing import tracer
@@ -40,7 +41,7 @@ from app.runtime.model_provider import ToolCall
 from app.runtime.model_router import ModelRouter
 from app.runtime.sandbox import SandboxManager
 from agent.runtime.state import StateService, load_checkpoint, save_checkpoint, Checkpoint
-from agent.runtime.tools import ToolContext, ToolRegistry
+from agent.runtime.tools import ToolContext
 from agent.memory.service import MemoryService
 
 log = logging.getLogger("runner")
@@ -350,7 +351,11 @@ class Runner:
 
                     policy = await PolicyService.get(db, self.tenant_id)
                     usage = UsageMeter(self.tenant_id, self.workspace_id, self.run_id)
-                    tools = ToolRegistry.for_tenant(policy)
+                    # 3C6-1 转-2 接线：工具解析收敛到 tool_registry_bridge
+                    # 的双态入口——默认返回旧表 ToolRegistry.for_tenant(policy)
+                    # 视图（与改造前逐字节一致），MAP_TOOL_REGISTRY_UNIFIED
+                    # 开启时返回统一注册表的适配视图。切换决策归审查侧。
+                    tools = resolve_tool_registry(policy)
                     agents = await AgentRegistry.load(db, self.tenant_id)
 
                     if resume:

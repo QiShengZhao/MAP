@@ -1,3 +1,24 @@
+"""DEPRECATED（三期 3C6-1）：旧世界的运行时工具注册表。
+
+新工具一律进统一注册表（``backend/app/engine/registry.py`` 的契约 +
+``backend/app/packs/`` 的声明/装配，平台工具声明在
+``backend/app/packs/platform/tools.py``），**不要再往本模块加
+``@ToolRegistry.register``**。
+
+本模块暂不删除，原因都是实打实的存量依赖，不是舍不得：
+
+- 生产 Runner（``app/execution/runner.py``）与 workflow 引擎
+  （``app/execution/workflow.py``）默认仍消费本表——双态切换入口在
+  ``app/execution/tool_registry_bridge.py``（``MAP_TOOL_REGISTRY_UNIFIED``），
+  切换决策归审查侧，影子对比见 ``tests/test_registry_shadow_compare.py``。
+- 统一注册表的平台执行体就是本模块的 handler **本体**（同一函数对象委托，
+  见 ``packs/assembly.py::_platform_handlers``）——删了本模块，统一注册表
+  的执行体也就没了；执行体的真正搬家是切换尘埃落定之后的独立步骤。
+- 大量存量测试直接 import 本模块 / 操作 ``ToolRegistry._tools``；历史上
+  「看似没人用就删/改」出过静默翻车（test_shop_i18n 一类的坑在前），
+  下线必须等 grep 证明只剩 Deprecated 标记处引用（三期批次 3C 出口
+  验收第 4 条），不靠猜。
+"""
 import asyncio
 import json, shlex
 from dataclasses import dataclass
