@@ -427,6 +427,15 @@ class Settings(BaseSettings):
     OUTCOME_SETTLER_ENABLED: bool = True
     OUTCOME_SETTLER_INTERVAL_SEC: int = 300
 
+    # 3A6-2（ADR-21）：PG 明细表清理任务（app/intelligence/governance/
+    # retention.py）。默认 **False**——与 GUARD_METRICS_TIMER_ENABLED/
+    # OUTCOME_SETTLER_ENABLED 的"默认开=止血"正相反：本任务是删除类操作,
+    # 开错了没有 undo,默认关是纪律,不是保守走过场（该模块 docstring 有
+    # 完整论证）。生产要打开前置：先跑过 dry_run 级别的验证（本任务测试
+    # 覆盖批量/窗口语义,不代表生产数据分布已验证过）。
+    RETENTION_SWEEPER_ENABLED: bool = False
+    RETENTION_SWEEPER_INTERVAL_SEC: int = 3600
+
     # --- lane E flags (3B) ---
     # 3B1-3：LLM Judge / Pairwise Judge 的 suite 白名单灰度（JSON 数组
     # 文本，如 '["commerce.pricing"]'）。**策略语义在服务层，不在这里**：

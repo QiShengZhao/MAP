@@ -138,7 +138,10 @@ def test_original_background_jobs_plus_guard_metrics_timer_registered():
                  "domain_events_bridge_timer",
                  # 3A1-3：domain-events 影子对比两周调度（见
                  # app.eventbus.domain_events_shadow）。
-                 "domain_events_shadow_report_timer"}
+                 "domain_events_shadow_report_timer",
+                 # 3A6-2：PG 明细表清理任务（ADR-21，见
+                 # app.intelligence.governance.retention）。flag 默认关。
+                 "retention_sweeper_timer"}
 
 
 def test_register_rejects_duplicate_job_name(_isolated_job_registry):

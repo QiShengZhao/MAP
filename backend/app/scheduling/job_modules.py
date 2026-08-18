@@ -36,3 +36,6 @@ from analytics.ingest import domain_events_bridge  # noqa: F401,E402
 # P · 3A1-3 · domain-events 影子对比两周调度（独立消费组
 # domain-events-shadow）。flag 默认关，见 app/eventbus/domain_events_shadow.py。
 from app.eventbus import domain_events_shadow  # noqa: F401
+# P · 3A6-2 · PG 明细表清理任务（ADR-21，retention）。flag 默认关，见
+# app/intelligence/governance/retention.py。
+from app.intelligence.governance import retention as retention_sweeper_job  # noqa: F401
