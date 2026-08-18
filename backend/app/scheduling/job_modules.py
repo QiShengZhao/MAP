@@ -39,3 +39,6 @@ from app.eventbus import domain_events_shadow  # noqa: F401
 # P · 3A6-2 · PG 明细表清理任务（ADR-21，retention）。flag 默认关，见
 # app/intelligence/governance/retention.py。
 from app.intelligence.governance import retention as retention_sweeper_job  # noqa: F401
+# P · 3A6-2 收尾项 · Doris routine load 存活监控（DROP TABLE 静默废掉 job
+# 缺口堵补），flag 默认开，见 analytics/ingest/routine_load_monitor.py。
+from analytics.ingest import routine_load_monitor  # noqa: F401,E402

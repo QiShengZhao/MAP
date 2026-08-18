@@ -437,6 +437,14 @@ class Settings(BaseSettings):
     RETENTION_SWEEPER_ENABLED: bool = False
     RETENTION_SWEEPER_INTERVAL_SEC: int = 3600
 
+    # 3A6-2 收尾项：Doris routine load 存活监控（analytics/ingest/
+    # routine_load_monitor.py）。默认开——它只读状态不写数据，且它要堵的是
+    # "DROP TABLE 静默废掉 job 无人看见"这类事故，关闭的话缺口重现；必须
+    # 默认开（与 GUARD_METRICS_TIMER_ENABLED/OUTCOME_SETTLER_ENABLED 的"默认开
+    # =止血"同一类属）。关闭仅用于测试隔离。
+    ROUTINE_LOAD_MONITOR_ENABLED: bool = True
+    ROUTINE_LOAD_MONITOR_INTERVAL_SEC: int = 120
+
     # --- lane E flags (3B) ---
     # 3B1-3：LLM Judge / Pairwise Judge 的 suite 白名单灰度（JSON 数组
     # 文本，如 '["commerce.pricing"]'）。**策略语义在服务层，不在这里**：

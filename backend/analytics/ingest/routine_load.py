@@ -318,6 +318,46 @@ def status() -> list[dict]:
         conn.close()
 
 
+def status_all() -> list[dict]:
+    """获取所有 routine load 的状态（包括 CANCELLED）。
+
+    SHOW ALL ROUTINE LOAD 会列出同名 job 的历史记录（旧 CANCELLED/STOPPED
+    + 新 RUNNING），需要去重：按 Name 分组，只取每个名字最新的一条记录
+    （按 CreateTime 最大者）。
+
+    去重规则必须处理（2026-08-17 踩到过）：表被 DROP 后重建，旧 CANCELLED
+    记录和新 RUNNING 记录会同时存在。监控若不去重，会把已重建 job 的旧尸体
+    当成故障。
+
+    返回格式同 status()，但包含全部状态（RUNNING/NEED_SCHEDULE/CANCELLED/
+    PAUSED/STOPPED）。
+    """
+    conn = doris_client.connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SHOW ALL ROUTINE LOAD")
+            all_rows = list(cur.fetchall())
+
+        # 按 Name 分组，只保留每个 name 最新的一条记录（按 CreateTime 最大）
+        grouped: dict[str, dict] = {}
+        for row in all_rows:
+            name = row.get("Name")
+            if not name:
+                continue
+            if name not in grouped:
+                grouped[name] = row
+            else:
+                # 比较 CreateTime，保留较新的
+                existing_time = grouped[name].get("CreateTime")
+                new_time = row.get("CreateTime")
+                if new_time and (not existing_time or new_time > existing_time):
+                    grouped[name] = row
+
+        return list(grouped.values())
+    finally:
+        conn.close()
+
+
 def stop_job(name: str) -> None:
     conn = doris_client.connect()
     try:

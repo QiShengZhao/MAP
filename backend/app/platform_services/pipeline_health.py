@@ -31,6 +31,11 @@ PIPELINE_KEYS = (
     # beat，一旦有 job 失败就跳心跳，让失败在 TTL 到期后自然冒成这个面板
     # 上的 unhealthy，不用另开一条失败通道。
     "analytics_pg_sync",
+    # 3A6-2 收尾项：Doris routine load 存活监控（analytics/ingest/
+    # routine_load_monitor.py）。DROP TABLE 会把 routine load 置为 CANCELLED，
+    # SHOW ROUTINE LOAD 看不到，因此需要单独监控。ROUTINE_LOAD_MONITOR_ENABLED
+    # 默认开（与 GUARD_METRICS_TIMER_ENABLED 同一类属的止血项）。
+    "doris_routine_load",
 )
 HEARTBEAT_TTL = 120  # 秒；超过视为失联
 # 慢周期管道的专属失联阈值（默认 HEARTBEAT_TTL 只适合 ≤60s 周期的消费者/调度器）。
@@ -45,6 +50,9 @@ PIPELINE_TTLS: dict = {
     # ``pg_sync_loop()``——同上公式：2×60 + 60s 缓冲，避免默认 120s（恰好
     # 等于 2×间隔、零缓冲）在正常调度抖动下偶发闪 degraded。
     "analytics_pg_sync": 180,
+    # doris_routine_load 每 ROUTINE_LOAD_MONITOR_INTERVAL_SEC（默认 120s）
+    # 跑一轮——同上公式：2×120 + 120s 缓冲。
+    "doris_routine_load": 360,
 }
 
 
@@ -54,6 +62,7 @@ _PIPELINE_FLAGS: dict = {
     "domain_events_bridge": "DOMAIN_EVENTS_BRIDGE_ENABLED",
     "domain_events_shadow": "DOMAIN_EVENTS_SHADOW_REPORT_ENABLED",
     "outcome_settler": "OUTCOME_SETTLER_ENABLED",
+    "doris_routine_load": "ROUTINE_LOAD_MONITOR_ENABLED",
 }
 
 
