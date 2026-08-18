@@ -7,9 +7,9 @@
 [![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)]()
 [![FastAPI](https://img.shields.io/badge/FastAPI-async-009688.svg)]()
 [![CI](https://github.com/QiShengZhao/MAP/actions/workflows/ci.yml/badge.svg)](https://github.com/QiShengZhao/MAP/actions/workflows/ci.yml)
-[![Kubernetes](https://img.shields.io/badge/K8s-gVisor-326CE5.svg)]()
+[![Compose](https://img.shields.io/badge/Compose-VPS%20单体-2496ED.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-green.svg)]()
-[![Tests](https://img.shields.io/badge/tests-533%20passed-0A9EDC.svg)]()
+[![Tests](https://img.shields.io/badge/tests-214%20files-0A9EDC.svg)]()
 
 > 可隔离 / 可审批 / 可计量 / 可观测的 Agent 运行时 · 其上挂载电商等垂直应用 · 三端协同（平台 / 商家 / 买家）
 
@@ -56,23 +56,24 @@
 
 ## 🛒 MAP Shop 商城前台（Storefront）
 
-面向跨境买家的**游客免登录也可下单**的商品商城，由后端当作静态资源统一托管，是一套**纯原生 JS 的 SPA**（零构建工具）。视觉复刻 Roof 主题（主色 `#E63A27` 红 + `#19142D` 藏青）。
+面向跨境买家的**游客免登录也可下单**的商品商城，由后端当作静态资源统一托管。源码是 **React SPA**（`webfront/apps/shopfront`），vite `base=/store/`，构建产物落入 `backend/app/static/store/`。视觉为青花瓷主题（釉白 `#FBF9F3` + 钴蓝 `#2E5C9E`）。旧入口 `/shopfront/` 已 **301** 到 `/store/`。
 
-- **入口**：`/store/`，React 商城前台源码在 `webfront/apps/shopfront`（vite base=`/store/`，构建产物直接落入 `backend/app/static/store/`）
-- **技术**：React + react-router + TanStack Query + Tailwind，20 语种 i18n、SEO（JSON-LD / SSR 兜底）、动效设计
+- **入口**：`/store/`
+- **技术**：React + react-router + TanStack Query + Tailwind；SEO（JSON-LD / sitemap / SSR 兜底）
+- **i18n**：22 语种字典在 `webfront/apps/shopfront/src/i18n/`；缺词回退英文；`ms` / `he` 目前为英文占位
 - **真实数据**：商品/分类来自电商微服务 `GET /v1/shop/products`、`/v1/shop/categories`；支付用 Stripe + Waffo；履约/工单接入 `shop_support`
 - **多端复用**：`webfront/apps/erp`、`webfront/apps/console` 是同源 React 工作台，商城前台与商家后台共享设计令牌
 
-**首页四大模块**（2026-08-09 增强）：
+**首页模块**（`webfront/apps/shopfront/src/components/home.tsx`）：
 
 | 模块 | 实现 |
 |---|---|
-| 🖼 轮播图（Hero Carousel） | 自动播放 + 左右箭头 + 底部指示点（可点击跳转、悬停暂停） |
-| 🗂 商品分类（Shop by category） | 图标网格，数据来自分类接口，点击直接筛选下方商品 |
-| 🔥 热门商品（Trending now） | 按评分取 Top 8，复用真实商品卡组件 |
-| 🎉 促销活动（Promotions） | 限时秒杀（实时倒计时）+ 新客专享 + 品牌日 |
-
-> i18n 词条只需加进 `i18n.js` 的 `EN` 兜底字典，其余语言自动回退英文，无需手写多份 locale。
+| 🖼 BannerCarousel | 运营位轮播 |
+| 🎬 VideoHero | 视频背景主视觉 + CTA |
+| 🗂 CategoryShowcase | 分类网格，数据来自分类接口 |
+| 🎉 Promotions | 限时秒杀（倒计时）+ 新客 / 推荐 |
+| 🔥 TrendingNow | 热门商品卡 |
+| ✨ 其它 | Marquee · TrustBar · ScrollyVideo · EditorialSplit · SocialFeed · Newsletter |
 
 **本地预览**：
 
@@ -89,7 +90,7 @@ PYTHONPATH=.. uvicorn app.main:app --reload
 
 ### ERP 商家后台（`/erp/`）
 
-ERP 已按业务域收口为 5 大分组 + 通用页，侧边栏结构如下：
+顶栏导航登记在 `webfront/apps/erp/src/navigation.tsx`（18 项）。核心经营走枢纽页（部分带子 Tab），二期 D/E 扩展页单列：
 
 | 分组 | 内容 |
 |---|---|
@@ -98,9 +99,10 @@ ERP 已按业务域收口为 5 大分组 + 通用页，侧边栏结构如下：
 | 🏬 库存 | 产品管理 / 库存管理 |
 | 🏪 商铺 | 商城订单 / 售后审批 / 优惠券 / 网站管理 / 渠道与分发 / 结算中心 |
 | 🚚 物流 | 物流承运商 / 打单发货 |
-| 👥 客户管理 | 客户管理（CRM）/ 客服工单 |
+| 👥 客户 | CRM / 客服工单 |
 | 📈 数据统计 | 销售/利润指标 + 运营埋点看板 + Agent 自然语言问数 |
-| 🤖 Agent 工作台 | Agent 运行、审批、供应源、AI 生成、Workflow（见下） |
+| 🤖 Agent 工作台 | 运行、审批、供应源、AI 生成、Workflow（平台账号额外见下） |
+| 🌏 二期扩展 | 亚太开站 / 开放 API·Webhook / 订单操作 / 分仓路由 / 库存完整性 / 数据导入导出 / 通知 / 会员积分 / B2B 报价 / 亚太支付 |
 
 ### ERP 双角色：平台账号 vs 普通商户
 
@@ -123,18 +125,22 @@ ERP 同时服务**平台自营账号**和**普通商户账号**，区别在于�
 
 ### Admin 平台管理端（`/admin/`）
 
-Admin 只保留平台级职责，其余能力已下沉到 ERP：
+Admin 只保留平台级职责，导航见 `webfront/apps/console/src/navigation.tsx`：
 
 | 模块 | 说明 |
 |---|---|
 | 概览 | 平台总览 |
-| 商家审核 / 管理 | 入驻审核、冻结/解冻、抽成 |
+| 用户 / 成员 | 全部用户、角色、授权/收回平台账号、禁用/启用 |
+| 商家 / 店铺 | 入驻审核、冻结/解冻、抽成 |
 | 资金 / 提现 | 提现审核、打款/驳回 |
 | 支付通道 | 收单通道配置、密钥加密录入、国家/币种选路、连通性自测 |
 | Token 计费 | 平台 vs 商家 token 用量、套餐/席位/优惠码 |
-| 平台运维 | 服务器 CPU/内存/磁盘/负载/运行时长、管道心跳、数据健康 |
-| 日志管理 | 按级别/关键词检索 api 进程最近日志 |
-| 用户管理 | 全部用户、授权/收回平台账号、禁用/启用 |
+| 风控 / 沙箱 / MCP / 编排 | 平台级治理（与 ERP 平台账号模块对应） |
+| Eval Registry | 套件 / 运行 / 门禁 / 回归 / 背离（三期 3B） |
+| 标注工作台 | 标注任务领取与提交（三期 3B） |
+| 开放 API Key | 平台 API Key 签发 / 轮换 |
+| 电商运营 | 平台侧商品 / 分类 / 订单 / 券 / 内容 / 博客 |
+| 运维 / 日志 / 审计 | 服务器与管道心跳、日志检索、审计回放 |
 
 ### 统一埋点（`analytics_events`）
 
@@ -206,7 +212,7 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 | **worker** | 消费 Run 队列，执行 Agent 主循环（compose replicas=3） |
 | **scheduler** | 卡住 Run 恢复、审批过期、paused Run 自动 requeue |
 | **event-relay / audit-writer / risk-consumer** | Kafka 事件分流、审计落库、风控评估 |
-| **Flink** | 1 分钟窗口 7 指标聚合 → `risk-metrics`（JSON）；`flink-submit` 自动提交作业 |
+| **Flink** | 1 分钟窗口 7 指标聚合 → `risk-metrics`（JSON）；`flink-submit` 自动提交；默认 checkpoint 写 MinIO（`s3://map-flink-checkpoints/`） |
 | **Doris** | 分析仓（事实 / ODS / DWD / MV）；routine load 消费 JSON topic；查询走 `app.analytics`（强制 tenant/env 谓词） |
 | **sandbox-reaper** | 清理过期沙箱 |
 | **burn-monitor / billing-reporter** | 预算燃烧率、Stripe 用量上报 |
@@ -249,7 +255,7 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 └────────────────────────────────────────────────────────────────────────┘
                                    │
 ┌────────────────────────────────────────────────────────────────────────┐
-│ 基础设施   PostgreSQL(RLS) · Redis · Object Storage(S3/MinIO) · Kubernetes  │
+│ 基础设施   PostgreSQL(RLS) · Redis · MinIO · Kafka · Flink · Doris · Compose（现网 VPS 单体，T-BIZ4） │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -314,9 +320,9 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 ### 📦 安全沙箱（3 后端可切换）
 | 后端 | 隔离 | 场景 |
 |---|---|---|
-| `k8s+gVisor` | 内核级 | 生产 |
+| `k8s+gVisor` | 内核级 | 沙箱后端选项（现网未启用，T-BIZ4） |
 | `docker` | 容器级 | 单机 |
-| `local` | 进程级 | 开发/CI |
+| `local` | 进程级 | 开发/CI / 现网 VPS 默认 |
 
 ### 🤖 多 Agent 编排
 - Handoff 栈式交接
@@ -392,7 +398,7 @@ queued ──► running ──► awaiting_approval ──► running
 - 入口 `/store/`：React SPA，游客亦可下单
 - 商品 / 分类 / 购物车 / 优惠券 / 地址簿
 - Stripe + Waffo 支付；运费分区与库存原子扣减
-- 约 20 语种 i18n、SEO（JSON-LD / sitemap / SSR 兜底）
+- 约 22 语种 i18n、SEO（JSON-LD / sitemap / SSR 兜底）
 
 ### 🏪 商家 ERP
 - 入口 `/erp/`：租户级唯一经营工作台
@@ -432,13 +438,13 @@ queued ──► running ──► awaiting_approval ──► running
 | **事件总线** | Kafka + Schema Registry / Avro + DLQ（可降级 Redis） |
 | **流计算** | Apache Flink（1 分钟窗口 7 指标 → `risk-metrics` JSON） |
 | **分析仓** | Apache Doris 4.0（本机 compose 单节点 FE+BE；routine load / PG 批同步） |
-| **沙箱** | Kubernetes + gVisor RuntimeClass + NetworkPolicy |
+| **沙箱** | `local` / `docker` / `k8s+gVisor` 三后端；现网交易面按 T-BIZ4 走 VPS compose（默认 `local`） |
 | **对象存储** | S3 / MinIO |
 | **模型** | 多 Provider（OpenAI / Anthropic / vLLM）+ 成本选路 + 熔断 |
 | **计费** | Stripe |
 | **可观测** | OpenTelemetry + RunEvent 审计 + Doris 分析仓 |
-| **前端（商城/商家/管理静态端）** | 原生 JS + CSS（零构建工具，后端 `StaticFiles` 托管） |
-| **前端（React 工作台）** | Vite + React + TypeScript + TailwindCSS（`webfront/` npm workspaces） |
+| **前端（三端）** | Vite + React + TypeScript + Tailwind（`webfront/` npm workspaces → `backend/app/static/{store,erp,admin}/`） |
+| **前端（官网/条款/desktop）** | 静态 HTML，后端 `StaticFiles` 托管 |
 
 ---
 
@@ -561,16 +567,17 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   ├── config.py                  # 全配置 + 生产环境强校验
 │   │   │
 │   │   ├── infra/                     # 基础设施层（db / redis / object_storage / cache / AI·社交爬虫 UA …）
-│   │   ├── domain/                    # 业务域模型（models.py · erp_models.py；全表 tenant_id）
+│   │   ├── domain/                    # 业务域模型（models.py · erp_models.py；三期新表走独立 *models.py）
 │   │   │
-│   │   ├── api/                       # 接入层（deps + 22× routes_*.py）
+│   │   ├── api/                       # 接入层（deps + 26× routes_*.py）
 │   │   │   ├── deps.py                #   JWT → Tenant → Workspace
 │   │   │   ├── routes_auth.py · routes_run.py · routes_stream.py · routes_ws.py
 │   │   │   ├── routes_approval.py · routes_artifact.py · routes_usage.py
 │   │   │   ├── routes_skill.py · routes_agent.py · routes_policy.py · routes_memory.py
 │   │   │   ├── routes_sandbox.py · routes_billing.py · routes_admin.py · routes_risk.py
 │   │   │   ├── routes_internal.py     #   Sidecar 回调
-│   │   │   ├── routes_platform.py · routes_platform_ops.py   # 平台管理面
+│   │   │   ├── routes_platform.py · routes_platform_ops.py · routes_platform_agent.py
+│   │   │   ├── routes_agent_accounts.py · routes_eval.py · routes_annotation.py
 │   │   │   ├── routes_mcp.py · routes_workflow.py · routes_workspace.py
 │   │   │   └── routes_seo.py          #   sitemap / SSR 商品页 / llms.txt
 │   │   │
@@ -674,6 +681,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 | `ROUTE_STRATEGY` | `cost` / `round_robin` / `manual` | `cost` | 模型路由策略 |
 | `SANDBOX_RUNTIME_FALLBACK` | `true` / `false` | `true` | 模型 failover |
 | `RELAY_MIRROR_JSON` | `true` / `false` | compose 内 `true` | 镜像 JSON 流给 Flink / Doris routine load |
+| `EVENT_SCHEMA_V3_ENABLED` | `true` / `false` | **`false`** | RunEvent v3 生产者灰度（env/版本/step 成本） |
 | `NACOS_ENABLED` | `true` / `false` | **`false`** | Nacos 配置中心 + 注册中心开关 |
 
 ### 🌀 Nacos（配置中心 + 注册中心）
@@ -692,7 +700,7 @@ docker compose --profile tools run --rm nacos-init
 
 # 3. 启用 Nacos 后启动服务
 # .env 中设 NACOS_ENABLED=true
-docker compose up -d api agent shop-catalog shop-order shop-support
+docker compose up -d api agent shop-catalog shop-erp shop-order shop-support
 ```
 
 - Nacos 控制台：http://localhost:18848/nacos（默认账号 `nacos` / `nacos`）
@@ -727,6 +735,8 @@ docker compose up -d api agent shop-catalog shop-order shop-support
 | 平台运维 | `/v1/admin` | 总后端（admin） | 运行监控/成员 |
 | 内部 API | `/internal/platform` | 服务间 | 租户/用户/店铺查询 |
 | 政策 | `/v1/policy` | 总后端 | 策略 |
+| Eval Registry | `/v1/eval` | 总后端（admin） | 套件·运行·门禁·回归·背离 |
+| 标注 | `/v1/annotation` | 总后端（admin） | 标注任务领取/提交 |
 | SEO / 页面 | `/sitemap.xml` `/product/*` `/shop/*` | 总后端（SSR） | 搜索引擎/落地页 |
 | 商城前台 | `/v1/shop`（catalog + order） | shop_catalog / shop_order | 商品·下单·订单·售后 |
 | 商家后台 | `/v1/erp` | shop_erp | 商品·库存·采购·履约·站点·CRM |
@@ -840,6 +850,38 @@ GET    /v1/risk/pause/status       暂停状态
 DELETE /v1/risk/pause              解除租户暂停
 POST   /v1/risk/runs/{id}/pause    暂停 Run（安全点生效）
 POST   /v1/risk/runs/{id}/resume   恢复 Run
+```
+
+</details>
+
+<details>
+<summary><b>Eval Registry /v1/eval · 标注 /v1/annotation（平台账号）</b></summary>
+
+```http
+# Eval Registry（require_platform_admin）
+POST   /v1/eval/cases                      注册评测用例
+GET    /v1/eval/cases                      用例列表
+POST   /v1/eval/suites                     创建套件
+GET    /v1/eval/suites                     套件列表
+GET    /v1/eval/suites/{suite_key}         套件详情
+POST   /v1/eval/suites/{suite_key}/versions 新版本
+POST   /v1/eval/suites/{suite_key}/runs    触发运行
+GET    /v1/eval/suites/{suite_key}/runs    运行列表
+GET    /v1/eval/runs/{run_id}              运行详情
+GET    /v1/eval/runs/{run_id}/results      结果
+GET    /v1/eval/suites/{suite_key}/gate    门禁状态
+GET    /v1/eval/suites/{suite_key}/regression 回归
+GET    /v1/eval/suites/{suite_key}/divergence 背离
+POST   /v1/eval/suites/{suite_key}/gate/freeze   冻结门禁
+POST   /v1/eval/suites/{suite_key}/gate/unfreeze 解冻
+
+# 标注工作台
+POST   /v1/annotation/tasks                创建任务
+GET    /v1/annotation/tasks                任务列表
+GET    /v1/annotation/tasks/{id}           详情
+POST   /v1/annotation/tasks/{id}/claim     领取（冲突 409）
+POST   /v1/annotation/tasks/{id}/submit    提交
+POST   /v1/annotation/tasks/reclaim-expired 回收过期领取
 ```
 
 </details>
@@ -1177,16 +1219,18 @@ docker compose up -d
 docker compose --profile tools run --rm db-migrate
 ```
 
-**Compose 进程清单**：`api` · `worker×3` · `scheduler` · `sandbox-reaper` · `burn-monitor` · `billing-reporter` · `event-relay×2` · `audit-writer×2` · `risk-consumer` · Flink 三件套 · `doris-fe` · `doris-be` · Postgres · Redis · MinIO · Kafka · Nacos · NewAPI
+**Compose 进程清单**：`api` · `worker×3` · `scheduler` · `sandbox-reaper` · `burn-monitor` · `billing-reporter` · `event-relay×2` · `audit-writer×2` · `risk-consumer` · Flink 三件套 · `doris-fe` · `doris-be` · Postgres · Redis · MinIO · Kafka · Schema Registry · Nacos · NewAPI · `newapi-sync`
 
-### Kubernetes（生产）
+现网交易面按 [T-BIZ4](docs/phase2/decisions/topology.md) **VPS Docker Compose 单体**；数据面（Doris 等）按 [ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md) 跑本机 compose，与交易面分离。
+
+### Kubernetes（沙箱清单，非现网生产拓扑）
 
 ```bash
-kubectl apply -f deploy/gvisor-runtimeclass.yaml
-kubectl apply -f deploy/k8s.yaml
+kubectl apply -f backend/deploy/gvisor-runtimeclass.yaml
+kubectl apply -f backend/deploy/k8s.yaml
 ```
 
-`deploy/k8s.yaml` 含 API / Worker / Scheduler 等 Deployment 与 Sandbox RBAC。生产需自行配置 Secret（参考 `.env.production.example`）及 Worker 水平扩缩（如 KEDA）。
+仓库仍保留 `backend/deploy/k8s.yaml`（API / Worker / Scheduler 与 Sandbox RBAC）及 gVisor RuntimeClass，供沙箱后端 `k8s` 与将来重估使用。**二期已定案不做 K8s 迁移**（T-BIZ4）；本机 K8s 已停用删除。
 
 ---
 
@@ -1235,6 +1279,8 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | `test_db_security.py` | RLS 策略存在性 |
 | `test_flink_metrics_sink.py` | Flink 7 指标 JSON 形状与 `risk_consumer` 口径交叉校验（不依赖 pyflink） |
 | `test_event_schema_v3.py` | RunEvent v3 / DomainEvent 序列化 |
+| `test_eval_registry.py` · `test_eval_api.py` | EvalRegistry 持久化与 API |
+| `test_annotation_api.py` | 标注任务 CAS / 领取冲突 |
 
 设计文档见 [`docs/phase1/specs/`](docs/phase1/specs/)（记忆架构、Skill 目录、控制台 UI）。
 
@@ -1250,7 +1296,7 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | `CORS_ORIGINS` | localhost | 显式白名单 |
 | `TRUSTED_HOSTS` | `*` | 显式域名 |
 | `KAFKA_SECURITY_PROTOCOL` | PLAINTEXT | SASL_SSL + mTLS |
-| `SANDBOX_BACKEND` | local | **k8s + gVisor** |
+| `SANDBOX_BACKEND` | local | 现网 T-BIZ4 为 compose + `local`/`docker`；`k8s + gVisor` 仅在启用 K8s 沙箱时 |
 | `INTERNAL_TOKEN` | 弱默认值 | ≥32 字节随机 |
 | `SECURE_COOKIES` | false | true |
 | `KAFKA_RF` | 1 | ≥3（min.insync.replicas=2） |
@@ -1265,6 +1311,7 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | 事件只写 Kafka，relay/audit 分流 | Runner 主循环低延迟，审计与实时解耦 |
 | 外层 Avro 强 schema + 内层 JSON payload | 开放式 Agent 事件与强类型的折中 |
 | 风控评估在平台侧而非 Flink | 规则热更新无需重启流作业 |
+| 交易面 VPS 单体、不上 K8s（T-BIZ4） | 二期瓶颈是功能覆盖而非编排；K8s 清单保留作沙箱/重估 |
 | 交易面与数据面分离（ADR-01） | 云侧 VPS 扛不住 Doris；分析栈本机 compose，故障不伤交易 |
 | `risk-metrics` 走 JSON 而非 Avro | 生产者本就是 `SimpleStringSchema`；Doris 直连现 topic，无需桥接 |
 | 分析查询强制拼 tenant/env 谓词 | 杜绝调用方旁路过滤；查询层（`app.analytics`）与灌数层（`backend/analytics`）分家 |
@@ -1293,10 +1340,10 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | 域 | 一期落地 |
 |---|---|
 | **AI Agent 底座** | 8 步执行链路 · CAS 状态机 · pause/resume · 四级记忆 · Skill 目录 · 三后端沙箱 · HITL 审批 · 三级预算熔断 · 风控 DSL · Kafka/Redis 事件 · Flink 指标 |
-| **买家商城** | 商品/库存 · 购物车 · Stripe/Waffo 支付 · 防资损（取消预检/webhook 复活）· 物流轨迹 · 优惠券 · 售后 · 工单 · SEO/SSR/`llms.txt` · 原生 `/shopfront` + React `/store` |
+| **买家商城** | 商品/库存 · 购物车 · Stripe/Waffo 支付 · 防资损（取消预检/webhook 复活）· 物流轨迹 · 优惠券 · 售后 · 工单 · SEO/SSR/`llms.txt` · React `/store/`（`/shopfront` 已 301） |
 | **商家 ERP** | 租户唯一经营台：商品/库存/采购/履约/营销/客服 · 原子库存 · Agent 运营（补货/履约/报价审批）· 1688/MCP 扩展 |
 | **平台 Console** | `/admin` 治理风控计费 · 多租户注册登录/OAuth/`switch-tenant` · 官网 + Tauri 桌面壳 |
-| **工程化** | 微服务拆分（catalog/order/erp/support + agent）· Alembic + RLS · Compose/K8s · CI（pytest/RLS/冒烟/GHCR） |
+| **工程化** | 微服务拆分（catalog/order/erp/support + agent）· Alembic + RLS · Compose 单体（T-BIZ4）· CI（pytest/RLS/冒烟/GHCR） |
 
 **一期明确未做 / 仅部分落地**（留给二期）：复杂促销引擎、完整多币种定价、部分退款语义、站内搜索、开放 API、以及 Agent 四引擎 / RSI 等（详见 summary §7）。
 
@@ -1367,8 +1414,8 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 
 | 批次 | 内容 | 文档状态 |
 |---|---|---|
-| **3A 数据地基** | `domain-events` · Doris 事实/ODS/DWD · Flink→Doris sink · Lake · 查询服务层 | 进行中（本机 compose） |
-| **3B Eval 智能** | EvalRegistry · Judge · 背离监控 · Reward · 标注 | 已完成 |
+| **3A 数据地基** | `domain-events` · Doris 事实/ODS/DWD · Flink→Doris sink · Lake · 查询服务层 | 进行中（v3 事件 / 结算器 / Doris / Flink JSON sink 已落代码与测试；出口验收未全部勾完） |
+| **3B Eval 智能** | EvalRegistry · Judge · 背离监控 · Reward · 标注 | 已完成（含 Console Eval / Annotation 页） |
 | **3C–3G** | 统一执行 / 实验 / 训练 / 工作台 / 自动化 | 规划中 |
 | **3I 数据中台** | Metric Registry · DWS · Data API（指标口径唯一） | 与 3B 并行规划 |
 | **3H Hardening** | 压测 / HA / 安全 / DR | 收口批次 |
