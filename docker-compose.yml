@@ -167,9 +167,17 @@ services:
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
-    # 同上：宿主 9000/9001 被占用（19000/19001 也另被本机其它进程占用，实测
-    # 探测后改用 29000/29001），容器内仍是 9000/9001；Doris 冷存储 S3
-    # Resource 走容器内网 minio:9000，不受影响。
+    # 同上：宿主 9000/9001 被占用，改用 29000/29001；容器内仍是 9000/9001；
+    # Doris 冷存储 S3 Resource 走容器内网 minio:9000，不受影响。
+    #
+    # 【2026-08-17 更正】本行原注释写的是「19000/19001 也另被本机其它进程占
+    # 用，实测探测后改用 29000/29001」——事后查明占用 19000 的不是"本机其它
+    # 进程"，而是同一批并行会话里另一个 agent 手工 `docker run` 起的一次性
+    # MinIO 容器（map3a3-minio-verify，16:50 创建；本次端口重映射 19:57 提
+    # 交）。即：我们自己制造的障碍被当成了环境事实写进永久注释。与 kafka
+    # `19092:9092` 那次是同一种错误（parallel-plan §3）。29000/29001 本身可
+    # 用且已验证，保留不改，但结论换成如实的：**这是为规避一个我方临时容器
+    # 而做的 remap，不是宿主环境约束**。
     ports: ["127.0.0.1:29000:9000", "127.0.0.1:29001:9001"]
     volumes: ["miniodata:/data"]
     healthcheck:
@@ -177,6 +185,29 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
+  # ---- MinIO 建桶引导（一次性，幂等）----
+  # 为什么需要：Flink 的 s3:// checkpoint、Doris 冷存储、Lake 三桶都要求桶
+  # **预先存在**（S3 不会在写入时自动建桶）。`docker compose down -v` 之后
+  # miniodata 卷被清空，桶随之消失，而 Flink 侧的表现是 checkpoint 静默失
+  # 败——正是本仓最忌讳的"写成功、不生效"形态。app/infra/lake.py 的
+  # ensure_buckets() 只在应用进程首次写 Lake 时惰性建桶，覆盖不到 Flink 与
+  # Doris 这两个非 Python 的写方，所以引导放在 compose 这一层。
+  minio-init:
+    # 复用 minio/minio 镜像而不是官方的 minio/mc：mc 本来就打包在 minio 镜像
+    # 里（`docker exec map-minio-1 mc ls` 实测可用），这样不给 compose 引入
+    # 第二个镜像依赖。本机实测 registry-1.docker.io 不可达（Docker Desktop
+    # 无 HTTPS 代理），拉 minio/mc 直接超时失败——新增镜像会让全新部署挂掉。
+    image: minio/minio
+    depends_on:
+      minio: { condition: service_healthy }
+    entrypoint: ["/bin/sh", "-c"]
+    command: >
+      "mc alias set local http://minio:9000 minioadmin minioadmin &&
+       for b in map-flink-checkpoints map-doris-cold map-raw map-datasets map-models agent-artifacts; do
+         mc mb --ignore-existing local/$$b;
+       done &&
+       mc ls local/"
+    restart: "no"
   # ---- Nacos（配置中心 + 注册中心）----
   nacos:
     image: nacos/nacos-server:v2.3.2
@@ -313,7 +344,13 @@ services:
     command: jobmanager
     ports: ["8082:8081"]
     environment:
-      FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-file:///opt/flink/checkpoints}
+      # 3A4-2 收尾（2026-08-17）：默认值从 file:///opt/flink/checkpoints 改成
+      # S3。原因是一次真实的配置漂移——迁 S3 验证时只在 `docker run` 的行内
+      # 环境变量里设了 s3:// URI，`.env` 和本文件的默认值都还是 file://，于是
+      # 「checkpoint 已迁 S3」这个已验证状态只活在运行中容器的内存里，任何一
+      # 次 `docker compose up -d` 重建都会静默退回本地盘，且不报任何错。
+      # 要回退到本地盘：在 .env 里显式设 FLINK_CHECKPOINT_URI=file://...。
+      FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-s3://map-flink-checkpoints/checkpoints/}
       FLINK_DEPLOYMENT_TARGET: ${FLINK_DEPLOYMENT_TARGET:-local}
       # 3A4-2：checkpoint 迁 S3（MinIO）——只在 FLINK_CHECKPOINT_URI 是 s3://
       # 时才被 configure-flink.sh 用到（见该脚本）；默认值对齐仓库其余服务
@@ -328,7 +365,12 @@ services:
         restart-strategy.exponential-delay.max-backoff: 60s
     volumes:
       - flink-checkpoints:/opt/flink/checkpoints
-    depends_on: [kafka, minio]
+    # minio-init 必须先跑完：s3:// checkpoint 要求 map-flink-checkpoints 桶
+    # 预先存在，桶不在时 Flink 是静默失败而不是启动报错。
+    depends_on:
+      kafka: { condition: service_started }
+      minio: { condition: service_healthy }
+      minio-init: { condition: service_completed_successfully }
     healthcheck:
       test: ["CMD", "curl", "-fs", "http://localhost:8081/overview"]
       interval: 10s
@@ -341,7 +383,8 @@ services:
     entrypoint: ["/opt/flink/configure-flink.sh"]
     command: taskmanager
     environment:
-      FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-file:///opt/flink/checkpoints}
+      # 默认值同 flink-jobmanager（见那边的漂移说明），两边必须一致。
+      FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-s3://map-flink-checkpoints/checkpoints/}
       # 同 flink-jobmanager：TaskManager 才是真正把 state 写进 S3 的一侧
       # （JobManager 只协调 checkpoint 元数据），两边都需要这三个变量。
       FLINK_S3_ENDPOINT: ${FLINK_S3_ENDPOINT:-http://minio:9000}
