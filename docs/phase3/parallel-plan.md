@@ -101,7 +101,7 @@
 | 0119 | P | 3B5-1 annotation_tasks | **已用** 7249581（down=0138，链单头 head=0119 已验） |
 | 0120 | E | 3B4 failure 辅助表（如需） | 预留 |
 | 0121–0123 | D | 3I0 Metric Registry · 3I4 DQ 结果表 · 3I5 catalog（如落 PG） | 预留 |
-| 0124–0125 | E | 3C0 OptimizationJob/Candidate 表（含转-4 审计字段） | 预留 |
+| 0124–0125 | E | 3C0 OptimizationJob/Candidate 表（含转-4 审计字段） | **0124 已用**（3C0-1，两表一并建：optimization_jobs + optimization_candidates；down=0113 实测链头，链单头 head=0124 已验）；0125 未动用仍预留 |
 | 0126 | E | 3C 缓冲（转-5 存储层隔离如需表） | 预留 |
 | 0127–0129 | P | 3D 实验五表 + holdout 成员表 | 预留 |
 | 0130–0134 | P | 3E Dataset Registry 四表 · Model Registry 八实体 · Training 元数据 | 预留 |

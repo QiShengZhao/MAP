@@ -151,6 +151,15 @@ TABLE_DB: dict[str, str] = {
     # guard_targets/exogenous_shocks 等既有「暂时同库」先例同一处境）。
     "lineage_edges": PLATFORM,             # lane P / 3A6-1
 
+    # OptimizationJob / Candidate（三期批次 3C0-1，app.domain.
+    # optimization_models，ADR-12 草案）：统一优化任务与候选实体的落点，
+    # 随平台库——与 rsi_deployment_records/reward_records 同性质（引擎/
+    # 平台级治理概念，不属于任何单一业务域）。唯一合法写入通路是
+    # app.infra.optimization_repo.persist_job；candidate 行含转-4 审计
+    # 三要素列（human_confirmed_by/at/role）与 3D 钩子 experiment_id。
+    "optimization_jobs": PLATFORM,         # lane E / 3C0-1
+    "optimization_candidates": PLATFORM,   # lane E / 3C0-1
+
     # ---------------- catalog ----------------
     "products": CATALOG,
     # 搜索同义词（C1-4）：catalog 查询展开，ERP 经服务层写入
