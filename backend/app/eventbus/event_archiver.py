@@ -2,9 +2,24 @@
 
 消费 ``run-events`` + ``domain-events`` 两个 topic（独立消费组
 ``event-archiver``——不与 ``audit-writer``/``risk-consumer`` 共享位点，三者
-各自独立重放，互不影响），按 ``(topic, env, 小时)`` 攒批，落 NDJSON 对象到
-``map-raw/events/{topic}/{env}/{yyyy}/{mm}/{dd}/{HH}/{batch_id}.ndjson``
+各自独立重放，互不影响），按 ``(topic, env, tenant_id, 小时)`` 攒批，落
+NDJSON 对象到
+``map-raw/events/{env}/{tenant_id}/{topic}/{yyyy}/{mm}/{dd}/{HH}/{batch_id}.ndjson``
 （``app.infra.lake.RAW_BUCKET``）。
+
+**ADR-21 §6.6 修复（三期 3A 收尾清单第⑤项）**：攒批键新增 ``tenant_id``
+一维，对象 key 也把它提到路径前段（紧跟 ``env``，与
+``trajectory_archive.trajectory_key`` 的 ``trajectories/{env}/{tenant}/...``
+同一段序）——此前按 ``(topic, env, 小时)`` 攒批时，同一个 NDJSON 对象会
+混装这个 (topic, env, 小时) 组合下**全部**租户的事件行，路径里没有
+tenant_id 段，"删除某租户的全部 Lake 数据"这个合规要求在 events/ 这条
+前缀上因此做不到（只能整对象读出、按行过滤、重写，代价和出错面都远大于
+前缀删除）。修复后每个 (topic, env, tenant_id, 小时) 组合独立成对象——
+存量（修复前写入的旧布局对象）不会因为这次改动自动变身，需要一次性重写
+迁移，见 ``app/infra/lake.py`` 的 ``migrate_legacy_event_objects()``。
+代价：同样的事件总量会拆成更多、更小的对象（租户越分散，对象数越多）——
+这是"按前缀删除、不需要读对象内容"这个合规能力的必要代价，是刻意取舍，
+不是本次改动引入的意外性能回归。
 
 **与既有消费者的关系**：``audit_consumer.py``（run-events→PG）、
 ``risk_consumer.py``（risk-metrics→规则引擎）都是独立 docker-compose 服务
@@ -24,7 +39,8 @@ service 补上。
 **攒批与提交位点的关系（durability 约束）**：``consumer.commit()``
 只在"当前所有攒批桶都已经清空（成功落盘到 S3）"时才调用——不像
 ``audit_consumer.py`` 那样每个 flush 周期无条件提交。原因是本模块的攒批
-桶按 ``(topic, env, 小时)`` 三元键分桶，同一次 ``getmany()`` 拉到的消息可能
+桶按 ``(topic, env, tenant_id, 小时)`` 四元键分桶（ADR-21 §6.6 修复后新增
+``tenant_id`` 这一维，见模块开头说明），同一次 ``getmany()`` 拉到的消息可能
 分散进好几个桶，如果只有一部分桶达到阈值被 flush 就提交位点，另一部分还
 没攒够的桶仍然只在内存里——进程这时崩溃，位点已经越过了那些内存里的消息，
 它们既没有落进 S3 也不会被重新消费，这是"正在流失数据"（本批次 §1 准入
@@ -76,17 +92,51 @@ BATCH_MAX_EVENTS = 5000
 FLUSH_INTERVAL_SEC = 300.0
 
 
-def event_archive_key(topic: str, env: str, when: datetime,
+def event_archive_key(topic: str, env: str, tenant_id: str, when: datetime,
                       batch_id: str) -> str:
-    """``events/{topic}/{env}/{yyyy}/{mm}/{dd}/{HH}/{batch_id}.ndjson``——
+    """``events/{env}/{tenant_id}/{topic}/{yyyy}/{mm}/{dd}/{HH}/{batch_id}.ndjson``
+    ——ADR-21 §6.6 修复后的布局，``env``/``tenant_id`` 在路径最前两段，与
+    ``trajectory_archive.trajectory_key``（``trajectories/{env}/{tenant}/
+    ...``）同一段序：两条 Lake 前缀因此能共用同一套"按 (env, tenant_id)
+    枚举前缀"的删除逻辑（见 ``app/intelligence/governance/deletion.py``），
+    不需要在删除级联里对 events/ 和 trajectories/ 各写一套前缀拼接规则。
+    ``topic`` 退到 tenant_id 之后——按租户删除时不需要知道要删哪些 topic，
+    一个 ``events/{env}/{tenant_id}/`` 前缀已经覆盖该租户在这个 env 下的
+    全部 topic。
+
     小时粒度对象：``when`` 应已经截到整点（见 ``_hour_bucket``），
     ``batch_id`` 保证同一小时内可以有多个对象（一个小时桶如果中途因为
     ``BATCH_MAX_EVENTS`` 被 flush 好几次，需要落好几个不同的对象，不能
     用小时本身当 key 的唯一后缀）。不带桶名前缀——桶名（
     ``app.infra.lake.RAW_BUCKET``）是 ``object_storage.put(..., bucket=)``
     的独立参数，同 ``trajectory_archive.trajectory_key`` 的既有约定。"""
-    return (f"events/{topic}/{env}/{when:%Y}/{when:%m}/{when:%d}/{when:%H}/"
-            f"{batch_id}.ndjson")
+    return (f"events/{env}/{tenant_id}/{topic}/{when:%Y}/{when:%m}/"
+            f"{when:%d}/{when:%H}/{batch_id}.ndjson")
+
+
+# events/ 对象缺失 tenant_id 时的哨兵前缀——两个 topic 的事件信封本应恒有
+# tenant_id（run-events：``bus.build_run_event`` 的必填 kwarg；domain-events：
+# DOMAIN_EVENT_V1 的必填字段，``bus.build_domain_event`` 用
+# ``envelope.get("tenant_id") or ""`` 兜底），理论上不该触发这个分支，但
+# 上游信封一旦出问题也不能让归档 job 用空字符串拼出
+# ``events/prod//run-events/...`` 这种带双斜杠的脏路径、或把这条数据错记进
+# 某个真实租户名下。命中这个分支本身是一个数据质量问题，只做旁路记录（见
+# ``_extract_tenant_id`` 的 warning），不是本模块能替上游修的事。
+UNASSIGNED_TENANT = "_unassigned"
+
+
+def _extract_tenant_id(event: dict) -> str:
+    """两个 topic 的事件信封都应恒有非空 ``tenant_id``（见
+    ``UNASSIGNED_TENANT`` 常量的注释）。取不到合法非空字符串时退化到
+    ``UNASSIGNED_TENANT`` 哨兵前缀，并记 warning——不静默把这类事件误记
+    进某个真实租户的删除范围，也不让一条缺字段的脏事件挡住整批归档。"""
+    tid = event.get("tenant_id")
+    if isinstance(tid, str) and tid.strip():
+        return tid
+    log.warning("event missing tenant_id, archived under sentinel %r: "
+               "event_id=%s event_type=%s", UNASSIGNED_TENANT,
+               event.get("event_id"), event.get("event_type"))
+    return UNASSIGNED_TENANT
 
 
 def _extract_env(event: dict) -> str:
@@ -124,11 +174,11 @@ def _hour_bucket(when: datetime) -> datetime:
     return when.replace(minute=0, second=0, microsecond=0)
 
 
-async def _flush_bucket(key: tuple[str, str, datetime],
+async def _flush_bucket(key: tuple[str, str, str, datetime],
                         lines: list[bytes]) -> None:
-    """真正落盘一个 (topic, env, 小时) 桶。**故意不接住异常**——调用方
-    （``_run_once`` 的主循环）靠这个函数是否抛异常来决定要不要提交位点
-    （见模块 docstring「攒批与提交位点的关系」），接住了异常会让"落盘
+    """真正落盘一个 (topic, env, tenant_id, 小时) 桶。**故意不接住异常**——
+    调用方（``_run_once`` 的主循环）靠这个函数是否抛异常来决定要不要提交
+    位点（见模块 docstring「攒批与提交位点的关系」），接住了异常会让"落盘
     失败但位点照样推进"这种数据丢失路径悄悄发生，与本批次"正在流失数据
     优先级最高"的纪律相反。"""
     if not lines:
@@ -136,15 +186,15 @@ async def _flush_bucket(key: tuple[str, str, datetime],
     from app.infra import lake
     from app.infra.object_storage import object_storage
 
-    topic, env, hour = key
+    topic, env, tenant_id, hour = key
     batch_id = f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
-    obj_key = event_archive_key(topic, env, hour, batch_id)
+    obj_key = event_archive_key(topic, env, tenant_id, hour, batch_id)
     body = b"\n".join(lines) + b"\n"
     await lake.ensure_buckets((lake.RAW_BUCKET,))
     await object_storage.put(obj_key, body, mime="application/x-ndjson",
                              bucket=lake.RAW_BUCKET)
-    log.info("archived %d events topic=%s env=%s hour=%s key=%s",
-             len(lines), topic, env, hour.isoformat(), obj_key)
+    log.info("archived %d events topic=%s env=%s tenant=%s hour=%s key=%s",
+             len(lines), topic, env, tenant_id, hour.isoformat(), obj_key)
 
 
 def _should_flush(buckets: dict, bucket_started: dict, now_mono: float) -> bool:
@@ -177,8 +227,8 @@ async def _run_once() -> None:
     log.info("event archiver started topics=%s,%s",
              settings.KAFKA_TOPIC_RUN_EVENTS, settings.KAFKA_TOPIC_DOMAIN_EVENTS)
 
-    buckets: dict[tuple[str, str, datetime], list[bytes]] = {}
-    bucket_started: dict[tuple[str, str, datetime], float] = {}
+    buckets: dict[tuple[str, str, str, datetime], list[bytes]] = {}
+    bucket_started: dict[tuple[str, str, str, datetime], float] = {}
     pending_commit = False
     last_beat = 0.0
     try:
@@ -195,9 +245,10 @@ async def _run_once() -> None:
                     try:
                         event = await decode_value(m.value, m.headers)
                         env = _extract_env(event)
+                        tenant_id = _extract_tenant_id(event)
                         hour = _hour_bucket(
                             _event_time(tp.topic, event, m.timestamp))
-                        key = (tp.topic, env, hour)
+                        key = (tp.topic, env, tenant_id, hour)
                         line = json.dumps(event, ensure_ascii=False).encode("utf-8")
                         buckets.setdefault(key, []).append(line)
                         bucket_started.setdefault(key, now_mono)

@@ -14,14 +14,23 @@
    见 ``app/infra/lake.py`` 模块 docstring），对象删除是级联里代价最高、
    最不可逆的一步（S3/MinIO 的对象删除没有回收站,``app/infra/lake.py``
    连 Object Lock 都没开——意味着**连误删的纠正性恢复都做不到**）。放在
-   最后，保证只有前两层都已确认执行完毕、计划无误之后才会触碰这一层；
-   Lake 层本批次只设计接口、不执行（见下）,这个顺序此刻更多是"未来实现
-   时必须遵守的约束"而不是"本批次真的按序跑了三层"。
+   最后，保证只有前两层都已确认执行完毕、计划无误之后才会触碰这一层。
 
-**不可逆性**：本模块只有 PG 层在 ``dry_run=False`` 时是真删（无 undo,
-没有软删除标记,没有回收站）。调用方在真正执行前必须先跑一次
-``dry_run=True`` 核对预估行数/对象数,这是本模块唯一的安全网,不是可跳过的
-建议步骤。
+   三期 3A 收尾清单第⑤项（ADR-21 §6.6）起，Lake 层的 ``trajectories/`` 与
+   ``events/`` 两条前缀（后者是这次修复的对象）已经真正接入
+   ``execute_tenant_deletion``——不再是"只设计接口、不执行"。``Doris`` 仍
+   维持 interface-only（本任务文件边界不含 Doris 执行代码，见 §6.5）。
+   代码里的物理执行顺序是 PG（`_run()`）→ Lake（`_execute_lake_layer()`），
+   与本节论证的层序一致；Doris 这一步"决定不执行"本身不占用执行顺序中的
+   一步，只是在返回值 ``skipped_layers`` 里如实声明。
+
+**不可逆性**：PG、Lake 两层在 ``dry_run=False`` 时都是真删（无 undo,
+没有软删除标记,没有回收站——Lake 层甚至没有 Object Lock,连误删的纠正性
+恢复都做不到，见上）。Doris 层维持只设计不执行（`skipped_layers` 恒含
+`"doris"`）。调用方在真正执行前必须先跑一次 ``dry_run=True`` 核对预估
+行数/对象数,这是本模块唯一的安全网,不是可跳过的建议步骤——对 Lake 层
+而言,``dry_run=True`` 同样是一次真实的 ``list_prefix`` 调用(见
+``app/infra/lake.py``),不是伪造的静态数字。
 
 == 与 ``retention.py`` 的关系：两套独立的红线判断,不是同一份配置 ==========
 
@@ -85,7 +94,9 @@ from enum import Enum
 from sqlalchemy import delete, func, select
 
 from app.domain.models import MemoryItem, Message, RunEvent, uid
+from app.eventbus.schemas import ENV_VALUES
 from app.infra import db as db_mod
+from app.infra import lake
 from app.infra.db_bindings import PLATFORM
 from app.intelligence.governance.retention import _DENYLIST_KEYWORDS
 
@@ -266,34 +277,67 @@ class LakeTarget:
 
 LAKE_TARGETS: tuple[LakeTarget, ...] = (
     LakeTarget(
-        bucket="map-raw", prefix_template="trajectories/{env}/{tenant_id}/",
-        status=TargetStatus.INTERFACE_ONLY,
+        bucket=lake.RAW_BUCKET, prefix_template="trajectories/{env}/{tenant_id}/",
+        status=TargetStatus.EXECUTABLE,
         note="tenant_id 是路径显式一段（见 app/infra/lake.py 模块 "
              "docstring「不可变前缀约定」）,前缀删除可以精确定位单一租户"
-             "不影响其它租户；env 需要遍历 prod/sim 两种取值。"
-             "object_storage.py 目前没有『按前缀列出对象』的方法,执行器"
-             "实现前需要先补这个能力（不在本任务文件边界内）。"),
+             "不影响其它租户；env 遍历 app.eventbus.schemas.ENV_VALUES"
+             "（prod/sim）。三期 3A 收尾批次接入真实执行——"
+             "app.infra.lake.list_prefix()/delete_prefix() 补上了"
+             "object_storage.py 缺的『按前缀列出/删除对象』能力（ADR-21 "
+             "§6.7），execute_tenant_deletion() 的 Lake 步骤对 EXECUTABLE "
+             "目标真的会调用它们，不再只是接口占位。"),
     LakeTarget(
-        bucket="map-raw", prefix_template="events/{topic}/{env}/.../*.ndjson",
-        status=TargetStatus.EXCLUDED_RED_LINE,
-        note="已知缺口（如实记录）：eventbus.event_archiver.event_archive_"
-             "key() 按 (topic, env, 小时) 攒批,同一个 NDJSON 对象混装多个"
-             "租户的事件行,路径里没有 tenant_id 段——无法用前缀删除精确"
-             "定位单一租户,要做到干净删除需要读出对象、按行过滤掉该租户、"
-             "重写对象（读-改-写,比前缀删除贵得多、也更容易出错）。本批次"
-             "标为红线/未评估,不设计自动执行路径,需要专门的后续设计（或"
-             "重新设计归档 key 布局把 tenant_id 纳入路径,但那是更大的"
-             "架构改动,超出本任务范围）。"),
+        bucket=lake.RAW_BUCKET, prefix_template="events/{env}/{tenant_id}/",
+        status=TargetStatus.EXECUTABLE,
+        note="ADR-21 §6.6 已解决：eventbus.event_archiver.event_archive_"
+             "key() 从『(topic, env, 小时) 攒批,同一个 NDJSON 对象混装多个"
+             "租户的事件行』改成『(topic, env, tenant_id, 小时) 攒批,"
+             "tenant_id 是路径显式一段』，前缀删除不再需要读对象内容逐行"
+             "过滤。topic 退到 tenant_id 之后，一个 events/{env}/"
+             "{tenant_id}/ 前缀覆盖该租户在这个 env 下的全部 topic，不需要"
+             "像 trajectories/ 之外再按 topic 单独枚举。存量（旧布局对象，"
+             "路径里没有 tenant_id 段）由 app.infra.lake."
+             "migrate_legacy_event_objects() 一次性重写迁移——迁移前的旧"
+             "对象不落在这条新前缀下，这个目标的『可精确前缀删除』承诺只"
+             "对迁移后（或本来就是新写入）的对象成立，迁移执行记录见"
+             "ADR-21 §3。"),
     LakeTarget(
-        bucket="map-datasets", prefix_template="{tenant_id}/",
+        bucket=lake.DATASETS_BUCKET, prefix_template="{tenant_id}/",
         status=TargetStatus.INTERFACE_ONLY,
         note="3E Dataset Factory 尚未写入该桶（本批次为空桶),路径约定尚"
              "未定案,先占位。"),
     LakeTarget(
-        bucket="map-models", prefix_template="{tenant_id}/",
+        bucket=lake.MODELS_BUCKET, prefix_template="{tenant_id}/",
         status=TargetStatus.INTERFACE_ONLY,
         note="3E 训练产物尚未写入该桶,同上先占位。"),
 )
+
+
+async def _execute_lake_layer(tenant_id: str, *, dry_run: bool) -> dict[str, int]:
+    """对 ``LAKE_TARGETS`` 里 ``status == EXECUTABLE`` 的目标执行前缀删除
+    （或 ``dry_run=True`` 时只列举计数）——按 ``ENV_VALUES`` 展开
+    ``prefix_template`` 成具体前缀（``trajectories/``/``events/`` 都是
+    ``{root}/{env}/{tenant_id}/`` 同一种形状，见两个模块的 key 布局
+    docstring）。``INTERFACE_ONLY``/``EXCLUDED_RED_LINE`` 目标一律跳过——
+    与 PG 层 ``PG_TARGETS`` 只处理 ``EXECUTABLE`` 的既有纪律一致。
+
+    返回 ``{"{bucket}/{prefix}": 对象数}``，供 ``ExecutionResult.lake_deleted``
+    展示、供审计日志引用——不是只报一个总数的黑盒，运营者应该能看清"具体
+    是哪个前缀删了多少个对象"。
+    """
+    results: dict[str, int] = {}
+    for lt in LAKE_TARGETS:
+        if lt.status != TargetStatus.EXECUTABLE:
+            continue
+        for env in sorted(ENV_VALUES):
+            prefix = lt.prefix_template.format(env=env, tenant_id=tenant_id)
+            if dry_run:
+                count = len(await lake.list_prefix(lt.bucket, prefix))
+            else:
+                count = await lake.delete_prefix(lt.bucket, prefix)
+            results[f"{lt.bucket}/{prefix}"] = count
+    return results
 
 
 # ========================================================= 计划 + 执行 ===
@@ -390,23 +434,32 @@ class ExecutionResult:
     tenant_id: str
     dry_run: bool
     pg_deleted: dict  # table_name -> 行数（dry_run 时是"将会删除"的预估数,与真删数字同一计数口径）
+    lake_deleted: dict  # "{bucket}/{prefix}" -> 对象数（同上,dry_run 时是真实 list_prefix 计数）
     skipped_layers: tuple[str, ...]
 
 
 async def execute_tenant_deletion(
         plan: DeletionPlan, *, dry_run: bool = True,
         session=None) -> ExecutionResult:
-    """执行删除计划的 PG 层部分。
+    """执行删除计划的 PG 层 + Lake 层，层序 PG → Lake（Doris 判定跳过夹在
+    中间，不占用执行步骤，见模块 docstring「层序」一节三期 3A 收尾批次的
+    补充说明）。
 
-    只处理 ``plan.items`` 里 ``layer == PG`` 且 ``status == EXECUTABLE`` 的
-    目标——Doris/Lake 两层**永远不会**被本函数执行,无论 ``dry_run`` 取值
-    如何,``skipped_layers`` 如实反映这一点,调用方不应该把"这个函数返回
-    了"误读成"三层都处理完了"。
+    只处理 ``plan.items`` 里 ``status == EXECUTABLE`` 的目标——PG 层是
+    ``PG_TARGETS`` 里的三张表，Lake 层是 ``LAKE_TARGETS`` 里的
+    ``trajectories/``/``events/`` 两条前缀（ADR-21 §6.6 修复后两者都已
+    ``EXECUTABLE``，见 ``_execute_lake_layer``）。Doris 层**永远不会**被
+    本函数执行，无论 ``dry_run`` 取值如何——``skipped_layers`` 如实反映
+    这一点，调用方不应该把"这个函数返回了"误读成"三层都处理完了"。
 
-    ``dry_run=True``（默认）：只查计数,不删任何行,不开写事务。
-    ``dry_run=False``：真删——``DELETE FROM <table> WHERE tenant_id = :tid``,
-    单表单事务,不可 undo。调用方必须先看过 ``dry_run=True`` 的结果再决定
-    要不要真删,这是本模块唯一的安全网。
+    ``dry_run=True``（默认）：PG 只查计数、不删任何行、不开写事务；Lake
+    只 ``list_prefix`` 计数、不删任何对象——两层的 dry-run 都是真实的只读
+    调用，不是伪造数字。
+    ``dry_run=False``：真删——PG 是
+    ``DELETE FROM <table> WHERE tenant_id = :tid``（单表单事务）；Lake 是
+    ``delete_prefix()``（S3 ``DeleteObjects`` 批量删）。两者皆不可 undo。
+    调用方必须先看过 ``dry_run=True`` 的结果再决定要不要真删,这是本模块
+    唯一的安全网。
     """
     executable = [t for t in PG_TARGETS if t.status == TargetStatus.EXECUTABLE]
     pg_deleted: dict = {}
@@ -429,13 +482,20 @@ async def execute_tenant_deletion(
         async with db_mod.session_for(PLATFORM) as sess:
             await _run(sess)
 
+    # Lake 排在 PG 之后执行——层序 PG → Doris(判定跳过) → Lake，见模块
+    # docstring。不放进上面的 PG `_run()`：Lake 用的是独立的 S3 客户端,
+    # 与 PG 的 DB 会话没有共享事务的必要,也不该让 Lake 的网络失败影响 PG
+    # 那部分已经提交的删除的可见性判断。
+    lake_deleted = await _execute_lake_layer(plan.tenant_id, dry_run=dry_run)
+
     result = ExecutionResult(
         plan_id=plan.plan_id, tenant_id=plan.tenant_id, dry_run=dry_run,
-        pg_deleted=pg_deleted, skipped_layers=("doris", "lake"))
+        pg_deleted=pg_deleted, lake_deleted=lake_deleted,
+        skipped_layers=("doris",))
 
     log.info(
         "governance.deletion.executed plan_id=%s tenant_id=%s dry_run=%s "
-        "pg_deleted=%s skipped_layers=%s",
+        "pg_deleted=%s lake_deleted=%s skipped_layers=%s",
         result.plan_id, result.tenant_id, result.dry_run, result.pg_deleted,
-        result.skipped_layers)
+        result.lake_deleted, result.skipped_layers)
     return result

@@ -192,13 +192,17 @@ p20260820` 四个既有分区当前覆盖到系统日期 +3 天，短期内不�
 
 ### 4.2 不可逆性
 
-本批次唯一的真删路径是 PG 层、`dry_run=False` 时——**没有软删除标
-记、没有回收站、没有 undo**。`execute_tenant_deletion` 默认
-`dry_run=True`，调用方必须显式传 `dry_run=False` 才会真删，这是本模块
-唯一的安全网，不是可跳过的建议步骤。Doris/Lake 两层这一批次**永远不会
-被 `execute_tenant_deletion` 执行**（`skipped_layers=("doris",
-"lake")` 在返回值里显式声明），避免调用方把"函数返回了"误读成"三层都
-清理完了"。
+`3A6-2` 交付时，本批次唯一的真删路径是 PG 层、`dry_run=False` 时。**三
+期 3A 收尾清单第⑤项（2026-08-17）起，Lake 层的 `events/`/`trajectories/`
+两条前缀也接入了真删**（见 §6.6）——PG、Lake 两层在 `dry_run=False` 时
+都是真删，**没有软删除标记、没有回收站、没有 undo**（Lake 层甚至没有
+Object Lock，连误删的纠正性恢复都做不到）。`execute_tenant_deletion`
+默认 `dry_run=True`，调用方必须显式传 `dry_run=False` 才会真删，这是本
+模块唯一的安全网，不是可跳过的建议步骤——对 Lake 层而言，`dry_run=True`
+同样是一次真实的 `list_prefix()` 调用，不是伪造的静态数字。Doris 层维
+持 interface-only，`skipped_layers` 现在恒为 `("doris",)`（此前是
+`("doris", "lake")`），避免调用方把"函数返回了"误读成"Doris 也处理完
+了"。
 
 ### 4.3 红线表清单
 
@@ -277,20 +281,97 @@ PG 层真删）。Doris 对 Unique/Duplicate Key 表的行级 DELETE predicate �
 受影响，但"理论上"不等于"验证过"，留给下一个有权限做 Doris 执行验证
 的批次。
 
-### 6.6 Lake `events/` 前缀混装多租户，无法干净地按租户前缀删除
+### 6.6 Lake `events/` 前缀混装多租户，无法干净地按租户前缀删除——**已解决（三期 3A 收尾清单第⑤项，2026-08-17）**
 
-`eventbus.event_archiver.event_archive_key()` 按 `(topic, env, 小时)`
-攒批，同一个 NDJSON 对象混装多个租户的事件行，路径里没有 `tenant_id`
-段。`trajectories/{env}/{tenant_id}/...` 有干净的租户前缀、可以精确前
-缀删除；`events/...` 做不到，要么接受"删不干净"的合规缺口，要么做对象
-重写（读出、按行过滤、重写，代价高很多），要么重新设计归档 key 布局
-（更大的架构改动）。本批次标记为 `EXCLUDED_RED_LINE`，不设计自动执行
-路径。
+**修复前的实际形态**（本次任务先复核、后修复，如实记录复核结论）：
+`eventbus.event_archiver.event_archive_key()` 按 `(topic, env, 小时)` 三
+元键攒批，落 `events/{topic}/{env}/{yyyy}/{mm}/{dd}/{HH}/{batch_id}.ndjson`
+——路径里没有 `tenant_id` 段，同一个 (topic, env, 小时) 组合下命中的**全
+部**租户的事件行混装进同一个 NDJSON 对象。`deletion.py` 的
+`LAKE_TARGETS` 因此把这条前缀标成 `EXCLUDED_RED_LINE`（本节修复前的状
+态），"按租户删除"这个合规要求在 events/ 这条前缀上做不到。复核确认：
+`trajectories/` 前缀（`trajectory_archive.py`）本就以 `{env}/{tenant_id}/`
+开头，不受这个问题影响；只有 `events/` 这一条前缀混装。Parquet 副本
+（trajectory 归档的双写）与本问题无关——events/ 归档只有 NDJSON 一种格
+式，不存在 Parquet 路径。
 
-### 6.7 `object_storage.py` 缺"按前缀列出对象"能力
+**修复方案——重新设计 key 布局，攒批键加入 `tenant_id`**：
 
-Lake 层前缀删除的执行器（未来实现）需要先补这个方法——不在本任务文件
-边界内（`app/infra/object_storage.py` 不是本批次允许改动的文件）。
+```
+修复前：events/{topic}/{env}/{yyyy}/{mm}/{dd}/{HH}/{batch_id}.ndjson
+修复后：events/{env}/{tenant_id}/{topic}/{yyyy}/{mm}/{dd}/{HH}/{batch_id}.ndjson
+```
+
+`env`/`tenant_id` 提到路径最前两段，与 `trajectories/{env}/{tenant_id}/...`
+同一段序——两条 Lake 前缀因此能共用同一套"按 (env, tenant_id) 枚举前
+缀"的删除逻辑，删除级联不需要为两条前缀各写一套拼接规则。`topic` 退到
+`tenant_id` 之后：按租户删除时不需要知道该租户产生过哪些 topic 的事
+件，一个 `events/{env}/{tenant_id}/` 前缀已经覆盖该租户在这个 env 下的
+全部 topic。攒批键相应从 `(topic, env, 小时)` 三元键变成 `(topic, env,
+tenant_id, 小时)` 四元键（`event_archiver.py::_run_once`）——代价是同样
+的事件总量会拆成更多、更小的对象（租户越分散，对象数越多），这是"按
+前缀删除不需要读对象内容"这个合规能力的必要代价，是刻意取舍，不是性能
+回归。两个 topic（`run-events`/`domain-events`）的事件信封本就恒带
+`tenant_id`（前者是 `build_run_event` 的必填 kwarg，后者是
+`DOMAIN_EVENT_V1` 的必填字段），缺失时退化到哨兵前缀 `_unassigned`
+并记 warning，不静默把数据质量问题误记进某个真实租户的删除范围。
+
+**存量迁移——选"重写 key"，不是"保留旧前缀、删除时降级为全扫描"**：
+后者意味着要为 events/ 永久维护两条并行的删除代码路径（新布局前缀删
+除、旧布局整对象读出按行过滤重写），且旧布局对象存在的每一天，"删除
+某租户"这句承诺对那批数据都不成立——合规缺口被无限期延后，不是被解
+决。选择一次性重写：`app/infra/lake.py::migrate_legacy_event_objects()`
+列出 `events/` 前缀下段数匹配旧布局（8 段，第 2 段是已知 topic 名）的
+对象，逐个读出 NDJSON、按每行事件自带的 `tenant_id` 分组、每组重新落
+一个新布局对象，全部新对象写成功后才删旧对象（半途失败宁可旧对象重复
+存在等下次重跑，不会出现"删了旧的、新的没写全"的数据丢失窗口，天然幂
+等）。
+
+**存量迁移的真机执行范围（如实记录一个前提变化）**：本任务执行期间由
+协调者复核发现，本机此前存在两个 MinIO 实例——docker-compose 定义的
+`map-minio-1`（`127.0.0.1:29000`，持久卷 `map_miniodata`，是真实部署里
+存在的那一个）与上一轮 3A3 agent 手工 `docker run` 起的一次性容器
+`map3a3-minio-verify`（`19000`，命令行被 git-bash 的 MSYS 路径改写坑
+过，数据落在容器可写层、不在任何持久卷上）。此前 `test_lake.py` 默认
+连的是后者，3A3 声称的"真机验证通过"验的是这个一次性容器，不是部署里
+的 MinIO——`map-minio-1` 在本任务开始时**没有任何 Lake 桶、没有任何存
+量对象**。因此"本机 MinIO 里已经有按旧布局写入的对象"这个前提在真实
+部署实例上不成立；`19000` 那批数据是一次性验证产物，不是生产存量，本
+任务未将其纳入迁移范围（协调者裁定不迁，理由：它不属于任何 compose
+定义的服务，其存续与否不影响"部署里的 MinIO 数据能否按租户删除"这个
+合规问题本身）。`migrate_legacy_event_objects()` 已在 `map-minio-1`
+上用手工写入的旧布局对象（模拟修复前 `event_archiver` 的真实产出形
+态）真机跑过 `dry_run=True`/`dry_run=False` 两条路径，读回验证：旧对
+象消失、按租户拆出的新对象内容正确、互不混装（见
+`test_lake.py::test_migrate_legacy_event_objects_rewrites_mixed_tenant_object`
+与任务报告的真机输出记录）。真实部署此后如果积累了修复前的存量对象，
+运维直接调用这个函数即可完成迁移，不需要额外开发。
+
+**删除级联接入**：`LAKE_TARGETS` 里 `events/{env}/{tenant_id}/` 与
+`trajectories/{env}/{tenant_id}/` 两条前缀均已从"只设计接口"改为
+`TargetStatus.EXECUTABLE`，`execute_tenant_deletion()` 真正执行 Lake
+层删除（`_execute_lake_layer()`，按 `app.eventbus.schemas.ENV_VALUES`
+枚举 prod/sim 展开前缀，`dry_run=True` 走 `list_prefix()` 计数、
+`dry_run=False` 走 `delete_prefix()` 真删）——层序仍是 §4.1 论证的
+PG → Doris → Lake，Doris 维持 interface-only（见 §6.5）。跨租户误删验
+证已在 `map-minio-1` 上真机跑过：删除租户 A 后，A 的 events/trajectories
+对象前缀列举为空，租户 B 的同类对象一个不少（`test_retention_
+deletion.py::TestDeletionLakeIntegration::test_cross_tenant_deletion_
+removes_only_target_tenant`）。
+
+### 6.7 `object_storage.py` 缺"按前缀列出对象"能力——**已解决（同上批次，未改动 object_storage.py 本身）**
+
+`app/infra/object_storage.py` 仍然不在本批次允许改动的文件范围内，也
+仍然没有新增 `list_objects`/`delete_objects` 这类方法——但删除级联需要
+的"按前缀列出/删除对象"能力已经在 `app/infra/lake.py` 里补上
+（`list_prefix()`/`delete_prefix()`），实现方式是借用
+`object_storage._client()` 拿到底层 aioboto3 S3 客户端直接发
+`list_objects_v2`/`delete_objects`——这不是本模块发明的新访问方式，
+`test_lake.py` 此前的真机验证用例（`test_ensure_buckets_idempotent` 等）
+已经在这么做，只是把测试里的手法提升成了正式模块级 API。这条缺口对
+"删除级联能不能真正执行 Lake 层"这个问题已经不再是阻碍；`object_
+storage.py` 本身要不要补一个更通用的公开方法（而不是让调用方伸手进
+`_client()`），仍是留给未来批次的独立决定，不是紧迫问题。
 
 ### 6.8 审计落点是结构化日志，不是数据库表
 

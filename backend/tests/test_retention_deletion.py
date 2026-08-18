@@ -1,13 +1,18 @@
 """三期批次 3A6-2：PG 明细表清理（retention.py）+ 租户删除级联（deletion.py）
-（ADR-21）。
+（ADR-21）。三期 3A 收尾清单第⑤项起新增 Lake 层真实执行的覆盖。
 
 覆盖清单（任务书 §5）：PG 清理的窗口与批量语义、红线表被拒绝纳管、dry-run
 计划正确、审计留痕、flag 关不跑；``@pytest.mark.integration`` 覆盖活 Doris
-的 ``SHOW CREATE TABLE`` 断言（分层保留数字 + storage_policy 挂载结果）。
+的 ``SHOW CREATE TABLE`` 断言（分层保留数字 + storage_policy 挂载结果）以及
+真实 MinIO 上的跨租户 Lake 删除（本文件"最关键的一条"：删 A 不影响 B）。
 """
 from __future__ import annotations
 
+import json
 import logging
+import os
+import urllib.request
+import uuid
 from datetime import datetime, timedelta
 
 import pytest
@@ -17,6 +22,41 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.domain.models import MemoryItem, Message, RunEvent, uid
 from app.intelligence.governance import deletion as del_mod
 from app.intelligence.governance import retention as ret_mod
+
+# 真机验证用 MinIO——与 test_lake.py 同一份判断依据：默认指向 docker-compose
+# 的 minio 服务宿主映射端口（``map-minio-1``，持久卷 map_miniodata），不是
+# 上一轮遗留的一次性验证容器（19000，数据落在容器可写层，随时可能被清掉）。
+# 这里独立复制一份常量/reachability 判断而不是跨测试文件 import——本任务
+# 文件边界不包含 conftest.py，两个测试文件各自独立也更符合"测试文件不应该
+# 互相耦合"的原则。
+MINIO_TEST_ENDPOINT = os.environ.get("LAKE_TEST_S3_ENDPOINT",
+                                     "http://127.0.0.1:29000")
+MINIO_TEST_ACCESS_KEY = os.environ.get("LAKE_TEST_S3_ACCESS_KEY", "minioadmin")
+MINIO_TEST_SECRET_KEY = os.environ.get("LAKE_TEST_S3_SECRET_KEY", "minioadmin")
+
+
+def _minio_reachable() -> bool:
+    try:
+        urllib.request.urlopen(f"{MINIO_TEST_ENDPOINT}/minio/health/live",
+                               timeout=2)
+        return True
+    except Exception:
+        return False
+
+
+requires_minio = pytest.mark.skipif(
+    not _minio_reachable(),
+    reason=f"MinIO not reachable at {MINIO_TEST_ENDPOINT} — 本地未起验证容器，"
+          f"integration 测试组按约定跳过")
+
+
+@pytest.fixture
+def minio_endpoint(monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "S3_ENDPOINT", MINIO_TEST_ENDPOINT)
+    monkeypatch.setattr(settings, "S3_ACCESS_KEY", MINIO_TEST_ACCESS_KEY)
+    monkeypatch.setattr(settings, "S3_SECRET_KEY", MINIO_TEST_SECRET_KEY)
+    return MINIO_TEST_ENDPOINT
 
 # conftest.py 的 asyncio_mode=auto 让 async def test_* 自动识别为异步用例。
 
@@ -288,21 +328,38 @@ class TestDeletionPlan:
             del_mod.TargetStatus.EXCLUDED_RED_LINE)
         assert pg_items["decision_outcomes"].estimated_count is None
 
-    async def test_plan_includes_doris_and_lake_layers_as_interface_only(
-            self, session):
+    async def test_plan_includes_doris_as_interface_only(self, session):
         plan = await del_mod.request_tenant_deletion("tenant-x", session=session)
 
         doris_items = [i for i in plan.items if i.layer == del_mod.Layer.DORIS]
-        lake_items = [i for i in plan.items if i.layer == del_mod.Layer.LAKE]
         assert len(doris_items) == len(del_mod.DORIS_TENANT_SCOPED_TABLES)
         assert all(i.status == del_mod.TargetStatus.INTERFACE_ONLY
                   for i in doris_items)
+
+    def test_lake_events_and_trajectories_prefixes_are_executable(self):
+        """ADR-21 §6.6 已解决：event_archive_key 新增 tenant_id 路径段后，
+        events/ 前缀不再混装多租户，与 trajectories/ 一样可安全前缀删除、
+        标记为 EXECUTABLE——不再是修复前的 EXCLUDED_RED_LINE。"""
+        by_prefix = {lt.prefix_template: lt.status
+                    for lt in del_mod.LAKE_TARGETS}
+        assert by_prefix["events/{env}/{tenant_id}/"] == (
+            del_mod.TargetStatus.EXECUTABLE)
+        assert by_prefix["trajectories/{env}/{tenant_id}/"] == (
+            del_mod.TargetStatus.EXECUTABLE)
+        # map-datasets/map-models 两个 3E 占位桶尚未有真实写入方，维持
+        # INTERFACE_ONLY——这不是本次任务范围内要解决的缺口。
+        assert by_prefix["{tenant_id}/"] == del_mod.TargetStatus.INTERFACE_ONLY
+
+    async def test_plan_lake_items_reflect_executable_status(self, session):
+        plan = await del_mod.request_tenant_deletion("tenant-lake-plan",
+                                                      session=session)
+        lake_items = [i for i in plan.items if i.layer == del_mod.Layer.LAKE]
         assert len(lake_items) == len(del_mod.LAKE_TARGETS)
-        # 混装多租户事件对象前缀不该被标成可执行
-        mixed_tenant_prefix = [i for i in lake_items if "events/" in i.name]
-        assert mixed_tenant_prefix
-        assert all(i.status == del_mod.TargetStatus.EXCLUDED_RED_LINE
-                  for i in mixed_tenant_prefix)
+        events_item = next(i for i in lake_items if "events/" in i.name)
+        trajectories_item = next(i for i in lake_items
+                                 if "trajectories/" in i.name)
+        assert events_item.status == del_mod.TargetStatus.EXECUTABLE
+        assert trajectories_item.status == del_mod.TargetStatus.EXECUTABLE
 
     async def test_plan_is_marked_known_incomplete(self, session):
         plan = await del_mod.request_tenant_deletion("tenant-y", session=session)
@@ -319,9 +376,18 @@ class TestDeletionPlan:
         assert len(remaining) == 1
 
 
+async def _fake_lake_layer(tenant_id: str, *, dry_run: bool) -> dict:
+    """单元测试桩：这些用例要验的是 PG 层行为，不该因为 Lake 层需要真实
+    S3 连接而依赖本地 MinIO 是否在跑——真实 Lake 执行的覆盖在下面
+    ``TestDeletionLakeIntegration``（``@pytest.mark.integration``，探测不到
+    MinIO 就跳过,不是假装测过）。"""
+    return {"fake-bucket/fake-prefix/": 0}
+
+
 class TestDeletionExecution:
 
-    async def test_dry_run_does_not_delete_rows(self, session):
+    async def test_dry_run_does_not_delete_rows(self, session, monkeypatch):
+        monkeypatch.setattr(del_mod, "_execute_lake_layer", _fake_lake_layer)
         tid = "tenant-dryrun"
         await _mk_run_event(session, tenant_id=tid, created_at=datetime.utcnow())
         session.add(MemoryItem(tenant_id=tid, workspace_id=None, session_id=None,
@@ -338,13 +404,16 @@ class TestDeletionExecution:
         assert result.dry_run is True
         assert result.pg_deleted["run_events"] == 1
         assert result.pg_deleted["memory_items"] == 1
-        assert result.skipped_layers == ("doris", "lake")
+        assert result.skipped_layers == ("doris",)
+        assert result.lake_deleted == {"fake-bucket/fake-prefix/": 0}
 
         remaining = (await session.scalars(
             select(RunEvent.id).where(RunEvent.tenant_id == tid))).all()
         assert len(remaining) == 1  # dry-run 没删任何行
 
-    async def test_real_execution_deletes_only_executable_pg_targets(self, session):
+    async def test_real_execution_deletes_only_executable_pg_targets(
+            self, session, monkeypatch):
+        monkeypatch.setattr(del_mod, "_execute_lake_layer", _fake_lake_layer)
         tid = "tenant-real-delete"
         await _mk_run_event(session, tenant_id=tid, created_at=datetime.utcnow())
         await _mk_run_event(session, tenant_id=tid, created_at=datetime.utcnow())
@@ -357,14 +426,16 @@ class TestDeletionExecution:
 
         assert result.dry_run is False
         assert result.pg_deleted["run_events"] == 2
-        assert result.skipped_layers == ("doris", "lake")
+        assert result.skipped_layers == ("doris",)
 
         remaining_ids = set((await session.scalars(select(RunEvent.id))).all())
         assert remaining_ids == {other_tenant_event.id}  # 别的租户不受影响
 
-    async def test_execution_never_touches_red_line_tables(self, session):
+    async def test_execution_never_touches_red_line_tables(
+            self, session, monkeypatch):
         """即使真删（dry_run=False），红线表也绝不出现在 pg_deleted 里——
         执行器只处理 PG_TARGETS 里 status==EXECUTABLE 的目标。"""
+        monkeypatch.setattr(del_mod, "_execute_lake_layer", _fake_lake_layer)
         tid = "tenant-redline-check"
         await _mk_run_event(session, tenant_id=tid, created_at=datetime.utcnow())
 
@@ -377,11 +448,49 @@ class TestDeletionExecution:
         assert set(result.pg_deleted.keys()) == {
             "run_events", "messages", "memory_items"}
 
+    async def test_execute_lake_layer_enumerates_env_values_for_executable_targets(
+            self, monkeypatch):
+        """不连真实 MinIO，只验证 ``_execute_lake_layer`` 拼出来的前缀集合
+        是否正确——按 ENV_VALUES 展开、只覆盖 EXECUTABLE 目标、dry_run 走
+        list_prefix、真删走 delete_prefix。"""
+        calls: list[tuple[str, str, str]] = []
+
+        async def fake_list_prefix(bucket, prefix):
+            calls.append(("list", bucket, prefix))
+            return ["x"] * 2
+
+        async def fake_delete_prefix(bucket, prefix):
+            calls.append(("delete", bucket, prefix))
+            return 2
+
+        from app.infra import lake as lake_mod
+        monkeypatch.setattr(lake_mod, "list_prefix", fake_list_prefix)
+        monkeypatch.setattr(lake_mod, "delete_prefix", fake_delete_prefix)
+
+        result = await del_mod._execute_lake_layer("tenant-z", dry_run=True)
+        kinds = {c[0] for c in calls}
+        assert kinds == {"list"}, "dry_run=True 只应该调用 list_prefix"
+        prefixes = {c[2] for c in calls}
+        # 只有 EXECUTABLE 的两个前缀模板（trajectories/、events/）×两个
+        # ENV_VALUES，恰好 4 个——INTERFACE_ONLY 的 map-datasets/map-models
+        # （"{tenant_id}/" 模板）不该出现在这里面。
+        assert prefixes == {
+            "trajectories/prod/tenant-z/", "trajectories/sim/tenant-z/",
+            "events/prod/tenant-z/", "events/sim/tenant-z/",
+        }
+        assert all(v == 2 for v in result.values())
+
+        calls.clear()
+        await del_mod._execute_lake_layer("tenant-z", dry_run=False)
+        kinds = {c[0] for c in calls}
+        assert kinds == {"delete"}, "dry_run=False 只应该调用 delete_prefix"
+
 
 class TestDeletionAudit:
 
     async def test_plan_and_execution_emit_structured_audit_logs(
-            self, session, caplog):
+            self, session, caplog, monkeypatch):
+        monkeypatch.setattr(del_mod, "_execute_lake_layer", _fake_lake_layer)
         tid = "tenant-audit"
         await _mk_run_event(session, tenant_id=tid, created_at=datetime.utcnow())
 
@@ -398,6 +507,128 @@ class TestDeletionAudit:
                   and f"tenant_id={tid}" in m and "dry_run=False" in m
                   for m in messages)
         assert result.plan_id == plan.plan_id
+
+
+# =========================================== Lake 层真实执行（集成测试）====
+
+@requires_minio
+@pytest.mark.integration
+class TestDeletionLakeIntegration:
+    """本文件"最关键的一条"：跨租户误删验证——删除租户 A 的 Lake 数据，
+    租户 B 的对象必须一个都不少。真机对着 docker-compose 的 MinIO 实例跑
+    （见文件顶部 MINIO_TEST_ENDPOINT 的说明），不可达时整类跳过。"""
+
+    async def _seed_lake_events(self, minio_endpoint, tenant: str,
+                                env: str = "prod") -> str:
+        """直接用新布局的 event_archive_key 落一个对象，模拟"这个租户已经
+        有归档事件"——不经过真实 Kafka，只测 Lake 层的对象存在性。"""
+        from datetime import datetime as _dt
+
+        from app.eventbus.event_archiver import event_archive_key
+        from app.infra import lake
+        from app.infra.object_storage import object_storage
+
+        await lake.ensure_buckets((lake.RAW_BUCKET,))
+        when = _dt(2026, 8, 17, 12)
+        key = event_archive_key("run-events", env, tenant, when,
+                                f"seed-{uuid.uuid4().hex[:8]}")
+        await object_storage.put(
+            key, json.dumps({"tenant_id": tenant, "event_id": "e-1"}).encode(),
+            mime="application/x-ndjson", bucket=lake.RAW_BUCKET)
+        return key
+
+    async def _seed_lake_trajectory(self, minio_endpoint, tenant: str,
+                                    env: str = "prod") -> str:
+        from datetime import datetime as _dt
+
+        from app.infra import lake
+        from app.infra.object_storage import object_storage
+        from app.platform_services.trajectory_archive import trajectory_key
+
+        await lake.ensure_buckets((lake.RAW_BUCKET,))
+        when = _dt(2026, 8, 17, 12)
+        run_id = f"run-{uuid.uuid4().hex[:8]}"
+        key = trajectory_key(env, tenant, run_id, when)
+        await object_storage.put(key, b'{"run_id":"x"}\n',
+                                 mime="application/x-ndjson",
+                                 bucket=lake.RAW_BUCKET)
+        return key
+
+    @pytest.mark.asyncio
+    async def test_cross_tenant_deletion_removes_only_target_tenant(
+            self, minio_endpoint, session):
+        """造两个租户各自的 events + trajectories 对象 → 对租户 A 执行真删
+        → 断言 A 的对象全部消失、B 的对象一个不少。这是本任务最关键的验收
+        点，直接对着真实 MinIO 断言对象列举结果，不 mock 任何一层。"""
+        from app.infra import lake
+
+        tenant_a = f"t-cross-a-{uuid.uuid4().hex[:8]}"
+        tenant_b = f"t-cross-b-{uuid.uuid4().hex[:8]}"
+
+        a_event_key = await self._seed_lake_events(minio_endpoint, tenant_a)
+        a_traj_key = await self._seed_lake_trajectory(minio_endpoint, tenant_a)
+        b_event_key = await self._seed_lake_events(minio_endpoint, tenant_b)
+        b_traj_key = await self._seed_lake_trajectory(minio_endpoint, tenant_b)
+
+        # 迁移前置检查：两个租户各自的对象都真的写进去了
+        assert await lake.list_prefix(lake.RAW_BUCKET, f"events/prod/{tenant_a}/")
+        assert await lake.list_prefix(lake.RAW_BUCKET, f"events/prod/{tenant_b}/")
+
+        plan = await del_mod.request_tenant_deletion(tenant_a, session=session)
+        result = await del_mod.execute_tenant_deletion(
+            plan, dry_run=False, session=session)
+
+        assert result.dry_run is False
+        assert sum(result.lake_deleted.values()) >= 2, (
+            f"至少应该删掉 A 的 event+trajectory 两个对象，实际 "
+            f"{result.lake_deleted}")
+
+        # A 的对象必须全部消失
+        a_events_remaining = await lake.list_prefix(
+            lake.RAW_BUCKET, f"events/prod/{tenant_a}/")
+        a_traj_remaining = await lake.list_prefix(
+            lake.RAW_BUCKET, f"trajectories/prod/{tenant_a}/")
+        assert a_events_remaining == [], (
+            f"租户 A 的 events 对象应该全部被删除，实际残留 "
+            f"{a_events_remaining}")
+        assert a_traj_remaining == [], (
+            f"租户 A 的 trajectories 对象应该全部被删除，实际残留 "
+            f"{a_traj_remaining}")
+
+        # B 的对象必须一个都不少（最关键的断言：删多了比删不掉更糟）
+        b_events_remaining = await lake.list_prefix(
+            lake.RAW_BUCKET, f"events/prod/{tenant_b}/")
+        b_traj_remaining = await lake.list_prefix(
+            lake.RAW_BUCKET, f"trajectories/prod/{tenant_b}/")
+        assert b_events_remaining == [b_event_key], (
+            f"租户 B 的 events 对象不该受影响，实际 {b_events_remaining}")
+        assert b_traj_remaining == [b_traj_key], (
+            f"租户 B 的 trajectories 对象不该受影响，实际 {b_traj_remaining}")
+
+        # 收尾：清掉本用例给 B 留下的验证对象，不污染共享 MinIO 实例
+        await lake.delete_prefix(lake.RAW_BUCKET, f"events/prod/{tenant_b}/")
+        await lake.delete_prefix(lake.RAW_BUCKET, f"trajectories/prod/{tenant_b}/")
+
+    @pytest.mark.asyncio
+    async def test_dry_run_lists_but_does_not_delete(self, minio_endpoint,
+                                                      session):
+        from app.infra import lake
+
+        tenant = f"t-dryrun-lake-{uuid.uuid4().hex[:8]}"
+        await self._seed_lake_events(minio_endpoint, tenant)
+
+        plan = await del_mod.request_tenant_deletion(tenant, session=session)
+        result = await del_mod.execute_tenant_deletion(
+            plan, dry_run=True, session=session)
+
+        assert result.dry_run is True
+        assert result.lake_deleted[f"map-raw/events/prod/{tenant}/"] == 1
+
+        remaining = await lake.list_prefix(lake.RAW_BUCKET,
+                                           f"events/prod/{tenant}/")
+        assert len(remaining) == 1, "dry_run 不应该真的删除对象"
+
+        await lake.delete_prefix(lake.RAW_BUCKET, f"events/prod/{tenant}/")
 
 
 # =================================================== job registration ==

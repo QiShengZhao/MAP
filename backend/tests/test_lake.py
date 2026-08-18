@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import json
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 
 import pyarrow.parquet as pq
@@ -31,14 +32,21 @@ from app.platform_services.trajectory_archive import (_steps_to_parquet_bytes,
                                                        trajectory_key,
                                                        trajectory_parquet_key)
 
-# 本次任务专用起的验证用 MinIO（见任务报告"真实验证"一节：本机默认
-# localhost:9000 被一个无关的共享 minio-server 容器占用且凭据不同，不能
-# 直接复用；这里显式起一个独立端口的容器）。可用环境变量覆盖，方便换一台
-# 机器时不用改代码。
+# 真机验证用 MinIO——**三期 3A 收尾清单第⑤项修正**：此前默认指向
+# ``localhost:19000``，那是上一轮 3A3 agent 手工 `docker run` 起的一次性
+# 容器（``map3a3-minio-verify``），不属于 docker-compose 栈，命令行参数还
+# 被 git-bash 的 MSYS 路径改写坑过（``server D:/setup/Git/data`` 而不是
+# ``server /data``——真实数据落在容器可写层，不在任何持久卷上，`docker rm`
+# 一执行数据就没了）。真正部署里存在的 MinIO 是 docker-compose 的
+# ``minio`` 服务（容器名 ``map-minio-1``，持久卷 ``map_miniodata``），宿主
+# 侧映射端口 29000（见 docker-compose.yml；容器内网地址
+# ``http://minio:9000`` 只有 compose 网络内的服务能解析，宿主跑 pytest 必须
+# 用这个映射端口）。默认改指向这里，可用环境变量覆盖，方便换一台机器时不用
+# 改代码。
 import os  # noqa: E402
 
 MINIO_TEST_ENDPOINT = os.environ.get("LAKE_TEST_S3_ENDPOINT",
-                                     "http://localhost:19000")
+                                     "http://127.0.0.1:29000")
 MINIO_TEST_ACCESS_KEY = os.environ.get("LAKE_TEST_S3_ACCESS_KEY", "minioadmin")
 MINIO_TEST_SECRET_KEY = os.environ.get("LAKE_TEST_S3_SECRET_KEY", "minioadmin")
 
@@ -152,9 +160,25 @@ def test_steps_to_parquet_row_count_matches_steps_and_columns_present():
 
 
 def test_event_archive_key_layout():
+    """ADR-21 §6.6 修复后的布局：env/tenant_id 在前两段，与
+    trajectory_key 的段序一致（见 event_archive_key 的 docstring）。"""
     when = datetime(2026, 8, 17, 13, 5, 0)
-    key = event_archiver.event_archive_key("run-events", "prod", when, "b1")
-    assert key == "events/run-events/prod/2026/08/17/13/b1.ndjson"
+    key = event_archiver.event_archive_key(
+        "run-events", "prod", "t-1", when, "b1")
+    assert key == "events/prod/t-1/run-events/2026/08/17/13/b1.ndjson"
+
+
+def test_extract_tenant_id_reads_field():
+    assert event_archiver._extract_tenant_id({"tenant_id": "t-7"}) == "t-7"
+
+
+def test_extract_tenant_id_falls_back_to_sentinel_when_missing():
+    assert (event_archiver._extract_tenant_id({})
+           == event_archiver.UNASSIGNED_TENANT)
+    assert (event_archiver._extract_tenant_id({"tenant_id": "  "})
+           == event_archiver.UNASSIGNED_TENANT)
+    assert (event_archiver._extract_tenant_id({"tenant_id": None})
+           == event_archiver.UNASSIGNED_TENANT)
 
 
 def test_extract_env_defaults_to_prod_when_missing():
@@ -274,9 +298,15 @@ async def test_event_archiver_batches_and_writes_real_objects(minio_endpoint,
 
     when = datetime(2026, 8, 17, 9, 30, 0, tzinfo=timezone.utc)
     ts_ms = int(when.timestamp() * 1000)
+    # 唯一租户 id（而不是固定的 "t-1"）——本文件的 MinIO 现在是三期 3A 收尾
+    # 批次修正后真正共享的 compose 实例（见 MINIO_TEST_ENDPOINT 上方注释），
+    # 固定 id 在跨进程重复运行/并发场景下有被陈旧对象顶包的风险（同项目记忆
+    # 里记录过的"假绿"事故——固定 run id 让上一轮验证的陈旧对象冒充新写入）；
+    # 唯一 id 从根上避免这种可能，不用依赖"先清空前缀"这道防线单独兜底。
+    tenant_id = f"t-archiver-{uuid.uuid4().hex[:8]}"
     run_events = [
-        {"event_id": f"re-{i}", "run_id": "r-1", "tenant_id": "t-1", "seq": i,
-         "event_type": "tool.call", "ts_ms": ts_ms, "payload": "{}"}
+        {"event_id": f"re-{i}", "run_id": "r-1", "tenant_id": tenant_id,
+         "seq": i, "event_type": "tool.call", "ts_ms": ts_ms, "payload": "{}"}
         for i in range(3)
     ]
 
@@ -320,14 +350,16 @@ async def test_event_archiver_batches_and_writes_real_objects(minio_endpoint,
                         lambda *a, **kw: fake_consumer)
 
     hour = when.replace(minute=0, second=0, microsecond=0)
-    prefix = (f"events/{settings.KAFKA_TOPIC_RUN_EVENTS}/prod/"
+    # 新布局：events/{env}/{tenant_id}/{topic}/{y}/{m}/{d}/{H}/ ——tenant_id
+    # 是路径显式一段（ADR-21 §6.6 修复，见 event_archiver.event_archive_key
+    # docstring）。唯一 tenant_id（上方生成）已经让这条前缀天然干净，不需要
+    # 再靠"先清空前缀"兜底假绿风险，但仍保留这道防线——防的是同一个 hex 短
+    # 前缀万一撞车这种极小概率场景，属于纵深防御，不是本用例真正依赖的
+    # 正确性来源。
+    prefix = (f"events/prod/{tenant_id}/{settings.KAFKA_TOPIC_RUN_EVENTS}/"
              f"{hour:%Y}/{hour:%m}/{hour:%d}/{hour:%H}/")
     await lake.ensure_buckets((lake.RAW_BUCKET,))
     async with object_storage._client() as s3:
-        # 清掉这个前缀下任何遗留对象——MinIO 验证容器跨测试进程调用持久化
-        # 数据（没有每次重开的临时卷），重复跑本文件会在同一个前缀下累积
-        # 上一轮留下的批次对象，下面「应恰好落一个」的断言需要一个干净前缀
-        # 才有意义，不是在测归档器本身要有这个清理行为。
         stale = await s3.list_objects_v2(Bucket=lake.RAW_BUCKET, Prefix=prefix)
         for o in stale.get("Contents", []):
             await s3.delete_object(Bucket=lake.RAW_BUCKET, Key=o["Key"])
@@ -347,3 +379,191 @@ async def test_event_archiver_batches_and_writes_real_objects(minio_endpoint,
     lines = [json.loads(ln) for ln in written.decode("utf-8").splitlines() if ln]
     assert len(lines) == 3
     assert {ln["event_id"] for ln in lines} == {"re-0", "re-1", "re-2"}
+
+    await lake.delete_prefix(lake.RAW_BUCKET, prefix)  # 不留测试垃圾
+
+
+@requires_minio
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_event_archiver_separates_tenants_into_different_objects(
+        minio_endpoint, monkeypatch):
+    """ADR-21 §6.6 核心验收：同一个 (topic, env, 小时) 组合下，两个不同
+    租户的事件必须落进**两个不同的对象**，不能像修复前那样混装进同一个
+    NDJSON——这是"按前缀删除不需要读内容"这个合规能力成立的前提。"""
+    monkeypatch.setattr(settings, "EVENT_ARCHIVER_ENABLED", True)
+    monkeypatch.setattr(event_archiver, "BATCH_MAX_EVENTS", 100)
+    monkeypatch.setattr(event_archiver, "FLUSH_INTERVAL_SEC", 0.0)
+
+    async def _noop_beat(name):
+        return None
+
+    import app.platform_services.pipeline_health as ph
+    monkeypatch.setattr(ph, "beat", _noop_beat)
+
+    tenant_a = f"t-a-{uuid.uuid4().hex[:8]}"
+    tenant_b = f"t-b-{uuid.uuid4().hex[:8]}"
+    when = datetime(2026, 8, 17, 10, 0, 0, tzinfo=timezone.utc)
+    ts_ms = int(when.timestamp() * 1000)
+    events = (
+        [{"event_id": f"a-{i}", "run_id": "r-a", "tenant_id": tenant_a,
+          "seq": i, "event_type": "tool.call", "ts_ms": ts_ms, "payload": "{}"}
+         for i in range(2)] +
+        [{"event_id": f"b-{i}", "run_id": "r-b", "tenant_id": tenant_b,
+          "seq": i, "event_type": "tool.call", "ts_ms": ts_ms, "payload": "{}"}
+         for i in range(2)]
+    )
+
+    class _FakeMsg:
+        def __init__(self, value: bytes, timestamp_ms: int):
+            self.value = value
+            self.headers = []
+            self.timestamp = timestamp_ms
+
+    class _FakeTP:
+        def __init__(self, topic: str):
+            self.topic = topic
+
+    class _StopLoop(Exception):
+        pass
+
+    class _FakeConsumer:
+        def __init__(self, batches):
+            self._batches = list(batches)
+            self.commits = 0
+
+        async def start(self):
+            pass
+
+        async def stop(self):
+            pass
+
+        async def getmany(self, timeout_ms=1000, max_records=1000):
+            if not self._batches:
+                raise _StopLoop()
+            return self._batches.pop(0)
+
+        async def commit(self):
+            self.commits += 1
+
+    tp = _FakeTP(settings.KAFKA_TOPIC_RUN_EVENTS)
+    msgs = [_FakeMsg(json.dumps(e).encode("utf-8"), ts_ms) for e in events]
+    fake_consumer = _FakeConsumer([{tp: msgs}])
+    monkeypatch.setattr(event_archiver, "AIOKafkaConsumer",
+                        lambda *a, **kw: fake_consumer)
+
+    await lake.ensure_buckets((lake.RAW_BUCKET,))
+
+    with pytest.raises(_StopLoop):
+        await event_archiver._run_once()
+
+    hour = when.replace(minute=0, second=0, microsecond=0)
+    topic = settings.KAFKA_TOPIC_RUN_EVENTS
+    for tenant, expected_ids in ((tenant_a, {"a-0", "a-1"}),
+                                 (tenant_b, {"b-0", "b-1"})):
+        prefix = event_archiver.event_archive_key(
+            topic, "prod", tenant, hour, "").rsplit("/", 1)[0] + "/"
+        keys = await lake.list_prefix(lake.RAW_BUCKET, prefix)
+        assert len(keys) == 1, (
+            f"租户 {tenant} 应恰好有一个批次对象，实际 {keys}")
+        body = await object_storage.get(keys[0], bucket=lake.RAW_BUCKET)
+        lines = [json.loads(ln) for ln in body.decode("utf-8").splitlines()
+                if ln]
+        assert {ln["event_id"] for ln in lines} == expected_ids
+        assert all(ln["tenant_id"] == tenant for ln in lines), (
+            "对象里不该出现别的租户的事件行——这正是本次修复要保证的边界")
+
+    # 收尾清理——本文件现在指向真实 compose MinIO 实例（不是可随意丢弃的
+    # 一次性容器），不留测试垃圾。
+    await lake.delete_prefix(lake.RAW_BUCKET, f"events/prod/{tenant_a}/")
+    await lake.delete_prefix(lake.RAW_BUCKET, f"events/prod/{tenant_b}/")
+
+
+@requires_minio
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_list_prefix_and_delete_prefix_roundtrip(minio_endpoint):
+    tenant = f"t-prefix-{uuid.uuid4().hex[:8]}"
+    prefix = f"events/prod/{tenant}/"
+    await lake.ensure_buckets((lake.RAW_BUCKET,))
+    for i in range(3):
+        await object_storage.put(f"{prefix}run-events/2026/08/17/0{i}/b.ndjson",
+                                 b'{"x":1}\n', mime="application/x-ndjson",
+                                 bucket=lake.RAW_BUCKET)
+
+    keys = await lake.list_prefix(lake.RAW_BUCKET, prefix)
+    assert len(keys) == 3
+
+    deleted = await lake.delete_prefix(lake.RAW_BUCKET, prefix)
+    assert deleted == 3
+
+    remaining = await lake.list_prefix(lake.RAW_BUCKET, prefix)
+    assert remaining == []
+
+    # 空前缀删除是合法结果（0），不是异常
+    assert await lake.delete_prefix(lake.RAW_BUCKET, prefix) == 0
+
+
+@requires_minio
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_migrate_legacy_event_objects_rewrites_mixed_tenant_object(
+        minio_endpoint):
+    """ADR-21 §6.6 存量迁移验收：手工造一个「旧布局、混两个租户」的对象
+    （模拟修复前 event_archiver 写出来的真实存量形态），跑迁移，断言：
+    dry_run 只报告不动手；真跑之后旧对象消失、两个租户各自出现一个新布局
+    对象、内容按租户正确拆分、互不混装。"""
+    tenant_a = f"t-mig-a-{uuid.uuid4().hex[:8]}"
+    tenant_b = f"t-mig-b-{uuid.uuid4().hex[:8]}"
+    await lake.ensure_buckets((lake.RAW_BUCKET,))
+
+    legacy_key = "events/run-events/prod/2026/08/17/11/legacytest.ndjson"
+    legacy_lines = (
+        [json.dumps({"event_id": f"a-{i}", "tenant_id": tenant_a})
+         for i in range(2)] +
+        [json.dumps({"event_id": f"b-{i}", "tenant_id": tenant_b})
+         for i in range(3)]
+    )
+    await object_storage.put(
+        legacy_key, ("\n".join(legacy_lines) + "\n").encode("utf-8"),
+        mime="application/x-ndjson", bucket=lake.RAW_BUCKET)
+
+    dry = await lake.migrate_legacy_event_objects(lake.RAW_BUCKET, dry_run=True)
+    assert dry.dry_run is True
+    assert legacy_key in [d["legacy_key"] for d in dry.per_legacy_key]
+    this_legacy = next(d for d in dry.per_legacy_key
+                       if d["legacy_key"] == legacy_key)
+    assert set(this_legacy["tenant_ids"]) == {tenant_a, tenant_b}
+    assert this_legacy["event_count"] == 5
+    # dry_run 不应该真的写/删任何东西
+    assert (await object_storage.get(legacy_key, bucket=lake.RAW_BUCKET)) is not None
+
+    real = await lake.migrate_legacy_event_objects(lake.RAW_BUCKET, dry_run=False)
+    assert real.dry_run is False
+    this_real = next(d for d in real.per_legacy_key
+                     if d["legacy_key"] == legacy_key)
+    assert set(this_real["tenant_ids"]) == {tenant_a, tenant_b}
+
+    # 旧对象必须已被删除
+    with pytest.raises(Exception):
+        await object_storage.get(legacy_key, bucket=lake.RAW_BUCKET)
+
+    # 两个租户各自的新布局前缀下必须能找到刚迁移出来的内容，且互不混装
+    for tenant, expected_ids in ((tenant_a, {"a-0", "a-1"}),
+                                 (tenant_b, {"b-0", "b-1", "b-2"})):
+        prefix = f"events/prod/{tenant}/run-events/2026/08/17/11/"
+        keys = await lake.list_prefix(lake.RAW_BUCKET, prefix)
+        assert len(keys) == 1, f"{tenant} 迁移后应恰好一个新对象: {keys}"
+        body = await object_storage.get(keys[0], bucket=lake.RAW_BUCKET)
+        lines = [json.loads(ln) for ln in body.decode("utf-8").splitlines()
+                if ln]
+        assert {ln["event_id"] for ln in lines} == expected_ids
+        assert all(ln["tenant_id"] == tenant for ln in lines)
+
+    # 迁移是幂等的——旧对象已经不在了，再跑一次不应该重新"发现"它
+    again = await lake.migrate_legacy_event_objects(lake.RAW_BUCKET, dry_run=True)
+    assert legacy_key not in [d["legacy_key"] for d in again.per_legacy_key]
+
+    # 收尾：清掉本用例迁移产出的两个新对象，不在共享 MinIO 实例里留测试垃圾
+    await lake.delete_prefix(lake.RAW_BUCKET, f"events/prod/{tenant_a}/")
+    await lake.delete_prefix(lake.RAW_BUCKET, f"events/prod/{tenant_b}/")
