@@ -40,6 +40,32 @@ Doris BE 发起消费连接时用的地址，不是本脚本自己连 Kafka（�
 Doris FE 的 MySQL 协议下发 CREATE ROUTINE LOAD 语句，真正的 Kafka 消费在
 Doris BE 进程里发生）。
 
+== DROP TABLE 会静默废掉 routine load（2026-08-17 实测踩到）=============
+
+``DROP TABLE t`` 会把以 ``t`` 为目标的 routine load 直接置为 **CANCELLED**，
+``ReasonOfStateChanged: ErrorReason{code = 6, msg='table does not exist'}``。
+**重新建回同名表不会让它自动恢复**——job 永久停在 CANCELLED，而
+``SHOW ROUTINE LOAD``（不带 ALL）根本不列 CANCELLED 的 job，于是表面上"一切
+正常"，实际该表已经断流。要看见它必须 ``SHOW ALL ROUTINE LOAD``。
+
+真实案例：3A6-2 修 ``fact_domain_events`` 的 MoW 冷存策略误设时，唯一干净路
+径是 DROP + 重跑 ddl/（见 ddl/007_storage_policy_mount.sql 的记录）。表重建
+成功、DDL 复核无残留，但 ``rl_fact_domain_events`` 被连带取消且无人重建，
+``fact_domain_events`` 就此 0 行入库，直到 3A 收尾复核时才被发现。**修一个
+东西静默弄坏相邻的东西**，是本仓反复出现的形态。
+
+恢复办法：重跑 ``python -m analytics.ingest.routine_load --create``。
+``create_all()`` 用 ``SHOW ROUTINE LOAD`` 判重，CANCELLED 的 job 不在其中，
+因此会被重新创建（同名复用可行，已实测）。任何一次 DROP TABLE 之后都应该
+顺手跑一次。
+
+**已知缺口（未修）**：没有任何东西在监控 routine load 的存活。一个 job 被取
+消 = 该表静默断流，既不报警也不出现在 ``SHOW ROUTINE LOAD`` 里。
+``app/platform_services/pipeline_health.py`` 是本仓既有的管道健康上报机制，
+routine load 应该接进去（用 ``SHOW ALL ROUTINE LOAD`` 判 State，只要不是
+RUNNING/NEED_SCHEDULE 就算不健康），但该文件本轮由另一条并行任务占用，留作
+3A 之后的收尾项。
+
 用法::
 
     .venv-test/Scripts/python.exe backend/analytics/ingest/routine_load.py --create
