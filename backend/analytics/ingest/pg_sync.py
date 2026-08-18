@@ -252,6 +252,30 @@ _ODS_JOBS = [
                  "utm_campaign", "device", "country", "placement",
                  "variant_id", "created_at", "dt", "synced_at"),
     ),
+    # 3A6-4：3A 收尾清单第②项，补 ods_analytics_events（ERP source=erp +
+    # 商城买家 source=shopfront 统一埋点表，见 backend/app/domain/models.py
+    # AnalyticsEvent），供 services/shop_erp/api.py::analytics_overview 迁
+    # Doris。env 固定写 'prod'——该表没有原生 env/is_test 列也没有可靠的
+    # 关联路径能派生（多数事件如 page_view 不带 order_id），口径与
+    # products/erp_inventory/customer_profiles 同挡，详细论证见
+    # ddl/008_ods_analytics_events.sql 头注释。meta 是 PG 侧 JSON 列，
+    # ``meta::text`` 转成字符串——同 dim_agent_version 的 content_snapshot
+    # 处理（psycopg2 RealDictCursor 会把 JSON 列自动适配成 dict，不显式转
+    # text 的话传给 Doris STRING 列会在 executemany 时序列化成 Python repr
+    # 而不是 JSON 文本，get_json_string() 会解析失败）。
+    SyncJob(
+        name="ods_analytics_events",
+        pg_sql="""
+            SELECT id, tenant_id, 'prod' AS env, source, event, actor,
+                   session_id, path, meta::text AS meta, created_at,
+                   created_at::date AS dt, now() AS synced_at
+            FROM analytics_events
+        """,
+        doris_table="ods_analytics_events",
+        columns=("id", "tenant_id", "env", "source", "event", "actor",
+                 "session_id", "path", "meta", "created_at", "dt",
+                 "synced_at"),
+    ),
 ]
 
 ALL_PG_JOBS: tuple[SyncJob, ...] = tuple(
@@ -347,7 +371,17 @@ def run_doris_internal_job(doris_conn, name: str,
 def run_all(*, verbose: bool = True) -> dict[str, int]:
     """跑一整轮全部同步 job；返回 {job_name: 行数}（失败的 job 值为 -1，
     不中断其余 job——单个上游表结构漂移/连接抖动不该拖垮整批同步，同
-    guard_metrics_job 对单 target 失败的容错哲学）。"""
+    guard_metrics_job 对单 target 失败的容错哲学；这个 -1 哨兵**保留不动**）。
+
+    失败可见性（3A6-3 修复）：``-1`` 哨兵本身不再是唯一信号——本函数末尾
+    会把本轮的失败 job 汇总成一条 ``log.error``（而不是只有逐 job 的
+    ``log.exception``，那条日志埋在一堆成功 job 之间容易被扫过去）。这条
+    汇总日志是给"翻日志排障"的人看的；给"要报警"的人看的信号在调用方
+    ``pg_sync_loop()``——它读这里返回的 dict，一旦看到任何 -1 就**跳过**
+    本轮心跳（复用 ``app.platform_services.pipeline_health`` 的
+    ``PIPELINE_TTLS`` 失联判定，不新造一套），不需要本函数关心 redis/
+    心跳（保持同步、可在测试里直接调用不依赖事件循环）。
+    """
     results: dict[str, int] = {}
     pg_conn = pg_connect()
     doris_conn = doris_client.connect()
@@ -377,19 +411,64 @@ def run_all(*, verbose: bool = True) -> dict[str, int]:
     finally:
         pg_conn.close()
         doris_conn.close()
+    failed = [name for name, n in results.items() if n == -1]
+    if failed:
+        # 汇总一条 ERROR：整轮同步"跑完了"不等于"跑对了"，这条日志是唯一
+        # 能一眼看出"这轮有多少 job 静默做错事"的地方（逐 job 的
+        # log.exception 只在各自的 except 块里，不做汇总）。
+        log.error("pg_sync run_all(): %d/%d job(s) failed this round: %s",
+                  len(failed), len(results), failed)
+        if verbose:
+            print(f"[pg_sync] run_all(): {len(failed)}/{len(results)} "
+                  f"job(s) FAILED this round: {failed}")
     return results
 
 
 # ------------------------------------------------------------- scheduler 接线
+async def _pg_sync_tick() -> None:
+    """一次完整的「跑 run_all() + 心跳桥接」（3A6-3 修复）：只在**本轮全部
+    job 成功**（``run_all()`` 返回值里不含 -1）时才
+    ``beat("analytics_pg_sync")``；只要有一个 job 失败就跳过心跳——复用
+    ``pipeline_health.PIPELINE_TTLS`` 的失联判定，让"这批同步其实没进"
+    在 TTL 到期后自然冒成 ``/v1/platform/observability/pipelines`` 面板上
+    的 unhealthy，不需要另建一套失败通道。心跳失败本身（redis 抖动）不该
+    反过来打断同步，单独 try/except 兜住，同
+    ``outcome_settler.run_outcome_settler_tick`` 的写法。
+
+    拆成独立函数（而不是直接写进 ``pg_sync_loop`` 的 ``while True`` 里）是
+    为了不依赖真实事件循环的无限循环就能单测这条心跳桥接逻辑，同
+    ``guard_metrics_job.run_guard_metrics_tick``/
+    ``outcome_settler.run_outcome_settler_tick`` 的既有写法。
+    """
+    from app.platform_services.pipeline_health import beat
+
+    loop = asyncio.get_event_loop()
+    results = await loop.run_in_executor(None, lambda: run_all(verbose=False))
+    failed = [name for name, n in results.items() if n == -1]
+    if failed:
+        log.error(
+            "pg_sync tick: %d/%d job(s) failed (%s) — withholding heartbeat "
+            "so pipeline_health surfaces this as stale",
+            len(failed), len(results), failed)
+        return
+    try:
+        await beat("analytics_pg_sync")
+    except Exception:  # noqa: BLE001 —— 心跳失败不该打断同步本身
+        log.exception("pg_sync heartbeat failed")
+
+
 async def pg_sync_loop() -> None:
     """常驻循环：每 ``SYNC_INTERVAL_SEC``（默认 60s，"分钟级"）跑一轮
-    ``run_all()``。外层 try/except 兜底，与
+    ``_pg_sync_tick()``。外层 try/except 兜底，与
     ``app.scheduling.guard_metrics_job.guard_metrics_loop`` 同写法——单轮
-    失败不该杀死整个后台任务，下一轮继续。"""
-    loop = asyncio.get_event_loop()
+    失败不该杀死整个后台任务，下一轮继续（这一层的 except 兜的是"整轮都
+    跑不起来"的意外，比如 PG/Doris 连接建立阶段就炸了，``run_all()``
+    内部的 try/finally 都还没机会执行；这类异常发生时心跳分支自然不会被
+    走到，管道照样会因超时而在 pipeline_health 里变 stale，不需要这里
+    再单独处理）。"""
     while True:
         try:
-            await loop.run_in_executor(None, lambda: run_all(verbose=False))
+            await _pg_sync_tick()
         except Exception:  # noqa: BLE001
             log.exception("pg_sync loop tick failed")
         await asyncio.sleep(SYNC_INTERVAL_SEC)

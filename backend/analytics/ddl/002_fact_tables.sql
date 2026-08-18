@@ -16,6 +16,11 @@
 -- handoff/cost/failure 级明细）dynamic_partition.start=-90；按月分区的
 -- 业务结论事实（outcome/evaluation/reward/feedback/experiment/
 -- training_sample）dynamic_partition.start=-24（约 2 年）。
+--
+-- create_history_partition/history_partition_num 约定（3A6-3）：见
+-- ddl/003_ods_tables.sql 顶部「3A6-3」一节的完整真机实测结论（语义、与
+-- max_dynamic_partition_num 的关系、已有表的补挂路径），本文件下面每张
+-- 表照抄同一套两行属性，不重复展开。
 
 USE map_analytics;
 
@@ -60,6 +65,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "DAY",
   "dynamic_partition.start" = "-90",
   "dynamic_partition.end" = "3",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "8",
   "dynamic_partition.replication_num" = "1"
@@ -90,6 +97,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "DAY",
   "dynamic_partition.start" = "-90",
   "dynamic_partition.end" = "3",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "8",
   "dynamic_partition.replication_num" = "1"
@@ -132,6 +141,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "DAY",
   "dynamic_partition.start" = "-90",
   "dynamic_partition.end" = "3",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "8",
   "dynamic_partition.replication_num" = "1"
@@ -161,6 +172,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "DAY",
   "dynamic_partition.start" = "-90",
   "dynamic_partition.end" = "3",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "8",
   "dynamic_partition.replication_num" = "1"
@@ -193,6 +206,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "DAY",
   "dynamic_partition.start" = "-90",
   "dynamic_partition.end" = "3",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "4",
   "dynamic_partition.replication_num" = "1"
@@ -222,6 +237,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "DAY",
   "dynamic_partition.start" = "-90",
   "dynamic_partition.end" = "3",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "4",
   "dynamic_partition.replication_num" = "1"
@@ -269,6 +286,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "MONTH",
   "dynamic_partition.start" = "-24",
   "dynamic_partition.end" = "1",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "4",
   "dynamic_partition.replication_num" = "1"
@@ -303,6 +322,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "MONTH",
   "dynamic_partition.start" = "-24",
   "dynamic_partition.end" = "1",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "4",
   "dynamic_partition.replication_num" = "1"
@@ -328,6 +349,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "MONTH",
   "dynamic_partition.start" = "-24",
   "dynamic_partition.end" = "1",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "4",
   "dynamic_partition.replication_num" = "1"
@@ -353,6 +376,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "MONTH",
   "dynamic_partition.start" = "-24",
   "dynamic_partition.end" = "1",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "4",
   "dynamic_partition.replication_num" = "1"
@@ -381,6 +406,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "MONTH",
   "dynamic_partition.start" = "-24",
   "dynamic_partition.end" = "1",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "4",
   "dynamic_partition.replication_num" = "1"
@@ -411,6 +438,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "DAY",
   "dynamic_partition.start" = "-90",
   "dynamic_partition.end" = "3",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "4",
   "dynamic_partition.replication_num" = "1"
@@ -438,6 +467,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "DAY",
   "dynamic_partition.start" = "-90",
   "dynamic_partition.end" = "3",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "4",
   "dynamic_partition.replication_num" = "1"
@@ -464,6 +495,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "MONTH",
   "dynamic_partition.start" = "-24",
   "dynamic_partition.end" = "1",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "4",
   "dynamic_partition.replication_num" = "1"
@@ -504,6 +537,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "DAY",
   "dynamic_partition.start" = "-90",
   "dynamic_partition.end" = "3",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "8",
   "dynamic_partition.replication_num" = "1"
@@ -543,6 +578,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "DAY",
   "dynamic_partition.start" = "-90",
   "dynamic_partition.end" = "3",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "4",
   "dynamic_partition.replication_num" = "1"

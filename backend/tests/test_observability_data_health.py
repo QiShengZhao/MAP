@@ -43,6 +43,7 @@ async def test_pipeline_and_data_health_endpoints(client, db_session, redis):
     await beat("risk-consumer", redis)
     await beat("scheduler", redis)
     await beat("outcome_settler", redis)
+    await beat("analytics_pg_sync", redis)
 
     pipes = (await client.get("/v1/platform/observability/pipelines",
                               headers=h)).json()

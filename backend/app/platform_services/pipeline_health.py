@@ -25,6 +25,12 @@ PIPELINE_KEYS = (
     # 取舍（任务边界要求把新 job 注册进 PIPELINE_KEYS），提醒这两条通路
     # 存在但还没打开，而不是像 event_archiver 那样完全不出现在健康面板里。
     "domain_events_shadow",
+    # 3A6-3：PG→Doris 批同步（analytics/ingest/pg_sync.py）心跳。原先
+    # run_all() 单 job 失败只吞成返回 dict 里的 -1，调用方不读 dict 就完全
+    # 看不到——接进这里之后，pg_sync_loop() 只在整轮全部 job 成功时才
+    # beat，一旦有 job 失败就跳心跳，让失败在 TTL 到期后自然冒成这个面板
+    # 上的 unhealthy，不用另开一条失败通道。
+    "analytics_pg_sync",
 )
 HEARTBEAT_TTL = 120  # 秒；超过视为失联
 # 慢周期管道的专属失联阈值（默认 HEARTBEAT_TTL 只适合 ≤60s 周期的消费者/调度器）。
@@ -35,6 +41,10 @@ PIPELINE_TTLS: dict = {
     # domain_events_shadow 每 DOMAIN_EVENTS_SHADOW_INTERVAL_SEC（默认
     # 3600s）才 beat 一次——同 outcome_settler 同一算法：2×间隔 + 缓冲。
     "domain_events_shadow": 7260,
+    # analytics_pg_sync 每 ANALYTICS_PG_SYNC_INTERVAL_SEC（默认 60s）跑一轮
+    # ``pg_sync_loop()``——同上公式：2×60 + 60s 缓冲，避免默认 120s（恰好
+    # 等于 2×间隔、零缓冲）在正常调度抖动下偶发闪 degraded。
+    "analytics_pg_sync": 180,
 }
 
 

@@ -7,6 +7,9 @@
 -- INSERT ... SELECT，见 backend/analytics/ingest/pg_sync.py 里
 -- DWD_ORDER_ITEM_DETAIL_JOB 的注释——这一步不再回 PG，是 Doris 内部
 -- 表间物化，复用同一个 scheduler 注册器 job 的收尾阶段）。
+--
+-- create_history_partition/history_partition_num 约定（3A6-3）：见
+-- ddl/003_ods_tables.sql 顶部「3A6-3」一节。
 
 USE map_analytics;
 
@@ -49,6 +52,8 @@ PROPERTIES (
   "dynamic_partition.time_unit" = "MONTH",
   "dynamic_partition.start" = "-24",
   "dynamic_partition.end" = "1",
+  "dynamic_partition.create_history_partition" = "true",
+  "dynamic_partition.history_partition_num" = "-1",
   "dynamic_partition.prefix" = "p",
   "dynamic_partition.buckets" = "8",
   "dynamic_partition.replication_num" = "1"
