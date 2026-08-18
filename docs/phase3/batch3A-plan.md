@@ -129,7 +129,7 @@ Acceptance: 新事件含全部 v3 字段；audit-writer/relay/Flink 无重启故
 > | 9 | 业务域 ODS + 分层命名 | ✅ 6 表 + 分层前缀全覆盖 |
 >
 > **本波真机验证暴露、且已修的问题**（纸面 DDL 一个都发现不了）：
-> · `pg_sync` **只 upsert、从不传播删除** → PG 删过的行永久留在 Doris，对账漂移（实测差 3702，顺藤查出 6 条孤儿含派生 DWD 一条）。已清扫恢复；**归属已定**：稳态漂移归 pg_sync 未来的对账清扫，删除触发的漂移归 `deletion.py` 直删（ADR-21）。
+> · `pg_sync` **只 upsert、从不传播删除** → PG 删过的行永久留在 Doris，对账漂移（实测 `SUM(total_cents)` PG=1314999 vs Doris=1318701，**差 3702 是金额分值不是行数**——原文只写"差 3702"，写 ADR-03 时被指出有歧义，见 `deletion.py:52`；顺藤查出 6 条孤儿含派生 DWD 一条）。已清扫恢复；**归属已定**：稳态漂移归 pg_sync 未来的对账清扫，删除触发的漂移归 `deletion.py` 直删（ADR-21）。
 > · compose 里 kafka 端口映射 `19092:9092` 指向**容器无监听端口**（真实监听 29092/19092）；docker-proxy 照样接受 TCP，客户端表现为「连得上、bootstrap 立刻断」——**两个并行会话各自误判为 Windows 网络坑并绕过**。改 `19092:19092` 后宿主直连通过。
 > · Doris 在 **MoW 表**上表级 `dynamic_partition.storage_policy` **静默接受且不可撤销**（分区级有校验、表级没有）；`fact_domain_events` 误设后属性清除与删分区两条路都被挡，最终 DROP + 重建才干净。与 MinIO 静默丢生命周期规则同一形态。
 > · `risk-metrics` **本就是纯 JSON 不是 Avro**（三条独立证据），任务书前提被执行者推翻——直接建 format=json routine load，不需要桥接 topic。

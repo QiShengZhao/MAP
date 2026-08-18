@@ -44,14 +44,22 @@ plan.md §14），不属于任何单一业务域，与 ``agent_versions``/
 ``guard_targets``/``eval_registry_*`` 等既有治理表同一判据，随 PLATFORM
 库（``app.infra.db_bindings``）。
 
-**已知限制（如实记录）**：本批次两个首批写入方里，settler.py 的
-Outcome→Decision 边写在 CATALOG 会话（见 ``app.intelligence.lineage``
-模块 docstring「跨会话写入的当前可行性」一节）——这在物理分库真正落地
-前是安全的（``app.infra.db.session_maker`` 未配置 ``CATALOG_DATABASE_URL``
-时回落到与 PLATFORM 同一物理连接，见该模块顶部文档），分库那天需要
-连带把这条写入路径改成经 ``service_client`` RPC 或独立 PLATFORM 会话，
-与 ``app.domain.guard_models``/``settler._backfill_trajectory`` 等一批
-「暂时同库、分库时要收敛」的既有先例同一处境，不是本文件新增的债。
+**2026-08-17 更正**：本段原先写的是「settler.py 的 Outcome→Decision 边写
+在 CATALOG 会话」，并把读者指向 ``app.intelligence.lineage`` 模块 docstring
+的「跨会话写入的当前可行性」一节。两处都不属实，写 ADR-22 时逐行核对发现：
+
+- ``settler.py`` 的 ``record_edge`` 调用在 ``session_for(PLATFORM)`` 块内
+  （该文件 477–488 行，异常日志 "trajectory outcome_verdict backfill /
+  lineage edge ..." 正在同一块）。同文件 417 行确实有一个
+  ``session_for(CATALOG)``，但那是另一段取观测值的逻辑，与血缘边无关——
+  原文很可能是把这两处看串了。settler.py 自己的注释（462–467 行）写的
+  「``lineage_edges`` 同随 PLATFORM 库」才是对的。
+- ``app.intelligence.lineage`` 的模块 docstring 里没有「跨会话写入的当前
+  可行性」这一节，是一条失效引用。
+
+即：写入会话与表归属本来就一致（都是 PLATFORM），**不存在**原文描述的那个
+「暂时同库、分库时要收敛」的跨会话限制。保留这段更正而不是直接删掉原文，
+是因为原文已经被 ADR 引用过，需要留下可追溯的纠正记录。
 """
 from __future__ import annotations
 
