@@ -33,6 +33,12 @@ workbuddy/.issues/
 # WorkBuddy workspace memory (local only)
 .workbuddy/
 
+# Local editor/workspace rules (do not upload)
+.cursor/rules/
+
+# Local WorkBuddy workspace (do not upload)
+workbuddy/
+
 # Local verification artifacts (keep SKILL.md only)
 workbuddy/*.png
 workbuddy/*.py
