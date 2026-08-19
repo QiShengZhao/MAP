@@ -2,13 +2,14 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends
 from sqlalchemy import select, func
 from app.infra.db import get_db
+from app.config import settings
 from app.api.deps import get_auth
 from app.domain.models import UsageRecord
+from app.analytics.data_api import data_api, shape_endpoint_response
 
 router = APIRouter(prefix="/v1/usage", tags=["usage"])
 
-@router.get("/summary")
-async def usage_summary(days: int = 30, auth=Depends(get_auth), db=Depends(get_db)):
+async def _usage_summary_legacy(days: int = 30, auth=Depends(get_auth), db=Depends(get_db)):
     since = datetime.utcnow() - timedelta(days=days)
     rows = (await db.execute(
         select(UsageRecord.kind, func.sum(UsageRecord.quantity))
@@ -16,6 +17,20 @@ async def usage_summary(days: int = 30, auth=Depends(get_auth), db=Depends(get_d
                UsageRecord.created_at >= since)
         .group_by(UsageRecord.kind))).all()
     return {kind: int(total or 0) for kind, total in rows}
+
+
+@router.get("/summary")
+async def usage_summary(days: int = 30, auth=Depends(get_auth), db=Depends(get_db)):
+    if getattr(settings, "ANALYTICS_DATA_API_ENABLED", True):
+        try:
+            result = await data_api.query_async(
+                "usage_summary", tenant_id=auth.tenant_id, env="prod",
+                dimensions={"days": days, "_db": db})
+            return shape_endpoint_response("usage_summary", result)
+        except Exception:
+            if not getattr(settings, "ANALYTICS_PG_FALLBACK_ENABLED", False):
+                raise
+    return await _usage_summary_legacy(days, auth, db)
 
 @router.get("/budget")
 async def budget_status(auth=Depends(get_auth), db=Depends(get_db)):

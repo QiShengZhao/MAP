@@ -24,6 +24,8 @@ import { NotificationsPage } from "./pages/NotificationsPage";
 import { MemberPage } from "./pages/MemberPage";
 import { B2bPage } from "./pages/B2bPage";
 import { ApacPaymentsPage } from "./pages/ApacPaymentsPage";
+import { DataCatalogPage } from "./pages/DataCatalogPage";
+import { ReportsPage } from "./pages/ReportsPage";
 
 function usePageTracking() {
   const { api } = useAuth();
@@ -67,6 +69,8 @@ export function App() {
         <Route path="/crm" element={<Navigate to="/customers?tab=crm" replace />} />
         <Route path="/support" element={<Navigate to="/customers?tab=support" replace />} />
         <Route path="/stats" element={<StatsPage />} />
+        <Route path="/reports" element={<ReportsPage />} />
+        <Route path="/data-catalog" element={<DataCatalogPage />} />
         <Route path="/agent" element={<AgentPage />} />
         <Route path="/agent/workflows" element={<Navigate to="/agent?tab=workflows" replace />} />
         <Route path="/agent/workflows/:workflowId/edit" element={<WorkflowEditorPage />} />

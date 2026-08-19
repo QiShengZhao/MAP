@@ -396,6 +396,13 @@ class Settings(BaseSettings):
     # 三个端点。
     ANALYTICS_VIA_DORIS_ENABLED: bool = False
 
+    # 3I2/3I3：统一 Data API 迁移开关。默认开启，所有已迁端点先经
+    # Metric Registry/Data API；``ANALYTICS_VIA_DORIS_ENABLED`` 保留为旧
+    # 3A 兼容开关（开启它也会强制走 Data API）。PG 只作为显式的迁移期
+    # fallback，关闭下项即可 fail-loud 地验证直查已收敛。
+    ANALYTICS_DATA_API_ENABLED: bool = True
+    ANALYTICS_PG_FALLBACK_ENABLED: bool = False
+
     # 3A2-6：domain-events Avro→JSON 桥接（analytics/ingest/
     # domain_events_bridge.py）的常驻模式。一次性模式（run_bridge_once）
     # 3A2-3 交付时已真机验证；常驻 bridge_loop() 默认关闭——需要

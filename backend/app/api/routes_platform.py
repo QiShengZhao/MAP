@@ -34,6 +34,7 @@ from app.infra.redis_client import get_redis
 from app.platform_services.billing import BillingService
 from app.platform_services.carriers import (
     RegistrationResult, get_carrier_adapter)
+from app.analytics.data_api import data_api, shape_endpoint_response
 
 log = logging.getLogger("api.platform")
 router = APIRouter(prefix="/v1/platform", tags=["platform"])
@@ -49,9 +50,8 @@ async def _invalidate_catalog(db, tenant_id: str) -> None:
 
 
 # ---------- 总览 ----------
-@router.get("/overview")
-async def overview(tenant_id: str = "", by_tenant: int = 0,
-                   auth: AuthContext = padm, db=Depends(get_db)):
+async def _overview_legacy(tenant_id: str = "", by_tenant: int = 0,
+                           auth: AuthContext = padm, db=Depends(get_db)):
     tenants = await db.scalar(select(func.count()).select_from(Tenant))
     users = await db.scalar(select(func.count()).select_from(User))
     disabled = await db.scalar(select(func.count()).select_from(User).where(
@@ -206,6 +206,30 @@ async def overview(tenant_id: str = "", by_tenant: int = 0,
             "agent_total_runs": int(total_runs or 0),
             "total_tokens": int(tokens or 0), "paused_tenants": paused_tenants,
             "shop": shop}
+
+
+@router.get("/overview")
+async def overview(tenant_id: str = "", by_tenant: int = 0,
+                   auth: AuthContext = padm, db=Depends(get_db)):
+    """Platform dashboard through the same Data API boundary.
+
+    The platform view is cross-tenant by role, but the Data API still receives
+    the authenticated platform tenant as its mandatory security context; the
+    requested drill-down remains an internal dimension, never a predicate.
+    """
+    if getattr(settings, "ANALYTICS_DATA_API_ENABLED", True):
+        try:
+            result = await data_api.query_async(
+                "platform_overview", tenant_id=auth.tenant_id, env="prod",
+                dimensions={"tenant_filter": tenant_id, "by_tenant": by_tenant,
+                            "_db": db})
+            return shape_endpoint_response("platform_overview", result)
+        except Exception:
+            if not getattr(settings, "ANALYTICS_PG_FALLBACK_ENABLED", False):
+                raise
+            log.warning("platform_overview Data API failed; explicit PG fallback",
+                        exc_info=True)
+    return await _overview_legacy(tenant_id, by_tenant, auth, db)
 
 
 # ---------- 租户管理 ----------

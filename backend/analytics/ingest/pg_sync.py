@@ -310,7 +310,7 @@ DORIS_INTERNAL_JOBS: dict[str, tuple[str, ...]] = {
           order_status, seller_tenant_id, user_id, product_id, product_name,
           category_id, variant_sku, unit_price_cents, qty, shipped_qty,
           refunded_qty, returned_qty, cancelled_qty, discount_cents,
-          tax_cents, net_amount_cents, order_created_at, loaded_at
+          tax_cents, refunded_cents, net_amount_cents, order_created_at, loaded_at
         )
         SELECT
           oi.id AS order_item_id, oi.tenant_id, oi.dt, oi.env, oi.order_id,
@@ -318,7 +318,7 @@ DORIS_INTERNAL_JOBS: dict[str, tuple[str, ...]] = {
           o.user_id, oi.product_id, oi.product_name, p.category_id,
           oi.variant_sku, oi.unit_price_cents, oi.qty, oi.shipped_qty,
           oi.refunded_qty, oi.returned_qty, oi.cancelled_qty,
-          oi.discount_cents, oi.tax_cents,
+          oi.discount_cents, oi.tax_cents, o.refunded_cents,
           (oi.unit_price_cents * oi.qty - oi.discount_cents) AS net_amount_cents,
           oi.created_at AS order_created_at, now() AS loaded_at
         FROM ods_order_items oi
@@ -337,6 +337,107 @@ DORIS_INTERNAL_JOBS: dict[str, tuple[str, ...]] = {
         FROM fact_model_calls
         GROUP BY tenant_id, dt, COALESCE(model_name, ''),
                  COALESCE(agent_name, ''), COALESCE(env, '')
+        """,
+    ),
+    # 3I1-1: ODS -> DWD (Doris-local; no aggregation layer reaches PG/ODS).
+    "dwd_funnel_event_detail": (
+        """
+        INSERT INTO dwd_funnel_event_detail (
+          event_id, tenant_id, dt, env, event, session_id, product_id,
+          order_id, channel, variant_id, event_at, loaded_at
+        )
+        SELECT id, tenant_id, dt, env, event, session_id, product_id,
+               order_id, COALESCE(utm_source, ''), variant_id, created_at, now()
+        FROM ods_shop_funnel_events
+        """,
+    ),
+    "dwd_inventory_movement": (
+        """
+        INSERT INTO dwd_inventory_movement (
+          movement_id, tenant_id, dt, env, warehouse_id, product_id,
+          variant_id, qty_delta, movement_type, reference_id, occurred_at,
+          loaded_at
+        )
+        SELECT id, tenant_id, dt, env, warehouse_id, product_id, variant_id,
+               qty, 'snapshot', '', updated_at, now()
+        FROM ods_inventory
+        """,
+    ),
+    # Aggregate Key tables are rebuilt each tick so retries remain idempotent.
+    "dws_sku_daily": (
+        "TRUNCATE TABLE dws_sku_daily",
+        """
+        INSERT INTO dws_sku_daily (
+          tenant_id, env, dt, product_id, exposure_count, click_count,
+          add_to_cart_count, conversion_count, gmv_cents, gross_margin_cents,
+          order_count, updated_at
+        )
+        SELECT tenant_id, env, dt, product_id,
+               SUM(exposure_count), SUM(click_count), SUM(add_to_cart_count),
+               SUM(conversion_count), SUM(gmv_cents), SUM(gross_margin_cents),
+               SUM(order_count), now()
+        FROM (
+          SELECT tenant_id, env, dt, product_id,
+                 SUM(CASE WHEN event = 'view' THEN 1 ELSE 0 END) exposure_count,
+                 SUM(CASE WHEN event = 'click' THEN 1 ELSE 0 END) click_count,
+                 SUM(CASE WHEN event IN ('add_to_cart','cart_add') THEN 1 ELSE 0 END) add_to_cart_count,
+                 SUM(CASE WHEN event IN ('purchase','order_paid','conversion') THEN 1 ELSE 0 END) conversion_count,
+                 0 gmv_cents, 0 gross_margin_cents, 0 order_count
+          FROM dwd_funnel_event_detail
+          GROUP BY tenant_id, env, dt, product_id
+          UNION ALL
+          SELECT tenant_id, env, dt, product_id, 0, 0, 0, 0,
+                 SUM(unit_price_cents * qty), SUM(net_amount_cents), COUNT(DISTINCT order_id)
+          FROM dwd_order_item_detail
+          GROUP BY tenant_id, env, dt, product_id
+        ) s
+        GROUP BY tenant_id, env, dt, product_id
+        """,
+    ),
+    "dws_tenant_daily": (
+        "TRUNCATE TABLE dws_tenant_daily",
+        """
+        INSERT INTO dws_tenant_daily (
+          tenant_id, env, dt, gmv_cents, gross_margin_cents, refunded_cents,
+          order_count, inventory_turnover, hit_count, evaluable_count,
+          cost_cents, updated_at
+        )
+        SELECT tenant_id, env, dt, SUM(gmv_cents), SUM(gross_margin_cents),
+               SUM(refunded_cents), SUM(order_count), NULL, 0, 0, 0, now()
+        FROM (
+          SELECT tenant_id, env, dt, SUM(unit_price_cents * qty) gmv_cents,
+                 SUM(net_amount_cents) gross_margin_cents, 0 refunded_cents,
+                 COUNT(DISTINCT order_id) order_count
+          FROM dwd_order_item_detail GROUP BY tenant_id, env, dt
+          UNION ALL
+          SELECT tenant_id, env, dt, 0, 0, SUM(refunded_cents), 0
+          FROM (
+            SELECT tenant_id, env, dt, order_id, MAX(refunded_cents) refunded_cents
+            FROM dwd_order_item_detail GROUP BY tenant_id, env, dt, order_id
+          ) refunds GROUP BY tenant_id, env, dt
+        ) s
+        GROUP BY tenant_id, env, dt
+        """,
+    ),
+    "dws_channel_daily": (
+        "TRUNCATE TABLE dws_channel_daily",
+        """
+        INSERT INTO dws_channel_daily (
+          tenant_id, env, dt, channel, exposure_count, click_count,
+          add_to_cart_count, conversion_count, gmv_cents, updated_at
+        )
+        SELECT tenant_id, env, dt, channel, SUM(exposure_count), SUM(click_count),
+               SUM(add_to_cart_count), SUM(conversion_count), SUM(gmv_cents), now()
+        FROM (
+          SELECT tenant_id, env, dt, COALESCE(channel, '') channel,
+                 SUM(CASE WHEN event = 'view' THEN 1 ELSE 0 END) exposure_count,
+                 SUM(CASE WHEN event = 'click' THEN 1 ELSE 0 END) click_count,
+                 SUM(CASE WHEN event IN ('add_to_cart','cart_add') THEN 1 ELSE 0 END) add_to_cart_count,
+                 SUM(CASE WHEN event IN ('purchase','order_paid','conversion') THEN 1 ELSE 0 END) conversion_count,
+                 0 gmv_cents
+          FROM dwd_funnel_event_detail
+          GROUP BY tenant_id, env, dt, COALESCE(channel, '')
+        ) s GROUP BY tenant_id, env, dt, channel
         """,
     ),
 }

@@ -41,12 +41,12 @@ def build_signals() -> tuple[SignalSpec, ...]:
     return (
         SignalSpec(name=SIGNAL_MARGIN_RATE, domain=DOMAIN, entity="sku",
                    bucket="1d", unit="ratio", agg="last", origin="internal",
-                   source="erp_products"),
+                   source="metric_registry:gross_margin"),
         # 提升量 = 实际毛利 − 反事实基线（不动价的世界线），由结算器给出；
         # 直接用毛利绝对值做效果信号会把「本来就有的利润」记成动作的功劳。
         SignalSpec(name=SIGNAL_PROFIT_UPLIFT, domain=DOMAIN, entity="sku",
                    bucket="7d", unit="cents", agg="sum", origin="internal",
-                   source="sim_settlement"),
+                   source="metric_registry:gross_margin"),
     )
 
 

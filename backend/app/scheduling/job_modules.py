@@ -42,3 +42,7 @@ from app.intelligence.governance import retention as retention_sweeper_job  # no
 # P · 3A6-2 收尾项 · Doris routine load 存活监控（DROP TABLE 静默废掉 job
 # 缺口堵补），flag 默认开，见 analytics/ingest/routine_load_monitor.py。
 from analytics.ingest import routine_load_monitor  # noqa: F401,E402
+# P · 3I4 · DQ 规则常态检查（规则/结果/告警均持久化）。
+from app.analytics import data_quality_job  # noqa: F401
+# P · 3I6-2 · 标准报表订阅 → E1 通知 outbox。
+from app.analytics import report_subscription_job  # noqa: F401

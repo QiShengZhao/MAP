@@ -3,6 +3,14 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
+    # API runs inside the compose network; localhost would point back to the
+    # API container and make every Data API/Doris probe fail.  Keep the host
+    # and port explicit here while the host-side analytics tools continue to
+    # use their 127.0.0.1:9030 defaults.
+    environment:
+      DORIS_HOST: doris-fe
+      DORIS_QUERY_PORT: "9030"
+      DORIS_DATABASE: map_analytics
     ports: ["127.0.0.1:8000:8000"]
     depends_on: [postgres, redis, minio]
     volumes: ["newapidata:/newapi-data:ro"]
@@ -51,6 +59,13 @@ services:
     build: { context: ., dockerfile: services/Dockerfile.microservice, args: { SERVICE: shop_erp } }
     restart: unless-stopped
     env_file: .env
+    # The ERP service runs inside the compose network; localhost would point
+    # back to the service container and make the Registry-backed Data API miss
+    # Doris.  Host-side analytics tools keep their 127.0.0.1:9030 defaults.
+    environment:
+      DORIS_HOST: doris-fe
+      DORIS_QUERY_PORT: "9030"
+      DORIS_DATABASE: map_analytics
     depends_on: [postgres, redis, nacos]
     command: uvicorn services.shop_erp.main:app --host 0.0.0.0 --port 8000
     healthcheck:
@@ -81,8 +96,24 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
-    depends_on: [redis]
+    # pg_sync 的宿主开发默认是 127.0.0.1:5433；容器内必须走
+    # postgres:5432，否则调度器的同步 tick 会持续失败并拒绝心跳。
+    environment:
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_USER: agent_admin
+      PG_PASSWORD: agent_admin
+      PG_DATABASE: agent_platform
+    depends_on:
+      redis: { condition: service_started }
+      postgres: { condition: service_healthy }
     command: python -m app.scheduling.scheduler
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import redis,os,time; r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0')); t=float(r.get('pipeline:heartbeat:scheduler') or 0); raise SystemExit(0 if time.time()-t<120 else 1)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
   db-migrate:
     build: .
     environment:
@@ -271,6 +302,21 @@ services:
       interval: 10s
       timeout: 10s
       retries: 12
+  kafka-init:
+    image: confluentinc/cp-kafka:7.5.0
+    restart: "no"
+    depends_on:
+      kafka: { condition: service_healthy }
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        for topic in run-events run-events-json domain-events risk-metrics; do
+          kafka-topics --bootstrap-server kafka:29092 \
+            --create --if-not-exists --topic "$${topic}" \
+            --partitions 6 --replication-factor 1
+        done
+        echo "Kafka topics initialized"
   schema-registry:
     image: confluentinc/cp-schema-registry:7.5.0
     restart: unless-stopped
@@ -409,9 +455,21 @@ services:
     build: { context: ., dockerfile: backend/flink/Dockerfile }
     depends_on:
       flink-jobmanager: { condition: service_healthy }
-      kafka: { condition: service_started }
-    entrypoint: ["/bin/bash", "-c"]
+      kafka-init: { condition: service_completed_successfully }
+    # 提交端也必须注入与 JM/TM 相同的 checkpoint 配置。否则 PyFlink
+    # 客户端生成 JobGraph 时回落到 file:///opt/flink/checkpoints，而该
+    # 容器没有共享 checkpoint 卷，提交会在 JobMaster 初始化阶段失败。
+    entrypoint: ["/opt/flink/configure-flink.sh"]
+    environment:
+      FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-s3://map-flink-checkpoints/checkpoints/}
+      FLINK_S3_ENDPOINT: ${FLINK_S3_ENDPOINT:-http://minio:9000}
+      FLINK_S3_ACCESS_KEY: ${FLINK_S3_ACCESS_KEY:-minioadmin}
+      FLINK_S3_SECRET_KEY: ${FLINK_S3_SECRET_KEY:-minioadmin}
+    volumes:
+      - flink-checkpoints:/opt/flink/checkpoints
     command:
+      - /bin/bash
+      - -c
       - |
         set -e
         if curl -fs http://flink-jobmanager:8081/jobs/overview \

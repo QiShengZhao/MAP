@@ -201,14 +201,9 @@ WHERE 子句片段的函数"（该函数 docstring 原话，`service.py:97`）�
 
 ## 未决问题
 
-1. **指标口径（Metric Registry）部分未定案**——ADR-25 标题「数仓分层
-   **与指标口径**」的后半部分（Metric Registry 为口径唯一 Authority，
-   `SignalSpec`/Data API/实验指标三方同源，`plan.md:498`/`plan.md:588`）
-   不在本次范围。全仓 `grep -rli "MetricRegistry"` 只命中
-   `backend/app/config.py:385` 一处注释（"3I0 Metric Registry 口径拍板"），
-   没有任何实现代码——3I0 尚未开工。`batch3A-plan.md:325` 出口判据 #8
-   字面只要求「ADR-25（分层命名部分）定稿」，指标口径部分留给 3I0 落地
-   时续写本文件（新增章节）或另立子 ADR，本 ADR 不代为拍板。
+1. **指标口径（Metric Registry）部分已定案并实现（3I0，2026-08-18）**——
+   `metric_specs`/`metric_versions` 与人工审批升版规则见本 ADR「3I0 实施回填」；
+   Doris 真机注册/取数联调仍是 3I2 的验收工作。
 2. **`dws_`/`ads_` 层的 Doris 具体建表约束未经真机验证**——3I0 建第一批
    `dws_`/`ads_` 表时，是新建按天/月滚动的 `dws_` 聚合基表（ETL 定时写入，
    同 `ods_`/`dwd_` 的批同步模式）、还是复用已经验证过的 Doris 异步物化
@@ -221,3 +216,13 @@ WHERE 子句片段的函数"（该函数 docstring 原话，`service.py:97`）�
    API 本身（ADR-26，`plan.md:499`）也是 3I 范围、尚未落地，`ads_` 视图
    要不要对外暴露原始 SQL 查询能力、还是只服务 Data API 内部聚合，本
    ADR 不涉及，留给 3I0/3I2（Data API）联合裁定。
+
+## 3I0 实施回填（2026-08-18）
+
+指标口径部分已由 3I0 落地：`metric_specs` 是当前态 Authority，
+`metric_versions` 是 append-only 的口径快照；指标语义变更必须提供人工审批并
+自动生成 `MetricVersion + 1`。首批核心指标定义集中在
+`backend/app/analytics/metrics/registry.py`，每条定义声明维度粒度及其
+`dws_`/DWD 依赖表。DomainPack SignalSpec 已通过
+`metric_registry:<name>` source 标识对齐；DWS 真机刷新及两周双源对照仍是
+3I1-3 的验收项，未在本回填中宣称已完成。

@@ -232,13 +232,17 @@ async def suggest_purchase(tenant_id: str, db, sku_lines: str,
 
 
 async def analyze_sales(tenant_id: str, db, question: str,
-                        data_summary: str) -> dict | None:
+                        data_summary: str, *,
+                        metric_query: dict | None = None) -> dict | None:
     """自然语言问数（数据统计模块）。返回 {\"answer\": str, \"insights\": [str]}。"""
     system = ("You are a data analyst. Answer the merchant question based on "
               "the provided data. Reply ONLY with JSON: "
               "{\"answer\": str, \"insights\": [str]}.")
+    query_context = (f"\nRegistry metric query: {json.dumps(metric_query, ensure_ascii=False)}"
+                     if metric_query else "")
     return await agent_json(
-        tenant_id, db, system, f"Question: {question}\nData: {data_summary}")
+        tenant_id, db, system,
+        f"Question: {question}{query_context}\nData: {data_summary}")
 
 
 async def parse_collection(tenant_id: str, db, text: str) -> dict | None:

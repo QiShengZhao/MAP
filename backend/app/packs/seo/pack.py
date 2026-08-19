@@ -65,7 +65,7 @@ def build_signals() -> tuple[SignalSpec, ...]:
         SignalSpec(
             name=SIGNAL_RANK_POSITION, domain=DOMAIN, entity="page",
             bucket="1d", unit="rank", agg="last", origin="external",
-            source="google_search_console", lag="1d",
+            source="metric_registry:rank_position", lag="1d",
             noise=NoiseModel(kind="gaussian", scale=1.5,
                              min_detectable_effect=2.0),
             exogenous_shocks=("algorithm_update",)),
@@ -74,7 +74,7 @@ def build_signals() -> tuple[SignalSpec, ...]:
         SignalSpec(
             name=SIGNAL_ORGANIC_SESSIONS, domain=DOMAIN, entity="page",
             bucket="1d", unit="count", agg="sum", origin="internal",
-            source="web_analytics"),
+            source="metric_registry:organic_sessions"),
     )
 
 

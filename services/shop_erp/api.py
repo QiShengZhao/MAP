@@ -40,6 +40,8 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import Integer, String, cast, delete, func, or_, select, update
 
 from app.analytics import service as analytics_service
+from app.analytics.data_api import (data_api as analytics_data_api,
+                                    shape_endpoint_response)
 from app.api.deps import AuthContext, get_auth, require_role
 from app.config import settings
 from app.domain.erp_models import (
@@ -242,6 +244,54 @@ async def _cache_set_json(key: str, value: dict):
                                ex=settings.ERP_STATS_CACHE_TTL)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _analytics_data_api_enabled() -> bool:
+    """3I migration switch with 3A flag compatibility.
+
+    The new switch defaults to Data API. The older flag remains a one-way
+    force-on alias so existing deployments can roll forward without changing
+    their environment configuration.
+    """
+    return bool(getattr(settings, "ANALYTICS_DATA_API_ENABLED", True)
+                or settings.ANALYTICS_VIA_DORIS_ENABLED)
+
+
+def _analytics_pg_fallback_enabled() -> bool:
+    # Fail-loud by default; rollback to the old PG implementation is explicit.
+    return bool(getattr(settings, "ANALYTICS_PG_FALLBACK_ENABLED", False))
+
+
+def _ensure_endpoint_metric(name: str) -> None:
+    """No-op compatibility hook; production keys come from Metric Registry.
+
+    Endpoint code must not synthesize a second in-memory Authority. The
+    function remains as a named seam for tests/adapters that explicitly inject
+    a registry.
+    """
+    return None
+
+
+async def _run_endpoint_data_api(metric: str, auth: AuthContext, db,
+                                 legacy, *, dimensions=(), shaper=None):
+    """Run a legacy source adapter behind the common Data API boundary."""
+    _ensure_endpoint_metric(metric)
+    if _analytics_data_api_enabled():
+        try:
+            # 3I3 endpoints use their registered ADS/DWS query directly. The
+            # legacy callable below is only the explicit opt-in fallback.
+            result = await analytics_data_api.query_async(
+                metric, tenant_id=auth.tenant_id, env="prod",
+                dimensions={"dimensions": tuple(dimensions), "_db": db})
+            if shaper is None:
+                return shape_endpoint_response(metric, result)
+            return shaper(result)
+        except Exception:
+            if not _analytics_pg_fallback_enabled():
+                raise
+            log.warning("Data API metric=%s failed, explicit PG fallback", metric,
+                        exc_info=True)
+    return await legacy(auth, db)
 
 
 # ============================================================
@@ -615,9 +665,8 @@ async def list_agent_memories(agent_type: str = "source_import",
         "created_at": m.created_at.isoformat()} for m in rows]}
 
 
-@router.get("/agent/metrics")
-async def agent_metrics(auth: AuthContext = Depends(_erp_admin),
-                        db=Depends(get_db_erp)):
+async def _agent_metrics_legacy(auth: AuthContext = Depends(_erp_admin),
+                                db=Depends(get_db_erp)):
     rows = (await db.execute(select(
         ErpAgentRun.agent_type, ErpAgentRun.status, func.count(),
         func.avg(ErpAgentRun.duration_ms),
@@ -629,6 +678,15 @@ async def agent_metrics(auth: AuthContext = Depends(_erp_admin),
         "avg_duration_ms": round(float(avg or 0), 2),
         "fallback_runs": int(fallback or 0),
     } for typ, status, count, avg, fallback in rows]}
+
+
+@router.get("/agent/metrics")
+async def agent_metrics(auth: AuthContext = Depends(_erp_admin),
+                        db=Depends(get_db_erp)):
+    return await _run_endpoint_data_api(
+        "agent_metrics", auth, db, _agent_metrics_legacy,
+        dimensions=("tenant", "env", "agent_type", "status"),
+        shaper=lambda value: shape_endpoint_response("agent_metrics", value))
 
 
 @router.get("/agent/runs/{run_id}")
@@ -4516,9 +4574,8 @@ async def ops_health(auth: AuthContext = Depends(get_auth), db=Depends(get_db_er
 
 
 
-@router.get("/commerce/overview")
-async def commerce_overview(auth: AuthContext = Depends(get_auth),
-                            db=Depends(get_db_erp)):
+async def _commerce_overview_legacy(auth: AuthContext = Depends(get_auth),
+                                    db=Depends(get_db_erp)):
     """自有商店渠道总览：商品、库存、订单和异常统一聚合。
 
     商品归商户租户，订单归买家租户，因此订单统计必须使用 service
@@ -4575,6 +4632,15 @@ async def commerce_overview(auth: AuthContext = Depends(get_auth),
     }
 
 
+@router.get("/commerce/overview")
+async def commerce_overview(auth: AuthContext = Depends(get_auth),
+                            db=Depends(get_db_erp)):
+    return await _run_endpoint_data_api(
+        "commerce_overview", auth, db, _commerce_overview_legacy,
+        dimensions=("tenant", "env", "day"),
+        shaper=lambda value: shape_endpoint_response("commerce_overview", value))
+
+
 class AnalyticsTrackIn(BaseModel):
     event: str = Field(min_length=1, max_length=32)
     session_id: str = Field(default="", max_length=64)
@@ -4626,13 +4692,19 @@ async def _stats_overview_product_rows(db, tid: str, since: datetime):
     这几块**不**跟着搬（见 stats_overview 调用处注释），只有这个聚合
     子查询迁移。
     """
-    if settings.ANALYTICS_VIA_DORIS_ENABLED:
+    if _analytics_data_api_enabled():
         try:
-            doris_rows = analytics_service.stats_overview_product_sales(
-                tid, since=since, status_in=osm.PAID_STATUSES)
+            # 3I3：端点只调用统一 Data API；Metric Registry 通过 metric
+            # name 决定查询口径，租户/env/cache/rate-limit 在该入口收口。
+            doris_rows = analytics_data_api.query(
+                "sales_by_product", tenant_id=tid, env="prod",
+                since=since, status_in=osm.PAID_STATUSES,
+                limit=100_000)
             return [(r["product_id"], int(r["total_qty"] or 0),
                     int(r["total_gmv_cents"] or 0)) for r in doris_rows]
         except Exception:  # noqa: BLE001
+            if not _analytics_pg_fallback_enabled():
+                raise
             log.warning("stats_overview: Doris query failed, falling back "
                        "to PG direct query", exc_info=True)
     return (await db.execute(
@@ -4710,14 +4782,17 @@ async def _stats_trend_daily_agg(db, tid: str, since: datetime) -> dict:
       另开旁路会话——过滤仍显式写 ``Product.tenant_id == tid``，但读写的
       是同一个会话，不存在"用一个能看全租户的会话去手工挑"的旁路形状。
     """
-    if settings.ANALYTICS_VIA_DORIS_ENABLED:
+    if _analytics_data_api_enabled():
         try:
-            doris_rows = analytics_service.stats_trend_daily(
-                tid, since=since, status_in=osm.PAID_STATUSES)
+            doris_rows = analytics_data_api.query(
+                "sales_trend", tenant_id=tid, env="prod", since=since,
+                status_in=osm.PAID_STATUSES, limit=90)
             return {str(r["dt"]): (int(r["total_qty"] or 0),
                                    int(r["total_gmv_cents"] or 0))
                    for r in doris_rows}
         except Exception:  # noqa: BLE001
+            if not _analytics_pg_fallback_enabled():
+                raise
             log.warning("stats_trend: Doris query failed, falling back "
                        "to PG direct query", exc_info=True)
     rows = (await db.execute(
@@ -4767,21 +4842,60 @@ class AskIn(BaseModel):
 @router.post("/stats/ask")
 async def stats_ask(body: AskIn, auth: AuthContext = Depends(get_auth),
                     db=Depends(get_db_erp)):
-    """自然语言问数：Agent 基于实时数据摘要回答；失败降级为通用提示。"""
+    """自然语言问数：先解析为 Registry 指标，再让 Agent 组织答案。
+
+    迁移期间 ``ANALYTICS_VIA_DORIS_ENABLED`` 关闭时保留旧 PG 回落，打开时
+    只经 Data API 取销售指标；LLM 永远只接收已按租户/env 隔离后的摘要，
+    不再自行读取 PG 聚合文本。
+    """
     tid = auth.tenant_id
     since = _now() - timedelta(days=30)
-    rows = (await db.execute(
-        select(OrderItem.product_name, func.sum(OrderItem.qty),
-               func.sum(OrderItem.qty * OrderItem.unit_price_cents))
-        .join(Order, Order.id == OrderItem.order_id)
-        .where(OrderItem.tenant_id == tid,
-               Order.created_at >= since,
-               Order.status.in_(list(osm.PAID_STATUSES)))
-        .group_by(OrderItem.product_name)
-        .order_by(func.sum(OrderItem.qty).desc()).limit(20))).all()
-    data = "\n".join(f"{n}: qty={q}, gmv_cents={g}" for n, q, g in rows) \
-        or "(no sales)"
-    result = await erp_ai.analyze_sales(tid, db, body.question, data)
+    # The model receives an approved Registry identity and bounded parameters;
+    # it never receives a SQL string to invent/execute.
+    metric_query = {
+        "metric": "sales_by_product", "version": 1,
+        "tenant_id": tid, "env": "prod",
+        "window_days": 30, "dimensions": ["product"],
+    }
+    if _analytics_data_api_enabled():
+        try:
+            rows = analytics_data_api.query(
+                "sales_by_product", tenant_id=tid, env="prod", since=since,
+                status_in=osm.PAID_STATUSES, limit=20)
+            data = "\n".join(
+                f"{r.get('product_id')}: qty={r.get('total_qty')}, "
+                f"gmv_cents={r.get('total_gmv_cents')}" for r in rows
+            ) or "(no sales)"
+        except Exception:  # noqa: BLE001
+            if not _analytics_pg_fallback_enabled():
+                raise
+            log.warning("stats/ask: Data API query failed, falling back to PG",
+                        exc_info=True)
+            rows = (await db.execute(
+                select(OrderItem.product_name, func.sum(OrderItem.qty),
+                       func.sum(OrderItem.qty * OrderItem.unit_price_cents))
+                .join(Order, Order.id == OrderItem.order_id)
+                .where(OrderItem.tenant_id == tid,
+                       Order.created_at >= since,
+                       Order.status.in_(list(osm.PAID_STATUSES)))
+                .group_by(OrderItem.product_name)
+                .order_by(func.sum(OrderItem.qty).desc()).limit(20))).all()
+            data = "\n".join(f"{n}: qty={q}, gmv_cents={g}" for n, q, g in rows) \
+                or "(no sales)"
+    else:
+        rows = (await db.execute(
+            select(OrderItem.product_name, func.sum(OrderItem.qty),
+                   func.sum(OrderItem.qty * OrderItem.unit_price_cents))
+            .join(Order, Order.id == OrderItem.order_id)
+            .where(OrderItem.tenant_id == tid,
+                   Order.created_at >= since,
+                   Order.status.in_(list(osm.PAID_STATUSES)))
+            .group_by(OrderItem.product_name)
+            .order_by(func.sum(OrderItem.qty).desc()).limit(20))).all()
+        data = "\n".join(f"{n}: qty={q}, gmv_cents={g}" for n, q, g in rows) \
+            or "(no sales)"
+    result = await erp_ai.analyze_sales(
+        tid, db, body.question, data, metric_query=metric_query)
     if not result:
         result = {"answer": "数据已准备好。可尝试问:近 30 日哪个商品销量最高?",
                   "insights": ["Agent 不可用,已降级"]}
@@ -4802,10 +4916,14 @@ async def _analytics_overview_erp_agg(db, tid: str, since: datetime) -> dict:
     都回落本函数下半段的 PG 直查——与 stats_overview/stats_trend 同一降级
     哲学，不返回空数据。
     """
-    if settings.ANALYTICS_VIA_DORIS_ENABLED:
+    if _analytics_data_api_enabled():
         try:
-            return analytics_service.analytics_overview_erp(tid, since=since)
+            return analytics_data_api.query(
+                "analytics_overview_erp", tenant_id=tid, env="prod",
+                since=since, limit=1000)
         except Exception:  # noqa: BLE001
+            if not _analytics_pg_fallback_enabled():
+                raise
             log.warning("analytics_overview: ERP-segment Doris query "
                        "failed, falling back to PG direct query",
                        exc_info=True)
@@ -4859,11 +4977,14 @@ async def _analytics_overview_buyer_agg(db, ptid: str,
     上完全等价，不是口径变化，是把"PG 端本就成立的隐含不变量"显式喂给一个
     要求非空 tenant_id 的入口。
     """
-    if settings.ANALYTICS_VIA_DORIS_ENABLED:
+    if _analytics_data_api_enabled():
         try:
-            return analytics_service.analytics_overview_buyer(
-                ptid, since=since)
+            return analytics_data_api.query(
+                "analytics_overview_buyer", tenant_id=ptid, env="prod",
+                since=since, limit=1000)
         except Exception:  # noqa: BLE001
+            if not _analytics_pg_fallback_enabled():
+                raise
             log.warning("analytics_overview: buyer-segment Doris query "
                        "failed, falling back to PG direct query",
                        exc_info=True)
@@ -6684,8 +6805,7 @@ def _report_csv(rep: dict) -> str:
     return "\ufeff" + buf.getvalue()
 
 
-@router.get("/settlement/report")
-async def erp_settlement_report(
+async def _erp_settlement_report_legacy(
     period: str = Query("month", pattern="^(month|day)$"),
     from_date: str = "", to_date: str = "",
     preset: str = Query("", pattern="^(|7d|30d|90d|quarter)$"),
@@ -6718,6 +6838,24 @@ async def erp_settlement_report(
                         media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{fname}"'})
     return rep
+
+
+@router.get("/settlement/report")
+async def erp_settlement_report(
+    period: str = Query("month", pattern="^(month|day)$"),
+    from_date: str = "", to_date: str = "",
+    preset: str = Query("", pattern="^(|7d|30d|90d|quarter)$"),
+    currency: str = "",
+    limit: int = Query(0, ge=0, le=500),
+    offset: int = Query(0, ge=0),
+    fmt: str = Query("json", alias="format", pattern="^(json|csv)$"),
+    auth: AuthContext = Depends(get_auth), db=Depends(get_db_erp)):
+    return await _run_endpoint_data_api(
+        "settlement_report", auth, db,
+        lambda a, d: _erp_settlement_report_legacy(
+            period, from_date, to_date, preset, currency, limit, offset,
+            fmt, a, d), dimensions=("tenant", "env", "day"),
+        shaper=lambda value: shape_endpoint_response("settlement_report", value))
 
 
 @router.get("/payouts")
@@ -7070,9 +7208,8 @@ async def crm_update_task(task_id: str, body: dict,
     return {"ok": True, "task": _task_public(t)}
 
 
-@router.get("/crm/overview")
-async def crm_overview(auth: AuthContext = Depends(_erp_operator),
-                       db=Depends(get_db_erp)):
+async def _crm_overview_legacy(auth: AuthContext = Depends(_erp_operator),
+                               db=Depends(get_db_erp)):
     """CRM 总览：联系人总数 / 流失风险数 / 未完成任务 / 分状态分布。"""
     tid = auth.tenant_id
     total = await db.scalar(select(func.count()).select_from(
@@ -7089,6 +7226,15 @@ async def crm_overview(auth: AuthContext = Depends(_erp_operator),
     return {"total_contacts": int(total or 0), "at_risk": int(at_risk or 0),
             "open_tasks": int(open_tasks or 0),
             "by_status": {s: int(n) for s, n in by_status}}
+
+
+@router.get("/crm/overview")
+async def crm_overview(auth: AuthContext = Depends(_erp_operator),
+                       db=Depends(get_db_erp)):
+    return await _run_endpoint_data_api(
+        "crm_overview", auth, db, _crm_overview_legacy,
+        dimensions=("tenant", "env"),
+        shaper=lambda value: shape_endpoint_response("crm_overview", value))
 
 
 # ============================================================

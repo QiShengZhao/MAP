@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS dwd_order_item_detail (
   cancelled_qty       INT,
   discount_cents      BIGINT,
   tax_cents           BIGINT,
+  refunded_cents      BIGINT,
   -- 行净额（分）：(unit_price_cents * qty) - discount_cents，派生列，写入
   -- 时算好，避免每次查询都在 Doris 侧重算。
   net_amount_cents    BIGINT,

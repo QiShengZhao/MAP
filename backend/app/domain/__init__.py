@@ -14,3 +14,8 @@
 会），监听器就已经挂好。
 """
 from app.domain import version_models  # noqa: F401
+# Metric Registry (3I0) is a platform authority. Import it here so metadata
+# creation/runtime startup always registers its tables.
+from app.domain import metric_models  # noqa: F401
+from app.domain import data_quality_models  # noqa: F401
+from app.domain import report_models  # noqa: F401

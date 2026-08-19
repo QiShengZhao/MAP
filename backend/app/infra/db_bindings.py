@@ -61,6 +61,10 @@ TABLE_DB: dict[str, str] = {
     # session_for(PLATFORM)），读方是 scheduling.guard_metrics_job 定时器
     # （同样 session_for(PLATFORM)）。
     "guard_targets": PLATFORM,         # lane P 3A0-8b
+    # Metric Registry is platform-wide; tenant/env are query dimensions, not
+    # registry storage columns.
+    "metric_specs": PLATFORM,          # lane P 3I0
+    "metric_versions": PLATFORM,       # lane P 3I0 append-only history
     "risk_rules": PLATFORM,
     "risk_incidents": PLATFORM,
     "workflow_defs": PLATFORM,       # 编排定义/运行记录/节点执行 + MCP 连接
@@ -317,6 +321,12 @@ TABLE_DB: dict[str, str] = {
     "notification_providers": SUPPORT,
     "notification_preferences": SUPPORT,
     "notification_messages": SUPPORT,
+    # 3I4 数据质量规则/运行/告警：平台治理事实源
+    "data_quality_rules": PLATFORM,
+    "data_quality_runs": PLATFORM,
+    "data_quality_alerts": PLATFORM,
+    # 3I6-2 订阅定义与通知 outbox 同属支持域
+    "report_subscriptions": SUPPORT,
 }
 
 

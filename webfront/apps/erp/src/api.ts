@@ -442,6 +442,22 @@ export function erpApi(api: ApiClient) {
     analyticsOverview: (days = 7) => api.get<AnalyticsOverview>("/v1/erp/analytics/overview", q({ days })),
     statsAsk: (question: string) => api.post<{ question: string; answer: string; insights: string[] }>("/v1/erp/stats/ask", { question }),
     commerceOverview: () => api.get<CommerceOverview>("/v1/erp/commerce/overview"),
+    // 3I 数据中台：目录、DQ 与标准商家报表统一走 Data API
+    dataCatalog: (p?: { q?: string; asset_type?: string; limit?: number }) =>
+      api.get<{ assets: Array<Record<string, unknown>>; total: number }>("/v1/data-catalog/assets", q(p)),
+    dataCatalogLineage: (id: string) =>
+      api.get<{ asset_id: string; edges: Array<Record<string, unknown>> }>(`/v1/data-catalog/assets/${id}/lineage`),
+    dataQuality: () => api.get<{ results: Array<Record<string, unknown>> }>("/v1/data-quality/results"),
+    merchantDailyReport: (p?: { date_from?: string; date_to?: string }) =>
+      api.get<Record<string, unknown>>("/v1/erp/reports/daily", q(p)),
+    conversionFunnelReport: (p?: { date_from?: string; date_to?: string; channel?: string }) =>
+      api.get<{ stages: Array<{ stage: string; count: number; conversion_rate: number | null }> }>("/v1/erp/reports/funnel", q(p)),
+    inventoryTurnoverReport: (p?: { date_from?: string; date_to?: string }) =>
+      api.get<Record<string, unknown>>("/v1/erp/reports/inventory-turnover", q(p)),
+    createReportSubscription: (body: Record<string, unknown>) =>
+      api.post<Record<string, unknown>>("/v1/erp/reports/subscriptions", body),
+    reportSubscriptions: () =>
+      api.get<{ subscriptions: Array<Record<string, unknown>> }>("/v1/erp/reports/subscriptions"),
     // 网站管理
     websiteSites: () => api.get<{ sites: WebsiteSite[] }>("/v1/erp/website/sites"),
     websiteSite: (id: string) => api.get<{ site: WebsiteSite }>(`/v1/erp/website/sites/${id}`),

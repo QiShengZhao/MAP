@@ -51,6 +51,17 @@ from services.shop_order import order_statemachine as osm
 _STATUS_TUPLE = osm.PAID_STATUSES  # ('paid','partially_shipped','shipped','delivered','partially_refunded')
 
 
+@pytest.fixture(autouse=True)
+def _enable_legacy_pg_fallback_for_this_3a_suite(monkeypatch):
+    """This file is the historical 3A fallback/old-vs-new suite.
+
+    3I changes the production default to Data API with PG fallback opt-in. The
+    tests below intentionally exercise the old PG path, so opt into that path
+    explicitly rather than relying on the removed implicit default.
+    """
+    monkeypatch.setattr(settings, "ANALYTICS_PG_FALLBACK_ENABLED", True)
+
+
 def _uid(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:10]}"
 

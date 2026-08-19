@@ -46,10 +46,10 @@ def build_signals() -> tuple[SignalSpec, ...]:
     return (
         SignalSpec(name=SIGNAL_ABANDONED_RATE, domain=DOMAIN, entity="cart",
                    bucket="1d", unit="ratio", agg="last", origin="internal",
-                   source="shop_funnel_events"),
+                   source="metric_registry:funnel_exposure"),
         SignalSpec(name=SIGNAL_RECOVERED_GMV, domain=DOMAIN, entity="cart",
                    bucket="7d", unit="cents", agg="sum", origin="internal",
-                   source="shop_orders"),
+                   source="metric_registry:gmv"),
     )
 
 

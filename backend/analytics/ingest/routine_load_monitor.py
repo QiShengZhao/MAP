@@ -17,7 +17,7 @@ import asyncio
 import logging
 import os
 
-from analytics import routine_load
+from analytics.ingest import routine_load
 
 log = logging.getLogger("analytics.routine_load_monitor")
 

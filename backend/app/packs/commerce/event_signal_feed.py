@@ -44,13 +44,13 @@ def build_event_signals() -> tuple[SignalSpec, ...]:
     return (
         SignalSpec(name=SIGNAL_REFUNDED_CENTS, domain=DOMAIN, entity="order",
                    bucket="7d", unit="cents", agg="last", origin="internal",
-                   source="erp_outbox_events"),
+                   source="metric_registry:refund_rate"),
         SignalSpec(name=SIGNAL_CANCEL_COUNT, domain=DOMAIN, entity="order",
                    bucket="1d", unit="count", agg="sum", origin="internal",
-                   source="erp_outbox_events"),
+                   source="metric_registry:order_count"),
         SignalSpec(name=SIGNAL_PRICE_CHANGES, domain=DOMAIN, entity="product",
                    bucket="1d", unit="count", agg="sum", origin="internal",
-                   source="erp_outbox_events"),
+                   source="metric_registry:funnel_click"),
     )
 
 
