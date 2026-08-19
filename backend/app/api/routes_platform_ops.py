@@ -111,7 +111,7 @@ async def list_purchase_orders(status: str = "", limit: int = 100,
 @router.post("/purchase-orders")
 async def create_purchase_order(req: PurchaseOrderIn, auth: AuthContext = padm,
                                 db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     for line in req.lines:
         product = await db.get(Product, line.product_id)
@@ -215,8 +215,8 @@ class AutomationRunIn(BaseModel):
 @router.post("/automation/run")
 async def trigger_automation(req: AutomationRunIn, auth: AuthContext = padm,
                              db=Depends(get_db)):
-    from app.platform_services import shop_automation as auto
-    from services.shop_common import platform_tenant_id
+    from MAPstore.backend.platform_services import shop_automation as auto
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     try:
         runs = await auto.run_kinds(db, ptid, req.kinds)
@@ -228,7 +228,7 @@ async def trigger_automation(req: AutomationRunIn, auth: AuthContext = padm,
 @router.get("/automation/runs")
 async def list_automation_runs(limit: int = 50, auth: AuthContext = padm,
                                db=Depends(get_db)):
-    from app.platform_services import shop_automation as auto
+    from MAPstore.backend.platform_services import shop_automation as auto
     rows = (await db.scalars(
         select(OpsAutomationRun).order_by(OpsAutomationRun.created_at.desc())
         .limit(min(max(limit, 1), 200)))).all()
@@ -253,7 +253,7 @@ class ZonePriceIn(BaseModel):
 @router.get("/products/{product_id}/zone-prices")
 async def list_product_zone_prices(product_id: str, auth: AuthContext = padm,
                                    db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     p = await db.get(Product, product_id)
     if not p or p.tenant_id != ptid:
@@ -270,7 +270,7 @@ async def upsert_product_zone_price(product_id: str, zone_id: str,
                                     req: ZonePriceIn,
                                     auth: AuthContext = padm,
                                     db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     p = await db.get(Product, product_id)
     if not p or p.tenant_id != ptid:
@@ -393,7 +393,7 @@ async def platform_logs(
 @router.get("/token-usage")
 async def token_usage(auth: AuthContext = padm, db=Depends(get_db)):
     """Token 计费：平台/商家 token 用量、api-key 与网关地址。"""
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     accounts = (await db.scalars(select(BillingAccount))).all()
     platform_acc = next((a for a in accounts if a.tenant_id == ptid), None)
@@ -572,7 +572,7 @@ async def data_health(auth: AuthContext = padm, db=Depends(get_db)):
 async def seed_data_baseline(auth: AuthContext = padm, db=Depends(get_db)):
     """补齐绿地基线：缺省风控规则 + 平台租户账单账户。"""
     from app.platform_services.billing import BillingService
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     await BillingService.get_account(db, ptid)
     existing = await db.scalar(select(func.count()).select_from(RiskRule))
@@ -598,8 +598,8 @@ async def seed_data_baseline(auth: AuthContext = padm, db=Depends(get_db)):
 @router.post("/products/sync-waffo")
 async def sync_products_waffo(auth: AuthContext = padm, db=Depends(get_db)):
     """为尚未映射的 waffo 渠道商品创建远端一次性商品并回写 waffo_product_id。"""
-    from app.platform_services import shop_waffo_sync as sync
-    from services.shop_common import platform_tenant_id
+    from MAPstore.backend.platform_services import shop_waffo_sync as sync
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     return await sync.sync_waffo_products(db, ptid)
 
@@ -608,8 +608,8 @@ async def sync_products_waffo(auth: AuthContext = padm, db=Depends(get_db)):
 async def get_product_waffo(product_id: str, auth: AuthContext = padm,
                             db=Depends(get_db)):
     """本地商品 ↔ Waffo 商品互查。"""
-    from app.platform_services import shop_waffo_sync as sync
-    from services.shop_common import platform_tenant_id
+    from MAPstore.backend.platform_services import shop_waffo_sync as sync
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     p = await db.get(Product, product_id)
     if not p or p.tenant_id != ptid:
@@ -621,7 +621,7 @@ async def get_product_waffo(product_id: str, auth: AuthContext = padm,
 async def list_inventory(sku_level: int = 1, auth: AuthContext = padm,
                          db=Depends(get_db)):
     """库存台账：默认 SKU 粒度（有规格看 variant，无规格看商品主档）。"""
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     products = (await db.scalars(select(Product).where(
         Product.tenant_id == ptid).order_by(Product.name))).all()
@@ -680,7 +680,7 @@ async def list_dead_letters(tenant_id: str = "", limit: int = 100,
     """列出重试耗尽的领域事件。"""
     from app.infra.db import session_for
     from app.infra.db_bindings import CATALOG
-    from services.shop_erp.events import dead_letter_events
+    from MAPstore.services.shop_erp.events import dead_letter_events
 
     async with session_for(CATALOG) as db:
         rows = await dead_letter_events(db, tenant_id=tenant_id,
@@ -703,7 +703,7 @@ async def replay_dead_letter(event_id: str, auth=padm):
     """
     from app.infra.db import session_for
     from app.infra.db_bindings import CATALOG
-    from services.shop_erp.events import replay_event
+    from MAPstore.services.shop_erp.events import replay_event
 
     async with session_for(CATALOG) as db:
         ok = await replay_event(db, event_id)
@@ -726,7 +726,7 @@ async def _emit_price_changed(*, tenant_id: str, product_id: str,
     """
     from app.infra.db import session_for
     from app.infra.db_bindings import CATALOG
-    from services.shop_erp.events import enqueue_price_changed
+    from MAPstore.services.shop_erp.events import enqueue_price_changed
 
     try:
         async with session_for(CATALOG) as db:

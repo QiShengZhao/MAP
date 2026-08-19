@@ -84,7 +84,7 @@ def _names(body):
 
 # ---------- C1-4 钩子：空/未知词仍恒等；有同义词则展开 ----------
 def test_expand_query_is_identity_hook():
-    from services.shop_catalog.search import expand_query
+    from MAPstore.services.shop_catalog.search import expand_query
     assert expand_query("  Tea Kit  ") == ["Tea Kit"]
     assert expand_query("") == []
     assert expand_query("   ") == []

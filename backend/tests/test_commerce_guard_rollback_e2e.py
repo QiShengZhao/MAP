@@ -15,12 +15,12 @@ test_tightened_playbook_actually_changes_behavior``：elevated 场景
 """
 from unittest.mock import AsyncMock
 
-from app.engine.rsi.rollback import InMemoryActiveStateStore
-from app.execution.guard_rollback_hook import sample_evaluate_and_maybe_rollback
-from app.packs.commerce import cart_recovery as cr
-from app.packs.commerce.pilot import run_cart_recovery_pilot
-from app.packs.commerce.rsi_round import apply_round, run_first_rsi_round
-from app.packs.commerce.sim import CartRecoverySim
+from agent.engine.rsi.rollback import InMemoryActiveStateStore
+from agent.execution.guard_rollback_hook import sample_evaluate_and_maybe_rollback
+from MAPstore.packs.commerce import cart_recovery as cr
+from MAPstore.packs.commerce.pilot import run_cart_recovery_pilot
+from MAPstore.packs.commerce.rsi_round import apply_round, run_first_rsi_round
+from MAPstore.packs.commerce.sim import CartRecoverySim
 
 
 async def _deploy_v2():
@@ -71,7 +71,7 @@ async def test_degraded_guard_metric_rolls_back_playbook_behavior_to_v1(
     assert not await _elevated_triggered(store.get_active("sim", cr.PLAYBOOK_ID))
 
     publish = AsyncMock(return_value=None)
-    from app.execution import guard_metrics_hook as hook
+    from agent.execution import guard_metrics_hook as hook
     monkeypatch.setattr(hook.redis_client, "publish", publish)
 
     verdict, record = await sample_evaluate_and_maybe_rollback(
@@ -103,7 +103,7 @@ async def test_healthy_guard_metric_does_not_roll_back(monkeypatch):
     store.set_active("sim", cr.PLAYBOOK_ID, result.new_playbook)
 
     publish = AsyncMock(return_value=None)
-    from app.execution import guard_metrics_hook as hook
+    from agent.execution import guard_metrics_hook as hook
     monkeypatch.setattr(hook.redis_client, "publish", publish)
 
     verdict, record = await sample_evaluate_and_maybe_rollback(
@@ -128,13 +128,13 @@ async def test_missing_guard_metric_data_fails_loud_and_does_not_roll_back(
     store.set_active("sim", cr.PLAYBOOK_ID, result.new_playbook)
 
     publish = AsyncMock(return_value=None)
-    from app.execution import guard_metrics_hook as hook
+    from agent.execution import guard_metrics_hook as hook
     monkeypatch.setattr(hook.redis_client, "publish", publish)
 
     async def _missing_current():
         return ({"conversion_rate": 0.20}, {})   # current 缺信号
 
-    from app.engine.contracts import ContractError
+    from agent.engine.contracts import ContractError
     import pytest
     with pytest.raises(ContractError):
         await sample_evaluate_and_maybe_rollback(
@@ -152,7 +152,7 @@ async def test_repeated_trigger_of_same_rollback_is_idempotent(monkeypatch):
     store.set_active("sim", cr.PLAYBOOK_ID, result.new_playbook)
 
     publish = AsyncMock(return_value=None)
-    from app.execution import guard_metrics_hook as hook
+    from agent.execution import guard_metrics_hook as hook
     monkeypatch.setattr(hook.redis_client, "publish", publish)
 
     verdict1, record1 = await sample_evaluate_and_maybe_rollback(

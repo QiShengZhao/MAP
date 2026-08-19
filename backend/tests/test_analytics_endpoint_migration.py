@@ -44,9 +44,9 @@ from app.config import settings
 # 注册 ERP 表到 Base.metadata（conftest 的 db_engine fixture 靠
 # Base.metadata.create_all 建表；stats_overview 会查 erp_product_extras/
 # erp_listing_tasks，不 import 这个模块 SQLite 建表阶段就漏掉这两张表）。
-from app.domain import erp_models  # noqa: F401
+from MAPstore.backend.domain import erp_models  # noqa: F401
 from app.domain.models import AnalyticsEvent, Order, OrderItem, Product, Tenant, User
-from services.shop_order import order_statemachine as osm
+from MAPstore.services.shop_order import order_statemachine as osm
 
 _STATUS_TUPLE = osm.PAID_STATUSES  # ('paid','partially_shipped','shipped','delivered','partially_refunded')
 
@@ -149,9 +149,9 @@ async def test_flag_off_stats_trend_no_longer_uses_session_factory_bypass(
             "C-5 旁路换成请求本身注入的 db 会话")
 
     # api.py 模块顶部 `from app.infra.db import ... session_factory ...` 是
-    # 按值导入的旧写法，打哨兵要打在 services.shop_erp.api 这个命名空间里
+    # 按值导入的旧写法，打哨兵要打在 MAPstore.services.shop_erp.api 这个命名空间里
     # 才会被 stats_trend 实际调用到（打 db_mod 那份不影响已绑定的引用）。
-    import services.shop_erp.api as erp_api
+    import MAPstore.services.shop_erp.api as erp_api
     monkeypatch.setattr(erp_api, "session_factory", _bypass_sentinel)
 
     r = await client.get("/v1/erp/stats/trend?days=7", headers=h)
@@ -169,7 +169,7 @@ async def test_doris_failure_falls_back_to_pg_not_empty(
     api.py 里同一个 except 分支——对"降级逻辑本身"这件事是等价的模拟。
     """
     from app.infra import db as db_mod
-    import services.shop_erp.api as erp_api
+    import MAPstore.services.shop_erp.api as erp_api
 
     monkeypatch.setattr(settings, "ANALYTICS_VIA_DORIS_ENABLED", True)
 
@@ -216,7 +216,7 @@ async def test_tenant_isolation_survives_flag_toggle(client, monkeypatch):
     看不到租户 B 的销量（这条在 SQLite 回落路径上验证；真实 Doris 路径的
     租户隔离在下面的 integration 用例里对真机断言）。"""
     from app.infra import db as db_mod
-    import services.shop_erp.api as erp_api
+    import MAPstore.services.shop_erp.api as erp_api
 
     monkeypatch.setattr(settings, "ANALYTICS_VIA_DORIS_ENABLED", True)
     monkeypatch.setattr(erp_api.analytics_service, "stats_overview_product_sales",
@@ -313,13 +313,13 @@ async def test_flag_off_analytics_overview_matches_pre_migration_pg_path(client)
 
 async def test_flag_off_analytics_overview_no_longer_uses_session_for_bypass(
         client, monkeypatch):
-    """治 C-5 的直接证据：把 ``services.shop_erp.api.session_for`` 打成
+    """治 C-5 的直接证据：把 ``MAPstore.services.shop_erp.api.session_for`` 打成
     一调用就爆的哨兵，analytics_overview 在 ``ANALYTICS_VIA_DORIS_ENABLED``
     =False（默认）下必须还能正常返回——证明它真的不再打开那个服务级旁路会
     话（原实现这里一定会踩中哨兵：原实现整个函数体都在
     ``async with session_for(ORDER) as s:`` 块里）。"""
     from app.infra import db as db_mod
-    import services.shop_erp.api as erp_api
+    import MAPstore.services.shop_erp.api as erp_api
 
     reg, h = await _register(client, "mig-ao-c5@x.com", "mig-ao-c5")
     tid = reg["tenant_id"]
@@ -331,7 +331,7 @@ async def test_flag_off_analytics_overview_no_longer_uses_session_for_bypass(
             "analytics_overview 不应再调用 session_for(ORDER)——3A6-4 已把 "
             "这条 C-5 旁路换成请求本身注入的 db 会话")
 
-    # 同 stats_trend 那条 C-5 测试的写法：打在 services.shop_erp.api 这个
+    # 同 stats_trend 那条 C-5 测试的写法：打在 MAPstore.services.shop_erp.api 这个
     # 命名空间里（按值导入），不是打 db_mod 那份。
     monkeypatch.setattr(erp_api, "session_for", _bypass_sentinel)
 
@@ -348,7 +348,7 @@ async def test_analytics_overview_doris_failure_falls_back_to_pg_not_empty(
     这里断言两条 warning 日志都出现，证明两段都真的各自走了降级分支，不是
     只有一段被覆盖到。"""
     from app.infra import db as db_mod
-    import services.shop_erp.api as erp_api
+    import MAPstore.services.shop_erp.api as erp_api
 
     monkeypatch.setattr(settings, "ANALYTICS_VIA_DORIS_ENABLED", True)
 
@@ -393,7 +393,7 @@ async def test_analytics_overview_erp_tenant_isolation_survives_flag_toggle(
     租户，不适用"隔离"这个概念，见端点文档字符串，故本用例只测 ERP 段；
     真实 Doris 路径的隔离在下面的 integration 用例里对真机断言）。"""
     from app.infra import db as db_mod
-    import services.shop_erp.api as erp_api
+    import MAPstore.services.shop_erp.api as erp_api
 
     monkeypatch.setattr(settings, "ANALYTICS_VIA_DORIS_ENABLED", True)
     monkeypatch.setattr(
@@ -560,7 +560,7 @@ def seed(_require_stack):
 
 
 def _pg_stats_trend_reference(tenant_id: str, since: datetime, days: int):
-    """"旧实现"的对照基准——镜像原 services/shop_erp/api.py::stats_trend
+    """"旧实现"的对照基准——镜像原 MAPstore/services/shop_erp/api.py::stats_trend
     在 PG 分支里的查询语义（Product.tenant_id 过滤 + is_test=false +
     PAID_STATUSES + 按日期分组），直接对本机 PG 跑 SQL。"""
     from analytics.ingest import pg_sync
@@ -741,7 +741,7 @@ def seed_analytics_events(_require_stack):
     的既有约定；但买家段（source=shopfront）必须挂在**全局单例**的平台自
     营租户（``platform_tenant_id()`` 惰性创建的那一个，slug='platform'）
     下——这是本仓所有买家埋点唯一的写入口径（见
-    services/shop_order/api.py track 端点），不清理的话每跑一次这个测试
+    MAPstore/services/shop_order/api.py track 端点），不清理的话每跑一次这个测试
     就会往这个全局租户的买家聚合里永久多插几行，污染其它任何读取"平台买家
     行为"的地方（包括这个测试自己下次再跑）。teardown 从 PG 和 Doris 两边
     都删掉本次插入的行——Doris ``ods_analytics_events`` 是 Unique Key

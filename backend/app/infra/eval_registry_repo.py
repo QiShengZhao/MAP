@@ -11,8 +11,8 @@ First 的三条持久层行为（第四条"suite 引用不存在的 case 版本"
 3. ``apply_threshold_update``——gate 阈值变更的唯一入口，强制要求
    ``ThresholdApprovalCredential``。
 
-不接线到 ``app.engine.eval.*``：本模块只接收/返回原始值（str/float/
-bool/dict/list），不导入、不依赖 ``app.engine.contracts`` 里的任何类型
+不接线到 ``agent.engine.eval.*``：本模块只接收/返回原始值（str/float/
+bool/dict/list），不导入、不依赖 ``agent.engine.contracts`` 里的任何类型
 ——engine/ 与 domain+infra/ 在这个仓库里是两条互不 import 的边界（见
 ``app.domain.eval_models`` 模块 docstring），把 Registry 行组装成
 ``contracts.EvalSuite``/``Score`` 喂给 ``Score.gate()``，或反过来把
@@ -263,7 +263,7 @@ async def persist_divergence_report(
 
     同一 ``(tenant_id, suite_key, report_key)`` 重复调用是原地更新，不
     新增行——``report_key`` 按 ISO 日历周分桶（见
-    ``app.intelligence.eval_registry.divergence`` 模块 docstring），同一
+    ``agent.intelligence.eval_registry.divergence`` 模块 docstring），同一
     自然周内的重跑/补跑应该落成同一行，这是「周报」这个概念本身要求的
     幂等边界，与 ``persist_run`` 的幂等语义同源。
 

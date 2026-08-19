@@ -62,7 +62,7 @@ spec:
       containers:
         - name: worker
           image: agent-platform:latest
-          command: [python, -m, app.execution.worker]
+          command: [python, -m, agent.execution.worker]
           envFrom: [{ secretRef: { name: platform-env } }]
           env:
             - { name: KUBE_IN_CLUSTER, value: "true" }

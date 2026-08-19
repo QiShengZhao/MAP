@@ -3,6 +3,9 @@ WORKDIR /srv
 COPY backend/requirements.txt backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt
 COPY . .
+# MAPstore 是电商代码与静态产物的 canonical 运行时树；显式保留该目录，
+# 让镜像构建不依赖 backend/app 或 services 下的兼容 symlink。
+COPY MAPstore MAPstore
 # backend/app 与根目录 agent 包都进入 sys.path（指纹脚本依赖 PYTHONPATH）
 ENV PYTHONPATH=/srv/backend:/srv
 ENV PYTHONUNBUFFERED=1

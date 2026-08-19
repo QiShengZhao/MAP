@@ -23,10 +23,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.engine.rsi.apply import ApplyResult
-from app.engine.rsi.rollback import InMemoryActiveStateStore
+from agent.engine.rsi.apply import ApplyResult
+from agent.engine.rsi.rollback import InMemoryActiveStateStore
 from app.infra.redis_client import redis_client as real_redis_client
-from app.packs.commerce import cart_recovery as cr
+from MAPstore.packs.commerce import cart_recovery as cr
 from app.scheduling import guard_metrics_job as job
 from app.scheduling import registry
 from app.scheduling import scheduler  # noqa: F401 — import 触发既有 job 注册
@@ -108,6 +108,10 @@ def _isolated_job_registry():
 
 def test_original_tick_jobs_registered_in_original_order():
     assert registry.tick_job_names() == (
+        # These two data-plane jobs are imported by job_modules before the
+        # historical scheduler jobs, so their registration order is part of
+        # the registry contract.
+        "data_quality_tick", "report_subscription_tick",
         "recover_stuck_runs", "expire_stale_approvals",
         "cancel_unpaid_shop_orders", "scan_support_sla_breaches",
         "run_shop_ops_automations", "beat_scheduler",
@@ -121,7 +125,7 @@ def test_original_background_jobs_plus_guard_metrics_timer_registered():
                  "guard_metrics_timer",
                  "outcome_settler_timer",
                  # 3B2-1：Eval-prod 背离监控周报定时任务，见
-                 # app.intelligence.eval_registry.divergence_job。
+                 # agent.intelligence.eval_registry.divergence_job。
                  "eval_divergence_report_timer",
                  # 3B6-1：90 天 sim 定期回归（3B 会话注册）。
                  "sim_regression_timer",
@@ -140,8 +144,10 @@ def test_original_background_jobs_plus_guard_metrics_timer_registered():
                  # app.eventbus.domain_events_shadow）。
                  "domain_events_shadow_report_timer",
                  # 3A6-2：PG 明细表清理任务（ADR-21，见
-                 # app.intelligence.governance.retention）。flag 默认关。
-                 "retention_sweeper_timer"}
+                 # agent.intelligence.governance.retention）。flag 默认关。
+                 "retention_sweeper_timer",
+                 # 3A6-2 收尾项：Doris routine load 存活监控。
+                 "doris_routine_load_monitor"}
 
 
 def test_register_rejects_duplicate_job_name(_isolated_job_registry):

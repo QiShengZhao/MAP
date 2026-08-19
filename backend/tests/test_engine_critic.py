@@ -1,7 +1,7 @@
 """批次F Critic 节点（docs/phase2/plan.md §2.1 交付第2条）。
 
 两层测试：
-1. ``app.engine.loop.critic`` 的纯函数（``should_block``/``parse_verdict``）
+1. ``agent.engine.loop.critic`` 的纯函数（``should_block``/``parse_verdict``）
    ——不碰 runner，边界条件直接构造 ``CriticVerdict``/JSON 字符串验证。
 2. ``Runner._execute_tool`` 的接线——``LOOP_ENGINE_CRITIC_ENABLED`` 开关关闭
    时字节级等价（Critic 完全不被调用），开启时验证「拦下/放行/降级」
@@ -16,10 +16,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.domain.models import Run, RunStatus
-from app.engine.harness.evidence import CriticObjection
-from app.engine.loop import critic as loop_critic
-from app.execution import runner as runner_mod
-from app.execution.runner import Runner
+from agent.engine.harness.evidence import CriticObjection
+from agent.engine.loop import critic as loop_critic
+from agent.execution import runner as runner_mod
+from agent.execution.runner import Runner
 from app.runtime.model_provider import ModelResult
 
 

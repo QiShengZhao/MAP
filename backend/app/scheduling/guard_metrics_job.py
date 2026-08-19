@@ -41,12 +41,12 @@ from typing import Callable
 
 from app.config import settings
 from app.domain import guard_models
-from app.engine.contracts import ContractError
-from app.engine.rsi.guard_metrics import GuardMetric
-from app.engine.rsi.rollback import (ActiveStateStore, AnyApplyResult,
+from agent.engine.contracts import ContractError
+from agent.engine.rsi.guard_metrics import GuardMetric
+from agent.engine.rsi.rollback import (ActiveStateStore, AnyApplyResult,
                                      InMemoryActiveStateStore)
-from app.execution.guard_metrics_hook import GUARD_METRIC_ALERT_CHANNEL
-from app.execution.guard_rollback_hook import (MetricSource,
+from agent.execution.guard_metrics_hook import GUARD_METRIC_ALERT_CHANNEL
+from agent.execution.guard_rollback_hook import (MetricSource,
                                                sample_evaluate_and_maybe_rollback)
 from app.infra import db as db_mod
 from app.infra.db_bindings import PLATFORM
@@ -111,7 +111,7 @@ def _reset_for_tests() -> None:
 # domain pack 在自己的 apply round 文件里（通常在模块 import 时）调用
 # ``register_metric_source_kind`` 声明「这个 kind 该怎么重建成一个真的
 # 会取值的 MetricSource」，与
-# ``app.intelligence.outcome.resolvers.default_resolvers()`` 的域注册表
+# ``agent.intelligence.outcome.resolvers.default_resolvers()`` 的域注册表
 # 同一精神。
 _metric_source_factories: dict[
     str, Callable[["guard_models.GuardTargetRecord"], MetricSource]] = {}

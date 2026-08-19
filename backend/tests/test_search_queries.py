@@ -3,7 +3,7 @@ import pytest
 from sqlalchemy import select
 
 from app.domain.models import ShopSearchQuery, Tenant, PLATFORM_TENANT_SLUG
-from services.shop_order.search_queries import (
+from MAPstore.services.shop_order.search_queries import (
     normalize_query, parse_results_count,
 )
 

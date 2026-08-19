@@ -11,8 +11,8 @@ import pytest
 from sqlalchemy import select
 
 from app.domain.models import Order, OrderItem
-from app.platform_services.shop_tax import TaxBreakdown
-from services.shop_order.api import (_goods_share_of_tax,
+from MAPstore.backend.platform_services.shop_tax import TaxBreakdown
+from MAPstore.services.shop_order.api import (_goods_share_of_tax,
                                      _stripe_items_with_discount,
                                      allocate_discount, allocate_tax)
 
@@ -161,7 +161,7 @@ def test_commission_rounds_half_up_not_to_even():
     Python 的 round() 是银行家舍入：round(0.5)=0 而 round(1.5)=2。同样是
     「半分」，结果取决于整数部分的奇偶——说不出道理，也无法向商家解释。
     """
-    from app.platform_services.shop_settlement import commission_cents
+    from MAPstore.backend.platform_services.shop_settlement import commission_cents
 
     # 100 × 5% = 5.0 → 5；1000 × 0.05% = 0.5 → 1（银行家舍入会给 0）
     assert commission_cents(1000, 5) == 1
@@ -175,7 +175,7 @@ def test_commission_never_uses_floats():
     金额一律整数分计算，正是为了让这条断言恒成立；一旦链路里混进 float，
     误差会在某个量级上突然冒出来，而且难以复现。
     """
-    from app.platform_services.shop_settlement import commission_cents
+    from MAPstore.backend.platform_services.shop_settlement import commission_cents
 
     base = 99_999_999_99          # 约十亿元
     got = commission_cents(base, 1234)
@@ -184,7 +184,7 @@ def test_commission_never_uses_floats():
 
 
 def test_commission_is_capped_and_non_negative():
-    from app.platform_services.shop_settlement import commission_cents
+    from MAPstore.backend.platform_services.shop_settlement import commission_cents
 
     assert commission_cents(100, 20000) == 100      # 费率超 100% 也不超基数
     assert commission_cents(-5, 500) == 0
@@ -193,7 +193,7 @@ def test_commission_is_capped_and_non_negative():
 
 def test_tax_and_commission_share_one_rounding_implementation():
     """两条链路必须是同一个函数，不是两份长得像的实现。"""
-    from app.platform_services import shop_settlement, shop_tax
+    from MAPstore.backend.platform_services import shop_settlement, shop_tax
 
     assert shop_settlement._round_div is shop_tax._round_div
 
@@ -214,7 +214,7 @@ def test_line_level_allocation_is_used_when_it_reconciles():
 
     这才是买家实付的口径——余数全甩最后一行，按比例近似算不出同一个数。
     """
-    from app.platform_services.shop_rma import suggested_refund_cents
+    from MAPstore.backend.platform_services.shop_rma import suggested_refund_cents
 
     items = [_row(100, 1, 4)]          # 该行分摊到 4 分（余数落在它身上）
     got = suggested_refund_cents(items, discount_cents=10,
@@ -228,7 +228,7 @@ def test_falls_back_to_proportional_for_pre_b31_orders(caplog):
     这是本改动最危险的一条：老订单行上没有分摊数据，按行推导会算出折扣份额
     为 0，于是整笔按毛价退出去——B0-5 那个超退缺陷原样复发。
     """
-    from app.platform_services.shop_rma import suggested_refund_cents
+    from MAPstore.backend.platform_services.shop_rma import suggested_refund_cents
 
     items = [_row(1000, 1, 0)]         # 老订单：行级分摊缺失
     got = suggested_refund_cents(items, discount_cents=300,
@@ -238,7 +238,7 @@ def test_falls_back_to_proportional_for_pre_b31_orders(caplog):
 
 def test_partial_line_return_prorates_the_line_discount():
     """退一行里的部分件数，折扣份额按件数比例切。"""
-    from app.platform_services.shop_rma import suggested_refund_cents
+    from MAPstore.backend.platform_services.shop_rma import suggested_refund_cents
 
     items = [_row(100, 1, 9, line_qty=3)]      # 该行 3 件共摊 9 分，退 1 件
     got = suggested_refund_cents(items, discount_cents=9,
@@ -248,7 +248,7 @@ def test_partial_line_return_prorates_the_line_discount():
 
 def test_returning_a_whole_line_uses_the_exact_allocation():
     """整行退不走除法，避免逐件舍入后合计与该行分摊差一分。"""
-    from app.platform_services.shop_rma import suggested_refund_cents
+    from MAPstore.backend.platform_services.shop_rma import suggested_refund_cents
 
     items = [_row(100, 3, 10, line_qty=3)]     # 10 分摊到 3 件除不尽
     got = suggested_refund_cents(items, discount_cents=10,
@@ -257,7 +257,7 @@ def test_returning_a_whole_line_uses_the_exact_allocation():
 
 
 def test_no_discount_order_is_unaffected():
-    from app.platform_services.shop_rma import suggested_refund_cents
+    from MAPstore.backend.platform_services.shop_rma import suggested_refund_cents
 
     items = [_row(500, 2, 0)]
     assert suggested_refund_cents(items, discount_cents=0,
@@ -268,7 +268,7 @@ def test_no_discount_order_is_unaffected():
 # ------------------------------------------------- B3-3 退货的税与行级计数
 def test_returned_tax_is_prorated_per_line():
     """退货连税一起退：那笔税是买家付的，货退了就不该由他承担。"""
-    from app.platform_services.shop_rma import refundable_tax_cents
+    from MAPstore.backend.platform_services.shop_rma import refundable_tax_cents
 
     # 该行 3 件共摊 30 分税，退 1 件 → 10 分
     assert refundable_tax_cents(
@@ -283,7 +283,7 @@ def test_historical_returns_without_line_tax_refund_no_tax():
 
     不这样兜住的话，老单子会突然多退一笔谁也说不清来源的钱。
     """
-    from app.platform_services.shop_rma import refundable_tax_cents
+    from MAPstore.backend.platform_services.shop_rma import refundable_tax_cents
 
     assert refundable_tax_cents([{"qty": 2, "unit_price_cents": 100}]) == 0
     assert refundable_tax_cents([]) == 0
@@ -294,7 +294,7 @@ def test_settlement_reversal_excludes_the_tax_part():
 
     这条守的是拆分本身——退款额含税，goods_cents 不含。两者相等就说明拆错了。
     """
-    from app.platform_services.shop_rma import refundable_tax_cents
+    from MAPstore.backend.platform_services.shop_rma import refundable_tax_cents
 
     items = [{"line_tax_cents": 190, "line_qty": 1, "qty": 1,
               "unit_price_cents": 1000, "line_discount_cents": 0}]

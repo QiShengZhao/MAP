@@ -1,4 +1,4 @@
-"""Process Reward 契约定稿（三期批次 3B3-3，H6 冻结物）：``app.engine.
+"""Process Reward 契约定稿（三期批次 3B3-3，H6 冻结物）：``agent.engine.
 reward.contracts`` 的构造期校验 + 纯度断言。
 
 覆盖交付物 #3/#4 要求的三条：
@@ -6,7 +6,7 @@ reward.contracts`` 的构造期校验 + 纯度断言。
    被拒（``ContractError``），拒绝理由逐项覆盖。
 2. 校验：``ProcessRewardProvider`` 是一个可被具体实现满足的 ``Protocol``
    ——用一个最小可行实现验证调用形状成立。
-3. 纯度：``app.engine.reward`` 包零 domain/infra/packs import、零领域
+3. 纯度：``agent.engine.reward`` 包零 domain/infra/packs import、零领域
    字面量——本文件做一次自包含的静态断言（不依赖
    ``test_engine_purity.py`` 是否被误改），同时 ``test_engine_purity.py``
    的通用扫描（``ENGINE_ROOT.rglob("*.py")``）会自动把本包纳入其覆盖面，
@@ -20,11 +20,11 @@ import pathlib
 
 import pytest
 
-from app.engine.contracts import ContractError
-from app.engine.reward.contracts import ProcessRewardSignal, ProcessRewardProvider
+from agent.engine.contracts import ContractError
+from agent.engine.reward.contracts import ProcessRewardSignal, ProcessRewardProvider
 
-_REWARD_PKG_DIR = (pathlib.Path(__file__).resolve().parent.parent
-                   / "app" / "engine" / "reward")
+_REWARD_PKG_DIR = (pathlib.Path(__file__).resolve().parents[2]
+                   / "agent" / "engine" / "reward")
 
 # 与 test_engine_purity.py 的 DOMAIN_LITERALS 保持同一词表——独立断言,
 # 不 import 那个测试文件（自包含,理由同 judge.py/purity 测试一贯做法：
@@ -172,7 +172,7 @@ def test_reward_package_does_not_import_domain_infra_or_packs():
     的字面落点：这个包不持有任何能触达持久层或具体域实现的能力。
     """
     banned_prefixes = ("app.domain", "app.infra", "app.packs",
-                       "app.intelligence", "app.services", "app.api")
+                       "agent.intelligence", "app.services", "app.api")
     offenders: list[str] = []
     for path in sorted(_REWARD_PKG_DIR.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -194,9 +194,9 @@ def test_reward_package_does_not_import_domain_infra_or_packs():
 
 def test_reward_package_only_depends_on_engine_contracts_and_stdlib():
     """更严格的白名单版本：contracts.py 允许 import 的非标准库符号只能是
-    ``app.engine.contracts``（同 judge.py 的既定边界）。
+    ``agent.engine.contracts``（同 judge.py 的既定边界）。
     """
-    allowed_app_prefixes = ("app.engine.contracts",)
+    allowed_app_prefixes = ("agent.engine.contracts",)
     contracts_path = _REWARD_PKG_DIR / "contracts.py"
     tree = ast.parse(contracts_path.read_text(encoding="utf-8"),
                      filename=str(contracts_path))
@@ -215,14 +215,14 @@ def test_reward_package_only_depends_on_engine_contracts_and_stdlib():
                     for p in allowed_app_prefixes):
                 offenders.append(f"from {mod} import ...")
     assert not offenders, (
-        "engine/reward/contracts.py 只应 import app.engine.contracts（引擎"
+        "engine/reward/contracts.py 只应 import agent.engine.contracts（引擎"
         f"内部）与标准库,发现越界 import：{offenders}")
 
 
 def test_init_module_is_empty_matching_sibling_engine_packages():
     """``__init__.py`` 保持空白——与 ``engine/eval``/``engine/rsi``/
     ``engine/loop`` 现有子包同一约定（本包不在 ``__init__.py`` 里做任何
-    re-export,导入路径统一走 ``app.engine.reward.contracts``）。
+    re-export,导入路径统一走 ``agent.engine.reward.contracts``）。
     """
     init_path = _REWARD_PKG_DIR / "__init__.py"
     assert init_path.read_text(encoding="utf-8").strip() == ""

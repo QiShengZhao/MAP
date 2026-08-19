@@ -22,7 +22,7 @@
   ``AgentDecision.snapshot_json["signals"]``（同 outcome 结算器
   ``settler.py::_baseline_value`` 读的同一个键，参见其 docstring
   「baseline 缺失」条）。**接通≠有数据**——目前生产唯一的 AgentDecision
-  写入方（``services/shop_erp/api.py`` 的人工驳回端点）写的
+  写入方（``MAPstore/services/shop_erp/api.py`` 的人工驳回端点）写的
   ``snapshot_json`` 只有 ``{input, plan, output}`` 三个 legacy 键，从不写
   ``signals``；而且这个写入方本身走的是 ERP 人工驳回路径，多数 run 根本
   没有关联的 AgentDecision（Playbook 引擎批次 F 才会让「每个决策都有

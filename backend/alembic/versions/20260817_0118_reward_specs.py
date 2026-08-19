@@ -6,7 +6,7 @@ RewardVersion 合并后的 append-only 版本行，映射与设计理由见
 ``app.domain.reward_models`` 模块 docstring；持久化操作面见
 ``app.infra.reward_repo``（唯一合法写入函数 ``apply_reward_update``，
 无 ``RewardApprovalCredential`` 必拒——ADR-10，
-``app.engine.rsi.guard.ProtectedResource.REWARD_SPEC``）。
+``agent.engine.rsi.guard.ProtectedResource.REWARD_SPEC``）。
 
 迁移号：任务书指定 ``revision="0118"``。链条校准（两轮）：
 

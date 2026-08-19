@@ -152,7 +152,7 @@ def _subscription_public(row: Any, *, created: bool | None = None) -> dict[str, 
 async def _enqueue_quality_alerts(db, tenant_id: str, run_id: str,
                                  alerts: tuple[dict[str, Any], ...], *, recipient: str = "") -> None:
     """复用 E1 outbox；不直接发邮件/站内消息。"""
-    from services.shop_erp import apac_market
+    from MAPstore.services.shop_erp import apac_market
     for alert in alerts:
         await apac_market.enqueue_notification(
             db, tenant_id=tenant_id, recipient=recipient,

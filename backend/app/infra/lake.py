@@ -166,7 +166,7 @@ def _reset_for_tests() -> None:
 
 # == 按前缀列举/删除（三期 3A 收尾清单第⑤项，ADR-21 §6.6/§6.7）===============
 #
-# 删除级联（``app/intelligence/governance/deletion.py``）要把 Lake 这一层
+# 删除级联（``agent/intelligence/governance/deletion.py``）要把 Lake 这一层
 # 真正接进去，需要"按前缀列出对象""按前缀批量删除"这两个原语——
 # ``object_storage.py`` 目前没有（ADR-21 §6.7 记的已知缺口），且不在本任务
 # 允许改动的文件范围内。这里直接借用 ``object_storage._client()`` 拿到底层

@@ -4,7 +4,7 @@
 ``GET /suites/{suite_key}/regression``（三期批次 3B2-2，docs/phase3/
 batch3B-plan.md §4）与 ``GET /suites/{suite_key}/divergence``（三期批次
 3B2-1，同 §4）是本文件之后追加的两个新端点——只加端点，不改既有端点；
-判定逻辑分别在 ``app.intelligence.eval_registry.regression.
+判定逻辑分别在 ``agent.intelligence.eval_registry.regression.
 detect_regression`` 与 ``...divergence.detect_divergence``，本文件同
 既定分工只做 HTTP 形状转换。
 
@@ -14,7 +14,7 @@ Depends(require_platform_admin)``、``tenant_id: str = ""`` 查询参数
 （``app.infra.db_bindings``），是跨租户的平台运营数据，不是某个商户
 租户私有资源，所以鉴权走平台管理员而不是普通租户成员。
 
-所有编排/组装逻辑都在 ``app.intelligence.eval_registry.service``（含
+所有编排/组装逻辑都在 ``agent.intelligence.eval_registry.service``（含
 Decider 解析、run_key 派生、``SuiteReport`` → Registry 行的回写）；这个
 文件只做 HTTP 形状转换：请求体校验、把 service 抛出的
 ``EvalNotFoundError``/``EvalGateFrozenError``/``EvalServiceError`` 映射
@@ -48,9 +48,9 @@ from app.domain.eval_models import (EvalRegistryError, EvalRegistryThreshold,
                                     ThresholdApprovalError)
 from app.infra.db import get_db
 from app.infra import eval_registry_repo as repo
-from app.intelligence.eval_registry import service as svc
-from app.intelligence.eval_registry import regression as regr
-from app.intelligence.eval_registry import divergence as div
+from agent.intelligence.eval_registry import service as svc
+from agent.intelligence.eval_registry import regression as regr
+from agent.intelligence.eval_registry import divergence as div
 
 router = APIRouter(prefix="/v1/eval", tags=["eval-registry"])
 padm = Depends(require_platform_admin)
@@ -286,7 +286,7 @@ async def suite_regression(
             regr.DEFAULT_MIN_BASELINE_SAMPLES, ge=2, le=1000),
         k: float = Query(regr.DEFAULT_K, gt=0, le=10),
         auth: AuthContext = padm, db=Depends(get_db)):
-    """最近一次 run 相对历史 gate 通过基线的回退判定（``app.intelligence.
+    """最近一次 run 相对历史 gate 通过基线的回退判定（``agent.intelligence.
     eval_registry.regression.detect_regression``，见该模块 docstring 的
     判据/阈值说明）。三态（``regressed``/``no_regression``/``insufficient_
     baseline``）与每个率（pass_rate/visible_pass_rate/held_out_pass_rate）
@@ -319,7 +319,7 @@ async def suite_regression(
 @router.get("/suites/{suite_key}/divergence")
 async def suite_divergence(suite_key: str, tenant_id: str = "",
                            auth: AuthContext = padm, db=Depends(get_db)):
-    """最近一份已落库的背离监控周报（``app.intelligence.eval_registry.
+    """最近一份已落库的背离监控周报（``agent.intelligence.eval_registry.
     divergence``，见该模块 docstring 的判据/四态说明）+ 当前 gate 冻结
     状态。只读——不触发新的判定/告警/冻结（那是定时任务
     ``divergence_job.run_divergence_report_tick`` 或未来的手动触发端点

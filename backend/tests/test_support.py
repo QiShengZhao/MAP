@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select
 
 from app.domain.models import SupportMessage, SupportTicket, User
-from services.shop_support import support_flow as flow
+from MAPstore.services.shop_support import support_flow as flow
 
 
 async def _register(client, email, tenant_name):

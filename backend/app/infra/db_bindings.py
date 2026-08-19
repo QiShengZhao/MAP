@@ -80,7 +80,7 @@ TABLE_DB: dict[str, str] = {
     "erp_outbox_events": CATALOG,   # 事件总线 outbox：随 ERP 域（写方同库）
     "erp_audit_events": CATALOG,    # 审计日志：随 ERP 域（写方同库）
     # Agent 决策/结果（二期批次 A · N2）。概念上属平台域，但**唯一写方**是
-    # services/shop_erp/api.py 的决策捕获，跑在 CATALOG 会话上；绑 PLATFORM
+    # MAPstore/services/shop_erp/api.py 的决策捕获，跑在 CATALOG 会话上；绑 PLATFORM
     # 会在分库那天写进没有该表的库。按本文件既定的「表随访问方会话」规则
     # 归 CATALOG，与上面 erp_agent_* 同批。批次 F 的结算器要从平台侧读它时
     # 走 service_client RPC，不要直连。
@@ -100,7 +100,7 @@ TABLE_DB: dict[str, str] = {
     # EvalRegistry 持久化模型层（三期批次 3B0-1，app.domain.eval_models）：
     # 11 实体合并落成的 6 张表，全部随平台库——Eval 是引擎/平台级治理
     # 概念（RSI 门禁 + 人类改动回归床 + Domain Pack 校验），不属于任何
-    # 单一业务域，判定权威仍是 app.engine.contracts.Score.gate()。
+    # 单一业务域，判定权威仍是 agent.engine.contracts.Score.gate()。
     "eval_registry_suites": PLATFORM,      # lane P / 3B0-1
     "eval_registry_cases": PLATFORM,       # lane P / 3B0-1
     "eval_registry_evaluators": PLATFORM,  # lane P / 3B0-1
@@ -117,7 +117,7 @@ TABLE_DB: dict[str, str] = {
     # RewardSpec（三期批次 3B3-1，app.domain.reward_models）：Evaluation 与
     # Reward 分离（§13）——Reward 是优化算法用的目标信号，与 Eval 同性质
     # 随平台库（引擎/平台级治理概念,不属于任何单一业务域）；改动整表都是
-    # L-X 禁改区（ADR-10，见 app.engine.rsi.guard.ProtectedResource.
+    # L-X 禁改区（ADR-10，见 agent.engine.rsi.guard.ProtectedResource.
     # REWARD_SPEC），唯一合法写入通路是 app.infra.reward_repo.
     # apply_reward_update。
     "reward_specs": PLATFORM,              # lane P / 3B3-1
@@ -127,7 +127,7 @@ TABLE_DB: dict[str, str] = {
     # 随平台库，与 reward_specs/eval_registry_* 同性质（引擎/平台级治理，
     # 不属于任何单一业务域）。这是 D 线 3I 建 fact_rewards 前的 PG 暂存
     # （与 3B4-3「Hard Example 先落 PG 待迁清单」同精神），唯一合法写入
-    # 通路是 app.intelligence.reward.compute.persist_reward。
+    # 通路是 agent.intelligence.reward.compute.persist_reward。
     "reward_records": PLATFORM,            # lane P / 3B3-2
 
     # AnnotationTask（三期批次 3B5-1，app.domain.annotation_models）：标注

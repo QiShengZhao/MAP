@@ -4,9 +4,9 @@
 配对关系与 ``app.infra.eval_registry_repo`` 之于 ``app.domain.eval_models``
 相同：domain 侧只放 ORM 定义，会话相关的操作（创建期校验、原子领取的
 CAS 更新、提交时的载荷类型校验、成功提交后回写 ``EvalRegistryResult``）
-放这里。此外，本模块还承担了 ``app.intelligence.eval_registry.service``
+放这里。此外，本模块还承担了 ``agent.intelligence.eval_registry.service``
 在 Eval 那条链路里担任的"编排/组装"角色（本任务的范围说明把
-``app.intelligence`` 整体列为不可修改区，只允许消费其中已存在的
+``agent.intelligence`` 整体列为不可修改区，只允许消费其中已存在的
 ``eval_registry_repo.persist_result``——因此标注这条链路的编排逻辑不落
 ``intelligence/``，直接并入 infra 层，比另起一个新的 intelligence 子包
 更省一次跨层引用，也不违反任务边界）。
@@ -178,7 +178,7 @@ async def claim_task(session: AsyncSession, *, task_id: str, tenant_id: str,
     """``pending -> claimed`` 原子转移：``UPDATE ... WHERE status =
     'pending'`` 的 ``rowcount`` 是唯一真相源——两个并发请求同时到达时,
     数据库只让其中一条 UPDATE 真正命中该行(行锁天然序列化),另一条
-    ``rowcount == 0``，据此转 409。与 ``app.execution.run_statemachine.
+    ``rowcount == 0``，据此转 409。与 ``agent.execution.run_statemachine.
     transition`` 的乐观锁写法同一模式。
 
     先查一次是为了区分"任务本来就不存在"（404）与"任务存在但状态不对"

@@ -12,16 +12,16 @@
 外加 sim 决定论与「算法更新冲击 → inconclusive」的归因裁决测试——后者是
 exogenous_shocks 字段从「声明」变成「真的改变判定」的证据。
 
-全程无网络、无数据库、不改 app.engine 任何一行。
+全程无网络、无数据库、不改 agent.engine 任何一行。
 """
 import pytest
 
-from app.engine.contracts import ContractError, Expr, NoiseModel, SignalSpec
-from app.engine.eval.runner import run_suite
-from app.engine.registry import ToolRegistry
-from app.packs.commerce import cart_recovery as cr
-from app.packs.commerce.sim import CartRecoverySim
-from app.packs.commerce.sim import build_handlers as build_commerce_handlers
+from agent.engine.contracts import ContractError, Expr, NoiseModel, SignalSpec
+from agent.engine.eval.runner import run_suite
+from agent.engine.registry import ToolRegistry
+from MAPstore.packs.commerce import cart_recovery as cr
+from MAPstore.packs.commerce.sim import CartRecoverySim
+from MAPstore.packs.commerce.sim import build_handlers as build_commerce_handlers
 from app.packs.seo import pack as seo
 from app.packs.seo.sim import SeoSim, build_handlers, evaluate_effect
 

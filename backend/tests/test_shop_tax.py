@@ -4,7 +4,7 @@
 """
 import pytest
 
-from app.platform_services.shop_tax import DDP, DDU, TaxBreakdown, compute_tax
+from MAPstore.backend.platform_services.shop_tax import DDP, DDU, TaxBreakdown, compute_tax
 
 
 class Rule:
@@ -39,7 +39,7 @@ class _Order:
 # ---------- B3-7：这笔退款应冲减多少销项税 ----------
 def test_creditable_tax_uses_the_split_when_the_caller_knows_it():
     """价外税且调用方给了拆分（RMA）：退款额减商品净额就是税。"""
-    from app.platform_services.shop_tax import creditable_tax_cents
+    from MAPstore.backend.platform_services.shop_tax import creditable_tax_cents
 
     o = _Order(tax_cents=1_995, total_cents=12_495)      # 税另加在价上
     assert creditable_tax_cents(o, 5_950, goods_cents=5_000) == 950
@@ -51,7 +51,7 @@ def test_creditable_tax_falls_back_to_proration_without_a_split():
     整单退时这个比例必然是 1，冲减额应恰好等于代收的全部税额——差一分都说明
     比例算错了。
     """
-    from app.platform_services.shop_tax import creditable_tax_cents
+    from MAPstore.backend.platform_services.shop_tax import creditable_tax_cents
 
     o = _Order(tax_cents=1_995, total_cents=12_495)
     assert creditable_tax_cents(o, 12_495) == 1_995
@@ -65,7 +65,7 @@ def test_creditable_tax_backs_it_out_of_inclusive_prices():
     这一支不能看 goods_cents——含税报价下行级税额是 0（B3-6），拆分给不出税。
     照拆分算会得到 0，EU 订单的销项冲减就永远丢失。
     """
-    from app.platform_services.shop_tax import creditable_tax_cents
+    from MAPstore.backend.platform_services.shop_tax import creditable_tax_cents
 
     # 10000 + 500 全含 19% VAT：total 里没有额外税额
     o = _Order(tax_cents=1_676, total_cents=10_500)
@@ -75,7 +75,7 @@ def test_creditable_tax_backs_it_out_of_inclusive_prices():
 
 def test_no_creditable_tax_for_ddu():
     """DDU 平台没代收，冲减恒 0——凭空冲一笔没缴过的税比漏冲更麻烦。"""
-    from app.platform_services.shop_tax import creditable_tax_cents
+    from MAPstore.backend.platform_services.shop_tax import creditable_tax_cents
 
     o = _Order(tax_cents=1_995, total_cents=10_500, incoterm=DDU)
     assert creditable_tax_cents(o, 10_500) == 0

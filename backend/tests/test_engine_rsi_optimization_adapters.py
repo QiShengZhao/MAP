@@ -17,24 +17,24 @@ from pathlib import Path
 
 import pytest
 
-from app.engine.contracts import (CandidateAction, ContractError, EvalCase,
+from agent.engine.contracts import (CandidateAction, ContractError, EvalCase,
                                   EvalSuite, ExpectedEffect, Expr, Playbook,
                                   Snapshot, Trigger)
-from app.engine.eval import scoring as scoring_registry
-from app.engine.eval.change_gate import ChangeType
-from app.engine.eval.runner import DecisionRecord
-from app.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from agent.engine.eval import scoring as scoring_registry
+from agent.engine.eval.change_gate import ChangeType
+from agent.engine.eval.runner import DecisionRecord
+from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from app.engine.rsi.levels import SelfImproveLevel
-from app.engine.rsi.optimization_adapters import (PROMPT_VARIANT_JOB_KIND,
+from agent.engine.rsi.levels import SelfImproveLevel
+from agent.engine.rsi.optimization_adapters import (PROMPT_VARIANT_JOB_KIND,
                                                   THRESHOLD_JOB_KIND,
                                                   run_prompt_variant_job,
                                                   run_threshold_job)
-from app.engine.rsi.optimization_job import (HumanConfirmation, JobStatus,
+from agent.engine.rsi.optimization_job import (HumanConfirmation, JobStatus,
                                              SearchSpace)
-from app.engine.rsi.pacing import (DeploymentRecord, PacingContext,
+from agent.engine.rsi.pacing import (DeploymentRecord, PacingContext,
                                    PacingPolicy)
-from app.engine.rsi.text_path import PromptVariant
+from agent.engine.rsi.text_path import PromptVariant
 
 
 def _pacing() -> PacingContext:
@@ -260,8 +260,8 @@ async def test_prompt_variant_job_lx_protected_resource_still_raises():
 
 
 @pytest.mark.parametrize("module_path", [
-    "app/engine/rsi/optimization_job.py",
-    "app/engine/rsi/optimization_adapters.py",
+    "../agent/engine/rsi/optimization_job.py",
+    "../agent/engine/rsi/optimization_adapters.py",
 ])
 def test_engine_modules_do_not_import_packs(module_path):
     src = Path(module_path).read_text(encoding="utf-8")

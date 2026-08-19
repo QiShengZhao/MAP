@@ -440,7 +440,7 @@ class EvalCaseRecord(Base):
     商家点「驳回」的每一次都是带人类判断的高质量负样本，一期完全没利用，
     不捕获就永久丢失（docs/phase2/engine/eval-harness.md §5②）。
 
-    与内存态的 ``app.engine.contracts.EvalCase`` 是两回事：这张表是持久化
+    与内存态的 ``agent.engine.contracts.EvalCase`` 是两回事：这张表是持久化
     落库通道，字段命名对应 ``docs/phase2/batch0-plan.md`` §3.1；批次 F 的
     Eval Harness 从这里读出样本、组装成 ``contracts.EvalCase`` 再跑。
 
@@ -523,7 +523,7 @@ class TenantPolicy(Base):
     # shared_models，默认 none。三期只判定 none/shared_models（consent 非
     # shared_models 一律拒绝进共享数据集）；own_models 枚举值先占位，判定
     # 逻辑留给后续「租户自有模型训练」批次（见 batch3A-plan.md §9「后续批次
-    # 钩子」）。读取/硬闸函数见 app.intelligence.governance.consent。
+    # 钩子」）。读取/硬闸函数见 agent.intelligence.governance.consent。
     training_consent: Mapped[str] = mapped_column(String(16), default="none")
 
 class Skill(Base):
@@ -718,7 +718,7 @@ class Product(Base):
     __table_args__ = (
         # (tenant_id, name)：覆盖等值/前缀查询与排序。
         # PG 搜索：0094 加 pg_trgm GIN + generated search_vector（不映射到 ORM，
-        # SQLite 无此列；查询见 services.shop_catalog.search）
+        # SQLite 无此列；查询见 MAPstore.services.shop_catalog.search）
         Index("ix_products_tenant_name", "tenant_id", "name"),
         UniqueConstraint("tenant_id", "slug", name="uq_products_tenant_slug"),
     )

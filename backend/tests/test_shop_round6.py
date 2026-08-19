@@ -13,7 +13,7 @@ ADDR = {"name": "John", "phone": "123", "country": "US", "state": "CA",
 
 # ---------- 计重运费（纯函数，不依赖数据库） ----------
 def test_quote_fee_weight_tiers():
-    from services.shop_order.api import _quote_fee
+    from MAPstore.services.shop_order.api import _quote_fee
 
     class Z:
         base_fee_cents = 500
@@ -35,7 +35,7 @@ def test_quote_fee_weight_tiers():
 
 def test_quote_fee_without_weight_rate_is_unchanged():
     """未配置计重费率的分区必须与老公式逐分一致（存量分区不涨价）。"""
-    from services.shop_order.api import _quote_fee
+    from MAPstore.services.shop_order.api import _quote_fee
 
     class Z:
         base_fee_cents = 500
@@ -50,7 +50,7 @@ def test_quote_fee_without_weight_rate_is_unchanged():
 
 
 def test_total_weight_sums_lines():
-    from services.shop_order.api import _total_weight
+    from MAPstore.services.shop_order.api import _total_weight
 
     class P:
         def __init__(self, w):
@@ -102,7 +102,7 @@ async def _setup_shop(db_session, per_kg=0, free_g=0, weight_g=0):
 
 
 def _patch_stripe(monkeypatch):
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
 
     def fake_init(self, api_key="", base_url="", timeout=20.0):
         self.api_key = api_key or "sk_test_x"
@@ -190,7 +190,7 @@ async def test_refund_request_rejected_for_cancelled(client, db_session,
 # ---------- 部分退款 ----------
 async def test_partial_refund_request_and_approval(client, db_session,
                                                    monkeypatch):
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
     _, product = await _setup_shop(db_session)
     _, h = await _register(client, "r6partial@x.com", "r6-partial")
     order = await _paid_order(client, db_session, monkeypatch, h, product,
@@ -241,7 +241,7 @@ async def test_partial_refund_request_and_approval(client, db_session,
 async def test_partial_refunds_accumulate_and_block_overdraw(
         client, db_session, monkeypatch):
     """多次部分退款累加，累计超过订单总额必须被拒（防超退资损）。"""
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
     _, product = await _setup_shop(db_session)
     _, h = await _register(client, "r6acc@x.com", "r6-acc")
     order = await _paid_order(client, db_session, monkeypatch, h, product,

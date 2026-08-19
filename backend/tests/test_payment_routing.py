@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.domain.models import PaymentChannel
-from app.platform_services.payment import get_payment_provider
+from MAPstore.backend.platform_services.payment import get_payment_provider
 from app.security.secret_box import SecretBox
 
 pytestmark = pytest.mark.asyncio
@@ -65,14 +65,14 @@ async def test_named_provider_loads_db_secret_not_env(
         def __init__(self, api_key="", **kw):
             captured["api_key"] = api_key
 
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
     monkeypatch.setattr(stripe_shop, "StripeShopClient", _Client)
 
     p = await get_payment_provider(db_session, "stripe")
     assert p.provider == "stripe"
     assert p.available() is True
     # 触发一次构造，确认注入的是 DB 密钥
-    from app.platform_services.stripe_shop import StripeShopClient
+    from MAPstore.backend.platform_services.stripe_shop import StripeShopClient
     StripeShopClient(api_key=getattr(p, "_secret", "") or SECRET)
     # 更直接：provider 自己造 client 时带上解密后的密钥
     client = p._client() if hasattr(p, "_client") else None

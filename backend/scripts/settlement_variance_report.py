@@ -69,7 +69,7 @@ async def _collect(seller: str | None, limit: int | None) -> list[dict]:
 
     from app.domain.models import Order, ReturnRequest, SellerLedgerEntry
     from app.infra import db as db_mod
-    from app.platform_services.shop_settlement import (COMMISSION_REFUND,
+    from MAPstore.backend.platform_services.shop_settlement import (COMMISSION_REFUND,
                                                        REFUND, SALE)
 
     rows: list[dict] = []

@@ -5,7 +5,7 @@
 这个 if 分支里），这里单独验证被调用时的行为：正常产出对比日志、
 异常被完全吞掉不外抛。
 """
-from app.execution.shadow_eval import shadow_evaluate_run
+from agent.execution.shadow_eval import shadow_evaluate_run
 
 
 class _FakeChatResult:
@@ -76,7 +76,7 @@ async def test_shadow_evaluate_run_logs_comparison_summary(monkeypatch):
     monkeypatch.setattr(model_router_mod.ModelRouter, "get",
                         staticmethod(lambda: _FakeRouter(_FakeChatResult(
                             content="agreed", cost_usd=0.02))))
-    monkeypatch.setattr("app.execution.shadow_eval.log", _CapturingLogger())
+    monkeypatch.setattr("agent.execution.shadow_eval.log", _CapturingLogger())
 
     await shadow_evaluate_run(
         tenant_id="t1", run_id="r1", history=_history(), tools=[],

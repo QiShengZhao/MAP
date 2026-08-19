@@ -3,7 +3,7 @@
 
 ``TaxRule.price_includes_tax=True`` 的本意是「标价已含税」，下单侧因此不往应付
 金额上加税，只从价里倒推出税额记进 ``orders.tax_cents``。但前台
-（services/shop_catalog/）**全文不查 TaxRule**，展示的是净价——买家看到什么付
+（MAPstore/services/shop_catalog/）**全文不查 TaxRule**，展示的是净价——买家看到什么付
 什么，平台实收 = 净价。
 
 漏在结算：``settlement_base_cents`` 取 ``subtotal - discount``，是**含 VAT 的
@@ -41,7 +41,7 @@ _MONEY_STATES = ("paid", "shipped", "delivered", "refunded", "completed")
 
 # 判定本身在 B3-7 移进了生产模块——退款侧算「应冲减销项税」同样要判价内税，
 # 两处各留一份迟早会分叉。这里保留同名再导出，脚本与既有测试的用法不变。
-from app.platform_services.shop_tax import (  # noqa: E402
+from MAPstore.backend.platform_services.shop_tax import (  # noqa: E402
     is_inclusive_ddp_order)
 
 

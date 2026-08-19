@@ -32,8 +32,8 @@ from sqlalchemy import select
 
 from agent.runtime.tools import ToolDef, ToolRegistry as LegacyToolRegistry
 from app.domain.models import Run, RunEvent, RunStatus
-from app.execution import runner as runner_mod
-from app.execution.runner import Runner, RunOutcome
+from agent.execution import runner as runner_mod
+from agent.execution.runner import Runner, RunOutcome
 from app.runtime.model_provider import ModelResult, ToolCall
 
 from tests.test_workflow import TENANT, make_workflow, run_workflow, wf_env  # noqa: F401
@@ -395,7 +395,7 @@ async def test_runner_emit_passes_env_prod_to_build_run_event(
 async def test_workflow_emit_passes_env_prod_to_build_run_event(
         db_session, monkeypatch):
     import app.eventbus.bus as bus_mod
-    from app.execution import workflow as workflow_mod
+    from agent.execution import workflow as workflow_mod
 
     captured = {}
 
@@ -581,8 +581,8 @@ async def test_saga_failed_result_is_none_when_render_fails_before_tool_call(
 # ============================================================================
 
 def test_tool_version_resolves_from_unified_registry(monkeypatch):
-    from app.engine.contracts import ApprovalRule, ToolSpec
-    from app.engine.registry import ToolRegistry as UnifiedRegistry
+    from agent.engine.contracts import ApprovalRule, ToolSpec
+    from agent.engine.registry import ToolRegistry as UnifiedRegistry
     from app.platform_services import trajectory_archive as ta
 
     registry = UnifiedRegistry()
@@ -604,7 +604,7 @@ def test_tool_version_resolves_from_unified_registry(monkeypatch):
 
 def test_tool_version_falls_back_to_1_and_logs_debug_when_unknown(
         monkeypatch):
-    from app.engine.registry import ToolRegistry as UnifiedRegistry
+    from agent.engine.registry import ToolRegistry as UnifiedRegistry
     from app.platform_services import trajectory_archive as ta
 
     monkeypatch.setattr(ta, "_unified_registry",

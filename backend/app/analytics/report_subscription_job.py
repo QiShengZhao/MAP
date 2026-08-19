@@ -30,7 +30,7 @@ async def dispatch_report_subscriptions(db=None) -> int:
         ).order_by(ReportSubscription.created_at).limit(100))).all()
         if not rows:
             return 0
-        from services.shop_erp import apac_market
+        from MAPstore.services.shop_erp import apac_market
         sent = 0
         for sub in rows:
             try:

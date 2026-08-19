@@ -1,7 +1,7 @@
 """OptimizationJob 持久化（三期批次 3C0-1）：引擎侧 Job → 两张表的唯一
 合法写入通路。
 
-引擎层（``app.engine.rsi.optimization_job``）不写库；本模块把一个走完
+引擎层（``agent.engine.rsi.optimization_job``）不写库；本模块把一个走完
 （或走到一半）生命周期的 ``OptimizationJob`` 投影成
 ``optimization_jobs`` + ``optimization_candidates`` 行——与
 ``app.infra.rsi_deployment_repo`` 的层次边界一致。
@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.optimization_models import (OptimizationCandidateRecord,
                                             OptimizationJobRecord)
-from app.engine.rsi.optimization_job import AppliedRecord, OptimizationJob
+from agent.engine.rsi.optimization_job import AppliedRecord, OptimizationJob
 
 
 def _serialize_search_space(job: OptimizationJob) -> dict:

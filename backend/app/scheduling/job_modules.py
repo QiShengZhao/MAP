@@ -18,11 +18,11 @@ from __future__ import annotations
 # P · 3A0-8 · guard_metrics 定时消费器（结项结转-6）。
 from app.scheduling import guard_metrics_job  # noqa: F401
 # P · 3A0-5 · Outcome 结算器窄通路（学习链第一断点）。
-from app.intelligence.outcome import settler as outcome_settler_job  # noqa: F401
+from agent.intelligence.outcome import settler as outcome_settler_job  # noqa: F401
 # P · 3B2-1 · Eval-prod 背离监控周报定时任务。
-from app.intelligence.eval_registry import divergence_job  # noqa: F401
+from agent.intelligence.eval_registry import divergence_job  # noqa: F401
 # P · 3B6-1 · 90 天 sim 定期回归定时任务。
-from app.intelligence.eval_registry import sim_regression  # noqa: F401
+from agent.intelligence.eval_registry import sim_regression  # noqa: F401
 # P · 3A2-3 · PG→Doris 批同步（decisions/outcomes/版本表→dim/fact；
 # 3A7-1 业务域六表→ods_*），分钟级。
 from analytics.ingest import pg_sync  # noqa: F401,E402
@@ -37,8 +37,8 @@ from analytics.ingest import domain_events_bridge  # noqa: F401,E402
 # domain-events-shadow）。flag 默认关，见 app/eventbus/domain_events_shadow.py。
 from app.eventbus import domain_events_shadow  # noqa: F401
 # P · 3A6-2 · PG 明细表清理任务（ADR-21，retention）。flag 默认关，见
-# app/intelligence/governance/retention.py。
-from app.intelligence.governance import retention as retention_sweeper_job  # noqa: F401
+# agent/intelligence/governance/retention.py。
+from agent.intelligence.governance import retention as retention_sweeper_job  # noqa: F401
 # P · 3A6-2 收尾项 · Doris routine load 存活监控（DROP TABLE 静默废掉 job
 # 缺口堵补），flag 默认开，见 analytics/ingest/routine_load_monitor.py。
 from analytics.ingest import routine_load_monitor  # noqa: F401,E402

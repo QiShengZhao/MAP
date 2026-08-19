@@ -16,10 +16,10 @@ import pytest
 
 # 注册 ERP 表到 Base.metadata（conftest 的 db_engine 用 create_all 建表，
 # 必须先 import 这个模块——同 test_erp_api.py 顶部的同一理由）。
-from app.domain import erp_models  # noqa: F401
-from app.engine.registry import RegistryError
+from MAPstore.backend.domain import erp_models  # noqa: F401
+from agent.engine.registry import RegistryError
 from app.packs import assembly
-from app.packs.commerce import cart_recovery, erp_handlers, erp_tools, pricing
+from MAPstore.packs.commerce import cart_recovery, erp_handlers, erp_tools, pricing
 from app.packs.platform import tools as platform_tools
 
 RISK_ORDER = ("low", "medium", "high", "critical")
@@ -44,7 +44,7 @@ def test_every_legacy_platform_tool_is_declared(registry):
 
 
 def test_every_legacy_erp_tool_is_declared(registry):
-    from services.shop_erp.agent_tools import TOOL_SPECS
+    from MAPstore.services.shop_erp.agent_tools import TOOL_SPECS
     legacy = set(TOOL_SPECS)
     mapped = set(erp_tools.LEGACY_NAME_MAP)
     assert legacy == mapped, (
@@ -74,7 +74,7 @@ def test_platform_approval_never_weaker(registry):
 
 
 def test_erp_approval_never_weaker(registry):
-    from services.shop_erp.agent_tools import TOOL_SPECS
+    from MAPstore.services.shop_erp.agent_tools import TOOL_SPECS
     for legacy_name, unified in erp_tools.LEGACY_NAME_MAP.items():
         if TOOL_SPECS[legacy_name].requires_approval:
             spec = registry.get(unified).spec
@@ -83,7 +83,7 @@ def test_erp_approval_never_weaker(registry):
 
 
 def test_erp_risk_never_lower(registry):
-    from services.shop_erp.agent_tools import TOOL_SPECS
+    from MAPstore.services.shop_erp.agent_tools import TOOL_SPECS
     for legacy_name, unified in erp_tools.LEGACY_NAME_MAP.items():
         legacy_rank = RISK_ORDER.index(TOOL_SPECS[legacy_name].risk)
         spec = registry.get(unified).spec
@@ -147,7 +147,7 @@ def test_erp_handlers_delegate_to_legacy():
     委托旧世界本来就独立的纯函数；任务 S 新绑的 5 个（pricing.recheck /
     fulfillment.prepare / fulfillment.recover / purchase.create_draft /
     replenishment.generate_plan）委托的是从 DB 写入/审批流里新提炼出来的
-    ``services/shop_erp/erp_pure.py`` 纯函数——同样按「产出与提炼出的
+    ``MAPstore/services/shop_erp/erp_pure.py`` 纯函数——同样按「产出与提炼出的
     纯函数直接调用一致」校验委托关系。
 
     二期收口第一波新绑的另外 6 个（listing.publish/unpublish、
@@ -161,8 +161,8 @@ def test_erp_handlers_delegate_to_legacy():
     """
     import asyncio
 
-    from services.shop_erp import agent_runtime as ar
-    from services.shop_erp import erp_pure as pure
+    from MAPstore.services.shop_erp import agent_runtime as ar
+    from MAPstore.services.shop_erp import erp_pure as pure
 
     bound = erp_handlers.build_erp_handlers()
     assert set(bound) == {
@@ -248,10 +248,10 @@ async def test_erp_session_bound_handlers_delegate_to_legacy(db_session):
     from sqlalchemy import select
 
     from app.api.deps import AuthContext
-    from app.domain.erp_models import ErpPurchaseOrder, ErpSupplierFollowUpTask
+    from MAPstore.backend.domain.erp_models import ErpPurchaseOrder, ErpSupplierFollowUpTask
     from app.domain.models import Product
-    from services.shop_erp import erp_pure as pure
-    from services.shop_erp.stock_ops import query_available_inventory
+    from MAPstore.services.shop_erp import erp_pure as pure
+    from MAPstore.services.shop_erp.stock_ops import query_available_inventory
 
     bound = erp_handlers.build_erp_handlers()
     auth = AuthContext(user_id="u1", tenant_id="t1", role="owner")
@@ -373,7 +373,7 @@ def test_production_registry_seals_fully():
     """三期 3C6-1 全量封口：生产装配（平台 + ERP，两个 pack 全绑执行体、
     不含仿真执行体的试点 pack）``seal()`` 必须直接成功——16/16 ERP +
     14/14 平台，每个工具 handler 非 None，且封口后运行期不可再注册。"""
-    from app.engine.contracts import ApprovalRule, ToolSpec
+    from agent.engine.contracts import ApprovalRule, ToolSpec
 
     registry = assembly.build_production_registry()
 
@@ -415,9 +415,9 @@ async def test_product_create_draft_handler_delegates_to_persist(
     from sqlalchemy import select
 
     from app.api.deps import AuthContext
-    from app.domain.erp_models import ErpSupplierOffer
+    from MAPstore.backend.domain.erp_models import ErpSupplierOffer
     from app.domain.models import Product
-    from services.shop_erp import agent_runtime as ar
+    from MAPstore.services.shop_erp import agent_runtime as ar
 
     bound = erp_handlers.build_erp_handlers()
     auth = AuthContext(user_id="u1", tenant_id="t1", role="owner")

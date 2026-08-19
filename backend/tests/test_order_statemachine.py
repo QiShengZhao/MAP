@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import select, update
 
 from app.domain.models import Order, Tenant, PLATFORM_TENANT_SLUG
-from services.shop_order import order_statemachine as sm
+from MAPstore.services.shop_order import order_statemachine as sm
 
 pytestmark = pytest.mark.asyncio
 
@@ -270,7 +270,7 @@ def test_no_hardcoded_status_whitelist_survives():
     root = Path(__file__).resolve().parents[2]
     pattern = re.compile(r'"paid",\s*"shipped",\s*"delivered"')
     offenders = []
-    for base in (root / "backend" / "app", root / "services"):
+    for base in (root / "backend" / "app", root / "MAPstore" / "services"):
         for path in base.rglob("*.py"):
             if pattern.search(path.read_text(encoding="utf-8")):
                 offenders.append(str(path.relative_to(root)))

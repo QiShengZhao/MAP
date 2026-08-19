@@ -8,7 +8,7 @@
 - wait=True 超时路径：返回当前状态而不是抛异常
 - workflow_preview 返回图结构/风险摘要，且同样做跨租户校验
 
-复用 ``app.execution.workflow.WorkflowEngine.start`` 作为触发入口（与
+复用 ``agent.execution.workflow.WorkflowEngine.start`` 作为触发入口（与
 ``routes_workflow.trigger_workflow`` 手动触发走同一条路），不 new 引擎对象
 绕过队列/权限；``RunQueue.enqueue`` 用 wf_env 同款方式 monkeypatch 成
 no-op，避免真的起 worker——测试只关心本工具的契约行为。
@@ -41,7 +41,7 @@ async def make_workflow(factory, tenant_id, name="wf", enabled=True):
 @pytest.fixture
 async def wf_tool_env(db_engine, redis, monkeypatch):
     """最小化 workflow 触发环境：只做 start()，不真的跑 worker。"""
-    from app.execution import workflow as wf_mod
+    from agent.execution import workflow as wf_mod
     from app.infra import db as db_mod
 
     factory = async_sessionmaker(db_engine, expire_on_commit=False)

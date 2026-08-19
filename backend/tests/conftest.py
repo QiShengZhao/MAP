@@ -5,6 +5,10 @@ os.environ.update(
     JWT_SECRET="test-secret-key-at-least-32-bytes-long!!",
     JWT_ACTIVE_KID="test",
     DATABASE_URL="sqlite+aiosqlite:///:memory:",
+    # Endpoint integration tests run without Doris. Keep Data API enabled so
+    # Registry resolution is exercised, while explicitly opting into the
+    # documented PG rollback path when the analytics warehouse is absent.
+    ANALYTICS_PG_FALLBACK_ENABLED="true",
     REQUIRE_EMAIL_CODE="false",   # 存量用例不依赖验证码；OTP 专项测试单独开启
     STRIPE_SHOP_KEY="sk_test_pytest",
 )
@@ -21,6 +25,11 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
 from app.domain.models import Base
+# Agent 版本表不在共享 ``app.domain`` 初始化时自动加载，以免
+# MAPstore 微服务反向激活 Agent 副作用。测试套件同时覆盖平台与
+# Agent，必须在 create_all 之前显式登记这些表，否则测试顺序会导致
+# 监听器已激活但 workflow_versions 尚未建表。
+from app.domain import version_models as _version_models  # noqa: E402,F401
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -102,7 +111,9 @@ async def _session_ctx(factory):
 async def client(redis, db_engine, monkeypatch):
     from app import main
     from app.infra import redis_client, db
-    from services import shop_common as shop_common_mod
+    from MAPstore.services import shop_common as shop_common_mod
+    from app.analytics.data_api import data_api as analytics_data_api
+    from app.analytics.metrics.registry import registry as metric_registry
 
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
 
@@ -122,6 +133,28 @@ async def client(redis, db_engine, monkeypatch):
             yield s
 
     monkeypatch.setattr(db, "get_db", _get_db)
+
+    # The application Data API is a process singleton, while this fixture
+    # deliberately gives every test an isolated SQLite database.  Its
+    # DatabaseMetricRegistry must therefore be refreshed from this exact
+    # database before any endpoint can resolve a metric.  Previously the
+    # default registry opened a second ``sqlite:///:memory:`` engine in its
+    # worker loop; that database had neither the schema nor the seeded core
+    # definitions.  Refreshing while owning the fixture session leaves the
+    # registry cache self-contained, so synchronous Data API calls never try
+    # to move the fixture's AsyncEngine across event loops.
+    from app.analytics.data_api import DatabaseMetricRegistry
+
+    async with factory() as s:
+        await metric_registry.seed_core(s)
+        await s.commit()
+        test_registry = DatabaseMetricRegistry(session_factory=_factory)
+        await test_registry.refresh(s)
+    # Restore the process singleton after the fixture; otherwise a later
+    # non-client test could inherit a registry whose SQLite engine is already
+    # disposed.
+    monkeypatch.setattr(analytics_data_api, "registry", test_registry)
+    analytics_data_api.clear_cache()
 
     from app.runtime import budget as budget_mod
     monkeypatch.setattr(budget_mod, "redis_client", redis)

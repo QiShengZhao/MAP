@@ -1,11 +1,11 @@
 """engine/loop/{plan_execute,reflexion,debate}.py：三个剩余循环范式的真实实现。"""
 import pytest
 
-from app.engine.harness.context import AssembledContext
-from app.engine.loop.debate import DebateStrategy
-from app.engine.loop.plan_execute import PlanExecuteStrategy
-from app.engine.loop.react import ModelTurn, ToolCallRequest
-from app.engine.loop.reflexion import ReflexionStrategy
+from agent.engine.harness.context import AssembledContext
+from agent.engine.loop.debate import DebateStrategy
+from agent.engine.loop.plan_execute import PlanExecuteStrategy
+from agent.engine.loop.react import ModelTurn, ToolCallRequest
+from agent.engine.loop.reflexion import ReflexionStrategy
 
 pytestmark = pytest.mark.asyncio
 

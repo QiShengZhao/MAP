@@ -10,10 +10,10 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain import erp_models  # noqa: F401  （下单会同步 ERP 库存）
+from MAPstore.backend.domain import erp_models  # noqa: F401  （下单会同步 ERP 库存）
 from app.domain.models import (OrderItem, Product, ReturnRequest,
                                ReturnRequestItem)
-from app.platform_services import shop_rma as rma
+from MAPstore.backend.platform_services import shop_rma as rma
 
 from test_shop_round6 import _make_admin, _paid_order, _register, _setup_shop
 
@@ -193,7 +193,7 @@ async def test_over_receiving_is_rejected(client, db_session, monkeypatch):
 
 # ------------------------------------------------------------ 退款按实收封顶
 def _patch_refund(monkeypatch, refund_id):
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
 
     async def fake_refund(self, pi, reason="requested_by_customer",
                           amount_cents=0):

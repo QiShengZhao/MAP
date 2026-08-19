@@ -35,7 +35,7 @@ async def amain() -> int:
 
     from app.infra.db import session_for
     from app.infra.db_bindings import ORDER
-    from app.platform_services.payment.channels import rotate_channel_secrets
+    from MAPstore.backend.platform_services.payment.channels import rotate_channel_secrets
     from app.security.secret_box import SecretBoxError
 
     try:

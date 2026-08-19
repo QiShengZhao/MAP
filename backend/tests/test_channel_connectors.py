@@ -12,13 +12,13 @@ import pytest
 from sqlalchemy import select
 
 from app.domain.models import Order, Product
-from app.domain import erp_models  # noqa: F401 注册 erp_* 表（含 erp_outbox_events）
-from services.shop_erp.connectors import (
+from MAPstore.backend.domain import erp_models  # noqa: F401 注册 erp_* 表（含 erp_outbox_events）
+from MAPstore.services.shop_erp.connectors import (
     get_connector, channel_kind, SelfConnector, Ali1688SupplyConnector,
     StubConnector, AmazonConnector, TemuConnector, TikTokConnector,
     _sign_alibaba, _sign_temu, _sign_tiktok,
 )
-from services.shop_erp.source_adapters import get_source_adapter
+from MAPstore.services.shop_erp.source_adapters import get_source_adapter
 
 pytestmark = pytest.mark.asyncio
 

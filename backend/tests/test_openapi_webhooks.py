@@ -4,16 +4,16 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from app.domain.d4_openapi_models import (MerchantApiKey,
+from MAPstore.backend.domain.d4_openapi_models import (MerchantApiKey,
                                            WebhookDelivery,
                                            WebhookSubscription)
-from app.domain.erp_models import ErpOutboxEvent
+from MAPstore.backend.domain.erp_models import ErpOutboxEvent
 from app.domain.models import Product
 from app.security.secret_box import SecretBoxError
-from services.shop_erp.openapi import (
+from MAPstore.services.shop_erp.openapi import (
     KEY_PREFIX, _hash_key, _mask, _validate_scopes, check_merchant_rate,
     new_api_key_plain, verify_merchant_api_key)
-from services.shop_erp.webhooks import (
+from MAPstore.services.shop_erp.webhooks import (
     MAX_ATTEMPTS, create_subscription, deliver_webhook, sign_payload,
     verify_signature)
 
@@ -219,7 +219,7 @@ async def test_webhook_dispatcher_delivers_matching_published_outbox(
         calls.append(kwargs["event_id"])
         return "success"
 
-    import services.shop_erp.webhooks as webhooks
+    import MAPstore.services.shop_erp.webhooks as webhooks
     monkeypatch.setattr(webhooks, "deliver_webhook", fake_deliver)
     delivered = await webhooks.dispatch_outbox_webhooks(db_session)
 

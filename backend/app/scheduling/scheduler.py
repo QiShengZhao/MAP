@@ -12,10 +12,10 @@ from app.domain.models import (ApprovalRequest, ApprovalStatus, Order,
                                OrderItem, Product, Run, RunStatus, Shipment,
                                SupportTicket, TrackingEvent)
 from app.domain.models import tracking_event_fingerprint
-from app.execution.run_statemachine import InvalidTransition, StaleTransition, transition
+from agent.execution.run_statemachine import InvalidTransition, StaleTransition, transition
 from app.infra import db as db_mod
 from app.infra.redis_client import get_redis, redis_client
-from app.platform_services.carriers import (
+from MAPstore.backend.platform_services.carriers import (
     RegistrationResult, get_carrier_adapter, normalize_carrier_status)
 from app.platform_services.notifications import send_webhook
 from app.scheduling import registry
@@ -145,8 +145,8 @@ async def scan_support_sla_breaches() -> int:
 
     只标记，不自动关单；告警靠邮件通知运营，避免误伤还在跟进的单。
     """
-    from services.shop_support import support_flow as flow
-    from app.platform_services import shop_mail
+    from MAPstore.services.shop_support import support_flow as flow
+    from MAPstore.backend.platform_services import shop_mail
 
     now = datetime.utcnow()
     marked = 0
@@ -180,8 +180,8 @@ async def run_shop_ops_automations() -> int:
 
     用 Redis 节流：低库存每 30 分钟、汇率每 6 小时最多跑一次，避免刷屏。
     """
-    from app.platform_services import shop_automation as auto
-    from services.shop_common import platform_tenant_id
+    from MAPstore.backend.platform_services import shop_automation as auto
+    from MAPstore.services.shop_common import platform_tenant_id
 
     r = await get_redis()
     kinds = []
@@ -204,8 +204,8 @@ async def cancel_unpaid_shop_orders() -> int:
     资损防护：Stripe 会话有效期（~24h）长于订单超时（30min），
     取消前先查会话真实状态；已支付则确认收款，查询失败则下轮重试。
     """
-    from services.shop_order import order_statemachine as osm
-    from services.shop_order.api import _restock_order, confirm_shop_order
+    from MAPstore.services.shop_order import order_statemachine as osm
+    from MAPstore.services.shop_order.api import _restock_order, confirm_shop_order
     cutoff = datetime.utcnow() - timedelta(minutes=SHOP_PAYMENT_TIMEOUT_MINUTES)
     cancelled = 0
     confirmed = 0
@@ -215,7 +215,7 @@ async def cancel_unpaid_shop_orders() -> int:
             Order.created_at < cutoff))).all()
         for order in rows:
             if order.stripe_session_id:
-                from app.platform_services.payment import (
+                from MAPstore.backend.platform_services.payment import (
                     PaymentError, get_payment_provider)
                 try:
                     acquirer = await get_payment_provider(
@@ -318,7 +318,7 @@ def _apply_tracking_status(shipment: Shipment, order: Order | None,
         # （partially_shipped），ALLOWED 表里没有 partially_shipped ->
         # delivered 这条边，can_transition 直接为假。发货进度与轨迹进度是两回
         # 事，各自守在合适的层，不要在这里再抄一份行级判断。
-        from services.shop_order import order_statemachine as _osm
+        from MAPstore.services.shop_order import order_statemachine as _osm
         others_delivered = all(
             normalize_carrier_status(s.status) == "delivered"
             for s in siblings)

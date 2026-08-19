@@ -1,7 +1,7 @@
 """工单状态机纯函数测试：不碰数据库，跑得快，边界写清楚。"""
 import pytest
 
-from services.shop_support import support_flow as flow
+from MAPstore.services.shop_support import support_flow as flow
 
 
 def test_closed_is_not_a_dead_end():

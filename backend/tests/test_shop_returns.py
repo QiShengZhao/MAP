@@ -5,7 +5,7 @@ from sqlalchemy import select
 from app.domain.models import (Order, OrderItem, Product, ProductVariant,
                                ReturnRequest, ShippingZone, Tenant, User,
                                PLATFORM_TENANT_SLUG)
-from app.platform_services.shop_rma import (APPROVED, CANCELLED, RECEIVED,
+from MAPstore.backend.platform_services.shop_rma import (APPROVED, CANCELLED, RECEIVED,
                                             REFUNDED, REJECTED, REQUESTED,
                                             SHIPPED, InvalidReturnTransition,
                                             build_return_items,
@@ -155,7 +155,7 @@ async def _setup(db_session, with_variant=False):
 
 
 def _patch_stripe(monkeypatch, refunds=None):
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
 
     def fake_init(self, api_key="", base_url="", timeout=20.0):
         self.api_key, self.base_url, self.timeout = "sk", "https://x", timeout

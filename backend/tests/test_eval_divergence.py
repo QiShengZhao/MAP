@@ -15,7 +15,7 @@
 7. ``GET /v1/eval/suites/{suite_key}/divergence`` 端点鉴权与响应形态。
 
 判定逻辑本身（跨库读、gap 判据、相关系数辅助诊断）全在
-``app.intelligence.eval_registry.divergence``，本文件同
+``agent.intelligence.eval_registry.divergence``，本文件同
 ``test_eval_regression.py`` 既定分工构造数据 + 断言，不重新实现判据。
 """
 from datetime import datetime, timedelta
@@ -32,7 +32,7 @@ from app.domain.eval_models import (EvalRegistryCase,
                                     ThresholdApprovalError)
 from app.domain.models import AgentDecision, DecisionOutcome
 from app.infra import eval_registry_repo as repo
-from app.intelligence.eval_registry import divergence as div
+from agent.intelligence.eval_registry import divergence as div
 
 # 本文件混有同步测试（``test_job_registered_in_scheduler_registry``）——
 # 不用模块级 ``pytestmark = pytest.mark.asyncio``（``pytest.ini`` 已
@@ -433,7 +433,7 @@ async def test_unfreeze_still_requires_credential_after_divergence_freeze(
 
 def test_job_registered_in_scheduler_registry():
     from app.scheduling import registry
-    import app.intelligence.eval_registry.divergence_job  # noqa: F401
+    import agent.intelligence.eval_registry.divergence_job  # noqa: F401
 
     assert "eval_divergence_report_timer" in registry.background_job_names()
 

@@ -16,9 +16,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.domain.models import (AgentDecision, AgentTrajectory, DecisionOutcome,
                                Run, RunEvent, RunStatus, Session, Tenant)
-from app.intelligence.outcome import settler as settler_mod
-from app.intelligence.outcome.resolvers import ResolvedSignal
-from app.intelligence.outcome.settler import OutcomeSettler
+from agent.intelligence.outcome import settler as settler_mod
+from agent.intelligence.outcome.resolvers import ResolvedSignal
+from agent.intelligence.outcome.settler import OutcomeSettler
 from app.platform_services.trajectory_archive import (archive_finished_runs,
                                                       archive_run, build_steps,
                                                       trajectory_key)
@@ -26,7 +26,7 @@ from app.platform_services.trajectory_archive import (archive_finished_runs,
 # 注册 ERP 表到 Base.metadata（结算器写 decision.settled 事件要落
 # erp_outbox_events；不 import 这个模块，db_engine fixture 的 create_all
 # 建不出这张表——与 test_outcome_settler.py 同一注释）。
-from app.domain import erp_models  # noqa: F401
+from MAPstore.backend.domain import erp_models  # noqa: F401
 # guard_models 定义 exogenous_shocks 表：settler.py 现在无条件 import 它
 # （3A0-8b，用于持久化外生冲击查询）。它虽然会被 settler_mod 的顶层 import
 # 间接带进 Base.metadata，这里仍显式 import 一次——同 erp_models 的理由：

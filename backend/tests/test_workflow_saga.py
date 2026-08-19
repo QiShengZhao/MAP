@@ -8,7 +8,7 @@ engine/graph/dag.py 已经验证过判定逻辑本身（逆序补偿、单点补
 from sqlalchemy import select
 
 from app.domain.models import RunEvent, WorkflowDef
-from app.execution.workflow import WorkflowGraph, WorkflowValidationError
+from agent.execution.workflow import WorkflowGraph, WorkflowValidationError
 from agent.runtime.tools import ToolDef, ToolRegistry
 
 from tests.test_workflow import (TENANT, make_workflow, run_workflow,

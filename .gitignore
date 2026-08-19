@@ -13,6 +13,10 @@ venv/
 dist/
 build/
 
+# MAPstore 前端通过兼容链接复用原 workspace，依赖目录不入库
+MAPstore/webfront/node_modules/
+MAPstore/webfront/apps/*/node_modules/
+
 # Testing / tooling
 .pytest_cache/
 .coverage

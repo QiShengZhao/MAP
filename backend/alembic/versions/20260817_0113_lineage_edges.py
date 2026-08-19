@@ -9,7 +9,7 @@ down_revision="0114"——落地时实测 head 已是 ``0114``（3A1-2，outbox 
 docstring；``src_id``/``dst_id`` 是裸字符串，不建物理外键（血缘链横跨
 全部逻辑库与未来 Doris/Lake，同表任一节点都可能是另一个逻辑库甚至非 PG
 存储里的对象）。唯一约束 ``(src_type, src_id, dst_type, dst_id,
-edge_type)`` 是重复写入的最后一道防线（``app.intelligence.lineage.
+edge_type)`` 是重复写入的最后一道防线（``agent.intelligence.lineage.
 record_edge``/``record_edge_sync`` 的幂等语义依赖它，见该模块 docstring）。
 """
 from typing import Sequence, Union

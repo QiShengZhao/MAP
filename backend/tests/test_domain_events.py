@@ -13,9 +13,9 @@ from contextlib import asynccontextmanager
 import pytest
 from sqlalchemy import select
 
-from app.domain import erp_models  # noqa: F401
-from app.domain.erp_models import ErpOutboxEvent
-from services.shop_erp import events as ev
+from MAPstore.backend.domain import erp_models  # noqa: F401
+from MAPstore.backend.domain.erp_models import ErpOutboxEvent
+from MAPstore.services.shop_erp import events as ev
 
 pytestmark = pytest.mark.asyncio
 
@@ -184,7 +184,7 @@ async def test_replaying_a_live_event_is_refused(db_session):
 # ------------------------------------------------------------ B8-3 订单事件
 async def test_status_transition_records_a_domain_event(db_session):
     """状态机是唯一收口，事件在这里登记——14 个调用点不必各自记得发。"""
-    from services.shop_order import order_statemachine as osm
+    from MAPstore.services.shop_order import order_statemachine as osm
 
     class FakeOrder:
         id, order_no, status = "o-9", "SHOP-9", osm.PAID
@@ -208,7 +208,7 @@ async def test_partial_states_are_flagged_in_the_payload(db_session):
     另起 order.partially_shipped 这样的类型，下游想订阅「发货了」就得同时订两
     个，漏一个就漏一半——类型表达「发生了什么」，程度放进 payload。
     """
-    from services.shop_order import order_statemachine as osm
+    from MAPstore.services.shop_order import order_statemachine as osm
 
     class FakeOrder:
         id, order_no, status = "o-10", "SHOP-10", osm.PAID
@@ -225,7 +225,7 @@ async def test_partial_states_are_flagged_in_the_payload(db_session):
 
 async def test_uninteresting_transitions_record_nothing(db_session):
     """不是每个状态都值得发事件——pending_payment → paid 已有 order.paid。"""
-    from services.shop_order import order_statemachine as osm
+    from MAPstore.services.shop_order import order_statemachine as osm
 
     class FakeOrder:
         id, order_no, status = "o-11", "SHOP-11", osm.PENDING_PAYMENT
@@ -243,7 +243,7 @@ def test_every_meaningful_status_has_an_event_type():
     这一批踩过四次同一个模式：加一个状态枚举值、散落的判据不报错只静默做错事。
     加了新状态却忘了配事件，下游会永远收不到那类变更——同样不会有人报错。
     """
-    from services.shop_order import order_statemachine as osm
+    from MAPstore.services.shop_order import order_statemachine as osm
 
     must_emit = {osm.CANCELLED, osm.SHIPPED, osm.PARTIALLY_SHIPPED,
                  osm.DELIVERED, osm.REFUNDED, osm.PARTIALLY_REFUNDED}

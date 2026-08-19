@@ -85,7 +85,7 @@ def build_run_event(*, run_id: str, tenant_id: str, seq: int, event_type: str,
 
 
 def build_domain_event(envelope: dict, *, env: str | None = None) -> dict:
-    """把 outbox ``build_envelope()``（services/shop_erp/events.py）产出的信封
+    """把 outbox ``build_envelope()``（MAPstore/services/shop_erp/events.py）产出的信封
     转成 DOMAIN_EVENT_V1 的 Avro record：字段改名（id→event_id，type→
     event_type，ts→occurred_at）+ payload 序列化为 JSON string。event_id 是
     下游（audit 幂等/Doris 去重/结算消费）唯一能依赖的事件级唯一键——聚合维

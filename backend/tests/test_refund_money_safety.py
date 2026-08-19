@@ -16,9 +16,9 @@ from sqlalchemy import func, select
 # erp_models 导进来、其表进入 Base.metadata 之后才会被 create_all 建出来。
 # 不写这一行，本文件单独跑时会因 "no such table: erp_warehouses" 全红，
 # 跟着全量跑却是绿的——这种「只在单独跑时失败」最难查。
-from app.domain import erp_models  # noqa: F401
+from MAPstore.backend.domain import erp_models  # noqa: F401
 from app.domain.models import OrderItem, SellerLedgerEntry, SellerShop, TaxRule
-from app.platform_services.shop_settlement import (COMMISSION,
+from MAPstore.backend.platform_services.shop_settlement import (COMMISSION,
                                                    COMMISSION_REFUND, REFUND,
                                                    SALE)
 
@@ -52,7 +52,7 @@ async def _ledger(db_session, tenant_id: str) -> dict:
 
 
 async def _accrue(db_session, order, product):
-    from app.platform_services.shop_settlement import accrue_order_paid
+    from MAPstore.backend.platform_services.shop_settlement import accrue_order_paid
     # 卖家是**商品所属租户**，不是下单买家的租户；取错的话 _seller_shop 查不到
     # 店铺，accrue_order_paid 直接 skip，测试就成了空跑。
     order.seller_tenant_id = product.tenant_id
@@ -62,7 +62,7 @@ async def _accrue(db_session, order, product):
 
 
 def _patch_refund(monkeypatch, refund_id="re_x", delay=False):
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
 
     async def fake_refund(self, pi, reason="requested_by_customer",
                           amount_cents=0):

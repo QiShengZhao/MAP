@@ -9,7 +9,7 @@ RewardSpec 与 Eval 的 Suite 不同：**没有"普通版本内容"这个子集*
 （``apply_threshold_update``，需要审批）两个函数——这里只有一个函数，
 从第一行起就强制 ``RewardApprovalCredential``（ADR-10）。
 
-不接线到 ``app.engine.*``：本模块只接收/返回原始值（str/float/dict/
+不接线到 ``agent.engine.*``：本模块只接收/返回原始值（str/float/dict/
 list）与 ``datetime``，不导入 engine 层任何类型——与
 ``eval_registry_repo`` 同样的边界（engine/ 与 domain+infra/ 互不
 import）。把 RewardSpec 行组装成消费方（3B3-2 Reward 计算窄通路,不在本
@@ -36,7 +36,7 @@ async def apply_reward_update(
 
     没有 ``credential`` 直接拒绝，不静默拒绝、不静默降级（ADR-10：改
     reward 定义＝改优化目标，必须人审，对应
-    ``app.engine.rsi.guard.ProtectedResource.REWARD_SPEC``）。本模块不
+    ``agent.engine.rsi.guard.ProtectedResource.REWARD_SPEC``）。本模块不
     提供任何其它写入 ``reward_specs`` 的函数,绕不开这条闸。
 
     版本号在 ``(tenant_id, spec_key)`` 范围内自动取"当前最大版本 + 1"

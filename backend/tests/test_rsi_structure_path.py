@@ -12,18 +12,18 @@ from pathlib import Path
 
 import pytest
 
-from app.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
+from agent.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
                                   EvalCase, EvalSuite, ExpectedEffect, Expr,
                                   Playbook, Snapshot, ToolSpec, Trigger)
-from app.engine.eval import scoring as scoring_registry
-from app.engine.eval.change_gate import ChangeGateReport
-from app.engine.eval.runner import DecisionRecord
-from app.engine.registry import ToolRegistry
-from app.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from agent.engine.eval import scoring as scoring_registry
+from agent.engine.eval.change_gate import ChangeGateReport
+from agent.engine.eval.runner import DecisionRecord
+from agent.engine.registry import ToolRegistry
+from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from app.engine.rsi.levels import SelfImproveLevel
-from app.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
-from app.engine.rsi.structure_path import (PlaybookStructureChange,
+from agent.engine.rsi.levels import SelfImproveLevel
+from agent.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
+from agent.engine.rsi.structure_path import (PlaybookStructureChange,
                                            StructureApplyResult, StructureDiff,
                                            apply_structure_change)
 
@@ -350,7 +350,7 @@ async def test_gate_precheck_divergence_raises_contract_error(monkeypatch):
     满足；若 gate_change 仍给出前置拒绝，说明两处判定分歧了，必须响，
     不能包装成一次普通的「门禁未过」（同 apply.py 步骤 5 / code_path.py
     步骤 4）。"""
-    from app.engine.rsi import structure_path
+    from agent.engine.rsi import structure_path
 
     async def _fake_gate_change(descriptor, suite, decider, *,
                                 human_approved=False, sandbox_passed=None,
@@ -372,7 +372,7 @@ async def test_gate_precheck_divergence_raises_contract_error(monkeypatch):
 
 
 def test_engine_module_does_not_import_packs_or_runtime():
-    src = Path("app/engine/rsi/structure_path.py").read_text(encoding="utf-8")
+    src = Path("../agent/engine/rsi/structure_path.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):

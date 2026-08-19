@@ -1,7 +1,7 @@
 """Experiment Service API (3D0/3D1).
 
 The route layer only validates HTTP shapes and maps service errors.  Assignment
-and holdout policy remain in ``app.intelligence.experiment.service`` so other
+and holdout policy remain in ``agent.intelligence.experiment.service`` so other
 consumers (runner/data jobs) cannot create a second authority.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ from app.domain.intelligence_models import (Assignment, Experiment,
                                              Variant)
 from app.infra.db import get_db_for
 from app.infra.db_bindings import PLATFORM
-from app.intelligence.experiment import service as svc
+from agent.intelligence.experiment import service as svc
 
 router = APIRouter(prefix="/v1/experiments", tags=["experiments"])
 platform_db = Depends(get_db_for(PLATFORM))

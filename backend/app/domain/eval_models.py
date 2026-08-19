@@ -1,7 +1,7 @@
 """EvalRegistry 持久化模型层（三期批次 3B0-1，docs/phase3/batch3B-plan.md §2）。
 
-引擎层 ``app.engine.eval.*``（change_gate / scoring / held_out / runner）与
-``app.engine.contracts``（``EvalSuite`` / ``EvalCase`` / ``Score`` / ``Score.
+引擎层 ``agent.engine.eval.*``（change_gate / scoring / held_out / runner）与
+``agent.engine.contracts``（``EvalSuite`` / ``EvalCase`` / ``Score`` / ``Score.
 gate()``）是判定本体，二期已完整（docs/phase2/engine/eval-harness.md）。
 本文件只解决「判定结果与判定输入存在哪」——引擎不写库，这里补的是那张
 落库通道，风格与既定先例 ``app.domain.rsi_models`` 一致：纯 ORM 定义，
@@ -14,7 +14,7 @@ RsiDeploymentRecord`` 配 ``infra.rsi_deployment_repo`` 同一分工。
 规划要点（batch3B-plan.md §2）给的合并提示是「版本实体并入主表带 version
 维度、Gate 配置并入 Threshold」，预期约 5 张表；这里落地成 6 张，比预期
 多 1 张，原因写在下面每张表的说明里——核心是 **Threshold 没有并入
-Suite**：gate 阈值是 L-X 禁改区（``app.engine.rsi.guard.ProtectedResource.
+Suite**：gate 阈值是 L-X 禁改区（``agent.engine.rsi.guard.ProtectedResource.
 EVAL_GATE_THRESHOLD``），如果和 Suite 的普通版本内容（case 列表、
 描述）混在同一行里，任何一次「加个 case」式的日常编辑都会共享同一条
 写入通路，"改阈值必须走审批" 这条约束就没有独立的物理边界可守——必须
@@ -37,7 +37,7 @@ apply_threshold_update``（要求已批准的 ``ThresholdApprovalCredential``）
 
 ## 与引擎层的关系（ADR-09 前提，不可越界）
 
-``Score.gate()``（``app.engine.contracts.Score.gate``）是唯一门禁判定
+``Score.gate()``（``agent.engine.contracts.Score.gate``）是唯一门禁判定
 函数。本文件的表只存判定所需的配置（``eval_registry_thresholds`` 的
 ``baseline_score``/``gate_threshold``/``variance_ceiling``）与判定产出的
 结果快照（``eval_registry_results`` 的 ``passed``/``compliance`` 等列），
@@ -81,7 +81,7 @@ class ThresholdApprovalCredential:
     """gate 阈值变更的 L-X 审批凭据。
 
     ``eval_registry_thresholds.gate_threshold`` 对应
-    ``app.engine.rsi.guard.ProtectedResource.EVAL_GATE_THRESHOLD``——RSI
+    ``agent.engine.rsi.guard.ProtectedResource.EVAL_GATE_THRESHOLD``——RSI
     对它无论方向一律只读（``guard.assert_rsi_may_apply`` 见到这个资源
     标记直接拒绝，不区分 tighten/loosen）。人工改动因此必须走一条与 RSI
     提案完全分开的通路：这个凭据只应该在一次真实的人工审批完成后才被
@@ -112,7 +112,7 @@ class ThresholdApprovalCredential:
 class ThresholdApprovalError(PermissionError):
     """未持已批准凭据尝试改 gate 阈值。
 
-    对应 ``app.engine.rsi.guard.ProtectedResource.EVAL_GATE_THRESHOLD``：
+    对应 ``agent.engine.rsi.guard.ProtectedResource.EVAL_GATE_THRESHOLD``：
     持久层不提供任何绕过它的第二条写入路径——
     ``app.infra.eval_registry_repo.apply_threshold_update`` 是改这张表
     数值列的唯一函数，没有凭据必抛这个异常，不静默拒绝、不静默降级。
@@ -160,7 +160,7 @@ class EvalRegistryCase(Base):
     §5 的四个来源（种子集/生产捕获/仿真挖掘/RSI 提议）落在 ``source``。
 
     ``input_snapshot``/``assertions``/``scoring_fn`` 对应
-    ``app.engine.contracts.EvalCase`` 的同名字段（``assertions`` 存的是
+    ``agent.engine.contracts.EvalCase`` 的同名字段（``assertions`` 存的是
     ``Expr.source`` 原始表达式文本，不是编译后的对象——编译/求值是引擎层
     ``contracts.Expr`` 的事，这里只存文本，回放重建时再编译）。
     """
@@ -264,14 +264,14 @@ class EvalRegistryRun(Base):
 class EvalRegistryResult(Base):
     """EvalResult + Evidence：一次 run 里一个 case 的结果 = 一行。
 
-    列名对齐 ``app.engine.contracts.Score`` 的字段（硬项三个 + 软项四个
+    列名对齐 ``agent.engine.contracts.Score`` 的字段（硬项三个 + 软项四个
     + 参考项一个），加 ``passed``/``held_out``/``soft_score`` 三个 runner
-    层派生量（对齐 ``app.engine.eval.runner.CaseResult``）。``evidence``
+    层派生量（对齐 ``agent.engine.eval.runner.CaseResult``）。``evidence``
     折进了 Evidence 实体：与结果 1:1，无独立生命周期，存成一个不透明
     JSON 列（典型形状是每次 repeat 的决策记录摘要 / judge 说理），本层
-    不解释其内容，也不依赖 ``app.engine.harness.evidence.EvidenceRecord``
+    不解释其内容，也不依赖 ``agent.engine.harness.evidence.EvidenceRecord``
     ——domain 层不导入 engine 层类型（与全仓既有边界一致：engine/ 与
-    domain/ 互不 import，见 app.engine.contracts 与本文件均无对方 import）。
+    domain/ 互不 import，见 agent.engine.contracts 与本文件均无对方 import）。
 
     ``(run_id, case_id)`` 唯一——``eval_registry_repo.persist_result`` 对
     同一对重复调用是原地更新，不新增行，这是"run 结果落库幂等"的物理
@@ -312,14 +312,14 @@ class EvalRegistryResult(Base):
 class EvalRegistryThreshold(Base):
     """Threshold + Gate 配置：一个 suite 当前生效的门禁配置 = 一行。
 
-    数值列对齐 ``app.engine.contracts.EvalSuite`` 的门禁字段
+    数值列对齐 ``agent.engine.contracts.EvalSuite`` 的门禁字段
     （``baseline_score``/``gate_threshold``/``variance_ceiling``/
     ``held_out_ratio``/``held_out_salt``）；``Score.gate()`` 仍是唯一判定
     函数（ADR-09），这张表只存判定要用的配置，3B0-3 把这行与
     ``EvalRegistrySuite`` 的 case 列表一起组装回 ``contracts.EvalSuite``
     喂给 ``Score.gate()``,本层不重新实现判定逻辑。
 
-    ``gate_threshold`` 对应 ``app.engine.rsi.guard.ProtectedResource.
+    ``gate_threshold`` 对应 ``agent.engine.rsi.guard.ProtectedResource.
     EVAL_GATE_THRESHOLD``——**唯一**允许改这一行数值列的入口是
     ``app.infra.eval_registry_repo.apply_threshold_update``，该函数要求
     ``ThresholdApprovalCredential``，无凭据直接拒绝。本文件不提供任何
@@ -366,7 +366,7 @@ class EvalRegistryDivergenceReport(Base):
     """Eval-prod 背离监控周报（三期批次 3B2-1，batch3B-plan.md §4）——本任务
     新增的第 7 张物理表，不在 3B0-1 原始「11 实体 → 6 张表」映射之列。
 
-    背离监控（``app.intelligence.eval_registry.divergence``）比较的是「suite
+    背离监控（``agent.intelligence.eval_registry.divergence``）比较的是「suite
     近窗口的 eval 分数」与「同期 prod 结算 verdict（``DecisionOutcome``，
     CATALOG 库）」——这条判定的两个输入分别来自两个不同的逻辑库
     （eval_registry_* 随 PLATFORM，agent_decisions/decision_outcomes 随

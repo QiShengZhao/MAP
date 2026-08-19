@@ -4,7 +4,7 @@
    谓词；调用方给结构化 ``AnalyticsQuery``（表名 + 列 + GROUP BY），不给
    WHERE 子句字符串——WHERE 子句里唯一允许出现的过滤维度就是本模块自己
    拼的 tenant_id/env，杜绝「调用方传什么就拼什么」的 C-5 旁路模式复发
-   （services/shop_erp/api.py:4690 stats_trend 用 service 会话旁路 RLS
+   （MAPstore/services/shop_erp/api.py:4690 stats_trend 用 service 会话旁路 RLS
    后手工过滤的教训——那次的病灶正是"过滤逻辑分散在调用方"）。
 2. **一个示例查询函数**：``tenant_daily_cost()``，对应
    ``ddl/005_materialized_views.sql`` 的 ``mv_tenant_daily_cost``（示例
@@ -178,7 +178,7 @@ def run_query(query: AnalyticsQuery, *, tenant_id: str,
 
 
 def doris_reachable() -> bool:
-    """探活封装——调用方（services/shop_erp/api.py 的降级路径）不必直接
+    """探活封装——调用方（MAPstore/services/shop_erp/api.py 的降级路径）不必直接
     依赖 ``analytics.doris_client``，只经这一层。"""
     return doris_client.ping()
 
@@ -244,7 +244,7 @@ def stats_trend_daily(tenant_id: str, *, since: datetime,
                       limit: int = 90) -> list[dict]:
     """近 N 日销售趋势（按日聚合 qty/GMV）。
 
-    迁自 services/shop_erp/api.py::stats_trend——**这是本任务要治的 C-5
+    迁自 MAPstore/services/shop_erp/api.py::stats_trend——**这是本任务要治的 C-5
     先例本体**：原实现开一个 ``session_factory()`` 服务级会话（
     ``app.is_service='true'``，旁路 RLS），再手工按 ``Product.tenant_id``
     过滤。现在走这个函数 → ``run_query()`` 的强制谓词入口，tenant_id 由
@@ -290,7 +290,7 @@ def stats_overview_product_sales(tenant_id: str, *, since: datetime,
 
 
 # --------------------------------------------------- 3A6-4 analytics/overview
-# 3A 收尾清单第②项：补齐第三个分析端点（services/shop_erp/api.py::
+# 3A 收尾清单第②项：补齐第三个分析端点（MAPstore/services/shop_erp/api.py::
 # analytics_overview）的 Doris 查询服务层。全部 10 个聚合都读同一张
 # ``ods_analytics_events``（ddl/008_ods_analytics_events.sql）——统一埋点
 # 表，source='erp' 是商家段、source='shopfront' 是买家段。
@@ -301,9 +301,9 @@ def stats_overview_product_sales(tenant_id: str, *, since: datetime,
 # ——即使当前是纯 no-op 过滤（因为源头就只有一种取值），也不留一个"到底
 # 筛不筛"要去翻 DDL 才能确认的空白。
 #
-# tenant_id 由调用方（services/shop_erp/api.py::analytics_overview）决定传
+# tenant_id 由调用方（MAPstore/services/shop_erp/api.py::analytics_overview）决定传
 # 什么值——ERP 段传发起请求的商户自己的 tenant_id；买家段传
-# ``services.shop_common.platform_tenant_id()``（平台自营租户 id，买家段
+# ``MAPstore.services.shop_common.platform_tenant_id()``（平台自营租户 id，买家段
 # 本就是"平台商城全量"口径，不是本商户自己的数据，见该端点文档字符串）。
 # 本模块不对"哪种业务语义该传哪个 tenant_id"做任何特判——run_query() 的
 # "每次查询都必须有非空 tenant_id"这条纪律统一适用，调用方想查哪个租户就
@@ -377,7 +377,7 @@ BUYER_EVENT_COUNTS = _source_event_group_query(source="shopfront")
 # 取字段——GROUP BY 用与 SELECT 里一致的完整表达式而不是别名，避免依赖
 # "GROUP BY 别名"这种方言差异行为（Doris/MySQL 支持，但显式表达式更稳）。
 # 原 PG 实现对 meta 缺失 product_id/query 的行不是在 SQL 里排除，而是拿到
-# 结果后在 Python 侧 ``if pid``/``if q`` 过滤（services/shop_erp/api.py
+# 结果后在 Python 侧 ``if pid``/``if q`` 过滤（MAPstore/services/shop_erp/api.py
 # analytics_overview）——这意味着"取 TOP 10 之后再过滤空值"，理论上可能让
 # 有效结果少于 10 条。这是原实现已有的行为，本次迁移原样保留（不顺手在
 # SQL 层加 WHERE product_id IS NOT NULL "修好"它——那是静默改口径，即使
@@ -407,7 +407,7 @@ def analytics_overview_erp(tenant_id: str, *, since: datetime) -> dict:
     发起 5 条 ``run_query()`` 调用，每条都各自强制拼 ``tenant_id`` 谓词
     ——``tenant_id`` 就是发起请求的商户自己的 tenant_id（调用方传值）。
 
-    返回结构对齐调用方（services/shop_erp/api.py::analytics_overview）原
+    返回结构对齐调用方（MAPstore/services/shop_erp/api.py::analytics_overview）原
     有的取数形状，未经过任何格式化——把"Doris 行 → 响应 JSON 字段"的整形
     留给端点层做（跟 stats_trend_daily/stats_overview_product_sales 的既有
     分工一致：service 层只管取数，端点层管拼响应）。
@@ -435,10 +435,10 @@ def analytics_overview_buyer(tenant_id: str, *, since: datetime) -> dict:
     """analytics/overview 端点买家段（商城访客行为）全部聚合。
 
     ``tenant_id`` 由调用方传入——原 PG 实现的买家段查询**不筛 tenant_id**
-    （见 services/shop_erp/api.py::analytics_overview 文档字符串："买家段
+    （见 MAPstore/services/shop_erp/api.py::analytics_overview 文档字符串："买家段
     为平台商城全量"），但 analytics_events 里所有 source='shopfront' 的行
     实际上都只会写一个 tenant_id（平台自营租户，
-    ``services.shop_order.api`` 埋点写入时用的是
+    ``MAPstore.services.shop_order.api`` 埋点写入时用的是
     ``platform_tenant_id()``，唯一写入点，见该模块），所以传平台自营租户
     id 作为 tenant_id 参数，在结果集合上与"不筛"完全等价——同时不需要在
     ``run_query()`` 里为"这次不筛租户"开一个特例口子（那正是 C-5 教训要堵

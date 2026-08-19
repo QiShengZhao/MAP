@@ -1,8 +1,8 @@
 """将拆分出的三个文件精修为正式微服务模块。
 
-- services/shop_common.py：共享辅助函数（去 router/log 定义）
-- services/shop_catalog/api.py：catalog 路由（import common）
-- services/shop_order/api.py：order 路由（import common）
+- MAPstore/services/shop_common.py：共享辅助函数（去 router/log 定义）
+- MAPstore/services/shop_catalog/api.py：catalog 路由（import common）
+- MAPstore/services/shop_order/api.py：order 路由（import common）
 """
 import re
 
@@ -38,7 +38,7 @@ from app.domain.models import (
     PLATFORM_TENANT_SLUG,
 )
 from app.infra.db import get_db
-from services.shop_common import (
+from MAPstore.services.shop_common import (
     _load_products, _load_variants, _orders_page_url, _variant_label,
     _variant_price, _variant_public, _variant_weight, platform_tenant_id,
     ensure_platform_tenant, _resolve_variant,
@@ -122,11 +122,11 @@ def main():
     catalog = extract_functions("C:/tmp/shop_catalog_api.py", CATALOG_NAMES)
     order = extract_functions("C:/tmp/shop_order_api.py", ORDER_NAMES)
 
-    with open("services/shop_common.py", "w", encoding="utf-8") as f:
+    with open("MAPstore/services/shop_common.py", "w", encoding="utf-8") as f:
         f.write(SHARED_HEADER + "\n\n")
         f.write("\n\n\n".join(common) + "\n")
 
-    with open("services/shop_catalog/api.py", "w", encoding="utf-8") as f:
+    with open("MAPstore/services/shop_catalog/api.py", "w", encoding="utf-8") as f:
         f.write(CATALOG_HEADER + "\n\n")
         f.write("\n\n\n".join(catalog) + "\n")
 
@@ -153,7 +153,7 @@ from app.domain.models import (
     TrackingEvent, User, PLATFORM_TENANT_SLUG,
 )
 from app.infra.db import get_db
-from services.shop_common import (
+from MAPstore.services.shop_common import (
     _coupon_discount, _hash_token, _load_products, _load_variants,
     _match_zone, _money_str, _orders_page_url, _quote_fee,
     _resolve_tax_rule, _resolve_variant, _resolve_zone_for_products,
@@ -165,7 +165,7 @@ from services.shop_common import (
 log = logging.getLogger("api.shop.order")
 router = APIRouter(prefix="/v1/shop", tags=["shop-order"])
 '''
-    with open("services/shop_order/api.py", "w", encoding="utf-8") as f:
+    with open("MAPstore/services/shop_order/api.py", "w", encoding="utf-8") as f:
         f.write(order_header + "\n\n")
         f.write("\n\n\n".join(order) + "\n")
 

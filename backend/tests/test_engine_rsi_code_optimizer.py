@@ -1,27 +1,27 @@
 import pytest
 from pathlib import Path
 
-from app.engine.contracts import ContractError
-from app.engine.rsi.code_optimizer import (
+from agent.engine.contracts import ContractError
+from agent.engine.rsi.code_optimizer import (
     ToolCallFact,
     build_composite_proposal,
     find_repeated_from_fact_source,
     find_repeated_tool_sequences,
     register_composite_tool,
 )
-from app.engine.rsi.code_path import ToolCodeChange
-from app.engine.rsi.guard import RSIChangeKind, RSIProposal
-from app.engine.rsi.levels import SelfImproveLevel
-from app.engine.rsi.optimization_adapters import run_code_job
-from app.engine.rsi.optimization_job import HumanConfirmation
-from app.engine.rsi.sandbox_bridge import run_pytest_in_sandbox
-from app.engine.rsi.pacing import PacingContext, PacingPolicy
-from app.engine.contracts import ApprovalRule, ToolSpec
-from app.packs.commerce import cart_recovery
-from app.packs.commerce.sandbox_bridge_round import _READINESS_TEST_SOURCE
+from agent.engine.rsi.code_path import ToolCodeChange
+from agent.engine.rsi.guard import RSIChangeKind, RSIProposal
+from agent.engine.rsi.levels import SelfImproveLevel
+from agent.engine.rsi.optimization_adapters import run_code_job
+from agent.engine.rsi.optimization_job import HumanConfirmation
+from agent.engine.rsi.sandbox_bridge import run_pytest_in_sandbox
+from agent.engine.rsi.pacing import PacingContext, PacingPolicy
+from agent.engine.contracts import ApprovalRule, ToolSpec
+from MAPstore.packs.commerce import cart_recovery
+from MAPstore.packs.commerce.sandbox_bridge_round import _READINESS_TEST_SOURCE
 from app.infra.rsi_fact_source import AnalyticsFactToolCallSource
 from app.analytics.data_api import TenantContextRequired
-from app.engine.registry import ToolRegistry
+from agent.engine.registry import ToolRegistry
 
 
 def test_repeated_sequences_are_contiguous_and_run_scoped():
@@ -126,7 +126,7 @@ async def test_fact_to_sandbox_gate_job_then_registry_registration(monkeypatch):
     # ``python3`` (without pytest) while this suite runs in .venv-test.  The
     # bridge's subprocess path is still a real isolated pytest execution and
     # keeps this contract test deterministic.
-    monkeypatch.setattr("app.engine.rsi.sandbox_bridge._probe_backend",
+    monkeypatch.setattr("agent.engine.rsi.sandbox_bridge._probe_backend",
                         lambda: None)
     sandbox = await run_pytest_in_sandbox(
         "commerce.cart.recovery_readiness",

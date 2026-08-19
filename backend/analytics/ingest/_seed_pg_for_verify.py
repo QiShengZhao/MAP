@@ -17,8 +17,8 @@ from sqlalchemy.orm import Session
 
 from app.domain.models import (Tenant, User, AgentDef, Order, OrderItem,
                                Product, AgentDecision, DecisionOutcome)
-from app.domain.erp_models import ErpInventory
-from app.domain.e2_customers import CustomerProfile
+from MAPstore.backend.domain.erp_models import ErpInventory
+from MAPstore.backend.domain.e2_customers import CustomerProfile
 from app.domain.version_models import AgentVersion
 
 ENGINE = create_engine(

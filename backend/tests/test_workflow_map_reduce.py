@@ -2,7 +2,7 @@
 
 对现有节点类型（agent/tool/condition/loop/join/approval/workflow）零改
 动——本文件只验证新增的 "map" 节点类型：对 items 列表做有界并发扇出，
-reduce 归并结果。设计与失败/resume/Saga 语义见 app/execution/workflow.py
+reduce 归并结果。设计与失败/resume/Saga 语义见 agent/execution/workflow.py
 WorkflowEngine._run_map 的文档字符串（唯一权威来源，这里不复述）。
 """
 import asyncio
@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from agent.runtime.tools import ToolDef, ToolRegistry
 from app.domain.models import WorkflowNodeRun, WorkflowRun
-from app.execution.workflow import (WorkflowEngine, WorkflowGraph,
+from agent.execution.workflow import (WorkflowEngine, WorkflowGraph,
                                     WorkflowValidationError)
 
 from tests.test_workflow import (TENANT, make_workflow, run_workflow,
@@ -312,7 +312,7 @@ async def test_engine_map_resume_skips_completed(wf_env):
 
 # ---------- Saga 补偿（批次F wave-7 任务Q 子任务2） ----------
 #
-# map 子节点补偿的判定/渲染语义见 app/execution/workflow.py
+# map 子节点补偿的判定/渲染语义见 agent/execution/workflow.py
 # WorkflowEngine._run_saga_compensation 与 _run_map 文档字符串第 5 条
 # （唯一权威来源，这里不复述）。CFG_ON 用法与 test_workflow_saga.py 一致
 # （无 id 的哨兵节点承载 compensate_on_failure 开关）。

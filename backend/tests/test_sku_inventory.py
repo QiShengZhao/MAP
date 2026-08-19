@@ -71,7 +71,7 @@ async def test_sold_out_sku_does_not_block_sibling(client, db_session,
                                                    monkeypatch):
     _, product, m, l = await _setup(db_session)
 
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
 
     def fake_init(self, api_key="", base_url="", timeout=20.0):
         self.api_key, self.base_url, self.timeout = "sk", "https://x", timeout

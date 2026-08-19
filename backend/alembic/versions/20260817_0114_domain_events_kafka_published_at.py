@@ -9,7 +9,7 @@ DOMAIN_EVENT_V1，见 3A1-1）——**双写**，Redis 路径（唯一现有 SSE
 ``kafka_published_at``（nullable DateTime，None = 尚未双写到 Kafka——可能是
 flag 关、可能还在排队重试）。任务边界明确只许这张表加这一列（不新增计数/
 时间戳列），Kafka 侧的退避重试状态因此是进程内存态，见
-``services/shop_erp/events.py`` 模块内 ``_kafka_fail_counts``/
+``MAPstore/services/shop_erp/events.py`` 模块内 ``_kafka_fail_counts``/
 ``_kafka_next_retry_at`` 的注释。
 
 ⚠️ **迁移号占位说明**：``docs/phase3/parallel-plan.md`` §4 预分配表把本迁移

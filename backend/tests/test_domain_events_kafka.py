@@ -19,10 +19,10 @@ import fastavro
 import pytest
 
 from app.config import settings
-from app.domain.erp_models import ErpOutboxEvent
+from MAPstore.backend.domain.erp_models import ErpOutboxEvent
 from app.eventbus import avro_serde
 from app.eventbus.domain_events_shadow import compare_domain_events_shadow
-from services.shop_erp import events as ev
+from MAPstore.services.shop_erp import events as ev
 
 pytestmark = pytest.mark.asyncio
 

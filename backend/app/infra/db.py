@@ -89,7 +89,7 @@ async def _flush_domain_events(session) -> None:
     if not session.info.get("pending_order_events"):
         return
     try:
-        from services.shop_order.order_statemachine import (flush_order_events,
+        from MAPstore.services.shop_order.order_statemachine import (flush_order_events,
                                                             take_pending_events)
         await flush_order_events(take_pending_events(session))
     except Exception:  # noqa: BLE001

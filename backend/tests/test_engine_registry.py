@@ -6,11 +6,11 @@
 """
 import pytest
 
-from app.engine.contracts import (
+from agent.engine.contracts import (
     ApprovalRule, CandidateAction, Compensation, ContractError, DomainPack,
     ExpectedEffect, Playbook, SignalSpec, ToolSpec, Trigger,
 )
-from app.engine.registry import (
+from agent.engine.registry import (
     PolicyView, RegistryError, ToolRegistry, render_idempotency_key,
 )
 

@@ -57,8 +57,8 @@ class ReclaimIn(BaseModel):
 
 def _eval_result_public(row: EvalRegistryResult) -> dict:
     """``EvalRegistryResult`` 行的最小 HTTP 表示——与
-    ``app.intelligence.eval_registry.service.result_public`` 字段同形，
-    但这里不导入 ``app.intelligence``（本任务边界只允许消费其
+    ``agent.intelligence.eval_registry.service.result_public`` 字段同形，
+    但这里不导入 ``agent.intelligence``（本任务边界只允许消费其
     ``persist_result``，不引入对该子包其余部分的耦合），独立维护一份，
     见 ``app.infra.annotation_repo`` 模块 docstring「提交联动口径」一节。
     """

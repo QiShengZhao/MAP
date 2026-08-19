@@ -1,9 +1,9 @@
 """engine/loop/react.py：ReAct 策略的真实循环逻辑（用假依赖跑穿全部分支）。"""
 import pytest
 
-from app.engine.harness.context import AssembledContext
-from app.engine.loop.react import (ModelTurn, ReActStrategy, ToolCallRequest)
-from app.engine.loop.termination import TerminationPolicy
+from agent.engine.harness.context import AssembledContext
+from agent.engine.loop.react import (ModelTurn, ReActStrategy, ToolCallRequest)
+from agent.engine.loop.termination import TerminationPolicy
 
 pytestmark = pytest.mark.asyncio
 

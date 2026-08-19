@@ -41,7 +41,7 @@ from app.domain.reward_models import (DEFAULT_COMPOSITE_OBJECTIVE_EXPR,
                                       reconstruct_expr_from_terms,
                                       validate_expr_terms_consistency)
 from app.infra import reward_repo as repo
-from app.intelligence.reward.compute import compute_reward
+from agent.intelligence.reward.compute import compute_reward
 
 pytestmark = pytest.mark.asyncio
 

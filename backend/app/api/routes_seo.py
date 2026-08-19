@@ -27,7 +27,7 @@ from app.config import settings
 from app.domain.models import Product, ProductReview, ShopCategory
 from app.infra.db import get_db
 from app.infra.simple_cache import cached
-from services.shop_common import (_load_variants, platform_tenant_id,
+from MAPstore.services.shop_common import (_load_variants, platform_tenant_id,
                                   resolve_shop_id)
 
 router = APIRouter(tags=["seo"])
@@ -45,7 +45,10 @@ CORE_PAGES = [
 _TITLE_MAX, _DESC_MAX = 60, 160
 STORE_NAME = "MAP Shop"
 STORE_EMAIL = "support@metaflowing.com"   # 与商城前台页面展示的客服邮箱一致
-_STATIC = Path(__file__).resolve().parent.parent / "static"
+# Core site pages remain owned by the backend; the commerce storefront is
+# owned by MAPstore and must not read the removed backend/app/static/store tree.
+_CORE_STATIC = Path(__file__).resolve().parent.parent / "static"
+_MAPSTORE_STATIC = Path(__file__).resolve().parents[3] / "MAPstore" / "static"
 _JSONLD_HOOK = "<!--SEO_JSON_LD-->"       # 静态首页注入占位符
 _CACHE_TTL = 60.0                          # 商品/列表/分类只读数据缓存（秒）
 
@@ -113,7 +116,7 @@ def _clip(text: str, limit: int) -> str:
 def _local_name(p: Product, lang: str = "") -> str:
     """商品显示名：多语言 names 优先（按 lang 归一命中），回退 name。"""
     if lang:
-        from services.shop_catalog.api import _localized
+        from MAPstore.services.shop_catalog.api import _localized
         return _localized(getattr(p, "names", None), lang, p.name or "Product")
     names = p.names or {}
     return names.get("en") or names.get("zh") or p.name or "Product"
@@ -122,7 +125,7 @@ def _local_name(p: Product, lang: str = "") -> str:
 def _local_desc(p: Product, lang: str = "") -> str:
     """商品描述：多语言 descriptions 优先（按 lang 归一命中），回退 description。"""
     if lang:
-        from services.shop_catalog.api import _localized
+        from MAPstore.services.shop_catalog.api import _localized
         return _localized(getattr(p, "descriptions", None), lang,
                           p.description or "")
     descriptions = p.descriptions or {}
@@ -506,7 +509,7 @@ async def product_seo_page(product_id: str, shop: str | None = None,
                            db=Depends(get_db)):
     """商品详情 SSR 页（SEO）。shop 指定店铺（缺省平台默认店铺），
     商品须属于该店铺——商家店铺商品同样可获得独立收录页。"""
-    from services.shop_catalog.api import _localized
+    from MAPstore.services.shop_catalog.api import _localized
 
     shop_id = await resolve_shop_id(db, shop)
 
@@ -706,7 +709,7 @@ async def shop_seo_page(slug: str, lang: str | None = Query(None),
                         db=Depends(get_db)):
     """商家店铺主页：店招 + 在售商品网格；Organization/ItemList JSON-LD。
     仅 active 店铺可被访问；平台默认店铺 slug 为 platform。"""
-    from services.shop_catalog.api import _localized
+    from MAPstore.services.shop_catalog.api import _localized
     from app.domain.models import SellerShop
     shop = (await db.scalars(select(SellerShop).where(
         SellerShop.store_slug == slug,
@@ -905,7 +908,7 @@ async def products_seo_page(db=Depends(get_db)):
             include_in_schema=False)
 async def category_seo_page(slug: str, lang: str | None = Query(None),
                             db=Depends(get_db)):
-    from services.shop_catalog.api import (_category_subtree_ids, _localized)
+    from MAPstore.services.shop_catalog.api import (_category_subtree_ids, _localized)
 
     ptid = await platform_tenant_id(db)
 
@@ -987,7 +990,7 @@ async def category_seo_page(slug: str, lang: str | None = Query(None),
             include_in_schema=False)
 async def buying_guide_page(category_slug: str, lang: str | None = Query(None),
                             db=Depends(get_db)):
-    from services.shop_catalog.api import (_category_subtree_ids, _localized)
+    from MAPstore.services.shop_catalog.api import (_category_subtree_ids, _localized)
 
     ptid = await platform_tenant_id(db)
 
@@ -1189,7 +1192,8 @@ async def _store_home_ssr(db) -> HTMLResponse:
 
 def _inject_home(path: str, org_name: str) -> HTMLResponse:
     """读取静态首页，服务端注入 JSON-LD + document/og meta（不依赖 React hydrate）。"""
-    file = _STATIC / path / "index.html"
+    root = _MAPSTORE_STATIC if path == "store" else _CORE_STATIC
+    file = root / path / "index.html"
     if not file.exists():
         raise HTTPException(status_code=404, detail="page not found")
     html = file.read_text(encoding="utf-8")
@@ -1227,7 +1231,7 @@ async def site_seo_inject(request: Request):
 
     lang = resolve_lang(request.headers.get("accept-language", ""),
                         request.query_params.get("lang", ""))
-    file = _STATIC / "site" / "index.html"
+    file = _CORE_STATIC / "site" / "index.html"
     html = file.read_text(encoding="utf-8")
     # 文案替换：缺失语种回退默认语言（en），key 本身兜底
     for k, v in TEXTS.items():

@@ -6,7 +6,7 @@
 """
 import pytest
 
-from app.platform_services.payment import (CheckoutResult, PaymentError,
+from MAPstore.backend.platform_services.payment import (CheckoutResult, PaymentError,
                                            PaymentProvider,
                                            instantiate_provider)
 
@@ -67,7 +67,7 @@ def test_stripe_webhook_separates_bad_signature_from_bad_payload(monkeypatch):
     这正是原实现两段式校验的用意——签名对但 JSON 坏掉的报文若也回 400，
     Stripe 会一直重投一份永远解析不了的报文。
     """
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
     p = instantiate_provider("stripe")
 
     monkeypatch.setattr(stripe_shop, "verify_webhook_signature",
@@ -84,7 +84,7 @@ def test_stripe_webhook_separates_bad_signature_from_bad_payload(monkeypatch):
 @pytest.mark.asyncio
 async def test_stripe_errors_are_translated_to_payment_error(monkeypatch):
     """调用方不应该看见 StripeShopError——那是接口存在的意义。"""
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
 
     def boom(self, *a, **kw):
         raise stripe_shop.StripeShopError("stripe down")

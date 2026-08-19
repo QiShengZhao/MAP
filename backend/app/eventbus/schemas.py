@@ -31,7 +31,7 @@ EVENT_SCHEMA_V3_ENABLED=true 时兜底），字段类型仍保留 nullable 以�
 不能做）。
 
 domain-events（DOMAIN_EVENT_V1，同一次 ADR-23）：复用
-services/shop_erp/events.py::build_envelope() 的信封字段（event_id←id/
+MAPstore/services/shop_erp/events.py::build_envelope() 的信封字段（event_id←id/
 schema_version/trace_id/aggregate_type/aggregate_id/tenant_id/event_type/
 occurred_at/payload），payload 与 outbox 一致仍是 JSON string；新增 env
 （default "prod"）。event_id 必填——下游 audit 幂等/Doris 去重/结算消费都
@@ -98,7 +98,7 @@ RISK_METRIC_V1 = {
     ],
 }
 
-# 新（3A0-3）：领域事件 Avro 化。字段对齐 services/shop_erp/events.py::
+# 新（3A0-3）：领域事件 Avro 化。字段对齐 MAPstore/services/shop_erp/events.py::
 # build_envelope() 的信封（该函数的 "id"/"type"/"ts" 键分别落到本 schema 的
 # event_id/event_type/occurred_at；payload 沿用信封口径，序列化为 JSON
 # string）。只定义 schema + serde，不接发布链路（3A1-2）。

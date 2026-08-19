@@ -9,9 +9,9 @@
 """
 import pytest
 
-from app.domain import erp_models  # noqa: F401  （下单会同步 ERP 库存）
+from MAPstore.backend.domain import erp_models  # noqa: F401  （下单会同步 ERP 库存）
 from app.domain.models import TaxRule
-from services.shop_common import resolve_product_pricing
+from MAPstore.services.shop_common import resolve_product_pricing
 
 from test_shop_round6 import _setup_shop
 
@@ -109,7 +109,7 @@ async def test_product_json_carries_the_tax_view_in_both_branches(db_session):
     ``_product_public`` 有两条 return 路径，只改一条是这个函数的经典坑：
     列表页带 country 走上面那条、不带走下面那条，前端拿到两种形状。
     """
-    from services.shop_catalog.api import _product_public
+    from MAPstore.services.shop_catalog.api import _product_public
 
     _, product = await _setup_shop(db_session)
     without = _product_public(product, [])

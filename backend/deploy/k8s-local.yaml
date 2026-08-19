@@ -187,7 +187,7 @@ spec:
         - name: worker
           image: ghcr.io/qishengzhao/map:latest
           imagePullPolicy: IfNotPresent
-          command: ["python", "-m", "app.execution.worker"]
+          command: ["python", "-m", "agent.execution.worker"]
           envFrom: [{ secretRef: { name: platform-env } }]
 ---
 apiVersion: apps/v1
@@ -219,7 +219,7 @@ spec:
         - name: shop-catalog
           image: ghcr.io/qishengzhao/map:latest
           imagePullPolicy: IfNotPresent
-          command: ["uvicorn", "services.shop_catalog.main:app",
+          command: ["uvicorn", "MAPstore.services.shop_catalog.main:app",
                     "--host", "0.0.0.0", "--port", "8000"]
           envFrom: [{ secretRef: { name: platform-env } }]
           env:
@@ -251,7 +251,7 @@ spec:
         - name: shop-order
           image: ghcr.io/qishengzhao/map:latest
           imagePullPolicy: IfNotPresent
-          command: ["uvicorn", "services.shop_order.main:app",
+          command: ["uvicorn", "MAPstore.services.shop_order.main:app",
                     "--host", "0.0.0.0", "--port", "8000"]
           envFrom: [{ secretRef: { name: platform-env } }]
           env:
@@ -283,7 +283,7 @@ spec:
         - name: shop-support
           image: ghcr.io/qishengzhao/map:latest
           imagePullPolicy: IfNotPresent
-          command: ["uvicorn", "services.shop_support.main:app",
+          command: ["uvicorn", "MAPstore.services.shop_support.main:app",
                     "--host", "0.0.0.0", "--port", "8000"]
           envFrom: [{ secretRef: { name: platform-env } }]
           env:

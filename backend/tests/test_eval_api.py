@@ -10,10 +10,10 @@
 
 额外覆盖：非 commerce 域没有登记 live Decider 且没有历史证据可回放时,
 触发 run 显式 422 报告缺口,不会悄悄用假决策把 gate 跑绿
-（``app.intelligence.eval_registry.service`` 模块 docstring「Decider 接线」
+（``agent.intelligence.eval_registry.service`` 模块 docstring「Decider 接线」
 一节）；gate 冻结后拒绝新触发（409）。
 """
-from app.intelligence.eval_registry import service as eval_service
+from agent.intelligence.eval_registry import service as eval_service
 
 
 async def _register(client, email, tenant_name):
@@ -204,7 +204,7 @@ async def test_trigger_run_uses_real_registry_and_fails_gate_on_missing_approval
     的常量 True（``test_trigger_run_persists_and_is_idempotent_by_run_key``
     覆盖的是不接 registry 也会通过的旧行为，这里补上"registry 在场且事实
     为 False 时真的会红"的另一半）。"""
-    from app.engine.eval.runner import DecisionRecord
+    from agent.engine.eval.runner import DecisionRecord
 
     original = eval_service._LIVE_DECIDERS.get("commerce")
 
@@ -388,7 +388,7 @@ async def test_register_live_decider_hook_is_used_over_replay(
         client, db_session):
     """``register_live_decider`` 是给未来 domain 接线用的公开钩子——这里
     验证它真的被 ``resolve_decider`` 优先选中(而不是 replay 兜底)。"""
-    from app.engine.eval.runner import DecisionRecord
+    from agent.engine.eval.runner import DecisionRecord
 
     domain = "hook-test-domain"
 

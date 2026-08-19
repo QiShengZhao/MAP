@@ -3,8 +3,8 @@
 handler 从「直读 Stripe 原生字段」改为消费规范形状——接第二家收单时
 webhook 处理逻辑原样复用。这里钉住映射的每一条与两个安全默认。
 """
-from app.platform_services.payment.base import PaymentProvider
-from app.platform_services.payment.stripe import StripePaymentProvider
+from MAPstore.backend.platform_services.payment.base import PaymentProvider
+from MAPstore.backend.platform_services.payment.stripe import StripePaymentProvider
 
 
 def _stripe(etype: str, obj: dict, event_id: str = "evt_1") -> dict:

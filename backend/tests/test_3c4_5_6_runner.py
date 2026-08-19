@@ -3,17 +3,17 @@ from dataclasses import dataclass
 
 import pytest
 
-from app.engine.failure.contracts import VersionQuadruple
-from app.engine.graph.dag import Graph, GraphExecutionError, GraphNode
-from app.engine.harness.context import (ContextMaterial, DefaultContextStrategy,
+from agent.engine.failure.contracts import VersionQuadruple
+from agent.engine.graph.dag import Graph, GraphExecutionError, GraphNode
+from agent.engine.harness.context import (ContextMaterial, DefaultContextStrategy,
                                         MemoryItem)
-from app.engine.rsi.bandit_optimizer import ThresholdBandit
-from app.engine.rsi.context_optimizer import ContextOptimizer, ContextReplay
-from app.engine.rsi.cost_latency_optimizer import CostLatencyObjective
-from app.engine.rsi.memory_rag_optimizer import MemoryRAGOptimizer, RetrievalReplay
-from app.engine.rsi.model_router_optimizer import (ModelCallFact,
+from agent.engine.rsi.bandit_optimizer import ThresholdBandit
+from agent.engine.rsi.context_optimizer import ContextOptimizer, ContextReplay
+from agent.engine.rsi.cost_latency_optimizer import CostLatencyObjective
+from agent.engine.rsi.memory_rag_optimizer import MemoryRAGOptimizer, RetrievalReplay
+from agent.engine.rsi.model_router_optimizer import (ModelCallFact,
                                                    ModelRouterOfflineOptimizer)
-from app.execution.run_context import (EffectSignal, EffectSignalLedger,
+from agent.execution.run_context import (EffectSignal, EffectSignalLedger,
                                        RunExecutionContext, RunIdentity)
 
 

@@ -4,7 +4,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from app.domain.erp_models import (ErpAgentApproval, ErpAgentRun,
+from MAPstore.backend.domain.erp_models import (ErpAgentApproval, ErpAgentRun,
                                    ErpChannelConnection, ErpOutboxEvent,
                                    ErpPurchaseOrder, ErpSupplier,
                                    ErpSupplierFollowUpTask, ErpSupplierOffer)
@@ -229,7 +229,7 @@ async def test_supplier_performance_tracks_on_time_receipt(client, db_session):
 @pytest.mark.asyncio
 async def test_supplier_selection_penalizes_late_supplier(db_session):
     from datetime import datetime, timedelta
-    from services.shop_erp.api import _best_supplier_offer
+    from MAPstore.services.shop_erp.api import _best_supplier_offer
 
     tid = "supplier-selection-tenant"
     product = Product(tenant_id=tid, name="selection mug", active=True)
@@ -264,7 +264,7 @@ async def test_supplier_selection_penalizes_late_supplier(db_session):
 
 @pytest.mark.asyncio
 async def test_follow_up_worker_sends_connected_task(db_session):
-    from services.shop_erp.supplier_follow_up import process_follow_up_tasks
+    from MAPstore.services.shop_erp.supplier_follow_up import process_follow_up_tasks
 
     tid = "follow-up-worker-tenant"
     connection = ErpChannelConnection(

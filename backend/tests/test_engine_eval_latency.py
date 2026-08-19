@@ -10,10 +10,10 @@
 """
 import pytest
 
-from app.engine.contracts import EvalCase, EvalSuite, Expr, Score, Snapshot
-from app.engine.eval import scoring
-from app.engine.eval.e2e import EpisodeResult, run_case_layer_c
-from app.engine.eval.runner import (DecisionRecord, default_soft_score,
+from agent.engine.contracts import EvalCase, EvalSuite, Expr, Score, Snapshot
+from agent.engine.eval import scoring
+from agent.engine.eval.e2e import EpisodeResult, run_case_layer_c
+from agent.engine.eval.runner import (DecisionRecord, default_soft_score,
                                     run_case, weighted_soft_score)
 
 pytestmark = pytest.mark.asyncio

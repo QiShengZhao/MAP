@@ -4,13 +4,13 @@
 （3B5-3 落，不留 3E 迁 Dataset Registry 返工）——本文件是那笔债的还款处。
 风格与既定先例 ``app.domain.eval_models``/``app.domain.annotation_models``
 一致：纯 ORM 定义 + 构造期形状校验，不掺会话相关的编排逻辑（幂等落库/
-从上游形态生成记录是 ``app.intelligence.preference.ingest`` 的事）。
+从上游形态生成记录是 ``agent.intelligence.preference.ingest`` 的事）。
 
 ## 两条入池通路（N3 通路升级 + 3B5-1 标注通道）
 
 批次计划 §7 3B5-3 原话：「驳回样本自动入 Preference 池（N3 通路升级：
 rejected 决策 = chosen/rejected 对的 rejected 侧）」——旧 N3 通路（二期
-批次 A，``services/shop_erp/api.py`` 的驳回捕获，3B0-2 已双写进
+批次 A，``MAPstore/services/shop_erp/api.py`` 的驳回捕获，3B0-2 已双写进
 ``app.domain.eval_models.EvalRegistryCase``）只产出「一个被驳回的决策」，
 本表把它升级成 Preference Pair 概念里的**一侧**：
 
@@ -25,7 +25,7 @@ rejected 决策 = chosen/rejected 对的 rejected 侧）」——旧 N3 通路�
   human_annotation 行。
 
 两条通路各自独立生成、各自幂等，互不覆写彼此的行（各自的 ``pair_key``
-命名空间不同，见 ``app.intelligence.preference.ingest`` 模块 docstring）；
+命名空间不同，见 ``agent.intelligence.preference.ingest`` 模块 docstring）；
 本任务不实现"给一个 rejected_only 行事后配上 chosen 侧"的自动配对逻辑
 ——那正是批次计划点名留给后续批次的事,本表只保证"先进池"这一步的形状
 正确。
@@ -58,7 +58,7 @@ chosen 侧要么三列同时有值要么同时为空，防止半吊子形状悄�
 ## §34 治理字段：consent_scope / source / tenant_id
 
 批次计划「后续批次钩子」表原话——不是十二字段全落（那是 3E Dataset
-Registry 建 ``Sample`` 表时的事，见 ``app.intelligence.governance.
+Registry 建 ``Sample`` 表时的事，见 ``agent.intelligence.governance.
 sample_meta.SampleMeta`` 契约），是先落与"这条数据能不能被用于训练、
 从哪来"直接相关的两项 + 表本身天然自带的 ``tenant_id``，与
 ``app.domain.annotation_models.AnnotationTask`` 3B5-1 已确立的同一治理
@@ -66,7 +66,7 @@ sample_meta.SampleMeta`` 契约），是先落与"这条数据能不能被用于
 
 - ``consent_scope``：默认 ``"none"``——与 ``TenantPolicy.training_consent``
   三态（``none``/``own_models``/``shared_models``，见
-  ``app.intelligence.governance.consent``）对齐，没有明确同意就不能被
+  ``agent.intelligence.governance.consent``）对齐，没有明确同意就不能被
   训练消费（plan.md §15.1 默认 none 的裁决）。``ingest.ingest_rejection``
   要求调用方显式传（EvalRegistryCase 没有 consent 概念可继承）；
   ``ingest.ingest_annotation_pair`` 默认直接继承对应
@@ -173,7 +173,7 @@ class PreferencePair(Base):
 
     ``rejected`` 侧必填、``chosen`` 侧可空（single-sided 入池，见模块
     docstring）；``pair_key`` 是幂等键，设计与命名空间见
-    ``app.intelligence.preference.ingest`` 模块 docstring——两条通路各自
+    ``agent.intelligence.preference.ingest`` 模块 docstring——两条通路各自
     派生互不冲突的 key，同一底层事件（同一次驳回 / 同一个已提交标注任务）
     重复摄入只原地更新，不产生第二行。
     """

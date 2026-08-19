@@ -1,7 +1,7 @@
 """平台通用工具（``agent/runtime/tools.py`` 12 个）的统一注册表契约声明。
 
 这是双写迁移的**声明侧**：旧注册表继续跑生产，本文件把每个工具的
-reversibility / 审批 / 幂等键**逐个显式**补齐——`app/engine/registry.py`
+reversibility / 审批 / 幂等键**逐个显式**补齐——`agent/engine/registry.py`
 的设计注记明确拒绝自动适配，因为 reversibility 恰恰是最不能猜的字段。
 
 三条声明原则（写错一条，审批闸门就出洞）：
@@ -22,7 +22,7 @@ reversibility / 审批 / 幂等键**逐个显式**补齐——`app/engine/regist
 """
 from __future__ import annotations
 
-from app.engine.contracts import (ApprovalRule, Compensation, DomainPack,
+from agent.engine.contracts import (ApprovalRule, Compensation, DomainPack,
                                   ToolSpec)
 
 DOMAIN = "platform"

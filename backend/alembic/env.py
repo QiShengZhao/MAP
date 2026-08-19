@@ -10,11 +10,32 @@ from app.domain.models import Base
 
 # Import models module so all tables register on Base.metadata.
 import app.domain.models  # noqa: F401
+# Commerce models are owned by MAPstore; importing them here is required for
+# the initial create_all revision and for Alembic autogenerate to see their
+# tables without relying on route/service import order.
+from MAPstore.backend.domain import (  # noqa: F401,E402
+    c4_product_model,
+    c5_storefront_models,
+    c6_ugc_models,
+    d3_inventory_integrity,
+    d4_openapi_models,
+    d6_data_transfer,
+    e1_notifications,
+    e2_customers,
+    e3_b2b,
+    e4_apac,
+    erp_models,
+)
 
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Alembic may run inside the pytest process.  The logging helper defaults
+    # to disabling every logger created before migration setup, which made
+    # later PG-sync and governance audit tests silently lose their records.
+    # An Alembic CLI process is isolated anyway, so preserving existing
+    # loggers is both production-safe and test-order deterministic.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

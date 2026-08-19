@@ -1,6 +1,6 @@
 """内容/SEO 场景的排名响应仿真环境 + 工具执行体 + 归因裁决。
 
-对照 ``app.packs.commerce.sim``：那边的 ``CartRecoverySim`` 组合复用
+对照 ``MAPstore.packs.commerce.sim``：那边的 ``CartRecoverySim`` 组合复用
 ``SimpleEnvironment`` 的时钟与事件日志，在其上加弃购挽回的领域动力学。
 这里做同样的事，但领域动力学换成 SEO 的五维差异（§1.3）：
 
@@ -30,8 +30,8 @@ import random
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from app.engine.contracts import SignalSpec, Verdict
-from app.engine.env.simple import SimpleClock, SimpleEnvironment
+from agent.engine.contracts import SignalSpec, Verdict
+from agent.engine.env.simple import SimpleClock, SimpleEnvironment
 
 _EPOCH = datetime(2026, 1, 1)
 

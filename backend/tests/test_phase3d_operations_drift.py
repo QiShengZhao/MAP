@@ -2,9 +2,9 @@
 
 import pytest
 
-from app.intelligence.drift import (DRIFT_KINDS, DriftService,
+from agent.intelligence.drift import (DRIFT_KINDS, DriftService,
                                     kolmogorov_smirnov_statistic)
-from app.intelligence.operations import (InMemoryVersionStore,
+from agent.intelligence.operations import (InMemoryVersionStore,
                                          OperationError, OperationsService)
 
 async def test_promotion_and_six_operations_are_env_and_tenant_isolated():

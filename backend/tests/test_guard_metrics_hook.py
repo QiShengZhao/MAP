@@ -1,5 +1,5 @@
 """批次F wave-7 任务R 子任务2：守护指标消费点
-（backend/app/execution/guard_metrics_hook.py）。
+（agent/execution/guard_metrics_hook.py）。
 
 测的是接线本身，不是 evaluate_guard_metrics 的判定逻辑（那部分
 engine/rsi/guard_metrics.py 自己的单测已经覆盖）：
@@ -16,9 +16,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.engine.contracts import ContractError
-from app.engine.rsi.guard_metrics import GuardMetric
-from app.execution import guard_metrics_hook as hook
+from agent.engine.contracts import ContractError
+from agent.engine.rsi.guard_metrics import GuardMetric
+from agent.execution import guard_metrics_hook as hook
 
 
 def test_default_guard_metrics_is_nonempty_and_valid():

@@ -1,10 +1,10 @@
 """engine/rsi/propose.py：提案生成骨架 + 与 guard.py 的闸门联动。"""
 import pytest
 
-from app.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from app.engine.rsi.levels import SelfImproveLevel
-from app.engine.rsi.propose import (OutcomeSummary, default_threshold_proposer,
+from agent.engine.rsi.levels import SelfImproveLevel
+from agent.engine.rsi.propose import (OutcomeSummary, default_threshold_proposer,
                                     generate_proposals)
 
 

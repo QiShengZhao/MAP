@@ -3,7 +3,7 @@
 覆盖：站点配置 CRUD 与默认站点互斥、CMS 页面发布与 slug 唯一、
 多语言内容手动/AI 翻译、渠道店铺全生命周期。
 """
-from app.domain import erp_models  # noqa: F401  确保 ERP 表注册到 metadata
+from MAPstore.backend.domain import erp_models  # noqa: F401  确保 ERP 表注册到 metadata
 
 
 async def _register(client, email: str, tenant: str):

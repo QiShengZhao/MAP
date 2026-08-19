@@ -20,8 +20,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.domain.models import MemoryItem, Message, RunEvent, uid
-from app.intelligence.governance import deletion as del_mod
-from app.intelligence.governance import retention as ret_mod
+from agent.intelligence.governance import deletion as del_mod
+from agent.intelligence.governance import retention as ret_mod
 
 # 真机验证用 MinIO——与 test_lake.py 同一份判断依据：默认指向 docker-compose
 # 的 minio 服务宿主映射端口（``map-minio-1``，持久卷 map_miniodata），不是

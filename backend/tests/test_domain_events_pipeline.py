@@ -256,7 +256,7 @@ def _session_for_stub(session):
 
 async def _make_outbox_event(db_session, *, idempotency_key: str,
                              kafka_published_at: datetime, **over):
-    from app.domain.erp_models import ErpOutboxEvent
+    from MAPstore.backend.domain.erp_models import ErpOutboxEvent
 
     defaults = dict(tenant_id="t-shadow", event_type="order.shipped",
                     aggregate_type="order", aggregate_id="o1",

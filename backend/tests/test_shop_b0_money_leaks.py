@@ -19,7 +19,7 @@ ADDR = {"name": "John", "phone": "123", "country": "US", "state": "CA",
 # ---------------------------------------------------------------- B0-5
 # 纯函数，不依赖 DB —— 折扣订单的建议退款额必须扣掉折扣分摊
 def test_b0_5_suggested_refund_deducts_discount_share():
-    from app.platform_services.shop_rma import suggested_refund_cents
+    from MAPstore.backend.platform_services.shop_rma import suggested_refund_cents
 
     items = [{"unit_price_cents": 2000, "qty": 2}]      # 毛额 4000
     # 订单商品毛额 5000、折扣 500（10%）→ 本次退货应摊掉 400
@@ -29,7 +29,7 @@ def test_b0_5_suggested_refund_deducts_discount_share():
 
 def test_b0_5_no_discount_behaviour_is_unchanged():
     """无折扣订单必须逐分不变——存量行为不能被这次修复带偏。"""
-    from app.platform_services.shop_rma import suggested_refund_cents
+    from MAPstore.backend.platform_services.shop_rma import suggested_refund_cents
 
     items = [{"unit_price_cents": 2000, "qty": 2}]
     assert suggested_refund_cents(items) == 4000
@@ -39,7 +39,7 @@ def test_b0_5_no_discount_behaviour_is_unchanged():
 
 def test_b0_5_discount_share_never_exceeds_the_discount():
     """整单退货时摊掉的折扣不能超过订单实际折扣，否则变成少退。"""
-    from app.platform_services.shop_rma import suggested_refund_cents
+    from MAPstore.backend.platform_services.shop_rma import suggested_refund_cents
 
     items = [{"unit_price_cents": 5000, "qty": 1}]
     assert suggested_refund_cents(
@@ -47,7 +47,7 @@ def test_b0_5_discount_share_never_exceeds_the_discount():
 
 
 def test_b0_5_never_returns_negative():
-    from app.platform_services.shop_rma import suggested_refund_cents
+    from MAPstore.backend.platform_services.shop_rma import suggested_refund_cents
 
     items = [{"unit_price_cents": 100, "qty": 1}]
     assert suggested_refund_cents(
@@ -101,7 +101,7 @@ async def test_b0_2_stripe_partial_refund_is_recorded_not_marked_full(
     此前只打一条 warning 就置 refunded 且不写 refunded_cents，商家账上留着
     那笔已被退掉的销售额——实打实的资损。
     """
-    from services.shop_order.api import reconcile_stripe_refund
+    from MAPstore.services.shop_order.api import reconcile_stripe_refund
 
     order, _ = await _seeded_order(db_session, status="shipped", total=2000)
     got = await reconcile_stripe_refund(db_session, "pi_b0",
@@ -118,7 +118,7 @@ async def test_b0_2_stripe_partial_refund_is_recorded_not_marked_full(
 
 
 async def test_b0_2_full_refund_still_flips_status(db_session):
-    from services.shop_order.api import reconcile_stripe_refund
+    from MAPstore.services.shop_order.api import reconcile_stripe_refund
 
     order, _ = await _seeded_order(db_session, status="shipped", total=2000)
     await reconcile_stripe_refund(db_session, "pi_b0",
@@ -131,7 +131,7 @@ async def test_b0_2_full_refund_still_flips_status(db_session):
 
 async def test_b0_2_redelivery_does_not_double_count(db_session):
     """Stripe 的 amount_refunded 是累计值，重复投递增量为 0 → 幂等。"""
-    from services.shop_order.api import reconcile_stripe_refund
+    from MAPstore.services.shop_order.api import reconcile_stripe_refund
 
     order, _ = await _seeded_order(db_session, status="shipped", total=2000)
     for _ in range(3):
@@ -144,7 +144,7 @@ async def test_b0_2_redelivery_does_not_double_count(db_session):
 
 async def test_b0_2_does_not_double_reverse_what_admin_recorded(db_session):
     """管理端先退、webhook 后到：累计值相同 → 不重复冲账、不改状态。"""
-    from services.shop_order.api import reconcile_stripe_refund
+    from MAPstore.services.shop_order.api import reconcile_stripe_refund
 
     order, _ = await _seeded_order(db_session, status="shipped", total=2000,
                                    refunded=800)
@@ -164,9 +164,9 @@ async def test_b0_3_failed_auto_refund_does_not_claim_refunded(db_session,
     此前状态在退款调用之前就置了：退款失败 = 买家钱没回去，订单却显示已退款，
     谁都查不出来。
     """
-    from app.platform_services import payment as pay_mod
-    from app.platform_services import shop_mail
-    from services.shop_order import api as order_api
+    from MAPstore.backend.platform_services import payment as pay_mod
+    from MAPstore.backend.platform_services import shop_mail
+    from MAPstore.services.shop_order import api as order_api
 
     order, product = await _seeded_order(db_session, status="cancelled",
                                          total=2000)
@@ -201,8 +201,8 @@ async def test_b0_3_failed_auto_refund_does_not_claim_refunded(db_session,
 async def test_b0_3_successful_auto_refund_records_amount(db_session,
                                                           monkeypatch):
     """自动退款成功必须写 refunded_cents，否则会被再退一次（重复退款）。"""
-    from app.platform_services import payment as pay_mod
-    from services.shop_order import api as order_api
+    from MAPstore.backend.platform_services import payment as pay_mod
+    from MAPstore.services.shop_order import api as order_api
 
     order, product = await _seeded_order(db_session, status="cancelled",
                                          total=2000)
@@ -236,7 +236,7 @@ _RATE = 1000                                # 抽成 10%
 async def _settled_seller_order(db, slug: str, *, discount=0, refunded=0):
     """建一条已计提分账的商家订单，返回 (Order, seller_tenant_id)。"""
     from app.domain.models import SellerShop
-    from app.platform_services.shop_settlement import accrue_order_paid
+    from MAPstore.backend.platform_services.shop_settlement import accrue_order_paid
 
     seller = Tenant(name=f"商家 {slug}", slug=slug, plan="pro")
     db.add(seller)
@@ -264,7 +264,7 @@ async def test_b0_4_rma_goods_refund_reverses_full_goods_not_a_ratio(
     此前按 退款额/total_cents 的比例冲回：含 19% VAT 与运费的订单，买家把货
     全退了、钱也退了，商家账上却还留着约 16% 的虚假销售额，变成可提现余额。
     """
-    from app.platform_services.shop_settlement import (accrue_order_refund,
+    from MAPstore.backend.platform_services.shop_settlement import (accrue_order_refund,
                                                        seller_balance)
 
     order, stid = await _settled_seller_order(db_session, "b0-4-rma")
@@ -287,7 +287,7 @@ async def test_b0_4_proportional_fallback_kept_when_composition_unknown(
     这条不是「容忍旧错」：webhook 场景下平台确实无从得知退款构成，按比例是
     可得的最好估计。改动的是「明明知道构成却不用」的那条路径。
     """
-    from app.platform_services.shop_settlement import (accrue_order_refund,
+    from MAPstore.backend.platform_services.shop_settlement import (accrue_order_refund,
                                                        seller_balance)
 
     order, stid = await _settled_seller_order(db_session, "b0-4-prop")
@@ -300,7 +300,7 @@ async def test_b0_4_proportional_fallback_kept_when_composition_unknown(
 
 async def test_b0_4_full_money_refund_clears_base_exactly(db_session):
     """钱退满 → 商品净额必须冲平，不留舍入残渣。"""
-    from app.platform_services.shop_settlement import (accrue_order_refund,
+    from MAPstore.backend.platform_services.shop_settlement import (accrue_order_refund,
                                                        seller_balance)
 
     order, stid = await _settled_seller_order(db_session, "b0-4-full")
@@ -316,7 +316,7 @@ async def test_b0_4_full_money_refund_clears_base_exactly(db_session):
 
 async def test_b0_4_cumulative_reversal_never_exceeds_accrued_base(db_session):
     """多次部分退累计冲回不得超过原计提基数，否则商家余额被冲成负数。"""
-    from app.platform_services.shop_settlement import (accrue_order_refund,
+    from MAPstore.backend.platform_services.shop_settlement import (accrue_order_refund,
                                                        seller_balance)
 
     order, stid = await _settled_seller_order(db_session, "b0-4-multi")
@@ -340,7 +340,7 @@ async def test_b0_4_commission_reversal_uses_accrued_rate_snapshot(db_session):
     from sqlalchemy import select as _select
 
     from app.domain.models import SellerShop
-    from app.platform_services.shop_settlement import (accrue_order_refund,
+    from MAPstore.backend.platform_services.shop_settlement import (accrue_order_refund,
                                                        seller_balance)
 
     order, stid = await _settled_seller_order(db_session, "b0-4-rate")
@@ -409,8 +409,8 @@ def _captured_warnings(country: str, tax, subtotal: int) -> list[str]:
     """
     import logging
 
-    from services.shop_order.api import _warn_inclusive_price_tax_gap
-    from services.shop_order.api import log as shop_log
+    from MAPstore.services.shop_order.api import _warn_inclusive_price_tax_gap
+    from MAPstore.services.shop_order.api import log as shop_log
 
     got: list[str] = []
 
@@ -434,7 +434,7 @@ def _captured_warnings(country: str, tax, subtotal: int) -> list[str]:
 
 def test_b0_1_inclusive_price_order_is_flagged():
     """含税报价且确有税额 → 必须留痕，否则漏了多少永远说不清。"""
-    from app.platform_services.shop_tax import compute_tax
+    from MAPstore.backend.platform_services.shop_tax import compute_tax
 
     tax = compute_tax(_Rule(), 10000, 500)
     assert tax.payable_cents == 0, "含税报价不该再往应付金额上加税"
@@ -447,7 +447,7 @@ def test_b0_1_inclusive_price_order_is_flagged():
 
 def test_b0_1_exclusive_price_order_is_not_flagged():
     """不含税报价（美式）本就在结算时另加税，没有敞口，不该误报。"""
-    from app.platform_services.shop_tax import compute_tax
+    from MAPstore.backend.platform_services.shop_tax import compute_tax
 
     tax = compute_tax(_Rule(price_includes_tax=False), 10000, 500)
     assert tax.payable_cents == tax.tax_cents > 0

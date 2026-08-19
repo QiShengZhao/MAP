@@ -254,7 +254,7 @@ _ODS_JOBS = [
     ),
     # 3A6-4：3A 收尾清单第②项，补 ods_analytics_events（ERP source=erp +
     # 商城买家 source=shopfront 统一埋点表，见 backend/app/domain/models.py
-    # AnalyticsEvent），供 services/shop_erp/api.py::analytics_overview 迁
+    # AnalyticsEvent），供 MAPstore/services/shop_erp/api.py::analytics_overview 迁
     # Doris。env 固定写 'prod'——该表没有原生 env/is_test 列也没有可靠的
     # 关联路径能派生（多数事件如 page_view 不带 order_id），口径与
     # products/erp_inventory/customer_profiles 同挡，详细论证见

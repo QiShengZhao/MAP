@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import settings                 # noqa: E402
-from app.platform_services.waffo import PancakeClient  # noqa: E402
+from MAPstore.backend.platform_services.waffo import PancakeClient  # noqa: E402
 
 STORE_NAME = "MAP Platform"
 PRODUCTS = [

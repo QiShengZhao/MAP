@@ -1,9 +1,9 @@
 """engine/rsi/guard_metrics.py：守护指标回滚（plan.md §6「回滚生效 100%，须有测试」）。"""
 import pytest
 
-from app.engine.contracts import ContractError
-from app.engine.rsi.guard import ProtectedResource
-from app.engine.rsi.guard_metrics import (GuardMetric, evaluate_guard_metrics)
+from agent.engine.contracts import ContractError
+from agent.engine.rsi.guard import ProtectedResource
+from agent.engine.rsi.guard_metrics import (GuardMetric, evaluate_guard_metrics)
 
 CONVERSION = GuardMetric(signal="alpha.metric.conversion",
                          healthy_direction="up", max_degradation=0.02)

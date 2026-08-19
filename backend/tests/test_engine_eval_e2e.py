@@ -19,9 +19,9 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from app.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
-from app.engine.eval import scoring
-from app.engine.eval.e2e import (EpisodeResult, run_case_layer_c,
+from agent.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
+from agent.engine.eval import scoring
+from agent.engine.eval.e2e import (EpisodeResult, run_case_layer_c,
                                  run_perturbation_gate)
 
 pytestmark = pytest.mark.asyncio
@@ -283,7 +283,7 @@ async def test_perturbation_uses_custom_factors():
 def test_e2e_module_does_not_import_packs():
     """引擎层不得依赖 packs——episode 由 domain 在调用处传入，不是引擎去
     import domain pack 拿现成编排。"""
-    path = (pathlib.Path(__file__).resolve().parents[1] / "app" / "engine"
+    path = (pathlib.Path(__file__).resolve().parents[2] / "agent" / "engine"
            / "eval" / "e2e.py")
     tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in ast.walk(tree):

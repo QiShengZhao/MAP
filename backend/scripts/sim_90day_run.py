@@ -56,12 +56,12 @@ _BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
-from app.packs.commerce import cart_recovery as cr
-from app.packs.commerce import pricing as pr
-from app.packs.commerce.pilot import run_cart_recovery_pilot
-from app.packs.commerce.pricing_pilot import run_pricing_pilot
-from app.packs.commerce.pricing_sim import PricingSim
-from app.packs.commerce.sim import CartRecoverySim
+from MAPstore.packs.commerce import cart_recovery as cr
+from MAPstore.packs.commerce import pricing as pr
+from MAPstore.packs.commerce.pilot import run_cart_recovery_pilot
+from MAPstore.packs.commerce.pricing_pilot import run_pricing_pilot
+from MAPstore.packs.commerce.pricing_sim import PricingSim
+from MAPstore.packs.commerce.sim import CartRecoverySim
 
 CART_SCENARIO_WEIGHTS = {"high_abandonment": 0.4, "elevated": 0.3, "calm": 0.3}
 PRICING_SCENARIO_WEIGHTS = {"margin_squeeze": 0.45, "healthy": 0.55}

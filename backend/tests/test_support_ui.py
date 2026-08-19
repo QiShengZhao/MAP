@@ -6,6 +6,8 @@
 
 商城前台已迁移到 React SPA（/store/），买家侧的工单入口由 ContactPage
 承载；旧版静态页 /shopfront/ 已下线（301 → /store/）。"""
+from pathlib import Path
+
 BROWSER_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0) Chrome/120.0"}
 
 
@@ -30,12 +32,12 @@ async def test_storefront_contact_route_reachable(client):
     assert 'id="root"' in r.text        # SPA 入口 HTML（contact 路由由前端接管）
 
 
-async def test_shop_js_support_dialogs_are_exported(client):
-    js = await _text(client, "/js/shop.js")
-    assert "support: supportDlg" in js
-    assert "guestSupport: guestSupportDlg" in js
-    # 访客走订单号 + 令牌的免登录端点
-    assert "/support/guest/tickets" in js
+async def test_storefront_contact_page_is_owned_by_mapstore(client):
+    """客服入口由 MAPstore React 前台承载，旧版 shop.js 已删除。"""
+    source = Path("../MAPstore/webfront/apps/shopfront/src/pages/content.tsx")
+    text = source.read_text(encoding="utf-8")
+    assert "export function ContactPage" in text
+    assert "/support/guest/tickets" not in text
 
 
 async def test_admin_console_does_not_embed_shop_support_workbench(client):

@@ -12,20 +12,20 @@ from pathlib import Path
 
 import pytest
 
-from app.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
+from agent.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
                                   EvalCase, EvalSuite, ExpectedEffect, Expr,
                                   Playbook, Snapshot, ToolSpec, Trigger)
-from app.engine.eval import scoring as scoring_registry
-from app.engine.eval.change_gate import ChangeGateReport
-from app.engine.eval.runner import DecisionRecord
-from app.engine.registry import ToolRegistry
-from app.engine.rsi.deployment_history import InMemoryDeploymentHistoryRepo
-from app.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from agent.engine.eval import scoring as scoring_registry
+from agent.engine.eval.change_gate import ChangeGateReport
+from agent.engine.eval.runner import DecisionRecord
+from agent.engine.registry import ToolRegistry
+from agent.engine.rsi.deployment_history import InMemoryDeploymentHistoryRepo
+from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from app.engine.rsi.model_path import (ModelRouteApplyResult,
+from agent.engine.rsi.model_path import (ModelRouteApplyResult,
                                        ModelRouteChange,
                                        apply_model_route_change)
-from app.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
+from agent.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
 
 
 def _pacing(history=()) -> PacingContext:
@@ -230,7 +230,7 @@ async def test_no_history_repo_means_no_persistence():
 
 
 def test_engine_module_does_not_import_packs_or_runtime():
-    src = Path("app/engine/rsi/model_path.py").read_text(encoding="utf-8")
+    src = Path("../agent/engine/rsi/model_path.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.domain.models import Run, RunStatus
-from app.execution.runner import Runner
+from agent.execution.runner import Runner
 from app.scheduling import queue as queue_mod
 
 

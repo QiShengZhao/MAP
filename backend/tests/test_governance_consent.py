@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import select
 
 from app.domain.models import TenantPolicy
-from app.intelligence.governance.consent import (CONSENT_ABSENT,
+from agent.intelligence.governance.consent import (CONSENT_ABSENT,
                                                   CONSENT_NONE,
                                                   CONSENT_OWN_MODELS,
                                                   CONSENT_SHARED_MODELS,
@@ -18,7 +18,7 @@ from app.intelligence.governance.consent import (CONSENT_ABSENT,
                                                   ConsentViolation,
                                                   assert_may_enter_shared_dataset,
                                                   consent_scope_for)
-from app.intelligence.governance.sample_meta import SampleMeta, SampleMetaError
+from agent.intelligence.governance.sample_meta import SampleMeta, SampleMetaError
 
 
 def _sample(**overrides) -> SampleMeta:

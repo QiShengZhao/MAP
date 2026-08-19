@@ -25,13 +25,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 # 注册 ERP 表到 Base.metadata（conftest 的 create_all 才能建出 erp_* 表，
 # decision.settled 落进 erp_outbox_events——与 test_outcome_settler.py
 # 同一先例）。
-from app.domain import erp_models  # noqa: F401
+from MAPstore.backend.domain import erp_models  # noqa: F401
 from app.domain import guard_models
 from app.domain.models import AgentDecision, DecisionOutcome
-from app.engine.rsi.apply import ApplyResult
+from agent.engine.rsi.apply import ApplyResult
 from app.infra.redis_client import redis_client as real_redis_client
-from app.packs.commerce import cart_recovery as cr
-from app.packs.commerce.rsi_round import apply_round, run_first_rsi_round
+from MAPstore.packs.commerce import cart_recovery as cr
+from MAPstore.packs.commerce.rsi_round import apply_round, run_first_rsi_round
 from app.scheduling import guard_metrics_job as job
 
 PLAYBOOK_V1 = cr.build_playbook(version=1)
@@ -256,7 +256,7 @@ async def test_apply_round_registers_guard_target_end_to_end(db, _redis_patches)
 # ------------------------------------------- 6. settler 读表判 confounded
 
 async def test_settler_reads_exogenous_shock_table_and_marks_confounded(db):
-    from app.intelligence.outcome.settler import OutcomeSettler
+    from agent.intelligence.outcome.settler import OutcomeSettler
 
     acted = datetime.utcnow() - timedelta(days=1)
     async with db() as s:

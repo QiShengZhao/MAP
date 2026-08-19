@@ -8,8 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.experiment_execution_models import ExperimentReport, ShadowDecision
-from app.intelligence.experiment.analysis import MetricRegistryReport
-from app.intelligence.experiment.shadow import ShadowRecord, ShadowStats, aggregate_shadow
+from agent.intelligence.experiment.analysis import MetricRegistryReport
+from agent.intelligence.experiment.shadow import ShadowRecord, ShadowStats, aggregate_shadow
 
 
 def _record_to_model(record: ShadowRecord) -> ShadowDecision:

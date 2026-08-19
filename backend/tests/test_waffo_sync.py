@@ -67,7 +67,7 @@ async def test_sync_waffo_fills_product_id(client, db_session, monkeypatch):
         async def get_onetime_product(self, product_id):
             return created.get(product_id)
 
-    monkeypatch.setattr("app.platform_services.waffo.PancakeClient", FakeClient)
+    monkeypatch.setattr("MAPstore.backend.platform_services.waffo.PancakeClient", FakeClient)
     from app.config import settings as cfg
     monkeypatch.setattr(cfg, "WAFFO_STORE_ID", "STO_test")
 
@@ -118,7 +118,7 @@ async def test_sync_skips_stripe_and_already_mapped(client, db_session,
         async def publish_onetime_product(self, product_id):
             return {"id": product_id}
 
-    monkeypatch.setattr("app.platform_services.waffo.PancakeClient", FakeClient)
+    monkeypatch.setattr("MAPstore.backend.platform_services.waffo.PancakeClient", FakeClient)
     r = await client.post("/v1/platform/products/sync-waffo", headers=h)
     assert r.status_code == 200
     assert r.json()["synced"] == 0

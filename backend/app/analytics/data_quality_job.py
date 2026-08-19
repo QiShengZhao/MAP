@@ -37,7 +37,7 @@ async def _observe(tenant_id: str, table: str) -> dict[str, Any] | None:
 async def _notify(tenant_id: str, run_id: str, alerts: tuple[dict[str, Any], ...]) -> None:
     if not tenant_id or not alerts:
         return
-    from services.shop_erp import apac_market
+    from MAPstore.services.shop_erp import apac_market
     async with db_mod.session_for(SUPPORT) as db:
         for alert in alerts:
             await apac_market.enqueue_notification(

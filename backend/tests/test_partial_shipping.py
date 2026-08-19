@@ -233,7 +233,7 @@ async def test_partially_shipped_order_stays_in_the_pending_list(client):
 def test_shipping_plan_rejects_lines_from_another_order():
     """行不属于本单就拒——否则会扣错订单的货、写出跨单的运单明细。"""
     from types import SimpleNamespace
-    from services.shop_erp.api import ShipParcelIn, _shipping_plan
+    from MAPstore.services.shop_erp.api import ShipParcelIn, _shipping_plan
 
     line = SimpleNamespace(id="li-1", qty=2, shipped_qty=0,
                            product_id="p", variant_id="")
@@ -245,7 +245,7 @@ def test_shipping_plan_rejects_lines_from_another_order():
 def test_shipping_plan_defaults_to_the_unshipped_remainder():
     """省略 items＝发**剩余**未发的量，不是重发整单的量。"""
     from types import SimpleNamespace
-    from services.shop_erp.api import ShipParcelIn, _shipping_plan
+    from MAPstore.services.shop_erp.api import ShipParcelIn, _shipping_plan
 
     line = SimpleNamespace(id="li-1", qty=5, shipped_qty=2,
                            product_id="p", variant_id="")
@@ -255,7 +255,7 @@ def test_shipping_plan_defaults_to_the_unshipped_remainder():
 
 def test_shipping_plan_is_empty_when_nothing_is_left():
     from types import SimpleNamespace
-    from services.shop_erp.api import ShipParcelIn, _shipping_plan
+    from MAPstore.services.shop_erp.api import ShipParcelIn, _shipping_plan
 
     line = SimpleNamespace(id="li-1", qty=2, shipped_qty=2,
                            product_id="p", variant_id="")
@@ -268,7 +268,7 @@ def test_shipping_plan_sums_duplicate_lines_before_checking():
     分开判的话「2 件 + 2 件」对一条只剩 3 件的行会各自通过，合起来就超发了。
     """
     from types import SimpleNamespace
-    from services.shop_erp.api import ShipParcelIn, _shipping_plan
+    from MAPstore.services.shop_erp.api import ShipParcelIn, _shipping_plan
 
     line = SimpleNamespace(id="li-1", qty=3, shipped_qty=0,
                            product_id="p", variant_id="")
@@ -423,7 +423,7 @@ async def test_overlapping_lines_are_still_refused(client):
 
 def test_whole_order_pick_conflicts_with_any_line():
     """整单拣货已把这单全部的货认领走，再开任何单子都会让仓库拣两遍。"""
-    from services.shop_erp.api import _batch_lines_conflict
+    from MAPstore.services.shop_erp.api import _batch_lines_conflict
 
     assert _batch_lines_conflict({""}, [{"order_item_id": "li-1"}])
     assert _batch_lines_conflict({"li-1"}, [])          # 新请求是整单

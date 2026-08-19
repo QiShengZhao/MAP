@@ -195,6 +195,7 @@ class Settings(BaseSettings):
     PLATFORM_SERVICE_URL: str = ""
     CATALOG_SERVICE_URL: str = ""
     ORDER_SERVICE_URL: str = ""
+    AGENT_SERVICE_URL: str = ""
 
     # Kafka / Schema Registry
     KAFKA_BOOTSTRAP: str = "kafka:9092"
@@ -273,15 +274,15 @@ class Settings(BaseSettings):
     # 二期引擎接入开关：默认关闭 = 与现状字节级一致。开启后，一个 Run 正常
     # 完成（无 pending tool_calls）时，额外做一次不影响真实响应的影子评估
     # （用新 ReAct 引擎独立回放同一段历史，只记日志对比，不改任何执行结果）。
-    # 见 backend/app/execution/shadow_eval.py。
+    # 见 agent/execution/shadow_eval.py。
     LOOP_ENGINE_SHADOW_ENABLED: bool = False
     # 批次F 阶段一：三重终止条件接线开关（docs/phase2/plan.md §2.1）。默认关闭
     # = _agent_loop 执行路径与现状逐字节等价（唯一差异是多一条纯函数模块的
     # import）。开启后每轮工具调用处理完毕会调用
-    # app.engine.loop.termination.evaluate 判定是否提前终止；本阶段只喂真实
+    # agent.engine.loop.termination.evaluate 判定是否提前终止；本阶段只喂真实
     # 的 cost_usd_spent（来自 UsageMeter），没有置信度/边际收益信号来源，
     # 一律传 0.0 / 空 tuple（明确表示「未知」，不会被误判为已达标）——不在
-    # 这一阶段伪造数据。见 backend/app/execution/runner.py::_agent_loop。
+    # 这一阶段伪造数据。见 agent/execution/runner.py::_agent_loop。
     LOOP_ENGINE_TERMINATION_ENABLED: bool = False
     # LOOP_ENGINE_TERMINATION_ENABLED 开启时喂给 TerminationPolicy 的成本硬顶
     # （美元）。0 = 不设成本终止（传 float("inf")，即这一判据在阶段一实质
@@ -296,7 +297,7 @@ class Settings(BaseSettings):
     # ctx.db——AsyncSession 不支持并发使用）时才用 asyncio.gather 并发跑，
     # 写回历史的顺序仍按模型给出的调用顺序——任何一个调用需要审批，或掺杂
     # handoff/子agent/白名单外的工具，整轮退回现有的串行路径（保守取舍，见
-    # backend/app/execution/runner.py 里对应注释）。
+    # agent/execution/runner.py 里对应注释）。
     LOOP_ENGINE_PARALLEL_TOOLS: bool = False
     # 批次F 阶段一：Critic 节点接线开关（docs/phase2/plan.md §2.1 交付第2条）。
     # 默认关闭 = _execute_tool 执行路径与现状逐字节等价。开启后，对
@@ -307,8 +308,8 @@ class Settings(BaseSettings):
     # 审批流；否则照常走现有审批流。模型不可用或响应解析失败一律降级为
     # 放行（不能让 Critic 故障拖垮主流程），但会显式 emit
     # "critic.unavailable"，不会悄悄冒充成功放行。见
-    # backend/app/engine/loop/critic.py、
-    # backend/app/execution/runner.py::Runner._run_critic。
+    # agent/engine/loop/critic.py、
+    # agent/execution/runner.py::Runner._run_critic。
     LOOP_ENGINE_CRITIC_ENABLED: bool = False
     # LOOP_ENGINE_CRITIC_ENABLED 开启时，Critic 反对意见需要达到多高置信度
     # 才真正拦下调用（低于阈值的反对视为噪声，只留痕不拦）。0.7 是产品侧
@@ -317,7 +318,7 @@ class Settings(BaseSettings):
     LOOP_ENGINE_CRITIC_MIN_CONFIDENCE: float = 0.7
     # 批次F wave-7 任务R 子任务1：结构化证据链接线开关
     # （docs/phase2/plan.md §2.3 交付第4条，见
-    # backend/app/engine/harness/evidence.py 的形状 + backend/app/execution/
+    # agent/engine/harness/evidence.py 的形状 + agent/execution/
     # runner.py::Runner._record_evidence 的接线）。默认关闭 = _agent_loop
     # 执行路径与现状逐字节等价（不构造/不落 evidence.recorded 事件，唯一
     # 差异是循环体内多几行纯计算的 if 判断）。开启后每个「决策轮」
@@ -329,7 +330,7 @@ class Settings(BaseSettings):
     # 逐字节等价（唯一差异是多包一层 if 判断）。开启后 _run_agent 委托
     # _run_agent_unified：JSON 输出解析/skill 注入改走
     # execution/agent_loop_common.py 的共享纯函数，并接入
-    # app.engine.loop.termination（与 runner.py::Runner._agent_loop 用的是
+    # agent.engine.loop.termination（与 runner.py::Runner._agent_loop 用的是
     # 同一个纯函数模块）在 LOOP_ENGINE_TERMINATION_ENABLED 开启时按 cost_usd
     # 判定提前终止。精读结论：runner.py 的 Runner._agent_loop 深度耦合 Run
     # 领域模型（session_id 取历史、MemoryService、按 run_id 做的
@@ -339,7 +340,7 @@ class Settings(BaseSettings):
     # 判定不安全，因此本开关只接线两套循环中可安全共享的纯函数部分，月度
     # 配额检查/usage 记账/max_turns/mcp 工具暴露仍在 _run_agent_unified 内
     # 显式重做以保证与关闭态语义等价。见
-    # backend/app/execution/workflow.py::_run_agent_unified 的详细说明。
+    # agent/execution/workflow.py::_run_agent_unified 的详细说明。
     WORKFLOW_AGENT_NODE_UNIFIED_RUNNER: bool = False
     # B8 收尾：领域事件 → agent Signals 的消费循环（outbox 表轮询）。
     # 默认关闭；开启后 main.py 起常驻任务。见 app/packs/commerce/event_signal_feed.py。
@@ -368,7 +369,7 @@ class Settings(BaseSettings):
 
     # 3A1-2：outbox 发布循环的 Kafka sink 双写开关。默认 False——影子期先在
     # staging 打开观察（batch3A-plan §3.2）；PG outbox 表仍是唯一事实源
-    # （ADR-24），Kafka 只是传输。关闭时 Redis 路径（services/shop_erp/
+    # （ADR-24），Kafka 只是传输。关闭时 Redis 路径（MAPstore/services/shop_erp/
     # events.py::publish_pending_events）与升级前逐字节等价：不调用 Kafka
     # producer、不写 kafka_published_at。
     DOMAIN_EVENTS_KAFKA_ENABLED: bool = False
@@ -445,11 +446,11 @@ class Settings(BaseSettings):
     # 至今零写入方，settle_at 无人扫，feeds_rsi 恒 False）。默认开：与
     # guard_metrics 定时器同一止血逻辑，关闭没有任何副作用（不写库、不发
     # 事件），开着才是「不再继续丢数据」的默认态。见
-    # app/intelligence/outcome/settler.py。
+    # agent/intelligence/outcome/settler.py。
     OUTCOME_SETTLER_ENABLED: bool = True
     OUTCOME_SETTLER_INTERVAL_SEC: int = 300
 
-    # 3A6-2（ADR-21）：PG 明细表清理任务（app/intelligence/governance/
+    # 3A6-2（ADR-21）：PG 明细表清理任务（agent/intelligence/governance/
     # retention.py）。默认 **False**——与 GUARD_METRICS_TIMER_ENABLED/
     # OUTCOME_SETTLER_ENABLED 的"默认开=止血"正相反：本任务是删除类操作,
     # 开错了没有 undo,默认关是纪律,不是保守走过场（该模块 docstring 有
@@ -474,7 +475,7 @@ class Settings(BaseSettings):
     # → 传给 Judge 构造函数的 allowed_suites 参数。解析与"默认配置下不调
     # Judge"这条策略判断在 app.runtime.judge_adapter
     # （parse_allowed_suites/judge_enabled_for_suite），engine 侧
-    # ``app.engine.eval.judge._permits_suite`` 对"空 frozenset=不限制"的
+    # ``agent.engine.eval.judge._permits_suite`` 对"空 frozenset=不限制"的
     # 机制语义不受本旗标影响——那是已构造好的 Judge 内部的判定,与"要不要
     # 构造 Judge"这个更早的服务层决策是两层不同的默认方向,互不覆盖。
     EVAL_LLM_JUDGE_SUITES: str = "[]"

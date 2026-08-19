@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from app.analytics.data_api import DataAPI, TenantContextRequired
-from app.engine.rsi.code_optimizer import ToolCallFact
+from agent.engine.rsi.code_optimizer import ToolCallFact
 
 
 class AnalyticsFactToolCallSource:

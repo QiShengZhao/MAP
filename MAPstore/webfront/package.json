@@ -1,0 +1,20 @@
+{
+  "name": "@map/mapstore-webfront",
+  "private": true,
+  "version": "1.0.0",
+  "description": "MAPstore commerce frontends",
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:erp": "npm run dev --workspace @map/erp",
+    "dev:shopfront": "npm run dev --workspace @map/shopfront",
+    "build": "npm run build:erp && npm run build:shopfront",
+    "build:erp": "npm run build --workspace @map/erp",
+    "build:shopfront": "npm run build --workspace @map/shopfront",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

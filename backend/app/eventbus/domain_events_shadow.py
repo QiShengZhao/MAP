@@ -40,7 +40,7 @@ from aiokafka import AIOKafkaConsumer
 from sqlalchemy import select
 
 from app.config import settings
-from app.domain.erp_models import ErpOutboxEvent
+from MAPstore.backend.domain.erp_models import ErpOutboxEvent
 from app.eventbus.avro_serde import avro_decode
 from app.eventbus.kafka_client import _security_kwargs
 from app.infra import db as db_mod
@@ -162,7 +162,7 @@ async def fetch_shadow_candidates(db, *, tenant_id: str = "",
                                   limit: int = 1000) -> list:
     """取一批"已经双写成功"的 outbox 行，给 ``compare_domain_events_shadow``
     用。只选 ``status='published'`` 且 ``kafka_published_at`` 非空——这是
-    双写路径（``services/shop_erp/events.py``）认定"两边都发出去了"的口
+    双写路径（``MAPstore/services/shop_erp/events.py``）认定"两边都发出去了"的口
     径，拿还没轮到 Kafka 的行来比对只会制造假阳性的"缺失"。
 
     真正驱动这个函数、把结果喂给 ``compare_domain_events_shadow()`` 的定时

@@ -32,7 +32,7 @@ from app.domain.models import (BillingAccount, Order, OrderItem, Product,
 from app.infra.db import get_db
 from app.infra.redis_client import get_redis
 from app.platform_services.billing import BillingService
-from app.platform_services.carriers import (
+from MAPstore.backend.platform_services.carriers import (
     RegistrationResult, get_carrier_adapter)
 from app.analytics.data_api import data_api, shape_endpoint_response
 
@@ -67,7 +67,7 @@ async def _overview_legacy(tenant_id: str = "", by_tenant: int = 0,
     async for _ in r.scan_iter("risk:paused:*", count=200):
         paused_tenants += 1
 
-    from services.shop_order import order_statemachine as osm
+    from MAPstore.services.shop_order import order_statemachine as osm
     paid_statuses = list(osm.PAID_STATUSES)
     filter_tid = (tenant_id or "").strip() or None
 
@@ -426,7 +426,7 @@ async def list_platform_audit(tenant_id: str | None = None,
                               limit: int = 200, auth: AuthContext = padm,
                               db=Depends(get_db)):
     """平台级审计：区分人类与 agent 操作。"""
-    from app.domain.erp_models import ErpAuditEvent
+    from MAPstore.backend.domain.erp_models import ErpAuditEvent
     q = select(ErpAuditEvent)
     if tenant_id:
         q = q.where(ErpAuditEvent.tenant_id == tenant_id)
@@ -707,7 +707,7 @@ def _validate_product_compliance(req: ProductIn) -> None:
 
 @router.get("/products")
 async def list_products(auth: AuthContext = padm, db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     rows = (await db.scalars(select(Product).where(Product.tenant_id == ptid)
                              .order_by(Product.created_at.desc()))).all()
@@ -719,8 +719,8 @@ async def list_products(auth: AuthContext = padm, db=Depends(get_db)):
 async def create_product(req: ProductIn, auth: AuthContext = padm,
                          db=Depends(get_db)):
     _validate_product_compliance(req)
-    from services.shop_common import platform_tenant_id
-    from services.shop_catalog.api import allocate_product_slug
+    from MAPstore.services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_catalog.api import allocate_product_slug
     ptid = await platform_tenant_id(db)
     data = req.model_dump(exclude_none=True)
     explicit = data.pop("slug", None)
@@ -737,7 +737,7 @@ async def update_products_batch(req: ProductBatchIn,
                                 auth: AuthContext = padm,
                                 db=Depends(get_db)):
     """一次提交多条商品更新，逐条返回结果，失败项不影响其他项。"""
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     results = []
     for item in req.items:
@@ -752,7 +752,7 @@ async def update_products_batch(req: ProductBatchIn,
             explicit = dumped.pop("slug", None)
             for key, value in dumped.items():
                 setattr(product, key, value)
-            from services.shop_catalog.api import allocate_product_slug
+            from MAPstore.services.shop_catalog.api import allocate_product_slug
             if explicit is not None:
                 product.slug = await allocate_product_slug(
                     db, ptid, product.name, slug=explicit,
@@ -777,7 +777,7 @@ async def create_products_batch(req: ProductBatchCreateIn,
                                 db=Depends(get_db)):
     """一次提交多条商品创建（每条可带 variants），逐条返回结果，
     失败项不影响其他项。有规格的商品主档 stock 置 0，库存下沉到规格层。"""
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     results = []
     for item in req.items:
@@ -792,7 +792,7 @@ async def create_products_batch(req: ProductBatchCreateIn,
                 p = Product(tenant_id=ptid, **{k: v for k, v in
                     product_req.model_dump(exclude_none=True).items()
                     if k != "slug"})
-                from services.shop_catalog.api import allocate_product_slug
+                from MAPstore.services.shop_catalog.api import allocate_product_slug
                 p.slug = await allocate_product_slug(
                     db, ptid, p.name, slug=product_req.slug)
                 db.add(p)
@@ -828,7 +828,7 @@ async def create_products_batch(req: ProductBatchCreateIn,
 @router.get("/products/{product_id}")
 async def get_product(product_id: str, auth: AuthContext = padm,
                        db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     p = await db.get(Product, product_id)
     if not p or p.tenant_id != ptid:
@@ -839,8 +839,8 @@ async def get_product(product_id: str, auth: AuthContext = padm,
 @router.put("/products/{product_id}")
 async def update_product(product_id: str, req: ProductPatchIn,
                          auth: AuthContext = padm, db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
-    from services.shop_catalog.api import allocate_product_slug
+    from MAPstore.services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_catalog.api import allocate_product_slug
     ptid = await platform_tenant_id(db)
     p = await db.get(Product, product_id)
     if not p or p.tenant_id != ptid:
@@ -890,7 +890,7 @@ async def update_product(product_id: str, req: ProductPatchIn,
 @router.delete("/products/{product_id}")
 async def delete_product(product_id: str, auth: AuthContext = padm,
                          db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     p = await db.get(Product, product_id)
     if not p:
@@ -959,7 +959,7 @@ async def _get_return(db, return_id: str) -> ReturnRequest:
 
 
 def _guard_transition(current: str, target: str) -> None:
-    from app.platform_services.shop_rma import (InvalidReturnTransition,
+    from MAPstore.backend.platform_services.shop_rma import (InvalidReturnTransition,
                                                 ensure_transition)
     try:
         ensure_transition(current, target)
@@ -971,7 +971,7 @@ def _guard_transition(current: str, target: str) -> None:
 async def approve_return(return_id: str, req: ReturnApproveIn,
                          auth: AuthContext = padm, db=Depends(get_db)):
     """批准退货：下发退货地址与 RMA 号，等买家寄回。此时不退款、不动库存。"""
-    from app.platform_services.shop_rma import APPROVED
+    from MAPstore.backend.platform_services.shop_rma import APPROVED
     r = await _get_return(db, return_id)
     _guard_transition(r.status, APPROVED)
     if not req.return_address:
@@ -997,7 +997,7 @@ async def approve_return(return_id: str, req: ReturnApproveIn,
 @router.post("/returns/{return_id}/reject")
 async def reject_return(return_id: str, req: ReturnRejectIn,
                         auth: AuthContext = padm, db=Depends(get_db)):
-    from app.platform_services.shop_rma import REJECTED
+    from MAPstore.backend.platform_services.shop_rma import REJECTED
     r = await _get_return(db, return_id)
     _guard_transition(r.status, REJECTED)
     r.status = REJECTED
@@ -1029,10 +1029,10 @@ async def receive_return(return_id: str, body: ReceiveReturnIn | None = None,
     件数**。不传 ``items`` 时沿用旧行为：按申请量、由整单 ``restock`` 开关
     决定——仓库还没接上质检流程时，行为逐件不变。
     """
-    from app.platform_services.shop_rma import RECEIVED
+    from MAPstore.backend.platform_services.shop_rma import RECEIVED
     r = await _get_return(db, return_id)
     _guard_transition(r.status, RECEIVED)
-    from app.platform_services import shop_rma as _rma_mod
+    from MAPstore.backend.platform_services import shop_rma as _rma_mod
     rows = await _ensure_return_items(db, r)
     if body is not None and body.items:
         await _record_inspection(db, r, rows, body.items)
@@ -1086,7 +1086,7 @@ async def _ensure_return_items(db, r: ReturnRequest) -> list:
 async def _record_inspection(db, r: ReturnRequest, rows: list,
                              entries: list) -> None:
     """把质检录入写进行级记录；校验不过转 400。"""
-    from app.platform_services import shop_rma as _rma_mod
+    from MAPstore.backend.platform_services import shop_rma as _rma_mod
     by_item = {row.order_item_id: row for row in rows}
     for e in entries:
         row = by_item.get(e.order_item_id)
@@ -1118,7 +1118,7 @@ async def _restock_return_items(db, r: ReturnRequest, rows: list) -> int:
     ⚠️ batchB-plan §9.2 的 B7-3 写着「补 ``reserved_stock`` 处理」，**那条是错
     的**，已在计划里勘误。照它改会引入一个负预留的资损口。
     """
-    from app.platform_services.shop_rma import RESELL
+    from MAPstore.backend.platform_services.shop_rma import RESELL
 
     total = 0
     for row in rows:
@@ -1182,8 +1182,8 @@ async def _mark_lines_refunded(db, r: ReturnRequest) -> None:
 async def refund_return(return_id: str, auth: AuthContext = padm,
                         db=Depends(get_db)):
     """收货后执行退款，完成整条退货闭环。"""
-    from app.platform_services.shop_rma import REFUNDED
-    from app.platform_services.payment import PaymentError
+    from MAPstore.backend.platform_services.shop_rma import REFUNDED
+    from MAPstore.backend.platform_services.payment import PaymentError
     r = await _get_return(db, return_id)
     _guard_transition(r.status, REFUNDED)
     order = await db.get(Order, r.order_id)
@@ -1192,11 +1192,11 @@ async def refund_return(return_id: str, auth: AuthContext = padm,
     # refund_amount_cents = 行净额 + 行税额（B3-3）。冲回商家分账**只能用行净
     # 额**：税与运费归平台、不进结算基数，把税一起冲走等于从商家账上扣掉平台
     # 代收的钱。历史退货单没有行级税额，税部分为 0，两者相等，行为不变。
-    from app.platform_services.shop_rma import refundable_tax_cents
+    from MAPstore.backend.platform_services.shop_rma import refundable_tax_cents
     # 退款按**实收**封顶（B7-2 的延伸）。退款发生在 received 之后，此刻已经
     # 知道实际收到几件——买家申请退 3 件、只寄回 1 件，仍按 3 件退就是拿质检
     # 结论当摆设。有质检数据才封顶；没有的（旧单据、未录质检）行为不变。
-    from app.platform_services.shop_tax import _round_div
+    from MAPstore.backend.platform_services.shop_tax import _round_div
     recv, req = await _received_vs_requested(db, r)
     full = max(0, int(r.refund_amount_cents or 0))
     amount = full if (req <= 0 or recv >= req) else _round_div(full * recv, req)
@@ -1242,7 +1242,7 @@ def _category_admin(c: ShopCategory) -> dict:
 
 @router.get("/categories")
 async def admin_list_categories(auth: AuthContext = padm, db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     rows = (await db.scalars(select(ShopCategory).where(
         ShopCategory.tenant_id == ptid)
@@ -1267,7 +1267,7 @@ async def _check_category_parent(db, tenant_id: str, parent_id: str,
 @router.post("/categories")
 async def create_category(req: CategoryIn, auth: AuthContext = padm,
                           db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     slug = req.slug.strip().lower()
     dup = await db.scalar(select(ShopCategory).where(
@@ -1490,7 +1490,7 @@ def _zone_public(z: ShippingZone) -> dict:
 
 @router.get("/shipping-zones")
 async def list_zones(auth: AuthContext = padm, db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     rows = (await db.scalars(select(ShippingZone).where(
         ShippingZone.tenant_id == ptid))).all()
@@ -1499,7 +1499,7 @@ async def list_zones(auth: AuthContext = padm, db=Depends(get_db)):
 
 @router.post("/shipping-zones")
 async def create_zone(req: ZoneIn, auth: AuthContext = padm, db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     z = ShippingZone(tenant_id=ptid, **req.model_dump())
     db.add(z)
@@ -1561,7 +1561,7 @@ def _tax_rule_public(r: TaxRule) -> dict:
 
 
 def _normalize_tax_rule(req: TaxRuleIn) -> dict:
-    from app.platform_services.shop_tax import INCOTERMS
+    from MAPstore.backend.platform_services.shop_tax import INCOTERMS
     data = req.model_dump()
     data["country"] = (data["country"] or "").strip().upper()
     if data["incoterm"] not in INCOTERMS:
@@ -1573,7 +1573,7 @@ def _normalize_tax_rule(req: TaxRuleIn) -> dict:
 
 @router.get("/tax-rules")
 async def list_tax_rules(auth: AuthContext = padm, db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     rows = (await db.scalars(select(TaxRule).where(
         TaxRule.tenant_id == ptid).order_by(TaxRule.country))).all()
@@ -1583,7 +1583,7 @@ async def list_tax_rules(auth: AuthContext = padm, db=Depends(get_db)):
 @router.post("/tax-rules")
 async def create_tax_rule(req: TaxRuleIn, auth: AuthContext = padm,
                           db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     data = _normalize_tax_rule(req)
     dup = await db.scalar(select(TaxRule).where(
@@ -1687,7 +1687,7 @@ def _store_secret(c: PaymentChannel, secret: str) -> None:
 @router.get("/payment-channels")
 async def list_payment_channels(auth: AuthContext = padm, db=Depends(get_db)):
     from app.security.secret_box import SecretBoxError, get_secret_box
-    from services.shop_erp.audit import record_audit
+    from MAPstore.services.shop_erp.audit import record_audit
     rows = (await db.scalars(select(PaymentChannel).order_by(
         PaymentChannel.priority, PaymentChannel.provider))).all()
     record_audit(db, auth, action="payment_channel.viewed",
@@ -1707,7 +1707,7 @@ async def list_payment_channels(auth: AuthContext = padm, db=Depends(get_db)):
 async def create_payment_channel(req: PaymentChannelIn,
                                  auth: AuthContext = padm,
                                  db=Depends(get_db)):
-    from services.shop_erp.audit import record_audit
+    from MAPstore.services.shop_erp.audit import record_audit
     dup = await db.scalar(select(PaymentChannel).where(
         PaymentChannel.provider == req.provider))
     if dup:
@@ -1733,7 +1733,7 @@ async def create_payment_channel(req: PaymentChannelIn,
 async def update_payment_channel(provider: str, req: PaymentChannelIn,
                                  auth: AuthContext = padm,
                                  db=Depends(get_db)):
-    from services.shop_erp.audit import record_audit
+    from MAPstore.services.shop_erp.audit import record_audit
     c = await db.scalar(select(PaymentChannel).where(
         PaymentChannel.provider == provider))
     if not c:
@@ -1764,7 +1764,7 @@ async def update_payment_channel(provider: str, req: PaymentChannelIn,
 @router.delete("/payment-channels/{provider}")
 async def delete_payment_channel(provider: str, auth: AuthContext = padm,
                                  db=Depends(get_db)):
-    from services.shop_erp.audit import record_audit
+    from MAPstore.services.shop_erp.audit import record_audit
     c = await db.scalar(select(PaymentChannel).where(
         PaymentChannel.provider == provider))
     if not c:
@@ -1788,8 +1788,8 @@ async def probe_payment_channel(provider: str, auth: AuthContext = padm,
     明文永不出响应。失败只记 last_error，不 500——管理员要看的是
     「这通道现在能不能用」，不是栈。
     """
-    from app.platform_services.payment import get_payment_provider
-    from services.shop_erp.audit import record_audit
+    from MAPstore.backend.platform_services.payment import get_payment_provider
+    from MAPstore.services.shop_erp.audit import record_audit
     c = await db.scalar(select(PaymentChannel).where(
         PaymentChannel.provider == provider))
     if not c:
@@ -1940,7 +1940,7 @@ async def ship_order(order_id: str, req: ShipIn, auth: AuthContext = padm,
                      db=Depends(get_db)):
     # 必须在函数开头导入：函数体内任意位置的 import 都会把 osm 变成整个函数的
     # 局部名，放在中段就让上面的状态守卫 UnboundLocalError。
-    from services.shop_order import order_statemachine as osm
+    from MAPstore.services.shop_order import order_statemachine as osm
     order = await db.get(Order, order_id)
     if not order:
         raise HTTPException(404, "order not found")
@@ -2008,7 +2008,7 @@ async def ship_order(order_id: str, req: ShipIn, auth: AuthContext = padm,
     except IntegrityError:
         await db.rollback()
         raise HTTPException(409, "already shipped")
-    from app.platform_services.shop_mail import notify_shipped
+    from MAPstore.backend.platform_services.shop_mail import notify_shipped
     await notify_shipped(db, order, shipment)
     return {"shipment_id": shipment.id, "status": order.status,
             "track17_registered": shipment.track17_registered}
@@ -2024,8 +2024,8 @@ async def refund_order(order_id: str, req: RefundIn | None = None,
                        auth: AuthContext = padm, db=Depends(get_db)):
     """退款（仅 Stripe 通道）：默认退剩余全额，可指定金额部分退；
     全额退且未发货时回补库存。"""
-    from app.platform_services.payment import PaymentError
-    from services.shop_order import order_statemachine as osm
+    from MAPstore.backend.platform_services.payment import PaymentError
+    from MAPstore.services.shop_order import order_statemachine as osm
     order = await db.get(Order, order_id)
     if not order:
         raise HTTPException(404, "order not found")
@@ -2056,7 +2056,7 @@ async def _execute_order_refund(db, order, amount_cents: int = 0,
     goods_cents：本次退款里属于商品净额的部分，用于分账冲回；调用方知道
     构成就传（RMA 退的是纯商品价），不传则按订单总额比例分摊。
     管理端直接退款与售后审批通过共用；失败抛 PaymentError。"""
-    from app.platform_services.payment import get_payment_provider
+    from MAPstore.backend.platform_services.payment import get_payment_provider
     # B6-2 / B6-5：按订单落的通道列路由。选路加载该通道密钥；停用也不换家。
     # 存量旧单（payment_provider 为空）按前缀兜底推断——判据与迁移 0090 的回填
     # 同一套。未知/未接入的通道拿到的是 stub（provider=="stub"），仍走
@@ -2079,25 +2079,25 @@ async def _execute_order_refund(db, order, amount_cents: int = 0,
     # 「有没有未发货的部分要回补」不能再用状态判断：B2-3 起 partially_shipped
     # 真实存在，按状态判会把「发了一半」当成「全发了」，未发的那部分就再也补
     # 不回库存。改由行级量说话。
-    from services.shop_order.api import _unshipped_units
+    from MAPstore.services.shop_order.api import _unshipped_units
     was_unshipped = await _unshipped_units(db, order) > 0
     this_refund = amount_cents if partial else remaining
     order.refunded_cents = already + this_refund
     # 退税台账（B3-7）：这笔退款让平台少欠税务机关多少。与 refunded_cents 同
     # 事务写，两者必须同生共死——只退钱不记税，申报时就冲不掉这笔销项税。
     # 上限是订单代收的税额：多次部分退各自舍入，累加可能溢出一两分。
-    from app.platform_services.shop_tax import creditable_tax_cents
+    from MAPstore.backend.platform_services.shop_tax import creditable_tax_cents
     tax_room = max(0, int(order.tax_cents or 0)
                    - int(order.refunded_tax_cents or 0))
     order.refunded_tax_cents = int(order.refunded_tax_cents or 0) + min(
         tax_room, creditable_tax_cents(order, this_refund,
                                        goods_cents=goods_cents))
     # 商家分账冲回：按累计已退金额幂等，支持多次部分退
-    from services.shop_order.api import refund_settlement
+    from MAPstore.services.shop_order.api import refund_settlement
     await refund_settlement(db, order, this_refund,
                             event_key=str(order.refunded_cents),
                             goods_cents=goods_cents)
-    from services.shop_order import order_statemachine as osm
+    from MAPstore.services.shop_order import order_statemachine as osm
     if partial:
         # 此前部分退款保持原状态，「已部分退款」在订单上完全不可见——客服只能
         # 靠翻 refunded_cents 才知道退过钱（batchB-plan §3.1）。现在显式标出。
@@ -2119,7 +2119,7 @@ async def _execute_order_refund(db, order, amount_cents: int = 0,
         # 资金已动、状态未改，需要人工对账。
         raise HTTPException(409, f"order changed concurrently: {e}")
     if was_unshipped and restock:
-        from services.shop_order.api import _restock_order
+        from MAPstore.services.shop_order.api import _restock_order
         await _restock_order(db, order)
         return refund, True
     return refund, False
@@ -2162,8 +2162,8 @@ async def list_refund_requests(status: str = "", auth: AuthContext = padm,
 async def approve_refund_request(rr_id: str, auth: AuthContext = padm,
                                  db=Depends(get_db)):
     """审批通过：按申请金额走 Stripe 退款（未发货全退时回补库存）并通知买家。"""
-    from app.platform_services.payment import PaymentError
-    from services.shop_order import order_statemachine as osm
+    from MAPstore.backend.platform_services.payment import PaymentError
+    from MAPstore.services.shop_order import order_statemachine as osm
     rr = await db.get(RefundRequest, rr_id)
     if not rr:
         raise HTTPException(404, "refund request not found")
@@ -2182,7 +2182,7 @@ async def approve_refund_request(rr_id: str, auth: AuthContext = padm,
     rr.reviewed_at = datetime.utcnow()
     rr.refund_id = refund.get("id", "")
     await db.commit()
-    from app.platform_services.shop_mail import notify_refund_result
+    from MAPstore.backend.platform_services.shop_mail import notify_refund_result
     await notify_refund_result(db, order, True)
     return {"ok": True, "status": "approved", "refund_id": rr.refund_id}
 
@@ -2201,7 +2201,7 @@ async def reject_refund_request(rr_id: str, auth: AuthContext = padm,
     await db.commit()
     order = await db.get(Order, rr.order_id)
     if order:
-        from app.platform_services.shop_mail import notify_refund_result
+        from MAPstore.backend.platform_services.shop_mail import notify_refund_result
         await notify_refund_result(db, order, False)
     return {"ok": True, "status": "rejected"}
 
@@ -2261,7 +2261,7 @@ def _parse_expires(v: str | None):
 
 @router.get("/coupons")
 async def list_coupons(auth: AuthContext = padm, db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     rows = (await db.scalars(select(ShopCoupon).order_by(
         ShopCoupon.created_at.desc()).where(ShopCoupon.tenant_id == ptid)
@@ -2273,7 +2273,7 @@ async def list_coupons(auth: AuthContext = padm, db=Depends(get_db)):
 async def create_coupon(req: CouponIn, auth: AuthContext = padm,
                         db=Depends(get_db)):
     _check_coupon_fields(req)
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     code = req.code.strip().upper()
     dup = await db.scalar(select(ShopCoupon).where(
@@ -2292,7 +2292,7 @@ async def create_coupon(req: CouponIn, auth: AuthContext = padm,
 @router.put("/coupons/{coupon_id}")
 async def update_coupon(coupon_id: str, req: CouponPatchIn,
                         auth: AuthContext = padm, db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     c = await db.scalar(select(ShopCoupon).where(
         ShopCoupon.id == coupon_id, ShopCoupon.tenant_id == ptid))
@@ -2335,7 +2335,7 @@ async def update_coupon(coupon_id: str, req: CouponPatchIn,
 @router.delete("/coupons/{coupon_id}")
 async def delete_coupon(coupon_id: str, auth: AuthContext = padm,
                         db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     c = await db.scalar(select(ShopCoupon).where(
         ShopCoupon.id == coupon_id, ShopCoupon.tenant_id == ptid))
@@ -2350,7 +2350,7 @@ async def delete_coupon(coupon_id: str, auth: AuthContext = padm,
 async def coupon_usages(coupon_id: str, auth: AuthContext = padm,
                         db=Depends(get_db)):
     """优惠券使用明细：按 code 反查用券订单（排除已取消）。"""
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     c = await db.scalar(select(ShopCoupon).where(
         ShopCoupon.id == coupon_id, ShopCoupon.tenant_id == ptid))
@@ -2504,7 +2504,7 @@ async def admin_approve_shop(tenant_id: str,
         raise HTTPException(409, f"cannot approve shop in {shop.status}")
     shop.status = "active"
     await db.commit()
-    from services.shop_common import invalidate_shop_id_cache
+    from MAPstore.services.shop_common import invalidate_shop_id_cache
     await invalidate_shop_id_cache()
     return {"ok": True, "tenant_id": tenant_id, "status": "active"}
 
@@ -2521,7 +2521,7 @@ async def admin_reject_shop(tenant_id: str,
         raise HTTPException(409, "cannot reject an active shop")
     shop.status = "rejected"
     await db.commit()
-    from services.shop_common import invalidate_shop_id_cache
+    from MAPstore.services.shop_common import invalidate_shop_id_cache
     await invalidate_shop_id_cache()
     return {"ok": True, "tenant_id": tenant_id}
 
@@ -2538,7 +2538,7 @@ async def admin_suspend_shop(tenant_id: str,
         raise HTTPException(400, "platform shop is managed by system")
     shop.status = "suspended"
     await db.commit()
-    from services.shop_common import invalidate_shop_id_cache
+    from MAPstore.services.shop_common import invalidate_shop_id_cache
     await invalidate_shop_id_cache()
     return {"ok": True, "tenant_id": tenant_id, "status": "suspended"}
 
@@ -2555,7 +2555,7 @@ async def admin_resume_shop(tenant_id: str,
         raise HTTPException(409, "shop is not suspended")
     shop.status = "active"
     await db.commit()
-    from services.shop_common import invalidate_shop_id_cache
+    from MAPstore.services.shop_common import invalidate_shop_id_cache
     await invalidate_shop_id_cache()
     return {"ok": True, "tenant_id": tenant_id, "status": "active"}
 
@@ -2580,7 +2580,7 @@ class PayoutSettleIn(BaseModel):
 async def admin_shop_settlement(tenant_id: str,
                                 auth: AuthContext = padm, db=Depends(get_db)):
     """单个商家的结算总览（余额/销售/抽成/退款/提现）+ 最近流水。"""
-    from app.platform_services.shop_settlement import seller_balance
+    from MAPstore.backend.platform_services.shop_settlement import seller_balance
     summary = await seller_balance(db, tenant_id)
     rows = (await db.scalars(select(SellerLedgerEntry).where(
         SellerLedgerEntry.tenant_id == tenant_id)
@@ -2620,7 +2620,7 @@ async def admin_list_payouts(status: str = "", tenant_id: str = "",
 async def admin_settle_payout(payout_id: str, body: PayoutSettleIn,
                               auth: AuthContext = padm, db=Depends(get_db)):
     """打款确认（approve=true）或驳回（approve=false，冻结金额退回台账）。"""
-    from app.platform_services.shop_settlement import settle_payout
+    from MAPstore.backend.platform_services.shop_settlement import settle_payout
     payout = await db.get(SellerPayout, payout_id)
     if not payout:
         raise HTTPException(404, "payout not found")
@@ -2653,8 +2653,8 @@ async def platform_payout_webhook(request: Request, db=Depends(get_db)):
     （Stripe 用 Stripe-Signature、Wise 用 X-Signature-SHA256 HMAC），
     验签失败或无法映射则 400。该端点为公开回调，安全由签名保证。
     """
-    from app.platform_services.payout_gateway import gateway_for_provider
-    from app.platform_services.shop_settlement import apply_payout_webhook
+    from MAPstore.backend.platform_services.payout_gateway import gateway_for_provider
+    from MAPstore.backend.platform_services.shop_settlement import apply_payout_webhook
 
     raw = await request.body()
     provider = (request.headers.get("X-Payout-Provider")
@@ -2726,7 +2726,7 @@ async def admin_list_blog_posts(status: str | None = Query(None),
                                 auth: AuthContext = padm,
                                 db=Depends(get_db)):
     """文章列表（含草稿）：运营面看得到未发布的稿子，前台看不到。"""
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     stmt = select(ShopBlogPost).where(ShopBlogPost.tenant_id == ptid)
     if status:
@@ -2739,7 +2739,7 @@ async def admin_list_blog_posts(status: str | None = Query(None),
 @router.post("/shop/blog")
 async def admin_create_blog_post(req: BlogPostIn, auth: AuthContext = padm,
                                  db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     dup = await db.scalar(select(ShopBlogPost).where(
         ShopBlogPost.tenant_id == ptid, ShopBlogPost.slug == req.slug))
@@ -2759,7 +2759,7 @@ async def admin_create_blog_post(req: BlogPostIn, auth: AuthContext = padm,
 async def admin_update_blog_post(post_id: str, req: BlogPostIn,
                                  auth: AuthContext = padm,
                                  db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     post = await _blog_post_or_404(db, post_id, ptid)
     if req.slug != post.slug:
@@ -2781,7 +2781,7 @@ async def admin_update_blog_post(post_id: str, req: BlogPostIn,
 @router.delete("/shop/blog/{post_id}")
 async def admin_delete_blog_post(post_id: str, auth: AuthContext = padm,
                                  db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     post = await _blog_post_or_404(db, post_id, ptid)
     await db.delete(post)
@@ -2795,7 +2795,7 @@ async def admin_list_subscribers(status: str | None = Query(None),
                                  auth: AuthContext = padm,
                                  db=Depends(get_db)):
     """订阅名单：导出发信名单与看增长用。"""
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     stmt = select(ShopNewsletterSubscriber).where(
         ShopNewsletterSubscriber.tenant_id == ptid)
@@ -2817,7 +2817,7 @@ async def admin_list_referrals(status: str | None = Query(None),
                                auth: AuthContext = padm,
                                db=Depends(get_db)):
     """推荐有礼登记：核对奖励发放用。"""
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     stmt = select(ShopReferral).where(ShopReferral.tenant_id == ptid)
     if status:
@@ -2878,7 +2878,7 @@ def _parse_content_window(start_at: str | None,
 @router.get("/content")
 async def admin_list_content(type: str = "", active: bool | None = None,
                              auth: AuthContext = padm, db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     q = select(PlatformContent).where(PlatformContent.tenant_id == ptid)
     if type:
@@ -2893,7 +2893,7 @@ async def admin_list_content(type: str = "", active: bool | None = None,
 @router.post("/content")
 async def admin_create_content(req: ContentIn,
                                auth: AuthContext = padm, db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     data = req.model_dump(exclude_none=True)
     data["start_at"], data["end_at"] = _parse_content_window(
@@ -2908,7 +2908,7 @@ async def admin_create_content(req: ContentIn,
 @router.put("/content/{content_id}")
 async def admin_update_content(content_id: str, req: ContentPatchIn,
                                auth: AuthContext = padm, db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     c = await db.get(PlatformContent, content_id)
     if not c or c.tenant_id != ptid:
@@ -2931,7 +2931,7 @@ async def admin_update_content(content_id: str, req: ContentPatchIn,
 @router.delete("/content/{content_id}")
 async def admin_delete_content(content_id: str,
                                auth: AuthContext = padm, db=Depends(get_db)):
-    from services.shop_common import platform_tenant_id
+    from MAPstore.services.shop_common import platform_tenant_id
     ptid = await platform_tenant_id(db)
     c = await db.get(PlatformContent, content_id)
     if not c or c.tenant_id != ptid:

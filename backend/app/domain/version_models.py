@@ -52,7 +52,7 @@ already-computed 的 flush 依赖图之外的操作，行为未定义）；
 3A6-1 追加：``AgentVersion`` 每次自动落版本行时，若存在前一版本，同一
 ``before_flush`` 里再搭车写一条 ``AgentVersion(n) -> AgentVersion(n-1)``
 血缘边（``lineage_edges``，H8 冻结写入方，见
-``_record_agent_version_lineage_edge`` 与 ``app.intelligence.lineage``
+``_record_agent_version_lineage_edge`` 与 ``agent.intelligence.lineage``
 模块 docstring）——只覆盖 ``AgentVersion``，不含 Workflow/Skill/Playbook
 三张版本表的版本链。
 
@@ -75,7 +75,7 @@ from sqlalchemy.orm.attributes import get_history
 
 from app.domain.lineage_models import EdgeType
 from app.domain.models import AgentDef, Base, Skill, WorkflowDef, now, uid
-from app.intelligence.lineage import record_edge_sync
+from agent.intelligence.lineage import record_edge_sync
 
 log = logging.getLogger("version-models")
 
@@ -155,7 +155,7 @@ class PlaybookVersion(Base):
     表名按规格定为 ``playbooks``（不是 ``playbook_versions``）——因为
     这仓库里没有一张「playbooks 主表」，本表本身就同时是历史表与当前
     Authority 的落地。类名特意不叫 ``Playbook``：
-    ``app.engine.contracts.Playbook`` 已经是那个 frozen dataclass 的名字
+    ``agent.engine.contracts.Playbook`` 已经是那个 frozen dataclass 的名字
     （YAML 解析出的内存态契约对象），两者概念上一一对应但不是同一层的
     东西，撞名只会增加读者的心智负担。
 
@@ -261,7 +261,7 @@ def _record_agent_version_lineage_edge(
     不能反过来打断正在进行的主 flush（AgentDef 的更新 + 本条版本行）——
     与 ``intelligence.outcome.settler._backfill_trajectory`` 同一取舍，
     只是这里是同步上下文（``before_flush``），见
-    ``app.intelligence.lineage`` 模块 docstring「两个写入函数」一节。
+    ``agent.intelligence.lineage`` 模块 docstring「两个写入函数」一节。
     """
     try:
         prev_id = session.execute(select(AgentVersion.id).where(

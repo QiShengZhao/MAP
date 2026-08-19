@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import select
 
 from app.domain.models import Product, SellerLedgerEntry, SellerShop, Tenant
-from app.domain import erp_models  # noqa: F401  注册 erp_* 表（含 erp_outbox_events）到 Base.metadata
+from MAPstore.backend.domain import erp_models  # noqa: F401  注册 erp_* 表（含 erp_outbox_events）到 Base.metadata
 
 pytestmark = pytest.mark.asyncio
 
@@ -26,7 +26,7 @@ async def _register(client, email, tenant):
 
 
 def _patch_stripe(monkeypatch):
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
 
     def fake_init(self, api_key="", base_url="", timeout=20.0):
         self.api_key, self.base_url, self.timeout = "sk", "https://x", timeout
@@ -76,7 +76,7 @@ async def _platform_admin(client, db, email="boss-rep@x.com"):
 
 async def _paid_seller_order(client, db_session, monkeypatch, tenant_id,
                              email, rate_bps=1000, slug=None, price=10000):
-    from services.shop_order.api import confirm_shop_order
+    from MAPstore.services.shop_order.api import confirm_shop_order
 
     _patch_stripe(monkeypatch)
     await _mk_shop_catalog(db_session, tenant_id, [("Settle Item", price)])
@@ -129,7 +129,7 @@ async def test_income_report_json_and_csv(client, db_session, monkeypatch):
 
 async def test_payout_gateway_stub_and_settle(client, db_session, monkeypatch):
     """支付通道网关默认沙箱桩成功；端到端打款 approve 标记 paid + external_ref。"""
-    from app.platform_services.payout_gateway import get_payout_gateway
+    from MAPstore.backend.platform_services.payout_gateway import get_payout_gateway
 
     gw = get_payout_gateway()
     assert gw.provider == "stub"     # 默认沙箱，不真实出金
@@ -224,7 +224,7 @@ async def test_payout_webhook_sandbox(client, db_session, monkeypatch):
 async def test_settle_payout_gateway_failure_keeps_requested(client, db_session,
                                                             monkeypatch):
     """真实通道失败（无 key 返回 success=False）：保持 requested + 记录错误，不阻断。"""
-    from app.platform_services.payout_gateway import (PayoutGateway,
+    from MAPstore.backend.platform_services.payout_gateway import (PayoutGateway,
                                                       PayoutResult,
                                                       get_payout_gateway)
 
@@ -235,7 +235,7 @@ async def test_settle_payout_gateway_failure_keeps_requested(client, db_session,
             return PayoutResult(success=False, provider="failing",
                                 error="simulated failure")
 
-    monkeypatch.setattr("app.platform_services.payout_gateway.get_payout_gateway",
+    monkeypatch.setattr("MAPstore.backend.platform_services.payout_gateway.get_payout_gateway",
                         lambda: FailingGW())
 
     reg, h = await _register(client, "rep5@x.com", "rep-5")

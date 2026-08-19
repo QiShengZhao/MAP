@@ -11,7 +11,7 @@ import pathlib
 
 import pytest
 
-from app.engine.contracts import (
+from agent.engine.contracts import (
     ApprovalRule, CandidateAction, Compensation, Constraint, ContractError,
     DomainPack, EvalCase, EvalSuite, ExpectedEffect, Expr, Kpi,
     NoiseModel, Objective, Playbook, Rollback, Score, SignalSpec, Snapshot,
@@ -379,7 +379,7 @@ def test_domain_pack_rejects_unknown_rollback_tool():
 
 # ------------------------------------------------------------------ 不变量 1
 
-_ENGINE_DIR = pathlib.Path(__file__).resolve().parents[1] / "app" / "engine"
+_ENGINE_DIR = pathlib.Path(__file__).resolve().parents[2] / "agent" / "engine"
 # 领域字面量：出现在引擎**代码**里就说明抽象漏了。
 # 注释与 docstring 不算（说明设计动机时必然要举例）。
 _FORBIDDEN = ("commerce", "seo", "sku", "product", "order", "keyword")

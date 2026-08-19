@@ -26,9 +26,9 @@ registry()`` 自此可以真正 ``seal()`` 成功。**当前不变量**：默认
 """
 from __future__ import annotations
 
-from app.engine.registry import Handler, ToolRegistry
-from app.packs.commerce import cart_recovery, pricing
-from app.packs.commerce import erp_handlers, erp_tools
+from agent.engine.registry import Handler, ToolRegistry
+from MAPstore.packs.commerce import cart_recovery, pricing
+from MAPstore.packs.commerce import erp_handlers, erp_tools
 from app.packs.platform import tools as platform_tools
 
 
@@ -84,7 +84,7 @@ def build_production_registry() -> ToolRegistry:
 
     返回的是封口后的注册表：不可再注册、跨引用校验（preview 只读性、补偿
     工具存在性、效果信号登记）已全部通过。生产切换（Runner 换查表处）见
-    ``app/execution/tool_registry_bridge.py``——本函数只负责装配，不做
+    ``agent/execution/tool_registry_bridge.py``——本函数只负责装配，不做
     切换决策。
     """
     registry = ToolRegistry()

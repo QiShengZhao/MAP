@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.domain.models import UsageRecord
-from app.engine.rsi.variant_generation import VariantCallUnavailableError
+from agent.engine.rsi.variant_generation import VariantCallUnavailableError
 from app.infra import db as db_mod
 from app.runtime.model_router import AllProvidersFailed
 from app.runtime.variant_caller import ModelRouterVariantCaller

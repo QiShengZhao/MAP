@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.api.deps import get_auth, get_db, require_admin
 from app.domain.models import (AgentDef, WorkflowDef, WorkflowNodeRun,
                                WorkflowRun)
-from app.execution.workflow import (WorkflowEngine, WorkflowGraph,
+from agent.execution.workflow import (WorkflowEngine, WorkflowGraph,
                                    WorkflowValidationError)
 from app.infra.redis_client import redis_client
 from agent.runtime.tools import ToolRegistry

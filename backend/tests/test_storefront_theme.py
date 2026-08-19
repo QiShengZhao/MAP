@@ -1,10 +1,10 @@
 """C5 店铺装修：旧页模块归一、主题缺省、A/B 同 session 稳定。"""
 import pytest
 
-from app.domain.c5_storefront_models import ErpWebsitePageVariant
-from app.domain.erp_models import ErpWebsitePage, ErpWebsiteSite
+from MAPstore.backend.domain.c5_storefront_models import ErpWebsitePageVariant
+from MAPstore.backend.domain.erp_models import ErpWebsitePage, ErpWebsiteSite
 from app.domain.models import SellerShop
-from services.shop_catalog.storefront import (
+from MAPstore.services.shop_catalog.storefront import (
     landing_page, normalize_modules, select_variant, theme_tokens,
     upsert_page_variant)
 

@@ -13,12 +13,12 @@ from datetime import datetime
 
 import pytest
 
-from app.engine.contracts import ContractError
-from app.engine.failure import adapters, normalize
-from app.engine.failure.contracts import (FailureSignal, FailureSource,
+from agent.engine.contracts import ContractError
+from agent.engine.failure import adapters, normalize
+from agent.engine.failure.contracts import (FailureSignal, FailureSource,
                                           VersionQuadruple)
-from app.engine.failure.sink import FailureSink, InMemorySink
-from app.engine.failure.taxonomy import TAXONOMY_13, FailureClass
+from agent.engine.failure.sink import FailureSink, InMemorySink
+from agent.engine.failure.taxonomy import TAXONOMY_13, FailureClass
 
 # ``asyncio_mode = auto``（backend/pytest.ini）已经让唯一的 async 测试
 # （文件末尾 sink 那条）自动被识别，不需要 ``pytestmark``——加了反而会对
@@ -122,7 +122,7 @@ def test_signature_differs_for_genuinely_different_errors():
 
 # ================================================================== 3
 # 四来源适配 —— 各至少一例真实形态样本
-# 样本取材见 backend/app/engine/failure/adapters.py 模块头引用的
+# 样本取材见 agent/engine/failure/adapters.py 模块头引用的
 # file:line；这里逐一核对映射结果落在预期字段上。
 
 def test_from_run_error_real_sample():

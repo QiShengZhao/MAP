@@ -13,6 +13,9 @@ from app.config import settings
 from app.runtime.sandbox_base import ExecResult, SandboxBackend, SandboxHandle
 
 BASE_DIR = Path(settings.SANDBOX_LOCAL_BASE_DIR or "/tmp/agent-sandbox")
+# Keep this environment deliberately minimal.  The sandbox bridge passes the
+# interpreter explicitly (see ``python_executable`` below), so arbitrary
+# sandbox commands do not inherit the host runner's virtualenv PATH.
 SAFE_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
             "HOME": "/tmp", "PYTHONUNBUFFERED": "1"}
 MAX_OUTPUT = 256 * 1024
@@ -66,6 +69,19 @@ class LocalSandboxAdapter:
 class LocalSandboxBackend(SandboxBackend):
     def __init__(self):
         self._handles: dict[str, SandboxHandle] = {}
+
+    @property
+    def python_executable(self) -> str:
+        """Interpreter used by bridge-owned test commands.
+
+        The local backend is explicitly a development/CI backend; production
+        configuration rejects it in favour of Docker or gVisor.  Returning
+        ``sys.executable`` here lets the bridge use the runner's environment
+        (including pytest) without widening ``SAFE_ENV['PATH']`` for arbitrary
+        candidate commands.  Container backends intentionally do not expose
+        this property and continue to use their image's ``python3``.
+        """
+        return sys.executable
 
     def _workdir(self, tenant_id: str, session_id: str) -> Path:
         d = BASE_DIR / tenant_id / session_id

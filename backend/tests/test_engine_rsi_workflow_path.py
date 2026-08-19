@@ -5,21 +5,21 @@
 判据）作用于 WorkflowDef 的域无关快照，但产出**仅到「提案+人审」**——
 ``apply_workflow_change`` 是永远抛 ``RSIPermissionError`` 的显式绊线，
 连拿着已批准的人审记录也不放行；模块本身不 import 执行引擎
-（``app.execution``）。
+（``agent.execution``）。
 """
 import ast
 from pathlib import Path
 
 import pytest
 
-from app.engine.contracts import ContractError
-from app.engine.harness.evidence import CriticObjection
-from app.engine.loop.critic import CriticVerdict
-from app.engine.rsi.guard import RSIPermissionError
-from app.engine.rsi.optimization_job import HumanConfirmation
-from app.engine.rsi.structure_optimizer import (FailureClusterEvidence,
+from agent.engine.contracts import ContractError
+from agent.engine.harness.evidence import CriticObjection
+from agent.engine.loop.critic import CriticVerdict
+from agent.engine.rsi.guard import RSIPermissionError
+from agent.engine.rsi.optimization_job import HumanConfirmation
+from agent.engine.rsi.structure_optimizer import (FailureClusterEvidence,
                                                 OutcomeStatsEvidence)
-from app.engine.rsi.workflow_path import (WorkflowProposal,
+from agent.engine.rsi.workflow_path import (WorkflowProposal,
                                           WorkflowReviewRecord,
                                           WorkflowStructure,
                                           WorkflowStructureChange,
@@ -245,10 +245,10 @@ async def test_apply_is_a_tripwire_even_with_an_approved_review():
 
 
 def test_module_does_not_import_the_execution_engine():
-    src = Path("app/engine/rsi/workflow_path.py").read_text(encoding="utf-8")
+    src = Path("../agent/engine/rsi/workflow_path.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
-    banned = ("app.execution", "app.packs", "app.runtime", "app.domain",
-              "app.intelligence", "app.infra", "services")
+    banned = ("agent.execution", "app.packs", "app.runtime", "app.domain",
+              "agent.intelligence", "app.infra", "services")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

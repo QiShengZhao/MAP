@@ -249,7 +249,7 @@ async def test_confirm_receipt_marks_every_parcel(db_session):
     此前是 scalar()，多运单下只标到任取的一条，其余永远停在 in_transit——
     轨迹轮询会继续查它们，页面上也一直显示「还在路上」。
     """
-    from services.shop_order.api import confirm_receipt
+    from MAPstore.services.shop_order.api import confirm_receipt
     from types import SimpleNamespace
 
     order = await _order_with_lines(db_session, "SI-007")
@@ -273,7 +273,7 @@ async def test_confirm_receipt_marks_every_parcel(db_session):
 
 async def test_order_detail_exposes_every_shipment(db_session):
     """公开负载给出全部运单；单数字段保留但指向**最近**一条，不是任取一条。"""
-    from services.shop_order.api import _order_detail_payload
+    from MAPstore.services.shop_order.api import _order_detail_payload
 
     order = await _order_with_lines(db_session, "SI-008", qtys=(3, 2))
     lines = await _lines(db_session, order)

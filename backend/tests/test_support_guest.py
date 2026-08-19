@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.domain.models import (PLATFORM_TENANT_SLUG, Product, ShippingZone,
                                SupportTicket, Tenant, User)
-from services.shop_support import support_flow as flow
+from MAPstore.services.shop_support import support_flow as flow
 
 pytestmark = pytest.mark.asyncio
 
@@ -36,7 +36,7 @@ async def _setup(db_session):
 
 
 def _patch_stripe(monkeypatch):
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
 
     def fake_init(self, api_key="", base_url="", timeout=20.0):
         self.api_key, self.base_url, self.timeout = "sk", "https://x", timeout

@@ -3,7 +3,7 @@
 只测 ``_agent_loop`` 里新增的两处 feature-flag 接线：
 
 1. ``LOOP_ENGINE_TERMINATION_ENABLED``（默认 False）：开启时每轮工具调用
-   处理完毕调用 ``app.engine.loop.termination.evaluate``，命中即提前结束
+   处理完毕调用 ``agent.engine.loop.termination.evaluate``，命中即提前结束
    本轮并发 ``loop.terminated`` 事件。
 2. ``LOOP_ENGINE_PARALLEL_TOOLS``（默认 False）：开启且这一轮全部
    tool_calls 都不需要审批/不是 handoff/子agent 时，用 ``asyncio.gather``
@@ -23,9 +23,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.domain.models import Run, RunStatus
-from app.execution import runner as runner_mod
-from app.execution.runner import Runner, RunOutcome
-from app.engine.loop import termination as loop_termination
+from agent.execution import runner as runner_mod
+from agent.execution.runner import Runner, RunOutcome
+from agent.engine.loop import termination as loop_termination
 from app.runtime.model_provider import ModelResult, ToolCall
 
 

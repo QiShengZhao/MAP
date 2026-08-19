@@ -210,9 +210,9 @@ def _fake_outbox_event(**over):
 
 
 def test_build_domain_event_aligns_with_outbox_envelope():
-    """字段对齐 services/shop_erp/events.py::build_envelope() 的信封——这是
+    """字段对齐 MAPstore/services/shop_erp/events.py::build_envelope() 的信封——这是
     交付要求里明确写的对齐断言，不是顺带验证。"""
-    from services.shop_erp.events import SCHEMA_VERSION, build_envelope
+    from MAPstore.services.shop_erp.events import SCHEMA_VERSION, build_envelope
 
     envelope = build_envelope(_fake_outbox_event())
     record = bus.build_domain_event(envelope)
@@ -230,7 +230,7 @@ def test_build_domain_event_aligns_with_outbox_envelope():
 
 
 async def test_domain_event_v1_roundtrip(fake_registry):
-    from services.shop_erp.events import build_envelope
+    from MAPstore.services.shop_erp.events import build_envelope
 
     envelope = build_envelope(_fake_outbox_event())
     record = bus.build_domain_event(envelope, env="sim")
@@ -259,7 +259,7 @@ def test_build_domain_event_missing_id_fails_loud():
 
 
 def test_build_domain_event_unknown_env_fails_loud():
-    from services.shop_erp.events import build_envelope
+    from MAPstore.services.shop_erp.events import build_envelope
 
     envelope = build_envelope(_fake_outbox_event())
     with pytest.raises(ValueError, match="env"):

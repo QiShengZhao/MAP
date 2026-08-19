@@ -24,7 +24,7 @@ belongs 的 JSON 快照键），不是搬运。这和本仓库其它「同库结
 免费提供的部署时序保证（迁移只在 upgrade 时跑一次,链位置即证据）。
 
 实际的映射/幂等逻辑不写在这个文件里，委托给
-``app.intelligence.eval_registry.backfill.backfill_eval_registry_cases``
+``agent.intelligence.eval_registry.backfill.backfill_eval_registry_cases``
 ——同一份逻辑要被这里的 ``upgrade()`` 和
 ``backend/tests/test_eval_cases_migration.py`` 共用，写两份会有「测试
 过了、迁移文件里悄悄漂移」的风险（同 0084/``test_shipment_items.py``
@@ -37,7 +37,7 @@ belongs 的 JSON 快照键），不是搬运。这和本仓库其它「同库结
 报错，与 0093/0117 的既有写法一致。
 
 ``downgrade()`` 刻意 no-op：本迁移插入的 ``eval_registry_cases`` 行与
-3B0-2 双写路径（``app.intelligence.eval_registry.capture.
+3B0-2 双写路径（``agent.intelligence.eval_registry.capture.
 capture_rejection_case``）在迁移跑完之后写入的行共用同一套 case_key
 命名空间（``legacy_rejection:{decision_id}``）——迁移上线后的任意时刻，
 没有办法只靠这张表自身的数据区分"这行是回填产生的"还是"这行是双写
@@ -57,7 +57,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    from app.intelligence.eval_registry.backfill import (
+    from agent.intelligence.eval_registry.backfill import (
         backfill_eval_registry_cases)
 
     bind = op.get_bind()

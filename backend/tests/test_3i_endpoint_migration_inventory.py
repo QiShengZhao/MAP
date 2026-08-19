@@ -10,7 +10,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).parents[2]
-ERP = ROOT / "services" / "shop_erp" / "api.py"
+MAPSTORE = ROOT / "MAPstore"
+ERP = MAPSTORE / "services" / "shop_erp" / "api.py"
 USAGE = ROOT / "backend" / "app" / "api" / "routes_usage.py"
 PLATFORM = ROOT / "backend" / "app" / "api" / "routes_platform.py"
 REPORTS = ROOT / "backend" / "app" / "api" / "routes_data_platform.py"
@@ -85,7 +86,8 @@ def test_3i3_inventory_is_explicit_and_migrated_routes_use_data_api():
 def test_only_analytics_service_owns_doris_connection_configuration():
     # Ingest/DDL operators are infrastructure jobs and legitimately use the
     # shared client. The assertion covers request-serving application code.
-    roots = [ROOT / "backend" / "app", ROOT / "services", ROOT / "webfront"]
+    roots = [ROOT / "backend" / "app", MAPSTORE / "services",
+             MAPSTORE / "webfront"]
     offenders: list[str] = []
     for root in roots:
         if not root.exists():

@@ -101,7 +101,7 @@ jobs:
           echo "$CHANGED"
 
           PACKS_CHANGED="$(echo "$CHANGED" | grep -c '^backend/app/packs/' || true)"
-          ENGINE_CHANGED="$(echo "$CHANGED" | grep -c '^backend/app/engine/' || true)"
+          ENGINE_CHANGED="$(echo "$CHANGED" | grep -c '^agent/engine/' || true)"
 
           if [ "$PACKS_CHANGED" -eq 0 ]; then
             echo "backend/app/packs/** 未变更，0 行引擎改动判据本次不适用（跳过）"
@@ -109,7 +109,7 @@ jobs:
           fi
 
           if [ "$ENGINE_CHANGED" -eq 0 ]; then
-            echo "backend/app/packs/** 有变更，backend/app/engine/** 无变更 — 判据满足"
+            echo "backend/app/packs/** 有变更，agent/engine/** 无变更 — 判据满足"
             exit 0
           fi
 
@@ -133,9 +133,9 @@ jobs:
             exit 0
           fi
 
-          echo "::error::backend/app/packs/** 有变更，但 backend/app/engine/** 也被改动 — 0 行引擎改动判据失败。若这确实是引擎自身的合法演进（而非领域逻辑泄漏进引擎)，请在提交信息中加入 [engine-change] 显式豁免。"
+          echo "::error::backend/app/packs/** 有变更，但 agent/engine/** 也被改动 — 0 行引擎改动判据失败。若这确实是引擎自身的合法演进（而非领域逻辑泄漏进引擎)，请在提交信息中加入 [engine-change] 显式豁免。"
           echo "engine/ 下被改动的文件："
-          echo "$CHANGED" | grep '^backend/app/engine/' || true
+          echo "$CHANGED" | grep '^agent/engine/' || true
           exit 1
 
   postgres-security:

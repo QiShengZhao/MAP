@@ -1,8 +1,8 @@
 """engine/rsi/outcomes.py：结果行 → OutcomeSummary 聚合器。"""
 import pytest
 
-from app.engine.contracts import ContractError
-from app.engine.rsi.outcomes import OutcomeRecord, summarize
+from agent.engine.contracts import ContractError
+from agent.engine.rsi.outcomes import OutcomeRecord, summarize
 
 
 def _r(pb="alpha.play.one", hit=True, actual=10.0, expected=20.0,

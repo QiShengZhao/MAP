@@ -1,14 +1,14 @@
 """shop-erp 微服务 API 测试（9 大模块核心链路）。
 
 依赖 conftest：aiosqlite 内存库（Base.metadata.create_all 会建 ERP 表，因
-测试文件 import 了 app.domain.erp_models）+ fakeredis + ASGITransport。
+测试文件 import 了 MAPstore.backend.domain.erp_models）+ fakeredis + ASGITransport。
 RLS 在 sqlite 下为 no-op，测试依赖应用层 tenant_id 显式过滤（ERP API 全部
 where tenant_id == auth.tenant_id，符合隔离契约）。
 """
 import pytest
 
 # 注册 ERP 表到 Base.metadata（conftest 的 create_all 才能建出 erp_* 表）
-from app.domain import erp_models  # noqa: F401
+from MAPstore.backend.domain import erp_models  # noqa: F401
 from app.domain.models import Order, OrderItem, Product, ProductVariant
 
 
@@ -356,7 +356,7 @@ async def test_purchase_tracking_poll_updates_delivered_once(client,
     from datetime import datetime
     from sqlalchemy import select
     from app.infra import db as db_mod
-    from services.shop_erp.purchase_tracking import poll_purchase_shipment
+    from MAPstore.services.shop_erp.purchase_tracking import poll_purchase_shipment
 
     reg, h = await _register(client, "erp-track-poll@x.com", "erp-track-poll")
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=0)
@@ -434,7 +434,7 @@ async def test_erp_listing_publish_fallback(client):
 
 async def test_listing_failure_can_be_retried(client, monkeypatch):
     from app.infra import db as db_mod
-    from services.shop_erp import api as erp_api
+    from MAPstore.services.shop_erp import api as erp_api
     reg, h = await _register(client, "erp-listing-retry@x.com", "erp-listing-retry")
     pid = await _make_product(client, db_mod, reg["tenant_id"], stock=5)
 
@@ -1111,7 +1111,7 @@ async def test_erp_product_listing_validation(client):
 
 async def test_erp_product_events_and_cache_invalidation(client):
     """商品写路径落 outbox 事件并定向失效前台缓存。"""
-    from app.domain.erp_models import ErpOutboxEvent
+    from MAPstore.backend.domain.erp_models import ErpOutboxEvent
     from app.infra import db as db_mod
     from app.infra import simple_cache
     from sqlalchemy import select
@@ -1176,7 +1176,7 @@ async def test_erp_product_import_skips_invalid_active_rows(client):
 
 async def test_erp_stock_writes_are_atomic(client):
     """创建/编辑带库存时走原子库存系统：建仓 + 流水。"""
-    from app.domain.erp_models import ErpInventory, ErpStockMovement, ErpWarehouse
+    from MAPstore.backend.domain.erp_models import ErpInventory, ErpStockMovement, ErpWarehouse
     from app.infra import db as db_mod
     from sqlalchemy import select
 

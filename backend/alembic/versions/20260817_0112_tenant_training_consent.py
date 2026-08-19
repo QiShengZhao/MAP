@@ -5,7 +5,7 @@
 （plan.md §15.1 核心裁决照抄输入文档）——``training_consent`` 三态
 none/own_models/shared_models，默认 ``none``。无 consent 记录的历史数据
 合规上只能弃用，不做追溯认定（batch3A-plan.md §2.4）：这条约束体现在
-``app.intelligence.governance.consent`` 的硬闸函数里，不是本迁移的事——
+``agent.intelligence.governance.consent`` 的硬闸函数里，不是本迁移的事——
 本迁移只加列，存量行按列默认值回填为 ``none``（存量表加列，热点协议允许，
 parallel-plan.md §3-1；这也是**唯一正确**的存量语义：迁移前的租户从未
 表达过同意，标 none 而不是编造一个更宽松的值）。

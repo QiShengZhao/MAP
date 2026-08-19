@@ -19,18 +19,18 @@ apply_tool_code_change（沙箱证据+人审+改动准入闸）→ ToolRollback 
 """
 from pathlib import Path
 
-from app.engine.contracts import ApprovalRule, ToolSpec
-from app.engine.rsi.code_path import ToolCodeChange, apply_tool_code_change
-from app.engine.rsi.guard import RSIChangeKind, RSIPermissionError, RSIProposal
-from app.engine.rsi.levels import SelfImproveLevel
-from app.engine.rsi.sandbox_bridge import run_pytest_in_sandbox
-from app.packs.commerce import cart_recovery as cr
-from app.packs.commerce.rsi_round import sim_pacing
+from agent.engine.contracts import ApprovalRule, ToolSpec
+from agent.engine.rsi.code_path import ToolCodeChange, apply_tool_code_change
+from agent.engine.rsi.guard import RSIChangeKind, RSIPermissionError, RSIProposal
+from agent.engine.rsi.levels import SelfImproveLevel
+from agent.engine.rsi.sandbox_bridge import run_pytest_in_sandbox
+from MAPstore.packs.commerce import cart_recovery as cr
+from MAPstore.packs.commerce.rsi_round import sim_pacing
 
 _RECOGNIZED_BACKENDS = {"subprocess", "local", "docker"}
 
 _COMPOSITE_TOOLS_PATH = (
-    Path(__file__).resolve().parent.parent / "app" / "packs" / "commerce"
+    Path(__file__).resolve().parents[2] / "MAPstore" / "packs" / "commerce"
     / "composite_tools.py")
 
 _CANDIDATE_TEST_V1 = (

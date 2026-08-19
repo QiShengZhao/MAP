@@ -9,8 +9,8 @@ from datetime import datetime, timedelta
 import pytest
 
 from app.domain.models import ShopCoupon
-from services.shop_order.api import allocate_discount
-from services.shop_order.promo_engine import (
+from MAPstore.services.shop_order.api import allocate_discount
+from MAPstore.services.shop_order.promo_engine import (
     PromoLine, apply_promos, create_promo_rule, evaluate_rule,
     insert_promo_rule, load_active_rules, set_promo_active,
 )

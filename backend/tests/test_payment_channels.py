@@ -15,7 +15,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select
 
 from app.config import settings
-from app.domain.erp_models import ErpAuditEvent
+from MAPstore.backend.domain.erp_models import ErpAuditEvent
 from app.domain.models import PaymentChannel, User
 
 pytestmark = pytest.mark.asyncio
@@ -203,7 +203,7 @@ async def test_startup_self_check_fails_production_without_key(
     await client.post("/v1/platform/payment-channels",
                       json=_payload(enabled=True), headers=hdr)
 
-    from app.platform_services.payment.channels import startup_self_check
+    from MAPstore.backend.platform_services.payment.channels import startup_self_check
     # 主密钥还在：自检通过
     await startup_self_check()
     # 主密钥丢了：生产拒绝启动，非生产降级为 warning
@@ -227,7 +227,7 @@ async def test_probe_writes_last_error_and_never_echoes_secret(
     async def _fail(self):
         return {"ok": False, "error": "stripe down"}
 
-    from app.platform_services.payment.stripe import StripePaymentProvider
+    from MAPstore.backend.platform_services.payment.stripe import StripePaymentProvider
     monkeypatch.setattr(StripePaymentProvider, "ping", _fail)
 
     r = await client.post("/v1/platform/payment-channels/stripe/probe",
@@ -256,7 +256,7 @@ async def test_probe_success_clears_last_error(
     async def _ok(self):
         return {"ok": True, "error": ""}
 
-    from app.platform_services.payment.stripe import StripePaymentProvider
+    from MAPstore.backend.platform_services.payment.stripe import StripePaymentProvider
     monkeypatch.setattr(StripePaymentProvider, "ping", _ok)
 
     r = await client.post("/v1/platform/payment-channels/stripe/probe",

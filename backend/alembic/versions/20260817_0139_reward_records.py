@@ -5,7 +5,7 @@
 3I 建，见 ``app.domain.reward_models.RewardRecord`` 模块 docstring）,本表
 是那张表落地前的 PG 暂存,与 3B4-3「Hard Example 先落 PG 待迁清单」同一
 精神。映射与理由见同一处 docstring；持久化操作面见
-``app.intelligence.reward.compute``（唯一合法写入函数 ``persist_reward``，
+``agent.intelligence.reward.compute``（唯一合法写入函数 ``persist_reward``，
 幂等键 ``(decision_id, spec_key, reward_version)``）。
 
 迁移号：按审查会话补充指令分配 ``revision="0139"``（0138 已分配给并行在途

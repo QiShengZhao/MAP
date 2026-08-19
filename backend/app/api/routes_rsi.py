@@ -16,7 +16,7 @@ from app.domain.optimization_models import (OptimizationCandidateRecord,
                                             OptimizationJobRecord)
 from app.domain.rsi_models import RsiDeploymentRecord
 from app.domain.version_models import PlaybookVersion
-from app.engine.rsi.pacing import PacingPolicy
+from agent.engine.rsi.pacing import PacingPolicy
 from app.infra.db import get_db
 from app.config import settings
 

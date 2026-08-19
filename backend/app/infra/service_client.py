@@ -250,7 +250,7 @@ class CatalogClient(ServiceClient):
                                     json=payload)
             return data.get("lines", [])
         from sqlalchemy import select
-        from app.domain.c4_product_model import ProductBundleItem
+        from MAPstore.backend.domain.c4_product_model import ProductBundleItem
         from app.domain.models import Product
         parent = await db.scalar(select(Product).where(
             Product.id == product_id, Product.tenant_id == tenant_id))

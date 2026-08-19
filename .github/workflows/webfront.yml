@@ -8,12 +8,16 @@ on:
   push:
     branches: [main, "codex/**"]
     paths:
-      - "webfront/**"
+      - "MAPstore/webfront/**"
+      - "webfront/package.json"
+      - "webfront/package-lock.json"
       - ".github/workflows/webfront.yml"
   pull_request:
     branches: [main]
     paths:
-      - "webfront/**"
+      - "MAPstore/webfront/**"
+      - "webfront/package.json"
+      - "webfront/package-lock.json"
       - ".github/workflows/webfront.yml"
 
 concurrency:

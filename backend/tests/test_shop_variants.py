@@ -14,7 +14,7 @@ ADDR = {"name": "John", "phone": "1", "country": "US", "state": "CA",
 
 # ---------- 纯函数 ----------
 def test_variant_label_renders_options_in_order():
-    from services.shop_order.api import _variant_label
+    from MAPstore.services.shop_order.api import _variant_label
 
     class V:
         options = {"Size": "M", "Color": "Black"}
@@ -22,7 +22,7 @@ def test_variant_label_renders_options_in_order():
 
 
 def test_variant_label_skips_empty_and_bad_shapes():
-    from services.shop_order.api import _variant_label
+    from MAPstore.services.shop_order.api import _variant_label
 
     class V:
         options = {"Size": "M", "Color": "", "Note": None}
@@ -38,7 +38,7 @@ def test_variant_label_skips_empty_and_bad_shapes():
 
 
 def test_variant_price_and_weight_inherit_when_zero():
-    from services.shop_order.api import _variant_price, _variant_weight
+    from MAPstore.services.shop_order.api import _variant_price, _variant_weight
 
     class P:
         price_cents = 1000
@@ -56,7 +56,7 @@ def test_variant_price_and_weight_inherit_when_zero():
 
 
 def test_total_weight_accepts_both_line_shapes():
-    from services.shop_order.api import _total_weight
+    from MAPstore.services.shop_order.api import _total_weight
 
     class P:
         weight_g = 100
@@ -123,7 +123,7 @@ async def _setup(db_session, with_variants=True):
 
 
 def _patch_stripe(monkeypatch, sink=None):
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
 
     def fake_init(self, api_key="", base_url="", timeout=20.0):
         self.api_key, self.base_url, self.timeout = "sk", "https://x", timeout

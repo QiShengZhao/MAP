@@ -260,7 +260,7 @@ def validate_expr_terms_consistency(
 class RewardApprovalCredential:
     """改动 RewardSpec（任意版本、任意字段）的 L-X 审批凭据（ADR-10）。
 
-    对应 ``app.engine.rsi.guard.ProtectedResource.REWARD_SPEC``——RSI 对它
+    对应 ``agent.engine.rsi.guard.ProtectedResource.REWARD_SPEC``——RSI 对它
     无论方向一律只读（改 reward 定义＝改优化目标，必须人审）。这个凭据
     只应该在一次真实的人工审批完成后才被构造出来（审批本身由外部流程/
     工单系统做出决定，本类型不判定"谁有权批准"，只强制"没有凭据就不能
@@ -292,7 +292,7 @@ class RewardApprovalCredential:
 class RewardApprovalError(PermissionError):
     """未持已批准凭据尝试改 RewardSpec。
 
-    对应 ``app.engine.rsi.guard.ProtectedResource.REWARD_SPEC``：持久层不
+    对应 ``agent.engine.rsi.guard.ProtectedResource.REWARD_SPEC``：持久层不
     提供任何绕过它的第二条写入路径——``app.infra.reward_repo.
     apply_reward_update`` 是改这张表（含新增版本）的唯一函数，没有凭据
     必抛这个异常，不静默拒绝、不静默降级。
@@ -361,7 +361,7 @@ class RewardRecord(Base):
     ``batch3A-plan.md``/``batch3B-plan.md``），归 D 线 3I。本表是那张表
     落地前的 PG 暂存——与 batch3B「Hard Example 先落 PG 待迁清单」
     （3B4-3，同精神）一致：D 线建 ``fact_rewards`` 后，本表数据整体搬迁，
-    唯一写入方（``app.intelligence.reward.compute.persist_reward``）到时候
+    唯一写入方（``agent.intelligence.reward.compute.persist_reward``）到时候
     切换写入目标即可，不改上游 ``compute_reward`` 纯函数——计算与落库分离
     正是为了让这次搬迁只碰 ``persist_reward`` 一个函数。
 
@@ -385,7 +385,7 @@ class RewardRecord(Base):
     加权贡献值，dict[str, float]）——与 ``RewardSpec.terms`` 的结构化设计
     同一精神：可查询、可审计，不必重新求值就能看出"这个 scalar 由哪些
     信号、各贡献多少"。``sum(components.values()) == scalar_value`` 恒成立
-    （``compute_reward`` 的构造不变量，见 ``app.intelligence.reward.
+    （``compute_reward`` 的构造不变量，见 ``agent.intelligence.reward.
     compute``）。
 
     ## 幂等键

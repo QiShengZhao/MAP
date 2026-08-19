@@ -56,15 +56,15 @@
 
 ## 🛒 MAP Shop 商城前台（Storefront）
 
-面向跨境买家的**游客免登录也可下单**的商品商城，由后端当作静态资源统一托管。源码是 **React SPA**（`webfront/apps/shopfront`），vite `base=/store/`，构建产物落入 `backend/app/static/store/`。视觉为青花瓷主题（釉白 `#FBF9F3` + 钴蓝 `#2E5C9E`）。旧入口 `/shopfront/` 已 **301** 到 `/store/`。
+面向跨境买家的**游客免登录也可下单**的商品商城，由后端当作静态资源统一托管。源码是 **React SPA**（`MAPstore/webfront/apps/shopfront`），vite `base=/store/`，构建产物落入 `MAPstore/static/store/`；原 `webfront/apps/shopfront` 与 `backend/app/static/store` 目录已经删除。视觉为青花瓷主题（釉白 `#FBF9F3` + 钴蓝 `#2E5C9E`）。旧 URL `/shopfront/` 仍 **301** 到 `/store/`。
 
 - **入口**：`/store/`
 - **技术**：React + react-router + TanStack Query + Tailwind；SEO（JSON-LD / sitemap / SSR 兜底）
-- **i18n**：22 语种字典在 `webfront/apps/shopfront/src/i18n/`；缺词回退英文；`ms` / `he` 目前为英文占位
+- **i18n**：22 语种字典在 `MAPstore/webfront/apps/shopfront/src/i18n/`；缺词回退英文；`ms` / `he` 目前为英文占位
 - **真实数据**：商品/分类来自电商微服务 `GET /v1/shop/products`、`/v1/shop/categories`；支付用 Stripe + Waffo；履约/工单接入 `shop_support`
-- **多端复用**：`webfront/apps/erp`、`webfront/apps/console` 是同源 React 工作台，商城前台与商家后台共享设计令牌
+- **多端复用**：`MAPstore/webfront/apps/erp` 与平台侧 `webfront/apps/console` 共享设计令牌；Console 属于平台管理面，不迁入 X 应用目录
 
-**首页模块**（`webfront/apps/shopfront/src/components/home.tsx`）：
+**首页模块**（`MAPstore/webfront/apps/shopfront/src/components/home.tsx`）：
 
 | 模块 | 实现 |
 |---|---|
@@ -90,7 +90,7 @@ PYTHONPATH=.. uvicorn app.main:app --reload
 
 ### ERP 商家后台（`/erp/`）
 
-顶栏导航登记在 `webfront/apps/erp/src/navigation.tsx`（18 项）。核心经营走枢纽页（部分带子 Tab），二期 D/E 扩展页单列：
+顶栏导航登记在 `MAPstore/webfront/apps/erp/src/navigation.tsx`（18 项）。核心经营走枢纽页（部分带子 Tab），二期 D/E 扩展页单列：
 
 | 分组 | 内容 |
 |---|---|
@@ -201,15 +201,17 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 | **单进程模式** | `backend/app/main.py` `include_router` 直接挂载 catalog/order/erp/support（兼容本地与测试） |
 | **拆分模式** | 各 `shop-*` / `agent` 独立进程；经 Nacos 注册发现，或 `*_SERVICE_URL` 指对端 |
 | **数据** | 电商微服务**共享** Postgres（应用层拆分）；全表 `tenant_id` + RLS |
-| **引擎** | `backend/app/engine` 为 Loop / Graph / Harness / RSI / Eval（二期已结项），**不是**独立 compose 服务 |
+| **Agent 引擎** | 二期四引擎与三期智能闭环统一归属 `agent` 微服务：`agent/engine`、`agent/execution`、`agent/intelligence`；旧 `backend/app/{engine,execution,intelligence}` 命名空间已删除 |
+| **X 应用边界** | 电商唯一物理实现位于 `MAPstore/`：微服务、Commerce Pack、纯电商模型/适配器、ERP/Storefront 源码与构建产物；旧目录与兼容符号链接均已删除，消费者直接使用 `MAPstore.*` |
+| **镜像边界** | `agent/Dockerfile` 复制 Agent 实现、平台共享层及 canonical X Domain Pack；`MAPstore/services/Dockerfile.microservice` 只承载电商服务，不复制 Agent 源码 |
 | **数据面** | 本机 compose：`doris-fe` + `doris-be` 单节点（[ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md)）；交易面可独立于数据面运行。宿主端口见[快速开始](#-快速开始) |
 
 | 组件 | 职责 |
 |------|------|
 | **api** | REST + SSE/WS + JWT 多租户；静态三端托管；单进程时聚合电商路由 |
 | **shop-catalog / shop-order / shop-erp / shop-support** | 商品目录 · 交易履约 · 商家后台 · 客服工单 |
-| **agent** | 可拆出的 Agent 能力面（agents / models / memories / skills） |
-| **worker** | 消费 Run 队列，执行 Agent 主循环（compose replicas=3） |
+| **agent** | Agent 能力面：agents / models / memories / skills，以及 Run / Workflow / Eval / Experiment / RSI API |
+| **worker** | Agent 服务的执行进程，从 `agent.execution.worker` 消费 Run 队列（compose replicas=3） |
 | **scheduler** | 卡住 Run 恢复、审批过期、paused Run 自动 requeue |
 | **event-relay / audit-writer / risk-consumer** | Kafka 事件分流、审计落库、风控评估 |
 | **Flink** | 1 分钟窗口 7 指标聚合 → `risk-metrics`（JSON）；`flink-submit` 自动提交；默认 checkpoint 写 MinIO（`s3://map-flink-checkpoints/`） |
@@ -294,11 +296,11 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 | ① | 用户发消息 | 控制台 / REST / WebSocket | `app/api/routes_run.py` |
 | ② | 鉴权与权限 | JWT(kid 轮换) → TenantMember → Workspace + RLS | `app/api/deps.py` |
 | ③ | 创建 Run 入队 | 事务落库 → Kafka/Redis（按 tenant 分区有序） | `app/scheduling/queue.py` |
-| ④ | Worker 启 Runner | 消费组 + 分布式锁 + XAUTOCLAIM 故障接管 | `app/execution/worker.py` |
+| ④ | Worker 启 Runner | 消费组 + 分布式锁 + XAUTOCLAIM 故障接管 | `agent/execution/worker.py` |
 | ⑤ | 模型推理 | 成本评分选路 → 熔断 failover → 流式 delta | `app/runtime/model_router.py` |
 | ⑥ | ToolCall 守卫 | AST 危险命令 + SSRF + 租户策略 + 预算预占 | `app/runtime/guardrails.py` |
 | ⑦ | 审批/沙箱执行 | HITL 阻塞 + gVisor Pod exec（容器复用） | `app/runtime/sandbox.py` |
-| ⑧ | 结果回填 | Message 落库 + 摘要/记忆写入 + Artifact + Usage + 事件广播 | `app/execution/runner.py` |
+| ⑧ | 结果回填 | Message 落库 + 摘要/记忆写入 + Artifact + Usage + 事件广播 | `agent/execution/runner.py` |
 
 ---
 
@@ -443,7 +445,7 @@ queued ──► running ──► awaiting_approval ──► running
 | **模型** | 多 Provider（OpenAI / Anthropic / vLLM）+ 成本选路 + 熔断 |
 | **计费** | Stripe |
 | **可观测** | OpenTelemetry + RunEvent 审计 + Doris 分析仓 |
-| **前端（三端）** | Vite + React + TypeScript + Tailwind（`webfront/` npm workspaces → `backend/app/static/{store,erp,admin}/`） |
+| **前端（平台端 + X 应用）** | Vite + React + TypeScript + Tailwind；平台端源码在 `webfront/`，电商 ERP/Storefront 源码在 `MAPstore/webfront/`，构建产物分别由后端托管 `backend/app/static/admin/` 与 `MAPstore/static/{erp,store}/` |
 | **前端（官网/条款/desktop）** | 静态 HTML，后端 `StaticFiles` 托管 |
 
 ---
@@ -523,7 +525,7 @@ DATABASE_URL=postgresql+asyncpg://agent_admin:agent_admin@localhost:5433/agent_p
 
 # 后端代码在 backend/ 下运行，根目录 agent 包通过 PYTHONPATH 注入
 PYTHONPATH=.. uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload   # 终端 1
-PYTHONPATH=.. python -m app.execution.worker                            # 终端 2
+PYTHONPATH=.. python -m agent.execution.worker                          # 终端 2
 PYTHONPATH=.. python -m app.scheduling.scheduler                        # 终端 3
 ```
 
@@ -549,7 +551,7 @@ alembic upgrade head
 > **凡改动本仓库的目录布局、模块边界、入口文件、微服务拆分、前端应用位置、迁移 head、部署拓扑、或关键路径语义时，必须在同一变更中同步更新本节「项目结构」与「🏗 架构总览」。**
 >
 > - 新增 / 删除 / 重命名目录或关键文件 → 立刻改本节树与注释
-> - 职责迁移（如 API 从 `backend` 迁到 `services/*`）→ 立刻改边界说明、路径注释与架构拓扑图
+> - 职责迁移（如 API 从 `backend` 迁到 `MAPstore/services/*`）→ 立刻改边界说明、路径注释与架构拓扑图
 > - 服务端口 / compose 拓扑 / 三端入口变化 → 立刻改「🏗 架构总览」
 > - 仅改实现、结构未变 → 可不改本节；但若 README 其它章节（API / 快速开始 / 部署）已过时，仍须一并更新
 > - **禁止**只改代码、让文件说明滞后；未同步更新视为未完成
@@ -567,7 +569,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   ├── config.py                  # 全配置 + 生产环境强校验
 │   │   │
 │   │   ├── infra/                     # 基础设施层（db / redis / object_storage / cache / AI·社交爬虫 UA …）
-│   │   ├── domain/                    # 业务域模型（models.py · erp_models.py；三期新表走独立 *models.py）
+│   │   ├── domain/                    # 平台/共享领域模型；纯电商模型仅位于 MAPstore/backend/domain
 │   │   │
 │   │   ├── api/                       # 接入层（deps + 26× routes_*.py）
 │   │   │   ├── deps.py                #   JWT → Tenant → Workspace
@@ -582,23 +584,17 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   │   └── routes_seo.py          #   sitemap / SSR 商品页 / llms.txt
 │   │   │
 │   │   ├── scheduling/                # 调度层（queue · lock · scheduler）
-│   │   ├── execution/                 # 执行层（worker · runner · run_statemachine · pause · workflow）
 │   │   ├── runtime/                   # 模型路由 / 预算 / 沙箱 / 防护
 │   │   ├── eventbus/                  # Kafka 事件总线（relay / audit / risk / dlq）
 │   │   ├── risk/                      # 风控规则引擎（expression · engine）
-│   │   ├── platform_services/         # 策略 / 用量 / 计费 / Artifact / 电商适配（tax/rma/stripe/waffo…）
-│   │   │   └── payment/               #   支付通道（选路 · 自检 · 轮换 · stripe · base）
+│   │   ├── platform_services/         # 策略 / 用量 / 计费 / Artifact（不含电商适配）
 │   │   ├── security/                  # JWT 轮换 · headers · 限流 · 密码 · SecretBox
 │   │   ├── observability/             # Tracing 等
-│   │   ├── engine/                    # 二期四引擎（loop · graph · harness · rsi · eval · reward · failure）
-│   │   ├── packs/                     # Domain Pack（commerce · seo · platform）
-│   │   ├── intelligence/              # 三期智能层（eval_registry · outcome · reward · lineage · governance）
+│   │   ├── packs/                     # 平台 Domain Pack（Commerce Pack 仅位于 MAPstore）
 │   │   ├── analytics/                 # 分析查询服务层（强制 tenant/env 谓词；3I Data API 地基）
 │   │   ├── i18n/                      # 站点文案（site_texts）
 │   │   │
 │   │   └── static/                    # StaticFiles 统一托管（React 构建产物 + 静态站点）
-│   │       ├── store/                  #   买家商城前台（React，webfront/apps/shopfront 产物）
-│   │       ├── erp/                    #   商家后台（React，webfront/apps/erp 产物）
 │   │       ├── admin/                  #   平台管理控制台（React，webfront/apps/console 产物）
 │   │       ├── billing/ · pricing/ · privacy/ · terms/ · site/ · desktop/
 │   │       ├── css/ · js/             #   共享样式与脚本
@@ -625,21 +621,27 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   ├── requirements.txt · requirements-dev.txt · requirements-flink.txt
 │   └── alembic.ini · pytest.ini
 │
-├── agent/                         # 🤖 智能体微服务（独立自治，对外只提供 Agent 能力）
-│   ├── main.py                        # agent 微服务入口（/v1/agents · /v1/models · /v1/memories · /v1/skills）
+├── agent/                         # 🤖 智能体微服务（二期四引擎 + 三期智能闭环的唯一实现）
+│   ├── main.py                        # Agent API 入口（定义/记忆/技能/执行/工作流/Eval/Experiment/RSI）
 │   ├── __init__.py                    # 对外能力入口（AgentRegistry / ToolRegistry / MemoryService …）
-│   ├── requirements.txt
+│   ├── Dockerfile · requirements.txt  # 独立 Agent 镜像；包含共享平台层与 Commerce Pack
 │   ├── runtime/ (agents.py · state.py · tools.py)
 │   ├── memory/service.py              # 会话摘要 + 长期记忆
-│   └── skills/ (catalog.py · importer.py)
+│   ├── skills/ (catalog.py · importer.py)
+│   ├── engine/                        # 二期 Loop · Graph · Harness · RSI · Eval · Reward · Failure
+│   ├── execution/                     # Worker · Runner · 状态机 · Pause/Resume · Workflow
+│   └── intelligence/                  # 三期 Eval Registry · Outcome · Reward · Experiment · Governance
 │
-├── services/                      # 🛒 电商微服务（应用层拆分，共享数据库）
-│   ├── shop_common.py                 # catalog / erp / order 共享辅助
-│   ├── Dockerfile.microservice
-│   ├── shop_catalog/                  # 商品目录（:8010）— main · api · search · synonyms · internal_api
-│   ├── shop_erp/                      # 商家后台（:8040）— api + agent_* · stock_ops · connectors …
-│   ├── shop_order/                    # 订单（:8011）— main · api · internal_api · promo_engine · search_queries
-│   └── shop_support/                  # 客服（逻辑 :8012）— api · support_flow
+├── MAPstore/                       # 🛒 首个垂直 X 应用：跨境电商（唯一物理实现目录）
+│   ├── services/                      # catalog / order / erp / support 微服务 + 电商镜像
+│   ├── packs/commerce/                # Commerce Domain Pack
+│   ├── backend/
+│   │   ├── domain/                    # 纯电商 ORM 模型（ERP / 商品 / 店面 / UGC / 亚太等）
+│   │   └── platform_services/         # tax / FX / RMA / 结算 / 支付 / 物流等电商适配
+│   ├── webfront/apps/
+│   │   ├── shopfront/                 # 买家商城 React 源码
+│   │   └── erp/                       # 商家后台 React 源码
+│   └── static/ (store/ · erp/)        # 两个 X 应用的生产构建产物
 │
 ├── client/desktop/                # 💻 Tauri 桌面端（壳，加载服务端 /desktop/）
 │
@@ -647,8 +649,6 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   ├── apps/
 │   │   ├── client/                    #   智能体工作台
 │   │   ├── console/                   #   管理员控制台
-│   │   ├── erp/                       #   商家后台（React，与静态 /erp/ 同源）
-│   │   ├── shopfront/                 #   买家商城前台（React）
 │   │   └── source-extension/          #   浏览器扩展壳
 │   └── packages/shared/               #   共享包（api / auth / i18n / ui / types / 设计令牌）
 │
@@ -1434,7 +1434,7 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 - A/B 显著性分析、epsilon-greedy + EWMA MAB、Promotion 与 rollback/pin/freeze/disable/replay/reproduce 六操作均保留审计和 lineage。
 - 九类 Drift 检测（PSI/KS）接通 Detect → Alert → Eval → Candidate/Retrain 响应链。
 
-实现入口：[`docs/phase3/batch3D-plan.md`](docs/phase3/batch3D-plan.md) · Alembic `0127`/`0128` · `backend/app/intelligence/experiment/`。
+实现入口：[`docs/phase3/batch3D-plan.md`](docs/phase3/batch3D-plan.md) · Alembic `0127`/`0128` · `agent/intelligence/experiment/`。
 
 ---
 

@@ -1,5 +1,5 @@
 """ERP shop operations: tenant-scoped order, refund, and coupon controls."""
-from app.domain import erp_models  # noqa: F401  (在 create_all 前注册 erp_* 表)
+from MAPstore.backend.domain import erp_models  # noqa: F401  (在 create_all 前注册 erp_* 表)
 from app.domain.models import Order, OrderItem, Product, ShopCoupon
 from sqlalchemy import select
 
@@ -84,7 +84,7 @@ async def test_erp_shop_coupon_data_does_not_cross_tenants(client):
 
 def _patch_waffo_checkout(monkeypatch):
     """测试环境无 Waffo 凭据：打桩收银台会话（与 test_shop_round5 同法）。"""
-    from app.platform_services import waffo
+    from MAPstore.backend.platform_services import waffo
 
     def fake_init(self, merchant_id="", private_key_pem="", base_url="",
                   timeout=20.0):
@@ -102,7 +102,7 @@ def _patch_waffo_checkout(monkeypatch):
 
 async def test_order_syncs_seller_erp_inventory(client, db_session, monkeypatch):
     """下单 → 卖家默认仓 erp_inventory 扣减 + order 流水；取消 → 回补。"""
-    from app.domain.erp_models import ErpInventory, ErpStockMovement, ErpWarehouse
+    from MAPstore.backend.domain.erp_models import ErpInventory, ErpStockMovement, ErpWarehouse
     from app.domain.models import (Order, Product, ShippingZone, Tenant,
                                    PLATFORM_TENANT_SLUG)
     from sqlalchemy import select
@@ -149,7 +149,7 @@ async def test_order_syncs_seller_erp_inventory(client, db_session, monkeypatch)
 
     # 验证读走全新会话：客户端请求与 db_session 共享同一 SQLite 连接
     # （:memory: + StaticPool），交错会话读会拿到过期对象
-    from app.domain.erp_models import ErpOutboxEvent
+    from MAPstore.backend.domain.erp_models import ErpOutboxEvent
     from app.infra import db as db_mod
     async with db_mod.SessionLocal() as s:
         inv = await s.scalar(select(ErpInventory).where(
@@ -193,7 +193,7 @@ async def test_order_syncs_seller_erp_inventory(client, db_session, monkeypatch)
 
 async def test_transfer_rejects_reserved_stock(client, db_session):
     """调拨不能转移已售未发的库存（available = qty - locked_qty）。"""
-    from app.domain.erp_models import ErpInventory, ErpWarehouse
+    from MAPstore.backend.domain.erp_models import ErpInventory, ErpWarehouse
     from app.domain.models import Product
     from sqlalchemy import select
 

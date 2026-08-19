@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.domain.models import UsageRecord
 from app.infra import db as db_mod
-from services.shop_erp.erp_ai import _record_token_usage
+from MAPstore.services.shop_erp.erp_ai import _record_token_usage
 
 pytestmark = pytest.mark.asyncio
 

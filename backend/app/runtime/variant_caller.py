@@ -1,5 +1,5 @@
 """真实变体生成模型调用适配器（TASK 3C1-1，接线
-``app.engine.rsi.variant_generation.VariantModelCaller``）。
+``agent.engine.rsi.variant_generation.VariantModelCaller``）。
 
 与 ``judge_adapter.ModelRouterJudgeCaller``（3B1-3）同一模式的第三个
 接线件（第二个是失败簇分类器）：引擎侧只声明协议，这里把它接到
@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 
-from app.engine.rsi.variant_generation import (VariantCallUnavailableError,
+from agent.engine.rsi.variant_generation import (VariantCallUnavailableError,
                                                VariantModelTurn)
 from app.runtime.model_router import AllProvidersFailed, ModelRouter
 

@@ -2,7 +2,7 @@
 pacing`` 的部署史此前全靠调用方现造列表传入，全仓没有任何代码在 apply
 成功后写记录，连续两次 apply 每次都被判「首次部署」天然放行）。
 
-这张表是 ``app.engine.rsi.deployment_history.DeploymentHistoryRepo`` 协议
+这张表是 ``agent.engine.rsi.deployment_history.DeploymentHistoryRepo`` 协议
 的 SQLAlchemy 落地（见 ``app.infra.rsi_deployment_repo.SqlDeploymentHistoryRepo``），
 不是引擎层的一部分——引擎只声明「需要什么形状的历史」，不知道也不该
 知道它存在哪张表里。

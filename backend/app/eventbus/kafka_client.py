@@ -30,7 +30,7 @@ TOPICS = {
     # run-events 的既有规模；30d 保留给下游批同步/对账留出补采窗口（比
     # run-events 的 7d 更长——领域事件是业务事实，补采代价比运行时事件更
     # 高）。生产者侧按 tenant_id 做消息 key（见
-    # services/shop_erp/events.py 的 Kafka sink），本 dict 只声明 topic
+    # MAPstore/services/shop_erp/events.py 的 Kafka sink），本 dict 只声明 topic
     # 级配置，不含分区键——分区键是生产者调用 send_and_wait(key=...) 时
     # 决定的。
     "domain-events": dict(partitions=12, rf=settings.KAFKA_RF, config={

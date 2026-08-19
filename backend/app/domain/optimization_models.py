@@ -1,6 +1,6 @@
 """OptimizationJob / Candidate 持久化模型（三期批次 3C0-1，迁移 0124）。
 
-契约层真相在 ``app.engine.rsi.optimization_job``（引擎不写库）；这两张表
+契约层真相在 ``agent.engine.rsi.optimization_job``（引擎不写库）；这两张表
 是它的持久化投影，唯一合法写入通路是 ``app.infra.optimization_repo.
 persist_job``。表归属 PLATFORM（``app.infra.db_bindings``）——与
 ``rsi_deployment_records`` / ``reward_records`` 同性质：引擎/平台级治理

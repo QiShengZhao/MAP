@@ -4,13 +4,13 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import select
 
-from app.domain.d3_inventory_integrity import (
+from MAPstore.backend.domain.d3_inventory_integrity import (
     ErpBackorder, ErpInventoryLot, ErpPresaleWindow)
-from app.domain.erp_models import ErpOutboxEvent
-from services.shop_erp.inventory_integrity import (
+from MAPstore.backend.domain.erp_models import ErpOutboxEvent
+from MAPstore.services.shop_erp.inventory_integrity import (
     allocate_lot_fifo, is_sellable_now, register_backorder,
     set_presale_window)
-from services.shop_erp.stock_ops import InsufficientStockError
+from MAPstore.services.shop_erp.stock_ops import InsufficientStockError
 
 pytestmark = pytest.mark.asyncio
 

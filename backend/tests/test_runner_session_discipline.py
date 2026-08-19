@@ -1,6 +1,6 @@
 """批次F wave-6 任务O：Runner session 独占假设可插拔化。
 
-背景（见 app/execution/session_discipline.py 模块顶部注释）：``Runner``
+背景（见 agent/execution/session_discipline.py 模块顶部注释）：``Runner``
 以前全程假设自己独占一个 ``AsyncSession``，循环体内直接裸 commit。本任务
 给它加了两个可插拔点——``SessionDiscipline.lock()``（默认 nullcontext）和
 ``SessionDiscipline.commit(db)``（默认 ``await db.commit()``），本身不改变
@@ -27,9 +27,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.domain.models import Run, RunStatus
-from app.execution import runner as runner_mod
-from app.execution.runner import Runner, RunOutcome
-from app.execution.session_discipline import SessionDiscipline
+from agent.execution import runner as runner_mod
+from agent.execution.runner import Runner, RunOutcome
+from agent.execution.session_discipline import SessionDiscipline
 from app.runtime.model_provider import ModelResult, ToolCall
 
 

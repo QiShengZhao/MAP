@@ -1,7 +1,7 @@
 """平台管理 API：仅平台管理员跨租户读写。"""
 from sqlalchemy import select
 
-from app.domain import erp_models  # noqa: F401  注册 ERP 表（shop-apply 写 erp_audit_events）
+from MAPstore.backend.domain import erp_models  # noqa: F401  注册 ERP 表（shop-apply 写 erp_audit_events）
 from app.domain.models import (Run, RunStatus, SellerShop, Session, User,
                                Workspace)
 

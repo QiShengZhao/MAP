@@ -9,10 +9,10 @@
 ``test_commerce_pricing_pack.py``/``test_commerce_cart_recovery_pack.py``
 覆盖（本文件不重复跑那些用例，只加新场景专属的断言）。
 """
-from app.packs.commerce.pricing import SIGNAL_MARGIN_RATE, build_playbook as \
+from MAPstore.packs.commerce.pricing import SIGNAL_MARGIN_RATE, build_playbook as \
     build_pricing_playbook
-from app.packs.commerce.pricing_sim import PricingSim
-from app.packs.commerce.sim import CartRecoverySim
+from MAPstore.packs.commerce.pricing_sim import PricingSim
+from MAPstore.packs.commerce.sim import CartRecoverySim
 
 
 # ---------------------------------------------------------------- pricing

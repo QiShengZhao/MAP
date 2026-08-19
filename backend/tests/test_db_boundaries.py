@@ -12,18 +12,18 @@ from pathlib import Path
 
 from app.infra import db_bindings as bind
 from app.domain import models
-from app.domain import erp_models  # noqa: F401  确保 erp_* 表进入登记检查
-from app.domain import c4_product_model  # noqa: F401
-from app.domain import c5_storefront_models  # noqa: F401
-from app.domain import c6_ugc_models  # noqa: F401
-from app.domain import d3_inventory_integrity  # noqa: F401
+from MAPstore.backend.domain import erp_models  # noqa: F401  确保 erp_* 表进入登记检查
+from MAPstore.backend.domain import c4_product_model  # noqa: F401
+from MAPstore.backend.domain import c5_storefront_models  # noqa: F401
+from MAPstore.backend.domain import c6_ugc_models  # noqa: F401
+from MAPstore.backend.domain import d3_inventory_integrity  # noqa: F401
 from app.domain import d5_roles  # noqa: F401
-from app.domain import d4_openapi_models  # noqa: F401
-from app.domain import d6_data_transfer  # noqa: F401
-from app.domain import e1_notifications  # noqa: F401
-from app.domain import e2_customers  # noqa: F401
-from app.domain import e3_b2b  # noqa: F401
-from app.domain import e4_apac  # noqa: F401
+from MAPstore.backend.domain import d4_openapi_models  # noqa: F401
+from MAPstore.backend.domain import d6_data_transfer  # noqa: F401
+from MAPstore.backend.domain import e1_notifications  # noqa: F401
+from MAPstore.backend.domain import e2_customers  # noqa: F401
+from MAPstore.backend.domain import e3_b2b  # noqa: F401
+from MAPstore.backend.domain import e4_apac  # noqa: F401
 from app.domain import rsi_models  # noqa: F401
 from app.domain import version_models  # noqa: F401  3A0-4 版本表四张
 from app.domain import eval_models  # noqa: F401
@@ -34,7 +34,8 @@ from app.domain import preference_models  # noqa: F401  3B5-3
 from app.domain import lineage_models  # noqa: F401  3A6-1
 from app.domain import optimization_models  # noqa: F401  3C0-1
 
-SERVICES = Path(__file__).resolve().parents[2] / "services"
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+SERVICES = _REPO_ROOT / "MAPstore" / "services"
 
 SERVICE_DB = {
     "shop_catalog": bind.CATALOG,
@@ -88,7 +89,7 @@ ALLOWED_FOREIGN: dict[str, dict[str, set[str]]] = {
         # User / SellerShop：platform 域实体，应随 platform_client 收敛
         #   （shop_common 也在燃尽同一条），这两项才是真正待清的。
         # EvalCaseRecord 已燃尽（3B0-2：捕获写移入
-        # app.intelligence.eval_registry.capture，api.py 不再直接 import）。
+        # agent.intelligence.eval_registry.capture，api.py 不再直接 import）。
         bind.PLATFORM: {"SellerShop", "UsageRecord", "User"},
     },
 }
@@ -227,8 +228,8 @@ def test_shop_erp_routes_bound_to_catalog_session():
     检查每个路由解析后的依赖对象，防回归。
     """
     from app.infra import db as db_mod
-    from services.shop_erp import api as erp_api
-    from services.shop_erp.mcp_server import router as erp_mcp_router
+    from MAPstore.services.shop_erp import api as erp_api
+    from MAPstore.services.shop_erp.mcp_server import router as erp_mcp_router
 
     assert erp_api.get_db_erp is not None
     assert db_mod.session_maker("catalog") is not None

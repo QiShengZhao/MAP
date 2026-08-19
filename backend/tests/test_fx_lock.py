@@ -9,10 +9,10 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain import erp_models  # noqa: F401  （下单会同步 ERP 库存）
+from MAPstore.backend.domain import erp_models  # noqa: F401  （下单会同步 ERP 库存）
 from app.domain.models import FxRate, FxRateHistory, SellerLedgerEntry
-from app.platform_services.shop_fx import fx_rate_at, record_fx_change
-from services.shop_common import to_usd_cents
+from MAPstore.backend.platform_services.shop_fx import fx_rate_at, record_fx_change
+from MAPstore.services.shop_common import to_usd_cents
 
 from test_shop_round6 import _paid_order, _register, _setup_shop
 
@@ -91,7 +91,7 @@ async def test_usd_orders_need_no_conversion(client, db_session, monkeypatch):
 
 # ------------------------------------------------------------ B5-2 生效期历史
 def test_history_writer_lives_on_the_platform_side():
-    """写 fx_rate_history 的代码不许回到 services/shop_common.py。
+    """写 fx_rate_history 的代码不许回到 MAPstore/services/shop_common.py。
 
     那是 order 域共享模块，跨库引用受 test_db_boundaries 的燃尽清单约束（只减
     不增）。第一版就是写在那里的，被边界测试挡了下来——把新表塞进白名单能让
@@ -99,7 +99,7 @@ def test_history_writer_lives_on_the_platform_side():
     """
     import inspect
 
-    from services import shop_common
+    from MAPstore.services import shop_common
 
     assert not hasattr(shop_common, "record_fx_change")
     assert "FxRateHistory" not in inspect.getsource(shop_common)
@@ -159,7 +159,7 @@ async def test_ledger_rows_carry_the_order_snapshot_rate(client, db_session,
     订单就冲不平了。
     """
     from app.domain.models import SellerShop
-    from app.platform_services.shop_settlement import accrue_order_paid
+    from MAPstore.backend.platform_services.shop_settlement import accrue_order_paid
 
     _, product = await _setup_shop(db_session)
     product.currency = "EUR"
@@ -198,7 +198,7 @@ async def test_balance_exposes_currency_mix_instead_of_summing_blindly(
     B0-1 的教训（不能静默切换商家的收入预期）。所以真相是**加出来**的，
     不是**改出来**的。
     """
-    from app.platform_services.shop_settlement import SALE, seller_balance
+    from MAPstore.backend.platform_services.shop_settlement import SALE, seller_balance
 
     for cur, amount, usd in (("USD", 1_000, 0), ("EUR", 2_000, 2_200)):
         db_session.add(SellerLedgerEntry(
@@ -216,7 +216,7 @@ async def test_balance_exposes_currency_mix_instead_of_summing_blindly(
 
 async def test_balance_refuses_to_convert_without_a_snapshot(db_session):
     """有一条外币流水缺快照，就不给美元合计——半真半假的精确值最危险。"""
-    from app.platform_services.shop_settlement import SALE, seller_balance
+    from MAPstore.backend.platform_services.shop_settlement import SALE, seller_balance
 
     db_session.add(SellerLedgerEntry(
         tenant_id="t-old", entry_type=SALE, ref_id="o-old", order_no="N-old",

@@ -3,7 +3,7 @@ import pytest
 from sqlalchemy import select
 
 from app.domain.models import Order, OrderItem, OrderOperation
-from services.shop_order.order_operations import (
+from MAPstore.services.shop_order.order_operations import (
     ADDRESS_CHANGE, ITEM_REPLACE, change_order_address, record_order_operation,
     merge_orders, replace_order_item, reship_order_item, split_order_item)
 

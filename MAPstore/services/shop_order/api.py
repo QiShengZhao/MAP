@@ -1,0 +1,2372 @@
+"""跨境商城买家侧 API：商品浏览、运费试算、下单、订单与轨迹查询。
+
+平台自营单商家模式：商品与运费分区挂在平台租户（slug=platform）下，
+订单归属买家租户；买家只能看到自己的订单。
+支持单商品直购与购物车多商品合并下单（多行仅限 Stripe 渠道实体商品）。"""
+import hashlib
+import logging
+import random
+import secrets
+import time
+from datetime import datetime
+
+from fastapi import (APIRouter, Depends, HTTPException, Query, Request,
+                     Response)
+from pydantic import BaseModel, Field
+from sqlalchemy import case, func, select, update
+
+from app.api.deps import AuthContext, get_auth, get_auth_optional
+from app.config import settings
+from app.domain.models import (AnalyticsEvent, BuyerAddress, Order, OrderItem,
+                               Product, RefundRequest, ShippingZone, Shipment,
+                               ShipmentItem, ProductReview, ProductVariant,
+                               ReturnRequest, ShopCategory, ShopCoupon,
+                               ShopFunnelEvent, ShopSession, TaxRule,
+                               TrackingEvent)
+from MAPstore.backend.domain.e4_apac import PaymentMethod
+from app.infra.db import get_db_for
+from app.infra.db_bindings import ORDER
+from app.infra.object_storage import object_storage
+from app.infra.service_client import catalog_client, platform_client
+from app.security.hardening import rate_limit
+from MAPstore.services.shop_common import ensure_platform_shop, resolve_shop_id
+from MAPstore.services.shop_erp.events import enqueue_event
+from MAPstore.services.shop_order import order_statemachine as osm
+from MAPstore.services.shop_order.promo_engine import PromoLine, apply_promos
+
+# 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表
+get_db = get_db_for(ORDER)
+
+log = logging.getLogger("api.shop")
+router = APIRouter(prefix="/v1/shop", tags=["shop"])
+
+ADDRESS_FIELDS = ("name", "phone", "country", "state", "city", "line1", "zip")
+
+# 转化漏斗事件白名单：前端只能上报这些，避免任意字符串污染 overview
+FUNNEL_EVENTS = frozenset({
+    "product_view", "add_to_cart", "begin_checkout",
+    "payment_redirect", "payment_success", "payment_fail",
+})
+
+# 统一埋点白名单：漏斗事件 + 买家前台额外行为（旧漏斗表只写前者）
+# search_click：搜索结果点击，回填 shop_search_queries.clicked_product_id（C0）
+ANALYTICS_EVENTS = frozenset({
+    "page_view", "search", "search_click", "product_view", "add_to_cart",
+    "begin_checkout", "payment_redirect", "payment_success", "payment_fail",
+})
+
+
+class FunnelTrackIn(BaseModel):
+    event: str = Field(min_length=1, max_length=32)
+    session_id: str = Field(default="", max_length=64)
+    product_id: str = Field(default="", max_length=36)
+    order_id: str = Field(default="", max_length=36)
+    path: str = Field(default="", max_length=255)
+    meta: dict = Field(default_factory=dict)
+    # 二期批次 A · N1：归因字段（均可选，前端能拿到什么传什么）
+    utm_source: str = Field(default="", max_length=128)
+    utm_medium: str = Field(default="", max_length=128)
+    utm_campaign: str = Field(default="", max_length=128)
+    referrer: str = Field(default="", max_length=512)
+    device: str = Field(default="", max_length=16)
+    country: str = Field(default="", max_length=2)
+    placement: str = Field(default="", max_length=64)
+    variant_id: str = Field(default="", max_length=64)
+
+
+# 边缘代理注入的国家头，按可信度排序。这些由 CDN/平台在入口写入，前端改不了。
+_COUNTRY_HEADERS = ("cf-ipcountry", "x-vercel-ip-country",
+                    "x-appengine-country", "x-geo-country")
+
+
+def _client_country(request: Request, claimed: str) -> str:
+    """归因国家：边缘头优先，前端上报只在无头时兜底。
+
+    前端上报的 country 来自 JS 时区/语言猜测，买家换个浏览器设置就变，
+    而市场维度的转化结论要按它分组——所以只要边缘代理给了国家头就以头为准。
+    CF 对未知来源返回 ``XX``、对 Tor 返回 ``T1``，都不是真国家，要当没有。
+    """
+    for h in _COUNTRY_HEADERS:
+        v = (request.headers.get(h) or "").strip().upper()
+        if len(v) == 2 and v.isalpha() and v not in ("XX", "T1"):
+            return v
+    v = (claimed or "").strip().upper()
+    return v if len(v) == 2 and v.isalpha() else ""
+
+
+def _client_device(request: Request, claimed: str) -> str:
+    """归因设备：UA 优先，前端上报只在无 UA 时兜底。
+
+    移动端与桌面端的转化率差一个量级，这个维度错了整个漏斗分析都会被带偏。
+    平板归 ``tablet`` 而非 ``mobile``：屏幕尺寸决定了它的转化行为更接近桌面。
+    """
+    ua = (request.headers.get("user-agent") or "").lower()
+    if ua:
+        if "ipad" in ua or ("android" in ua and "mobile" not in ua):
+            return "tablet"
+        if any(k in ua for k in ("mobi", "iphone", "ipod", "android")):
+            return "mobile"
+        return "desktop"
+    v = (claimed or "").strip().lower()
+    return v if v in ("mobile", "tablet", "desktop") else ""
+
+
+def _client_locale(request: Request) -> str:
+    """Accept-Language 的首选语言标签，如 ``de-DE``。20 语种商城要按语言看漏斗。"""
+    raw = (request.headers.get("accept-language") or "").split(",")[0]
+    tag = raw.split(";")[0].strip()
+    return tag[:16] if all(c.isalnum() or c == "-" for c in tag) else ""
+
+
+async def _touch_shop_session(db, tenant_id: str, session_id: str,
+                              req: "FunnelTrackIn", country: str,
+                              device: str, locale: str) -> None:
+    """会话级归因聚合：首次触点写死，末次触点只被**新的有归因的事件**改写。
+
+    ``last_*`` 不是「最后一个事件的 utm」——站内翻页带不上 utm，若无条件覆盖，
+    末次触点会被一次普通浏览抹成空，正好丢掉它要记的那件事。所以只有本次事件
+    真的带了 utm 才滚动末次触点（见 ShopSession 类注释的首末次分离）。
+
+    失败不影响主埋点写入（会话聚合是分析用途，不能拖垮转化漏斗记录本身）。
+    """
+    if not session_id:
+        return
+    try:
+        existing = await db.scalar(select(ShopSession).where(
+            ShopSession.tenant_id == tenant_id,
+            ShopSession.session_id == session_id))
+        has_utm = bool(req.utm_source or req.utm_medium or req.utm_campaign)
+        if existing:
+            existing.last_seen_at = datetime.utcnow()
+            if has_utm:
+                existing.last_utm_source = req.utm_source[:64]
+                existing.last_utm_medium = req.utm_medium[:64]
+                existing.last_utm_campaign = req.utm_campaign[:128]
+        else:
+            db.add(ShopSession(
+                tenant_id=tenant_id, session_id=session_id,
+                first_utm_source=req.utm_source[:64],
+                first_utm_medium=req.utm_medium[:64],
+                first_utm_campaign=req.utm_campaign[:128],
+                last_utm_source=req.utm_source[:64],
+                last_utm_medium=req.utm_medium[:64],
+                last_utm_campaign=req.utm_campaign[:128],
+                landing_path=(req.path or "")[:255],
+                referrer=req.referrer, device=device, country=country,
+                locale=locale))
+    except Exception:  # noqa: BLE001 —— 会话聚合失败不阻断埋点主流程
+        log.warning("shop session upsert failed tenant=%s session=%s",
+                   tenant_id, session_id, exc_info=True)
+
+
+@router.post("/track", status_code=204)
+async def track_funnel(req: FunnelTrackIn, request: Request,
+                       db=Depends(get_db)):
+    """商城转化漏斗埋点（免登录）。
+
+    与物流 tracking_events 无关——那是承运商轨迹；这里只记前端关键节点。
+    """
+    await rate_limit(request, "120/minute", "funnel")
+    if req.event not in ANALYTICS_EVENTS:
+        raise HTTPException(400, f"unknown event: {req.event}")
+    meta = req.meta if isinstance(req.meta, dict) else {}
+    if len(meta) > 20:
+        raise HTTPException(400, "meta too large")
+    ptid = await platform_tenant_id(db)
+    session_id = (req.session_id or "")[:64]
+    analytics_meta = dict(meta)
+    if req.product_id:
+        analytics_meta["product_id"] = req.product_id
+    if req.order_id:
+        analytics_meta["order_id"] = req.order_id
+    db.add(AnalyticsEvent(
+        tenant_id=ptid,
+        source="shopfront",
+        event=req.event,
+        actor="",
+        session_id=session_id,
+        path=(req.path or "")[:255],
+        meta=analytics_meta,
+    ))
+    # C0：搜索词独立落表。analytics_events 继续双写（看板不破），
+    # 新表才是需求信号。空 query 的 search 不落表，见 search_queries.py。
+    if req.event == "search":
+        from MAPstore.services.shop_order.search_queries import record_search
+        await record_search(db, tenant_id=ptid, session_id=session_id,
+                            meta=meta)
+    elif req.event == "search_click":
+        from MAPstore.services.shop_order.search_queries import record_search_click
+        await record_search_click(
+            db, tenant_id=ptid, session_id=session_id,
+            product_id=req.product_id, meta=meta)
+    # 保留旧漏斗表，overview 的 shop.funnel 仍从 shop_funnel_events 聚合
+    if req.event not in FUNNEL_EVENTS:
+        await db.commit()
+        return Response(status_code=204)
+    # 归因兜底放在提前返回之后：非漏斗事件不写 shop_funnel_events，也就用不上
+    # 这两个推断值，白算一次 UA 解析没有意义。
+    country = _client_country(request, req.country)
+    device = _client_device(request, req.device)
+    db.add(ShopFunnelEvent(
+        tenant_id=ptid,
+        event=req.event,
+        session_id=session_id,
+        product_id=(req.product_id or "")[:36],
+        order_id=(req.order_id or "")[:36],
+        path=(req.path or "")[:255],
+        meta=meta,
+        utm_source=req.utm_source, utm_medium=req.utm_medium,
+        utm_campaign=req.utm_campaign, referrer=req.referrer,
+        device=device, country=country,
+        placement=req.placement, variant_id=req.variant_id,
+    ))
+    await _touch_shop_session(db, ptid, session_id, req, country, device,
+                              _client_locale(request))
+    await db.commit()
+    return Response(status_code=204)
+
+
+async def platform_tenant_id(db) -> str:
+    """平台自营租户 id——platform 域数据，经 service_client 取。"""
+    return await platform_client.platform_tenant_id(db)
+
+
+def _quote_fee(zone: ShippingZone, qty: int, weight_g: int = 0) -> int:
+    """运费公式：首件 base + (件数-1) × 加件费 + 超出免重部分的计重费。
+
+    计重段仅在分区配置了 per_kg_fee_cents 时启用；不足 1kg 按比例进位到分，
+    使一个杯子与一台显示器不再收同样的跨境运费。
+    """
+    fee = zone.base_fee_cents + max(qty - 1, 0) * zone.addl_item_fee_cents
+    rate = getattr(zone, "per_kg_fee_cents", 0) or 0
+    if rate > 0:
+        billable = max(0, (weight_g or 0) - (getattr(zone, "free_weight_g", 0) or 0))
+        if billable > 0:
+            fee += -(-billable * rate // 1000)  # 向上取整到分
+    return fee
+
+
+def _total_weight(lines) -> int:
+    """订单行总重量（克）。
+
+    兼容两种行结构：[(Product, qty)] 与带规格的 [(Product, Variant|None, qty)]；
+    有规格且规格自带重量时按规格算（同款不同尺码重量可能差很多）。
+    """
+    total = 0
+    for line in lines:
+        if len(line) == 3:
+            product, variant, n = line
+            total += _variant_weight(product, variant) * n
+        else:
+            product, n = line
+            total += (getattr(product, "weight_g", 0) or 0) * n
+    return total
+
+
+def _orders_page_url() -> str:
+    """支付成功回跳地址：配置了独立站门面则回子域，否则回客户端订单页。"""
+    base = settings.SHOP_PUBLIC_URL.strip().rstrip("/")
+    if base:
+        return f"{base}/#/orders"
+    return f"{settings.BILLING_PUBLIC_URL}/desktop/#/orders"
+
+
+def _match_zone(zones: list, product: Product, cc: str) -> ShippingZone | None:
+    """按商品所属分区匹配国家；商品未绑定分区时在全部分区里找。"""
+    for z in zones:
+        if product.zone_id and z.id != product.zone_id:
+            continue
+        if z.tenant_id != product.tenant_id:
+            continue
+        if cc in [c.upper() for c in (z.countries or [])]:
+            return z
+    return None
+
+
+async def _resolve_zone_for_products(db, products: list, country: str
+                                     ) -> ShippingZone | None:
+    """多商品合并下单的分区判定：
+
+    每个商品都必须能配送到目标国家；绑定分区的商品必须同属一个分区，
+    未绑定分区的商品跟随绑定分区；全部未绑定时取首个商品的匹配分区。"""
+    if not products:
+        return None
+    cc = (country or "").strip().upper()
+    zones = (await db.scalars(select(ShippingZone).where(
+        ShippingZone.tenant_id.in_({p.tenant_id for p in products})))).all()
+    zone: ShippingZone | None = None
+    bound_id: str | None = None
+    for p in products:
+        z = _match_zone(zones, p, cc)
+        if not z:
+            return None
+        if p.zone_id:
+            if bound_id and bound_id != p.zone_id:
+                return None  # 绑定分区冲突
+            bound_id = p.zone_id
+            zone = z
+        elif zone is None:
+            zone = z
+    return zone
+
+
+# 税规解析下单侧与展示侧共用一份（B4-1）。原实现在这里，展示侧当时全文不查
+# TaxRule——「结算按什么税算」和「页面上写什么价」由两段互不相识的代码决定。
+# 别再复制回来：这一批已经因为同一个模式踩过两次（B3-6、B5）。
+from MAPstore.services.shop_common import resolve_tax_rule as _resolve_tax_rule  # noqa: E402
+
+
+def _warn_inclusive_price_tax_gap(country: str, tax, subtotal: int) -> None:
+    """含税报价配置下的 VAT 缺口告警（二期批次 B · B0-1 止血）。
+
+    ``price_includes_tax=True`` 的本意是「标价已含税」，于是下单侧不再往应付
+    金额上追加税额，而是从价里倒推出税额记进 ``order.tax_cents``。但前台
+    （MAPstore/services/shop_catalog/）**全文不查 TaxRule**，展示的是净价——买家看到
+    什么就付什么，平台实收 = 净价。
+
+    问题出在结算：``settlement_base_cents`` 取 ``subtotal - discount``，即
+    **含 VAT 的全额**，商家照全额入账；而这笔 VAT 平台仍要向税务申报缴纳。
+    结果是平台在替这笔价内税垫钱，每笔含税订单漏一次。
+
+    B0 阶段只观测不改金额：改展示是 B4、改结算口径要先有存量损失面。
+    先让每笔都留痕，配合 scripts/inclusive_tax_exposure_report.py 量出总额。
+    """
+    if not (getattr(tax, "tax_included_in_price", False) and tax.tax_cents > 0):
+        return
+    log.warning(
+        "inclusive-price VAT not deducted from seller settlement "
+        "(B0-1): country=%s rate_bps=%d tax_cents=%d subtotal_cents=%d",
+        (country or "").upper(), tax.rate_bps, tax.tax_cents, subtotal)
+
+
+def _order_collected_tax(order) -> int:
+    """订单实际代收的税费（超出"商品+运费−折扣"的部分）。
+
+    直接用 tax_cents + duty_cents 会出错：含税报价下税额已在商品价里、
+    DDU 下税费根本不代收，两种情况都不该再向买家收一次。
+    从订单总额反推可同时覆盖这三种模式。
+    """
+    base = (order.subtotal_cents + order.shipping_fee_cents
+            - order.discount_cents)
+    return max(0, order.total_cents - base)
+
+
+def _hash_token(token: str) -> str:
+    """访客查询令牌只存哈希：库被读走也无法反推出可用令牌。"""
+    return hashlib.sha256(token.encode()).hexdigest() if token else ""
+
+
+async def _load_products(db, ids: list[str]) -> dict[str, Product]:
+    """按 ID 批量加载商品，返回 {id: Product}。"""
+    if not ids:
+        return {}
+    rows = (await db.scalars(select(Product).where(
+        Product.id.in_(ids)))).all()
+    return {p.id: p for p in rows}
+
+
+# ---------- 商品规格（SKU） ----------
+def _variant_label(variant) -> str:
+    """把规格组合渲染成可读文案，如 "Size: M / Color: Black"。"""
+    opts = getattr(variant, "options", None) or {}
+    if not isinstance(opts, dict):
+        return ""
+    return " / ".join(f"{k}: {v}" for k, v in opts.items() if v not in (None, ""))
+
+
+def _variant_price(product, variant) -> int:
+    """规格价，0 表示继承主档。"""
+    if variant is not None and (getattr(variant, "price_cents", 0) or 0) > 0:
+        return variant.price_cents
+    return product.price_cents
+
+
+def _variant_weight(product, variant) -> int:
+    if variant is not None and (getattr(variant, "weight_g", 0) or 0) > 0:
+        return variant.weight_g
+    return getattr(product, "weight_g", 0) or 0
+
+
+def _resolve_image_url(raw: str | None) -> str:
+    """图片地址归一化：minio 对象键 → 同源代理 URL；外部 URL 原样透传。
+
+    商品图统一以 products/ 前缀键存储在 minio（方案 A），对浏览器输出同源
+    /v1/shop/media/... 代理地址，天然满足 CSP img-src 'self'，无需放行外域。
+    """
+    raw = (raw or "").strip()
+    if not raw or raw.startswith(("http://", "https://", "data:", "//")):
+        return raw
+    return f"/v1/shop/media/{raw}"
+
+
+def _resolve_lang(request: Request, lang: str | None = None) -> str:
+    """确定请求语言：优先 ?lang=，其次 Accept-Language 首个标签。"""
+    if lang and lang.strip():
+        return lang.strip()
+    header = request.headers.get("accept-language", "")
+    return header.split(",")[0].split(";")[0].strip()
+
+
+def _localized(d: dict | None, lang: str, fallback: str) -> str:
+    """JSONB 多语言查找：精确 locale → 主语言 → en → 原值。"""
+    if not lang or not isinstance(d, dict) or not d:
+        return fallback
+    for cand in (lang, lang.split("-")[0], "en"):
+        v = d.get(cand)
+        if v:
+            return v
+    return fallback
+
+
+def _variant_public(product, v) -> dict:
+    return {"id": v.id, "sku": v.sku, "options": v.options or {},
+            "label": _variant_label(v),
+            "price_cents": _variant_price(product, v),
+            "stock": v.stock, "in_stock": v.stock > 0,
+            "weight_g": _variant_weight(product, v),
+            "image_url": _resolve_image_url(v.image_url or product.image_url)}
+
+
+async def _load_variants(db, product_ids: list[str]) -> dict[str, list]:
+    """批量加载在售规格，按 {product_id: [variant...]} 归组并排序。"""
+    if not product_ids:
+        return {}
+    rows = (await db.scalars(select(ProductVariant).where(
+        ProductVariant.product_id.in_(product_ids),
+        ProductVariant.active.is_(True))
+        .order_by(ProductVariant.sort_order, ProductVariant.sku))).all()
+    out: dict[str, list] = {}
+    for v in rows:
+        out.setdefault(v.product_id, []).append(v)
+    return out
+
+
+async def _resolve_variant(db, product, variant_id: str | None):
+    """校验并返回订单行使用的规格。
+
+    有规格的商品必须指定 variant_id（否则无法确定扣哪个 SKU 的库存），
+    无规格商品不允许传 variant_id（避免脏数据混入订单）。
+    """
+    has_variants = bool((await _load_variants(db, [product.id])).get(product.id))
+    vid = (variant_id or "").strip()
+    if not has_variants:
+        if vid:
+            raise HTTPException(400, f"product has no variants: {product.name}")
+        return None
+    if not vid:
+        raise HTTPException(400, f"variant required for: {product.name}")
+    v = await db.get(ProductVariant, vid)
+    if not v or v.product_id != product.id or not v.active:
+        raise HTTPException(404, f"variant not found: {vid}")
+    return v
+
+
+# ---------- 优惠券 ----------
+def allocate_discount(rows: list, discount_cents: int) -> list[int]:
+    """把订单级折扣摊到各行，返回与 ``rows`` 等长的每行折扣额（分）。
+
+    二期批次 B · B3-1。这是**唯一**的折扣分摊来源：向买家收款（Stripe 行项目）
+    与落库的 ``OrderItem.discount_cents`` 都取自这里。
+
+    为什么不能事后按比例重算：**余数全部甩给最后一行**（下面那个
+    ``i == len(rows) - 1`` 分支）。所以退第一行和退最后一行，能退的折扣份额
+    并不相同。事后重算得到的数字与当初真正向买家收的钱对不上，差额会永久留在
+    账里——这正是 B3 要解决的「分摊依据」缺失。
+
+    rows: ``[(name, unit_price_cents, qty)]``
+    """
+    if discount_cents <= 0 or not rows:
+        return [0] * len(rows)
+    subtotal = sum(up * q for _, up, q in rows)
+    if subtotal <= 0:
+        return [0] * len(rows)
+    cuts, remaining = [], discount_cents
+    for i, (_nm, up, q) in enumerate(rows):
+        line_total = up * q
+        cut = remaining if i == len(rows) - 1 \
+            else line_total * discount_cents // subtotal
+        cut = max(0, min(cut, line_total, remaining))
+        remaining -= cut
+        cuts.append(cut)
+    return cuts
+
+
+def allocate_tax(rows: list, discounts: list[int], tax_cents: int) -> list[int]:
+    """把订单级税额摊到各行，返回每行税额（分）。
+
+    这是**分摊已经收上来的税**，不是逐行重算税。逐行重算会在 de minimis
+    边界上错（起征点按整单商品申报价值判定，拆到行上判就不是同一回事），
+    而且各行重算之和不等于订单实收税额，退款时必然对不上。
+
+    分摊基数是行净额（单价×件数 − 该行折扣），与税基「折扣后成交价」一致。
+    余数同样甩给最后一行，保证 ``sum(结果) == tax_cents`` 恒成立。
+    """
+    if tax_cents <= 0 or not rows:
+        return [0] * len(rows)
+    nets = [max(0, up * q - (discounts[i] if i < len(discounts) else 0))
+            for i, (_nm, up, q) in enumerate(rows)]
+    total_net = sum(nets)
+    if total_net <= 0:
+        return [0] * len(rows)
+    out, remaining = [], tax_cents
+    for i, net in enumerate(nets):
+        share = remaining if i == len(nets) - 1 \
+            else net * tax_cents // total_net
+        share = max(0, min(share, remaining))
+        remaining -= share
+        out.append(share)
+    return out
+
+
+def _goods_share_of_tax(tax, subtotal: int, discount: int, fee: int) -> int:
+    """订单税额里**归属商品**的那一份；运费那一份留在订单级，不摊到行。
+
+    税基是「折扣后商品 + 应税运费」（``shop_tax.compute_tax``）。全额摊到商品
+    行上，退货时就会把运费对应的税一并退掉——而运费本身按 B3 §5.3 定为**不退**。
+    税跟着运费走，运费不退、它的税也不退，否则每退一单都少收一点税，长期是净
+    流出。
+
+    DDU 下税费不计入应付（``collected`` 为假），行级税额一律 0：那笔钱平台
+    根本没收，无从退起。
+
+    含税报价（``tax_included_in_price``）同样是 0，但理由不同——那笔税**收到了**，
+    只是它已经在 ``unit_price_cents`` 里。退货时行净额本身含税，再摊一份到行上，
+    「行净额 + 行税额」就把同一笔 VAT 退了两遍（B-TAX1 §4 差距 1，实测每退一行
+    多退约 15.97%）。这一列的语义是「买家在货款之外另付的、可单独退还的税」，
+    含税报价下它确实是零；订单级 ``order.tax_cents`` 不受影响，申报口径不变。
+
+    ⚠️ 将来若需要「发票行税额」（含税报价下也要显示价内税），**必须另开一列**，
+    不要把这一列改回去——退款额只能依赖「货款之外另付了多少」这个语义。
+    """
+    if not getattr(tax, "collected", False):
+        return 0
+    if getattr(tax, "tax_included_in_price", False):
+        return 0
+    total_tax = int(getattr(tax, "tax_cents", 0) or 0)
+    if total_tax <= 0:
+        return 0
+    net_goods = max(0, int(subtotal) - max(0, int(discount)))
+    base = int(getattr(tax, "taxable_base_cents", 0) or 0)
+    # 基数不含运费（shipping_taxable=False，或运费为 0）→ 税全归商品
+    if base <= net_goods or base <= 0:
+        return total_tax
+    return net_goods * total_tax // base
+
+
+def _stripe_items_with_discount(rows: list, discount_cents: int) -> list:
+    """构造 Stripe 行项目；折扣按 :func:`allocate_discount` 分摊到单价。
+
+    Stripe 不允许负数行，所以折扣是从单价里减掉的；多件展开为独立行避免
+    除不尽。分摊本身不在这里算——与落库值同源，见 :func:`allocate_discount`。
+    """
+    if discount_cents <= 0:
+        return [{"name": nm, "unit_amount": up, "quantity": q}
+                for nm, up, q in rows]
+    cuts = allocate_discount(rows, discount_cents)
+    items = []
+    for (nm, up, q), cut in zip(rows, cuts):
+        base, extra = divmod(cut, q)
+        for j in range(q):
+            items.append({"name": nm,
+                          "unit_amount": up - base - (1 if j < extra else 0),
+                          "quantity": 1})
+    return items
+
+
+class CouponValidateIn(BaseModel):
+    code: str = Field(..., max_length=64)
+    subtotal_cents: int = Field(..., ge=0)
+
+
+@router.post("/coupons/validate")
+async def validate_coupon(req: CouponValidateIn,
+                          auth: AuthContext = Depends(get_auth),
+                          db=Depends(get_db)):
+    """结算前校验优惠券，返回可用性与折扣金额。"""
+    promo = await apply_promos(
+        db, tenant_id=await platform_tenant_id(db),
+        lines=[PromoLine(product_id="", qty=1,
+                         unit_price_cents=req.subtotal_cents)],
+        coupon_code=req.code)
+    if promo.reason:
+        return {"ok": False, "discount_cents": 0, "message": promo.reason}
+    if promo.coupon_discount_cents > req.subtotal_cents:
+        return {"ok": False, "discount_cents": 0,
+                "message": "优惠券面额超过订单金额"}
+    return {"ok": True, "discount_cents": promo.coupon_discount_cents,
+            "message": ""}
+
+
+# ---------- 浏览（免登录） ----------
+async def _category_subtree_ids(db, tenant_id: str, ident: str) -> list[str]:
+    """按 id 或 slug 定位分类，返回它与其子分类的 id 集合。"""
+    key = (ident or "").strip()
+    if not key:
+        return []
+    rows = (await db.scalars(select(ShopCategory).where(
+        ShopCategory.tenant_id == tenant_id,
+        ShopCategory.active.is_(True)))).all()
+    root = next((c for c in rows if c.id == key or c.slug == key), None)
+    if not root:
+        return []
+    return [root.id] + [c.id for c in rows if c.parent_id == root.id]
+
+
+async def _rating_summary(db, product_ids: list[str]) -> dict:
+    """已发布评价的评分聚合：{product_id: {"average", "count"}}。"""
+    if not product_ids:
+        return {}
+    rows = (await db.execute(
+        select(ProductReview.product_id, func.avg(ProductReview.rating),
+               func.count()).where(
+            ProductReview.product_id.in_(product_ids),
+            ProductReview.status == "published")
+        .group_by(ProductReview.product_id))).all()
+    return {pid: {"average": round(float(avg or 0), 2), "count": int(cnt)}
+            for pid, avg, cnt in rows}
+
+
+def _product_public(p: Product, variants: list, rating: dict | None = None,
+                   lang: str = "") -> dict:
+    """商品公开视图；有规格时价格取最低价、库存取各 SKU 之和。"""
+    prices = [_variant_price(p, v) for v in variants] or [p.price_cents]
+    stock = sum(v.stock for v in variants) if variants else p.stock
+    return {
+        "id": p.id,
+        "name": _localized(getattr(p, "names", None), lang, p.name),
+        "description": _localized(getattr(p, "descriptions", None), lang,
+                                  p.description or ""),
+        "image_url": _resolve_image_url(p.image_url),
+        "price_cents": min(prices),
+        "price_from": bool(variants) and len(set(prices)) > 1,
+        "currency": p.currency, "stock": stock, "in_stock": stock > 0,
+        "weight_g": p.weight_g,
+        "category_id": getattr(p, "category_id", "") or "",
+        "option_names": getattr(p, "option_names", None) or [],
+        "variants": [_variant_public(p, v) for v in variants],
+        "rating": rating or {"average": 0, "count": 0},
+    }
+
+
+@router.get("/quote")
+async def shipping_quote(country: str = Query(...),
+                         product_id: str | None = Query(None),
+                         variant_id: str | None = Query(None),
+                         qty: int = Query(1, ge=1, le=99),
+                         items: str | None = Query(None),
+                         shop: str | None = Query(None),
+                         db=Depends(get_db)):
+    """运费试算。
+
+    单商品：product_id[+variant_id]+qty
+    购物车：items="pidA:2,pidB:1"，带规格时写成 "pid~variantId:2"
+    （同款不同尺码重量可能不同，必须按规格分别计重）。
+    shop 指定店铺（缺省平台默认店铺），商品须属于该店铺。
+    """
+    lines: list[tuple[str, str, int]] = []
+    if items:
+        for part in items.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            ident, _, q = part.partition(":")
+            pid, _, vid = ident.partition("~")
+            try:
+                n = int(q) if q else 1
+            except ValueError:
+                raise HTTPException(422, "invalid items format")
+            if not pid or not 1 <= n <= 99:
+                raise HTTPException(422, "invalid items format")
+            lines.append((pid, vid, n))
+    elif product_id:
+        lines = [(product_id, (variant_id or "").strip(), qty)]
+    if not lines:
+        raise HTTPException(422, "product_id or items required")
+    # 同「商品+规格」合并
+    merged: dict[tuple[str, str], int] = {}
+    for pid, vid, n in lines:
+        merged[(pid, vid)] = min(merged.get((pid, vid), 0) + n, 99)
+    loaded = await _load_products(db, [pid for pid, _ in merged])
+    shop_id = await resolve_shop_id(db, shop)
+    quoted: list[tuple[Product, object, int]] = []
+    for (pid, vid), n in merged.items():
+        product = loaded.get(pid)
+        if not product or not product.active or product.tenant_id != shop_id:
+            raise HTTPException(404, f"product not found: {pid}")
+        quoted.append((product, await _resolve_variant(db, product, vid), n))
+    products = [p for p, _, _ in quoted]
+    zone = await _resolve_zone_for_products(db, products, country)
+    if not zone:
+        raise HTTPException(422, "shipping not available for this region")
+    total_qty = sum(n for _, _, n in quoted)
+    weight_g = _total_weight(quoted)
+    fee = _quote_fee(zone, total_qty, weight_g)
+    subtotal = sum(_variant_price(p, v) * n for p, v, n in quoted)
+    from MAPstore.backend.platform_services.shop_tax import compute_tax
+    rule = await _resolve_tax_rule(db, products[0].tenant_id, country)
+    tax = compute_tax(rule, subtotal, fee)
+    return {"currency": products[0].currency,
+            "shipping_fee_cents": fee, "subtotal_cents": subtotal,
+            "total_cents": subtotal + fee + tax.payable_cents,
+            "zone": zone.name, "total_weight_g": weight_g,
+            "tax": tax.as_dict()}
+
+
+@router.get("/zones")
+async def list_shipping_zones(db=Depends(get_db)):
+    """免登录：返回可配送国家清单（前端结算国家下拉用）。"""
+    ptid = await platform_tenant_id(db)
+    rows = (await db.scalars(select(ShippingZone).where(
+        ShippingZone.tenant_id == ptid))).all()
+    return {"zones": [{"name": z.name, "countries": z.countries,
+                       "base_fee_cents": z.base_fee_cents,
+                       "addl_item_fee_cents": z.addl_item_fee_cents}
+                      for z in rows]}
+
+
+@router.get("/payment-methods")
+async def list_payment_methods(country: str = "", currency: str = "",
+                               cod: bool | None = Query(None),
+                               shop: str | None = Query(None),
+                               db=Depends(get_db)):
+    """买家结算前读取商家已配置的亚太支付方式。"""
+    tenant_id = await resolve_shop_id(db, shop)
+    rows = (await db.scalars(select(PaymentMethod).where(
+        PaymentMethod.tenant_id == tenant_id,
+        PaymentMethod.enabled.is_(True)))).all()
+    out = []
+    for row in rows:
+        if country and row.countries and country.upper() not in row.countries:
+            continue
+        if currency and row.currencies and currency.upper() not in row.currencies:
+            continue
+        if cod is not None and row.cod is not cod:
+            continue
+        out.append({"code": row.code, "display_name": row.display_name,
+                    "kind": row.kind, "countries": row.countries,
+                    "currencies": row.currencies, "cod": row.cod})
+    return {"methods": out}
+
+
+# ---------- 下单（支持已登录与访客） ----------
+class AddressIn(BaseModel):
+    name: str = Field(..., max_length=128)
+    phone: str = Field("", max_length=32)
+    country: str = Field(..., min_length=2, max_length=2)
+    state: str = Field("", max_length=64)
+    city: str = Field(..., max_length=64)
+    line1: str = Field(..., max_length=255)
+    line2: str = Field("", max_length=255)
+    zip: str = Field("", max_length=16)
+
+
+class OrderLineIn(BaseModel):
+    product_id: str
+    variant_id: str | None = None
+    qty: int = Field(1, ge=1, le=99)
+
+
+class CreateOrderIn(BaseModel):
+    # 单商品直购（product_id+qty）与购物车（items）二选一
+    product_id: str | None = None
+    variant_id: str | None = None
+    qty: int = Field(1, ge=1, le=99)
+    items: list[OrderLineIn] | None = None
+    address: AddressIn
+    coupon_code: str | None = None
+    # 店铺（slug 或卖家租户 id）：缺省平台默认店铺；单店结算，商品须同店
+    shop: str | None = None
+    # 访客下单必填：订单凭此邮箱送达与查询（已登录时忽略）
+    guest_email: str | None = Field(None, max_length=255)
+
+
+def _is_test_order(guest_email: str) -> bool:
+    email = guest_email.strip().lower()
+    return email.startswith("verify+") or email.endswith(".test")
+
+
+@router.post("/orders")
+async def create_order(req: CreateOrderIn,
+                       auth: AuthContext | None = Depends(get_auth_optional),
+                       db=Depends(get_db)):
+    """下单：已登录归属其租户；未登录走访客流程，凭邮箱 + 查询令牌访问订单。
+    shop 指定目标店铺（缺省平台默认店铺），商品须属于该店铺（单店结算）。"""
+    shop_id = await resolve_shop_id(db, req.shop)
+    guest_email, guest_token = "", ""
+    if auth is None:
+        guest_email = (req.guest_email or "").strip().lower()
+        if "@" not in guest_email or len(guest_email) < 5:
+            raise HTTPException(400, "guest_email required for guest checkout")
+        guest_token = secrets.token_urlsafe(32)
+    owner_tenant = auth.tenant_id if auth else shop_id
+    owner_user = auth.user_id if auth else ""
+    # 归一化订单行：同「商品+规格」合并，数量封顶 99
+    raw = ([OrderLineIn(product_id=req.product_id, variant_id=req.variant_id,
+                        qty=req.qty)]
+           if req.product_id else (req.items or []))
+    merged: dict[tuple[str, str], int] = {}
+    for ln in raw:
+        key = (ln.product_id, (ln.variant_id or "").strip())
+        merged[key] = min(merged.get(key, 0) + ln.qty, 99)
+    if not merged:
+        raise HTTPException(422, "empty order items")
+
+    loaded = await _load_products(db, [pid for pid, _ in merged])
+    # lines: [(商品, 规格或 None, 数量)]
+    lines: list[tuple[Product, object, int]] = []
+    for (pid, vid), n in merged.items():
+        product = loaded.get(pid)
+        if not product or not product.active or product.tenant_id != shop_id:
+            raise HTTPException(404, f"product not found: {pid}")
+        provider = getattr(product, "payment_provider", "waffo") or "waffo"
+        if provider == "waffo" and not product.waffo_product_id:
+            raise HTTPException(400, "product payment not configured")
+        variant = await _resolve_variant(db, product, vid)
+        lines.append((product, variant, n))
+    if len(lines) > 1 and any(
+            (getattr(p, "payment_provider", "waffo") or "waffo") == "waffo"
+            for p, _, _ in lines):
+        raise HTTPException(
+            400, "multi-item orders currently support physical products only")
+    if len({p.currency for p, _, _ in lines}) > 1:
+        raise HTTPException(400, "cannot mix products with different currencies")
+
+    zone = await _resolve_zone_for_products(
+        db, [p for p, _, _ in lines], req.address.country)
+    if not zone:
+        raise HTTPException(422, "shipping not available for this region")
+
+    # 逐行原子扣库存（防超卖）：有规格扣 SKU 库存，无规格扣商品库存；
+    # 任一行不足则回补已扣部分
+    low_stock_hits: list[tuple[str, int, int]] = []
+    deducted: list[tuple[object, str, int]] = []   # (模型, id, 数量)
+    stock_plan: list[tuple[object, object, int]] = []
+    bundle_components_by_parent: dict[str, list[dict]] = {}
+    for product, variant, n in lines:
+        if variant is None and getattr(product, "product_kind", "simple") == "bundle":
+            try:
+                child_lines = await catalog_client.bundle_lines(
+                    product.id, n, tenant_id=shop_id, db=db)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            child_products = await _load_products(
+                db, [line["product_id"] for line in child_lines])
+            if len(child_products) != len(child_lines):
+                raise HTTPException(409, "bundle child product unavailable")
+            bundle_components_by_parent[product.id] = [
+                {"product_id": line["product_id"], "qty": line["qty"] // n}
+                for line in child_lines]
+            stock_plan.extend(
+                (child_products[line["product_id"]], None, line["qty"])
+                for line in child_lines)
+        else:
+            stock_plan.append((product, variant, n))
+
+    async def _rollback_deductions():
+        for model, rid, q in deducted:
+            await db.execute(update(model).where(model.id == rid)
+                             .values(
+                                 stock=model.stock + q,
+                                 reserved_stock=case(
+                                     (model.reserved_stock >= q,
+                                      model.reserved_stock - q),
+                                     else_=0)))
+
+    for product, variant, n in stock_plan:
+        model = ProductVariant if variant is not None else Product
+        rid = variant.id if variant is not None else product.id
+        before = variant.stock if variant is not None else product.stock
+        threshold = (variant.safety_stock if variant is not None
+                     else product.safety_stock)
+        res = await db.execute(update(model).where(
+            model.id == rid, model.stock >= n)
+            .values(stock=model.stock - n,
+                    reserved_stock=model.reserved_stock + n))
+        if res.rowcount == 0:
+            await _rollback_deductions()
+            label = product.name + (f" ({_variant_label(variant)})"
+                                    if variant is not None else "")
+            raise HTTPException(409, f"out of stock: {label}")
+        deducted.append((model, rid, n))
+        if before >= threshold > before - n:
+            name = product.name + (f" ({_variant_label(variant)})"
+                                   if variant is not None else "")
+            low_stock_hits.append((name, before - n, threshold))
+
+    total_qty = sum(n for _, _, n in lines)
+    subtotal = sum(_variant_price(p, v) * n for p, v, n in lines)
+    fee = _quote_fee(zone, total_qty, _total_weight(lines))
+    provider = getattr(lines[0][0], "payment_provider", "waffo") or "waffo"
+    # 促销：自动规则先算，优惠券后算；折扣快照进订单。优惠券仍仅限实体商品。
+    discount = 0
+    coupon_code_used = ""
+    promo = None
+    if provider == "waffo" and req.coupon_code:
+        raise HTTPException(
+            400, "coupons currently support physical products only")
+    promo = await apply_promos(
+        db, tenant_id=shop_id,
+        lines=[PromoLine(product_id=p.id, qty=n,
+                         unit_price_cents=_variant_price(p, v))
+               for p, v, n in lines],
+        coupon_code=(req.coupon_code or "") if provider != "waffo" else "")
+    if promo.reason:
+        raise HTTPException(400, promo.reason)
+    if promo.coupon_discount_cents > subtotal:
+        raise HTTPException(400, "coupon discount exceeds order subtotal")
+    discount = max(0, min(promo.total_discount_cents, subtotal))
+    if req.coupon_code and promo.coupon_discount_cents > 0:
+        coupon_code_used = req.coupon_code.strip().upper()
+    # 税费：按目的国税规计算并快照进订单（DDP 计入应付，DDU 仅记录预估）
+    from MAPstore.backend.platform_services.shop_tax import compute_tax
+    tax = compute_tax(await _resolve_tax_rule(db, shop_id,
+                                              req.address.country),
+                      subtotal, fee, discount)
+    _warn_inclusive_price_tax_gap(req.address.country, tax, subtotal)
+    total = subtotal + fee - discount + tax.payable_cents
+    if total < 50:
+        raise HTTPException(
+            400, "order total too small after discount, adjust items/coupon")
+    currency = lines[0][0].currency
+    # 汇率快照（B5-1）：此后 FxRate 怎么改都不影响这笔订单的折算结论。
+    # 不锁的话，运营改一次汇率就会改写历史订单的账。
+    from MAPstore.services.shop_common import lock_order_fx
+    fx_rate, base_usd = await lock_order_fx(db, currency, total)
+    order_no = f"SHOP-{int(time.time() * 1000)}-{random.randint(100, 999)}"
+    order = Order(tenant_id=owner_tenant, user_id=owner_user,
+                  seller_tenant_id=shop_id,   # 卖家归属：分账与商家订单视图
+                  is_test=_is_test_order(guest_email),
+                  guest_email=guest_email,
+                  guest_token_hash=_hash_token(guest_token),
+                  order_no=order_no, currency=currency,
+                  subtotal_cents=subtotal, shipping_fee_cents=fee,
+                  total_cents=total, discount_cents=discount,
+                  coupon_code=coupon_code_used,
+                  tax_cents=tax.tax_cents, duty_cents=tax.duty_cents,
+                  tax_rate_bps=tax.rate_bps, incoterm=tax.incoterm,
+                  fx_rate_to_usd=fx_rate, base_amount_usd_cents=base_usd,
+                  address=req.address.model_dump())
+    db.add(order)
+    await db.flush()
+    await _sync_order_stock_to_erp(
+        db, shop_id,
+        [(p.id, (v.id if v is not None else ""), q)
+         for p, v, q in stock_plan],
+        order.id)
+    # 行级分摊落库（B3-1）。折扣取的是**向买家收款时用的同一份**分摊结果，
+    # 不是事后按比例重算——余数全甩最后一行，重算对不上实收金额。
+    alloc_rows = [(product.name, _variant_price(product, variant), n)
+                  for product, variant, n in lines]
+    line_discounts = (promo.line_discount_cents if promo is not None
+                      else allocate_discount(alloc_rows, discount))
+    line_taxes = allocate_tax(alloc_rows, line_discounts,
+                              _goods_share_of_tax(tax, subtotal, discount, fee))
+    for idx, (product, variant, n) in enumerate(lines):
+        db.add(OrderItem(
+            tenant_id=owner_tenant, order_id=order.id,
+            product_id=product.id, product_name=product.name,
+            unit_price_cents=_variant_price(product, variant), qty=n,
+            discount_cents=line_discounts[idx], tax_cents=line_taxes[idx],
+            variant_id=variant.id if variant is not None else "",
+            variant_sku=variant.sku if variant is not None else "",
+            variant_label=_variant_label(variant) if variant is not None else "",
+            bundle_components=bundle_components_by_parent.get(product.id, [])))
+
+    # 收银台：waffo 是数字商品专用分支（显式白名单）；其余一律走
+    # PaymentProvider 选路，不再把 "stripe" 写死在下单路径里。
+    user = await platform_client.user_brief(
+        auth.user_id, db=db) if auth else None
+    buyer_email = (user["email"] if user else None) or (guest_email or None)
+    success_url = _orders_page_url()
+    if provider != "waffo":
+        from MAPstore.backend.platform_services.payment import (PaymentError,
+                                                    get_payment_provider)
+        acquirer = await get_payment_provider(
+            db, country=req.address.country, currency=currency)
+        if not acquirer.available() or acquirer.provider == "stub":
+            await db.rollback()
+            raise HTTPException(
+                502, "no payment channel available for this region")
+        stripe_items = _stripe_items_with_discount(
+            [(p.name + (f" — {_variant_label(v)}" if v is not None else ""),
+              _variant_price(p, v), n) for p, v, n in lines], discount)
+        try:
+            checkout = await acquirer.create_checkout(
+                order_no=order_no, currency=currency,
+                items=stripe_items,
+                shipping_fee_cents=fee,
+                tax_cents=tax.payable_cents,
+                allowed_countries=[c.upper() for c in (zone.countries or [])],
+                customer_email=buyer_email,
+                success_url=success_url,
+                country=req.address.country,
+                metadata={"tenant_id": owner_tenant, "kind": "shop"})
+        except PaymentError as e:
+            await db.rollback()
+            raise HTTPException(502, f"checkout unavailable: {e}")
+        if not checkout.ok:
+            await db.rollback()
+            raise HTTPException(502,
+                                f"checkout unavailable: {checkout.error}")
+        order.stripe_session_id = checkout.provider_ref
+        order.payment_provider = acquirer.provider
+        checkout_url, expires_at = checkout.checkout_url, None
+    else:
+        # Waffo 收银台：priceSnapshot 按订单实付总额动态定价（含运费）
+        product = lines[0][0]
+        from MAPstore.backend.platform_services.waffo import PancakeClient, WaffoError
+        try:
+            client = PancakeClient()
+            session = await client.create_checkout_session(
+                product.waffo_product_id, currency,
+                buyer_email=buyer_email,
+                success_url=success_url,
+                metadata={"tenant_id": owner_tenant, "order_no": order_no,
+                          "kind": "shop"},
+                external_order_id=order_no,
+                expires_in_seconds=1800,
+                price_snapshot={"amount": f"{total / 100:.2f}",
+                                "taxCategory": "digital_goods"})
+        except WaffoError as e:
+            await db.rollback()
+            raise HTTPException(502, f"checkout unavailable: {e}")
+        order.waffo_session_id = session.get("sessionId", "")
+        order.payment_provider = "waffo"     # B6-2
+        checkout_url = session.get("checkoutUrl")
+        expires_at = session.get("expiresAt")
+    await enqueue_event(
+        db, tenant_id=owner_tenant, event_type="order.created",
+        idempotency_key=f"order:{order.id}:created",
+        aggregate_type="order", aggregate_id=order.id,
+        payload={"order_id": order.id, "order_no": order.order_no,
+                 "status": order.status,
+                 "total_cents": order.total_cents,
+                 "item_count": len(lines)})
+    await db.commit()
+    await _enqueue_order_stock_events_after_commit(
+        shop_id,
+        [(p.id, (v.id if v is not None else ""), q) for p, v, q in lines],
+        order.id)
+
+    # 通知类（失败仅日志，不影响下单结果）
+    from MAPstore.backend.platform_services.shop_mail import (notify_low_stock,
+                                                 notify_placed)
+    await notify_placed(db, order,
+                        [OrderItem(product_name=p.name, qty=n,
+                                   unit_price_cents=_variant_price(p, v),
+                                   variant_label=(_variant_label(v)
+                                                  if v is not None else ""))
+                         for p, v, n in lines])
+    for name, stock, threshold in low_stock_hits:
+        await notify_low_stock(name, stock, threshold)
+
+    return {"order_id": order.id, "order_no": order_no,
+            "total_cents": total,
+            "checkout_url": checkout_url,
+            "expires_at": expires_at,
+            # 访客令牌只在此返回一次；库里只存哈希，丢失需凭邮箱找回
+            "guest_token": guest_token or None}
+
+
+# ---------- 我的订单 ----------
+def _stock_target(item) -> tuple[object, str]:
+    """订单行对应的库存归属：有规格算 SKU，无规格算商品主档。"""
+    vid = getattr(item, "variant_id", "") or ""
+    return (ProductVariant, vid) if vid else (Product, item.product_id)
+
+
+def _item_stock_rows(item, quantity: int) -> list[tuple[str, str, int]]:
+    """展开订单行的库存快照；普通行保持原 product/variant 目标。"""
+    components = getattr(item, "bundle_components", None) or []
+    if components:
+        return [(str(row["product_id"]), "", int(row["qty"]) * quantity)
+                for row in components]
+    return [(item.product_id, getattr(item, "variant_id", "") or "", quantity)]
+
+
+def _stock_target_row(product_id: str, variant_id: str):
+    return (ProductVariant, variant_id) if variant_id else (Product, product_id)
+
+
+async def _unshipped_units(db, order) -> int:
+    """该订单还有多少件没发出去。0 表示整单已发完，退款时无货可补。"""
+    total = await db.scalar(
+        select(func.coalesce(
+            func.sum(OrderItem.qty - OrderItem.shipped_qty), 0))
+        .where(OrderItem.order_id == order.id))
+    return max(0, int(total or 0))
+
+
+async def _restock_order(db, order) -> int:
+    """按订单行回补**未发货**的量；返回回补总件数。
+
+    回补量是 ``qty - shipped_qty``，不是 ``qty``。B2-3 起部分发货真实存在，
+    按整单回补会把**已经发出去的货**也算回库存——账面有货、货架没货，接着就
+    是超卖。反过来，因为「状态不是 paid」就一件都不补，那些没发出去的货会从
+    库存里凭空消失。两头都是实打实的损失，所以只能按行算。
+
+    取消路径（买家取消 / 超时取消）上 ``shipped_qty`` 恒为 0，行为与此前一致。
+    """
+    items = (await db.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id))).all()
+    rows = [(it, max(0, int(it.qty or 0) - int(it.shipped_qty or 0)))
+            for it in items]
+    rows = [(it, back) for it, back in rows if back > 0]
+    stock_rows = [row for it, back in rows
+                  for row in _item_stock_rows(it, back)]
+    for product_id, variant_id, back in stock_rows:
+        model, rid = _stock_target_row(product_id, variant_id)
+        await db.execute(update(model).where(model.id == rid)
+                         .values(
+                             stock=model.stock + back,
+                             reserved_stock=case(
+                                 (model.reserved_stock >= back,
+                                  model.reserved_stock - back),
+                                 else_=0)))
+    await _sync_order_stock_to_erp(
+        db, order.seller_tenant_id or order.tenant_id,
+        stock_rows,
+        order.id, rollback=True)
+    return sum(back for _, back in rows)
+
+
+async def _rededuct_stock(db, order) -> bool:
+    """原子重新扣库存（已取消订单复活用）；任一行不足则回滚已扣部分并返回 False。"""
+    items = (await db.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id))).all()
+    deducted: list = []
+    stock_rows = [row for it in items for row in _item_stock_rows(it, it.qty)]
+    for product_id, variant_id, quantity in stock_rows:
+        model, rid = _stock_target_row(product_id, variant_id)
+        res = await db.execute(update(model).where(
+            model.id == rid, model.stock >= quantity)
+            .values(stock=model.stock - quantity,
+                   reserved_stock=model.reserved_stock + quantity))
+        if res.rowcount == 0:
+            for m2, rid2, qty in deducted:
+                await db.execute(update(m2).where(m2.id == rid2)
+                                 .values(
+                                     stock=m2.stock + qty,
+                                     reserved_stock=case(
+                                         (m2.reserved_stock >= qty,
+                                          m2.reserved_stock - qty),
+                                         else_=0)))
+            return False
+        deducted.append((model, rid, quantity))
+    await _sync_order_stock_to_erp(
+        db, order.seller_tenant_id or order.tenant_id,
+        stock_rows,
+        order.id, rollback=False)
+    return True
+
+
+async def _notify_paid(db, order) -> None:
+    from MAPstore.backend.platform_services.shop_mail import notify_paid
+    items = (await db.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id))).all()
+    await notify_paid(db, order, items)
+
+
+@router.post("/orders/{order_id}/pay")
+async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
+                    db=Depends(get_db)):
+    """继续支付：复用仍有效的 Stripe 会话，失效则重建。"""
+    order = await db.get(Order, order_id)
+    if not order or order.user_id != auth.user_id:
+        raise HTTPException(404, "order not found")
+    if order.status != "pending_payment":
+        raise HTTPException(409, f"order not payable in status '{order.status}'")
+    if not order.stripe_session_id:
+        raise HTTPException(400, "order payment channel unavailable")
+    from MAPstore.backend.platform_services.payment import PaymentError, get_payment_provider
+    acquirer = await get_payment_provider(db, order.payment_provider or "stripe")
+    session: dict = {}
+    try:
+        session = await acquirer.retrieve(
+            order.stripe_session_id)
+    except PaymentError:
+        session = {}
+    if session.get("payment_status") == "paid":
+        # Stripe 已收款但 webhook 未落地 → 直接对账确认
+        await confirm_shop_order(db, order.order_no,
+                                 session.get("payment_intent") or "")
+        await db.commit()
+        return {"order_no": order.order_no, "checkout_url": "", "paid": True}
+    if session.get("status") == "open" and session.get("url"):
+        return {"order_no": order.order_no,
+                "checkout_url": session["url"], "paid": False}
+    # 会话已失效 → 重建（沿用下单时的商品行/运费/分区国家，支持多行）
+    items = (await db.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id))).all()
+    if not items:
+        raise HTTPException(409, "order items mismatch")
+    loaded = await _load_products(db, [it.product_id for it in items])
+    zone = await _resolve_zone_for_products(
+        db, [loaded[it.product_id] for it in items if it.product_id in loaded],
+        (order.address or {}).get("country", ""))
+    if not zone:
+        raise HTTPException(422, "shipping zone no longer available")
+    user = await platform_client.user_brief(auth.user_id, db=db)
+    stripe_items = _stripe_items_with_discount(
+        [(it.product_name + (f" — {it.variant_label}"
+                             if getattr(it, 'variant_label', '') else ''),
+          it.unit_price_cents, it.qty) for it in items],
+        order.discount_cents if order.coupon_code else 0)
+    try:
+        new_checkout = await acquirer.create_checkout(
+            order_no=order.order_no, currency=order.currency,
+            items=stripe_items,
+            shipping_fee_cents=order.shipping_fee_cents,
+            # 沿用下单时的税费快照，重建会话不能少收
+            tax_cents=_order_collected_tax(order),
+            allowed_countries=[c.upper() for c in (zone.countries or [])],
+            customer_email=user["email"] or None,
+            success_url=_orders_page_url(),
+            metadata={"tenant_id": order.tenant_id, "kind": "shop"})
+    except PaymentError as e:
+        raise HTTPException(502, f"checkout unavailable: {e}")
+    if not new_checkout.ok:
+        raise HTTPException(502,
+                            f"checkout unavailable: {new_checkout.error}")
+    order.stripe_session_id = new_checkout.provider_ref
+    order.payment_provider = acquirer.provider
+    await db.commit()
+    return {"order_no": order.order_no,
+            "checkout_url": new_checkout.checkout_url, "paid": False}
+
+
+@router.post("/orders/{order_id}/cancel")
+async def cancel_order(order_id: str, auth: AuthContext = Depends(get_auth),
+                       db=Depends(get_db)):
+    """买家主动取消未支付订单并回补库存（取消后仍付款由 webhook 复活/退款兜底）。"""
+    order = await db.get(Order, order_id)
+    if not order or order.user_id != auth.user_id:
+        raise HTTPException(404, "order not found")
+    if order.status != "pending_payment":
+        raise HTTPException(
+            409, f"order not cancellable in status '{order.status}'")
+    try:
+        await osm.transition(db, order, osm.CANCELLED, reason="buyer cancel")
+    except osm.StaleOrderTransition:
+        # 上面那个 if 只是读时快照，真正的判定在 CAS：买家点取消的同一刻支付
+        # webhook 到达，就会走到这里。钱已经收了，不能再当作未支付订单取消，
+        # 否则库存被回补而订单实际已成立。
+        raise HTTPException(409, "order changed concurrently, please retry")
+    await _restock_order(db, order)
+    await db.commit()
+    await _enqueue_order_stock_events_after_commit(
+        order.seller_tenant_id or order.tenant_id,
+        await _order_stock_rows(db, order), order.id, rollback=True)
+    return {"ok": True, "status": "cancelled"}
+
+
+def _order_item_public(i) -> dict:
+    """订单行公开视图；规格取下单时的快照，不回查当前 SKU。"""
+    return {"product_name": i.product_name,
+            "unit_price_cents": i.unit_price_cents, "qty": i.qty,
+            "variant_sku": getattr(i, "variant_sku", "") or "",
+            "variant_label": getattr(i, "variant_label", "") or ""}
+
+
+def _order_public(o: Order) -> dict:
+    return {"id": o.id, "order_no": o.order_no, "status": o.status,
+            "currency": o.currency, "subtotal_cents": o.subtotal_cents,
+            "shipping_fee_cents": o.shipping_fee_cents,
+            "discount_cents": o.discount_cents,
+            "coupon_code": o.coupon_code,
+            "total_cents": o.total_cents, "address": o.address,
+            "refunded_cents": getattr(o, "refunded_cents", 0) or 0,
+            "tax_cents": getattr(o, "tax_cents", 0) or 0,
+            "duty_cents": getattr(o, "duty_cents", 0) or 0,
+            "incoterm": getattr(o, "incoterm", "DDP") or "DDP",
+            "tax_collected_cents": _order_collected_tax(o),
+            "paid_at": o.paid_at.isoformat() if o.paid_at else None,
+            "created_at": o.created_at.isoformat()}
+
+
+@router.get("/orders")
+async def my_orders(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
+    rows = (await db.scalars(select(Order).where(Order.user_id == auth.user_id)
+                             .order_by(Order.created_at.desc()))).all()
+    order_ids = [o.id for o in rows]
+    items_by_order: dict[str, list] = {}
+    refund_by_order: dict[str, str] = {}
+    shipment_by_order: dict[str, Shipment] = {}
+    if order_ids:
+        for it in (await db.scalars(select(OrderItem).where(
+                OrderItem.order_id.in_(order_ids)))).all():
+            items_by_order.setdefault(it.order_id, []).append(it)
+        # 升序遍历，后写覆盖 → 留下每单最新一条退款申请的状态
+        for rr in (await db.scalars(select(RefundRequest).where(
+                RefundRequest.order_id.in_(order_ids))
+                .order_by(RefundRequest.created_at.asc()))).all():
+            refund_by_order[rr.order_id] = rr.status
+        shipment_by_order = {s.order_id: s for s in (await db.scalars(
+            select(Shipment).where(Shipment.order_id.in_(order_ids)))).all()}
+    out = []
+    for o in rows:
+        d = _order_public(o)
+        d["items"] = [_order_item_public(i)
+                      for i in items_by_order.get(o.id, [])]
+        d["refund_request"] = refund_by_order.get(o.id)
+        shipment = shipment_by_order.get(o.id)
+        d["shipment_status"] = shipment.status if shipment else None
+        out.append(d)
+    return {"orders": out}
+
+
+@router.get("/orders/{order_id}")
+async def order_detail(order_id: str,
+                       auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
+    order = await db.get(Order, order_id)
+    if not order or not order.user_id or order.user_id != auth.user_id:
+        raise HTTPException(404, "order not found")
+    return await _order_detail_payload(db, order)
+
+
+async def _order_detail_payload(db, order) -> dict:
+    """订单详情载荷（登录用户与访客查询共用，避免两处渲染逻辑漂移）。"""
+    d = _order_public(order)
+    items = (await db.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id))).all()
+    d["items"] = [_order_item_public(i) for i in items]
+    rr = await db.scalar(select(RefundRequest).where(
+        RefundRequest.order_id == order.id)
+        .order_by(RefundRequest.created_at.desc()))
+    d["refund_request"] = rr.status if rr else None
+    d["shipments"] = await _shipments_public(db, order, items)
+    # 兼容字段：外部对接方可能仍在读单数 shipment。取**最近**一条而不是任意
+    # 一条——B2-1 去掉 order_id 唯一约束后，原来的 scalar() 会在多运单下静默
+    # 返回任取的一行，页面上就会出现「运单号时有时无、刷新一次换一个」。
+    d["shipment"] = d["shipments"][-1] if d["shipments"] else None
+    return d
+
+
+async def _shipments_public(db, order, items) -> list[dict]:
+    """该订单的全部运单，按发出时间升序；含每个包裹装了哪几行、各几件。
+
+    部分发货的意义就在这份明细上：买家要能看出「三件里先发了一件、在路上，
+    另外两件还没出库」。只给一个订单级状态是答不了这个问题的。
+    """
+    shipments = (await db.scalars(
+        select(Shipment).where(Shipment.order_id == order.id)
+        .order_by(Shipment.shipped_at))).all()
+    if not shipments:
+        return []
+
+    # 一次取全，别在循环里查——运单数虽小，但订单详情是热路径。
+    ship_ids = [s.id for s in shipments]
+    events = (await db.scalars(
+        select(TrackingEvent).where(TrackingEvent.shipment_id.in_(ship_ids))
+        .order_by(TrackingEvent.occurred_at.desc()))).all()
+    lines = (await db.scalars(
+        select(ShipmentItem)
+        .where(ShipmentItem.shipment_id.in_(ship_ids)))).all()
+
+    events_by_ship: dict[str, list] = {}
+    for e in events:
+        events_by_ship.setdefault(e.shipment_id, []).append(e)
+    lines_by_ship: dict[str, list] = {}
+    for line in lines:
+        lines_by_ship.setdefault(line.shipment_id, []).append(line)
+    name_by_item = {i.id: i.product_name for i in items}
+
+    return [{
+        "id": s.id,
+        "carrier": s.carrier, "tracking_no": s.tracking_no,
+        "status": s.status,
+        "shipped_at": s.shipped_at.isoformat() if s.shipped_at else None,
+        "delivered_at": (s.delivered_at.isoformat()
+                         if s.delivered_at else None),
+        "items": [{"order_item_id": line.order_item_id,
+                   "product_name": name_by_item.get(line.order_item_id, ""),
+                   "qty": int(line.qty or 0)}
+                  for line in lines_by_ship.get(s.id, [])],
+        "events": [{"occurred_at": (e.occurred_at.isoformat()
+                                    if e.occurred_at else None),
+                    "location": e.location or "",
+                    "description": e.description or ""}
+                   for e in events_by_ship.get(s.id, [])],
+    } for s in shipments]
+
+
+# ---------- 售后与收货 ----------
+class RefundRequestIn(BaseModel):
+    reason: str = Field("", max_length=500)
+    # 部分退款金额（分）；省略或 null 表示全额退款
+    amount_cents: int | None = Field(None, ge=1)
+
+
+# 已付款、已发货、已妥投均可申请售后（跨境商品多在收货后才发现问题）。
+# 已部分退款的订单也在内——剩余金额仍可再退，挡住会让第二次售后无路可走。
+REFUNDABLE_STATUSES = osm.REFUNDABLE_STATUSES
+
+
+@router.post("/orders/{order_id}/refund-request")
+async def request_refund(order_id: str, req: RefundRequestIn,
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    """买家发起退款申请（含已发货/已妥投），管理端审批后原路退款。"""
+    order = await db.get(Order, order_id)
+    if not order or order.user_id != auth.user_id:
+        raise HTTPException(404, "order not found")
+    if order.status not in REFUNDABLE_STATUSES:
+        raise HTTPException(
+            409, f"order not refundable in status '{order.status}'")
+    amount = req.amount_cents or 0
+    if amount and amount > order.total_cents:
+        raise HTTPException(400, "refund amount exceeds order total")
+    existing = await db.scalar(select(RefundRequest).where(
+        RefundRequest.order_id == order.id,
+        RefundRequest.status == "pending"))
+    if existing:
+        raise HTTPException(409, "refund request already pending")
+    rr = RefundRequest(tenant_id=auth.tenant_id, user_id=auth.user_id,
+                       order_id=order.id, reason=req.reason,
+                       amount_cents=amount)
+    db.add(rr)
+    await db.commit()
+    from MAPstore.backend.platform_services.shop_mail import notify_refund_request
+    await notify_refund_request(db, order, req.reason)
+    return {"ok": True, "refund_request_id": rr.id, "status": "pending",
+            "amount_cents": amount or order.total_cents,
+            "partial": bool(amount and amount < order.total_cents)}
+
+
+@router.post("/orders/{order_id}/refund-request/cancel")
+async def cancel_refund_request(order_id: str,
+                                auth: AuthContext = Depends(get_auth),
+                                db=Depends(get_db)):
+    """买家撤销待审批的退款申请；撤销后可重新发起。"""
+    order = await db.get(Order, order_id)
+    if not order or order.user_id != auth.user_id:
+        raise HTTPException(404, "order not found")
+    rr = await db.scalar(select(RefundRequest).where(
+        RefundRequest.order_id == order.id,
+        RefundRequest.status == "pending"))
+    if not rr:
+        raise HTTPException(409, "no pending refund request")
+    rr.status = "withdrawn"
+    await db.commit()
+    return {"ok": True, "status": "withdrawn"}
+
+
+@router.post("/orders/{order_id}/confirm-receipt")
+async def confirm_receipt(order_id: str,
+                          auth: AuthContext = Depends(get_auth),
+                          db=Depends(get_db)):
+    """买家确认收货：shipped → delivered（不依赖物流轨迹自动妥投）。"""
+    order = await db.get(Order, order_id)
+    if not order or order.user_id != auth.user_id:
+        raise HTTPException(404, "order not found")
+    if order.status != "shipped":
+        raise HTTPException(
+            409, f"order not confirmable in status '{order.status}'")
+    try:
+        await osm.transition(db, order, osm.DELIVERED,
+                             reason="buyer confirmed receipt")
+    except osm.StaleOrderTransition:
+        raise HTTPException(409, "order changed concurrently, please retry")
+    # 买家确认收货是对**整单**的确认，所以每个包裹都要标妥投。此前这里是
+    # scalar()，多运单下只会标到任取的一条，其余永远停在 in_transit——轨迹
+    # 轮询还会继续查它们，页面上也显示成「还在路上」。
+    now = datetime.utcnow()
+    shipments = (await db.scalars(select(Shipment).where(
+        Shipment.order_id == order.id))).all()
+    for shipment in shipments:
+        if shipment.status != "delivered":
+            shipment.status = "delivered"
+            shipment.delivered_at = now
+    await db.commit()
+    return {"ok": True, "status": "delivered"}
+
+
+# ---------- 访客订单查询与认领 ----------
+class GuestLookupIn(BaseModel):
+    order_no: str = Field(..., max_length=32)
+    token: str = Field(..., max_length=128)
+
+
+async def _guest_order(db, order_no: str, token: str) -> Order:
+    """按订单号 + 令牌取访客订单；两者都对才放行。
+
+    只有订单号不足以访问——订单号含时间戳可被枚举，令牌才是凭据。
+    """
+    order = await db.scalar(select(Order).where(
+        Order.order_no == (order_no or "").strip()))
+    digest = _hash_token((token or "").strip())
+    stored = getattr(order, "guest_token_hash", "") if order else ""
+    if not order or not stored or not digest:
+        raise HTTPException(404, "order not found")
+    if not secrets.compare_digest(stored, digest):
+        raise HTTPException(404, "order not found")
+    return order
+
+
+@router.post("/guest/orders/lookup")
+async def guest_order_lookup(req: GuestLookupIn, db=Depends(get_db)):
+    """访客凭订单号 + 令牌查订单详情与物流（免登录）。"""
+    order = await _guest_order(db, req.order_no, req.token)
+    return await _order_detail_payload(db, order)
+
+
+@router.post("/guest/orders/cancel")
+async def guest_cancel_order(req: GuestLookupIn, db=Depends(get_db)):
+    order = await _guest_order(db, req.order_no, req.token)
+    if order.status != "pending_payment":
+        raise HTTPException(
+            409, f"order not cancellable in status '{order.status}'")
+    try:
+        await osm.transition(db, order, osm.CANCELLED, reason="buyer cancel")
+    except osm.StaleOrderTransition:
+        # 上面那个 if 只是读时快照，真正的判定在 CAS：买家点取消的同一刻支付
+        # webhook 到达，就会走到这里。钱已经收了，不能再当作未支付订单取消，
+        # 否则库存被回补而订单实际已成立。
+        raise HTTPException(409, "order changed concurrently, please retry")
+    await _restock_order(db, order)
+    await db.commit()
+    await _enqueue_order_stock_events_after_commit(
+        order.seller_tenant_id or order.tenant_id,
+        await _order_stock_rows(db, order), order.id, rollback=True)
+    return {"ok": True, "status": "cancelled"}
+
+
+@router.post("/orders/claim")
+async def claim_guest_order(req: GuestLookupIn,
+                            auth: AuthContext = Depends(get_auth),
+                            db=Depends(get_db)):
+    """已登录用户认领自己此前的访客订单，之后可在「我的订单」里管理。"""
+    order = await _guest_order(db, req.order_no, req.token)
+    if order.user_id:
+        raise HTTPException(409, "order already belongs to an account")
+    order.user_id = auth.user_id
+    order.tenant_id = auth.tenant_id
+    order.guest_token_hash = ""      # 认领后令牌作废，避免旧链接继续可用
+    await db.execute(update(OrderItem).where(
+        OrderItem.order_id == order.id).values(tenant_id=auth.tenant_id))
+    await db.commit()
+    return {"ok": True, "order_id": order.id, "order_no": order.order_no}
+
+
+# ---------- 商品评价 ----------
+class ReviewIn(BaseModel):
+    order_item_id: str
+    rating: int = Field(..., ge=1, le=5)
+    title: str = Field("", max_length=128)
+    body: str = Field("", max_length=2000)
+    display_name: str = Field("", max_length=64)
+
+
+def _review_public(r: ProductReview) -> dict:
+    return {"id": r.id, "rating": r.rating, "title": r.title, "body": r.body,
+            "display_name": r.display_name or "Anonymous",
+            "variant_sku": r.variant_sku, "reply": r.reply,
+            "created_at": r.created_at.isoformat()}
+
+
+class ReturnItemIn(BaseModel):
+    order_item_id: str
+    qty: int = Field(..., ge=1, le=99)
+
+
+class ReturnRequestIn(BaseModel):
+    reason: str = Field("", max_length=500)
+    # 留空表示整单退货
+    items: list[ReturnItemIn] | None = None
+
+
+class ReturnShipIn(BaseModel):
+    carrier: str = Field(..., max_length=64)
+    tracking_no: str = Field(..., max_length=128)
+
+
+# 已发货 / 已妥投的订单才谈得上退货（未发货直接走退款即可）
+RETURNABLE_STATUSES = ("shipped", "delivered")
+
+
+def _return_public(r: ReturnRequest) -> dict:
+    return {"id": r.id, "rma_no": r.rma_no, "order_id": r.order_id,
+            "status": r.status, "reason": r.reason, "items": r.items or [],
+            "refund_amount_cents": r.refund_amount_cents,
+            "return_address": r.return_address or {},
+            "carrier": r.carrier, "tracking_no": r.tracking_no,
+            "note": r.note,
+            "created_at": r.created_at.isoformat(),
+            "approved_at": r.approved_at.isoformat() if r.approved_at else None,
+            "shipped_at": r.shipped_at.isoformat() if r.shipped_at else None,
+            "received_at": r.received_at.isoformat() if r.received_at else None,
+            "refunded_at": (r.refunded_at.isoformat()
+                            if r.refunded_at else None)}
+
+
+async def _owned_order(db, order_id: str, auth: AuthContext) -> Order:
+    order = await db.get(Order, order_id)
+    if not order or not order.user_id or order.user_id != auth.user_id:
+        raise HTTPException(404, "order not found")
+    return order
+
+
+@router.post("/orders/{order_id}/returns")
+async def create_return(order_id: str, req: ReturnRequestIn,
+                        auth: AuthContext = Depends(get_auth),
+                        db=Depends(get_db)):
+    """买家发起退货申请；可整单退，也可指定行与数量部分退。"""
+    from MAPstore.backend.platform_services.shop_rma import (build_return_items,
+                                                is_terminal,
+                                                refundable_tax_cents,
+                                                suggested_refund_cents)
+    order = await _owned_order(db, order_id, auth)
+    if order.status not in RETURNABLE_STATUSES:
+        raise HTTPException(
+            409, f"order not returnable in status '{order.status}'")
+    existing = (await db.scalars(select(ReturnRequest).where(
+        ReturnRequest.order_id == order.id))).all()
+    if any(not is_terminal(r.status) for r in existing):
+        raise HTTPException(409, "an open return already exists for this order")
+
+    order_items = (await db.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id))).all()
+    try:
+        items = build_return_items(
+            order_items, [i.model_dump() for i in (req.items or [])])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    rma = ReturnRequest(
+        tenant_id=auth.tenant_id, user_id=auth.user_id, order_id=order.id,
+        rma_no=f"RMA-{int(time.time() * 1000)}-{random.randint(100, 999)}",
+        reason=req.reason.strip(), items=items,
+        # 传折扣与商品毛额，让建议退款额扣掉折扣分摊；不传就是按毛价超退。
+        # line_alloc_total 是该订单**所有行**的分摊之和：只有它与订单级折扣
+        # 对得上，才说明这单是 B3-1 之后下的、行级值可信，可以按行推导。
+        # 退款额 = 行净额 + 行税额（B3-3）。买家付过的税，货退了就该退给他；
+        # 但税**不进商家分账冲回**，审批退款时会把两部分分开传。
+        refund_amount_cents=min(
+            suggested_refund_cents(
+                items, discount_cents=int(order.discount_cents or 0),
+                subtotal_cents=int(order.subtotal_cents or 0),
+                line_alloc_total=sum(int(i.discount_cents or 0)
+                                     for i in order_items))
+            + refundable_tax_cents(items),
+            order.total_cents))
+    db.add(rma)
+    await db.commit()
+    return _return_public(rma)
+
+
+@router.get("/returns")
+async def my_returns(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
+    rows = (await db.scalars(select(ReturnRequest).where(
+        ReturnRequest.user_id == auth.user_id)
+        .order_by(ReturnRequest.created_at.desc()))).all()
+    return {"returns": [_return_public(r) for r in rows]}
+
+
+async def _owned_return(db, return_id: str, auth: AuthContext
+                        ) -> ReturnRequest:
+    r = await db.get(ReturnRequest, return_id)
+    if not r or r.user_id != auth.user_id:
+        raise HTTPException(404, "return not found")
+    return r
+
+
+@router.post("/returns/{return_id}/ship")
+async def ship_return(return_id: str, req: ReturnShipIn,
+                      auth: AuthContext = Depends(get_auth),
+                      db=Depends(get_db)):
+    """买家回寄后填运单号，仓库据此核对收货。"""
+    from MAPstore.backend.platform_services.shop_rma import (SHIPPED,
+                                                InvalidReturnTransition,
+                                                ensure_transition)
+    r = await _owned_return(db, return_id, auth)
+    try:
+        ensure_transition(r.status, SHIPPED)
+    except InvalidReturnTransition as e:
+        raise HTTPException(409, str(e))
+    r.carrier = req.carrier.strip()
+    r.tracking_no = req.tracking_no.strip()
+    r.status = SHIPPED
+    r.shipped_at = datetime.utcnow()
+    await db.commit()
+    return _return_public(r)
+
+
+@router.post("/returns/{return_id}/cancel")
+async def cancel_return(return_id: str, auth: AuthContext = Depends(get_auth),
+                        db=Depends(get_db)):
+    """买家在寄出前撤销退货申请。"""
+    from MAPstore.backend.platform_services.shop_rma import (CANCELLED,
+                                                InvalidReturnTransition,
+                                                ensure_transition)
+    r = await _owned_return(db, return_id, auth)
+    try:
+        ensure_transition(r.status, CANCELLED)
+    except InvalidReturnTransition as e:
+        raise HTTPException(409, str(e))
+    r.status = CANCELLED
+    await db.commit()
+    return _return_public(r)
+
+
+# ---------- 地址簿 ----------
+class AddressBookIn(BaseModel):
+    name: str = Field(..., max_length=128)
+    phone: str = Field("", max_length=32)
+    country: str = Field(..., min_length=2, max_length=2)
+    state: str = Field("", max_length=64)
+    city: str = Field(..., max_length=64)
+    line1: str = Field(..., max_length=255)
+    line2: str = Field("", max_length=255)
+    zip: str = Field("", max_length=16)
+    is_default: bool = False
+
+
+def _addr_public(a: BuyerAddress) -> dict:
+    return {"id": a.id, "name": a.name, "phone": a.phone,
+            "country": a.country, "state": a.state, "city": a.city,
+            "line1": a.line1, "line2": a.line2, "zip": a.zip,
+            "is_default": a.is_default}
+
+
+@router.get("/addresses")
+async def list_addresses(auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    rows = (await db.scalars(select(BuyerAddress).where(
+        BuyerAddress.user_id == auth.user_id)
+        .order_by(BuyerAddress.is_default.desc(),
+                  BuyerAddress.updated_at.desc()))).all()
+    return {"addresses": [_addr_public(a) for a in rows]}
+
+
+async def _clear_default(db, user_id: str) -> None:
+    await db.execute(update(BuyerAddress).where(
+        BuyerAddress.user_id == user_id, BuyerAddress.is_default.is_(True))
+        .values(is_default=False))
+
+
+@router.post("/addresses")
+async def create_address(req: AddressBookIn,
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    if req.is_default:
+        await _clear_default(db, auth.user_id)
+    addr = BuyerAddress(user_id=auth.user_id, tenant_id=auth.tenant_id,
+                        **req.model_dump())
+    db.add(addr)
+    await db.commit()
+    return _addr_public(addr)
+
+
+@router.put("/addresses/{address_id}")
+async def update_address(address_id: str, req: AddressBookIn,
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    addr = await db.get(BuyerAddress, address_id)
+    if not addr or addr.user_id != auth.user_id:
+        raise HTTPException(404, "address not found")
+    if req.is_default and not addr.is_default:
+        await _clear_default(db, auth.user_id)
+    for k, v in req.model_dump().items():
+        setattr(addr, k, v)
+    await db.commit()
+    return _addr_public(addr)
+
+
+@router.delete("/addresses/{address_id}")
+async def delete_address(address_id: str,
+                         auth: AuthContext = Depends(get_auth),
+                         db=Depends(get_db)):
+    addr = await db.get(BuyerAddress, address_id)
+    if not addr or addr.user_id != auth.user_id:
+        raise HTTPException(404, "address not found")
+    await db.delete(addr)
+    await db.commit()
+    return {"ok": True}
+
+
+# ---------- webhook 分流入口（routes_billing 调用） ----------
+async def reconcile_stripe_refund(db, payment_intent: str,
+                                   amount_refunded: int = 0,
+                                   amount_total: int = 0) -> str:
+    """Stripe 侧退款对账：按 payment_intent 反查订单，按实退金额记账。
+
+    与管理端退款（``_execute_order_refund``）走同一套记账口径：累计
+    ``refunded_cents`` → 冲回商家分账 → **退满才改状态**。此前对部分退款只打
+    一条 warning 就置全额 refunded，既不写 refunded_cents 也不冲回分账——
+    商家账上留着那笔已被退掉的销售额，是实打实的资损。
+
+    退满且未发货（paid）才回补库存——部分退款不动库存，货还在买家手上。
+    本函数自行提交事务；回补分支在提交后补写 outbox 库存事件（CATALOG
+    会话，见 _enqueue_order_stock_events_after_commit）。
+    返回命中订单号，未命中返回空串。"""
+    if not payment_intent:
+        return ""
+    order = await db.scalar(select(Order).where(
+        Order.waffo_order_id == payment_intent))
+    if not order:
+        return ""
+    if order.status not in osm.REFUNDABLE_STATUSES:
+        return order.order_no
+
+    # amount_refunded 是 Stripe 对该 charge 的**累计**已退额而非本次增量，
+    # 所以增量 = 累计 - 已记账；重复投递时增量为 0，天然幂等。管理端先退、
+    # webhook 后到的情况也因此不会重复冲账。
+    total = int(amount_total or order.total_cents or 0)
+    already = int(order.refunded_cents or 0)
+    cumulative = max(already, int(amount_refunded or 0))
+    delta = cumulative - already
+    if delta <= 0:
+        return order.order_no
+
+    order.refunded_cents = cumulative
+    await refund_settlement(db, order, delta,
+                            event_key=str(order.refunded_cents))
+
+    if total and cumulative < total:
+        log.warning("partial refund on shop order %s (%s/%s), current status "
+                    "%s", order.order_no, cumulative, total, order.status)
+        # 显式标出「已部分退款」；自环不在 ALLOWED 里，重复部分退款跳过迁移，
+        # 金额由 refunded_cents 累计。竞争失败也不算错——钱已按累计额记对了，
+        # 状态标记落后一步不影响资金结论。
+        if order.status != osm.PARTIALLY_REFUNDED:
+            try:
+                await osm.transition(db, order, osm.PARTIALLY_REFUNDED,
+                                     reason="partial refund via stripe")
+            except (osm.InvalidOrderTransition, osm.StaleOrderTransition):
+                log.warning("partial-refund status mark skipped on %s",
+                            order.order_no)
+        return order.order_no
+
+    # 「有没有未发货的部分要回补」不能再用状态判断：B2-3 起 partially_shipped
+    # 真实存在，按状态判会把「发了一半」当成「全发了」，未发的那部分就再也补
+    # 不回库存。改由行级量说话，回补多少也由行级量决定。
+    unshipped_units = await _unshipped_units(db, order)
+    was_unshipped = unshipped_units > 0
+    try:
+        await osm.transition(db, order, osm.REFUNDED,
+                             reason="stripe-side full refund")
+    except osm.StaleOrderTransition:
+        # 状态被并发改走（例如管理端同时在退款）。分账冲回已按累计额幂等，
+        # 重复投递不会重复记账；这里如实返回，让 Stripe 的重试机制再走一遍。
+        log.warning("refund raced on order %s, another actor won",
+                    order.order_no)
+        return order.order_no
+    if was_unshipped:
+        await _restock_order(db, order)
+    log.warning("shop order refunded via stripe side: %s (unshipped=%s)",
+                order.order_no, was_unshipped)
+    await db.commit()
+    if was_unshipped:
+        await _enqueue_order_stock_events_after_commit(
+            order.seller_tenant_id or order.tenant_id,
+            await _order_stock_rows(db, order), order.id, rollback=True)
+    return order.order_no
+
+
+async def notify_stripe_dispute(db, payment_intent: str, dispute_id: str,
+                                reason: str) -> bool:
+    """Stripe 争议告警：反查订单并通知平台管理员（不改订单状态）。"""
+    if not payment_intent:
+        return False
+    order = await db.scalar(select(Order).where(
+        Order.waffo_order_id == payment_intent))
+    if not order:
+        return False
+    log.error("payment dispute on shop order %s dispute=%s reason=%s",
+              order.order_no, dispute_id, reason)
+    from MAPstore.backend.platform_services.shop_mail import notify_dispute
+    await notify_dispute(order, dispute_id, reason)
+    return True
+
+
+async def _bump_coupon_usage(db, order) -> None:
+    """支付确认时优惠券使用次数 +1（仅首次 pending/cancelled→paid 调用）。"""
+    if not order.coupon_code:
+        return
+    await db.execute(update(ShopCoupon).where(
+        ShopCoupon.code == order.coupon_code)
+        .values(used_count=ShopCoupon.used_count + 1))
+
+
+async def _accrue_settlement(db, order) -> None:
+    """支付确认同事务内计提商家分账；分账异常绝不影响支付落库。"""
+    try:
+        from MAPstore.backend.platform_services.shop_settlement import accrue_order_paid
+        await accrue_order_paid(db, order)
+    except Exception:
+        log.exception("settlement accrual failed order=%s", order.order_no)
+
+
+async def refund_settlement(db, order, refunded_cents: int,
+                            event_key: str = "", *,
+                            goods_cents: int | None = None) -> None:
+    """退款冲回商家分账（按累计已退金额幂等，支持多次部分退）。
+
+    ``goods_cents``：这笔退款里属于商品净额的部分，调用方知道就传。
+    RMA 退货退的是纯商品价，不传会被当成整单按比例切一刀，导致少冲回
+    （见 accrue_order_refund 的说明）。
+    """
+    try:
+        from MAPstore.backend.platform_services.shop_settlement import accrue_order_refund
+        await accrue_order_refund(db, order, refunded_cents, event_key,
+                                  goods_cents=goods_cents)
+    except Exception:
+        log.exception("settlement refund failed order=%s", order.order_no)
+
+
+async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
+    """SHOP- 前缀订单支付确认（Waffo / Stripe 共用）。返回 True 表示命中。
+
+    资损兜底：订单已被超时取消但买家仍完成支付时，尝试复活（重新扣库存），
+    库存不足则自动全额退款。本函数自行提交事务；复活分支在提交后补写
+    outbox 库存事件（CATALOG 会话，见 _enqueue_order_stock_events_after_commit）。
+    """
+    order = await db.scalar(select(Order).where(Order.order_no == order_no))
+    if not order:
+        return False
+    revived = False
+    if order.status == "pending_payment":
+        try:
+            await osm.transition(
+                db, order, osm.PAID, reason="payment confirmed",
+                extra={"paid_at": datetime.utcnow(),
+                       # 通用支付单号字段，与状态同一条 UPDATE 落盘
+                       "waffo_order_id": pay_order_id,
+                       # B6-2：通道无关引用。provider 若下单时没盖章
+                       # （存量在途单），按前缀兜底推断一次
+                       "payment_ref": pay_order_id,
+                       "payment_provider": order.payment_provider or (
+                           "stripe" if pay_order_id.startswith("pi_")
+                           else "waffo")})
+        except osm.StaleOrderTransition:
+            # 并发方（另一次 webhook 投递 / 超时取消任务）已经改走了状态。
+            # 重试也只会重复竞争，如实返回「订单存在」即可——真正的支付确认
+            # 由赢的那一方完成，重复计提由 _accrue_settlement 的幂等键兜住。
+            log.warning("confirm raced on order %s, another actor won",
+                        order_no)
+            return True
+        await _bump_coupon_usage(db, order)
+        await enqueue_event(
+            db, tenant_id=order.tenant_id, event_type="order.paid",
+            idempotency_key=f"order:{order.id}:paid",
+            aggregate_type="order", aggregate_id=order.id,
+            payload={"order_id": order.id, "order_no": order.order_no,
+                     "status": order.status})
+        await _accrue_settlement(db, order)
+        log.info("shop order paid: %s", order_no)
+        await _notify_paid(db, order)
+    elif order.status == "cancelled":
+        # 支付单号先落：即使复活失败、走自动退款，也要留下它供人工对账
+        order.waffo_order_id = pay_order_id
+        order.payment_ref = pay_order_id     # B6-2
+        if not order.payment_provider:
+            order.payment_provider = ("stripe"
+                                      if pay_order_id.startswith("pi_")
+                                      else "waffo")
+        if await _rededuct_stock(db, order):
+            try:
+                await osm.transition(db, order, osm.PAID,
+                                     reason="revived after cancel",
+                                     extra={"paid_at": datetime.utcnow()})
+            except osm.StaleOrderTransition:
+                # 关键：这条路径**必须回滚**。到这里 _rededuct_stock 已经扣过
+                # 一次库存，而赢的那一方也会扣一次；不丢弃我们这次，同一笔订单
+                # 就被扣了两遍库存。前一个分支没有这个问题（迁移之前没动过
+                # 任何东西），但这里有。
+                await db.rollback()
+                log.warning("revive raced on order %s, another actor won",
+                            order_no)
+                return True
+            await _bump_coupon_usage(db, order)
+            await enqueue_event(
+                db, tenant_id=order.tenant_id, event_type="order.paid",
+                idempotency_key=f"order:{order.id}:paid",
+                aggregate_type="order", aggregate_id=order.id,
+                payload={"order_id": order.id, "order_no": order.order_no,
+                         "status": order.status, "revived": True})
+            await _accrue_settlement(db, order)
+            log.info("shop order revived after cancel: %s", order_no)
+            await _notify_paid(db, order)
+            revived = True
+        else:
+            # 库存不足无法复活 → 全额退款。**先退钱再改状态**：此前顺序是反的，
+            # 退款失败时订单仍显示 refunded，买家钱没回去却查不出问题。
+            # 同时必须写 refunded_cents，否则管理端看到「已退款但已退金额为 0」，
+            # 再退一次就是重复退款（_execute_order_refund 按它算可退余额）。
+            log.warning("shop order paid but out of stock, auto-refund: %s",
+                        order_no)
+            from MAPstore.backend.platform_services.payment import get_payment_provider
+            try:
+                acquirer = await get_payment_provider(
+                    db, order.payment_provider or "stripe")
+                await acquirer.refund(pay_order_id)
+            except Exception as e:  # noqa: BLE001
+                log.exception("auto refund failed order=%s pi=%s",
+                              order_no, pay_order_id)
+                # 状态维持 cancelled——它如实描述了「未履约且未退款」。
+                # 钱还在平台手上，只能靠人工兜底，所以必须告警。
+                from MAPstore.backend.platform_services.shop_mail import notify_refund_stuck
+                try:
+                    await notify_refund_stuck(order, str(e)[:500])
+                except Exception:  # noqa: BLE001 —— 告警失败不改变资金结论
+                    log.exception("refund stuck alert failed order=%s",
+                                  order_no)
+            else:
+                await osm.transition(
+                    db, order, osm.REFUNDED,
+                    reason="auto-refund: out of stock after late payment",
+                    extra={"refunded_cents": int(order.total_cents or 0)})
+    await db.commit()
+    if revived:
+        await _enqueue_order_stock_events_after_commit(
+            order.seller_tenant_id or order.tenant_id,
+            await _order_stock_rows(db, order), order.id)
+    return True
+
+
+# ---------- 商品图片（公开访问） ----------
+_IMAGE_EXT_MIME = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".webp": "image/webp", ".gif": "image/gif", ".svg": "image/svg+xml",
+}
+
+
+@router.get("/media/{key:path}")
+async def shop_media(key: str, request: Request):
+    """minio 商品图片同源代理（免登录，供 <img> 直接引用）。
+
+    仅放行 products/ 前缀对象，避免暴露 runs/checkpoints 等内部对象；
+    键不可变，24h 缓存 + ETag 支持 304。"""
+    key = key.strip("/")
+    if not key.startswith("products/"):
+        raise HTTPException(404, "image not found")
+    etag = f'"{key}"'
+    cache = {"Cache-Control": "public, max-age=86400", "ETag": etag}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=cache)
+    try:
+        data = await object_storage.get(key)
+    except Exception:
+        raise HTTPException(404, "image not found")
+    mime = next((m for ext, m in _IMAGE_EXT_MIME.items()
+                 if key.lower().endswith(ext)), "application/octet-stream")
+    return Response(content=data, media_type=mime, headers=cache)
+
+
+# ---------- AI 采购助手（对话，经 new-api 网关调用 LLM + 工具） ----------
+class AiChatIn(BaseModel):
+    messages: list[dict] = Field(default_factory=list)
+    lang: str | None = None
+
+
+_AI_MAX_TURNS = 5            # agent 工具循环最大轮数
+_AI_MODEL = "deepseek-chat"
+
+
+def _ai_system(lang: str) -> str:
+    base = "zh-CN" if lang.startswith("zh") else \
+           ("en" if lang == "en" else lang)
+    return f"""你是「MAP Shop」跨境商城的 AI 采购管家。用户语言为 {base}，请始终用该语言回答。
+
+能力与规则：
+1. 优先调用工具获取真实数据（商品搜索、运费试算、商品对比），不要编造商品名/价格/库存。
+2. 推荐商品时给出名称、价格与一句话理由，数量精炼（3-5 个为宜）。
+3. 用户问物流/订单时，引导到「我的订单」页查看实时轨迹。
+4. 涉及支付，说明支持 Stripe 与 Waffo。
+5. 回答简洁友好，可用短列表；不要长篇大论。
+6. 如果工具结果为空，如实说明并给出替代建议（如换个关键词）。"""
+
+
+_AI_TOOLS = [
+    {"type": "function", "function": {
+        "name": "search_products",
+        "description": "在商品库按关键词/分类/价格上限搜索在售商品",
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string",
+                      "description": "商品名称或描述关键词（可留空）"},
+            "category": {"type": "string",
+                         "description": "分类 slug，如 consumer-electronics"},
+            "max_price_cents": {"type": "integer",
+                                "description": "价格上限（分），如 2000=20 元"},
+            "limit": {"type": "integer",
+                      "description": "返回条数，默认 5，最多 8"},
+        }, "required": []}}},
+    {"type": "function", "function": {
+        "name": "shipping_quote",
+        "description": "按国家计算单件商品运费",
+        "parameters": {"type": "object", "properties": {
+            "product_id": {"type": "string"},
+            "country": {"type": "string", "description": "ISO 二字码，如 US"},
+            "qty": {"type": "integer", "default": 1},
+        }, "required": ["product_id", "country"]}}},
+    {"type": "function", "function": {
+        "name": "product_compare",
+        "description": "对比多款商品的规格与价格",
+        "parameters": {"type": "object", "properties": {
+            "product_ids": {"type": "array", "items": {"type": "string"},
+                            "description": "2-3 个商品 id"},
+        }, "required": ["product_ids"]}}},
+]
+
+
+def _ai_product_public(p: Product, lang: str) -> dict:
+    return {
+        "id": p.id,
+        "name": _localized(getattr(p, "names", None), lang, p.name),
+        "price_cents": p.price_cents,
+        "currency": p.currency,
+        "stock": p.stock,
+        "weight_g": p.weight_g or 0,
+        "description": (_localized(getattr(p, "descriptions", None), lang,
+                                   p.description or ""))[:160],
+        "image_url": _resolve_image_url(p.image_url),
+        "in_stock": p.stock > 0,
+    }
+
+
+async def _ai_tool_search(db, args: dict, lang: str) -> dict:
+    ptid = await platform_tenant_id(db)
+    q = select(Product).where(Product.tenant_id == ptid,
+                              Product.active.is_(True))
+    query = (args.get("query") or "").strip()
+    if query:
+        like = f"%{query}%"
+        q = q.where(Product.name.ilike(like) | Product.description.ilike(like))
+    if args.get("category"):
+        ids = await _category_subtree_ids(db, ptid, args["category"])
+        if ids:
+            q = q.where(Product.category_id.in_(ids))
+    if args.get("max_price_cents"):
+        q = q.where(Product.price_cents <= int(args["max_price_cents"]))
+    limit = max(1, min(int(args.get("limit") or 5), 8))
+    rows = (await db.scalars(q.order_by(Product.price_cents.asc())
+                             .limit(limit))).all()
+    return {"products": [_ai_product_public(p, lang) for p in rows]}
+
+
+async def _ai_tool_quote(db, args: dict, lang: str) -> dict:
+    p = await db.get(Product, args.get("product_id", ""))
+    if not p or not p.active:
+        return {"error": "product not found"}
+    qty = max(1, int(args.get("qty") or 1))
+    country = (args.get("country") or "US").upper()
+    zones = (await db.scalars(select(ShippingZone).where(
+        ShippingZone.tenant_id == p.tenant_id))).all()
+    hit = next((z for z in zones if country in (z.countries or [])), None)
+    fee = 0
+    if hit:
+        fee = _quote_fee(hit, qty, (p.weight_g or 0))
+    return {
+        "product_name": _localized(getattr(p, "names", None), lang, p.name),
+        "country": country,
+        "qty": qty,
+        "shipping_fee_cents": fee,
+        "currency": p.currency,
+    }
+
+
+async def _ai_tool_compare(db, args: dict, lang: str) -> dict:
+    ids = (args.get("product_ids") or [])[:3]
+    rows = []
+    for pid in ids:
+        p = await db.get(Product, pid)
+        if p and p.active:
+            rows.append(_ai_product_public(p, lang))
+    return {"products": rows}
+
+
+async def _ai_tool_dispatch(db, name: str, args: dict, lang: str) -> dict:
+    if name == "search_products":
+        return await _ai_tool_search(db, args, lang)
+    if name == "shipping_quote":
+        return await _ai_tool_quote(db, args, lang)
+    if name == "product_compare":
+        return await _ai_tool_compare(db, args, lang)
+    return {"error": f"unknown tool {name}"}
+
+
+async def _ai_agent(messages: list[dict], lang: str, db) -> dict:
+    """工具调用的 agent 循环；经 model_router 调用 LLM。
+
+    按**店铺所属平台租户**计费/熔断/选路（不再是一期那个全平台共享的
+    单一网关令牌）——访客对话本身不挂租户身份，但账算在店铺主体名下，
+    与「谁承担这份成本」的事实一致。
+
+    返回 {"reply": 文本, "products": [推荐商品卡片]}。
+    """
+    import json as _json
+    from uuid import uuid4
+
+    from app.platform_services.billing import BillingService
+    from app.platform_services.cost_timeseries import CostTimeseries
+    from app.platform_services.policy import PolicyService
+    from app.runtime.budget import BudgetExceeded, BudgetGuard
+    from app.runtime.model_router import ModelRouter
+
+    tenant_id = await platform_tenant_id(db)
+    router = ModelRouter.get()
+    tenant_token = await BillingService.get_tenant_newapi_token(db, tenant_id)
+    policy = await PolicyService.get(db, tenant_id)
+    history = [{"role": "system", "content": _ai_system(lang)}] + list(messages)
+    seen: dict[str, dict] = {}
+
+    for _turn in range(_AI_MAX_TURNS):
+        est_p, est_c = router.estimate_tokens(history)
+        est_cost = router.estimate_cost_usd("", _AI_MODEL, est_p, est_c)
+        call_scope = f"shop-ai-chat:{tenant_id}:{uuid4().hex[:12]}"
+        try:
+            await BudgetGuard.reserve(tenant_id, call_scope, est_cost, policy)
+        except BudgetExceeded:
+            return {"reply": "AI 助手当前繁忙，请稍后再试。",
+                    "products": list(seen.values())}
+        try:
+            result = await router.chat(_AI_MODEL, history, _AI_TOOLS,
+                                       tenant_id=tenant_id,
+                                       tenant_token=tenant_token)
+        except Exception:
+            await BudgetGuard.settle(tenant_id, call_scope, est_cost, 0.0)
+            raise
+        await BudgetGuard.settle(tenant_id, call_scope, est_cost,
+                                 result.cost_usd)
+        await CostTimeseries.record(tenant_id, result.cost_usd)
+        if not result.tool_calls:
+            return {"reply": result.content or "",
+                    "products": list(seen.values())}
+
+        history.append(result.as_message())
+        for tc in result.tool_calls:
+            tool_result = await _ai_tool_dispatch(db, tc.name, tc.args, lang)
+            if tc.name in ("search_products", "product_compare"):
+                for prod in tool_result.get("products") or []:
+                    seen.setdefault(prod["id"], prod)
+            history.append({
+                "role": "tool", "tool_call_id": tc.id,
+                "content": _json.dumps(tool_result, ensure_ascii=False),
+            })
+
+    return {"reply": "处理超时，请换个问法再试。",
+            "products": list(seen.values())}
+
+
+@router.post("/ai-chat")
+async def ai_chat(req: AiChatIn, request: Request,
+                  auth: AuthContext | None = Depends(get_auth_optional),
+                  db=Depends(get_db)):
+    """AI 采购助手对话端点：经 new-api 网关调用 DeepSeek + 工具检索。
+
+    入参：messages（对话历史，末尾为当前问题）+ 可选 lang。
+    限流：20 次/分钟（按 IP）。
+    返回：{"reply": 文本, "products": [商品卡片], "lang", "ts"}。
+    """
+    await rate_limit(request, "20/minute", "ai-chat")
+    msgs = req.messages or []
+    if not msgs:
+        raise HTTPException(400, "messages required")
+    last = msgs[-1]
+    content = (last.get("content") or "").strip()
+    if not content or len(content) > 500:
+        raise HTTPException(400, "message content empty or too long (>500 chars)")
+    lng = req.lang or _resolve_lang(request, None)
+    try:
+        out = await _ai_agent(msgs[-8:], lng, db)
+    except Exception as e:
+        log.warning("ai-chat failed: %s", e)
+        raise HTTPException(502, "AI service temporarily unavailable")
+    return {"reply": out["reply"],
+            "products": out["products"],
+            "lang": lng,
+            "ts": datetime.utcnow().isoformat()}
+
+
+async def _sync_order_stock_to_erp(db, seller_tid: str,
+                                   rows: list[tuple[str, str, int]],
+                                   order_id: str, rollback: bool = False
+                                   ) -> None:
+    """下单/回补时同步卖家 ERP 仓库库存与流水（同一事务）。
+
+    - 仅当卖家已启用仓库（存在默认仓）时生效；无仓库跳过。
+    - erp_inventory 行存在才扣减（防负库存）；流水无论有无仓库行都写，
+      提供完整审计（ErpStockMovement）。
+      注：ERP sales_30d 口径仍为发货流水（out/fulfill_out），本函数不改变
+      该指标；它保证的是仓库可用库存与调拨预留校验即时准确。
+    - type=order（下单扣减）/ restock（取消/退款回补）。
+    - outbox inventory.adjusted 事件不在本事务内写（outbox 表随 ERP 域绑
+      CATALOG，订单事务提交后经 CATALOG 会话补写，见
+      _enqueue_order_stock_events_after_commit）。
+    """
+    from MAPstore.backend.domain.erp_models import (ErpInventory, ErpStockMovement,
+                                       ErpWarehouse)
+    from app.domain.models import uid
+    wid = await db.scalar(select(ErpWarehouse.id).where(
+        ErpWarehouse.tenant_id == seller_tid,
+        ErpWarehouse.is_default.is_(True),
+        ErpWarehouse.active.is_(True)))
+    if not wid:
+        return
+    mtype = "restock" if rollback else "order"
+    reason = "订单取消/退款回补" if rollback else "商城订单"
+    for pid, vid, n in rows:
+        if not rollback:
+            await db.execute(
+                update(ErpInventory)
+                .where(ErpInventory.tenant_id == seller_tid,
+                       ErpInventory.warehouse_id == wid,
+                       ErpInventory.product_id == pid,
+                       ErpInventory.variant_id == vid,
+                       (ErpInventory.qty - n) >= 0)
+                .values(qty=ErpInventory.qty - n))
+        else:
+            await db.execute(
+                update(ErpInventory)
+                .where(ErpInventory.tenant_id == seller_tid,
+                       ErpInventory.warehouse_id == wid,
+                       ErpInventory.product_id == pid,
+                       ErpInventory.variant_id == vid)
+                .values(qty=ErpInventory.qty + n))
+        mid = uid()
+        db.add(ErpStockMovement(
+            id=mid, tenant_id=seller_tid, type=mtype, qty=n,
+            product_id=pid, variant_id=vid, warehouse_id=wid,
+            reason=reason, ref_id=order_id))
+
+
+async def _order_stock_rows(db, order) -> list[tuple[str, str, int]]:
+    """订单行库存三元组（product_id, variant_id, qty）——补写事件用。"""
+    items = (await db.scalars(select(OrderItem).where(
+        OrderItem.order_id == order.id))).all()
+    return [row for item in items for row in _item_stock_rows(item, item.qty)]
+
+
+async def _enqueue_order_stock_events_after_commit(seller_tid: str,
+                                                   rows: list[tuple[str, str, int]],
+                                                   order_id: str,
+                                                   rollback: bool = False) -> None:
+    """订单事务提交后补写 outbox 事件（独立 CATALOG 会话，分库安全）。
+
+    erp_inventory 扣减与流水仍在订单事务内（单库直写约定）；outbox 行若
+    也在订单事务内写，分库后 ORDER 库没有该表会静默失败、事件丢失。
+    提交后用 CATALOG 会话补写；发布由 ERP outbox 后台循环负责（不在请求
+    路径内扫描全表，避免连带处理历史事件）。失败仅记日志（事件尽力而为）。
+    """
+    from app.infra.db import session_for
+    from app.infra.db_bindings import CATALOG
+    from MAPstore.services.shop_erp.events import enqueue_event
+    mtype = "restock" if rollback else "order"
+    reason = "订单取消/退款回补" if rollback else "商城订单"
+    try:
+        async with session_for(CATALOG) as db:
+            for pid, vid, n in rows:
+                await enqueue_event(
+                    db, tenant_id=seller_tid,
+                    event_type="inventory.adjusted",
+                    idempotency_key=f"shop-order-stock:{order_id}:{pid}:{vid}:{mtype}",
+                    aggregate_type="stock_movement",
+                    aggregate_id=f"{order_id}:{pid}:{vid}:{mtype}",
+                    payload={"type": mtype, "product_id": pid,
+                             "variant_id": vid,
+                             "delta": (-n if not rollback else n),
+                             "new_qty": None, "ref_id": order_id,
+                             "reason": reason})
+            await db.commit()
+    except Exception:  # noqa: BLE001 —— 事件尽力而为，不阻断订单
+        log.exception("enqueue order stock events failed: %s", order_id)

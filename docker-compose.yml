@@ -22,33 +22,33 @@ services:
       retries: 12
   # ---- 电商微服务（应用层拆分，共享数据库）----
   shop-catalog:
-    build: { context: ., dockerfile: services/Dockerfile.microservice, args: { SERVICE: shop_catalog } }
+    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, args: { SERVICE: shop_catalog } }
     restart: unless-stopped
     env_file: .env
     depends_on: [postgres, redis, nacos]
-    command: uvicorn services.shop_catalog.main:app --host 0.0.0.0 --port 8000
+    command: uvicorn MAPstore.services.shop_catalog.main:app --host 0.0.0.0 --port 8000
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
       interval: 10s
       timeout: 5s
       retries: 12
   shop-order:
-    build: { context: ., dockerfile: services/Dockerfile.microservice, args: { SERVICE: shop_order } }
+    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, args: { SERVICE: shop_order } }
     restart: unless-stopped
     env_file: .env
     depends_on: [postgres, redis, nacos]
-    command: uvicorn services.shop_order.main:app --host 0.0.0.0 --port 8000
+    command: uvicorn MAPstore.services.shop_order.main:app --host 0.0.0.0 --port 8000
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
       interval: 10s
       timeout: 5s
       retries: 12
   shop-support:
-    build: { context: ., dockerfile: services/Dockerfile.microservice, args: { SERVICE: shop_support } }
+    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, args: { SERVICE: shop_support } }
     restart: unless-stopped
     env_file: .env
     depends_on: [postgres, redis, nacos]
-    command: uvicorn services.shop_support.main:app --host 0.0.0.0 --port 8000
+    command: uvicorn MAPstore.services.shop_support.main:app --host 0.0.0.0 --port 8000
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
       interval: 10s
@@ -56,25 +56,26 @@ services:
       retries: 12
   # shop-erp：一站式跨境电商运营服务（对标店小秘，Agent 化智能点走 LLM 网关）
   shop-erp:
-    build: { context: ., dockerfile: services/Dockerfile.microservice, args: { SERVICE: shop_erp } }
+    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, args: { SERVICE: shop_erp } }
     restart: unless-stopped
     env_file: .env
     # The ERP service runs inside the compose network; localhost would point
     # back to the service container and make the Registry-backed Data API miss
     # Doris.  Host-side analytics tools keep their 127.0.0.1:9030 defaults.
     environment:
+      AGENT_SERVICE_URL: http://agent:8000
       DORIS_HOST: doris-fe
       DORIS_QUERY_PORT: "9030"
       DORIS_DATABASE: map_analytics
-    depends_on: [postgres, redis, nacos]
-    command: uvicorn services.shop_erp.main:app --host 0.0.0.0 --port 8000
+    depends_on: [postgres, redis, nacos, agent]
+    command: uvicorn MAPstore.services.shop_erp.main:app --host 0.0.0.0 --port 8000
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
       interval: 10s
       timeout: 5s
       retries: 12
   agent:
-    build: { context: ., dockerfile: services/Dockerfile.microservice, args: { SERVICE: agent } }
+    build: { context: ., dockerfile: agent/Dockerfile }
     restart: unless-stopped
     env_file: .env
     depends_on: [postgres, redis, nacos]
@@ -90,7 +91,7 @@ services:
     env_file: .env
     depends_on: [postgres, redis, minio, nacos]
     volumes: ["newapidata:/newapi-data:ro"]
-    command: python -m app.execution.worker
+    command: python -m agent.execution.worker
     deploy: { replicas: 3 }
   scheduler:
     build: .
@@ -241,7 +242,8 @@ services:
     restart: "no"
   # ---- Nacos（配置中心 + 注册中心）----
   nacos:
-    image: nacos/nacos-server:v2.3.2
+    # 2.5.x 保持 Nacos v2 协议兼容，同时官方镜像提供 linux/arm64 manifest。
+    image: nacos/nacos-server:v2.5.3
     restart: unless-stopped
     # 同上：宿主 8848/9848 被占用，改宿主 18848/19848（容器内端口不变）。
     ports: ["127.0.0.1:18848:8848", "127.0.0.1:19848:9848"]

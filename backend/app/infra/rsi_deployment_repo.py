@@ -1,9 +1,9 @@
-"""``app.engine.rsi.deployment_history.DeploymentHistoryRepo`` 的 SQLAlchemy
+"""``agent.engine.rsi.deployment_history.DeploymentHistoryRepo`` 的 SQLAlchemy
 落地：真正把部署记录写进 ``rsi_deployment_records`` 表（表归属见
 ``app.infra.db_bindings.TABLE_DB`` —— 随 PLATFORM，RSI 是引擎/平台级
 治理概念，不属于任何单一业务域）。
 
-引擎层（``app.engine.rsi.deployment_history``）只声明协议，本模块是它
+引擎层（``agent.engine.rsi.deployment_history``）只声明协议，本模块是它
 在 infra 层的一个实现——这是 F-9 系列一贯的边界原则（引擎不写库）在
 RSI 部署史这个新切片上的延伸。
 """
@@ -12,7 +12,7 @@ from __future__ import annotations
 from sqlalchemy import select
 
 from app.domain.rsi_models import RsiDeploymentRecord
-from app.engine.rsi.pacing import DeploymentRecord
+from agent.engine.rsi.pacing import DeploymentRecord
 from app.infra.db import session_for
 from app.infra.db_bindings import PLATFORM
 

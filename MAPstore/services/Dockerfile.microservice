@@ -1,0 +1,22 @@
+# 电商微服务通用镜像（shop-catalog / shop-order / shop-support）
+# 构建（仓库根目录作为 context）：docker build --build-arg SERVICE=shop_catalog -f MAPstore/services/Dockerfile.microservice .
+# 运行：uvicorn MAPstore.services.<SERVICE>.main:app
+FROM python:3.12-slim
+
+ARG SERVICE=shop_catalog
+ENV SERVICE=${SERVICE}
+
+WORKDIR /srv
+COPY backend/requirements.txt backend/requirements.txt
+RUN pip install --no-cache-dir -r backend/requirements.txt
+COPY backend backend
+# 电商服务的 canonical 源码位于 MAPstore/services。只复制 canonical
+# 树，运行时只从该 canonical 包加载服务。
+COPY MAPstore MAPstore
+# backend/app 与 MAPstore 包都进入 sys.path。
+ENV PYTHONPATH=/srv/backend:/srv
+ENV PYTHONUNBUFFERED=1
+
+WORKDIR /srv/backend
+EXPOSE 8000
+CMD ["sh", "-c", "uvicorn MAPstore.services.${SERVICE}.main:app --host 0.0.0.0 --port 8000"]

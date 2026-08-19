@@ -4,14 +4,14 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import select
 
-from app.domain.e1_notifications import (
+from MAPstore.backend.domain.e1_notifications import (
     NotificationMessage, NotificationPreference, NotificationProvider)
-from app.domain.e2_customers import (
+from MAPstore.backend.domain.e2_customers import (
     CustomerPointsLedger, CustomerProfile, CustomerStoreCredit,
     CustomerSubscription)
-from app.domain.e3_b2b import B2bPriceTier, B2bQuoteRequest
-from app.domain.e4_apac import ApacCarrierRoute, ApacTaxRule, PaymentMethod
-from services.shop_erp import apac_market as apac
+from MAPstore.backend.domain.e3_b2b import B2bPriceTier, B2bQuoteRequest
+from MAPstore.backend.domain.e4_apac import ApacCarrierRoute, ApacTaxRule, PaymentMethod
+from MAPstore.services.shop_erp import apac_market as apac
 
 pytestmark = pytest.mark.asyncio
 

@@ -2,11 +2,11 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.d6_data_transfer import (
+from MAPstore.backend.domain.d6_data_transfer import (
     DataImportBatch, DataExportJob, ProductImportRef, ShopSiteBinding)
-from app.domain.erp_models import ErpWebsiteSite
+from MAPstore.backend.domain.erp_models import ErpWebsiteSite
 from app.domain.models import Product
-from services.shop_erp.data_transfer import (
+from MAPstore.services.shop_erp.data_transfer import (
     bind_site, default_site_for_shop, export_entities, import_products)
 
 pytestmark = pytest.mark.asyncio

@@ -3,7 +3,7 @@
 背景（F遗-9）：SEO pack 接入时号称「0 行引擎改动」，但判据只写在提交信息里，
 没有 CI 断言守着——下一次改动完全可能悄悄破例而无人发现。本文件把判据钉进
 CI：既守「domain pack 接入引擎代码改动 = 0 行」这句契约设计验收标准
-（``app/engine/contracts.py`` 模块 docstring），也守
+（``agent/engine/contracts.py`` 模块 docstring），也守
 ``docs/phase2/dev/agent.md`` §3 的六条引擎不变量里能被静态断言的部分。
 
 --------------------------------------------------------------------------
@@ -11,9 +11,9 @@ CI：既守「domain pack 接入引擎代码改动 = 0 行」这句契约设计�
 --------------------------------------------------------------------------
 
 #1 引擎代码**不得出现领域字面量**（"commerce"/"seo"/"sku"/"url"）
-   —— CI grep 断言扫 backend/app/engine/
+   —— CI grep 断言扫 agent/engine/
    落法：本文件的断言 A（``test_no_unallowlisted_domain_literals_in_engine``）
-   对 backend/app/engine/**/*.py 做逐行大小写不敏感扫描，命中
+   对 agent/engine/**/*.py 做逐行大小写不敏感扫描，命中
    commerce/seo/erp/shop/pricing/cart 六词中任一者且不在显式 allowlist
    （见下方 ``ALLOWLIST``）即判失败；另加
    ``test_engine_does_not_import_packs`` 静态断言引擎不反向 import
@@ -57,12 +57,12 @@ CI：既守「domain pack 接入引擎代码改动 = 0 行」这句契约设计�
 #6 ``Environment.inject()`` **禁止直写数据库** —— CI 断言；必须走真实业务链路
    落法：**部分静态可断言，部分不能**。
    - 可断言部分：``test_engine_env_does_not_import_db_session`` 用 AST
-     断言 ``backend/app/engine/env/`` 下不 import 任何 sqlalchemy
+     断言 ``agent/engine/env/`` 下不 import 任何 sqlalchemy
      会话相关符号——engine 层连「有没有能力直写库」这件事本身都不该具备。
    - 不能断言部分：「``inject()`` 必须真的走通埋点接口→下单 API→支付回调
      →履约」是一条要接真实业务链路的端到端属性，只存在于具体 domain pack
      的 Environment 实现里（``app/packs/*/sim.py``），不在
-     ``backend/app/engine/`` 范围内，因此不属于「引擎纯净度」测试的管辖——
+     ``agent/engine/`` 范围内，因此不属于「引擎纯净度」测试的管辖——
      engine 层本身只定义抽象 ``Environment`` Protocol 和一个不碰任何
      I/O 的参照实现 ``SimpleEnvironment``（其「inject 只追加事件日志、
      不直接改 state」的行为已由既有测试
@@ -74,7 +74,7 @@ CI：既守「domain pack 接入引擎代码改动 = 0 行」这句契约设计�
 断言 A（域无关性）现状扫描方法论
 --------------------------------------------------------------------------
 
-对 backend/app/engine/**/*.py 逐行做大小写不敏感的子串扫描，命中词表
+对 agent/engine/**/*.py 逐行做大小写不敏感的子串扫描，命中词表
 ``DOMAIN_LITERALS`` 中任一者视为命中。命中分两类：
 
 - ``kind="coincidence"``（变量名/单词巧合，误伤）：命中词是某个无关英文
@@ -83,9 +83,9 @@ CI：既守「domain pack 接入引擎代码改动 = 0 行」这句契约设计�
 - ``kind="grandfathered_doc"``（文档/注释里的真实领域词提及，非误伤）：
   这些行确实在讨论电商/SEO 域作为设计动机的例子（如 contracts.py 顶部
   「本文件字段经过电商与 SEO 双域校验」），或引用了真实存在的 domain pack
-  模块路径作为例证（如 ``app.packs.commerce.rsi_round``）。它们**不是**
+  模块路径作为例证（如 ``MAPstore.packs.commerce.rsi_round``）。它们**不是**
   变量名巧合，是有意的领域词使用——但都是纯文档性质，不构成引擎运行时对
-  具体领域的代码依赖。由于任务边界不允许改动 ``backend/app/engine/``
+  具体领域的代码依赖。由于任务边界不允许改动 ``agent/engine/``
   任何文件，这些暂时进 allowlist 放行，但在此明确标注为「真污染候选，
   非误伤」，等待验收者决策是否要求 domain pack owner 改写措辞（如把具体
   领域名换成完全抽象的占位符）。**新增此类命中不会被这份 allowlist
@@ -105,13 +105,13 @@ from dataclasses import dataclass
 
 import pytest
 
-from app.engine.contracts import (
+from agent.engine.contracts import (
     ApprovalRule, ContractError, Playbook, SignalSpec, ToolSpec,
 )
-from app.engine.rsi.guard import ProtectedResource
+from agent.engine.rsi.guard import ProtectedResource
 
 _TESTS_DIR = pathlib.Path(__file__).resolve().parent
-ENGINE_ROOT = _TESTS_DIR.parent / "app" / "engine"
+ENGINE_ROOT = _TESTS_DIR.parent.parent / "agent" / "engine"
 
 # 至少必须覆盖这六个领域字面量（任务书 §断言A 的最低要求）；可以更多，不能更少。
 DOMAIN_LITERALS: tuple[str, ...] = (
@@ -130,7 +130,7 @@ class AllowlistEntry:
 
 
 # ---------------------------------------------------------------------
-# 现状扫描结果（2026-08-17 审计，backend/app/engine 全量 28 处命中）。
+# 现状扫描结果（2026-08-17 审计，agent/engine 全量 28 处命中）。
 # 分类见文件头「断言 A 现状扫描方法论」。
 # ---------------------------------------------------------------------
 ALLOWLIST: tuple[AllowlistEntry, ...] = (
@@ -149,7 +149,7 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
     AllowlistEntry(
         path="registry.py", line=4, literal=("shop", "erp"),
         kind="grandfathered_doc",
-        snippet="``services/shop_erp/agent_tools.py`` 装 15 个业务工具（有手无脑），两套元数据、",
+        snippet="``MAPstore/services/shop_erp/agent_tools.py`` 装 15 个业务工具（有手无脑），两套元数据、",
         reason=(
             "引用一期遗留 ERP 工具注册表的真实文件路径，用于解释「现在有两套"
             "注册表」的历史背景与迁移动机（本模块是收编后的目标形态）。是"
@@ -230,7 +230,7 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
     AllowlistEntry(
         path="eval/e2e.py", line=216, literal=("commerce",),
         kind="grandfathered_doc",
-        snippet="``app.packs.commerce.rsi_round``。",
+        snippet="``MAPstore.packs.commerce.rsi_round``。",
         reason=(
             "上一行例子的模块路径延续，指向真实存在的"
             " backend/app/packs/commerce/rsi_round.py，同 e2e.py:215 性质"
@@ -285,55 +285,55 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         reason="`log_excerpt` 字段名子串巧合，模块 docstring 中提及该字段。",
     ),
     AllowlistEntry(
-        path="rsi/sandbox_bridge.py", line=113, literal=("erp",),
+        path="rsi/sandbox_bridge.py", line=127, literal=("erp",),
         kind="coincidence",
         snippet="log_excerpt = _tail(exec_result.stdout, exec_result.stderr)",
         reason="同上，`log_excerpt` 变量赋值，代码中的字段名子串巧合。",
     ),
     AllowlistEntry(
-        path="rsi/sandbox_bridge.py", line=121, literal=("erp",),
+        path="rsi/sandbox_bridge.py", line=135, literal=("erp",),
         kind="coincidence",
         snippet="log_excerpt=log_excerpt,",
         reason="同上，构造 SandboxReport 时传入 log_excerpt 关键字参数。",
     ),
     AllowlistEntry(
-        path="rsi/sandbox_bridge.py", line=129, literal=("erp",),
+        path="rsi/sandbox_bridge.py", line=143, literal=("erp",),
         kind="coincidence",
         snippet='log_excerpt=f"{log_excerpt}\\n(junit xml parse failed: {exc})",',
         reason="同上。",
     ),
     AllowlistEntry(
-        path="rsi/sandbox_bridge.py", line=135, literal=("erp",),
+        path="rsi/sandbox_bridge.py", line=149, literal=("erp",),
         kind="coincidence",
         snippet="log_excerpt=log_excerpt,",
         reason="同上。",
     ),
     AllowlistEntry(
-        path="rsi/sandbox_bridge.py", line=170, literal=("erp",),
+        path="rsi/sandbox_bridge.py", line=184, literal=("erp",),
         kind="coincidence",
         snippet='log_excerpt=_tail(out, f"{err}\\n(pytest subprocess timed "',
         reason="同上，_run_via_subprocess 降级路径中的同一字段名。",
     ),
     AllowlistEntry(
-        path="rsi/sandbox_bridge.py", line=174, literal=("erp",),
+        path="rsi/sandbox_bridge.py", line=188, literal=("erp",),
         kind="coincidence",
         snippet="log_excerpt = _tail(proc.stdout, proc.stderr)",
         reason="同上。",
     ),
     AllowlistEntry(
-        path="rsi/sandbox_bridge.py", line=177, literal=("erp",),
+        path="rsi/sandbox_bridge.py", line=191, literal=("erp",),
         kind="coincidence",
         snippet="log_excerpt=log_excerpt,",
         reason="同上。",
     ),
     AllowlistEntry(
-        path="rsi/sandbox_bridge.py", line=185, literal=("erp",),
+        path="rsi/sandbox_bridge.py", line=199, literal=("erp",),
         kind="coincidence",
         snippet='log_excerpt=f"{log_excerpt}\\n(junit xml parse failed: {exc})",',
         reason="同上。",
     ),
     AllowlistEntry(
-        path="rsi/sandbox_bridge.py", line=190, literal=("erp",),
+        path="rsi/sandbox_bridge.py", line=204, literal=("erp",),
         kind="coincidence",
         snippet="log_excerpt=log_excerpt,",
         reason="同上，_run_via_subprocess 末尾返回值构造。",
@@ -341,7 +341,7 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
     AllowlistEntry(
         path="rsi/text_path.py", line=6, literal=("commerce",),
         kind="grandfathered_doc",
-        snippet="domain pack 的事（见 ``app.packs.commerce.prompt_variants``），不在本",
+        snippet="domain pack 的事（见 ``MAPstore.packs.commerce.prompt_variants``），不在本",
         reason=(
             "模块 docstring 举例说明『变体文本怎么写』是 domain pack 的事，"
             "引用真实存在的 backend/app/packs/commerce/prompt_variants.py"
@@ -390,7 +390,7 @@ def test_engine_root_resolves_to_expected_directory():
 # ----------------------------------------------------- 断言 A：域无关性（不变量#1）
 
 def test_no_unallowlisted_domain_literals_in_engine():
-    """backend/app/engine/**/*.py 不得出现未登记的领域字面量。
+    """agent/engine/**/*.py 不得出现未登记的领域字面量。
 
     大小写不敏感，注释与 docstring 同罪。命中且未在 ALLOWLIST 精确登记
     (文件, 行号) 的，一律判为新增污染，直接失败——这是防「以后随便加词」
@@ -406,7 +406,7 @@ def test_no_unallowlisted_domain_literals_in_engine():
                 "and is NOT in ALLOWLIST"
             )
     assert not unexpected, (
-        "backend/app/engine/ 中出现未登记的领域字面量（六不变量第 1 条）。\n"
+        "agent/engine/ 中出现未登记的领域字面量（六不变量第 1 条）。\n"
         "若确认是变量名巧合，登记为 kind='coincidence'；若是文档举例，"
         "登记为 kind='grandfathered_doc' 并说明理由；若是真正的领域业务逻辑"
         "混入引擎，禁止修改 engine/，报给验收者决策。\n\n"
@@ -454,7 +454,7 @@ def test_engine_does_not_import_packs():
     """不变量#1 的另一种拦法（任务书给的例子）：引擎不许倒着依赖 domain pack。
 
     AST 级检查，比字符串 grep 更抗花样写法（``import app.packs``、
-    ``from app.packs import x``、``from app.packs.commerce import y`` 等
+    ``from app.packs import x``、``from MAPstore.packs.commerce import y`` 等
     变体都能抓到）。
     """
     offenders: list[str] = []
@@ -471,7 +471,7 @@ def test_engine_does_not_import_packs():
                 if mod == "app.packs" or mod.startswith("app.packs."):
                     offenders.append(f"{rel}: from {mod} import ...")
     assert not offenders, (
-        "backend/app/engine/ 反向依赖了 domain pack（不变量#1 的接线版本，"
+        "agent/engine/ 反向依赖了 domain pack（不变量#1 的接线版本，"
         "引擎绝不能 import app.packs 下任何东西）：\n" + "\n".join(offenders)
     )
 
@@ -603,7 +603,7 @@ def test_engine_env_does_not_import_db_session():
                        for b in banned_modules):
                     offenders.append(f"{rel}: from {mod} import ...")
     assert not offenders, (
-        "backend/app/engine/env/ 下出现 sqlalchemy 会话相关 import"
+        "agent/engine/env/ 下出现 sqlalchemy 会话相关 import"
         "（不变量#6：inject() 禁止直写数据库，engine 层不该具备这个能力）：\n"
         + "\n".join(offenders)
     )

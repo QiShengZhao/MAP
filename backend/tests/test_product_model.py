@@ -2,10 +2,10 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.c4_product_model import (
+from MAPstore.backend.domain.c4_product_model import (
     ProductAttribute, ProductBundleItem, ProductRelation, ShopAttributeDef)
 from app.domain.models import Product
-from services.shop_catalog.product_model import (
+from MAPstore.services.shop_catalog.product_model import (
     BundleStockError, bundle_lines_for_order, create_attribute_def,
     set_bundle_items, set_product_attributes, set_product_relations)
 

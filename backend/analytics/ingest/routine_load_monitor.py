@@ -18,6 +18,7 @@ import logging
 import os
 
 from analytics.ingest import routine_load
+from app.platform_services.pipeline_health import beat
 
 log = logging.getLogger("analytics.routine_load_monitor")
 
@@ -36,8 +37,6 @@ async def _routine_load_monitor_tick() -> None:
 
     Doris 连接失败 → log.exception，不 beat，下轮继续（容错写法同 pg_sync）。
     """
-    from app.platform_services.pipeline_health import beat
-
     try:
         jobs = routine_load.status_all()
     except Exception:  # noqa: BLE001

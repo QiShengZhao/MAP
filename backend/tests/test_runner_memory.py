@@ -28,7 +28,7 @@ async def _seed_run(client):
 
 
 async def test_build_history_injects_summary_and_relevant_memory(client):
-    from app.execution.runner import Runner
+    from agent.execution.runner import Runner
     from app.infra import db as db_mod
     from agent.memory.service import MemoryService
 
@@ -71,7 +71,7 @@ async def test_build_history_injects_summary_and_relevant_memory(client):
 
 async def test_finish_updates_summary_and_captures_memory(client, monkeypatch):
     from app.domain.models import Run
-    from app.execution.runner import Runner
+    from agent.execution.runner import Runner
     from app.infra import db as db_mod
     from agent.memory.service import MemoryService
 

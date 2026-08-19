@@ -12,19 +12,19 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.domain.metric_models import MetricSpec
-from app.intelligence.experiment.analysis import (
+from agent.intelligence.experiment.analysis import (
     ABAnalyzer,
     GuardrailRule,
     InMemoryReportRegistry,
 )
-from app.intelligence.experiment.mab import MABContractError, MABRouter
-from app.intelligence.experiment.rollout import (
+from agent.intelligence.experiment.mab import MABContractError, MABRouter
+from agent.intelligence.experiment.rollout import (
     RolloutGate,
     RolloutStateMachine,
     RolloutTransitionError,
 )
-from app.intelligence.experiment.service import assign_unit, create_experiment
-from app.intelligence.experiment.shadow import ShadowLedger
+from agent.intelligence.experiment.service import assign_unit, create_experiment
+from agent.intelligence.experiment.shadow import ShadowLedger
 
 
 def test_shadow_ledger_aggregates_decision_and_counterfactual_outcomes():
@@ -157,8 +157,8 @@ async def test_shadow_and_registry_report_persist_and_aggregate(db_session):
     """3D2 physical sinks write/query the independent execution tables."""
     from app.infra.experiment_execution_repo import (
         list_reports, record_report, record_shadow, shadow_stats)
-    from app.intelligence.experiment.analysis import ABAnalyzer
-    from app.intelligence.experiment.shadow import ShadowRecord
+    from agent.intelligence.experiment.analysis import ABAnalyzer
+    from agent.intelligence.experiment.shadow import ShadowRecord
 
     shadow = ShadowRecord(
         experiment_id="exp-db", tenant_id="tenant-db", env="prod",

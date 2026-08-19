@@ -1,8 +1,8 @@
 """新旧两张工具注册表的影子对比脚手架（三期 3C6-1 · 转-2）。
 
-背景：转-2 核实确认生产 Runner（``app/execution/runner.py``）默认消费旧表
+背景：转-2 核实确认生产 Runner（``agent/execution/runner.py``）默认消费旧表
 ``agent/runtime/tools.py``；统一注册表（``app/packs/assembly.py`` 装配、
-``app/engine/registry.py`` 契约）经 ``app/execution/tool_registry_bridge.py``
+``agent/engine/registry.py`` 契约）经 ``agent/execution/tool_registry_bridge.py``
 的双态入口接线完毕，但**未做生产切换**——切换决策归审查侧。本文件是切换
 决策的证据面：对全工具名单逐一比对两表的解析结果，任何一条不一致都意味着
 切换不是无感的，先修再切。
@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.domain import erp_models  # noqa: F401  (conftest create_all 需要)
+from MAPstore.backend.domain import erp_models  # noqa: F401  (conftest create_all 需要)
 
 
 class _Policy:
@@ -46,7 +46,7 @@ def _legacy_view(policy):
 
 
 def _unified_view(policy):
-    from app.execution.tool_registry_bridge import UnifiedRegistryRuntimeView
+    from agent.execution.tool_registry_bridge import UnifiedRegistryRuntimeView
     return UnifiedRegistryRuntimeView(policy)
 
 
@@ -172,7 +172,7 @@ def test_resolver_default_is_legacy_and_flag_switches(monkeypatch):
     """``resolve_tool_registry``：默认（未设/假值）= 旧表视图——生产零行为
     变化的根据；显式真值 = 统一视图。这是「接线完成但不切换」的钉子。"""
     from agent.runtime.tools import ToolRegistry as LegacyRegistry
-    from app.execution import tool_registry_bridge as bridge
+    from agent.execution import tool_registry_bridge as bridge
 
     policy = _Policy()
 
@@ -194,7 +194,7 @@ def test_erp_side_has_no_runtime_table_to_compare_but_roster_is_complete():
     诚实声明比对边界，同时核对名单完备：统一注册表 ERP pack 16 工具全部
     绑定执行体，且旧目录 15 工具逐一有统一契约（委托一致性由
     test_unified_tool_registry.py 的行为对比测试覆盖）。"""
-    from app.packs.commerce import erp_handlers, erp_tools
+    from MAPstore.packs.commerce import erp_handlers, erp_tools
 
     bound = erp_handlers.build_erp_handlers()
     assert set(bound) == (set(erp_tools.LEGACY_NAME_MAP.values())

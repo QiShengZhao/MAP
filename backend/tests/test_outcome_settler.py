@@ -20,14 +20,14 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 # 注册 ERP 表到 Base.metadata（conftest 的 create_all 才能建出 erp_* 表，
 # decision.settled 落进 erp_outbox_events）
-from app.domain import erp_models  # noqa: F401
-from app.domain.erp_models import ErpOutboxEvent
+from MAPstore.backend.domain import erp_models  # noqa: F401
+from MAPstore.backend.domain.erp_models import ErpOutboxEvent
 from app.domain.models import AgentDecision, AgentTrajectory, DecisionOutcome
-from app.engine.contracts import NoiseModel, SignalSpec
-from app.intelligence.outcome import settler as settler_mod
-from app.intelligence.outcome.resolvers import (CommerceOutcomeResolver,
+from agent.engine.contracts import NoiseModel, SignalSpec
+from agent.intelligence.outcome import settler as settler_mod
+from agent.intelligence.outcome.resolvers import (CommerceOutcomeResolver,
                                                 ResolvedSignal, ResolverError)
-from app.intelligence.outcome.settler import (ExogenousShock, OutcomeSettler,
+from agent.intelligence.outcome.settler import (ExogenousShock, OutcomeSettler,
                                               WINDOW_PRIMARY,
                                               register_exogenous_shock)
 
@@ -411,7 +411,7 @@ async def test_real_commerce_resolver_tenant_isolation(db):
     只给 tenant-a 灌一条 order.refunded 事件，tenant-b 应该读到 0——证明
     EventSignalFeed 的按租户滚动窗聚合确实隔离，settler 没有另开旁路。
     """
-    from app.packs.commerce.event_signal_feed import (SIGNAL_REFUNDED_CENTS,
+    from MAPstore.packs.commerce.event_signal_feed import (SIGNAL_REFUNDED_CENTS,
                                                        EventSignalFeed)
 
     async with db() as s:
@@ -538,7 +538,7 @@ async def test_settled_event_not_emitted_when_not_due(db):
 @pytest.mark.asyncio
 async def test_tick_is_noop_when_flag_disabled(db, monkeypatch):
     from app.config import settings
-    from app.intelligence.outcome.settler import run_outcome_settler_tick
+    from agent.intelligence.outcome.settler import run_outcome_settler_tick
 
     monkeypatch.setattr(settings, "OUTCOME_SETTLER_ENABLED", False)
     result = await run_outcome_settler_tick()

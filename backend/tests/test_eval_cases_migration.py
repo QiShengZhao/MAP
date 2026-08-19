@@ -4,7 +4,7 @@
 （docs/phase3/batch3B-plan.md §2 · TASK 3B0-2）：
 
 1. 双写：``capture_rejection_case`` 调一次,旧表 1 行 + 新表 1 行,旧表行
-   与旧实现（``services/shop_erp/api.py:_capture_rejection_eval_case``）
+   与旧实现（``MAPstore/services/shop_erp/api.py:_capture_rejection_eval_case``）
    产出字段级等价。
 2. 回填幂等：造 N 行旧数据 → 回填 → 新表 N 行；再跑一遍仍 N 行。
 3. 回填字段映射正确：input_snapshot / assertions / domain / tags 各有
@@ -26,8 +26,8 @@ from sqlalchemy import func, select
 
 from app.domain.eval_models import EvalRegistryCase
 from app.domain.models import EvalCaseRecord
-from app.intelligence.eval_registry.backfill import backfill_eval_registry_cases
-from app.intelligence.eval_registry.capture import (capture_rejection_case,
+from agent.intelligence.eval_registry.backfill import backfill_eval_registry_cases
+from agent.intelligence.eval_registry.capture import (capture_rejection_case,
                                                      rejection_case_key)
 
 pytestmark = pytest.mark.asyncio
@@ -46,7 +46,7 @@ def _load_migration():
 
 
 def _snapshot(tag="a"):
-    """与 services/shop_erp/api.py:reject_agent_run 组装的快照同形状
+    """与 MAPstore/services/shop_erp/api.py:reject_agent_run 组装的快照同形状
     （signals/memory_hits/objective/available_tools/playbook/clock/
     legacy_erp_context 六键 + 一个 legacy 键），不是随手编的字典。"""
     return {
@@ -91,7 +91,7 @@ async def test_dual_write_produces_field_equivalent_legacy_row(db_session):
         reason="毛利算错了", snapshot=snapshot)
     await db_session.commit()
 
-    # 字段级参照：照抄旧实现 services/shop_erp/api.py:868-871 的构造。
+    # 字段级参照：照抄旧实现 MAPstore/services/shop_erp/api.py:868-871 的构造。
     reference = EvalCaseRecord(
         tenant_id=TENANT, domain="commerce", tags=["rejected"],
         decision_id="dec-1", rejected_reason="毛利算错了",

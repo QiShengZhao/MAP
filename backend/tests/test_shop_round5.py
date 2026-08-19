@@ -49,7 +49,7 @@ async def _setup_shop(db_session):
 
 
 def _patch_checkout(monkeypatch):
-    from app.platform_services import waffo
+    from MAPstore.backend.platform_services import waffo
 
     def fake_init(self, merchant_id="", private_key_pem="", base_url="",
                   timeout=20.0):

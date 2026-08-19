@@ -131,18 +131,21 @@ def test_slow_query_is_observable(monkeypatch, caplog):
 
 def test_migrated_erp_stats_have_data_api_boundary_and_explicit_pg_switch():
     source = Path(__file__).parents[2].joinpath(
-        "services", "shop_erp", "api.py").read_text()
+        "MAPstore", "services", "shop_erp", "api.py").read_text()
     assert "analytics_data_api.query(" in source
     # The old 3A flag is compatibility-only; 3I has an explicit default-on
     # Data API switch and a separately controllable fallback.
-    from app.config import settings
+    from app.config import Settings, settings
     assert settings.ANALYTICS_DATA_API_ENABLED is True
-    assert settings.ANALYTICS_PG_FALLBACK_ENABLED is False
+    # Production/default contract remains fail-loud.  The shared endpoint
+    # fixture explicitly opts into PG fallback because unit tests do not run
+    # Doris; assert the model default rather than that test-only runtime value.
+    assert Settings.model_fields["ANALYTICS_PG_FALLBACK_ENABLED"].default is False
 
 
 def test_pg_fallback_is_opt_in(monkeypatch):
     from app.config import settings
-    from services.shop_erp import api as erp_api
+    from MAPstore.services.shop_erp import api as erp_api
     monkeypatch.setattr(settings, "ANALYTICS_PG_FALLBACK_ENABLED", False)
     assert erp_api._analytics_pg_fallback_enabled() is False
     monkeypatch.setattr(settings, "ANALYTICS_PG_FALLBACK_ENABLED", True)
@@ -152,7 +155,7 @@ def test_pg_fallback_is_opt_in(monkeypatch):
 @pytest.mark.asyncio
 async def test_endpoint_default_path_does_not_call_legacy_adapter(monkeypatch):
     from app.api.deps import AuthContext
-    from services.shop_erp import api as erp_api
+    from MAPstore.services.shop_erp import api as erp_api
 
     auth = AuthContext(tenant_id="tenant-dws", user_id="u", role="owner")
     sentinel = object()
@@ -177,7 +180,7 @@ async def test_endpoint_response_shaper_deep_equals_legacy_fixture(monkeypatch):
     """
     from copy import deepcopy
     from app.api.deps import AuthContext
-    from services.shop_erp import api as erp_api
+    from MAPstore.services.shop_erp import api as erp_api
 
     payload = {
         "channel": "own_store", "channel_state": "connected",

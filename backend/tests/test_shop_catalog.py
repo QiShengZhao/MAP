@@ -2,9 +2,9 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.c4_product_model import ProductBundleItem
-from app.domain.c6_ugc_models import ProductAnswer
-from app.domain.e4_apac import PaymentMethod
+from MAPstore.backend.domain.c4_product_model import ProductBundleItem
+from MAPstore.backend.domain.c6_ugc_models import ProductAnswer
+from MAPstore.backend.domain.e4_apac import PaymentMethod
 from app.domain.models import (Order, OrderItem, Product, ProductReview,
                                ShippingZone, ShopCategory, Tenant, User,
                                PLATFORM_TENANT_SLUG)
@@ -66,7 +66,7 @@ async def _setup(db_session):
 
 
 def _patch_stripe(monkeypatch):
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
 
     def fake_init(self, api_key="", base_url="", timeout=20.0):
         self.api_key, self.base_url, self.timeout = "sk", "https://x", timeout
@@ -112,7 +112,7 @@ async def test_bundle_checkout_deducts_children_and_keeps_parent_order_line(
     await db_session.commit()
 
     _patch_stripe(monkeypatch)
-    from services.shop_order import api as shop_order_api
+    from MAPstore.services.shop_order import api as shop_order_api
     async def _skip_erp_sync(*args, **kwargs):
         return None
     monkeypatch.setattr(shop_order_api, "_sync_order_stock_to_erp",
@@ -160,7 +160,7 @@ async def test_bundle_checkout_rolls_back_children_when_one_is_short(
     await db_session.commit()
 
     _patch_stripe(monkeypatch)
-    from services.shop_order import api as shop_order_api
+    from MAPstore.services.shop_order import api as shop_order_api
     async def _skip_erp_sync(*args, **kwargs):
         return None
     monkeypatch.setattr(shop_order_api, "_sync_order_stock_to_erp",
@@ -189,7 +189,7 @@ async def test_empty_bundle_is_rejected_from_checkout(client, db_session,
     await db_session.commit()
 
     _patch_stripe(monkeypatch)
-    from services.shop_order import api as shop_order_api
+    from MAPstore.services.shop_order import api as shop_order_api
     async def _skip_erp_sync(*args, **kwargs):
         return None
     monkeypatch.setattr(shop_order_api, "_sync_order_stock_to_erp",
@@ -226,7 +226,7 @@ async def test_bundle_restock_uses_order_snapshot_not_parent_stock(
             {"product_id": child.id, "qty": 1}]))
     await db_session.commit()
 
-    from services.shop_order import api as shop_order_api
+    from MAPstore.services.shop_order import api as shop_order_api
     async def _skip_erp_sync(*args, **kwargs):
         return None
     monkeypatch.setattr(shop_order_api, "_sync_order_stock_to_erp",

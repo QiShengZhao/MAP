@@ -23,6 +23,20 @@ _PG_ENUMS = ("runstatus", "approvalstatus")
 
 def upgrade() -> None:
     from app.domain.models import Base
+    # Keep the create_all bootstrap independent of application route imports.
+    from MAPstore.backend.domain import (  # noqa: F401
+        c4_product_model,
+        c5_storefront_models,
+        c6_ugc_models,
+        d3_inventory_integrity,
+        d4_openapi_models,
+        d6_data_transfer,
+        e1_notifications,
+        e2_customers,
+        e3_b2b,
+        e4_apac,
+        erp_models,
+    )
 
     bind = op.get_bind()
     Base.metadata.create_all(bind=bind)
@@ -32,6 +46,19 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     from app.domain.models import Base
+    from MAPstore.backend.domain import (  # noqa: F401
+        c4_product_model,
+        c5_storefront_models,
+        c6_ugc_models,
+        d3_inventory_integrity,
+        d4_openapi_models,
+        d6_data_transfer,
+        e1_notifications,
+        e2_customers,
+        e3_b2b,
+        e4_apac,
+        erp_models,
+    )
 
     bind = op.get_bind()
     Base.metadata.drop_all(bind=bind)

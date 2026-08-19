@@ -48,7 +48,7 @@ async def _setup(db_session):
 
 
 def _patch_stripe(monkeypatch, sink=None):
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
 
     def fake_init(self, api_key="", base_url="", timeout=20.0):
         self.api_key, self.base_url, self.timeout = "sk", "https://x", timeout

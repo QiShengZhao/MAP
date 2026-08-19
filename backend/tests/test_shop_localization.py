@@ -1,6 +1,6 @@
 """_localized 多语言回落 + 语种别名归一测试。"""
-from app.domain import erp_models  # noqa: F401  (在 create_all 前注册 erp_* 表)
-from services.shop_catalog.api import _localized
+from MAPstore.backend.domain import erp_models  # noqa: F401  (在 create_all 前注册 erp_* 表)
+from MAPstore.services.shop_catalog.api import _localized
 
 
 def test_localized_exact_and_fallback():

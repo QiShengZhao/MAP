@@ -5,8 +5,8 @@
 """
 import pytest
 
-from app.engine.eval import scoring
-from app.engine.eval.e2e import run_case_layer_c, run_perturbation_gate
+from agent.engine.eval import scoring
+from agent.engine.eval.e2e import run_case_layer_c, run_perturbation_gate
 from app.packs.seo.scenarios import build_perturbation_check
 from app.packs.seo.sim import SeoSim
 

@@ -16,12 +16,12 @@ import pytest
 from sqlalchemy import func, select
 
 from app.domain.eval_models import EvalRegistryCase
-from app.engine.contracts import EvalCase
-from app.engine.failure import adapters
-from app.engine.failure.cluster import cluster_signals
-from app.engine.failure.taxonomy import FailureClass
-from app.intelligence.eval_registry import hard_examples as he
-from app.intelligence.eval_registry import service as eval_service
+from agent.engine.contracts import EvalCase
+from agent.engine.failure import adapters
+from agent.engine.failure.cluster import cluster_signals
+from agent.engine.failure.taxonomy import FailureClass
+from agent.intelligence.eval_registry import hard_examples as he
+from agent.intelligence.eval_registry import service as eval_service
 
 pytestmark = pytest.mark.asyncio
 

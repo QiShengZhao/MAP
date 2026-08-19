@@ -1,7 +1,7 @@
-from services.shop_erp.source_adapters import get_source_adapter
-from services.shop_erp.agent_tools import safe_plan
-from services.shop_erp.agent_executor import execute_tool
-from services.shop_erp.agent_dispatch import dispatch_event
+from MAPstore.services.shop_erp.source_adapters import get_source_adapter
+from MAPstore.services.shop_erp.agent_tools import safe_plan
+from MAPstore.services.shop_erp.agent_executor import execute_tool
+from MAPstore.services.shop_erp.agent_dispatch import dispatch_event
 
 
 def test_1688_adapter_normalizes_supplier_fields():
@@ -38,7 +38,7 @@ def test_agent_plan_cannot_invent_tools_or_skip_publish_approval():
 import pytest
 from sqlalchemy import select
 
-from app.domain.erp_models import (ErpAgentAction, ErpAgentRun,
+from MAPstore.backend.domain.erp_models import (ErpAgentAction, ErpAgentRun,
                                    ErpOutboxEvent)
 
 

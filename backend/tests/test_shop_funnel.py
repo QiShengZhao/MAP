@@ -201,9 +201,9 @@ async def test_session_row_is_unique_per_session(client, db_session):
 
 
 def test_shop_js_emits_funnel_track_calls():
-    src = Path("app/static/js/shop.js").read_text(encoding="utf-8")
-    assert "function trackFunnel(" in src
+    src = Path("../MAPstore/webfront/apps/shopfront/src/api/track.ts").read_text(encoding="utf-8")
+    assert "export function trackFunnel(" in src
     for ev in ("product_view", "add_to_cart", "begin_checkout",
                "payment_redirect"):
         assert ev in src, f"shop.js 未埋点 {ev}"
-    assert "/shop/track" in src
+    assert "/v1/shop/track" in src

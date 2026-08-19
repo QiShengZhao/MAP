@@ -7,7 +7,7 @@ scheduler 进程，两者互不可见，导致定时器每轮实际评估数恒�
 原话：「当前没有任何生产调用方调用它」）。本模块补上那张缺失的表，让
 「apply 成功」这件事能跨进程被定时器看到。
 
-**engine 纯度边界**：本模块只 import ``app.engine.*`` 里的纯数据类型
+**engine 纯度边界**：本模块只 import ``agent.engine.*`` 里的纯数据类型
 （``ApplyResult``/``TextApplyResult``/``StructureApplyResult``/
 ``ToolCodeApplyResult``/``Playbook``/``ToolSpec``/``GuardMetric`` 等
 frozen dataclass），不反向被引擎 import——方向与
@@ -63,15 +63,15 @@ from sqlalchemy import DateTime, Index, JSON, String, UniqueConstraint, select, 
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.domain.models import Base, now, uid
-from app.engine.contracts import (ApprovalRule, CandidateAction, Compensation,
+from agent.engine.contracts import (ApprovalRule, CandidateAction, Compensation,
                                   CostHint, ExpectedEffect, Expr, Playbook,
                                   Rollback, ToolSpec, Trigger)
-from app.engine.rsi.apply import ApplyResult
-from app.engine.rsi.code_path import ToolCodeApplyResult, ToolCodeChange, ToolRollback
-from app.engine.rsi.guard_metrics import GuardMetric
-from app.engine.rsi.rollback import AnyApplyResult
-from app.engine.rsi.structure_path import PlaybookStructureChange, StructureApplyResult
-from app.engine.rsi.text_path import PromptVariant, TextApplyResult
+from agent.engine.rsi.apply import ApplyResult
+from agent.engine.rsi.code_path import ToolCodeApplyResult, ToolCodeChange, ToolRollback
+from agent.engine.rsi.guard_metrics import GuardMetric
+from agent.engine.rsi.rollback import AnyApplyResult
+from agent.engine.rsi.structure_path import PlaybookStructureChange, StructureApplyResult
+from agent.engine.rsi.text_path import PromptVariant, TextApplyResult
 from app.infra import db as db_mod
 from app.infra.db_bindings import PLATFORM
 

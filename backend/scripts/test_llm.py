@@ -8,7 +8,7 @@
 认证优先用 NewAPI 租户令牌（诊断专用租户，NEWAPI_TEST_TENANT 可配置，
 默认 ``diagnostic``——不借用任何生产租户令牌），未配置网关时回退 OPENAI 直连
 仅用于本地兼容诊断；运行时所有 LLM 调用统一走 model_router（见
-``services/shop_erp/erp_ai.py``），不再有全平台共享令牌。
+``MAPstore/services/shop_erp/erp_ai.py``），不再有全平台共享令牌。
 """
 import asyncio
 import json

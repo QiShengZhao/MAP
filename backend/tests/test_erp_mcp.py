@@ -8,8 +8,8 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.api.deps import AuthContext
-from services.shop_erp import mcp_server as mcp_mod
-from services.shop_erp.mcp_server import router
+from MAPstore.services.shop_erp import mcp_server as mcp_mod
+from MAPstore.services.shop_erp.mcp_server import router
 
 
 class _ScalarsResult:

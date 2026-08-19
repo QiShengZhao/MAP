@@ -104,7 +104,7 @@ async def _handle_waffo_event(db, event: dict) -> None:
     if tenant_id.startswith("SHOP-"):
         # 商城实体订单：下单时 external_order_id 写的是订单号，与租户订阅分流
         if etype == "order.completed":
-            from services.shop_order.api import confirm_shop_order
+            from MAPstore.services.shop_order.api import confirm_shop_order
             found = await confirm_shop_order(db, tenant_id, order_id)
             if not found:
                 log.warning("waffo shop order not found: %s", tenant_id)
@@ -175,7 +175,7 @@ class WaffoCheckoutReq(BaseModel):
 @router.post("/waffo/checkout")
 async def waffo_checkout(req: WaffoCheckoutReq,
                          auth=Depends(require_admin), db=Depends(get_db)):
-    from app.platform_services.waffo import PancakeClient, WaffoError
+    from MAPstore.backend.platform_services.waffo import PancakeClient, WaffoError
     product_id = {"pro": settings.WAFFO_PRODUCT_PRO_MONTH,
                   "team": settings.WAFFO_PRODUCT_TEAM_MONTH}.get(req.plan)
     if not product_id:
@@ -201,7 +201,7 @@ async def waffo_checkout(req: WaffoCheckoutReq,
 
 @router.post("/waffo/cancel")
 async def waffo_cancel(auth=Depends(require_admin), db=Depends(get_db)):
-    from app.platform_services.waffo import PancakeClient, WaffoError
+    from MAPstore.backend.platform_services.waffo import PancakeClient, WaffoError
     acc = await BillingService.get_account(db, auth.tenant_id)
     if not acc.waffo_order_id:
         raise HTTPException(400, "no waffo subscription")
@@ -358,7 +358,7 @@ async def stripe_shop_webhook(request: Request):
     与订阅账单的 /webhook 分离：独立验签密钥（STRIPE_SHOP_WEBHOOK_SECRET）。
     事件：checkout.session.completed（确认订单）、charge.refunded（退款对账）、
     charge.dispute.created（争议告警）。"""
-    from app.platform_services.payment import PaymentError, instantiate_provider
+    from MAPstore.backend.platform_services.payment import PaymentError, instantiate_provider
     provider = instantiate_provider("stripe")
     payload = await request.body()
     try:
@@ -397,7 +397,7 @@ async def stripe_shop_webhook(request: Request):
             return Response("OK", status_code=200)
         try:
             async with db_mod.session_factory() as db:
-                from services.shop_order.api import confirm_shop_order
+                from MAPstore.services.shop_order.api import confirm_shop_order
                 found = await confirm_shop_order(db, order_no, pay_id)
                 if not found:
                     log.warning("stripe shop order not found: %s", order_no)
@@ -412,14 +412,14 @@ async def stripe_shop_webhook(request: Request):
         try:
             async with db_mod.session_factory() as db:
                 if kind == "refund":
-                    from services.shop_order.api import reconcile_stripe_refund
+                    from MAPstore.services.shop_order.api import reconcile_stripe_refund
                     hit = await reconcile_stripe_refund(
                         db, pi, norm["amount_cents"], norm["total_cents"])
                     if not hit:
                         log.info("charge.refunded not matched to shop order: "
                                  "%s", pi)
                 else:
-                    from services.shop_order.api import notify_stripe_dispute
+                    from MAPstore.services.shop_order.api import notify_stripe_dispute
                     hit = await notify_stripe_dispute(
                         db, pi, norm["dispute_ref"], norm["reason"])
                     if not hit:

@@ -2,14 +2,14 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.c6_ugc_models import (
+from MAPstore.backend.domain.c6_ugc_models import (
     ProductAnswer, ProductQuestion, ReviewInviteOutbox)
-from app.domain.erp_models import ErpOutboxEvent
+from MAPstore.backend.domain.erp_models import ErpOutboxEvent
 from app.domain.models import Order, OrderItem, Product, ProductReview
-from services.shop_catalog.ugc import (
+from MAPstore.services.shop_catalog.ugc import (
     MAX_REVIEW_PHOTOS, create_product_answer, create_product_question,
     public_qa, public_review, validate_review_photos)
-from services.shop_order.review_invite import enqueue_review_invites
+from MAPstore.services.shop_order.review_invite import enqueue_review_invites
 
 pytestmark = pytest.mark.asyncio
 

@@ -11,8 +11,8 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.domain import erp_models  # noqa: F401
-from app.domain.erp_models import (ErpCollectionTask, ErpFulfillmentBatch,
+from MAPstore.backend.domain import erp_models  # noqa: F401
+from MAPstore.backend.domain.erp_models import (ErpCollectionTask, ErpFulfillmentBatch,
                                    ErpFulfillmentItem, ErpInventory,
                                    ErpMigrationTask, ErpPurchaseInspection,
                                    ErpPurchaseItem, ErpOutboxEvent,
@@ -63,7 +63,7 @@ async def file_db():
 # ---------- 并发原子性 ----------
 async def test_concurrent_deductions_are_atomic(file_db):
     """并发 10 个事务各扣 1：最终库存精确（原子 UPDATE 无丢失更新）。"""
-    from services.shop_erp.stock_ops import atomic_adjust_stock
+    from MAPstore.services.shop_erp.stock_ops import atomic_adjust_stock
     async with file_db() as s:
         p = Product(tenant_id="t1", name="x", price_cents=1, stock=100)
         s.add(p)
@@ -97,7 +97,7 @@ async def test_concurrent_deductions_are_atomic(file_db):
 
 async def test_concurrent_first_warehouse_init(file_db):
     """并发 5 个事务首次对同 SKU 建仓：不冲突且数量正确。"""
-    from services.shop_erp.stock_ops import atomic_adjust_stock
+    from MAPstore.services.shop_erp.stock_ops import atomic_adjust_stock
     async with file_db() as s:
         p = Product(tenant_id="t2", name="y", price_cents=1, stock=5)
         s.add(p)
@@ -123,7 +123,7 @@ async def test_concurrent_first_warehouse_init(file_db):
 
 async def test_new_warehouse_does_not_duplicate_existing_stock(file_db):
     """同一商品首次进入第二个仓库时，不复制已有主档库存。"""
-    from services.shop_erp.stock_ops import atomic_adjust_stock
+    from MAPstore.services.shop_erp.stock_ops import atomic_adjust_stock
     async with file_db() as s:
         p = Product(tenant_id="t3", name="z", price_cents=1, stock=5)
         s.add(p)
@@ -148,7 +148,7 @@ async def test_new_warehouse_does_not_duplicate_existing_stock(file_db):
 
 async def test_fulfillment_releases_reservation_without_double_deduction(file_db):
     """自有店铺已预占的订单，ERP 发货不能再次扣可用库存。"""
-    from services.shop_erp.stock_ops import atomic_adjust_stock
+    from MAPstore.services.shop_erp.stock_ops import atomic_adjust_stock
     async with file_db() as s:
         p = Product(tenant_id="t4", name="reserved", price_cents=1,
                     stock=8, reserved_stock=2)
@@ -171,7 +171,7 @@ async def test_fulfillment_releases_reservation_without_double_deduction(file_db
 
 
 async def test_outbox_enqueue_is_idempotent(file_db):
-    from services.shop_erp.events import enqueue_event
+    from MAPstore.services.shop_erp.events import enqueue_event
     async with file_db() as s:
         first = await enqueue_event(
             s, tenant_id="t5", event_type="test.event",
@@ -401,7 +401,7 @@ async def test_purchase_receive_records_quality_lot_and_serials(client):
 async def test_duplicate_collection_rejected(client, monkeypatch):
     """重复采集同 URL：409 且不重复建商品（失败任务可重试）。"""
     from app.infra import db as db_mod
-    from services.shop_erp import api as erp_api
+    from MAPstore.services.shop_erp import api as erp_api
     reg, h = await _register(client, "rel7@x.com", "rel7")
     tid = reg["tenant_id"]
 
@@ -433,7 +433,7 @@ async def test_listing_publish_degrades_when_budget_exceeded(client, monkeypatch
     """
     from app.infra import db as db_mod
     from app.runtime.budget import BudgetExceeded, BudgetGuard
-    from services.shop_erp import api as erp_api
+    from MAPstore.services.shop_erp import api as erp_api
     reg, h = await _register(client, "rel8@x.com", "rel8")
     tid = reg["tenant_id"]
     async with db_mod.SessionLocal() as s:
@@ -464,8 +464,8 @@ async def test_listing_publish_degrades_when_budget_exceeded(client, monkeypatch
 async def test_ship_rolls_back_on_failure(client, monkeypatch):
     """发货途中超卖：整体回滚（409），库存/订单/批次均不变。"""
     from app.infra import db as db_mod
-    from services.shop_erp import api as erp_api
-    from services.shop_erp.stock_ops import InsufficientStockError
+    from MAPstore.services.shop_erp import api as erp_api
+    from MAPstore.services.shop_erp.stock_ops import InsufficientStockError
     reg, h = await _register(client, "rel6@x.com", "rel6")
     tid = reg["tenant_id"]
     pid = await _make_product(client, db_mod, tid, stock=10)
@@ -516,7 +516,7 @@ async def test_ship_rolls_back_on_failure(client, monkeypatch):
 async def test_migration_failure_visible_and_rolled_back(client, monkeypatch):
     """搬家失败：已建商品回滚 + 落 failed 任务记录。"""
     from app.infra import db as db_mod
-    from services.shop_erp import api as erp_api
+    from MAPstore.services.shop_erp import api as erp_api
     reg, h = await _register(client, "rel8@x.com", "rel8")
     tid = reg["tenant_id"]
     pid1 = await _make_product(client, db_mod, tid, stock=3)

@@ -1,7 +1,7 @@
-"""agent 微服务 —— 智能体能力服务（独立自治，对外只提供 Agent 能力）。
+"""Agent 微服务：Agent 定义、执行、四引擎与三期智能闭环的运行边界。
 
-对外 API（/v1/agents /v1/models /v1/memories /v1/skills），业务逻辑在
-agent/ 包（runtime / memory / skills），鉴权与数据层复用 backend。
+业务实现统一位于 ``agent`` 包；鉴权、领域模型与基础设施仍复用平台层。
+平台 API 暂保留同路由聚合以兼容既有单体部署。
 
 启动：uvicorn agent.main:app --port 8030
 """
@@ -12,9 +12,26 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import settings
+# 激活 AgentDef/WorkflowDef/Skill 的版本快照监听器。该副作用属于 Agent
+# 运行边界，不能放在共享 app.domain 初始化中，否则 X 应用会反向依赖 Agent。
+from app.domain import version_models as _version_models  # noqa: F401
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
-from app.api import routes_agent, routes_memory, routes_skill
+from app.api import (
+    routes_agent,
+    routes_annotation,
+    routes_approval,
+    routes_artifact,
+    routes_eval,
+    routes_experiment,
+    routes_memory,
+    routes_rsi,
+    routes_run,
+    routes_sandbox,
+    routes_skill,
+    routes_stream,
+    routes_workflow,
+)
 
 
 @asynccontextmanager
@@ -45,6 +62,20 @@ app.include_router(routes_agent.router)
 app.include_router(routes_agent.models_router)
 app.include_router(routes_memory.router)
 app.include_router(routes_skill.router)
+for _routes in (
+    routes_run,
+    routes_stream,
+    routes_approval,
+    routes_artifact,
+    routes_sandbox,
+    routes_workflow,
+    routes_eval,
+    routes_annotation,
+    routes_rsi,
+    routes_experiment,
+):
+    app.include_router(_routes.router)
+app.include_router(routes_workflow.runs_router)
 
 
 @app.get("/healthz")

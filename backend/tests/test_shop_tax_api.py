@@ -58,7 +58,7 @@ async def _add_rule(db_session, tenant_id, **kw):
 
 
 def _patch_stripe(monkeypatch, sink=None):
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
 
     def fake_init(self, api_key="", base_url="", timeout=20.0):
         self.api_key = "sk_test_x"
@@ -192,7 +192,7 @@ async def test_inclusive_pricing_does_not_double_charge(
 
 async def test_resume_pay_keeps_tax_amount(client, db_session, monkeypatch):
     """重建收银台会话必须沿用税费快照，否则第二次支付会少收。"""
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
     pt, _, product = await _setup(db_session)
     await _add_rule(db_session, pt.id, country="DE", rate_bps=1900,
                     incoterm="DDP")

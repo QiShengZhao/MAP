@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import select
 
 # 注册 ERP 表到 Base.metadata（conftest 的 create_all 才能建出 erp_* 表）
-from app.domain import erp_models  # noqa: F401
+from MAPstore.backend.domain import erp_models  # noqa: F401
 from app.domain.models import AgentDecision, EvalCaseRecord
 from app.infra import db as db_mod
 

@@ -3,17 +3,17 @@ from datetime import datetime
 
 import pytest
 
-from app.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
+from agent.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
                                   EvalCase, EvalSuite, ExpectedEffect, Expr,
                                   Playbook, Snapshot, ToolSpec, Trigger)
-from app.engine.eval import scoring as scoring_registry
-from app.engine.eval.runner import DecisionRecord
-from app.engine.registry import ToolRegistry
-from app.engine.rsi.apply import apply_threshold_proposal
-from app.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from agent.engine.eval import scoring as scoring_registry
+from agent.engine.eval.runner import DecisionRecord
+from agent.engine.registry import ToolRegistry
+from agent.engine.rsi.apply import apply_threshold_proposal
+from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from app.engine.rsi.levels import SelfImproveLevel
-from app.engine.rsi.pacing import PacingContext, PacingPolicy
+from agent.engine.rsi.levels import SelfImproveLevel
+from agent.engine.rsi.pacing import PacingContext, PacingPolicy
 
 
 def _pacing() -> PacingContext:

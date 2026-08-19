@@ -14,7 +14,7 @@ from sqlalchemy import select
 
 from app.domain.eval_models import EvalRegistryCase
 from app.infra import eval_registry_repo as repo
-from app.intelligence.eval_registry import regression as regr
+from agent.intelligence.eval_registry import regression as regr
 
 pytestmark = pytest.mark.asyncio
 

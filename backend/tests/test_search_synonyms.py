@@ -4,8 +4,8 @@ from sqlalchemy import inspect, select, text
 from app.domain.models import (
     Product, ShopSearchSynonym, Tenant, PLATFORM_TENANT_SLUG,
 )
-from services.shop_catalog.search import apply_search, expand_query
-from services.shop_catalog.synonyms import (
+from MAPstore.services.shop_catalog.search import apply_search, expand_query
+from MAPstore.services.shop_catalog.synonyms import (
     delete_synonym, list_synonyms, upsert_synonym,
 )
 

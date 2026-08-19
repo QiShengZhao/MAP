@@ -16,10 +16,10 @@ from pathlib import Path
 
 import pytest
 
-from app.engine.contracts import ContractError
-from app.engine.rsi.guard import RSIPermissionError
-from app.engine.rsi.text_path import PromptVariant
-from app.engine.rsi.variant_generation import (GeneratedVariant,
+from agent.engine.contracts import ContractError
+from agent.engine.rsi.guard import RSIPermissionError
+from agent.engine.rsi.text_path import PromptVariant
+from agent.engine.rsi.variant_generation import (GeneratedVariant,
                                                LLMVariantGenerator,
                                                MetaPrompt,
                                                StaticVariantGenerator,
@@ -252,9 +252,9 @@ def test_outcome_rejects_duplicate_slot_ids():
 
 
 @pytest.mark.parametrize("module_path", [
-    "app/engine/rsi/variant_generation.py",
-    "app/engine/rsi/fewshot_optimizer.py",
-    "app/engine/rsi/prompt_search_job.py",
+    "../agent/engine/rsi/variant_generation.py",
+    "../agent/engine/rsi/fewshot_optimizer.py",
+    "../agent/engine/rsi/prompt_search_job.py",
 ])
 def test_engine_modules_do_not_import_packs_or_llm_runtime(module_path):
     src = Path(module_path).read_text(encoding="utf-8")

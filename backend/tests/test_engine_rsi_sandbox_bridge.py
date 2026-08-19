@@ -11,9 +11,9 @@ Windows 上直接 ``ModuleNotFoundError``，所以这里跑的是能力探测之
 """
 import pytest
 
-from app.engine.contracts import ContractError
-from app.engine.rsi.code_path import SandboxReport
-from app.engine.rsi.sandbox_bridge import (_parse_junit_summary,
+from agent.engine.contracts import ContractError
+from agent.engine.rsi.code_path import SandboxReport
+from agent.engine.rsi.sandbox_bridge import (_parse_junit_summary,
                                            _probe_backend,
                                            run_pytest_in_sandbox)
 
@@ -53,6 +53,23 @@ async def test_passing_candidate_produces_passed_report_with_real_counts():
     assert report.tests_run == 2          # 两个测试函数，真实计数
     assert report.sandbox_backend in _RECOGNIZED_BACKENDS
     assert report.log_excerpt          # 真实证据文本非空
+
+
+async def test_subprocess_fallback_uses_current_runner_interpreter(monkeypatch):
+    """Fallback must use the test runner's Python, not a system ``python3``.
+
+    This specifically exercises the no-backend path used on developer hosts;
+    the normal tests above exercise the local backend path.
+    """
+    monkeypatch.setattr(
+        "agent.engine.rsi.sandbox_bridge._probe_backend", lambda: None)
+    report = await run_pytest_in_sandbox(
+        "alpha.thing.add",
+        source_files={"candidate.py": _PASSING_SOURCE},
+        test_files={"test_candidate.py": _PASSING_TEST})
+    assert report.passed is True
+    assert report.tests_run == 2
+    assert report.sandbox_backend == "subprocess"
 
 
 async def test_failing_candidate_produces_honest_failure_not_fake_pass():

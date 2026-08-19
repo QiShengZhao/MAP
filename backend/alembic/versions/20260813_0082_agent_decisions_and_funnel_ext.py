@@ -6,7 +6,7 @@
 - N1 漏斗埋点字段扩展（含 env）+ shop_sessions
 - N2 agent_decisions / decision_outcomes 表结构
 - N3 驳回样本自动捕获（复用 agent_decisions.status=rejected，见
-  services/shop_erp/api.py reject_agent_run）
+  MAPstore/services/shop_erp/api.py reject_agent_run）
 - N4 轨迹存储格式（agent_trajectories，L-E 数据管道，只建管道不训练）
 
 建表/加字段后统一重跑 RLS_SQL（幂等）补租户隔离策略。

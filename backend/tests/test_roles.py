@@ -8,9 +8,9 @@ from app.api.deps import AuthContext
 from app.domain.d5_roles import (
     AgentServiceAccount, ROLE_FINANCE, ROLE_OPERATIONS, ROLE_SUPPORT,
     ROLE_WAREHOUSE, TENANT_ROLES)
-from app.domain.erp_models import ErpAuditEvent
+from MAPstore.backend.domain.erp_models import ErpAuditEvent
 from app.domain.models import TenantMember, User
-from services.shop_erp.audit import record_audit
+from MAPstore.services.shop_erp.audit import record_audit
 
 pytestmark = pytest.mark.asyncio
 

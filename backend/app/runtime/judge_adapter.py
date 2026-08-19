@@ -1,13 +1,13 @@
 """真实 Judge 模型调用适配器（TASK 3B1-3，runtime/ 归 E 线）。
 
-``app.engine.eval.judge.JudgeModelCaller`` 是引擎侧留给"真实模型调用"的
+``agent.engine.eval.judge.JudgeModelCaller`` 是引擎侧留给"真实模型调用"的
 注入点——协议本身刻意不知道调哪个 provider、走哪条网关、算不算成本，
 这些细节全部活在引擎外（见 ``judge.py`` 模块 docstring）。本模块把这个
 协议接到 ``app.runtime.model_router``：
 
 1. **调用**：包一层 ``ModelRouter.chat``，与全平台其余 agent（
    ``execution/runner.py`` 等）走同一条选路 + 熔断 + 计费链路——不绕开
-   model_router 直连网关（与 ``services/shop_erp/erp_ai.py`` 模块 docstring
+   model_router 直连网关（与 ``MAPstore/services/shop_erp/erp_ai.py`` 模块 docstring
    点名的止血纪律同一条红线）。
 2. **失败翻译**：``model_router.chat`` 把网络 / 超时 / 限流等失败统一
    聚合成 ``AllProvidersFailed``（见 ``model_router.py`` 的
@@ -15,11 +15,11 @@
    捕获、记录、failover 到下一个 provider，全部候选耗尽才对外抛出）。
    本模块把它翻译成 ``JudgeCallError``——调用方（``LLMJudge.score``/
    ``PairwiseJudge.judge``）据此可以把"Judge 本身打不通"与
-   ``app.engine.eval.judge.JudgeResponseError``（Judge 回复格式不对，
+   ``agent.engine.eval.judge.JudgeResponseError``（Judge 回复格式不对，
    模型答上了但答歪了）区分开，这是两类需要不同处理的失败，**不静默吞**
    ——不返回一个内容为空的假 ``JudgeModelTurn`` 掩盖调用失败，那样会让
    下游把"Judge 没跑起来"误判成"Judge 判了空/低分"。
-3. **成本核算**：token 用量落库复用 ``services/shop_erp/erp_ai.
+3. **成本核算**：token 用量落库复用 ``MAPstore/services/shop_erp/erp_ai.
    _record_token_usage`` 确立的先例——同一 ``UsageRecord`` 通路（
    ``/v1/usage/summary`` 与 ``billing_reporter`` 都读它）、同一纪律（自开
    PLATFORM 会话、独立事务、计量失败不阻断已经成功的调用）。唯一差异是
@@ -34,7 +34,7 @@ import json
 import logging
 
 from app.config import settings
-from app.engine.eval.judge import JudgeModelTurn
+from agent.engine.eval.judge import JudgeModelTurn
 from app.runtime.model_router import AllProvidersFailed, ModelRouter
 
 log = logging.getLogger("judge-adapter")
@@ -43,7 +43,7 @@ log = logging.getLogger("judge-adapter")
 class JudgeCallError(Exception):
     """Judge 模型调用失败（网络 / 超时 / 限流 / 无可用 provider），经
     ``model_router`` 翻译后的可识别失败。与
-    ``app.engine.eval.judge.JudgeResponseError``（响应解析失败——模型
+    ``agent.engine.eval.judge.JudgeResponseError``（响应解析失败——模型
     答上了、格式不对）是两类不同问题：前者是"没打通"，后者是"打通了但
     答歪了"，调用方需要能分开处理（比如前者更适合重试/告警，后者可能
     需要人工核对 rubric）。
@@ -51,7 +51,7 @@ class JudgeCallError(Exception):
 
 
 class ModelRouterJudgeCaller:
-    """``app.engine.eval.judge.JudgeModelCaller`` 协议的真实实现。
+    """``agent.engine.eval.judge.JudgeModelCaller`` 协议的真实实现。
 
     ``router`` 参数可注入测试替身（fake router），默认取
     ``ModelRouter.get()`` 单例——与全仓其余调用 model_router 的代码同一

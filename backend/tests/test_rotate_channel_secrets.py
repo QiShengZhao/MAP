@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.domain.models import PaymentChannel
-from app.platform_services.payment.channels import rotate_channel_secrets
+from MAPstore.backend.platform_services.payment.channels import rotate_channel_secrets
 from app.security.secret_box import ENVELOPE_VERSION, SecretBox, SecretBoxError
 
 pytestmark = pytest.mark.asyncio

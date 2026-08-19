@@ -131,7 +131,7 @@ async def test_quality_alert_uses_e1_notification_outbox(monkeypatch):
         calls.append(kwargs)
         return [object()]
 
-    from services.shop_erp import apac_market
+    from MAPstore.services.shop_erp import apac_market
     monkeypatch.setattr(apac_market, "enqueue_notification", fake_enqueue)
     await routes_data_platform._enqueue_quality_alerts(
         object(), "tenant-a", "run-1", ({"table": "dws", "rule_id": "r1",

@@ -6,7 +6,7 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain import erp_models  # noqa: F401  注册 ERP 表（shop-apply 写 erp_audit_events）
+from MAPstore.backend.domain import erp_models  # noqa: F401  注册 ERP 表（shop-apply 写 erp_audit_events）
 from app.domain.models import (PLATFORM_TENANT_SLUG, Order, Product,
                                SellerShop, ShippingZone, Tenant)
 
@@ -25,7 +25,7 @@ async def _register(client, email, tenant):
 
 
 def _patch_stripe(monkeypatch):
-    from app.platform_services import stripe_shop
+    from MAPstore.backend.platform_services import stripe_shop
 
     def fake_init(self, api_key="", base_url="", timeout=20.0):
         self.api_key, self.base_url, self.timeout = "sk", "https://x", timeout
@@ -410,7 +410,7 @@ async def test_admin_shop_rate_reject_and_platform_guard(client, db_session):
 async def _paid_seller_order(client, db_session, monkeypatch, tenant_id,
                              email, rate_bps=1000, slug=None, price=10000):
     """造一个「商家店铺 active + 商品 + 已支付订单」的完整场景。"""
-    from services.shop_order.api import confirm_shop_order
+    from MAPstore.services.shop_order.api import confirm_shop_order
     _patch_stripe(monkeypatch)
     await _mk_shop_catalog(db_session, tenant_id, [("Settle Item", price)])
     db_session.add(SellerShop(tenant_id=tenant_id, store_name="Settle Shop",
@@ -432,7 +432,7 @@ async def _paid_seller_order(client, db_session, monkeypatch, tenant_id,
 async def test_settlement_accrual_on_paid(client, db_session, monkeypatch):
     """支付成功 → 销售额入账 + 抽成出账；卖家归属写入订单；重复回调幂等。"""
     from app.domain.models import SellerLedgerEntry
-    from services.shop_order.api import confirm_shop_order
+    from MAPstore.services.shop_order.api import confirm_shop_order
     reg, h = await _register(client, "seller13@x.com", "seller-13")
     stid = reg["tenant_id"]
     order_no = await _paid_seller_order(client, db_session, monkeypatch, stid,
@@ -467,7 +467,7 @@ async def test_settlement_accrual_on_paid(client, db_session, monkeypatch):
 
 async def test_settlement_refund_reversal(client, db_session, monkeypatch):
     """整单退款 → 冲回销售额并返还抽成，余额归零。"""
-    from app.platform_services.shop_settlement import accrue_order_refund
+    from MAPstore.backend.platform_services.shop_settlement import accrue_order_refund
     reg, h = await _register(client, "seller14@x.com", "seller-14")
     stid = reg["tenant_id"]
     order_no = await _paid_seller_order(client, db_session, monkeypatch, stid,
@@ -559,7 +559,7 @@ async def test_platform_self_operated_not_settled(client, db_session,
                                                   monkeypatch):
     """平台自营订单不进商家台账（避免自我结算噪音）。"""
     from app.domain.models import SellerLedgerEntry
-    from services.shop_order.api import confirm_shop_order
+    from MAPstore.services.shop_order.api import confirm_shop_order
     _patch_stripe(monkeypatch)
     pt = await _platform_tenant(db_session)
     await _mk_shop_catalog(db_session, pt.id, [("Self Item", 5000)])

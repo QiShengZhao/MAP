@@ -114,7 +114,7 @@ class AnnotationTask(Base):
     ``(status, claimed_by, claimed_at)`` 三列联合是状态机的物理落点；
     ``annotation_repo.claim_task``/``submit_task`` 用 CAS 式
     ``UPDATE ... WHERE status = ...`` 保证并发领取只有一人成功（第二次
-    ``rowcount == 0`` 时上层转 409），与 ``app.execution.run_statemachine.
+    ``rowcount == 0`` 时上层转 409），与 ``agent.execution.run_statemachine.
     transition`` 的乐观锁写法同一模式——本表状态机比 Run 简单（没有分支
     转移表），没有必要另起一个通用状态机模块，直接在 repo 函数里各自
     实现一次 CAS 更新。

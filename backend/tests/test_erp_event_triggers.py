@@ -17,14 +17,14 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.erp_models import ErpAgentAction, ErpAgentApproval, ErpAgentRun
+from MAPstore.backend.domain.erp_models import ErpAgentAction, ErpAgentApproval, ErpAgentRun
 from app.domain.models import Product
 from app.packs.assembly import build_unified_registry
-from app.packs.commerce.erp_triggers import (
+from MAPstore.packs.commerce.erp_triggers import (
     TRIGGER_TABLE, UNCOLLECTED_EVENT_TYPES, _build_input_passthrough,
     _inventory_build_input,
 )
-from services.shop_erp.agent_dispatch import dispatch_event
+from MAPstore.services.shop_erp.agent_dispatch import dispatch_event
 
 
 ORIGINAL_SIX_EVENT_TYPES = {

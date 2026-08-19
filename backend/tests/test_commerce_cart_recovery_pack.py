@@ -6,12 +6,12 @@
 """
 import pytest
 
-from app.engine.registry import ToolRegistry
-from app.engine.eval.runner import run_suite
-from app.packs.commerce import cart_recovery as cr
-from app.packs.commerce.pilot import (ScriptedRecoveryCaller,
+from agent.engine.registry import ToolRegistry
+from agent.engine.eval.runner import run_suite
+from MAPstore.packs.commerce import cart_recovery as cr
+from MAPstore.packs.commerce.pilot import (ScriptedRecoveryCaller,
                                       run_cart_recovery_pilot)
-from app.packs.commerce.sim import CartRecoverySim, build_handlers
+from MAPstore.packs.commerce.sim import CartRecoverySim, build_handlers
 
 
 def _sim(scenario: str = "high_abandonment", seed: int = 7) -> CartRecoverySim:

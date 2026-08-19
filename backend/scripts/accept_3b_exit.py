@@ -40,7 +40,7 @@ fresh sqlite（仿 backend/tests/conftest.py 的建库方式：create_async_engi
 ## 关于 reward 信号映射的诚实说明
 
 ``compute_reward`` 的输入（eval_result_fields/outcome_fields）是两个「信号
-名 -> 数值」字典，按 ``app/intelligence/reward/compute.py`` 模块 docstring
+名 -> 数值」字典，按 ``agent/intelligence/reward/compute.py`` 模块 docstring
 的既定分工，**从 EvalRegistryResult/DecisionOutcome 行组装这两个字典是
 调用方（本脚本）的工作**，不是 compute_reward 自己的事——全仓目前没有
 一个「production 都在用」的现成映射函数（搜索
@@ -80,7 +80,7 @@ from pathlib import Path
 
 # ---------------------------------------------------------------- sys.path
 # 脚本可能从任意 cwd 被调用；backend/ 与仓库根目录都要在 sys.path 上
-# （app.* 在 backend/ 下，services.* 在仓库根目录下，见 backend/pytest.ini
+# （app.* 在 backend/ 下，MAPstore.services.* 在仓库根目录下，见 backend/pytest.ini
 # 的 ``pythonpath = . ..``，本脚本手动复刻同一规则）。
 _HERE = Path(__file__).resolve()
 _BACKEND_DIR = _HERE.parent.parent
@@ -114,7 +114,7 @@ except AttributeError:  # pragma: no cover - 极早期 Python 3 无 reconfigure
 from sqlalchemy import func, select  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
-from app.domain import erp_models  # noqa: E402,F401 registers erp_outbox_events
+from MAPstore.backend.domain import erp_models  # noqa: E402,F401 registers erp_outbox_events
 from app.domain import guard_models  # noqa: E402,F401 registers exogenous_shocks
 from app.domain.eval_models import (EvalRegistryCase, EvalRegistryDivergenceReport,  # noqa: E402
                                     EvalRegistryResult, EvalRegistryRun,
@@ -122,21 +122,21 @@ from app.domain.eval_models import (EvalRegistryCase, EvalRegistryDivergenceRepo
 from app.domain.models import AgentDecision, Base, DecisionOutcome  # noqa: E402
 from app.domain.reward_models import (RewardApprovalCredential, RewardRecord,  # noqa: E402
                                       RewardSpec)
-from app.engine.eval.change_gate import ChangeDescriptor, ChangeType, gate_change  # noqa: E402
-from app.engine.failure.adapters import from_tool_blocked  # noqa: E402
-from app.engine.failure.cluster import cluster_signals  # noqa: E402
-from app.engine.rsi.levels import SelfImproveLevel  # noqa: E402
+from agent.engine.eval.change_gate import ChangeDescriptor, ChangeType, gate_change  # noqa: E402
+from agent.engine.failure.adapters import from_tool_blocked  # noqa: E402
+from agent.engine.failure.cluster import cluster_signals  # noqa: E402
+from agent.engine.rsi.levels import SelfImproveLevel  # noqa: E402
 from app.infra import db as db_mod  # noqa: E402
 from app.infra import eval_registry_repo as eval_repo  # noqa: E402
 from app.infra import reward_repo  # noqa: E402
-from app.intelligence.eval_registry import divergence as divergence_mod  # noqa: E402
-from app.intelligence.eval_registry import service as eval_service  # noqa: E402
-from app.intelligence.eval_registry.hard_examples import (DEFAULT_MIN_CLUSTER_COUNT,  # noqa: E402
+from agent.intelligence.eval_registry import divergence as divergence_mod  # noqa: E402
+from agent.intelligence.eval_registry import service as eval_service  # noqa: E402
+from agent.intelligence.eval_registry.hard_examples import (DEFAULT_MIN_CLUSTER_COUNT,  # noqa: E402
                                                            promote_cluster_to_case)
-from app.intelligence.outcome.resolvers import ResolvedSignal  # noqa: E402
-from app.intelligence.outcome.settler import OutcomeSettler  # noqa: E402
-from app.intelligence.reward.compute import compute_reward, persist_reward  # noqa: E402
-from app.packs.commerce.cart_recovery import default_decider as commerce_decider  # noqa: E402
+from agent.intelligence.outcome.resolvers import ResolvedSignal  # noqa: E402
+from agent.intelligence.outcome.settler import OutcomeSettler  # noqa: E402
+from agent.intelligence.reward.compute import compute_reward, persist_reward  # noqa: E402
+from MAPstore.packs.commerce.cart_recovery import default_decider as commerce_decider  # noqa: E402
 
 TENANT = "tenant-accept-3b-exit"
 CASE_KEY = "accept-3b-case-1"

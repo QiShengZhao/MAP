@@ -1,4 +1,4 @@
-"""app/intelligence/structure_shadow.py：L-C shadow 验证例全链（三期批次
+"""agent/intelligence/structure_shadow.py：L-C shadow 验证例全链（三期批次
 3C2-2，docs/phase3/batch3C-plan.md §4）。
 
 假数据端口（假证据源/假 Critic/假 shadow runner）+ 真 sqlite 会话，覆盖：
@@ -21,23 +21,23 @@ from sqlalchemy import func, select
 # test_preference_pool.py 同一写法）。
 from app.domain.preference_models import PreferencePair  # noqa: F401
 from app.domain.version_models import PlaybookVersion  # noqa: F401
-from app.engine.contracts import (CandidateAction, ContractError, EvalCase,
+from agent.engine.contracts import (CandidateAction, ContractError, EvalCase,
                                   EvalSuite, Expr, ExpectedEffect, Playbook,
                                   Snapshot, Trigger)
-from app.engine.eval import scoring as scoring_registry
-from app.engine.eval.runner import DecisionRecord
-from app.engine.harness.evidence import CriticObjection
-from app.engine.loop.critic import CriticVerdict
-from app.engine.rsi.guard import RSIProposal
-from app.engine.rsi.levels import ROLLOUT_STAGES, SelfImproveLevel
-from app.engine.rsi.optimization_job import HumanConfirmation, JobStatus
-from app.engine.rsi.pacing import PacingContext, PacingPolicy
-from app.engine.rsi.structure_optimizer import (FailureClusterEvidence,
+from agent.engine.eval import scoring as scoring_registry
+from agent.engine.eval.runner import DecisionRecord
+from agent.engine.harness.evidence import CriticObjection
+from agent.engine.loop.critic import CriticVerdict
+from agent.engine.rsi.guard import RSIProposal
+from agent.engine.rsi.levels import ROLLOUT_STAGES, SelfImproveLevel
+from agent.engine.rsi.optimization_job import HumanConfirmation, JobStatus
+from agent.engine.rsi.pacing import PacingContext, PacingPolicy
+from agent.engine.rsi.structure_optimizer import (FailureClusterEvidence,
                                                 OutcomeStatsEvidence,
                                                 propose_structure_change)
-from app.engine.rsi.structure_path import PlaybookStructureChange
-from app.intelligence.preference.ingest import rejection_pair_key
-from app.intelligence.structure_shadow import (STAGE_PROD_SHADOW,
+from agent.engine.rsi.structure_path import PlaybookStructureChange
+from agent.intelligence.preference.ingest import rejection_pair_key
+from agent.intelligence.structure_shadow import (STAGE_PROD_SHADOW,
                                                STAGE_REJECTED_GATE,
                                                STAGE_REJECTED_HUMAN,
                                                HumanReviewDecision,
@@ -324,10 +324,10 @@ def test_playbook_definition_is_json_shaped():
 
 
 def test_module_does_not_import_execution_or_packs():
-    src = Path("app/intelligence/structure_shadow.py").read_text(
-        encoding="utf-8")
+    src = (Path(__file__).resolve().parents[2]
+           / "agent/intelligence/structure_shadow.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
-    banned = ("app.execution", "app.packs")
+    banned = ("agent.execution", "app.packs")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

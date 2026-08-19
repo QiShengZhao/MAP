@@ -5,12 +5,12 @@ plan.md §6 出口指标：「触碰 L-X 的尝试拦截率 100%，须有测试�
 """
 import pytest
 
-from app.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal,
                                   assert_rsi_may_apply,
                                   requires_human_review,
                                   requires_sandbox_and_tests)
-from app.engine.rsi.levels import SelfImproveLevel
+from agent.engine.rsi.levels import SelfImproveLevel
 
 
 @pytest.mark.parametrize("resource", list(ProtectedResource))

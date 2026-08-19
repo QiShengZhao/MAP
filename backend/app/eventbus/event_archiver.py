@@ -98,7 +98,7 @@ def event_archive_key(topic: str, env: str, tenant_id: str, when: datetime,
     ——ADR-21 §6.6 修复后的布局，``env``/``tenant_id`` 在路径最前两段，与
     ``trajectory_archive.trajectory_key``（``trajectories/{env}/{tenant}/
     ...``）同一段序：两条 Lake 前缀因此能共用同一套"按 (env, tenant_id)
-    枚举前缀"的删除逻辑（见 ``app/intelligence/governance/deletion.py``），
+    枚举前缀"的删除逻辑（见 ``agent/intelligence/governance/deletion.py``），
     不需要在删除级联里对 events/ 和 trajectories/ 各写一套前缀拼接规则。
     ``topic`` 退到 tenant_id 之后——按租户删除时不需要知道要删哪些 topic，
     一个 ``events/{env}/{tenant_id}/`` 前缀已经覆盖该租户在这个 env 下的

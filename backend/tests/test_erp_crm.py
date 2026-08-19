@@ -6,7 +6,7 @@
 import pytest
 
 # 注册 CRM 表到 Base.metadata（conftest 的 create_all 才能建出 crm_* 表）
-from app.domain import erp_models  # noqa: F401
+from MAPstore.backend.domain import erp_models  # noqa: F401
 
 
 async def _register(client, email, tenant):

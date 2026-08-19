@@ -10,5 +10,7 @@ __pycache__
 .env.*
 backend/tests
 webfront/node_modules
+MAPstore/webfront/node_modules
+MAPstore/webfront/apps/*/node_modules
 client/desktop/node_modules
 client/desktop/src-tauri/target

@@ -15,16 +15,16 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 # 注册 ERP 表到 Base.metadata（conftest 的 create_all 才能建出 erp_* 表，
 # settler 的 decision.settled 事件落进 erp_outbox_events，与
 # test_outcome_settler.py 同款先例）。
-from app.domain import erp_models  # noqa: F401
+from MAPstore.backend.domain import erp_models  # noqa: F401
 from app.domain import version_models  # noqa: F401  激活 before_flush 监听器
 from app.domain.lineage_models import (EdgeType, FULL_LINEAGE_CHAIN,
                                        FULL_LINEAGE_EDGE_TYPES, LineageEdge)
 from app.domain.models import AgentDecision, AgentDef, DecisionOutcome
 from app.domain.version_models import AgentVersion
-from app.intelligence.lineage import (LineageError, edges_from, edges_to,
+from agent.intelligence.lineage import (LineageError, edges_from, edges_to,
                                       record_edge, record_edge_sync)
-from app.intelligence.outcome.resolvers import ResolvedSignal
-from app.intelligence.outcome.settler import OutcomeSettler
+from agent.intelligence.outcome.resolvers import ResolvedSignal
+from agent.intelligence.outcome.settler import OutcomeSettler
 
 # 不设置模块级 pytestmark：pytest.ini 的 asyncio_mode=auto 已经会自动把
 # ``async def test_*`` 识别为异步用例（本文件混有结构性同步用例，比如
@@ -149,7 +149,7 @@ async def test_record_edge_rejects_empty_ids(session):
 
 def test_record_edge_sync_is_idempotent(tmp_path):
     """同步路径（``before_flush`` 场景的替身）：先查后加，不依赖 flush/
-    SAVEPOINT，见 ``app.intelligence.lineage`` 模块 docstring。"""
+    SAVEPOINT，见 ``agent.intelligence.lineage`` 模块 docstring。"""
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 

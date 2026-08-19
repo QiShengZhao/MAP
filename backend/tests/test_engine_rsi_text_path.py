@@ -7,17 +7,17 @@ from pathlib import Path
 
 import pytest
 
-from app.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
+from agent.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
                                   EvalCase, EvalSuite, ExpectedEffect, Expr,
                                   Playbook, Snapshot, ToolSpec, Trigger)
-from app.engine.eval import scoring as scoring_registry
-from app.engine.eval.runner import DecisionRecord
-from app.engine.registry import ToolRegistry
-from app.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from agent.engine.eval import scoring as scoring_registry
+from agent.engine.eval.runner import DecisionRecord
+from agent.engine.registry import ToolRegistry
+from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from app.engine.rsi.levels import SelfImproveLevel
-from app.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
-from app.engine.rsi.text_path import PromptVariant, apply_prompt_variant
+from agent.engine.rsi.levels import SelfImproveLevel
+from agent.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
+from agent.engine.rsi.text_path import PromptVariant, apply_prompt_variant
 
 
 def _pacing() -> PacingContext:
@@ -210,7 +210,7 @@ def test_base_prompt_parent_version_zero_is_valid():
 
 
 def test_engine_module_does_not_import_packs():
-    src = Path("app/engine/rsi/text_path.py").read_text(encoding="utf-8")
+    src = Path("../agent/engine/rsi/text_path.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -225,7 +225,7 @@ def test_engine_module_does_not_import_packs():
 
 
 async def test_commerce_run_lb_round_end_to_end_applied():
-    from app.packs.commerce.prompt_variants import run_lb_round
+    from MAPstore.packs.commerce.prompt_variants import run_lb_round
 
     result = await run_lb_round(human_confirmed=True)
     assert result.applied is True
@@ -235,7 +235,7 @@ async def test_commerce_run_lb_round_end_to_end_applied():
 
 
 async def test_commerce_run_lb_round_without_confirmation_raises():
-    from app.packs.commerce.prompt_variants import run_lb_round
+    from MAPstore.packs.commerce.prompt_variants import run_lb_round
 
     with pytest.raises(RSIPermissionError, match="human"):
         await run_lb_round(human_confirmed=False)

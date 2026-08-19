@@ -14,20 +14,20 @@ from datetime import datetime
 
 import pytest
 
-from app.engine.contracts import (CandidateAction, ContractError, EvalCase,
+from agent.engine.contracts import (CandidateAction, ContractError, EvalCase,
                                   EvalSuite, ExpectedEffect, Expr, Playbook,
                                   Snapshot, Trigger)
-from app.engine.eval import scoring as scoring_registry
-from app.engine.eval.runner import DecisionRecord
-from app.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from agent.engine.eval import scoring as scoring_registry
+from agent.engine.eval.runner import DecisionRecord
+from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from app.engine.rsi.levels import SelfImproveLevel
-from app.engine.rsi.optimization_job import HumanConfirmation, JobStatus
-from app.engine.rsi.pacing import PacingContext, PacingPolicy
-from app.engine.rsi.prompt_search_job import (PROMPT_SEARCH_JOB_KIND,
+from agent.engine.rsi.levels import SelfImproveLevel
+from agent.engine.rsi.optimization_job import HumanConfirmation, JobStatus
+from agent.engine.rsi.pacing import PacingContext, PacingPolicy
+from agent.engine.rsi.prompt_search_job import (PROMPT_SEARCH_JOB_KIND,
                                               run_prompt_search_job)
-from app.engine.rsi.text_path import PromptVariant
-from app.engine.rsi.variant_generation import (LLMVariantGenerator,
+from agent.engine.rsi.text_path import PromptVariant
+from agent.engine.rsi.variant_generation import (LLMVariantGenerator,
                                                MetaPrompt, VariantBudget,
                                                VariantBudgetExceeded,
                                                VariantModelTurn)
@@ -271,7 +271,7 @@ async def test_red_gate_at_apply_is_a_result_not_an_exception():
 async def test_generator_lineage_mismatch_is_rejected():
     class _RogueGenerator:
         async def generate(self, base, n):
-            from app.engine.rsi.variant_generation import (
+            from agent.engine.rsi.variant_generation import (
                 GeneratedVariant, VariantGenerationOutcome, VariantProvenance)
             stranger = PromptVariant(prompt_id="alpha.prompt.other",
                                      version=2, parent_version=1, text="x")

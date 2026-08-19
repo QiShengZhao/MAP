@@ -468,7 +468,7 @@ SOCIAL_UAS = [
 
 _SHOPFRONT_PUBLIC = (
     Path(__file__).resolve().parents[2]
-    / "webfront" / "apps" / "shopfront" / "public"
+    / "MAPstore" / "webfront" / "apps" / "shopfront" / "public"
 )
 
 

@@ -9,7 +9,7 @@ Outcome 结算器窄通路只结算 "primary" 窗口（= playbook.observation_wi
 是给「万一有别的路径已经写过行」兜底，不依赖「表当前是空的」这个易碎前提。
 
 Unique(decision_id, window) 是结算器重入幂等的最后一道防线（详见
-``backend/app/intelligence/outcome/settler.py`` 与 batch3A-plan.md §2.3
+``agent/intelligence/outcome/settler.py`` 与 batch3A-plan.md §2.3
 TASK 3A0-5「Tests First」）。
 
 Revision ID: 0116

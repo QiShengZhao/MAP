@@ -1,3 +1,5 @@
+import shlex
+
 import pytest
 
 from app.runtime.sandbox_local import LocalSandboxBackend
@@ -17,6 +19,16 @@ async def test_exec_basic(sb):
     assert r.exit_code == 3
     assert "hello" in r.stdout
     assert "err" in r.stderr
+
+
+async def test_bridge_interpreter_is_the_runner_environment(sb):
+    """The bridge-owned interpreter includes pytest without exposing it via PATH."""
+    b, h = sb
+    snippet = "import pytest; print('pytest-ready')"
+    command = f"{shlex.quote(b.python_executable)} -c {shlex.quote(snippet)}"
+    r = await b.exec(h, command)
+    assert r.exit_code == 0
+    assert "pytest-ready" in r.stdout
 
 
 async def test_timeout_kills_process_group(sb):

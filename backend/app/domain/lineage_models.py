@@ -22,7 +22,7 @@ Full Lineage 全链路：
 
 ``EdgeType`` 全枚举是 H8 冻结物的一半（另一半——``record_edge``/
 ``edges_from``/``edges_to`` 的函数签名——冻结在
-``app.intelligence.lineage``，见该模块 docstring）。枚举**必须覆盖 §28
+``agent.intelligence.lineage``，见该模块 docstring）。枚举**必须覆盖 §28
 全部环节**，哪怕本批次暂不消费某个值：后续批次接入时改枚举是「静默做错事
 风险」（钩子原话）——先占位，用的时候只需要在自己的写入点调用
 ``record_edge``，不需要回来改这张表或这个枚举。
@@ -45,7 +45,7 @@ plan.md §14），不属于任何单一业务域，与 ``agent_versions``/
 库（``app.infra.db_bindings``）。
 
 **2026-08-17 更正**：本段原先写的是「settler.py 的 Outcome→Decision 边写
-在 CATALOG 会话」，并把读者指向 ``app.intelligence.lineage`` 模块 docstring
+在 CATALOG 会话」，并把读者指向 ``agent.intelligence.lineage`` 模块 docstring
 的「跨会话写入的当前可行性」一节。两处都不属实，写 ADR-22 时逐行核对发现：
 
 - ``settler.py`` 的 ``record_edge`` 调用在 ``session_for(PLATFORM)`` 块内
@@ -54,7 +54,7 @@ plan.md §14），不属于任何单一业务域，与 ``agent_versions``/
   ``session_for(CATALOG)``，但那是另一段取观测值的逻辑，与血缘边无关——
   原文很可能是把这两处看串了。settler.py 自己的注释（462–467 行）写的
   「``lineage_edges`` 同随 PLATFORM 库」才是对的。
-- ``app.intelligence.lineage`` 的模块 docstring 里没有「跨会话写入的当前
+- ``agent.intelligence.lineage`` 的模块 docstring 里没有「跨会话写入的当前
   可行性」这一节，是一条失效引用。
 
 即：写入会话与表归属本来就一致（都是 PLATFORM），**不存在**原文描述的那个
@@ -87,7 +87,7 @@ class EdgeType:
        ``TRAJECTORY_TO_DECISION``（本批次不消费——按任务边界，归档侧
        Trajectory→Decision 边由验收者随 3A5 协调，不在本文件写入范围）、
        ``OUTCOME_TO_DECISION``（本批次消费：写入方①，见
-       ``app.intelligence.outcome.settler``）。
+       ``agent.intelligence.outcome.settler``）。
     3. **AgentVersion 谱系**（§12.3 十要素 + 版本链）：
        ``AGENT_VERSION_SUPERSEDES``（本批次消费：写入方②，AgentVersion(n)
        → AgentVersion(n-1)，见 ``app.domain.version_models``）、
@@ -154,7 +154,7 @@ class LineageEdge(Base):
 
     唯一约束防重——「重复写入同一条边」不是错误（同一对象可能被多个
     调用点各自尝试挂一次边，比如重试/补偿路径），是幂等场景,见
-    ``app.intelligence.lineage.record_edge`` 的处理方式。
+    ``agent.intelligence.lineage.record_edge`` 的处理方式。
     """
 
     __tablename__ = "lineage_edges"
