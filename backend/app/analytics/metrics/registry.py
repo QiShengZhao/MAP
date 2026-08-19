@@ -103,6 +103,14 @@ CORE_METRICS: tuple[CoreMetric, ...] = (
     CoreMetric("sales_by_product", "商品销售", "按商品销量与成交额。",
                "SELECT product_id, SUM(order_count) AS total_qty, SUM(gmv_cents) AS total_gmv_cents FROM dws_sku_daily WHERE tenant_id = :tenant_id AND env = :env AND dt BETWEEN :start_dt AND :end_dt GROUP BY product_id",
                ("tenant_id", "env", "day", "product"), ("dws_sku_daily",)),
+    # 3C3 L-D: the only fact source used by repeated-tool detection.  The
+    # event_type predicate is fixed registry metadata (not caller SQL), and
+    # prevents tool.result/tool.blocked rows from being mistaken for another
+    # invocation at the same (run_id, seq) key.
+    CoreMetric("rsi_fact_tool_calls", "RSI 工具调用事实",
+               "按租户/环境读取 tool.call 事实序列。",
+               "SELECT run_id, seq, tool_name, event_ts, dt FROM fact_tool_calls WHERE tenant_id = :tenant_id AND env = :env AND dt BETWEEN :start_dt AND :end_dt AND event_type = 'tool.call'",
+               ("tenant_id", "env", "run", "day"), ("fact_tool_calls",)),
 )
 
 METRIC_ALIASES = {"orders": "order_count", "conversion_rate": "funnel_order"}

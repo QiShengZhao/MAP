@@ -29,6 +29,8 @@ import { WorkflowRunsPage } from "./pages/WorkflowRunsPage";
 import { WorkflowEditorPage } from "./pages/WorkflowEditorPage";
 import { AuditPage } from "./pages/AuditPage";
 import { AnnotationPage } from "./pages/AnnotationPage";
+import { PlaybooksPage } from "./pages/PlaybooksPage";
+import { RsiPage } from "./pages/RsiPage";
 
 function NoAdminNotice() {
   const { logout } = useAuth();
@@ -83,6 +85,8 @@ export function App() {
         <Route path="/workflow-governance" element={<WorkflowGovernancePage />} />
         <Route path="/eval" element={<EvalPage />} />
         <Route path="/eval/:suiteKey" element={<EvalPage />} />
+        <Route path="/playbooks" element={<PlaybooksPage />} />
+        <Route path="/rsi" element={<RsiPage />} />
         <Route path="/config" element={<ConfigPage />} />
         <Route path="/sandboxes" element={<SandboxesPage />} />
         <Route path="/mcp" element={<McpPage />} />

@@ -1,10 +1,12 @@
 # 三期批次 3C · Optimization Platform（任务级实施计划）
 
-日期：2026-08-17（v1.2：v1.1 按 F-13..F-30 重排；v1.2 按结项 `phase2-closure.md` 修订——旗标已生产打开，灰度任务改为 Runner 完整统一与 L-X 存储层加固，并承接转-2/3/4/5）· 状态：**预拆解**（开工前按当时实测回填 §0）
+日期：2026-08-17（v1.2：v1.1 按 F-13..F-30 重排；v1.2 按结项 `phase2-closure.md` 修订——旗标已生产打开，灰度任务改为 Runner 完整统一与 L-X 存储层加固，并承接转-2/3/4/5）· 状态：**3C0–3C6 代码已实现并通过定向测试；外部验收未完成**
 周期：**7 周** · 工作量约 **44 人日** · 需约 **1.2 人并行** · 并行边界见 `parallel-plan.md`（§6 3C 节：execution/ 排他规则）
 上游：`docs/phase3/plan.md` §19.3/§9.4 · 输入文档 §16/§17/§31 · 二期 plan §2.4（RSI 层级设计）
 
 > 前置：3B 出口全绿；**背离监控在线是本批次 L-C 以上通路的硬性准入条件**（不在线则 3C2/3C3 不得开工）。
+
+> 状态边界（2026-08-19）：本批次代码、契约测试、前端构建、迁移静态检查与本地 90-day sim harness 已完成；0126 已在本地 Docker PostgreSQL 实迁，并以 raw SQL 负测验证 CHECK/trigger 拒绝路径。Docker 中真实 Doris/Kafka/Flink 端到端、统一注册表生产切换后的 shadow 对照、真实生产性能与两周观察仍未标绿。以下“完成”仅表示代码和本地验证已落地，不等同于真实生产验收完成。
 
 ---
 
@@ -19,10 +21,10 @@
 | bandit | 唯一实例在 model_router ε-greedy（`:237-241`）；未推广到剧本阈值 | 3C4 |
 | Context/Memory/RAG | `ContextStrategy` 可插拔但未接线 runner（docstring 自认）；RAG 无 optimizer，3A5-1 已补 retrieval 信号 | 3C5 |
 | 统一 Job | 无 OptimizationJob 抽象；另有 F-28 部署历史持久化（`rsi_models.RsiDeploymentRecord`）可作 Job 执行记录的邻接件 | 3C0 |
-| 工具注册表 | **seal 15/16、`UNBOUND_TOOLS`→1**（F-16/21/26）；剩最后 1 个 handler 与旧表弃用切换 | 3C6 收尾 |
+| 工具注册表 | **生产装配 seal 16/16、`UNBOUND_TOOLS` 清零**；影子对比与旧表 Deprecated 兼容边界已编码 | 3C6 收尾（真实切流/两周观察待验） |
 | Graph×Agent / Loop | agent 节点与四范式路由已建且**旗标已生产打开**（phase2-closure）；残余=Runner 完整统一的「最后一公里」：Run 模型解耦 + effect_signals 声明（二期自认）；**runner 改动不再有 flag 兜底，每改必带回归** | 3C6-2 |
-| L-X / 人审 | 结项验收判定：L-X 拦截是调用方自申报制非存储层隔离；`human_confirmed` 裸布尔无留痕（转-4/5） | 3C6-3 / 3C0-1 |
-| 操作面 | F-30 已把存量孤儿页接进导航并加 route-smoke CI；**Eval/Playbooks/Rsi 三张专属页仍不存在**（`pages/agent/` 实测无此三文件） | 3C6 |
+| L-X / 人审 | L-X 已有引擎 guard，3C6-3 增加 PostgreSQL CHECK/trigger 存储隔离；`human_confirmed` 三要素与 EvidenceRecord 已落库；本地 Docker PostgreSQL 实迁与 raw SQL 负测已通过 | 生产环境/长期审计观察待验 |
+| 操作面 | Eval/Playbooks/Rsi 专属页已接入 Console 路由；Playbooks/Rsi 只读消费真实 RSI API | 3C6（Docker/真实数据验收待验） |
 
 ## §1 准入判据
 
@@ -90,10 +92,10 @@
 
 | ID | 内容 | 预估 |
 |---|---|---|
-| 3C6-1 | 注册表收尾：绑最后 1 个 `UNBOUND_TOOLS` handler → 全量 seal → 生产切换影子对比 → 旧表 `agent/runtime/tools.py` 转 Deprecated（seal 15/16 已达 F-16/21/26） | 2d |
+| 3C6-1 | 注册表收尾：绑最后 1 个 `UNBOUND_TOOLS` handler → 全量 seal → 生产切换影子对比 → 旧表 `agent/runtime/tools.py` 标记 Deprecated（代码完成；真实切流/两周 shadow 待验） | 2d |
 | 3C6-2 | Runner 完整统一「最后一公里」：Run 模型解耦 + effect_signals 声明（SessionDiscipline F-19 已铺地基）；saga ledger 对 agent 节点补偿演练。**旗标已开无兜底，每改必带 90 天 sim 快照级回归** | 3d |
-| 3C6-3 | **转-5：L-X 拦截从自申报加固为存储层强制隔离**（受保护资源写路径 DB 层拒绝，非仅代码约定）+ human_confirmed 留痕复核（主体随 3C0-1 落，此处验证审计链完整） | 2d |
-| 3C6-4 | 前端 `PlaybooksPage` + `RsiPage`（F-30 未覆盖的专属页：剧本版本 diff / 提案审批队列 / L 级状态 / pacing 剩余配额——数据源含 F-28 部署历史表） | 4d |
+| 3C6-3 | **转-5：L-X 拦截从自申报加固为存储层强制隔离**（PostgreSQL CHECK/trigger + ORM 早失败；受保护资源写路径 DB 层拒绝）+ human_confirmed 留痕复核（代码完成；本地 Docker PostgreSQL 实迁与 raw SQL 负测已通过，生产环境/长期审计待验） | 2d |
+| 3C6-4 | 前端 `PlaybooksPage` + `RsiPage`（剧本版本历史与版本 diff / 提案审批队列 / L 级状态 / pacing 真实剩余配额；只读数据源为真实 RSI API） | 4d |
 
 ---
 

@@ -136,7 +136,9 @@ class DefaultContextStrategy:
             used += cost
 
         if included:
-            memory_text = "Relevant memory:\n" + "\n".join(
+            # Keep the established runner prompt marker so ContextStrategy is
+            # a wire-compatible seam, not a prompt rewrite.
+            memory_text = "## Relevant Long-Term Memory\n" + "\n".join(
                 f"- {m.content}" for m in included)
             system_text = (system_text + "\n\n" + memory_text
                           if system_text else memory_text)

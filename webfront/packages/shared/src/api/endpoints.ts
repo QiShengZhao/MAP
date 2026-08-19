@@ -48,6 +48,10 @@ import type {
   WorkflowDef,
   WorkflowRun,
   Workspace,
+  OptimizationJob,
+  RsiDeployment,
+  RsiPlaybookVersion,
+  RsiPacingQuota,
 } from "../types";
 
 /** 面向终端用户的端点（get_auth）。 */
@@ -358,6 +362,16 @@ export function adminApi(api: ApiClient) {
     ) => api.get<EvalRegressionVerdict>(`/v1/eval/suites/${suiteKey}/regression`, params),
     evalDivergence: (suiteKey: string, params?: { tenant_id?: string }) =>
       api.get<EvalDivergenceReport>(`/v1/eval/suites/${suiteKey}/divergence`, params),
+
+    // RSI operations（3C6-4）：只读；提案审批/部署仍走后端 gate/audit 通路。
+    rsiPlaybooks: (params?: { tenant_id?: string; limit?: number }) =>
+      api.get<{ playbooks: RsiPlaybookVersion[] }>("/v1/rsi/playbooks", params),
+    rsiDeployments: (params?: { tenant_id?: string; limit?: number }) =>
+      api.get<{ deployments: RsiDeployment[] }>("/v1/rsi/deployments", params),
+    rsiJobs: (params?: { tenant_id?: string; limit?: number }) =>
+      api.get<{ jobs: OptimizationJob[] }>("/v1/rsi/jobs", params),
+    rsiPacing: (params?: { tenant_id?: string; env?: string }) =>
+      api.get<RsiPacingQuota>("/v1/rsi/pacing", params),
   };
 }
 

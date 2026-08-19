@@ -13,6 +13,8 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from app.engine.failure.contracts import VersionQuadruple
+
 
 class GraphError(Exception):
     """图定义非法：依赖指向不存在的节点，或存在环。"""
@@ -27,11 +29,13 @@ class GraphExecutionError(GraphError):
 
     def __init__(self, message: str, *, failed_nodes: tuple[str, ...],
                 compensated: tuple[str, ...],
-                compensation_failed: tuple[str, ...]):
+                compensation_failed: tuple[str, ...],
+                events: tuple[dict[str, Any], ...] = ()):
         super().__init__(message)
         self.failed_nodes = failed_nodes
         self.compensated = compensated
         self.compensation_failed = compensation_failed
+        self.events = events
 
 
 NodeFn = Callable[[dict[str, Any]], Awaitable[Any]]
@@ -54,12 +58,15 @@ class GraphNode:
     fn: NodeFn
     depends_on: tuple[str, ...] = ()
     compensate: NodeFn | None = None
+    node_type: str = "tool"
+    version_quadruple: VersionQuadruple = field(default_factory=VersionQuadruple)
 
 
 @dataclass(frozen=True)
 class GraphRunResult:
     results: dict[str, Any] = field(default_factory=dict)
     levels: tuple[tuple[str, ...], ...] = ()  # 按执行的拓扑层级分组
+    events: tuple[dict[str, Any], ...] = ()
 
 
 class Graph:
@@ -108,12 +115,14 @@ class Graph:
         results: dict[str, Any] = dict(initial or {})
         levels = self.topological_levels()
         completed: list[str] = []
+        events: list[dict[str, Any]] = []
 
         for level in levels:
 
             async def _run_one(node_id: str) -> Any:
                 node = self._nodes[node_id]
                 upstream = {dep: results[dep] for dep in node.depends_on}
+                events.append(self._event(node, "started"))
                 return await node.fn(upstream)
 
             outcomes = await asyncio.gather(
@@ -125,19 +134,37 @@ class Graph:
                 else:
                     results[node_id] = outcome
                     completed.append(node_id)
+                    events.append(self._event(self._nodes[node_id], "completed"))
 
             if failed:
                 compensated, comp_failed = await self._compensate(
-                    completed, results)
+                    completed, results, events)
                 raise GraphExecutionError(
                     f"node(s) {failed} failed: {outcomes}",
                     failed_nodes=tuple(failed),
                     compensated=tuple(compensated),
-                    compensation_failed=tuple(comp_failed))
+                    compensation_failed=tuple(comp_failed),
+                    events=tuple(events))
 
-        return GraphRunResult(results=results, levels=levels)
+        return GraphRunResult(results=results, levels=levels,
+                              events=tuple(events))
 
-    async def _compensate(self, completed: list[str], results: dict[str, Any]
+    @staticmethod
+    def _event(node: GraphNode, status: str) -> dict[str, Any]:
+        v = node.version_quadruple
+        return {
+            "event_type": f"graph.node.{status}", "node": node.id,
+            "node_type": node.node_type,
+            "version_quadruple": {
+                "prompt_version": v.prompt_version,
+                "model_version": v.model_version,
+                "playbook_version": v.playbook_version,
+                "tool_version": v.tool_version,
+            },
+        }
+
+    async def _compensate(self, completed: list[str], results: dict[str, Any],
+                          events: list[dict[str, Any]] | None = None
                           ) -> tuple[list[str], list[str]]:
         """按完成的逆序补偿——后完成的动作往往依赖先完成的动作的结果，
         撤销顺序必须相反，否则可能对着已经不存在的前置状态做补偿。
@@ -155,6 +182,14 @@ class Graph:
                 upstream[node_id] = results[node_id]
                 await node.compensate(upstream)
                 compensated.append(node_id)
+                if events is not None:
+                    event = self._event(node, "compensated")
+                    event["event_type"] = "graph.node.compensated"
+                    events.append(event)
             except Exception:  # noqa: BLE001 —— 补偿失败要继续补别的节点
                 failed.append(node_id)
+                if events is not None:
+                    event = self._event(node, "compensation_failed")
+                    event["event_type"] = "graph.node.compensation_failed"
+                    events.append(event)
         return compensated, failed

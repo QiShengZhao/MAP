@@ -99,11 +99,25 @@ class Settings(BaseSettings):
     # 智能运营默认模型（走 LLM 网关 / new-api，OpenAI 兼容协议）
     ERP_AI_MODEL: str = ""
     ERP_AI_TIMEOUT: float = 30.0
+    # L-D generated-code lane: fail closed by default.  Enabling it requires
+    # an explicit sim/tenant allowlist; production rollout is a separate
+    # governed decision and cannot be enabled accidentally by a missing env.
+    RSI_LD_ENABLED: bool = False
+    RSI_LD_TENANT_ALLOWLIST: list[str] = []
+    # RSI pacing policy is a platform authority; operations UI reads these
+    # values and the persisted deployment count from the backend quota API.
+    RSI_WEEKLY_CAP: int = 10
+    RSI_SIM_WEEKLY_CAP: int = 100
+    RSI_INTERVAL_FACTOR: float = 2.0
     # 统计接口 Redis 缓存 TTL（秒）；0 = 关闭。高并发下避免每次重算聚合
     ERP_STATS_CACHE_TTL: int = 0
     ROUTE_STRATEGY: str = "cost"
     ROUTE_COST_LATENCY_WEIGHT: float = 0.3
     ROUTE_EXPLORATION_RATE: float = 0.05
+    # ContextStrategy 的默认总预算；Runner 可由调用方显式注入窄通路策略。
+    # 0 keeps the legacy Runner's uncapped memory prompt as the default;
+    # operators or injected strategies may opt into an explicit budget.
+    CONTEXT_MAX_TOKENS: int = 0
 
     # New-API 模型网关：大模型接入 + 按令牌计费，管理端 iframe 嵌入后台
     NEWAPI_BASE_URL: str = ""               # 容器内地址，如 http://new-api:3000

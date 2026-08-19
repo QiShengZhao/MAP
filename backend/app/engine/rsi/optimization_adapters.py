@@ -56,6 +56,8 @@ from app.engine.rsi.optimization_job import (CandidateEvaluation,
 from app.engine.rsi.pacing import PacingContext
 from app.engine.rsi.text_path import (PromptVariant, TextApplyResult,
                                       apply_prompt_variant)
+from app.engine.rsi.code_path import (SandboxReport, ToolCodeApplyResult,
+                                      ToolCodeChange, apply_tool_code_change)
 
 # Job.kind 注册名——前两个 Job 实现（§16 清单的 L-A 参数级 / L-B Prompt）。
 THRESHOLD_JOB_KIND = "l_a_threshold"
@@ -228,4 +230,73 @@ async def run_prompt_variant_job(
                if result.applied else None),
         reward=reward, gate_report=result.gate_report,
         confirmation=confirmation)
+    return job, result
+
+
+async def run_code_job(
+        *, job_id: str, change: ToolCodeChange,
+        sandbox: SandboxReport | None, proposal: RSIProposal,
+        suite: EvalSuite, decider: Decider, pacing: PacingContext,
+        playbook: Playbook, human_confirmed: bool,
+        history_repo: DeploymentHistoryRepo | None = None,
+        perturbation: PerturbationCheck | None = None,
+        registry: ToolRegistry | None = None, policy: Any = None,
+        reward: float = 0.0, experiment_id: str | None = None,
+        confirmation: HumanConfirmation | None = None,
+        ) -> tuple[OptimizationJob, ToolCodeApplyResult]:
+    """Migrate the L-D code path into the unified OptimizationJob.
+
+    ``apply_tool_code_change`` remains the single owner of sandbox, pacing,
+    L-X, human review and ``gate_change``.  This adapter only records the
+    candidate/evaluation and therefore cannot turn a failed sandbox or gate
+    into an applied candidate.  ``confirmation`` is the typed audit value;
+    the legacy boolean is retained solely for the wrapped L-D signature.
+    """
+    if human_confirmed and confirmation is None:
+        raise ContractError(
+            "L-D OptimizationJob apply requires a HumanConfirmation audit "
+            "record; pass who/when/role rather than a bare approval boolean")
+    if confirmation is not None and not human_confirmed:
+        raise ContractError(
+            "a provided HumanConfirmation cannot be paired with a false "
+            "human_confirmed flag")
+    space = SearchSpace(choices={"tool_version": (str(change.new_tool.version),)})
+    candidate = OptimizationCandidate(
+        candidate_id=f"{change.new_tool.name}:v{change.new_tool.version}",
+        descriptor=ChangeDescriptor(
+            change_type=ChangeType.TOOL, rsi_level=SelfImproveLevel.L_D,
+            target=change.new_tool.name,
+            description=proposal.description),
+        search_space=space, params={"tool_version": str(change.new_tool.version)},
+        payload={"generated_by": "rsi", "sandbox_backend": (
+            sandbox.sandbox_backend if sandbox is not None else "missing")},
+        experiment_id=experiment_id)
+    job = OptimizationJob(
+        job_id=job_id, kind="l_d_code",
+        objective=OptimizationObjective(metric="eval_pass_rate",
+                                        direction="maximize",
+                                        description=proposal.description),
+        search_space=space)
+    job.start_search()
+    job.add_candidate(candidate)
+
+    result = await apply_tool_code_change(
+        change, sandbox=sandbox, proposal=proposal, suite=suite,
+        decider=decider, pacing=pacing, playbook=playbook,
+        human_confirmed=human_confirmed, history_repo=history_repo,
+        perturbation=perturbation, registry=registry, policy=policy)
+    if result.applied:
+        report = result.gate_report.eval_report if result.gate_report else None
+        score = _pass_rate_score(report, context=f"code job {job_id!r}")
+        job.record_evaluation(candidate.candidate_id,
+                              CandidateEvaluation(score=score, reward=reward))
+        job.mark_evaluated()
+        job.rank()
+        job.mark_applied(candidate.candidate_id,
+                         gate_report=result.gate_report,
+                         confirmation=confirmation)
+    else:
+        job.record_failure(candidate.candidate_id, result.reason)
+        job.mark_evaluated()
+    job.close()
     return job, result

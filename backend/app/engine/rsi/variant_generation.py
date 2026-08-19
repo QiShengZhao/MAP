@@ -1,7 +1,6 @@
 """L-B 变体生成端口（三期批次 3C1-1）。
 
-二期 L-B 雏形的变体生成是确定性的、活在 domain pack 里（``app.packs.
-commerce.prompt_variants.build_variant``），不调 LLM。本模块把「生成」
+二期 L-B 雏形的变体生成是确定性的、活在领域包里，不调 LLM。本模块把「生成」
 升级为可注入端口，真实实现经 model_router 调 LLM——但引擎侧一如既往
 **不 import model_router、不直连任何 LLM SDK**：
 

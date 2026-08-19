@@ -19,3 +19,9 @@ from app.domain import version_models  # noqa: F401
 from app.domain import metric_models  # noqa: F401
 from app.domain import data_quality_models  # noqa: F401
 from app.domain import report_models  # noqa: F401
+# OptimizationJob/Candidate metadata is kept available at runtime.  The
+# independent L-X storage guard is imported immediately after it so direct ORM
+# writes cannot bypass the early-fail boundary (the PostgreSQL migration is the
+# authoritative cross-client enforcement).
+from app.domain import optimization_models  # noqa: F401
+from app.infra import lx_storage_guard  # noqa: F401,E402

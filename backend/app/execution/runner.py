@@ -9,7 +9,10 @@ from sqlalchemy import func, select
 
 from app.config import settings
 from app.engine.contracts import Snapshot
-from app.engine.harness.context import AssembledContext
+from app.engine.harness.context import (AssembledContext, ContextBudget,
+                                        ContextMaterial, DefaultContextStrategy,
+                                        MemoryItem as ContextMemoryItem,
+                                        ContextStrategy)
 from app.engine.harness.evidence import (CriticObjection, EvidenceRecord,
                                          ToolCallEvidence)
 from app.engine.loop import critic as loop_critic
@@ -25,6 +28,9 @@ from app.execution.pause import PauseController
 from app.execution.run_statemachine import (StaleTransition, TERMINAL,
                                             transition)
 from app.execution.session_discipline import SessionDiscipline
+from app.execution.run_context import (EffectSignal, EffectSignalLedger,
+                                       RunExecutionContext, RunIdentity)
+from app.engine.failure.contracts import VersionQuadruple
 from app.execution.tool_registry_bridge import resolve_tool_registry
 from app.infra.db import tenant_session
 from app.infra.redis_client import redis_client
@@ -252,7 +258,12 @@ class RunOutcome:
 
 
 class Runner:
-    def __init__(self, tenant_id, run_id, workspace_id="", *, discipline: SessionDiscipline | None = None):
+    def __init__(self, tenant_id, run_id, workspace_id="", *,
+                 discipline: SessionDiscipline | None = None,
+                 context_strategy: ContextStrategy | None = None,
+                 context_budget_tokens: int | None = None,
+                 versions: VersionQuadruple | None = None,
+                 effect_signals: EffectSignalLedger | None = None):
         self.tenant_id, self.run_id, self.workspace_id = tenant_id, run_id, workspace_id
         self.seq = 0
         self.pause_ctl: PauseController | None = None
@@ -264,6 +275,30 @@ class Runner:
         # 未来 workflow agent 节点复用 Runner、传入共享 session 的锁/延迟提交
         # 策略时才会用到非默认值；本波不改变任何默认路径的行为。
         self._discipline = discipline or SessionDiscipline.exclusive()
+        # 3C5-1：ContextStrategy 是 runner 的正式依赖注入点。默认策略保持
+        # 原来的优先级/裁剪语义；策略变体只能通过同一值对象入口接入，不能
+        # 在 runner 内再复制一套拼接逻辑。
+        self._context_strategy = context_strategy or DefaultContextStrategy()
+        configured_budget = getattr(settings, "CONTEXT_MAX_TOKENS", 0)
+        if context_budget_tokens is not None:
+            self._context_budget_tokens = int(context_budget_tokens)
+        elif configured_budget:
+            self._context_budget_tokens = int(configured_budget)
+        else:
+            # MemoryService historically returned up to eight rows without a
+            # token crop.  Keep that byte/semantic contract for the default
+            # strategy; ContextOptimizer can supply a bounded budget explicitly.
+            self._context_budget_tokens = 1_000_000
+        self.run_context = RunExecutionContext(
+            identity=RunIdentity(tenant_id=tenant_id, run_id=run_id,
+                                 workspace_id=workspace_id),
+            versions=versions or VersionQuadruple(),
+            effect_signals=effect_signals or EffectSignalLedger(),
+        )
+
+    def _event_context(self) -> dict:
+        """Stable version/effect envelope shared by runner events."""
+        return self.run_context.event_context()
 
     async def emit(self, db, type_, payload):
         """``env="prod"``（三期 3A5-1a）：Runner 是生产 agent 执行路径本身，
@@ -328,6 +363,14 @@ class Runner:
                     run = await db.get(Run, self.run_id)
                     if not run:
                         return RunOutcome.FAILED
+                    self.run_context = RunExecutionContext(
+                        identity=RunIdentity(
+                            tenant_id=self.tenant_id, run_id=self.run_id,
+                            session_id=run.session_id or "",
+                            workspace_id=self.workspace_id,
+                            user_id=run.user_id or ""),
+                        versions=self.run_context.versions,
+                        effect_signals=self.run_context.effect_signals)
                     self.seq = await self._load_event_seq(db)
                     if run.status not in (RunStatus.queued, RunStatus.running,
                                           RunStatus.paused):
@@ -366,7 +409,8 @@ class Runner:
                             log.warning("resume without checkpoint run=%s, cold start", self.run_id)
                             current = agents.get(
                                 run.agent_config.get("agent", agents.default_name))
-                            turn, history = 0, await self._build_history(db, run, current)
+                            turn, history = 0, await self._build_history(
+                                db, run, current, tools=tools)
                     else:
                         state = await StateService.load(db, self.tenant_id, self.run_id)
                         if state and state.history:
@@ -378,7 +422,8 @@ class Runner:
                             current = agents.get(
                                 run.agent_config.get("agent", agents.default_name))
                             turn = 0
-                            history = await self._build_history(db, run, current)
+                            history = await self._build_history(
+                                db, run, current, tools=tools)
 
                     try:
                         loop_outcome = await self._agent_loop(
@@ -1017,6 +1062,63 @@ class Runner:
             **retrieval,
         })
 
+    def _declare_tool_effects(self, tools, name: str) -> tuple[str, ...]:
+        """Copy effect declarations from either registry implementation.
+
+        The deprecated runtime registry has no effect metadata; the unified
+        registry adapter exposes ``spec.effect_signals``.  In the former case
+        this returns an empty tuple explicitly instead of accepting a caller
+        supplied declaration.
+        """
+        registered = getattr(tools, "tools", {}).get(name)
+        if registered is None:
+            registered = getattr(tools, "_by_legacy_name", {}).get(name)
+        spec = getattr(registered, "spec", None)
+        signals = getattr(spec, "effect_signals", ())
+        declared = tuple(str(signal) for signal in signals if str(signal))
+        self.run_context.effect_signals.declare(name, declared)
+        return declared
+
+    def _observe_tool_effects(self, tool: str, signals: tuple[str, ...],
+                              output: str) -> list[dict]:
+        """Record only effects actually present in a structured tool result.
+
+        A declaration says what *may* change; it is not an observation.  The
+        previous implementation marked every declared signal observed even
+        when the tool returned an unrelated string/dict, creating false
+        attribution evidence.  Missing values are therefore omitted and can
+        be diagnosed from the declaration/event without being counted as an
+        observation.
+        """
+        if not signals:
+            return []
+        try:
+            parsed = json.loads(output)
+        except (TypeError, ValueError):
+            parsed = output
+        observed = []
+        for signal in signals:
+            found = False
+            value = None
+            if isinstance(parsed, dict):
+                if signal in parsed:
+                    value, found = parsed[signal], True
+                else:
+                    short_name = signal.rsplit(".", 1)[-1]
+                    if short_name in parsed:
+                        value, found = parsed[short_name], True
+                    else:
+                        effects = parsed.get("effect_signals")
+                        if isinstance(effects, dict) and signal in effects:
+                            value, found = effects[signal], True
+            if not found:
+                continue
+            self.run_context.effect_signals.observe(
+                EffectSignal(name=signal, tool=tool, value=value, observed=True,
+                             observed_at=datetime.utcnow().isoformat() + "Z"))
+            observed.append({"name": signal, "value": value, "observed": True})
+        return observed
+
     async def _execute_tool(self, db, run, tools, policy, usage, call, *,
                             evidence: "_TurnEvidenceCollector | None" = None) -> str:
         """``evidence``（默认 ``None``）：批次F wave-7 任务R 接线点——不为
@@ -1024,10 +1126,15 @@ class Runner:
         （比如 ``_run_sub_agent`` 调用本方法处理子agent 自己的工具调用）
         整段证据收集逻辑跳过，不做任何多余工作，行为与接线前完全一致。
         """
+        effect_signals = self._declare_tool_effects(tools, call.name)
+        event_context = self._event_context()
         if call.id in self._tool_results:
             output = self._tool_results[call.id]
+            effects = self._observe_tool_effects(call.name, effect_signals, output)
             await self.emit(db, "tool.result", {
                 "id": call.id, "name": call.name, "output": output[:4000], "cached": True,
+                "effect_signals": list(effect_signals),
+                "effect_observations": effects, **event_context,
             })
             if call.name in _RETRIEVAL_TOOL_NAMES:
                 await self._emit_retrieval_result(db, call, output, cached=True)
@@ -1042,7 +1149,10 @@ class Runner:
                     approval_required=cached_needs_approval,
                     approval_obtained=cached_needs_approval))
             return output
-        await self.emit(db, "tool.call", {"id": call.id, "name": call.name, "args": call.args})
+        await self.emit(db, "tool.call", {"id": call.id, "name": call.name,
+                                           "args": call.args,
+                                           "effect_signals": list(effect_signals),
+                                           **event_context})
         try:
             await Guardrails.check_tool_call(policy, call)
             PolicyService.check_tool_allowed(policy, call.name)
@@ -1093,9 +1203,13 @@ class Runner:
         with tracer.start_as_current_span(f"tool.{call.name}"):
             output = await tools.execute(ctx, call)
         self._tool_results[call.id] = output
+        effects = self._observe_tool_effects(call.name, effect_signals, output)
         usage.add_tool_call(call.name)
         await self.emit(db, "tool.result", {"id": call.id, "name": call.name,
-                                            "output": output[:4000]})
+                                            "output": output[:4000],
+                                            "effect_signals": list(effect_signals),
+                                            "effect_observations": effects,
+                                            **event_context})
         if call.name in _RETRIEVAL_TOOL_NAMES:
             await self._emit_retrieval_result(db, call, output, cached=False)
         if evidence is not None:
@@ -1187,11 +1301,17 @@ class Runner:
         里恒为 False——不是遗漏，是这条路径本身的不变量。
         """
         pending: dict[str, dict] = {}
+        effect_map: dict[str, tuple[str, ...]] = {}
         for call in calls:
+            effect_map[call.id] = self._declare_tool_effects(tools, call.name)
             if call.id in self._tool_results:
                 output = self._tool_results[call.id]
+                effects = self._observe_tool_effects(
+                    call.name, effect_map[call.id], output)
                 await self.emit(db, "tool.result", {
                     "id": call.id, "name": call.name, "output": output[:4000], "cached": True,
+                    "effect_signals": list(effect_map[call.id]),
+                    "effect_observations": effects,
                 })
                 pending[call.id] = {"outcome": "done", "output": output}
                 continue
@@ -1228,8 +1348,13 @@ class Runner:
             if entry["outcome"] == "run":
                 self._tool_results[call.id] = output
                 usage.add_tool_call(call.name)
+                effects = self._observe_tool_effects(
+                    call.name, effect_map[call.id], output)
                 await self.emit(db, "tool.result", {"id": call.id, "name": call.name,
-                                                    "output": output[:4000]})
+                                                    "output": output[:4000],
+                                                    "effect_signals": list(effect_map[call.id]),
+                                                    "effect_observations": effects,
+                                                    **self._event_context()})
             if evidence is not None:
                 evidence.tool_calls.append(ToolCallEvidence(
                     name=call.name, version=_EVIDENCE_TOOL_VERSION,
@@ -1395,7 +1520,7 @@ class Runner:
             await self.emit(db, "run.failed", {"reason": reason, "usage": usage.snapshot()})
             await self._discipline.commit(db)
 
-    async def _build_history(self, db, run, agent) -> list:
+    async def _build_history(self, db, run, agent, *, tools=None) -> list:
         skills = (await db.execute(select(Skill).where(
             Skill.tenant_id == self.tenant_id, Skill.enabled == True))).scalars().all()
         system = DEFAULT_SYSTEM_PROMPT + "\n" + agent.instructions
@@ -1421,7 +1546,30 @@ class Runner:
             query=query,
             limit=8,
         )
-        memory_block = MemoryService.format_for_prompt(memories, summary)
-        if memory_block:
-            system += "\n\n" + memory_block
-        return [{"role": "system", "content": system}] + msgs
+        # Summary is durable session context; individual memories are passed as
+        # typed material so the selected strategy can rank/crop them and leave
+        # an auditable included/dropped record.  The default strategy retains
+        # all content that fits and therefore preserves the old prompt path.
+        if summary and summary.summary:
+            system += "\n\n## Session Summary\n" + summary.summary
+        context_memories = tuple(
+            ContextMemoryItem(
+                id=str(memory.id),
+                content=(f"[{memory.scope}/{memory.kind}] "
+                         f"{memory.title}: {memory.content}"),
+                confidence=float(memory.confidence or 0.0),
+                pinned=bool(memory.pinned),
+                recency_rank=index,
+            )
+            for index, memory in enumerate(memories)
+        )
+        assembled = self._context_strategy.assemble(
+            ContextMaterial(system_prompt=system,
+                            memory_items=context_memories,
+                            tool_schemas=tuple(
+                                tools.schemas(only=agent.tool_names)
+                                if tools is not None else ())),
+            ContextBudget(max_tokens=self._context_budget_tokens),
+        )
+        self._loop_ctx["assembled_context"] = assembled
+        return [assembled.messages[0]] + msgs

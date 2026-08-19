@@ -1,6 +1,6 @@
 # ADR-12：OptimizationJob 统一接口与算法分级落地
 
-- **状态：草案**（定案由审查侧；本文由 3C0-1 开发会话起草，2026-08-17）
+- **状态：已定案（代码已实现；外部验收未完成）**（3C0–3C6 代码审查收口，2026-08-19）
 - **批次**：3C0-1 / 3C0-2
 - **落点**：`backend/app/engine/rsi/optimization_job.py`（契约）、
   `backend/app/engine/rsi/optimization_adapters.py`（L-A/L-B 迁入）、
@@ -106,6 +106,8 @@ down_revision="0113" 实测链头；0125 预留未用），归属 PLATFORM，唯
   模式包层即可；`sandbox_passed` 参数如何进批文由 3C2/3C3 决定。
 
 ## 未决问题（留给审查/后续批次）
+
+> 本 ADR 的契约决策已定案；以下是后续批次的演进问题，不阻塞当前代码交付。
 
 1. Job 级 `searching` 阶段目前不限制 candidate 数量与预算——§16 的
    Cost Optimizer 落地（3C4）时是否要在契约层加 budget 维度？

@@ -172,6 +172,72 @@ export interface TenantPolicy {
   [k: string]: unknown;
 }
 
+// ── RSI operations (3C6-4, read-only operations surface) ──
+export interface RsiPlaybookVersion {
+  id: string;
+  tenant_id: string;
+  entity_id: string;
+  playbook_id: string;
+  version: number;
+  content_snapshot: Record<string, unknown>;
+  created_by: string;
+  change_reason: string;
+  created_at?: string | null;
+}
+
+export interface RsiDeployment {
+  id: string;
+  tenant_id: string;
+  env: string;
+  resource_key: string;
+  level: string;
+  change_summary: string;
+  deployed_at?: string | null;
+}
+
+export interface OptimizationCandidate {
+  id: string;
+  candidate_key: string;
+  change_type: string;
+  rsi_level: string;
+  target: string;
+  status: string;
+  score?: number | null;
+  reward?: number | null;
+  rank?: number | null;
+  failure_reason: string;
+  applied: boolean;
+  human_confirmed_by: string;
+  human_confirmed_at: string;
+  human_confirmed_role: string;
+}
+
+export interface OptimizationJob {
+  id: string;
+  tenant_id: string;
+  kind: string;
+  status: string;
+  objective_metric: string;
+  objective_direction: string;
+  objective_description: string;
+  search_space: Record<string, unknown>;
+  candidates: OptimizationCandidate[];
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface RsiPacingQuota {
+  tenant_id: string;
+  env: string;
+  policy: { weekly_cap: number; interval_factor: number };
+  usage: {
+    window_start: string;
+    window_end: string;
+    deployed_count: number;
+    remaining: number;
+  };
+}
+
 // ── 编排（Workflow）/ MCP ──
 export type WorkflowNodeType =
   | "agent" | "tool" | "condition" | "loop" | "join" | "approval"

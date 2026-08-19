@@ -615,6 +615,10 @@ class WorkflowEngine:
         # 的 row.input["ctx"]（_execute_node 执行时已经落库的同一份渲染
         # 上下文）重建，不额外加字段、不需要数据库迁移。
         self._map_completed_ctx: dict = {}
+        # Explicit saga ledger for audit/replay.  The existing compensated /
+        # failed arrays remain for compatibility; this records node type and
+        # concrete result for agent-node drills as well.
+        self._saga_ledger: list[dict] = []
 
     @staticmethod
     def _new_loop_state() -> dict:
@@ -698,6 +702,9 @@ class WorkflowEngine:
         graph = WorkflowGraph(workflow.nodes or [], workflow.edges or [])
         self._graph = graph
         self._workflow_id = workflow.id
+        # A resumed execution must not carry a prior failure's compensation
+        # records into the new run attempt.
+        self._saga_ledger = []
         policy = await PolicyService.get(db, self.tenant_id)
         usage = UsageMeter(self.tenant_id, "", self.run_id)
         tools = ToolRegistry.for_tenant(policy)
@@ -1235,7 +1242,8 @@ class WorkflowEngine:
                         mcp_tools, usage)
                 ctx["__saga_compensation__"] = {
                     "compensated": compensated,
-                    "compensation_failed": comp_failed}
+                    "compensation_failed": comp_failed,
+                    "ledger": list(self._saga_ledger)}
                 event_payload["compensated"] = compensated
                 event_payload["compensation_failed"] = comp_failed
             await self._emit(db, "workflow.failed", event_payload)
@@ -1295,11 +1303,11 @@ class WorkflowEngine:
     async def _run_saga_compensation(self, db, run, graph, ctx, rows,
                                      tools, policy, mcp_tools,
                                      usage) -> tuple[list[str], list[str]]:
-        """整体失败时对已成功完成的 tool 节点按完成逆序执行 Saga 补偿。
+        """整体失败时对已成功完成的 tool/agent 节点按完成逆序执行 Saga 补偿。
 
         判定语义对齐 ``engine/graph/dag.py`` 的 ``Graph._compensate``：
-        - 只回滚**已完成**的 ``tool`` 节点（agent/其余节点类型不在批次 F
-          范围内，见任务范围）；
+        - 只回滚**已完成**的 ``tool``/``agent`` 节点；agent 节点声明的
+          补偿动作也进入同一账本；
         - 补偿动作来自节点级 ``compensation: {tool, args}``；节点没声明的
           跳过——但 dag.py 是纯判定层可以静默，这里是接线到生产的执行路径，
           静默跳过等于制造无痕的资损口子，必须 emit 事件留痕；
@@ -1320,7 +1328,7 @@ class WorkflowEngine:
         for key in reversed(self._completed_order):
             row, node_def = self._saga_lookup(graph, rows, key)
             if row is not None and row.status == "completed" \
-                    and str(node_def.get("type")) == "tool":
+                    and str(node_def.get("type", "agent")) in {"tool", "agent"}:
                 completed.append(key)
         compensated: list[str] = []
         compensation_failed: list[str] = []
@@ -1329,9 +1337,19 @@ class WorkflowEngine:
             comp = node.get("compensation") or {}
             comp_tool = str(comp.get("tool") or "")
             if not comp_tool:
+                node_context = {
+                    "node_type": node.get("type", "agent"),
+                    "version_quadruple": self._node_version_quadruple(node),
+                }
+                self._saga_ledger.append({"node": key,
+                                          "node_type": node.get("type", "agent"),
+                                          "version_quadruple": node_context["version_quadruple"],
+                                          "status": "skipped",
+                                          "reason": "no compensation declared"})
                 await self._emit(db, "saga.compensation.skipped",
                                  {"run_id": self.run_id, "node": key,
-                                  "reason": "no compensation declared"})
+                                  "reason": "no compensation declared",
+                                  **node_context})
                 continue
             # 转-1（结转，phase2-closure.md「Saga 补偿成功率无度量」）：
             # 事件本身在 F-6/F-22 已经落地，缺的是把 run_id/结果补进 payload
@@ -1377,16 +1395,31 @@ class WorkflowEngine:
                         set(parsed.keys()) == {"error"}:
                     raise RuntimeError(str(parsed["error"])[:500])
                 compensated.append(key)
+                self._saga_ledger.append({"node": key,
+                                          "node_type": node.get("type", "agent"),
+                                          "version_quadruple": self._node_version_quadruple(node),
+                                          "tool": comp_tool, "status": "completed",
+                                          "result": output[:2000]
+                                          if isinstance(output, str) else None})
                 await self._emit(db, "saga.compensation.completed",
                                  {"run_id": self.run_id, "node": key,
                                   "tool": comp_tool,
+                                  "node_type": node.get("type", "agent"),
+                                  "version_quadruple": self._node_version_quadruple(node),
                                   "result": output[:2000]
                                   if isinstance(output, str) else None})
             except Exception as exc:  # noqa: BLE001 — 补偿失败要继续补别的
                 compensation_failed.append(key)
+                self._saga_ledger.append({"node": key,
+                                          "node_type": node.get("type", "agent"),
+                                          "version_quadruple": self._node_version_quadruple(node),
+                                          "tool": comp_tool, "status": "failed",
+                                          "error": str(exc)[:500]})
                 await self._emit(db, "saga.compensation.failed",
                                  {"run_id": self.run_id, "node": key,
                                   "tool": comp_tool,
+                                  "node_type": node.get("type", "agent"),
+                                  "version_quadruple": self._node_version_quadruple(node),
                                   "result": output[:2000]
                                   if isinstance(output, str) else None,
                                   "error": str(exc)[:500]})
@@ -1424,6 +1457,17 @@ class WorkflowEngine:
                     render[body_nid] = ctx[inst]
         return render
 
+    @staticmethod
+    def _node_version_quadruple(node: dict) -> dict[str, str]:
+        """Extract the explicit graph-agent lineage without inventing versions."""
+        return {
+            "prompt_version": str(node.get("prompt_version") or ""),
+            "model_version": str(node.get("model_version") or
+                                  node.get("model") or ""),
+            "playbook_version": str(node.get("playbook_version") or ""),
+            "tool_version": str(node.get("tool_version") or ""),
+        }
+
     async def _execute_node(self, db, run, workflow, node, ctx, row,
                             agents, tools, policy, usage, mcp_tools,
                             node_key=None) -> dict:
@@ -1435,9 +1479,14 @@ class WorkflowEngine:
             row.input = {"ctx": {k: v for k, v in ctx.items()
                                  if k != "trigger"}}
             await db.flush()
-        await self._emit(db, "workflow.node.started",
-                         {"node": node_key, "name": node.get("name")})
         ntype = node.get("type", "agent")
+        node_event_context = {
+            "version_quadruple": self._node_version_quadruple(node),
+            "node_type": ntype,
+        }
+        await self._emit(db, "workflow.node.started",
+                         {"node": node_key, "name": node.get("name"),
+                          **node_event_context})
         retries = max(0, int(node.get("retry") or 0))
         attempt = 0
         while True:
@@ -1485,7 +1534,8 @@ class WorkflowEngine:
                 await self._emit(db, "workflow.node.completed",
                                  {"node": node_key,
                                   "name": node.get("name"),
-                                  "output": output})
+                                  "output": output,
+                                  **node_event_context})
                 return output
             except (GuardrailBlocked, WorkflowValidationError) as exc:
                 # 非重试类失败（守卫拦截/子流程失败/校验错误）：
