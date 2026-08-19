@@ -616,6 +616,10 @@ class DomainPack:
     objectives: tuple[Objective, ...] = ()
     eval_suites: tuple[EvalSuite, ...] = ()
     environment: Callable[[], "Environment"] | None = None
+    # Experiment assignment unit declared by the domain.  The experiment
+    # service treats this as an opaque identity (default tenant×playbook); the
+    # engine never infers or hard-codes domain semantics.
+    experiment_unit: str | None = None
 
     def __post_init__(self) -> None:
         if self.environment is not None and not callable(self.environment):
@@ -623,6 +627,10 @@ class DomainPack:
                 f"pack {self.name!r}: environment must be a zero-arg factory "
                 f"returning an Environment, got "
                 f"{type(self.environment).__name__}")
+        if self.experiment_unit is not None:
+            if not isinstance(self.experiment_unit, str) or not self.experiment_unit.strip():
+                raise ContractError(
+                    f"pack {self.name!r}: experiment_unit must be a non-empty string")
         for kind, items in (("tool", self.tools), ("signal", self.signals),
                             ("playbook", self.playbooks)):
             for item in items:

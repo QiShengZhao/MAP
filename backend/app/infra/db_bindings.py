@@ -163,6 +163,15 @@ TABLE_DB: dict[str, str] = {
     # 三要素列（human_confirmed_by/at/role）与 3D 钩子 experiment_id。
     "optimization_jobs": PLATFORM,         # lane E / 3C0-1
     "optimization_candidates": PLATFORM,   # lane E / 3C0-1
+    # Experiment Service authority (3D0/3D1), all platform governance data.
+    "experiments": PLATFORM,
+    "experiment_variants": PLATFORM,
+    "experiment_assignments": PLATFORM,
+    "experiment_guardrail_metrics": PLATFORM,
+    "experiment_stop_conditions": PLATFORM,
+    "experiment_holdout_members": PLATFORM,
+    "experiment_shadow_decisions": PLATFORM,  # lane P / 3D2
+    "experiment_reports": PLATFORM,           # lane P / 3D2
 
     # ---------------- catalog ----------------
     "products": CATALOG,

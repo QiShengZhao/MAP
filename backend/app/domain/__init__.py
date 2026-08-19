@@ -24,4 +24,9 @@ from app.domain import report_models  # noqa: F401
 # writes cannot bypass the early-fail boundary (the PostgreSQL migration is the
 # authoritative cross-client enforcement).
 from app.domain import optimization_models  # noqa: F401
+# Experiment Service (3D0/3D1): five authority tables plus permanent traffic
+# holdout.  Keep these models importable at application bootstrap so
+# ``Base.metadata.create_all`` and migration autogeneration see them.
+from app.domain import intelligence_models  # noqa: F401
+from app.domain import experiment_execution_models  # noqa: F401
 from app.infra import lx_storage_guard  # noqa: F401,E402
