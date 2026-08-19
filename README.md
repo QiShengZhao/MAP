@@ -1416,11 +1416,25 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 |---|---|---|
 | **3A 数据地基** | `domain-events` · Doris 事实/ODS/DWD · Flink→Doris sink · Lake · 查询服务层 | 进行中（v3 事件 / 结算器 / Doris / Flink JSON sink 已落代码与测试；出口验收未全部勾完） |
 | **3B Eval 智能** | EvalRegistry · Judge · 背离监控 · Reward · 标注 | 已完成（含 Console Eval / Annotation 页） |
-| **3C–3G** | 统一执行 / 实验 / 训练 / 工作台 / 自动化 | 规划中 |
-| **3I 数据中台** | Metric Registry · DWS · Data API（指标口径唯一） | 与 3B 并行规划 |
+| **3C Optimization Platform** | OptimizationJob · RSI 窄通路 · Candidate / Gate | 已完成 |
+| **3D Experiment Platform** | Experiment Service · 永久 holdout · Shadow / Canary / A-B / MAB · Promotion / Rollback · Drift | 已完成（PR #52） |
+| **3E–3G** | 数据集/训练 · 策略 · Continuous Eval/Training/Optimization | 规划中 |
+| **3I 数据中台** | Metric Registry · DWS · Data API（指标口径唯一） | 已完成基础能力 |
 | **3H Hardening** | 压测 / HA / 安全 / DR | 收口批次 |
 
 **数据面部署（ADR-01）**：本机 Docker Compose 单节点 Doris FE+BE；交易面（VPS）与数据面分离，数据面故障不伤交易。查询只走 `app.analytics`（强制 tenant/env 谓词），X 应用不直连 Doris。
+
+#### 三期 3D 实验平台（已交付）
+
+3D 将优化环的 **Candidate → Experiment → Production** 闭环接入平台：
+
+- Experiment Service 是唯一 Authority，实验指标和 Guardrail 统一引用 Metric Registry；`env` 强隔离，生产晋级只接受 prod 样本。
+- 永久 holdout 默认保护 10% 单元，所有 assignment/apply 路径强制拦截；Guardrail 劣化会自动停止实验并提交回滚联动。
+- Shadow 决策与反事实结果物理落表；Canary / Progressive Rollout 禁止跳级，并按 `2×observation_window` pacing。
+- A/B 显著性分析、epsilon-greedy + EWMA MAB、Promotion 与 rollback/pin/freeze/disable/replay/reproduce 六操作均保留审计和 lineage。
+- 九类 Drift 检测（PSI/KS）接通 Detect → Alert → Eval → Candidate/Retrain 响应链。
+
+实现入口：[`docs/phase3/batch3D-plan.md`](docs/phase3/batch3D-plan.md) · Alembic `0127`/`0128` · `backend/app/intelligence/experiment/`。
 
 ---
 
