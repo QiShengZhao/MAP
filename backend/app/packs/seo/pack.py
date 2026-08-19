@@ -281,4 +281,5 @@ def build_pack() -> DomainPack:
         playbooks=(build_playbook(),),
         objectives=(build_objective(),),
         eval_suites=(build_eval_suite(),),
-        environment=SeoSim)
+        environment=SeoSim,
+        experiment_unit="site")

@@ -4,13 +4,15 @@ Revision ID: 0121
 Revises: 0124
 Create Date: 2026-08-18 00:00:00.000000
 """
+from typing import Union
+
 from alembic import op
 import sqlalchemy as sa
 from sqlalchemy import inspect
 
 # revision identifiers, used by Alembic.
-revision = '0121'
-down_revision = '0124'
+revision: str = "0121"
+down_revision: Union[str, None] = "0124"
 branch_labels = None
 depends_on = None
 
