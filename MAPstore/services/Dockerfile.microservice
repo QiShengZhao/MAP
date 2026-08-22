@@ -32,6 +32,9 @@ COPY MAPstore/contracts /srv/backend/MAPstore/contracts
 COPY MAPstore/runtime /srv/backend/MAPstore/runtime
 COPY MAPstore/packs /srv/backend/MAPstore/packs
 COPY MAPstore/services/__init__.py MAPstore/services/shop_common.py MAPstore/services/
+COPY MAPstore/services/__init__.py /srv/backend/MAPstore/services/__init__.py
+COPY MAPstore/services/shop_common.py /srv/backend/MAPstore/services/shop_common.py
+COPY MAPstore/backend/domain /srv/backend/MAPstore/backend/domain
 
 ENV PYTHONPATH=/srv/backend:/srv PYTHONUNBUFFERED=1
 WORKDIR /srv/backend
