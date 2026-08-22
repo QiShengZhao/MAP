@@ -20,6 +20,7 @@ COPY backend/app/eventbus/__init__.py backend/app/eventbus/bus.py backend/app/ev
 COPY backend/app/analytics/__init__.py backend/app/analytics/data_api.py backend/app/analytics/service.py backend/app/analytics/
 COPY backend/analytics/__init__.py backend/analytics/doris_client.py backend/analytics/
 COPY backend/app/runtime/__init__.py backend/app/runtime/budget.py backend/app/runtime/guardrails.py backend/app/runtime/model_router.py backend/app/runtime/model_provider.py backend/app/runtime/model_stats.py backend/app/runtime/
+COPY backend/app/domain /srv/backend/app/domain
 
 COPY MAPstore/__init__.py MAPstore/__init__.py
 COPY MAPstore/contracts MAPstore/contracts

@@ -1,5 +1,6 @@
 # shop-erp 微服务依赖（一站式电商运营，Agent 智能点走 LLM 网关）
 fastapi==0.115.0
+python-multipart==0.0.12
 uvicorn[standard]==0.30.6
 sqlalchemy[asyncio]==2.0.35
 asyncpg==0.29.0
