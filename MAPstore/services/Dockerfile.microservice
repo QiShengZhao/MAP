@@ -25,6 +25,12 @@ COPY MAPstore/__init__.py MAPstore/__init__.py
 COPY MAPstore/contracts MAPstore/contracts
 COPY MAPstore/runtime MAPstore/runtime
 COPY MAPstore/packs MAPstore/packs
+# Keep the importable package tree under the final workdir; otherwise the
+# shared /srv/MAPstore package shadows service-specific modules.
+COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
+COPY MAPstore/contracts /srv/backend/MAPstore/contracts
+COPY MAPstore/runtime /srv/backend/MAPstore/runtime
+COPY MAPstore/packs /srv/backend/MAPstore/packs
 COPY MAPstore/services/__init__.py MAPstore/services/shop_common.py MAPstore/services/
 
 ENV PYTHONPATH=/srv/backend:/srv PYTHONUNBUFFERED=1
