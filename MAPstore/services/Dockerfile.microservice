@@ -32,25 +32,29 @@ WORKDIR /srv/backend
 EXPOSE 8000
 
 FROM shop_runtime AS shop_catalog
-COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/catalog_models.py MAPstore/backend/domain/c4_product_model.py MAPstore/backend/domain/c6_ugc_models.py MAPstore/backend/domain/d6_data_transfer.py MAPstore/backend/domain/
-COPY MAPstore/services/shop_catalog MAPstore/services/shop_catalog
+COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
+COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/catalog_models.py MAPstore/backend/domain/c4_product_model.py MAPstore/backend/domain/c6_ugc_models.py MAPstore/backend/domain/d6_data_transfer.py /srv/backend/MAPstore/backend/domain/
+COPY MAPstore/services/shop_catalog /srv/backend/MAPstore/services/shop_catalog
 CMD ["uvicorn", "MAPstore.services.shop_catalog.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM shop_runtime AS shop_order
-COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/commerce_order_models.py MAPstore/backend/domain/order_models.py MAPstore/backend/domain/order_event_models.py MAPstore/backend/domain/e4_apac.py MAPstore/backend/domain/
-COPY MAPstore/backend/platform_services MAPstore/backend/platform_services
-COPY MAPstore/services/shop_order MAPstore/services/shop_order
+COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
+COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/commerce_order_models.py MAPstore/backend/domain/order_models.py MAPstore/backend/domain/order_event_models.py MAPstore/backend/domain/e4_apac.py /srv/backend/MAPstore/backend/domain/
+COPY MAPstore/backend/platform_services /srv/backend/MAPstore/backend/platform_services
+COPY MAPstore/services/shop_order /srv/backend/MAPstore/services/shop_order
 CMD ["uvicorn", "MAPstore.services.shop_order.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM shop_runtime AS shop_support
-COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/support_models.py MAPstore/backend/domain/
-COPY MAPstore/services/shop_support MAPstore/services/shop_support
+COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
+COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/support_models.py /srv/backend/MAPstore/backend/domain/
+COPY MAPstore/services/shop_support /srv/backend/MAPstore/services/shop_support
 CMD ["uvicorn", "MAPstore.services.shop_support.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM shop_runtime AS shop_erp
-COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/erp_models.py MAPstore/backend/domain/c5_storefront_models.py MAPstore/backend/domain/d3_inventory_integrity.py MAPstore/backend/domain/d4_openapi_models.py MAPstore/backend/domain/d6_data_transfer.py MAPstore/backend/domain/e1_notifications.py MAPstore/backend/domain/e2_customers.py MAPstore/backend/domain/e3_b2b.py MAPstore/backend/domain/e4_apac.py MAPstore/backend/domain/
-COPY MAPstore/backend/platform_services MAPstore/backend/platform_services
-COPY MAPstore/services/shop_erp MAPstore/services/shop_erp
+COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
+COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/erp_models.py MAPstore/backend/domain/c5_storefront_models.py MAPstore/backend/domain/d3_inventory_integrity.py MAPstore/backend/domain/d4_openapi_models.py MAPstore/backend/domain/d6_data_transfer.py MAPstore/backend/domain/e1_notifications.py MAPstore/backend/domain/e2_customers.py MAPstore/backend/domain/e3_b2b.py MAPstore/backend/domain/e4_apac.py /srv/backend/MAPstore/backend/domain/
+COPY MAPstore/backend/platform_services /srv/backend/MAPstore/backend/platform_services
+COPY MAPstore/services/shop_erp /srv/backend/MAPstore/services/shop_erp
 CMD ["uvicorn", "MAPstore.services.shop_erp.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 ARG SERVICE
