@@ -11,12 +11,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import String, func, or_, select, update
 
-from app.api.deps import AuthContext, get_auth
+from MAPstore.runtime.auth import AuthContext, get_auth
 from app.config import settings
-from app.domain.models import (
-    Product, ProductReview, ProductVariant, ShopBlogPost, ShopCategory,
-    ShopImage, ShopNewsletterSubscriber, ShopReferral, ShopWishlistItem,
-)
+from MAPstore.backend.domain.catalog_models import Product, ProductReview, ProductVariant, ShopBlogPost, ShopCategory, ShopImage, ShopNewsletterSubscriber, ShopReferral, ShopWishlistItem
 from app.infra.db import get_db_for
 from app.infra.db_bindings import CATALOG
 from app.infra.service_client import order_client, platform_client
@@ -914,7 +911,7 @@ async def list_content(type: str | None = Query(None),
     只返回 active 且在生效窗口内的内容；titles/bodies 按 lang 本地化。
     结果缓存 60s（`ctn:{type}:{lang}`），管理端写路径失效。
     """
-    from app.domain.models import PlatformContent
+    from MAPstore.backend.domain.catalog_models import PlatformContent
     shop_id = await resolve_shop_id(db, None)
     lng = _resolve_lang(request, lang)
     key = f"ctn:{type or '*'}:{lng}"

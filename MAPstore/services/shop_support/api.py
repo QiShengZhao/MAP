@@ -6,9 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import case, func, select
 
-from app.api.deps import AuthContext, get_auth
-from app.domain.models import (SupportMessage, SupportReplyTemplate,
-                               SupportTicket)
+from MAPstore.runtime.auth import AuthContext, get_auth
+from MAPstore.backend.domain.support_models import SupportMessage, SupportReplyTemplate, SupportTicket
 from app.infra.db import get_db_for
 from app.infra.service_client import order_client, platform_client
 from app.infra.db_bindings import SUPPORT

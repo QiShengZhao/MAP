@@ -3,6 +3,7 @@
 平台自营单商家模式：商品与运费分区挂在平台租户（slug=platform）下，
 订单归属买家租户；买家只能看到自己的订单。
 支持单商品直购与购物车多商品合并下单（多行仅限 Stripe 渠道实体商品）。"""
+from __future__ import annotations
 import hashlib
 import logging
 import random
@@ -15,14 +16,9 @@ from fastapi import (APIRouter, Depends, HTTPException, Query, Request,
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, select, update
 
-from app.api.deps import AuthContext, get_auth, get_auth_optional
+from MAPstore.runtime.auth import AuthContext, get_auth, get_auth_optional
 from app.config import settings
-from app.domain.models import (AnalyticsEvent, BuyerAddress, Order, OrderItem,
-                               Product, RefundRequest, ShippingZone, Shipment,
-                               ShipmentItem, ProductReview, ProductVariant,
-                               ReturnRequest, ShopCategory, ShopCoupon,
-                               ShopFunnelEvent, ShopSession, TaxRule,
-                               TrackingEvent)
+from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, BuyerAddress, Order, OrderItem, RefundRequest, ShippingZone, Shipment, ShipmentItem, ReturnRequest, ShopCoupon, ShopFunnelEvent, ShopSession, TaxRule, TrackingEvent
 from MAPstore.backend.domain.e4_apac import PaymentMethod
 from app.infra.db import get_db_for
 from app.infra.db_bindings import ORDER
@@ -30,12 +26,28 @@ from app.infra.object_storage import object_storage
 from app.infra.service_client import catalog_client, platform_client
 from app.security.hardening import rate_limit
 from MAPstore.services.shop_common import ensure_platform_shop, resolve_shop_id
-from MAPstore.services.shop_erp.events import enqueue_event
 from MAPstore.services.shop_order import order_statemachine as osm
 from MAPstore.services.shop_order.promo_engine import PromoLine, apply_promos
+from MAPstore.backend.domain.order_event_models import OrderDomainEvent
 
 # 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表
 get_db = get_db_for(ORDER)
+
+
+def _queue_order_event(db, *, tenant_id: str, event_type: str,
+                       idempotency_key: str, payload: dict,
+                       aggregate_id: str, aggregate_type: str = "order") -> None:
+    """Persist a domain event in the same ORDER transaction as its mutation."""
+    from app.infra.trace import get_trace_id
+    db.add(OrderDomainEvent(
+        tenant_id=tenant_id,
+        event_type=event_type,
+        idempotency_key=idempotency_key,
+        aggregate_type=aggregate_type,
+        aggregate_id=aggregate_id,
+        payload=payload,
+        trace_id=get_trace_id(),
+    ))
 
 log = logging.getLogger("api.shop")
 router = APIRouter(prefix="/v1/shop", tags=["shop"])
@@ -360,9 +372,7 @@ async def _load_products(db, ids: list[str]) -> dict[str, Product]:
     """按 ID 批量加载商品，返回 {id: Product}。"""
     if not ids:
         return {}
-    rows = (await db.scalars(select(Product).where(
-        Product.id.in_(ids)))).all()
-    return {p.id: p for p in rows}
+    return await catalog_client.products_brief(ids, db=db)
 
 
 # ---------- 商品规格（SKU） ----------
@@ -431,14 +441,7 @@ async def _load_variants(db, product_ids: list[str]) -> dict[str, list]:
     """批量加载在售规格，按 {product_id: [variant...]} 归组并排序。"""
     if not product_ids:
         return {}
-    rows = (await db.scalars(select(ProductVariant).where(
-        ProductVariant.product_id.in_(product_ids),
-        ProductVariant.active.is_(True))
-        .order_by(ProductVariant.sort_order, ProductVariant.sku))).all()
-    out: dict[str, list] = {}
-    for v in rows:
-        out.setdefault(v.product_id, []).append(v)
-    return out
+    return await catalog_client.variants_brief(product_ids, db=db)
 
 
 async def _resolve_variant(db, product, variant_id: str | None):
@@ -455,7 +458,8 @@ async def _resolve_variant(db, product, variant_id: str | None):
         return None
     if not vid:
         raise HTTPException(400, f"variant required for: {product.name}")
-    v = await db.get(ProductVariant, vid)
+    variants = (await catalog_client.variants_brief([product.id], db=db)).get(product.id, [])
+    v = next((candidate for candidate in variants if candidate.id == vid), None)
     if not v or v.product_id != product.id or not v.active:
         raise HTTPException(404, f"variant not found: {vid}")
     return v
@@ -603,27 +607,18 @@ async def _category_subtree_ids(db, tenant_id: str, ident: str) -> list[str]:
     key = (ident or "").strip()
     if not key:
         return []
-    rows = (await db.scalars(select(ShopCategory).where(
-        ShopCategory.tenant_id == tenant_id,
-        ShopCategory.active.is_(True)))).all()
-    root = next((c for c in rows if c.id == key or c.slug == key), None)
+    rows = await catalog_client.categories(tenant_id, db=db)
+    root = next((c for c in rows if c["id"] == key or c["slug"] == key), None)
     if not root:
         return []
-    return [root.id] + [c.id for c in rows if c.parent_id == root.id]
+    return [root["id"]] + [c["id"] for c in rows if c["parent_id"] == root["id"]]
 
 
 async def _rating_summary(db, product_ids: list[str]) -> dict:
     """已发布评价的评分聚合：{product_id: {"average", "count"}}。"""
     if not product_ids:
         return {}
-    rows = (await db.execute(
-        select(ProductReview.product_id, func.avg(ProductReview.rating),
-               func.count()).where(
-            ProductReview.product_id.in_(product_ids),
-            ProductReview.status == "published")
-        .group_by(ProductReview.product_id))).all()
-    return {pid: {"average": round(float(avg or 0), 2), "count": int(cnt)}
-            for pid, avg, cnt in rows}
+    return await catalog_client.rating_summary(product_ids, db=db)
 
 
 def _product_public(p: Product, variants: list, rating: dict | None = None,
@@ -839,7 +834,8 @@ async def create_order(req: CreateOrderIn,
     # 逐行原子扣库存（防超卖）：有规格扣 SKU 库存，无规格扣商品库存；
     # 任一行不足则回补已扣部分
     low_stock_hits: list[tuple[str, int, int]] = []
-    deducted: list[tuple[object, str, int]] = []   # (模型, id, 数量)
+    stock_operation_key = f"checkout:{secrets.token_hex(16)}"
+    adjusted_lines: list[dict] = []
     stock_plan: list[tuple[object, object, int]] = []
     bundle_components_by_parent: dict[str, list[dict]] = {}
     for product, variant, n in lines:
@@ -862,32 +858,26 @@ async def create_order(req: CreateOrderIn,
         else:
             stock_plan.append((product, variant, n))
 
-    async def _rollback_deductions():
-        for model, rid, q in deducted:
-            await db.execute(update(model).where(model.id == rid)
-                             .values(
-                                 stock=model.stock + q,
-                                 reserved_stock=case(
-                                     (model.reserved_stock >= q,
-                                      model.reserved_stock - q),
-                                     else_=0)))
-
     for product, variant, n in stock_plan:
-        model = ProductVariant if variant is not None else Product
-        rid = variant.id if variant is not None else product.id
         before = variant.stock if variant is not None else product.stock
-        threshold = (variant.safety_stock if variant is not None
-                     else product.safety_stock)
-        res = await db.execute(update(model).where(
-            model.id == rid, model.stock >= n)
-            .values(stock=model.stock - n,
-                    reserved_stock=model.reserved_stock + n))
-        if res.rowcount == 0:
-            await _rollback_deductions()
+        threshold = getattr(variant if variant is not None else product,
+                            "safety_stock", 0)
+        ok = await catalog_client.adjust_stock(
+            [{"product_id": product.id,
+              "variant_id": variant.id if variant is not None else "", "qty": n}],
+            idempotency_key=f"{stock_operation_key}:{product.id}:{getattr(variant, 'id', '')}",
+            db=db)
+        if not ok.get("ok"):
+            if adjusted_lines:
+                await catalog_client.adjust_stock(
+                    adjusted_lines, release=True,
+                    idempotency_key=f"{stock_operation_key}:release", db=db)
             label = product.name + (f" ({_variant_label(variant)})"
                                     if variant is not None else "")
             raise HTTPException(409, f"out of stock: {label}")
-        deducted.append((model, rid, n))
+        adjusted_lines.append({"product_id": product.id,
+                               "variant_id": variant.id if variant is not None else "",
+                               "qty": n})
         if before >= threshold > before - n:
             name = product.name + (f" ({_variant_label(variant)})"
                                    if variant is not None else "")
@@ -948,11 +938,6 @@ async def create_order(req: CreateOrderIn,
                   address=req.address.model_dump())
     db.add(order)
     await db.flush()
-    await _sync_order_stock_to_erp(
-        db, shop_id,
-        [(p.id, (v.id if v is not None else ""), q)
-         for p, v, q in stock_plan],
-        order.id)
     # 行级分摊落库（B3-1）。折扣取的是**向买家收款时用的同一份**分摊结果，
     # 不是事后按比例重算——余数全甩最后一行，重算对不上实收金额。
     alloc_rows = [(product.name, _variant_price(product, variant), n)
@@ -971,6 +956,17 @@ async def create_order(req: CreateOrderIn,
             variant_sku=variant.sku if variant is not None else "",
             variant_label=_variant_label(variant) if variant is not None else "",
             bundle_components=bundle_components_by_parent.get(product.id, [])))
+
+    # Record the cross-service ERP handoff in the same ORDER transaction.  The
+    # order service never invokes ERP while this transaction is open; the
+    # dedicated outbox worker delivers the committed DTO later.
+    from MAPstore.services.shop_order.erp_stock_outbox import enqueue_stock_adjustments
+    await enqueue_stock_adjustments(
+        db, tenant_id=shop_id, order_id=order.id,
+        lines=[{"product_id": p.id,
+                 "variant_id": v.id if v is not None else "", "qty": q}
+               for p, v, q in stock_plan],
+        rollback=False, reason="商城订单", operation_key="checkout")
 
     # 收银台：waffo 是数字商品专用分支（显式白名单）；其余一律走
     # PaymentProvider 选路，不再把 "stripe" 写死在下单路径里。
@@ -1014,7 +1010,7 @@ async def create_order(req: CreateOrderIn,
     else:
         # Waffo 收银台：priceSnapshot 按订单实付总额动态定价（含运费）
         product = lines[0][0]
-        from MAPstore.backend.platform_services.waffo import PancakeClient, WaffoError
+        from app.infra.waffo import PancakeClient, WaffoError
         try:
             client = PancakeClient()
             session = await client.create_checkout_session(
@@ -1034,7 +1030,7 @@ async def create_order(req: CreateOrderIn,
         order.payment_provider = "waffo"     # B6-2
         checkout_url = session.get("checkoutUrl")
         expires_at = session.get("expiresAt")
-    await enqueue_event(
+    _queue_order_event(
         db, tenant_id=owner_tenant, event_type="order.created",
         idempotency_key=f"order:{order.id}:created",
         aggregate_type="order", aggregate_id=order.id,
@@ -1043,10 +1039,6 @@ async def create_order(req: CreateOrderIn,
                  "total_cents": order.total_cents,
                  "item_count": len(lines)})
     await db.commit()
-    await _enqueue_order_stock_events_after_commit(
-        shop_id,
-        [(p.id, (v.id if v is not None else ""), q) for p, v, q in lines],
-        order.id)
 
     # 通知类（失败仅日志，不影响下单结果）
     from MAPstore.backend.platform_services.shop_mail import (notify_low_stock,
@@ -1072,7 +1064,7 @@ async def create_order(req: CreateOrderIn,
 def _stock_target(item) -> tuple[object, str]:
     """订单行对应的库存归属：有规格算 SKU，无规格算商品主档。"""
     vid = getattr(item, "variant_id", "") or ""
-    return (ProductVariant, vid) if vid else (Product, item.product_id)
+    return ("variant" if vid else "product", vid or item.product_id)
 
 
 def _item_stock_rows(item, quantity: int) -> list[tuple[str, str, int]]:
@@ -1085,7 +1077,7 @@ def _item_stock_rows(item, quantity: int) -> list[tuple[str, str, int]]:
 
 
 def _stock_target_row(product_id: str, variant_id: str):
-    return (ProductVariant, variant_id) if variant_id else (Product, product_id)
+    return ("variant" if variant_id else "product", variant_id or product_id)
 
 
 async def _unshipped_units(db, order) -> int:
@@ -1114,19 +1106,17 @@ async def _restock_order(db, order) -> int:
     rows = [(it, back) for it, back in rows if back > 0]
     stock_rows = [row for it, back in rows
                   for row in _item_stock_rows(it, back)]
-    for product_id, variant_id, back in stock_rows:
-        model, rid = _stock_target_row(product_id, variant_id)
-        await db.execute(update(model).where(model.id == rid)
-                         .values(
-                             stock=model.stock + back,
-                             reserved_stock=case(
-                                 (model.reserved_stock >= back,
-                                  model.reserved_stock - back),
-                                 else_=0)))
-    await _sync_order_stock_to_erp(
-        db, order.seller_tenant_id or order.tenant_id,
-        stock_rows,
-        order.id, rollback=True)
+    await catalog_client.adjust_stock(
+        [{"product_id": pid, "variant_id": vid, "qty": back}
+         for pid, vid, back in stock_rows], release=True,
+        idempotency_key=f"order:{order.id}:restock", db=db)
+    from MAPstore.services.shop_order.erp_stock_outbox import enqueue_stock_adjustments
+    await enqueue_stock_adjustments(
+        db, tenant_id=order.seller_tenant_id or order.tenant_id,
+        order_id=order.id,
+        lines=[{"product_id": pid, "variant_id": vid, "qty": back}
+               for pid, vid, back in stock_rows],
+        rollback=True, reason="订单取消/退款回补", operation_key="restock")
     return sum(back for _, back in rows)
 
 
@@ -1134,29 +1124,20 @@ async def _rededuct_stock(db, order) -> bool:
     """原子重新扣库存（已取消订单复活用）；任一行不足则回滚已扣部分并返回 False。"""
     items = (await db.scalars(select(OrderItem).where(
         OrderItem.order_id == order.id))).all()
-    deducted: list = []
     stock_rows = [row for it in items for row in _item_stock_rows(it, it.qty)]
-    for product_id, variant_id, quantity in stock_rows:
-        model, rid = _stock_target_row(product_id, variant_id)
-        res = await db.execute(update(model).where(
-            model.id == rid, model.stock >= quantity)
-            .values(stock=model.stock - quantity,
-                   reserved_stock=model.reserved_stock + quantity))
-        if res.rowcount == 0:
-            for m2, rid2, qty in deducted:
-                await db.execute(update(m2).where(m2.id == rid2)
-                                 .values(
-                                     stock=m2.stock + qty,
-                                     reserved_stock=case(
-                                         (m2.reserved_stock >= qty,
-                                          m2.reserved_stock - qty),
-                                         else_=0)))
-            return False
-        deducted.append((model, rid, quantity))
-    await _sync_order_stock_to_erp(
-        db, order.seller_tenant_id or order.tenant_id,
-        stock_rows,
-        order.id, rollback=False)
+    ok = await catalog_client.adjust_stock(
+        [{"product_id": pid, "variant_id": vid, "qty": qty}
+         for pid, vid, qty in stock_rows],
+        idempotency_key=f"order:{order.id}:rededuct", db=db)
+    if not ok.get("ok"):
+        return False
+    from MAPstore.services.shop_order.erp_stock_outbox import enqueue_stock_adjustments
+    await enqueue_stock_adjustments(
+        db, tenant_id=order.seller_tenant_id or order.tenant_id,
+        order_id=order.id,
+        lines=[{"product_id": pid, "variant_id": vid, "qty": qty}
+               for pid, vid, qty in stock_rows],
+        rollback=False, reason="商城订单", operation_key="rededuct")
     return True
 
 
@@ -1254,9 +1235,6 @@ async def cancel_order(order_id: str, auth: AuthContext = Depends(get_auth),
         raise HTTPException(409, "order changed concurrently, please retry")
     await _restock_order(db, order)
     await db.commit()
-    await _enqueue_order_stock_events_after_commit(
-        order.seller_tenant_id or order.tenant_id,
-        await _order_stock_rows(db, order), order.id, rollback=True)
     return {"ok": True, "status": "cancelled"}
 
 
@@ -1525,9 +1503,6 @@ async def guest_cancel_order(req: GuestLookupIn, db=Depends(get_db)):
         raise HTTPException(409, "order changed concurrently, please retry")
     await _restock_order(db, order)
     await db.commit()
-    await _enqueue_order_stock_events_after_commit(
-        order.seller_tenant_id or order.tenant_id,
-        await _order_stock_rows(db, order), order.id, rollback=True)
     return {"ok": True, "status": "cancelled"}
 
 
@@ -1796,8 +1771,7 @@ async def reconcile_stripe_refund(db, payment_intent: str,
     商家账上留着那笔已被退掉的销售额，是实打实的资损。
 
     退满且未发货（paid）才回补库存——部分退款不动库存，货还在买家手上。
-    本函数自行提交事务；回补分支在提交后补写 outbox 库存事件（CATALOG
-    会话，见 _enqueue_order_stock_events_after_commit）。
+    本函数自行提交事务；回补意图在 ORDER 事务内写入可靠 ERP stock outbox。
     返回命中订单号，未命中返回空串。"""
     if not payment_intent:
         return ""
@@ -1856,10 +1830,6 @@ async def reconcile_stripe_refund(db, payment_intent: str,
     log.warning("shop order refunded via stripe side: %s (unshipped=%s)",
                 order.order_no, was_unshipped)
     await db.commit()
-    if was_unshipped:
-        await _enqueue_order_stock_events_after_commit(
-            order.seller_tenant_id or order.tenant_id,
-            await _order_stock_rows(db, order), order.id, rollback=True)
     return order.order_no
 
 
@@ -1918,8 +1888,8 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
     """SHOP- 前缀订单支付确认（Waffo / Stripe 共用）。返回 True 表示命中。
 
     资损兜底：订单已被超时取消但买家仍完成支付时，尝试复活（重新扣库存），
-    库存不足则自动全额退款。本函数自行提交事务；复活分支在提交后补写
-    outbox 库存事件（CATALOG 会话，见 _enqueue_order_stock_events_after_commit）。
+    库存不足则自动全额退款。本函数自行提交事务；复活意图在 ORDER 事务内写入
+    可靠 ERP stock outbox。
     """
     order = await db.scalar(select(Order).where(Order.order_no == order_no))
     if not order:
@@ -1946,7 +1916,7 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
                         order_no)
             return True
         await _bump_coupon_usage(db, order)
-        await enqueue_event(
+        _queue_order_event(
             db, tenant_id=order.tenant_id, event_type="order.paid",
             idempotency_key=f"order:{order.id}:paid",
             aggregate_type="order", aggregate_id=order.id,
@@ -1978,7 +1948,7 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
                             order_no)
                 return True
             await _bump_coupon_usage(db, order)
-            await enqueue_event(
+            _queue_order_event(
                 db, tenant_id=order.tenant_id, event_type="order.paid",
                 idempotency_key=f"order:{order.id}:paid",
                 aggregate_type="order", aggregate_id=order.id,
@@ -2017,10 +1987,6 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
                     reason="auto-refund: out of stock after late payment",
                     extra={"refunded_cents": int(order.total_cents or 0)})
     await db.commit()
-    if revived:
-        await _enqueue_order_stock_events_after_commit(
-            order.seller_tenant_id or order.tenant_id,
-            await _order_stock_rows(db, order), order.id)
     return True
 
 
@@ -2126,26 +2092,23 @@ def _ai_product_public(p: Product, lang: str) -> dict:
 
 async def _ai_tool_search(db, args: dict, lang: str) -> dict:
     ptid = await platform_tenant_id(db)
-    q = select(Product).where(Product.tenant_id == ptid,
-                              Product.active.is_(True))
     query = (args.get("query") or "").strip()
-    if query:
-        like = f"%{query}%"
-        q = q.where(Product.name.ilike(like) | Product.description.ilike(like))
+    # Search is catalog-owned; fetch the tenant snapshot through its boundary.
+    rows = list((await catalog_client.products_search(
+        ptid, query=query, db=db)).values())
     if args.get("category"):
         ids = await _category_subtree_ids(db, ptid, args["category"])
         if ids:
-            q = q.where(Product.category_id.in_(ids))
+            rows = [p for p in rows if getattr(p, "category_id", "") in ids]
     if args.get("max_price_cents"):
-        q = q.where(Product.price_cents <= int(args["max_price_cents"]))
+        rows = [p for p in rows if p.price_cents <= int(args["max_price_cents"])]
     limit = max(1, min(int(args.get("limit") or 5), 8))
-    rows = (await db.scalars(q.order_by(Product.price_cents.asc())
-                             .limit(limit))).all()
-    return {"products": [_ai_product_public(p, lang) for p in rows]}
+    rows.sort(key=lambda p: p.price_cents)
+    return {"products": [_ai_product_public(p, lang) for p in rows[:limit]]}
 
 
 async def _ai_tool_quote(db, args: dict, lang: str) -> dict:
-    p = await db.get(Product, args.get("product_id", ""))
+    p = (await catalog_client.products_brief([args.get("product_id", "")], db=db)).get(args.get("product_id", ""))
     if not p or not p.active:
         return {"error": "product not found"}
     qty = max(1, int(args.get("qty") or 1))
@@ -2169,7 +2132,7 @@ async def _ai_tool_compare(db, args: dict, lang: str) -> dict:
     ids = (args.get("product_ids") or [])[:3]
     rows = []
     for pid in ids:
-        p = await db.get(Product, pid)
+        p = (await catalog_client.products_brief([pid], db=db)).get(pid)
         if p and p.active:
             rows.append(_ai_product_public(p, lang))
     return {"products": rows}
@@ -2276,97 +2239,3 @@ async def ai_chat(req: AiChatIn, request: Request,
             "products": out["products"],
             "lang": lng,
             "ts": datetime.utcnow().isoformat()}
-
-
-async def _sync_order_stock_to_erp(db, seller_tid: str,
-                                   rows: list[tuple[str, str, int]],
-                                   order_id: str, rollback: bool = False
-                                   ) -> None:
-    """下单/回补时同步卖家 ERP 仓库库存与流水（同一事务）。
-
-    - 仅当卖家已启用仓库（存在默认仓）时生效；无仓库跳过。
-    - erp_inventory 行存在才扣减（防负库存）；流水无论有无仓库行都写，
-      提供完整审计（ErpStockMovement）。
-      注：ERP sales_30d 口径仍为发货流水（out/fulfill_out），本函数不改变
-      该指标；它保证的是仓库可用库存与调拨预留校验即时准确。
-    - type=order（下单扣减）/ restock（取消/退款回补）。
-    - outbox inventory.adjusted 事件不在本事务内写（outbox 表随 ERP 域绑
-      CATALOG，订单事务提交后经 CATALOG 会话补写，见
-      _enqueue_order_stock_events_after_commit）。
-    """
-    from MAPstore.backend.domain.erp_models import (ErpInventory, ErpStockMovement,
-                                       ErpWarehouse)
-    from app.domain.models import uid
-    wid = await db.scalar(select(ErpWarehouse.id).where(
-        ErpWarehouse.tenant_id == seller_tid,
-        ErpWarehouse.is_default.is_(True),
-        ErpWarehouse.active.is_(True)))
-    if not wid:
-        return
-    mtype = "restock" if rollback else "order"
-    reason = "订单取消/退款回补" if rollback else "商城订单"
-    for pid, vid, n in rows:
-        if not rollback:
-            await db.execute(
-                update(ErpInventory)
-                .where(ErpInventory.tenant_id == seller_tid,
-                       ErpInventory.warehouse_id == wid,
-                       ErpInventory.product_id == pid,
-                       ErpInventory.variant_id == vid,
-                       (ErpInventory.qty - n) >= 0)
-                .values(qty=ErpInventory.qty - n))
-        else:
-            await db.execute(
-                update(ErpInventory)
-                .where(ErpInventory.tenant_id == seller_tid,
-                       ErpInventory.warehouse_id == wid,
-                       ErpInventory.product_id == pid,
-                       ErpInventory.variant_id == vid)
-                .values(qty=ErpInventory.qty + n))
-        mid = uid()
-        db.add(ErpStockMovement(
-            id=mid, tenant_id=seller_tid, type=mtype, qty=n,
-            product_id=pid, variant_id=vid, warehouse_id=wid,
-            reason=reason, ref_id=order_id))
-
-
-async def _order_stock_rows(db, order) -> list[tuple[str, str, int]]:
-    """订单行库存三元组（product_id, variant_id, qty）——补写事件用。"""
-    items = (await db.scalars(select(OrderItem).where(
-        OrderItem.order_id == order.id))).all()
-    return [row for item in items for row in _item_stock_rows(item, item.qty)]
-
-
-async def _enqueue_order_stock_events_after_commit(seller_tid: str,
-                                                   rows: list[tuple[str, str, int]],
-                                                   order_id: str,
-                                                   rollback: bool = False) -> None:
-    """订单事务提交后补写 outbox 事件（独立 CATALOG 会话，分库安全）。
-
-    erp_inventory 扣减与流水仍在订单事务内（单库直写约定）；outbox 行若
-    也在订单事务内写，分库后 ORDER 库没有该表会静默失败、事件丢失。
-    提交后用 CATALOG 会话补写；发布由 ERP outbox 后台循环负责（不在请求
-    路径内扫描全表，避免连带处理历史事件）。失败仅记日志（事件尽力而为）。
-    """
-    from app.infra.db import session_for
-    from app.infra.db_bindings import CATALOG
-    from MAPstore.services.shop_erp.events import enqueue_event
-    mtype = "restock" if rollback else "order"
-    reason = "订单取消/退款回补" if rollback else "商城订单"
-    try:
-        async with session_for(CATALOG) as db:
-            for pid, vid, n in rows:
-                await enqueue_event(
-                    db, tenant_id=seller_tid,
-                    event_type="inventory.adjusted",
-                    idempotency_key=f"shop-order-stock:{order_id}:{pid}:{vid}:{mtype}",
-                    aggregate_type="stock_movement",
-                    aggregate_id=f"{order_id}:{pid}:{vid}:{mtype}",
-                    payload={"type": mtype, "product_id": pid,
-                             "variant_id": vid,
-                             "delta": (-n if not rollback else n),
-                             "new_qty": None, "ref_id": order_id,
-                             "reason": reason})
-            await db.commit()
-    except Exception:  # noqa: BLE001 —— 事件尽力而为，不阻断订单
-        log.exception("enqueue order stock events failed: %s", order_id)

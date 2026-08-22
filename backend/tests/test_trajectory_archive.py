@@ -14,12 +14,12 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.domain.models import (AgentDecision, AgentTrajectory, DecisionOutcome,
-                               Run, RunEvent, RunStatus, Session, Tenant)
+from app.domain.models import Run, RunEvent, RunStatus, Session, Tenant
+from agent.domain.models import AgentDecision, AgentTrajectory, DecisionOutcome
 from agent.intelligence.outcome import settler as settler_mod
 from agent.intelligence.outcome.resolvers import ResolvedSignal
 from agent.intelligence.outcome.settler import OutcomeSettler
-from app.platform_services.trajectory_archive import (archive_finished_runs,
+from agent.intelligence.trajectory_archive import (archive_finished_runs,
                                                       archive_run, build_steps,
                                                       trajectory_key)
 
@@ -296,12 +296,8 @@ async def test_archive_run_wires_real_decision_signals_and_memory_ids(
     memory_search tool.result 都要能在归档产物里看到，不只是「查询代码
     存在」，而是「查出来的值是对的」。
 
-    AgentDecision 属 CATALOG 逻辑库，``archive_run`` 内部用
-    ``db_mod.session_for(CATALOG)`` 单独开会话查——测试环境没有配置
-    ``CATALOG_DATABASE_URL``，``session_maker(CATALOG)`` 会回落到
-    ``db_mod.SessionLocal``，所以把它 monkeypatch 到与 ``db_session`` 同一个
-    物理引擎上，两条路径才查得到同一份数据（与 ``test_outcome_settler.py``
-    的 ``db`` fixture 同一手法）。
+    AgentDecision 属 CATALOG 逻辑库，``archive_run`` 通过 Catalog RPC 读取
+    DTO；测试用 fake RPC 隔离传输，同时保留真实归档组装断言。
     """
     from app.infra import db as db_mod
 
@@ -348,6 +344,14 @@ async def test_archive_run_wires_real_decision_signals_and_memory_ids(
             agent_type="pricing-agent", source="engine", run_id=run_id,
             snapshot_json={"signals": {"margin_rate": 0.31}}))
         await cdb.commit()
+
+    from app.infra.catalog_decision_client import catalog_decision_client
+    async def fake_context(**kwargs):
+        assert kwargs == {"tenant_id": tenant, "run_id": run_id}
+        return {"decision_id": decision_id,
+                "signals": {"margin_rate": 0.31}}
+    monkeypatch.setattr(catalog_decision_client, "context_for_run",
+                        fake_context)
 
     assert await archive_run(db_session, run) is True
     await db_session.commit()
@@ -430,6 +434,14 @@ async def test_archive_then_settle_backfills_the_same_trajectory_row(
             observation_window_sec=60, acted_at=acted_at,
             snapshot_json={"signals": {"margin_rate": 0.20}}))
         await cdb.commit()
+
+    from app.infra.catalog_decision_client import catalog_decision_client
+    async def fake_context(**kwargs):
+        assert kwargs == {"tenant_id": tenant, "run_id": run_id}
+        return {"decision_id": decision_id,
+                "signals": {"margin_rate": 0.20}}
+    monkeypatch.setattr(catalog_decision_client, "context_for_run",
+                        fake_context)
 
     # 步骤 1：归档 —— 这是本次打回要修的那条链路。
     assert await archive_run(db_session, run) is True

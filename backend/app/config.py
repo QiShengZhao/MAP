@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     CATALOG_DATABASE_URL: str = ""
     ORDER_DATABASE_URL: str = ""
     SUPPORT_DATABASE_URL: str = ""
+    ERP_DATABASE_URL: str = ""
+    # Development/test compatibility is opt-in.  A process receives only its
+    # own domain credential; db.url_of() rejects any unconfigured foreign
+    # domain at the moment code attempts to open it.
+    DB_ALLOW_SHARED_FALLBACK: bool = False
     REDIS_URL: str = "redis://localhost:6379/0"
 
     # JWT（兼容旧字段 + kid 轮换）
@@ -195,6 +200,8 @@ class Settings(BaseSettings):
     PLATFORM_SERVICE_URL: str = ""
     CATALOG_SERVICE_URL: str = ""
     ORDER_SERVICE_URL: str = ""
+    SUPPORT_SERVICE_URL: str = ""
+    ERP_SERVICE_URL: str = ""
     AGENT_SERVICE_URL: str = ""
 
     # Kafka / Schema Registry

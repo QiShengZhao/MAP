@@ -69,7 +69,8 @@ from datetime import datetime
 from sqlalchemy import select
 
 from app.config import settings
-from app.domain.models import AgentDecision, AgentTrajectory, Run, RunEvent, RunStatus
+from app.domain.models import Run, RunEvent, RunStatus
+from agent.domain.models import AgentTrajectory
 
 log = logging.getLogger("trajectory-archive")
 
@@ -427,12 +428,8 @@ async def _decision_context(run: Run) -> tuple[str, dict]:
     同一次查询、同一个 decision 行，不为了少一个字段就多打一次库
     （调用方 ``archive_run`` 的既有约束）。
 
-    ``agent_decisions`` 属 CATALOG 逻辑库（``infra/db_bindings.py``），
-    ``archive_run`` 收到的 ``db`` 会话是 PLATFORM 会话（调用链见
-    ``scheduling/scheduler.py::trajectory_archive_loop`` 用
-    ``db_mod.session_factory()`` 开的默认会话）——两库不通，不能借用调用方
-    会话去查，必须独立开会话（与 ``outcome/settler.py::_backfill_trajectory``
-    反向的同一约束：那边是从 CATALOG 会话独立开 PLATFORM 会话回填轨迹）。
+    ``agent_decisions`` 属 CATALOG 逻辑库；平台归档器不持有 Catalog 凭据，
+    只通过 tenant/run-scoped 内部 RPC 取得 DTO。
 
     一个 run 理论上可能关联 0 或多个 AgentDecision（当前生产唯一写入方是
     人工驳回端点，通常 0 个）；取最新一条。查不到 / 查询失败（包括分库
@@ -441,17 +438,11 @@ async def _decision_context(run: Run) -> tuple[str, dict]:
     处理同一纪律。
     """
     try:
-        from app.infra import db as db_mod
-        from app.infra.db_bindings import CATALOG
-        async with db_mod.session_for(CATALOG) as cdb:
-            decision = await cdb.scalar(
-                select(AgentDecision)
-                .where(AgentDecision.run_id == run.id)
-                .order_by(AgentDecision.created_at.desc()))
-            if decision is None:
-                return "", {}
-            return decision.id, (decision.snapshot_json or {}).get(
-                "signals") or {}
+        from app.infra.catalog_decision_client import catalog_decision_client
+        context = await catalog_decision_client.context_for_run(
+            tenant_id=run.tenant_id, run_id=run.id)
+        return (str(context.get("decision_id") or ""),
+                context.get("signals") or {})
     except Exception:
         log.warning("trajectory decision context lookup failed run=%s",
                     run.id, exc_info=True)
@@ -540,3 +531,19 @@ async def archive_finished_runs(db, *, limit: int = 100,
     if n:
         await db.commit()
     return n
+
+
+async def trajectory_archive_loop() -> None:
+    """Agent-owned background archival loop."""
+    import asyncio
+    from app.infra import db as db_mod
+    if not settings.TRAJECTORY_ARCHIVE_ENABLED:
+        return
+    interval = max(settings.TRAJECTORY_ARCHIVE_MINUTES, 1) * 60
+    while True:
+        try:
+            async with db_mod.session_factory() as db:
+                await archive_finished_runs(db)
+        except Exception:
+            log.exception("trajectory archive error")
+        await asyncio.sleep(interval)

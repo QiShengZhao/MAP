@@ -2,7 +2,7 @@
 
 默认语言 en（官网面向海外用户）；支持语种与 shop 商品体系
 （MAPstore 商城前台的语言注册表）的主流市场对齐。
-HTML 中使用 {{key}} 占位符，由 routes_seo.site_seo_inject 按协商结果替换；
+HTML 中使用 {{key}} 占位符，由平台 routes_site.site_entry 替换；
 新增语种只需在 LANGUAGES 注册并补齐 TEXTS[key]。
 """
 from __future__ import annotations

@@ -2,8 +2,9 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import (Product, ProductVariant, ShippingZone, Tenant,
-                               User, PLATFORM_TENANT_SLUG)
+from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
+from MAPstore.backend.domain.catalog_models import Product, ProductVariant
+from MAPstore.backend.domain.commerce_order_models import ShippingZone
 
 ADDR = {"name": "John", "phone": "1", "country": "US", "state": "CA",
         "city": "LA", "line1": "1 Main St", "zip": "90001"}

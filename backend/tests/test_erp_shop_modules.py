@@ -1,6 +1,7 @@
 """ERP shop operations: tenant-scoped order, refund, and coupon controls."""
 from MAPstore.backend.domain import erp_models  # noqa: F401  (在 create_all 前注册 erp_* 表)
-from app.domain.models import Order, OrderItem, Product, ShopCoupon
+from MAPstore.backend.domain.catalog_models import Product
+from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, ShopCoupon
 from sqlalchemy import select
 
 
@@ -84,7 +85,7 @@ async def test_erp_shop_coupon_data_does_not_cross_tenants(client):
 
 def _patch_waffo_checkout(monkeypatch):
     """测试环境无 Waffo 凭据：打桩收银台会话（与 test_shop_round5 同法）。"""
-    from MAPstore.backend.platform_services import waffo
+    from app.infra import waffo
 
     def fake_init(self, merchant_id="", private_key_pem="", base_url="",
                   timeout=20.0):
@@ -103,8 +104,9 @@ def _patch_waffo_checkout(monkeypatch):
 async def test_order_syncs_seller_erp_inventory(client, db_session, monkeypatch):
     """下单 → 卖家默认仓 erp_inventory 扣减 + order 流水；取消 → 回补。"""
     from MAPstore.backend.domain.erp_models import ErpInventory, ErpStockMovement, ErpWarehouse
-    from app.domain.models import (Order, Product, ShippingZone, Tenant,
-                                   PLATFORM_TENANT_SLUG)
+    from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+    from MAPstore.backend.domain.catalog_models import Product
+    from MAPstore.backend.domain.commerce_order_models import Order, ShippingZone
     from sqlalchemy import select
 
     # 卖家 = 平台默认店铺（简化：同一租户既当卖家又跑 ERP 库存）
@@ -194,7 +196,7 @@ async def test_order_syncs_seller_erp_inventory(client, db_session, monkeypatch)
 async def test_transfer_rejects_reserved_stock(client, db_session):
     """调拨不能转移已售未发的库存（available = qty - locked_qty）。"""
     from MAPstore.backend.domain.erp_models import ErpInventory, ErpWarehouse
-    from app.domain.models import Product
+    from MAPstore.backend.domain.catalog_models import Product
     from sqlalchemy import select
 
     cred = {"email": "erp-wh@x.com", "password": "Str0ng!Passw0rd"}

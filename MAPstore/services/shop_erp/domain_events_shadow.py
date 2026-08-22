@@ -44,8 +44,7 @@ from MAPstore.backend.domain.erp_models import ErpOutboxEvent
 from app.eventbus.avro_serde import avro_decode
 from app.eventbus.kafka_client import _security_kwargs
 from app.infra import db as db_mod
-from app.infra.db_bindings import CATALOG
-from app.scheduling import registry
+from app.infra.db_bindings import ERP
 
 log = logging.getLogger("eventbus.domain_events_shadow")
 
@@ -318,7 +317,7 @@ async def run_domain_events_shadow_tick(*, now: datetime | None = None
     window_end = now
 
     kafka_records = await _drain_kafka()
-    async with db_mod.session_for(CATALOG) as db:
+    async with db_mod.session_for(ERP) as db:
         outbox_rows = await fetch_shadow_candidates(
             db, since=window_start, until=window_end)
 
@@ -328,11 +327,6 @@ async def run_domain_events_shadow_tick(*, now: datetime | None = None
     _write_evidence_report(report)
     _last_window_end = window_end
 
-    from app.platform_services.pipeline_health import beat
-    try:
-        await beat("domain_events_shadow")
-    except Exception:  # noqa: BLE001 —— 心跳失败不该打断已经完成的对比
-        log.exception("domain events shadow heartbeat failed")
     return report
 
 
@@ -350,14 +344,3 @@ async def domain_events_shadow_loop() -> None:
         interval = settings.DOMAIN_EVENTS_SHADOW_INTERVAL_SEC \
             if settings.DOMAIN_EVENTS_SHADOW_REPORT_ENABLED else 30
         await asyncio.sleep(max(interval, 1))
-
-
-def register() -> None:
-    """挂进调度注册器（parallel-plan §3-4）。由
-    ``app.scheduling.job_modules`` 在 import 时调用一次。"""
-    registry.register(registry.Job(
-        name="domain_events_shadow_report_timer", fn=domain_events_shadow_loop,
-        kind="background"))
-
-
-register()

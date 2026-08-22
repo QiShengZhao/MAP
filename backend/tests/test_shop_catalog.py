@@ -5,9 +5,9 @@ from sqlalchemy import select
 from MAPstore.backend.domain.c4_product_model import ProductBundleItem
 from MAPstore.backend.domain.c6_ugc_models import ProductAnswer
 from MAPstore.backend.domain.e4_apac import PaymentMethod
-from app.domain.models import (Order, OrderItem, Product, ProductReview,
-                               ShippingZone, ShopCategory, Tenant, User,
-                               PLATFORM_TENANT_SLUG)
+from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
+from MAPstore.backend.domain.catalog_models import Product, ProductReview, ShopCategory
+from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, ShippingZone
 
 pytestmark = pytest.mark.asyncio
 
@@ -113,13 +113,6 @@ async def test_bundle_checkout_deducts_children_and_keeps_parent_order_line(
 
     _patch_stripe(monkeypatch)
     from MAPstore.services.shop_order import api as shop_order_api
-    async def _skip_erp_sync(*args, **kwargs):
-        return None
-    monkeypatch.setattr(shop_order_api, "_sync_order_stock_to_erp",
-                        _skip_erp_sync)
-    async def _skip_event(*args, **kwargs):
-        return None
-    monkeypatch.setattr(shop_order_api, "enqueue_event", _skip_event)
     response = await client.post("/v1/shop/orders", json={
         "product_id": parent.id, "qty": 1, "guest_email": "bundle@x.test",
         "address": ADDR,
@@ -161,13 +154,6 @@ async def test_bundle_checkout_rolls_back_children_when_one_is_short(
 
     _patch_stripe(monkeypatch)
     from MAPstore.services.shop_order import api as shop_order_api
-    async def _skip_erp_sync(*args, **kwargs):
-        return None
-    monkeypatch.setattr(shop_order_api, "_sync_order_stock_to_erp",
-                        _skip_erp_sync)
-    async def _skip_event(*args, **kwargs):
-        return None
-    monkeypatch.setattr(shop_order_api, "enqueue_event", _skip_event)
     response = await client.post("/v1/shop/orders", json={
         "product_id": parent.id, "qty": 1, "guest_email": "short@x.test",
         "address": ADDR,
@@ -190,13 +176,6 @@ async def test_empty_bundle_is_rejected_from_checkout(client, db_session,
 
     _patch_stripe(monkeypatch)
     from MAPstore.services.shop_order import api as shop_order_api
-    async def _skip_erp_sync(*args, **kwargs):
-        return None
-    monkeypatch.setattr(shop_order_api, "_sync_order_stock_to_erp",
-                        _skip_erp_sync)
-    async def _skip_event(*args, **kwargs):
-        return None
-    monkeypatch.setattr(shop_order_api, "enqueue_event", _skip_event)
     response = await client.post("/v1/shop/orders", json={
         "product_id": parent.id, "qty": 1, "guest_email": "empty@x.test",
         "address": ADDR,
@@ -206,7 +185,8 @@ async def test_empty_bundle_is_rejected_from_checkout(client, db_session,
 
 
 async def test_bundle_restock_uses_order_snapshot_not_parent_stock(
-        db_session, monkeypatch):
+        client, db_session, monkeypatch):
+    del client
     pt, _, _ = await _setup(db_session)
     parent = Product(tenant_id=pt.id, name="Restock bundle", price_cents=3000,
                      stock=0, product_kind="bundle", payment_provider="stripe")
@@ -227,10 +207,6 @@ async def test_bundle_restock_uses_order_snapshot_not_parent_stock(
     await db_session.commit()
 
     from MAPstore.services.shop_order import api as shop_order_api
-    async def _skip_erp_sync(*args, **kwargs):
-        return None
-    monkeypatch.setattr(shop_order_api, "_sync_order_stock_to_erp",
-                        _skip_erp_sync)
     back = await shop_order_api._restock_order(db_session, order)
     await db_session.refresh(child)
 

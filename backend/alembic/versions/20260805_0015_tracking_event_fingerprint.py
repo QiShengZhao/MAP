@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy import inspect
 
-from app.domain.models import tracking_event_fingerprint
+from MAPstore.backend.domain.commerce_order_models import tracking_event_fingerprint
 
 revision: str = "0015"
 down_revision: Union[str, None] = "0014"

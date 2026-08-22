@@ -2,8 +2,9 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import (Order, Product, RefundRequest, ShippingZone,
-                               ShopImage, Tenant, User, PLATFORM_TENANT_SLUG)
+from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
+from MAPstore.backend.domain.catalog_models import Product, ShopImage
+from MAPstore.backend.domain.commerce_order_models import Order, RefundRequest, ShippingZone
 
 pytestmark = pytest.mark.asyncio
 
@@ -49,7 +50,7 @@ async def _setup_shop(db_session):
 
 
 def _patch_checkout(monkeypatch):
-    from MAPstore.backend.platform_services import waffo
+    from app.infra import waffo
 
     def fake_init(self, merchant_id="", private_key_pem="", base_url="",
                   timeout=20.0):

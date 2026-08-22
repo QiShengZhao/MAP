@@ -12,7 +12,7 @@ from app.eventbus.avro_serde import avro_encode
 from app.eventbus.kafka_client import KafkaProducerHolder
 from app.eventbus.schemas import DOMAIN_EVENT_V1
 from app.infra import db as db_mod
-from app.infra.db_bindings import CATALOG
+from app.infra.db_bindings import ERP
 from app.infra.redis_client import redis_client
 
 log = logging.getLogger("shop_erp.outbox")
@@ -86,7 +86,7 @@ async def enqueue_event(db, *, tenant_id: str, event_type: str,
 async def publish_pending_events(limit: int = 100) -> int:
     """发布到 Redis；失败按指数退避，服务重启后可继续恢复。"""
     published = 0
-    async with db_mod.session_for(CATALOG) as db:
+    async with db_mod.session_for(ERP) as db:
         now = _now()
         await db.execute(update(ErpOutboxEvent).where(
             ErpOutboxEvent.status == "processing",
@@ -208,7 +208,7 @@ async def publish_pending_domain_events_to_kafka(limit: int = 100) -> int:
         return 0
     sent = 0
     now = _now()
-    async with db_mod.session_for(CATALOG) as db:
+    async with db_mod.session_for(ERP) as db:
         rows = (await db.scalars(select(ErpOutboxEvent).where(
             ErpOutboxEvent.status == "published",
             ErpOutboxEvent.kafka_published_at.is_(None))
@@ -274,7 +274,7 @@ async def dead_letter_events(db, *, tenant_id: str = "",
         stmt.order_by(ErpOutboxEvent.created_at.desc()).limit(limit)))
 
 
-async def replay_event(db, event_id: str) -> bool:
+async def replay_event(db, event_id: str, *, tenant_id: str = "") -> bool:
     """把一条死信放回待发布队列；返回是否真的重投了。
 
     **只重置 attempts 与 available_at，不改 idempotency_key**：下游的去重仍然
@@ -282,7 +282,8 @@ async def replay_event(db, event_id: str) -> bool:
     ——不清，它一进队列就又被 ``attempts < max_attempts`` 挡在外面。
     """
     event = await db.get(ErpOutboxEvent, event_id)
-    if event is None or event.status != DEAD:
+    if (event is None or event.status != DEAD
+            or (tenant_id and event.tenant_id != tenant_id)):
         return False
     event.status = "pending"
     event.attempts = 0

@@ -8,7 +8,8 @@ import asyncio
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import SupportMessage, SupportTicket, User
+from app.domain.models import User
+from MAPstore.backend.domain.support_models import SupportMessage, SupportTicket
 from MAPstore.services.shop_support import support_flow as flow
 
 

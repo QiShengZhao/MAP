@@ -14,8 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import select                                    # noqa: E402
 
-from app.domain.models import (PLATFORM_TENANT_SLUG, Product,    # noqa: E402
-                               ShippingZone, ShopCategory, TaxRule, Tenant)
+from app.domain.models import PLATFORM_TENANT_SLUG, Tenant
+from MAPstore.backend.domain.catalog_models import Product, ShopCategory
+from MAPstore.backend.domain.commerce_order_models import ShippingZone, TaxRule
 from app.infra.db import session_factory                         # noqa: E402
 
 # 覆盖北美 / 欧洲 / 亚太三大市场；费率单位为分

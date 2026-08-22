@@ -42,8 +42,9 @@ def test_store_entry_served_without_legacy_ga_bootstrap(monkeypatch):
     """新前台 /store/ 由 React SPA 承载：不挂载旧静态页的 GA 引导块
     （client-config 注入的 SF_PAGEVIEW_EVENT 由前台脚本自行调用）。"""
     monkeypatch.setattr(settings, "GA_MEASUREMENT_ID", "G-TEST123")
-    r = TestClient(app).get("/store/",
-                            headers={"User-Agent": "Mozilla/5.0 Chrome/120"})
+    from MAPstore.services.shop_catalog.main import app as catalog_app
+    r = TestClient(catalog_app).get(
+        "/store/", headers={"User-Agent": "Mozilla/5.0 Chrome/120"})
     assert r.status_code == 200
     assert 'id="root"' in r.text
     assert "application/ld+json" in r.text      # 原有 JSON-LD 注入不受影响

@@ -1,7 +1,8 @@
 """shop-erp 微服务 —— 一站式跨境电商运营服务（对标店小秘，Agent 化）。
 
 独立 FastAPI 应用，对外提供 /v1/erp/* 商户运营能力（产品/库存/采购/采集/
-搬家/刊登/打单/统计），与电商微服务共用数据库，RLS 租户隔离。
+搬家/刊登/打单/统计）。ERP 只连接自己的物理库；商品与订单事实通过内部 RPC
+访问 Catalog / Order，跨库库存写通过事务 outbox 重试。
 Agent 智能点统一经 NewAPI 网关（NEWAPI_BASE_URL）调用，灰度开关 ERP_AI_ENABLED。
 
 启动：uvicorn MAPstore.services.shop_erp.main:app --port 8040
@@ -25,12 +26,19 @@ from MAPstore.services.shop_erp import order_operations_api
 from MAPstore.services.shop_erp import webhooks as erp_webhooks
 from MAPstore.services.shop_erp import merchant_api as erp_merchant_api
 from MAPstore.services.shop_erp import inventory_integrity_api
+from MAPstore.services.shop_erp import inventory_internal_api
+from MAPstore.services.shop_erp import events_internal_api
+from MAPstore.services.shop_erp import notifications_internal_api
 from MAPstore.services.shop_erp import data_transfer_api
+from MAPstore.services.shop_erp import storefront_internal_api
 from MAPstore.services.shop_erp import apac_market_api
 from MAPstore.services.shop_erp.events import outbox_loop
 from MAPstore.services.shop_erp.purchase_patrol import patrol_loop
 from MAPstore.services.shop_erp.supplier_follow_up import follow_up_loop
 from MAPstore.services.shop_erp.purchase_tracking import purchase_tracking_loop
+from MAPstore.services.shop_erp.stock_sync import stock_sync_loop
+from MAPstore.services.shop_erp.apac_market import notification_dispatch_loop
+from MAPstore.services.shop_erp.domain_events_shadow import domain_events_shadow_loop
 
 
 @asynccontextmanager
@@ -43,8 +51,11 @@ async def lifespan(app: FastAPI):
     patrol = asyncio.create_task(patrol_loop())
     follow_up = asyncio.create_task(follow_up_loop())
     tracking = asyncio.create_task(purchase_tracking_loop())
+    stock_sync = asyncio.create_task(stock_sync_loop())
+    notifications = asyncio.create_task(notification_dispatch_loop())
     webhook_worker = asyncio.create_task(
         erp_webhooks.webhook_dispatch_loop())
+    shadow_worker = asyncio.create_task(domain_events_shadow_loop())
     try:
         yield
     finally:
@@ -52,9 +63,14 @@ async def lifespan(app: FastAPI):
         patrol.cancel()
         follow_up.cancel()
         tracking.cancel()
+        stock_sync.cancel()
+        notifications.cancel()
         webhook_worker.cancel()
-        await asyncio.gather(worker, patrol, follow_up, tracking,
+        shadow_worker.cancel()
+        await asyncio.gather(worker, patrol, follow_up, tracking, stock_sync,
+                             notifications,
                              webhook_worker,
+                             shadow_worker,
                              return_exceptions=True)
         deregister_app(nacos_handle)
 
@@ -82,7 +98,11 @@ app.include_router(erp_openapi.router)
 app.include_router(erp_webhooks.router)
 app.include_router(erp_merchant_api.router)
 app.include_router(inventory_integrity_api.router)
+app.include_router(inventory_internal_api.router)
+app.include_router(events_internal_api.router)
+app.include_router(notifications_internal_api.router)
 app.include_router(data_transfer_api.router)
+app.include_router(storefront_internal_api.router)
 app.include_router(apac_market_api.notifications_router)
 app.include_router(apac_market_api.customers_router)
 app.include_router(apac_market_api.b2b_router)

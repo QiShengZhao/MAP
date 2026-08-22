@@ -19,7 +19,8 @@ from MAPstore.backend.domain import erp_models  # noqa: F401
 from app.domain import version_models  # noqa: F401  激活 before_flush 监听器
 from app.domain.lineage_models import (EdgeType, FULL_LINEAGE_CHAIN,
                                        FULL_LINEAGE_EDGE_TYPES, LineageEdge)
-from app.domain.models import AgentDecision, AgentDef, DecisionOutcome
+from app.domain.models import AgentDef
+from agent.domain.models import AgentDecision, DecisionOutcome
 from app.domain.version_models import AgentVersion
 from agent.intelligence.lineage import (LineageError, edges_from, edges_to,
                                       record_edge, record_edge_sync)

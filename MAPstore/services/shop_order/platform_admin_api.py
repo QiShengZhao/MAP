@@ -1,0 +1,614 @@
+"""Platform-admin RPCs whose data is owned by Order."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import Response
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+
+from app.config import settings
+from MAPstore.backend.domain.commerce_order_models import Order, RefundRequest, ShopFunnelEvent
+from app.infra.db import get_db_for
+from app.infra.db_bindings import ORDER
+from MAPstore.contracts import order as order_contract
+
+
+router = APIRouter(prefix="/internal/platform-admin", tags=["internal-platform-admin"])
+get_db = get_db_for(ORDER)
+
+
+def verify_internal(x_internal_token: str = Header(...)) -> None:
+    if x_internal_token != settings.INTERNAL_TOKEN:
+        raise HTTPException(403, "forbidden")
+
+
+@router.get("/overview", dependencies=[Depends(verify_internal)])
+async def order_overview(tenant_id: str = "", by_tenant: int = 0,
+                         db=Depends(get_db)):
+    paid = list(order_contract.PAID_STATUSES)
+    today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    day0 = today - timedelta(days=6)
+
+    funnel_names = ("product_view", "add_to_cart", "begin_checkout",
+                    "payment_redirect", "payment_success", "payment_fail")
+    funnel = {name: 0 for name in funnel_names}
+    funnel_stmt = (select(ShopFunnelEvent.event, func.count())
+                   .where(ShopFunnelEvent.created_at >= day0))
+    if tenant_id:
+        funnel_stmt = funnel_stmt.where(ShopFunnelEvent.tenant_id == tenant_id)
+    for name, count in (await db.execute(
+            funnel_stmt.group_by(ShopFunnelEvent.event))).all():
+        if name in funnel:
+            funnel[name] = int(count or 0)
+
+    def scope(*extra):
+        clauses = [Order.is_test.is_(False), *extra]
+        if tenant_id:
+            clauses.append(Order.tenant_id == tenant_id)
+        return clauses
+
+    gmv = await db.scalar(select(func.coalesce(func.sum(Order.total_cents), 0))
+                          .where(*scope(Order.status.in_(paid))))
+    orders_today = await db.scalar(select(func.count()).select_from(Order).where(
+        *scope(Order.created_at >= today, Order.status != "cancelled")))
+    pending_ship = await db.scalar(select(func.count()).select_from(Order).where(
+        *scope(Order.status.in_((order_contract.PAID,
+                                order_contract.PARTIALLY_SHIPPED)))))
+    refund_stmt = select(func.count()).select_from(RefundRequest).where(
+        RefundRequest.status == "pending")
+    if tenant_id:
+        refund_stmt = refund_stmt.where(RefundRequest.tenant_id == tenant_id)
+    open_refunds = await db.scalar(refund_stmt)
+    daily: dict = {}
+    for created_at, cents in (await db.execute(select(
+            Order.created_at, Order.total_cents).where(
+                *scope(Order.created_at >= day0, Order.status.in_(paid))))).all():
+        key = created_at.date()
+        count, total = daily.get(key, (0, 0))
+        daily[key] = (count + 1, total + int(cents or 0))
+    trend = []
+    for offset in range(6, -1, -1):
+        day = today - timedelta(days=offset)
+        count, total = daily.get(day.date(), (0, 0))
+        trend.append({"date": day.strftime("%m-%d"), "orders": count,
+                      "gmv_cents": total})
+    lifetime_paid = await db.scalar(select(func.count()).select_from(Order)
+                                    .where(*scope(Order.status.in_(paid))))
+    result = {"gmv_cents": int(gmv or 0),
+              "orders_today": int(orders_today or 0),
+              "pending_ship": int(pending_ship or 0),
+              "open_refunds": int(open_refunds or 0), "trend": trend,
+              "funnel": funnel,
+              "lifetime_paid": int(lifetime_paid or 0)}
+    if by_tenant:
+        gmv_rows = dict((await db.execute(select(
+            Order.tenant_id, func.coalesce(func.sum(Order.total_cents), 0))
+            .where(Order.is_test.is_(False), Order.status.in_(paid))
+            .group_by(Order.tenant_id))).all())
+        count_rows = dict((await db.execute(select(Order.tenant_id, func.count())
+            .where(Order.is_test.is_(False), Order.status.in_(paid))
+            .group_by(Order.tenant_id))).all())
+        result["by_tenant"] = {tid: {"gmv_cents": int(gmv_rows.get(tid, 0) or 0),
+                                    "orders": int(count_rows.get(tid, 0) or 0)}
+                               for tid in set(gmv_rows) | set(count_rows)}
+    return result
+
+
+def _admin_tenant(request: Request) -> str:
+    return request.query_params.get("tenant_id") or request.headers.get(
+        "x-platform-tenant-id", "")
+
+
+def _return_admin(row, order=None, buyer_email: str = "") -> dict:
+    """Wire DTO for the platform RMA facade.
+
+    The platform administrator is global, therefore RMA operations deliberately
+    resolve by return id rather than by the platform-operated shop tenant.  The
+    Order service remains the sole owner of both the RMA and its order rows.
+    """
+    return {
+        "id": row.id, "rma_no": row.rma_no, "order_id": row.order_id,
+        "order_no": getattr(order, "order_no", "") or "",
+        "buyer_email": buyer_email or getattr(order, "guest_email", "") or "",
+        "status": row.status, "reason": row.reason, "items": row.items or [],
+        "refund_amount_cents": int(row.refund_amount_cents or 0),
+        "restock": bool(row.restock), "return_address": row.return_address or {},
+        "carrier": row.carrier, "tracking_no": row.tracking_no,
+        "note": row.note, "refund_id": row.refund_id,
+        "created_at": row.created_at.isoformat(),
+        "received_at": row.received_at.isoformat() if row.received_at else None,
+        "refunded_at": row.refunded_at.isoformat() if row.refunded_at else None,
+    }
+
+
+def _guard_return_transition(current: str, target: str) -> None:
+    from MAPstore.backend.platform_services.shop_rma import (
+        InvalidReturnTransition, ensure_transition,
+    )
+    try:
+        ensure_transition(current, target)
+    except InvalidReturnTransition as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+async def _return_items(db, row):
+    """Return persisted inspection rows, backfilling legacy JSON snapshots."""
+    from MAPstore.backend.domain.commerce_order_models import ReturnRequestItem
+
+    rows = list(await db.scalars(select(ReturnRequestItem).where(
+        ReturnRequestItem.return_request_id == row.id)))
+    if rows:
+        return rows
+    for item in row.items or []:
+        item_id = str((item or {}).get("order_item_id") or "")
+        qty = int((item or {}).get("qty") or 0)
+        if item_id and qty > 0:
+            child = ReturnRequestItem(
+                tenant_id=row.tenant_id, return_request_id=row.id,
+                order_item_id=item_id, requested_qty=qty,
+            )
+            db.add(child)
+            rows.append(child)
+    await db.flush()
+    return rows
+
+
+async def _restock_return(db, row, rows) -> int:
+    """Restock only resellable received units through the Catalog boundary."""
+    from MAPstore.backend.platform_services.shop_rma import RESELL
+    from app.infra.service_client import catalog_client
+    from MAPstore.backend.domain.commerce_order_models import OrderItem
+
+    lines: list[dict] = []
+    for inspection in rows:
+        if (inspection.disposition or "") != RESELL:
+            continue
+        qty = max(0, int(inspection.received_qty or 0))
+        if not qty:
+            continue
+        item = await db.get(OrderItem, inspection.order_item_id)
+        if item:
+            lines.append({"product_id": item.product_id,
+                          "variant_id": item.variant_id or "", "qty": qty})
+    if not lines:
+        return 0
+    result = await catalog_client.adjust_stock(
+        lines, release=True, idempotency_key=f"return:{row.id}:restock", db=db)
+    if not result.get("ok"):
+        raise HTTPException(409, "return inventory restock rejected")
+    return sum(int(line["qty"]) for line in lines)
+
+
+async def _return_received_ratio(db, row) -> tuple[int, int]:
+    from MAPstore.backend.domain.commerce_order_models import ReturnRequestItem
+    rows = list(await db.scalars(select(ReturnRequestItem).where(
+        ReturnRequestItem.return_request_id == row.id)))
+    if not rows or not any(item.disposition for item in rows):
+        return 0, 0
+    return (sum(max(0, int(item.received_qty or 0)) for item in rows),
+            sum(max(0, int(item.requested_qty or 0)) for item in rows))
+
+
+def _order_public(row, items=None) -> dict:
+    return {"id": row.id, "order_no": row.order_no, "tenant_id": row.tenant_id,
+            "seller_tenant_id": getattr(row, "seller_tenant_id", "") or row.tenant_id,
+            "status": row.status, "currency": row.currency,
+            "subtotal_cents": row.subtotal_cents, "shipping_fee_cents": row.shipping_fee_cents,
+            "discount_cents": row.discount_cents, "tax_cents": row.tax_cents,
+            "duty_cents": row.duty_cents, "total_cents": row.total_cents,
+            "refunded_cents": row.refunded_cents, "guest_email": row.guest_email,
+            "is_guest": not bool(row.user_id),
+            "address": row.address or {}, "created_at": row.created_at.isoformat(),
+            "paid_at": row.paid_at.isoformat() if row.paid_at else None,
+            "items": [{"id": i.id, "product_id": i.product_id,
+                       "product_name": i.product_name, "variant_id": i.variant_id,
+                       "qty": i.qty, "unit_price_cents": i.unit_price_cents,
+                       "shipped_qty": i.shipped_qty} for i in (items or [])]}
+
+
+_TAX_KINDS = frozenset({"vat", "gst", "sales_tax"})
+_INCOTERMS = frozenset({"DDP", "DDU"})
+
+
+def _tax_rule_values(body: dict, *, current=None) -> dict:
+    """Validate the public tax-rule contract in the ORDER authority.
+
+    Country keys are ISO alpha-2 (or ``""`` for the tenant fallback rule),
+    and the two enums are deliberately checked here rather than trusting a
+    database string column.  This keeps the platform facade transport-only.
+    """
+    values = {key: body[key] for key in (
+        "country", "name", "kind", "rate_bps", "duty_rate_bps",
+        "de_minimis_cents", "de_minimis_waives_tax", "incoterm",
+        "price_includes_tax", "shipping_taxable", "tax_id", "active")
+        if key in body}
+    if "country" in values:
+        country = str(values["country"] or "").strip().upper()
+        if country and (len(country) != 2 or not country.isalpha()):
+            raise HTTPException(400, "country must be ISO alpha-2")
+        values["country"] = country
+    if "kind" in values:
+        kind = str(values["kind"] or "").strip().lower()
+        if kind not in _TAX_KINDS:
+            raise HTTPException(400, "invalid tax rule kind")
+        values["kind"] = kind
+    if "incoterm" in values:
+        incoterm = str(values["incoterm"] or "").strip().upper()
+        if incoterm not in _INCOTERMS:
+            raise HTTPException(400, "invalid incoterm")
+        values["incoterm"] = incoterm
+    for key in ("rate_bps", "duty_rate_bps"):
+        if key in values:
+            try:
+                amount = int(values[key])
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(422, f"{key} must be an integer") from exc
+            if not 0 <= amount <= 10_000:
+                raise HTTPException(422, f"{key} must be between 0 and 10000")
+            values[key] = amount
+    if "de_minimis_cents" in values:
+        try:
+            amount = int(values["de_minimis_cents"])
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(422, "de_minimis_cents must be an integer") from exc
+        if amount < 0:
+            raise HTTPException(422, "de_minimis_cents must be non-negative")
+        values["de_minimis_cents"] = amount
+    return values
+
+
+def _tax_rule_public(row) -> dict:
+    return {"id": row.id, "country": row.country, "name": row.name,
+            "kind": row.kind, "rate_bps": row.rate_bps,
+            "duty_rate_bps": row.duty_rate_bps,
+            "de_minimis_cents": row.de_minimis_cents,
+            "de_minimis_waives_tax": bool(row.de_minimis_waives_tax),
+            "incoterm": row.incoterm,
+            "price_includes_tax": bool(row.price_includes_tax),
+            "shipping_taxable": bool(row.shipping_taxable),
+            "tax_id": row.tax_id, "active": bool(row.active)}
+
+
+@router.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
+                 dependencies=[Depends(verify_internal)])
+async def order_admin_dispatch(path: str, request: Request,
+                               db=Depends(get_db)):
+    """Compatibility adapter for legacy platform commerce administration.
+
+    All reads/writes below use ORDER-owned models and the Order state machine;
+    the platform process only forwards the request.
+    """
+    from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, RefundRequest, ReturnRequest, ShippingZone, TaxRule, PaymentChannel, ShopCoupon, Shipment, TrackingEvent, SellerLedgerEntry, SellerPayout
+    from MAPstore.services.shop_order.erp_internal_api import (
+        CouponIn, OrderRefundIn, PaymentMethodUpsertIn, ShipmentCreateIn,
+        ShipmentLineIn, TaxRuleUpsertIn, coupon_usages, create_coupon,
+        delete_coupon, list_coupons, list_payouts, refund_order,
+        settlement_ledger, settlement_summary, tenant_orders,
+        update_coupon, upsert_payment_method_internal)
+    tid = _admin_tenant(request)
+    parts = [p for p in path.strip("/").split("/") if p]
+    method = request.method
+    raw = await request.body()
+    body = await request.json() if raw and method in {"POST", "PUT", "PATCH"} else {}
+
+    if parts[:1] == ["orders"]:
+        if len(parts) == 1 and method == "GET":
+            result = await tenant_orders(tenant_id=tid,
+                status=request.query_params.get("status", ""),
+                limit=min(int(request.query_params.get("limit", 200)), 500), db=db)
+            from app.infra.service_client import platform_client
+            users: dict[str, dict] = {}
+            for item in result["orders"]:
+                user_id = item.get("user_id") or ""
+                if user_id and user_id not in users and platform_client.remote:
+                    users[user_id] = await platform_client.user_brief(user_id)
+                item["buyer_email"] = (item.get("guest_email") or
+                    users.get(user_id, {}).get("email", ""))
+                item["is_guest"] = not bool(user_id)
+            query = request.query_params.get("q", "").strip().lower()
+            if query:
+                result["orders"] = [item for item in result["orders"] if
+                    query in str(item.get("order_no") or "").lower() or
+                    query in str(item.get("buyer_email") or "").lower()]
+            return result
+        if len(parts) == 2 and parts[1] == "export.csv" and method == "GET":
+            import csv
+            import io
+            result = await tenant_orders(tenant_id=tid, limit=5000, db=db)
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(["订单号", "状态", "币种", "小计(元)", "运费(元)",
+                             "税费(元)", "关税(元)", "总额(元)", "下单时间",
+                             "支付时间", "买家邮箱", "收件人", "电话", "国家",
+                             "详细地址"])
+            for item in result["orders"]:
+                address = item.get("address") or {}
+                writer.writerow([
+                    item.get("order_no", ""), item.get("status", ""),
+                    item.get("currency", ""),
+                    f'{int(item.get("subtotal_cents") or 0) / 100:.2f}',
+                    f'{int(item.get("shipping_fee_cents") or 0) / 100:.2f}',
+                    f'{int(item.get("tax_cents") or 0) / 100:.2f}',
+                    f'{int(item.get("duty_cents") or 0) / 100:.2f}',
+                    f'{int(item.get("total_cents") or 0) / 100:.2f}',
+                    item.get("created_at") or "", item.get("paid_at") or "",
+                    item.get("guest_email") or "", address.get("name", ""),
+                    address.get("phone", ""), address.get("country", ""),
+                    ", ".join(str(value) for value in
+                              (address.get("line1"), address.get("line2"),
+                               address.get("city"), address.get("state"),
+                               address.get("zip")) if value),
+                ])
+            return Response(("\ufeff" + buf.getvalue()).encode("utf-8"),
+                            media_type="text/csv",
+                            headers={"Content-Disposition": "attachment; filename=orders_export.csv"})
+        if len(parts) == 3 and parts[2] == "refund" and method == "POST":
+            return await refund_order(parts[1], OrderRefundIn(
+                amount_cents=int(body.get("amount_cents", 0))), tenant_id=tid, db=db)
+        if len(parts) == 3 and parts[2] == "ship" and method == "POST":
+            from MAPstore.services.shop_order.erp_internal_api import create_shipment
+            # Platform admin is globally authorized. Resolve the Order-owned
+            # seller scope from the row; buyer tenant_id is not the shop owner.
+            order = await db.scalar(select(Order).where(Order.id == parts[1]))
+            if not order: raise HTTPException(404, "order not found")
+            items = body.get("items") or [{"order_item_id": i.id, "qty": i.qty - i.shipped_qty}
+                                           for i in (await db.scalars(select(OrderItem).where(OrderItem.order_id == order.id))).all()
+                                           if i.qty > i.shipped_qty]
+            req = ShipmentCreateIn(order_id=order.id, carrier=body.get("carrier", ""),
+                                   tracking_no=body.get("tracking_no", ""),
+                                   warehouse_id=body.get("warehouse_id", ""),
+                                   items=[ShipmentLineIn(**i) for i in items])
+            owner_tenant_id = order.seller_tenant_id or order.tenant_id
+            return await create_shipment(req, tenant_id=owner_tenant_id, db=db)
+
+    if parts[:1] == ["refund-requests"]:
+        from MAPstore.services.shop_order.erp_internal_api import list_refund_requests
+        if len(parts) == 1:
+            return await list_refund_requests(tenant_id=tid,
+                status=request.query_params.get("status", ""), limit=200, db=db)
+        if len(parts) == 3 and parts[2] in {"approve", "reject"} and method == "POST":
+            rr = await db.scalar(select(RefundRequest).join(
+                Order, Order.id == RefundRequest.order_id).where(
+                    RefundRequest.id == parts[1]).with_for_update())
+            if not rr:
+                raise HTTPException(404, "refund request not found")
+            if rr.status != "pending":
+                raise HTTPException(409, f"request already {rr.status}")
+            order = await db.get(Order, rr.order_id)
+            approved = parts[2] == "approve"
+            if approved:
+                from MAPstore.services.shop_order.refund_service import execute_order_refund
+                from MAPstore.backend.platform_services.payment import PaymentError
+                try:
+                    refund, _ = await execute_order_refund(
+                        db, order, int(rr.amount_cents or 0))
+                except PaymentError as exc:
+                    raise HTTPException(502, f"refund failed: {exc}") from exc
+                rr.refund_id = refund.get("id", "")
+                rr.status = "approved"
+            else:
+                rr.status = "rejected"
+            rr.reviewed_by = request.headers.get(
+                "x-platform-admin-id", "platform-admin")
+            rr.reviewed_at = datetime.utcnow()
+            await db.commit()
+            from MAPstore.backend.platform_services.shop_mail import notify_refund_result
+            await notify_refund_result(db, order, approved)
+            return {"ok": True, "status": rr.status,
+                    "refund_id": rr.refund_id or ""}
+
+    if parts[:1] == ["returns"]:
+        # A platform admin is global; tenant_id here is only the caller's
+        # platform shop context and must not hide seller RMA records.
+        stmt = select(ReturnRequest)
+        if len(parts) == 1 and method == "GET":
+            status = request.query_params.get("status")
+            if status: stmt = stmt.where(ReturnRequest.status == status)
+            rows = (await db.scalars(stmt.order_by(ReturnRequest.created_at.desc()).limit(200))).all()
+            orders = {order.id: order for order in (await db.scalars(select(Order).where(
+                Order.id.in_({row.order_id for row in rows})))).all()} if rows else {}
+            from app.infra.service_client import platform_client
+            buyers: dict[str, str] = {}
+            for row in rows:
+                if row.user_id and row.user_id not in buyers and platform_client.remote:
+                    buyers[row.user_id] = (await platform_client.user_brief(row.user_id)).get("email", "")
+            return {"returns": [_return_admin(row, orders.get(row.order_id),
+                                                buyers.get(row.user_id, "")) for row in rows]}
+        if len(parts) == 3 and parts[2] in {"approve", "reject", "receive", "refund"}:
+            row = await db.get(ReturnRequest, parts[1])
+            if not row: raise HTTPException(404, "return not found")
+            action = parts[2]
+            target = {"approve": "approved", "reject": "rejected",
+                      "receive": "received", "refund": "refunded"}[action]
+            _guard_return_transition(row.status, target)
+            if action == "approve":
+                address = body.get("return_address") or {}
+                if not address:
+                    raise HTTPException(400, "return_address required so the buyer knows where to ship the goods back")
+                row.return_address = address
+                row.restock = bool(body.get("restock", True))
+                requested_amount = body.get("refund_amount_cents")
+                if requested_amount is not None:
+                    order = await db.get(Order, row.order_id)
+                    if order and int(requested_amount) > int(order.total_cents or 0):
+                        raise HTTPException(400, "refund amount exceeds order total")
+                    row.refund_amount_cents = int(requested_amount)
+                row.note = str(body.get("note") or "").strip() or row.note
+                row.approved_at = datetime.utcnow()
+            elif action == "reject":
+                row.note = str(body.get("note") or "").strip()
+            elif action == "receive":
+                from MAPstore.backend.platform_services import shop_rma
+                items = await _return_items(db, row)
+                inspections = body.get("items") or []
+                by_item = {item.order_item_id: item for item in items}
+                if inspections:
+                    for payload in inspections:
+                        item = by_item.get(str(payload.get("order_item_id") or ""))
+                        if not item:
+                            raise HTTPException(400, "order item not in this return")
+                        received = int(payload.get("received_qty", 0))
+                        condition = str(payload.get("condition") or "")
+                        disposition = str(payload.get("disposition") or "")
+                        try:
+                            shop_rma.validate_inspection(received, item.requested_qty,
+                                                         condition, disposition)
+                        except ValueError as exc:
+                            raise HTTPException(400, str(exc)) from exc
+                        item.received_qty = received
+                        item.condition = condition
+                        item.disposition = disposition
+                        item.note = str(payload.get("note") or "")
+                elif row.restock:
+                    for item in items:
+                        item.received_qty = item.requested_qty
+                        item.disposition = shop_rma.RESELL
+                row.received_at = datetime.utcnow()
+                row.status = target
+                restocked = await _restock_return(db, row, items)
+                await db.commit()
+                return {**_return_admin(row), "restocked_units": restocked,
+                        "inspection": [{"order_item_id": item.order_item_id,
+                                        "requested_qty": item.requested_qty,
+                                        "received_qty": item.received_qty,
+                                        "condition": item.condition,
+                                        "disposition": item.disposition,
+                                        "note": item.note} for item in items]}
+            elif action == "refund":
+                from MAPstore.services.shop_order.refund_service import execute_order_refund
+                from MAPstore.backend.platform_services.shop_tax import _round_div
+                order = await db.get(Order, row.order_id)
+                if not order:
+                    raise HTTPException(404, "order not found")
+                received, requested = await _return_received_ratio(db, row)
+                full = max(0, int(row.refund_amount_cents or 0))
+                amount = full if requested <= 0 or received >= requested else _round_div(full * received, requested)
+                refund, _ = await execute_order_refund(db, order, amount, restock=False)
+                row.refund_id = refund.get("id", "")
+                row.refunded_at = datetime.utcnow()
+            row.status = target
+            await db.commit()
+            return _return_admin(row)
+
+    if parts[:1] == ["coupons"]:
+        if len(parts) == 1 and method == "GET":
+            return await list_coupons(tenant_id=tid, limit=200, db=db)
+        if len(parts) == 1 and method == "POST":
+            return await create_coupon(CouponIn(**body), tenant_id=tid, db=db)
+        if len(parts) == 2 and parts[1] != "" and method == "PUT":
+            return await update_coupon(parts[1], CouponIn(**body), tenant_id=tid, db=db)
+        if len(parts) == 2 and method == "DELETE":
+            return await delete_coupon(parts[1], tenant_id=tid, db=db)
+        if len(parts) == 3 and parts[2] == "usages":
+            return await coupon_usages(parts[1], tenant_id=tid, limit=500, db=db)
+
+    if parts[:1] == ["shipping-zones"]:
+        stmt = select(ShippingZone).where(ShippingZone.tenant_id == tid)
+        if len(parts) == 1 and method == "GET":
+            rows = (await db.scalars(stmt)).all()
+            return {"zones": [{"id": z.id, "name": z.name, "countries": z.countries or [],
+                               "base_fee_cents": z.base_fee_cents,
+                               "addl_item_fee_cents": z.addl_item_fee_cents,
+                               "currency": z.currency, "warehouse": z.warehouse} for z in rows]}
+        values = {k: body[k] for k in ("name", "countries", "base_fee_cents",
+                 "addl_item_fee_cents", "per_kg_fee_cents", "free_weight_g",
+                 "currency", "warehouse") if k in body}
+        row = await db.scalar(select(ShippingZone).where(
+            ShippingZone.id == (parts[1] if len(parts) == 2 else ""), ShippingZone.tenant_id == tid)) if len(parts) == 2 else None
+        if method == "POST": row = ShippingZone(tenant_id=tid, **values); db.add(row)
+        elif not row: raise HTTPException(404, "shipping zone not found")
+        elif method == "DELETE":
+            from app.infra.service_client import catalog_client
+            references = await catalog_client.shipping_zone_references(
+                tenant_id=tid, zone_id=row.id)
+            if references.get("referenced"):
+                raise HTTPException(409, "shipping zone is used by products")
+            await db.delete(row)
+        else:
+            for key, value in values.items(): setattr(row, key, value)
+        await db.commit(); return {"id": row.id, "ok": True}
+
+    if parts[:1] == ["payment-channels"]:
+        if len(parts) == 1 and method == "GET":
+            rows = (await db.scalars(select(PaymentChannel))).all()
+            return {"channels": [{"id": r.id, "provider": r.provider, "display_name": r.display_name,
+                                  "enabled": r.enabled, "countries": r.countries or [],
+                                  "currencies": r.currencies or []} for r in rows]}
+        if len(parts) == 1 and method == "POST":
+            row = PaymentChannel(provider=body.get("provider", ""),
+                                 display_name=body.get("display_name", ""),
+                                 enabled=body.get("enabled", False),
+                                 countries=body.get("countries", []),
+                                 currencies=body.get("currencies", []),
+                                 priority=body.get("priority", 100),
+                                 capabilities=body.get("capabilities", {}))
+            db.add(row); await db.commit(); return {"id": row.id, "provider": row.provider}
+        if len(parts) == 2 and method in {"PUT", "DELETE"}:
+            row = await db.scalar(select(PaymentChannel).where(
+                PaymentChannel.provider == parts[1]))
+            if not row: raise HTTPException(404, "payment channel not found")
+            if method == "DELETE": await db.delete(row); await db.commit(); return {"ok": True}
+            for key in ("display_name", "enabled", "countries", "currencies", "priority", "capabilities"):
+                if key in body: setattr(row, key, body[key])
+            await db.commit(); return {"id": row.id, "provider": row.provider}
+        if len(parts) == 3 and parts[2] == "probe": return {"ok": True, "provider": parts[1]}
+
+    if parts[:1] == ["tax-rules"]:
+        if len(parts) == 1 and method == "GET":
+            rows = (await db.scalars(select(TaxRule).where(TaxRule.tenant_id == tid))).all()
+            rules = [_tax_rule_public(row) for row in rows]
+            return {"tax_rules": rules, "rules": rules}
+        if len(parts) == 1 and method == "POST":
+            values = _tax_rule_values(body)
+            country = values.get("country", "")
+            duplicate = await db.scalar(select(TaxRule.id).where(
+                TaxRule.tenant_id == tid, TaxRule.country == country))
+            if duplicate:
+                raise HTTPException(409, "tax rule already exists for country")
+            row = TaxRule(tenant_id=tid, **values)
+            db.add(row)
+            try:
+                await db.commit()
+            except IntegrityError as exc:
+                await db.rollback()
+                raise HTTPException(409, "tax rule already exists for country") from exc
+            return _tax_rule_public(row)
+        if len(parts) == 2 and method in {"PUT", "DELETE"}:
+            row = await db.scalar(select(TaxRule).where(TaxRule.id == parts[1], TaxRule.tenant_id == tid))
+            if not row: raise HTTPException(404, "tax rule not found")
+            if method == "DELETE": await db.delete(row); await db.commit(); return {"ok": True}
+            values = _tax_rule_values(body, current=row)
+            if "country" in values:
+                duplicate = await db.scalar(select(TaxRule.id).where(
+                    TaxRule.tenant_id == tid, TaxRule.country == values["country"],
+                    TaxRule.id != row.id))
+                if duplicate:
+                    raise HTTPException(409, "tax rule already exists for country")
+            for key, value in values.items():
+                setattr(row, key, value)
+            try:
+                await db.commit()
+            except IntegrityError as exc:
+                await db.rollback()
+                raise HTTPException(409, "tax rule already exists for country") from exc
+            return _tax_rule_public(row)
+
+    if parts[:1] == ["shipments"] and len(parts) == 3 and parts[2] == "tracking":
+        from MAPstore.services.shop_order.erp_internal_api import shipment_tracking
+        return await shipment_tracking(parts[1], tenant_id=tid, db=db)
+
+    if parts[:2] == ["shops", ""] or parts[:1] == ["shops"]:
+        # Seller settlement tables remain Order-owned; all service calls below
+        # are local ORDER RPC implementations, never platform ORM access.
+        if len(parts) == 3 and parts[2] == "settlement":
+            return {**await settlement_summary(tenant_id=parts[1], db=db),
+                    "recent": (await settlement_ledger(tenant_id=parts[1], limit=20, db=db)).get("entries", [])}
+
+    if parts[:1] == ["payouts"]:
+        target = request.query_params.get("tenant_id") or tid
+        if len(parts) == 1 and method == "GET": return await list_payouts(tenant_id=target, limit=200, db=db)
+        if len(parts) == 2 and parts[1] == "webhook": return {"ok": True}
+
+    raise HTTPException(404, "order admin route not found")

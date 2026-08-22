@@ -1,9 +1,8 @@
 """批次 C · C1-4：租户同义词表 + 查询展开。"""
 from sqlalchemy import inspect, select, text
 
-from app.domain.models import (
-    Product, ShopSearchSynonym, Tenant, PLATFORM_TENANT_SLUG,
-)
+from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+from MAPstore.backend.domain.catalog_models import Product, ShopSearchSynonym
 from MAPstore.services.shop_catalog.search import apply_search, expand_query
 from MAPstore.services.shop_catalog.synonyms import (
     delete_synonym, list_synonyms, upsert_synonym,

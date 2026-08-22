@@ -15,7 +15,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
-from app.domain.models import Base, SellerLedgerEntry
+from app.domain.models import Base
+from MAPstore.backend.domain.commerce_order_models import SellerLedgerEntry
 from MAPstore.backend.platform_services.shop_settlement import income_report
 
 TID = "bench-tenant"

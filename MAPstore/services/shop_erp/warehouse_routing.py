@@ -3,17 +3,18 @@
 设计约定（batchD-plan §4.2）：
 - 路由**只读**，不改库存主档；真正锁库走本模块的 lock/release 原子路径，
   或 stock_ops.py 的原子扣减。
-- 选定仓库写入 Shipment/ShipmentItem.warehouse_id，由调用方在同一事务落库。
+- 选定仓库写入订单服务返回的 shipment/item DTO，由订单 RPC 在自己的事务落库。
 - 路由命中与锁库都发领域事件，给 agent 信号。
 """
 from __future__ import annotations
 
 from datetime import datetime
 
+from collections.abc import Mapping
+
 from sqlalchemy import select, update
 
 from MAPstore.backend.domain.erp_models import ErpInventory, ErpWarehouse
-from app.domain.models import OrderItem, Shipment, ShipmentItem
 from MAPstore.services.shop_erp.events import enqueue_event
 from MAPstore.services.shop_erp.stock_ops import InsufficientStockError
 
@@ -165,33 +166,42 @@ async def release_inventory(db, *, tenant_id: str, warehouse_id: str,
     return locked
 
 
-async def assign_shipment_warehouses(db, *, tenant_id: str, shipment: Shipment,
-                                     shipment_items: list[ShipmentItem],
-                                     destination_region: str = "") -> list[str]:
-    """D2-3：把路由结果写到 Shipment/ShipmentItem.warehouse_id。
+def _field(value, name: str, default=""):
+    if isinstance(value, Mapping):
+        return value.get(name, default)
+    # Compatibility with the old single-process caller: this is deliberately
+    # duck-typed and does not import or couple to the ORDER ORM classes.
+    return getattr(value, name, default)
 
-    先按 ShipmentItem.order_item_id 读 OrderItem 得到 product_id/variant_id，
-    再调用 route_order_items；运单主档写首个仓，明细逐行写各自仓。
+
+def _set_field(value, name: str, new_value) -> None:
+    if isinstance(value, Mapping):
+        value[name] = new_value
+    else:
+        setattr(value, name, new_value)
+
+
+async def assign_shipment_warehouses(db, *, tenant_id: str, shipment: Mapping,
+                                     shipment_items: list[Mapping],
+                                     destination_region: str = "") -> list[str]:
+    """D2-3：把路由结果写回订单 RPC 的 shipment/item value DTO。
+
+    商品/规格事实必须由订单服务通过 ``ErpOrderClient.shipment_detail`` 或
+    ``create_shipment`` RPC 注入。ERP 不查询 ORDER ORM，也不持有订单会话；
+    调用方把返回的 warehouse_id DTO 交回订单 RPC 持久化。
     """
     items: list[dict] = []
-    order_item_ids = [si.order_item_id for si in shipment_items]
-    oi_rows = (await db.execute(
-        select(OrderItem).where(
-            OrderItem.tenant_id == tenant_id,
-            OrderItem.id.in_(order_item_ids)))).scalars().all()
-    oi_map = {oi.id: oi for oi in oi_rows}
     for si in shipment_items:
-        oi = oi_map.get(si.order_item_id)
         items.append({
-            "product_id": oi.product_id if oi else "",
-            "variant_id": oi.variant_id if oi else "",
-            "qty": si.qty,
+            "product_id": _field(si, "product_id", ""),
+            "variant_id": _field(si, "variant_id", ""),
+            "qty": _field(si, "qty", 0),
         })
     routes = await route_order_items(
         db, tenant_id=tenant_id, items=items,
         destination_region=destination_region,
-        idempotency_key=f"shipment-route:{shipment.id}")
+        idempotency_key=f"shipment-route:{_field(shipment, 'id', '')}")
     for si, wid in zip(shipment_items, routes):
-        si.warehouse_id = wid
-    shipment.warehouse_id = routes[0] if routes else ""
+        _set_field(si, "warehouse_id", wid)
+    _set_field(shipment, "warehouse_id", routes[0] if routes else "")
     return routes

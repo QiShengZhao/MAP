@@ -6,7 +6,7 @@ import sys
 sys.path.insert(0, "/srv")
 
 from sqlalchemy import select  # noqa: E402
-from app.domain.models import Product  # noqa: E402
+from MAPstore.backend.domain.catalog_models import Product
 from app.infra.db import session_factory  # noqa: E402
 
 

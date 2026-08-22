@@ -12,9 +12,7 @@ from datetime import datetime
 
 from sqlalchemy import select
 
-from app.domain.models import (FxRate, OpsAutomationRun, Product,
-                               ProductVariant, PurchaseOrder,
-                               PurchaseOrderLine)
+from MAPstore.backend.domain.catalog_models import FxRate, OpsAutomationRun, Product, ProductVariant, PurchaseOrder, PurchaseOrderLine
 
 log = logging.getLogger("shop.automation")
 
@@ -265,16 +263,12 @@ async def _emit_price_changed(*, tenant_id: str, product_id: str,
     价格已经改成功了，事件发不出去不该让整个自动化作业失败——那会把一次成功
     的调价变成一次回滚。
     """
-    from app.infra.db import session_for
-    from app.infra.db_bindings import CATALOG
-    from MAPstore.services.shop_erp.events import enqueue_price_changed
+    from app.infra.erp_events_client import erp_events_client
 
     try:
-        async with session_for(CATALOG) as db:
-            await enqueue_price_changed(
-                db, tenant_id=tenant_id or "", product_id=product_id,
-                old_cents=old_cents, new_cents=new_cents,
-                currency=currency, source=source)
-            await db.commit()
+        await erp_events_client.enqueue_price_changed(
+            tenant_id=tenant_id, product_id=product_id,
+            old_cents=old_cents, new_cents=new_cents,
+            currency=currency, source=source)
     except Exception:  # noqa: BLE001
         log.exception("price.changed not enqueued for %s", product_id)

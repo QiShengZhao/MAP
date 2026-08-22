@@ -30,7 +30,7 @@ from app.domain.eval_models import (EvalRegistryCase,
                                     EvalRegistryThreshold,
                                     ThresholdApprovalCredential,
                                     ThresholdApprovalError)
-from app.domain.models import AgentDecision, DecisionOutcome
+from agent.domain.models import AgentDecision, DecisionOutcome
 from app.infra import eval_registry_repo as repo
 from agent.intelligence.eval_registry import divergence as div
 

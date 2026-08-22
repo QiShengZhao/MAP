@@ -10,9 +10,17 @@ app.domain.models 导入且实际使用的模型名，映射到 db_bindings 的�
 import ast
 from pathlib import Path
 
+import pytest
+
 from app.infra import db_bindings as bind
 from app.domain import models
 from MAPstore.backend.domain import erp_models  # noqa: F401  确保 erp_* 表进入登记检查
+from MAPstore.backend.domain import catalog_models  # noqa: F401
+from MAPstore.backend.domain import commerce_order_models  # noqa: F401
+from MAPstore.backend.domain import support_models  # noqa: F401
+from MAPstore.backend.domain import order_models  # noqa: F401
+from MAPstore.backend.domain import order_event_models  # noqa: F401
+from agent.domain import models as agent_models  # noqa: F401
 from MAPstore.backend.domain import c4_product_model  # noqa: F401
 from MAPstore.backend.domain import c5_storefront_models  # noqa: F401
 from MAPstore.backend.domain import c6_ugc_models  # noqa: F401
@@ -42,62 +50,76 @@ SERVICE_DB = {
     "shop_order": bind.ORDER,
     "shop_support": bind.SUPPORT,
     "shop_common": bind.ORDER,     # order 域共享库，单独核算（见白名单注释）
-    "shop_erp": bind.CATALOG,      # get_db_erp = get_db_for(CATALOG)
+    "shop_erp": bind.ERP,          # get_db_erp = get_db_for(ERP)
 }
 
 # 现存跨库引用（燃尽清单，只减不增）。
 # 已拆完：catalog / support 不再直查任何外域表；platform 域（User/Tenant）
 # 三个服务全部改走 platform_client。
-# 剩最后一块：order 域的下单/试算/ai-chat 仍直查 catalog 的商品表——拆完
-# 库存 reserve/release RPC 前，ORDER_DATABASE_URL 必须与 CATALOG 同库部署。
-# shop_common 是 order 域共享库，按 ORDER 归属单独核算。
+# order / common 的商品、规格、店铺与价格读取均经 service_client RPC/DTO；
+# 跨库白名单已清零。剩余条目属于 ERP 的显式双会话迁移清单。
 ALLOWED_FOREIGN: dict[str, dict[str, set[str]]] = {
-    "shop_order": {
-        bind.CATALOG: {"Product", "ProductVariant", "ProductReview",
-                       "ShopCategory"},
-    },
-    "shop_common": {
-        # 报价行的价格/重量/库存 + 分区定价/汇率折算
-        bind.CATALOG: {"Product", "ProductVariant", "ProductZonePrice",
-                       "FxRate"},
-        # SellerShop：店铺门面（platform 域新表，2026-08-09 多商家改造引入）。
-        # shop_common 仅做平台默认店铺惰性初始化与 shop 参数解析，
-        # 待入驻审核落平台管理端后随 RPC 收敛，从白名单移除。
-        bind.PLATFORM: {"SellerShop"},
-    },
-    # shop_erp 是本轮（2026-08-13）新纳入核算的服务。此前它不在 SERVICE_DB 里，
-    # 于是「表绑 PLATFORM、却由 ERP 的 CATALOG 会话写」这类错绑一个都测不出来
-    # ——agent_decisions 就是这么漏过去的（已改绑 CATALOG）。
-    # 下面是纳入当天的实际引用，作为燃尽基线：存量不炸，但**新增必红**。
-    "shop_erp": {
-        # 商家后台要看订单/履约/售后/分账，经 session_for(ORDER) 显式跨库读。
-        # 这些是设计内的双会话访问，随 order 域 RPC 化逐条收敛。
-        # ShipmentItem 不是新增的债：它与 Shipment 同一条写入路径——ship_batch
-        # 在**同一个事务**里写运单、写运单明细、扣库存，三者拆开就会出现
-        # 「运单建了、明细没写」这类对不上的账。收敛时必须与 Shipment 一起走。
-        bind.ORDER: {"AnalyticsEvent", "Order", "OrderItem", "RefundRequest",
-                     "SellerLedgerEntry", "SellerPayout", "Shipment",
-                     "ShipmentItem", "ShopCoupon", "ShopPromoRule",
-                     "TrackingEvent"},
-        # UsageRecord / EvalCaseRecord：这两张表在平台侧有真实读方
-        #   （/v1/usage/summary、平台仪表盘、billing_reporter、批次 F 评测集），
-        #   所以**不能**像 agent_decisions 那样改绑 CATALOG——那会把平台侧的读
-        #   断掉。改的是写方：erp_ai._record_token_usage 与
-        #   api._capture_rejection_eval_case 现在都自开 session_for(PLATFORM)。
-        #   AST 分不出会话，故仍列在此处；性质与上面 ORDER 那批相同，是显式
-        #   跨库访问而非错绑。
-        # User / SellerShop：platform 域实体，应随 platform_client 收敛
-        #   （shop_common 也在燃尽同一条），这两项才是真正待清的。
-        # EvalCaseRecord 已燃尽（3B0-2：捕获写移入
-        # agent.intelligence.eval_registry.capture，api.py 不再直接 import）。
-        bind.PLATFORM: {"SellerShop", "UsageRecord", "User"},
-    },
 }
 
 _MODEL_TABLE = {
     cls.__name__: cls.__tablename__
     for cls in models.Base.__subclasses__()
 }
+
+
+def test_platform_models_define_only_platform_owned_orm():
+    """Platform's canonical model file may not define or re-export commerce."""
+    path = _REPO_ROOT / "backend" / "app" / "domain" / "models.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    defined_tables = set()
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        for item in node.body:
+            if (isinstance(item, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "__tablename__"
+                            for t in item.targets)
+                    and isinstance(item.value, ast.Constant)):
+                defined_tables.add(item.value.value)
+    foreign = {table for table in defined_tables
+               if bind.TABLE_DB.get(table, bind.PLATFORM) != bind.PLATFORM}
+    assert not foreign, f"platform models defines foreign ORM: {sorted(foreign)}"
+    forbidden = {"MAPstore.backend.domain", "agent.domain"}
+    imported = {node.module for node in ast.walk(tree)
+                if isinstance(node, ast.ImportFrom) and node.module}
+    assert not any(any(module == root or module.startswith(root + ".")
+                       for root in forbidden) for module in imported)
+
+
+def test_platform_runtime_does_not_import_service_owned_orm():
+    """backend/app runtime is transport-only at commerce/Agent boundaries."""
+    root = _REPO_ROOT / "backend" / "app"
+    offenders = []
+    for path in root.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom) or not node.module:
+                continue
+            if (node.module.startswith("MAPstore.backend.domain")
+                    or node.module.startswith("agent.domain")):
+                offenders.append(f"{path.relative_to(_REPO_ROOT)}:{node.lineno}")
+            if node.module == "app.domain.models":
+                foreign_names = [alias.name for alias in node.names
+                                 if alias.name in _MODEL_TABLE
+                                 and bind.TABLE_DB.get(
+                                     _MODEL_TABLE[alias.name], bind.PLATFORM)
+                                 != bind.PLATFORM]
+                if foreign_names:
+                    offenders.append(
+                        f"{path.relative_to(_REPO_ROOT)}:{node.lineno}"
+                        f"({','.join(foreign_names)})")
+    assert not offenders, "platform imports service ORM: " + ", ".join(offenders)
+
+
+def test_agent_decision_models_are_platform_agent_owned():
+    assert bind.TABLE_DB["agent_decisions"] == bind.PLATFORM
+    assert bind.TABLE_DB["decision_outcomes"] == bind.PLATFORM
+    assert bind.TABLE_DB["agent_trajectories"] == bind.PLATFORM
 
 
 def _service_sources(svc: str) -> list[Path]:
@@ -109,18 +131,22 @@ def _service_sources(svc: str) -> list[Path]:
 
 
 def _models_used(path: Path) -> set[str]:
-    """该文件从 app.domain.models 导入并真正使用的模型类名。"""
+    """收集服务源码显式导入且实际使用的所有 ORM 模型类。
+
+    不能只看 ``app.domain.models``：ERP 模型定义在 MAPstore 的 domain 模块，
+    若其中一张表被错绑到 ORDER，旧扫描会完全漏掉。
+    """
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    imported: set[str] = set()
+    imported: dict[str, str] = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "app.domain.models":
-            imported |= {a.asname or a.name for a in node.names
-                         if a.name in _MODEL_TABLE}
+        if isinstance(node, ast.ImportFrom):
+            imported.update({a.asname or a.name: a.name for a in node.names
+                             if a.name in _MODEL_TABLE})
     if not imported:
         return set()
     used = {n.id for n in ast.walk(tree)
             if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
-    return imported & used
+    return {original for local, original in imported.items() if local in used}
 
 
 def _foreign_usage(svc: str) -> dict[str, set[str]]:
@@ -144,6 +170,30 @@ def test_every_table_is_registered():
 def test_registry_has_no_stale_tables():
     stale = [t for t in bind.TABLE_DB if t not in _MODEL_TABLE.values()]
     assert not stale, f"db_bindings 登记了不存在的表：{sorted(stale)}"
+
+
+def test_erp_workflow_state_is_owned_by_erp():
+    """ERP 编排状态不能因名称里涉及 fulfillment 就落进订单事实库。"""
+    assert bind.TABLE_DB["erp_fulfillment_batches"] == bind.ERP
+    assert bind.TABLE_DB["erp_fulfillment_items"] == bind.ERP
+
+
+def test_erp_customer_apac_and_transfer_state_is_owned_by_erp():
+    """ERP-only workflows must bootstrap in the ERP physical database.
+
+    ProductImportRef is intentionally excluded: Catalog owns the idempotency
+    authority and ERP reaches it through the Catalog import RPC.
+    """
+    erp_owned = {
+        "data_import_batches", "data_export_jobs", "shop_site_bindings",
+        "apac_carrier_routes", "customer_profiles",
+        "customer_points_ledgers", "customer_store_credits",
+        "customer_subscriptions", "b2b_price_tiers", "b2b_quote_requests",
+        "b2b_quote_lines", "notification_providers",
+        "notification_preferences", "notification_messages",
+    }
+    assert all(bind.TABLE_DB[name] == bind.ERP for name in erp_owned)
+    assert bind.TABLE_DB["product_import_refs"] == bind.CATALOG
 
 
 def test_services_do_not_grow_new_cross_db_references():
@@ -171,11 +221,14 @@ def test_whitelist_shrinks_with_reality():
 
 
 async def test_split_script_end_to_end(tmp_path, monkeypatch):
-    """拆库工具全链路：建表 → 拷贝归属表 → 行数校验（sqlite 文件模拟四库）。"""
+    """拆库工具全链路：按归属 bootstrap → 拷贝 → 行数校验。"""
     import os
     from sqlalchemy import select, text
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-    from app.domain import models as m
+    from app.domain.models import Tenant
+    from app.infra.db_base import Base
+    from MAPstore.backend.domain.support_models import (SupportMessage,
+                                                         SupportTicket)
     from scripts import split_databases as split
 
     src_url = f"sqlite+aiosqlite:///{tmp_path}/platform.db"
@@ -188,40 +241,80 @@ async def test_split_script_end_to_end(tmp_path, monkeypatch):
     src = create_async_engine(src_url)
     sup = create_async_engine(sup_url)
     try:
-        # 源库有数据；目标库只有表结构（生产由 alembic 建，这里等价 create_all）
+        # The source is the legacy monolith; only the destination uses the
+        # owned-schema bootstrap.  (Isolation is covered by the five-db test.)
         async with src.begin() as c:
-            await c.run_sync(m.Base.metadata.create_all)
-        async with sup.begin() as c:
-            await c.run_sync(m.Base.metadata.create_all)
+            await c.run_sync(Base.metadata.create_all)
+        await split._bootstrap(sup_url, bind.SUPPORT)
         async with async_sessionmaker(src)() as s:
-            s.add(m.SupportTicket(tenant_id="t1", subject="拆库前的工单",
-                                  status="open", messages=[]))
-            s.add(m.SupportMessage(tenant_id="t1", ticket_id="tk",
-                                   author_kind="customer", body="hello"))
-            s.add(m.Tenant(name="留在源库", slug="stay"))
+            s.add(SupportTicket(tenant_id="t1", subject="拆库前的工单",
+                                status="open", messages=[]))
+            s.add(SupportMessage(tenant_id="t1", ticket_id="tk",
+                                 author_kind="customer", body="hello"))
+            s.add(Tenant(name="留在源库", slug="stay"))
             await s.commit()
 
         assert await split._copy(force=False) == 0
         assert await split._verify() == 0
 
         async with async_sessionmaker(sup)() as s:
-            rows = (await s.scalars(select(m.SupportTicket))).all()
+            rows = (await s.scalars(select(SupportTicket))).all()
             assert [t.subject for t in rows] == ["拆库前的工单"]
-            # 非本域的表存在但为空（tenants 归 platform，不搬）
-            assert (await s.scalar(text("SELECT COUNT(*) FROM tenants"))) == 0
+            assert (await s.scalar(text("SELECT COUNT(*) FROM support_tickets"))) == 1
     finally:
         await src.dispose()
         await sup.dispose()
 
 
-def test_erp_outbox_and_audit_bound_to_catalog():
-    """ERP outbox/audit 随 ERP 域写方入库（拆分前回落到同一物理库，行为不变）。"""
-    assert bind.TABLE_DB["erp_outbox_events"] == bind.CATALOG
-    assert bind.TABLE_DB["erp_audit_events"] == bind.CATALOG
+async def test_owned_bootstrap_isolated_and_idempotent(tmp_path):
+    """Each physical DB gets only owned tables, constraints, and indexes."""
+    from sqlalchemy import inspect
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from scripts import split_databases as split
+
+    metadata_tables = set(split.Base.metadata.tables)
+    for domain in bind.LOGICAL_DBS:
+        assert set(bind.tables_of(domain)) <= metadata_tables, domain
+    catalog_order = [t.name for t in split.Base.metadata.sorted_tables
+                     if t.name in set(bind.tables_of(bind.CATALOG))]
+    if {"products", "product_variants"} <= set(catalog_order):
+        assert catalog_order.index("products") < catalog_order.index("product_variants")
+    for domain in bind.LOGICAL_DBS:
+        url = f"sqlite+aiosqlite:///{tmp_path}/{domain}.db"
+        await split._bootstrap(url, domain)
+        await split._bootstrap(url, domain)  # rerun must be harmless
+        engine = create_async_engine(url)
+        try:
+            async with engine.connect() as conn:
+                actual = await conn.run_sync(lambda c: set(inspect(c).get_table_names()))
+                expected = {n for n in bind.tables_of(domain) if n in metadata_tables}
+                assert actual == expected, (domain, actual - expected, expected - actual)
+
+                def details(c):
+                    ix = {i["name"] for n in expected
+                          for i in inspect(c).get_indexes(n)}
+                    fks = {(n, fk["referred_table"])
+                           for n in expected for fk in inspect(c).get_foreign_keys(n)}
+                    return ix, fks
+
+                indexes, fks = await conn.run_sync(details)
+                expected_indexes = {i.name for n in expected
+                                    for i in split.Base.metadata.tables[n].indexes
+                                    if i.name}
+                assert expected_indexes <= indexes
+                assert all(bind.TABLE_DB.get(ref) == domain for _, ref in fks)
+        finally:
+            await engine.dispose()
 
 
-def test_shop_erp_routes_bound_to_catalog_session():
-    """shop_erp 路由必须全部绑定 get_db_erp（CATALOG 会话），不得残留平台会话。
+def test_erp_outbox_and_audit_bound_to_erp():
+    """ERP outbox/audit belong to the independent ERP physical database."""
+    assert bind.TABLE_DB["erp_outbox_events"] == bind.ERP
+    assert bind.TABLE_DB["erp_audit_events"] == bind.ERP
+
+
+def test_shop_erp_routes_bound_to_erp_session():
+    """shop_erp routes must bind get_db_erp (ERP session), not platform.
 
     单库部署下 get_db_erp 与 get_db 落到同一个物理连接，行为不变；一旦拆开
     CATALOG_DATABASE_URL，残留的平台会话会让 ERP 路由静默跨库断链，这里直接
@@ -232,7 +325,7 @@ def test_shop_erp_routes_bound_to_catalog_session():
     from MAPstore.services.shop_erp.mcp_server import router as erp_mcp_router
 
     assert erp_api.get_db_erp is not None
-    assert db_mod.session_maker("catalog") is not None
+    assert db_mod.session_maker("erp") is not None
     bad: set[str] = set()
     bound = 0
     for route in [*erp_api.router.routes, *erp_mcp_router.routes]:
@@ -242,9 +335,132 @@ def test_shop_erp_routes_bound_to_catalog_session():
             name = getattr(dep.call, "__name__", "")
             if not name.startswith("get_db"):
                 continue
-            if name == "get_db_catalog":
+            if name == "get_db_erp":
                 bound += 1
             else:
                 bad.add(f"{route.path}: {name}")
     assert bound, "shop_erp 没有任何路由绑定 get_db_erp（分库灰度会静默断链）"
     assert not bad, f"shop_erp 路由仍绑平台会话：{sorted(bad)}"
+
+
+def _dependant_calls(dependant):
+    """Flatten FastAPI's dependency tree for route-boundary assertions."""
+    if dependant is None:
+        return []
+    calls = [getattr(dependant, "call", None)]
+    for child in getattr(dependant, "dependencies", ()):  # pragma: no branch
+        calls.extend(_dependant_calls(child))
+    return calls
+
+
+def test_catalog_internal_routes_use_catalog_session_only():
+    """Every Catalog service-internal route must use its CATALOG session.
+
+    This checks the actual FastAPI dependency graph, not just a module-level
+    constant: a route accidentally adding ``get_db``/``get_db_erp`` would fail
+    before it could touch another physical database.
+    """
+    from app.infra import db as db_mod
+    from MAPstore.services.shop_catalog import internal_api
+
+    assert internal_api.get_db.__name__ == "get_db_catalog"
+    for route in internal_api.router.routes:
+        calls = _dependant_calls(getattr(route, "dependant", None))
+        assert internal_api.get_db in calls, f"{route.path} 未绑定 CATALOG session"
+        bad = [getattr(call, "__name__", repr(call)) for call in calls
+               if call is not None and call is not internal_api.get_db
+               and getattr(call, "__name__", "").startswith("get_db")]
+        assert not bad, f"{route.path} 绑定了非 Catalog session: {bad}"
+    # The dependency's closure is the same implementation used by db.py and
+    # resolves CATALOG on every request (so tests can swap session makers).
+    assert db_mod.get_db_for is not None
+
+
+async def test_catalog_bootstrap_has_no_order_or_erp_tables(tmp_path):
+    """Five independent SQLite bootstraps keep Catalog physically isolated."""
+    from sqlalchemy import inspect
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from scripts import split_databases as split
+
+    engines = {}
+    try:
+        for domain in bind.LOGICAL_DBS:
+            url = f"sqlite+aiosqlite:///{tmp_path}/{domain}.db"
+            await split._bootstrap(url, domain)
+            engines[domain] = create_async_engine(url)
+
+        async with engines[bind.CATALOG].connect() as conn:
+            catalog_tables = await conn.run_sync(
+                lambda c: set(inspect(c).get_table_names()))
+        async with engines[bind.ORDER].connect() as conn:
+            order_tables = await conn.run_sync(
+                lambda c: set(inspect(c).get_table_names()))
+        async with engines[bind.ERP].connect() as conn:
+            erp_tables = await conn.run_sync(
+                lambda c: set(inspect(c).get_table_names()))
+
+        assert {"products", "product_variants", "shop_categories"} <= catalog_tables
+        assert "orders" not in catalog_tables
+        assert "erp_warehouses" not in catalog_tables
+        assert "products" not in order_tables
+        assert "product_variants" not in order_tables
+        assert "products" not in erp_tables
+        assert "product_variants" not in erp_tables
+    finally:
+        for engine in engines.values():
+            await engine.dispose()
+
+
+@pytest.mark.parametrize("domain,setting", [
+    (bind.CATALOG, "CATALOG_DATABASE_URL"),
+    (bind.ORDER, "ORDER_DATABASE_URL"),
+    (bind.SUPPORT, "SUPPORT_DATABASE_URL"),
+    (bind.ERP, "ERP_DATABASE_URL"),
+])
+def test_missing_domain_url_fails_closed(monkeypatch, domain, setting):
+    """A missing split URL may never silently route to platform DB."""
+    from app.config import settings
+    from app.infra import db
+
+    monkeypatch.setattr(settings, setting, "")
+    monkeypatch.setattr(settings, "DB_ALLOW_SHARED_FALLBACK", False)
+    with pytest.raises(RuntimeError, match=f"{setting} is required"):
+        db.url_of(domain)
+
+
+def test_shop_erp_has_no_dynamic_orm_escape_hatch():
+    """ERP migration cannot hide foreign ORM imports behind dynamic lookup."""
+    forbidden_imports = {"importlib", "import_module"}
+    foreign_model_names = {
+        name for name, table in _MODEL_TABLE.items()
+        if bind.TABLE_DB.get(table, bind.PLATFORM) != bind.ERP
+    }
+    violations = []
+    for path in sorted((SERVICES / "shop_erp").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id in foreign_model_names:
+                violations.append(f"{path}: foreign ORM symbol {node.id}")
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                    and node.name == "model_type":
+                violations.append(f"{path}: model_type")
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "importlib":
+                        violations.append(f"{path}: import importlib")
+                    if alias.name == "app.domain.models":
+                        violations.append(
+                            f"{path}: import app.domain.models (module alias bypass)")
+            if isinstance(node, ast.ImportFrom) and node.module == "importlib":
+                violations.append(f"{path}: from importlib import ...")
+            if isinstance(node, ast.ImportFrom) \
+                    and node.module == "app.domain.models":
+                violations.append(
+                    f"{path}: direct app.domain.models import")
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Name) and func.id in {"__import__", "import_module"}:
+                    violations.append(f"{path}: {func.id}()")
+                if isinstance(func, ast.Attribute) and func.attr == "import_module":
+                    violations.append(f"{path}: .import_module()")
+    assert not violations, "ERP dynamic ORM/import bypass detected: " + "; ".join(violations)

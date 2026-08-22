@@ -127,14 +127,14 @@ async def test_quality_alert_uses_e1_notification_outbox(monkeypatch):
 
     calls = []
 
-    async def fake_enqueue(db, **kwargs):
+    async def fake_enqueue(**kwargs):
         calls.append(kwargs)
-        return [object()]
+        return [{"id": "n-1"}]
 
-    from MAPstore.services.shop_erp import apac_market
-    monkeypatch.setattr(apac_market, "enqueue_notification", fake_enqueue)
+    from app.infra.erp_notification_client import erp_notification_client
+    monkeypatch.setattr(erp_notification_client, "enqueue", fake_enqueue)
     await routes_data_platform._enqueue_quality_alerts(
-        object(), "tenant-a", "run-1", ({"table": "dws", "rule_id": "r1",
+        "tenant-a", "run-1", ({"table": "dws", "rule_id": "r1",
                                           "severity": "critical", "message": "bad"},),
         recipient="ops@example.com")
     assert calls[0]["idempotency_key"] == "dq:run-1:r1"

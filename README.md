@@ -175,10 +175,10 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
                                        ▼
                     ┌── api :8000（对外唯一宿主入口）──┐
                     │ 平台面 /v1/auth · runs · stream · │
-                    │        billing · platform · seo… │
-                    │ 单进程可聚合挂载：                 │
+                    │        billing · platform · site…│
+                    │ HTTP 网关（不加载电商实现）：      │
                     │   /v1/shop · /v1/erp · /v1/support│
-                    │ 静态托管三端 + /site · /desktop   │
+                    │ 平台静态资源 + /site · /desktop   │
                     └───┬──────────┬──────────┬────────┘
             ┌───────────┼──────────┼──────────┼──────────────┐
             ▼           ▼          ▼          ▼              ▼
@@ -191,24 +191,26 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
       worker×3 · scheduler · event-relay · audit-writer · risk-consumer
       sandbox-reaper · burn-monitor · billing-reporter
             │
-      PostgreSQL(RLS) · Redis · MinIO · Kafka(+ZK+Schema Registry)
+      Platform/Catalog/Order/Support/ERP PostgreSQL(RLS) · Redis · MinIO
+      Kafka(+ZK+Schema Registry)
       Nacos · Flink · Doris(FE+BE) · NewAPI(LLM 网关)
 ```
 
 | 部署要点 | 说明 |
 |---|---|
 | **默认入口** | 浏览器只打到 `api:8000`；compose 内微服务容器统一听 `8000`，**逻辑/Nacos 端口**见上表 |
-| **单进程模式** | `backend/app/main.py` `include_router` 直接挂载 catalog/order/erp/support（兼容本地与测试） |
-| **拆分模式** | 各 `shop-*` / `agent` 独立进程；经 Nacos 注册发现，或 `*_SERVICE_URL` 指对端 |
-| **数据** | 电商微服务**共享** Postgres（应用层拆分）；全表 `tenant_id` + RLS |
+| **服务边界** | `backend/app/main.py` 只挂平台路由与纯 HTTP 网关；不导入 catalog/order/erp/support 的 router、ORM 或业务实现，缺少目标服务时 fail closed |
+| **进程发现** | 各 `shop-*` / `agent` 独立进程；经 Nacos 注册发现，或用 `*_SERVICE_URL` 显式指定对端 |
+| **数据** | 平台、catalog、order、support、erp 使用五个物理 PostgreSQL 库；跨域只允许 HTTP RPC / outbox，不允许跨库 ORM；租户表启用并强制 RLS |
+| **数据库账号** | 每个商城库的 migration/admin owner 与 runtime 登录分离；runtime 为 `NOSUPERUSER NOBYPASSRLS`，只持有本库表与 sequence 的数据面权限 |
 | **Agent 引擎** | 二期四引擎与三期智能闭环统一归属 `agent` 微服务：`agent/engine`、`agent/execution`、`agent/intelligence`；旧 `backend/app/{engine,execution,intelligence}` 命名空间已删除 |
 | **X 应用边界** | 电商唯一物理实现位于 `MAPstore/`：微服务、Commerce Pack、纯电商模型/适配器、ERP/Storefront 源码与构建产物；旧目录与兼容符号链接均已删除，消费者直接使用 `MAPstore.*` |
-| **镜像边界** | `agent/Dockerfile` 复制 Agent 实现、平台共享层及 canonical X Domain Pack；`MAPstore/services/Dockerfile.microservice` 只承载电商服务，不复制 Agent 源码 |
+| **镜像边界** | `agent/Dockerfile` 承载 Agent 实现；`MAPstore/services/Dockerfile.microservice` 使用 catalog/order/support/erp 四个显式 stage，每个镜像只复制本服务、本域模型、contracts 与最小 runtime，不复制完整 `backend/app` 或其他商城服务实现 |
 | **数据面** | 本机 compose：`doris-fe` + `doris-be` 单节点（[ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md)）；交易面可独立于数据面运行。宿主端口见[快速开始](#-快速开始) |
 
 | 组件 | 职责 |
 |------|------|
-| **api** | REST + SSE/WS + JWT 多租户；静态三端托管；单进程时聚合电商路由 |
+| **api** | REST + SSE/WS + JWT 多租户；平台管理面与平台静态资源；以 HTTP gateway 转发公开电商和管理 facade，不持有商城数据库凭据 |
 | **shop-catalog / shop-order / shop-erp / shop-support** | 商品目录 · 交易履约 · 商家后台 · 客服工单 |
 | **agent** | Agent 能力面：agents / models / memories / skills，以及 Run / Workflow / Eval / Experiment / RSI API |
 | **worker** | Agent 服务的执行进程，从 `agent.execution.worker` 消费 Run 队列（compose replicas=3） |
@@ -415,12 +417,18 @@ queued ──► running ──► awaiting_approval ──► running
 - 不承载租户日常卖货（卖货在 ERP）
 
 ### 📦 电商微服务边界
-| 服务 | 职责 |
-|---|---|
-| `shop-catalog` | 分类、商品、规格、评价 |
-| `shop-order` | 下单、支付、退款、运费、券 |
-| `shop-erp` | 商家后台 + `/mcp` |
-| `shop-support` | 客服工单 |
+| 服务 | 职责 | 物理数据库 | 跨域方式 |
+|---|---|---|---|
+| `shop-catalog` | 分类、商品、规格、评价、内容/SEO | `shop_catalog` | Catalog internal HTTP API |
+| `shop-order` | 下单、支付、退款、运费、券、履约 | `shop_order` | Order internal HTTP API + outbox |
+| `shop-erp` | 商家后台、采购/库存、渠道 + `/mcp` | `shop_erp` | ERP internal HTTP API + outbox |
+| `shop-support` | 客服工单、SLA | `shop_support` | Support internal HTTP API |
+
+平台 API 只保留认证、授权和 HTTP facade；它不加载上述服务的 router/ORM，
+也不持有四个商城数据库凭据。每库由 `*_admin` 执行 schema 迁移，应用只使用
+`*_runtime`（`NOSUPERUSER`、`NOBYPASSRLS`）。旧 volume 的 bootstrap 账号升级
+流程见 `backend/deploy/bootstrap-shop-db-admin.sql` 与
+`backend/deploy/upgrade-shop-db-runtime-role.sql`。
 
 ### 🔗 卖货主路径
 `注册开店 → 上架 → 收款 → 履约 → 售后`；支付/取消/webhook 防资损（预检、复活、退款对账）

@@ -7,7 +7,7 @@
 from sqlalchemy import select
 
 from app.config import settings
-from app.domain.models import ShopSearchQuery
+from MAPstore.backend.domain.commerce_order_models import ShopSearchQuery
 
 _UNKNOWN_COUNT = -1
 _MAX_COUNT = 1_000_000

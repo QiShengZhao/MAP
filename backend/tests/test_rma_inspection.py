@@ -11,8 +11,8 @@ import pytest
 from sqlalchemy import select
 
 from MAPstore.backend.domain import erp_models  # noqa: F401  （下单会同步 ERP 库存）
-from app.domain.models import (OrderItem, Product, ReturnRequest,
-                               ReturnRequestItem)
+from MAPstore.backend.domain.catalog_models import Product
+from MAPstore.backend.domain.commerce_order_models import OrderItem, ReturnRequest, ReturnRequestItem
 from MAPstore.backend.platform_services import shop_rma as rma
 
 from test_shop_round6 import _make_admin, _paid_order, _register, _setup_shop

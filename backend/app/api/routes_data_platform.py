@@ -81,8 +81,7 @@ async def create_quality_rule(body: dict[str, Any] = Body(...),
 @router.post("/v1/data-quality/run")
 async def run_quality(body: dict[str, Any] = Body(...),
                       auth: AuthContext = Depends(get_auth),
-                      db=Depends(get_db_quality),
-                      support_db=Depends(get_db_support)) -> dict[str, Any]:
+                      db=Depends(get_db_quality)) -> dict[str, Any]:
     table = str(body.get("table", ""))
     if not table:
         raise HTTPException(422, "table is required")
@@ -96,9 +95,9 @@ async def run_quality(body: dict[str, Any] = Body(...),
                                observations=observations)
     await db.commit()
     if result.alerts and body.get("notify", True):
-        await _enqueue_quality_alerts(support_db, auth.tenant_id, run.id,
-                                      result.alerts, recipient=str(body.get("recipient", "")))
-        await support_db.commit()
+        await _enqueue_quality_alerts(
+            auth.tenant_id, run.id, result.alerts,
+            recipient=str(body.get("recipient", "")))
     quality_store._results.append(result)  # compatibility for injected catalog adapters
     return result.public() | {"run_id": run.id, "persisted": True}
 
@@ -149,13 +148,13 @@ def _subscription_public(row: Any, *, created: bool | None = None) -> dict[str, 
     return data
 
 
-async def _enqueue_quality_alerts(db, tenant_id: str, run_id: str,
+async def _enqueue_quality_alerts(tenant_id: str, run_id: str,
                                  alerts: tuple[dict[str, Any], ...], *, recipient: str = "") -> None:
     """复用 E1 outbox；不直接发邮件/站内消息。"""
-    from MAPstore.services.shop_erp import apac_market
+    from app.infra.erp_notification_client import erp_notification_client
     for alert in alerts:
-        await apac_market.enqueue_notification(
-            db, tenant_id=tenant_id, recipient=recipient,
+        await erp_notification_client.enqueue(
+            tenant_id=tenant_id, recipient=recipient,
             subject=f"数据质量告警 · {alert['table']}", body=alert["message"],
             idempotency_key=f"dq:{run_id}:{alert['rule_id']}",
             payload={"kind": "data_quality", "run_id": run_id, **alert})

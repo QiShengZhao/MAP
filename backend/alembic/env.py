@@ -6,7 +6,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from app.config import settings
-from app.domain.models import Base
+from app.infra.db_base import Base
 
 # Import models module so all tables register on Base.metadata.
 import app.domain.models  # noqa: F401
@@ -14,6 +14,8 @@ import app.domain.models  # noqa: F401
 # the initial create_all revision and for Alembic autogenerate to see their
 # tables without relying on route/service import order.
 from MAPstore.backend.domain import (  # noqa: F401,E402
+    catalog_models,
+    commerce_order_models,
     c4_product_model,
     c5_storefront_models,
     c6_ugc_models,
@@ -25,7 +27,11 @@ from MAPstore.backend.domain import (  # noqa: F401,E402
     e3_b2b,
     e4_apac,
     erp_models,
+    order_event_models,
+    order_models,
+    support_models,
 )
+from agent.domain import models as agent_models  # noqa: F401,E402
 
 config = context.config
 

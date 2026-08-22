@@ -20,8 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import select                                    # noqa: E402
 
-from app.domain.models import (Product, ProductVariant,          # noqa: E402
-                               ShopCategory)
+from MAPstore.backend.domain.catalog_models import Product, ProductVariant, ShopCategory
 from app.api.routes_shop import platform_tenant_id               # noqa: E402
 from app.infra.db import session_factory                         # noqa: E402
 

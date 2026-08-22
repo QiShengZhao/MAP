@@ -1,5 +1,6 @@
 """跨境商城：商品/运费/下单/支付分流/超时取消/轨迹轮询。"""
 import base64
+import httpx
 import json
 import time
 from datetime import datetime, timedelta
@@ -12,10 +13,9 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.models import (Order, Product, Shipment, ShippingZone,
-                               Tenant, TrackingEvent, User,
-                               PLATFORM_TENANT_SLUG,
-                               tracking_event_fingerprint)
+from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
+from MAPstore.backend.domain.catalog_models import Product
+from MAPstore.backend.domain.commerce_order_models import Order, Shipment, ShippingZone, TrackingEvent, tracking_event_fingerprint
 
 pytestmark = pytest.mark.asyncio
 
@@ -59,14 +59,14 @@ async def test_17track_official_status_aliases(raw, expected):
 
 
 async def test_tracking_event_key_distinguishes_location():
-    from app.scheduling.scheduler import _tracking_event_key
+    from MAPstore.services.shop_order.tracking_poll import _tracking_event_key
 
     assert _tracking_event_key("2026-08-05T10:00:00", "arrived", "SZ") != (
         _tracking_event_key("2026-08-05T10:00:00", "arrived", "LA"))
 
 
 def test_parse_iso_normalizes_timezone_to_utc_naive():
-    from app.scheduling.scheduler import _parse_iso
+    from MAPstore.services.shop_order.tracking_poll import _parse_iso
 
     assert _parse_iso("2026-08-05T10:00:00Z") == datetime(
         2026, 8, 5, 10)
@@ -216,7 +216,7 @@ ADDR = {"name": "John", "phone": "123", "country": "US", "state": "CA",
 
 def _patch_checkout(monkeypatch):
     """拦截 Waffo 收银台：返回伪会话，避免真实外呼与未配置报错。"""
-    from MAPstore.backend.platform_services import waffo
+    from app.infra import waffo
 
     def fake_init(self, merchant_id="", private_key_pem="", base_url="",
                   timeout=20.0):
@@ -447,7 +447,8 @@ async def test_webhook_shop_branch_confirms_order(client, db_session, monkeypatc
 
 # ---------- 超时取消回补库存 ----------
 async def test_cancel_unpaid_restores_stock(client, db_session, monkeypatch):
-    from app.scheduling.scheduler import cancel_unpaid_shop_orders
+    from app.infra.service_client import StockAdjustResult, catalog_client
+    from MAPstore.services.shop_order.maintenance import cancel_unpaid
     zone, product = await _setup_shop(db_session)
     _patch_checkout(monkeypatch)
     _, h = await _register(client, "ghost@x.com", "ghost-t")
@@ -461,7 +462,20 @@ async def test_cancel_unpaid_restores_stock(client, db_session, monkeypatch):
     order.created_at = datetime.utcnow() - timedelta(minutes=31)
     await db_session.commit()
 
-    assert await cancel_unpaid_shop_orders() == 1
+    async def adjust_stock(lines, *, release=False, **kwargs):
+        assert release is True
+        for line in lines:
+            row = await db_session.get(Product, line["product_id"])
+            row.stock += int(line["qty"])
+        return StockAdjustResult({"ok": True})
+
+    # Catalog 是独立 owner；这里用 RPC contract fake 避免 SQLite 单文件
+    # 在 Order 事务持锁时再开 Catalog ASGI 会话造成假死锁。
+    monkeypatch.setattr(catalog_client, "adjust_stock", adjust_stock)
+
+    result = await cancel_unpaid(
+        db_session, (datetime.utcnow() - timedelta(minutes=30)).isoformat())
+    assert result["cancelled"] == 1
     await db_session.refresh(product)
     await db_session.refresh(order)
     assert order.status == "cancelled" and product.stock == 3
@@ -521,7 +535,7 @@ async def test_tracking_event_duplicate_is_rejected_by_database(
 
 async def test_scheduler_persists_events_differing_by_time_location_description(
         db_session):
-    from app.scheduling.scheduler import _append_tracking_events
+    from MAPstore.services.shop_order.tracking_poll import _append_tracking_events
 
     zone, product = await _setup_shop(db_session)
     pt = await db_session.scalar(select(Tenant).where(
@@ -557,7 +571,7 @@ async def test_scheduler_persists_events_differing_by_time_location_description(
 
 async def test_tracking_poll_prefers_registered_number_and_continues_after_batch_error(
         client, db_session, monkeypatch):
-    from app.scheduling import scheduler
+    from MAPstore.services.shop_order import tracking_poll as scheduler
     from MAPstore.backend.platform_services.carriers import RegistrationResult, TrackInfo
 
     zone, product = await _setup_shop(db_session)
@@ -620,7 +634,7 @@ async def test_tracking_poll_prefers_registered_number_and_continues_after_batch
 
 
 async def test_tracking_poll_dedupe_and_delivered(client, db_session, monkeypatch):
-    from app.scheduling import scheduler
+    from MAPstore.services.shop_order import tracking_poll as scheduler
     zone, product = await _setup_shop(db_session)
     pt = await db_session.scalar(select(Tenant).where(
         Tenant.slug == PLATFORM_TENANT_SLUG))
@@ -690,7 +704,7 @@ async def test_tracking_poll_dedupe_and_delivered(client, db_session, monkeypatc
 
 async def test_tracking_status_is_normalized_and_never_rolls_back_delivery(
         db_session):
-    from app.scheduling.scheduler import _apply_tracking_status
+    from MAPstore.services.shop_order.tracking_poll import _apply_tracking_status
 
     order = Order(tenant_id="tenant", user_id="buyer",
                   order_no="SHOP-STATUS", status="shipped", total_cents=100)
@@ -747,7 +761,7 @@ async def test_tracking_status_is_normalized_and_never_rolls_back_delivery(
 
 
 async def test_stale_tracking_response_preserves_terminal_rows(db_session):
-    from app.scheduling.scheduler import _apply_tracking_status
+    from MAPstore.services.shop_order.tracking_poll import _apply_tracking_status
 
     order = Order(tenant_id="tenant", user_id="buyer",
                   order_no="SHOP-STALE", status="delivered", total_cents=100)
@@ -773,14 +787,14 @@ async def test_stale_tracking_response_preserves_terminal_rows(db_session):
 
 
 def test_tracking_writeback_uses_row_locks():
-    source = Path("app/scheduling/scheduler.py").read_text(encoding="utf-8")
+    source = Path("../MAPstore/services/shop_order/tracking_poll.py").read_text(encoding="utf-8")
     assert source.count(".with_for_update()") >= 2
 
 
 async def test_tracking_poll_skips_bad_event_without_blocking_batch(
         client, db_session, monkeypatch):
     from app.config import settings
-    from app.scheduling import scheduler
+    from MAPstore.services.shop_order import tracking_poll as scheduler
     from MAPstore.backend.platform_services.carriers import RegistrationResult, TrackInfo
 
     order = Order(tenant_id="tenant", user_id="buyer", order_no="SHOP-BAD-EVENT",
@@ -862,27 +876,32 @@ async def test_order_detail_and_admin_tracking_allow_missing_values(
 
 
 async def test_admin_tracking_serializes_nullable_shipment_times():
-    from app.api.routes_platform import shipment_tracking
+    from MAPstore.services.shop_order.erp_internal_api import shipment_tracking
 
     shipment = SimpleNamespace(
-        id="shipment-1", carrier=None, tracking_no=None, status=None,
+        id="shipment-1", tenant_id="tenant-1", order_id="order-1",
+        warehouse_id=None, carrier=None, tracking_no=None, track17_num=None,
+        status=None,
         track17_registered=None, shipped_at=None, delivered_at=None)
-    event = SimpleNamespace(occurred_at=None, location=None, description=None)
+    event = SimpleNamespace(
+        id="event-1", occurred_at=None, location=None, description=None,
+        event_fingerprint="event-fingerprint")
 
     class Result:
         def all(self):
             return [event]
 
     class DB:
-        async def get(self, model, object_id):
+        async def scalar(self, query):
             return shipment
 
         async def scalars(self, query):
             return Result()
 
-    result = await shipment_tracking("shipment-1", auth=None, db=DB())
-    assert result["shipped_at"] is None
-    assert result["delivered_at"] is None
+    result = await shipment_tracking(
+        "shipment-1", tenant_id="tenant-1", db=DB())
+    assert result["shipment"]["shipped_at"] is None
+    assert result["shipment"]["delivered_at"] is None
     assert result["events"][0]["occurred_at"] is None
 
 
@@ -1028,8 +1047,8 @@ async def test_resume_pay_reuse_and_rebuild(client, db_session, monkeypatch):
 
 
 # ---------- webhook 复活（已取消订单又收到付款） ----------
-async def test_webhook_revive_cancelled_order(db_session, monkeypatch):
-    from MAPstore.services.shop_order.api import confirm_shop_order
+async def test_webhook_revive_cancelled_order(client, db_session, monkeypatch):
+    from app.config import settings
     from MAPstore.backend.platform_services import stripe_shop
     zone, product = await _setup_shop(db_session, payment_provider="stripe")
     pt = await db_session.scalar(select(Tenant).where(
@@ -1042,22 +1061,36 @@ async def test_webhook_revive_cancelled_order(db_session, monkeypatch):
                   shipping_fee_cents=500, total_cents=2499, address=ADDR)
     db_session.add(order)
     await db_session.flush()
-    from app.domain.models import OrderItem
+    from MAPstore.backend.domain.commerce_order_models import OrderItem
     db_session.add(OrderItem(tenant_id=pt.id, order_id=order.id,
                              product_id=product.id, product_name=product.name,
                              unit_price_cents=1999, qty=1))
     await db_session.commit()
 
     # 库存充足 → 复活为 paid 并重新扣库存
-    assert await confirm_shop_order(db_session, "SHOP-REV1", "pi_rev")
-    await db_session.commit()
+    async with httpx.AsyncClient() as owner_client:
+        response = await owner_client.post(
+            "http://shop-order/internal/orders/payment/confirm",
+            headers={"x-internal-token": settings.INTERNAL_TOKEN},
+            json={"order_no": "SHOP-REV1", "payment_ref": "pi_rev",
+                  "tenant_id": pt.id})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"found": True}
     await db_session.refresh(order)
     await db_session.refresh(product)
     assert order.status == "paid" and product.stock == 2
 
     # 库存不足（买光）→ 自动退款置 refunded
     product.stock = 0
-    order.status = "cancelled"
+    order2 = Order(
+        tenant_id=pt.id, user_id=buyer.id, order_no="SHOP-REV2",
+        status="cancelled", currency="USD", subtotal_cents=1999,
+        shipping_fee_cents=500, total_cents=2499, address=ADDR)
+    db_session.add(order2)
+    await db_session.flush()
+    db_session.add(OrderItem(
+        tenant_id=pt.id, order_id=order2.id, product_id=product.id,
+        product_name=product.name, unit_price_cents=1999, qty=1))
     await db_session.commit()
     calls = []
 
@@ -1070,16 +1103,22 @@ async def test_webhook_revive_cancelled_order(db_session, monkeypatch):
     monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__", fake_init)
     monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
                         fake_refund)
-    assert await confirm_shop_order(db_session, "SHOP-REV1", "pi_rev2")
-    await db_session.commit()
-    await db_session.refresh(order)
-    assert order.status == "refunded" and calls == ["pi_rev2"]
+    async with httpx.AsyncClient() as owner_client:
+        response = await owner_client.post(
+            "http://shop-order/internal/orders/payment/confirm",
+            headers={"x-internal-token": settings.INTERNAL_TOKEN},
+            json={"order_no": "SHOP-REV2", "payment_ref": "pi_rev2",
+                  "tenant_id": pt.id})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"found": True}
+    await db_session.refresh(order2)
+    assert order2.status == "refunded" and calls == ["pi_rev2"]
 
 
 # ---------- 超时取消预检（Stripe 已支付不取消） ----------
 async def test_cancel_unpaid_precheck(client, db_session, monkeypatch):
-    from MAPstore.backend.platform_services import stripe_shop
-    from app.scheduling.scheduler import cancel_unpaid_shop_orders
+    from MAPstore.backend.platform_services import payment
+    from MAPstore.services.shop_order.maintenance import cancel_unpaid
     zone, product = await _setup_shop(db_session, payment_provider="stripe")
     pt = await db_session.scalar(select(Tenant).where(
         Tenant.slug == PLATFORM_TENANT_SLUG))
@@ -1099,24 +1138,25 @@ async def test_cancel_unpaid_precheck(client, db_session, monkeypatch):
                    stripe_session_id="cs_err")
     db_session.add_all([o_paid, o_skip])
     await db_session.flush()
-    from app.domain.models import OrderItem
+    from MAPstore.backend.domain.commerce_order_models import OrderItem
     db_session.add(OrderItem(tenant_id=pt.id, order_id=o_paid.id,
                              product_id=product.id, product_name=product.name,
                              unit_price_cents=1999, qty=1))
     await db_session.commit()
 
-    def fake_init(self, api_key="", base_url="", timeout=20.0):
-        self.api_key = "sk_test_x"
+    class FakeAcquirer:
+        async def retrieve(self, sid):
+            if sid == "cs_paid":
+                return {"payment_status": "paid", "payment_intent": "pi_pre"}
+            raise payment.PaymentError("network down")
 
-    async def fake_get_session(self, sid):
-        if sid == "cs_paid":
-            return {"payment_status": "paid", "payment_intent": "pi_pre"}
-        raise stripe_shop.StripeShopError("network down")
-    monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__", fake_init)
-    monkeypatch.setattr(stripe_shop.StripeShopClient, "get_session",
-                        fake_get_session)
+    async def fake_provider(db, provider):
+        return FakeAcquirer()
 
-    await cancel_unpaid_shop_orders()
+    monkeypatch.setattr(payment, "get_payment_provider", fake_provider)
+
+    await cancel_unpaid(
+        db_session, (datetime.utcnow() - timedelta(minutes=30)).isoformat())
     await db_session.refresh(o_paid)
     await db_session.refresh(o_skip)
     # 已支付的确认收款，查询失败的下轮重试（均不取消）
@@ -1189,7 +1229,7 @@ async def test_admin_refund(client, db_session, monkeypatch):
     # 行级量必须跟着状态一起改。B2-3 起「要不要回补库存」由 shipped_qty 决定
     # 而不是订单状态——只改状态就是在伪造一个现实里不存在的自相矛盾状态：
     # 号称已发货，行上却一件没发。
-    from app.domain.models import OrderItem
+    from MAPstore.backend.domain.commerce_order_models import OrderItem
     for line in (await db_session.scalars(select(OrderItem).where(
             OrderItem.order_id == o2.id))).all():
         line.shipped_qty = line.qty
@@ -1246,7 +1286,7 @@ async def test_multi_item_order_and_quote(client, db_session, monkeypatch):
     await db_session.refresh(p2)
     assert product.stock == 1 and p2.stock == 9
     # 订单两行
-    from app.domain.models import OrderItem
+    from MAPstore.backend.domain.commerce_order_models import OrderItem
     order = await db_session.scalar(select(Order).where(
         Order.order_no == d["order_no"]))
     items = (await db_session.scalars(select(OrderItem).where(
@@ -1340,7 +1380,7 @@ async def test_webhook_charge_refunded_and_dispute(client, db_session,
                   waffo_order_id="pi_wf1")
     db_session.add(order)
     await db_session.flush()
-    from app.domain.models import OrderItem
+    from MAPstore.backend.domain.commerce_order_models import OrderItem
     db_session.add(OrderItem(tenant_id=pt.id, order_id=order.id,
                              product_id=product.id, product_name=product.name,
                              unit_price_cents=1999, qty=1))
@@ -1430,7 +1470,7 @@ async def test_coupon_crud_and_constraints(client, db_session):
 
 
 async def test_coupon_order_discount_and_usage(client, db_session, monkeypatch):
-    from app.domain.models import ShopCoupon
+    from MAPstore.backend.domain.commerce_order_models import ShopCoupon
     from MAPstore.backend.platform_services import stripe_shop
     h = await _make_admin(client, db_session)
     zone, product = await _setup_shop(db_session, payment_provider="stripe")
@@ -1594,7 +1634,7 @@ async def test_refund_request_flow(client, db_session, monkeypatch):
 # ---------- 发货与确认收货 ----------
 async def test_ship_order_registers_before_persisting_shipment(
         client, db_session, monkeypatch):
-    from app.api import routes_platform
+    from MAPstore.services.shop_order import erp_internal_api
     from MAPstore.backend.platform_services.carriers import RegistrationResult
 
     calls = []
@@ -1608,7 +1648,7 @@ async def test_ship_order_registers_before_persisting_shipment(
                 registered=True, tracking_number="REG-123")
 
     adapter = Adapter()
-    monkeypatch.setattr(routes_platform, "get_carrier_adapter",
+    monkeypatch.setattr(erp_internal_api, "get_carrier_adapter",
                         lambda carrier: adapter if carrier == "17TRACK" else None)
     h = await _make_admin(client, db_session)
     zone, product = await _setup_shop(db_session, payment_provider="stripe")
@@ -1636,7 +1676,7 @@ async def test_ship_order_registers_before_persisting_shipment(
 
 
 async def test_confirm_receipt(client, db_session, monkeypatch):
-    from app.api import routes_platform
+    from MAPstore.services.shop_order import erp_internal_api
     from MAPstore.backend.platform_services import tracking17
 
     def unexpected_track17_client(*args, **kwargs):
@@ -1644,7 +1684,7 @@ async def test_confirm_receipt(client, db_session, monkeypatch):
 
     monkeypatch.setattr(tracking17, "Track17Client",
                         unexpected_track17_client)
-    monkeypatch.setattr(routes_platform, "get_carrier_adapter",
+    monkeypatch.setattr(erp_internal_api, "get_carrier_adapter",
                         lambda carrier: None)
     h = await _make_admin(client, db_session)
     zone, product = await _setup_shop(db_session, payment_provider="stripe")

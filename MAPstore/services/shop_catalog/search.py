@@ -12,7 +12,7 @@ from difflib import SequenceMatcher
 
 from sqlalchemy import String, func, literal_column, or_, select
 
-from app.domain.models import Product
+from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.services.shop_catalog.synonyms import load_synonym_pairs
 
 # (key, min_inclusive, max_exclusive-or-None)

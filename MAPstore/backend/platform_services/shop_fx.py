@@ -16,7 +16,7 @@ from datetime import datetime
 
 from sqlalchemy import or_, select
 
-from app.domain.models import FxRateHistory
+from MAPstore.backend.domain.catalog_models import FxRateHistory
 
 
 async def record_fx_change(db, currency: str, rate: float,

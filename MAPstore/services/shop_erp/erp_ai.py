@@ -93,9 +93,9 @@ async def _record_token_usage(tenant_id: str, model: str, result) -> None:
 
     不落库失败不抛：计量是旁路，绝不能反过来打断已经成功的业务调用。
     """
-    from app.domain.models import UsageRecord
     from app.infra.db import session_for
-    from app.infra.db_bindings import PLATFORM
+    from app.infra.db_bindings import ERP
+    from app.infra.service_client import platform_client
 
     usage = getattr(result, "usage", None) or {}
     prompt = int(usage.get("prompt") or 0)
@@ -104,17 +104,16 @@ async def _record_token_usage(tenant_id: str, model: str, result) -> None:
     if total <= 0:
         return
     try:
-        async with session_for(PLATFORM) as pdb:
-            pdb.add(UsageRecord(
-                tenant_id=tenant_id, workspace_id="", run_id="",
-                kind="tokens",
-                detail={"prompt": prompt, "completion": completion,
+        async with session_for(ERP) as pdb:
+            await platform_client.record_usage({
+                "tenant_id": tenant_id, "workspace_id": "", "run_id": "",
+                "kind": "tokens",
+                "detail": {"prompt": prompt, "completion": completion,
                         "by_model": {model: total},
                         "cost_usd": round(
                             getattr(result, "cost_usd", 0.0) or 0.0, 6),
                         "source": "erp_ai"},
-                quantity=total))
-            await pdb.commit()
+                "quantity": total}, db=pdb)
     except Exception:  # noqa: BLE001 —— 计量失败不阻断业务
         log.warning("erp_ai usage record failed tenant=%s", tenant_id,
                     exc_info=True)

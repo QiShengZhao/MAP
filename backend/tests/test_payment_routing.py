@@ -15,7 +15,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select
 
 from app.config import settings
-from app.domain.models import PaymentChannel
+from MAPstore.backend.domain.commerce_order_models import PaymentChannel
 from MAPstore.backend.platform_services.payment import get_payment_provider
 from app.security.secret_box import SecretBox
 

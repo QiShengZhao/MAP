@@ -2,16 +2,16 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from app.api.deps import AuthContext, get_auth, require_role
+from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from app.infra.db import get_db_for
-from app.infra.db_bindings import CATALOG
+from app.infra.db_bindings import ERP
 from MAPstore.services.shop_erp.data_transfer import (
     bind_site, default_site_for_shop, export_entities, import_products)
 
 
 router = APIRouter(prefix="/v1/erp/data-transfer",
                    tags=["shop-erp-data-transfer"])
-get_db_erp = get_db_for(CATALOG)
+get_db_erp = get_db_for(ERP)
 _admin = require_role("owner", "admin", "operator", "manager")
 
 

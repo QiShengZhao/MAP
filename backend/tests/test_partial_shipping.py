@@ -13,14 +13,30 @@
 import pytest
 from sqlalchemy import func, select
 
-from app.domain.models import (Order, OrderItem, Product, Shipment,
-                               ShipmentItem)
+from MAPstore.backend.domain.catalog_models import Product
+from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, Shipment, ShipmentItem
 
 from test_erp_reliability import _make_product, _register
 
 pytestmark = pytest.mark.asyncio
 
 ADDR = {"name": "B", "line1": "1", "city": "NY", "country": "US"}
+
+
+async def _drain_catalog_stock_outbox(db_mod) -> None:
+    """Deliver committed ERP stock movements before reading Catalog state.
+
+    Shipping writes its inventory intent to the ERP outbox in the same owner
+    transaction.  Catalog is updated by the dedicated consumer, so an
+    assertion against the Catalog projection must deliberately advance that
+    consumer rather than rely on the former in-process cross-service write.
+    """
+    from app.infra.db_bindings import ERP
+    from MAPstore.services.shop_erp.stock_sync import dispatch_pending_stock_sync
+
+    async with db_mod.session_maker(ERP)() as erp_db:
+        while await dispatch_pending_stock_sync(db=erp_db):
+            pass
 
 
 async def _paid_order(db_mod, tid: str, user_id: str, no: str,
@@ -66,6 +82,7 @@ async def test_partial_shipment_deducts_only_what_shipped(client):
                               "items": [{"order_item_id": line_ids[0],
                                          "qty": 1}]}}})
     assert r.status_code == 200, r.text
+    await _drain_catalog_stock_outbox(db_mod)
 
     async with db_mod.SessionLocal() as s:
         product = await s.scalar(select(Product).where(Product.id == pid))
@@ -105,6 +122,7 @@ async def test_second_parcel_creates_a_new_shipment(client):
                               "items": [{"order_item_id": line_ids[0],
                                          "qty": 2}]}}})
     assert r.status_code == 200, r.text
+    await _drain_catalog_stock_outbox(db_mod)
 
     async with db_mod.SessionLocal() as s:
         ships = (await s.scalars(select(Shipment)
@@ -138,8 +156,8 @@ async def test_over_shipping_is_refused_before_anything_is_written(client):
                           headers=h, json={"tracking": {oid: {
                               "items": [{"order_item_id": line_ids[0],
                                          "qty": 5}]}}})
-    assert r.status_code == 200, r.text
-    assert r.json()["skipped"] == ["SHOP-PS-003"], "超发没有被跳过"
+    assert r.status_code == 409, r.text
+    assert "exceeds remaining quantity" in r.text
 
     async with db_mod.SessionLocal() as s:
         product = await s.scalar(select(Product).where(Product.id == pid))
@@ -167,6 +185,7 @@ async def test_legacy_tracking_shape_still_ships_the_whole_order(client):
     r = await client.post(f"/v1/erp/fulfillment/batches/{batch_id}/ship",
                           headers=h, json={"tracking": {oid: "TRK-LEGACY"}})
     assert r.status_code == 200, r.text
+    await _drain_catalog_stock_outbox(db_mod)
 
     async with db_mod.SessionLocal() as s:
         order = await s.get(Order, oid)
@@ -197,6 +216,7 @@ async def test_fully_shipped_order_leaves_the_pending_list(client):
     assert (await client.post(
         f"/v1/erp/fulfillment/batches/{first}/ship", headers=h,
         json={"tracking": {oid: "TRK-1"}})).status_code == 200
+    await _drain_catalog_stock_outbox(db_mod)
 
     r = await client.post("/v1/erp/fulfillment/batches", headers=h,
                           json={"order_ids": [oid], "carrier": "17TRACK"})
@@ -303,6 +323,7 @@ async def test_batch_lines_drive_shipping_without_restating_them(client):
     r = await client.post(f"/v1/erp/fulfillment/batches/{batch_id}/ship",
                           headers=h, json={"tracking": {oid: "TRK-B24"}})
     assert r.status_code == 200, r.text
+    await _drain_catalog_stock_outbox(db_mod)
 
     async with db_mod.SessionLocal() as s:
         line = await s.get(OrderItem, line_ids[0])

@@ -147,7 +147,7 @@ async def test_waffo_subscription_lifecycle(client, monkeypatch):
 async def test_pancake_client_sign_headers(monkeypatch):
     """客户端请求签名可被商户公钥按 canonical 格式验证。"""
     from app.config import settings
-    from MAPstore.backend.platform_services.waffo import PancakeClient
+    from app.infra.waffo import PancakeClient
 
     key, priv, _ = _keypair()
     monkeypatch.setattr(settings, "WAFFO_MERCHANT_ID", "MER_test")

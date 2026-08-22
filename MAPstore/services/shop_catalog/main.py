@@ -1,20 +1,23 @@
 """shop-catalog 微服务 —— 商品目录（分类 / 商品 / 规格 / 评价 / 图片）。
 
 独立 FastAPI 应用，对外提供 /v1/shop/* 商品浏览与评价能力。
-数据库与平台共享（应用层拆分），复用 backend 的模型与基础设施。
+只连接 Catalog 独立数据库；平台租户/店铺信息通过内部 RPC 读取。
 
 启动：uvicorn MAPstore.services.shop_catalog.main:app --port 8010
 """
 from contextlib import asynccontextmanager
+import asyncio
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import settings
+from app.infra.ai_crawler import AICrawlerMiddleware
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_catalog import api as catalog_api
+from MAPstore.services.shop_catalog import seo as catalog_seo
 from MAPstore.services.shop_catalog import product_model_api, storefront_api, ugc_api
 
 
@@ -24,8 +27,19 @@ async def lifespan(app: FastAPI):
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
     from app.infra.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "shop-catalog", port=8010)
-    yield
-    deregister_app(nacos_handle)
+    signal_worker = None
+    if settings.EVENT_SIGNAL_FEED_ENABLED:
+        # Signals are Catalog-owned; their consumer must run with the Catalog
+        # lifecycle, never inside the platform process.
+        from MAPstore.packs.commerce.event_signal_feed import event_signal_feed_loop
+        signal_worker = asyncio.create_task(event_signal_feed_loop())
+    try:
+        yield
+    finally:
+        if signal_worker is not None:
+            signal_worker.cancel()
+            await asyncio.gather(signal_worker, return_exceptions=True)
+        deregister_app(nacos_handle)
 
 
 app = FastAPI(title="MAP Shop Catalog Service", version="1.0.0",
@@ -33,6 +47,7 @@ app = FastAPI(title="MAP Shop Catalog Service", version="1.0.0",
 
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BodySizeLimitMiddleware)
+app.add_middleware(AICrawlerMiddleware)
 if settings.ENV == "production":
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.TRUSTED_HOSTS)
 app.add_middleware(
@@ -44,6 +59,7 @@ app.add_middleware(
 )
 
 app.include_router(catalog_api.router)
+app.include_router(catalog_seo.router)
 app.include_router(product_model_api.erp_router)
 app.include_router(product_model_api.public_router)
 app.include_router(storefront_api.erp_router)
@@ -54,6 +70,8 @@ app.include_router(ugc_api.public_router)
 # 内部端点：仅服务间可调（X-Internal-Token），Ingress 不路由 /internal/*
 from MAPstore.services.shop_catalog import internal_api as catalog_internal  # noqa: E402
 app.include_router(catalog_internal.router)
+from MAPstore.services.shop_catalog import platform_admin_api  # noqa: E402
+app.include_router(platform_admin_api.router)
 
 
 @app.get("/healthz")

@@ -23,40 +23,15 @@ import logging
 
 from sqlalchemy import update
 
-from app.domain.models import Order
+from MAPstore.backend.domain.commerce_order_models import Order
+from MAPstore.contracts.order import (ALLOWED, CANCELLED, DELIVERED,
+                                       PAID, PAID_STATUSES,
+                                       PARTIALLY_REFUNDED,
+                                       PARTIALLY_SHIPPED, REFUNDABLE_STATUSES,
+                                       REFUNDED, SHIPPABLE_STATUSES,
+                                       SHIPPED, TERMINAL, PENDING_PAYMENT)
 
 log = logging.getLogger("api.shop.order_sm")
-
-PENDING_PAYMENT = "pending_payment"
-PAID = "paid"
-PARTIALLY_SHIPPED = "partially_shipped"
-SHIPPED = "shipped"
-DELIVERED = "delivered"
-CANCELLED = "cancelled"
-PARTIALLY_REFUNDED = "partially_refunded"
-REFUNDED = "refunded"
-
-# 只有退款是终态。**cancelled 不是终态**——买家在超时取消后仍可能完成支付，
-# webhook 到达时要能把订单复活成 paid（复活不了则退款）。把 cancelled 当终态
-# 的系统，这笔迟到的钱就既不履约也不退还。
-TERMINAL = frozenset({REFUNDED})
-
-# 「已部分退款」可以从任何**收了钱且未退完**的状态进入，也能退回履约轨道：
-# 部分退款不终止履约，剩下没退的货还是要发。
-ALLOWED: dict[str, frozenset] = {
-    PENDING_PAYMENT: frozenset({PAID, CANCELLED}),
-    # paid 不能直接回到 cancelled：钱已收，必须走退款留下资金痕迹
-    PAID: frozenset({PARTIALLY_SHIPPED, SHIPPED, PARTIALLY_REFUNDED,
-                     REFUNDED}),
-    PARTIALLY_SHIPPED: frozenset({SHIPPED, PARTIALLY_REFUNDED, REFUNDED}),
-    SHIPPED: frozenset({DELIVERED, PARTIALLY_REFUNDED, REFUNDED}),
-    DELIVERED: frozenset({PARTIALLY_REFUNDED, REFUNDED}),  # 妥投后仍可 RMA
-    CANCELLED: frozenset({PAID, REFUNDED}),    # 迟到支付：复活，或退款
-    # 部分退款后仍要把没退的部分发完，所以能回到履约轨道
-    PARTIALLY_REFUNDED: frozenset({PARTIALLY_SHIPPED, SHIPPED, DELIVERED,
-                                   REFUNDED}),
-    REFUNDED: frozenset(),
-}
 
 # ---------------------------------------------------------------- 状态集合
 # 白名单只在这里定义一次。散在各处的 `status in ("paid", "shipped",
@@ -68,19 +43,6 @@ ALLOWED: dict[str, frozenset] = {
 #: 钱已收进来（未整单退）。营收聚合、数据体检口径。
 #: **必须含 partially_refunded**：那是收了钱之后退回一部分，整单剔除会让营收
 #: 凭空少一整笔，而不是少退掉的那部分。
-PAID_STATUSES = (PAID, PARTIALLY_SHIPPED, SHIPPED, DELIVERED,
-                 PARTIALLY_REFUNDED)
-
-#: 还能退款（退满为止；金额上限由 ``refunded_cents`` 守，不由状态守）。
-#: 目前取值与 ``PAID_STATUSES`` 相同，但**不是同一个概念**，不要合并——
-#: 将来会分叉（例如超出退货窗口的 delivered 不再可退，但仍计入营收）。
-REFUNDABLE_STATUSES = (PAID, PARTIALLY_SHIPPED, SHIPPED, DELIVERED,
-                       PARTIALLY_REFUNDED)
-
-#: 还能发货。含 ``partially_refunded``：部分退款不终止履约，没退的货仍要发。
-SHIPPABLE_STATUSES = (PAID, PARTIALLY_SHIPPED, PARTIALLY_REFUNDED)
-
-
 def derive_status(order, items) -> str:
     """由行级状态推导订单状态（二期批次 B · B1-4）。
 
@@ -208,13 +170,9 @@ async def transition(db, order: Order, to_status: str, *, reason: str = "",
 # order.created / order.paid 两个事件，取消、发货、妥投、退款全是静默的——
 # 下游想知道一单发货了没有，只能轮询数据库。
 #
-# ⚠️ 为什么不在事务里直接 enqueue：outbox 表（erp_outbox_events）属 CATALOG
-# 库，订单属 ORDER 库。在订单事务里写它，分库后 ORDER 库没有该表会**静默
-# 失败、事件丢失**。所以沿用既有做法（shop_order/api.py 的
-# _enqueue_order_stock_events_after_commit）：事务提交后用独立 CATALOG 会话
-# 补写。代价是「提交成功但补写前进程死掉」会丢事件——事件是尽力而为，业务
-# 数据不受影响。要真正的一致性，得给 ORDER 库单开一张 outbox 表（留批次 F
-# 与两套事件系统合一一并考虑）。
+# 事件与订单状态在同一个 ORDER 事务中落到 order_domain_events。提交后由
+# shop-order 自有 worker 发布，因而不会依赖 CATALOG/ERP 会话或另一个服务的
+# outbox 实现。
 
 STATUS_EVENTS = {
     CANCELLED: "order.cancelled",
@@ -225,30 +183,23 @@ STATUS_EVENTS = {
     PARTIALLY_REFUNDED: "order.refunded",      # 同上，payload 带 partial 标记
 }
 
-_PENDING_KEY = "pending_order_events"
-
-
 def _record_domain_event(db, order, from_status: str, to_status: str,
                          reason: str) -> None:
-    """把待发事件挂在会话上，等提交成功后再真正入队。
-
-    挂在 ``session.info`` 而不是模块级列表：并发请求各有各的会话，模块级会把
-    别人的事件混进来。回滚的事务不会触发 after_commit，事件自然被丢弃——
-    「状态没改成功却发了事件」因此不可能发生。
-    """
+    """在当前 ORDER 事务中持久化领域事件（状态回滚时事件一起回滚）。"""
     event_type = STATUS_EVENTS.get(to_status)
     if not event_type:
         return
-    db.info.setdefault(_PENDING_KEY, []).append({
-        "tenant_id": (order.seller_tenant_id or order.tenant_id or ""),
-        "event_type": event_type,
+    from MAPstore.backend.domain.order_event_models import OrderDomainEvent
+    db.add(OrderDomainEvent(
+        tenant_id=(order.seller_tenant_id or order.tenant_id or ""),
+        event_type=event_type,
         # 幂等键带上目标状态：同一订单多次部分退款会各发一条，但同一个状态
         # 迁移重放（重试、并发重入）只入队一次
-        "idempotency_key": f"order-status:{order.id}:{to_status}:"
-                           f"{order.refunded_cents or 0}",
-        "aggregate_type": "order",
-        "aggregate_id": order.id,
-        "payload": {
+        idempotency_key=f"order-status:{order.id}:{to_status}:"
+                        f"{order.refunded_cents or 0}",
+        aggregate_type="order",
+        aggregate_id=order.id,
+        payload={
             "order_id": order.id,
             "order_no": order.order_no,
             "from_status": from_status,
@@ -259,45 +210,25 @@ def _record_domain_event(db, order, from_status: str, to_status: str,
             "currency": order.currency,
             "reason": reason or "",
         },
-    })
-
-
-async def flush_order_events(events: list) -> int:
-    """提交后把待发事件写进 outbox（独立 CATALOG 会话）。
-
-    失败只记日志：事件丢了要能查，但不能反过来让已经成功的业务操作报错——
-    调用方此刻已经 commit 过了，抛异常只会让客户端以为下单失败。
-    """
-    if not events:
-        return 0
-    from app.infra.db import session_for
-    from app.infra.db_bindings import CATALOG
-    from MAPstore.services.shop_erp.events import enqueue_event
-
-    written = 0
-    try:
-        async with session_for(CATALOG) as db:
-            for e in events:
-                await enqueue_event(db, **e)
-                written += 1
-            await db.commit()
-    except Exception:  # noqa: BLE001
-        log.exception("order domain events not enqueued: %s",
-                      [e["idempotency_key"] for e in events])
-        return 0
-    # 妥投后补发评价邀请（C6-2）。与订单状态事件一样尽力而为，失败不影响订单。
-    for e in events:
-        if e.get("event_type") == "order.delivered":
-            try:
-                from MAPstore.services.shop_order.review_invite import (
-                    enqueue_review_invites_for_order_id)
-                await enqueue_review_invites_for_order_id(e["aggregate_id"])
-            except Exception:  # noqa: BLE001
-                log.exception("review invites not enqueued: %s",
-                              e.get("aggregate_id"))
-    return written
+    ))
 
 
 def take_pending_events(db) -> list:
-    """取出并清空会话上挂的待发事件。"""
-    return db.info.pop(_PENDING_KEY, [])
+    """Legacy inspection helper; durable rows stay in the transaction outbox.
+
+    Existing unit tests and diagnostics used this helper to inspect events before
+    commit.  It now previews newly-added ORM rows and never removes them.
+    """
+    if getattr(db, "_order_event_previewed", False):
+        return []
+    from MAPstore.backend.domain.order_event_models import OrderDomainEvent
+    rows = [row for row in db.new if isinstance(row, OrderDomainEvent)]
+    db._order_event_previewed = True
+    return [{
+        "tenant_id": row.tenant_id,
+        "event_type": row.event_type,
+        "idempotency_key": row.idempotency_key,
+        "aggregate_type": row.aggregate_type,
+        "aggregate_id": row.aggregate_id,
+        "payload": row.payload,
+    } for row in rows]

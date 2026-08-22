@@ -6,7 +6,8 @@
 import pytest
 from sqlalchemy import inspect, select, text
 
-from app.domain.models import Product, ShopCategory, Tenant, PLATFORM_TENANT_SLUG
+from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+from MAPstore.backend.domain.catalog_models import Product, ShopCategory
 
 
 async def _platform(db_session):
@@ -278,4 +279,3 @@ def test_migration_0094_sqlite_upgrade_skips_pg_bits(tmp_path):
     assert "search_vector" not in cols
     assert "ix_products_name_trgm" not in idx
     assert "ix_products_search_vector" not in idx
-

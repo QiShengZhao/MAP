@@ -1,18 +1,14 @@
-"""批次 D · D1 拆单/合单/改址/改品/补发的商家后台薄封装。
+"""批次 D · D1 订单操作的 ERP 门面。
 
-真正服务层在 ``MAPstore.services.shop_order.order_operations``；这里只负责 HTTP 形状、
-租户/角色守卫与异常转 HTTP 状态码。订单在 ORDER 库，故用 ``session_for(ORDER)``。
+订单事实和状态迁移由 shop-order 服务拥有。本模块只负责 ERP 侧的请求形状、
+租户/角色守卫，并通过 :class:`ErpOrderClient` 调用订单服务内部 RPC；它不导入
+订单实现，也不打开 ERP 数据库会话来执行订单写入。
 """
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from app.api.deps import AuthContext, get_auth, require_role
-from app.infra.db import session_for
-from app.infra.db_bindings import ORDER
-from MAPstore.services.shop_erp.stock_ops import InsufficientStockError
-from MAPstore.services.shop_order.order_operations import (
-    change_order_address, merge_orders, replace_order_item,
-    reship_order_item, split_order_item)
+from MAPstore.runtime.auth import AuthContext, get_auth, require_role
+from MAPstore.services.shop_erp.order_client import erp_order_client
 
 
 router = APIRouter(prefix="/v1/erp/orders", tags=["shop-erp-order-ops"])
@@ -51,18 +47,16 @@ def _err(exc: Exception) -> HTTPException:
     msg = str(exc)
     if "not found" in msg:
         return HTTPException(404, msg)
-    if isinstance(exc, InsufficientStockError):
-        return HTTPException(409, msg)
     return HTTPException(400, msg)
 
 
 async def _run(fn, **kwargs):
+    """Invoke the authoritative Order RPC; it is never executed in-process."""
     try:
-        async with session_for(ORDER) as db:
-            result = await fn(db, **kwargs)
-            await db.commit()
-            return result
-    except (ValueError, InsufficientStockError) as exc:
+        return await fn(**kwargs)
+    except HTTPException:
+        raise
+    except ValueError as exc:
         raise _err(exc) from exc
 
 
@@ -70,46 +64,48 @@ async def _run(fn, **kwargs):
 async def split_order(order_id: str, req: SplitIn,
                       auth: AuthContext = Depends(_erp_operator)):
     return {"ok": True, "child_order_id": (
-        await _run(split_order_item, tenant_id=auth.tenant_id,
+        await _run(erp_order_client.split_order, tenant_id=auth.tenant_id,
                    order_id=order_id, order_item_id=req.order_item_id,
                    qty=req.qty, reason=req.reason, actor_id=auth.user_id,
-                   actor_kind="user")).id}
+                   actor_kind=auth.actor_kind)).get("child_order_id", "")}
 
 
 @router.post("/merge")
 async def merge_orders_api(req: MergeIn,
                            auth: AuthContext = Depends(_erp_operator)):
-    main = await _run(merge_orders, tenant_id=auth.tenant_id,
+    main = await _run(erp_order_client.merge_orders, tenant_id=auth.tenant_id,
                       order_ids=req.order_ids, reason=req.reason,
-                      actor_id=auth.user_id)
-    return {"ok": True, "order_id": main.id}
+                      actor_id=auth.user_id, actor_kind=auth.actor_kind)
+    return {"ok": True, "order_id": main.get("order_id", "")}
 
 
 @router.patch("/{order_id}/address")
 async def change_address(order_id: str, req: AddressIn,
                          auth: AuthContext = Depends(_erp_operator)):
-    order = await _run(change_order_address, tenant_id=auth.tenant_id,
+    order = await _run(erp_order_client.change_address, tenant_id=auth.tenant_id,
                        order_id=order_id, address=req.address,
-                       reason=req.reason, actor_id=auth.user_id)
-    return {"ok": True, "order_id": order.id}
+                       reason=req.reason, actor_id=auth.user_id,
+                       actor_kind=auth.actor_kind)
+    return {"ok": True, "order_id": order.get("order_id", "")}
 
 
 @router.patch("/{order_id}/items/{order_item_id}")
 async def replace_item(order_id: str, order_item_id: str,
                        req: ReplaceItemIn,
                        auth: AuthContext = Depends(_erp_operator)):
-    item = await _run(replace_order_item, tenant_id=auth.tenant_id,
+    item = await _run(erp_order_client.replace_item, tenant_id=auth.tenant_id,
                       order_id=order_id, order_item_id=order_item_id,
                       replacement_product_id=req.replacement_product_id,
-                      reason=req.reason, actor_id=auth.user_id)
-    return {"ok": True, "order_item_id": item.id}
+                      reason=req.reason, actor_id=auth.user_id,
+                      actor_kind=auth.actor_kind)
+    return {"ok": True, "order_item_id": item.get("order_item_id", "")}
 
 
 @router.post("/{order_id}/reship")
 async def reship(order_id: str, req: ReshipIn,
                  auth: AuthContext = Depends(_erp_operator)):
-    child = await _run(reship_order_item, tenant_id=auth.tenant_id,
+    child = await _run(erp_order_client.reship, tenant_id=auth.tenant_id,
                        order_id=order_id, order_item_id=req.order_item_id,
                        qty=req.qty, reason=req.reason,
-                       actor_id=auth.user_id)
-    return {"ok": True, "child_order_id": child.id}
+                       actor_id=auth.user_id, actor_kind=auth.actor_kind)
+    return {"ok": True, "child_order_id": child.get("child_order_id", "")}

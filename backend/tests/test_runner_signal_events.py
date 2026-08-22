@@ -583,7 +583,7 @@ async def test_saga_failed_result_is_none_when_render_fails_before_tool_call(
 def test_tool_version_resolves_from_unified_registry(monkeypatch):
     from agent.engine.contracts import ApprovalRule, ToolSpec
     from agent.engine.registry import ToolRegistry as UnifiedRegistry
-    from app.platform_services import trajectory_archive as ta
+    from agent.intelligence import trajectory_archive as ta
 
     registry = UnifiedRegistry()
     registry.register(ToolSpec(
@@ -605,7 +605,7 @@ def test_tool_version_resolves_from_unified_registry(monkeypatch):
 def test_tool_version_falls_back_to_1_and_logs_debug_when_unknown(
         monkeypatch):
     from agent.engine.registry import ToolRegistry as UnifiedRegistry
-    from app.platform_services import trajectory_archive as ta
+    from agent.intelligence import trajectory_archive as ta
 
     monkeypatch.setattr(ta, "_unified_registry",
                         lambda: (UnifiedRegistry(), {}))
@@ -643,7 +643,7 @@ def test_tool_version_falls_back_to_1_and_logs_debug_when_unknown(
 
 def test_tool_version_empty_name_short_circuits(monkeypatch):
     """空字符串直接回落，不该为了一个空名字去装配整张注册表。"""
-    from app.platform_services import trajectory_archive as ta
+    from agent.intelligence import trajectory_archive as ta
 
     def boom():
         raise AssertionError("must not build registry for an empty name")
@@ -657,7 +657,7 @@ def test_tool_version_resolves_real_memory_search_via_production_registry():
     "memory_search" 确实能通过 legacy_name_map 翻译到
     "platform.memory.search" 并在真实注册表里查到（当前版本 1，与
     _LEGACY_TOOL_VERSION 巧合相同，但走的是真查询而不是硬编码回落）。"""
-    from app.platform_services import trajectory_archive as ta
+    from agent.intelligence import trajectory_archive as ta
 
     ta._unified_registry_cache = None  # 强制这个进程内第一次真实装配
     assert ta._tool_version("memory_search") == 1
@@ -671,7 +671,7 @@ def test_tool_version_resolves_real_memory_search_via_production_registry():
 def test_build_steps_retrieval_and_model_call_become_steps():
     from datetime import datetime
 
-    from app.platform_services.trajectory_archive import build_steps
+    from agent.intelligence.trajectory_archive import build_steps
 
     run = Run(id="run-step-1", tenant_id="t-step", session_id="sess",
              user_id="u1", status=RunStatus.completed,

@@ -4,8 +4,8 @@ from datetime import datetime
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import (FxRate, OpsAutomationRun, Product, Tenant,
-                               PLATFORM_TENANT_SLUG)
+from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+from MAPstore.backend.domain.catalog_models import FxRate, OpsAutomationRun, Product
 
 
 async def _register(client, email, tenant_name):
@@ -56,7 +56,7 @@ async def test_low_stock_patrol_creates_draft_po_and_run(client, db_session):
     assert run["status"] == "completed"
     assert run["action_count"] >= 1
 
-    from app.domain.models import PurchaseOrder
+    from MAPstore.backend.domain.catalog_models import PurchaseOrder
     pos = (await db_session.scalars(select(PurchaseOrder).where(
         PurchaseOrder.status == "draft"))).all()
     assert any(po.note and "auto:low_stock" in po.note for po in pos)

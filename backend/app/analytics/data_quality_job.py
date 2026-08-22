@@ -13,7 +13,7 @@ from app.analytics.data_quality import DQRule, run_quality_checks
 from app.domain.models import Tenant
 from app.infra import db as db_mod
 from app.infra.data_quality_repo import list_rules, persist_result, seed_core_rules
-from app.infra.db_bindings import PLATFORM, SUPPORT
+from app.infra.db_bindings import PLATFORM
 from app.scheduling import registry
 
 log = logging.getLogger("data-quality-job")
@@ -37,15 +37,13 @@ async def _observe(tenant_id: str, table: str) -> dict[str, Any] | None:
 async def _notify(tenant_id: str, run_id: str, alerts: tuple[dict[str, Any], ...]) -> None:
     if not tenant_id or not alerts:
         return
-    from MAPstore.services.shop_erp import apac_market
-    async with db_mod.session_for(SUPPORT) as db:
-        for alert in alerts:
-            await apac_market.enqueue_notification(
-                db, tenant_id=tenant_id,
-                subject=f"数据质量告警 · {alert['table']}", body=alert["message"],
-                idempotency_key=f"dq:{run_id}:{alert['rule_id']}",
-                payload={"kind": "data_quality", "run_id": run_id, **alert})
-        await db.commit()
+    from app.infra.erp_notification_client import erp_notification_client
+    for alert in alerts:
+        await erp_notification_client.enqueue(
+            tenant_id=tenant_id,
+            subject=f"数据质量告警 · {alert['table']}", body=alert["message"],
+            idempotency_key=f"dq:{run_id}:{alert['rule_id']}",
+            payload={"kind": "data_quality", "run_id": run_id, **alert})
 
 
 async def run_quality_tick(db=None) -> int:
@@ -95,4 +93,3 @@ async def data_quality_tick() -> None:
 
 
 registry.register(registry.Job("data_quality_tick", data_quality_tick, kind="tick"))
-

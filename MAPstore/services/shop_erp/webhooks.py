@@ -14,18 +14,18 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.api.deps import AuthContext, get_auth, require_role
+from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from MAPstore.backend.domain.d4_openapi_models import (WebhookDelivery,
                                           WebhookSubscription)
 from app.infra.db import get_db_for
-from app.infra.db_bindings import CATALOG
+from app.infra.db_bindings import ERP
 from app.security.secret_box import (SecretBox, SecretBoxError,
                                      require_secret_box)
 from MAPstore.services.shop_erp.audit import record_audit
 
 
 router = APIRouter(prefix="/v1/erp/webhooks", tags=["shop-erp-webhooks"])
-get_db_erp = get_db_for(CATALOG)
+get_db_erp = get_db_for(ERP)
 _erp_admin = require_role("owner", "admin")
 
 MAX_ATTEMPTS = 5
@@ -110,11 +110,11 @@ async def dispatch_outbox_webhooks(db, *, limit: int = 100) -> int:
 async def webhook_dispatch_loop(interval: float = 15.0) -> None:
     """后台轮询 outbox；投递失败不终止后续轮询。"""
     from app.infra.db import session_for
-    from app.infra.db_bindings import CATALOG
+    from app.infra.db_bindings import ERP
 
     while True:
         try:
-            async with session_for(CATALOG) as db:
+            async with session_for(ERP) as db:
                 await dispatch_outbox_webhooks(db)
         except asyncio.CancelledError:
             raise

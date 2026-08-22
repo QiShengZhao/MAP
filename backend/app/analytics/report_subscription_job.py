@@ -30,7 +30,7 @@ async def dispatch_report_subscriptions(db=None) -> int:
         ).order_by(ReportSubscription.created_at).limit(100))).all()
         if not rows:
             return 0
-        from MAPstore.services.shop_erp import apac_market
+        from app.infra.erp_notification_client import erp_notification_client
         sent = 0
         for sub in rows:
             try:
@@ -44,8 +44,8 @@ async def dispatch_report_subscriptions(db=None) -> int:
                 else:
                     log.warning("unknown report subscription type=%s id=%s", sub.report_type, sub.id)
                     continue
-                messages = await apac_market.enqueue_notification(
-                    db, tenant_id=sub.tenant_id, user_id=sub.user_id,
+                messages = await erp_notification_client.enqueue(
+                    tenant_id=sub.tenant_id, user_id=sub.user_id,
                     recipient=str(params.pop("recipient", "")),
                     subject=f"MAP 标准报表 · {sub.report_type}",
                     body=json.dumps(report, ensure_ascii=False, default=str),

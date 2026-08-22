@@ -17,7 +17,8 @@ from sqlalchemy import func, select
 # 不写这一行，本文件单独跑时会因 "no such table: erp_warehouses" 全红，
 # 跟着全量跑却是绿的——这种「只在单独跑时失败」最难查。
 from MAPstore.backend.domain import erp_models  # noqa: F401
-from app.domain.models import OrderItem, SellerLedgerEntry, SellerShop, TaxRule
+from app.domain.models import SellerShop
+from MAPstore.backend.domain.commerce_order_models import OrderItem, SellerLedgerEntry, TaxRule
 from MAPstore.backend.platform_services.shop_settlement import (COMMISSION,
                                                    COMMISSION_REFUND, REFUND,
                                                    SALE)

@@ -4,12 +4,9 @@
 #
 # ── 数据库拓扑（垂直分库 v1）───────────────────────────────────────────
 #   platform-db  DATABASE_URL             平台域（tenants/users/runs/billing…）
-#   shop-db      CATALOG_DATABASE_URL     商品域 + 交易域（两者必须同库！
-#                ORDER_DATABASE_URL       order 的下单/试算仍直查商品表——见
-#                                         tests/test_db_boundaries.py 白名单，
-#                                         拆完库存 RPC 前不得分开）
-#   support-db   SUPPORT_DATABASE_URL     客服域（已完全去耦，可独立实例）
-#   全部连接串放在 platform-env Secret；未配置的键回落 DATABASE_URL（=单库）。
+#   shop-catalog-db / shop-order-db / shop-support-db / shop-erp-db
+#   每个域使用独立 Postgres 实例；shop-*-env Secret 按服务隔离数据库凭据。
+#   禁止商城 Pod 使用 envFrom: platform-env（它包含平台及其他域凭据）。
 #   切库步骤见 backend/scripts/split_databases.py 模块注释。
 #
 # ── 跨服务寻址 ───────────────────────────────────────────────────────
@@ -29,11 +26,19 @@ spec:
     spec:
       containers:
         - name: shop-catalog
-          image: ghcr.io/qishengzhao/map:latest
+          image: ghcr.io/qishengzhao/map-shop-catalog:latest
           command: ["uvicorn", "MAPstore.services.shop_catalog.main:app",
                     "--host", "0.0.0.0", "--port", "8000"]
-          envFrom: [{ secretRef: { name: platform-env } }]
+          # Never use platform-env here: it contains DATABASE_URL and other
+          # domains' credentials. Provision this service-specific Secret with
+          # shared runtime settings plus only the catalog DB key.
           env:
+            - { name: CATALOG_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: CATALOG_DATABASE_URL } } }
+            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: CATALOG_DATABASE_URL } } }
+            - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: JWT_SECRET } } }
+            - { name: REDIS_URL, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: REDIS_URL } } }
+            - { name: INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: INTERNAL_TOKEN } } }
+            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
             - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
             - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
           ports: [{ containerPort: 8000 }]
@@ -78,11 +83,18 @@ spec:
     spec:
       containers:
         - name: shop-order
-          image: ghcr.io/qishengzhao/map:latest
+          image: ghcr.io/qishengzhao/map-shop-order:latest
           command: ["uvicorn", "MAPstore.services.shop_order.main:app",
                     "--host", "0.0.0.0", "--port", "8000"]
-          envFrom: [{ secretRef: { name: platform-env } }]
+          # Never use platform-env: it would inject platform and other-domain
+          # database credentials into this service.
           env:
+            - { name: ORDER_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: ORDER_DATABASE_URL } } }
+            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: ORDER_DATABASE_URL } } }
+            - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-order-env, key: JWT_SECRET } } }
+            - { name: REDIS_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: REDIS_URL } } }
+            - { name: INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: shop-order-env, key: INTERNAL_TOKEN } } }
+            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
             - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
             - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
           ports: [{ containerPort: 8000 }]
@@ -127,11 +139,18 @@ spec:
     spec:
       containers:
         - name: shop-support
-          image: ghcr.io/qishengzhao/map:latest
+          image: ghcr.io/qishengzhao/map-shop-support:latest
           command: ["uvicorn", "MAPstore.services.shop_support.main:app",
                     "--host", "0.0.0.0", "--port", "8000"]
-          envFrom: [{ secretRef: { name: platform-env } }]
+          # Never use platform-env: it would inject platform and other-domain
+          # database credentials into this service.
           env:
+            - { name: SUPPORT_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-support-env, key: SUPPORT_DATABASE_URL } } }
+            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-support-env, key: SUPPORT_DATABASE_URL } } }
+            - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-support-env, key: JWT_SECRET } } }
+            - { name: REDIS_URL, valueFrom: { secretKeyRef: { name: shop-support-env, key: REDIS_URL } } }
+            - { name: INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: shop-support-env, key: INTERNAL_TOKEN } } }
+            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
             - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
             - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
           ports: [{ containerPort: 8000 }]
@@ -181,7 +200,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: migrate
-          image: ghcr.io/qishengzhao/map:latest
+          image: ghcr.io/qishengzhao/map-shop-erp:latest
           workingDir: /srv/backend
           command: ["python", "scripts/split_databases.py", "migrate"]
           envFrom: [{ secretRef: { name: platform-env } }]
@@ -196,12 +215,40 @@ metadata:
   namespace: agent-platform
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: "20m"
+    # The root catch-all below serves the platform API.  Keep the platform's
+    # token-protected internal endpoints off the public ingress entirely;
+    # service-to-service callers use the api ClusterIP directly.
+    nginx.ingress.kubernetes.io/server-snippet: |
+      location ~ ^/internal(?:/|$) { return 404; }
 spec:
   ingressClassName: nginx
   rules:
     - http:
         paths:
+          # ---- Catalog-owned public SEO / storefront ----
+          - { path: /sitemap.xml, pathType: Exact,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /llms.txt, pathType: Exact,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /products, pathType: Exact,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /product/, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /shop/, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /category/, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /guides/, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /store, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           # ---- catalog 域 ----
+          - { path: /v1/erp/catalog/model, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/erp/storefront, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/erp/ugc, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           - { path: /v1/shop/categories, pathType: Prefix,
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           - { path: /v1/shop/products, pathType: Prefix,
@@ -214,12 +261,75 @@ spec:
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           - { path: /v1/shop/reviewable, pathType: Prefix,
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/shops, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/collections, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/blog, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/newsletter, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/referrals, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/wishlist, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/content, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/storefront, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/catalog/model, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/ugc, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          # ---- support 域的商城联系入口（须比 /v1/shop 更具体） ----
+          - { path: /v1/shop/contact, pathType: Prefix,
+              backend: { service: { name: shop-support, port: { number: 8000 } } } }
           # ---- order 域（/v1/shop 其余全部） ----
           - { path: /v1/shop, pathType: Prefix,
               backend: { service: { name: shop-order, port: { number: 8000 } } } }
           # ---- support 域 ----
           - { path: /v1/support, pathType: Prefix,
               backend: { service: { name: shop-support, port: { number: 8000 } } } }
-          # ---- 其余：平台 API / SEO / 静态门面 ----
+          # ---- ERP 域（Catalog 的三个 /v1/erp 子前缀已在上方截获） ----
+          - { path: /v1/erp, pathType: Prefix,
+              backend: { service: { name: shop-erp, port: { number: 8000 } } } }
+          - { path: /v1/merchant, pathType: Prefix,
+              backend: { service: { name: shop-erp, port: { number: 8000 } } } }
+          # ---- 其余：平台 API / 非商城静态门面 ----
           - { path: /, pathType: Prefix,
               backend: { service: { name: api, port: { number: 8000 } } } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: shop-erp, namespace: agent-platform }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: shop-erp } }
+  template:
+    metadata: { labels: { app: shop-erp } }
+    spec:
+      containers:
+        - name: shop-erp
+          image: ghcr.io/qishengzhao/map-shop-erp:latest
+          command: ["uvicorn", "MAPstore.services.shop_erp.main:app", "--host", "0.0.0.0", "--port", "8000"]
+          # Never use platform-env: it would inject platform and other-domain
+          # database credentials into this service.
+          env:
+            - { name: ERP_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-erp-env, key: ERP_DATABASE_URL } } }
+            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-erp-env, key: ERP_DATABASE_URL } } }
+            - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-erp-env, key: JWT_SECRET } } }
+            - { name: REDIS_URL, valueFrom: { secretKeyRef: { name: shop-erp-env, key: REDIS_URL } } }
+            - { name: INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: shop-erp-env, key: INTERNAL_TOKEN } } }
+            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
+            - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
+            - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
+            - { name: SUPPORT_SERVICE_URL, value: "http://shop-support:8000" }
+            - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
+            - { name: AGENT_SERVICE_URL, value: "http://agent:8000" }
+          ports: [{ containerPort: 8000 }]
+          readinessProbe: { httpGet: { path: /healthz, port: 8000 }, periodSeconds: 10 }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: shop-erp, namespace: agent-platform }
+spec: { selector: { app: shop-erp }, ports: [{ port: 8000, targetPort: 8000 }] }

@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select, text
 
-from app.domain.models import (Order, OrderItem, Shipment, Tenant,
-                               PLATFORM_TENANT_SLUG)
+from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, Shipment
 
 pytestmark = pytest.mark.asyncio
 

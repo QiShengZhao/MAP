@@ -68,7 +68,7 @@ async def _dispatch_pending(db_session, tid):
 
 
 async def _seed_product(client, db_session, tid):
-    from app.domain.models import Product
+    from MAPstore.backend.domain.catalog_models import Product
     p = Product(tenant_id=tid, name="PO Agent Mug", price_cents=1999,
                 stock=10, safety_stock=3, active=True)
     db_session.add(p)

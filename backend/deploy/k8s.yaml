@@ -45,7 +45,17 @@ spec:
           image: agent-platform:latest
           command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, "8000"]
           envFrom: [{ secretRef: { name: platform-env } }]
-          env: [{ name: KUBE_IN_CLUSTER, value: "true" }]
+          env:
+            - { name: KUBE_IN_CLUSTER, value: "true" }
+            - { name: CATALOG_DATABASE_URL, value: "" }
+            - { name: ORDER_DATABASE_URL, value: "" }
+            - { name: SUPPORT_DATABASE_URL, value: "" }
+            - { name: ERP_DATABASE_URL, value: "" }
+            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
+            - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
+            - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
+            - { name: SUPPORT_SERVICE_URL, value: "http://shop-support:8000" }
+            - { name: ERP_SERVICE_URL, value: "http://shop-erp:8000" }
           ports: [{ containerPort: 8000 }]
           readinessProbe: { httpGet: { path: /healthz, port: 8000 } }
 ---
@@ -82,6 +92,14 @@ spec:
           image: agent-platform:latest
           command: [python, -m, app.scheduling.scheduler]
           envFrom: [{ secretRef: { name: platform-env } }]
+          env:
+            - { name: CATALOG_DATABASE_URL, value: "" }
+            - { name: ORDER_DATABASE_URL, value: "" }
+            - { name: SUPPORT_DATABASE_URL, value: "" }
+            - { name: ERP_DATABASE_URL, value: "" }
+            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
+            - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
+            - { name: ERP_SERVICE_URL, value: "http://shop-erp:8000" }
 ---
 apiVersion: apps/v1
 kind: Deployment

@@ -37,7 +37,7 @@ from typing import Any, Awaitable, Callable
 from sqlalchemy import select
 
 from MAPstore.backend.domain.erp_models import ErpAgentAction, ErpAgentApproval, ErpAgentRun
-from app.domain.models import Product, ProductVariant
+from MAPstore.backend.domain.catalog_models import Product, ProductVariant
 from MAPstore.packs.commerce.erp_tools import LEGACY_NAME_MAP
 from MAPstore.services.shop_erp import erp_pure as pure
 from MAPstore.services.shop_erp.agent_tools import get_tool

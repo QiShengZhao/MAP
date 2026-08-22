@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 # 同一先例）。
 from MAPstore.backend.domain import erp_models  # noqa: F401
 from app.domain import guard_models
-from app.domain.models import AgentDecision, DecisionOutcome
+from agent.domain.models import AgentDecision, DecisionOutcome
 from agent.engine.rsi.apply import ApplyResult
 from app.infra.redis_client import redis_client as real_redis_client
 from MAPstore.packs.commerce import cart_recovery as cr

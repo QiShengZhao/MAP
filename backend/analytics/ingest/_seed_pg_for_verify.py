@@ -15,8 +15,10 @@ if str(_BACKEND_DIR) not in sys.path:
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from app.domain.models import (Tenant, User, AgentDef, Order, OrderItem,
-                               Product, AgentDecision, DecisionOutcome)
+from app.domain.models import Tenant, User, AgentDef
+from MAPstore.backend.domain.catalog_models import Product
+from MAPstore.backend.domain.commerce_order_models import Order, OrderItem
+from agent.domain.models import AgentDecision, DecisionOutcome
 from MAPstore.backend.domain.erp_models import ErpInventory
 from MAPstore.backend.domain.e2_customers import CustomerProfile
 from app.domain.version_models import AgentVersion

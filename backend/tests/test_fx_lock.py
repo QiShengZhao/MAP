@@ -10,7 +10,8 @@ import pytest
 from sqlalchemy import select
 
 from MAPstore.backend.domain import erp_models  # noqa: F401  （下单会同步 ERP 库存）
-from app.domain.models import FxRate, FxRateHistory, SellerLedgerEntry
+from MAPstore.backend.domain.catalog_models import FxRate, FxRateHistory
+from MAPstore.backend.domain.commerce_order_models import SellerLedgerEntry
 from MAPstore.backend.platform_services.shop_fx import fx_rate_at, record_fx_change
 from MAPstore.services.shop_common import to_usd_cents
 

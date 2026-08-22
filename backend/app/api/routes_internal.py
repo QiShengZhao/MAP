@@ -31,6 +31,28 @@ async def internal_user_brief(user_id: str, db=Depends(get_db)):
 
 # ---------- 商家店铺内部端点（catalog/order 经 service_client 调用） ----------
 
+class SellerShopApplyReq(BaseModel):
+    tenant_id: str
+    store_name: str
+    store_slug: str
+    store_logo: str = ""
+    description: str = ""
+    contact_email: str = ""
+    names: dict = {}
+
+
+@router.post("/platform/shops/apply", dependencies=[Depends(verify_internal)])
+async def internal_apply_shop(req: SellerShopApplyReq, db=Depends(get_db)):
+    """Platform-owned write boundary for ERP seller applications."""
+    from app.infra.service_client import PlatformClient
+    result = await PlatformClient(force_local=True).apply_seller_shop(
+        tenant_id=req.tenant_id, store_name=req.store_name,
+        store_slug=req.store_slug, store_logo=req.store_logo,
+        description=req.description, contact_email=req.contact_email,
+        names=req.names, db=db)
+    await db.commit()
+    return result
+
 @router.get("/platform/shops", dependencies=[Depends(verify_internal)])
 async def internal_list_shops(db=Depends(get_db)):
     from app.infra.service_client import PlatformClient

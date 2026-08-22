@@ -16,7 +16,7 @@ import sys
 from sqlalchemy import select
 
 from app.api.routes_platform import _CERT_CLAIM_RULES, _norm_cert_type
-from app.domain.models import Product
+from MAPstore.backend.domain.catalog_models import Product
 from app.infra.db import SessionLocal
 
 

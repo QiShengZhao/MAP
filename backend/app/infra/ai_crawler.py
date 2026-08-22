@@ -1,7 +1,7 @@
 """AI 爬虫识别与监控埋点。
 
 职责：
-- 识别已知 AI/LLM 爬虫 User-Agent（单一事实源，routes_seo 的 _is_bot 亦复用本模块）
+- 识别已知 AI/LLM 爬虫 User-Agent（单一事实源，Catalog SEO 亦复用本模块）
 - 中间件在请求上标记来源（request.state.is_ai_crawler / ai_crawler_name）
 - 命中时在响应头加 X-AI-Crawler-Detected: true
 - 记录访问日志：路径 / 方法 / 状态码 / 耗时 / 爬虫名（便于分析高频抓取页面）

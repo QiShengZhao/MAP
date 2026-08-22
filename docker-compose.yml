@@ -8,6 +8,18 @@ services:
     # and port explicit here while the host-side analytics tools continue to
     # use their 127.0.0.1:9030 defaults.
     environment:
+      CATALOG_DATABASE_URL: ""
+      ORDER_DATABASE_URL: ""
+      SUPPORT_DATABASE_URL: ""
+      ERP_DATABASE_URL: ""
+      DB_ALLOW_SHARED_FALLBACK: "false"
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
+      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
+      CATALOG_SERVICE_URL: http://shop-catalog:8000
+      ORDER_SERVICE_URL: http://shop-order:8000
+      SUPPORT_SERVICE_URL: http://shop-support:8000
+      ERP_SERVICE_URL: http://shop-erp:8000
       DORIS_HOST: doris-fe
       DORIS_QUERY_PORT: "9030"
       DORIS_DATABASE: map_analytics
@@ -20,12 +32,27 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
-  # ---- 电商微服务（应用层拆分，共享数据库）----
+  # ---- 电商微服务（每个服务只连接自己的业务库）----
   shop-catalog:
     build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, args: { SERVICE: shop_catalog } }
+    image: map-shop-catalog:local
     restart: unless-stopped
-    env_file: .env
-    depends_on: [postgres, redis, nacos]
+    # .env carries shared runtime settings; these explicit values override
+    # any shared DB URLs so each service can only use its own database.
+    environment:
+      DATABASE_URL: postgresql+asyncpg://catalog_runtime:catalog_runtime@shop-catalog-db:5432/shop_catalog
+      CATALOG_DATABASE_URL: postgresql+asyncpg://catalog_runtime:catalog_runtime@shop-catalog-db:5432/shop_catalog
+      DB_ALLOW_SHARED_FALLBACK: "false"
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
+      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
+      PLATFORM_SERVICE_URL: http://api:8000
+      ERP_SERVICE_URL: http://shop-erp:8000
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
+    depends_on:
+      shop-catalog-db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      nacos: { condition: service_started }
     command: uvicorn MAPstore.services.shop_catalog.main:app --host 0.0.0.0 --port 8000
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
@@ -34,9 +61,23 @@ services:
       retries: 12
   shop-order:
     build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, args: { SERVICE: shop_order } }
+    image: map-shop-order:local
     restart: unless-stopped
-    env_file: .env
-    depends_on: [postgres, redis, nacos]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://order_runtime:order_runtime@shop-order-db:5432/shop_order
+      ORDER_DATABASE_URL: postgresql+asyncpg://order_runtime:order_runtime@shop-order-db:5432/shop_order
+      DB_ALLOW_SHARED_FALLBACK: "false"
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
+      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
+      PLATFORM_SERVICE_URL: http://api:8000
+      CATALOG_SERVICE_URL: http://shop-catalog:8000
+      ERP_SERVICE_URL: http://shop-erp:8000
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
+    depends_on:
+      shop-order-db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      nacos: { condition: service_started }
     command: uvicorn MAPstore.services.shop_order.main:app --host 0.0.0.0 --port 8000
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
@@ -45,9 +86,22 @@ services:
       retries: 12
   shop-support:
     build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, args: { SERVICE: shop_support } }
+    image: map-shop-support:local
     restart: unless-stopped
-    env_file: .env
-    depends_on: [postgres, redis, nacos]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://support_runtime:support_runtime@shop-support-db:5432/shop_support
+      SUPPORT_DATABASE_URL: postgresql+asyncpg://support_runtime:support_runtime@shop-support-db:5432/shop_support
+      DB_ALLOW_SHARED_FALLBACK: "false"
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
+      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
+      PLATFORM_SERVICE_URL: http://api:8000
+      ORDER_SERVICE_URL: http://shop-order:8000
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
+    depends_on:
+      shop-support-db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      nacos: { condition: service_started }
     command: uvicorn MAPstore.services.shop_support.main:app --host 0.0.0.0 --port 8000
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
@@ -57,17 +111,31 @@ services:
   # shop-erp：一站式跨境电商运营服务（对标店小秘，Agent 化智能点走 LLM 网关）
   shop-erp:
     build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, args: { SERVICE: shop_erp } }
+    image: map-shop-erp:local
     restart: unless-stopped
-    env_file: .env
     # The ERP service runs inside the compose network; localhost would point
     # back to the service container and make the Registry-backed Data API miss
     # Doris.  Host-side analytics tools keep their 127.0.0.1:9030 defaults.
     environment:
+      DATABASE_URL: postgresql+asyncpg://erp_runtime:erp_runtime@shop-erp-db:5432/shop_erp
+      ERP_DATABASE_URL: postgresql+asyncpg://erp_runtime:erp_runtime@shop-erp-db:5432/shop_erp
+      DB_ALLOW_SHARED_FALLBACK: "false"
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
+      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
+      PLATFORM_SERVICE_URL: http://api:8000
+      CATALOG_SERVICE_URL: http://shop-catalog:8000
+      ORDER_SERVICE_URL: http://shop-order:8000
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
       AGENT_SERVICE_URL: http://agent:8000
       DORIS_HOST: doris-fe
       DORIS_QUERY_PORT: "9030"
       DORIS_DATABASE: map_analytics
-    depends_on: [postgres, redis, nacos, agent]
+    depends_on:
+      shop-erp-db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      nacos: { condition: service_started }
+      agent: { condition: service_started }
     command: uvicorn MAPstore.services.shop_erp.main:app --host 0.0.0.0 --port 8000
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
@@ -100,11 +168,18 @@ services:
     # pg_sync 的宿主开发默认是 127.0.0.1:5433；容器内必须走
     # postgres:5432，否则调度器的同步 tick 会持续失败并拒绝心跳。
     environment:
+      CATALOG_DATABASE_URL: ""
+      ORDER_DATABASE_URL: ""
+      SUPPORT_DATABASE_URL: ""
+      ERP_DATABASE_URL: ""
+      DB_ALLOW_SHARED_FALLBACK: "false"
       PG_HOST: postgres
       PG_PORT: "5432"
       PG_USER: agent_admin
       PG_PASSWORD: agent_admin
       PG_DATABASE: agent_platform
+      CATALOG_SERVICE_URL: http://shop-catalog:8000
+      ERP_SERVICE_URL: http://shop-erp:8000
     depends_on:
       redis: { condition: service_started }
       postgres: { condition: service_healthy }
@@ -182,6 +257,54 @@ services:
       interval: 5s
       timeout: 5s
       retries: 12
+  shop-catalog-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: catalog_admin
+      POSTGRES_PASSWORD: "${CATALOG_DB_ADMIN_PASSWORD:-catalog_admin}"
+      POSTGRES_DB: shop_catalog
+    volumes:
+      - shop_catalog_pgdata:/var/lib/postgresql/data
+      - ./backend/deploy/shop-db-runtime-roles.sql:/docker-entrypoint-initdb.d/20-runtime-role.sql:ro
+    ports: ["127.0.0.1:5434:5432"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U catalog_admin -d shop_catalog"], interval: 5s, timeout: 5s, retries: 12 }
+  shop-order-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: order_admin
+      POSTGRES_PASSWORD: "${ORDER_DB_ADMIN_PASSWORD:-order_admin}"
+      POSTGRES_DB: shop_order
+    volumes:
+      - shop_order_pgdata:/var/lib/postgresql/data
+      - ./backend/deploy/shop-db-runtime-roles.sql:/docker-entrypoint-initdb.d/20-runtime-role.sql:ro
+    ports: ["127.0.0.1:5435:5432"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U order_admin -d shop_order"], interval: 5s, timeout: 5s, retries: 12 }
+  shop-support-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: support_admin
+      POSTGRES_PASSWORD: "${SUPPORT_DB_ADMIN_PASSWORD:-support_admin}"
+      POSTGRES_DB: shop_support
+    volumes:
+      - shop_support_pgdata:/var/lib/postgresql/data
+      - ./backend/deploy/shop-db-runtime-roles.sql:/docker-entrypoint-initdb.d/20-runtime-role.sql:ro
+    ports: ["127.0.0.1:5436:5432"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U support_admin -d shop_support"], interval: 5s, timeout: 5s, retries: 12 }
+  shop-erp-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: erp_admin
+      POSTGRES_PASSWORD: "${ERP_DB_ADMIN_PASSWORD:-erp_admin}"
+      POSTGRES_DB: shop_erp
+    volumes:
+      - shop_erp_pgdata:/var/lib/postgresql/data
+      - ./backend/deploy/shop-db-runtime-roles.sql:/docker-entrypoint-initdb.d/20-runtime-role.sql:ro
+    ports: ["127.0.0.1:5437:5432"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U erp_admin -d shop_erp"], interval: 5s, timeout: 5s, retries: 12 }
   redis:
     image: redis:7
     restart: unless-stopped
@@ -608,6 +731,10 @@ networks:
         - subnet: 172.30.0.0/24
 volumes:
   pgdata: {}
+  shop_catalog_pgdata: {}
+  shop_order_pgdata: {}
+  shop_support_pgdata: {}
+  shop_erp_pgdata: {}
   miniodata: {}
   flink-checkpoints: {}
   newapidata: {}

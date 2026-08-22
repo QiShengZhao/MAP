@@ -3,7 +3,7 @@ from sqlalchemy import delete, select
 
 from MAPstore.backend.domain.c4_product_model import (
     ProductAttribute, ProductBundleItem, ProductRelation, ShopAttributeDef)
-from app.domain.models import Product
+from MAPstore.backend.domain.catalog_models import Product
 
 
 class BundleStockError(Exception):

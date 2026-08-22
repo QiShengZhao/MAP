@@ -1,7 +1,8 @@
 """二期批次 E · 亚太市场 HTTP 薄封装。
 
-通知表走 SUPPORT 库，会员/B2B/承运商走 CATALOG 库，支付方式与税规走
-ORDER 库——每张表各自依赖对应会话，不在同一个 router 里混库。
+ERP-owned APAC tables use the ERP session. Payment methods and tax rules are
+ORDER-owned; the ERP facade reaches them through ErpOrderClient RPC/DTO rather
+than sharing the ORDER session.
 """
 from datetime import datetime
 from typing import Literal
@@ -9,14 +10,14 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from app.api.deps import AuthContext, get_auth, require_role
+from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from app.infra.db import get_db_for
-from app.infra.db_bindings import CATALOG, ORDER, SUPPORT
+from app.infra.db_bindings import ERP
 from MAPstore.services.shop_erp import apac_market as apac
 
-get_db_support = get_db_for(SUPPORT)
-get_db_catalog = get_db_for(CATALOG)
-get_db_order = get_db_for(ORDER)
+get_db_support = get_db_for(ERP)
+get_db_catalog = get_db_for(ERP)
+get_db_order = get_db_for(ERP)
 
 _erp_admin = require_role("owner", "admin", "operator", "manager", "support",
                           "finance")

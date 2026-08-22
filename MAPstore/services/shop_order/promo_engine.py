@@ -16,7 +16,7 @@ from datetime import datetime
 
 from sqlalchemy import or_, select
 
-from app.domain.models import ShopCoupon, ShopPromoRule
+from MAPstore.backend.domain.commerce_order_models import ShopCoupon, ShopPromoRule
 
 
 @dataclass

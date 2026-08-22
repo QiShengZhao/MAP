@@ -46,7 +46,7 @@ async def _collect(since: str | None, until: str | None,
                    limit: int | None) -> list[dict]:
     from sqlalchemy import select
 
-    from app.domain.models import Order
+    from MAPstore.backend.domain.commerce_order_models import Order
     from app.infra import db as db_mod
 
     rows: list[dict] = []

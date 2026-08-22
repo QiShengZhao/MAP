@@ -3,10 +3,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.api.deps import AuthContext, get_auth, require_role
+from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from MAPstore.backend.domain.d3_inventory_integrity import ErpBackorder
 from app.infra.db import get_db_for
-from app.infra.db_bindings import CATALOG
+from app.infra.db_bindings import ERP
 from MAPstore.services.shop_erp.inventory_integrity import (
     allocate_lot_fifo, is_sellable_now, register_backorder,
     set_presale_window)
@@ -15,7 +15,7 @@ from MAPstore.services.shop_erp.stock_ops import InsufficientStockError
 
 router = APIRouter(prefix="/v1/erp/inventory-integrity",
                    tags=["shop-erp-inventory-integrity"])
-get_db_erp = get_db_for(CATALOG)
+get_db_erp = get_db_for(ERP)
 _erp_admin = require_role("owner", "admin", "operator", "manager",
                           "warehouse")
 

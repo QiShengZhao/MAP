@@ -131,7 +131,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.eval_models import EvalRegistryRun, EvalRegistrySuite
-from app.domain.models import AgentDecision, DecisionOutcome
+from agent.domain.models import AgentDecision, DecisionOutcome
 from app.infra import db as db_mod
 from app.infra import eval_registry_repo as repo
 from app.infra.db_bindings import CATALOG

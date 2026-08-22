@@ -3,7 +3,9 @@
 垂直分库后本模块归 order 域核算（tests/test_db_boundaries.py）：
 商品 / 平台租户数据一律经 service_client 获取，不再直接 select 外域表。
 """
+from __future__ import annotations
 import hashlib
+from datetime import datetime
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -11,9 +13,8 @@ from sqlalchemy import select
 from app.config import settings
 # Product/ProductVariant 是 catalog 域的表——报价/定价行还在直查（见
 # tests/test_db_boundaries.py 白名单），拆完 order→catalog RPC 后移除
-from app.domain.models import (Product, ProductVariant, SellerShop,
-                               ShippingZone, ShopCoupon, TaxRule)
-from app.infra.db import get_db
+from MAPstore.backend.domain.commerce_order_models import ShippingZone, ShopCoupon, TaxRule
+from app.infra.db import get_db, set_tenant_context
 from app.infra.service_client import catalog_client, platform_client
 
 
@@ -32,17 +33,8 @@ async def ensure_platform_shop(db) -> str:
     首次创建即 commit 持久化（幂等）；后续调用直接返回已有店铺。
     """
     ptid = await platform_tenant_id(db)
-    row = await db.scalar(select(SellerShop).where(
-        SellerShop.tenant_id == ptid))
-    if row:
-        return row.id
-    row = SellerShop(tenant_id=ptid, store_name="MAP Shop",
-                     store_slug="platform", status="active",
-                     commission_rate_bps=0)
-    db.add(row)
-    await db.flush()
-    await db.commit()
-    return row.id
+    shop = await platform_client.seller_shop_by_tenant(ptid, db=db)
+    return shop.get("id") or ptid
 
 
 async def resolve_shop_id(db, shop: str | None) -> str:
@@ -55,29 +47,33 @@ async def resolve_shop_id(db, shop: str | None) -> str:
     结果按 shop 参数缓存 300s：Neon 跨洋查询单次可达数秒，而该值在
     商品列表/详情/分类等热路径上每个请求都先解析。
     """
+    async def _bind(tenant_id: str | None) -> str | None:
+        # Public storefront starts with an empty RLS tenant. Once the platform
+        # resolver identifies the requested shop, bind that tenant on the
+        # *same* Catalog/Order session before any business query runs.
+        if tenant_id:
+            await set_tenant_context(db, tenant_id)
+        return tenant_id
+
     key = (shop or "").strip()
     if not key or key.lower() in ("platform", "self"):
         async def _load():
             await ensure_platform_shop(db)   # 惰性建平台默认店铺（幂等）
             return await platform_tenant_id(db)
-        return await _cached_id("shopid:platform", _load)
+        return await _bind(await _cached_id("shopid:platform", _load))
     if len(key) == 36:
         async def _load():
-            row = await db.scalar(select(SellerShop).where(
-                SellerShop.tenant_id == key,
-                SellerShop.status == "active"))
-            return row.tenant_id if row else None
+            row = await platform_client.seller_shop_by_tenant(key, db=db)
+            return row.get("tenant_id") if row.get("status") == "active" else None
         sid = await _cached_id(f"shopid:uuid:{key}", _load)
     else:
         async def _load():
-            row = await db.scalar(select(SellerShop).where(
-                SellerShop.store_slug == key,
-                SellerShop.status == "active"))
-            return row.tenant_id if row else None
+            row = await platform_client.seller_shop_by_slug(key, db=db)
+            return row.get("tenant_id") if row.get("status") == "active" else None
         sid = await _cached_id(f"shopid:slug:{key}", _load)
     if sid is None:
         raise HTTPException(404, "shop not found or inactive")
-    return sid
+    return await _bind(sid)
 
 
 # shop_id / platform_tenant_id 缓存：优先 Redis（多 worker 共享，避免轮询
@@ -254,13 +250,11 @@ def _hash_token(token: str) -> str:
 
 
 
-async def _load_products(db, ids: list[str]) -> dict[str, Product]:
+async def _load_products(db, ids: list[str]) -> dict[str, object]:
     """按 ID 批量加载商品，返回 {id: Product}。"""
     if not ids:
         return {}
-    rows = (await db.scalars(select(Product).where(
-        Product.id.in_(ids)))).all()
-    return {p.id: p for p in rows}
+    return await catalog_client.products_brief(ids, db=db)
 
 
 # ---------- 商品规格（SKU） ----------
@@ -329,14 +323,7 @@ async def _load_variants(db, product_ids: list[str]) -> dict[str, list]:
     """批量加载在售规格，按 {product_id: [variant...]} 归组并排序。"""
     if not product_ids:
         return {}
-    rows = (await db.scalars(select(ProductVariant).where(
-        ProductVariant.product_id.in_(product_ids),
-        ProductVariant.active.is_(True))
-        .order_by(ProductVariant.sort_order, ProductVariant.sku))).all()
-    out: dict[str, list] = {}
-    for v in rows:
-        out.setdefault(v.product_id, []).append(v)
-    return out
+    return await catalog_client.variants_brief(product_ids, db=db)
 
 
 
@@ -357,7 +344,8 @@ async def _resolve_variant(db, product, variant_id: str | None):
         return None
     if not vid:
         raise HTTPException(400, f"variant required for: {product.name}")
-    v = await db.get(ProductVariant, vid)
+    variants = (await catalog_client.variants_brief([product.id], db=db)).get(product.id, [])
+    v = next((candidate for candidate in variants if candidate.id == vid), None)
     if not v or v.product_id != product.id or not v.active:
         raise HTTPException(404, f"variant not found: {vid}")
     return v
@@ -408,8 +396,10 @@ def _stripe_items_with_discount(rows: list, discount_cents: int) -> list:
 
 
 def _coupon_discount(coupon: ShopCoupon, subtotal_cents: int) -> int:
-    from MAPstore.services.shop_order.promo_engine import _coupon_discount as _engine_disc
-    return _engine_disc(coupon, subtotal_cents)
+    """Calculate the primitive coupon discount without importing shop-order."""
+    if coupon.kind == "percent":
+        return subtotal_cents * coupon.value // 100
+    return coupon.value
 
 
 
@@ -417,20 +407,25 @@ def _coupon_discount(coupon: ShopCoupon, subtotal_cents: int) -> int:
 
 
 async def _validate_coupon(db, code: str, subtotal_cents: int):
-    """返回 (coupon, discount_cents, message)；message 非空即不可用。"""
-    from MAPstore.services.shop_order.promo_engine import PromoLine, apply_promos
-    result = await apply_promos(
-        db, tenant_id="",
-        lines=[PromoLine(product_id="", qty=1,
-                         unit_price_cents=subtotal_cents)],
-        coupon_code=code or "")
+    """返回 (coupon, discount_cents, message)；message 非空即不可用。
+
+    This compatibility helper intentionally handles coupon primitives only.  The
+    order service's richer automatic-promotion rules live in its own engine and
+    are not a dependency of the shared module.
+    """
     code_n = (code or "").strip().upper()
     if not code_n:
         return None, 0, ""
-    if result.reason:
-        return None, 0, result.reason
     c = await db.scalar(select(ShopCoupon).where(ShopCoupon.code == code_n))
-    return c, result.coupon_discount_cents, ""
+    if not c or not c.active:
+        return None, 0, "优惠券不存在或已停用"
+    if c.expires_at and c.expires_at < datetime.utcnow():
+        return None, 0, "优惠券已过期"
+    if c.max_uses and c.used_count >= c.max_uses:
+        return None, 0, "优惠券已被领完"
+    if subtotal_cents < c.min_subtotal_cents:
+        return None, 0, f"需满 {_money_str(c.min_subtotal_cents)} 才可使用"
+    return c, _coupon_discount(c, subtotal_cents), ""
 
 
 
@@ -462,9 +457,7 @@ def _usd_to_cents(usd_cents: int, currency: str, rates: dict[str, float]) -> int
 
 
 async def _load_fx_rates(db) -> dict[str, float]:
-    from app.domain.models import FxRate
-    rows = (await db.scalars(select(FxRate))).all()
-    return {r.currency.upper(): float(r.rate_to_usd) for r in rows}
+    return await catalog_client.fx_rates(db=db)
 
 
 def to_usd_cents(amount_cents: int, rate_to_usd: float) -> int:
@@ -535,8 +528,6 @@ async def resolve_tax_rule(db, tenant_id: str, country: str | None):
     代码决定。各写一份的下场在这一批里见过两次了（B3-6 的价内税、B5 的汇率
     历史）：不会报错，只会慢慢分叉。
     """
-    from app.domain.models import TaxRule
-
     cc = (country or "").strip().upper()
     rows = (await db.scalars(select(TaxRule).where(
         TaxRule.tenant_id == tenant_id, TaxRule.active.is_(True),
@@ -603,7 +594,7 @@ async def _display_tax(db, product: Product, country: str | None,
     }
 
 
-async def resolve_product_pricing(db, product: Product, variants: list | None = None,
+async def resolve_product_pricing(db, product: object, variants: list | None = None,
                                   *, country: str | None = None,
                                   zone_id: str | None = None) -> dict:
     """返回展示价：zone 本地标价优先，否则按汇率从主档折算。
@@ -612,8 +603,6 @@ async def resolve_product_pricing(db, product: Product, variants: list | None = 
     ``display_mode`` 等）。``price_cents`` 的语义**没有变**——含税报价下它本就
     是含税价，不含税报价下它本就是净价，改它会静默改变所有既有调用方看到的数。
     """
-    from app.domain.models import ProductZonePrice
-
     variants = variants or []
     zone = await resolve_market_zone(db, product, country=country,
                                      zone_id=zone_id)
@@ -626,9 +615,8 @@ async def resolve_product_pricing(db, product: Product, variants: list | None = 
     scale = 1.0
 
     if zone:
-        override = await db.scalar(select(ProductZonePrice).where(
-            ProductZonePrice.product_id == product.id,
-            ProductZonePrice.zone_id == zone.id))
+        override = await catalog_client.zone_price(
+            product.id, zone.id, db=db)
         if override and override.price_cents > 0:
             display_min = override.price_cents
             currency = (override.currency or getattr(zone, "currency", None)

@@ -32,7 +32,8 @@ def test_localized_base_lang_fallback():
 
 async def test_categories_localized(client, db_session):
     """分类多语言：/v1/shop/categories?lang= 返回本地化名称。"""
-    from app.domain.models import ShopCategory, Tenant, PLATFORM_TENANT_SLUG
+    from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+    from MAPstore.backend.domain.catalog_models import ShopCategory
     from sqlalchemy import select
 
     pt = await db_session.scalar(select(Tenant).where(

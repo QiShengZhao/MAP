@@ -10,7 +10,7 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import Order, OrderItem
+from MAPstore.backend.domain.commerce_order_models import Order, OrderItem
 from MAPstore.backend.platform_services.shop_tax import TaxBreakdown
 from MAPstore.services.shop_order.api import (_goods_share_of_tax,
                                      _stripe_items_with_discount,

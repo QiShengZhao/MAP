@@ -19,18 +19,18 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select
 
-from app.api.deps import AuthContext, get_auth
+from MAPstore.runtime.auth import AuthContext, get_auth
 from MAPstore.backend.domain.erp_models import (
     ErpPurchaseOrder, ErpSupplier, ErpSupplierOffer,
 )
-from app.domain.models import Product
 from app.infra.db import get_db_for
-from app.infra.db_bindings import CATALOG
+from app.infra.db_bindings import ERP
+from app.infra.service_client import CatalogClient
 from MAPstore.services.shop_erp.stock_ops import query_available_inventory
 
 log = logging.getLogger("shop_erp.mcp")
 router = APIRouter(prefix="/mcp", tags=["mcp"])
-get_db_erp = get_db_for(CATALOG)
+get_db_erp = get_db_for(ERP)
 
 PROTOCOL_VERSION = "2025-03-26"
 SERVER_INFO = {"name": "map-erp-mcp", "version": "1.0.0"}
@@ -162,19 +162,13 @@ async def _handle_tool(auth: AuthContext, db, name: str, args: dict) -> dict:
         source_channel = str(args.get("source_channel") or "").strip()
         limit = min(int(args.get("limit") or 20), 100)
         from MAPstore.backend.domain.erp_models import ErpProductExtra
-        q = select(Product).where(Product.tenant_id == auth.tenant_id)
-        if source_channel:
-            q = q.join(ErpProductExtra,
-                       ErpProductExtra.product_id == Product.id).where(
-                ErpProductExtra.source_channel == source_channel)
-        if keyword:
-            q = q.where(Product.name.ilike(f"%{keyword}%"))
-        rows = (await db.scalars(
-            q.order_by(Product.updated_at.desc()).limit(limit))).all()
+        rows = await CatalogClient().products_search(
+            auth.tenant_id, query=keyword, db=db)
+        ids = list(rows)[:limit]
         extras = {e.product_id: e for e in (await db.scalars(select(
             ErpProductExtra).where(
                 ErpProductExtra.tenant_id == auth.tenant_id,
-                ErpProductExtra.product_id.in_([p.id for p in rows])))).all()}
+                ErpProductExtra.product_id.in_(ids)))).all()}
         return {"items": [{
             "id": p.id, "name": p.name, "price_cents": p.price_cents,
             "currency": p.currency, "stock": p.stock,
@@ -182,7 +176,9 @@ async def _handle_tool(auth: AuthContext, db, name: str, args: dict) -> dict:
             "category_id": p.category_id, "active": p.active,
             "source_channel": extras.get(p.id).source_channel
             if p.id in extras else "",
-        } for p in rows]}
+        } for p in (rows[k] for k in ids)
+          if not source_channel or p.id in extras and
+          extras[p.id].source_channel == source_channel]}
 
     if name == "inventory.get_available":
         # 查询已提炼到 stock_ops.py（委托，不是复制两份）——批次 F 收尾把

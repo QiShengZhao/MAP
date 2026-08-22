@@ -22,12 +22,12 @@ import pytest
 from sqlalchemy import select
 
 from app.config import settings
-from app.domain.models import (AgentTrajectory, Run, RunEvent, RunStatus,
-                               Session, Tenant)
+from app.domain.models import Run, RunEvent, RunStatus, Session, Tenant
+from agent.domain.models import AgentTrajectory
 from app.eventbus import event_archiver
 from app.infra import lake
 from app.infra.object_storage import object_storage
-from app.platform_services.trajectory_archive import (_steps_to_parquet_bytes,
+from agent.intelligence.trajectory_archive import (_steps_to_parquet_bytes,
                                                        archive_run, build_steps,
                                                        trajectory_key,
                                                        trajectory_parquet_key)

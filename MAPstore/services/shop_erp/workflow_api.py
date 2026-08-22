@@ -1,9 +1,4 @@
-"""ERP workflow facade.
-
-Split deployments forward to the Agent microservice and never import its
-execution implementation. The lazy in-process fallback preserves monolith and
-test compatibility while the deployment migration is rolled out.
-"""
+"""ERP workflow facade backed exclusively by the Agent microservice."""
 from __future__ import annotations
 
 from typing import Any
@@ -11,8 +6,8 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from app.api.deps import get_auth, get_db, require_admin
 from app.config import settings
+from MAPstore.runtime.auth import get_auth, require_admin
 
 router = APIRouter(prefix="/v1/erp/agent", tags=["erp-agent-workflow"])
 
@@ -24,11 +19,11 @@ async def _forward(
     *,
     body: dict[str, Any] | None = None,
     params: dict[str, Any] | None = None,
-) -> Any | None:
-    """Forward to Agent when a split-service URL is configured."""
+) -> Any:
+    """Forward to Agent; missing configuration is a deployment error."""
     base_url = settings.AGENT_SERVICE_URL.rstrip("/")
     if not base_url:
-        return None
+        raise HTTPException(503, "AGENT_SERVICE_URL is required")
     headers = {
         name: value
         for name, value in request.headers.items()
@@ -55,128 +50,76 @@ async def _forward(
 
 @router.post("/workflows", status_code=201)
 async def create_workflow(request: Request, req: dict[str, Any],
-                          auth=Depends(require_admin), db=Depends(get_db)):
-    forwarded = await _forward(request, "POST", "/v1/workflows", body=req)
-    if forwarded is not None:
-        return forwarded
-    from app.api import routes_workflow as base
-    return await base.create_workflow(base.WorkflowReq.model_validate(req), auth, db)
+                          auth=Depends(require_admin)):
+    return await _forward(request, "POST", "/v1/workflows", body=req)
 
 
 @router.get("/workflows")
-async def list_workflows(request: Request, auth=Depends(get_auth),
-                         db=Depends(get_db)):
-    forwarded = await _forward(request, "GET", "/v1/workflows")
-    if forwarded is not None:
-        return forwarded
-    from app.api import routes_workflow as base
-    return await base.list_workflows(auth, db)
+async def list_workflows(request: Request, auth=Depends(get_auth)):
+    return await _forward(request, "GET", "/v1/workflows")
 
 
 @router.get("/workflows/{workflow_id}")
 async def get_workflow(workflow_id: str, request: Request,
-                       auth=Depends(get_auth), db=Depends(get_db)):
-    forwarded = await _forward(request, "GET", f"/v1/workflows/{workflow_id}")
-    if forwarded is not None:
-        return forwarded
-    from app.api import routes_workflow as base
-    return await base.get_workflow(workflow_id, auth, db)
+                       auth=Depends(get_auth)):
+    return await _forward(request, "GET", f"/v1/workflows/{workflow_id}")
 
 
 @router.put("/workflows/{workflow_id}")
 async def update_workflow(workflow_id: str, request: Request,
-                          req: dict[str, Any], auth=Depends(require_admin),
-                          db=Depends(get_db)):
+                          req: dict[str, Any], auth=Depends(require_admin)):
     path = f"/v1/workflows/{workflow_id}"
-    forwarded = await _forward(request, "PUT", path, body=req)
-    if forwarded is not None:
-        return forwarded
-    from app.api import routes_workflow as base
-    return await base.update_workflow(
-        workflow_id, base.WorkflowReq.model_validate(req), auth, db)
+    return await _forward(request, "PUT", path, body=req)
 
 
 @router.delete("/workflows/{workflow_id}")
 async def delete_workflow(workflow_id: str, request: Request,
-                          auth=Depends(require_admin), db=Depends(get_db)):
+                          auth=Depends(require_admin)):
     path = f"/v1/workflows/{workflow_id}"
-    forwarded = await _forward(request, "DELETE", path)
-    if forwarded is not None:
-        return forwarded
-    from app.api import routes_workflow as base
-    return await base.delete_workflow(workflow_id, auth, db)
+    return await _forward(request, "DELETE", path)
 
 
 @router.post("/workflows/{workflow_id}/validate")
 async def validate_workflow(workflow_id: str, request: Request,
                             req: dict[str, Any] | None = None,
-                            auth=Depends(require_admin), db=Depends(get_db)):
+                            auth=Depends(require_admin)):
     path = f"/v1/workflows/{workflow_id}/validate"
-    forwarded = await _forward(request, "POST", path, body=req)
-    if forwarded is not None:
-        return forwarded
-    from app.api import routes_workflow as base
-    parsed = base.WorkflowReq.model_validate(req) if req is not None else None
-    return await base.validate_workflow(workflow_id, parsed, auth, db)
+    return await _forward(request, "POST", path, body=req)
 
 
 @router.post("/workflows/{workflow_id}/runs", status_code=202)
 async def trigger_workflow(workflow_id: str, request: Request,
-                           req: dict[str, Any], auth=Depends(get_auth),
-                           db=Depends(get_db)):
+                           req: dict[str, Any], auth=Depends(get_auth)):
     path = f"/v1/workflows/{workflow_id}/runs"
-    forwarded = await _forward(request, "POST", path, body=req)
-    if forwarded is not None:
-        return forwarded
-    from app.api import routes_workflow as base
-    return await base.trigger_workflow(
-        workflow_id, base.WorkflowTriggerReq.model_validate(req), auth, db)
+    return await _forward(request, "POST", path, body=req)
 
 
 @router.get("/workflow-runs")
 async def list_workflow_runs(request: Request, workflow_id: str | None = None,
                              status: str | None = None, limit: int = 20,
-                             offset: int = 0, auth=Depends(get_auth),
-                             db=Depends(get_db)):
+                             offset: int = 0, auth=Depends(get_auth)):
     params = {"workflow_id": workflow_id, "status": status,
               "limit": limit, "offset": offset}
-    forwarded = await _forward(
+    return await _forward(
         request, "GET", "/v1/workflow-runs", params=params)
-    if forwarded is not None:
-        return forwarded
-    from app.api import routes_workflow as base
-    return await base.list_workflow_runs(
-        workflow_id, status, limit, offset, auth, db)
 
 
 @router.get("/workflow-runs/{run_id}")
 async def get_workflow_run(run_id: str, request: Request,
-                           auth=Depends(get_auth), db=Depends(get_db)):
+                           auth=Depends(get_auth)):
     path = f"/v1/workflow-runs/{run_id}"
-    forwarded = await _forward(request, "GET", path)
-    if forwarded is not None:
-        return forwarded
-    from app.api import routes_workflow as base
-    return await base.get_workflow_run(run_id, auth, db)
+    return await _forward(request, "GET", path)
 
 
 @router.post("/workflow-runs/{run_id}/cancel")
 async def cancel_workflow_run(run_id: str, request: Request,
-                              auth=Depends(get_auth), db=Depends(get_db)):
+                              auth=Depends(get_auth)):
     path = f"/v1/workflow-runs/{run_id}/cancel"
-    forwarded = await _forward(request, "POST", path)
-    if forwarded is not None:
-        return forwarded
-    from app.api import routes_workflow as base
-    return await base.cancel_workflow_run(run_id, auth, db)
+    return await _forward(request, "POST", path)
 
 
 @router.post("/workflow-runs/{run_id}/resume")
 async def resume_workflow_run(run_id: str, request: Request,
-                              auth=Depends(require_admin), db=Depends(get_db)):
+                              auth=Depends(require_admin)):
     path = f"/v1/workflow-runs/{run_id}/resume"
-    forwarded = await _forward(request, "POST", path)
-    if forwarded is not None:
-        return forwarded
-    from app.api import routes_workflow as base
-    return await base.resume_workflow_run(run_id, auth, db)
+    return await _forward(request, "POST", path)

@@ -4,7 +4,7 @@ from sqlalchemy import select
 
 from MAPstore.backend.domain.c4_product_model import (
     ProductAttribute, ProductBundleItem, ProductRelation, ShopAttributeDef)
-from app.domain.models import Product
+from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.services.shop_catalog.product_model import (
     BundleStockError, bundle_lines_for_order, create_attribute_def,
     set_bundle_items, set_product_attributes, set_product_relations)
@@ -82,4 +82,3 @@ async def test_attribute_def_unique_per_tenant_category_key(db_session):
     d2 = await create_attribute_def(db_session, tenant_id=TENANT,
                                     category_id="cat1", key="size")
     assert d1.id == d2.id
-

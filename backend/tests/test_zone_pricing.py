@@ -2,8 +2,9 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import (FxRate, Product, ProductZonePrice, ShippingZone,
-                               Tenant, PLATFORM_TENANT_SLUG)
+from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+from MAPstore.backend.domain.catalog_models import FxRate, Product, ProductZonePrice
+from MAPstore.backend.domain.commerce_order_models import ShippingZone
 
 
 async def _register(client, email, tenant_name):

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from sqlalchemy import func, select
 
-from app.domain.models import ShopSearchSynonym
+from MAPstore.backend.domain.catalog_models import ShopSearchSynonym
 
 
 def _clean_term(term: str) -> str:

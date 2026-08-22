@@ -11,13 +11,12 @@ from MAPstore.backend.domain.erp_models import (
     ErpProductExtra,
     ErpSourceSnapshot, ErpSupplierOffer, ErpSupplierOfferPrice,
 )
-from app.domain.models import Product, ProductVariant
+from app.infra.service_client import CatalogClient, ns
 from MAPstore.services.shop_erp.agent_tools import get_tool, safe_plan
 from MAPstore.services.shop_erp.agent_executor import execute_tool
 from MAPstore.services.shop_erp.audit import record_audit
 from MAPstore.services.shop_erp import erp_ai
-from MAPstore.services.shop_erp.events import (enqueue_event,
-                                       enqueue_price_changed)
+from MAPstore.services.shop_erp.events import enqueue_event
 from MAPstore.services.shop_erp.source_adapters import get_source_adapter
 
 
@@ -128,42 +127,16 @@ async def persist_product_draft(db, auth, *, payload: dict, normalized: dict,
         ErpSourceSnapshot.source_channel == channel,
         ErpSourceSnapshot.external_product_id == external_id)
         .order_by(ErpSourceSnapshot.captured_at.desc()))
-    product = None
-    operation = "created"
-    if previous_snapshot and previous_snapshot.product_id:
-        product = await db.scalar(select(Product).where(
-            Product.tenant_id == auth.tenant_id,
-            Product.id == previous_snapshot.product_id))
-        if product:
-            operation = "updated" if not product.active else "proposed_update"
-            if operation == "updated":
-                product.name = normalized["name"] or external_id
-                product.description = normalized["description"]
-                # Agent 自动改价比人工改价更需要留痕（B8-5）：没人记得
-                # 它什么时候动过谁的价，出了纠纷只能靠猜。
-                await enqueue_price_changed(
-                    db, tenant_id=auth.tenant_id, product_id=product.id,
-                    old_cents=product.price_cents,
-                    new_cents=normalized["price_cents"],
-                    currency=normalized["currency"], source="agent_import")
-                product.price_cents = normalized["price_cents"]
-                product.currency = normalized["currency"]
-                product.category_id = normalized["category_id"]
-                product.image_url = (normalized["images"][0]
-                                     if normalized["images"] else product.image_url)
-    if product is None:
-        product = Product(
-            tenant_id=auth.tenant_id, name=normalized["name"] or external_id,
-            description=normalized["description"],
-            price_cents=normalized["price_cents"], currency=normalized["currency"],
-            category_id=normalized["category_id"], image_url=(
-                normalized["images"][0] if normalized["images"] else ""),
-            stock=0, active=False)
-        from MAPstore.services.shop_catalog.api import allocate_product_slug
-        product.slug = await allocate_product_slug(
-            db, auth.tenant_id, product.name)
-        db.add(product)
-    await db.flush()
+    previous_product_id = previous_snapshot.product_id if previous_snapshot else ""
+    catalog = CatalogClient()
+    product_data = await catalog.upsert_product_draft(
+        tenant_id=auth.tenant_id, payload=normalized,
+        previous_product_id=previous_product_id,
+        proposed_update=bool(previous_product_id), db=db)
+    product = ns(product_data.get("product") or product_data)
+    if product is None or not getattr(product, "id", ""):
+        raise ValueError("catalog returned an invalid product snapshot")
+    operation = str(product_data.get("operation") or "created")
     extra = await db.scalar(select(ErpProductExtra).where(
         ErpProductExtra.tenant_id == auth.tenant_id,
         ErpProductExtra.product_id == product.id))
@@ -176,27 +149,7 @@ async def persist_product_draft(db, auth, *, payload: dict, normalized: dict,
         extra.source_url = str(payload.get("source_url") or "")
         extra.purchase_price_cents = normalized["supplier_cost_cents"]
         extra.tags = ["agent-import", channel]
-    variant_rows = []
-    existing_variants = {}
-    if operation in ("updated", "proposed_update"):
-        existing_variants = {v.sku: v for v in (await db.scalars(
-            select(ProductVariant).where(
-                ProductVariant.tenant_id == auth.tenant_id,
-                ProductVariant.product_id == product.id))).all()}
-    for variant in normalized["variants"]:
-        row = existing_variants.get(variant["sku"])
-        if row is None and operation == "proposed_update":
-            variant_rows.append(None)
-            continue
-        if row is None:
-            row = ProductVariant(tenant_id=auth.tenant_id,
-                                 product_id=product.id, **variant)
-            db.add(row)
-        else:
-            for key, value in variant.items():
-                setattr(row, key, value)
-        variant_rows.append(row)
-    await db.flush()
+    variant_rows = [ns(v) for v in product_data.get("variants", [])]
     offer_inputs = list(zip(normalized["variants"], variant_rows)) or [
         ({"sku": ""}, None)]
     offer_ids = []
@@ -227,7 +180,7 @@ async def persist_product_draft(db, auth, *, payload: dict, normalized: dict,
             previous_currency = offer.currency
         offer.seller_id = str(payload.get("seller_id") or "")
         offer.product_id = product.id
-        offer.variant_id = variant_row.id if variant_row else ""
+        offer.variant_id = getattr(variant_row, "id", "") if variant_row else ""
         offer.title = normalized["name"]
         offer.unit_cost_cents = cost
         offer.shipping_cost_cents = normalized["shipping_cost_cents"]
@@ -406,40 +359,20 @@ async def start_source_import(db, auth, payload: dict,
 async def apply_source_update(db, auth, run: ErpAgentRun) -> dict:
     """审批后把 proposed_update 的源数据应用到现有主档。"""
     product_id = (run.output_json or {}).get("product_id", "")
-    product = await db.scalar(select(Product).where(
-        Product.tenant_id == auth.tenant_id, Product.id == product_id))
-    if not product:
-        raise ValueError("agent target product not found")
     channel = str((run.input_json or {}).get("source_channel") or "unknown")
     normalized = _normalize(run.input_json or {}, channel)
-    product.name = normalized["name"] or product.name
-    product.description = normalized["description"]
-    await enqueue_price_changed(
-        db, tenant_id=auth.tenant_id, product_id=product.id,
-        old_cents=product.price_cents, new_cents=normalized["price_cents"],
-        currency=normalized["currency"], source="agent_update")
-    product.price_cents = normalized["price_cents"]
-    product.currency = normalized["currency"]
-    if normalized["images"]:
-        product.image_url = normalized["images"][0]
+    result = await CatalogClient().upsert_product_draft(
+        tenant_id=auth.tenant_id, payload=normalized,
+        previous_product_id=product_id, proposed_update=False, db=db)
+    product = ns(result.get("product") or result)
+    if product is None or not getattr(product, "id", ""):
+        raise ValueError("catalog returned an invalid product snapshot")
     extra = await db.scalar(select(ErpProductExtra).where(
         ErpProductExtra.tenant_id == auth.tenant_id,
         ErpProductExtra.product_id == product.id))
     if extra:
         extra.purchase_price_cents = normalized["supplier_cost_cents"]
         extra.source_url = str((run.input_json or {}).get("source_url") or "")
-    existing = {v.sku: v for v in (await db.scalars(select(ProductVariant).where(
-        ProductVariant.tenant_id == auth.tenant_id,
-        ProductVariant.product_id == product.id))).all()}
-    for variant in normalized["variants"]:
-        row = existing.get(variant["sku"])
-        if row:
-            row.options = variant["options"]
-            await enqueue_price_changed(
-                db, tenant_id=auth.tenant_id, product_id=product.id,
-                variant_id=row.id, old_cents=row.price_cents,
-                new_cents=variant["price_cents"], source="agent_update")
-            row.price_cents = variant["price_cents"]
-            row.weight_g = variant["weight_g"]
     await db.flush()
-    return {"product_id": product.id, "updated_variants": len(normalized["variants"])}
+    return {"product_id": product.id,
+            "updated_variants": len(result.get("variants", normalized["variants"]))}

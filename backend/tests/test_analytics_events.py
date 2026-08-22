@@ -2,7 +2,8 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import AnalyticsEvent, Tenant, PLATFORM_TENANT_SLUG
+from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent
 
 
 async def _ensure_platform(db_session):

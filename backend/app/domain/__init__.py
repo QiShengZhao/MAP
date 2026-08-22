@@ -27,20 +27,7 @@ from app.domain import intelligence_models  # noqa: F401
 from app.domain import experiment_execution_models  # noqa: F401
 from app.infra import lx_storage_guard  # noqa: F401,E402
 
-# Commerce ORM models live in MAPstore now.  Import the canonical modules from
-# this bootstrap so ``Base.metadata.create_all`` (tests, the initial Alembic
-# revision, and local bootstrap tooling) sees the complete schema even when no
-# commerce route has been imported yet.  Consumers must import these modules
-# from ``MAPstore.backend.domain`` directly; these imports are registration
-# side effects only.
-from MAPstore.backend.domain import c4_product_model  # noqa: F401,E402
-from MAPstore.backend.domain import c5_storefront_models  # noqa: F401,E402
-from MAPstore.backend.domain import c6_ugc_models  # noqa: F401,E402
-from MAPstore.backend.domain import d3_inventory_integrity  # noqa: F401,E402
-from MAPstore.backend.domain import d4_openapi_models  # noqa: F401,E402
-from MAPstore.backend.domain import d6_data_transfer  # noqa: F401,E402
-from MAPstore.backend.domain import e1_notifications  # noqa: F401,E402
-from MAPstore.backend.domain import e2_customers  # noqa: F401,E402
-from MAPstore.backend.domain import e3_b2b  # noqa: F401,E402
-from MAPstore.backend.domain import e4_apac  # noqa: F401,E402
-from MAPstore.backend.domain import erp_models  # noqa: F401,E402
+# Commerce and Agent model registration is deliberately absent here.  The
+# platform imports ``app.domain`` during startup and must not load another
+# service's implementation or metadata.  Migration/test/service bootstraps
+# register their owning models explicitly.

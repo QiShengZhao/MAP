@@ -21,7 +21,7 @@ import pytest
 from app.config import settings
 from MAPstore.backend.domain.erp_models import ErpOutboxEvent
 from app.eventbus import avro_serde
-from app.eventbus.domain_events_shadow import compare_domain_events_shadow
+from MAPstore.services.shop_erp.domain_events_shadow import compare_domain_events_shadow
 from MAPstore.services.shop_erp import events as ev
 
 pytestmark = pytest.mark.asyncio

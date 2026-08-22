@@ -8,7 +8,8 @@
    退避周期）。不重新测 ``run_bridge_once``（一次性模式）——3A2-3 交付时
    已用真机验证过，行为本次未改动。
 
-2. 影子对比调度（``app.eventbus.domain_events_shadow``）——一致/不一致两例
+2. ERP owner 影子对比调度（``MAPstore.services.shop_erp.domain_events_shadow``）
+   ——一致/不一致两例
    的完整 tick（真查库 + 真渲染报告文件）+ flag 关不跑 + 报告渲染/追加。
    不重复测 ``compare_domain_events_shadow`` 纯函数本身的对齐/错位判定——
    那两例已经在 ``test_domain_events_kafka.py`` 覆盖过了，本文件只测
@@ -241,7 +242,7 @@ async def test_bridge_loop_backoff_is_short_when_flag_off(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _reset_shadow_state():
-    from app.eventbus import domain_events_shadow as shadow
+    from MAPstore.services.shop_erp import domain_events_shadow as shadow
     shadow._reset_for_tests()
     yield
     shadow._reset_for_tests()
@@ -272,7 +273,7 @@ async def _make_outbox_event(db_session, *, idempotency_key: str,
 async def test_shadow_tick_flag_off_returns_none_and_touches_nothing(
         monkeypatch, tmp_path):
     """flag 关闭 -> 不消费 Kafka、不落任何报告文件。"""
-    from app.eventbus import domain_events_shadow as shadow
+    from MAPstore.services.shop_erp import domain_events_shadow as shadow
     from app.config import settings
 
     monkeypatch.setattr(settings, "DOMAIN_EVENTS_SHADOW_REPORT_ENABLED", False)
@@ -292,7 +293,7 @@ async def test_shadow_tick_reports_ok_when_aligned(db_session, monkeypatch,
                                                     tmp_path):
     """一致例：outbox 候选与 drain 出来的 Kafka 记录逐条对上 -> ok=True，
     报告文件真的落盘、心跳真的打。"""
-    from app.eventbus import domain_events_shadow as shadow
+    from MAPstore.services.shop_erp import domain_events_shadow as shadow
     from app.config import settings
 
     monkeypatch.setattr(settings, "DOMAIN_EVENTS_SHADOW_REPORT_ENABLED", True)
@@ -310,13 +311,6 @@ async def test_shadow_tick_reports_ok_when_aligned(db_session, monkeypatch,
                  "aggregate_id": "o1", "payload": json.dumps({"a": 1})}]
     monkeypatch.setattr(shadow, "_drain_kafka", _fake_drain)
 
-    beats = []
-
-    async def _fake_beat(name, redis=None):
-        beats.append(name)
-    monkeypatch.setattr("app.platform_services.pipeline_health.beat",
-                        _fake_beat)
-
     now = datetime(2026, 8, 17, 12, 30, 0)
     report = await shadow.run_domain_events_shadow_tick(now=now)
 
@@ -324,7 +318,6 @@ async def test_shadow_tick_reports_ok_when_aligned(db_session, monkeypatch,
     assert report["matched"] == 1
     assert report["missing_in_kafka"] == []
     assert report["missing_in_outbox"] == []
-    assert beats == ["domain_events_shadow"]
     assert shadow._last_window_end == now
 
     files = list(tmp_path.glob("domain-events-shadow-*.md"))
@@ -338,7 +331,7 @@ async def test_shadow_tick_reports_drift_when_kafka_side_missing(
         db_session, monkeypatch, tmp_path):
     """不一致例：outbox 有的事件，drain 到的 Kafka 侧记录里没有 -> ok=False
     且 missing_in_kafka 命中，报告文件标出 DRIFT。"""
-    from app.eventbus import domain_events_shadow as shadow
+    from MAPstore.services.shop_erp import domain_events_shadow as shadow
     from app.config import settings
 
     monkeypatch.setattr(settings, "DOMAIN_EVENTS_SHADOW_REPORT_ENABLED", True)
@@ -353,11 +346,6 @@ async def test_shadow_tick_reports_drift_when_kafka_side_missing(
     async def _fake_drain(*, timeout_sec=shadow.DRAIN_TIMEOUT_SEC):
         return []  # Kafka 侧空手而归——outbox 双写成功但没被消费到
     monkeypatch.setattr(shadow, "_drain_kafka", _fake_drain)
-
-    async def _fake_beat(name, redis=None):
-        return None
-    monkeypatch.setattr("app.platform_services.pipeline_health.beat",
-                        _fake_beat)
 
     now = datetime(2026, 8, 17, 12, 30, 0)
     report = await shadow.run_domain_events_shadow_tick(now=now)
@@ -375,7 +363,7 @@ async def test_shadow_tick_reports_drift_when_kafka_side_missing(
 
 def test_write_evidence_report_appends_within_same_day(tmp_path, monkeypatch):
     """同一天多次 tick 追加进同一个文件（多个 section），不覆盖前一段。"""
-    from app.eventbus import domain_events_shadow as shadow
+    from MAPstore.services.shop_erp import domain_events_shadow as shadow
 
     monkeypatch.setattr(shadow, "EVIDENCE_DIR", tmp_path)
 

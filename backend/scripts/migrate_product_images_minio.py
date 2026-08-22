@@ -17,7 +17,7 @@ sys.path.insert(0, "/srv")  # 容器 WORKDIR，保证能 import app.* 与 script
 
 from sqlalchemy import select  # noqa: E402
 
-from app.domain.models import Product  # noqa: E402
+from MAPstore.backend.domain.catalog_models import Product
 from app.infra.db import session_factory  # noqa: E402
 from app.infra.object_storage import object_storage  # noqa: E402
 from scripts.shop_assets import IMAGES  # noqa: E402

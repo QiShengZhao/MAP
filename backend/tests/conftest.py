@@ -5,6 +5,8 @@ os.environ.update(
     JWT_SECRET="test-secret-key-at-least-32-bytes-long!!",
     JWT_ACTIVE_KID="test",
     DATABASE_URL="sqlite+aiosqlite:///:memory:",
+    # Explicitly opt into the single-database compatibility mode for tests.
+    DB_ALLOW_SHARED_FALLBACK="true",
     # Endpoint integration tests run without Doris. Keep Data API enabled so
     # Registry resolution is exercised, while explicitly opting into the
     # documented PG rollback path when the analytics warehouse is absent.
@@ -21,10 +23,18 @@ try:
 except ImportError:
     fakeredis = None
 
+import httpx
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
-from app.domain.models import Base
+from app.infra.db_base import Base
+from MAPstore.backend.domain import (  # noqa: E402,F401
+    c4_product_model, c5_storefront_models, c6_ugc_models, catalog_models,
+    commerce_order_models, d3_inventory_integrity, d4_openapi_models,
+    d6_data_transfer, e1_notifications, e2_customers, e3_b2b, e4_apac,
+    erp_models, order_event_models, order_models, support_models,
+)
+from agent.domain import models as agent_models  # noqa: E402,F401
 # Agent 版本表不在共享 ``app.domain`` 初始化时自动加载，以免
 # MAPstore 微服务反向激活 Agent 副作用。测试套件同时覆盖平台与
 # Agent，必须在 create_all 之前显式登记这些表，否则测试顺序会导致
@@ -82,17 +92,48 @@ async def redis():
 
 
 @pytest.fixture
-async def db_engine():
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    yield engine
-    await engine.dispose()
+async def db_engines(tmp_path):
+    """One physical SQLite database per logical service owner.
+
+    A shared file is not a valid microservice surrogate: an Order transaction
+    that calls Catalog while holding a write lock deadlocks on SQLite even
+    though the production databases are independent.  Keep a full schema in
+    every tiny test database (fast and convenient), but route ORM writes by the
+    authoritative TABLE_DB registry.
+    """
+    from app.infra.db_bindings import LOGICAL_DBS
+
+    engines = {
+        name: create_async_engine(
+            f"sqlite+aiosqlite:///{tmp_path / f'{name}.db'}")
+        for name in LOGICAL_DBS
+    }
+    for engine in engines.values():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+    yield engines
+    for engine in engines.values():
+        await engine.dispose()
 
 
 @pytest.fixture
-async def db_session(db_engine):
-    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+async def db_engine(db_engines):
+    """Compatibility handle for platform/agent unit tests."""
+    from app.infra.db_bindings import PLATFORM
+    return db_engines[PLATFORM]
+
+
+@pytest.fixture
+async def db_session(db_engines):
+    from app.infra.db_bindings import PLATFORM, TABLE_DB
+
+    binds = {
+        mapper.class_: db_engines[TABLE_DB.get(mapper.local_table.name,
+                                                PLATFORM)]
+        for mapper in Base.registry.mappers
+    }
+    factory = async_sessionmaker(
+        db_engines[PLATFORM], binds=binds, expire_on_commit=False)
     async with factory() as s:
         yield s
 
@@ -108,14 +149,47 @@ async def _session_ctx(factory):
 
 
 @pytest.fixture
-async def client(redis, db_engine, monkeypatch):
+async def client(redis, db_engines, monkeypatch):
     from app import main
     from app.infra import redis_client, db
     from MAPstore.services import shop_common as shop_common_mod
+    from MAPstore.services.shop_catalog.main import app as catalog_app
+    from MAPstore.services.shop_order.main import app as order_app
+    from MAPstore.services.shop_support.main import app as support_app
+    from MAPstore.services.shop_erp.main import app as erp_app
+    from agent.main import app as agent_app
     from app.analytics.data_api import data_api as analytics_data_api
     from app.analytics.metrics.registry import registry as metric_registry
+    from app.config import settings
 
-    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    # A request-level integration test runs in split-service mode.  Unit tests
+    # that call an owner function directly retain their explicit local session
+    # and are not accidentally converted into RPC tests.
+    for service, url in {
+        "PLATFORM_SERVICE_URL": "http://platform",
+        "CATALOG_SERVICE_URL": "http://shop-catalog",
+        "ORDER_SERVICE_URL": "http://shop-order",
+        "SUPPORT_SERVICE_URL": "http://shop-support",
+        "ERP_SERVICE_URL": "http://shop-erp",
+        "AGENT_SERVICE_URL": "http://agent",
+    }.items():
+        monkeypatch.setattr(settings, service, url)
+
+    from app.infra.db_bindings import PLATFORM, TABLE_DB
+
+    factories = {
+        name: async_sessionmaker(engine, expire_on_commit=False)
+        for name, engine in db_engines.items()
+    }
+    binds = {
+        mapper.class_: db_engines[TABLE_DB.get(mapper.local_table.name,
+                                                PLATFORM)]
+        for mapper in Base.registry.mappers
+    }
+    # Platform dependencies occasionally serve DTOs spanning platform-owned
+    # models; the test-facing setup session may seed every owner through binds.
+    factory = async_sessionmaker(
+        db_engines[PLATFORM], binds=binds, expire_on_commit=False)
 
     monkeypatch.setattr(redis_client, "get_redis", lambda: _ret(redis))
     monkeypatch.setattr(redis_client, "redis_client", redis)
@@ -127,12 +201,58 @@ async def client(redis, db_engine, monkeypatch):
 
     monkeypatch.setattr(db, "session_factory", _factory)
     monkeypatch.setattr(db, "SessionLocal", factory)
+    monkeypatch.setattr(db, "session_maker", lambda name: factories[name])
 
     async def _get_db():
         async with factory() as s:
             yield s
 
     monkeypatch.setattr(db, "get_db", _get_db)
+
+    # Route service-to-service httpx calls to the independently assembled ASGI
+    # applications.  This is a transport boundary, not router inclusion: each
+    # request still goes through serialization, auth headers, middleware and
+    # the owner service's dependency graph exactly like a network request.
+    service_apps = {
+        "platform": main.app,
+        "shop-catalog": catalog_app,
+        "shop-order": order_app,
+        "shop-support": support_app,
+        "shop-erp": erp_app,
+        "agent": agent_app,
+    }
+
+    class _ServiceMeshTransport(httpx.AsyncBaseTransport):
+        def __init__(self):
+            self._transports = {
+                host: ASGITransport(app=service_app)
+                for host, service_app in service_apps.items()
+            }
+
+        async def handle_async_request(self, request):
+            transport = self._transports.get(request.url.host)
+            if transport is None:
+                raise httpx.ConnectError(
+                    f"test service mesh has no route for {request.url.host}",
+                    request=request,
+                )
+            return await transport.handle_async_request(request)
+
+        async def aclose(self):
+            for transport in self._transports.values():
+                await transport.aclose()
+
+    real_async_client = httpx.AsyncClient
+    mesh_transport = _ServiceMeshTransport()
+
+    def _mesh_async_client(*args, **kwargs):
+        # Explicit transports belong to the test that supplied them.  All
+        # ordinary production clients use the service mesh and therefore fail
+        # on unknown hosts instead of accidentally reaching the network.
+        kwargs.setdefault("transport", mesh_transport)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _mesh_async_client)
 
     # The application Data API is a process singleton, while this fixture
     # deliberately gives every test an isolated SQLite database.  Its
@@ -164,3 +284,4 @@ async def client(redis, db_engine, monkeypatch):
     async with AsyncClient(transport=ASGITransport(app=main.app),
                            base_url="http://test") as c:
         yield c
+    await mesh_transport.aclose()

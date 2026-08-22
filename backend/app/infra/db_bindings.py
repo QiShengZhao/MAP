@@ -4,8 +4,9 @@
 「谁不能直接查谁」。把归属集中在这里，路由层、迁移链、跨库依赖检测就都能从
 同一份声明推导出来，不会各写一份然后互相漂移。
 
-灰度路径：四个库的连接串默认全部回落到 `DATABASE_URL`，此时物理上仍是一个
-库，行为与拆分前完全一致；逐个把 `*_DATABASE_URL` 指向新实例即可分批切库。
+灰度路径：只有显式设置 `DB_ALLOW_SHARED_FALLBACK=true` 才允许连接串回落到
+`DATABASE_URL`（适用于开发/测试或受控迁移）；生产进程只注入本域 URL，访问
+未配置外域时由 ``infra.db.url_of`` fail closed。
 """
 from __future__ import annotations
 
@@ -13,8 +14,9 @@ PLATFORM = "platform"   # AI Agent 平台 + 身份 + 计费 + 风控
 CATALOG = "catalog"     # 商品主数据
 ORDER = "order"         # 交易、履约、售后
 SUPPORT = "support"     # 客服工单
+ERP = "erp"             # 供应链、库存、渠道与 CRM
 
-LOGICAL_DBS: tuple[str, ...] = (PLATFORM, CATALOG, ORDER, SUPPORT)
+LOGICAL_DBS: tuple[str, ...] = (PLATFORM, CATALOG, ORDER, SUPPORT, ERP)
 
 # 归属划分依据：谁写这张表，谁就拥有它。读多写少的表跟随写方，
 # 读方通过 RPC + 本地冗余快照拿数据（见 app/infra/service_client.py）。
@@ -72,20 +74,20 @@ TABLE_DB: dict[str, str] = {
     "workflow_node_runs": PLATFORM,
     "mcp_server_defs": PLATFORM,
     "seller_shops": PLATFORM,        # 商家店铺门面：随租户，平台管理端入驻审核
-    # ERP Agent 编排：随 ERP 域（访问方全部在 shop_erp，CATALOG 会话）
-    "erp_agent_runs": CATALOG,
-    "erp_agent_actions": CATALOG,
-    "erp_agent_approvals": CATALOG,
-    "erp_agent_memories": CATALOG,
-    "erp_outbox_events": CATALOG,   # 事件总线 outbox：随 ERP 域（写方同库）
-    "erp_audit_events": CATALOG,    # 审计日志：随 ERP 域（写方同库）
+    # ERP Agent 编排：随 ERP 域（访问方全部在 shop_erp，ERP 会话）
+    "erp_agent_runs": ERP,
+    "erp_agent_actions": ERP,
+    "erp_agent_approvals": ERP,
+    "erp_agent_memories": ERP,
+    "erp_outbox_events": ERP,
+    "erp_audit_events": ERP,
     # Agent 决策/结果（二期批次 A · N2）。概念上属平台域，但**唯一写方**是
     # MAPstore/services/shop_erp/api.py 的决策捕获，跑在 CATALOG 会话上；绑 PLATFORM
     # 会在分库那天写进没有该表的库。按本文件既定的「表随访问方会话」规则
     # 归 CATALOG，与上面 erp_agent_* 同批。批次 F 的结算器要从平台侧读它时
     # 走 service_client RPC，不要直连。
-    "agent_decisions": CATALOG,
-    "decision_outcomes": CATALOG,
+    "agent_decisions": PLATFORM,
+    "decision_outcomes": PLATFORM,
     # 外生冲击持久化（3A0-8b，顺手处理 settler.py 同款"零调用方"问题）。
     # 概念上与 guard_targets 同属治理概念，但**唯一读方**
     # （intelligence.outcome.settler._active_shock）已经持有
@@ -183,7 +185,7 @@ TABLE_DB: dict[str, str] = {
     "product_bundle_items": CATALOG,
     "product_relations": CATALOG,
     # C5 店铺装修：CMS 页面 A/B 版本
-    "erp_website_page_variants": CATALOG,
+    "erp_website_page_variants": ERP,
     # C6 评价 UGC：商品 Q&A 与评价邀请幂等表
     "product_questions": CATALOG,
     "product_answers": CATALOG,
@@ -208,81 +210,73 @@ TABLE_DB: dict[str, str] = {
     # （改汇率＝封存旧段 + 覆写当前值），拆开就成了跨库事务。
     "fx_rate_history": CATALOG,
     # ERP 商家运营域（shop_erp）：商品扩展/供应链/采集/上架/网站
-    "erp_suppliers": CATALOG,
-    "erp_product_extras": CATALOG,
-    "erp_warehouses": CATALOG,
-    "erp_inventory": CATALOG,
-    "erp_stock_movements": CATALOG,
+    "erp_suppliers": ERP,
+    "erp_product_extras": ERP,
+    "erp_warehouses": ERP,
+    "erp_inventory": ERP,
+    "erp_stock_movements": ERP,
     # 批次 D · D3 库存完整性
-    "erp_presale_windows": CATALOG,
-    "erp_backorders": CATALOG,
-    "erp_inventory_lots": CATALOG,
+    "erp_presale_windows": ERP,
+    "erp_backorders": ERP,
+    "erp_inventory_lots": ERP,
     # 批次 D · D6 数据迁入迁出与站点绑定
-    "data_import_batches": CATALOG,
+    # D6 job state is owned by the ERP data-transfer service.  ProductImportRef
+    # is the one exception: Catalog owns the idempotency authority because it
+    # is written together with the product and is consumed by Catalog RPC.
+    "data_import_batches": ERP,
     "product_import_refs": CATALOG,
-    "data_export_jobs": CATALOG,
-    "shop_site_bindings": CATALOG,
+    "data_export_jobs": ERP,
+    "shop_site_bindings": ERP,
     # 批次 E · E4 亚太支付/税务/承运商路由
     "payment_methods": ORDER,
     "apac_tax_rules": ORDER,
-    "apac_carrier_routes": CATALOG,
+    "apac_carrier_routes": ERP,
     # 批次 E · E1 通知（支持域）
-    "notification_providers": SUPPORT,
-    "notification_preferences": SUPPORT,
-    "notification_messages": SUPPORT,
+    # APAC notification configuration/outbox is only written by shop_erp;
+    # keep it with the ERP workflow that owns dispatch and retries.
+    "notification_providers": ERP,
+    "notification_preferences": ERP,
+    "notification_messages": ERP,
     # 批次 E · E2 会员 / E3 B2B
-    "customer_profiles": CATALOG,
-    "customer_points_ledgers": CATALOG,
-    "customer_store_credits": CATALOG,
-    "customer_subscriptions": CATALOG,
-    "b2b_price_tiers": CATALOG,
-    "b2b_quote_requests": CATALOG,
-    "b2b_quote_lines": CATALOG,
-    # 批次 E · E1 通知中心多通道
-    "notification_providers": CATALOG,
-    "notification_preferences": CATALOG,
-    "notification_messages": CATALOG,
-    # 批次 E · E2 客户与会员
-    "customer_profiles": CATALOG,
-    "customer_points_ledgers": CATALOG,
-    "customer_store_credits": CATALOG,
-    "customer_subscriptions": CATALOG,
-    # 批次 E · E3 B2B 批发
-    "b2b_price_tiers": CATALOG,
-    "b2b_quote_requests": CATALOG,
-    "b2b_quote_lines": CATALOG,
-    "erp_product_images": CATALOG,
-    "erp_collection_tasks": CATALOG,
-    "erp_migration_tasks": CATALOG,
-    "erp_listing_tasks": CATALOG,
-    "erp_channel_listings": CATALOG,
-    "erp_channel_connections": CATALOG,
-    "erp_channel_stores": CATALOG,
-    "erp_replenishment_plans": CATALOG,
-    "erp_source_snapshots": CATALOG,
-    "erp_supplier_offers": CATALOG,
-    "erp_supplier_offer_prices": CATALOG,
-    "erp_purchase_orders": CATALOG,
-    "erp_purchase_items": CATALOG,
-    "erp_purchase_reconciliations": CATALOG,
-    "erp_purchase_shipments": CATALOG,
-    "erp_purchase_returns": CATALOG,
-    "erp_purchase_inspections": CATALOG,
-    "erp_supplier_follow_up_tasks": CATALOG,
-    "erp_supplier_webhook_events": CATALOG,
-    "erp_carriers": CATALOG,
-    "erp_website_sites": CATALOG,
-    "erp_website_pages": CATALOG,
-    "erp_website_i18n": CATALOG,
-    "erp_website_seo": CATALOG,
+    "customer_profiles": ERP,
+    "customer_points_ledgers": ERP,
+    "customer_store_credits": ERP,
+    "customer_subscriptions": ERP,
+    "b2b_price_tiers": ERP,
+    "b2b_quote_requests": ERP,
+    "b2b_quote_lines": ERP,
+    "erp_product_images": ERP,
+    "erp_collection_tasks": ERP,
+    "erp_migration_tasks": ERP,
+    "erp_listing_tasks": ERP,
+    "erp_channel_listings": ERP,
+    "erp_channel_connections": ERP,
+    "erp_channel_stores": ERP,
+    "erp_replenishment_plans": ERP,
+    "erp_source_snapshots": ERP,
+    "erp_supplier_offers": ERP,
+    "erp_supplier_offer_prices": ERP,
+    "erp_purchase_orders": ERP,
+    "erp_purchase_items": ERP,
+    "erp_purchase_reconciliations": ERP,
+    "erp_purchase_shipments": ERP,
+    "erp_purchase_returns": ERP,
+    "erp_purchase_inspections": ERP,
+    "erp_supplier_follow_up_tasks": ERP,
+    "erp_supplier_webhook_events": ERP,
+    "erp_carriers": ERP,
+    "erp_website_sites": ERP,
+    "erp_website_pages": ERP,
+    "erp_website_i18n": ERP,
+    "erp_website_seo": ERP,
     # 批次 D · D4 商户开放 API + Webhook
-    "merchant_api_keys": CATALOG,
-    "webhook_subscriptions": CATALOG,
-    "webhook_deliveries": CATALOG,
+    "merchant_api_keys": ERP,
+    "webhook_subscriptions": ERP,
+    "webhook_deliveries": ERP,
     # ERP CRM（跨境 B2B 客户管理 + Agent 智能）
-    "crm_contacts": CATALOG,
-    "crm_interactions": CATALOG,
-    "crm_tasks": CATALOG,
+    "crm_contacts": ERP,
+    "crm_interactions": ERP,
+    "crm_tasks": ERP,
 
     # ---------------- order ----------------
     "orders": ORDER,
@@ -315,21 +309,25 @@ TABLE_DB: dict[str, str] = {
     "seller_ledger_entries": ORDER,
     "seller_payouts": ORDER,
     "processed_webhook_events": ORDER,  # 支付回调幂等表，跟随交易
+    "order_erp_stock_outbox": ORDER,    # 订单事务内可靠投递 ERP 库存 RPC
+    "order_domain_events": ORDER,      # 订单事务内可靠发布领域事实
     # 支付通道配置（B6-4）：与 shipping_zones / tax_rules 同理——收款选路
     # 是下单能力，管理端低频写、交易域逐单读（B6-5 的 get_payment_provider
     # 拿调用方会话查它），跟随交易域才不会让每笔下单跨库。
     "payment_channels": ORDER,
-    "erp_fulfillment_batches": ORDER,   # ERP 打单发货（履约）
-    "erp_fulfillment_items": ORDER,
+    # ERP 自己的拣货/打单批次编排状态；订单与运单事实仍归 ORDER，ERP 通过 RPC
+    # 推进。把这两张放 ORDER 会导致 shop-erp 的 ERP 会话在物理分库后直接缺表。
+    "erp_fulfillment_batches": ERP,
+    "erp_fulfillment_items": ERP,
 
     # ---------------- support ----------------
     "support_tickets": SUPPORT,
     "support_messages": SUPPORT,
     "support_reply_templates": SUPPORT,
     # 批次 E · E1 通知中心多通道
-    "notification_providers": SUPPORT,
-    "notification_preferences": SUPPORT,
-    "notification_messages": SUPPORT,
+    "notification_providers": ERP,
+    "notification_preferences": ERP,
+    "notification_messages": ERP,
     # 3I4 数据质量规则/运行/告警：平台治理事实源
     "data_quality_rules": PLATFORM,
     "data_quality_runs": PLATFORM,

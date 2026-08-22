@@ -1,5 +1,4 @@
 from contextlib import asynccontextmanager
-import asyncio
 import json as _json
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
@@ -19,36 +18,13 @@ from app.api import (routes_auth, routes_workspace, routes_run, routes_stream,
                      routes_skill, routes_agent, routes_policy,
                      routes_sandbox, routes_admin, routes_billing,
                      routes_risk, routes_internal, routes_ws, routes_memory,
-                     routes_platform, routes_platform_ops, routes_seo,
+                     routes_platform, routes_platform_ops, routes_site,
+                     routes_store_gateway,
                      routes_workflow, routes_mcp, routes_platform_agent,
                      routes_agent_accounts, routes_eval, routes_annotation,
                      routes_data_platform, routes_metrics)
 from app.api import routes_rsi
 from app.api import routes_experiment
-# 电商微服务路由（应用层拆分：代码在 MAPstore/services/ 独立目录；
-# 单进程部署时经此聚合兼容，独立部署时由各微服务进程承载）
-from MAPstore.services.shop_catalog import api as micro_catalog
-from MAPstore.services.shop_catalog import product_model_api as micro_product_model
-from MAPstore.services.shop_catalog import storefront_api as micro_storefront
-from MAPstore.services.shop_catalog import ugc_api as micro_ugc
-from MAPstore.services.shop_order import api as micro_order
-from MAPstore.services.shop_support import api as micro_support
-from MAPstore.services.shop_erp import api as micro_erp
-from MAPstore.services.shop_erp import workflow_api as micro_erp_workflow
-from MAPstore.services.shop_erp import promo_rules_api as micro_promo_rules
-from MAPstore.services.shop_erp import openapi as micro_openapi
-from MAPstore.services.shop_erp import order_operations_api as micro_order_ops
-from MAPstore.services.shop_erp import webhooks as micro_webhooks
-from MAPstore.services.shop_erp import merchant_api as micro_merchant_api
-from MAPstore.services.shop_erp import inventory_integrity_api as micro_inventory
-from MAPstore.services.shop_erp import data_transfer_api as micro_data_transfer
-from MAPstore.services.shop_erp import apac_market_api as micro_apac
-from MAPstore.services.shop_erp.events import outbox_loop
-from MAPstore.services.shop_erp.purchase_patrol import patrol_loop
-from MAPstore.services.shop_erp.supplier_follow_up import follow_up_loop
-from MAPstore.services.shop_erp.purchase_tracking import purchase_tracking_loop
-
-
 async def bootstrap_platform_admins():
     """启动时将 PLATFORM_ADMIN_EMAILS 白名单内的已存在账号提权为平台管理员
     （新注册账号在 register/OAuth 路径自动获得）。失败不影响启动。"""
@@ -96,41 +72,12 @@ async def lifespan(app: FastAPI):
     await object_storage.ensure_bucket()
     await bootstrap_platform_admins()
     await bootstrap_platform_tenant()
-    # B6-4：启用通道存了密文但主密钥缺失 → 生产启动即失败，
-    # 不要等第一笔订单在结算时才发现（batchB-plan §8.2）
-    from MAPstore.backend.platform_services.payment.channels import startup_self_check
-    await startup_self_check()
-    erp_outbox_worker = asyncio.create_task(outbox_loop())
-    event_signal_worker = None
-    if settings.EVENT_SIGNAL_FEED_ENABLED:
-        # B8 收尾：领域事件的第一个消费者（事件 → agent Signals），默认关闭
-        from MAPstore.packs.commerce.event_signal_feed import event_signal_feed_loop
-        event_signal_worker = asyncio.create_task(event_signal_feed_loop())
-    erp_patrol_worker = asyncio.create_task(
-        patrol_loop())
-    erp_follow_up_worker = asyncio.create_task(
-        follow_up_loop())
-    erp_tracking_worker = asyncio.create_task(
-        purchase_tracking_loop())
-    from MAPstore.services.shop_erp.webhooks import webhook_dispatch_loop
-    webhook_worker = asyncio.create_task(webhook_dispatch_loop())
     if settings.EVENT_BUS == "kafka":
         from app.eventbus.kafka_client import ensure_topics
         await ensure_topics()
     try:
         yield
     finally:
-        if event_signal_worker is not None:
-            event_signal_worker.cancel()
-        erp_outbox_worker.cancel()
-        erp_patrol_worker.cancel()
-        erp_follow_up_worker.cancel()
-        erp_tracking_worker.cancel()
-        webhook_worker.cancel()
-        await asyncio.gather(erp_outbox_worker, erp_patrol_worker,
-                             erp_follow_up_worker,
-                             erp_tracking_worker, webhook_worker,
-                             return_exceptions=True)
         deregister_app(nacos_handle)
     if settings.EVENT_BUS == "kafka":
         from app.eventbus.kafka_client import KafkaProducerHolder
@@ -163,45 +110,13 @@ for r in (routes_auth, routes_workspace, routes_run, routes_stream,
           routes_approval, routes_artifact, routes_usage, routes_skill,
           routes_agent, routes_policy, routes_sandbox, routes_admin,
           routes_billing, routes_risk, routes_internal, routes_ws,
-          routes_memory, routes_platform, routes_platform_ops, routes_seo,
+          routes_memory, routes_platform, routes_platform_ops, routes_site,
+          routes_store_gateway,
           routes_workflow, routes_mcp, routes_platform_agent,
           routes_agent_accounts, routes_eval, routes_annotation,
           routes_data_platform, routes_metrics, routes_rsi,
           routes_experiment):
     app.include_router(r.router)
-# 电商微服务路由聚合（兼容单进程部署与现有测试）
-app.include_router(micro_catalog.router)
-app.include_router(micro_product_model.erp_router)
-app.include_router(micro_product_model.public_router)
-app.include_router(micro_storefront.erp_router)
-app.include_router(micro_storefront.public_router)
-app.include_router(micro_ugc.erp_router)
-app.include_router(micro_ugc.public_router)
-app.include_router(micro_order.router)
-app.include_router(micro_support.router)
-app.include_router(micro_support.shop_router)   # 前台联系表单 /v1/shop/contact
-app.include_router(micro_erp.router)
-app.include_router(micro_erp_workflow.router)
-app.include_router(micro_promo_rules.router)
-app.include_router(micro_openapi.router)
-app.include_router(micro_webhooks.router)
-app.include_router(micro_merchant_api.router)
-app.include_router(micro_inventory.router)
-app.include_router(micro_data_transfer.router)
-app.include_router(micro_apac.notifications_router)
-app.include_router(micro_apac.customers_router)
-app.include_router(micro_apac.b2b_router)
-app.include_router(micro_apac.payments_router)
-app.include_router(micro_apac.tax_router)
-app.include_router(micro_apac.carriers_router)
-app.include_router(micro_apac.setup_router)
-app.include_router(micro_order_ops.router)
-# 电商域内部端点也聚合进来：混合拓扑（部分服务已拆出、其余留在单体）时，
-# 拆出去的服务经 *_SERVICE_URL 指回单体即可取数
-from MAPstore.services.shop_catalog import internal_api as catalog_internal  # noqa: E402
-from MAPstore.services.shop_order import internal_api as order_internal  # noqa: E402
-app.include_router(catalog_internal.router)
-app.include_router(order_internal.router)
 app.include_router(routes_agent.models_router)
 app.include_router(routes_workflow.runs_router)
 
@@ -315,22 +230,6 @@ async def admin_spa(rest: str):
     # 管理端为 React SPA（console 构建产物）：静态资源按文件返回，
     # 其余深链回退入口 HTML（含路径穿越防护：is_relative_to 校验）
     root = Path("app/static/admin").resolve()
-    p = (root / rest).resolve()
-    if rest and p.is_relative_to(root) and p.is_file():
-        return FileResponse(p)
-    return FileResponse(root / "index.html")
-
-
-@app.get("/store", include_in_schema=False)
-async def store_entry():  # React 商城前台（青花瓷主题）
-    return RedirectResponse("/store/")
-
-
-@app.get("/store/{rest:path}", include_in_schema=False)
-async def store_spa(rest: str):
-    # 前台为 React SPA（BrowserRouter basename=/store）：命中文件按文件返回，
-    # 其余深链（/store/product/xxx 等）回退入口 HTML（含路径穿越防护）
-    root = (_MAPSTORE_STATIC_ROOT / "store").resolve()
     p = (root / rest).resolve()
     if rest and p.is_relative_to(root) and p.is_file():
         return FileResponse(p)

@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.domain.models import PaymentChannel
+from MAPstore.backend.domain.commerce_order_models import PaymentChannel
 from app.infra.db import session_for
 from app.infra.db_bindings import ORDER
 from app.security.secret_box import (ENVELOPE_VERSION, SecretBoxError,

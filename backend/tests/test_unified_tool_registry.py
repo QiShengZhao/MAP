@@ -249,7 +249,7 @@ async def test_erp_session_bound_handlers_delegate_to_legacy(db_session):
 
     from app.api.deps import AuthContext
     from MAPstore.backend.domain.erp_models import ErpPurchaseOrder, ErpSupplierFollowUpTask
-    from app.domain.models import Product
+    from MAPstore.backend.domain.catalog_models import Product
     from MAPstore.services.shop_erp import erp_pure as pure
     from MAPstore.services.shop_erp.stock_ops import query_available_inventory
 
@@ -416,7 +416,7 @@ async def test_product_create_draft_handler_delegates_to_persist(
 
     from app.api.deps import AuthContext
     from MAPstore.backend.domain.erp_models import ErpSupplierOffer
-    from app.domain.models import Product
+    from MAPstore.backend.domain.catalog_models import Product
     from MAPstore.services.shop_erp import agent_runtime as ar
 
     bound = erp_handlers.build_erp_handlers()

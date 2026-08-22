@@ -15,6 +15,7 @@ from app.config import settings
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_support import api as support_api
+from MAPstore.services.shop_support import internal_api as support_internal
 
 
 @asynccontextmanager
@@ -44,6 +45,7 @@ app.add_middleware(
 
 app.include_router(support_api.router)
 app.include_router(support_api.shop_router)   # 前台联系表单 /v1/shop/contact
+app.include_router(support_internal.router)
 
 
 @app.get("/healthz")

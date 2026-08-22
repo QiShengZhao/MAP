@@ -16,7 +16,8 @@ from sqlalchemy import select
 
 from app.config import settings
 from MAPstore.backend.domain.erp_models import ErpAuditEvent
-from app.domain.models import PaymentChannel, User
+from app.domain.models import User
+from MAPstore.backend.domain.commerce_order_models import PaymentChannel
 
 pytestmark = pytest.mark.asyncio
 

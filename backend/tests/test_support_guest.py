@@ -6,8 +6,10 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import (PLATFORM_TENANT_SLUG, Product, ShippingZone,
-                               SupportTicket, Tenant, User)
+from app.domain.models import PLATFORM_TENANT_SLUG, Tenant, User
+from MAPstore.backend.domain.catalog_models import Product
+from MAPstore.backend.domain.commerce_order_models import ShippingZone
+from MAPstore.backend.domain.support_models import SupportTicket
 from MAPstore.services.shop_support import support_flow as flow
 
 pytestmark = pytest.mark.asyncio

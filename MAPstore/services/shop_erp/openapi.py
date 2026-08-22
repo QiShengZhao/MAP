@@ -13,10 +13,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.api.deps import AuthContext, get_auth, require_role
+from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from MAPstore.backend.domain.d4_openapi_models import MerchantApiKey
 from app.infra.db import get_db_for
-from app.infra.db_bindings import CATALOG
+from app.infra.db_bindings import ERP
 from app.platform_services.ratelimit import (RateLimitUnavailable,
                                               allow_distributed)
 from MAPstore.services.shop_erp.audit import record_audit
@@ -24,7 +24,7 @@ from MAPstore.services.shop_erp.audit import record_audit
 
 router = APIRouter(prefix="/v1/erp/merchant-api-keys",
                    tags=["shop-erp-openapi"])
-get_db_erp = get_db_for(CATALOG)
+get_db_erp = get_db_for(ERP)
 _erp_admin = require_role("owner", "admin")
 
 KEY_PREFIX = "map_live_"

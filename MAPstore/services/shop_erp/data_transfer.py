@@ -2,14 +2,15 @@
 import csv
 import io
 import json
+from uuid import uuid4
 from datetime import datetime
 
 from sqlalchemy import select
 
 from MAPstore.backend.domain.d6_data_transfer import (
-    DataExportJob, DataImportBatch, ProductImportRef, ShopSiteBinding)
+    DataExportJob, DataImportBatch, ShopSiteBinding)
 from MAPstore.backend.domain.erp_models import CrmContact, ErpWebsiteSite
-from app.domain.models import Order, Product, ProductVariant, uid
+from app.infra.service_client import CatalogClient, OrderClient
 
 
 SUPPORTED_SOURCES = frozenset({"shopify", "amazon", "csv"})
@@ -35,26 +36,20 @@ async def import_products(db, *, tenant_id: str, shop_id: str,
             errors.append({"row": idx, "error": "name is required"})
             continue
         if not external_id:
-            external_id = f"{source}-{idx}-{uid()[:8]}"
-        existing_ref = await db.scalar(select(ProductImportRef).where(
-            ProductImportRef.tenant_id == tenant_id,
-            ProductImportRef.source == source,
-            ProductImportRef.external_id == external_id))
-        if existing_ref:
-            succeeded += 1
+            external_id = f"{source}-{idx}-{uuid4().hex[:8]}"
+        # ProductImportRef is Catalog-owned idempotency state.  Do not query it
+        # from the ERP session: the Catalog RPC performs the lookup and returns
+        # the existing product snapshot on retries.
+        imported = await CatalogClient().import_products(
+            tenant_id=tenant_id, source=source,
+            rows=[{**row, "external_id": external_id}], db=db)
+        product_id = str(imported.get("product_id") or
+                         (imported.get("product") or {}).get("id") or
+                         ((imported.get("products") or [{}])[0]).get("id") or
+                         "")
+        if not product_id:
+            errors.append({"row": idx, "error": "catalog did not return product_id"})
             continue
-        product = Product(
-            tenant_id=tenant_id, name=name[:255],
-            description=str(row.get("description") or "")[:2000],
-            price_cents=int(row.get("price_cents") or 0),
-            currency=str(row.get("currency") or "USD")[:8],
-            stock=int(row.get("stock") or 0),
-            active=bool(row.get("active", True)))
-        db.add(product)
-        await db.flush()
-        db.add(ProductImportRef(
-            tenant_id=tenant_id, source=source, external_id=external_id,
-            product_id=product.id))
         succeeded += 1
     batch.succeeded_rows = succeeded
     batch.failed_rows = len(errors)
@@ -78,8 +73,7 @@ async def export_entities(db, *, tenant_id: str, shop_id: str,
     db.add(job)
     await db.flush()
     if entity_type == "products":
-        rows = list(await db.scalars(select(Product).where(
-            Product.tenant_id == tenant_id)))
+        rows = await CatalogClient().tenant_products(tenant_id, db=db)
         data = [_product_row(p) for p in rows]
     elif entity_type == "customers":
         rows = list(await db.scalars(select(CrmContact).where(
@@ -89,12 +83,13 @@ async def export_entities(db, *, tenant_id: str, shop_id: str,
             "email": r.email, "phone": r.phone, "country": r.country,
         } for r in rows]
     else:
-        rows = list(await db.scalars(select(Order).where(
-            Order.tenant_id == tenant_id)))
+        rows = await OrderClient().tenant_orders(tenant_id, db=db)
         data = [{
-            "id": r.id, "order_no": r.order_no, "status": r.status,
-            "currency": r.currency, "subtotal_cents": r.subtotal_cents,
-            "total_cents": r.total_cents, "created_at": r.created_at.isoformat(),
+            "id": r.get("id", ""), "order_no": r.get("order_no", ""),
+            "status": r.get("status", ""), "currency": r.get("currency", ""),
+            "subtotal_cents": r.get("subtotal_cents", 0),
+            "total_cents": r.get("total_cents", 0),
+            "created_at": r.get("created_at", ""),
         } for r in rows]
     payload = {"version": version, "entity_type": entity_type,
                "shop_id": shop_id or tenant_id, "count": len(data),
@@ -111,12 +106,14 @@ async def export_entities(db, *, tenant_id: str, shop_id: str,
     return job
 
 
-def _product_row(p: Product) -> dict:
+def _product_row(p: dict) -> dict:
     return {
-        "id": p.id, "name": p.name, "slug": p.slug,
-        "description": p.description, "price_cents": p.price_cents,
-        "currency": p.currency, "stock": p.stock,
-        "category_id": p.category_id, "active": p.active,
+        "id": p.get("id", ""), "name": p.get("name", ""),
+        "slug": p.get("slug", ""), "description": p.get("description", ""),
+        "price_cents": p.get("price_cents", 0),
+        "currency": p.get("currency", "USD"), "stock": p.get("stock", 0),
+        "category_id": p.get("category_id", ""),
+        "active": p.get("active", False),
     }
 
 

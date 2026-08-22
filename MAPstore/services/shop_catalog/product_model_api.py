@@ -3,10 +3,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.api.deps import AuthContext, get_auth, require_role
+from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from app.infra.db import get_db_for
 from app.infra.db_bindings import CATALOG
-from app.domain.models import Product
+from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.services.shop_common import resolve_shop_id
 from MAPstore.services.shop_catalog.product_model import (
     BundleStockError, create_attribute_def, get_product_model,

@@ -5,7 +5,7 @@ from sqlalchemy import select
 
 from MAPstore.backend.domain.c6_ugc_models import (
     ProductAnswer, ProductQuestion, ReviewInviteOutbox)
-from app.domain.models import ProductReview
+from MAPstore.backend.domain.catalog_models import ProductReview
 
 
 MAX_REVIEW_PHOTOS = 6

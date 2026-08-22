@@ -8,7 +8,7 @@ from MAPstore.backend.domain.d4_openapi_models import (MerchantApiKey,
                                            WebhookDelivery,
                                            WebhookSubscription)
 from MAPstore.backend.domain.erp_models import ErpOutboxEvent
-from app.domain.models import Product
+from MAPstore.backend.domain.catalog_models import Product
 from app.security.secret_box import SecretBoxError
 from MAPstore.services.shop_erp.openapi import (
     KEY_PREFIX, _hash_key, _mask, _validate_scopes, check_merchant_rate,

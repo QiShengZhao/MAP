@@ -119,7 +119,8 @@ from app.domain import guard_models  # noqa: E402,F401 registers exogenous_shock
 from app.domain.eval_models import (EvalRegistryCase, EvalRegistryDivergenceReport,  # noqa: E402
                                     EvalRegistryResult, EvalRegistryRun,
                                     EvalRegistrySuite)
-from app.domain.models import AgentDecision, Base, DecisionOutcome  # noqa: E402
+from app.domain.models import Base
+from agent.domain.models import AgentDecision, DecisionOutcome
 from app.domain.reward_models import (RewardApprovalCredential, RewardRecord,  # noqa: E402
                                       RewardSpec)
 from agent.engine.eval.change_gate import ChangeDescriptor, ChangeType, gate_change  # noqa: E402

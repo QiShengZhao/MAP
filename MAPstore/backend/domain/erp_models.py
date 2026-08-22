@@ -1,10 +1,11 @@
 """ERP 独立数据模型（对标店小秘的一站式电商运营服务）。
 
 设计约定：
-- 与电商域共用数据库，全部表带 tenant_id，表名 erp_* 前缀，RLS 租户隔离兜底
-  （迁移 0030 建表后执行 RLS_SQL 自动补齐策略）。
+- ERP 独立逻辑数据库，全部表带 tenant_id，表名 erp_* 前缀，RLS 租户隔离兜底
+  （迁移 0030 建表后执行 RLS_SQL 自动补齐策略）。ERP 不依赖交易域会话。
 - 对 products / orders / shipments 只做**弱引用**（存 id 不建外键），
-  跨域解耦：ERP 是运营视角，商品/订单是交易域事实，两域互不拥有。
+  跨域解耦：ERP 是运营视角，商品/订单是交易域事实，两域互不拥有；
+  商品、订单和身份通过内部 RPC/事件或本地快照消费。
 - 商品主档（价格/库存/安全库存）仍在 Product / ProductVariant；
   ERP 只存运营扩展属性（采购价/条码/供应商/多仓库存/任务轨迹）。
 """
@@ -14,7 +15,7 @@ from sqlalchemy import (Boolean, DateTime, Index, Integer, JSON, String, Text,
                         UniqueConstraint, text)
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.domain.models import Base, now, uid
+from app.infra.db_base import Base, now, uid
 
 
 class ErpSupplier(Base):

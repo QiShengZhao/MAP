@@ -162,7 +162,7 @@ async def test_console_product_form_does_not_wipe_untouched_fields(client):
 
 def test_audit_script_flags_translated_claims():
     """守卫只在保存时生效，历史商品要靠离线扫描——译文里的声明同样要抓到。"""
-    from app.domain.models import Product
+    from MAPstore.backend.domain.catalog_models import Product
     from scripts.audit_cert_claims import claims_without_certificate
 
     p = Product(name="Power Bank", description="Slim power bank.",

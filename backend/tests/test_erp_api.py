@@ -9,7 +9,8 @@ import pytest
 
 # 注册 ERP 表到 Base.metadata（conftest 的 create_all 才能建出 erp_* 表）
 from MAPstore.backend.domain import erp_models  # noqa: F401
-from app.domain.models import Order, OrderItem, Product, ProductVariant
+from MAPstore.backend.domain.catalog_models import Product, ProductVariant
+from MAPstore.backend.domain.commerce_order_models import Order, OrderItem
 
 
 async def _register(client, email: str, tenant: str):
@@ -30,6 +31,20 @@ async def _make_product(client, db_mod, tid: str, name="测试商品",
         s.add(p)
         await s.commit()
         return p.id
+
+
+async def _catalog_projection(db_mod, tenant_id: str, product_id: str) -> dict:
+    """Advance ERP's durable stock outbox and read Catalog through its RPC."""
+    from app.infra.db_bindings import ERP
+    from app.infra.service_client import catalog_client
+    from MAPstore.services.shop_erp.stock_sync import dispatch_pending_stock_sync
+
+    async with db_mod.session_maker(ERP)() as erp_db:
+        while await dispatch_pending_stock_sync(db=erp_db):
+            pass
+    row = await catalog_client.product(tenant_id=tenant_id, product_id=product_id)
+    assert row is not None
+    return row
 
 
 async def test_erp_requires_auth(client):
@@ -69,19 +84,17 @@ async def test_erp_inventory_movement_syncs_stock(client):
                           json={"product_id": pid, "qty": 7, "type": "in",
                                 "reason": "采购入库"})
     assert r.status_code == 200
-    # 主档库存同步：3 + 7 = 10
-    from sqlalchemy import select
-    async with db_mod.SessionLocal() as s:
-        p = await s.scalar(select(Product).where(Product.id == pid))
-        assert p.stock == 10
+    # Consume the committed ERP outbox, then inspect the Catalog authority.
+    p = await _catalog_projection(db_mod, reg["tenant_id"], pid)
+    assert p["stock"] == 10
 
     r = await client.post("/v1/erp/inventory/movement", headers=h,
                           json={"product_id": pid, "qty": 2, "type": "out",
                                 "reason": "发货"})
     assert r.status_code == 200
+    p = await _catalog_projection(db_mod, reg["tenant_id"], pid)
+    assert p["stock"] == 8
     async with db_mod.SessionLocal() as s:
-        p = await s.scalar(select(Product).where(Product.id == pid))
-        assert p.stock == 8
         audit_count = await s.scalar(select(func.count()).select_from(
             erp_models.ErpAuditEvent).where(
                 erp_models.ErpAuditEvent.tenant_id == reg["tenant_id"],
@@ -105,6 +118,12 @@ async def test_erp_member_cannot_mutate_inventory(client):
             TenantMember.user_id == reg["user_id"]))
         member.role = "member"
         await s.commit()
+    # Service auth is claim-based; an already issued owner token retains its
+    # role until expiry.  Obtain a fresh token after the role change.
+    tok = (await client.post("/v1/auth/login", json={
+        "email": "erp-member@x.com", "password": "Str0ng!Passw0rd"
+    })).json()["access_token"]
+    h = {"Authorization": f"Bearer {tok}"}
     r = await client.post("/v1/erp/inventory/movement", headers=h,
                           json={"product_id": "x", "qty": 1, "type": "in"})
     assert r.status_code == 403
@@ -171,9 +190,8 @@ async def test_erp_purchase_suggestion_po_and_receive(client):
                           headers=h, json={})
     assert r.status_code == 200
     assert r.json()["status"] == "received"
-    async with db_mod.SessionLocal() as s:
-        p = await s.scalar(select(Product).where(Product.id == pid))
-        assert p.stock == 12
+    p = await _catalog_projection(db_mod, reg["tenant_id"], pid)
+    assert p["stock"] == 12
 
 
 async def test_erp_purchase_invoice_reconciliation(client):
@@ -510,12 +528,12 @@ async def test_erp_fulfillment_batch_and_ship(client):
                           headers=h, json={"tracking": {oid: "LP123456789"}})
     assert r.status_code == 200
     assert r.json()["shipped"] == 1
+    p = await _catalog_projection(db_mod, tid, pid)
     # 订单置 shipped + 扣库存 2（10 → 8）
     async with db_mod.SessionLocal() as s:
         o = await s.get(Order, oid)
         assert o.status == "shipped"
-        p = await s.scalar(select(Product).where(Product.id == pid))
-        assert p.stock == 8
+    assert p["stock"] == 8
 
 
 async def test_erp_stats_overview_and_ask(client):
@@ -720,7 +738,7 @@ async def test_agent_source_refresh_of_published_product_requires_approval(clien
 
 
 async def test_erp_create_product_and_categories(client):
-    from app.domain.models import ShopCategory
+    from MAPstore.backend.domain.catalog_models import ShopCategory
     from app.infra import db as db_mod
     reg, h = await _register(client, "erp10@x.com", "erp10")
     tid = reg["tenant_id"]
@@ -839,6 +857,7 @@ async def test_erp_update_product_and_supplier(client):
     r = await client.put(f"/v1/erp/products/{pid}", headers=h, json={
         "price_cents": 2599, "stock": 88, "safety_stock": 10})
     assert r.status_code == 200
+    await _catalog_projection(db_mod, reg["tenant_id"], pid)
     r = await client.get(f"/v1/erp/products/{pid}", headers=h)
     p = r.json()["product"]
     assert p["price_cents"] == 2599
@@ -1091,7 +1110,7 @@ async def test_erp_product_listing_validation(client):
     assert r.status_code == 200
     # 批量上架：缺售价/分类的商品逐条失败，不影响其他条
     from sqlalchemy import select
-    from app.domain.models import Product
+    from MAPstore.backend.domain.catalog_models import Product
     async with db_mod.SessionLocal() as s:
         bad = Product(tenant_id=reg["tenant_id"], name="残缺商品",
                       price_cents=0, active=False)
@@ -1151,7 +1170,7 @@ async def test_erp_product_events_and_cache_invalidation(client):
 
 async def test_erp_product_import_skips_invalid_active_rows(client):
     """CSV 导入：active=true 但缺售价/缺分类的行跳过（skipped），不进库。"""
-    from app.domain.models import Product
+    from MAPstore.backend.domain.catalog_models import Product
     from app.infra import db as db_mod
     from sqlalchemy import select
     reg, h = await _register(client, "erp-import-skip@x.com", "erp-import-skip")

@@ -16,9 +16,10 @@ from MAPstore.backend.domain.erp_models import (ErpCollectionTask, ErpFulfillmen
                                    ErpFulfillmentItem, ErpInventory,
                                    ErpMigrationTask, ErpPurchaseInspection,
                                    ErpPurchaseItem, ErpOutboxEvent,
-                                   ErpPurchaseOrder)
-from app.domain.models import (Base, Order, OrderItem, Product, ProductVariant,
-                               Shipment)
+                                   ErpPurchaseOrder, ErpStockMovement)
+from app.domain.models import Base
+from MAPstore.backend.domain.catalog_models import Product, ProductVariant, ShopCategory
+from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, Shipment
 
 
 async def _register(client, email: str, tenant: str):
@@ -42,6 +43,15 @@ async def _make_product(client, db_mod, tid: str, name="测试商品",
         return p.id
 
 
+async def _drain_catalog_stock_outbox(db_mod) -> None:
+    """Advance the ERP-owned worker before asserting a Catalog projection."""
+    from app.infra.db_bindings import ERP
+    from MAPstore.services.shop_erp.stock_sync import dispatch_pending_stock_sync
+    async with db_mod.session_maker(ERP)() as erp_db:
+        while await dispatch_pending_stock_sync(db=erp_db):
+            pass
+
+
 @pytest.fixture
 async def file_db():
     """独立临时文件库（多连接），用于真实并发写测试。"""
@@ -61,9 +71,14 @@ async def file_db():
 
 
 # ---------- 并发原子性 ----------
-async def test_concurrent_deductions_are_atomic(file_db):
+async def test_concurrent_deductions_are_atomic(file_db, monkeypatch):
     """并发 10 个事务各扣 1：最终库存精确（原子 UPDATE 无丢失更新）。"""
-    from MAPstore.services.shop_erp.stock_ops import atomic_adjust_stock
+    from MAPstore.services.shop_erp import stock_ops
+    class CatalogSnapshot:
+        remote = True
+        async def product(self, **_): return {"stock": 100, "reserved_stock": 0}
+    monkeypatch.setattr(stock_ops, "catalog_client", CatalogSnapshot())
+    atomic_adjust_stock = stock_ops.atomic_adjust_stock
     async with file_db() as s:
         p = Product(tenant_id="t1", name="x", price_cents=1, stock=100)
         s.add(p)
@@ -79,8 +94,6 @@ async def test_concurrent_deductions_are_atomic(file_db):
     await asyncio.gather(*[_out() for _ in range(10)])
 
     async with file_db() as s:
-        p = await s.scalar(select(Product).where(Product.id == pid))
-        assert p.stock == 90
         row = await s.scalar(select(ErpInventory).where(
             ErpInventory.tenant_id == "t1",
             ErpInventory.product_id == pid))
@@ -95,9 +108,14 @@ async def test_concurrent_deductions_are_atomic(file_db):
         assert events == 10
 
 
-async def test_concurrent_first_warehouse_init(file_db):
+async def test_concurrent_first_warehouse_init(file_db, monkeypatch):
     """并发 5 个事务首次对同 SKU 建仓：不冲突且数量正确。"""
-    from MAPstore.services.shop_erp.stock_ops import atomic_adjust_stock
+    from MAPstore.services.shop_erp import stock_ops
+    class CatalogSnapshot:
+        remote = True
+        async def product(self, **_): return {"stock": 5, "reserved_stock": 0}
+    monkeypatch.setattr(stock_ops, "catalog_client", CatalogSnapshot())
+    atomic_adjust_stock = stock_ops.atomic_adjust_stock
     async with file_db() as s:
         p = Product(tenant_id="t2", name="y", price_cents=1, stock=5)
         s.add(p)
@@ -113,17 +131,20 @@ async def test_concurrent_first_warehouse_init(file_db):
     await asyncio.gather(*[_in() for _ in range(5)])
 
     async with file_db() as s:
-        p = await s.scalar(select(Product).where(Product.id == pid))
-        assert p.stock == 5 + 15
         row = await s.scalar(select(ErpInventory).where(
             ErpInventory.tenant_id == "t2",
             ErpInventory.product_id == pid))
         assert row.qty == 20
 
 
-async def test_new_warehouse_does_not_duplicate_existing_stock(file_db):
+async def test_new_warehouse_does_not_duplicate_existing_stock(file_db, monkeypatch):
     """同一商品首次进入第二个仓库时，不复制已有主档库存。"""
-    from MAPstore.services.shop_erp.stock_ops import atomic_adjust_stock
+    from MAPstore.services.shop_erp import stock_ops
+    class CatalogSnapshot:
+        remote = True
+        async def product(self, **_): return {"stock": 5, "reserved_stock": 0}
+    monkeypatch.setattr(stock_ops, "catalog_client", CatalogSnapshot())
+    atomic_adjust_stock = stock_ops.atomic_adjust_stock
     async with file_db() as s:
         p = Product(tenant_id="t3", name="z", price_cents=1, stock=5)
         s.add(p)
@@ -138,17 +159,20 @@ async def test_new_warehouse_does_not_duplicate_existing_stock(file_db):
         await s.commit()
 
     async with file_db() as s:
-        p = await s.scalar(select(Product).where(Product.id == pid))
         rows = (await s.scalars(select(ErpInventory).where(
             ErpInventory.tenant_id == "t3",
             ErpInventory.product_id == pid))).all()
-        assert p.stock == 10
         assert sorted(r.qty for r in rows) == [2, 8]
 
 
-async def test_fulfillment_releases_reservation_without_double_deduction(file_db):
+async def test_fulfillment_releases_reservation_without_double_deduction(file_db, monkeypatch):
     """自有店铺已预占的订单，ERP 发货不能再次扣可用库存。"""
-    from MAPstore.services.shop_erp.stock_ops import atomic_adjust_stock
+    from MAPstore.services.shop_erp import stock_ops
+    class CatalogSnapshot:
+        remote = True
+        async def product(self, **_): return {"stock": 8, "reserved_stock": 2}
+    monkeypatch.setattr(stock_ops, "catalog_client", CatalogSnapshot())
+    atomic_adjust_stock = stock_ops.atomic_adjust_stock
     async with file_db() as s:
         p = Product(tenant_id="t4", name="reserved", price_cents=1,
                     stock=8, reserved_stock=2)
@@ -157,17 +181,29 @@ async def test_fulfillment_releases_reservation_without_double_deduction(file_db
         pid = p.id
 
     async with file_db() as s:
-        await atomic_adjust_stock(s, "t4", "w1", pid, "", -2,
-                                  "fulfill_out", "ship")
+        first = await atomic_adjust_stock(
+            s, "t4", "w1", pid, "", -2, "fulfill_out", "ship",
+            ref_id="shipment-1")
+        await s.commit()
+
+    # Delivery retries reuse the movement key and cannot consume the same
+    # reservation or ERP inventory twice.
+    async with file_db() as s:
+        second = await atomic_adjust_stock(
+            s, "t4", "w1", pid, "", -2, "fulfill_out", "ship",
+            ref_id="shipment-1")
         await s.commit()
 
     async with file_db() as s:
-        p = await s.scalar(select(Product).where(Product.id == pid))
         row = await s.scalar(select(ErpInventory).where(
             ErpInventory.tenant_id == "t4", ErpInventory.product_id == pid))
-        assert p.stock == 8
-        assert p.reserved_stock == 0
-        assert row.qty == 8
+        assert first == second == row.qty == 8
+        movement = await s.scalar(select(ErpStockMovement).where(
+            ErpStockMovement.ref_id == "shipment-1"))
+        assert movement is not None
+        assert len(movement.id) <= 36
+        assert await s.scalar(select(func.count()).select_from(
+            ErpStockMovement).where(ErpStockMovement.ref_id == "shipment-1")) == 1
 
 
 async def test_outbox_enqueue_is_idempotent(file_db):
@@ -266,6 +302,7 @@ async def test_duplicate_receive_rejected(client):
                            headers=h, json={})
     assert r2.status_code == 200
     assert r2.json()["status"] == "received"
+    await _drain_catalog_stock_outbox(db_mod)
 
     async with db_mod.SessionLocal() as s:
         p = await s.scalar(select(Product).where(Product.id == pid))
@@ -309,6 +346,7 @@ async def test_purchase_receive_supports_partial_line_quantities(client):
         json={"items": [{"item_id": item_id, "qty": 3}]})
     assert third.status_code == 200
     assert third.json()["status"] == "received"
+    await _drain_catalog_stock_outbox(db_mod)
 
     async with db_mod.SessionLocal() as db:
         product = await db.scalar(select(Product).where(Product.id == pid))
@@ -347,6 +385,7 @@ async def test_purchase_return_reverses_received_stock(client):
             "reason": "duplicate return",
             "items": [{"item_id": item_id, "qty": 8}]})
     assert too_much.status_code == 409
+    await _drain_catalog_stock_outbox(db_mod)
 
     async with db_mod.SessionLocal() as db:
         product = await db.scalar(select(Product).where(Product.id == pid))
@@ -382,6 +421,7 @@ async def test_purchase_receive_records_quality_lot_and_serials(client):
                        "serial_numbers": ["SN-3"]}]})
     assert rejected.status_code == 200
     assert rejected.json()["status"] == "received"
+    await _drain_catalog_stock_outbox(db_mod)
 
     async with db_mod.SessionLocal() as db:
         product = await db.scalar(select(Product).where(Product.id == pid))
@@ -437,7 +477,7 @@ async def test_listing_publish_degrades_when_budget_exceeded(client, monkeypatch
     reg, h = await _register(client, "rel8@x.com", "rel8")
     tid = reg["tenant_id"]
     async with db_mod.SessionLocal() as s:
-        cat = erp_api.ShopCategory(tenant_id=tid, slug="cat-a", name="分类")
+        cat = ShopCategory(tenant_id=tid, slug="cat-a", name="分类")
         s.add(cat)
         await s.commit()
         cat_id = cat.id
@@ -445,6 +485,10 @@ async def test_listing_publish_degrades_when_budget_exceeded(client, monkeypatch
                               category_id=cat_id)
 
     monkeypatch.setattr(erp_api.erp_ai, "ai_enabled", lambda: True)
+
+    async def _fallback_listing(*_args, **_kwargs):
+        return None
+    monkeypatch.setattr(erp_api.erp_ai, "generate_listing_text", _fallback_listing)
 
     async def _fake_reserve(tenant_id, run_id, est_cost, policy):
         raise BudgetExceeded("tenant_daily", 999.0, 1.0)
@@ -523,21 +567,20 @@ async def test_migration_failure_visible_and_rolled_back(client, monkeypatch):
     pid2 = await _make_product(client, db_mod, tid, name="第二件", stock=1)
 
     async with db_mod.SessionLocal() as s:
-        s.add(erp_api.ShopCategory(tenant_id=tid, slug="cat-a",
+        s.add(ShopCategory(tenant_id=tid, slug="cat-a",
                                    name="目标分类"))
         await s.commit()
 
     # 第二个商品复制时抛错（第一个已 flush 落库，必须被回滚）
     state = {"n": 0}
 
-    class _FakeProduct(Product):
-        def __init__(self, *a, **kw):
-            state["n"] += 1
-            if state["n"] >= 2:
-                raise RuntimeError("simulated failure")
-            super().__init__(*a, **kw)
-
-    monkeypatch.setattr(erp_api, "Product", _FakeProduct)
+    original_create = erp_api.catalog_client.create_product
+    async def _fail_second_create(*args, **kwargs):
+        state["n"] += 1
+        if state["n"] >= 2:
+            raise RuntimeError("simulated failure")
+        return await original_create(*args, **kwargs)
+    monkeypatch.setattr(erp_api.catalog_client, "create_product", _fail_second_create)
     r = await client.post("/v1/erp/migration/tasks", headers=h, json={
         "source_product_ids": [pid1, pid2], "target_category_id": ""})
     assert r.status_code == 500

@@ -10,12 +10,18 @@
 import pytest
 
 from MAPstore.backend.domain import erp_models  # noqa: F401  （下单会同步 ERP 库存）
-from app.domain.models import TaxRule
+from MAPstore.backend.domain.commerce_order_models import TaxRule
 from MAPstore.services.shop_common import resolve_product_pricing
 
 from test_shop_round6 import _setup_shop
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+async def _service_mesh(client):
+    """Pricing's Catalog lookup is an RPC even when the assertion is pure."""
+    yield client
 
 
 async def _priced(db_session, dest=None, rule: dict | None = None):

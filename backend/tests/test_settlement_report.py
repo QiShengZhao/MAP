@@ -8,7 +8,9 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import Product, SellerLedgerEntry, SellerShop, Tenant
+from app.domain.models import SellerShop, Tenant
+from MAPstore.backend.domain.catalog_models import Product
+from MAPstore.backend.domain.commerce_order_models import SellerLedgerEntry
 from MAPstore.backend.domain import erp_models  # noqa: F401  注册 erp_* 表（含 erp_outbox_events）到 Base.metadata
 
 pytestmark = pytest.mark.asyncio
@@ -49,7 +51,8 @@ async def _platform_tenant(db):
 
 
 async def _mk_shop_catalog(db, tid: str, products: list[tuple[str, int]]):
-    from app.domain.models import Product, ShippingZone
+    from MAPstore.backend.domain.catalog_models import Product
+    from MAPstore.backend.domain.commerce_order_models import ShippingZone
 
     zone = ShippingZone(tenant_id=tid, name="US", countries=["US"],
                         base_fee_cents=300, addl_item_fee_cents=100)
@@ -196,7 +199,7 @@ async def test_income_report_preset_pagination_ratios(client, db_session,
 
 async def test_payout_webhook_sandbox(client, db_session, monkeypatch):
     """沙箱 webhook：按 external_ref 回写提现单状态（failed 保持 requested）。"""
-    from app.domain.models import SellerPayout
+    from MAPstore.backend.domain.commerce_order_models import SellerPayout
 
     reg, h = await _register(client, "rep4@x.com", "rep-4")
     stid = reg["tenant_id"]

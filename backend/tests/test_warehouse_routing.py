@@ -3,7 +3,7 @@ import pytest
 from sqlalchemy import select
 
 from MAPstore.backend.domain.erp_models import ErpInventory, ErpWarehouse
-from app.domain.models import Order, OrderItem, Shipment, ShipmentItem
+from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, Shipment, ShipmentItem
 from MAPstore.services.shop_erp.stock_ops import InsufficientStockError
 from MAPstore.services.shop_erp.warehouse_routing import (
     assign_shipment_warehouses, lock_inventory, release_inventory,

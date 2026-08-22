@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 from sqlalchemy import func, select
 
-from app.domain.models import (Order, OrderItem, Shipment, ShipmentItem,
-                               Tenant, PLATFORM_TENANT_SLUG)
+from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, Shipment, ShipmentItem
 
 pytestmark = pytest.mark.asyncio
 
@@ -204,7 +204,7 @@ def test_order_not_delivered_until_every_parcel_arrives():
     而剩下的货可能还在路上甚至还没出库。
     """
     from types import SimpleNamespace
-    from app.scheduling.scheduler import _apply_tracking_status
+    from MAPstore.services.shop_order.tracking_poll import _apply_tracking_status
 
     order = SimpleNamespace(id="o1", status="shipped")
     first = _fake_shipment(sid="s1")
@@ -221,7 +221,7 @@ def test_order_not_delivered_until_every_parcel_arrives():
 def test_single_shipment_behaviour_is_unchanged():
     """一单一运单是绝大多数情况，行为必须与 B2-1 之前完全一致。"""
     from types import SimpleNamespace
-    from app.scheduling.scheduler import _apply_tracking_status
+    from MAPstore.services.shop_order.tracking_poll import _apply_tracking_status
 
     order = SimpleNamespace(id="o1", status="shipped")
     _apply_tracking_status(_fake_shipment(), order, "delivered")
@@ -236,7 +236,7 @@ def test_partially_shipped_order_never_flips_to_delivered():
     免得日后有人往表里随手补一条边。
     """
     from types import SimpleNamespace
-    from app.scheduling.scheduler import _apply_tracking_status
+    from MAPstore.services.shop_order.tracking_poll import _apply_tracking_status
 
     order = SimpleNamespace(id="o1", status="partially_shipped")
     _apply_tracking_status(_fake_shipment(), order, "delivered")

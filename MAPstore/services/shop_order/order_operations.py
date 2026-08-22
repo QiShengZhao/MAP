@@ -1,7 +1,8 @@
 """批次 D · 订单操作服务：审计、改址、拆单/合单/改品/补发的公共底座。"""
 from sqlalchemy import select
 
-from app.domain.models import Order, OrderItem, OrderOperation, uid
+from app.infra.db_base import uid
+from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, OrderOperation
 
 
 SPLIT = "split"

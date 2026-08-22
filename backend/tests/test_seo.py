@@ -12,11 +12,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.api.routes_seo import router
-from app.domain.models import (
-    PLATFORM_TENANT_SLUG, Base, Product, ProductReview, ProductVariant,
-    ShopCategory, Tenant,
-)
+from MAPstore.services.shop_catalog.seo import router
+from app.domain.models import PLATFORM_TENANT_SLUG, Base, Tenant
+from MAPstore.backend.domain.catalog_models import Product, ProductReview, ProductVariant, ShopCategory
 from app.infra.ai_crawler import AI_CRAWLER_UAS, detect_ai_crawler
 
 ROBOTS = Path(__file__).parent.parent / "app" / "static" / "robots.txt"
@@ -528,6 +526,6 @@ def test_social_ua_product_page_has_og_title(seo_client):
 
 
 def test_shopfront_public_does_not_steal_robots_or_sitemap():
-    """前端 public/ 不得再放 robots.txt / sitemap.xml（权威在后端 routes_seo）。"""
+    """前端 public/ 不得再放 robots.txt / sitemap.xml（权威在 Catalog SEO）。"""
     assert not (_SHOPFRONT_PUBLIC / "robots.txt").exists()
     assert not (_SHOPFRONT_PUBLIC / "sitemap.xml").exists()

@@ -65,7 +65,7 @@ def test_every_revision_applies_one_by_one(scratch_db):
 
 def test_support_tables_have_the_columns_the_model_expects(scratch_db):
     """模型加了列却忘了写迁移的话，生产会在第一次查询时 500。"""
-    from app.domain.models import SupportMessage, SupportTicket
+    from MAPstore.backend.domain.support_models import SupportMessage, SupportTicket
 
     command.upgrade(_config(scratch_db), "head")
     with _inspector(scratch_db) as insp:

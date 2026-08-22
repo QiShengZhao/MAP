@@ -6,6 +6,7 @@
 启动：uvicorn agent.main:app --port 8030
 """
 from contextlib import asynccontextmanager
+import asyncio
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -32,6 +33,7 @@ from app.api import (
     routes_stream,
     routes_workflow,
 )
+from agent import internal_api
 
 
 @asynccontextmanager
@@ -40,8 +42,14 @@ async def lifespan(app: FastAPI):
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
     from app.infra.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "agent", port=8030)
-    yield
-    deregister_app(nacos_handle)
+    from agent.intelligence.trajectory_archive import trajectory_archive_loop
+    archive_worker = asyncio.create_task(trajectory_archive_loop())
+    try:
+        yield
+    finally:
+        archive_worker.cancel()
+        await asyncio.gather(archive_worker, return_exceptions=True)
+        deregister_app(nacos_handle)
 
 
 app = FastAPI(title="MAP Agent Service", version="1.0.0", lifespan=lifespan)
@@ -76,6 +84,7 @@ for _routes in (
 ):
     app.include_router(_routes.router)
 app.include_router(routes_workflow.runs_router)
+app.include_router(internal_api.router)
 
 
 @app.get("/healthz")

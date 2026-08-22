@@ -5,7 +5,8 @@ from sqlalchemy import select
 from MAPstore.backend.domain.c6_ugc_models import (
     ProductAnswer, ProductQuestion, ReviewInviteOutbox)
 from MAPstore.backend.domain.erp_models import ErpOutboxEvent
-from app.domain.models import Order, OrderItem, Product, ProductReview
+from MAPstore.backend.domain.catalog_models import Product, ProductReview
+from MAPstore.backend.domain.commerce_order_models import Order, OrderItem
 from MAPstore.services.shop_catalog.ugc import (
     MAX_REVIEW_PHOTOS, create_product_answer, create_product_question,
     public_qa, public_review, validate_review_photos)

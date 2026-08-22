@@ -161,6 +161,16 @@ spec:
           imagePullPolicy: IfNotPresent
           command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
           envFrom: [{ secretRef: { name: platform-env } }]
+          env:
+            - { name: CATALOG_DATABASE_URL, value: "" }
+            - { name: ORDER_DATABASE_URL, value: "" }
+            - { name: SUPPORT_DATABASE_URL, value: "" }
+            - { name: ERP_DATABASE_URL, value: "" }
+            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
+            - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
+            - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
+            - { name: SUPPORT_SERVICE_URL, value: "http://shop-support:8000" }
+            - { name: ERP_SERVICE_URL, value: "http://shop-erp:8000" }
           ports: [{ containerPort: 8000 }]
           readinessProbe:
             httpGet: { path: /healthz, port: 8000 }
@@ -205,6 +215,14 @@ spec:
           imagePullPolicy: IfNotPresent
           command: ["python", "-m", "app.scheduling.scheduler"]
           envFrom: [{ secretRef: { name: platform-env } }]
+          env:
+            - { name: CATALOG_DATABASE_URL, value: "" }
+            - { name: ORDER_DATABASE_URL, value: "" }
+            - { name: SUPPORT_DATABASE_URL, value: "" }
+            - { name: ERP_DATABASE_URL, value: "" }
+            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
+            - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
+            - { name: ERP_SERVICE_URL, value: "http://shop-erp:8000" }
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -302,6 +320,40 @@ spec:
   selector: { app: shop-support }
   ports: [{ port: 8000 }]
 ---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: shop-erp, namespace: agent-platform }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: shop-erp } }
+  template:
+    metadata: { labels: { app: shop-erp } }
+    spec:
+      containers:
+        - name: shop-erp
+          image: ghcr.io/qishengzhao/map:latest
+          imagePullPolicy: IfNotPresent
+          command: ["uvicorn", "MAPstore.services.shop_erp.main:app",
+                    "--host", "0.0.0.0", "--port", "8000"]
+          envFrom: [{ secretRef: { name: platform-env } }]
+          env:
+            - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
+            - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
+            - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
+            - { name: SUPPORT_SERVICE_URL, value: "http://shop-support:8000" }
+          ports: [{ containerPort: 8000 }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata: { name: shop-erp, namespace: agent-platform }
+spec:
+  selector: { app: shop-erp }
+  ports: [{ port: 8000 }]
+---
 # 入口路由（与生产 k8s-shop.yaml 同一分域规则；/internal/* 无规则 = 不可达）
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -310,11 +362,39 @@ metadata:
   namespace: agent-platform
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: "20m"
+    # The root catch-all below serves the platform API.  Keep the platform's
+    # token-protected internal endpoints off the public ingress entirely;
+    # service-to-service callers use the api ClusterIP directly.
+    nginx.ingress.kubernetes.io/server-snippet: |
+      location ~ ^/internal(?:/|$) { return 404; }
 spec:
   ingressClassName: nginx
   rules:
     - http:
         paths:
+          # ---- Catalog-owned public SEO / storefront ----
+          - { path: /sitemap.xml, pathType: Exact,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /llms.txt, pathType: Exact,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /products, pathType: Exact,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /product/, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /shop/, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /category/, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /guides/, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /store, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/erp/catalog/model, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/erp/storefront, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/erp/ugc, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           - { path: /v1/shop/categories, pathType: Prefix,
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           - { path: /v1/shop/products, pathType: Prefix,
@@ -327,9 +407,35 @@ spec:
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           - { path: /v1/shop/reviewable, pathType: Prefix,
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/shops, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/collections, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/blog, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/newsletter, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/referrals, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/wishlist, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/content, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/storefront, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/catalog/model, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/ugc, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/contact, pathType: Prefix,
+              backend: { service: { name: shop-support, port: { number: 8000 } } } }
           - { path: /v1/shop, pathType: Prefix,
               backend: { service: { name: shop-order, port: { number: 8000 } } } }
           - { path: /v1/support, pathType: Prefix,
               backend: { service: { name: shop-support, port: { number: 8000 } } } }
+          - { path: /v1/erp, pathType: Prefix,
+              backend: { service: { name: shop-erp, port: { number: 8000 } } } }
+          - { path: /v1/merchant, pathType: Prefix,
+              backend: { service: { name: shop-erp, port: { number: 8000 } } } }
           - { path: /, pathType: Prefix,
               backend: { service: { name: api, port: { number: 8000 } } } }

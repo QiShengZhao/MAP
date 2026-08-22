@@ -2,7 +2,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from app.api.deps import AuthContext, get_auth, require_role
+from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from app.infra.db import get_db_for
 from app.infra.db_bindings import CATALOG
 from MAPstore.services.shop_catalog.ugc import (

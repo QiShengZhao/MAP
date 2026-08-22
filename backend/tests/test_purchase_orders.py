@@ -4,9 +4,8 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import (Product, ProductVariant, PurchaseOrder,
-                               PurchaseOrderLine, Tenant, User,
-                               PLATFORM_TENANT_SLUG)
+from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
+from MAPstore.backend.domain.catalog_models import Product, ProductVariant, PurchaseOrder, PurchaseOrderLine
 
 
 async def _register(client, email, tenant_name):

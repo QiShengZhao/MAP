@@ -187,11 +187,11 @@ async def test_store_path_redirects(client):
 
 
 async def test_store_deep_link_falls_back_to_spa(client):
-    """新前台 SPA 深链：/store/ 由 routes_seo 注入 JSON-LD；深链回退入口 HTML。"""
+    """新前台 SPA 深链：/store/ 由 Catalog SEO 注入；深链回退入口 HTML。"""
     r = await client.get("/store/")
     assert r.status_code == 200
     assert 'id="root"' in r.text
-    assert "application/ld+json" in r.text    # routes_seo 的 JSON-LD 注入仍生效
+    assert "application/ld+json" in r.text    # Catalog SEO 的 JSON-LD 注入仍生效
     r = await client.get("/store/shop")
     assert r.status_code == 200
     assert 'id="root"' in r.text

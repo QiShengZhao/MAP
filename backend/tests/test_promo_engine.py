@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from app.domain.models import ShopCoupon
+from MAPstore.backend.domain.commerce_order_models import ShopCoupon
 from MAPstore.services.shop_order.api import allocate_discount
 from MAPstore.services.shop_order.promo_engine import (
     PromoLine, apply_promos, create_promo_rule, evaluate_rule,

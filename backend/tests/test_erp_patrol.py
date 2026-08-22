@@ -8,7 +8,7 @@ from MAPstore.backend.domain.erp_models import (ErpAgentApproval, ErpAgentRun,
                                    ErpChannelConnection, ErpOutboxEvent,
                                    ErpPurchaseOrder, ErpSupplier,
                                    ErpSupplierFollowUpTask, ErpSupplierOffer)
-from app.domain.models import Product
+from MAPstore.backend.domain.catalog_models import Product
 
 
 async def _register(client, email: str, tenant: str):

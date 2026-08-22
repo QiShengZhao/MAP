@@ -73,7 +73,7 @@ def samples_from_steps(steps: list[dict]) -> list[dict]:
 async def _steps_from_db(limit: int, env: str) -> list[list[dict]]:
     from sqlalchemy import select
 
-    from app.domain.models import AgentTrajectory
+    from agent.domain.models import AgentTrajectory
     from app.infra import db as db_mod
 
     async with db_mod.session_factory() as db:

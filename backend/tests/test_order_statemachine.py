@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select, update
 
-from app.domain.models import Order, Tenant, PLATFORM_TENANT_SLUG
+from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+from MAPstore.backend.domain.commerce_order_models import Order
 from MAPstore.services.shop_order import order_statemachine as sm
 
 pytestmark = pytest.mark.asyncio

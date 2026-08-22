@@ -1,20 +1,26 @@
-"""C5 店铺装修服务：页面模块 / 主题 token / 落地页 A/B 分流。"""
+"""C5 店铺装修服务：通过 ERP DTO/RPC 提供页面模块、主题和 A/B 分流。
+
+网站站点、页面和页面版本属于 ERP 域。Catalog 只消费
+``ErpStorefrontClient`` 返回的值快照，绝不导入 ERP ORM 或持有 ERP 会话。
+"""
+from __future__ import annotations
+
 import hashlib
-from datetime import datetime
-
-from sqlalchemy import or_, select
-
-from MAPstore.backend.domain.c5_storefront_models import ErpWebsitePageVariant
-from MAPstore.backend.domain.erp_models import ErpWebsitePage, ErpWebsiteSite
+from collections.abc import Mapping
 
 
 MODULE_TYPES = frozenset({"hero", "grid", "collection", "html"})
-
 DEFAULT_THEME = {
     "primary": "#2563eb",
     "font": "system-ui, -apple-system, sans-serif",
     "radius": "8px",
 }
+
+
+def _get(value, key: str, default=None):
+    if isinstance(value, Mapping):
+        return value.get(key, default)
+    return getattr(value, key, default)
 
 
 def normalize_modules(content: str | list) -> list[dict]:
@@ -34,53 +40,28 @@ def normalize_modules(content: str | list) -> list[dict]:
     return [{"type": "html", "html": content}]
 
 
-def theme_tokens(site: ErpWebsiteSite | None) -> dict:
+def theme_tokens(site) -> dict:
     """主题 token 缺省回落，供前端落到 CSS 变量。"""
-    raw = getattr(site, "theme", None) if site else None
+    raw = _get(site, "theme", {}) if site else {}
     return {**DEFAULT_THEME, **dict(raw or {})}
 
 
-async def default_site(db, *, tenant_id: str) -> ErpWebsiteSite | None:
-    return await db.scalar(select(ErpWebsiteSite).where(
-        ErpWebsiteSite.tenant_id == tenant_id,
-        ErpWebsiteSite.status == "published")
-        .order_by(ErpWebsiteSite.is_default.desc(),
-                  ErpWebsiteSite.created_at))
+async def default_site(client, *, tenant_id: str):
+    return await client.resolve_site(tenant_id=tenant_id, site_code="")
 
 
-async def resolve_site(db, *, tenant_id: str,
-                       site_code: str = "") -> ErpWebsiteSite | None:
-    stmt = select(ErpWebsiteSite).where(
-        ErpWebsiteSite.tenant_id == tenant_id,
-        ErpWebsiteSite.status == "published")
-    if site_code:
-        stmt = stmt.where(ErpWebsiteSite.code == site_code)
-    site = await db.scalar(stmt.order_by(
-        ErpWebsiteSite.is_default.desc(), ErpWebsiteSite.created_at))
-    return site
+async def resolve_site(client, *, tenant_id: str, site_code: str = ""):
+    return await client.resolve_site(tenant_id=tenant_id, site_code=site_code)
 
 
-async def _published_page(db, *, tenant_id: str, site_id: str,
-                          slug: str) -> ErpWebsitePage | None:
-    return await db.scalar(select(ErpWebsitePage).where(
-        ErpWebsitePage.tenant_id == tenant_id,
-        ErpWebsitePage.site_id == site_id,
-        ErpWebsitePage.slug == slug,
-        ErpWebsitePage.status == "published"))
+async def _published_page(client, *, tenant_id: str, site_id: str, slug: str):
+    return await client.published_page(tenant_id=tenant_id, site_id=site_id,
+                                       slug=slug)
 
 
-async def _published_variants(db, *, tenant_id: str, page_id: str):
-    now = datetime.utcnow()
-    rows = (await db.scalars(select(ErpWebsitePageVariant).where(
-        ErpWebsitePageVariant.tenant_id == tenant_id,
-        ErpWebsitePageVariant.page_id == page_id,
-        ErpWebsitePageVariant.published.is_(True),
-        or_(ErpWebsitePageVariant.starts_at.is_(None),
-            ErpWebsitePageVariant.starts_at <= now),
-        or_(ErpWebsitePageVariant.ends_at.is_(None),
-            ErpWebsitePageVariant.ends_at >= now))
-        .order_by(ErpWebsitePageVariant.created_at))).all()
-    return rows
+async def _published_variants(client, *, tenant_id: str, page_id: str):
+    return await client.published_variants(tenant_id=tenant_id,
+                                           page_id=page_id)
 
 
 def _session_hash(session_id: str, page_id: str) -> int:
@@ -88,68 +69,60 @@ def _session_hash(session_id: str, page_id: str) -> int:
     return int.from_bytes(hashlib.sha256(seed).digest()[:8], "big")
 
 
-def select_variant(variants: list[ErpWebsitePageVariant], *,
-                   session_id: str, page_id: str) -> ErpWebsitePageVariant | None:
+def select_variant(variants: list, *, session_id: str, page_id: str):
     """同 session 稳定分流：按 traffic_pct 累计桶，session hash 取模。"""
     if not variants:
         return None
-    total = sum(max(0, v.traffic_pct) for v in variants)
+    total = sum(max(0, int(_get(v, "traffic_pct", 0) or 0))
+                for v in variants)
     if total <= 0:
         return None
     point = _session_hash(session_id, page_id) % total
     acc = 0
     for variant in variants:
-        acc += max(0, variant.traffic_pct)
+        acc += max(0, int(_get(variant, "traffic_pct", 0) or 0))
         if point < acc:
             return variant
     return variants[-1]
 
 
-async def landing_page(db, *, tenant_id: str, slug: str, session_id: str,
-                       site_code: str = "") -> dict | None:
-    site = await resolve_site(db, tenant_id=tenant_id, site_code=site_code)
+async def landing_page(client, *, tenant_id: str, slug: str,
+                       session_id: str, site_code: str = "") -> dict | None:
+    site = await resolve_site(client, tenant_id=tenant_id, site_code=site_code)
     if site is None:
         return None
-    page = await _published_page(db, tenant_id=tenant_id, site_id=site.id,
+    site_id = str(_get(site, "id", ""))
+    page = await _published_page(client, tenant_id=tenant_id, site_id=site_id,
                                  slug=slug)
     if page is None:
         return None
-    variants = await _published_variants(db, tenant_id=tenant_id,
-                                         page_id=page.id)
-    variant = select_variant(variants, session_id=session_id, page_id=page.id)
-    modules = normalize_modules(variant.modules if variant else page.content)
+    page_id = str(_get(page, "id", ""))
+    variants = await _published_variants(client, tenant_id=tenant_id,
+                                         page_id=page_id)
+    variant = select_variant(variants, session_id=session_id, page_id=page_id)
+    modules = normalize_modules(
+        _get(variant, "modules", []) if variant is not None
+        else _get(page, "content", ""))
+    title = _get(page, "title", "")
     return {
-        "page_id": page.id,
-        "slug": page.slug,
-        "title": page.title,
-        "seo_title": page.seo_title or page.title,
-        "seo_description": page.seo_description or "",
+        "page_id": page_id,
+        "slug": _get(page, "slug", slug),
+        "title": title,
+        "seo_title": _get(page, "seo_title", "") or title,
+        "seo_description": _get(page, "seo_description", "") or "",
         "modules": modules,
-        "variant_id": variant.variant_id if variant else "",
+        "variant_id": _get(variant, "variant_id", "") if variant else "",
         "theme": theme_tokens(site),
     }
 
 
-async def upsert_page_variant(db, *, tenant_id: str, page_id: str,
+async def upsert_page_variant(client, *, tenant_id: str, page_id: str,
                               variant_id: str, modules: list,
                               traffic_pct: int, published: bool,
                               starts_at=None, ends_at=None,
-                              label: str = "") -> ErpWebsitePageVariant:
-    """服务层写入 A/B 版本。modules 非法类型会被归一化为 html。"""
-    variant = await db.scalar(select(ErpWebsitePageVariant).where(
-        ErpWebsitePageVariant.tenant_id == tenant_id,
-        ErpWebsitePageVariant.page_id == page_id,
-        ErpWebsitePageVariant.variant_id == variant_id))
-    if variant is None:
-        variant = ErpWebsitePageVariant(
-            tenant_id=tenant_id, page_id=page_id, variant_id=variant_id,
-            label=label, modules=[], traffic_pct=0, published=False)
-        db.add(variant)
-    variant.label = label or variant.label
-    variant.modules = normalize_modules(modules)
-    variant.traffic_pct = max(0, min(100, int(traffic_pct or 0)))
-    variant.published = bool(published)
-    variant.starts_at = starts_at
-    variant.ends_at = ends_at
-    await db.flush()
-    return variant
+                              label: str = "") -> dict:
+    """通过 ERP 内部 RPC 写入 A/B 版本，modules 在 ERP 域归一化。"""
+    return await client.upsert_page_variant(
+        tenant_id=tenant_id, page_id=page_id, variant_id=variant_id,
+        modules=modules, traffic_pct=traffic_pct, published=published,
+        starts_at=starts_at, ends_at=ends_at, label=label)

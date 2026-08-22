@@ -18,7 +18,7 @@ import pytest
 from sqlalchemy import select
 
 from MAPstore.backend.domain.erp_models import ErpAgentAction, ErpAgentApproval, ErpAgentRun
-from app.domain.models import Product
+from MAPstore.backend.domain.catalog_models import Product
 from app.packs.assembly import build_unified_registry
 from MAPstore.packs.commerce.erp_triggers import (
     TRIGGER_TABLE, UNCOLLECTED_EVENT_TYPES, _build_input_passthrough,

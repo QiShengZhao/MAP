@@ -9,7 +9,7 @@ from sqlalchemy import (Boolean, DateTime, Integer, JSON, String, Text,
                         UniqueConstraint)
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.domain.models import Base, now, uid
+from app.infra.db_base import Base, now, uid
 
 
 class ShopAttributeDef(Base):

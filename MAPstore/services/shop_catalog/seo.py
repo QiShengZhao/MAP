@@ -6,7 +6,7 @@
 - /product/{slug}    SSR 商品详情页（旧 /product/{id} 301 到当前 slug）：Organization + BreadcrumbList + Product（含
                     hasVariant/aggregateRating），title/description/canonical/og
 - /products          SSR 商品列表页：Organization + BreadcrumbList + ItemList
-- /store/ /site/ 注入 Organization + BreadcrumbList（React SPA 首页）
+- /store/            注入 Organization + BreadcrumbList（React SPA 首页）
 
 结构化数据原则：所有字段与页面可见内容同源（同一数据源渲染），
 无真实数据的字段（gtin/mpn/社交链接等）一律省略，禁止虚假标记。
@@ -20,17 +20,18 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from sqlalchemy import func, select
 
 from app.config import settings
-from app.domain.models import Product, ProductReview, ShopCategory
-from app.infra.db import get_db
+from MAPstore.backend.domain.catalog_models import Product, ProductReview, ProductVariant, ShopCategory
+from app.infra.db import get_db_for
+from app.infra.db_bindings import CATALOG
 from app.infra.simple_cache import cached
-from MAPstore.services.shop_common import (_load_variants, platform_tenant_id,
-                                  resolve_shop_id)
+from app.infra.service_client import platform_client
 
 router = APIRouter(tags=["seo"])
+get_db = get_db_for(CATALOG)
 
 # 站点可索引的核心静态页（React 商城前台的动态路由由 SPA 内 SEO 注入）
 CORE_PAGES = [
@@ -47,8 +48,8 @@ STORE_NAME = "MAP Shop"
 STORE_EMAIL = "support@metaflowing.com"   # 与商城前台页面展示的客服邮箱一致
 # Core site pages remain owned by the backend; the commerce storefront is
 # owned by MAPstore and must not read the removed backend/app/static/store tree.
-_CORE_STATIC = Path(__file__).resolve().parent.parent / "static"
-_MAPSTORE_STATIC = Path(__file__).resolve().parents[3] / "MAPstore" / "static"
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_MAPSTORE_STATIC = _REPO_ROOT / "MAPstore" / "static"
 _JSONLD_HOOK = "<!--SEO_JSON_LD-->"       # 静态首页注入占位符
 _CACHE_TTL = 60.0                          # 商品/列表/分类只读数据缓存（秒）
 
@@ -159,10 +160,43 @@ def _base_url() -> str:
     return settings.PUBLIC_BASE_URL.rstrip("/")
 
 
+async def _platform_tenant_id(db) -> str:
+    """Resolve the platform storefront through the platform service boundary."""
+    return await platform_client.platform_tenant_id(db)
+
+
+async def _resolve_shop_id(db, shop: str | None) -> str:
+    """Resolve a public shop handle without querying platform-owned tables."""
+    key = (shop or "").strip()
+    if not key or key.lower() in {"platform", "self"}:
+        return await _platform_tenant_id(db)
+    if len(key) == 36:
+        row = await platform_client.seller_shop_by_tenant(key, db=db)
+    else:
+        row = await platform_client.seller_shop_by_slug(key, db=db)
+    if row.get("status") != "active" or not row.get("tenant_id"):
+        raise HTTPException(404, "shop not found or inactive")
+    return str(row["tenant_id"])
+
+
 def _variant_label(v) -> str:
     """变体规格标签：options 值拼接（与前台展示一致），如 'Black · M'。"""
     opts = v.options or {}
     return " · ".join(str(x) for x in opts.values() if str(x)) or v.sku
+
+
+async def _load_variants(db, product_ids: list[str]) -> dict[str, list]:
+    """Load Catalog-owned active variants through the Catalog session."""
+    if not product_ids:
+        return {}
+    rows = (await db.scalars(select(ProductVariant).where(
+        ProductVariant.product_id.in_(product_ids),
+        ProductVariant.active.is_(True)).order_by(
+            ProductVariant.sort_order, ProductVariant.sku))).all()
+    grouped: dict[str, list] = {}
+    for row in rows:
+        grouped.setdefault(row.product_id, []).append(row)
+    return grouped
 
 
 def _ld_scripts(schemas: list[dict]) -> str:
@@ -354,7 +388,7 @@ def _faq_ld() -> dict:
 # --------------------------------------------------------------------------
 @router.get("/sitemap.xml", include_in_schema=False)
 async def sitemap_xml(db=Depends(get_db)):
-    ptid = await platform_tenant_id(db)
+    ptid = await _platform_tenant_id(db)
 
     async def _load():
         products = (await db.scalars(select(Product).where(
@@ -425,7 +459,7 @@ async def sitemap_xml(db=Depends(get_db)):
 # --------------------------------------------------------------------------
 @router.get("/llms.txt", include_in_schema=False)
 async def llms_txt(db=Depends(get_db)):
-    ptid = await platform_tenant_id(db)
+    ptid = await _platform_tenant_id(db)
 
     async def _load():
         cats = (await db.scalars(select(ShopCategory).where(
@@ -511,7 +545,7 @@ async def product_seo_page(product_id: str, shop: str | None = None,
     商品须属于该店铺——商家店铺商品同样可获得独立收录页。"""
     from MAPstore.services.shop_catalog.api import _localized
 
-    shop_id = await resolve_shop_id(db, shop)
+    shop_id = await _resolve_shop_id(db, shop)
 
     async def _load():
         return (await db.scalars(select(Product).where(
@@ -710,28 +744,25 @@ async def shop_seo_page(slug: str, lang: str | None = Query(None),
     """商家店铺主页：店招 + 在售商品网格；Organization/ItemList JSON-LD。
     仅 active 店铺可被访问；平台默认店铺 slug 为 platform。"""
     from MAPstore.services.shop_catalog.api import _localized
-    from app.domain.models import SellerShop
-    shop = (await db.scalars(select(SellerShop).where(
-        SellerShop.store_slug == slug,
-        SellerShop.status == "active"))).first()
-    if not shop:
+    shop = await platform_client.seller_shop_by_slug(slug, db=db)
+    if not shop.get("exists") or shop.get("status") != "active":
         raise HTTPException(status_code=404, detail="Shop not found")
 
     async def _load():
         return (await db.scalars(select(Product).where(
-            Product.tenant_id == shop.tenant_id, Product.active.is_(True))
+            Product.tenant_id == shop["tenant_id"], Product.active.is_(True))
             .order_by(Product.created_at.desc()).limit(100))).all()
 
-    rows = await cached(f"seo:shop:{shop.id}", _CACHE_TTL, _load)
+    rows = await cached(f"seo:shop:{shop['id']}", _CACHE_TTL, _load)
     base = _base_url()
-    shop_url = f"{base}/shop/{quote(shop.store_slug)}"
-    store_name = _localized(getattr(shop, "names", None), lang,
-                            shop.store_name)
+    shop_url = f"{base}/shop/{quote(shop['store_slug'])}"
+    store_name = _localized(shop.get("store_names"), lang,
+                            shop["store_name"])
 
     list_items = []
     for i, p in enumerate(rows):
         name = _local_name(p)
-        url = f"{base}/product/{quote(_product_url_slug(p))}?shop={quote(shop.store_slug)}"
+        url = f"{base}/product/{quote(_product_url_slug(p))}?shop={quote(shop['store_slug'])}"
         price = (p.price_cents or 0) / 100
         list_items.append({
             "@type": "ListItem", "position": i + 1, "name": name, "url": url,
@@ -740,12 +771,12 @@ async def shop_seo_page(slug: str, lang: str | None = Query(None),
                                 "priceCurrency": p.currency or "USD"}},
         })
     cards = "".join(_card_html(p) for p in rows)
-    logo = shop.store_logo or f"{base}/store/favicon.svg"
+    logo = shop.get("store_logo") or f"{base}/store/favicon.svg"
 
     ld = _ld_scripts([
         {"@context": "https://schema.org", "@type": "Organization",
          "name": store_name, "url": shop_url, "logo": logo,
-         "description": _clip(shop.description or store_name, 160)},
+         "description": _clip(shop.get("description") or store_name, 160)},
         _breadcrumb([("Home", f"{base}/store/"),
                      (store_name, shop_url)]),
         {"@context": "https://schema.org", "@type": "ItemList",
@@ -754,13 +785,13 @@ async def shop_seo_page(slug: str, lang: str | None = Query(None),
     title = _clip(store_name, _TITLE_MAX - len(" | MAP Shop") - 1) \
         + " | MAP Shop"
     desc = _clip(f"{store_name} — {len(rows)} products in store. "
-                 f"{shop.description or ''}", _DESC_MAX)
+                 f"{shop.get('description') or ''}", _DESC_MAX)
     hero = f"""
 <div style="background:#19142D;color:#fff;padding:44px 24px;text-align:center">
   <img src="{html_mod.escape(logo)}" alt="{html_mod.escape(store_name)}"
        style="height:56px;border-radius:10px" loading="lazy">
   <h1 style="font-size:clamp(24px,3.6vw,38px);margin:14px 0 8px">{html_mod.escape(store_name)}</h1>
-  <p style="color:rgba(255,255,255,.78);max-width:560px;margin:0 auto 18px">{html_mod.escape(shop.description or '')}</p>
+  <p style="color:rgba(255,255,255,.78);max-width:560px;margin:0 auto 18px">{html_mod.escape(shop.get('description') or '')}</p>
   <p style="margin:0"><a href="{base}/store/" style="color:#fff;background:#E63A27;border-radius:8px;padding:10px 22px;text-decoration:none;font-weight:600">Back to storefront →</a></p>
 </div>"""
     hreflang_html = _hreflang_html(base, shop_url, False)
@@ -837,7 +868,7 @@ footer{max-width:860px;margin:40px auto 24px;padding:0 20px;color:#888;font-size
 # --------------------------------------------------------------------------
 @router.get("/products", response_class=HTMLResponse, include_in_schema=False)
 async def products_seo_page(db=Depends(get_db)):
-    ptid = await platform_tenant_id(db)
+    ptid = await _platform_tenant_id(db)
 
     async def _load():
         return (await db.scalars(select(Product).where(
@@ -910,7 +941,7 @@ async def category_seo_page(slug: str, lang: str | None = Query(None),
                             db=Depends(get_db)):
     from MAPstore.services.shop_catalog.api import (_category_subtree_ids, _localized)
 
-    ptid = await platform_tenant_id(db)
+    ptid = await _platform_tenant_id(db)
 
     async def _load():
         cat = (await db.scalars(select(ShopCategory).where(
@@ -992,7 +1023,7 @@ async def buying_guide_page(category_slug: str, lang: str | None = Query(None),
                             db=Depends(get_db)):
     from MAPstore.services.shop_catalog.api import (_category_subtree_ids, _localized)
 
-    ptid = await platform_tenant_id(db)
+    ptid = await _platform_tenant_id(db)
 
     async def _load():
         cat = (await db.scalars(select(ShopCategory).where(
@@ -1133,7 +1164,7 @@ details.faq-item summary{{cursor:pointer;font-weight:600}}
 # --------------------------------------------------------------------------
 async def _store_home_ssr(db) -> HTMLResponse:
     """AI 爬虫版首页：hero + 商品网格（完整 HTML，无 JS 依赖）。"""
-    ptid = await platform_tenant_id(db)
+    ptid = await _platform_tenant_id(db)
 
     async def _load():
         return (await db.scalars(select(Product).where(
@@ -1192,8 +1223,7 @@ async def _store_home_ssr(db) -> HTMLResponse:
 
 def _inject_home(path: str, org_name: str) -> HTMLResponse:
     """读取静态首页，服务端注入 JSON-LD + document/og meta（不依赖 React hydrate）。"""
-    root = _MAPSTORE_STATIC if path == "store" else _CORE_STATIC
-    file = root / path / "index.html"
+    file = _MAPSTORE_STATIC / path / "index.html"
     if not file.exists():
         raise HTTPException(status_code=404, detail="page not found")
     html = file.read_text(encoding="utf-8")
@@ -1222,40 +1252,16 @@ async def store_seo_inject(request: Request, db=Depends(get_db)):
     return _inject_home("store", STORE_NAME)
 
 
-@router.get("/site/", response_class=HTMLResponse, include_in_schema=False)
-async def site_seo_inject(request: Request):
-    """官网首页：多语言渲染（?lang= 优先，其次 Accept-Language，兜底 en）。
-    文案来自 app.i18n.site_texts（HTML {{key}} 占位符替换）；
-    ar 设置 dir="rtl"；输出 hreflang alternate 供多语言 SEO。"""
-    from app.i18n.site_texts import (DEFAULT_LANG, LANGUAGES, TEXTS, resolve_lang)
+@router.get("/store", include_in_schema=False)
+async def store_redirect():
+    return RedirectResponse("/store/", status_code=307)
 
-    lang = resolve_lang(request.headers.get("accept-language", ""),
-                        request.query_params.get("lang", ""))
-    file = _CORE_STATIC / "site" / "index.html"
-    html = file.read_text(encoding="utf-8")
-    # 文案替换：缺失语种回退默认语言（en），key 本身兜底
-    for k, v in TEXTS.items():
-        html = html.replace("{{" + k + "}}", v.get(lang, v.get(DEFAULT_LANG, k)))
-    html = html.replace("{{lang}}", lang)
-    html = html.replace("{{dir}}", "rtl" if lang == "ar" else "ltr")
-    html = html.replace("{{lang_cur}}", LANGUAGES[lang])
-    menu = "".join(
-        f'<a href="/site/?lang={code}"'
-        + (' class="cur"' if code == lang else "") + f">{name}</a>"
-        for code, name in LANGUAGES.items())
-    html = html.replace("{{lang_menu}}", menu)
-    base = _base_url()
-    hreflang = "\n".join(
-        [f'<link rel="alternate" hreflang="{code}" href="{base}/site/?lang={code}">'
-         for code in LANGUAGES]
-        + [f'<link rel="alternate" hreflang="x-default" href="{base}/site/">'])
-    html = html.replace("<!--HREFLANG-->", hreflang)
-    ld = _ld_scripts([
-        _org_schema(base, "MAP"),
-        _breadcrumb([("Home", f"{base}/site/")]),
-    ])
-    if _JSONLD_HOOK in html:
-        html = html.replace(_JSONLD_HOOK, ld)
-    else:
-        html = html.replace("</head>", f"{ld}\n</head>", 1)
-    return HTMLResponse(html)
+
+@router.get("/store/{rest:path}", include_in_schema=False)
+async def store_spa(rest: str):
+    """Catalog owns storefront assets and BrowserRouter deep-link fallback."""
+    root = (_MAPSTORE_STATIC / "store").resolve()
+    target = (root / rest).resolve()
+    if rest and target.is_relative_to(root) and target.is_file():
+        return FileResponse(target)
+    return FileResponse(root / "index.html")

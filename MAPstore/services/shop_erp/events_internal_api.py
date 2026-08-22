@@ -1,0 +1,105 @@
+"""Tenant-scoped internal RPC for the ERP-owned event outbox."""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from app.config import settings
+from app.infra.db import get_db_for
+from app.infra.db_bindings import ERP
+from MAPstore.backend.domain.erp_models import ErpAuditEvent
+from MAPstore.services.shop_erp.events import (
+    dead_letter_events, enqueue_price_changed, replay_event,
+)
+
+
+router = APIRouter(prefix="/internal/erp/events", tags=["internal-erp-events"])
+get_db_erp = get_db_for(ERP)
+
+
+def verify_internal(x_internal_token: str = Header(...)) -> None:
+    if x_internal_token != settings.INTERNAL_TOKEN:
+        raise HTTPException(403, "forbidden")
+
+
+class PriceChangedIn(BaseModel):
+    tenant_id: str = Field(min_length=1, max_length=36)
+    product_id: str = Field(min_length=1, max_length=64)
+    variant_id: str = Field(default="", max_length=64)
+    old_cents: int = Field(ge=0)
+    new_cents: int = Field(ge=0)
+    currency: str = Field(default="", max_length=8)
+    source: str = Field(default="", max_length=64)
+
+
+class ReplayIn(BaseModel):
+    tenant_id: str = Field(min_length=1, max_length=36)
+
+
+def _event_dto(event) -> dict:
+    return {
+        "id": event.id,
+        "tenant_id": event.tenant_id,
+        "type": event.event_type,
+        "aggregate_type": event.aggregate_type,
+        "aggregate_id": event.aggregate_id,
+        "attempts": event.attempts,
+        "last_error": event.last_error or "",
+        "trace_id": getattr(event, "trace_id", "") or "",
+        "created_at": event.created_at.isoformat() if event.created_at else "",
+    }
+
+
+@router.get("/audit", dependencies=[Depends(verify_internal)])
+async def list_audit(tenant_id: str = "", actor_kind: str = "",
+                     limit: int = Query(200, ge=1, le=500),
+                     db=Depends(get_db_erp)):
+    """Cross-tenant ERP audit DTOs for the platform-admin facade."""
+    stmt = select(ErpAuditEvent)
+    if tenant_id:
+        stmt = stmt.where(ErpAuditEvent.tenant_id == tenant_id)
+    if actor_kind:
+        stmt = stmt.where(ErpAuditEvent.actor_kind == actor_kind)
+    rows = (await db.scalars(stmt.order_by(ErpAuditEvent.created_at.desc())
+                             .limit(limit))).all()
+    return {"events": [{
+        "id": row.id,
+        "tenant_id": row.tenant_id,
+        "actor_id": row.actor_id,
+        "actor_kind": getattr(row, "actor_kind", "user"),
+        "action": row.action,
+        "entity_type": row.entity_type,
+        "entity_id": row.entity_id,
+        "before_json": row.before_json,
+        "after_json": row.after_json,
+        "created_at": row.created_at.isoformat(),
+    } for row in rows]}
+
+
+@router.get("/dead", dependencies=[Depends(verify_internal)])
+async def list_dead(tenant_id: str = Query(..., min_length=1),
+                    limit: int = Query(100, ge=1, le=500),
+                    db=Depends(get_db_erp)):
+    rows = await dead_letter_events(db, tenant_id=tenant_id, limit=limit)
+    return {"events": [_event_dto(row) for row in rows]}
+
+
+@router.post("/dead/{event_id}/replay",
+             dependencies=[Depends(verify_internal)])
+async def replay_dead(event_id: str, req: ReplayIn, db=Depends(get_db_erp)):
+    ok = await replay_event(db, event_id, tenant_id=req.tenant_id)
+    if not ok:
+        raise HTTPException(404, "dead-letter event not found")
+    await db.commit()
+    return {"replayed": True, "event_id": event_id}
+
+
+@router.post("/price-changed", dependencies=[Depends(verify_internal)])
+async def price_changed(req: PriceChangedIn, db=Depends(get_db_erp)):
+    await enqueue_price_changed(
+        db, tenant_id=req.tenant_id, product_id=req.product_id,
+        variant_id=req.variant_id, old_cents=req.old_cents,
+        new_cents=req.new_cents, currency=req.currency, source=req.source)
+    await db.commit()
+    return {"enqueued": req.old_cents != req.new_cents}

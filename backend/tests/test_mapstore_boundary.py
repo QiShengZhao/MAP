@@ -56,7 +56,6 @@ PLATFORM_SERVICE_FILES = (
     "shop_waffo_sync.py",
     "stripe_shop.py",
     "tracking17.py",
-    "waffo.py",
 )
 
 def _assert_canonical(path: Path) -> None:
@@ -80,6 +79,8 @@ def test_mapstore_owns_commerce_domain_and_adapter_files() -> None:
         _assert_canonical(MAPSTORE / "backend/domain" / name)
     for name in PLATFORM_SERVICE_FILES:
         _assert_canonical(MAPSTORE / "backend/platform_services" / name)
+    # Pancake/Waffo 是平台共享支付基础设施，不是 Catalog/Order 的源码。
+    _assert_canonical(REPO_ROOT / "backend/app/infra/waffo.py")
 
 
 def test_agent_implementation_stays_outside_mapstore() -> None:
@@ -110,6 +111,114 @@ def test_shop_runtime_has_no_eager_agent_implementation_imports() -> None:
                 if module == forbidden[0] or module.startswith(forbidden):
                     violations.append(f"{path.relative_to(REPO_ROOT)}: {module}")
     assert not violations, "eager Agent imports in MAPstore services: " + ", ".join(violations)
+
+
+def test_shop_service_sources_do_not_import_sibling_implementations() -> None:
+    """Each shop image must be able to omit every other shop directory."""
+    violations: list[str] = []
+    for path in (MAPSTORE / "services").glob("shop_*/**/*.py"):
+        owner = next(part for part in path.parts if part.startswith("shop_"))
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        modules: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                modules.append(node.module)
+            elif isinstance(node, ast.Import):
+                modules.extend(alias.name for alias in node.names)
+        for module in modules:
+            parts = module.split(".")
+            if len(parts) >= 3 and parts[:2] == ["MAPstore", "services"]:
+                target = parts[2]
+                if (target.startswith("shop_") and target != "shop_common"
+                        and target != owner):
+                    violations.append(
+                        f"{path.relative_to(REPO_ROOT)} imports {module}")
+    assert not violations, "cross-shop implementation imports: " + ", ".join(violations)
+
+
+def test_shop_service_sources_have_no_dynamic_import_escape_hatches() -> None:
+    """A service image must not recover an omitted sibling at runtime.
+
+    The image deliberately copies one ``shop_*`` directory.  Dynamic imports
+    (``importlib``, ``__import__`` or ``import_module``) would make that
+    boundary depend on files which are not present in the image and would also
+    bypass the sibling-import check above.
+    """
+    violations: list[str] = []
+    for path in (MAPSTORE / "services").glob("shop_*/**/*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "importlib" or alias.name.startswith("importlib."):
+                        violations.append(f"{path.relative_to(REPO_ROOT)}: import {alias.name}")
+            elif isinstance(node, ast.ImportFrom):
+                if node.module == "importlib" or (node.module or "").startswith("importlib."):
+                    violations.append(f"{path.relative_to(REPO_ROOT)}: from {node.module}")
+            elif isinstance(node, ast.Call):
+                fn = node.func
+                if isinstance(fn, ast.Name) and fn.id in {"__import__", "import_module", "import"}:
+                    violations.append(f"{path.relative_to(REPO_ROOT)}: {fn.id}()")
+                elif isinstance(fn, ast.Attribute) and fn.attr in {"import_module", "__import__"}:
+                    violations.append(f"{path.relative_to(REPO_ROOT)}: .{fn.attr}()")
+    assert not violations, "dynamic service import escape hatch: " + ", ".join(violations)
+
+
+def test_shop_service_sources_do_not_alias_domain_modules() -> None:
+    """Domain module aliases are forbidden because they hide ORM ownership.
+
+    ``_models_used`` intentionally reasons about explicit model symbols.  A
+    module alias such as ``import app.domain.models as m`` followed by
+    ``m.Product`` would evade that ownership check, so reject the alias at the
+    source boundary instead of adding a whitelist.
+    """
+    violations: list[str] = []
+    for path in (MAPSTORE / "services").glob("shop_*/**/*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "app.domain.models" or alias.name.startswith("MAPstore.backend.domain"):
+                        if alias.asname:
+                            violations.append(
+                                f"{path.relative_to(REPO_ROOT)}: aliased {alias.name} as {alias.asname}")
+            elif isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                if module == "app.domain" and any(a.name == "models" and a.asname for a in node.names):
+                    violations.append(f"{path.relative_to(REPO_ROOT)}: aliased from app.domain")
+                if module.startswith("MAPstore.backend.domain") and any(a.asname for a in node.names):
+                    violations.append(f"{path.relative_to(REPO_ROOT)}: aliased from {module}")
+    assert not violations, "aliased domain module bypass: " + ", ".join(violations)
+
+
+def test_microservice_dockerfile_copies_only_selected_shop_service() -> None:
+    dockerfile = (MAPSTORE / "services/Dockerfile.microservice").read_text()
+    for service in ("shop_catalog", "shop_order", "shop_support", "shop_erp"):
+        assert f"FROM shop_runtime AS {service}" in dockerfile
+        assert f"COPY MAPstore/services/{service} MAPstore/services/{service}" in dockerfile
+    assert "COPY MAPstore MAPstore" not in dockerfile
+    assert "COPY backend backend" not in dockerfile
+    assert "COPY backend/app backend/app" not in dockerfile
+    assert "COPY MAPstore/backend MAPstore/backend" not in dockerfile
+    assert "COPY MAPstore/services MAPstore/services" not in dockerfile
+    assert "ARG SERVICE=" in dockerfile
+
+
+def test_shop_auth_is_stateless_and_has_no_platform_orm_dependency() -> None:
+    auth = (MAPSTORE / "runtime/auth.py").read_text(encoding="utf-8")
+    assert "app.domain" not in auth
+    assert "app.api.deps" not in auth
+    assert "tenant_session" not in auth
+    for path in (MAPSTORE / "services").glob("shop_*/**/*.py"):
+        source = path.read_text(encoding="utf-8")
+        assert "from app.api.deps import" not in source, path
+
+
+def test_erp_workflow_facade_has_no_platform_local_fallback() -> None:
+    source = (MAPSTORE / "services/shop_erp/workflow_api.py").read_text()
+    assert "app.api.routes_workflow" not in source
+    assert "from app.api" not in source
+    assert "AGENT_SERVICE_URL is required" in source
 
 
 def test_split_erp_routes_workflows_to_agent_service() -> None:

@@ -1,0 +1,252 @@
+"""Commerce URLs exposed by the platform as a transport-only facade.
+
+Authentication remains platform-owned.  Every commerce read/write is
+forwarded to the physical database owner and no commerce ORM is imported here.
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select
+
+from app.api.deps import AuthContext, require_platform_admin
+from app.domain.models import PLATFORM_TENANT_SLUG, SellerShop, Tenant
+from app.infra.commerce_admin_client import (
+    catalog_admin_client, order_admin_client,
+)
+from app.infra.db import get_db
+from app.infra.redis_client import get_redis
+
+
+router = APIRouter()
+padm = Depends(require_platform_admin)
+
+
+async def _platform_tenant(db) -> str:
+    # Preserve the platform contract that its self-operated shop tenant is
+    # provisioned lazily. The mutation remains inside the Platform authority.
+    from app.infra.service_client import PlatformClient
+    return await PlatformClient(force_local=True).platform_tenant_id(db)
+
+
+async def _catalog(request: Request, db) -> object:
+    return await catalog_admin_client.forward(
+        request, platform_tenant_id=await _platform_tenant(db))
+
+
+async def _order(request: Request, db) -> object:
+    return await order_admin_client.forward(
+        request, platform_tenant_id=await _platform_tenant(db))
+
+
+
+# Fixed routes are intentionally declared before parameter routes.  These are
+# the stable /v1/platform contracts; the owning services expose the matching
+# /internal/platform-admin contracts.
+@router.api_route("/products/batch", methods=["POST"])
+@router.api_route("/products/batch-create", methods=["POST"])
+@router.api_route("/products/upload-image", methods=["POST"])
+@router.api_route("/products", methods=["GET", "POST"])
+@router.api_route("/products/{product_id}", methods=["GET", "PUT", "DELETE"])
+@router.api_route("/products/{product_id}/variants", methods=["GET", "POST"])
+@router.api_route("/variants/{variant_id}", methods=["PUT", "DELETE"])
+@router.api_route("/categories", methods=["GET", "POST"])
+@router.api_route("/categories/{category_id}", methods=["PUT", "DELETE"])
+@router.api_route("/reviews", methods=["GET"])
+@router.api_route("/reviews/{review_id}/moderate", methods=["POST"])
+@router.api_route("/reviews/{review_id}", methods=["DELETE"])
+@router.api_route("/shop/blog", methods=["GET", "POST"])
+@router.api_route("/shop/blog/{post_id}", methods=["PUT", "DELETE"])
+@router.api_route("/shop/newsletter", methods=["GET"])
+@router.api_route("/shop/referrals", methods=["GET"])
+@router.api_route("/content", methods=["GET", "POST"])
+@router.api_route("/content/{content_id}", methods=["PUT", "DELETE"])
+async def catalog_admin_facade(request: Request, auth: AuthContext = padm,
+                               db=Depends(get_db)):
+    return await _catalog(request, db)
+
+
+@router.api_route("/returns", methods=["GET"])
+@router.api_route("/returns/{return_id}/approve", methods=["POST"])
+@router.api_route("/returns/{return_id}/reject", methods=["POST"])
+@router.api_route("/returns/{return_id}/receive", methods=["POST"])
+@router.api_route("/returns/{return_id}/refund", methods=["POST"])
+@router.api_route("/shipping-zones", methods=["GET", "POST"])
+@router.api_route("/shipping-zones/{zone_id}", methods=["PUT", "DELETE"])
+@router.api_route("/tax-rules", methods=["GET", "POST"])
+@router.api_route("/tax-rules/{rule_id}", methods=["PUT", "DELETE"])
+@router.api_route("/payment-channels", methods=["GET", "POST"])
+@router.api_route("/payment-channels/{provider}", methods=["PUT", "DELETE"])
+@router.api_route("/payment-channels/{provider}/probe", methods=["POST"])
+@router.api_route("/orders/export.csv", methods=["GET"])
+@router.api_route("/orders", methods=["GET"])
+@router.api_route("/orders/{order_id}/ship", methods=["POST"])
+@router.api_route("/orders/{order_id}/refund", methods=["POST"])
+@router.api_route("/refund-requests", methods=["GET"])
+@router.api_route("/refund-requests/{request_id}/approve", methods=["POST"])
+@router.api_route("/refund-requests/{request_id}/reject", methods=["POST"])
+@router.api_route("/coupons", methods=["GET", "POST"])
+@router.api_route("/coupons/{coupon_id}", methods=["PUT", "DELETE"])
+@router.api_route("/coupons/{coupon_id}/usages", methods=["GET"])
+@router.api_route("/shipments/{shipment_id}/tracking", methods=["GET"])
+async def order_admin_facade(request: Request, auth: AuthContext = padm,
+                             db=Depends(get_db)):
+    return await _order(request, db)
+
+
+@router.api_route("/shops/{tenant_id}/settlement", methods=["GET"])
+@router.api_route("/payouts", methods=["GET"])
+@router.api_route("/payouts/{payout_id}/settle", methods=["POST"])
+@router.api_route("/payouts/webhook", methods=["POST"])
+async def order_admin_settlement_facade(request: Request,
+                                        auth: AuthContext = padm,
+                                        db=Depends(get_db)):
+    return await _order(request, db)
+
+
+@router.api_route("/purchase-orders", methods=["GET", "POST"])
+@router.api_route("/purchase-orders/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+@router.api_route("/automation/{path:path}", methods=["GET", "POST"])
+@router.api_route("/fx-rates", methods=["GET"])
+@router.api_route("/products/{product_id}/zone-prices", methods=["GET"])
+@router.api_route("/products/{product_id}/zone-prices/{zone_id}", methods=["PUT"])
+@router.api_route("/data-health", methods=["GET"])
+@router.api_route("/data-health/seed-baseline", methods=["POST"])
+@router.api_route("/products/sync-waffo", methods=["POST"])
+@router.api_route("/products/{product_id}/waffo", methods=["GET"])
+@router.api_route("/inventory", methods=["GET"])
+async def catalog_ops_facade(request: Request, auth: AuthContext = padm,
+                             db=Depends(get_db)):
+    return await _catalog(request, db)
+
+
+@router.api_route("/ops/outbox/dead", methods=["GET"])
+@router.api_route("/ops/outbox/{event_id}/replay", methods=["POST"])
+async def erp_ops_facade(request: Request, auth: AuthContext = padm,
+                         db=Depends(get_db)):
+    from app.infra.commerce_admin_client import erp_admin_client
+    return await erp_admin_client.forward(
+        request, platform_tenant_id=await _platform_tenant(db))
+
+
+# SellerShop belongs to PLATFORM (tenant onboarding), so these five operations
+# legitimately remain in the platform database.  Commerce balances/payouts are
+# deliberately not here; they are routed to Order above.
+def _shop_public(row: SellerShop) -> dict:
+    return {
+        "id": row.id, "tenant_id": row.tenant_id,
+        "store_name": row.store_name, "store_slug": row.store_slug,
+        "store_logo": row.store_logo, "description": row.description,
+        "status": row.status,
+        "commission_rate_bps": row.commission_rate_bps,
+        "contact_email": row.contact_email,
+        "created_at": row.created_at.isoformat(),
+        "updated_at": row.updated_at.isoformat(),
+    }
+
+
+class ShopAdminIn(BaseModel):
+    store_name: str = ""
+    store_slug: str = ""
+    description: str = ""
+    contact_email: str = ""
+    commission_rate_bps: int = Field(default=0, ge=0, le=10000)
+
+
+@router.get("/shops")
+async def admin_list_shops(status: str = "", keyword: str = "",
+                           page: int = Query(1, ge=1),
+                           page_size: int = Query(50, ge=1, le=200),
+                           auth: AuthContext = padm, db=Depends(get_db)):
+    stmt = select(SellerShop)
+    if status:
+        stmt = stmt.where(SellerShop.status == status)
+    if keyword:
+        like = f"%{keyword.strip()}%"
+        stmt = stmt.where(or_(SellerShop.store_name.ilike(like),
+                              SellerShop.store_slug.ilike(like),
+                              SellerShop.tenant_id.ilike(like)))
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(stmt.order_by(SellerShop.created_at.desc())
+                             .offset((page - 1) * page_size)
+                             .limit(page_size))).all()
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "shops": [_shop_public(row) for row in rows]}
+
+
+@router.put("/shops/{tenant_id}")
+async def admin_update_shop(tenant_id: str, body: ShopAdminIn,
+                            auth: AuthContext = padm, db=Depends(get_db)):
+    shop = await db.scalar(select(SellerShop).where(
+        SellerShop.tenant_id == tenant_id))
+    if not shop:
+        raise HTTPException(404, "shop not found")
+    if shop.store_slug == "platform":
+        raise HTTPException(400, "platform shop is managed by system")
+    if body.store_name.strip():
+        shop.store_name = body.store_name.strip()
+    if body.store_slug.strip():
+        slug = body.store_slug.strip().lower()
+        duplicate = await db.scalar(select(SellerShop).where(
+            SellerShop.store_slug == slug, SellerShop.id != shop.id))
+        if duplicate:
+            raise HTTPException(409, "store_slug already taken")
+        shop.store_slug = slug
+    shop.description = body.description
+    shop.contact_email = body.contact_email.strip()
+    shop.commission_rate_bps = body.commission_rate_bps
+    await db.commit()
+    return {"ok": True, "tenant_id": tenant_id}
+
+
+async def _set_shop_status(db, tenant_id: str, action: str) -> dict:
+    shop = await db.scalar(select(SellerShop).where(
+        SellerShop.tenant_id == tenant_id))
+    if not shop:
+        raise HTTPException(404, "shop not found")
+    if action == "approve":
+        if shop.status not in ("apply", "approved", "suspended", "rejected"):
+            raise HTTPException(409, f"cannot approve shop in {shop.status}")
+        shop.status = "active"
+    elif action == "reject":
+        if shop.status == "active":
+            raise HTTPException(409, "cannot reject an active shop")
+        shop.status = "rejected"
+    elif action == "suspend":
+        if shop.store_slug == "platform":
+            raise HTTPException(400, "platform shop is managed by system")
+        shop.status = "suspended"
+    else:
+        if shop.status != "suspended":
+            raise HTTPException(409, "shop is not suspended")
+        shop.status = "active"
+    await db.commit()
+    # Invalidate the platform-owned shop directory without importing a
+    # commerce service implementation.
+    redis = await get_redis()
+    await redis.delete("shop:tenant-ids")
+    return {"ok": True, "tenant_id": tenant_id, "status": shop.status}
+
+
+@router.post("/shops/{tenant_id}/approve")
+async def admin_approve_shop(tenant_id: str, auth: AuthContext = padm,
+                             db=Depends(get_db)):
+    return await _set_shop_status(db, tenant_id, "approve")
+
+
+@router.post("/shops/{tenant_id}/reject")
+async def admin_reject_shop(tenant_id: str, auth: AuthContext = padm,
+                            db=Depends(get_db)):
+    return await _set_shop_status(db, tenant_id, "reject")
+
+
+@router.post("/shops/{tenant_id}/suspend")
+async def admin_suspend_shop(tenant_id: str, auth: AuthContext = padm,
+                             db=Depends(get_db)):
+    return await _set_shop_status(db, tenant_id, "suspend")
+
+
+@router.post("/shops/{tenant_id}/resume")
+async def admin_resume_shop(tenant_id: str, auth: AuthContext = padm,
+                            db=Depends(get_db)):
+    return await _set_shop_status(db, tenant_id, "resume")

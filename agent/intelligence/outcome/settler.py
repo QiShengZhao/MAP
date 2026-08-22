@@ -104,7 +104,7 @@ from sqlalchemy.exc import IntegrityError
 from app.config import settings
 from app.domain import guard_models
 from app.domain.lineage_models import EdgeType
-from app.domain.models import AgentDecision, AgentTrajectory, DecisionOutcome
+from agent.domain.models import AgentDecision, AgentTrajectory, DecisionOutcome
 from app.infra import db as db_mod
 from app.infra.db_bindings import CATALOG, PLATFORM
 from agent.intelligence.lineage import record_edge

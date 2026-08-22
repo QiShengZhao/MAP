@@ -2,7 +2,9 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import Product, ShippingZone, Tenant, PLATFORM_TENANT_SLUG
+from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+from MAPstore.backend.domain.catalog_models import Product
+from MAPstore.backend.domain.commerce_order_models import ShippingZone
 
 
 async def _ensure_platform(db_session):

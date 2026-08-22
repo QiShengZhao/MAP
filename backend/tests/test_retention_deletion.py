@@ -543,7 +543,7 @@ class TestDeletionLakeIntegration:
 
         from app.infra import lake
         from app.infra.object_storage import object_storage
-        from app.platform_services.trajectory_archive import trajectory_key
+        from agent.intelligence.trajectory_archive import trajectory_key
 
         await lake.ensure_buckets((lake.RAW_BUCKET,))
         when = _dt(2026, 8, 17, 12)

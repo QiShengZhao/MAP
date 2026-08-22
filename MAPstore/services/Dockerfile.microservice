@@ -1,22 +1,57 @@
-# 电商微服务通用镜像（shop-catalog / shop-order / shop-support）
-# 构建（仓库根目录作为 context）：docker build --build-arg SERVICE=shop_catalog -f MAPstore/services/Dockerfile.microservice .
-# 运行：uvicorn MAPstore.services.<SERVICE>.main:app
-FROM python:3.12-slim
-
+# Physically isolated shop images. Build from the repository root.
 ARG SERVICE=shop_catalog
-ENV SERVICE=${SERVICE}
 
+FROM python:3.12-slim AS shop_runtime
+ARG SERVICE
 WORKDIR /srv
-COPY backend/requirements.txt backend/requirements.txt
-RUN pip install --no-cache-dir -r backend/requirements.txt
-COPY backend backend
-# 电商服务的 canonical 源码位于 MAPstore/services。只复制 canonical
-# 树，运行时只从该 canonical 包加载服务。
-COPY MAPstore MAPstore
-# backend/app 与 MAPstore 包都进入 sys.path。
-ENV PYTHONPATH=/srv/backend:/srv
-ENV PYTHONUNBUFFERED=1
+COPY MAPstore/services/${SERVICE}/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
+# Explicit shared runtime allow-list. Never copy backend/app or MAPstore/services
+# as a directory: that would embed platform and sibling implementations.
+COPY backend/app/__init__.py backend/app/config.py backend/app/
+COPY backend/app/infra/__init__.py backend/app/infra/db_base.py backend/app/infra/db.py backend/app/infra/db_bindings.py backend/app/infra/
+COPY backend/app/infra/redis_client.py backend/app/infra/service_client.py backend/app/infra/simple_cache.py backend/app/infra/trace.py backend/app/infra/
+COPY backend/app/infra/nacos_registry.py backend/app/infra/object_storage.py backend/app/infra/ai_crawler.py backend/app/infra/social_crawler.py backend/app/infra/
+COPY backend/app/infra/erp_inventory_client.py backend/app/infra/erp_storefront_client.py backend/app/infra/
+COPY backend/app/security/__init__.py backend/app/security/hardening.py backend/app/security/jwt_keys.py backend/app/security/secret_box.py backend/app/security/
+COPY backend/app/observability/__init__.py backend/app/observability/tracing.py backend/app/observability/
+COPY backend/app/eventbus/__init__.py backend/app/eventbus/bus.py backend/app/eventbus/avro_serde.py backend/app/eventbus/kafka_client.py backend/app/eventbus/schemas.py backend/app/eventbus/
+COPY backend/app/analytics/__init__.py backend/app/analytics/data_api.py backend/app/analytics/service.py backend/app/analytics/
+COPY backend/analytics/__init__.py backend/analytics/doris_client.py backend/analytics/
+COPY backend/app/runtime/__init__.py backend/app/runtime/budget.py backend/app/runtime/guardrails.py backend/app/runtime/model_router.py backend/app/runtime/model_provider.py backend/app/runtime/model_stats.py backend/app/runtime/
+
+COPY MAPstore/__init__.py MAPstore/__init__.py
+COPY MAPstore/contracts MAPstore/contracts
+COPY MAPstore/runtime MAPstore/runtime
+COPY MAPstore/packs MAPstore/packs
+COPY MAPstore/services/__init__.py MAPstore/services/shop_common.py MAPstore/services/
+
+ENV PYTHONPATH=/srv/backend:/srv PYTHONUNBUFFERED=1
 WORKDIR /srv/backend
 EXPOSE 8000
-CMD ["sh", "-c", "uvicorn MAPstore.services.${SERVICE}.main:app --host 0.0.0.0 --port 8000"]
+
+FROM shop_runtime AS shop_catalog
+COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/catalog_models.py MAPstore/backend/domain/c4_product_model.py MAPstore/backend/domain/c6_ugc_models.py MAPstore/backend/domain/d6_data_transfer.py MAPstore/backend/domain/
+COPY MAPstore/services/shop_catalog MAPstore/services/shop_catalog
+CMD ["uvicorn", "MAPstore.services.shop_catalog.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+FROM shop_runtime AS shop_order
+COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/commerce_order_models.py MAPstore/backend/domain/order_models.py MAPstore/backend/domain/order_event_models.py MAPstore/backend/domain/e4_apac.py MAPstore/backend/domain/
+COPY MAPstore/backend/platform_services MAPstore/backend/platform_services
+COPY MAPstore/services/shop_order MAPstore/services/shop_order
+CMD ["uvicorn", "MAPstore.services.shop_order.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+FROM shop_runtime AS shop_support
+COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/support_models.py MAPstore/backend/domain/
+COPY MAPstore/services/shop_support MAPstore/services/shop_support
+CMD ["uvicorn", "MAPstore.services.shop_support.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+FROM shop_runtime AS shop_erp
+COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/erp_models.py MAPstore/backend/domain/c5_storefront_models.py MAPstore/backend/domain/d3_inventory_integrity.py MAPstore/backend/domain/d4_openapi_models.py MAPstore/backend/domain/d6_data_transfer.py MAPstore/backend/domain/e1_notifications.py MAPstore/backend/domain/e2_customers.py MAPstore/backend/domain/e3_b2b.py MAPstore/backend/domain/e4_apac.py MAPstore/backend/domain/
+COPY MAPstore/backend/platform_services MAPstore/backend/platform_services
+COPY MAPstore/services/shop_erp MAPstore/services/shop_erp
+CMD ["uvicorn", "MAPstore.services.shop_erp.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+ARG SERVICE
+FROM ${SERVICE} AS final

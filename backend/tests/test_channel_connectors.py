@@ -11,7 +11,8 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import Order, Product
+from MAPstore.backend.domain.catalog_models import Product
+from MAPstore.backend.domain.commerce_order_models import Order
 from MAPstore.backend.domain import erp_models  # noqa: F401 注册 erp_* 表（含 erp_outbox_events）
 from MAPstore.services.shop_erp.connectors import (
     get_connector, channel_kind, SelfConnector, Ali1688SupplyConnector,
@@ -360,7 +361,7 @@ async def test_distribution_to_amazon_end_to_end(client, db_session, monkeypatch
 
 async def test_distribution_approval_surfaces_failures(client, db_session):
     """分发审批：部分渠道发布失败 → run 标记 failed 且失败明细可见。"""
-    from app.domain.models import Product
+    from MAPstore.backend.domain.catalog_models import Product
 
     reg, h = await _register(client, "dist-fail@x.com", "dist-fail")
     tid = reg["tenant_id"]

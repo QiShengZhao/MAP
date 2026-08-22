@@ -1,21 +1,23 @@
-"""单库 → 垂直多库的迁移工具（platform / catalog / order / support）。
+"""单库 → 垂直多库的迁移工具（platform / catalog / order / support / erp）。
 
-策略：**每个物理库跑同一条 alembic 链（全量建表），数据只拷贝归属表**。
-未被本库使用的表保持空表存在——不做按库裁剪的迁移链手术，升级动作对四个库
-完全一致；「谁能查哪张表」由 tests/test_db_boundaries.py 在 CI 里守住。
+策略：每个物理库只执行归属表的 schema bootstrap，绝不把其他域的空表复制过去。
+跨库外键在物理边界上不创建（由 service/RPC 约束），同域表仍保留列与索引。
 
 连接串取自环境（与运行时同名）：
   DATABASE_URL           源库，同时继续作为 platform 库
-  CATALOG_DATABASE_URL / ORDER_DATABASE_URL / SUPPORT_DATABASE_URL
-未配置的目标库自动跳过（该域继续留在共享库，属合法灰度态）。
+  CATALOG_DATABASE_URL / ORDER_DATABASE_URL / SUPPORT_DATABASE_URL / ERP_DATABASE_URL
+未配置的目标库自动跳过；运行时是否允许共享库回落由
+`DB_ALLOW_SHARED_FALLBACK` 显式控制，生产环境不允许。
 
 上线切换顺序（每切一个库都可以单独做）：
   1. 停写（或停整站）：docker compose stop api shop-catalog shop-order shop-support
   2. python scripts/split_databases.py migrate     # 目标库建全量表结构
   3. python scripts/split_databases.py copy        # 拷贝归属表数据
   4. python scripts/split_databases.py verify      # 行数一致才继续
-  5. 配置 *_DATABASE_URL 后重启服务
-  6. 观察无误后，用 `prune-sql` 输出的 SQL 手动清理源库中已搬走的表数据
+  5. python scripts/split_databases.py schema-verify  # 目标库表集合必须精确匹配
+  6. python scripts/split_databases.py schema-prune    # 只删除空的外域残留表
+  7. 配置 *_DATABASE_URL 后重启服务
+  8. 观察无误后，用 `prune-sql` 输出的 SQL 手动清理源库中已搬走的表数据
      （工具只打印语句，不代为执行）
 
 回滚：清掉 *_DATABASE_URL 重启即回单库；源库数据在第 6 步之前从未被动过。
@@ -31,12 +33,29 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 sys.path.insert(0, str(BACKEND.parent))
 
-from sqlalchemy import text  # noqa: E402
+from sqlalchemy import inspect, select, text  # noqa: E402
+from sqlalchemy.schema import CreateIndex, CreateTable  # noqa: E402
 from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
 
-from app.domain.models import Base  # noqa: E402
+from app.infra.db_base import Base  # noqa: E402
+from app.infra.db import RLS_SQL  # noqa: E402
+from app.domain import (annotation_models, d5_roles, eval_models, guard_models,
+                        lineage_models, preference_models, reward_models,
+                        rsi_models, version_models)  # noqa: F401,E402
 from app.infra.db_bindings import (LOGICAL_DBS, PLATFORM, TABLE_DB,  # noqa: E402
                                    tables_of)
+from app.infra.db_bindings import ERP  # noqa: E402
+
+# Import domain modules so Base.metadata contains every registered shop table.
+from MAPstore.backend.domain import (catalog_models, commerce_order_models,
+                                     support_models, erp_models, c4_product_model,
+                                     c5_storefront_models, c6_ugc_models,
+                                     d3_inventory_integrity, d4_openapi_models,
+                                     d6_data_transfer, e1_notifications,
+                                     e2_customers, e3_b2b, e4_apac,
+                                     order_event_models,
+                                     order_models)  # noqa: F401,E402
+from agent.domain import models as agent_models  # noqa: F401,E402
 
 BATCH = 1000
 
@@ -45,6 +64,12 @@ def _url(db_name: str) -> str | None:
     if db_name == PLATFORM:
         return os.environ.get("DATABASE_URL", "")
     return os.environ.get(f"{db_name.upper()}_DATABASE_URL", "") or None
+
+
+def _admin_url(db_name: str) -> str | None:
+    """Migration owner URL; runtime URL remains the copy/verify target."""
+    return (os.environ.get(f"{db_name.upper()}_DATABASE_ADMIN_URL", "")
+            or _url(db_name))
 
 
 def _targets() -> dict[str, str]:
@@ -77,40 +102,174 @@ def cmd_plan() -> int:
 
 
 def cmd_migrate() -> int:
-    """对每个已配置的目标库执行 alembic upgrade head（源库照常单独跑）。"""
+    """对每个已配置的目标库执行归属表 bootstrap（不跑全量 Alembic）。"""
     targets = _targets()
     if not targets:
         print("没有配置任何 *_DATABASE_URL，无事可做")
         return 0
     for db, url in targets.items():
-        print(f"== alembic upgrade head @ {db} ==")
-        r = subprocess.run(
-            [sys.executable, "-m", "alembic", "upgrade", "head"],
-            cwd=str(BACKEND), env={**os.environ, "DATABASE_URL": url})
-        if r.returncode != 0:
-            print(f"!! {db} 迁移失败", file=sys.stderr)
-            return r.returncode
+        print(f"== owned-schema bootstrap @ {db} ({len(tables_of(db))} tables) ==")
+        try:
+            asyncio.run(_bootstrap(_admin_url(db), db))
+        except Exception as exc:  # noqa: BLE001
+            print(f"!! {db} bootstrap 失败: {exc}", file=sys.stderr)
+            return 1
     return 0
 
 
+async def _bootstrap(url: str, db_name: str) -> None:
+    """Create only tables owned by ``db_name``.
+
+    Foreign keys crossing a physical database are intentionally omitted; those
+    references are service-level contracts and cannot be PostgreSQL FKs anyway.
+    Same-domain FKs, indexes, and additive columns are applied on every run.
+    """
+    missing = [name for name in tables_of(db_name)
+               if name not in Base.metadata.tables]
+    if missing:
+        raise RuntimeError(
+            f"{db_name} tables missing from model metadata: {sorted(missing)}")
+    engine = create_async_engine(url)
+    try:
+        async with engine.begin() as conn:
+            await _set_service_context(conn)
+            # SQLAlchemy's topological ordering is required here: alphabetical
+            # order attempts product_variants before products on PostgreSQL.
+            # Filter only after sorting so same-domain FK prerequisites exist;
+            # cross-domain FKs are excluded below at the physical boundary.
+            owned = set(tables_of(db_name))
+            ordered = [table for table in Base.metadata.sorted_tables
+                       if table.name in owned]
+            for table in ordered:
+                name = table.name
+                existing = await conn.run_sync(lambda c: inspect(c).get_table_names())
+                same_domain_fks = [fk for fk in table.foreign_key_constraints
+                                   if TABLE_DB.get(fk.referred_table.name) == db_name]
+                await conn.execute(CreateTable(
+                    table, if_not_exists=True,
+                    include_foreign_key_constraints=same_domain_fks))
+                if name in existing:
+                    columns = await conn.run_sync(
+                        lambda c: {x["name"] for x in inspect(c).get_columns(name)})
+                    for column in table.columns:
+                        if column.name not in columns:
+                            # Additive evolution is deliberately idempotent;
+                            # destructive changes remain explicit migrations.
+                            ddl = column.type.compile(dialect=conn.dialect)
+                            nullable = "" if column.nullable else " NOT NULL"
+                            await conn.execute(text(
+                                f'ALTER TABLE "{name}" ADD COLUMN IF NOT EXISTS '
+                                f'"{column.name}" {ddl}{nullable}'))
+                known_indexes = await conn.run_sync(
+                    lambda c: {i["name"] for i in inspect(c).get_indexes(name)})
+                for index in table.indexes:
+                    if index.name and index.name not in known_indexes:
+                        await conn.execute(CreateIndex(index, if_not_exists=True))
+            await _apply_rls(conn)
+            await _grant_runtime(conn, db_name)
+    finally:
+        await engine.dispose()
+
+
 async def _count(conn, table: str) -> int:
+    await _set_service_context(conn)
     return await conn.scalar(text(f'SELECT COUNT(*) FROM "{table}"')) or 0
 
 
+async def _set_service_context(conn) -> None:
+    """Make RLS-protected migration reads/writes visible to the service role.
+
+    Raw migration connections do not pass through ``infra.db.session_for``
+    (which normally sets this context).  A plain COUNT/copy would otherwise
+    see zero rows under FORCE RLS and report false-success parity.  ``SET
+    LOCAL`` is transaction-scoped and SQLite is intentionally skipped.
+    """
+    if getattr(getattr(conn, "dialect", None), "name", None) == "postgresql":
+        await conn.execute(text("SET LOCAL app.is_service = 'true'"))
+
+
+async def _apply_rls(conn) -> None:
+    """Apply the tenant policy to tenant-bearing tables in this target DB."""
+    if getattr(getattr(conn, "dialect", None), "name", None) == "postgresql":
+        await conn.execute(text(RLS_SQL))
+
+
+_RUNTIME_ROLE = {
+    "catalog": "catalog_runtime",
+    "order": "order_runtime",
+    "support": "support_runtime",
+    "erp": "erp_runtime",
+}
+
+
+async def _grant_runtime(conn, db_name: str) -> None:
+    """Grant the service account least-privilege access after bootstrap."""
+    if conn.dialect.name != "postgresql":
+        return
+    role = _RUNTIME_ROLE[db_name]
+    for statement in (
+        f'GRANT USAGE ON SCHEMA public TO "{role}"',
+        f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "{role}"',
+        f'GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO "{role}"',
+        f'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "{role}"',
+        f'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO "{role}"',
+    ):
+        await conn.execute(text(statement))
+
+
+async def _has_table(conn, table: str) -> bool:
+    return await conn.run_sync(lambda c: inspect(c).has_table(table))
+
+
+async def _primary_key_set(conn, table) -> set[tuple] | None:
+    """Read a table's primary-key set with SQLAlchemy type/result handling."""
+    columns = list(table.primary_key.columns)
+    if not columns:
+        return None
+    await _set_service_context(conn)
+    statement = table.select().with_only_columns(*columns).order_by(*columns)
+    result = await conn.stream(statement)
+    values: set[tuple] = set()
+    async for chunk in result.mappings().partitions(BATCH):
+        for row in chunk:
+            values.add(tuple(row[column.name] for column in columns))
+    return values
+
+
 async def _copy_table(src, dst, table) -> int:
-    cols = [c.name for c in table.columns]
-    col_list = ", ".join(f'"{c}"' for c in cols)
-    placeholders = ", ".join(f":{c}" for c in cols)
-    insert = text(f'INSERT INTO "{table.name}" ({col_list}) '
-                  f'VALUES ({placeholders})')
+    # Typed SELECT is as important as typed INSERT: SQLite returns DateTime
+    # and JSON values in driver-native forms only when SQLAlchemy result
+    # processors are attached to the statement.
+    select_stmt = select(*table.columns)
+    if table.primary_key.columns:
+        select_stmt = select_stmt.order_by(*table.primary_key.columns)
+    # Keep SQLAlchemy's column types on the INSERT.  A raw text statement
+    # bypasses JSON/ARRAY bind processors and asyncpg rejects Python lists or
+    # dicts (notably ops_automation_runs.actions).
+    insert = table.insert()
     copied = 0
-    async with src.connect() as sc, dst.begin() as dc:
-        result = await sc.stream(text(f'SELECT {col_list} FROM "{table.name}"'))
+    async with src.begin() as sc, dst.begin() as dc:
+        await _set_service_context(sc)
+        await _set_service_context(dc)
+        result = await sc.stream(select_stmt)
         async for chunk in result.mappings().partitions(BATCH):
             rows = [dict(r) for r in chunk]
             await dc.execute(insert, rows)
             copied += len(rows)
     return copied
+
+
+def _copy_order(db_name: str) -> list[str]:
+    """Return owned tables in FK-safe metadata order."""
+    owned = set(tables_of(db_name))
+    ordered = [table.name for table in Base.metadata.sorted_tables
+               if table.name in owned]
+    missing = owned - set(ordered)
+    if missing:
+        raise RuntimeError(
+            f"{db_name} tables missing from model metadata: {sorted(missing)}")
+    assert set(ordered) == owned
+    return ordered
 
 
 async def _copy(force: bool) -> int:
@@ -125,13 +284,42 @@ async def _copy(force: bool) -> int:
             dst_engine = create_async_engine(url)
             try:
                 print(f"== 拷贝 {db} ← 源库 ==")
-                for name in tables_of(db):
+                # Copy in SQLAlchemy's FK topological order.  The binding
+                # registry is intentionally grouped by domain, not by FK
+                # dependency (e.g. ORDER's orders must precede order_items).
+                for name in _copy_order(db):
                     table = Base.metadata.tables[name]
                     async with dst_engine.connect() as dc:
                         existing = await _count(dc, name)
+                    # A freshly introduced ORDER-owned table may not exist in
+                    # the legacy shared source yet.  Treat it as an empty
+                    # source, but never silently accept a non-empty target.
+                    async with src_engine.connect() as sc:
+                        source_exists = await _has_table(sc, name)
+                    if not source_exists:
+                        if existing:
+                            print(f"  !! {name}: 源表不存在但目标有 {existing} 行")
+                            code = 1
+                        else:
+                            print(f"  {name}: 源表不存在，目标保持 0 行")
+                        continue
                     if existing and not force:
-                        print(f"  !! {name} 目标已有 {existing} 行，"
-                              f"跳过（--force 覆盖前需自行清空）")
+                        async with src_engine.connect() as sc, \
+                                dst_engine.connect() as dc:
+                            source_count = await _count(sc, name)
+                            source_keys = await _primary_key_set(sc, table)
+                            target_keys = await _primary_key_set(dc, table)
+                        if (source_count == existing and source_keys is not None
+                                and target_keys is not None
+                                and source_keys == target_keys):
+                            print(f"  {name}: 已完成 ({existing} 行)，安全跳过")
+                            continue
+                        reason = ("无主键，无法安全续传"
+                                  if source_keys is None or target_keys is None
+                                  else f"主键集合不一致（源缺 {list(source_keys - target_keys)[:5]}，"
+                                       f"目标多 {list(target_keys - source_keys)[:5]}）")
+                        print(f"  !! {name} 目标已有 {existing} 行，源 {source_count} 行；"
+                              f"拒绝覆盖：{reason}（--force 前需自行清空）")
                         code = 1
                         continue
                     n = await _copy_table(src_engine, dst_engine, table)
@@ -158,15 +346,166 @@ async def _verify() -> int:
                 for name in tables_of(db):
                     async with src_engine.connect() as sc, \
                             dst_engine.connect() as dc:
-                        s, d = await _count(sc, name), await _count(dc, name)
+                        source_exists = await _has_table(sc, name)
+                        s = await _count(sc, name) if source_exists else 0
+                        d = await _count(dc, name)
+                        src_keys = (await _primary_key_set(sc, Base.metadata.tables[name])
+                                    if source_exists else set())
+                        dst_keys = await _primary_key_set(dc, Base.metadata.tables[name])
                     ok = "OK " if s == d else "!!MISMATCH"
-                    if s != d:
+                    pk_ok = src_keys == dst_keys
+                    if s != d or (src_keys is not None and not pk_ok):
                         code = 1
-                    print(f"  [{ok}] {name}: 源 {s} / 目标 {d}")
+                    if src_keys is None:
+                        pk_note = "pk=unavailable"
+                    elif pk_ok:
+                        pk_note = "pk=OK"
+                    else:
+                        missing = list(src_keys - dst_keys)[:5]
+                        extra = list(dst_keys - src_keys)[:5]
+                        pk_note = f"pk=MISMATCH missing={missing} extra={extra}"
+                    print(f"  [{ok}] {name}: 源 {s} / 目标 {d} {pk_note}")
             finally:
                 await dst_engine.dispose()
     finally:
         await src_engine.dispose()
+    return code
+
+
+async def _schema_state(conn, db_name: str) -> tuple[set[str], set[str], dict[str, int]]:
+    """Return ``(missing, extra, extra_row_counts)`` for one target schema.
+
+    ``_bootstrap`` is intentionally additive for safe rolling upgrades.  That
+    means a target can contain empty tables left over from the old monolith.
+    Schema cutover needs a separate, explicit reconciliation step so an old
+    table cannot remain available by accident.
+    """
+    actual = await conn.run_sync(lambda c: set(inspect(c).get_table_names()))
+    expected = set(tables_of(db_name))
+    missing = expected - actual
+    extra = actual - expected
+    counts: dict[str, int] = {}
+    for name in sorted(extra):
+        counts[name] = await _count(conn, name)
+    return missing, extra, counts
+
+
+async def _schema_verify(url: str, db_name: str) -> tuple[set[str], set[str], dict[str, int]]:
+    """Inspect one physical DB without changing it."""
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as conn:
+            return await _schema_state(conn, db_name)
+    finally:
+        await engine.dispose()
+
+
+async def _rls_issues(url: str) -> list[str]:
+    """List tenant-bearing PostgreSQL tables without enforced isolation."""
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as conn:
+            return await _rls_issues_conn(conn)
+    finally:
+        await engine.dispose()
+
+
+async def _rls_issues_conn(conn) -> list[str]:
+    if conn.dialect.name != "postgresql":
+        return []
+    result = await conn.execute(text("""
+                SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
+                       EXISTS (
+                         SELECT 1 FROM pg_policies p
+                         WHERE p.schemaname = n.nspname
+                           AND p.tablename = c.relname
+                           AND p.policyname = 'tenant_isolation'
+                       ) AS has_policy
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema()
+                  AND c.relkind = 'r'
+                  AND EXISTS (
+                    SELECT 1 FROM information_schema.columns col
+                    WHERE col.table_schema = n.nspname
+                      AND col.table_name = c.relname
+                      AND col.column_name = 'tenant_id'
+                  )
+            """))
+    return [row[0] for row in result
+            if not row[1] or not row[2] or not row[3]]
+
+
+async def _schema_prune(url: str, db_name: str) -> None:
+    """Reconcile one target DB, dropping only empty non-owned tables.
+
+    This is deliberately stricter than ``DROP ... CASCADE``: missing owned
+    tables abort before any mutation, and every extra table must be empty.  A
+    non-empty foreign-domain table is a migration/data-loss hazard and is
+    rejected with its row count.  DDL runs in one transaction where supported;
+    a failed drop therefore leaves the target unchanged.
+    """
+    engine = create_async_engine(url)
+    try:
+        async with engine.begin() as conn:
+            missing, extra, counts = await _schema_state(conn, db_name)
+            if missing:
+                raise RuntimeError(
+                    f"{db_name} schema missing owned tables; refusing prune: "
+                    f"{sorted(missing)}")
+            nonempty = {name: count for name, count in counts.items() if count}
+            if nonempty:
+                raise RuntimeError(
+                    f"{db_name} schema has non-empty foreign tables; refusing "
+                    f"prune: {nonempty}")
+            for name in sorted(extra):
+                # Do not use CASCADE: an unexpected dependency must abort the
+                # transaction instead of deleting another table implicitly.
+                await conn.execute(text(f'DROP TABLE "{name}"'))
+            missing_after, extra_after, counts_after = await _schema_state(
+                conn, db_name)
+            if missing_after or extra_after:
+                raise RuntimeError(
+                    f"{db_name} schema is not exact after prune: missing="
+                    f"{sorted(missing_after)} extra={sorted(extra_after)} "
+                    f"counts={counts_after}")
+            # RLS is part of the physical schema contract, not an optional
+            # post-cutover hardening step.
+            issues = await _rls_issues_conn(conn)
+            if issues:
+                raise RuntimeError(
+                    f"{db_name} tenant tables lack ENABLE+FORCE/policy: "
+                    f"{sorted(issues)}")
+    finally:
+        await engine.dispose()
+
+
+async def _schema_command(*, prune: bool) -> int:
+    """Verify or safely reconcile all configured target schemas."""
+    targets = _targets()
+    if not targets:
+        print("没有配置任何 *_DATABASE_URL，无事可做")
+        return 0
+    code = 0
+    for db_name, url in targets.items():
+        if prune:
+            try:
+                await _schema_prune(url, db_name)
+            except Exception as exc:  # noqa: BLE001
+                print(f"!! {db_name} schema-prune 失败: {exc}", file=sys.stderr)
+                code = 1
+                continue
+            print(f"[OK] {db_name} schema exact; empty foreign tables removed")
+            continue
+        missing, extra, counts = await _schema_verify(url, db_name)
+        rls_issues = await _rls_issues(url)
+        if missing or extra or rls_issues:
+            print(f"!! {db_name} schema mismatch: missing={sorted(missing)} "
+                  f"extra={sorted(extra)} extra_rows={counts} "
+                  f"rls_issues={sorted(rls_issues)}")
+            code = 1
+        else:
+            print(f"[OK] {db_name} schema exact ({len(tables_of(db_name))} tables)")
     return code
 
 
@@ -187,8 +526,10 @@ def cmd_prune_sql() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command",
-                    choices=["plan", "migrate", "copy", "verify", "prune-sql"])
+    ap.add_argument("command", choices=[
+        "plan", "migrate", "bootstrap", "copy", "verify",
+        "schema-verify", "schema-prune", "prune-sql",
+    ])
     ap.add_argument("--force", action="store_true",
                     help="copy：目标表非空时仍然写入（须自行保证已清空）")
     args = ap.parse_args()
@@ -196,10 +537,16 @@ def main() -> int:
         return cmd_plan()
     if args.command == "migrate":
         return cmd_migrate()
+    if args.command == "bootstrap":
+        return cmd_migrate()
     if args.command == "copy":
         return asyncio.run(_copy(args.force))
     if args.command == "verify":
         return asyncio.run(_verify())
+    if args.command == "schema-verify":
+        return asyncio.run(_schema_command(prune=False))
+    if args.command == "schema-prune":
+        return asyncio.run(_schema_command(prune=True))
     return cmd_prune_sql()
 
 

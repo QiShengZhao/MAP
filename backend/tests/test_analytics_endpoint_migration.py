@@ -45,7 +45,9 @@ from app.config import settings
 # Base.metadata.create_all 建表；stats_overview 会查 erp_product_extras/
 # erp_listing_tasks，不 import 这个模块 SQLite 建表阶段就漏掉这两张表）。
 from MAPstore.backend.domain import erp_models  # noqa: F401
-from app.domain.models import AnalyticsEvent, Order, OrderItem, Product, Tenant, User
+from app.domain.models import Tenant, User
+from MAPstore.backend.domain.catalog_models import Product
+from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, Order, OrderItem
 from MAPstore.services.shop_order import order_statemachine as osm
 
 _STATUS_TUPLE = osm.PAID_STATUSES  # ('paid','partially_shipped','shipped','delivered','partially_refunded')

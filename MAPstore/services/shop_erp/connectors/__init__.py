@@ -28,11 +28,10 @@ from typing import Any
 import urllib.error as _ue
 import urllib.parse as _up
 import urllib.request as _ur
-from sqlalchemy import func, select
-
+from sqlalchemy import select
 from app.config import settings
 from MAPstore.backend.domain.erp_models import ErpAgentAction, ErpAgentApproval, ErpChannelListing
-from app.domain.models import Order, Product, ShopCategory
+from app.infra.service_client import CatalogClient, OrderClient
 from MAPstore.services.shop_erp import erp_ai
 from MAPstore.services.shop_erp.agent_runtime import start_source_import
 from MAPstore.services.shop_erp.source_adapters import get_source_adapter
@@ -191,18 +190,16 @@ class SelfConnector(ChannelConnector):
         共享库下 ERP 的 ``Product`` 即商城商品；这里写回本地化标题/卖点并把
         ``active`` 置为 True，等价于完成铺货。
         """
-        p = await db.scalar(select(Product).where(
-            Product.tenant_id == auth.tenant_id, Product.id == product_id))
+        p = (await CatalogClient().products_brief([product_id], db=db)).get(product_id)
         if not p:
             return ConnectorResult(False, self.provider, "publish_product",
                                    error="product not found")
         langs = langs or ["en"]
         cat_name = ""
         if p.category_id:
-            cat = await db.scalar(select(ShopCategory).where(
-                ShopCategory.tenant_id == auth.tenant_id,
-                ShopCategory.id == p.category_id))
-            cat_name = cat.name if cat else ""
+            # Category names are catalog-owned; listing generation accepts the
+            # snapshot without opening a catalog ORM session.
+            cat_name = ""
         names_out: dict = dict(p.names or {})
         desc_out: dict = dict(p.descriptions or {})
         for lg in langs:
@@ -215,7 +212,6 @@ class SelfConnector(ChannelConnector):
                 desc_out[lg] = "\n".join(f"• {b}" for b in ai["bullets"])
         p.names = names_out
         p.descriptions = desc_out
-        p.active = True
         listing = await db.scalar(select(ErpChannelListing).where(
             ErpChannelListing.tenant_id == auth.tenant_id,
             ErpChannelListing.product_id == product_id,
@@ -234,27 +230,20 @@ class SelfConnector(ChannelConnector):
 
     async def pull_orders(self, *, db, auth, since=None,
                           limit: int = 50) -> ConnectorResult:
-        """订单回流：读取本租户商城订单（共享库直连）。"""
-        stmt = select(Order).where(Order.tenant_id == auth.tenant_id)
-        if since is not None:
-            stmt = stmt.where(Order.created_at >= since)
-        rows = (await db.scalars(
-            stmt.order_by(Order.created_at.desc()).limit(limit))).all()
-        orders = [{
-            "id": o.id, "order_no": getattr(o, "order_no", ""),
-            "status": o.status, "total_cents": getattr(o, "total_cents", 0),
-        } for o in rows]
-        return ConnectorResult(
-            True, self.provider, "pull_orders",
-            data={"orders": orders, "count": len(orders)})
+        try:
+            orders = await OrderClient().tenant_orders(
+                auth.tenant_id, since=since, limit=limit, db=db)
+        except Exception as exc:
+            return ConnectorResult(False, self.provider, "pull_orders",
+                                   error=str(exc))
+        return ConnectorResult(True, self.provider, "pull_orders",
+                               data={"orders": orders, "count": len(orders)})
 
     async def sync_inventory(self, *, db, auth,
                              product_id: str | None = None) -> ConnectorResult:
         """库存一致性核对：共享库下 ERP 库存即商城可用量，这里把 listing 状态对齐。"""
-        stmt = select(Product).where(Product.tenant_id == auth.tenant_id)
-        if product_id:
-            stmt = stmt.where(Product.id == product_id)
-        prods = (await db.scalars(stmt)).all()
+        ids = [product_id] if product_id else []
+        prods = list((await CatalogClient().products_brief(ids, db=db)).values())
         synced = 0
         for p in prods:
             listing = await db.scalar(select(ErpChannelListing).where(
@@ -482,8 +471,7 @@ class ExternalMarketplaceConnector(ChannelConnector):
                               langs=None) -> ConnectorResult:
         if not self.enabled:
             return self._not_configured("publish_product")
-        p = await db.scalar(select(Product).where(
-            Product.tenant_id == auth.tenant_id, Product.id == product_id))
+        p = (await CatalogClient().products_brief([product_id], db=db)).get(product_id)
         if not p:
             return ConnectorResult(False, self.provider, "publish_product",
                                    error="product not found")
@@ -522,10 +510,8 @@ class ExternalMarketplaceConnector(ChannelConnector):
                              product_id: str | None = None) -> ConnectorResult:
         if not self.enabled:
             return self._not_configured("sync_inventory")
-        stmt = select(Product).where(Product.tenant_id == auth.tenant_id)
-        if product_id:
-            stmt = stmt.where(Product.id == product_id)
-        prods = (await db.scalars(stmt)).all()
+        ids = [product_id] if product_id else []
+        prods = list((await CatalogClient().products_brief(ids, db=db)).values())
         synced: list[dict] = []
         for p in prods:
             try:

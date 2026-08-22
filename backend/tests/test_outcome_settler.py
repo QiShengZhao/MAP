@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 # decision.settled 落进 erp_outbox_events）
 from MAPstore.backend.domain import erp_models  # noqa: F401
 from MAPstore.backend.domain.erp_models import ErpOutboxEvent
-from app.domain.models import AgentDecision, AgentTrajectory, DecisionOutcome
+from agent.domain.models import AgentDecision, AgentTrajectory, DecisionOutcome
 from agent.engine.contracts import NoiseModel, SignalSpec
 from agent.intelligence.outcome import settler as settler_mod
 from agent.intelligence.outcome.resolvers import (CommerceOutcomeResolver,

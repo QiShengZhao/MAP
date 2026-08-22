@@ -67,7 +67,7 @@ def recompute_reversal(*, subtotal_cents: int, discount_cents: int,
 async def _collect(seller: str | None, limit: int | None) -> list[dict]:
     from sqlalchemy import func, select
 
-    from app.domain.models import Order, ReturnRequest, SellerLedgerEntry
+    from MAPstore.backend.domain.commerce_order_models import Order, ReturnRequest, SellerLedgerEntry
     from app.infra import db as db_mod
     from MAPstore.backend.platform_services.shop_settlement import (COMMISSION_REFUND,
                                                        REFUND, SALE)

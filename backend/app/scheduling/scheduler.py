@@ -1,22 +1,15 @@
 import asyncio
 import logging
-from collections.abc import Sequence
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from sqlalchemy import select, update
-from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
-from app.domain.models import (ApprovalRequest, ApprovalStatus, Order,
-                               OrderItem, Product, Run, RunStatus, Shipment,
-                               SupportTicket, TrackingEvent)
-from app.domain.models import tracking_event_fingerprint
+from app.domain.models import (ApprovalRequest, ApprovalStatus, Run, RunStatus)
 from agent.execution.run_statemachine import InvalidTransition, StaleTransition, transition
 from app.infra import db as db_mod
 from app.infra.redis_client import get_redis, redis_client
-from MAPstore.backend.platform_services.carriers import (
-    RegistrationResult, get_carrier_adapter, normalize_carrier_status)
+from app.infra.service_client import order_client, support_client
 from app.platform_services.notifications import send_webhook
 from app.scheduling import registry
 # import 本行触发各泳道 job 模块的顶层注册副作用（parallel-plan §3-4）；
@@ -27,14 +20,6 @@ from app.scheduling.queue import RunQueue
 log = logging.getLogger("scheduler")
 STUCK_RUN_MINUTES, APPROVAL_EXPIRE_HOURS = 30, 24
 SHOP_PAYMENT_TIMEOUT_MINUTES = 30  # 商城订单未支付超时
-_TRACKING_TERMINAL_STATUSES = {"delivered", "exception", "returned"}
-_TRACKING_PROGRESS_STATUSES = {"shipped", "in_transit", "out_for_delivery"}
-_TRACKING_STATUS_PRIORITY = {
-    "shipped": 1,
-    "in_transit": 2,
-    "out_for_delivery": 3,
-    "delivered": 4,
-}
 
 
 async def recover_stuck_runs():
@@ -145,33 +130,18 @@ async def scan_support_sla_breaches() -> int:
 
     只标记，不自动关单；告警靠邮件通知运营，避免误伤还在跟进的单。
     """
-    from MAPstore.services.shop_support import support_flow as flow
-    from MAPstore.backend.platform_services import shop_mail
-
     now = datetime.utcnow()
-    marked = 0
-    async with db_mod.session_factory() as db:
-        rows = (await db.scalars(select(SupportTicket).where(
-            SupportTicket.status.in_(list(flow.ACTIVE_STATUSES)),
-            SupportTicket.first_reply_at.is_(None),
-            SupportTicket.sla_due_at.is_not(None),
-            SupportTicket.sla_due_at < now,
-            SupportTicket.sla_breached.is_(False),
-        ).limit(200))).all()
-        for ticket in rows:
-            ticket.sla_breached = True
-            ticket.updated_at = now
-            marked += 1
-            try:
-                await shop_mail._send_admin(
-                    f"[MAP Shop] SLA 超时：{ticket.subject}",
-                    f"工单 {ticket.id} 已超过首响时限（{ticket.sla_due_at}），"
-                    f"优先级 {ticket.priority}，时区 {ticket.timezone}。")
-            except Exception:
-                log.exception("sla breach mail failed for %s", ticket.id)
-        if marked:
-            await db.commit()
-            log.warning("marked %d support tickets as SLA breached", marked)
+    if support_client.remote:
+        marked = await support_client.scan_sla_breaches(now=now.isoformat())
+    else:
+        # Explicit compatibility mode for the monolith/test harness only.
+        # Production with a missing SUPPORT_SERVICE_URL fails closed in the
+        # client and never opens the platform session here.
+        async with db_mod.session_factory() as db:
+            marked = await support_client.scan_sla_breaches(
+                now=now.isoformat(), db=db)
+    if marked:
+        log.warning("marked %d support tickets as SLA breached", marked)
     return marked
 
 
@@ -180,23 +150,23 @@ async def run_shop_ops_automations() -> int:
 
     用 Redis 节流：低库存每 30 分钟、汇率每 6 小时最多跑一次，避免刷屏。
     """
-    from MAPstore.backend.platform_services import shop_automation as auto
-    from MAPstore.services.shop_common import platform_tenant_id
-
     r = await get_redis()
     kinds = []
     if await r.set("ops:throttle:low_stock", "1", nx=True, ex=1800):
-        kinds.append(auto.KIND_LOW_STOCK)
+        kinds.append("low_stock")
     if await r.set("ops:throttle:fx", "1", nx=True, ex=21600):
-        kinds.append(auto.KIND_FX)
+        kinds.append("fx")
     if not kinds:
         return 0
-    async with db_mod.session_factory() as db:
-        ptid = await platform_tenant_id(db)
-        runs = await auto.run_kinds(db, ptid, kinds)
-        log.info("shop ops automation finished kinds=%s actions=%s",
-                 kinds, sum(len(x.actions or []) for x in runs))
-        return len(runs)
+    from app.infra.commerce_admin_client import catalog_admin_client
+    from app.infra.service_client import platform_client
+    ptid = await platform_client.platform_tenant_id(None)
+    result = await catalog_admin_client.request_json(
+        "POST", "/internal/platform-admin/automation/run",
+        json={"tenant_id": ptid, "kinds": kinds})
+    log.info("shop ops automation finished kinds=%s actions=%s",
+             kinds, result.get("actions", 0))
+    return int(result.get("runs", 0))
 
 async def cancel_unpaid_shop_orders() -> int:
     """超时未支付的商城订单自动取消并回补库存。
@@ -204,325 +174,33 @@ async def cancel_unpaid_shop_orders() -> int:
     资损防护：Stripe 会话有效期（~24h）长于订单超时（30min），
     取消前先查会话真实状态；已支付则确认收款，查询失败则下轮重试。
     """
-    from MAPstore.services.shop_order import order_statemachine as osm
-    from MAPstore.services.shop_order.api import _restock_order, confirm_shop_order
     cutoff = datetime.utcnow() - timedelta(minutes=SHOP_PAYMENT_TIMEOUT_MINUTES)
-    cancelled = 0
-    confirmed = 0
-    async with db_mod.session_factory() as db:
-        rows = (await db.scalars(select(Order).where(
-            Order.status == "pending_payment",
-            Order.created_at < cutoff))).all()
-        for order in rows:
-            if order.stripe_session_id:
-                from MAPstore.backend.platform_services.payment import (
-                    PaymentError, get_payment_provider)
-                try:
-                    acquirer = await get_payment_provider(
-                        db, order.payment_provider or "stripe")
-                    session = await acquirer.retrieve(order.stripe_session_id)
-                except PaymentError:
-                    log.warning("stripe pre-check failed, retry next tick: %s",
-                                order.order_no)
-                    continue
-                if session.get("payment_status") == "paid":
-                    await confirm_shop_order(
-                        db, order.order_no,
-                        session.get("payment_intent") or "")
-                    confirmed += 1
-                    continue
-            try:
-                await osm.transition(db, order, osm.CANCELLED,
-                                     reason="payment timeout")
-            except osm.StaleOrderTransition:
-                # 本轮读到的还是 pending_payment，但扫描与更新之间买家付款了。
-                # 跳过而不是重试：支付确认路径会把它推到 paid，这里再取消就是
-                # 把一笔已收款的订单作废并回补库存。
-                log.info("timeout cancel raced, order already moved: %s",
-                         order.order_no)
-                continue
-            await _restock_order(db, order)
-            cancelled += 1
-        if cancelled or confirmed:
-            await db.commit()
-            log.info("cancelled %d unpaid shop orders (pre-check confirmed %d)",
-                     cancelled, confirmed)
+    if order_client.remote:
+        result = await order_client.cancel_unpaid(cutoff=cutoff.isoformat())
+    else:
+        async with db_mod.session_factory() as db:
+            result = await order_client.cancel_unpaid(
+                cutoff=cutoff.isoformat(), db=db)
+    cancelled = int(result.get("cancelled", 0))
+    confirmed = int(result.get("confirmed", 0))
+    if cancelled or confirmed:
+        log.info("cancelled %d unpaid shop orders (pre-check confirmed %d)",
+                 cancelled, confirmed)
     return cancelled
 
 
-def _parse_iso(ts):
-    if isinstance(ts, datetime):
-        return (ts.astimezone(timezone.utc).replace(tzinfo=None)
-                if ts.tzinfo else ts)
-    if not isinstance(ts, str):
-        return None
-    try:
-        d = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-        return (d.astimezone(timezone.utc).replace(tzinfo=None)
-                if d.tzinfo else d)
-    except Exception:
-        return None
-
-
-@dataclass(frozen=True)
-class _ShipmentSnapshot:
-    id: str
-    tenant_id: str
-    order_id: str
-    carrier: str
-    tracking_no: str
-    track17_num: str
-    track17_registered: bool
-
-
-def _tracking_event_key(occurred_at, location: str, description: str) -> tuple:
-    """返回轮询内/库内去重键；并发轮询仍需数据库唯一约束才能完全防重。"""
-    return occurred_at, str(location or "").strip(), str(description or "").strip()
-
-
-def _apply_tracking_status(shipment: Shipment, order: Order | None,
-                           raw_status, *,
-                           siblings: Sequence[Shipment] = ()) -> str:
-    """单向应用承运商状态；异常只影响运单，不关闭订单。
-
-    ``siblings`` 是同一订单的**其他**运单。默认空序列＝一单一运单，行为与
-    B2-1 之前完全一致，既有那批不带 DB 的调用因此不受影响。
-    """
-    status = normalize_carrier_status(raw_status)
-    current = normalize_carrier_status(shipment.status)
-    if current == "delivered":
-        return current
-    if current in (_TRACKING_TERMINAL_STATUSES - {"delivered"}):
-        return current
-    if (current in _TRACKING_STATUS_PRIORITY
-            and status in _TRACKING_STATUS_PRIORITY
-            and _TRACKING_STATUS_PRIORITY[status]
-            <= _TRACKING_STATUS_PRIORITY[current]):
-        return current
-    if status == "delivered":
-        shipment.status = "delivered"
-        shipment.delivered_at = shipment.delivered_at or datetime.utcnow()
-        # 这是唯一**不**走 osm.transition 的订单状态写入，原因是本函数按设计
-        # 是同步纯函数：它只对内存里的 ORM 对象做判定，不持有会话（17 处测试
-        # 都不带 DB 调它）。硬塞 CAS 需要注入会话并重写这批测试，超出 B1-2 的
-        # 范围。折中是**判定条件走状态机**，避免这里出现一份与状态机分叉的
-        # 硬编码规则；实际写入仍由调用方所在事务提交。
-        # 遗留风险：此处无 CAS，与并发退款同时发生时可能覆盖。B2 重做履约/
-        # 轨迹时连同 Shipment 一并收敛。
-        #
-        # 多运单（B2-1 起可能出现）：**所有包裹都妥投才算订单妥投**。只看当前
-        # 这一条的话，第一个包裹签收就会把整单标成已完成——那会提前启动售后
-        # 窗口、提前触发结算，而剩下的货可能还在路上甚至还没出库。
-        #
-        # 另一个维度由状态机兜住而不在这里判：订单若只发了一部分
-        # （partially_shipped），ALLOWED 表里没有 partially_shipped ->
-        # delivered 这条边，can_transition 直接为假。发货进度与轨迹进度是两回
-        # 事，各自守在合适的层，不要在这里再抄一份行级判断。
-        from MAPstore.services.shop_order import order_statemachine as _osm
-        others_delivered = all(
-            normalize_carrier_status(s.status) == "delivered"
-            for s in siblings)
-        if (order and others_delivered
-                and _osm.can_transition(order.status, _osm.DELIVERED)):
-            order.status = _osm.DELIVERED
-    elif status == "returned":
-        shipment.status = "returned"
-    elif status == "exception":
-        shipment.status = "exception"
-    elif status in _TRACKING_PROGRESS_STATUSES:
-        shipment.status = status
-    return status
-
-
-async def _append_tracking_events(db, shipment: Shipment,
-                                  events: list[dict]) -> bool:
-    """按规范化时间和描述增量写入事件，返回是否新增事件。"""
-    seen = {_tracking_event_key(e.occurred_at, e.location, e.description)
-            for e in (await db.scalars(select(TrackingEvent).where(
-                TrackingEvent.shipment_id == shipment.id))).all()}
-    added = False
-    for event in events or []:
-        try:
-            if not isinstance(event, dict):
-                continue
-            occurred = _parse_iso(event.get("occurred_at"))
-            location = str(event.get("location") or "").strip()
-            description = str(event.get("description") or "").strip()
-            key = _tracking_event_key(occurred, location, description)
-            if key in seen:
-                continue
-            seen.add(key)
-        except (TypeError, ValueError, AttributeError):
-            continue
-        try:
-            async with db.begin_nested():
-                db.add(TrackingEvent(
-                    tenant_id=shipment.tenant_id,
-                    shipment_id=shipment.id,
-                    occurred_at=occurred,
-                    location=location,
-                    description=description,
-                    event_fingerprint=tracking_event_fingerprint(
-                        occurred, location, description)))
-                await db.flush()
-            added = True
-        except IntegrityError:
-            # 并发轮询可能已写入同一指纹；保存点回滚后继续其他事件。
-            continue
-    return added
-
-
-async def poll_shop_tracking() -> int:
-    """按承运商轮询轨迹，增量入库；终态同步订单。返回更新运单数。"""
-    # 只在这里读取快照，退出会话后再进行外部网络调用。
-    async with db_mod.session_factory() as db:
-        shipments = (await db.scalars(select(Shipment).where(
-            Shipment.status.in_(["shipped", "in_transit",
-                                 "out_for_delivery"])))).all()
-        snapshots = [
-            _ShipmentSnapshot(
-                id=s.id, tenant_id=s.tenant_id, order_id=s.order_id,
-                carrier=s.carrier, tracking_no=s.tracking_no,
-                track17_num=s.track17_num,
-                track17_registered=s.track17_registered)
-            for s in shipments]
-
-    adapters = {}
-    grouped: dict[object, list[_ShipmentSnapshot]] = {}
-    for snapshot in snapshots:
-        if snapshot.carrier not in adapters:
-            adapters[snapshot.carrier] = get_carrier_adapter(snapshot.carrier)
-        adapter = adapters[snapshot.carrier]
-        if adapter is None or not adapter.enabled:
-            continue
-        grouped.setdefault(adapter, []).append(snapshot)
-
-    work: list[tuple[_ShipmentSnapshot, RegistrationResult, str, object]] = []
-    for adapter, carrier_shipments in grouped.items():
-        registrations: dict[str, RegistrationResult] = {}
-        for snapshot in carrier_shipments:
-            result = RegistrationResult(
-                registered=snapshot.track17_registered,
-                tracking_number=snapshot.track17_num or None)
-            if not snapshot.track17_registered and snapshot.tracking_no:
-                try:
-                    result = await adapter.register(snapshot.tracking_no)
-                except Exception:
-                    log.exception("carrier registration failed: %s",
-                                  snapshot.tracking_no)
-            registrations[snapshot.id] = result
-
-        numbers = []
-        for snapshot in carrier_shipments:
-            result = registrations[snapshot.id]
-            number = (result.tracking_number or snapshot.track17_num or
-                      snapshot.tracking_no)
-            if number:
-                numbers.append(number)
-        info: dict = {}
-        limit = max(int(getattr(adapter, "BATCH_LIMIT", 40)), 1)
-        for i in range(0, len(numbers), limit):
-            batch = numbers[i:i + limit]
-            try:
-                info.update(await adapter.get_track_info(batch))
-            except Exception:
-                log.exception("carrier tracking batch failed: %s", batch)
-        for snapshot in carrier_shipments:
-            result = registrations[snapshot.id]
-            number = (result.tracking_number or snapshot.track17_num or
-                      snapshot.tracking_no)
-            work.append((snapshot, result, number, info.get(number)))
-
-    if not work:
-        return 0
-
-    updated = 0
-    changed = False
-    async with db_mod.session_factory() as db:
-        shipment_rows = (await db.scalars(
-            select(Shipment).where(
-                Shipment.id.in_([item[0].id for item in work]))
-            .with_for_update())).all()
-        rows = {s.id: s for s in shipment_rows}
-        order_ids = {s.order_id for s in shipment_rows}
-        order_rows = (await db.scalars(
-            select(Order).where(Order.id.in_(order_ids))
-            .with_for_update())).all()
-        orders = {o.id: o for o in order_rows}
-        # 兄弟运单必须在**拿到订单行锁之后**再读。两个轮询进程各自处理同一
-        # 订单的不同包裹时，各自只锁住自己那条 shipment（互不相干），真正把
-        # 它们串起来的是上面这把订单锁；先读兄弟就会两边都看到「还有包裹没
-        # 到」，于是谁都不敢标妥投，订单永远停在 shipped。
-        sibling_rows = (await db.scalars(select(Shipment).where(
-            Shipment.order_id.in_(order_ids)))).all()
-        siblings_by_order: dict[str, list[Shipment]] = {}
-        for row in sibling_rows:
-            siblings_by_order.setdefault(row.order_id, []).append(row)
-        for snapshot, registration, number, data in work:
-            shipment = rows.get(snapshot.id)
-            if shipment is None:
-                continue
-            if registration.registered:
-                if registration.tracking_number:
-                    shipment.track17_num = registration.tracking_number
-                if not shipment.track17_registered:
-                    shipment.track17_registered = True
-                    changed = True
-            if not data:
-                continue
-            updated += 1
-            if hasattr(data, "status"):
-                status, events = getattr(data, "status", ""), getattr(
-                    data, "events", [])
-            else:
-                status = data.get("status", "") if isinstance(data, dict) else ""
-                events = data.get("events", []) if isinstance(data, dict) else []
-            order = orders.get(shipment.order_id)
-            siblings = [s for s in siblings_by_order.get(shipment.order_id, [])
-                        if s.id != shipment.id]
-            _apply_tracking_status(shipment, order, status, siblings=siblings)
-            if shipment.status == "shipped" and events:
-                shipment.status = "in_transit"
-            changed = (await _append_tracking_events(db, shipment, events)
-                       or changed)
-        if updated or changed:
-            await db.commit()
-            log.info("track17 poll updated %d shipments", updated)
-    return updated
 
 
 async def shop_tracking_loop():
     interval = max(settings.TRACK17_POLL_MINUTES, 5) * 60
     while True:
         try:
-            await poll_shop_tracking()
+            await order_client.poll_tracking()
         except Exception:
             log.exception("shop tracking poll error")
         await asyncio.sleep(interval)
 
 
-async def trajectory_archive_loop():
-    """二期批次 A · N4：定期把已完成 run 的轨迹归档成可蒸馏格式。
-
-    不挂在 run 收尾的同步路径上——归档要读全量 RunEvent 再写 S3，放进收尾流程
-    会让每个 run 的结束都多背一次对象存储的延迟与故障面。旁路扫描则最坏只是
-    晚几分钟归档，而 run 本身永远不受影响（batch0-plan §4.3）。
-    """
-    if not settings.TRAJECTORY_ARCHIVE_ENABLED:
-        log.info("trajectory archive disabled")
-        return
-    interval = max(settings.TRAJECTORY_ARCHIVE_MINUTES, 1) * 60
-    while True:
-        try:
-            from app.platform_services.trajectory_archive import (
-                archive_finished_runs)
-            async with db_mod.session_factory() as db:
-                n = await archive_finished_runs(db)
-            if n:
-                log.info("archived %d trajectories", n)
-        except Exception:
-            log.exception("trajectory archive error")
-        await asyncio.sleep(interval)
 
 
 async def resume_scanner_loop():
@@ -576,7 +254,6 @@ registry.register(registry.Job("recover_unqueued_runs", _recover_unqueued_and_lo
 registry.register(registry.Job("resume_scanner_loop", resume_scanner_loop, kind="background"))
 registry.register(registry.Job("stale_paused_scanner_loop", stale_paused_scanner_loop, kind="background"))
 registry.register(registry.Job("shop_tracking_loop", shop_tracking_loop, kind="background"))
-registry.register(registry.Job("trajectory_archive_loop", trajectory_archive_loop, kind="background"))
 
 
 async def main():

@@ -9,6 +9,7 @@ import asyncio
 import logging
 import uuid
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 from sqlalchemy import or_, select
 
@@ -19,11 +20,11 @@ from MAPstore.backend.domain.e2_customers import (
     CUSTOMER_TIERS, CustomerPointsLedger, CustomerProfile,
     CustomerStoreCredit, CustomerSubscription, TIER_BRONZE)
 from MAPstore.backend.domain.e3_b2b import B2bPriceTier, B2bQuoteLine, B2bQuoteRequest
-from MAPstore.backend.domain.e4_apac import (
-    PAYMENT_METHODS, TAX_REGIMES, ApacCarrierRoute, ApacTaxRule,
-    PaymentMethod)
+from MAPstore.backend.domain.e4_apac import (PAYMENT_METHODS, TAX_REGIMES,
+                                              ApacCarrierRoute)
 from app.infra import db as db_mod
-from app.infra.db_bindings import CATALOG, ORDER, SUPPORT
+from app.infra.db_bindings import ERP
+from MAPstore.services.shop_erp.order_client import ErpOrderClient
 from app.security.secret_box import require_secret_box
 
 log = logging.getLogger("shop_erp.apac_market")
@@ -342,7 +343,7 @@ async def dispatch_pending(db, *, limit: int = 100) -> int:
 
 
 async def dispatch_due_notifications(*, limit: int = 100) -> int:
-    async with db_mod.session_for(SUPPORT) as db:
+    async with db_mod.session_for(ERP) as db:
         return await dispatch_pending(db, limit=limit)
 
 
@@ -605,43 +606,23 @@ async def register_payment_method(db, *, tenant_id: str, code: str,
                                   countries: list[str] | None = None,
                                   currencies: list[str] | None = None,
                                   cod: bool = False, enabled: bool = True,
-                                  config: dict | None = None) -> PaymentMethod:
+                                  config: dict | None = None) -> SimpleNamespace:
     if code not in PAYMENT_METHODS:
         raise ValueError(f"unknown payment method: {code}")
-    row = await db.scalar(select(PaymentMethod).where(
-        PaymentMethod.tenant_id == tenant_id,
-        PaymentMethod.code == code))
-    if row is None:
-        row = PaymentMethod(tenant_id=tenant_id, code=code)
-        db.add(row)
-    row.display_name = display_name or code
-    row.kind = kind
-    row.countries = countries or []
-    row.currencies = currencies or []
-    row.cod = cod
-    row.enabled = enabled
-    row.config = config or {}
-    await db.flush()
-    return row
+    payload = {"code": code, "display_name": display_name or code,
+               "kind": kind, "countries": countries or [],
+               "currencies": currencies or [], "cod": cod,
+               "enabled": enabled, "config": config or {}}
+    return SimpleNamespace(**await ErpOrderClient().upsert_payment_method(
+        tenant_id, payload, db=db))
 
 
 async def list_payment_methods(db, *, tenant_id: str, country: str = "",
                                currency: str = "",
-                               cod: bool | None = None) -> list[PaymentMethod]:
-    stmt = select(PaymentMethod).where(
-        PaymentMethod.tenant_id == tenant_id,
-        PaymentMethod.enabled.is_(True))
-    if cod is not None:
-        stmt = stmt.where(PaymentMethod.cod.is_(cod))
-    rows = (await db.scalars(stmt)).all()
-    out = []
-    for row in rows:
-        if country and row.countries and country not in row.countries:
-            continue
-        if currency and row.currencies and currency not in row.currencies:
-            continue
-        out.append(row)
-    return out
+                               cod: bool | None = None) -> list[SimpleNamespace]:
+    rows = await ErpOrderClient().list_payment_methods(
+        tenant_id, country=country, currency=currency, cod=cod, db=db)
+    return [SimpleNamespace(**row) for row in rows]
 
 
 async def upsert_apac_tax_rule(db, *, tenant_id: str, country: str,
@@ -651,27 +632,20 @@ async def upsert_apac_tax_rule(db, *, tenant_id: str, country: str,
                                reverse_charge: bool = False,
                                invoice_required: bool = False,
                                active: bool = True,
-                               notes: str = "") -> ApacTaxRule:
+                               notes: str = "") -> SimpleNamespace:
     country = country.upper()
     if regime not in TAX_REGIMES:
         raise ValueError(f"unknown tax regime: {regime}")
     if rate_bps < 0:
         raise ValueError("rate_bps must be non-negative")
-    row = await db.scalar(select(ApacTaxRule).where(
-        ApacTaxRule.tenant_id == tenant_id, ApacTaxRule.country == country,
-        ApacTaxRule.regime == regime))
-    if row is None:
-        row = ApacTaxRule(tenant_id=tenant_id, country=country, regime=regime)
-        db.add(row)
-    row.rate_bps = rate_bps
-    row.de_minimis_cents = de_minimis_cents
-    row.registration_threshold_cents = registration_threshold_cents
-    row.reverse_charge = reverse_charge
-    row.invoice_required = invoice_required
-    row.active = active
-    row.notes = notes
-    await db.flush()
-    return row
+    payload = {"country": country, "regime": regime, "rate_bps": rate_bps,
+               "de_minimis_cents": de_minimis_cents,
+               "registration_threshold_cents": registration_threshold_cents,
+               "reverse_charge": reverse_charge,
+               "invoice_required": invoice_required, "active": active,
+               "notes": notes}
+    return SimpleNamespace(**await ErpOrderClient().upsert_tax_rule(
+        tenant_id, payload, db=db))
 
 
 def _regime_for_country(country: str) -> str:
@@ -686,16 +660,9 @@ async def effective_tax_rate(db, *, tenant_id: str, country: str,
                              at: datetime | None = None) -> int:
     regime = _regime_for_country(country)
     at = at or _NOW()
-    rows = (await db.scalars(select(ApacTaxRule).where(
-        ApacTaxRule.tenant_id == tenant_id,
-        ApacTaxRule.country == country.upper(),
-        ApacTaxRule.regime == regime,
-        ApacTaxRule.active.is_(True),
-        or_(ApacTaxRule.effective_from.is_(None),
-            ApacTaxRule.effective_from <= at),
-        or_(ApacTaxRule.effective_to.is_(None),
-            ApacTaxRule.effective_to >= at)).order_by(
-                ApacTaxRule.effective_from.desc().nulls_last()))).all()
+    rows = await ErpOrderClient().list_tax_rules(
+        tenant_id, country=country, regime=regime, db=db)
+    rows = [SimpleNamespace(**row) for row in rows if row.get("active", True)]
     rule = rows[0] if rows else None
     if rule is None:
         return 0

@@ -9,29 +9,49 @@ import pytest
 from sqlalchemy import select
 
 from app.config import settings
-from app.domain.models import (Order, OrderItem, Product, ProductVariant,
-                               Tenant, User)
+from app.domain.models import Tenant, User
+from MAPstore.backend.domain.catalog_models import Product, ProductVariant
+from MAPstore.backend.domain.commerce_order_models import Order, OrderItem
 from app.infra.service_client import (CatalogClient, OrderClient,
                                       PlatformClient)
 
 
 @pytest.fixture
 def rpc_via_main_app(client, monkeypatch):
-    """把 service_client 的 httpx 出口接到聚合 app 上（复用 client fixture
-    的 DB/Redis monkeypatch，这样 /internal 端点查的就是本测试的库）。"""
+    """Route each RPC host to its real owning microservice ASGI app."""
     from app import main
+    from MAPstore.services.shop_catalog.main import app as catalog_app
+    from MAPstore.services.shop_order.main import app as order_app
 
     real = httpx.AsyncClient
 
+    class HostTransport(httpx.AsyncBaseTransport):
+        apps = {"platform-svc": main.app, "catalog-svc": catalog_app,
+                "order-svc": order_app}
+
+        async def handle_async_request(self, request):
+            transport = httpx.ASGITransport(app=self.apps[request.url.host])
+            return await transport.handle_async_request(request)
+
     def fake_async_client(**kw):
         kw.pop("transport", None)
-        return real(transport=httpx.ASGITransport(app=main.app), **kw)
+        return real(transport=HostTransport(), **kw)
 
     monkeypatch.setattr("app.infra.service_client.httpx.AsyncClient",
                         fake_async_client)
     monkeypatch.setattr(settings, "PLATFORM_SERVICE_URL", "http://platform-svc")
     monkeypatch.setattr(settings, "CATALOG_SERVICE_URL", "http://catalog-svc")
     monkeypatch.setattr(settings, "ORDER_SERVICE_URL", "http://order-svc")
+
+
+@pytest.fixture
+async def catalog_internal_client(client):
+    """Direct test client for Catalog's private router after monolith removal."""
+    from MAPstore.services.shop_catalog.main import app as catalog_app
+    async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=catalog_app),
+            base_url="http://catalog-svc") as rpc:
+        yield rpc
 
 
 async def _seed(db):
@@ -98,17 +118,36 @@ async def test_both_transports_agree(mode, client, db_session, request,
                                    db=db_session) is None
 
 
-async def test_internal_endpoints_require_token(client):
-    r = await client.post("/internal/catalog/products-brief",
-                          json={"product_ids": ["x"]})
+async def test_internal_endpoints_require_token(client, catalog_internal_client):
+    r = await catalog_internal_client.post(
+        "/internal/catalog/products-brief", json={"product_ids": ["x"]})
     assert r.status_code in (403, 422)   # 缺头 422 / 错头 403，都进不来
-    r = await client.post("/internal/catalog/products-brief",
-                          json={"product_ids": ["x"]},
-                          headers={"X-Internal-Token": "wrong"})
+    r = await catalog_internal_client.post(
+        "/internal/catalog/products-brief", json={"product_ids": ["x"]},
+        headers={"X-Internal-Token": "wrong"})
     assert r.status_code == 403
     r = await client.get("/internal/platform/tenant",
                          headers={"X-Internal-Token": settings.INTERNAL_TOKEN})
     assert r.status_code == 200 and r.json()["tenant_id"]
+
+
+async def test_remote_catalog_synonym_rpc_is_tenant_scoped(client, db_session,
+                                                            rpc_via_main_app):
+    """Synonyms cross the Catalog boundary as DTOs, never an ERP session."""
+    seed = await _seed(db_session)
+    catalog = CatalogClient()
+    created = await catalog.upsert_synonym(
+        tenant_id=seed["tenant"].id, term="charger", aliases=["充电", "adapter"])
+    assert created["term"] == "charger"
+    assert created["aliases"] == ["充电", "adapter"]
+
+    rows = await catalog.list_synonyms(seed["tenant"].id)
+    assert rows and rows[0]["id"] == created["id"]
+    assert await catalog.list_synonyms("other-tenant") == []
+
+    assert await catalog.delete_synonym(
+        tenant_id=seed["tenant"].id, synonym_id=created["id"]) == {"ok": True}
+    assert await catalog.list_synonyms(seed["tenant"].id) == []
 
 
 async def test_stock_adjust_is_atomic_and_reversible(client, db_session):

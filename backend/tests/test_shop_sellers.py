@@ -7,8 +7,9 @@ import pytest
 from sqlalchemy import select
 
 from MAPstore.backend.domain import erp_models  # noqa: F401  注册 ERP 表（shop-apply 写 erp_audit_events）
-from app.domain.models import (PLATFORM_TENANT_SLUG, Order, Product,
-                               SellerShop, ShippingZone, Tenant)
+from app.domain.models import PLATFORM_TENANT_SLUG, SellerShop, Tenant
+from MAPstore.backend.domain.catalog_models import Product
+from MAPstore.backend.domain.commerce_order_models import Order, ShippingZone
 
 pytestmark = pytest.mark.asyncio
 
@@ -431,7 +432,7 @@ async def _paid_seller_order(client, db_session, monkeypatch, tenant_id,
 
 async def test_settlement_accrual_on_paid(client, db_session, monkeypatch):
     """支付成功 → 销售额入账 + 抽成出账；卖家归属写入订单；重复回调幂等。"""
-    from app.domain.models import SellerLedgerEntry
+    from MAPstore.backend.domain.commerce_order_models import SellerLedgerEntry
     from MAPstore.services.shop_order.api import confirm_shop_order
     reg, h = await _register(client, "seller13@x.com", "seller-13")
     stid = reg["tenant_id"]
@@ -558,7 +559,7 @@ async def test_payout_request_and_settle(client, db_session, monkeypatch):
 async def test_platform_self_operated_not_settled(client, db_session,
                                                   monkeypatch):
     """平台自营订单不进商家台账（避免自我结算噪音）。"""
-    from app.domain.models import SellerLedgerEntry
+    from MAPstore.backend.domain.commerce_order_models import SellerLedgerEntry
     from MAPstore.services.shop_order.api import confirm_shop_order
     _patch_stripe(monkeypatch)
     pt = await _platform_tenant(db_session)

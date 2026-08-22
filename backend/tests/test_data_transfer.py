@@ -5,7 +5,7 @@ from sqlalchemy import select
 from MAPstore.backend.domain.d6_data_transfer import (
     DataImportBatch, DataExportJob, ProductImportRef, ShopSiteBinding)
 from MAPstore.backend.domain.erp_models import ErpWebsiteSite
-from app.domain.models import Product
+from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.services.shop_erp.data_transfer import (
     bind_site, default_site_for_shop, export_entities, import_products)
 

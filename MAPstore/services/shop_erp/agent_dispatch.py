@@ -33,7 +33,7 @@ async def dispatch_event(db, event) -> str | None:
             ErpAgentRun.status == "queued"))
         if not run:
             return run_id or None
-        from app.api.deps import AuthContext
+        from MAPstore.runtime.auth import AuthContext
         from MAPstore.services.shop_erp.agent_runtime import start_source_import
         auth = AuthContext(user_id=run.requested_by,
                            tenant_id=event.tenant_id, role="system")

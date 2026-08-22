@@ -7,8 +7,9 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import (Order, OrderItem, Product, ShippingZone,
-                               Tenant, PLATFORM_TENANT_SLUG)
+from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+from MAPstore.backend.domain.catalog_models import Product
+from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, ShippingZone
 
 pytestmark = pytest.mark.asyncio
 

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
-from app.domain.models import AgentDecision
+from agent.domain.models import AgentDecision
 from agent.engine.contracts import SignalSpec
 
 

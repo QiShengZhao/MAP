@@ -18,8 +18,8 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, select
 
 from app.config import settings
-from app.domain.models import (Order, SellerLedgerEntry, SellerPayout,
-                               SellerShop)
+from app.domain.models import SellerShop
+from MAPstore.backend.domain.commerce_order_models import Order, SellerLedgerEntry, SellerPayout
 # 金额舍入的**唯一**实现：半值进位、纯整数。税费链路一直用它，B3-2 起
 # 抽成也用它，两套约定并存造成的一两分差额就此消失。
 from MAPstore.backend.platform_services.shop_tax import _round_div
