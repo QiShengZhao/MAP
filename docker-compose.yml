@@ -34,7 +34,7 @@ services:
       retries: 12
   # ---- 电商微服务（每个服务只连接自己的业务库）----
   shop-catalog:
-    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, args: { SERVICE: shop_catalog } }
+    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, target: shop_catalog, args: { SERVICE: shop_catalog } }
     image: map-shop-catalog:local
     restart: unless-stopped
     # .env carries shared runtime settings; these explicit values override
@@ -60,7 +60,7 @@ services:
       timeout: 5s
       retries: 12
   shop-order:
-    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, args: { SERVICE: shop_order } }
+    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, target: shop_order, args: { SERVICE: shop_order } }
     image: map-shop-order:local
     restart: unless-stopped
     environment:
@@ -85,7 +85,7 @@ services:
       timeout: 5s
       retries: 12
   shop-support:
-    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, args: { SERVICE: shop_support } }
+    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, target: shop_support, args: { SERVICE: shop_support } }
     image: map-shop-support:local
     restart: unless-stopped
     environment:
@@ -110,7 +110,7 @@ services:
       retries: 12
   # shop-erp：一站式跨境电商运营服务（对标店小秘，Agent 化智能点走 LLM 网关）
   shop-erp:
-    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, args: { SERVICE: shop_erp } }
+    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, target: shop_erp, args: { SERVICE: shop_erp } }
     image: map-shop-erp:local
     restart: unless-stopped
     # The ERP service runs inside the compose network; localhost would point
