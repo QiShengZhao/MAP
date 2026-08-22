@@ -22,6 +22,7 @@ COPY backend/app/analytics/__init__.py backend/app/analytics/data_api.py backend
 COPY backend/analytics/__init__.py backend/analytics/doris_client.py backend/analytics/
 COPY backend/app/runtime/__init__.py backend/app/runtime/budget.py backend/app/runtime/guardrails.py backend/app/runtime/model_router.py backend/app/runtime/model_provider.py backend/app/runtime/model_stats.py backend/app/runtime/
 COPY backend/app/domain /srv/backend/app/domain
+COPY backend/app/platform_services /srv/backend/app/platform_services
 RUN pip install --no-cache-dir python-multipart==0.0.12
 
 COPY MAPstore/__init__.py MAPstore/__init__.py
