@@ -9,9 +9,13 @@
 [![CI](https://github.com/QiShengZhao/MAP/actions/workflows/ci.yml/badge.svg)](https://github.com/QiShengZhao/MAP/actions/workflows/ci.yml)
 [![Compose](https://img.shields.io/badge/Compose-VPS%20分服务-2496ED.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-green.svg)]()
-[![Tests](https://img.shields.io/badge/tests-214%20files-0A9EDC.svg)]()
+[![Tests](https://img.shields.io/badge/tests-255%20files-0A9EDC.svg)]()
 
 > 可隔离 / 可审批 / 可计量 / 可观测的 Agent 运行时 · 其上挂载电商等垂直应用 · 三端协同（平台 / 商家 / 买家）
+
+> **当前交付快照（2026-08）**：Agent 基座与二期四引擎位于 `agent/`；商城四个业务微服务位于
+> `MAPstore/services/`，各自使用独立 PostgreSQL；线上商城运行在 VPS，Agent 运行在本地并通过
+> FRP 受控调用。本文以仓库当前 `main` 和现网 Compose 为准，历史规划章节仅记录决策背景。
 
 [快速开始](#-快速开始) · [这是什么](#-这是什么) · [核心能力](#-核心能力) · [商城前台](#-map-shop-商城前台) · [架构](#-架构总览) · [一期/二期/三期](#-一期说明与二期三期规划) · [部署](#-部署) · [API](#-api-速查)
 
@@ -193,7 +197,7 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
             ┌───────────┼──────────┼──────────┼──────────────┐
             ▼           ▼          ▼          ▼              ▼
       shop-catalog  shop-order  shop-erp  shop-support    agent
-       逻辑 :8010    :8011       :8040      :8012         :8030
+       :8000        :8000       :8000      :8000         :8000
        /v1/shop/*    /v1/shop/*  /v1/erp/*  /v1/support/* /v1/agents
        (目录)        (交易)      + /mcp     (工单)         ·models·memories·skills
             │
@@ -208,7 +212,7 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 
 | 部署要点 | 说明 |
 |---|---|
-| **默认入口** | 浏览器只打到 `api:8000`；compose 内微服务容器统一听 `8000`，**逻辑/Nacos 端口**见上表 |
+| **默认入口** | 浏览器只打到 `api:8000`；Compose 内 `api`、四个 `shop-*` 和 `agent` 统一听容器端口 `8000`，服务间通过 Compose DNS / HTTP URL 通信 |
 | **服务边界** | `backend/app/main.py` 只挂平台路由与纯 HTTP 网关；不导入 catalog/order/erp/support 的 router、ORM 或业务实现，缺少目标服务时 fail closed |
 | **进程发现** | 各 `shop-*` / `agent` 独立进程；经 Nacos 注册发现，或用 `*_SERVICE_URL` 显式指定对端 |
 | **数据** | 平台、catalog、order、support、erp 使用五个物理 PostgreSQL 库；跨域只允许 HTTP RPC / outbox，不允许跨库 ORM；租户表启用并强制 RLS |
@@ -216,7 +220,7 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 | **Agent 引擎** | 二期四引擎与三期智能闭环统一归属 `agent` 微服务：`agent/engine`、`agent/execution`、`agent/intelligence`；旧 `backend/app/{engine,execution,intelligence}` 命名空间已删除 |
 | **X 应用边界** | 电商唯一物理实现位于 `MAPstore/`：微服务、Commerce Pack、纯电商模型/适配器、ERP/Storefront 源码与构建产物；旧目录与兼容符号链接均已删除，消费者直接使用 `MAPstore.*` |
 | **镜像边界** | `agent/Dockerfile` 承载 Agent 实现；`MAPstore/services/Dockerfile.microservice` 使用 catalog/order/support/erp 四个显式 stage，每个镜像只复制本服务、本域模型、contracts 与最小 runtime，不复制完整 `backend/app` 或其他商城服务实现 |
-| **数据面** | 本机 compose：`doris-fe` + `doris-be` 单节点（[ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md)）；交易面可独立于数据面运行。宿主端口见[快速开始](#-快速开始) |
+| **数据面** | 本机 compose：`doris-fe` + `doris-be` 单节点（[ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md)）；交易面 VPS 与分析数据面分离，商城不依赖 Doris 才能提供基础服务 |
 
 | 组件 | 职责 |
 |------|------|
@@ -269,7 +273,7 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 └────────────────────────────────────────────────────────────────────────┘
                                    │
 ┌────────────────────────────────────────────────────────────────────────┐
-│ 基础设施   PostgreSQL(RLS) · Redis · MinIO · Kafka · Flink · Doris · Compose（现网 VPS 单体，T-BIZ4） │
+│ 基础设施   PostgreSQL(RLS) · Redis · MinIO · Kafka · Flink · Doris · Compose（交易面 VPS 分服务） │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -551,8 +555,9 @@ PYTHONPATH=.. python -m app.scheduling.scheduler                        # 终端
 
 ```bash
 cd backend
-alembic current                    # 当前 head：0140
-alembic history                    # 125 个版本，0001 初始 schema → … → 0140 preference_pairs
+alembic current                    # 以目标数据库实际状态为准
+alembic heads                      # 当前仓库存在平台/偏好与电商 outbox 的并行 head
+alembic history                    # 0001 初始 schema → … → 0127–0130 电商/实验执行链
 alembic revision --autogenerate -m "describe change"
 alembic upgrade head
 ```
@@ -623,7 +628,10 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   └── versions/
 │   │       ├── 20250611_0001_initial_schema.py
 │   │       ├── ……                       #   中间版本（RLS / 记忆 / 电商 / 履约 / ERP merge …）
-│   │       └── 20260817_0140_preference_pairs.py         #   最新 head（共 125 个版本）
+│   │       ├── 20260819_0127_experiment_platform.py      #   实验平台
+│   │       ├── 20260819_0128_experiment_execution.py     #   Shadow / Report 落表
+│   │       ├── 20260819_0129_order_erp_stock_outbox.py   #   订单库存 outbox
+│   │       └── 20260819_0130_order_domain_events.py      #   订单领域事件
 │   ├── analytics/                     # 三期数据面（与 app/analytics 查询层分开）
 │   │   ├── ddl/                       #   000 库 → 007 冷热策略（维/事实/ODS/DWD/MV）
 │   │   ├── ingest/                    #   routine_load · pg_sync · domain_events_bridge
@@ -1131,7 +1139,7 @@ GET    /v1/shop/media/{key}               媒体文件
 </details>
 
 <details>
-<summary><b>商家后台 /v1/erp（shop_erp :8040）</b></summary>
+<summary><b>商家后台 /v1/erp（shop-erp 容器 :8000）</b></summary>
 
 ```http
 # 商品与库存
@@ -1206,7 +1214,7 @@ POST   /v1/erp/migration/tasks         搬家任务
 </details>
 
 <details>
-<summary><b>客服 /v1/support（shop_support 逻辑 :8012）</b></summary>
+<summary><b>客服 /v1/support（shop-support 容器 :8000）</b></summary>
 
 ```http
 POST   /v1/support/tickets             提交工单（登录）
@@ -1356,7 +1364,7 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | 事件只写 Kafka，relay/audit 分流 | Runner 主循环低延迟，审计与实时解耦 |
 | 外层 Avro 强 schema + 内层 JSON payload | 开放式 Agent 事件与强类型的折中 |
 | 风控评估在平台侧而非 Flink | 规则热更新无需重启流作业 |
-| 交易面 VPS 单体、不上 K8s（T-BIZ4） | 二期瓶颈是功能覆盖而非编排；K8s 清单保留作沙箱/重估 |
+| 交易面 VPS Compose 分服务、不迁移整站 K8s（T-BIZ4） | 二期瓶颈是功能覆盖而非编排；K8s 清单保留作沙箱/重估 |
 | 交易面与数据面分离（ADR-01） | 云侧 VPS 扛不住 Doris；分析栈本机 compose，故障不伤交易 |
 | `risk-metrics` 走 JSON 而非 Avro | 生产者本就是 `SimpleStringSchema`；Doris 直连现 topic，无需桥接 |
 | 分析查询强制拼 tenant/env 谓词 | 杜绝调用方旁路过滤；查询层（`app.analytics`）与灌数层（`backend/analytics`）分家 |
@@ -1388,7 +1396,7 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | **买家商城** | 商品/库存 · 购物车 · Stripe/Waffo 支付 · 防资损（取消预检/webhook 复活）· 物流轨迹 · 优惠券 · 售后 · 工单 · SEO/SSR/`llms.txt` · React `/store/`（`/shopfront` 已 301） |
 | **商家 ERP** | 租户唯一经营台：商品/库存/采购/履约/营销/客服 · 原子库存 · Agent 运营（补货/履约/报价审批）· 1688/MCP 扩展 |
 | **平台 Console** | `/admin` 治理风控计费 · 多租户注册登录/OAuth/`switch-tenant` · 官网 + Tauri 桌面壳 |
-| **工程化** | 微服务拆分（catalog/order/erp/support + agent）· Alembic + RLS · Compose 单体（T-BIZ4）· CI（pytest/RLS/冒烟/GHCR） |
+| **工程化** | 微服务拆分（catalog/order/erp/support + agent）· Alembic + RLS · VPS Compose 分服务 · CI（pytest/RLS/冒烟/GHCR） |
 
 **一期明确未做 / 仅部分落地**（留给二期）：复杂促销引擎、完整多币种定价、部分退款语义、站内搜索、开放 API、以及 Agent 四引擎 / RSI 等（详见 summary §7）。
 
@@ -1479,7 +1487,7 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 - A/B 显著性分析、epsilon-greedy + EWMA MAB、Promotion 与 rollback/pin/freeze/disable/replay/reproduce 六操作均保留审计和 lineage。
 - 九类 Drift 检测（PSI/KS）接通 Detect → Alert → Eval → Candidate/Retrain 响应链。
 
-实现入口：[`docs/phase3/batch3D-plan.md`](docs/phase3/batch3D-plan.md) · Alembic `0127`/`0128` · `agent/intelligence/experiment/`。
+实现入口：[`docs/phase3/batch3D-plan.md`](docs/phase3/batch3D-plan.md) · Alembic `0127`–`0130` · `agent/intelligence/experiment/`。
 
 ---
 
