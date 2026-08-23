@@ -1,13 +1,14 @@
 # MAP 三期规划 v2：Agent Intelligence & Learning Platform
 
-日期：2026-08-17（v2.1，按二期 F-13..F-30 收口后的现网复核修订；v2 2026-08-16 严格对齐输入文档的结构、范围与执行顺序）
+日期：2026-08-23（v2.3，新增 3J Agent Integration & Control Plane；v2.2 数据中台修订见下）
 视角：从 Agent Execution Platform 演进为 **Agent Learning System**
 上游：`MAP Phase 3 · Agent Intelligence & Learning Platform.md`（下称「输入文档」，本规划**严格遵循**其 §1–§52 全部要求）、`docs/phase2/plan.md`、`docs/phase2/decisions/topology.md`（T-BIZ4）、`docs/phase2/engine/domain-pack-contracts.md`
 
 > **v1 → v2 变更**：v1 对输入文档做了过多重组（自创批次 3-0、40 项能力压缩合并、Doris 表模型只做一半、差距矩阵三态而非六态、出现「砍范围」表述）。v2 按输入文档严格执行：
-> ① 章节顺序 = 输入文档 §52 的执行顺序；② Gap Analysis 用 §48 要求的六态；③ 40 项能力逐项覆盖（§5）；④ Doris 表模型全量设计（§9）；⑤ 批次严格采用 §45 的 3A–3H；⑥ §44 TDD 矩阵、§46 拆解粒度、§47 任务规格、§49 ADR 全清单、§50 双闭环 DoD、§51 设计原则全部落实。
+> ① 章节顺序 = 输入文档 §52 的执行顺序；② Gap Analysis 用 §48 要求的六态；③ 40 项能力逐项覆盖（§5）；④ Doris 表模型全量设计（§9）；⑤ 基础批次严格采用 §45 的 3A–3H，并按用户授权顺序追加 3I 数据中台、3J Agent 接入控制面；⑥ §44 TDD 矩阵、§46 拆解粒度、§47 任务规格、§49 ADR 全清单、§50 双闭环 DoD、§51 设计原则全部落实。
 > 二期规划仅作为**格式惯例**参照（任务编号 `3A0-1`、证据表、批次计划模板），不改变输入文档的任何范围要求。
 > **v2.1 → v2.2 变更**：按用户要求（2026-08-17）补充**数据中台**能力（输入文档 §5「Claude 可以继续增加合理能力」的授权范围内）：新增能力 41–46（§3.1b）、§6.5 数据中台架构、批次 **3I**（6 周，与 3B 并行）、ADR-25/26；3A 增组 3A7（业务域 ODS 接入与数仓分层约定）；「不做 BI 产品化」边界改写为「标准报表经 Data API 交付，自助拖拽式 BI 仍不做」。核心原则：**指标口径唯一——agent Signals 与人看的报表同源**（Metric Registry 为口径 Authority）。
+> **v2.2 → v2.3 变更**：按用户要求（2026-08-23）新增 **3J Agent Integration & Control Plane**（接在 3I 之后）：Agent 服务新增应用注册、能力契约、数据源、连接器、绑定、策略、健康与审计的统一控制面，并配套独立 Agent 管理端。ERP/Admin 继续分别负责电商业务与平台治理，不复制 Agent Authority；量化、工业及其他行业应用通过 Manifest/Capability/Connector Contract 接入，不能直接读 Agent 或商城数据库。3J 不改变二期四引擎和三期 3B–3I 的执行、评测、实验、训练语义，只补跨应用接入与治理边界。
 > **v2 → v2.1 变更**：二期基本完成（F-13..F-30 于 2026-08-16/17 落地）。§2 承接表改为「已收 6 / 仍开 5」两态；§3 矩阵 08/40 行与 C-3 冲突项按新事实修订；引擎-持久层断裂描述收窄（EvidenceRecord/GuardVerdict/ApplyResult 已接线，flag 默认关）；3B 去掉 90 天 sim 补跑（F-25 已有证据）、3C 由「建 L-C/L-D」改为「迁入统一 Job + 接真实数据 + 验证例」并缩至 7 周。**P1–P5 不可追溯项与结算器断点全部维持原判**（2026-08-17 逐项复核仍缺）。
 
 **总纲（输入文档 §2 工程哲学，全盘采用）**
@@ -212,10 +213,11 @@ L-E 蒸馏（数据管道已按格式落，训练在 3E）；Bayesian/Evolutiona
 | Deployment | AgentVersion · Rollout(sim/shadow/canary/full) · Promotion | PG | `rsi/levels.py` 常量 → 状态机执行器 |
 | Governance | ConsentPolicy · PrivacyClass · RetentionRule · LineageEdge | PG | 新 `intelligence/governance/` |
 | **Metrics / Data Service**（v2.2 新增） | MetricSpec(Version) · DataView · DQRule · CatalogEntry | **Metric Registry = 指标口径 authority**（人与 agent 同源） | 新 `analytics/metrics/` + `analytics/service/` |
+| **Agent Integration / Control Plane**（v2.3 新增） | Application · Capability · DataSource · Connector · AgentBinding · AccessPolicy | **Agent Control Plane = 接入与授权 authority** | 新 `agent/control_plane/` + Agent API/Console |
 
 授权边界（§43 授权表全量采用）：**Postgres = Transaction Source of Truth；Raw Lake = Immutable/historical source；Doris = Analytical source；Dataset Registry = Dataset metadata authority；Model Registry = Model authority；Experiment Service = Experiment authority。** 能力冗余允许（Offline/Replay/Simulation/Online Eval 并存；Rule/LLM/Human/Business Judge 并存；Lake/PG/Doris 并存），Authority 冗余禁止。
 
-工程约束：新表一律登记 `infra/db_bindings.TABLE_DB`（`tests/test_db_boundaries.py` 拦漏登）；含 tenant_id 自动受 RLS。
+工程约束：新表一律登记 `infra/db_bindings.TABLE_DB`（`tests/test_db_boundaries.py` 拦漏登）；含 tenant_id 自动受 RLS。3J 的控制面元数据最终进入 Agent-owned `agent_control` 逻辑库，ERP/Admin 只通过 Agent API 消费，不跨服务导入 ORM 或共享数据库凭据。
 
 ## 6. Data Architecture（输入文档 §7/§8，§52 第六步）
 
@@ -277,6 +279,30 @@ ADS 应用视图 ──┬── Data API（统一取数：强制租户+env 谓�
 1. **指标口径唯一**：每个指标在 Metric Registry 注册（定义/口径 SQL/负责人/版本）；Data API 与 SignalSpec 都按 Registry 出数——**agent 决策依据的信号和商家看的报表永远同口径**，否则「agent 说涨了、报表说跌了」会直接摧毁信任。实验平台（3D）的 Metric/GuardrailMetric 同样引用 Metric Registry。
 2. **分层命名从 3A 第一张 DDL 就执行**（`ods_/dwd_/dws_/ads_` 前缀 + 智能层事实表并入同一命名空间，ADR-25）——分层约定是不可追溯项的近亲：命名错了，后补 = 全部重建。
 3. **Data API 是唯一对外取数面**：X 应用/前端不得直连 Doris（服务层强制租户谓词，杜绝 C-5 旁路模式复发）。
+
+### 6.6 Agent Integration / Control Plane（v2.3，批次 3J）
+
+```
+Agent Console（应用/数据源/连接器/绑定/策略/健康/审计）
+                            │ Agent API（唯一接入面）
+                            ▼
+Agent Control Plane（Agent-owned agent_control 库）
+   ├── Application Manifest / Capability Contract / Connector Contract
+   ├── DataSource（HTTP/API · readonly Data API · Kafka/outbox · S3/MinIO · MCP）
+   ├── AgentBinding（租户/环境/能力/数据源/操作范围）
+   └── AccessPolicy + SecretRef + HealthCheck + AuditLineage
+                            │
+        ┌───────────────────┼───────────────────┐
+        ▼                   ▼                   ▼
+      MAPstore            MAPquant           MAPindustrial / 任意行业应用
+```
+
+五条硬规则：
+1. **Agent 是接入 Authority**：ERP 负责电商交易，Admin 负责平台治理；二者不得复制 Application/Connector/Binding 的事实表，也不得直接访问 Agent 或商城数据库。
+2. **契约先于适配器**：任意行业应用必须先提供 Manifest、Capability、Connector、版本与 env/tenant 语义；没有契约不得接入生产 Agent。
+3. **不存裸凭据**：控制面只保存 `secret_ref`、允许的 schema/table/endpoint 范围与轮换元数据；密钥由 Secret Manager/部署环境提供，日志禁止回显。
+4. **读写分离与最小权限**：默认只读 Data API；写操作需能力声明、租户策略与审批，禁止任意 SQL、任意内网回源和跨租户绑定。
+5. **引擎与接入解耦**：3J 只管理“连什么、怎么连、能做什么、谁能做”，不把行业业务规则写入二期四引擎或 `agent/engine`；引擎仍按现有 DomainPack/Execution/Experiment/Eval 契约运行。
 
 ## 7. Doris Architecture（输入文档 §9，§52 第七步）
 
@@ -497,6 +523,7 @@ Scenario / Task / Adversarial / Failure Generator + User/Environment Simulator +
 | 24 | ADR Event Bus Unification（补充） | 3A | outbox 加 Kafka sink；Redis 保留 SSE；Authority 不变 |
 | 25 | ADR 数仓分层与指标口径（v2.2 新增） | 3A/3I | `ods_/dwd_/dws_/ads_` 命名 + Metric Registry 为口径唯一 Authority，SignalSpec/Data API/实验指标同源 |
 | 26 | ADR Data API（v2.2 新增） | 3I | 唯一取数面；强制租户+env 谓词；缓存与限流统一；X 应用不得直连 Doris |
+| 27 | ADR Agent Integration & Control Plane（v2.3 新增） | 3J | Agent-owned 接入 Authority；Manifest/Capability/Connector 契约；secret_ref；租户/env/操作范围与审计；ERP/Admin 不复制控制面事实 |
 
 ## 17. TDD Matrix（输入文档 §44：RED→GREEN→REFACTOR，每个 Task 强制）
 
@@ -522,6 +549,8 @@ Scenario / Task / Adversarial / Failure Generator + User/Environment Simulator +
 | **Model Regression Test** | 新 ModelVersion 过基准集才可路由 | 3E |
 | **Experiment Assignment Test** | 分流确定性/均衡性/holdout 永不触碰 | 3D |
 | **Reward Consistency Test** | RewardVersion 固定时同输入同输出；改版走人审 | 3B |
+| **Agent Integration Contract Test** | Manifest/Capability/Connector/Binding 版本兼容、幂等、未知字段 fail-loud | 3J |
+| **Connector Security Test** | secret_ref 不落值；allowlist、tenant/env/scope、撤销与审批写操作 fail-closed | 3J/3H |
 
 ## 18. Dependency Graph（§52 第十三步）
 
@@ -533,17 +562,22 @@ Scenario / Task / Adversarial / Failure Generator + User/Environment Simulator +
   Lake/血缘）  │    失败挖掘）    │    注册表封口）    │                │
               └──→ 3E 数据集与训练（3B 后可并行）──→ 3F 策略学习 ──────┘
                    （Dataset/Registry/蒸馏窄通路）    （RM/RL 受限路径）
+3I 数据中台 ──┐
+3D 实验平台 ──┼──→ 3J Agent Integration / Control Plane ──→ 3G 持续智能 ──→ 3H 硬化
+3B 契约/评测 ─┘
 关键跨批依赖：
   Metric Registry(3I0) 是 3D 实验 Metric/Guardrail 的口径源、SignalSpec 换源(3I1)的前置
   背离监控(3B) 是 3C L-C 以上 optimizer 与 3D prod 实验的准入条件
   结算器(3A) 是 3B Business Eval、3C RSI 真数据、3E Preference 数据的共同前置
   版本表(3A) 是 3D 回滚执行器与全部 lineage 的前置
   Experiment Service(3D) 是 3G 自动实验的前置
+  3I/3D/3B 是 3J 的控制面契约前置：3J 只编排应用、能力、数据源、连接器与授权，不复制业务/实验 Authority
+  3J 是 3G 多应用自动化与 3H 接入安全终验的前置；3J 不反向改变二期四引擎语义
 ```
 
 ## 19. Detailed Phase 3 Plan（输入文档 §45 批次 + §46 粒度 + §47 任务规格）
 
-任务编号 `<批次><组>-<子>`（沿二期惯例）；组 0 = 前置/不可追溯项。**并行开发的泳道边界、热点文件协议、迁移号预分配与跨线握手契约见 `docs/phase3/parallel-plan.md`**（多线开工前必读；边界以该文为准）。**每批次开工前产出 `docs/phase3/batch3X-plan.md`**，将本节任务全部展开为 §47 全字段规格（模板见 §19.9），并沿二期批次计划模板（现状实测/任务表/关键约定/出口验收/风险/边界）。工期按二期节奏估算、含 1.5× 缓冲心理预期；串行合计约 65 周（3C 收口缩至 7 周；v2.2 新增 3I 6 周），**3I 与 3B 并行、3E 与 3C/3D 并行、3F 与 3G 部分并行时约 45–50 周**（3I 6 周 ≤ 3B 8 周，不压关键路径，但并行前提是 ≥2 条线人力）。
+任务编号 `<批次><组>-<子>`（沿二期惯例）；组 0 = 前置/不可追溯项。**并行开发的泳道边界、热点文件协议、迁移号预分配与跨线握手契约见 `docs/phase3/parallel-plan.md`**（多线开工前必读；边界以该文为准）。**每批次开工前产出 `docs/phase3/batch3X-plan.md`**，将本节任务全部展开为 §47 全字段规格（模板见 §19.9），并沿二期批次计划模板（现状实测/任务表/关键约定/出口验收/风险/边界）。工期按二期节奏估算、含 1.5× 缓冲心理预期；串行合计约 71 周（3C 收口缩至 7 周；v2.2 新增 3I 6 周；v2.3 新增 3J 6 周），**3I 与 3B 并行、3E 与 3C/3D 并行、3J 与 3G 前半并行、3F 与 3G 部分并行时约 51–56 周**（3J 依赖 3I/3D/3B 契约冻结，不得抢跑）。
 
 ### 不可追溯五项（P1–P5，全部在 3A 组 0，性质同二期 N1–N4：只是「开始记录」，推迟一天少一天数据）
 
@@ -596,6 +630,68 @@ Scenario / Task / Adversarial / Failure Generator + User/Environment Simulator +
 **出口**：指标口径唯一验证（同一指标 Data API 与 SignalSpec 出数一致，测试断言）；12 个统计端点全部走 Data API 且 PG 直查 grep → 0；DQ 告警演练；商家日报可出。
 
 **出口验收**：§50 第一环前四步（executes→trajectory captured→outcome correlated→Doris/Lake available）全通；`feeds_rsi=True` 真实样本 > 0；事件进 Doris 端到端 ≤ 5 min；PG↔Doris 对账通过；0 行引擎改动判据 CI 绿。
+
+### 19.1c 批次 3J · Agent Integration & Control Plane（v2.3 新增，6 周，3I 后开工）
+
+范围 = **Agent 独立管理端 + 跨行业应用接入控制面**。本批次不是再造一个 ERP/Admin，也不是把业务规则塞进 Agent 引擎；它把“Agent 接入哪些应用、读哪些数据、用什么连接方式、允许哪些动作”做成 Agent 服务自己的 Authority。上游：3A 事件/env/版本契约、3B 评测与治理契约、3D 实验/晋级契约、3I Metric/Data API 契约。目标行业首批为 MAPstore，随后用同一契约接入 MAPquant、MAPindustrial 和任意外部应用。
+
+| 组 | 内容 |
+|---|---|
+| 3J0 | **契约与 Authority 冻结**：Application Manifest、Capability Contract、Connector Contract、版本/环境/租户语义；定义 `Application`、`Capability`、`DataSource`、`Connector`、`AgentBinding`、`AccessPolicy` 聚合；Agent Control Plane 为唯一接入 Authority；控制面迁移号、`agent_control` 逻辑库与 db binding 登记（ADR-27） |
+| 3J1 | **Application Registry**：注册 MAPstore/量化/工业/自定义应用，声明能力清单、版本、环境、租户映射、健康状态和兼容范围；支持 Manifest 校验、版本升级、停用与回滚 |
+| 3J2 | **Data Source Registry**：HTTP/API、只读 Data API、Kafka/outbox、S3/MinIO、MCP 等连接类型；保存 schema/endpoint/table allowlist、数据分类、刷新/延迟语义和 `secret_ref`，禁止保存裸密码/Token |
+| 3J3 | **Connector & Binding**：连接器测试、重试/超时/幂等/断路器；将 Agent 能力绑定到应用与数据源，按 tenant + env + capability + operation scope 授权；默认只读，写操作必须声明能力并走审批 |
+| 3J4 | **Policy / Security / Governance**：平台管理员与租户管理员分权；跨租户/跨环境绑定拦截；禁止任意 SQL、任意内网回源和越权 endpoint；secret 轮换、撤销、最小权限、审计与 lineage；sim 结果不得触发 prod 放权 |
+| 3J5 | **Health / Observability**：连接测试与定时探活，记录延迟、错误率、超时、断路、最近成功时间、数据新鲜度、死信；所有配置变更、授权、撤销和连接测试写审计 |
+| 3J6 | **Agent Console 管理端**：独立 Agent Console（建议 `webfront/apps/agent-console`，可部署为 `agent.metaflowing.com`）；页面 `/agent/apps`、`/agent/data-sources`、`/agent/connectors`、`/agent/bindings`、`/agent/policies`、`/agent/health`、`/agent/audit`。Admin `/config` 与 ERP `/agent` 只保留入口/只读摘要，不再持有接入事实 |
+| 3J7 | **MAPstore 适配与行业扩展样例**：以 MAPstore 为首个真实接入，绑定商品/订单/库存等能力到 Data API；用 mock MAPquant/MAPindustrial 验证新增行业只需 Manifest + Connector Pack，不修改 `agent/engine`、`agent/execution`、实验与评测核心 |
+| 3J8 | **验收与迁移收口**：契约/安全/租户隔离/连接健康/审计/撤销/回滚测试；旧 Admin/ERP 入口迁移；控制面独立数据库边界、API 文档、部署 runbook 和 ADR-27 定稿 |
+
+**三期顺序约束**：`3I（数据与指标契约） → 3J（Agent 接入控制面） → 3G（多应用持续智能） → 3H（安全/规模终验）`。3J 可以与 3G 前半并行实现，但必须在 3I Data API、3B 评测/治理和 3D 实验接口冻结后开始，不得让各 X 应用自行发明连接/授权语义。
+
+**TASK 3J0-1 §47 要点**：Domain Rules——Manifest/Capability/Connector 必须版本化且未知字段 fail-loud；`secret_ref` 只指向外部 Secret Manager；任何 binding 必须带 tenant、env、capability、operation scope；跨服务只走 Agent API。Tests First：MAPstore manifest 可注册并幂等；重复 binding 不产生重复事实；sim/prod、租户、能力 scope 交叉访问均被拦截；ERP/Admin 代码无 Agent 控制面 ORM 导入。
+
+**TASK 3J3-1 §47 要点**：连接失败必须可重试、可观测、可撤销，不能静默降级到直连数据库；写操作缺少审批或能力声明时 fail-closed；连接器不得把第三方响应中的凭据写入日志或轨迹。
+
+**TASK 3J6-1 §47 要点**：Console 只调用 Agent API，不直接连 `agent_control` 数据库；前端显示数据源类型、权限范围、健康与审计，不显示 secret 值；管理员撤销 binding 后，下一次调用必须即时拒绝并留下审计证据。
+
+## 3J 排期与依赖
+
+```
+周1    3J0 契约/Authority/ADR-27/迁移号冻结
+周2    3J1 Application Registry · 3J2 Data Source Registry
+周3    3J3 Connector & Binding
+周4    3J4 Policy/Security · 3J5 Health/Audit
+周5    3J6 Agent Console · 3J7 MAPstore + mock 行业样例
+周6    3J8 集成、迁移、边界测试与验收
+```
+
+**3J 出口验收（全绿才进入 3G 多应用自动化与 3H 接入安全终验）**：
+
+| # | 验收项 | 怎么验 |
+|---|---|---|
+| 1 | Agent 接入 Authority 唯一 | 架构测试断言 ERP/Admin/X 应用无控制面 ORM/数据库凭据；所有注册/绑定走 Agent API |
+| 2 | MAPstore 可接入 | Console 注册 Manifest → 配置 DataSource → 测试 Connector → 创建 Binding → Agent 读取允许能力；全程审计 |
+| 3 | 任意行业扩展不改引擎 | mock MAPquant/MAPindustrial 仅新增 Manifest + Connector Pack；二期四引擎、3B–3I 回归全绿 |
+| 4 | 安全边界 | 裸凭据扫描为 0；任意 SQL/越权 endpoint/跨租户/跨 env/无审批写操作全部 fail-closed |
+| 5 | 撤销与回滚 | binding/secret 撤销在下一次调用生效；连接器版本可回滚；配置变更有操作者/时间/原因/前后值摘要 |
+| 6 | 健康与可观测 | 探活、P95、错误率、断路、数据新鲜度、死信可查询并可告警；失败不影响交易面 |
+| 7 | 独立数据库边界 | Agent control 表全部登记 `agent_control` binding；迁移、RLS、备份恢复与删除级联演练通过 |
+| 8 | ADR-27 定稿 | 状态=已定案，Agent Console/API/OpenAPI/runbook 与契约版本一致 |
+
+## 3J 风险与边界
+
+| 风险 | 缓解 |
+|---|---|
+| 🔴 控制面变成新的业务网关 | 只做注册、连接、授权、健康、审计；订单/支付/库存/量化策略仍由各应用 Authority 负责 |
+| 🔴 凭据泄漏或任意回源 | `secret_ref` + allowlist + Secret Manager；日志/轨迹脱敏；默认只读；无任意 URL/SQL |
+| 🟠 Admin/ERP 再复制一套接入配置 | 3J0 架构测试禁止重复事实；旧入口降级为 Agent Console 链接/摘要 |
+| 🟠 行业差异污染 Agent 引擎 | Capability/Connector Pack 隔离行业差异；`agent/engine` 与 `agent/execution` 只消费稳定契约 |
+| 🟡 控制面故障影响运行时 | 运行时缓存已批准 binding；控制面不可用时禁止新增/变更授权，但不阻断已授权且未过期的只读调用；策略按安全边界降级 |
+
+## 3J 明确不做
+
+不做通用 Agent 市场/插件市场；不做 ERP、量化或工业业务逻辑；不允许 X 应用直连 Agent control DB；不把第三方数据库账号复制到商城或 Admin；不因 3J 重写二期四引擎、3B–3I 已冻结的核心契约。
 
 ### 19.2 批次 3B · Evaluation Intelligence（8 周）
 
@@ -709,6 +805,7 @@ Acceptance Criteria:    Definition of Done:
 | Governance | consent 拦截 / 删除级联演练 / 跨租户泄漏 | 100% / ✅ / 0 |
 | Lineage | 五连问一键可答 | ✅ |
 | **数据中台**（v2.2） | 指标口径唯一（Data API 与 SignalSpec 同指标出数一致）/ 统计端点走 Data API / DQ 规则覆盖核心表 | 测试断言 / 12/12 且 PG 直查 grep→0 / ✅ |
+| **Agent 接入控制面**（v2.3 / 3J） | 应用/能力/数据源/连接器/绑定 Authority 唯一 / secret_ref 与最小权限 / MAPstore + mock 行业接入 / Console 审计撤销 | 0 重复 Authority / 0 裸凭据 / ✅ / ✅ |
 | 安全 | 触碰 Protected Core（§32 全清单）拦截率 | 100%（有测试） |
 
 ## 21. 风险登记与最终设计原则
@@ -725,6 +822,7 @@ Acceptance Criteria:    Definition of Done:
 | 🟠 训练环 ROI 不达（蒸馏不及基线） | 中 | 首条通路选判定最客观的分类任务；不达标时数据管道投资仍成立（L-E 正确期待） |
 | 🟠 双闭环缺 prod 流量喂养（二期 prod 指标未验收的延续） | 中 | sim/shadow 先行；优化环验收允许 L-A/L-B 级 candidate |
 | 🟠 指标口径迁移期双源打架（v2.2）：端点迁移中 PG 旧口径与 Registry 新口径并存 | 中 | 逐端点新旧对照测试后切换；差异先修口径再迁移，不带病切；SignalSpec 换源放最后（agent 行为最敏感） |
+| 🟠 多行业接入边界失控（v2.3 / 3J）：各 X 应用自行存凭据、直连数据库或复制 binding 事实 | 中 | Agent Control Plane 单一 Authority；Manifest/Connector 契约先行；secret_ref、allowlist、租户/env/scope 门禁；Admin/ERP 只消费 Agent API |
 | 🟡 事件总线合一影响 SSE | 低 | Kafka 为新增 sink，Redis 通道不动；影子对比两周再切下游 |
 
 **最终设计原则（输入文档 §51 照抄执行）**：三期宁可「能力先完整、高级功能先关闭」，不要「核心 Contract 先做残缺、以后重新迁移整个数据平台」。每个 Contract 设计时自问：**「如果 MAP 未来达到亿级 Trajectory、多 X 应用、多租户、多模型、自训练、自优化，这个 Contract 是否仍然成立？」**——本规划中所有 Schema（事件 v3、轨迹、样本治理字段、lineage 边表、Registry 实体）均按此标准设计；答案为否的项（如 payload 黑盒、无 env 事件、无版本 AgentDef）全部列入 3A 立即修正。

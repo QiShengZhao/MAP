@@ -681,7 +681,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 ├── docs/                          # 设计与阶段文档
 │   ├── phase1/ (plans · specs · seo · summary …)
 │   ├── phase2/ (plan · batch0 · batchB · batchC · batchF · decisions · engine)
-│   ├── phase3/ (plan · batch3A–3I · adr · evidence · parallel-plan)
+│   ├── phase3/ (plan · batch3A–3J · adr · evidence · parallel-plan)
 │   └── microservices/
 │
 ├── .cursor/rules/                 # AI 强制约定（含 readme-structure-sync.mdc）
@@ -1463,6 +1463,8 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 
 **一句话**：从 Agent 执行平台演进为学习系统——数据地基（Doris）+ Eval/Reward + 双闭环（实验/训练）。
 
+三期新增 **3J Agent Integration & Control Plane**：Agent 拥有独立的应用/能力/数据源/连接器/绑定管理端（Agent Console），以 Manifest/Capability/Connector Contract 接入 MAPstore、量化、工业及其他行业应用。ERP 仍负责电商交易，Admin 仍负责平台治理；接入授权、`secret_ref`、租户/env/操作范围、健康和审计统一归 Agent，X 应用不得直连控制面数据库，也不得复制接入事实。
+
 权威：[`docs/phase3/plan.md`](docs/phase3/plan.md) · 批次计划 [`docs/phase3/`](docs/phase3/) · 数据面 [ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md) / [ADR-02](docs/phase3/adr/ADR-02-doris-table-model.md)
 
 | 批次 | 内容 | 文档状态 |
@@ -1473,6 +1475,7 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | **3D Experiment Platform** | Experiment Service · 永久 holdout · Shadow / Canary / A-B / MAB · Promotion / Rollback · Drift | 已完成（PR #52） |
 | **3E–3G** | 数据集/训练 · 策略 · Continuous Eval/Training/Optimization | 规划中 |
 | **3I 数据中台** | Metric Registry · DWS · Data API（指标口径唯一） | 已完成基础能力 |
+| **3J Agent 接入控制面** | Agent Console · Application/Capability/DataSource/Connector/Binding · secret_ref · 租户/env/操作范围策略 · MAPstore/行业应用接入 | 规划中（3I 后开工；不改变二期四引擎） |
 | **3H Hardening** | 压测 / HA / 安全 / DR | 收口批次 |
 
 **数据面部署（ADR-01）**：本机 Docker Compose 单节点 Doris FE+BE；交易面（VPS）与数据面分离，数据面故障不伤交易。查询只走 `app.analytics`（强制 tenant/env 谓词），X 应用不直连 Doris。

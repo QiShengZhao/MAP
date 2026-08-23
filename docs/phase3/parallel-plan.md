@@ -1,7 +1,7 @@
 # 三期并行开发排布（泳道 · 边界 · 握手契约）
 
-日期：2026-08-17（基于二期正式结项 `docs/phase2/decisions/phase2-closure.md`，commit `15d1ba9`；六个引擎旗标已在生产打开且稳定）
-上游：`docs/phase3/plan.md` v2.2 · `batch3A..3I-plan.md` · 二期并行事故复盘（B0：并行会话 15 分钟窗口互相覆盖三处修改；迁移号 0078 撞车改挂 0079）
+日期：2026-08-23（v2.3，新增 3J Agent Integration & Control Plane；基于二期正式结项 `docs/phase2/decisions/phase2-closure.md`）
+上游：`docs/phase3/plan.md` v2.3 · `batch3A..3J-plan.md` · 二期并行事故复盘（B0：并行会话 15 分钟窗口互相覆盖三处修改；迁移号 0078 撞车改挂 0079）
 适用：多条并行线（人或并行 Claude 会话）同时推进三期时的**边界与协作协议**。各批次计划的任务定义不变，本文只回答三件事：**谁改哪些文件、什么时候可以并行、跨线怎么握手**。
 
 > 三条铁律（来自二期真实事故，不是假设风险）：
@@ -17,12 +17,13 @@
 |---|---|---|---|
 | **D · 数据线** | 事件总线、Doris/Lake/Flink、数仓分层、指标、Data API | `backend/app/eventbus/` · `backend/flink/` · `backend/app/analytics/`（新建：ddl/ingest/metrics/service）· `platform_services/trajectory_archive.py` · MinIO 桶策略 | 3A1–3A4 · 3A5-2 · 3A7 · 3I 全部 · 3H0/3H1 数据面 |
 | **P · 平台线** | 持久化服务：结算器、EvalRegistry、Experiment Service、Dataset/Model Registry、Governance、lineage | `backend/app/intelligence/`（新建：outcome/experiment/dataset/training/models/governance 子包）· `domain/` 新模型文件（§3-1）· `api/` 新路由文件 · `scheduling/`（注册器改造后各 job 归各线） | 3A0-4/5/6/8 · 3A6 · 3B0/3B2-2/3B3/3B5 · 3D 全部 · 3E0/3E1/3E3 · 3G |
+| **A · Agent 接入线** | Agent Control Plane、应用/能力/数据源/连接器/绑定、接入策略与 Agent API | `agent/control_plane/`（canonical）· `agent/api/` 控制面路由 · Agent-owned migration/db binding；不得把控制面事实放回 ERP/Admin | 3J0–3J5/3J7–3J8 |
 | **E · 引擎线** | engine 域：eval/rsi/loop/registry、OptimizationJob、策略学习、runner | `backend/app/engine/` · `backend/app/packs/` · `execution/` · `runtime/model_router.py` | 3A5-1 · 3B1/3B2-3/3B4/3B6 · 3C 全部（含结转 4/5 项）· 3E4/3E5/3E6 训练管线 · 3F 全部 |
-| **F · 前端线** | 工作台页面与报表前端 | `webfront/` 全部 · `backend/app/static/`（构建产物） | 3B0-4（EvalPage）· 3C6-4（Playbooks/RsiPage）· 3I5-2（DataCatalogPage）· 3I6-1 前端 |
+| **F · 前端线** | 工作台页面与报表前端 | `webfront/` 全部 · `backend/app/static/`（构建产物） | 3B0-4（EvalPage）· 3C6-4（Playbooks/RsiPage）· 3I5-2（DataCatalogPage）· 3I6-1 前端 · 3J6 Agent Console |
 | **G · 治理/工程线** | CI 断言、DQ、retention/删除级联、审计演练、文档收口、ADR 汇编 | `.github/workflows/` · `backend/tests/` 跨线套件（对账/隔离/拦截）· `docs/phase3/`（ADR/evidence） | 3A0-2 · 3A0-7 文档 · 3I4 · 3H2/3H3/3H5 · 各批次拦截测试复核 |
 
 人力配置与工期（总量 ≈ 345 人日）：
-- **3 条常驻线（推荐：D+P+E 常驻，F/G 按波次插入）**：总工期 ≈ 关键路径 43–45 周（3A→3B→3C→3D→3G→3H），3I/3E/3F/前端旁路填满；
+- **4 条常驻线（推荐：D+P+E+A 常驻，F/G 按波次插入）**：总工期 ≈ 关键路径 49–53 周（3A→3B→3C→3D→3I→3J→3G→3H），3E/3F/前端旁路填满；
 - **2 条线**：D 与 P 合并，≈ 48–52 周（plan §19 口径）；
 - 单线勿并行——按批次串行走，本文不适用。
 
@@ -51,8 +52,8 @@
 | **W2 评测∥中台** | 11–18 | **3I 全部**（3I0 最先） | 3B0 · 3B2-1..2 · 3B3 · 3B5 | 3B1（Judge）· 3B2-3 · 3B4 · 3B6 | F：EvalPage（等 H5）· G：3I4 |
 | **W3 优化∥数据集** | 19–25 | 3I 收尾 → 支援（DWS 扩表/实验维度占位） | **3E0/3E1/3E3** · 3D0 预研 | **3C 全部**（含转-2/3/4/5） | F：Playbooks/RsiPage · DataCatalogPage |
 | **W4 实验∥训练** | 26–33 | fact_experiments 接入 · 3E Lake 侧支援 | **3D 全部** · 3E 收尾 | 3E4/3E5/3E6 · 3F 预研 | F：实验分析页 · G：拦截测试复核 |
-| **W5 策略∥持续** | 34–41 | 3H0 准备 | **3G 全部** | **3F 全部** | F：报表订阅收尾 |
-| **W6 硬化收口** | 42–47 | 3H0/3H1 | 3H3/3H6 | 3H4 | G：3H2（含转-5 复核）/3H5 · summary.md |
+| **W5 控制面∥持续** | 34–41 | 3J0–3J2 契约/Registry · 3H0 准备 | **3J3–3J5 + 3G 前半** | **3F 全部** | F：3J6 Console · G：3J4 安全/边界测试 |
+| **W6 硬化收口** | 42–47 | 3J7–3J8 集成支援 · 3H0/3H1 | 3G 收口 · 3H3/3H6 | 3H4 | F：Console 验收 · G：3J8/3H2（含转-5 复核）/3H5 · summary.md |
 
 关键同步点（跨线阻塞，日历锁死）：
 1. **W0 末**：事件 v3 subject 冻结（H1）→ 全线按 v3 开发；
@@ -61,6 +62,8 @@
 4. **W2 末 = 3B 出口**：背离监控在线 → 3C 的 L-C 以上准入放行；
 5. **W3 末**：EvalRegistry.candidate_id 语义冻结（H5/H7）→ 3D 实验关联开发；
 6. **W4 末 = 优化环整环验收**（3D 出口）。
+7. **W4/W5 交界**：3I Data API、3B 评测/治理、3D Experiment API 全冻结 → 3J0 才能冻结 Manifest/Binding 契约；未冻结不得让 X 应用自行接入。
+8. **W6 末**：3J Agent Console + 控制面独立库验收 → 3G 多应用自动化与 3H 接入安全终验。
 
 ## §3 共享热点文件协议（二期事故的结构性预防）
 
@@ -111,7 +114,8 @@
 | 0138 | P | 3B2-1 eval_registry_divergence_reports | **已用** f4edfbc（down=0139，链单头 head=0138 已验） |
 | 0139 | P | 3B3-2 reward_records（PG 暂存，3E 前） | **已用** 71d3b15（down=0118，链单头已验） |
 | 0140 | P | 3B5-3 preference_pairs（PG 暂存，§34 治理字段） | **已用** 15b86b5（down=0119，链单头 head=0140 已验） |
-| 0141+ | — | 自由池（占用前回本表登记） |  |
+| 0141–0144 | A | 3J0 Agent Control Plane（Application/Capability/DataSource/Connector/Binding/AccessPolicy，按实际落表数量使用） | 预留；Agent-owned `agent_control`，占用前回写迁移文件与提交号 |
+| 0145+ | — | 自由池（占用前回本表登记） |  |
 
 规则：占用时把「预留」改为「已用 + 提交号」；并行会话看到状态不符先协调再动；跨号段借用必须改本表，不许口头。
 
@@ -131,6 +135,7 @@
 | H10 | Model Registry 解析接口（router 从 Registry 取模型） | P → E | W3 末（3E3-1） | 解析函数签名 + 回落语义 |
 | H11 | DQ 质量分读取接口 | G/D → P（Dataset Factory） | W2 末（3I4-1） | 质量分查询函数 |
 | H12 | Trainer Adapter 协议（api/local 双态） | E → P（TrainingJob 编排） | W4 第 1 周（3E4-1） | Protocol 类 + 元数据字段 |
+| H13 | Agent Integration Contract（Manifest/Capability/Connector/Binding） | A → F/P/E/G/X 应用 | W4/W5 交界（3J0） | 版本化 DTO/OpenAPI + secret_ref/tenant/env/scope 语义；Agent API 是唯一接入面 |
 
 违约处理：契约冻结后要改 = 变更单（记入对应 ADR 待决项），消费方确认后同步改；**不许静默改签名**（「静默做错事」在接口层的变体）。
 
@@ -184,9 +189,20 @@
 
 3F 全在 E 线（`engine/rsi/policy/` 新子包），3G 全在 P 线——天然并行；握手：3G2 引用 H7 的 Job 创建接口，3G3 消费 H9。
 
+### 3J（W5–W6，A/P/F/G 协作；3I/3B/3D 契约冻结后）
+
+| 并行轨 | 任务 | 线 |
+|---|---|---|
+| 轨1 控制面契约与持久化 | 3J0 → 3J1/3J2；Agent-owned `agent_control` 迁移与 db binding | A |
+| 轨2 连接器与策略 | 3J3 → 3J4/3J5；只消费已冻结的 Metric/Data API、Experiment/Eval 契约 | A+P |
+| 轨3 Agent Console | 3J6；先 mock API，契约冻结后接真实 Agent API | F |
+| 轨4 MAPstore/行业样例 | 3J7；只新增 Manifest + Connector Pack，不改 `agent/engine`/`agent/execution` | A+E |
+| 轨5 验收与安全 | 3J8；独立库、RLS、secret 扫描、跨租户/env/operation scope、回归 | G |
+| **排他** | 控制面事实只在 A 线；ERP/Admin 只能消费 Agent API；A 线与 P 线若需共享模型，先冻结 DTO/契约，不共享 ORM | — |
+
 ### 3H（W6，全员合流）
 
-不再并行开发新面——按 3H 计划分组认领演练与压测（3H2 含转-5 存储层隔离复核）；发现的修复项回对应泳道，硬化批次不引入新能力。
+不再并行开发新面——按 3H 计划分组认领演练与压测（3H2 含转-5 存储层隔离复核）；3J 只允许完成已冻结契约的集成收口，发现的修复项回对应泳道，硬化批次不引入新能力。
 
 ## §7 集成节奏与冲突自检
 
