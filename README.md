@@ -7,7 +7,7 @@
 [![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)]()
 [![FastAPI](https://img.shields.io/badge/FastAPI-async-009688.svg)]()
 [![CI](https://github.com/QiShengZhao/MAP/actions/workflows/ci.yml/badge.svg)](https://github.com/QiShengZhao/MAP/actions/workflows/ci.yml)
-[![Compose](https://img.shields.io/badge/Compose-VPS%20单体-2496ED.svg)]()
+[![Compose](https://img.shields.io/badge/Compose-VPS%20分服务-2496ED.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-green.svg)]()
 [![Tests](https://img.shields.io/badge/tests-214%20files-0A9EDC.svg)]()
 
@@ -83,6 +83,16 @@ alembic upgrade head                 # 需先有商品/分类数据
 PYTHONPATH=.. uvicorn app.main:app --reload
 # 浏览器打开 http://127.0.0.1:8000/store/
 ```
+
+**线上入口**：
+
+| 入口 | 地址 | 说明 |
+|---|---|---|
+| 🛒 商城前台 | <https://shop.metaflowing.com/store/> | 公网 HTTPS 入口 |
+| 📖 API 文档 | <https://shop.metaflowing.com/docs> | 平台 API / 网关文档 |
+| ❤️ 健康检查 | <https://shop.metaflowing.com/healthz> | 返回 `{"ok": true}` |
+
+旧的 `shop.cabvqfg.kdns.fr` 已下线，不再作为访问入口。
 
 ---
 
@@ -1229,7 +1239,34 @@ docker compose --profile tools run --rm db-migrate
 
 **Compose 进程清单**：`api` · `worker×3` · `scheduler` · `sandbox-reaper` · `burn-monitor` · `billing-reporter` · `event-relay×2` · `audit-writer×2` · `risk-consumer` · Flink 三件套 · `doris-fe` · `doris-be` · Postgres · Redis · MinIO · Kafka · Schema Registry · Nacos · NewAPI · `newapi-sync`
 
-现网交易面按 [T-BIZ4](docs/phase2/decisions/topology.md) **VPS Docker Compose 单体**；数据面（Doris 等）按 [ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md) 跑本机 compose，与交易面分离。
+现网交易面按 [T-BIZ4](docs/phase2/decisions/topology.md) 使用 **VPS Docker Compose 分服务部署**；数据面（Doris 等）按 [ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md) 跑本机 compose，与交易面分离。
+
+### 现网分服务拓扑（商城远程 / Agent 本地）
+
+现网商城部署在 VPS `45.207.195.102`，从零初始化独立数据面：
+
+- `shop-catalog` → 独立 catalog PostgreSQL
+- `shop-order` → 独立 order PostgreSQL
+- `shop-support` → 独立 support PostgreSQL
+- `shop-erp` → 独立 ERP PostgreSQL
+- 平台 API 使用独立 platform PostgreSQL；服务间通过 HTTP 网关通信，不跨库 ORM
+- Agent 运行在本地，通过 FRP 暴露受控内部端口供 ERP 调用；VPS 不运行 Agent 容器
+- Caddy 负责 HTTPS，`shop.metaflowing.com` 反代到 API `:8000`
+
+> 远程部署允许重建商城数据；生产密钥、FRP token 和数据库密码只保存在部署环境，不写入 README 或 Git。
+
+### FlClash / Clash 通用规则
+
+本地开启系统代理时，建议使用“国内直连、海外代理、局域网直连、兜底代理”的规则顺序：
+
+```text
+局域网 / RFC1918       → DIRECT
+国内域名规则集         → DIRECT
+海外域名 / 未匹配域名  → PROXY
+metaflowing.com        → PROXY
+```
+
+如果出现大量 HTTPS 网站 `ERR_CONNECTION_CLOSED`，优先检查 Clash 的系统代理端口（默认 `127.0.0.1:7890`）、代理节点可用性和 DNS fake-ip 配置；不要把所有未匹配域名设为 `DIRECT`。
 
 ### Kubernetes（沙箱清单，非现网生产拓扑）
 
