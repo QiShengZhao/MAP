@@ -4,7 +4,8 @@ from fastapi import Request
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from app.config import settings
-from app.infra.db_bindings import CATALOG, ERP, LOGICAL_DBS, ORDER, PLATFORM, SUPPORT
+from app.infra.db_bindings import (
+    AGENT_CONTROL, CATALOG, ERP, LOGICAL_DBS, ORDER, PLATFORM, SUPPORT)
 
 
 def _engine_kwargs(url: str) -> dict:
@@ -60,7 +61,8 @@ engine = _LazyEngine()
 
 
 # ---------- 垂直分库：按逻辑库取会话 ----------
-_URL_SETTING = {CATALOG: "CATALOG_DATABASE_URL", ORDER: "ORDER_DATABASE_URL",
+_URL_SETTING = {AGENT_CONTROL: "AGENT_CONTROL_DATABASE_URL",
+                CATALOG: "CATALOG_DATABASE_URL", ORDER: "ORDER_DATABASE_URL",
                 SUPPORT: "SUPPORT_DATABASE_URL", ERP: "ERP_DATABASE_URL"}
 _factories: dict[str, async_sessionmaker] = {}
 

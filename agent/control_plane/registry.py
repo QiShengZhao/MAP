@@ -1,0 +1,1014 @@
+"""Application and DataSource registry services (3J1/3J2).
+
+This module is the persistence-facing service layer for the control-plane
+contracts.  It deliberately does not expose FastAPI routes or execute a
+connector.  Callers own the transaction: methods only flush the supplied
+session and return secret-free views plus in-memory audit events.
+"""
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Callable, Iterable, Mapping
+from urllib.parse import urlsplit
+
+from sqlalchemy import select
+
+from agent.control_plane.contracts import (
+    AgentBindingContract, ApplicationManifest, CapabilityContract,
+    ConnectorContract, DataSourceContract,
+)
+from app.domain.agent_control_models import (
+    AgentBinding, Application, Capability, Connector, DataSource,
+)
+
+
+class RegistryError(ValueError):
+    """Base control-plane registry error."""
+
+
+class RegistryScopeError(RegistryError):
+    """A request or referenced entity crosses tenant/environment scope."""
+
+
+class RegistryCompatibilityError(RegistryError):
+    """A version or agent compatibility transition is not permitted."""
+
+
+class RegistryValidationError(RegistryError):
+    """Registry input is valid wire data but not admissible for persistence."""
+
+
+class RegistryEndpointError(RegistryValidationError):
+    """An endpoint is unsafe, non-allowlisted, or points at a private target."""
+
+
+@dataclass(frozen=True)
+class RegistryAuditEvent:
+    action: str
+    entity_type: str
+    entity_id: str
+    tenant_id: str
+    env: str
+    version: str
+    actor_id: str = ""
+    idempotency_key: str = ""
+    secret_ref_present: bool = False
+    details: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class CapabilityView:
+    id: str
+    application_id: str
+    name: str
+    version: str
+    tenant_id: str
+    env: str
+    access: str
+    operation_scope: tuple[str, ...]
+    risk_level: str
+    approval_required: bool
+    status: str
+
+
+@dataclass(frozen=True)
+class ConnectorView:
+    id: str
+    connector_id: str
+    version: str
+    tenant_id: str
+    env: str
+    protocol: str
+    endpoint: str
+    status: str
+
+
+@dataclass(frozen=True)
+class ApplicationView:
+    id: str
+    application_id: str
+    name: str
+    version: str
+    contract_version: str
+    tenant_id: str
+    env: str
+    status: str
+    health_status: str
+    capabilities: tuple[CapabilityView, ...]
+    connectors: tuple[ConnectorView, ...]
+
+
+@dataclass(frozen=True)
+class DataSourceView:
+    id: str
+    source_id: str
+    version: str
+    tenant_id: str
+    env: str
+    protocol: str
+    endpoint: str
+    schema_allowlist: tuple[str, ...]
+    table_allowlist: tuple[str, ...]
+    field_allowlist: tuple[str, ...]
+    data_classification: str
+    access_mode: str
+    status: str
+
+
+@dataclass(frozen=True)
+class BindingView:
+    id: str
+    binding_id: str
+    version: str
+    tenant_id: str
+    env: str
+    application_id: str
+    capability_name: str
+    capability_version: str
+    data_source_id: str
+    operation_scope: tuple[str, ...]
+    expires_at: datetime
+    approval_ref_present: bool
+    revoked: bool
+    status: str
+
+
+_SQL_TEXT = re.compile(
+    r"(?:\bselect\b|\binsert\b|\bupdate\b|\bdelete\b|\bdrop\b|"
+    r"\btruncate\b|\balter\b|\bunion\b|;|--)", re.IGNORECASE)
+_PRIVATE_HOSTNAMES = frozenset({
+    "localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback",
+})
+_PRIVATE_SUFFIXES = (".local", ".internal", ".intranet", ".lan", ".corp")
+_SCHEME_ALLOWLIST = {
+    "http_api": frozenset({"http", "https"}),
+    "data_api": frozenset({"https"}),
+    "mcp": frozenset({"https"}),
+    "kafka": frozenset({"kafka", "kafka+ssl"}),
+    "s3": frozenset({"s3"}),
+}
+
+
+def _scope(tenant_id: Any, env: Any) -> tuple[str, str]:
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise RegistryScopeError("tenant_id is required")
+    if env not in {"sim", "prod"}:
+        raise RegistryScopeError(f"unsupported env: {env!r}")
+    return tenant_id.strip(), env
+
+
+def _assert_entity_scope(entity: Any, tenant_id: str, env: str) -> None:
+    if getattr(entity, "tenant_id", None) != tenant_id or getattr(entity, "env", None) != env:
+        raise RegistryScopeError("entity tenant_id/env does not match request")
+
+
+def _version_key(version: str) -> tuple[Any, ...]:
+    """Compare semantic-ish versions without adding a packaging dependency."""
+    pieces = re.findall(r"\d+|\D+", version)
+    return tuple(int(item) if item.isdigit() else item for item in pieces)
+
+
+def _bump_version(version: str) -> str:
+    match = re.match(r"^(.*?)(\d+)$", version)
+    if not match:
+        return f"{version}.1"
+    return f"{match.group(1)}{int(match.group(2)) + 1}"
+
+
+def _fingerprint(value: Any) -> str:
+    if hasattr(value, "model_dump"):
+        value = value.model_dump(mode="json")
+    body = json.dumps(value, sort_keys=True, ensure_ascii=False,
+                      separators=(",", ":"), default=str)
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
+def _redact(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            str(key): _redact(nested)
+            for key, nested in value.items()
+            if str(key).strip().lower().replace("-", "_") != "secret_ref"
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact(item) for item in value]
+    return value
+
+
+def _endpoint_policy(protocol: str, endpoint: str) -> str:
+    if not isinstance(endpoint, str) or not endpoint.strip():
+        raise RegistryEndpointError("endpoint is required")
+    if _SQL_TEXT.search(endpoint):
+        raise RegistryEndpointError("endpoint contains SQL or command text")
+    parsed = urlsplit(endpoint.strip())
+    if parsed.scheme not in _SCHEME_ALLOWLIST.get(protocol, frozenset()):
+        raise RegistryEndpointError(
+            f"endpoint scheme is not allowed for protocol {protocol!r}")
+    if parsed.username or parsed.password:
+        raise RegistryEndpointError("endpoint must not contain URL userinfo")
+    if parsed.fragment:
+        raise RegistryEndpointError("endpoint fragments are not allowed")
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    if not hostname:
+        raise RegistryEndpointError("endpoint hostname is required")
+    if hostname in _PRIVATE_HOSTNAMES or hostname.endswith(_PRIVATE_SUFFIXES):
+        raise RegistryEndpointError("private or loopback endpoint is forbidden")
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        address = None
+    if address is not None and (
+            address.is_private or address.is_loopback or address.is_link_local
+            or address.is_reserved or address.is_multicast or address.is_unspecified):
+        raise RegistryEndpointError("private or loopback endpoint is forbidden")
+    if protocol in {"http_api", "data_api", "mcp"} and "." not in hostname:
+        raise RegistryEndpointError("endpoint hostname must be an explicit public host")
+    return endpoint.strip()
+
+
+def _allowlist(values: Iterable[str], field_name: str) -> tuple[str, ...]:
+    result = tuple(values)
+    if any(not isinstance(item, str) or not item.strip() for item in result):
+        raise RegistryValidationError(f"{field_name} allowlist entries must not be empty")
+    if len(set(result)) != len(result):
+        raise RegistryValidationError(f"{field_name} allowlist entries must be unique")
+    return result
+
+
+def _safe_secret_ref(secret_ref: Any) -> str:
+    """Accept only opaque, reference-shaped secret handles.
+
+    The service never resolves a secret.  The extra checks here protect the
+    rotation path, which does not otherwise pass through the Pydantic
+    ``ConnectorContract``/``DataSourceContract`` validators.
+    """
+    if not isinstance(secret_ref, str) or not secret_ref.strip():
+        raise RegistryValidationError("secret_ref must be an opaque URI reference")
+    value = secret_ref.strip()
+    if len(value) > 256 or any(char.isspace() for char in value) or "://" not in value:
+        raise RegistryValidationError("secret_ref must be an opaque URI reference")
+    lowered = value.lower()
+    if lowered.startswith(("sk-", "pk-", "token_", "token=", "password=", "bearer ")):
+        raise RegistryValidationError("inline credentials are not allowed")
+    return value
+
+
+def _capability_view(row: Capability) -> CapabilityView:
+    return CapabilityView(
+        id=row.id, application_id=row.application_id, name=row.name,
+        version=row.version, tenant_id=row.tenant_id, env=row.env,
+        access=row.access, operation_scope=tuple(row.operation_scope or ()),
+        risk_level=row.risk_level, approval_required=row.approval_required,
+        status=row.status)
+
+
+def _connector_view(row: Connector) -> ConnectorView:
+    return ConnectorView(
+        id=row.id, connector_id=row.connector_id, version=row.version,
+        tenant_id=row.tenant_id, env=row.env, protocol=row.protocol,
+        endpoint=row.endpoint, status=row.status)
+
+
+def _source_view(row: DataSource) -> DataSourceView:
+    return DataSourceView(
+        id=row.id, source_id=row.source_id, version=row.version,
+        tenant_id=row.tenant_id, env=row.env, protocol=row.protocol,
+        endpoint=row.endpoint, schema_allowlist=tuple(row.schema_allowlist or ()),
+        table_allowlist=tuple(row.table_allowlist or ()),
+        field_allowlist=tuple(row.field_allowlist or ()),
+        data_classification=row.data_classification,
+        access_mode=row.access_mode, status=row.status)
+
+
+def _binding_view(row: AgentBinding) -> BindingView:
+    return BindingView(
+        id=row.id, binding_id=row.binding_id, version=row.version,
+        tenant_id=row.tenant_id, env=row.env, application_id=row.application_id,
+        capability_name=row.capability_name,
+        capability_version=row.capability_version,
+        data_source_id=row.data_source_id,
+        operation_scope=tuple(row.operation_scope or ()),
+        expires_at=(row.expires_at if row.expires_at.tzinfo is not None
+                    else row.expires_at.replace(tzinfo=timezone.utc)),
+        approval_ref_present=bool(row.approval_ref), revoked=bool(row.revoked),
+        status=row.status)
+
+
+def _idempotency_fingerprints(row: Any) -> dict[str, str]:
+    lineage = row.lineage if isinstance(row.lineage, Mapping) else {}
+    values = lineage.get("idempotency_fingerprints", {})
+    return dict(values) if isinstance(values, Mapping) else {}
+
+
+def _with_idempotency(row: Any, *, fingerprint: str, idempotency_key: str) -> bool:
+    """Bind a key to a fingerprint; return True for an exact replay."""
+    if not idempotency_key:
+        return False
+    values = _idempotency_fingerprints(row)
+    prior = values.get(idempotency_key)
+    if prior is not None and prior != fingerprint:
+        raise RegistryValidationError("idempotency key conflicts with entity payload")
+    if prior == fingerprint:
+        return True
+    values[idempotency_key] = fingerprint
+    lineage = dict(row.lineage or {})
+    lineage["idempotency_fingerprints"] = values
+    row.lineage = lineage
+    return False
+
+
+def _check_idempotency(row: Any, *, fingerprint: str, idempotency_key: str) -> None:
+    """Validate a key before any entity field is mutated."""
+    if not idempotency_key:
+        return
+    prior = _idempotency_fingerprints(row).get(idempotency_key)
+    if prior is not None and prior != fingerprint:
+        raise RegistryValidationError("idempotency key conflicts with entity payload")
+
+
+def _is_expired(value: datetime) -> bool:
+    if value.tzinfo is None or value.utcoffset() is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value <= datetime.now(timezone.utc)
+
+
+def _ensure_expiry_timezone(row: AgentBinding) -> None:
+    if row.expires_at.tzinfo is None or row.expires_at.utcoffset() is None:
+        row.expires_at = row.expires_at.replace(tzinfo=timezone.utc)
+
+
+class ControlPlaneRegistry:
+    """Tenant-scoped application/capability/data-source registry."""
+
+    def __init__(self, session: Any, *, audit_sink: Callable[[RegistryAuditEvent], Any] | None = None):
+        if session is None or not callable(getattr(session, "flush", None)):
+            raise RegistryValidationError("an ORM session is required")
+        self.session = session
+        self.audit_sink = audit_sink
+        self.audit_events: list[RegistryAuditEvent] = []
+
+    def _emit(self, *, action: str, entity_type: str, entity_id: str,
+              tenant_id: str, env: str, version: str, actor_id: str = "",
+              idempotency_key: str = "", secret_ref_present: bool = False,
+              details: Mapping[str, Any] | None = None) -> RegistryAuditEvent:
+        event = RegistryAuditEvent(
+            action=action, entity_type=entity_type, entity_id=entity_id,
+            tenant_id=tenant_id, env=env, version=version,
+            actor_id=actor_id, idempotency_key=idempotency_key,
+            secret_ref_present=secret_ref_present,
+            details=dict(details or {}))
+        self.audit_events.append(event)
+        if self.audit_sink is not None:
+            self.audit_sink(event)
+        return event
+
+    async def _application(self, application_id: str, tenant_id: str, env: str) -> Application | None:
+        return await self.session.scalar(select(Application).where(
+            Application.application_id == application_id,
+            Application.tenant_id == tenant_id, Application.env == env))
+
+    async def register_application(
+        self, manifest: ApplicationManifest | Mapping[str, Any], *,
+        actor_id: str = "", idempotency_key: str = "",
+        agent_version: str | None = None,
+        tenant_id: str | None = None, env: str | None = None,
+    ) -> ApplicationView:
+        if not isinstance(manifest, ApplicationManifest):
+            try:
+                manifest = ApplicationManifest.model_validate(manifest)
+            except Exception as exc:
+                raise RegistryValidationError("invalid application manifest") from exc
+        requested_tenant = manifest.tenant_id if tenant_id is None else tenant_id
+        requested_env = manifest.env if env is None else env
+        tenant_id, env = _scope(requested_tenant, requested_env)
+        _assert_entity_scope(manifest, tenant_id, env)
+        if agent_version and manifest.compatible_agent_versions and agent_version not in manifest.compatible_agent_versions:
+            raise RegistryCompatibilityError("agent version is not compatible with manifest")
+        fingerprint = _fingerprint(manifest)
+        row = await self._application(manifest.application_id, tenant_id, env)
+        action = "application.registered"
+        if row is None:
+            row = Application(
+                application_id=manifest.application_id, name=manifest.name,
+                version=manifest.version, contract_version=manifest.contract_version,
+                tenant_id=tenant_id, env=env, status="active",
+                manifest_json=_redact(manifest.model_dump(mode="json")),
+                lineage={"manifest_fingerprint": fingerprint})
+            self.session.add(row)
+            await self.session.flush()
+        else:
+            prior_fingerprint = (row.lineage or {}).get("manifest_fingerprint")
+            if _version_key(manifest.version) < _version_key(row.version):
+                raise RegistryCompatibilityError("application version is older than registered version")
+            if manifest.version == row.version:
+                if prior_fingerprint != fingerprint:
+                    raise RegistryValidationError("same application version has different manifest")
+                action = "application.registration_replay"
+            else:
+                row.name = manifest.name
+                row.version = manifest.version
+                row.contract_version = manifest.contract_version
+                row.status = "active"
+                row.manifest_json = _redact(manifest.model_dump(mode="json"))
+                row.lineage = {"manifest_fingerprint": fingerprint}
+                await self.session.flush()
+                action = "application.updated"
+
+        for capability in manifest.capabilities:
+            await self._upsert_capability(capability, tenant_id, env, actor_id)
+        for connector in manifest.connector_packs:
+            await self._upsert_connector(connector, tenant_id, env, actor_id)
+        await self.session.flush()
+        self._emit(action=action, entity_type="Application", entity_id=row.application_id,
+                   tenant_id=tenant_id, env=env, version=row.version,
+                   actor_id=actor_id, idempotency_key=idempotency_key,
+                   details={"capability_count": len(manifest.capabilities),
+                            "connector_count": len(manifest.connector_packs)})
+        return await self._application_view(row)
+
+    async def _upsert_capability(self, contract: CapabilityContract,
+                                 tenant_id: str, env: str, actor_id: str) -> Capability:
+        _assert_entity_scope(contract, tenant_id, env)
+        row = await self.session.scalar(select(Capability).where(
+            Capability.application_id == contract.application_id,
+            Capability.name == contract.name, Capability.tenant_id == tenant_id,
+            Capability.env == env))
+        payload = {
+            "version": contract.version, "access": contract.access,
+            "operation_scope": list(contract.operation_scope),
+            "risk_level": contract.risk_level,
+            "approval_required": contract.approval_required,
+            "approval_role": contract.approval_role or "",
+            "idempotency_key": contract.idempotency_key or "",
+            "input_schema": _redact(contract.input_schema),
+            "output_schema": _redact(contract.output_schema),
+            "timeout_ms": contract.timeout_ms, "status": "active",
+        }
+        if row is None:
+            row = Capability(application_id=contract.application_id,
+                             name=contract.name, tenant_id=tenant_id, env=env,
+                             lineage={"registered_by": actor_id}, **payload)
+            self.session.add(row)
+        elif _version_key(contract.version) < _version_key(row.version):
+            raise RegistryCompatibilityError("capability version is older than registered version")
+        else:
+            for key, value in payload.items():
+                setattr(row, key, value)
+        return row
+
+    async def _upsert_connector(self, contract: ConnectorContract,
+                                tenant_id: str, env: str, actor_id: str) -> Connector:
+        _assert_entity_scope(contract, tenant_id, env)
+        endpoint = _endpoint_policy(contract.protocol, contract.endpoint or "")
+        fingerprint = _fingerprint(contract)
+        row = await self.session.scalar(select(Connector).where(
+            Connector.connector_id == contract.connector_id,
+            Connector.tenant_id == tenant_id, Connector.env == env))
+        payload = {
+            "version": contract.version, "protocol": contract.protocol,
+            "endpoint": endpoint, "secret_ref": contract.secret_ref or "",
+            "retry_policy": contract.retry.model_dump(mode="json"),
+            "status": "active",
+        }
+        if row is None:
+            row = Connector(connector_id=contract.connector_id,
+                            tenant_id=tenant_id, env=env,
+                            config={}, lineage={"connector_fingerprint": fingerprint,
+                                                "registered_by": actor_id}, **payload)
+            self.session.add(row)
+        elif _version_key(contract.version) < _version_key(row.version):
+            raise RegistryCompatibilityError("connector version is older than registered version")
+        elif row.status != "active":
+            raise RegistryValidationError("revoked connector cannot be reactivated")
+        elif contract.version == row.version:
+            prior = (row.lineage or {}).get("connector_fingerprint")
+            if prior is not None and prior != fingerprint:
+                raise RegistryValidationError("same connector version has different contract")
+            if prior is None:
+                row.lineage = {**dict(row.lineage or {}),
+                               "connector_fingerprint": fingerprint}
+        else:
+            for key, value in payload.items():
+                setattr(row, key, value)
+            row.lineage = {"connector_fingerprint": fingerprint,
+                           "registered_by": actor_id}
+        return row
+
+    async def _application_view(self, row: Application) -> ApplicationView:
+        capabilities = (await self.session.scalars(select(Capability).where(
+            Capability.application_id == row.application_id,
+            Capability.tenant_id == row.tenant_id, Capability.env == row.env,
+            Capability.status == "active").order_by(Capability.name))).all()
+        connectors = (await self.session.scalars(select(Connector).where(
+            Connector.tenant_id == row.tenant_id, Connector.env == row.env,
+            Connector.status == "active").order_by(Connector.connector_id))).all()
+        manifest_connectors = {
+            item.get("connector_id") for item in (row.manifest_json or {}).get(
+                "connector_packs", ()) if isinstance(item, Mapping)
+        }
+        health = (row.manifest_json or {}).get("health") or {}
+        return ApplicationView(
+            id=row.id, application_id=row.application_id, name=row.name,
+            version=row.version, contract_version=row.contract_version,
+            tenant_id=row.tenant_id, env=row.env, status=row.status,
+            health_status=str(health.get("status", "unknown")),
+            capabilities=tuple(_capability_view(item) for item in capabilities),
+            connectors=tuple(_connector_view(item) for item in connectors
+                             if item.connector_id in manifest_connectors))
+
+    async def get_application(self, application_id: str, *, tenant_id: str,
+                              env: str) -> ApplicationView:
+        """Return one application view within the exact tenant/environment."""
+        tenant_id, env = _scope(tenant_id, env)
+        row = await self._application(application_id, tenant_id, env)
+        if row is None:
+            raise RegistryValidationError("application is not registered in tenant/env")
+        return await self._application_view(row)
+
+    async def list_applications(self, *, tenant_id: str,
+                                env: str) -> tuple[ApplicationView, ...]:
+        """List applications without crossing tenant or environment scope."""
+        tenant_id, env = _scope(tenant_id, env)
+        rows = (await self.session.scalars(select(Application).where(
+            Application.tenant_id == tenant_id,
+            Application.env == env,
+        ).order_by(Application.application_id))).all()
+        return tuple(await self._application_view(row) for row in rows)
+
+    async def retire_application(self, application_id: str, *, tenant_id: str,
+                                 env: str, actor_id: str = "") -> ApplicationView:
+        tenant_id, env = _scope(tenant_id, env)
+        row = await self._application(application_id, tenant_id, env)
+        if row is None:
+            raise RegistryValidationError("application is not registered")
+        row.status = "retired"
+        await self.session.flush()
+        self._emit(action="application.retired", entity_type="Application",
+                   entity_id=application_id, tenant_id=tenant_id, env=env,
+                   version=row.version, actor_id=actor_id)
+        return await self._application_view(row)
+
+    async def discover_capabilities(
+        self, *, tenant_id: str, env: str, application_id: str,
+        operation_scope: str | None = None,
+    ) -> tuple[CapabilityView, ...]:
+        tenant_id, env = _scope(tenant_id, env)
+        app = await self._application(application_id, tenant_id, env)
+        if app is None or app.status != "active":
+            raise RegistryValidationError("application is not active")
+        health = (app.manifest_json or {}).get("health") or {}
+        if health.get("status") == "unhealthy":
+            raise RegistryValidationError("application health is unhealthy")
+        rows = (await self.session.scalars(select(Capability).where(
+            Capability.application_id == application_id,
+            Capability.tenant_id == tenant_id, Capability.env == env,
+            Capability.status == "active").order_by(Capability.name))).all()
+        if operation_scope:
+            rows = [row for row in rows if operation_scope in (row.operation_scope or [])]
+        return tuple(_capability_view(row) for row in rows)
+
+    async def validate_capability_dependencies(
+        self, manifest: ApplicationManifest,
+        *, available_capabilities: Iterable[Any],
+    ) -> None:
+        available = {
+            (getattr(item, "name", None), getattr(item, "version", None))
+            for item in available_capabilities
+        }
+        declared = {(item.name, item.version) for item in manifest.capabilities}
+        available |= declared
+        for capability in manifest.capabilities:
+            dependencies = capability.input_schema.get("depends_on", ())
+            if isinstance(dependencies, str):
+                dependencies = (dependencies,)
+            for dependency in dependencies:
+                if not isinstance(dependency, str) or not any(
+                        name == dependency for name, _version in available):
+                    raise RegistryValidationError(
+                        f"capability dependency is unavailable: {dependency!r}")
+
+    async def register_connector(
+        self, connector: ConnectorContract | Mapping[str, Any], *,
+        actor_id: str = "", idempotency_key: str = "",
+        tenant_id: str | None = None, env: str | None = None,
+    ) -> ConnectorView:
+        """Register one connector with strict scoped fingerprint idempotency."""
+        if not isinstance(connector, ConnectorContract):
+            try:
+                connector = ConnectorContract.model_validate(connector)
+            except Exception as exc:
+                raise RegistryValidationError("invalid connector contract") from exc
+        requested_tenant = connector.tenant_id if tenant_id is None else tenant_id
+        requested_env = connector.env if env is None else env
+        tenant_id, env = _scope(requested_tenant, requested_env)
+        _assert_entity_scope(connector, tenant_id, env)
+        if not connector.secret_ref:
+            raise RegistryValidationError("connector secret_ref is required")
+        endpoint = _endpoint_policy(connector.protocol, connector.endpoint or "")
+        secret_ref = _safe_secret_ref(connector.secret_ref)
+        fingerprint = _fingerprint(connector)
+        row = await self.session.scalar(select(Connector).where(
+            Connector.connector_id == connector.connector_id,
+            Connector.tenant_id == tenant_id, Connector.env == env))
+        if row is not None:
+            _check_idempotency(row, fingerprint=fingerprint,
+                               idempotency_key=idempotency_key)
+        action = "connector.registered"
+        replay = False
+        if row is None:
+            row = Connector(
+                connector_id=connector.connector_id, tenant_id=tenant_id, env=env,
+                version=connector.version, protocol=connector.protocol,
+                endpoint=endpoint, secret_ref=secret_ref,
+                config={}, retry_policy=connector.retry.model_dump(mode="json"),
+                status="active", lineage={"connector_fingerprint": fingerprint,
+                                          "registered_by": actor_id})
+            self.session.add(row)
+        elif _version_key(connector.version) < _version_key(row.version):
+            raise RegistryCompatibilityError("connector version is older than registered version")
+        elif row.status != "active":
+            raise RegistryValidationError("revoked connector cannot be reactivated")
+        elif connector.version == row.version:
+            if (row.lineage or {}).get("connector_fingerprint") != fingerprint:
+                raise RegistryValidationError("same connector version has different contract")
+            replay = _with_idempotency(row, fingerprint=fingerprint,
+                                       idempotency_key=idempotency_key)
+            action = "connector.registration_replay"
+        else:
+            prior_keys = _idempotency_fingerprints(row)
+            row.version = connector.version
+            row.protocol = connector.protocol
+            row.endpoint = endpoint
+            row.secret_ref = secret_ref
+            row.retry_policy = connector.retry.model_dump(mode="json")
+            row.status = "active"
+            row.lineage = {"connector_fingerprint": fingerprint,
+                           "registered_by": actor_id,
+                           "idempotency_fingerprints": prior_keys}
+            action = "connector.updated"
+        _with_idempotency(row, fingerprint=fingerprint, idempotency_key=idempotency_key)
+        await self.session.flush()
+        if replay:
+            return _connector_view(row)
+        self._emit(action=action, entity_type="Connector", entity_id=row.connector_id,
+                   tenant_id=tenant_id, env=env, version=row.version,
+                   actor_id=actor_id, idempotency_key=idempotency_key,
+                   secret_ref_present=True,
+                   details={"replay": replay, "protocol": row.protocol})
+        return _connector_view(row)
+
+    async def get_connector(self, connector_id: str, *, tenant_id: str,
+                            env: str) -> ConnectorView:
+        tenant_id, env = _scope(tenant_id, env)
+        row = await self.session.scalar(select(Connector).where(
+            Connector.connector_id == connector_id,
+            Connector.tenant_id == tenant_id, Connector.env == env))
+        if row is None:
+            raise RegistryValidationError("connector is not registered in tenant/env")
+        return _connector_view(row)
+
+    async def list_connectors(self, *, tenant_id: str, env: str) -> tuple[ConnectorView, ...]:
+        tenant_id, env = _scope(tenant_id, env)
+        rows = (await self.session.scalars(select(Connector).where(
+            Connector.tenant_id == tenant_id, Connector.env == env
+        ).order_by(Connector.connector_id))).all()
+        return tuple(_connector_view(row) for row in rows)
+
+    async def revoke_connector(self, connector_id: str, *, tenant_id: str,
+                               env: str, actor_id: str = "",
+                               idempotency_key: str = "") -> ConnectorView:
+        """Immediately retire a scoped connector; this is not a rollback."""
+        tenant_id, env = _scope(tenant_id, env)
+        row = await self.session.scalar(select(Connector).where(
+            Connector.connector_id == connector_id,
+            Connector.tenant_id == tenant_id, Connector.env == env))
+        if row is None:
+            raise RegistryValidationError("connector is not registered in tenant/env")
+        fingerprint = _fingerprint({
+            "operation": "connector.revoke", "connector_id": connector_id,
+            "tenant_id": tenant_id, "env": env,
+        })
+        _check_idempotency(row, fingerprint=fingerprint,
+                           idempotency_key=idempotency_key)
+        if row.status != "active":
+            _with_idempotency(row, fingerprint=fingerprint,
+                              idempotency_key=idempotency_key)
+            return _connector_view(row)
+        row.status = "retired"
+        _with_idempotency(row, fingerprint=fingerprint,
+                          idempotency_key=idempotency_key)
+        await self.session.flush()
+        self._emit(action="connector.revoked", entity_type="Connector",
+                   entity_id=row.connector_id, tenant_id=tenant_id, env=env,
+                   version=row.version, actor_id=actor_id,
+                   idempotency_key=idempotency_key)
+        return _connector_view(row)
+
+    async def _binding_dependencies(
+        self, binding: AgentBindingContract, *, tenant_id: str, env: str,
+    ) -> tuple[Application, Capability, DataSource, Connector]:
+        application = await self.session.scalar(select(Application).where(
+            Application.application_id == binding.application_id,
+            Application.tenant_id == tenant_id, Application.env == env,
+            Application.status == "active"))
+        capability = await self.session.scalar(select(Capability).where(
+            Capability.application_id == binding.application_id,
+            Capability.name == binding.capability_name,
+            Capability.version == binding.capability_version,
+            Capability.tenant_id == tenant_id, Capability.env == env,
+            Capability.status == "active"))
+        source = await self.session.scalar(select(DataSource).where(
+            DataSource.source_id == binding.data_source_id,
+            DataSource.tenant_id == tenant_id, DataSource.env == env,
+            DataSource.status == "active"))
+        if application is None or capability is None or source is None:
+            raise RegistryValidationError("binding dependency is not active in tenant/env")
+        if source.connector_id is None:
+            raise RegistryValidationError("data source has no active connector")
+        connector = await self.session.scalar(select(Connector).where(
+            Connector.connector_id == source.connector_id,
+            Connector.tenant_id == tenant_id, Connector.env == env,
+            Connector.status == "active"))
+        if connector is None:
+            raise RegistryValidationError("data source connector is not active")
+        if connector.protocol != source.protocol:
+            raise RegistryValidationError("data source connector protocol mismatch")
+        if binding.operation_scope and not set(binding.operation_scope).issubset(
+                set(capability.operation_scope or ())):
+            raise RegistryValidationError("binding scope exceeds capability scope")
+        expected_access = "read_only" if capability.access == "read" else "read_write"
+        if source.access_mode != expected_access:
+            raise RegistryValidationError("data source access mode does not match capability")
+        if capability.access == "write" and source.protocol == "data_api":
+            raise RegistryValidationError("write capability cannot use data_api source")
+        if capability.access == "write" and (
+                capability.approval_required or capability.risk_level in {"high", "critical"}
+        ) and not binding.approval_ref:
+            raise RegistryValidationError("write binding requires approval_ref")
+        expiry = binding.expires_at
+        if _is_expired(expiry):
+            raise RegistryValidationError("binding expires_at must be in the future")
+        return application, capability, source, connector
+
+    async def register_binding(
+        self, binding: AgentBindingContract | Mapping[str, Any], *,
+        actor_id: str = "", idempotency_key: str = "",
+        tenant_id: str | None = None, env: str | None = None,
+    ) -> BindingView:
+        if not isinstance(binding, AgentBindingContract):
+            try:
+                binding = AgentBindingContract.model_validate(binding)
+            except Exception as exc:
+                raise RegistryValidationError("invalid binding contract") from exc
+        requested_tenant = binding.tenant_id if tenant_id is None else tenant_id
+        requested_env = binding.env if env is None else env
+        tenant_id, env = _scope(requested_tenant, requested_env)
+        _assert_entity_scope(binding, tenant_id, env)
+        if binding.revoked:
+            raise RegistryValidationError("revoked binding cannot be registered")
+        await self._binding_dependencies(binding, tenant_id=tenant_id, env=env)
+        fingerprint = _fingerprint(binding)
+        row = await self.session.scalar(select(AgentBinding).where(
+            AgentBinding.binding_id == binding.binding_id,
+            AgentBinding.tenant_id == tenant_id, AgentBinding.env == env))
+        if row is not None:
+            if row.revoked or row.status == "revoked":
+                raise RegistryValidationError("revoked binding cannot be reactivated")
+            _check_idempotency(row, fingerprint=fingerprint,
+                               idempotency_key=idempotency_key)
+        action = "binding.registered"
+        replay = False
+        payload = {
+            "version": binding.version, "application_id": binding.application_id,
+            "capability_name": binding.capability_name,
+            "capability_version": binding.capability_version,
+            "data_source_id": binding.data_source_id,
+            "operation_scope": list(binding.operation_scope),
+            "expires_at": binding.expires_at, "approval_ref": binding.approval_ref or "",
+            "revoked": False, "status": "active",
+        }
+        if row is None:
+            row = AgentBinding(
+                binding_id=binding.binding_id, tenant_id=tenant_id, env=env,
+                lineage={"binding_fingerprint": fingerprint,
+                         "registered_by": actor_id}, **payload)
+            self.session.add(row)
+        elif _version_key(binding.version) < _version_key(row.version):
+            raise RegistryCompatibilityError("binding version is older than registered version")
+        elif binding.version == row.version:
+            if (row.lineage or {}).get("binding_fingerprint") != fingerprint:
+                raise RegistryValidationError("same binding version has different contract")
+            replay = _with_idempotency(row, fingerprint=fingerprint,
+                                       idempotency_key=idempotency_key)
+            action = "binding.registration_replay"
+        else:
+            prior_keys = _idempotency_fingerprints(row)
+            for key, value in payload.items():
+                setattr(row, key, value)
+            row.lineage = {"binding_fingerprint": fingerprint,
+                           "registered_by": actor_id,
+                           "idempotency_fingerprints": prior_keys}
+            action = "binding.updated"
+        _with_idempotency(row, fingerprint=fingerprint, idempotency_key=idempotency_key)
+        await self.session.flush()
+        if replay:
+            return _binding_view(row)
+        self._emit(action=action, entity_type="AgentBinding", entity_id=row.binding_id,
+                   tenant_id=tenant_id, env=env, version=row.version,
+                   actor_id=actor_id, idempotency_key=idempotency_key,
+                   details={"replay": replay, "approval_ref_present": bool(row.approval_ref)})
+        return _binding_view(row)
+
+    async def get_binding(self, binding_id: str, *, tenant_id: str,
+                          env: str) -> BindingView:
+        tenant_id, env = _scope(tenant_id, env)
+        row = await self.session.scalar(select(AgentBinding).where(
+            AgentBinding.binding_id == binding_id,
+            AgentBinding.tenant_id == tenant_id, AgentBinding.env == env))
+        if row is None:
+            raise RegistryValidationError("binding is not registered in tenant/env")
+        if row.status == "active" and _is_expired(row.expires_at):
+            _ensure_expiry_timezone(row)
+            row.status = "expired"
+            await self.session.flush()
+        return _binding_view(row)
+
+    async def list_bindings(self, *, tenant_id: str, env: str) -> tuple[BindingView, ...]:
+        tenant_id, env = _scope(tenant_id, env)
+        rows = (await self.session.scalars(select(AgentBinding).where(
+            AgentBinding.tenant_id == tenant_id, AgentBinding.env == env
+        ).order_by(AgentBinding.binding_id))).all()
+        changed = False
+        now = datetime.now(timezone.utc)
+        for row in rows:
+            if row.status == "active" and _is_expired(row.expires_at):
+                _ensure_expiry_timezone(row)
+                row.status = "expired"
+                changed = True
+        if changed:
+            await self.session.flush()
+        return tuple(_binding_view(row) for row in rows)
+
+    async def revoke_binding(self, binding_id: str, *, tenant_id: str,
+                             env: str, actor_id: str = "",
+                             idempotency_key: str = "") -> BindingView:
+        tenant_id, env = _scope(tenant_id, env)
+        row = await self.session.scalar(select(AgentBinding).where(
+            AgentBinding.binding_id == binding_id,
+            AgentBinding.tenant_id == tenant_id, AgentBinding.env == env))
+        if row is None:
+            raise RegistryValidationError("binding is not registered in tenant/env")
+        fingerprint = _fingerprint({
+            "operation": "binding.revoke", "binding_id": binding_id,
+            "tenant_id": tenant_id, "env": env,
+        })
+        _check_idempotency(row, fingerprint=fingerprint,
+                           idempotency_key=idempotency_key)
+        if not row.revoked:
+            _ensure_expiry_timezone(row)
+            row.revoked = True
+            row.status = "revoked"
+            _with_idempotency(row, fingerprint=fingerprint,
+                              idempotency_key=idempotency_key)
+            await self.session.flush()
+            self._emit(action="binding.revoked", entity_type="AgentBinding",
+                       entity_id=row.binding_id, tenant_id=tenant_id, env=env,
+                       version=row.version, actor_id=actor_id,
+                       idempotency_key=idempotency_key)
+        else:
+            _with_idempotency(row, fingerprint=fingerprint,
+                              idempotency_key=idempotency_key)
+        return _binding_view(row)
+
+    async def register_data_source(
+        self, source: DataSourceContract | Mapping[str, Any], *,
+        connector_id: str | None = None, actor_id: str = "",
+        idempotency_key: str = "", allow_write: bool = False,
+        tenant_id: str | None = None, env: str | None = None,
+    ) -> DataSourceView:
+        if not isinstance(source, DataSourceContract):
+            try:
+                source = DataSourceContract.model_validate(source)
+            except Exception as exc:
+                raise RegistryValidationError("invalid data source contract") from exc
+        requested_tenant = source.tenant_id if tenant_id is None else tenant_id
+        requested_env = source.env if env is None else env
+        tenant_id, env = _scope(requested_tenant, requested_env)
+        _assert_entity_scope(source, tenant_id, env)
+        if source.protocol == "data_api" and source.access_mode == "read_write":
+            raise RegistryValidationError("data_api sources are read_only")
+        if source.access_mode != "read_only" and not allow_write:
+            raise RegistryValidationError("data source registration is read_only by default")
+        endpoint = _endpoint_policy(source.protocol, source.endpoint or "")
+        schema_allowlist = _allowlist(source.schema_allowlist, "schema")
+        table_allowlist = _allowlist(source.table_allowlist, "table")
+        field_allowlist = _allowlist(source.field_allowlist, "field")
+        connector = connector_id
+        if connector:
+            connector_row = await self.session.scalar(select(Connector).where(
+                Connector.connector_id == connector,
+                Connector.tenant_id == tenant_id, Connector.env == env,
+                Connector.status == "active"))
+            if connector_row is None:
+                raise RegistryScopeError("connector is not registered in tenant/env")
+            if connector_row.protocol != source.protocol:
+                raise RegistryValidationError("data source connector protocol mismatch")
+        row = await self.session.scalar(select(DataSource).where(
+            DataSource.source_id == source.source_id,
+            DataSource.tenant_id == tenant_id, DataSource.env == env))
+        fingerprint = _fingerprint(source)
+        payload = {
+            "connector_id": connector, "version": source.version,
+            "protocol": source.protocol, "endpoint": endpoint,
+            "schema_allowlist": list(schema_allowlist),
+            "table_allowlist": list(table_allowlist),
+            "field_allowlist": list(field_allowlist),
+            "data_classification": source.data_classification,
+            "freshness_sla_seconds": source.freshness_sla_seconds,
+            "secret_ref": source.secret_ref or "", "access_mode": source.access_mode,
+            "status": "active",
+        }
+        action = "datasource.registered"
+        if row is None:
+            row = DataSource(source_id=source.source_id, tenant_id=tenant_id,
+                             env=env, lineage={"source_fingerprint": fingerprint,
+                                               "registered_by": actor_id}, **payload)
+            self.session.add(row)
+        elif _version_key(source.version) < _version_key(row.version):
+            raise RegistryCompatibilityError("data source version is older than registered version")
+        elif source.version == row.version and (row.lineage or {}).get("source_fingerprint") != fingerprint:
+            raise RegistryValidationError("same data source version has different contract")
+        elif source.version == row.version:
+            action = "datasource.registration_replay"
+        else:
+            for key, value in payload.items():
+                setattr(row, key, value)
+            row.lineage = {"source_fingerprint": fingerprint, "registered_by": actor_id}
+            action = "datasource.updated"
+        await self.session.flush()
+        self._emit(action=action, entity_type="DataSource", entity_id=row.source_id,
+                   tenant_id=tenant_id, env=env, version=row.version,
+                   actor_id=actor_id, idempotency_key=idempotency_key,
+                   secret_ref_present=bool(source.secret_ref),
+                   details={"access_mode": row.access_mode,
+                            "allowlist_fields": len(field_allowlist)})
+        return _source_view(row)
+
+    async def rotate_data_source_secret(
+        self, source_id: str, *, tenant_id: str, env: str, secret_ref: str,
+        actor_id: str = "",
+    ) -> DataSourceView:
+        tenant_id, env = _scope(tenant_id, env)
+        secret_ref = _safe_secret_ref(secret_ref)
+        row = await self.session.scalar(select(DataSource).where(
+            DataSource.source_id == source_id, DataSource.tenant_id == tenant_id,
+            DataSource.env == env))
+        if row is None:
+            raise RegistryValidationError("data source is not registered")
+        row.version = _bump_version(row.version)
+        row.secret_ref = secret_ref
+        row.status = "active"
+        await self.session.flush()
+        self._emit(action="datasource.secret_rotated", entity_type="DataSource",
+                   entity_id=source_id, tenant_id=tenant_id, env=env,
+                   version=row.version, actor_id=actor_id,
+                   secret_ref_present=True)
+        return _source_view(row)
+
+    async def revoke_data_source(self, source_id: str, *, tenant_id: str,
+                                 env: str, actor_id: str = "") -> DataSourceView:
+        tenant_id, env = _scope(tenant_id, env)
+        row = await self.session.scalar(select(DataSource).where(
+            DataSource.source_id == source_id, DataSource.tenant_id == tenant_id,
+            DataSource.env == env))
+        if row is None:
+            raise RegistryValidationError("data source is not registered")
+        row.status = "retired"
+        await self.session.flush()
+        self._emit(action="datasource.revoked", entity_type="DataSource",
+                   entity_id=source_id, tenant_id=tenant_id, env=env,
+                   version=row.version, actor_id=actor_id)
+        return _source_view(row)
+
+    async def list_data_sources(self, *, tenant_id: str,
+                                env: str) -> tuple[DataSourceView, ...]:
+        """List secret-free data-source views in one tenant/environment."""
+        tenant_id, env = _scope(tenant_id, env)
+        rows = (await self.session.scalars(select(DataSource).where(
+            DataSource.tenant_id == tenant_id,
+            DataSource.env == env,
+        ).order_by(DataSource.source_id))).all()
+        return tuple(_source_view(row) for row in rows)
+
+
+__all__ = [
+    "ApplicationView", "BindingView", "CapabilityView", "ConnectorView", "ControlPlaneRegistry",
+    "DataSourceView", "RegistryAuditEvent", "RegistryCompatibilityError",
+    "RegistryEndpointError", "RegistryError", "RegistryScopeError",
+    "RegistryValidationError",
+]

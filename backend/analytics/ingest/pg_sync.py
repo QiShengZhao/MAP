@@ -150,6 +150,23 @@ _FACT_OUTCOMES_JOB = SyncJob(
              "actual_cost_cents", "created_at", "dt", "synced_at"),
 )
 
+# --------------------------------------------------- fact_training_samples 3E1-3
+# Dataset Factory owns the PG metadata authority.  This projection enables
+# the previously empty Doris fact table without creating a second writer or
+# accepting caller-provided SQL.
+_FACT_TRAINING_SAMPLES_JOB = SyncJob(
+    name="fact_training_samples",
+    pg_sql="""
+        SELECT sample_id, tenant_id, created_at::date AS dt, env,
+               source AS source_kind, label_source,
+               created_at AS event_ts, now() AS synced_at
+        FROM dataset_samples
+    """,
+    doris_table="fact_training_samples",
+    columns=("sample_id", "tenant_id", "dt", "env", "source_kind",
+             "label_source", "event_ts", "synced_at"),
+)
+
 # ---------------------------------------------------------- 3A7-1 ods_* 六表
 _ODS_JOBS = [
     SyncJob(
@@ -279,7 +296,7 @@ _ODS_JOBS = [
 ]
 
 ALL_PG_JOBS: tuple[SyncJob, ...] = tuple(
-    _DIM_JOBS + [_FACT_OUTCOMES_JOB] + _ODS_JOBS)
+    _DIM_JOBS + [_FACT_OUTCOMES_JOB, _FACT_TRAINING_SAMPLES_JOB] + _ODS_JOBS)
 
 # --------------------------------------------------- Doris 内部 INSERT...SELECT
 # 不读 PG；必须在上面的 ods_* job 跑完之后执行（读它们刚写入的数据）。

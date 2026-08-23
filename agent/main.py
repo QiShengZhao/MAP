@@ -33,6 +33,7 @@ from app.api import (
     routes_stream,
     routes_workflow,
 )
+from agent.control_plane import api as agent_control
 from agent import internal_api
 
 
@@ -83,6 +84,7 @@ for _routes in (
     routes_experiment,
 ):
     app.include_router(_routes.router)
+app.include_router(agent_control.router)
 app.include_router(routes_workflow.runs_router)
 app.include_router(internal_api.router)
 

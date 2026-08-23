@@ -477,7 +477,7 @@ PROPERTIES (
 -- fact_training_samples ← Dataset Factory（3E）。空表先建（batch3A-plan §9
 -- 「后续批次钩子」明确点名）。
 CREATE TABLE IF NOT EXISTS fact_training_samples (
-  sample_id   VARCHAR(36)  NOT NULL,
+  sample_id   VARCHAR(128) NOT NULL,
   tenant_id   VARCHAR(36)  NOT NULL,
   dt          DATE         NOT NULL,
   env         VARCHAR(8),

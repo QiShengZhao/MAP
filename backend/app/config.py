@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     # 垂直分库：留空即回落到 DATABASE_URL（物理上仍是一个库，行为不变），
     # 逐个指向独立实例即可分批切库。表归属见 app/infra/db_bindings.py。
     CATALOG_DATABASE_URL: str = ""
+    AGENT_CONTROL_DATABASE_URL: str = ""
     ORDER_DATABASE_URL: str = ""
     SUPPORT_DATABASE_URL: str = ""
     ERP_DATABASE_URL: str = ""
@@ -97,6 +98,11 @@ class Settings(BaseSettings):
     MODEL_PROVIDERS_JSON: str = "[]"
     MODEL_ALIASES_JSON: str = '{"default":"gpt-4o"}'
     MODEL_PRICING_JSON: str = "{}"
+    # 3E3-2: opt-in registry resolution.  Legacy JSON remains the safe
+    # fallback until a tenant/environment explicitly enables the gray path.
+    MODEL_REGISTRY_ENABLED: bool = False
+    MODEL_REGISTRY_TENANT_ID: str = ""
+    MODEL_REGISTRY_ENV: str = ""
 
     # ---- ERP 智能运营（Agent 化）----
     # 灰度开关：false 时全部 agent 调用点降级为规则/默认值，核心业务不受影响

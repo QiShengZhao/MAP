@@ -11,12 +11,14 @@
 from __future__ import annotations
 
 PLATFORM = "platform"   # AI Agent 平台 + 身份 + 计费 + 风控
+AGENT_CONTROL = "agent_control"  # Agent integration/control-plane authority
 CATALOG = "catalog"     # 商品主数据
 ORDER = "order"         # 交易、履约、售后
 SUPPORT = "support"     # 客服工单
 ERP = "erp"             # 供应链、库存、渠道与 CRM
 
-LOGICAL_DBS: tuple[str, ...] = (PLATFORM, CATALOG, ORDER, SUPPORT, ERP)
+LOGICAL_DBS: tuple[str, ...] = (
+    PLATFORM, AGENT_CONTROL, CATALOG, ORDER, SUPPORT, ERP)
 
 # 归属划分依据：谁写这张表，谁就拥有它。读多写少的表跟随写方，
 # 读方通过 RPC + 本地冗余快照拿数据（见 app/infra/service_client.py）。
@@ -174,6 +176,41 @@ TABLE_DB: dict[str, str] = {
     "experiment_holdout_members": PLATFORM,
     "experiment_shadow_decisions": PLATFORM,  # lane P / 3D2
     "experiment_reports": PLATFORM,           # lane P / 3D2
+    # Dataset Registry metadata authority (3E0-1).  Dataset bytes stay in the
+    # immutable Lake; these four tables are platform governance metadata.
+    "datasets": PLATFORM,
+    "dataset_versions": PLATFORM,
+    "dataset_splits": PLATFORM,
+    "dataset_samples": PLATFORM,
+    # Model Registry authority (3E3-1): identity/version/evidence/deployment
+    # metadata is platform governance data; model bytes remain in the artifact
+    # store and are referenced by immutable URIs.
+    "models": PLATFORM,
+    "model_versions": PLATFORM,
+    "model_artifacts": PLATFORM,
+    "model_capabilities": PLATFORM,
+    "model_benchmarks": PLATFORM,
+    "model_costs": PLATFORM,
+    "model_providers": PLATFORM,
+    "model_deployments": PLATFORM,
+    # Training metadata authority (3E4-1); execution remains external to the
+    # platform process and model bytes remain in the model artifact store.
+    "training_jobs": PLATFORM,
+    "training_configs": PLATFORM,
+    "training_datasets": PLATFORM,
+    "training_runs": PLATFORM,
+    "training_checkpoints": PLATFORM,
+    "training_metrics": PLATFORM,
+    "training_artifacts": PLATFORM,
+
+    # 3J0-4 Agent Control Plane authority. ERP/Admin consume contracts/RPC;
+    # they must not import these ORM tables directly.
+    "agent_control_applications": AGENT_CONTROL,
+    "agent_control_capabilities": AGENT_CONTROL,
+    "agent_control_data_sources": AGENT_CONTROL,
+    "agent_control_connectors": AGENT_CONTROL,
+    "agent_control_bindings": AGENT_CONTROL,
+    "agent_control_access_policies": AGENT_CONTROL,
 
     # ---------------- catalog ----------------
     "products": CATALOG,

@@ -32,6 +32,10 @@ from MAPstore.backend.domain import (  # noqa: F401,E402
     support_models,
 )
 from agent.domain import models as agent_models  # noqa: F401,E402
+from app.domain import dataset_models  # noqa: F401,E402
+from app.domain import model_registry_models  # noqa: F401,E402
+from app.domain import training_models  # noqa: F401,E402
+from app.domain import agent_control_models  # noqa: F401,E402
 
 config = context.config
 

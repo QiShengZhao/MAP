@@ -1,0 +1,541 @@
+"""Minimal Agent Control Plane HTTP surface (3J6-2/3J8).
+
+The router is intentionally a thin adapter: validation, scope checks, and
+mutation are delegated to the control-plane contracts/registry/policy.  It
+does not query ERP, MAPstore, or any other application database directly.
+Endpoints whose service-layer operation is not available return an explicit
+501 instead of silently implementing a second authority here.
+"""
+from __future__ import annotations
+
+import inspect
+import re
+from typing import Any, Callable
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from agent.control_plane.contracts import (
+    AgentBindingContract, ApplicationManifest, ConnectorContract,
+    DataSourceContract,
+)
+from agent.control_plane.policy import (
+    ApprovalEvidence, ControlPlanePolicy, PolicyActor,
+    PolicyDenied, PolicyScopeError, PolicyValidationError, redact_event_payload,
+)
+from agent.control_plane.registry import (
+    ControlPlaneRegistry, RegistryCompatibilityError, RegistryEndpointError,
+    RegistryError, RegistryScopeError, RegistryValidationError,
+)
+from app.api.deps import AuthContext, get_auth
+from app.infra.db import get_db_for
+from app.infra.db_bindings import AGENT_CONTROL
+
+
+router = APIRouter(prefix="/v1/agent-control", tags=["agent-control-plane"])
+
+
+class _StrictIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class ApplicationRegistrationIn(_StrictIn):
+    tenant_id: str = Field(min_length=1)
+    env: str
+    manifest: ApplicationManifest
+    idempotency_key: str = Field(min_length=1, max_length=255)
+
+    @model_validator(mode="after")
+    def _manifest_scope(self) -> "ApplicationRegistrationIn":
+        if self.manifest.tenant_id != self.tenant_id or self.manifest.env != self.env:
+            raise ValueError("manifest tenant_id/env must match request scope")
+        return self
+
+
+class DataSourceRegistrationIn(_StrictIn):
+    tenant_id: str = Field(min_length=1)
+    env: str
+    source: DataSourceContract
+    connector_id: str | None = None
+    allow_write: bool = False
+    idempotency_key: str = Field(min_length=1, max_length=255)
+    approval_ref: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _source_scope_and_write_approval(self) -> "DataSourceRegistrationIn":
+        if self.source.tenant_id != self.tenant_id or self.source.env != self.env:
+            raise ValueError("source tenant_id/env must match request scope")
+        if self.source.access_mode == "read_write":
+            if not self.allow_write or not self.approval_ref:
+                raise ValueError("read_write source requires allow_write and approval_ref")
+        return self
+
+
+class DataSourceRotationIn(_StrictIn):
+    tenant_id: str = Field(min_length=1)
+    env: str
+    source_id: str = Field(min_length=1)
+    secret_ref: str = Field(min_length=1)
+    idempotency_key: str = Field(min_length=1, max_length=255)
+
+
+class ScopeIn(_StrictIn):
+    tenant_id: str = Field(min_length=1)
+    env: str
+    idempotency_key: str = Field(min_length=1, max_length=255)
+
+
+class CapabilityAuthorizationIn(_StrictIn):
+    tenant_id: str = Field(min_length=1)
+    env: str
+    application_id: str = Field(min_length=1)
+    capability: str = Field(min_length=1)
+    operation_scope: tuple[str, ...] = Field(min_length=1)
+    access: str = "read"
+    risk_level: str | None = None
+    approval_required: bool = False
+    approval_ref: str | None = Field(default=None, min_length=1)
+    idempotency_key: str = ""
+
+    @model_validator(mode="after")
+    def _write_idempotency(self) -> "CapabilityAuthorizationIn":
+        if self.access == "write" and not self.idempotency_key.strip():
+            raise ValueError("write authorization requires idempotency_key")
+        return self
+
+
+class BindingMutationIn(_StrictIn):
+    tenant_id: str = Field(min_length=1)
+    env: str
+    binding: AgentBindingContract
+    idempotency_key: str = Field(min_length=1, max_length=255)
+
+    @model_validator(mode="after")
+    def _binding_scope(self) -> "BindingMutationIn":
+        if self.binding.tenant_id != self.tenant_id or self.binding.env != self.env:
+            raise ValueError("binding tenant_id/env must match request scope")
+        return self
+
+
+class ConnectorRegistrationIn(_StrictIn):
+    tenant_id: str = Field(min_length=1)
+    env: str
+    connector: ConnectorContract
+    idempotency_key: str = Field(min_length=1, max_length=255)
+
+    @model_validator(mode="after")
+    def _connector_scope(self) -> "ConnectorRegistrationIn":
+        if self.connector.tenant_id != self.tenant_id or self.connector.env != self.env:
+            raise ValueError("connector tenant_id/env must match request scope")
+        return self
+
+
+def get_control_registry(db=Depends(get_db_for(AGENT_CONTROL))) -> ControlPlaneRegistry:
+    """Dependency seam for tests and future service-owned persistence."""
+    return ControlPlaneRegistry(db)
+
+
+def get_control_policy() -> ControlPlanePolicy | None:
+    """Dependency seam; production must inject the policy authority."""
+    return None
+
+
+def get_approval_resolver() -> Callable[..., Any] | None:
+    """Dependency seam; production must inject the approval authority."""
+    return None
+
+
+def get_audit_query() -> Callable[..., Any] | None:
+    """Dependency seam for persistent audit storage; no fake in-memory default."""
+    return None
+
+
+def _actor(auth: AuthContext, env: str = "sim") -> PolicyActor:
+    if auth.is_platform_admin:
+        return PolicyActor(actor_id=auth.user_id, role="platform_admin")
+    if auth.actor_kind == "agent":
+        return PolicyActor(actor_id=auth.user_id, role="agent",
+                           tenant_id=auth.tenant_id, env=env)
+    if auth.role in {"owner", "admin"}:
+        return PolicyActor(actor_id=auth.user_id, role="tenant_admin",
+                           tenant_id=auth.tenant_id, env=env)
+    role = "agent" if auth.actor_kind == "agent" else "service"
+    # An arbitrary request env is checked by _scope below; use sim only to
+    # construct the bounded actor and then assert the requested scope.
+    return PolicyActor(actor_id=auth.user_id, role=role,
+                       tenant_id=auth.tenant_id, env=env)
+
+
+def _scope(auth: AuthContext, tenant_id: str, env: str, *, admin: bool = False) -> PolicyActor:
+    if env not in {"sim", "prod"}:
+        raise HTTPException(422, f"unknown env: {env!r}")
+    actor = _actor(auth, env)
+    if admin and actor.role not in {"platform_admin", "tenant_admin"}:
+        raise HTTPException(403, "administrator role required")
+    if actor.role == "platform_admin":
+        return actor
+    if tenant_id != auth.tenant_id:
+        raise HTTPException(403, "cross-tenant access denied")
+    if actor.role in {"agent", "service"} and env != "sim":
+        raise HTTPException(403, "agent/service env scope is not trusted for prod")
+    # Non-platform auth contexts are bound to the explicit request scope. The
+    # current JWT context has no env claim, so the API requires the caller to
+    # state env and keeps the role check at this boundary.
+    return actor
+
+
+def _http_error(exc: Exception) -> HTTPException:
+    # Keep the HTTP boundary secret-free even if a future registry adapter
+    # accidentally includes a credential-shaped value in its exception text.
+    def safe_detail(default: str) -> str:
+        detail = str(exc)
+        detail = re.sub(
+            r"(?i)(secret_ref|secret|token|password|passwd|api[_-]?key|"
+            r"credential|authorization|cookie)\s*[=:]\s*[^\s,;]+",
+            r"\1=[REDACTED]", detail)
+        detail = re.sub(r"(?i)([a-z][a-z0-9+.-]*://)([^/@\s]+)@",
+                        r"\1[REDACTED]@", detail)
+        if any(marker in detail.lower() for marker in (
+                "[redacted]", "secret", "token", "password", "credential",
+                "authorization", "cookie")):
+            # Error classes are already bounded below; do not return a
+            # partially-redacted message that could still disclose a secret.
+            return default
+        return detail or default
+
+    if isinstance(exc, (RegistryScopeError, PolicyScopeError)):
+        return HTTPException(403, safe_detail("control-plane scope denied"))
+    if isinstance(exc, (RegistryEndpointError, RegistryValidationError,
+                        PolicyValidationError, ValueError)):
+        return HTTPException(422, safe_detail("control-plane validation failed"))
+    if isinstance(exc, RegistryCompatibilityError):
+        return HTTPException(409, safe_detail("control-plane compatibility conflict"))
+    if isinstance(exc, RegistryError):
+        return HTTPException(422, safe_detail("control-plane operation rejected"))
+    return HTTPException(500, "control-plane operation failed")
+
+
+def _unsupported(operation: str) -> None:
+    raise HTTPException(501, f"control-plane service operation unavailable: {operation}")
+
+
+@router.post("/applications", status_code=201)
+async def register_application(
+    req: ApplicationRegistrationIn,
+    auth: AuthContext = Depends(get_auth),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+):
+    _scope(auth, req.tenant_id, req.env, admin=True)
+    try:
+        return await registry.register_application(
+            req.manifest, actor_id=auth.user_id,
+            idempotency_key=req.idempotency_key,
+            tenant_id=req.tenant_id, env=req.env)
+    except Exception as exc:  # map only at HTTP boundary
+        raise _http_error(exc) from exc
+
+
+@router.get("/applications")
+async def list_applications(
+    tenant_id: str = Query(...), env: str = Query(...),
+    auth: AuthContext = Depends(get_auth),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+):
+    _scope(auth, tenant_id, env)
+    getter = getattr(registry, "list_applications", None)
+    if getter is None:
+        _unsupported("application query")
+    try:
+        return {"applications": await getter(tenant_id=tenant_id, env=env)}
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/applications/{application_id}")
+async def get_application(
+    application_id: str, tenant_id: str = Query(...), env: str = Query(...),
+    auth: AuthContext = Depends(get_auth),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+):
+    _scope(auth, tenant_id, env)
+    getter = getattr(registry, "get_application", None)
+    if getter is None:
+        _unsupported("application query")
+    try:
+        return await getter(application_id, tenant_id=tenant_id, env=env)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/capabilities")
+async def discover_capabilities(
+    tenant_id: str = Query(...), env: str = Query(...),
+    application_id: str = Query(...), operation_scope: str | None = Query(None),
+    auth: AuthContext = Depends(get_auth),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+):
+    _scope(auth, tenant_id, env)
+    try:
+        return {"capabilities": await registry.discover_capabilities(
+            tenant_id=tenant_id, env=env, application_id=application_id,
+            operation_scope=operation_scope)}
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/capabilities/authorize")
+async def authorize_capability(
+    req: CapabilityAuthorizationIn,
+    auth: AuthContext = Depends(get_auth),
+    policy: ControlPlanePolicy = Depends(get_control_policy),
+    approval_resolver: Callable[..., Any] | None = Depends(get_approval_resolver),
+):
+    actor = _scope(auth, req.tenant_id, req.env)
+    if policy is None:
+        _unsupported("policy provider")
+    evidence = None
+    if req.approval_ref:
+        if approval_resolver is None:
+            _unsupported("approval authority resolver")
+        evidence = approval_resolver(req.approval_ref, req.tenant_id, req.env)
+        if inspect.isawaitable(evidence):
+            evidence = await evidence
+        if not isinstance(evidence, ApprovalEvidence):
+            raise HTTPException(403, "approval reference is not valid")
+    try:
+        decision = policy.authorize_capability(
+            actor, tenant_id=req.tenant_id, env=req.env,
+            application_id=req.application_id, capability=req.capability,
+            operation_scope=req.operation_scope, access=req.access,
+            risk_level=req.risk_level, approval_required=req.approval_required,
+            approval_evidence=evidence)
+    except (PolicyDenied, PolicyScopeError, PolicyValidationError) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    if not decision.allowed:
+        raise HTTPException(403, decision.reason)
+    return decision
+
+
+@router.post("/data-sources", status_code=201)
+async def register_data_source(
+    req: DataSourceRegistrationIn,
+    auth: AuthContext = Depends(get_auth),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+    approval_resolver: Callable[..., Any] | None = Depends(get_approval_resolver),
+):
+    _scope(auth, req.tenant_id, req.env, admin=True)
+    if req.approval_ref:
+        if approval_resolver is None:
+            _unsupported("approval authority resolver")
+        evidence = approval_resolver(req.approval_ref, req.tenant_id, req.env)
+        if inspect.isawaitable(evidence):
+            evidence = await evidence
+        if (not isinstance(evidence, ApprovalEvidence) or not evidence.granted
+                or evidence.tenant_id != req.tenant_id
+                or evidence.env != req.env):
+            raise HTTPException(403, "approval evidence scope/granted mismatch")
+    try:
+        return await registry.register_data_source(
+            req.source, connector_id=req.connector_id, actor_id=auth.user_id,
+            idempotency_key=req.idempotency_key, allow_write=req.allow_write,
+            tenant_id=req.tenant_id, env=req.env)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/data-sources")
+async def list_data_sources(
+    tenant_id: str = Query(...), env: str = Query(...),
+    auth: AuthContext = Depends(get_auth),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+):
+    _scope(auth, tenant_id, env)
+    getter = getattr(registry, "list_data_sources", None)
+    if getter is None:
+        _unsupported("data source query")
+    try:
+        return {"data_sources": await getter(tenant_id=tenant_id, env=env)}
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/data-sources/rotate-secret")
+async def rotate_data_source_secret(
+    req: DataSourceRotationIn,
+    auth: AuthContext = Depends(get_auth),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+):
+    _scope(auth, req.tenant_id, req.env, admin=True)
+    _unsupported("data source rotation idempotency")
+
+
+@router.post("/data-sources/{source_id}/revoke")
+async def revoke_data_source(
+    source_id: str, req: ScopeIn,
+    auth: AuthContext = Depends(get_auth),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+):
+    _scope(auth, req.tenant_id, req.env, admin=True)
+    _unsupported("data source revocation idempotency")
+
+
+@router.post("/connectors", status_code=201)
+async def register_connector(
+    req: ConnectorRegistrationIn,
+    auth: AuthContext = Depends(get_auth),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+):
+    _scope(auth, req.tenant_id, req.env, admin=True)
+    operation = getattr(registry, "register_connector", None)
+    if operation is None:
+        _unsupported("connector registration")
+    try:
+        return await operation(
+            req.connector, actor_id=auth.user_id,
+            idempotency_key=req.idempotency_key,
+            tenant_id=req.tenant_id, env=req.env)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/connectors")
+async def list_connectors(tenant_id: str = Query(...), env: str = Query(...),
+                          auth: AuthContext = Depends(get_auth),
+                          registry: ControlPlaneRegistry = Depends(get_control_registry)):
+    _scope(auth, tenant_id, env)
+    operation = getattr(registry, "list_connectors", None)
+    if operation is None:
+        _unsupported("connector query")
+    try:
+        return {"connectors": await operation(tenant_id=tenant_id, env=env)}
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/connectors/{connector_id}/revoke")
+async def revoke_connector(
+    connector_id: str, req: ScopeIn,
+    auth: AuthContext = Depends(get_auth),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+):
+    _scope(auth, req.tenant_id, req.env, admin=True)
+    operation = getattr(registry, "revoke_connector", None)
+    if operation is None:
+        _unsupported("connector revocation")
+    try:
+        return await operation(
+            connector_id, tenant_id=req.tenant_id, env=req.env,
+            actor_id=auth.user_id, idempotency_key=req.idempotency_key)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/connectors/{connector_id}/test")
+async def test_connector(connector_id: str, req: ScopeIn,
+                         auth: AuthContext = Depends(get_auth)):
+    _scope(auth, req.tenant_id, req.env, admin=True)
+    _unsupported("connector test")
+
+
+@router.post("/bindings", status_code=201)
+async def register_binding(
+    req: BindingMutationIn,
+    auth: AuthContext = Depends(get_auth),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+):
+    _scope(auth, req.tenant_id, req.env, admin=True)
+    operation = getattr(registry, "register_binding", None)
+    if operation is None:
+        _unsupported("binding registration")
+    try:
+        return await operation(
+            req.binding, actor_id=auth.user_id,
+            idempotency_key=req.idempotency_key,
+            tenant_id=req.tenant_id, env=req.env)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/bindings")
+async def list_bindings(tenant_id: str = Query(...), env: str = Query(...),
+                        auth: AuthContext = Depends(get_auth),
+                        registry: ControlPlaneRegistry = Depends(get_control_registry)):
+    _scope(auth, tenant_id, env)
+    operation = getattr(registry, "list_bindings", None)
+    if operation is None:
+        _unsupported("binding query")
+    try:
+        return {"bindings": await operation(tenant_id=tenant_id, env=env)}
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/bindings/authorize")
+async def authorize_binding(req: BindingMutationIn,
+                            auth: AuthContext = Depends(get_auth)):
+    _scope(auth, req.tenant_id, req.env)
+    _unsupported("binding authorization")
+
+
+@router.post("/bindings/{binding_id}/revoke")
+async def revoke_binding(binding_id: str, req: ScopeIn,
+                         auth: AuthContext = Depends(get_auth),
+                         registry: ControlPlaneRegistry = Depends(get_control_registry)):
+    _scope(auth, req.tenant_id, req.env, admin=True)
+    operation = getattr(registry, "revoke_binding", None)
+    if operation is None:
+        _unsupported("binding revocation")
+    try:
+        return await operation(
+            binding_id, tenant_id=req.tenant_id, env=req.env,
+            actor_id=auth.user_id, idempotency_key=req.idempotency_key)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/health")
+async def control_plane_health(tenant_id: str = Query(...), env: str = Query(...),
+                               auth: AuthContext = Depends(get_auth)):
+    _scope(auth, tenant_id, env)
+    _unsupported("health query")
+
+
+def _audit_public(event: Any) -> dict[str, Any]:
+    details = getattr(event, "details", {}) or {}
+    # Registry audit events are already secret-free; keep this second boundary
+    # so future details cannot accidentally expose a secret_ref through HTTP.
+    details = redact_event_payload(details)
+    return {
+        "action": event.action, "entity_type": event.entity_type,
+        "entity_id": event.entity_id, "tenant_id": event.tenant_id,
+        "env": event.env, "version": event.version,
+        "actor_id": event.actor_id, "idempotency_key": event.idempotency_key,
+        "secret_ref_present": bool(event.secret_ref_present),
+        "details": details,
+    }
+
+
+@router.get("/audit")
+async def control_plane_audit(tenant_id: str = Query(...), env: str = Query(...),
+                              auth: AuthContext = Depends(get_auth),
+                              audit_query: Callable[..., Any] | None = Depends(get_audit_query)):
+    _scope(auth, tenant_id, env)
+    if audit_query is None:
+        _unsupported("persistent audit query")
+    events = audit_query(tenant_id, env)
+    if inspect.isawaitable(events):
+        events = await events
+    try:
+        events = list(events)
+        for event in events:
+            if event.tenant_id != tenant_id or event.env != env:
+                raise HTTPException(500, "audit provider returned out-of-scope event")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(500, "audit provider returned invalid events") from exc
+    return {"events": [_audit_public(event) for event in events]}
+
+
+__all__ = ["router", "get_control_policy", "get_control_registry",
+           "get_approval_resolver", "get_audit_query"]

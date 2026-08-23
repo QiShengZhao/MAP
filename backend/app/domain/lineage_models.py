@@ -120,6 +120,19 @@ class EdgeType:
     AGENT_VERSION_SUPERSEDES = "agent_version_supersedes"        # 消费：写入方②
     AGENT_VERSION_HAS_COMPONENT = "agent_version_has_component"  # 不消费
 
+    # ---- Dataset Registry sample provenance (3E1-3) ----
+    DATASET_TO_TRAJECTORY = "dataset_to_trajectory"
+
+    # ---- Training full lineage (3E5-2) ---------------------------------
+    # These are deliberately explicit rather than overloading the §28
+    # direction (DATASET_TO_TRAINING / TRAINING_TO_MODEL): this chain is
+    # versioned-object precise and is traversed in both directions by the
+    # five-query view.
+    MODEL_VERSION_TO_TRAINING_RUN = "model_version_to_training_run"
+    TRAINING_RUN_TO_DATASET_VERSION = "training_run_to_dataset_version"
+    DATASET_VERSION_TO_SAMPLE = "dataset_version_to_sample"
+    SAMPLE_TO_TRAJECTORY = "sample_to_trajectory"
+
     ALL: tuple[str, ...] = (
         USER_TO_RUN, RUN_TO_TRAJECTORY, TRAJECTORY_TO_OUTCOME,
         OUTCOME_TO_EVALUATION, EVALUATION_TO_DATASET, DATASET_TO_TRAINING,
@@ -127,6 +140,9 @@ class EdgeType:
         EXPERIMENT_TO_DEPLOYMENT, DEPLOYMENT_TO_RUN,
         TRAJECTORY_TO_DECISION, OUTCOME_TO_DECISION,
         AGENT_VERSION_SUPERSEDES, AGENT_VERSION_HAS_COMPONENT,
+        DATASET_TO_TRAJECTORY,
+        MODEL_VERSION_TO_TRAINING_RUN, TRAINING_RUN_TO_DATASET_VERSION,
+        DATASET_VERSION_TO_SAMPLE, SAMPLE_TO_TRAJECTORY,
     )
 
 

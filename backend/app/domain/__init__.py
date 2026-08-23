@@ -25,6 +25,10 @@ from app.domain import optimization_models  # noqa: F401
 # ``Base.metadata.create_all`` and migration autogeneration see them.
 from app.domain import intelligence_models  # noqa: F401
 from app.domain import experiment_execution_models  # noqa: F401
+from app.domain import dataset_models  # noqa: F401  3E0 Dataset Registry
+from app.domain import model_registry_models  # noqa: F401  3E3 Model Registry
+from app.domain import training_models  # noqa: F401  3E4 Training Platform
+from app.domain import agent_control_models  # noqa: F401  3J0-4 Control Plane
 from app.infra import lx_storage_guard  # noqa: F401,E402
 
 # Commerce and Agent model registration is deliberately absent here.  The

@@ -1,4 +1,5 @@
-import asyncio, json, logging, random, time
+import asyncio, inspect, json, logging, random, time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from app.config import settings
 from app.infra.redis_client import redis_client
@@ -169,7 +170,24 @@ ADAPTERS = {"openai": OpenAIAdapter, "openai_compatible": OpenAIAdapter,
 class ModelRouter:
     _instance = None
 
-    def __init__(self):
+    def __init__(self, registry=None):
+        # ``registry`` is injected by the governed rollout wiring.  Keeping it
+        # optional preserves the legacy JSON-only behavior for every caller.
+        if registry is None and getattr(settings, "MODEL_REGISTRY_ENABLED", False):
+            try:
+                # Import lazily so the default JSON-only startup path does not
+                # construct a database dependency or alter existing boot order.
+                from app.infra.db import session_factory
+                from app.infra.model_registry_adapter import RegistryModelResolver
+                registry = RegistryModelResolver(
+                    session_factory,
+                    tenant_id=getattr(settings, "MODEL_REGISTRY_TENANT_ID", ""),
+                    env=getattr(settings, "MODEL_REGISTRY_ENV", ""),
+                )
+            except Exception:  # noqa: BLE001 - gray path must retain fallback
+                log.warning("model registry adapter unavailable; using JSON source",
+                            exc_info=True)
+        self.registry = registry
         self.adapters = []
         for raw in json.loads(settings.MODEL_PROVIDERS_JSON or "[]"):
             cfg = ProviderConfig(**raw)
@@ -221,6 +239,55 @@ class ModelRouter:
             * settings.ROUTE_COST_LATENCY_WEIGHT * max(cost, 0.0001)
         return cost / (1 - p) + latency_penalty
 
+    async def _resolve_model(self, model, *, tenant_id=None, env=None):
+        """Resolve an alias through Registry only during the opt-in gray path.
+
+        Any unavailable/malformed Registry result falls back to the exact JSON
+        alias behavior.  A warning makes the fallback observable without
+        changing the request path's failure semantics.
+        """
+        fallback = self.aliases.get(model, model)
+        if not getattr(settings, "MODEL_REGISTRY_ENABLED", False):
+            return fallback
+        if self.registry is None:
+            log.warning("model registry unavailable; using JSON source",
+                        extra={"model": model, "source": "MODEL_PROVIDERS_JSON"})
+            return fallback
+        try:
+            from app.infra.model_registry_adapter import ModelNotAdmittedError
+
+            resolved = self.registry.resolve(
+                model,
+                tenant_id=tenant_id or getattr(settings, "MODEL_REGISTRY_TENANT_ID", ""),
+                env=env or getattr(settings, "MODEL_REGISTRY_ENV", ""),
+            )
+            if inspect.isawaitable(resolved):
+                resolved = await resolved
+            if isinstance(resolved, Mapping):
+                resolved = (resolved.get("model_ref") or resolved.get("model")
+                            or resolved.get("name"))
+            if not isinstance(resolved, str) or not resolved.strip():
+                log.warning("model registry has no active mapping; using JSON source",
+                            extra={"model": model,
+                                   "source": "MODEL_PROVIDERS_JSON"})
+                return fallback
+            resolved = resolved.strip()
+            log.debug("model resolved from registry",
+                      extra={"model": model, "resolved_model": resolved,
+                             "source": "MODEL_REGISTRY"})
+            return resolved
+        except ModelNotAdmittedError:
+            # A migrated model without an admitted ModelVersion must fail
+            # closed.  Falling back to JSON here would bypass 3E3-3 eval gates.
+            log.error("model registry model is not admitted; refusing JSON fallback",
+                      extra={"model": model, "source": "MODEL_REGISTRY"})
+            raise
+        except Exception:  # noqa: BLE001 - registry is an optional boundary
+            log.warning("model registry resolution failed; using JSON source",
+                        exc_info=True,
+                        extra={"model": model, "source": "MODEL_PROVIDERS_JSON"})
+            return fallback
+
     async def _candidates(self, model, messages):
         ok = [a for a in self.adapters
               if a.supports(model) and a.breaker.allow()]
@@ -242,7 +309,7 @@ class ModelRouter:
 
     async def chat(self, model, messages, tools, on_delta=None,
                    on_provider=None, tenant_id=None, tenant_token=None) -> ModelResult:
-        model = self.aliases.get(model, model)
+        model = await self._resolve_model(model, tenant_id=tenant_id)
         if tenant_id:
             # 租户模型白名单兜底（管理端策略；配置为空时不限制）
             from app.api.deps import get_tenant_allowed_models
