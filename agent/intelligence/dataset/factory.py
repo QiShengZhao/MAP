@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from numbers import Real
 from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
 
 from agent.intelligence.governance.consent import (
@@ -35,6 +37,10 @@ class DatasetApprovalError(PermissionError):
 
 class DatasetLeakageError(ValueError):
     """Raised when split, environment, or held-out visibility boundaries fail."""
+
+
+class DatasetFactoryResultConflict(ValueError):
+    """Raised when a Factory result cannot be durably bound to the Registry."""
 
 
 @dataclass(frozen=True)
@@ -247,6 +253,10 @@ class StageManifest:
 
 @dataclass(frozen=True)
 class FactoryResult:
+    tenant_id: str
+    env: str
+    dataset_name: str
+    dataset_type: str
     samples: tuple[PreparedSample, ...]
     manifests: Mapping[str, StageManifest]
     manifest_hash: str
@@ -488,7 +498,8 @@ class DatasetFactory:
             "training_eligible": eligible,
         }
         return FactoryResult(
-            samples=evaluated, manifests=manifests,
+            tenant_id=tenant_id, env=env, dataset_name=dataset_name,
+            dataset_type=dataset_type, samples=evaluated, manifests=manifests,
             manifest_hash=_sha(final_payload), training_eligible=eligible,
         )
 
@@ -498,6 +509,198 @@ class DatasetRepository:
 
     def __init__(self, session: Any) -> None:
         self.session = session
+
+    @staticmethod
+    def _factory_result_plan(
+        *, tenant_id: str, env: str, dataset_name: str, dataset_type: str,
+        version: int, manifest_uri: str, result: FactoryResult,
+    ) -> dict[str, Any]:
+        """Validate every mutable Factory input before opening a write path.
+
+        Factory payloads are consulted only to recompute the already-redacted
+        manifest hash.  They never enter this returned, database-bound plan.
+        """
+        if (type(result) is not FactoryResult or env not in {"sim", "prod"} or
+                dataset_type not in DATASET_TYPES or type(version) is not int or version < 1 or
+                any(type(value) is not str or not value.strip() for value in (
+                    tenant_id, dataset_name, dataset_type, manifest_uri))):
+            raise DatasetFactoryResultConflict("factory result is invalid")
+        if (result.tenant_id, result.env, result.dataset_name, result.dataset_type) != (
+                tenant_id, env, dataset_name, dataset_type):
+            raise DatasetFactoryResultConflict("factory result scope conflicts")
+        if (type(result.manifest_hash) is not str or len(result.manifest_hash) != 64 or
+                any(char not in "0123456789abcdef" for char in result.manifest_hash) or
+                type(result.training_eligible) is not bool or type(result.samples) is not tuple or
+                type(result.manifests) is not dict or tuple(result.manifests) != STAGE_NAMES):
+            raise DatasetFactoryResultConflict("factory result is invalid")
+        sample_ids: set[str] = set()
+        sample_rows: list[dict[str, Any]] = []
+        for sample in result.samples:
+            if type(sample) is not PreparedSample:
+                raise DatasetFactoryResultConflict("factory result is invalid")
+            if (sample.tenant_id, sample.env) != (tenant_id, env) or sample.sample_id in sample_ids:
+                raise DatasetFactoryResultConflict("factory result scope conflicts")
+            if (type(sample.trajectory_id) is not str or
+                    any(type(value) is not str or not value.strip() for value in (
+                    sample.sample_id, sample.source, sample.consent_scope,
+                    sample.label_source, sample.retention, sample.redaction_version,
+                    sample.privacy_class, sample.evaluation_status, sample.content_hash)) or
+                    sample.consent_scope not in {"none", "own_models", "shared_models", "absent"} or
+                    sample.source == "synthetic" or isinstance(sample.quality_score, bool) or
+                    not isinstance(sample.quality_score, Real) or
+                    not math.isfinite(float(sample.quality_score)) or
+                    not 0 <= float(sample.quality_score) <= 1 or
+                    type(sample.pii_types) is not tuple or
+                    any(type(item) is not str or item not in KNOWN_PII_TYPES for item in sample.pii_types) or
+                    not isinstance(sample.created_at, datetime) or not isinstance(sample.payload, Mapping) or
+                    sample.content_hash != _sha(sample.payload)):
+                raise DatasetFactoryResultConflict("factory result governance is invalid")
+            sample_ids.add(sample.sample_id)
+            created_at = sample.created_at
+            if created_at.tzinfo is not None:
+                if created_at.utcoffset() is None:
+                    raise DatasetFactoryResultConflict("factory result governance is invalid")
+                created_at = created_at.astimezone(timezone.utc).replace(tzinfo=None)
+            sample_rows.append({
+                "sample_id": sample.sample_id, "tenant_id": tenant_id,
+                "source": sample.source, "consent_scope": sample.consent_scope,
+                "trajectory_id": sample.trajectory_id, "env": env,
+                "privacy_class": sample.privacy_class,
+                "redaction_version": sample.redaction_version,
+                "label_source": sample.label_source,
+                "quality_score": float(sample.quality_score), "created_at": created_at,
+                "retention": sample.retention,
+                "content_uri": f"{manifest_uri}#sample/{sample.sample_id}",
+                "content_hash": sample.content_hash,
+                "metadata_json": {
+                    "evaluation_status": sample.evaluation_status,
+                    "pii_types": list(sample.pii_types),
+                },
+            })
+        for stage in STAGE_NAMES:
+            manifest = result.manifests[stage]
+            if (type(manifest) is not StageManifest or manifest.stage != stage or
+                    type(manifest.sample_ids) is not tuple or
+                    type(manifest.excluded_sample_ids) is not tuple or
+                    type(manifest.metadata) is not dict or
+                    tuple(sorted(set(manifest.sample_ids))) != manifest.sample_ids or
+                    tuple(sorted(set(manifest.excluded_sample_ids))) != manifest.excluded_sample_ids or
+                    set(manifest.sample_ids) & set(manifest.excluded_sample_ids)):
+                raise DatasetFactoryResultConflict("factory result is invalid")
+        version_manifest = result.manifests["version"]
+        if (version_manifest.sample_ids != tuple(sorted(sample_ids)) or
+                version_manifest.metadata.get("manifest_hash") != _sha([
+                    _sample_record(sample) for sample in result.samples])):
+            raise DatasetFactoryResultConflict("factory result conflicts")
+        expected_hash = _sha({
+            "dataset_name": dataset_name, "dataset_type": dataset_type,
+            "tenant_id": tenant_id, "env": env,
+            "stages": [result.manifests[stage].as_dict() for stage in STAGE_NAMES],
+            "samples": [_sample_record(sample) for sample in result.samples],
+            "training_eligible": result.training_eligible,
+        })
+        if expected_hash != result.manifest_hash:
+            raise DatasetFactoryResultConflict("factory result conflicts")
+        quality_score = min((row["quality_score"] for row in sample_rows), default=0.0)
+        lineage = {
+            "factory_manifest_hash": result.manifest_hash,
+            "factory_stage_hash": _sha([
+                result.manifests[stage].as_dict() for stage in STAGE_NAMES]),
+            "training_eligible": result.training_eligible,
+        }
+        return {
+            "tenant_id": tenant_id, "env": env, "dataset_name": dataset_name,
+            "dataset_type": dataset_type, "version": version, "manifest_uri": manifest_uri,
+            "manifest_hash": result.manifest_hash, "sample_rows": tuple(sample_rows),
+            "quality_score": quality_score, "lineage": lineage,
+        }
+
+    async def persist_factory_result(
+        self, *, tenant_id: str, env: str, dataset_name: str, dataset_type: str,
+        version: int, manifest_uri: str, result: FactoryResult,
+    ) -> Any:
+        """Persist an exact Factory result as a draft Registry version.
+
+        This is deliberately below approval/freeze: it creates only a draft
+        version and replays an exact durable write without adding sample bytes.
+        """
+        plan = self._factory_result_plan(
+            tenant_id=tenant_id, env=env, dataset_name=dataset_name,
+            dataset_type=dataset_type, version=version, manifest_uri=manifest_uri,
+            result=result)
+        if self.session.in_transaction():
+            raise DatasetFactoryResultConflict("factory result transaction is active")
+        from sqlalchemy import select
+        from app.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
+        async with self.session.begin():
+            dataset = await self.session.scalar(select(Dataset).where(
+                Dataset.tenant_id == tenant_id, Dataset.name == dataset_name))
+            if dataset is not None and dataset.dataset_type != dataset_type:
+                raise DatasetFactoryResultConflict("factory result conflicts")
+            existing_version = None
+            if dataset is not None:
+                existing_version = await self.session.scalar(select(DatasetVersion).where(
+                    DatasetVersion.dataset_id == dataset.id, DatasetVersion.version == version))
+            existing_samples = list((await self.session.scalars(select(DatasetSample).where(
+                DatasetSample.sample_id.in_([row["sample_id"] for row in plan["sample_rows"]])))).all())
+            if existing_version is not None:
+                if (existing_version.status, existing_version.is_frozen) not in {
+                        ("draft", False), ("approved", False), ("frozen", True)}:
+                    raise DatasetFactoryResultConflict("factory result conflicts")
+                expected_version = {
+                    "tenant_id": tenant_id, "env": env, "manifest_uri": manifest_uri,
+                    "manifest_hash": plan["manifest_hash"], "sample_count": len(plan["sample_rows"]),
+                    "quality_score": plan["quality_score"],
+                    "lineage": plan["lineage"], "created_by": "dataset-factory",
+                }
+                if any(getattr(existing_version, name) != value
+                       for name, value in expected_version.items()):
+                    raise DatasetFactoryResultConflict("factory result conflicts")
+                splits = list((await self.session.scalars(select(DatasetSplit).where(
+                    DatasetSplit.dataset_version_id == existing_version.id))).all())
+                if len(splits) != 1 or splits[0].name != "train":
+                    raise DatasetFactoryResultConflict("factory result conflicts")
+                split = splits[0]
+                if (split.tenant_id, split.env, split.sample_count,
+                                     split.manifest_uri) != (
+                                        tenant_id, env, len(plan["sample_rows"]), manifest_uri):
+                    raise DatasetFactoryResultConflict("factory result conflicts")
+                rows_for_version = list((await self.session.scalars(select(DatasetSample).where(
+                    DatasetSample.dataset_version_id == existing_version.id))).all())
+                expected_samples = {row["sample_id"]: row for row in plan["sample_rows"]}
+                if (len(rows_for_version) != len(expected_samples) or
+                        {row.sample_id for row in rows_for_version} != set(expected_samples) or
+                        any(any(getattr(row, key) != value for key, value in expected.items())
+                            for row in rows_for_version for expected in [expected_samples[row.sample_id]])):
+                    raise DatasetFactoryResultConflict("factory result conflicts")
+                return existing_version
+            if existing_samples:
+                raise DatasetFactoryResultConflict("factory result conflicts")
+            if dataset is None:
+                dataset = Dataset(
+                    tenant_id=tenant_id, name=dataset_name, dataset_type=dataset_type,
+                    created_by="dataset-factory")
+                self.session.add(dataset)
+                await self.session.flush()
+            registry_version = DatasetVersion(
+                dataset_id=dataset.id, tenant_id=tenant_id, env=env, version=version,
+                manifest_uri=manifest_uri, manifest_hash=plan["manifest_hash"],
+                sample_count=len(plan["sample_rows"]), quality_score=plan["quality_score"],
+                status="draft", is_frozen=False, lineage=plan["lineage"],
+                created_by="dataset-factory")
+            self.session.add(registry_version)
+            await self.session.flush()
+            split = DatasetSplit(
+                dataset_version_id=registry_version.id, tenant_id=tenant_id, env=env,
+                name="train", sample_count=len(plan["sample_rows"]), manifest_uri=manifest_uri)
+            self.session.add(split)
+            await self.session.flush()
+            for row in plan["sample_rows"]:
+                self.session.add(DatasetSample(
+                    **row, dataset_id=dataset.id, dataset_version_id=registry_version.id,
+                    split_id=split.id))
+            await self.session.flush()
+            return registry_version
 
     async def create_dataset(self, *, tenant_id: str, name: str,
                              dataset_type: str, **kwargs: Any) -> Any:
