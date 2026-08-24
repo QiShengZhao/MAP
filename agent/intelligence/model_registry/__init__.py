@@ -11,6 +11,10 @@ from .service import (
     OpenAICompatibilityError,
     validate_openai_compatible_endpoint,
 )
+from .artifact_admission import (
+    ModelArtifactAdmissionReceipt,
+    ModelRegistryArtifactAdmissionService,
+)
 
 __all__ = [
     "BenchmarkEvidence",
@@ -22,4 +26,5 @@ __all__ = [
     "OpenAICompatibilityError",
     "validate_openai_compatible_endpoint",
     "admit_model_version",
+    "ModelArtifactAdmissionReceipt", "ModelRegistryArtifactAdmissionService",
 ]
