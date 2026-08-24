@@ -31,7 +31,10 @@ register/list/revoke 的真实 Registry 接线与跨租户拒绝。Agent Console
 - `RegistryAccessPolicyLoader` 只调用 Registry 的公共
   `list_access_policies(tenant_id, env)`，严格验证其 tuple/view 输出后按
   `application_id` 精确过滤；SQLite 集成已验证 Application + AccessPolicy
-  注册后经该 loader 到真实 `ConnectorRuntime.invoke` 允许，revoke 后下一调用拒绝。
+  注册后经该 loader 到真实 `ConnectorRuntime.invoke` 允许。该 public read 以
+  `populate_existing` 强制回读当前持久行；writer/revoker session 已提交的 revoke
+  会被同一注入 runtime 的下一调用观察到并拒绝，不会由 reader ORM identity map
+  复用旧 active policy。
 - `resource_scope` 冻结为四个完整 selector：
   `connector_id:<pattern>`、`data_source_id:<pattern>`、
   `endpoint:<pattern>`、`operation:<pattern>`；采用 `fnmatchcase`，未知、
@@ -55,12 +58,13 @@ register/list/revoke 的真实 Registry 接线与跨租户拒绝。Agent Console
   tests/test_access_policy_runtime.py
 ```
 
-结果：**10 passed，2 warnings**。专项测试覆盖真实 `ConnectorRuntime`
+结果：**11 passed，2 warnings**。专项测试覆盖真实 `ConnectorRuntime`
 `invoke`、`connection_test` 与 dead-letter `replay` 路径，allow、deny precedence、
 跨 tenant/env/application/resource、retired 下一次调用、审批完整 policy/request
 scope、Registry 公共 loader 的 strict tuple/view/application filter 与 SQLite
-register/revoke、retired orders 不影响 catalog 而 retired catalog 立即拒绝、
-loader/receipt 异常和 secret-free 稳定错误。
+register/revoke、跨独立 SQLite writer/reader session 的 committed revoke readback、
+retired orders 不影响 catalog 而 retired catalog 立即拒绝、loader/receipt 异常和
+secret-free 稳定错误。
 
 回归（同一环境）已完成：`test_agent_control_api.py` +
 `test_agent_control_plane_contracts.py` **39 passed**；

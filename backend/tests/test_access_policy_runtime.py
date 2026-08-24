@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from agent.control_plane import (
     AccessPolicyReceipt,
@@ -211,6 +212,63 @@ async def test_sqlite_registry_loader_wires_registered_policy_and_observes_revok
     with pytest.raises(AuthorizationRuntimeError, match="binding policy denied"):
         await runtime.invoke(**kwargs)
     assert len(transport.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_runtime_loader_readbacks_committed_revoke_from_another_registry_session(
+        db_engines):
+    """The injected runtime must not retain an ORM identity-map policy cache."""
+    from app.infra.db_bindings import AGENT_CONTROL
+
+    factory = async_sessionmaker(db_engines[AGENT_CONTROL], expire_on_commit=False)
+    policy = AccessPolicyContract(
+        policy_id="catalog-policy", application_id=APP, tenant_id=TENANT,
+        env="sim", version="1.0.0", effect="allow",
+        operation_scope=("catalog:read",), resource_scope=(
+            "connector_id:catalog-api", "data_source_id:catalog",
+            "endpoint:https://api.example.test/*", "operation:catalog:read",
+        ),
+    )
+    async with factory() as writer:
+        registry = ControlPlaneRegistry(writer)
+        await registry.register_application(
+            ApplicationManifest(
+                application_id=APP, name="MAPstore", version="1.0.0",
+                contract_version="1.0.0", tenant_id=TENANT, env="sim",
+                capabilities=(_capability(),),
+            ), actor_id="admin", idempotency_key="app-1")
+        await registry.register_access_policy(
+            policy, actor_id="admin", idempotency_key="policy-1")
+        await writer.commit()
+
+    async with factory() as reader:
+        loader = make_registry_access_policy_loader(ControlPlaneRegistry(reader))
+        transport = _Transport()
+        runtime = ConnectorRuntime(
+            transport=transport, secret_resolver=_secret,
+            policy_checker=AccessPolicyRuntimeChecker(policy_loader=loader),
+        )
+        kwargs = dict(
+            binding=_context(), tenant_id=TENANT, env="sim",
+            operation="catalog:read", operation_scope=("catalog:read",),
+            payload={}, application_version="1.0.0", capability=_capability(),
+            connector=_connector(),
+        )
+        assert (await runtime.invoke(**kwargs)).payload == {"ok": True}
+        # Keep the reader's identity map but release its SQLite read
+        # transaction before another authority session commits the revoke.
+        await reader.commit()
+
+        async with factory() as revoker:
+            registry = ControlPlaneRegistry(revoker)
+            await registry.revoke_access_policy(
+                "catalog-policy", tenant_id=TENANT, env="sim", actor_id="admin",
+                idempotency_key="revoke-1")
+            await revoker.commit()
+
+        with pytest.raises(AuthorizationRuntimeError, match="binding policy denied"):
+            await runtime.invoke(**kwargs)
+        assert len(transport.calls) == 1
 
 
 @pytest.mark.asyncio

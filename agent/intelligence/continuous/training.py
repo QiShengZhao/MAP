@@ -623,6 +623,85 @@ def _stage_passed(value: Any) -> bool:
     raise ContinuousTrainingError("stage result must declare passed")
 
 
+_QUEUED_JOB_VIEW_FIELDS = frozenset({
+    "job_id", "source_job_id", "tenant_id", "env", "version", "trigger",
+    "status", "dataset_version_id", "config_id", "idempotent",
+})
+_QUEUED_RUN_VIEW_FIELDS = frozenset({
+    "run_id", "job_id", "tenant_id", "env", "status", "mode",
+    "submission_fingerprint", "idempotent",
+})
+_QUEUED_TRAINING_FIELDS = frozenset({
+    "passed", "job_id", "run_id", "view", "idempotent",
+})
+
+
+def _looks_like_submission_receipt(value: Any) -> bool:
+    """Recognize a claimed durable submission without trusting it."""
+    return isinstance(value, Mapping) and bool(
+        {"job_id", "run_id", "view"}.intersection(value))
+
+
+def _queued_training_receipt(value: Any, *, event: TriggerEvent,
+                             job: TrainingJob, context: Mapping[str, Any]) -> bool:
+    """Validate the only training result that may stop the main chain queued.
+
+    The generic orchestration contract still supports non-durable test adapters,
+    but an adapter which claims to have submitted a TrainingRun must satisfy this
+    complete, secret-free projection.  It is deliberately structural rather than
+    importing the SQLAlchemy adapter, so the coordinator creates no ORM seam.
+    """
+    if type(value) is not dict or frozenset(value) != _QUEUED_TRAINING_FIELDS:
+        return False
+    if value.get("passed") is not True or type(value.get("idempotent")) is not bool:
+        return False
+    receipt_job_id, receipt_run_id, view = (
+        value.get("job_id"), value.get("run_id"), value.get("view"))
+    if (not isinstance(receipt_job_id, str) or not receipt_job_id or
+            not isinstance(receipt_run_id, str) or not receipt_run_id or
+            type(view) is not dict or frozenset(view) != {"job", "run"}):
+        return False
+    receipt_job, receipt_run = view["job"], view["run"]
+    if (type(receipt_job) is not dict or
+            frozenset(receipt_job) != _QUEUED_JOB_VIEW_FIELDS or
+            type(receipt_run) is not dict or
+            frozenset(receipt_run) != _QUEUED_RUN_VIEW_FIELDS):
+        return False
+    dataset_build = context.get("dataset_build")
+    quality_gate = context.get("quality_gate")
+    if not isinstance(dataset_build, Mapping) or not isinstance(quality_gate, Mapping):
+        return False
+    dataset_version_id = dataset_build.get("dataset_version_id")
+    if (not isinstance(dataset_version_id, str) or not dataset_version_id or
+            quality_gate.get("dataset_version_id") != dataset_version_id):
+        return False
+    fingerprint = receipt_run.get("submission_fingerprint")
+    if (not isinstance(fingerprint, str) or len(fingerprint) != 64 or
+            any(char not in "0123456789abcdef" for char in fingerprint)):
+        return False
+    if (receipt_job_id, receipt_job.get("job_id"), receipt_job.get("source_job_id"),
+            receipt_job.get("tenant_id"), receipt_job.get("env"),
+            receipt_job.get("version"), receipt_job.get("trigger"),
+            receipt_job.get("status"), receipt_job.get("dataset_version_id"),
+            receipt_run_id, receipt_run.get("run_id"), receipt_run.get("job_id"),
+            receipt_run.get("tenant_id"), receipt_run.get("env"),
+            receipt_run.get("status"), receipt_run.get("mode")) != (
+                receipt_job_id, receipt_job_id, job.job_id,
+                event.tenant_id, event.env, event.task_version, event.trigger,
+                "queued", dataset_version_id,
+                receipt_run_id, receipt_run_id, receipt_job_id,
+                event.tenant_id, event.env, "queued", receipt_run.get("mode")):
+        return False
+    if (receipt_run.get("mode") not in {"api", "local"} or
+            not isinstance(receipt_job.get("config_id"), str) or
+            not receipt_job["config_id"] or
+            type(receipt_job.get("idempotent")) is not bool or
+            type(receipt_run.get("idempotent")) is not bool):
+        return False
+    return value["idempotent"] is (
+        receipt_job["idempotent"] and receipt_run["idempotent"])
+
+
 async def _invoke(adapter: Any, *, event: TriggerEvent, job: TrainingJob | None,
                   stage: str, context: Mapping[str, Any]) -> Any:
     try:
@@ -885,6 +964,26 @@ class ContinuousTrainingService:
                                           replace(job, status="failed"),
                                           failed_stage=stage,
                                           error_code=f"stage_rejected:{stage}")
+                    await self._finalize_ledger(lease_token, report, now)
+                    return report
+                if stage == "training" and _looks_like_submission_receipt(output):
+                    if not _queued_training_receipt(
+                            output, event=event, job=job, context=context):
+                        stages.append(StageRecord(
+                            stage=stage, status="rejected",
+                            lineage={**parent_lineage, "job_id": job_id},
+                            error_code="training_receipt_invalid"))
+                        report = self._record(
+                            event, "failed", stages, replace(job, status="failed"),
+                            failed_stage=stage,
+                            error_code="training_receipt_invalid")
+                        await self._finalize_ledger(lease_token, report, now)
+                        return report
+                    stages.append(StageRecord(
+                        stage=stage, status="queued",
+                        lineage={**parent_lineage, "job_id": job_id},
+                        output=_safe_output(output)))
+                    report = self._record(event, "training_queued", stages, job)
                     await self._finalize_ledger(lease_token, report, now)
                     return report
                 stages.append(StageRecord(

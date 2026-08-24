@@ -90,12 +90,10 @@ def _view(record: TrainingJob, *, source_job_id: str,
         "tenant_id": record.tenant_id,
         "env": record.env,
         "version": record.version,
-        "name": record.name,
         "trigger": record.trigger,
         "status": record.status,
         "dataset_version_id": record.dataset_version_id,
         "config_id": record.config_id,
-        "lineage": dict(record.lineage),
         "idempotent": idempotent,
     }
 

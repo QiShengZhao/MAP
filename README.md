@@ -1484,7 +1484,7 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | **3B Eval 智能** | EvalRegistry · Judge · 背离监控 · Reward · 标注 | 已完成（含 Console Eval / Annotation 页） |
 | **3C Optimization Platform** | OptimizationJob · RSI 窄通路 · Candidate / Gate | **本地完成**：统一 Job、各层窄通路、Workflow Experiment draft 与 Memory/RAG seam 已落代码和定向验证 |
 | **3D Experiment Platform** | Experiment Service · 永久 holdout · Shadow / Canary / A-B / MAB · Promotion / Rollback · Drift | **本地完成**：平台代码、simulation/shadow authority、晋级/回滚契约和本地回放已落地 |
-| **3E Dataset & Training** | Dataset Factory · Training · Distillation · Model/Reward Registry | **PARTIAL**：Dataset/Training/Registry、发布与 artifact exact-byte admission 基础已落地；Distillation 已真实贯通 Factory→冻结 Registry→queued Run，但尚未把 worker succeeded→Model Eval/Registry→本地 shadow/lineage 接回主链，Reward Model 仍待复用同一持久链 |
+| **3E Dataset & Training** | Dataset Factory · Training · Distillation · Model/Reward Registry | **PARTIAL**：Dataset/Training/Registry、发布与 artifact exact-byte admission 基础已落地；ContinuousTraining 主链已经既有 submission authority 持久化并回读 scope-bound queued Run（不是训练完成）；Distillation 已真实贯通 Factory→冻结 Registry→queued Run，但尚未把 worker succeeded→Model Eval/Registry→本地 shadow/lineage 接回主链，Reward Model 仍待复用同一持久链 |
 | **3F Policy Learning** | OPE · Signal Adapter · Policy Candidate · Process Reward · Shadow Adapter | **本地完成**：Signal→Bandit/OPE→Tool Policy Candidate→Gate→3D simulation draft 单一编排入口已落地；RM/Process Reward 诚实标记为未消费注入边界 |
 | **3G Continuous Intelligence** | Continuous Eval/Training/Optimization · Auto Experiment/Promotion | **本地完成**：五类训练触发、持久 ledger、自动实验及 sim 白名单 L4 Promotion 全循环已落地，prod 强制转人工 |
 | **3I 数据中台** | Metric Registry · DWS · Data API（指标口径唯一） | **本地完成**：Registry、DWD/DWS/ADS、Data API、DQ、Catalog、报表与定向测试已落地 |
@@ -1571,7 +1571,12 @@ authorization/audit receipt、跨 scope、凭据形输入或审计故障均 fail
 
 连续训练不会因为 DatasetVersion 已冻结就直接创建 TrainingJob。相同 context 的
 FactoryResult 必须先经 Registry 审批并冻结，再由显式注入的 publication authority
-发布 Parquet、持久登记精确 object inventory；quality gate 仅接受绑定
+发布 Parquet、持久登记精确 object inventory。Parquet authority 必须在任何 source
+payload/materialisation 读取前返回严格 receipt，receipt 精确绑定 request、tenant/env、
+dataset/version、actor、operation、规范 object key、row count 与由 Registry metadata 和
+已准入 sample hash 组成的 source commitment；随后逐样本 canonical hash 校验才允许
+序列化。完成前会回读实际持久化 Parquet bytes，核对最终 body SHA-256 和 row count，再写
+inventory；最终 body hash 不会被伪装为预授权承诺。quality gate 仅接受绑定
 `continuous-publication-{event_id}`、tenant/env/dataset/version/manifest、精确行数、
 固定 `map-datasets` bucket 与规范 object key 的 completed receipt。缺少 authority、
 发布失败或 receipt 任一 scope/identity 不匹配均 fail-closed 并返回可重试 gate 失败；
@@ -1654,6 +1659,12 @@ docker compose logs -f risk-consumer flink-jobmanager doris-fe
 
 ## Phase 3 本地收口日志
 
+- 2026-08-24 · 3J4 AccessPolicy runtime：已验证已提交的 `ControlPlaneRegistry`
+  policy receipt 经公开 scoped readback → `RegistryAccessPolicyLoader` →
+  `AccessPolicyRuntimeChecker` → `ConnectorRuntime` 的本地调用边；同一注入 runtime
+  在另一 authority session 提交 revoke 后会重新读取并拒绝，不能复用 ORM stale
+  active policy。该验证仅使用 SQLite/injected transport/secret resolver；真实
+  PostgreSQL RLS、Secret Manager、approval authority 与生产 connector 仍未演练。
 - 2026-08-24 · 3E5 Distillation → queued Training：删除原内存 evaluator/registry/gateway 伪成功路径；强模型标注经 Factory 写入真实 Dataset Registry，显式人审后冻结，再持久化精确 Config/Job 并通过既有 Submission authority 写入唯一 queued Run。跨 session 重放绑定请求、Dataset、审批与 submission lineage；descriptor 临时失败仅保留 frozen Dataset，精确重试不重跑 teacher/Factory，变异请求零新增。该状态不代表训练完成、模型准入、shadow 流量或生产部署。
 - 2026-08-24 · 3E3 Model Registry admission：Registry artifact 的 canonical URI/SHA-256 经显式 byte authority 验证后才可进入既有 evaluated gate；artifact 与 EvalSuite/benchmark 身份持久绑定，跨 session 精确重放不重读对象。该闭环仅为本地 SQLite/fake object storage 验证，不代表生产 S3/IAM、部署或 serving 已完成。
 - 2026-08-24 · 3E4 TrainingJob → TrainingRun：冻结 DatasetVersion 与同租户/env TrainingConfig 先持久化并回读 queued TrainingJob，再经既有 Trainer Adapter submission authority 写入并回读唯一 queued TrainingRun；重放绑定完整 job/run/descriptor 身份，失败保留 Job 且不伪造 Run。该闭环仅落本地训练元数据，不启动 trainer、GPU、provider 请求或生产部署。

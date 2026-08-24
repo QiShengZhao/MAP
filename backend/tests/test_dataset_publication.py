@@ -14,7 +14,9 @@ from app.domain.dataset_deletion_governance_models import DatasetPublishedObject
 from app.domain.dataset_publication_request_models import DatasetPublicationRequestRecord
 from app.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
 from agent.intelligence.dataset.factory import DatasetFactory, RawSample
-from agent.intelligence.dataset.parquet import GovernedParquetPublisher, SampleContentResolver
+from agent.intelligence.dataset.parquet import (
+    GovernedParquetPublisher, ParquetAuthorizationReceipt, SampleContentResolver,
+)
 from agent.intelligence.dataset.publication import (
     DatasetBuildPublicationError, DatasetBuildPublicationRequest,
     DatasetBuildPublicationService,
@@ -31,6 +33,9 @@ class _Store:
     async def put(self, key, body, *, mime, bucket):
         self.puts.append((bucket, key, body, mime))
         self.objects[(bucket, key)] = body
+
+    async def get(self, key, *, bucket):
+        return self.objects[(bucket, key)]
 
 
 class _Resolver(SampleContentResolver):
@@ -107,7 +112,12 @@ async def _seed(session, *, with_split=True, mode="shared_training", dataset_typ
 def _service(session, factory, store):
     publisher = GovernedParquetPublisher(
         session, storage=store, bucket="map-datasets", bucket_ensurer=lambda _bucket: None,
-        authorizer=lambda _request: True,
+        authorizer=lambda request: ParquetAuthorizationReceipt(
+            request_id=request.request_id, tenant_id=request.tenant_id, env=request.env,
+            dataset_id=request.dataset_id, version=request.version, actor_id=request.actor_id,
+            object_key=request.object_key, row_count=request.row_count, content_hash=request.content_hash,
+            operation=request.operation, allowed=True, authority="dataset-policy",
+            authority_version="v1", authorized_at="2026-08-25T12:00:00+00:00"),
         content_resolver=_Resolver({item.sample_id: item.payload for item in factory.samples}))
     return DatasetBuildPublicationService(session, publisher=publisher, clock=lambda: _NOW)
 

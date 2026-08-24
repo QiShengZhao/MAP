@@ -1173,7 +1173,7 @@ class ControlPlaneRegistry:
         actor_id: str = "", idempotency_key: str = "",
         tenant_id: str | None = None, env: str | None = None,
     ) -> AccessPolicyView:
-        """Register a versioned policy without wiring it into runtime authorize."""
+        """Register a versioned policy consumed by the runtime read authority."""
         if not idempotency_key.strip():
             raise RegistryValidationError("idempotency_key is required")
         if not isinstance(policy, AccessPolicyContract):
@@ -1265,11 +1265,20 @@ class ControlPlaneRegistry:
 
     async def list_access_policies(self, *, tenant_id: str,
                                    env: str) -> tuple[AccessPolicyView, ...]:
+        """Read current secret-free policy receipts for one tenant/environment.
+
+        Runtime authorization may keep its injected registry session alive
+        across calls.  ``populate_existing`` makes this public authority read
+        refresh rows rather than accidentally reuse a stale ORM identity-map
+        instance after another committed registry session revokes a policy.
+        """
         tenant_id, env = _scope(tenant_id, env)
-        rows = (await self.session.scalars(select(AccessPolicy).where(
+        statement = select(AccessPolicy).where(
             AccessPolicy.tenant_id == tenant_id,
             AccessPolicy.env == env,
-        ).order_by(AccessPolicy.application_id, AccessPolicy.policy_id))).all()
+        ).order_by(AccessPolicy.application_id, AccessPolicy.policy_id).execution_options(
+            populate_existing=True)
+        rows = (await self.session.scalars(statement)).all()
         return tuple(_access_policy_view(row) for row in rows)
 
     async def revoke_access_policy(self, policy_id: str, *, tenant_id: str,

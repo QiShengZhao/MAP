@@ -421,7 +421,7 @@ class DatasetBuildPublicationService:
             result = await self.publisher.publish(
                 tenant_id=request.tenant_id, env=request.env,
                 dataset_id=request.dataset_id, version=request.version,
-                actor_id=request.actor_id)
+                actor_id=request.actor_id, request_id=request.request_id)
         except Exception:
             raise DatasetBuildPublicationError("dataset publication failed") from None
         if type(result) is not ParquetPublishResult or result.schema_version != "dataset-governed-v1":

@@ -17,6 +17,7 @@ from agent.intelligence.dataset.parquet import (
     _factory_canonical,
     _safe_value,
     ParquetAuthorizationError,
+    ParquetAuthorizationReceipt,
     ParquetFrozenError,
     ParquetScopeError,
     ParquetSerializationError,
@@ -112,7 +113,12 @@ def _publisher(db_session, store, granted=True, ensurer=None, payloads=None):
 
     def authorize(request):
         seen.append(request)
-        return granted
+        return ParquetAuthorizationReceipt(
+            request_id=request.request_id, tenant_id=request.tenant_id, env=request.env,
+            dataset_id=request.dataset_id, version=request.version, actor_id=request.actor_id,
+            object_key=request.object_key, row_count=request.row_count, content_hash=request.content_hash,
+            operation=request.operation, allowed=granted, authority="dataset-policy",
+            authority_version="v1", authorized_at="2026-08-24T12:00:00+00:00")
 
     resolver = MemoryContentResolver(payloads or {
         "sample-a": _payload("sample-a"), "sample-b": _payload("sample-b")
@@ -150,7 +156,11 @@ async def test_publish_reads_back_real_parquet_with_governance_columns(db_sessio
     assert "never-export" not in text
     assert "do-not-export" not in text
     assert "must-not-appear" not in text
-    assert seen[0].content_hash == ""
+    assert len(seen[0].content_hash) == 64
+    assert result.source_content_hash == seen[0].content_hash
+    assert result.authorization_request_id == seen[0].request_id
+    assert seen[0].operation == "dataset.parquet.publish"
+    assert "must-not-appear" not in repr(seen[0])
     assert resolver.calls == ["sample-a", "sample-b"]
     assert seen[0].tenant_id == "tenant-1" and seen[0].env == "sim"
 
@@ -200,6 +210,24 @@ async def test_inventory_db_failure_after_put_never_returns_publish_complete(db_
     assert len(store.puts) == 1
 
 
+async def test_tampered_object_fails_readback_before_inventory_receipt(db_session):
+    dataset, version = await _seed(db_session)
+
+    class TamperingStore(FakeObjectStore):
+        async def put(self, key, data, *, mime, bucket):
+            await super().put(key, data, mime=mime, bucket=bucket)
+            self.objects[(bucket, key)] = data + b"tampered"
+
+    store = TamperingStore()
+    publisher, _seen, _resolver = _publisher(db_session, store)
+    with pytest.raises(ParquetStorageError, match="readback failed"):
+        await publisher.publish(tenant_id="tenant-1", env="sim", dataset_id=dataset.id,
+                               version=1, actor_id="reviewer")
+    assert len(store.puts) == 1
+    assert await db_session.scalar(select(DatasetPublishedObjectInventory).where(
+        DatasetPublishedObjectInventory.dataset_version_id == version.id)) is None
+
+
 @pytest.mark.parametrize("kwargs", [
     {"tenant_id": "other-tenant", "env": "sim"},
     {"tenant_id": "tenant-1", "env": "prod"},
@@ -235,6 +263,33 @@ async def test_authorization_is_explicit_scoped_and_denial_writes_nothing(db_ses
     assert seen[0].row_count == 2
     assert resolver.calls == []
     assert store.puts == []
+
+
+@pytest.mark.parametrize("mutation", ["wrong-actor", "bad-hash", "malformed"])
+async def test_invalid_authorization_receipt_fails_before_payload_or_write(db_session, mutation):
+    dataset, _version = await _seed(db_session)
+    store = FakeObjectStore()
+    resolver = MemoryContentResolver({"sample-a": _payload("sample-a"), "sample-b": _payload("sample-b")})
+
+    def authorize(request):
+        if mutation == "malformed":
+            return True
+        return ParquetAuthorizationReceipt(
+            request_id=request.request_id, tenant_id=request.tenant_id, env=request.env,
+            dataset_id=request.dataset_id, version=request.version,
+            actor_id="other" if mutation == "wrong-actor" else request.actor_id,
+            object_key=request.object_key, row_count=request.row_count,
+            content_hash="a" * 64 if mutation == "bad-hash" else request.content_hash,
+            operation=request.operation, allowed=True, authority="dataset-policy",
+            authority_version="v1", authorized_at="2026-08-24T12:00:00+00:00")
+
+    publisher = GovernedParquetPublisher(
+        db_session, storage=store, bucket="map-datasets", bucket_ensurer=lambda _bucket: None,
+        authorizer=authorize, content_resolver=resolver)
+    with pytest.raises(ParquetAuthorizationError):
+        await publisher.publish(tenant_id="tenant-1", env="sim", dataset_id=dataset.id,
+                               version=1, actor_id="reviewer", request_id="request-parquet-1")
+    assert resolver.calls == [] and store.puts == []
 
 
 async def test_serialization_failure_is_after_auth_but_before_target_write(db_session, monkeypatch):

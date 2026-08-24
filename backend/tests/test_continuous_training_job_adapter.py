@@ -1,12 +1,15 @@
 """3E4 training-stage adapter: durable TrainingJob and TrainingRun submission."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from agent.intelligence.continuous.training import (
     ApprovalEvidence,
+    ContinuousTrainingService,
+    InMemoryPacingLedger,
     TrainingJob as ContinuousJob,
     TriggerEvent,
 )
@@ -104,6 +107,33 @@ def _adapter(db_session, config_id, *, base_model="model-v1", submission=None):
         db_session, config_id=config_id, base_model=base_model, seed=7,
         code_version="git:test", name="refund-job",
         submission_service=submission or _submission(db_session),
+    )
+
+
+def _main_chain_service(db_session, config_id, *, base_model="model-v1",
+                        model_eval=None):
+    """Use the real durable training adapter behind the public coordinator."""
+    async def _data_window(**_kwargs):
+        return {"passed": True}
+
+    async def _dataset_build(**_kwargs):
+        return {"passed": True, "dataset_version_id": "dataset-version-job-1"}
+
+    async def _quality_gate(**_kwargs):
+        return {"passed": True, "dataset_version_id": "dataset-version-job-1"}
+
+    return ContinuousTrainingService(
+        enabled=True,
+        clock=lambda: BASE + timedelta(minutes=1),
+        pacing_ledger=InMemoryPacingLedger(),
+        approval_checker=lambda **_kwargs: True,
+        adapters={
+            "data_window": _data_window,
+            "dataset_build": _dataset_build,
+            "quality_gate": _quality_gate,
+            "training": _adapter(db_session, config_id, base_model=base_model),
+            **({"model_eval": model_eval} if model_eval is not None else {}),
+        },
     )
 
 
@@ -250,3 +280,67 @@ async def test_existing_job_with_malformed_run_fails_before_resubmission(db_sess
     }
     assert await db_session.scalar(select(func.count()).select_from(TrainingJob)) == 1
     assert await db_session.scalar(select(func.count()).select_from(TrainingRun)) == 1
+
+
+async def test_continuous_main_chain_returns_durable_secret_free_queued_receipt(
+        db_session):
+    dataset_version, config = await _seed(db_session)
+    calls: list[str] = []
+
+    async def _model_eval_bomb(**_kwargs):
+        calls.append("model_eval")
+        raise AssertionError("queued training must not claim model evaluation")
+
+    report = await _main_chain_service(
+        db_session, config.id, model_eval=_model_eval_bomb).run(_event())
+
+    assert report.status == "training_queued"
+    assert report.job is not None and report.job.status == "queued"
+    assert [stage.stage for stage in report.stages] == [
+        "data_window", "dataset_build", "quality_gate", "training"]
+    assert report.stages[-1].status == "queued"
+    assert calls == []
+    receipt = report.stages[-1].output
+    assert set(receipt) == {"passed", "job_id", "run_id", "view", "idempotent"}
+    assert set(receipt["view"]["job"]) == {
+        "job_id", "source_job_id", "tenant_id", "env", "version", "trigger",
+        "status", "dataset_version_id", "config_id", "idempotent",
+    }
+    assert set(receipt["view"]["run"]) == {
+        "run_id", "job_id", "tenant_id", "env", "status", "mode",
+        "submission_fingerprint", "idempotent",
+    }
+    assert receipt["view"]["job"]["dataset_version_id"] == dataset_version.id
+    assert receipt["view"]["job"]["config_id"] == config.id
+    assert "secret_ref" not in repr(receipt)
+    assert "command" not in repr(receipt)
+    assert "request" not in repr(receipt)
+    assert await db_session.scalar(select(func.count()).select_from(TrainingJob)) == 1
+    assert await db_session.scalar(select(func.count()).select_from(TrainingRun)) == 1
+
+
+async def test_continuous_main_chain_cross_session_replay_and_conflict_are_zero_duplicate(
+        db_session, db_engines):
+    dataset_version, config = await _seed(db_session)
+    event = _event(event_id="main-chain-replay")
+    first = await _main_chain_service(db_session, config.id).run(event)
+    assert first.status == "training_queued"
+    await db_session.commit()
+
+    # A new coordinator, pacing ledger and SQLAlchemy session must use the
+    # durable TrainingJob/Run identities rather than an in-memory snapshot.
+    fresh_factory = async_sessionmaker(db_engines["platform"], expire_on_commit=False)
+    async with fresh_factory() as fresh:
+        replay = await _main_chain_service(fresh, config.id).run(event)
+        assert replay.status == "training_queued"
+        assert replay.stages[-1].output["idempotent"] is True
+        assert await fresh.scalar(select(func.count()).select_from(TrainingJob)) == 1
+        assert await fresh.scalar(select(func.count()).select_from(TrainingRun)) == 1
+
+        conflict = await _main_chain_service(
+            fresh, config.id, base_model="model-other").run(event)
+        assert conflict.status == "failed"
+        assert conflict.failed_stage == "training"
+        assert conflict.error_code == "stage_rejected:training"
+        assert await fresh.scalar(select(func.count()).select_from(TrainingJob)) == 1
+        assert await fresh.scalar(select(func.count()).select_from(TrainingRun)) == 1

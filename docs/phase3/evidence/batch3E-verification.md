@@ -50,11 +50,15 @@ PyArrow 读回）：
   tests/test_dataset_parquet.py
 ```
 
-结果：**16 passed**（61.85s，2 个既有依赖 warning）。覆盖精确 tenant/env/version
-与 frozen 硬闸、显式 `SampleContentResolver`、受限源 bucket/prefix、payload canonical
-hash 校验、稳定 `payload_json` 与治理列、PII/secret 不落盘、稳定 object key/content
-hash、重复确定性及失败前零写入；本次未连接本地 MinIO，真实 object-store
-integration **NOT RUN**。
+结果：待本轮定向复跑（上轮：**16 passed**，2 个既有依赖 warning）。本轮契约增加：
+严格 `ParquetAuthorizationReceipt` 在任何 `SampleContentResolver`/source payload 读取前
+精确绑定 request、tenant/env、dataset/version、actor、operation、object key、row count 与
+Registry metadata/sample-hash source commitment；deny、伪造或 scope/hash 不匹配 receipt
+均为零 resolver 调用、零 put。逐样本 canonical hash 校验后，publisher 对实际持久化
+Parquet bytes 回读并核对最终 SHA-256/row count，才记录 inventory；预授权 commitment
+不是最终 body hash。fake object-store tamper/readback 失败不返回 inventory receipt。
+本次仍未连接本地 MinIO，真实 object-store integration **NOT RUN**，故 3E 保持
+**PARTIAL**。
 
 ```text
 ../.venv-test/bin/python -m pytest -o addopts='' -q tests/test_training_lineage.py

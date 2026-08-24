@@ -111,6 +111,7 @@ class ObjectStorageSampleContentResolver(SampleContentResolver):
 
 @dataclass(frozen=True)
 class ParquetExportRequest:
+    request_id: str
     tenant_id: str
     env: str
     dataset_id: str
@@ -118,10 +119,31 @@ class ParquetExportRequest:
     actor_id: str
     object_key: str
     row_count: int
-    # Hash is deliberately empty during the preflight authorization.  Reading
-    # source payloads just to populate a hash would grant data access before
-    # the scoped export decision.  The final hash is returned in the result.
-    content_hash: str = ""
+    # This is a commitment to the governed source rows, built solely from
+    # Registry metadata and each already-admitted Sample.content_hash.  It is
+    # intentionally available before resolving any payload bytes.
+    content_hash: str
+    operation: str = "dataset.parquet.publish"
+
+
+@dataclass(frozen=True, slots=True)
+class ParquetAuthorizationReceipt:
+    """Authority evidence for one exact pre-materialisation export request."""
+
+    request_id: str
+    tenant_id: str
+    env: str
+    dataset_id: str
+    version: int
+    actor_id: str
+    object_key: str
+    row_count: int
+    content_hash: str
+    operation: str
+    allowed: bool
+    authority: str
+    authority_version: str
+    authorized_at: str
 
 
 @dataclass(frozen=True)
@@ -131,9 +153,11 @@ class ParquetPublishResult:
     content_hash: str
     row_count: int
     schema_version: str = "dataset-governed-v1"
+    authorization_request_id: str = ""
+    source_content_hash: str = ""
 
 
-Authorizer = Callable[[ParquetExportRequest], bool | Awaitable[bool]]
+Authorizer = Callable[[ParquetExportRequest], ParquetAuthorizationReceipt | Awaitable[ParquetAuthorizationReceipt]]
 
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9._-]+$")
 _SENSITIVE_COMPACT = (
@@ -145,6 +169,8 @@ _SENSITIVE_QUERY = {
     "x-amz-credential", "authorization", "password", "secret", "api_key",
     "apikey", "credential", "private_key",
 }
+_SECRET_MARKERS = _SENSITIVE_COMPACT + ("bearer",)
+_HEX = frozenset("0123456789abcdef")
 
 
 def _sensitive_key(key: str) -> bool:
@@ -209,6 +235,28 @@ def _iso(value: datetime | None) -> str:
     return value.isoformat() if value is not None else ""
 
 
+def _safe_identity(value: Any, *, limit: int = 256) -> bool:
+    if not isinstance(value, str) or not value or len(value) > limit:
+        return False
+    if "://" in value or "@" in value or "\\" in value or any(ord(char) < 32 or ord(char) == 127 for char in value):
+        return False
+    return not any(marker in value.lower() for marker in _SECRET_MARKERS)
+
+
+def _sha256(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(char in _HEX for char in value)
+
+
+def _aware_time(value: Any) -> bool:
+    if not isinstance(value, str) or len(value) > 64:
+        return False
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None and parsed.utcoffset() is not None
+
+
 class GovernedParquetPublisher:
     """Publish one frozen, precisely scoped ``DatasetVersion`` to the Lake."""
 
@@ -253,8 +301,11 @@ class GovernedParquetPublisher:
         if not isinstance(version, int) or isinstance(version, bool) or version < 1:
             raise ParquetScopeError("invalid export version")
 
-    async def publish(self, *, tenant_id: str, env: str, dataset_id: str, version: int, actor_id: str) -> ParquetPublishResult:
+    async def publish(self, *, tenant_id: str, env: str, dataset_id: str, version: int,
+                      actor_id: str, request_id: str | None = None) -> ParquetPublishResult:
         self._validate_scope(tenant_id, env, dataset_id, version, actor_id)
+        if request_id is not None and not _safe_identity(request_id):
+            raise ParquetScopeError("invalid export request")
         dataset = (await self.session.execute(
             select(Dataset).where(Dataset.id == dataset_id, Dataset.tenant_id == tenant_id)
         )).scalar_one_or_none()
@@ -290,24 +341,68 @@ class GovernedParquetPublisher:
         if len(samples) != dataset_version.sample_count:
             raise ParquetScopeError("dataset sample count mismatch")
         object_key = f"datasets/{tenant_id}/{env}/{dataset_id}/v{version}.parquet"
+        if request_id is None:
+            request_id = "dataset-parquet-" + hashlib.sha256(
+                _canonical_json({"tenant_id": tenant_id, "env": env, "dataset_id": dataset_id,
+                                 "version": version, "actor_id": actor_id}).encode("utf-8")).hexdigest()
+        source_content_hash = self._preflight_content_hash(dataset, dataset_version, samples, split_by_id)
         request = ParquetExportRequest(
-            tenant_id=tenant_id, env=env, dataset_id=dataset_id, version=version,
-            actor_id=actor_id, object_key=object_key, row_count=len(samples),
+            request_id=request_id, tenant_id=tenant_id, env=env, dataset_id=dataset_id, version=version,
+            actor_id=actor_id, object_key=object_key, row_count=len(samples), content_hash=source_content_hash,
         )
         await self._authorize(request)
         rows = await self._rows(dataset, dataset_version, samples, split_by_id)
+        if len(rows) != request.row_count:
+            raise ParquetSerializationError("dataset row count changed during materialisation")
         body = self._serialize(rows)
         digest = hashlib.sha256(body).hexdigest()
-        result = ParquetPublishResult(self.bucket, object_key, digest, len(rows))
+        result = ParquetPublishResult(self.bucket, object_key, digest, len(rows),
+                                      authorization_request_id=request_id,
+                                      source_content_hash=source_content_hash)
         existing = await self.session.scalar(select(DatasetPublishedObjectInventory).where(
             DatasetPublishedObjectInventory.dataset_version_id == dataset_version.id))
         if existing is not None:
             if self._inventory_matches(existing, dataset_version, result):
+                # A durable inventory is the authority for an earlier publish;
+                # do not assume a fresh serializer invocation is byte-identical
+                # to that historical object.  Validate the persisted object.
+                await self._readback(result)
                 return result
             raise ParquetStorageError("dataset object inventory conflict")
         await self._write(object_key, body)
+        await self._readback(result, body)
         await self._record_inventory(dataset_version, result)
         return result
+
+    @staticmethod
+    def _preflight_content_hash(dataset: Dataset, version: DatasetVersion,
+                                samples: list[Sample], split_by_id: dict[str, Split]) -> str:
+        """Commit to logical source rows without resolving their payload bytes."""
+        commitment: list[dict[str, Any]] = []
+        for sample in samples:
+            split = split_by_id.get(sample.split_id)
+            if split is None or any((sample.tenant_id != version.tenant_id, sample.env != version.env,
+                                     sample.dataset_id != version.dataset_id,
+                                     sample.dataset_version_id != version.id,
+                                     split.dataset_version_id != version.id,
+                                     split.tenant_id != version.tenant_id, split.env != version.env)):
+                raise ParquetScopeError("sample governance scope mismatch")
+            if not sample.sample_id or not _sha256(sample.content_hash):
+                raise ParquetSerializationError("required governance field missing")
+            commitment.append({"sample_id": sample.sample_id, "split_id": split.id,
+                               "split": split.name, "source": sample.source,
+                               "content_hash": sample.content_hash, "quality_score": float(sample.quality_score),
+                               "consent_scope": sample.consent_scope, "trajectory_id": sample.trajectory_id,
+                               "privacy_class": sample.privacy_class, "redaction_version": sample.redaction_version,
+                               "label_source": sample.label_source, "retention": sample.retention,
+                               "created_at": _iso(sample.created_at)})
+        return hashlib.sha256(_canonical_json({
+            "dataset_id": dataset.id, "dataset_type": dataset.dataset_type,
+            "dataset_retention": dataset.retention, "dataset_policy": dataset.policy,
+            "version": version.version, "manifest_hash": version.manifest_hash,
+            "policy_snapshot": version.policy_snapshot, "lineage": version.lineage,
+            "samples": commitment,
+        }).encode("utf-8")).hexdigest()
 
     @staticmethod
     def _inventory_matches(inventory: DatasetPublishedObjectInventory,
@@ -347,15 +442,21 @@ class GovernedParquetPublisher:
         except Exception:
             raise ParquetStorageError("dataset object inventory recording failed") from None
 
-    async def _authorize(self, request: ParquetExportRequest) -> None:
+    async def _authorize(self, request: ParquetExportRequest) -> ParquetAuthorizationReceipt:
         try:
-            granted = self.authorizer(request)
-            if pyinspect.isawaitable(granted):
-                granted = await granted
+            receipt = self.authorizer(request)
+            if pyinspect.isawaitable(receipt):
+                receipt = await receipt
         except Exception:
             raise ParquetAuthorizationError("export authorization unavailable") from None
-        if granted is not True:
+        fields = ("request_id", "tenant_id", "env", "dataset_id", "version", "actor_id",
+                  "object_key", "row_count", "content_hash", "operation")
+        if (type(receipt) is not ParquetAuthorizationReceipt or
+                any(getattr(receipt, field) != getattr(request, field) for field in fields) or
+                receipt.allowed is not True or not _safe_identity(receipt.authority) or
+                not _safe_identity(receipt.authority_version) or not _aware_time(receipt.authorized_at)):
             raise ParquetAuthorizationError("export authorization denied")
+        return receipt
 
     async def _write(self, object_key: str, body: bytes) -> None:
         try:
@@ -367,6 +468,20 @@ class GovernedParquetPublisher:
             )
         except Exception:
             raise ParquetStorageError("dataset object write failed") from None
+
+    async def _readback(self, result: ParquetPublishResult, expected_body: bytes | None = None) -> None:
+        """Verify the persisted bytes, hash and row count before success."""
+        try:
+            body = await self.storage.get(result.object_key, bucket=result.bucket)
+            if not isinstance(body, bytes) or (expected_body is not None and body != expected_body):
+                raise ValueError
+            if hashlib.sha256(body).hexdigest() != result.content_hash:
+                raise ValueError
+            import pyarrow.parquet as pq
+            if pq.read_table(io.BytesIO(body)).num_rows != result.row_count:
+                raise ValueError
+        except Exception:
+            raise ParquetStorageError("dataset object readback failed") from None
 
     async def _rows(self, dataset, version, samples, split_by_id) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -446,7 +561,7 @@ class GovernedParquetPublisher:
 
 
 __all__ = [
-    "DATASET_PUBLISHED_BUCKET", "GovernedParquetPublisher", "ParquetAuthorizationError", "ParquetExportRequest",
+    "DATASET_PUBLISHED_BUCKET", "GovernedParquetPublisher", "ParquetAuthorizationError", "ParquetAuthorizationReceipt", "ParquetExportRequest",
     "ParquetFrozenError", "ParquetPublishError", "ParquetPublishResult",
     "ParquetScopeError", "ParquetSerializationError", "ParquetStorageError",
     "SampleContentResolver", "ObjectStorageSampleContentResolver",

@@ -46,6 +46,33 @@ It includes a real Factory→Registry→freeze→fake Parquet store→persisted
 inventory→quality gate→queued TrainingJob path. The subsequent run stops at
 the intentionally absent model-eval adapter, not before publication.
 
+## ContinuousTraining durable submission main chain
+
+`ContinuousTrainingService` now invokes the existing
+`SQLAlchemyTrainingJobStageAdapter`, which in turn calls the existing
+`TrainingSubmissionService`. A claimed submission receipt is accepted only
+when its exact, secret-free projection binds the continuous job, persisted
+TrainingJob, queued TrainingRun, tenant/env/task version/trigger, frozen
+DatasetVersion, TrainingConfig and a lower-case SHA-256 submission fingerprint.
+On success the coordinator returns `training_queued` with the job still
+`queued`, finalizes pacing, and does not call model-eval/shadow/canary or
+production. Cross-session replay re-reads the same durable Job/Run; a changed
+descriptor conflicts before any duplicate row is created.
+
+```bash
+cd backend
+../.venv-test/bin/python -m pytest -o addopts='' --no-cov -q \
+  tests/test_continuous_training.py \
+  tests/test_continuous_training_pacing.py \
+  tests/test_continuous_training_job_adapter.py
+```
+
+Executed locally on 2026-08-24: **48 passed, 2 warnings in 135.14s**. The
+test uses SQLite and an injected API descriptor adapter; it verifies queued
+metadata and receipt boundaries only. It does not start a worker, contact a
+provider/GPU, perform model evaluation, shadow traffic, rollout, or production
+deployment.
+
 ## Evidence status: PARTIAL
 
 This is SQLite plus a fake object store and injected approval/publisher
