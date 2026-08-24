@@ -1484,7 +1484,7 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | **3B Eval 智能** | EvalRegistry · Judge · 背离监控 · Reward · 标注 | 已完成（含 Console Eval / Annotation 页） |
 | **3C Optimization Platform** | OptimizationJob · RSI 窄通路 · Candidate / Gate | **本地完成**：统一 Job、各层窄通路、Workflow Experiment draft 与 Memory/RAG seam 已落代码和定向验证 |
 | **3D Experiment Platform** | Experiment Service · 永久 holdout · Shadow / Canary / A-B / MAB · Promotion / Rollback · Drift | **本地完成**：平台代码、simulation/shadow authority、晋级/回滚契约和本地回放已落地 |
-| **3E Dataset & Training** | Dataset Factory · Training · Distillation · Model/Reward Registry | **PARTIAL**：Dataset/Training/Registry、发布与 artifact exact-byte admission 基础已落地；ContinuousTraining 主链已经既有 submission authority 持久化并回读 scope-bound queued Run（不是训练完成）；Distillation 已真实贯通 Factory→冻结 Registry→queued Run，但尚未把 worker succeeded→Model Eval/Registry→本地 shadow/lineage 接回主链，Reward Model 仍待复用同一持久链 |
+| **3E Dataset & Training** | Dataset Factory · Training · Distillation · Model/Reward Registry | **本地完成**：ContinuousTraining 先持久化并回读 scope-bound queued Run 后诚实停止；独立 completed-run authority 再将外部 succeeded receipt 接入 Registry admission→non-serving shadow→lineage，两段式垂直链支持 Distilled/Reward Model；外部 worker/GPU 保留为注入点 |
 | **3F Policy Learning** | OPE · Signal Adapter · Policy Candidate · Process Reward · Shadow Adapter | **本地完成**：Signal→Bandit/OPE→Tool Policy Candidate→Gate→3D simulation draft 单一编排入口已落地；RM/Process Reward 诚实标记为未消费注入边界 |
 | **3G Continuous Intelligence** | Continuous Eval/Training/Optimization · Auto Experiment/Promotion | **本地完成**：五类训练触发、持久 ledger、自动实验及 sim 白名单 L4 Promotion 全循环已落地，prod 强制转人工 |
 | **3I 数据中台** | Metric Registry · DWS · Data API（指标口径唯一） | **本地完成**：Registry、DWD/DWS/ADS、Data API、DQ、Catalog、报表与定向测试已落地 |
@@ -1502,6 +1502,18 @@ secret-free receipt。异常、额外字段、scope 漂移或未验证回读一�
 [`batch3H0-4-local-hardening-verification.md`](docs/phase3/evidence/batch3H0-4-local-hardening-verification.md)。
 这些工具不创建真实基础设施客户端，也不把本地 injected authority 外推为真实规模、
 ACL、备份恢复、RTO/RPO 或生产故障演练证据。
+
+#### 3E/3G 本地模型生命周期边界
+
+`LocalModelLifecycleAdapters` 将 ContinuousTraining 的 `model_eval` 和 `shadow`
+阶段接到显式注入的 completed-run、Registry、shadow 与 lineage authority；仅接受
+独立 `succeeded` TrainingRun receipt，并要求 Registry admission 精确绑定
+tenant/env/run/model/artifact。最终 shadow 必须 `serving_enabled=false`，且
+TriggerEvent→TrainingRun→ModelVersion→Experiment lineage 回读成功。Distilled 与
+Reward Model 复用同一条 receipt 合约；scope 漂移、字段歧义、未成功 run、serving
+shadow 或 prod 事件均在下游调用前失败关闭。证据见
+[`batch3E-model-lifecycle-local-verification.md`](docs/phase3/evidence/batch3E-model-lifecycle-local-verification.md)。
+该闭环不启动 worker/GPU，也不把 injected Registry/Gateway 当成真实部署。
 
 #### 3C2-3 Workflow → 3D Experiment draft 边界
 
