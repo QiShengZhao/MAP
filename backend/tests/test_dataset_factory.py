@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from agent.intelligence.dataset.factory import (
     DatasetApprovalError,
@@ -14,6 +16,7 @@ from agent.intelligence.dataset.factory import (
     assert_no_dataset_leakage,
 )
 from agent.intelligence.governance.consent import ConsentViolation
+from app.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
 
 
 def _raw(**overrides) -> RawSample:
@@ -160,6 +163,132 @@ async def test_repository_rejects_writes_to_frozen_version(db_session):
     assert version.proposal_ref == "proposal-3e0-3"
     with pytest.raises(DatasetFrozenError):
         await repo.update_version(version.id, sample_count=2)
+
+
+@pytest.mark.asyncio
+async def test_repository_persists_factory_result_without_payload_and_replays_across_sessions(
+        db_engine):
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    result = await DatasetFactory().build(
+        tenant_id="tenant-1", env="sim", dataset_name="refund-sft",
+        dataset_type="sft", samples=[_raw()])
+    manifest_uri = "datasets/tenant-1/sim/refund-sft/v1/manifest.json"
+    async with factory() as session:
+        version = await DatasetRepository(session).persist_factory_result(
+            tenant_id="tenant-1", env="sim", dataset_name="refund-sft",
+            dataset_type="sft", version=1, manifest_uri=manifest_uri,
+            result=result)
+        assert (version.tenant_id, version.env, version.manifest_hash, version.status) == (
+            "tenant-1", "sim", result.manifest_hash, "draft")
+
+    async with factory() as fresh:
+        version = await fresh.scalar(select(DatasetVersion))
+        dataset = await fresh.scalar(select(Dataset))
+        split = await fresh.scalar(select(DatasetSplit))
+        sample = await fresh.scalar(select(DatasetSample))
+        assert (dataset.tenant_id, dataset.name, dataset.dataset_type) == (
+            "tenant-1", "refund-sft", "sft")
+        assert (split.name, split.sample_count, split.manifest_uri) == (
+            "train", 1, manifest_uri)
+        assert sample.dataset_version_id == version.id
+        assert sample.metadata_json == {
+            "evaluation_status": "not_evaluated", "pii_types": ["email"]}
+        assert "payload" not in sample.metadata_json
+        assert "alice@example.test" not in str(sample.metadata_json)
+
+    async with factory() as replay:
+        replayed = await DatasetRepository(replay).persist_factory_result(
+            tenant_id="tenant-1", env="sim", dataset_name="refund-sft",
+            dataset_type="sft", version=1, manifest_uri=manifest_uri,
+            result=result)
+        assert replayed.id == version.id
+    async with factory() as checked:
+        assert await checked.scalar(select(func.count()).select_from(Dataset)) == 1
+        assert await checked.scalar(select(func.count()).select_from(DatasetVersion)) == 1
+        assert await checked.scalar(select(func.count()).select_from(DatasetSplit)) == 1
+        assert await checked.scalar(select(func.count()).select_from(DatasetSample)) == 1
+
+
+@pytest.mark.asyncio
+async def test_factory_registry_conflicts_preflight_before_any_mutation(db_engine):
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    initial = await DatasetFactory().build(
+        tenant_id="tenant-1", env="sim", dataset_name="refund-sft",
+        dataset_type="sft", samples=[_raw()])
+    manifest_uri = "datasets/tenant-1/sim/refund-sft/v1/manifest.json"
+    async with factory() as session:
+        repo = DatasetRepository(session)
+        await repo.persist_factory_result(
+            tenant_id="tenant-1", env="sim", dataset_name="refund-sft",
+            dataset_type="sft", version=1, manifest_uri=manifest_uri, result=initial)
+
+    changed_governance = await DatasetFactory(evaluator=lambda _sample: "rejected").build(
+        tenant_id="tenant-1", env="sim", dataset_name="refund-sft",
+        dataset_type="sft", samples=[_raw()])
+    changed_hash = await DatasetFactory().build(
+        tenant_id="tenant-1", env="sim", dataset_name="refund-sft",
+        dataset_type="sft", samples=[_raw(payload={"intent": "different"})])
+    async with factory() as conflict:
+        repo = DatasetRepository(conflict)
+        for conflicting in (changed_governance, changed_hash):
+            with pytest.raises(ValueError, match="factory result conflicts"):
+                await repo.persist_factory_result(
+                    tenant_id="tenant-1", env="sim", dataset_name="refund-sft",
+                    dataset_type="sft", version=1, manifest_uri=manifest_uri,
+                    result=conflicting)
+        with pytest.raises(ValueError, match="factory result scope conflicts"):
+            await repo.persist_factory_result(
+                tenant_id="tenant-1", env="prod", dataset_name="refund-sft",
+                dataset_type="sft", version=1, manifest_uri=manifest_uri, result=initial)
+    async with factory() as checked:
+        assert await checked.scalar(select(func.count()).select_from(Dataset)) == 1
+        assert await checked.scalar(select(func.count()).select_from(DatasetVersion)) == 1
+        assert await checked.scalar(select(func.count()).select_from(DatasetSplit)) == 1
+        assert await checked.scalar(select(func.count()).select_from(DatasetSample)) == 1
+
+
+@pytest.mark.asyncio
+async def test_factory_registry_exact_replay_preserves_frozen_version_and_rejects_extra_split(
+        db_engine):
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    result = await DatasetFactory().build(
+        tenant_id="tenant-1", env="sim", dataset_name="refund-sft",
+        dataset_type="sft", samples=[_raw()])
+    manifest_uri = "datasets/tenant-1/sim/refund-sft/v1/manifest.json"
+    async with factory() as initial:
+        version = await DatasetRepository(initial).persist_factory_result(
+            tenant_id="tenant-1", env="sim", dataset_name="refund-sft",
+            dataset_type="sft", version=1, manifest_uri=manifest_uri, result=result)
+        version_id = version.id
+    async with factory() as lifecycle:
+        repo = DatasetRepository(lifecycle)
+        await repo.approve_version(
+            version_id, approved_by="reviewer-1", reason="reviewed",
+            proposal_ref="proposal-3e")
+        frozen = await repo.freeze_version(version_id)
+        frozen_at = frozen.frozen_at
+        await lifecycle.commit()
+    async with factory() as replay:
+        returned = await DatasetRepository(replay).persist_factory_result(
+            tenant_id="tenant-1", env="sim", dataset_name="refund-sft",
+            dataset_type="sft", version=1, manifest_uri=manifest_uri, result=result)
+        assert (returned.id, returned.status, returned.is_frozen, returned.frozen_at) == (
+            version_id, "frozen", True, frozen_at)
+    async with factory() as extended:
+        extended.add(DatasetSplit(
+            dataset_version_id=version_id, tenant_id="tenant-1", env="sim",
+            name="eval", sample_count=0, manifest_uri=manifest_uri))
+        await extended.commit()
+    async with factory() as rejected:
+        with pytest.raises(ValueError, match="factory result conflicts"):
+            await DatasetRepository(rejected).persist_factory_result(
+                tenant_id="tenant-1", env="sim", dataset_name="refund-sft",
+                dataset_type="sft", version=1, manifest_uri=manifest_uri, result=result)
+    async with factory() as checked:
+        version = await checked.get(DatasetVersion, version_id)
+        assert (version.status, version.is_frozen, version.frozen_at) == (
+            "frozen", True, frozen_at)
+        assert await checked.scalar(select(func.count()).select_from(DatasetSample)) == 1
 
 
 def test_dataset_leakage_checks_ids_hashes_env_and_rsi_visibility():
