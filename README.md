@@ -1505,8 +1505,10 @@ ACL、备份恢复、RTO/RPO 或生产故障演练证据。
 
 #### 3E/3G 本地模型生命周期边界
 
-`LocalModelLifecycleAdapters` 将 ContinuousTraining 的 `model_eval` 和 `shadow`
-阶段接到显式注入的 completed-run、Registry、shadow 与 lineage authority；仅接受
+ContinuousTraining 在 durable queued Run readback 后返回 `training_queued`，不会在同一
+调用里假装 worker 已完成。`LocalModelLifecycleAdapters` 在后续收到外部 succeeded
+receipt 后，将 `model_eval` 和 `shadow` 阶段接到显式注入的 completed-run、Registry、
+shadow 与 lineage authority；仅接受
 独立 `succeeded` TrainingRun receipt，并要求 Registry admission 精确绑定
 tenant/env/run/model/artifact。最终 shadow 必须 `serving_enabled=false`，且
 TriggerEvent→TrainingRun→ModelVersion→Experiment lineage 回读成功。Distilled 与

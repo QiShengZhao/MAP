@@ -3,7 +3,9 @@
 日期：2026-08-24
 状态：**LOCAL PASS / EXTERNAL WORKER AND GATEWAY PENDING**
 
-`LocalModelLifecycleAdapters` 为 `ContinuousTrainingService` 提供真实的
+ContinuousTraining 首次提交会在持久化并回读 queued Run 后返回
+`training_queued`，不会继续调用 model evaluation 或 shadow。外部 worker 独立写入
+succeeded authority receipt 后，`LocalModelLifecycleAdapters` 才提供
 `model_eval` 与 `shadow` stage adapter。它只接受独立 completion authority 返回的
 精确 `CompletedTrainingRunReceipt(status=succeeded)`，随后要求：
 

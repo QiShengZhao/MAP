@@ -45,6 +45,29 @@ def _training_output():
     }
 
 
+def _durable_training_output(job):
+    """Exact secret-free receipt produced by the SQL submission boundary."""
+    return {
+        "passed": True, "job_id": "persistent-job-1", "run_id": "run-1",
+        "view": {
+            "job": {
+                "job_id": "persistent-job-1", "source_job_id": job.job_id,
+                "tenant_id": "tenant-1", "env": "sim", "version": 2,
+                "trigger": "manual", "status": "queued",
+                "dataset_version_id": "dataset-v1", "config_id": "config-v1",
+                "idempotent": False,
+            },
+            "run": {
+                "run_id": "run-1", "job_id": "persistent-job-1",
+                "tenant_id": "tenant-1", "env": "sim", "status": "queued",
+                "mode": "local", "submission_fingerprint": HASH_A,
+                "idempotent": False,
+            },
+        },
+        "idempotent": False,
+    }
+
+
 class _Completion:
     def __init__(self, model_kind="distilled", *, malformed=False):
         self.model_kind = model_kind
@@ -136,17 +159,20 @@ async def test_same_persistent_lifecycle_supports_distilled_and_reward_models(mo
 
 
 @pytest.mark.asyncio
-async def test_continuous_training_runs_real_model_eval_and_shadow_adapters():
+async def test_continuous_training_stops_queued_then_completed_receipt_runs_lifecycle():
     lifecycle, *_ = _lifecycle("distilled")
     calls = []
 
     def pre_stage(*, stage, **_kwargs):
         calls.append(stage)
-        return {"passed": True, "stage": stage}
+        return {
+            "passed": True, "stage": stage,
+            "dataset_version_id": "dataset-v1",
+        }
 
-    def training(*, stage, **_kwargs):
+    def training(*, stage, job, **_kwargs):
         calls.append(stage)
-        return _training_output()
+        return _durable_training_output(job)
 
     adapters = {
         "data_window": pre_stage, "dataset_build": pre_stage,
@@ -159,13 +185,24 @@ async def test_continuous_training_runs_real_model_eval_and_shadow_adapters():
 
     report = await service.run(_event())
 
-    assert report.status == "completed_shadow"
+    assert report.status == "training_queued"
     assert [stage.stage for stage in report.stages] == [
         "data_window", "dataset_build", "quality_gate", "training",
-        "model_eval", "shadow",
     ]
-    assert report.stages[-1].output["serving_enabled"] is False
-    assert report.stages[-1].output["lineage_sha256"] == HASH_B
+    assert report.stages[-1].status == "queued"
+    assert calls == ["data_window", "dataset_build", "quality_gate", "training"]
+
+    # A later worker-owned succeeded receipt resumes the second half through
+    # the exact same durable training receipt; the first call never pretends
+    # that queued means completed.
+    queued = _durable_training_output(report.job)
+    evaluation = await lifecycle.model_eval(
+        event=_event(), context={"training": queued})
+    observed = await lifecycle.shadow(
+        event=_event(), context={"model_eval": evaluation})
+    assert observed["status"] == "completed_shadow"
+    assert observed["serving_enabled"] is False
+    assert observed["lineage_sha256"] == HASH_B
 
 
 @pytest.mark.asyncio
