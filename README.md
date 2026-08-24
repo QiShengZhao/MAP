@@ -1484,7 +1484,7 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | **3B Eval 智能** | EvalRegistry · Judge · 背离监控 · Reward · 标注 | 已完成（含 Console Eval / Annotation 页） |
 | **3C Optimization Platform** | OptimizationJob · RSI 窄通路 · Candidate / Gate | **本地完成**：统一 Job、各层窄通路、Workflow Experiment draft 与 Memory/RAG seam 已落代码和定向验证 |
 | **3D Experiment Platform** | Experiment Service · 永久 holdout · Shadow / Canary / A-B / MAB · Promotion / Rollback · Drift | **本地完成**：平台代码、simulation/shadow authority、晋级/回滚契约和本地回放已落地 |
-| **3E Dataset & Training** | Dataset Factory · Training · Distillation · Model/Reward Registry | **本地完成**：Dataset/Training/Registry、发布、artifact exact-byte 校验与 queued run→completed authority→Registry admission 垂直链已落地；外部 worker/GPU 保留为注入边界 |
+| **3E Dataset & Training** | Dataset Factory · Training · Distillation · Model/Reward Registry | **PARTIAL**：Dataset/Training/Registry、发布与 artifact exact-byte admission 基础已落地；Distillation 已真实贯通 Factory→冻结 Registry→queued Run，但尚未把 worker succeeded→Model Eval/Registry→本地 shadow/lineage 接回主链，Reward Model 仍待复用同一持久链 |
 | **3F Policy Learning** | OPE · Signal Adapter · Policy Candidate · Process Reward · Shadow Adapter | **本地完成**：Signal→Bandit/OPE→Tool Policy Candidate→Gate→3D simulation draft 单一编排入口已落地；RM/Process Reward 诚实标记为未消费注入边界 |
 | **3G Continuous Intelligence** | Continuous Eval/Training/Optimization · Auto Experiment/Promotion | **本地完成**：五类训练触发、持久 ledger、自动实验及 sim 白名单 L4 Promotion 全循环已落地，prod 强制转人工 |
 | **3I 数据中台** | Metric Registry · DWS · Data API（指标口径唯一） | **本地完成**：Registry、DWD/DWS/ADS、Data API、DQ、Catalog、报表与定向测试已落地 |
@@ -1654,6 +1654,7 @@ docker compose logs -f risk-consumer flink-jobmanager doris-fe
 
 ## Phase 3 本地收口日志
 
+- 2026-08-24 · 3E5 Distillation → queued Training：删除原内存 evaluator/registry/gateway 伪成功路径；强模型标注经 Factory 写入真实 Dataset Registry，显式人审后冻结，再持久化精确 Config/Job 并通过既有 Submission authority 写入唯一 queued Run。跨 session 重放绑定请求、Dataset、审批与 submission lineage；descriptor 临时失败仅保留 frozen Dataset，精确重试不重跑 teacher/Factory，变异请求零新增。该状态不代表训练完成、模型准入、shadow 流量或生产部署。
 - 2026-08-24 · 3E3 Model Registry admission：Registry artifact 的 canonical URI/SHA-256 经显式 byte authority 验证后才可进入既有 evaluated gate；artifact 与 EvalSuite/benchmark 身份持久绑定，跨 session 精确重放不重读对象。该闭环仅为本地 SQLite/fake object storage 验证，不代表生产 S3/IAM、部署或 serving 已完成。
 - 2026-08-24 · 3E4 TrainingJob → TrainingRun：冻结 DatasetVersion 与同租户/env TrainingConfig 先持久化并回读 queued TrainingJob，再经既有 Trainer Adapter submission authority 写入并回读唯一 queued TrainingRun；重放绑定完整 job/run/descriptor 身份，失败保留 Job 且不伪造 Run。该闭环仅落本地训练元数据，不启动 trainer、GPU、provider 请求或生产部署。
 - 2026-08-24 · 3E0 Factory → Dataset Registry：确定性 FactoryResult 经全量 scope、manifest、治理字段预检后原子写入 Dataset/DatasetVersion/Split/Sample；样本 payload 不落库，跨 session 重放不重复，已批准或冻结版本仅按不可变身份只读复用。该闭环仅验证本地 SQLite 元数据，不包含 Parquet/Object Storage 或生产部署。

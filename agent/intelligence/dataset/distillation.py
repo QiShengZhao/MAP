@@ -1,9 +1,8 @@
-"""Tool-routing distillation narrow path (3E5-1).
+"""Tool-routing distillation: Factory to durable queued-training metadata.
 
-This is an orchestration contract, not a trainer or model-serving
-implementation.  Every side effect is injected behind an adapter so tests
-and offline jobs can exercise the complete evidence chain without network or
-GPU access.
+This module does not evaluate models, register artifacts, deploy, or shadow
+traffic.  Its only successful outcome is a frozen DatasetVersion and a queued
+TrainingRun produced through the existing submission authority.
 """
 from __future__ import annotations
 
@@ -86,6 +85,8 @@ class DistillationRequest:
                                   (self.proposal_ref, "proposal_ref")):
             if not isinstance(value, str) or not value.strip():
                 raise DistillationError(f"{field_name} is required")
+        for field_name in ("approved_by", "approval_reason", "proposal_ref"):
+            object.__setattr__(self, field_name, getattr(self, field_name).strip())
         if not self.tasks or any(not isinstance(task, Mapping) for task in self.tasks):
             raise DistillationError("tasks must be a non-empty mapping sequence")
         for task in self.tasks:
@@ -187,6 +188,11 @@ class DistillationPipeline:
             f"map/distillation/{kind}/{request.tenant_id}/{request.env}/"
             f"{request.idempotency_key}/{request.version}"))
 
+    def _manifest_uri(self, request: DistillationRequest) -> str:
+        return (f"datasets/{request.tenant_id}/{request.env}/"
+                f"{self._name('dataset', request)}/v{request.version}/"
+                f"{request.fingerprint}/manifest.json")
+
     def _result(self, *, request: DistillationRequest, manifest_hash: str,
                 dataset_version_id: str, training_job_id: str,
                 training_run_id: str) -> DistillationRunResult:
@@ -206,7 +212,9 @@ class DistillationPipeline:
                 "training_run_id": training_run_id, "queued": True,
             })
 
-    async def _durable_replay(self, request: DistillationRequest) -> DistillationRunResult | None:
+    async def _durable_replay(
+            self, request: DistillationRequest
+    ) -> tuple[DistillationRunResult | None, tuple[str, str] | None]:
         """Return only an exact, already-submitted durable request.
 
         The check runs before teacher/factory/trainer calls, so an exact fresh
@@ -231,10 +239,28 @@ class DistillationPipeline:
                     TrainingJob.id == self._id("job", request)))
                 config_with_id = await self.session.scalar(select(TrainingConfig).where(
                     TrainingConfig.id == self._id("config", request)))
-                if (config is not None or job_with_id is not None or config_with_id is not None or
-                        dataset_identity is not None):
+                if config is not None or job_with_id is not None or config_with_id is not None:
                     raise DistillationIdempotencyError("idempotency_key durable identity conflicts")
-                return None
+                if dataset_identity is None:
+                    return None, None
+                versions = list((await self.session.scalars(select(DatasetVersion).where(
+                    DatasetVersion.dataset_id == dataset_identity.id))).all())
+                if len(versions) != 1:
+                    raise DistillationIdempotencyError("idempotency_key durable identity conflicts")
+                dataset = versions[0]
+                if ((dataset_identity.tenant_id, dataset_identity.name,
+                     dataset_identity.dataset_type, dataset.tenant_id, dataset.env,
+                     dataset.version, dataset.manifest_uri, dataset.status,
+                     dataset.is_frozen, dataset.approved_by, dataset.approval_reason,
+                     dataset.proposal_ref, dataset.approved_at is not None) != (
+                        request.tenant_id, self._name("dataset", request), "distillation",
+                        request.tenant_id, request.env, request.version,
+                        self._manifest_uri(request), "frozen", True,
+                        request.approved_by, request.approval_reason,
+                        request.proposal_ref, True) or
+                        not isinstance(dataset.manifest_hash, str) or len(dataset.manifest_hash) != 64):
+                    raise DistillationIdempotencyError("idempotency_key durable identity conflicts")
+                return None, (dataset.id, dataset.manifest_hash)
             expected_job = {
                 "id": self._id("job", request), "tenant_id": request.tenant_id,
                 "env": request.env, "version": request.version,
@@ -275,9 +301,10 @@ class DistillationPipeline:
                     (dataset.tenant_id, dataset.env, dataset.status, dataset.is_frozen) != (
                         request.tenant_id, request.env, "frozen", True) or
                     (dataset_identity.tenant_id, dataset_identity.name,
-                     dataset_identity.dataset_type, dataset.version) != (
+                     dataset_identity.dataset_type, dataset.version,
+                     dataset.manifest_uri) != (
                         request.tenant_id, self._name("dataset", request),
-                        "distillation", request.version) or
+                        "distillation", request.version, self._manifest_uri(request)) or
                     job.dataset_version_id != dataset.id or
                     job.lineage != {
                         "distillation_fingerprint": request.fingerprint,
@@ -308,13 +335,9 @@ class DistillationPipeline:
             return self._result(
                 request=request, manifest_hash=dataset.manifest_hash,
                 dataset_version_id=dataset.id, training_job_id=job.id,
-                training_run_id=runs[0].id)
+                training_run_id=runs[0].id), None
 
-    async def run(self, request: DistillationRequest) -> DistillationRunResult:
-        replay = await self._durable_replay(request)
-        if replay is not None:
-            return replay
-        labels: list[TeacherLabel] = []
+    async def _create_frozen_dataset(self, request: DistillationRequest) -> tuple[str, str]:
         samples: list[RawSample] = []
         generation_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
         for index, task in enumerate(request.tasks):
@@ -323,7 +346,6 @@ class DistillationPipeline:
                 seed=request.seed + index))
             if not isinstance(label, TeacherLabel):
                 raise DistillationIntegrationError("teacher must return TeacherLabel")
-            labels.append(label)
             payload = {
                 "input": dict(task),
                 "teacher_output": dict(label.teacher_output),
@@ -352,9 +374,7 @@ class DistillationPipeline:
         if dataset.training_eligible is not True:
             raise DistillationIntegrationError("factory dataset is not training eligible")
         dataset_name = self._name("dataset", request)
-        manifest_uri = (
-            f"datasets/{request.tenant_id}/{request.env}/{dataset_name}/"
-            f"v{request.version}/manifest.json")
+        manifest_uri = self._manifest_uri(request)
         repository = DatasetRepository(self.session)
         try:
             await repository.persist_factory_result(
@@ -409,6 +429,16 @@ class DistillationPipeline:
                 raise DistillationIntegrationError("dataset is not frozen")
             dataset_id = persisted_dataset.id
             dataset_manifest_hash = persisted_dataset.manifest_hash
+        return dataset_id, dataset_manifest_hash
+
+    async def run(self, request: DistillationRequest) -> DistillationRunResult:
+        replay, partial = await self._durable_replay(request)
+        if replay is not None:
+            return replay
+        if partial is None:
+            dataset_id, dataset_manifest_hash = await self._create_frozen_dataset(request)
+        else:
+            dataset_id, dataset_manifest_hash = partial
 
         config = TrainingConfig(
             id=self._id("config", request), tenant_id=request.tenant_id, env=request.env,

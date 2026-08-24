@@ -185,19 +185,48 @@ async def test_draft_dataset_cannot_submit_a_queued_run(db_engine):
 @pytest.mark.asyncio
 async def test_failed_descriptor_rolls_back_training_config_job_and_run(db_engine):
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    request = _request(idempotency_key="partial-retry")
     async with factory() as session:
         with pytest.raises(DistillationIntegrationError, match="training submission failed"):
-            await _pipeline(session, trainer=Trainer(fails=True)).run(_request())
+            await _pipeline(session, trainer=Trainer(fails=True)).run(request)
     async with factory() as checked:
-        # The approved/frozen Factory Dataset is durable; the subsequent
-        # Config/Job/Run transaction is atomic and leaves no queued metadata.
+        # The frozen Factory Dataset is durable; Config/Job/Run rolled back.
         assert await checked.scalar(select(func.count()).select_from(DatasetVersion)) == 1
         assert await checked.scalar(select(func.count()).select_from(TrainingConfig)) == 0
         assert await checked.scalar(select(func.count()).select_from(TrainingJob)) == 0
         assert await checked.scalar(select(func.count()).select_from(TrainingRun)) == 0
+    async with factory() as conflict:
+        teacher, trainer = Teacher(), Trainer()
+        for mutated in (
+            _request(idempotency_key="partial-retry", version=3),
+            _request(idempotency_key="partial-retry",
+                     tasks=({"input": "cancel", "available_tools": []},)),
+            _request(idempotency_key="partial-retry", baseline_quality=.81),
+            _request(idempotency_key="partial-retry", approval_reason="different review"),
+        ):
+            with pytest.raises(DistillationIdempotencyError, match="durable identity"):
+                await _pipeline(conflict, teacher=teacher, trainer=trainer).run(mutated)
+        assert teacher.calls == [] and trainer.requests == []
+    async with factory() as recovery:
+        teacher, trainer = Teacher(), Trainer()
+        result = await _pipeline(recovery, teacher=teacher, trainer=trainer).run(request)
+        assert result.status == "training_queued"
+        assert teacher.calls == []  # exact partial recovery never rebuilds samples
+        assert len(trainer.requests) == 1
+    async with factory() as verified:
+        assert await verified.scalar(select(func.count()).select_from(Dataset)) == 1
+        assert await verified.scalar(select(func.count()).select_from(DatasetVersion)) == 1
+        assert await verified.scalar(select(func.count()).select_from(DatasetSplit)) == 1
+        assert await verified.scalar(select(func.count()).select_from(DatasetSample)) == 1
+        assert await verified.scalar(select(func.count()).select_from(TrainingConfig)) == 1
+        assert await verified.scalar(select(func.count()).select_from(TrainingJob)) == 1
+        assert await verified.scalar(select(func.count()).select_from(TrainingRun)) == 1
 
 
 def test_distillation_request_requires_human_approval_evidence_and_scope():
+    assert _request(
+        approved_by=" reviewer-1 ", approval_reason=" dataset reviewed ",
+        proposal_ref=" proposal-3e5 ").fingerprint == _request().fingerprint
     with pytest.raises(DistillationError, match="approved_by"):
         _request(approved_by="")
     with pytest.raises(DistillationError, match="env"):
