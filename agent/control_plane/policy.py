@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
+import re
 from typing import Any, Callable, Iterable, Mapping
 
 from agent.control_plane.contracts import CapabilityContract, ContractEnvironment
@@ -178,16 +179,44 @@ _SECRET_KEYS = frozenset({
 })
 
 
+def _is_secret_key(key: Any) -> bool:
+    normalized = str(key).strip().lower().replace("-", "_")
+    compact = normalized.replace("_", "")
+    if normalized in _SECRET_KEYS or compact in {
+        item.replace("_", "") for item in _SECRET_KEYS
+    }:
+        return True
+    return any(marker in compact for marker in (
+        "secret", "token", "password", "credential", "authorization",
+        "cookie", "apikey", "privatekey", "accesskey"))
+
+
+_USERINFO = re.compile(r"([a-z][a-z0-9+.-]*://)([^\s/@]+)@", re.IGNORECASE)
+_LABELLED_SECRET = re.compile(
+    r"((?:token|password|secret|credential|authorization|cookie|"
+    r"api[\s_-]*key|private[\s_-]*key|access[\s_-]*key)\s*[:=]\s*)"
+    r"(\"[^\"]*\"|'[^']*'|[^\s,;}]+)", re.IGNORECASE)
+_BEARER = re.compile(r"(bearer\s+)[^\s,;}]+", re.IGNORECASE)
+
+
+def _redact_string(value: str) -> str:
+    safe = _USERINFO.sub(r"\1[redacted]@", value)
+    safe = _BEARER.sub(r"\1[redacted]", safe)
+    return _LABELLED_SECRET.sub(r"\1[redacted]", safe)
+
+
 def redact_event_payload(value: Any) -> Any:
     """Remove secret-bearing keys before trajectory/event persistence."""
     if isinstance(value, Mapping):
         return {
             str(key): redact_event_payload(nested)
             for key, nested in value.items()
-            if str(key).strip().lower().replace("-", "_") not in _SECRET_KEYS
+            if not _is_secret_key(key)
         }
     if isinstance(value, (list, tuple, set)):
         return [redact_event_payload(item) for item in value]
+    if isinstance(value, str):
+        return _redact_string(value)
     return value
 
 

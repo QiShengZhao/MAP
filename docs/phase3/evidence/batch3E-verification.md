@@ -30,6 +30,32 @@
 
 结果：**111 passed**（53.62s，2 个既有依赖 warning）。
 
+3E0 metadata Diff/Export 专项（隔离 SQLite）：
+
+```text
+../.venv-test/bin/python -m pytest -o addopts='' --no-cov -q \
+  tests/test_dataset_metadata.py
+```
+
+结果：**5 passed**（56.82s，2 个既有依赖 warning）。覆盖 tenant/env 精确读取、
+冻结元数据治理字段、无样本 payload/secret、camelCase 敏感键、URL query
+token/signature、Bearer 与带标签秘密脱敏、确定性 Diff、带 schema/checksum
+的稳定 metadata Export、显式授权与 draft freeze 硬闸；未连接真实对象存储。
+
+冻结 DatasetVersion governed Parquet 专项（隔离 SQLite + fake object store，真实
+PyArrow 读回）：
+
+```text
+../.venv-test/bin/python -m pytest -o addopts='' --no-cov -q \
+  tests/test_dataset_parquet.py
+```
+
+结果：**16 passed**（61.85s，2 个既有依赖 warning）。覆盖精确 tenant/env/version
+与 frozen 硬闸、显式 `SampleContentResolver`、受限源 bucket/prefix、payload canonical
+hash 校验、稳定 `payload_json` 与治理列、PII/secret 不落盘、稳定 object key/content
+hash、重复确定性及失败前零写入；本次未连接本地 MinIO，真实 object-store
+integration **NOT RUN**。
+
 ```text
 ../.venv-test/bin/python -m pytest -o addopts='' -q tests/test_training_lineage.py
 ```
@@ -43,24 +69,24 @@
 
 结果：**23 passed**（5.77s，2 个既有依赖 warning）。
 
-Alembic 结构检查：`PYTHONPATH=.. ../.venv-test/bin/python -m alembic heads` → **0148 (head)**。使用临时 SQLite 文件执行 `stamp 0130` → `upgrade head` → `current`，0145、0146、0147、0148 全部成功，最终为 **0148 (head)**。这证明 3E 新增迁移链在 SQLite 隔离数据库可升级；没有把它外推成 PostgreSQL 生产迁移证据。完整旧链从 base 运行仍受既有 0113 SQLite constraint ALTER 限制，PostgreSQL 本次因本地服务不可用未运行。
+Alembic 结构检查：`PYTHONPATH=.. ../.venv-test/bin/python -m alembic heads` → **0149 (head)**；0148 仍是 3E4 Training Platform migration，0149 是后续 Agent Control Plane migration。使用临时 SQLite 文件执行 `stamp 0130` → `upgrade head` → `current`，0145、0146、0147、0148（以及当前 head 的 0149）成功。这证明 3E 新增迁移链在 SQLite 隔离数据库可升级；没有把它外推成 PostgreSQL 生产迁移证据。完整旧链从 base 运行仍受既有 0113 SQLite constraint ALTER 限制，PostgreSQL 本次因本地服务不可用未运行。
 
 ## 3E0–3E6 任务逐项核对
 
 | 任务 | 状态 | 已验证内容 | 证据/剩余缺口 |
 |---|---|---|---|
-| 3E0-1 Dataset Registry 四表 | **PARTIAL** | `Dataset`/`DatasetVersion`/`Split`/`Sample`、13 类型、tenant/env、治理字段、冻结 guard、0145 迁移和 PLATFORM 绑定 | Registry metadata 契约与隔离迁移通过；计划所列 Diff/Export 等能力没有独立可执行服务/验收证据，Lake/Dataset bytes 未做真实对象存储验证 |
+| 3E0-1 Dataset Registry 四表 | **PARTIAL** | `Dataset`/`DatasetVersion`/`Split`/`Sample`、13 类型、tenant/env、治理字段、冻结 guard、0145 迁移和 PLATFORM 绑定；新增独立 metadata `read/diff/export` 服务及 frozen governed Parquet publisher，显式 `SampleContentResolver` 读取并校验 payload canonical hash，精确 scope、授权、secret-free、确定性 key/hash 与读回校验 | 真实 MinIO/object storage integration 未运行，故保持 PARTIAL |
 | 3E0-2 Factory 管线 | **PASS** | raw→filtering→privacy→dedup→quality→labeling→evaluation→version；确定性 manifest、PII 未知类型 fail-loud、consent 硬闸、冻结写入拒绝 | `test_dataset_factory.py` 全部覆盖；真实 Lake manifest store 未连接 |
 | 3E0-3 Leakage/Approval | **PASS** | train/eval/held-out ID 与 content hash 隔离、env 隔离、RSI 可见性、审批后冻结 | `test_dataset_factory.py`、`test_dataset_registry.py`；仅本地数据库证据 |
 | 3E1-1 13 类 Dataset schema | **PASS** | 13 类闭集注册、schema version、unknown type/field fail-loud、Tool-use/Planning step action label | `test_dataset_types.py` |
 | 3E1-2 首批四类物化 | **PASS** | SFT、Preference（六来源闭集）、Distillation、Regression/hard-example 输入校验与治理继承 | `test_dataset_materializers.py` |
 | 3E1-3 fact_training_samples + lineage | **PARTIAL** | PG projection SQL、Dataset→Trajectory lineage 去重/租户隔离通过 | `test_dataset_fact_lineage.py`；只验证 projection/本地 DB，未连接真实 Doris、未完成 PG↔Doris 对账 |
 | 3E2-1 Synthetic | **PASS** | Scenario/Task/Adversarial/Failure 四生成器、User/Environment simulator、确定性、tenant/env、六标记、训练用途拒绝 | `test_synthetic_data.py`；生成器是 evaluation-only 契约，未证明线上评估集生产运行 |
-| 3E3-1 Registry 八实体/八类型 | **PASS** | 八实体、八 model type、tenant/env/version、复合 scope 约束、secret_ref、部署状态约束、0147 迁移 | `test_model_registry.py`、隔离 SQLite `0130→0148` |
+| 3E3-1 Registry 八实体/八类型 | **PASS** | 八实体、八 model type、tenant/env/version、复合 scope 约束、secret_ref、部署状态约束、0147 迁移 | `test_model_registry.py`、隔离 SQLite `0130→0147`（随后由 0148/0149 继续升级） |
 | 3E3-2 外部模型入册/router 灰度 | **PARTIAL** | JSON import、漂移检测、Registry resolver、Registry 不可用时 JSON fallback、gray-path 测试通过 | `test_model_registry_adapter.py`；没有生产灰度开关全开、真实 provider/router 流量或零漂移对账证据 |
 | 3E3-3 Model Eval 准入 | **PASS** | EvalSuite 绑定、required benchmark、passed/evidence/threshold、失败版本保持不可路由 | `test_model_registry_service.py` |
 | 3E3-4 Deployment/serving | **PARTIAL** | registered→evaluated→shadow/canary→serving→retired、canary 需 3D experiment、serving 需 routable、自托管 OpenAI-compatible endpoint | `test_model_registry_service.py`；状态机和端点是纯契约，未运行真实 Gateway/new-api serving |
-| 3E4-1 Trainer Adapter 双态/元数据 | **PASS** | API/local 双态 descriptor、secret_ref-only、argv + shell=False、7 类 Training metadata、scope/status/迁移 0148 | `test_training_models.py`；ADR 明确训练由外部 worker/provider 执行，本次没有真实 provider/GPU 运行 |
+| 3E4-1 Trainer Adapter 双态/元数据 | **PARTIAL** | API/local 双态 descriptor、secret_ref-only（统一拒绝 URL userinfo、敏感 query/fragment、Bearer/tagged raw）、argv + shell=False、7 类 Training metadata、scope/status、0148 迁移；queued Job→queued TrainingRun 原子提交服务保持 Job queued，覆盖幂等/模式冲突和 secret-free view | `test_training_models.py`、`test_training_submission_service.py` 及 3G training-stage 联合测试；仅生成并持久化 descriptor，未真实提交外部 provider、worker 或 GPU 训练 |
 | 3E4-2 SFT/Preference 可复现 | **PASS** | scope-bound fingerprint、同 seed+dataset version、指标 threshold、TrainingRun lineage、注入 trainer 编排 | `test_training_reproducibility.py`；没有真实训练重跑，外部执行属于计划边界 |
 | 3E5-1 蒸馏窄通路 | **PARTIAL** | teacher→distillation dataset→training request→quality/cost gate→registry→shadow adapter；不达标返回 dataset_ready 且不触发 shadow；幂等 | `test_distillation.py`；全程使用 fake/injected teacher/trainer/registry/gateway，**没有真实训练、真实 Gateway shadow 或真实任务质量/成本证据** |
 | 3E5-2 Model/Dataset lineage | **PASS** | ModelVersion→TrainingRun→DatasetVersion→Samples→Trajectory 双向查询、五连问、幂等、租户/env 隔离、cycle-safe | `test_training_lineage.py` 5 passed；本地 lineage DB 证据 |
@@ -92,7 +118,7 @@ Alembic 结构检查：`PYTHONPATH=.. ../.venv-test/bin/python -m alembic heads`
 ```text
 cd backend
 PYTHONPATH=.. ../.venv-test/bin/python -m alembic heads
-# 期望：0148 (head)
+# 期望：0149 (head；0148 为 3E4 Training Platform)
 
 # 使用显式临时 SQLite 文件，避免污染仓库：
 audit_tmp=$(mktemp -d)
@@ -102,7 +128,7 @@ DATABASE_URL=sqlite:///$audit_tmp/3e.db PYTHONPATH=.. \
   ../.venv-test/bin/python -m alembic upgrade head
 DATABASE_URL=sqlite:///$audit_tmp/3e.db PYTHONPATH=.. \
   ../.venv-test/bin/python -m alembic current
-# 期望：0148 (head)
+# 期望：0149 (head；0148 为 3E4 Training Platform)
 ```
 
 本次还尝试了 `alembic upgrade 0130:head --sql`；0145 使用 `inspect(op.get_bind())`，在 Alembic offline MockConnection 上不能生成 SQL，因此该 offline 模式记为 **NOT RUN/工具限制**，不改迁移实现作为本审计副作用。

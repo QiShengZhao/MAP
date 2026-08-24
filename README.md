@@ -354,6 +354,14 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 - 工具：`memory_search` · `memory_write` · `memory_update` · `memory_forget`
 - REST：`/v1/memories` CRUD + 关键词检索（embedding 可选）
 
+三期 3C5 另有一个本地、离线的 Memory/RAG optimization seam：它消费当前
+Runner `retrieval.result` 信号形状，复用 Context/Memory/RAG 的离线 optimizer，
+在 tenant/env scoped evidence、现有 `gate_change()`（全量 held-out）与独立人审后只生成 `shadow` draft 和
+可回退 baseline，不会修改 Runner、检索 k/threshold 或任何真实流量。证据见
+[`batch3C5-memory-rag-optimization-verification.md`](docs/phase3/evidence/batch3C5-memory-rag-optimization-verification.md)，
+状态为 **PARTIAL**：真实 relevance authority、OptimizationJob 持久化、影子流量
+和生产观察窗均未运行。
+
 ### 📚 Skill 目录与导入
 - 内置精选目录（OpenAI / Anthropic 官方 Skill）
 - HTTPS `SKILL.md` 安全拉取 + frontmatter 解析
@@ -576,8 +584,9 @@ alembic upgrade head
 > - 新增 / 删除 / 重命名目录或关键文件 → 立刻改本节树与注释
 > - 职责迁移（如 API 从 `backend` 迁到 `MAPstore/services/*`）→ 立刻改边界说明、路径注释与架构拓扑图
 > - 服务端口 / compose 拓扑 / 三端入口变化 → 立刻改「🏗 架构总览」
-> - 仅改实现、结构未变 → 可不改本节；但若 README 其它章节（API / 快速开始 / 部署）已过时，仍须一并更新
+> - **任何代码、测试、迁移、配置、构建或部署变更，都必须在同一变更中同步更新 `README.md`**；即使目录结构未变，也要更新相关状态、能力、API、验证或部署说明
 > - **禁止**只改代码、让文件说明滞后；未同步更新视为未完成
+> - 提交前必须检查：只要暂存区含代码类变更，暂存区就必须同时包含 `README.md`
 >
 > 权威位置：`README.md` →「📂 项目结构」+「🏗 架构总览」。Cursor 规则见 `.cursor/rules/readme-structure-sync.mdc`。
 
@@ -1465,18 +1474,135 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 
 三期新增 **3J Agent Integration & Control Plane**：Agent 拥有独立的应用/能力/数据源/连接器/绑定管理端（Agent Console），以 Manifest/Capability/Connector Contract 接入 MAPstore、量化、工业及其他行业应用。ERP 仍负责电商交易，Admin 仍负责平台治理；接入授权、`secret_ref`、租户/env/操作范围、健康和审计统一归 Agent，X 应用不得直连控制面数据库，也不得复制接入事实。
 
-权威：[`docs/phase3/plan.md`](docs/phase3/plan.md) · 批次计划 [`docs/phase3/`](docs/phase3/) · 数据面 [ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md) / [ADR-02](docs/phase3/adr/ADR-02-doris-table-model.md)
+权威：[`docs/phase3/plan.md`](docs/phase3/plan.md) · [三期当前审计摘要](docs/phase3/summary.md) · 批次计划 [`docs/phase3/`](docs/phase3/) · 数据面 [ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md) / [ADR-02](docs/phase3/adr/ADR-02-doris-table-model.md)
+
+> **2026-08-24 状态快照**：三期不再使用总百分比汇报，按下表逐批次标记「已完成 / PARTIAL / 未完成」，并明确列出已落地能力和本地剩余项。**生产环境部署与验收不纳入本地三期完成状态**，单独跟踪。
 
 | 批次 | 内容 | 文档状态 |
 |---|---|---|
-| **3A 数据地基** | `domain-events` · Doris 事实/ODS/DWD · Flink→Doris sink · Lake · 查询服务层 | 进行中（v3 事件 / 结算器 / Doris / Flink JSON sink 已落代码与测试；出口验收未全部勾完） |
+| **3A 数据地基** | `domain-events` · Doris 事实/ODS/DWD · Flink→Doris sink · Lake · 查询服务层 | **本地完成**：v3 事件、结算器、Doris/Flink/Lake 代码、对账与本地验证已落地；长期运行与故障恢复归部署验收 |
 | **3B Eval 智能** | EvalRegistry · Judge · 背离监控 · Reward · 标注 | 已完成（含 Console Eval / Annotation 页） |
-| **3C Optimization Platform** | OptimizationJob · RSI 窄通路 · Candidate / Gate | 已完成 |
-| **3D Experiment Platform** | Experiment Service · 永久 holdout · Shadow / Canary / A-B / MAB · Promotion / Rollback · Drift | 已完成（PR #52） |
-| **3E–3G** | 数据集/训练 · 策略 · Continuous Eval/Training/Optimization | 规划中 |
-| **3I 数据中台** | Metric Registry · DWS · Data API（指标口径唯一） | 已完成基础能力 |
-| **3J Agent 接入控制面** | Agent Console · Application/Capability/DataSource/Connector/Binding · secret_ref · 租户/env/操作范围策略 · MAPstore/行业应用接入 | 规划中（3I 后开工；不改变二期四引擎） |
-| **3H Hardening** | 压测 / HA / 安全 / DR | 收口批次 |
+| **3C Optimization Platform** | OptimizationJob · RSI 窄通路 · Candidate / Gate | **本地完成**：统一 Job、各层窄通路、Workflow Experiment draft 与 Memory/RAG seam 已落代码和定向验证 |
+| **3D Experiment Platform** | Experiment Service · 永久 holdout · Shadow / Canary / A-B / MAB · Promotion / Rollback · Drift | **本地完成**：平台代码、simulation/shadow authority、晋级/回滚契约和本地回放已落地 |
+| **3E Dataset & Training** | Dataset Factory · Training · Distillation · Model/Reward Registry | **本地完成**：Dataset/Training/Registry、发布、artifact exact-byte 校验与 queued run→completed authority→Registry admission 垂直链已落地；外部 worker/GPU 保留为注入边界 |
+| **3F Policy Learning** | OPE · Signal Adapter · Policy Candidate · Process Reward · Shadow Adapter | **本地完成**：Signal→Bandit/OPE→Tool Policy Candidate→Gate→3D simulation draft 单一编排入口已落地；RM/Process Reward 诚实标记为未消费注入边界 |
+| **3G Continuous Intelligence** | Continuous Eval/Training/Optimization · Auto Experiment/Promotion | **本地完成**：五类训练触发、持久 ledger、自动实验及 sim 白名单 L4 Promotion 全循环已落地，prod 强制转人工 |
+| **3I 数据中台** | Metric Registry · DWS · Data API（指标口径唯一） | **本地完成**：Registry、DWD/DWS/ADS、Data API、DQ、Catalog、报表与定向测试已落地 |
+| **3J Agent 接入控制面** | Agent Console · Application/Capability/DataSource/Connector/Binding · secret_ref · 租户/env/操作范围策略 · MAPstore/行业应用接入 | **PARTIAL**：控制面、Console、API、策略和本地验收已落地；DataSource rotation/revoke 已接入独立 `AGENT_CONTROL` registry（opaque `secret_ref`、semver patch、durable idempotency、connector/source/binding 退役级联）；真实 Secret Manager、Connector、PostgreSQL RLS/DR、持久化审计和 MAPstore 端到端待验 |
+| **3H Hardening** | 压测 / HA / 安全 / DR · artifact 完整性 · 四层删除治理 | **PARTIAL**：artifact SHA-256 authority、durable deletion ledger/strict receipt bridge、Dataset governance/inventory 和 PG→Lake→Doris→Dataset 四层本地协调器已落地；本地规模压测、备份恢复、ACL 与 Chaos 工具仍待收口 |
+
+#### 3C2-3 Workflow → 3D Experiment draft 边界
+
+Workflow/Planning Optimizer 仍然只产生提案和人审，`apply_workflow_change` 的
+hard tripwire 不变。`WorkflowOptimizationDraftService` 建立本地
+Candidate → 真实 `gate_change()`（含 held-out）→ human review → 3D draft 链：
+它只接受可回放 SHA-256 evidence 与时效/安全角色约束的人审 receipt，自己构造
+PLAYBOOK/L-C candidate 和内部 canonical gate binding，红闸零 Experiment，绿闸仅
+evaluation/rank/close 并由 `persist_job()` 自动落 Candidate，绝不 `mark_applied`。
+tenant/env、workflow version、candidate/evaluation、idempotency、lineage、scope/extra/
+伪造/冲突和 credential-shaped 输入均严格校验。
+service 还要求显式 `evaluation_authority`/version；完整 EvalSuite（含实际 held-out
+selection）fingerprint 与 reward 进入 Candidate preflight identity，既有 Job 会核对
+kind/closed status/objective，故同 idempotency 不能通过替换 suite/authority 或 reward
+把历史 red gate 改写为 green draft。
+`ExperimentServiceWorkflowDraftAuthority` 已通过现有 `create_experiment()` 建立真实
+SQLite 3D `simulation` draft：审计 envelope 持久于专用 `traffic_policy` 字段，两个
+variant 均为 `serving_enabled=False` / `shadow_only=True`，同 idempotency 可跨新
+session replay、不同 payload 在新写前拒绝。它不执行 Workflow、不分配流量、不晋级，
+也不提供 apply。详见
+[`batch3C2-workflow-experiment-draft-verification.md`](docs/phase3/evidence/batch3C2-workflow-experiment-draft-verification.md)。
+该 seam 仍是 **PARTIAL**：这些 Workflow 审计字段目前是 authority-owned envelope，
+不是 3D 一等列；`persist_job()` 与 3D draft 目前是两个 commit，尚无跨资源原子事务；
+PostgreSQL/RLS、真实 EvalRegistry、跨进程并发唯一性和生产 shadow/执行验证仍待接线。
+
+#### 3F Tool Policy Optimization 的本地闭环
+
+Tool Policy Optimization 只接受经独立 authority 校验的 completed/frozen `tool_use`
+Dataset publication receipt，且 request action allowlist 必须精确匹配构造时固定的
+allowlist。它复用 PolicyPipeline 做离线 OPE，先以保守 safety/cost 置信边界
+fail-closed，再调用仓内唯一 canonical `gate_change()`（含 held-out），最后要求严格
+人工 review receipt，才可提交 existing 3D experiment 的 `simulation` draft。候选是
+既有 policy/routing artifact 的 `MODEL`/L-A，不是新增工具实现，绝不伪造 `TOOL`/L-D。
+通过 canonical gate 与人审的 candidate 先经 existing OptimizationJob/`persist_job`
+持久化并回读，再交 3D authority；tenant/env/dataset/version、candidate、lineage/replay
+fingerprint 与 idempotency 都绑定。Candidate payload 会持久保存 secret-free request
+governance fingerprint/envelope（actor、dataset identity、allowlist、replay 与 guardrail
+阈值）；跨新进程/session 的同 key 重放也会拒绝任一 envelope/payload 冲突。任一 receipt、guardrail、
+canonical gate、review 或 authority 缺失即 fail-closed。
+
+该接线硬性拒绝 `prod`，只允许 L-A、`serving_enabled=false` 的候选以及 draft
+submission；draft 不是 shadow observation、训练完成或流量放行，绝不自动进入 prod/L5。
+本地证据使用 SQLite 与 injected dataset/review authority，尚未连接真实 Dataset
+Registry authority、HTTP/3J RLS、真实评测数据或生产 3D execution/traffic。
+
+#### 3G0 Continuous Eval durable trigger replay
+
+`ContinuousEvalTriggerConsumer` 只接受冻结的 scheduled/drift domain-event
+envelope，并先向既有 `ContinuousEvalRegistryAdapter` 核对 suite scope。稳定评测的
+run/result 必须由 Registry authority commit 后才能 ack；新 consumer/new SQLite
+session 的同一 event 仅从既有 Registry evidence 回放同一 receipt，不会重跑评测。
+`ContinuousEvalReport` 只描述本次执行：首次 stable report 后仍必须二次 readback
+exact Registry receipt，才会 cache/ack；缺少 readback 绝不把 report 或内存状态伪装成
+durable receipt，且 readback 的 status/run id 必须与该 report 精确一致。
+replay authority receipt 必须精确回显 event id、envelope fingerprint、tenant/env/suite
+scope、稳定 status、run id 与完整 trigger lineage；同 event id 的 payload/lineage
+mutation、歧义或伪造 receipt 都在任何新 run/result 前 fail-closed。ack callback 失败不
+nack 已持久结果；同 consumer retry 也会再读 Registry，不能只用内存 receipt 重新 ack；
+临时 authority/readback 缺失仍按 retryable nack 处理。
+
+这仍是 SQLite 与 injected ack/nack 的本地 seam：不启动 Kafka consumer、cron、线程或
+wall-clock loop，未连接真实 Kafka ACL/consumer group、生产 EvalRegistry、3D drift
+subscription 或真实告警传输，状态保持 **PARTIAL**。
+
+#### 3E Dataset metadata 的应用访问与审计门禁
+
+`DatasetMetadataAccessService` 复用 Dataset Registry metadata authority 的既有脱敏
+read/diff/export 结果，但不会直接向应用释放。调用须带精确 request scope
+（request、tenant/env、actor、dataset、operation 与版本）；仅同 scope、固定安全角色、
+authority/version 与 aware time 的 allow receipt 才能继续，export 还要求安全的
+approval reference。执行后必须取得同 scope 的审计 ack，才会返回 metadata；缺少或伪造
+authorization/audit receipt、跨 scope、凭据形输入或审计故障均 fail-closed。export 仍受
+底层 frozen-version 和既有 export authority 双重约束。
+
+该接线当前是 SQLite 加 injected authorizer/audit sink 的契约验证；未提供 HTTP API、
+真实 3J RLS/identity provider 或审计后端，不能视为生产访问审计已验。
+
+#### 3E/3G 连续训练的数据发布门禁
+
+连续训练不会因为 DatasetVersion 已冻结就直接创建 TrainingJob。相同 context 的
+FactoryResult 必须先经 Registry 审批并冻结，再由显式注入的 publication authority
+发布 Parquet、持久登记精确 object inventory；quality gate 仅接受绑定
+`continuous-publication-{event_id}`、tenant/env/dataset/version/manifest、精确行数、
+固定 `map-datasets` bucket 与规范 object key 的 completed receipt。缺少 authority、
+发布失败或 receipt 任一 scope/identity 不匹配均 fail-closed 并返回可重试 gate 失败；
+冻结版本会在相同 context 的后续调用中再次尝试发布，成功后才允许进入 TrainingJob。
+成功路径会清除内存中携带样本的 FactoryResult 缓存，gate 输出和 lineage 不携带样本
+payload。
+
+0152 另把 publication request 持久化为 Platform-owned replay authority：同一
+request ID 的 scope/actor/Factory 指纹变化在 publisher 调用前拒绝；失败只留下
+无 receipt 的 `partial` 状态，成功才允许严格、无 secret 的 completed receipt 重放。
+重放会再核对冻结 Registry 与 object inventory，未知 JSON 字段、跨 scope/hash、非
+bool 标记或非 aware 时间均 fail-closed。SQLite 已覆盖跨新 service/session 的零
+publisher replay 与 request-ID 唯一约束；生产 PostgreSQL 并发 lease/RLS 仍未验。
+
+该接线的本地证据仅覆盖 SQLite 与 fake object store 的
+Factory → Registry freeze → Parquet inventory → quality gate 路径；尚未连接真实
+PostgreSQL/RLS 或 MinIO/S3，也不代表真实训练、GPU、Gateway shadow 或生产流量已验。
+
+#### 3H5 四层删除：已实现边界与未签署出口
+
+0151 将 Dataset 的 legal-hold/retention/reference 决定和 publisher 的单对象 inventory
+持久化；Dataset execution seam 只用该固定对象，exact delete/readback=absent 后才受控
+删除对应 metadata。Dataset object adapter 默认关闭，Raw Lake 也只允许固定的
+`events/{env}/{tenant}/`、`trajectories/{env}/{tenant}/` 前缀。0150 durable deletion
+ledger 与 strict completed receipt→ledger bridge 在 SQLite/注入 authority 下隔离验证，
+不是 production coordinator。
+
+状态保持 **PARTIAL**：真实 PG catalog 仍有表缺 `env`，Doris 固定 allowlist 也有
+`env` schema gap；Raw/Dataset 尚未跑真实 S3/MinIO ACL/readback。没有生产
+coordinator、真实 RLS、跨租户回读或跨进程 worker/API retry 演练，不能把局部 seam
+或 completed receipt 当作四层删除已完成。
 
 **数据面部署（ADR-01）**：本机 Docker Compose 单节点 Doris FE+BE；交易面（VPS）与数据面分离，数据面故障不伤交易。查询只走 `app.analytics`（强制 tenant/env 谓词），X 应用不直连 Doris。
 

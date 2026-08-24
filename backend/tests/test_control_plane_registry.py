@@ -86,11 +86,27 @@ async def test_application_registration_is_idempotent_and_flush_only(db_session)
     second = await service.register_application(manifest, idempotency_key="req-1")
     assert first.id == second.id
     assert await db_session.scalar(select(func.count(Application.id))) == 1
-    assert any(event.action == "application.registration_replay"
-               for event in service.audit_events)
+    assert len(service.audit_events) == 1
+    assert service.audit_events[0].idempotency_key == "req-1"
     # The service never commits; caller owns the transaction boundary.
     await db_session.rollback()
     assert await db_session.scalar(select(func.count(Application.id))) == 0
+
+
+async def test_application_idempotency_prechecks_conflicts_and_preserves_upgrade_history(
+        db_session):
+    service = ControlPlaneRegistry(db_session)
+    manifest = _manifest("mapstore")
+    await service.register_application(manifest, idempotency_key="req-1")
+    with pytest.raises(RegistryValidationError, match="idempotency"):
+        await service.register_application(
+            _manifest("mapstore", health="degraded"), idempotency_key="req-1")
+    row = await db_session.scalar(select(Application).where(
+        Application.application_id == "mapstore"))
+    assert row.version == "1.0.0"
+    await service.register_application(
+        _manifest("mapstore", version="1.1.0"), idempotency_key="req-2")
+    assert set(row.lineage["idempotency_fingerprints"]) == {"req-1", "req-2"}
 
 
 async def test_application_registration_enforces_requested_scope(db_session):
@@ -124,6 +140,24 @@ async def test_application_and_data_source_reads_are_scoped_and_secret_free(db_s
     assert not hasattr(sources[0], "secret_ref")
     with pytest.raises(RegistryValidationError, match="tenant/env"):
         await service.get_application("other", tenant_id="tenant-1", env="sim")
+
+
+async def test_data_source_idempotency_prechecks_and_preserves_upgrade_history(db_session):
+    service = ControlPlaneRegistry(db_session)
+    source = _source()
+    first = await service.register_data_source(source, idempotency_key="ds-1")
+    second = await service.register_data_source(source, idempotency_key="ds-1")
+    assert first.id == second.id
+    assert len(service.audit_events) == 1
+    with pytest.raises(RegistryValidationError, match="idempotency"):
+        await service.register_data_source(
+            _source(endpoint="https://api.example.com/v1/changed"),
+            idempotency_key="ds-1")
+    await service.register_data_source(
+        _source(version="1.1.0"), idempotency_key="ds-2")
+    row = await db_session.scalar(select(DataSource).where(
+        DataSource.source_id == "orders"))
+    assert set(row.lineage["idempotency_fingerprints"]) == {"ds-1", "ds-2"}
 
 
 async def test_connector_revocation_accepts_scoped_idempotency(db_session):
@@ -206,14 +240,16 @@ async def test_data_source_is_read_only_by_default_and_secret_rotation_is_safe(
     assert stored.secret_ref == "vault://tenant-1/orders"
     rotated = await service.rotate_data_source_secret(
         "orders", tenant_id="tenant-1", env="sim",
-        secret_ref="vault://tenant-1/orders-v2", actor_id="ops-1")
+        secret_ref="vault://tenant-1/orders-v2", actor_id="ops-1",
+        idempotency_key="rotate-secret-1")
     assert rotated.version == "1.0.1"
     assert not hasattr(rotated, "secret_ref")
     assert service.audit_events[-1].secret_ref_present is True
     assert "orders-v2" not in repr(service.audit_events[-1])
     with pytest.raises(RegistryValidationError, match="inline|secret_ref"):
         await service.rotate_data_source_secret(
-            "orders", tenant_id="tenant-1", env="sim", secret_ref="sk-raw-token")
+            "orders", tenant_id="tenant-1", env="sim", secret_ref="sk-raw-token",
+            idempotency_key="rotate-invalid")
 
 
 async def test_data_source_scope_and_allowlist_are_enforced(db_session):

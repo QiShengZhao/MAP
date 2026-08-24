@@ -34,6 +34,36 @@ from .materializers import (
     materialize_regression,
     materialize_sft,
 )
+from .metadata import (
+    DatasetMetadataAuthorizationError,
+    DatasetMetadataDiff,
+    DatasetMetadataError,
+    DatasetMetadataExport,
+    DatasetMetadataExportError,
+    DatasetMetadataScopeError,
+    DatasetMetadataService,
+    DatasetMetadataView,
+    MetadataExportRequest,
+)
+from .parquet import (
+    GovernedParquetPublisher,
+    ObjectStorageSampleContentResolver,
+    ParquetAuthorizationError,
+    ParquetExportRequest,
+    ParquetFrozenError,
+    ParquetPublishError,
+    ParquetPublishResult,
+    ParquetScopeError,
+    ParquetSerializationError,
+    ParquetStorageError,
+    SampleContentResolver,
+)
+from .publication import (
+    DatasetBuildPublicationError,
+    DatasetBuildPublicationReceipt,
+    DatasetBuildPublicationRequest,
+    DatasetBuildPublicationService,
+)
 
 __all__ = [
     "DatasetApprovalError", "DatasetFactory", "DatasetFrozenError",
@@ -47,4 +77,15 @@ __all__ = [
     "DatasetMaterializer", "MaterializationError", "MaterializedSample",
     "PREFERENCE_SOURCES", "materialize_distillation", "materialize_preference",
     "materialize_regression", "materialize_sft",
+    "DatasetMetadataAuthorizationError", "DatasetMetadataDiff",
+    "DatasetMetadataError", "DatasetMetadataExport", "DatasetMetadataExportError",
+    "DatasetMetadataScopeError", "DatasetMetadataService", "DatasetMetadataView",
+    "MetadataExportRequest",
+    "GovernedParquetPublisher", "ParquetAuthorizationError",
+    "ObjectStorageSampleContentResolver", "SampleContentResolver",
+    "ParquetExportRequest", "ParquetFrozenError", "ParquetPublishError",
+    "ParquetPublishResult", "ParquetScopeError", "ParquetSerializationError",
+    "ParquetStorageError",
+    "DatasetBuildPublicationError", "DatasetBuildPublicationReceipt",
+    "DatasetBuildPublicationRequest", "DatasetBuildPublicationService",
 ]

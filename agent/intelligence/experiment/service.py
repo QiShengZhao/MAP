@@ -426,18 +426,50 @@ async def evaluate_and_maybe_stop(
 
 async def record_result(session: AsyncSession, *, experiment_id: str,
                         result: Mapping[str, Any], sample_env: str,
-                        for_promotion: bool = False) -> Experiment:
-    """Persist an experiment result; promotion eligibility is prod-only."""
+                        for_promotion: bool = False,
+                        for_sim_promotion: bool = False) -> Experiment:
+    """Persist result evidence for either prod promotion or a sim-only gate.
+
+    ``for_promotion`` retains its existing prod-only semantics.  Simulation
+    evidence uses a deliberately separate field so it cannot be mistaken for
+    production promotion evidence by downstream adapters.
+    """
     experiment = await repo.get_experiment(session, experiment_id)
     if experiment is None:
         raise ExperimentServiceError("experiment not found")
     sample_env = _validate_env(sample_env)
+    if not isinstance(for_promotion, bool) or not isinstance(for_sim_promotion, bool):
+        raise ExperimentServiceError("promotion evidence flags must be boolean")
+    if for_promotion and for_sim_promotion:
+        raise ExperimentServiceError("promotion evidence kind is ambiguous")
     if for_promotion and (experiment.env != "prod" or sample_env != "prod"):
         raise ExperimentServiceError(
             "experiment conclusions used for promotion must use prod samples")
-    experiment.result = {**dict(result), "sample_env": sample_env,
-                         "promotion_eligible": bool(for_promotion)}
-    experiment.status = "completed" if for_promotion else experiment.status
+    if for_sim_promotion and (experiment.env != "sim" or sample_env != "sim"):
+        raise ExperimentServiceError(
+            "simulation promotion evidence must use sim experiment and samples")
+    body = dict(result)
+    reserved = {
+        "sample_env", "promotion_eligible", "sim_promotion_eligible",
+        "promotion_evidence_env",
+    }
+    if set(body).intersection(reserved):
+        raise ExperimentServiceError("promotion evidence fields are authority-owned")
+    if for_promotion:
+        evidence = {
+            **body, "sample_env": sample_env, "promotion_eligible": True,
+            "sim_promotion_eligible": False, "promotion_evidence_env": "prod",
+        }
+    elif for_sim_promotion:
+        evidence = {
+            **body, "sample_env": sample_env, "promotion_eligible": False,
+            "sim_promotion_eligible": True, "promotion_evidence_env": "sim",
+        }
+    else:
+        evidence = {**body, "sample_env": sample_env,
+                    "promotion_eligible": False}
+    experiment.result = evidence
+    experiment.status = "completed" if (for_promotion or for_sim_promotion) else experiment.status
     await session.flush()
     return experiment
 

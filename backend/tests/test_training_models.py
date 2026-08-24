@@ -1,6 +1,10 @@
 """3E4-1 training metadata and trainer adapter contracts."""
+import ast
+from pathlib import Path
+import re
+
 import pytest
-from sqlalchemy import inspect as sa_inspect
+from sqlalchemy import inspect as sa_inspect, select
 from sqlalchemy.exc import IntegrityError
 
 from app.domain.training_models import (
@@ -56,7 +60,8 @@ def test_training_entities_and_platform_registration():
 
 def test_trigger_and_job_status_contracts_are_closed():
     assert TRAINING_TRIGGERS == {
-        "manual", "scheduled", "drift", "evaluation", "experiment",
+        "manual", "scheduled", "threshold", "drift", "performance",
+        "evaluation", "experiment",
     }
     assert "queued" in JOB_STATUSES and "running" in JOB_STATUSES
     assert "verified" in ARTIFACT_STATUSES
@@ -64,6 +69,71 @@ def test_trigger_and_job_status_contracts_are_closed():
         _job(trigger="unknown")
     with pytest.raises(ValueError, match="env"):
         _job(env="staging")
+
+
+def test_trigger_contract_is_repeated_in_0148_migration():
+    migration_path = (
+        Path(__file__).parents[1]
+        / "alembic/versions/20260823_0148_training_platform.py"
+    )
+    migration = migration_path.read_text(encoding="utf-8")
+
+    def _values(expression: str) -> set[str]:
+        match = re.search(r"\btrigger\s+IN\s*\(([^)]*)\)", expression)
+        assert match, expression
+        return set(re.findall(r"'([^']+)'", match.group(1)))
+
+    orm_constraint = next(
+        constraint for constraint in TrainingJob.__table__.constraints
+        if constraint.name == "ck_training_jobs_trigger"
+    )
+    orm_values = _values(str(orm_constraint.sqltext))
+
+    tree = ast.parse(migration, filename=str(migration_path))
+    migration_expression = None
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not node.args:
+            continue
+        function = node.func
+        if not (isinstance(function, ast.Attribute)
+                and function.attr == "CheckConstraint"):
+            continue
+        name = next((keyword.value for keyword in node.keywords
+                     if keyword.arg == "name"), None)
+        if isinstance(name, ast.Constant) and name.value == "ck_training_jobs_trigger":
+            migration_expression = ast.literal_eval(node.args[0])
+            break
+    assert isinstance(migration_expression, str)
+    migration_values = _values(migration_expression)
+
+    assert orm_values == set(TRAINING_TRIGGERS)
+    assert migration_values == set(TRAINING_TRIGGERS)
+    assert orm_values == migration_values
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "trigger", ["manual", "scheduled", "threshold", "drift", "performance"])
+async def test_continuous_trigger_kinds_persist_isolated(db_session, trigger):
+    job = _job(
+        id=f"job-{trigger}", name=f"sft-{trigger}", trigger=trigger,
+    )
+    db_session.add(job)
+    await db_session.commit()
+    stored = await db_session.scalar(
+        select(TrainingJob.trigger).where(TrainingJob.id == job.id)
+    )
+    assert stored == trigger
+
+
+@pytest.mark.asyncio
+async def test_unknown_trigger_is_rejected_by_database_check(db_session):
+    job = _job(id="job-unknown-trigger", name="sft-unknown-trigger")
+    job.trigger = "unknown"
+    db_session.add(job)
+    with pytest.raises(IntegrityError):
+        await db_session.commit()
+    await db_session.rollback()
 
 
 def test_job_state_transition_is_fail_loud():

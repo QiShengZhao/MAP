@@ -10,13 +10,19 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import math
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Mapping, Protocol, Sequence
+from typing import Any, Awaitable, Mapping, Protocol
 
-from agent.intelligence.dataset.factory import DatasetFactory, FactoryResult, RawSample
+from sqlalchemy import select
+
+from agent.intelligence.dataset.factory import DatasetFactory, DatasetRepository, FactoryResult, RawSample
 from agent.intelligence.dataset.types import validate_dataset_payload
-from app.domain.training_models import TrainingRequest, TrainingRun
+from agent.intelligence.training.submission_service import TrainingSubmissionService
+from app.domain.dataset_models import Dataset, DatasetVersion
+from app.domain.training_models import TrainingConfig, TrainingJob, TrainingRequest, TrainingRun
 
 
 class DistillationError(ValueError):
@@ -56,8 +62,10 @@ class DistillationRequest:
     idempotency_key: str
     tasks: tuple[Mapping[str, Any], ...]
     base_model: str
-    dataset_version_id: str
     code_version: str
+    approved_by: str
+    approval_reason: str
+    proposal_ref: str
     seed: int = 0
     baseline_quality: float = 0.0
     baseline_unit_cost: float = 1.0
@@ -72,18 +80,23 @@ class DistillationRequest:
             raise DistillationError("version must be a positive integer")
         for value, field_name in ((self.idempotency_key, "idempotency_key"),
                                   (self.base_model, "base_model"),
-                                  (self.dataset_version_id, "dataset_version_id"),
-                                  (self.code_version, "code_version")):
+                                  (self.code_version, "code_version"),
+                                  (self.approved_by, "approved_by"),
+                                  (self.approval_reason, "approval_reason"),
+                                  (self.proposal_ref, "proposal_ref")):
             if not isinstance(value, str) or not value.strip():
                 raise DistillationError(f"{field_name} is required")
         if not self.tasks or any(not isinstance(task, Mapping) for task in self.tasks):
             raise DistillationError("tasks must be a non-empty mapping sequence")
         for task in self.tasks:
             if task.get("source") == "synthetic" or task.get("synthetic") is True:
-                raise DistillationError("shadow tasks must be real, not synthetic")
+                raise DistillationError("distillation tasks must be real, not synthetic")
+        if not isinstance(self.seed, int) or isinstance(self.seed, bool) or self.seed < 0:
+            raise DistillationError("seed must be a non-negative integer")
         for value, field_name in ((self.baseline_quality, "baseline_quality"),
                                   (self.baseline_unit_cost, "baseline_unit_cost")):
-            if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+            if (not isinstance(value, (int, float)) or isinstance(value, bool) or
+                    not math.isfinite(float(value)) or value < 0):
                 raise DistillationError(f"{field_name} must be non-negative")
         if self.baseline_unit_cost == 0:
             raise DistillationError("baseline_unit_cost must be positive")
@@ -96,8 +109,12 @@ class DistillationRequest:
             "tenant_id": self.tenant_id, "env": self.env,
             "version": self.version, "idempotency_key": self.idempotency_key,
             "tasks": list(self.tasks), "base_model": self.base_model,
-            "dataset_version_id": self.dataset_version_id,
             "code_version": self.code_version, "seed": self.seed,
+            "baseline_quality": self.baseline_quality,
+            "baseline_unit_cost": self.baseline_unit_cost,
+            "approved_by": self.approved_by,
+            "approval_reason": self.approval_reason,
+            "proposal_ref": self.proposal_ref,
             "training_config": dict(self.training_config),
         })
 
@@ -118,34 +135,6 @@ class TeacherLabel:
 
 
 @dataclass(frozen=True)
-class EvaluationResult:
-    quality: float
-    unit_cost: float
-    metrics: Mapping[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        if not 0 <= self.quality <= 1:
-            raise DistillationError("evaluation quality must be between 0 and 1")
-        if self.unit_cost < 0:
-            raise DistillationError("evaluation unit_cost must be non-negative")
-
-
-@dataclass(frozen=True)
-class RegistryRecord:
-    model_version_id: str
-    model_ref: str
-    deployment_id: str = ""
-
-
-@dataclass(frozen=True)
-class ShadowEvidence:
-    shadow_run_id: str
-    task_count: int
-    model_ref: str
-    metrics: Mapping[str, Any] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
 class DistillationRunResult:
     status: str
     tenant_id: str
@@ -154,17 +143,10 @@ class DistillationRunResult:
     idempotency_key: str
     request_fingerprint: str
     dataset_manifest_hash: str
+    dataset_version_id: str
+    training_job_id: str
     training_run_id: str
-    training_run: TrainingRun | None
-    evaluation: EvaluationResult
-    model_version_id: str = ""
-    deployment_id: str = ""
-    shadow: ShadowEvidence | None = None
     evidence: Mapping[str, Any] = field(default_factory=dict)
-
-    @property
-    def shadow_allowed(self) -> bool:
-        return self.status == "shadowed"
 
 
 class TeacherAdapter(Protocol):
@@ -176,51 +158,162 @@ class TrainerAdapter(Protocol):
     def submit(self, request: TrainingRequest) -> Any: ...
 
 
-class EvaluatorAdapter(Protocol):
-    def evaluate(self, *, tenant_id: str, env: str, model_ref: str,
-                 samples: Sequence[RawSample], seed: int) -> EvaluationResult | Awaitable[EvaluationResult]: ...
-
-
-class RegistryAdapter(Protocol):
-    def register(self, *, tenant_id: str, env: str, version: int,
-                 training_run_id: str, base_model: str, submission: Any,
-                 idempotency_key: str) -> RegistryRecord | Awaitable[RegistryRecord]: ...
-
-    def deploy_shadow(self, *, tenant_id: str, env: str, version: int,
-                      model_version_id: str, training_run_id: str,
-                      idempotency_key: str) -> RegistryRecord | Awaitable[RegistryRecord]: ...
-
-
-class GatewayAdapter(Protocol):
-    def shadow(self, *, tenant_id: str, env: str, version: int,
-               model_ref: str, tasks: Sequence[Mapping[str, Any]],
-               idempotency_key: str) -> ShadowEvidence | Awaitable[ShadowEvidence]: ...
-
-
 class DistillationPipeline:
-    """Execute the complete teacher→dataset→train→eval→shadow path."""
+    """Persist the Factory-to-queued-training distillation boundary.
 
-    def __init__(self, *, teacher: TeacherAdapter,
-                 trainer: TrainerAdapter, evaluator: EvaluatorAdapter,
-                 registry: RegistryAdapter, gateway: GatewayAdapter,
+    This is intentionally not an evaluator, Model Registry, deployment, or
+    Gateway-shadow pipeline.  A successful result means only that one frozen
+    Registry DatasetVersion and one queued TrainingRun were durably recorded.
+    """
+
+    def __init__(self, *, session: Any, teacher: TeacherAdapter,
+                 trainer: TrainerAdapter,
                  dataset_factory: DatasetFactory | Any | None = None):
+        if session is None or not callable(getattr(session, "scalar", None)):
+            raise DistillationError("async SQLAlchemy session is required")
+        self.session = session
         self.teacher = teacher
         self.trainer = trainer
-        self.evaluator = evaluator
-        self.registry = registry
-        self.gateway = gateway
         self.dataset_factory = dataset_factory or DatasetFactory()
-        self._completed: dict[str, tuple[str, DistillationRunResult]] = {}
+
+    @staticmethod
+    def _name(kind: str, request: DistillationRequest) -> str:
+        return f"distillation-{kind}-{_digest((request.tenant_id, request.env, request.idempotency_key))[:24]}"
+
+    @staticmethod
+    def _id(kind: str, request: DistillationRequest) -> str:
+        return str(uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"map/distillation/{kind}/{request.tenant_id}/{request.env}/"
+            f"{request.idempotency_key}/{request.version}"))
+
+    def _result(self, *, request: DistillationRequest, manifest_hash: str,
+                dataset_version_id: str, training_job_id: str,
+                training_run_id: str) -> DistillationRunResult:
+        return DistillationRunResult(
+            status="training_queued", tenant_id=request.tenant_id, env=request.env,
+            version=request.version, idempotency_key=request.idempotency_key,
+            request_fingerprint=request.fingerprint,
+            dataset_manifest_hash=manifest_hash, dataset_version_id=dataset_version_id,
+            training_job_id=training_job_id, training_run_id=training_run_id,
+            evidence={
+                "tenant_id": request.tenant_id, "env": request.env,
+                "version": request.version, "idempotency_key": request.idempotency_key,
+                "request_fingerprint": request.fingerprint,
+                "dataset_manifest_hash": manifest_hash,
+                "dataset_version_id": dataset_version_id,
+                "training_job_id": training_job_id,
+                "training_run_id": training_run_id, "queued": True,
+            })
+
+    async def _durable_replay(self, request: DistillationRequest) -> DistillationRunResult | None:
+        """Return only an exact, already-submitted durable request.
+
+        The check runs before teacher/factory/trainer calls, so an exact fresh
+        session replay cannot create another dataset, job, or submission.
+        """
+        if self.session.in_transaction():
+            raise DistillationError("distillation transaction is active")
+        async with self.session.begin():
+            job = await self.session.scalar(select(TrainingJob).where(
+                TrainingJob.tenant_id == request.tenant_id,
+                TrainingJob.env == request.env,
+                TrainingJob.name == self._name("job", request)))
+            if job is None:
+                config = await self.session.scalar(select(TrainingConfig).where(
+                    TrainingConfig.tenant_id == request.tenant_id,
+                    TrainingConfig.env == request.env,
+                    TrainingConfig.name == self._name("config", request)))
+                dataset_identity = await self.session.scalar(select(Dataset).where(
+                    Dataset.tenant_id == request.tenant_id,
+                    Dataset.name == self._name("dataset", request)))
+                job_with_id = await self.session.scalar(select(TrainingJob).where(
+                    TrainingJob.id == self._id("job", request)))
+                config_with_id = await self.session.scalar(select(TrainingConfig).where(
+                    TrainingConfig.id == self._id("config", request)))
+                if (config is not None or job_with_id is not None or config_with_id is not None or
+                        dataset_identity is not None):
+                    raise DistillationIdempotencyError("idempotency_key durable identity conflicts")
+                return None
+            expected_job = {
+                "id": self._id("job", request), "tenant_id": request.tenant_id,
+                "env": request.env, "version": request.version,
+                "name": self._name("job", request), "trigger": "manual",
+                "status": "queued", "base_model": request.base_model,
+                "seed": request.seed, "code_version": request.code_version,
+                "config_id": self._id("config", request),
+            }
+            if any(getattr(job, key) != value for key, value in expected_job.items()):
+                raise DistillationIdempotencyError("idempotency_key was already used for a different request")
+            dataset = await self.session.scalar(select(DatasetVersion).where(
+                DatasetVersion.id == job.dataset_version_id))
+            dataset_identity = (None if dataset is None else await self.session.scalar(
+                select(Dataset).where(Dataset.id == dataset.dataset_id)))
+            config = await self.session.scalar(select(TrainingConfig).where(
+                TrainingConfig.id == job.config_id))
+            runs = list((await self.session.scalars(select(TrainingRun).where(
+                TrainingRun.training_job_id == job.id))).all())
+            if type(job.lineage) is not dict:
+                raise DistillationIdempotencyError("idempotency_key durable identity conflicts")
+            expected_config = {
+                "id": self._id("config", request), "tenant_id": request.tenant_id,
+                "env": request.env, "version": request.version,
+                "name": self._name("config", request), "config": dict(request.training_config),
+                "seed": request.seed, "code_version": request.code_version,
+                "lineage": {"distillation_fingerprint": request.fingerprint},
+            }
+            expected_run_lineage = {
+                "mode": job.lineage.get("submission_mode"),
+                "submission_fingerprint": job.lineage.get("submission_fingerprint"),
+                "dataset_version_id": dataset.id if dataset is not None else None,
+                "training_config_id": config.id if config is not None else None,
+                "code_version": request.code_version,
+                "seed": request.seed,
+            }
+            submission_fingerprint = job.lineage.get("submission_fingerprint")
+            if (dataset is None or dataset_identity is None or config is None or len(runs) != 1 or
+                    (dataset.tenant_id, dataset.env, dataset.status, dataset.is_frozen) != (
+                        request.tenant_id, request.env, "frozen", True) or
+                    (dataset_identity.tenant_id, dataset_identity.name,
+                     dataset_identity.dataset_type, dataset.version) != (
+                        request.tenant_id, self._name("dataset", request),
+                        "distillation", request.version) or
+                    job.dataset_version_id != dataset.id or
+                    job.lineage != {
+                        "distillation_fingerprint": request.fingerprint,
+                        "idempotency_key": request.idempotency_key,
+                        "dataset_version_id": dataset.id,
+                        "dataset_manifest_hash": dataset.manifest_hash,
+                        "training_run_id": runs[0].id,
+                        "submission_mode": job.lineage.get("submission_mode"),
+                        "submission_fingerprint": submission_fingerprint,
+                    } or
+                    (dataset.approved_by, dataset.approval_reason, dataset.proposal_ref,
+                     dataset.approved_at is not None) != (
+                        request.approved_by, request.approval_reason, request.proposal_ref, True) or
+                    any(getattr(config, key) != value for key, value in expected_config.items()) or
+                    (runs[0].tenant_id, runs[0].env, runs[0].training_job_id,
+                     runs[0].training_config_id, runs[0].dataset_version_id,
+                     runs[0].version, runs[0].base_model, runs[0].seed,
+                     runs[0].code_version, runs[0].status, runs[0].lineage) != (
+                        request.tenant_id, request.env, job.id, config.id, dataset.id,
+                        1, request.base_model, request.seed, request.code_version,
+                        "queued", expected_run_lineage) or
+                    job.lineage.get("training_run_id") != runs[0].id or
+                    job.lineage.get("submission_mode") not in {"api", "local"} or
+                    not isinstance(submission_fingerprint, str) or
+                    len(submission_fingerprint) != 64 or
+                    any(char not in "0123456789abcdef" for char in submission_fingerprint)):
+                raise DistillationIdempotencyError("idempotency_key durable identity conflicts")
+            return self._result(
+                request=request, manifest_hash=dataset.manifest_hash,
+                dataset_version_id=dataset.id, training_job_id=job.id,
+                training_run_id=runs[0].id)
 
     async def run(self, request: DistillationRequest) -> DistillationRunResult:
-        prior = self._completed.get(request.idempotency_key)
-        if prior is not None:
-            prior_fingerprint, result = prior
-            if prior_fingerprint != request.fingerprint:
-                raise DistillationIdempotencyError(
-                    "idempotency_key was already used for a different request")
-            return result
-
+        replay = await self._durable_replay(request)
+        if replay is not None:
+            return replay
         labels: list[TeacherLabel] = []
         samples: list[RawSample] = []
         generation_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -251,109 +344,198 @@ class DistillationPipeline:
 
         dataset = await _resolve(self.dataset_factory.build(
             tenant_id=request.tenant_id, env=request.env,
-            dataset_name=f"distillation-{request.idempotency_key}",
+            dataset_name=self._name("dataset", request),
             dataset_type="distillation", mode="tenant_training",
             samples=samples))
-        manifest_hash = getattr(dataset, "manifest_hash", "")
-        if not isinstance(manifest_hash, str) or not manifest_hash:
-            raise DistillationIntegrationError("dataset factory returned no manifest hash")
+        if type(dataset) is not FactoryResult:
+            raise DistillationIntegrationError("dataset factory returned invalid result")
+        if dataset.training_eligible is not True:
+            raise DistillationIntegrationError("factory dataset is not training eligible")
+        dataset_name = self._name("dataset", request)
+        manifest_uri = (
+            f"datasets/{request.tenant_id}/{request.env}/{dataset_name}/"
+            f"v{request.version}/manifest.json")
+        repository = DatasetRepository(self.session)
+        try:
+            await repository.persist_factory_result(
+                tenant_id=request.tenant_id, env=request.env, dataset_name=dataset_name,
+                dataset_type="distillation", version=request.version,
+                manifest_uri=manifest_uri, result=dataset)
+            async with self.session.begin():
+                persisted_dataset = await self.session.scalar(select(DatasetVersion).join(Dataset).where(
+                    Dataset.tenant_id == request.tenant_id,
+                    Dataset.name == dataset_name,
+                    DatasetVersion.version == request.version))
+                if (persisted_dataset is None or
+                        (persisted_dataset.tenant_id, persisted_dataset.env,
+                         persisted_dataset.manifest_hash) != (
+                            request.tenant_id, request.env, dataset.manifest_hash)):
+                    raise DistillationIntegrationError("dataset persistence scope mismatch")
+                dataset_id = persisted_dataset.id
+                dataset_status = persisted_dataset.status
+                approval_matches = (
+                    persisted_dataset.approved_by, persisted_dataset.approval_reason,
+                    persisted_dataset.proposal_ref, persisted_dataset.approved_at is not None) == (
+                        request.approved_by, request.approval_reason,
+                        request.proposal_ref, True)
+            if dataset_status == "draft":
+                async with self.session.begin():
+                    await repository.approve_version(
+                        dataset_id, approved_by=request.approved_by,
+                        reason=request.approval_reason, proposal_ref=request.proposal_ref)
+                    await repository.freeze_version(dataset_id)
+            elif dataset_status == "approved":
+                if not approval_matches:
+                    raise DistillationIdempotencyError("dataset approval evidence conflicts")
+                async with self.session.begin():
+                    await repository.freeze_version(dataset_id)
+            elif dataset_status == "frozen":
+                if not approval_matches:
+                    raise DistillationIdempotencyError("dataset approval evidence conflicts")
+        except DistillationIntegrationError:
+            await self.session.rollback()
+            raise
+        except DistillationIdempotencyError:
+            await self.session.rollback()
+            raise
+        except Exception as exc:
+            await self.session.rollback()
+            raise DistillationIntegrationError("dataset persistence failed") from exc
+        async with self.session.begin():
+            persisted_dataset = await self.session.scalar(select(DatasetVersion).where(
+                DatasetVersion.id == dataset_id).execution_options(populate_existing=True))
+            if (persisted_dataset is None or
+                    (persisted_dataset.status, persisted_dataset.is_frozen) != ("frozen", True)):
+                raise DistillationIntegrationError("dataset is not frozen")
+            dataset_id = persisted_dataset.id
+            dataset_manifest_hash = persisted_dataset.manifest_hash
 
-        training_job_id = f"job-{_digest((request.tenant_id, request.env, request.idempotency_key))[:24]}"
-        training_run_id = f"run-{_digest((request.fingerprint, manifest_hash))[:24]}"
-        training_request = TrainingRequest(
-            tenant_id=request.tenant_id, env=request.env,
-            base_model=request.base_model,
-            dataset_version_id=request.dataset_version_id,
-            config={**dict(request.training_config),
-                    "dataset_manifest_hash": manifest_hash,
-                    "training_job_id": training_job_id},
-            seed=request.seed, code_version=request.code_version)
-        training_run = TrainingRun(
-            id=training_run_id, training_job_id=training_job_id,
-            training_config_id=f"config-{_digest(request.training_config)[:24]}",
-            tenant_id=request.tenant_id, env=request.env, version=request.version,
-            base_model=request.base_model,
-            dataset_version_id=request.dataset_version_id, seed=request.seed,
-            code_version=request.code_version, status="queued",
-            lineage={"dataset_manifest_hash": manifest_hash,
-                     "idempotency_key": request.idempotency_key},
-        )
-        submission = await _resolve(self.trainer.submit(training_request))
-        candidate_ref = f"distilled:{request.tenant_id}:{request.env}:{training_run_id}"
-        evaluation = await _resolve(self.evaluator.evaluate(
-            tenant_id=request.tenant_id, env=request.env, model_ref=candidate_ref,
-            samples=samples, seed=request.seed))
-        if not isinstance(evaluation, EvaluationResult):
-            raise DistillationIntegrationError("evaluator must return EvaluationResult")
-
-        gate_quality = evaluation.quality >= request.baseline_quality
-        gate_cost = evaluation.unit_cost <= request.baseline_unit_cost / 10
-        common_evidence = {
-            "tenant_id": request.tenant_id, "env": request.env,
-            "version": request.version, "idempotency_key": request.idempotency_key,
-            "request_fingerprint": request.fingerprint,
-            "dataset_manifest_hash": manifest_hash,
-            "training_run_id": training_run_id,
-            "base_model": request.base_model,
-            "dataset_version_id": request.dataset_version_id,
-            "seed": request.seed, "code_version": request.code_version,
-            "quality_gate": gate_quality, "cost_gate": gate_cost,
-            "baseline_quality": request.baseline_quality,
-            "baseline_unit_cost": request.baseline_unit_cost,
-        }
-        if not (gate_quality and gate_cost):
-            result = DistillationRunResult(
-                status="dataset_ready", tenant_id=request.tenant_id,
-                env=request.env, version=request.version,
-                idempotency_key=request.idempotency_key,
-                request_fingerprint=request.fingerprint,
-                dataset_manifest_hash=manifest_hash,
-                training_run_id=training_run_id, training_run=training_run,
-                evaluation=evaluation,
-                evidence={**common_evidence, "shadow_blocked": True})
-            self._completed[request.idempotency_key] = (request.fingerprint, result)
-            return result
-
-        registered = await _resolve(self.registry.register(
-            tenant_id=request.tenant_id, env=request.env, version=request.version,
-            training_run_id=training_run_id, base_model=request.base_model,
-            submission=submission, idempotency_key=request.idempotency_key))
-        if not isinstance(registered, RegistryRecord):
-            raise DistillationIntegrationError("registry must return RegistryRecord")
-        deployed = await _resolve(self.registry.deploy_shadow(
-            tenant_id=request.tenant_id, env=request.env, version=request.version,
-            model_version_id=registered.model_version_id,
-            training_run_id=training_run_id,
-            idempotency_key=request.idempotency_key))
-        if not isinstance(deployed, RegistryRecord):
-            raise DistillationIntegrationError("registry deploy must return RegistryRecord")
-        shadow = await _resolve(self.gateway.shadow(
-            tenant_id=request.tenant_id, env=request.env, version=request.version,
-            model_ref=registered.model_ref, tasks=request.tasks,
-            idempotency_key=request.idempotency_key))
-        if not isinstance(shadow, ShadowEvidence):
-            raise DistillationIntegrationError("gateway must return ShadowEvidence")
-        result = DistillationRunResult(
-            status="shadowed", tenant_id=request.tenant_id, env=request.env,
-            version=request.version, idempotency_key=request.idempotency_key,
-            request_fingerprint=request.fingerprint,
-            dataset_manifest_hash=manifest_hash, training_run_id=training_run_id,
-            training_run=training_run, evaluation=evaluation,
-            model_version_id=registered.model_version_id,
-            deployment_id=deployed.deployment_id or registered.deployment_id,
-            shadow=shadow,
-            evidence={**common_evidence, "shadow_blocked": False,
-                      "model_version_id": registered.model_version_id,
-                      "deployment_id": deployed.deployment_id or registered.deployment_id,
-                      "shadow_run_id": shadow.shadow_run_id})
-        self._completed[request.idempotency_key] = (request.fingerprint, result)
+        config = TrainingConfig(
+            id=self._id("config", request), tenant_id=request.tenant_id, env=request.env,
+            version=request.version, name=self._name("config", request),
+            config=dict(request.training_config), seed=request.seed,
+            code_version=request.code_version,
+            lineage={"distillation_fingerprint": request.fingerprint})
+        job = TrainingJob(
+            id=self._id("job", request), tenant_id=request.tenant_id, env=request.env,
+            version=request.version, name=self._name("job", request), trigger="manual",
+            status="queued", base_model=request.base_model,
+            # Only this Registry readback can become the training foreign key.
+            dataset_version_id=dataset_id, config_id=config.id,
+            seed=request.seed, code_version=request.code_version,
+            lineage={"distillation_fingerprint": request.fingerprint,
+                     "idempotency_key": request.idempotency_key,
+                     "dataset_version_id": dataset_id,
+                     "dataset_manifest_hash": dataset_manifest_hash})
+        run_id: str | None = None
+        try:
+            async with self.session.begin():
+                self.session.add_all((config, job))
+                await self.session.flush()
+                submission = await TrainingSubmissionService(
+                    self.session, self.trainer).submit(
+                        training_job_id=job.id, tenant_id=request.tenant_id, env=request.env)
+                if submission.get("passed") is not True:
+                    raise DistillationIntegrationError("training submission failed")
+                run = await self.session.scalar(select(TrainingRun).where(
+                    TrainingRun.id == submission["view"]["run_id"]))
+                if (run is None or run.status != "queued" or
+                        run.dataset_version_id != dataset_id):
+                    raise DistillationIntegrationError("training run readback failed")
+                run_id = run.id
+                view = submission.get("view")
+                if (not isinstance(view, Mapping) or view.get("run_id") != run.id or
+                        view.get("mode") not in {"api", "local"} or
+                        not isinstance(view.get("submission_fingerprint"), str)):
+                    raise DistillationIntegrationError("training submission readback failed")
+                job.lineage = {
+                    "distillation_fingerprint": request.fingerprint,
+                    "idempotency_key": request.idempotency_key,
+                    "dataset_version_id": dataset_id,
+                    "dataset_manifest_hash": dataset_manifest_hash,
+                    "training_run_id": run.id,
+                    "submission_mode": view["mode"],
+                    "submission_fingerprint": view["submission_fingerprint"],
+                }
+                await self.session.flush()
+        except DistillationIntegrationError:
+            raise
+        except Exception as exc:
+            raise DistillationIntegrationError("training persistence failed") from exc
+        if not isinstance(run_id, str) or not run_id:
+            raise DistillationIntegrationError("training run readback failed")
+        job_id = self._id("job", request)
+        config_id = self._id("config", request)
+        self.session.expunge_all()
+        async with self.session.begin():
+            readback = await self.session.scalar(select(TrainingRun).where(
+                TrainingRun.id == run_id).execution_options(populate_existing=True))
+            dataset_readback = await self.session.scalar(select(DatasetVersion).where(
+                DatasetVersion.id == dataset_id).execution_options(populate_existing=True))
+            job_readback = await self.session.scalar(select(TrainingJob).where(
+                TrainingJob.id == job_id).execution_options(populate_existing=True))
+            config_readback = await self.session.scalar(select(TrainingConfig).where(
+                TrainingConfig.id == config_id).execution_options(populate_existing=True))
+            if readback is None or dataset_readback is None or job_readback is None or config_readback is None:
+                raise DistillationIntegrationError("training readback failed")
+            expected_run_lineage = {
+                "mode": job_readback.lineage.get("submission_mode"),
+                "submission_fingerprint": job_readback.lineage.get("submission_fingerprint"),
+                "dataset_version_id": dataset_readback.id,
+                "training_config_id": config_readback.id,
+                "code_version": request.code_version, "seed": request.seed,
+            }
+            expected_job_lineage = {
+                "distillation_fingerprint": request.fingerprint,
+                "idempotency_key": request.idempotency_key,
+                "dataset_version_id": dataset_readback.id,
+                "dataset_manifest_hash": dataset_readback.manifest_hash,
+                "training_run_id": readback.id,
+                "submission_mode": readback.lineage.get("mode"),
+                "submission_fingerprint": readback.lineage.get("submission_fingerprint"),
+            }
+            if ((dataset_readback.tenant_id, dataset_readback.env,
+                 dataset_readback.status, dataset_readback.is_frozen) != (
+                    request.tenant_id, request.env, "frozen", True) or
+                    (config_readback.tenant_id, config_readback.env, config_readback.version,
+                     config_readback.name, config_readback.config, config_readback.seed,
+                     config_readback.code_version, config_readback.lineage) != (
+                        request.tenant_id, request.env, request.version,
+                        self._name("config", request), dict(request.training_config),
+                        request.seed, request.code_version,
+                        {"distillation_fingerprint": request.fingerprint}) or
+                    (job_readback.tenant_id, job_readback.env, job_readback.version,
+                     job_readback.name, job_readback.trigger, job_readback.status,
+                     job_readback.base_model, job_readback.dataset_version_id,
+                     job_readback.config_id, job_readback.seed, job_readback.code_version,
+                     job_readback.lineage) != (
+                        request.tenant_id, request.env, request.version,
+                        self._name("job", request), "manual", "queued",
+                        request.base_model, dataset_readback.id, config_readback.id,
+                        request.seed, request.code_version, expected_job_lineage) or
+                    (readback.tenant_id, readback.env, readback.training_job_id,
+                     readback.training_config_id, readback.dataset_version_id,
+                     readback.version, readback.base_model, readback.seed,
+                     readback.code_version, readback.status, readback.lineage) != (
+                        request.tenant_id, request.env, job_readback.id,
+                        config_readback.id, dataset_readback.id, 1,
+                        request.base_model, request.seed, request.code_version,
+                        "queued", expected_run_lineage) or
+                    not isinstance(readback.lineage.get("submission_fingerprint"), str) or
+                    len(readback.lineage["submission_fingerprint"]) != 64 or
+                    any(char not in "0123456789abcdef"
+                        for char in readback.lineage["submission_fingerprint"])):
+                raise DistillationIntegrationError("training readback failed")
+            result = self._result(
+                request=request, manifest_hash=dataset_readback.manifest_hash,
+                dataset_version_id=dataset_readback.id, training_job_id=job_readback.id,
+                training_run_id=readback.id)
         return result
 
 
 __all__ = [
     "DistillationError", "DistillationIdempotencyError",
     "DistillationIntegrationError", "DistillationPipeline",
-    "DistillationRequest", "DistillationRunResult", "EvaluationResult",
-    "GatewayAdapter", "RegistryAdapter", "RegistryRecord", "ShadowEvidence",
-    "TeacherAdapter", "TeacherLabel", "TrainerAdapter",
+    "DistillationRequest", "DistillationRunResult", "TeacherAdapter",
+    "TeacherLabel", "TrainerAdapter",
 ]

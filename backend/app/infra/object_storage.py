@@ -1,4 +1,5 @@
 import aioboto3
+from botocore.exceptions import ClientError
 from app.config import settings
 
 class ObjectStorage:
@@ -65,9 +66,21 @@ class ObjectStorage:
                 Params={"Bucket": settings.S3_BUCKET, "Key": key},
                 ExpiresIn=expires)
 
-    async def delete(self, key: str) -> None:
+    async def delete(self, key: str, bucket: str | None = None) -> None:
         """删除对象；不存在时静默忽略（S3 删除是幂等的）。"""
         async with self._client() as s3:
-            await s3.delete_object(Bucket=settings.S3_BUCKET, Key=key)
+            await s3.delete_object(Bucket=bucket or settings.S3_BUCKET, Key=key)
+
+    async def exists(self, key: str, *, bucket: str) -> bool:
+        """Exact-object head; only a definitive S3 not-found is absence."""
+        try:
+            async with self._client() as s3:
+                await s3.head_object(Bucket=bucket, Key=key)
+            return True
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in {"404", "NoSuchKey", "NotFound"}:
+                return False
+            raise
 
 object_storage = ObjectStorage()

@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
+import inspect
 import json
 import math
 from numbers import Real
@@ -210,14 +211,44 @@ class ModelRegistryArtifactAdmissionService:
     """Require a registry-recorded verified artifact before evaluation/admission."""
 
     def __init__(self, session: Any, *, artifact_verifier: ArtifactObjectStoreVerificationService | Any,
-                 authority: str, authority_version: str) -> None:
+                 authority: str, authority_version: str,
+                 training_run_guard: Any | None = None) -> None:
         if not callable(getattr(session, "begin", None)) or not callable(
                 getattr(artifact_verifier, "verify", None)):
             raise ModelAdmissionError("artifact verification authority is required")
+        if training_run_guard is not None and not callable(
+                getattr(training_run_guard, "validate", None)):
+            raise ModelAdmissionError("training run admission guard is invalid")
         self._session = session
         self._artifact_verifier = artifact_verifier
         self._authority = _identity(authority)
         self._authority_version = _identity(authority_version)
+        self._training_run_guard = training_run_guard
+
+    async def _guard_training_run(self, *, tenant_id: str, env: str,
+                                  model_version_id: str,
+                                  training_run_id: str) -> None:
+        """Run an optional, local training-completion authority in this transaction.
+
+        Registry admission remains usable for imported models that have no
+        TrainingRun authority.  The local training vertical injects this guard
+        so an artifact cannot be admitted merely by copying a run id into
+        mutable artifact lineage.  A guard is deliberately fail-closed: its
+        exceptions and truthy non-bools are not public receipts.
+        """
+        if self._training_run_guard is None:
+            return
+        try:
+            result = self._training_run_guard.validate(
+                session=self._session, tenant_id=tenant_id, env=env,
+                model_version_id=model_version_id,
+                training_run_id=training_run_id)
+            if inspect.isawaitable(result):
+                result = await result
+        except Exception:
+            raise ModelAdmissionError("training_artifact_run_invalid") from None
+        if result is not True:
+            raise ModelAdmissionError("training_artifact_run_invalid")
 
     def _stored_envelope(self, *, version: ModelVersion, artifact: ModelArtifact,
                          declaration: ArtifactChecksumDeclaration,
@@ -342,6 +373,9 @@ class ModelRegistryArtifactAdmissionService:
                 tenant_id=tenant_id, env=env, model_version_id=model_version_id,
                 artifact_id=artifact_id)
             declaration = self._declaration(version, artifact, training_run_id)
+            await self._guard_training_run(
+                tenant_id=tenant_id, env=env, model_version_id=model_version_id,
+                training_run_id=training_run_id)
             stored = self._stored_envelope(
                 version=version, artifact=artifact, declaration=declaration,
                 training_run_id=training_run_id, admission=admission)

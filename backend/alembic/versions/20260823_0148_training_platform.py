@@ -92,7 +92,8 @@ def upgrade() -> None:
             sa.CheckConstraint("env IN ('sim','prod')", name="ck_training_jobs_env"),
             sa.CheckConstraint("version >= 1", name="ck_training_jobs_version"),
             sa.CheckConstraint(
-                "trigger IN ('manual','scheduled','drift','evaluation','experiment')",
+                "trigger IN ('manual','scheduled','threshold','drift','performance',"
+                "'evaluation','experiment')",
                 name="ck_training_jobs_trigger"),
             sa.CheckConstraint(
                 "status IN ('queued','running','succeeded','failed','cancelled')",

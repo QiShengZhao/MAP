@@ -225,7 +225,7 @@ async def test_connector_revoke_is_scoped_idempotent_and_blocks_new_binding(db_s
     assert revoked.status == "retired" and again == revoked
     assert [event.action for event in service.audit_events].count(
         "connector.revoked") == 1
-    with pytest.raises(RegistryValidationError, match="connector is not active"):
+    with pytest.raises(RegistryValidationError, match="dependency is not active"):
         await service.register_binding(_binding(), idempotency_key="after-revoke")
     with pytest.raises(RegistryValidationError, match="not registered"):
         await service.revoke_connector(

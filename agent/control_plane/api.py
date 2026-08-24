@@ -9,15 +9,17 @@ Endpoints whose service-layer operation is not available return an explicit
 from __future__ import annotations
 
 import inspect
+import json
 import re
+from collections.abc import Mapping
 from typing import Any, Callable
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from agent.control_plane.contracts import (
-    AgentBindingContract, ApplicationManifest, ConnectorContract,
-    DataSourceContract,
+    AccessPolicyContract, AgentBindingContract, ApplicationManifest, ConnectorContract,
+    DataSourceContract, validate_secret_ref,
 )
 from agent.control_plane.policy import (
     ApprovalEvidence, ControlPlanePolicy, PolicyActor,
@@ -25,8 +27,10 @@ from agent.control_plane.policy import (
 )
 from agent.control_plane.registry import (
     ControlPlaneRegistry, RegistryCompatibilityError, RegistryEndpointError,
-    RegistryError, RegistryScopeError, RegistryValidationError,
+    RegistryError, RegistryIdempotencyConflict, RegistryScopeError,
+    RegistryValidationError,
 )
+from agent.control_plane.runtime import ConnectorTestAuthority, ConnectorTestView, TransportResult
 from app.api.deps import AuthContext, get_auth
 from app.infra.db import get_db_for
 from app.infra.db_bindings import AGENT_CONTROL
@@ -75,7 +79,23 @@ class DataSourceRotationIn(_StrictIn):
     tenant_id: str = Field(min_length=1)
     env: str
     source_id: str = Field(min_length=1)
-    secret_ref: str = Field(min_length=1)
+    secret_ref: str = Field(min_length=1, max_length=256)
+    idempotency_key: str = Field(min_length=1, max_length=255)
+
+
+class AccessPolicyRegistrationIn(_StrictIn):
+    tenant_id: str = Field(min_length=1)
+    env: str
+    # Keep the untrusted JSON unparsed until the route's guarded block.  A
+    # Pydantic body error includes ``input`` by default; parsing here would
+    # echo an arbitrary inline credential in FastAPI's 422 response.
+    policy: dict[str, Any]
+    idempotency_key: str = Field(min_length=1, max_length=255)
+
+
+class AccessPolicyRevokeIn(_StrictIn):
+    tenant_id: str = Field(min_length=1)
+    env: str
     idempotency_key: str = Field(min_length=1, max_length=255)
 
 
@@ -83,6 +103,38 @@ class ScopeIn(_StrictIn):
     tenant_id: str = Field(min_length=1)
     env: str
     idempotency_key: str = Field(min_length=1, max_length=255)
+
+
+class ConnectorTestIn(_StrictIn):
+    """Exact scope for a read-only connector test.
+
+    Connector tests may still emit an audit event, so callers can supply an
+    idempotency key.  It is optional because the operation itself is read-only;
+    an injected authority must make replay/audit semantics explicit.
+    """
+
+    tenant_id: str = Field(min_length=1)
+    env: str
+    application_id: str = Field(min_length=1)
+    application_version: str = Field(min_length=1, max_length=64)
+    operation_scope: tuple[str, ...] = Field(
+        default=("connector:test",), min_length=1)
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=255)
+
+    # FastAPI serializes Pydantic validation errors.  Hiding the rejected
+    # input is essential here because callers may accidentally send a raw
+    # credential under an unknown field.
+    model_config = ConfigDict(
+        extra="forbid", str_strip_whitespace=True,
+        hide_input_in_errors=True)
+
+    @model_validator(mode="after")
+    def _operation_scope_is_explicit(self) -> "ConnectorTestIn":
+        if any(not item.strip() for item in self.operation_scope):
+            raise ValueError("operation_scope entries must not be empty")
+        if len(set(self.operation_scope)) != len(self.operation_scope):
+            raise ValueError("operation_scope entries must be unique")
+        return self
 
 
 class CapabilityAuthorizationIn(_StrictIn):
@@ -150,6 +202,15 @@ def get_audit_query() -> Callable[..., Any] | None:
     return None
 
 
+def get_connector_test_authority() -> ConnectorTestAuthority | Callable[..., Any] | None:
+    """Dependency seam for the real connector-test authority.
+
+    The default is intentionally unavailable.  The API must never invent a
+    transport or resolve a secret itself when the authority is not configured.
+    """
+    return None
+
+
 def _actor(auth: AuthContext, env: str = "sim") -> PolicyActor:
     if auth.is_platform_admin:
         return PolicyActor(actor_id=auth.user_id, role="platform_admin")
@@ -205,14 +266,38 @@ def _http_error(exc: Exception) -> HTTPException:
 
     if isinstance(exc, (RegistryScopeError, PolicyScopeError)):
         return HTTPException(403, safe_detail("control-plane scope denied"))
+    if isinstance(exc, RegistryCompatibilityError):
+        return HTTPException(409, safe_detail("control-plane compatibility conflict"))
+    if isinstance(exc, RegistryIdempotencyConflict):
+        return HTTPException(409, safe_detail("control-plane idempotency conflict"))
     if isinstance(exc, (RegistryEndpointError, RegistryValidationError,
                         PolicyValidationError, ValueError)):
         return HTTPException(422, safe_detail("control-plane validation failed"))
-    if isinstance(exc, RegistryCompatibilityError):
-        return HTTPException(409, safe_detail("control-plane compatibility conflict"))
     if isinstance(exc, RegistryError):
         return HTTPException(422, safe_detail("control-plane operation rejected"))
     return HTTPException(500, "control-plane operation failed")
+
+
+async def _parse_data_source_rotation(request: Request) -> DataSourceRotationIn:
+    """Parse this secret-adjacent body without FastAPI echoing rejected input.
+
+    FastAPI's automatic ``RequestValidationError`` serializes Pydantic's
+    ``errors()`` payload, including the attacker-supplied ``input`` field.
+    This narrow parser retains strict Pydantic validation but turns every
+    parse/shape error at this endpoint into one stable, secret-free 422.
+    """
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise HTTPException(422, "control-plane rotation request is invalid") from None
+    try:
+        parsed = DataSourceRotationIn.model_validate(payload)
+        validate_secret_ref(parsed.secret_ref, required=True)
+        return parsed
+    except ValidationError:
+        raise HTTPException(422, "control-plane rotation request is invalid") from None
+    except (TypeError, ValueError):
+        raise HTTPException(422, "control-plane rotation request is invalid") from None
 
 
 def _unsupported(operation: str) -> None:
@@ -359,14 +444,73 @@ async def list_data_sources(
         raise _http_error(exc) from exc
 
 
-@router.post("/data-sources/rotate-secret")
-async def rotate_data_source_secret(
-    req: DataSourceRotationIn,
+@router.post("/access-policies", status_code=201)
+async def register_access_policy(
+    req: AccessPolicyRegistrationIn,
     auth: AuthContext = Depends(get_auth),
     registry: ControlPlaneRegistry = Depends(get_control_registry),
 ):
     _scope(auth, req.tenant_id, req.env, admin=True)
-    _unsupported("data source rotation idempotency")
+    try:
+        policy = AccessPolicyContract.model_validate(req.policy)
+        if policy.tenant_id != req.tenant_id or policy.env != req.env:
+            raise ValueError("policy tenant_id/env must match request scope")
+        return await registry.register_access_policy(
+            policy, actor_id=auth.user_id,
+            idempotency_key=req.idempotency_key,
+            tenant_id=req.tenant_id, env=req.env)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/access-policies")
+async def list_access_policies(
+    tenant_id: str = Query(...), env: str = Query(...),
+    auth: AuthContext = Depends(get_auth),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+):
+    _scope(auth, tenant_id, env)
+    try:
+        return {"access_policies": await registry.list_access_policies(
+            tenant_id=tenant_id, env=env)}
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/access-policies/{policy_id}/revoke")
+async def revoke_access_policy(
+    policy_id: str,
+    req: AccessPolicyRevokeIn,
+    auth: AuthContext = Depends(get_auth),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+):
+    _scope(auth, req.tenant_id, req.env, admin=True)
+    try:
+        return await registry.revoke_access_policy(
+            policy_id, tenant_id=req.tenant_id, env=req.env,
+            actor_id=auth.user_id, idempotency_key=req.idempotency_key)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/data-sources/rotate-secret")
+async def rotate_data_source_secret(
+    request: Request,
+    auth: AuthContext = Depends(get_auth),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+):
+    req = await _parse_data_source_rotation(request)
+    _scope(auth, req.tenant_id, req.env, admin=True)
+    operation = getattr(registry, "rotate_data_source_secret", None)
+    if operation is None:
+        _unsupported("data source secret rotation")
+    try:
+        return await operation(
+            req.source_id, tenant_id=req.tenant_id, env=req.env,
+            secret_ref=req.secret_ref, actor_id=auth.user_id,
+            idempotency_key=req.idempotency_key)
+    except Exception as exc:
+        raise _http_error(exc) from exc
 
 
 @router.post("/data-sources/{source_id}/revoke")
@@ -376,7 +520,15 @@ async def revoke_data_source(
     registry: ControlPlaneRegistry = Depends(get_control_registry),
 ):
     _scope(auth, req.tenant_id, req.env, admin=True)
-    _unsupported("data source revocation idempotency")
+    operation = getattr(registry, "revoke_data_source", None)
+    if operation is None:
+        _unsupported("data source revocation")
+    try:
+        return await operation(
+            source_id, tenant_id=req.tenant_id, env=req.env,
+            actor_id=auth.user_id, idempotency_key=req.idempotency_key)
+    except Exception as exc:
+        raise _http_error(exc) from exc
 
 
 @router.post("/connectors", status_code=201)
@@ -430,11 +582,108 @@ async def revoke_connector(
         raise _http_error(exc) from exc
 
 
-@router.post("/connectors/{connector_id}/test")
-async def test_connector(connector_id: str, req: ScopeIn,
-                         auth: AuthContext = Depends(get_auth)):
+def _connector_test_public(
+    result: Any, *, req: ConnectorTestIn, connector_id: str,
+) -> dict[str, Any]:
+    """Project an authority result into a stable, secret-free HTTP view."""
+    if isinstance(result, ConnectorTestView):
+        view = result
+    elif isinstance(result, TransportResult):
+        # ConnectorRuntime intentionally returns an opaque payload.  A
+        # successful transport result is enough for a health view; payload is
+        # never serialized or inspected here.
+        view = ConnectorTestView(
+            status="healthy", connector_id=connector_id,
+            tenant_id=req.tenant_id, env=req.env,
+            application_id=req.application_id,
+            application_version=req.application_version,
+            attempts=result.attempts)
+    elif isinstance(result, Mapping):
+        # Authorities may use a plain mapping across an RPC boundary.  Only
+        # the allowlisted operational fields are accepted; arbitrary response
+        # payloads, messages, and secret references are discarded.
+        scope_fields = {
+            "connector_id", "tenant_id", "env", "application_id",
+            "application_version",
+        }
+        if not scope_fields.issubset(result):
+            raise ValueError("connector test authority returned incomplete scope")
+        allowed = {
+            "status", *scope_fields, "attempts", "latency_ms", "error_code",
+        }
+        values = {key: result[key] for key in allowed if key in result}
+        try:
+            view = ConnectorTestView(**values)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("connector test authority returned invalid view") from exc
+    else:
+        raise ValueError("connector test authority returned invalid view")
+    if (
+        view.connector_id != connector_id
+        or view.tenant_id != req.tenant_id
+        or view.env != req.env
+        or view.application_id != req.application_id
+        or view.application_version != req.application_version
+    ):
+        raise ValueError("connector test authority returned out-of-scope view")
+    return {
+        "status": view.status, "connector_id": view.connector_id,
+        "tenant_id": view.tenant_id, "env": view.env,
+        "application_id": view.application_id,
+        "application_version": view.application_version,
+        "attempts": view.attempts, "latency_ms": view.latency_ms,
+        "error_code": view.error_code,
+    }
+
+
+def _connector_test_request(value: Any) -> ConnectorTestIn:
+    """Parse a connector-test body without echoing rejected input."""
+    try:
+        if not isinstance(value, Mapping):
+            raise ValueError("request body must be an object")
+        return ConnectorTestIn.model_validate(value)
+    except (ValidationError, TypeError, ValueError) as exc:
+        # FastAPI's normal model validation response includes ``input`` for
+        # extra fields.  That would echo an accidentally supplied credential.
+        raise HTTPException(422, "connector test request is invalid") from exc
+
+
+@router.post(
+    "/connectors/{connector_id}/test",
+    openapi_extra={"requestBody": {
+        "content": {"application/json": {
+            "schema": ConnectorTestIn.model_json_schema(),
+        }},
+        "required": True,
+    }},
+)
+async def test_connector(
+    connector_id: str, raw_req: Any = Body(...),
+    auth: AuthContext = Depends(get_auth),
+    authority: ConnectorTestAuthority | Callable[..., Any] | None = Depends(
+        get_connector_test_authority),
+):
+    req = _connector_test_request(raw_req)
     _scope(auth, req.tenant_id, req.env, admin=True)
-    _unsupported("connector test")
+    if authority is None:
+        _unsupported("connector test authority")
+    operation = getattr(authority, "test_connector", None)
+    if operation is None and callable(authority):
+        operation = authority
+    if not callable(operation):
+        _unsupported("connector test authority")
+    try:
+        result = operation(
+            connector_id=connector_id, tenant_id=req.tenant_id, env=req.env,
+            application_id=req.application_id,
+            application_version=req.application_version,
+            operation_scope=req.operation_scope,
+            idempotency_key=req.idempotency_key, actor_id=auth.user_id)
+        if inspect.isawaitable(result):
+            result = await result
+        return _connector_test_public(result, req=req, connector_id=connector_id)
+    except Exception as exc:
+        raise _http_error(exc) from exc
 
 
 @router.post("/bindings", status_code=201)
@@ -538,4 +787,5 @@ async def control_plane_audit(tenant_id: str = Query(...), env: str = Query(...)
 
 
 __all__ = ["router", "get_control_policy", "get_control_registry",
-           "get_approval_resolver", "get_audit_query"]
+           "get_approval_resolver", "get_audit_query",
+           "get_connector_test_authority"]

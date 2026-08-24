@@ -46,7 +46,9 @@ const RESOURCE_ENDPOINTS: Record<ResourceKey, string> = {
   "data-sources": "/v1/agent-control/data-sources",
   connectors: "/v1/agent-control/connectors",
   bindings: "/v1/agent-control/bindings",
-  policies: "/v1/agent-control/policies",
+  // AccessPolicy is an explicit control-plane resource; keep this path in
+  // lockstep with the backend router (there is no legacy /policies alias).
+  policies: "/v1/agent-control/access-policies",
   health: "/v1/agent-control/health",
   audit: "/v1/agent-control/audit",
 };

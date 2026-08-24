@@ -10,11 +10,13 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
 from agent.control_plane.contracts import (
-    ApplicationManifest, CapabilityContract, HealthSummary,
+    AccessPolicyContract, ApplicationManifest, CapabilityContract, HealthSummary,
 )
 from agent.control_plane.policy import ApprovalEvidence, ControlPlanePolicy
 from agent.control_plane import api as agent_control
-from agent.control_plane.registry import RegistryValidationError
+from agent.control_plane.registry import (
+    RegistryCompatibilityError, RegistryValidationError,
+)
 from app.api.deps import AuthContext, get_auth
 
 
@@ -99,6 +101,19 @@ class _WiredRegistry(_Registry):
         self.calls.append(("revoke_binding", binding_id, kwargs))
         return {"binding_id": binding_id, **kwargs, "status": "revoked"}
 
+    async def register_access_policy(self, policy, **kwargs):
+        self.calls.append(("register_access_policy", policy, kwargs))
+        return {"policy_id": policy.policy_id, "application_id": policy.application_id,
+                "tenant_id": policy.tenant_id, "env": policy.env, "status": "active"}
+
+    async def list_access_policies(self, **kwargs):
+        self.calls.append(("list_access_policies", kwargs))
+        return ({"policy_id": "p1", **kwargs, "status": "active"},)
+
+    async def revoke_access_policy(self, policy_id, **kwargs):
+        self.calls.append(("revoke_access_policy", policy_id, kwargs))
+        return {"policy_id": policy_id, **kwargs, "status": "retired"}
+
 
 def _client(auth=None, registry=None, policy=None, resolver=None, *, audit=True):
     app = FastAPI()
@@ -144,6 +159,63 @@ async def test_openapi_and_application_registration_are_strict_and_secret_free()
         assert "secret_ref" not in response.text
         body["unexpected"] = True
         assert (await client.post("/v1/agent-control/applications", json=body)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_access_policy_routes_are_admin_scoped_and_registry_wired():
+    registry = _WiredRegistry()
+    app = _client(registry=registry)
+    policy = AccessPolicyContract(
+        policy_id="orders-policy", application_id="orders", tenant_id="tenant-1",
+        env="sim", version="1.0.0", effect="allow",
+        operation_scope=("orders:read",), resource_scope=(
+            "connector_id:orders-api", "data_source_id:orders",
+            "endpoint:https://api.example.test/orders/*", "operation:orders:read",
+        ),
+        approval_required=True, approval_role="tenant_admin",
+        policy_json={"secret_ref": "vault://must-not-return"})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://test") as client:
+        response = await client.post("/v1/agent-control/access-policies", json={
+            "tenant_id": "tenant-1", "env": "sim",
+            "policy": policy.model_dump(mode="json"), "idempotency_key": "p-1"})
+        assert response.status_code == 201
+        assert "secret_ref" not in response.text
+        listed = await client.get("/v1/agent-control/access-policies",
+                                  params={"tenant_id": "tenant-1", "env": "sim"})
+        assert listed.status_code == 200
+        revoked = await client.post(
+            "/v1/agent-control/access-policies/orders-policy/revoke",
+            json={"tenant_id": "tenant-1", "env": "sim", "idempotency_key": "r-1"})
+        assert revoked.status_code == 200
+        assert [item[0] for item in registry.calls[-3:]] == [
+            "register_access_policy", "list_access_policies", "revoke_access_policy"]
+        denied = await client.get("/v1/agent-control/access-policies",
+                                  params={"tenant_id": "other", "env": "sim"})
+        assert denied.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_access_policy_inline_credentials_fail_closed_without_echo():
+    app = _client(registry=_WiredRegistry())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://test") as client:
+        response = await client.post("/v1/agent-control/access-policies", json={
+            "tenant_id": "tenant-1", "env": "sim", "idempotency_key": "p-secret",
+            "policy": {
+                "policy_id": "orders-policy", "application_id": "orders",
+                "tenant_id": "tenant-1", "env": "sim", "version": "1.0.0",
+                "effect": "allow", "operation_scope": ["orders:read"],
+                "resource_scope": [
+                    "connector_id:orders-api", "data_source_id:orders",
+                    "endpoint:https://api.example.test/orders/*", "operation:orders:read",
+                ], "approval_required": False,
+                "policy_json": {"deep": [{"Authorization": "Bearer API-SECRET-XYZ"}]},
+            },
+        })
+    assert response.status_code == 422
+    assert "API-SECRET-XYZ" not in response.text
+    assert "Bearer" not in response.text
 
 
 @pytest.mark.asyncio
@@ -215,7 +287,7 @@ async def test_application_data_source_connector_and_binding_routes_use_registry
     assert names == [
         "list_applications", "get_application", "list_data_sources",
         "register_connector", "list_connectors", "revoke_connector",
-        "register_binding", "list_bindings", "revoke_binding",
+        "register_binding", "list_bindings", "revoke_binding", "list_connectors",
     ]
 
 
@@ -239,6 +311,22 @@ async def test_registry_error_messages_cannot_leak_secret_ref():
     assert response.status_code == 422
     assert "vault://must-not-leak" not in response.text
     assert "[REDACTED]" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_application_version_conflict_maps_to_http_409():
+    class _ConflictRegistry(_Registry):
+        async def register_application(self, *_args, **_kwargs):
+            raise RegistryCompatibilityError("application version is older")
+
+    app = _client(registry=_ConflictRegistry())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://test") as client:
+        response = await client.post("/v1/agent-control/applications", json={
+            "tenant_id": "tenant-1", "env": "sim",
+            "manifest": _manifest().model_dump(mode="json"),
+            "idempotency_key": "app-v1"})
+    assert response.status_code == 409
 
 
 @pytest.mark.asyncio

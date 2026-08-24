@@ -29,6 +29,13 @@ from app.domain import dataset_models  # noqa: F401  3E0 Dataset Registry
 from app.domain import model_registry_models  # noqa: F401  3E3 Model Registry
 from app.domain import training_models  # noqa: F401  3E4 Training Platform
 from app.domain import agent_control_models  # noqa: F401  3J0-4 Control Plane
+# 3H5 deletion coordination records are governance metadata only; importing
+# them here makes the durable ledger available to normal runtime bootstrap.
+from app.domain import deletion_ledger_models  # noqa: F401
+# 3H5 version-level legal/retention/reference and published-object authority.
+# This is deliberately separate from immutable DatasetVersion metadata.
+from app.domain import dataset_deletion_governance_models  # noqa: F401
+from app.domain import dataset_publication_request_models  # noqa: F401
 from app.infra import lx_storage_guard  # noqa: F401,E402
 
 # Commerce and Agent model registration is deliberately absent here.  The

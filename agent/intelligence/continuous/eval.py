@@ -120,7 +120,7 @@ class TriggerEvent:
         return (*self.scope, self.trigger, drift_kind)
 
     def as_lineage(self) -> dict[str, Any]:
-        return {
+        lineage = {
             "trigger_event_id": self.event_id,
             "tenant_id": self.tenant_id,
             "env": self.env,
@@ -128,7 +128,20 @@ class TriggerEvent:
             "suite_version": self.suite_version,
             "trigger": self.trigger,
             "drift_kind": self.drift_kind,
+            "occurred_at": self.occurred_at.isoformat(),
         }
+        # The event-trigger adapter only supplies these fixed, secret-free
+        # labels.  Preserve them through registry evidence so a persisted run
+        # can answer why it was requested without copying arbitrary metadata.
+        for key in (
+            "trigger_source", "trigger_version", "trigger_schema_version",
+            "trigger_trace_id", "trigger_aggregate_type",
+            "trigger_aggregate_id", "trigger_envelope_fingerprint",
+        ):
+            value = self.metadata.get(key)
+            if isinstance(value, str) and value.strip():
+                lineage[key] = value.strip()
+        return lineage
 
 
 @dataclass(frozen=True)

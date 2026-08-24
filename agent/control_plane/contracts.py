@@ -17,8 +17,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime, timezone
+import re
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -31,6 +32,40 @@ ContractEnvironment = Literal["sim", "prod"]
 AccessMode = Literal["read", "write"]
 Protocol = Literal["http_api", "data_api", "kafka", "s3", "mcp"]
 RiskLevel = Literal["low", "medium", "high", "critical"]
+
+# This vocabulary is shared by the registration and runtime boundaries.  It
+# deliberately describes the complete connector request identity; a policy
+# with a partial selector set cannot be persisted and then silently fail at
+# runtime.
+ACCESS_POLICY_RESOURCE_FIELDS = (
+    "connector_id", "data_source_id", "endpoint", "operation",
+)
+_ACCESS_POLICY_RESOURCE_FIELD_SET = frozenset(ACCESS_POLICY_RESOURCE_FIELDS)
+
+
+def validate_access_policy_resource_scope(value: Any) -> tuple[str, ...]:
+    """Validate the frozen ``field:fnmatch-pattern`` policy grammar.
+
+    The function is intentionally pure so the registry contract and runtime
+    receipt adapter cannot drift.  Patterns are evaluated with ``fnmatch`` at
+    runtime; this boundary only defines their four required dimensions.
+    """
+    if not isinstance(value, (tuple, list)) or not value:
+        raise ValueError("resource_scope must contain every resource selector")
+    selectors: dict[str, str] = {}
+    normalized: list[str] = []
+    for entry in value:
+        if not isinstance(entry, str) or not entry or entry != entry.strip():
+            raise ValueError("resource_scope selector is invalid")
+        field, separator, pattern = entry.partition(":")
+        if (not separator or field not in _ACCESS_POLICY_RESOURCE_FIELD_SET
+                or not pattern or pattern != pattern.strip() or field in selectors):
+            raise ValueError("resource_scope selector is invalid")
+        selectors[field] = pattern
+        normalized.append(entry)
+    if set(selectors) != _ACCESS_POLICY_RESOURCE_FIELD_SET:
+        raise ValueError("resource_scope must contain every resource selector")
+    return tuple(normalized)
 
 
 class _StrictContract(BaseModel):
@@ -100,18 +135,142 @@ def _validate_endpoint(value: str | None) -> str | None:
     return value
 
 
-def _validate_secret_ref(value: str | None) -> str | None:
+_SENSITIVE_SECRET_KEY_MARKERS = (
+    "token", "password", "passwd", "secret", "signature", "apikey",
+    "accesskey", "privatekey", "clientsecret", "credential", "authorization",
+    "bearer", "auth",
+)
+_TAGGED_SECRET_VALUE = re.compile(
+    r"^(?:bearer|token|password|passwd|secret|api[_-]?key|credential|"
+    r"authorization)\s*[:=]\s*.+$",
+    re.IGNORECASE,
+)
+_LABELLED_SECRET_VALUE = re.compile(
+    r"\b(?:bearer|token|password|passwd|secret|api[_-]?key|credential|"
+    r"authorization)\s*[:=]\s*\S+",
+    re.IGNORECASE,
+)
+_BEARER_VALUE = re.compile(r"\bbearer\s+\S+", re.IGNORECASE)
+
+
+def _contains_inline_credential(value: str) -> bool:
+    return bool(
+        _LABELLED_SECRET_VALUE.search(value)
+        or _BEARER_VALUE.search(value)
+    )
+
+
+_POLICY_SECRET_MARKERS = (
+    "token", "password", "passwd", "secret", "credential", "authorization",
+    "cookie", "apikey", "accesskey", "privatekey", "clientsecret", "bearer",
+)
+_POLICY_SENSITIVE_QUERY = frozenset({
+    "token", "access_token", "refresh_token", "signature", "authorization",
+    "password", "secret", "credential", "api_key", "apikey",
+})
+
+
+def _reject_policy_credentials(value: Any) -> Any:
+    """Policy metadata is not a credential transport.
+
+    Reject rather than redact: silently persisting a transformed policy would
+    make its approval fingerprint ambiguous and could hide an operator error.
+    Error text is stable and never includes the supplied value.
+    """
+    if isinstance(value, Mapping):
+        for key, nested in value.items():
+            compact = re.sub(r"[^a-z0-9]", "", str(key).lower())
+            # ``secret_ref`` is an opaque locator and is intentionally allowed
+            # in policy metadata; the registry never returns it in a view.
+            if compact == "secretref":
+                try:
+                    validate_secret_ref(nested, required=True)
+                except (TypeError, ValueError) as exc:
+                    # Do not include the supplied locator in validation text.
+                    raise ValueError("policy_json secret_ref must be a safe reference") from exc
+            elif any(
+                    marker in compact for marker in _POLICY_SECRET_MARKERS):
+                raise ValueError("policy_json contains an inline credential field")
+            else:
+                _reject_policy_credentials(nested)
+        return value
+    if isinstance(value, (list, tuple)):
+        for nested in value:
+            _reject_policy_credentials(nested)
+        return value
+    if isinstance(value, str):
+        if _contains_inline_credential(value):
+            raise ValueError("policy_json contains an inline credential value")
+        try:
+            parsed = urlsplit(value)
+            if parsed.username or parsed.password:
+                raise ValueError("policy_json URL must not contain userinfo")
+            def _sensitive_query_key(key: str) -> bool:
+                compact_key = re.sub(r"[^a-z0-9]", "", key.lower())
+                return any(marker in compact_key for marker in (
+                    "token", "password", "secret", "credential", "authorization",
+                    "bearer", "signature", "apikey", "accesskey", "privatekey",
+                    "clientsecret", "cookie", "auth"))
+            def _sensitive_query_pair(key: str, item: str) -> bool:
+                return _sensitive_query_key(key) or _contains_inline_credential(item)
+            if (any(_sensitive_query_pair(key, item)
+                    for key, item in parse_qsl(parsed.query, keep_blank_values=True))
+                    or any(_sensitive_query_pair(key, item)
+                           for key, item in parse_qsl(
+                               parsed.fragment, keep_blank_values=True))
+                    or (_contains_inline_credential(parsed.fragment)
+                        if parsed.fragment else False)):
+                raise ValueError("policy_json URL contains credential query")
+        except ValueError as exc:
+            if str(exc).startswith("policy_json"):
+                raise
+        return value
+    return value
+
+
+def validate_secret_ref(value: str | None, *, required: bool = False) -> str | None:
+    """Validate a secret *reference* without resolving or inspecting its secret.
+
+    A reference is an opaque URI handle.  URL userinfo and sensitive query
+    parameters are rejected because they turn otherwise reference-shaped
+    strings into inline credentials (for example ``vault://x/y?token=...``).
+    """
     if value is None:
+        if required:
+            raise ValueError("secret_ref is required")
         return None
     value = _non_empty(value, "secret_ref")
-    if len(value) > 256 or any(ch.isspace() for ch in value):
-        raise ValueError("secret_ref must be an opaque non-whitespace reference")
-    # A reference is metadata, not a secret payload.  Reject common raw token
-    # forms while permitting vault://, aws-secrets://, secret://, etc.
+    if (len(value) > 256 or any(ch.isspace() for ch in value)
+            or "://" not in value):
+        raise ValueError("secret_ref must be an opaque URI reference")
     lowered = value.lower()
-    if lowered.startswith(("bearer ", "sk-", "pk-", "token_", "password=")):
+    if (lowered.startswith(("sk-", "pk-", "token_"))
+            or ("://" not in value and _TAGGED_SECRET_VALUE.match(value))):
         raise ValueError("secret_ref looks like a credential value, not a reference")
+    try:
+        parsed = urlsplit(value)
+    except ValueError as exc:
+        raise ValueError("secret_ref must be a valid opaque URI reference") from exc
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("secret_ref must not contain URL userinfo")
+    def _sensitive_key(key: str) -> bool:
+        normalized = key.strip().lower().replace("-", "").replace("_", "")
+        return any(marker in normalized for marker in _SENSITIVE_SECRET_KEY_MARKERS)
+
+    for key, item in parse_qsl(parsed.query, keep_blank_values=True):
+        if _sensitive_key(key) or _contains_inline_credential(item):
+            raise ValueError("secret_ref query contains an inline credential")
+    if parsed.fragment and (
+            _contains_inline_credential(parsed.fragment)
+            or any(_sensitive_key(key) or _contains_inline_credential(item)
+                   for key, item in parse_qsl(
+                       parsed.fragment, keep_blank_values=True))):
+        raise ValueError("secret_ref fragment contains an inline credential")
     return value
+
+
+def _validate_secret_ref(value: str | None) -> str | None:
+    return validate_secret_ref(value)
 
 
 class HealthSummary(_StrictContract):
@@ -264,6 +423,57 @@ class DataSourceContract(_StrictContract):
                 raise ContractValidationError(
                     f"{self.protocol} data source requires endpoint"
                 )
+        return self
+
+
+class AccessPolicyContract(_StrictContract):
+    """Versioned, tenant/application-scoped access-policy metadata.
+
+    This is registry authority only: persisting a policy does not implicitly
+    wire it into the runtime authorization decision path.
+    """
+
+    policy_id: str = Field(min_length=1, max_length=128)
+    application_id: str = Field(min_length=1, max_length=128)
+    tenant_id: str
+    env: ContractEnvironment
+    version: str
+    effect: Literal["allow", "deny"]
+    operation_scope: tuple[str, ...] = Field(min_length=1)
+    resource_scope: tuple[str, ...] = Field(min_length=1)
+    approval_required: bool = False
+    approval_role: str | None = Field(default=None, min_length=1, max_length=64)
+    policy_json: dict[str, Any] = Field(default_factory=dict)
+
+    _version = field_validator("version")(_validate_version)
+    _tenant = field_validator("tenant_id")(_validate_tenant)
+
+    _policy_json_safe = field_validator("policy_json", mode="before")(
+        _reject_policy_credentials)
+
+    @field_validator("operation_scope")
+    @classmethod
+    def _scope_entries_non_empty(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not item.strip() for item in value):
+            raise ValueError("policy scope entries must not be empty")
+        if len(set(value)) != len(value):
+            raise ValueError("policy scope entries must be unique")
+        return value
+
+    @field_validator("resource_scope")
+    @classmethod
+    def _resource_scope_uses_runtime_vocabulary(
+            cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return validate_access_policy_resource_scope(value)
+
+    @model_validator(mode="after")
+    def _approval_role_is_explicit(self) -> "AccessPolicyContract":
+        if self.approval_required and not self.approval_role:
+            raise ContractValidationError(
+                "approval_role is required when approval_required is true")
+        if not self.approval_required and self.approval_role is not None:
+            raise ContractValidationError(
+                "approval_role must be omitted when approval is not required")
         return self
 
 

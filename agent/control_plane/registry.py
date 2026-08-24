@@ -20,10 +20,11 @@ from sqlalchemy import select
 
 from agent.control_plane.contracts import (
     AgentBindingContract, ApplicationManifest, CapabilityContract,
-    ConnectorContract, DataSourceContract,
+    AccessPolicyContract, ConnectorContract, DataSourceContract,
+    validate_secret_ref,
 )
 from app.domain.agent_control_models import (
-    AgentBinding, Application, Capability, Connector, DataSource,
+    AccessPolicy, AgentBinding, Application, Capability, Connector, DataSource,
 )
 
 
@@ -35,12 +36,16 @@ class RegistryScopeError(RegistryError):
     """A request or referenced entity crosses tenant/environment scope."""
 
 
-class RegistryCompatibilityError(RegistryError):
-    """A version or agent compatibility transition is not permitted."""
-
-
 class RegistryValidationError(RegistryError):
     """Registry input is valid wire data but not admissible for persistence."""
+
+
+class RegistryIdempotencyConflict(RegistryValidationError):
+    """A persisted idempotency slot was reused for a different mutation."""
+
+
+class RegistryCompatibilityError(RegistryValidationError):
+    """A version or identity compatibility transition is not permitted."""
 
 
 class RegistryEndpointError(RegistryValidationError):
@@ -138,6 +143,22 @@ class BindingView:
     status: str
 
 
+@dataclass(frozen=True)
+class AccessPolicyView:
+    id: str
+    policy_id: str
+    application_id: str
+    tenant_id: str
+    env: str
+    version: str
+    effect: str
+    operation_scope: tuple[str, ...]
+    resource_scope: tuple[str, ...]
+    approval_required: bool
+    approval_role: str
+    status: str
+
+
 _SQL_TEXT = re.compile(
     r"(?:\bselect\b|\binsert\b|\bupdate\b|\bdelete\b|\bdrop\b|"
     r"\btruncate\b|\balter\b|\bunion\b|;|--)", re.IGNORECASE)
@@ -174,10 +195,13 @@ def _version_key(version: str) -> tuple[Any, ...]:
 
 
 def _bump_version(version: str) -> str:
-    match = re.match(r"^(.*?)(\d+)$", version)
-    if not match:
-        return f"{version}.1"
-    return f"{match.group(1)}{int(match.group(2)) + 1}"
+    """Rotation is a semver patch transition, never an ad-hoc suffix."""
+    match = re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version)
+    if match is None:
+        raise RegistryCompatibilityError(
+            "data source secret rotation requires a semantic version")
+    major, minor, patch = (int(item) for item in match.groups())
+    return f"{major}.{minor}.{patch + 1}"
 
 
 def _fingerprint(value: Any) -> str:
@@ -247,14 +271,12 @@ def _safe_secret_ref(secret_ref: Any) -> str:
     rotation path, which does not otherwise pass through the Pydantic
     ``ConnectorContract``/``DataSourceContract`` validators.
     """
-    if not isinstance(secret_ref, str) or not secret_ref.strip():
-        raise RegistryValidationError("secret_ref must be an opaque URI reference")
-    value = secret_ref.strip()
-    if len(value) > 256 or any(char.isspace() for char in value) or "://" not in value:
-        raise RegistryValidationError("secret_ref must be an opaque URI reference")
-    lowered = value.lower()
-    if lowered.startswith(("sk-", "pk-", "token_", "token=", "password=", "bearer ")):
-        raise RegistryValidationError("inline credentials are not allowed")
+    try:
+        value = validate_secret_ref(secret_ref, required=True)
+    except (TypeError, ValueError) as exc:
+        # Do not include the rejected value in a registry error or audit event.
+        raise RegistryValidationError(str(exc)) from exc
+    assert value is not None
     return value
 
 
@@ -299,6 +321,16 @@ def _binding_view(row: AgentBinding) -> BindingView:
         status=row.status)
 
 
+def _access_policy_view(row: AccessPolicy) -> AccessPolicyView:
+    return AccessPolicyView(
+        id=row.id, policy_id=row.policy_id, application_id=row.application_id,
+        tenant_id=row.tenant_id, env=row.env, version=row.version,
+        effect=row.effect, operation_scope=tuple(row.operation_scope or ()),
+        resource_scope=tuple(row.resource_scope or ()),
+        approval_required=bool(row.approval_required),
+        approval_role=row.approval_role or "", status=row.status)
+
+
 def _idempotency_fingerprints(row: Any) -> dict[str, str]:
     lineage = row.lineage if isinstance(row.lineage, Mapping) else {}
     values = lineage.get("idempotency_fingerprints", {})
@@ -312,7 +344,7 @@ def _with_idempotency(row: Any, *, fingerprint: str, idempotency_key: str) -> bo
     values = _idempotency_fingerprints(row)
     prior = values.get(idempotency_key)
     if prior is not None and prior != fingerprint:
-        raise RegistryValidationError("idempotency key conflicts with entity payload")
+        raise RegistryIdempotencyConflict("idempotency key conflicts with entity payload")
     if prior == fingerprint:
         return True
     values[idempotency_key] = fingerprint
@@ -328,7 +360,7 @@ def _check_idempotency(row: Any, *, fingerprint: str, idempotency_key: str) -> N
         return
     prior = _idempotency_fingerprints(row).get(idempotency_key)
     if prior is not None and prior != fingerprint:
-        raise RegistryValidationError("idempotency key conflicts with entity payload")
+        raise RegistryIdempotencyConflict("idempotency key conflicts with entity payload")
 
 
 def _is_expired(value: datetime) -> bool:
@@ -391,6 +423,12 @@ class ControlPlaneRegistry:
             raise RegistryCompatibilityError("agent version is not compatible with manifest")
         fingerprint = _fingerprint(manifest)
         row = await self._application(manifest.application_id, tenant_id, env)
+        if row is not None:
+            _check_idempotency(row, fingerprint=fingerprint,
+                               idempotency_key=idempotency_key)
+            if (idempotency_key and
+                    _idempotency_fingerprints(row).get(idempotency_key) == fingerprint):
+                return await self._application_view(row)
         action = "application.registered"
         if row is None:
             row = Application(
@@ -398,7 +436,8 @@ class ControlPlaneRegistry:
                 version=manifest.version, contract_version=manifest.contract_version,
                 tenant_id=tenant_id, env=env, status="active",
                 manifest_json=_redact(manifest.model_dump(mode="json")),
-                lineage={"manifest_fingerprint": fingerprint})
+                lineage={"manifest_fingerprint": fingerprint,
+                         "idempotency_fingerprints": {}})
             self.session.add(row)
             await self.session.flush()
         else:
@@ -415,7 +454,10 @@ class ControlPlaneRegistry:
                 row.contract_version = manifest.contract_version
                 row.status = "active"
                 row.manifest_json = _redact(manifest.model_dump(mode="json"))
-                row.lineage = {"manifest_fingerprint": fingerprint}
+                row.lineage = {
+                    **dict(row.lineage or {}),
+                    "manifest_fingerprint": fingerprint,
+                }
                 await self.session.flush()
                 action = "application.updated"
 
@@ -423,6 +465,8 @@ class ControlPlaneRegistry:
             await self._upsert_capability(capability, tenant_id, env, actor_id)
         for connector in manifest.connector_packs:
             await self._upsert_connector(connector, tenant_id, env, actor_id)
+        _with_idempotency(row, fingerprint=fingerprint,
+                          idempotency_key=idempotency_key)
         await self.session.flush()
         self._emit(action=action, entity_type="Application", entity_id=row.application_id,
                    tenant_id=tenant_id, env=env, version=row.version,
@@ -538,7 +582,10 @@ class ControlPlaneRegistry:
             Application.tenant_id == tenant_id,
             Application.env == env,
         ).order_by(Application.application_id))).all()
-        return tuple(await self._application_view(row) for row in rows)
+        views = []
+        for row in rows:
+            views.append(await self._application_view(row))
+        return tuple(views)
 
     async def retire_application(self, application_id: str, *, tenant_id: str,
                                  env: str, actor_id: str = "") -> ApplicationView:
@@ -679,6 +726,54 @@ class ControlPlaneRegistry:
         ).order_by(Connector.connector_id))).all()
         return tuple(_connector_view(row) for row in rows)
 
+    async def _revoke_active_bindings_for_source(
+        self, source_id: str, *, tenant_id: str, env: str, actor_id: str,
+        idempotency_key: str, reason: str,
+    ) -> int:
+        """A retired source may not leave an executable active binding behind."""
+        rows = (await self.session.scalars(select(AgentBinding).where(
+            AgentBinding.data_source_id == source_id,
+            AgentBinding.tenant_id == tenant_id, AgentBinding.env == env,
+            AgentBinding.status == "active",
+        ))).all()
+        for binding in rows:
+            _ensure_expiry_timezone(binding)
+            binding.revoked = True
+            binding.status = "revoked"
+            self._emit(
+                action="binding.revoked", entity_type="AgentBinding",
+                entity_id=binding.binding_id, tenant_id=tenant_id, env=env,
+                version=binding.version, actor_id=actor_id,
+                idempotency_key=idempotency_key,
+                details={"reason": reason, "data_source_id": source_id},
+            )
+        return len(rows)
+
+    async def _retire_active_sources_for_connector(
+        self, connector_id: str, *, tenant_id: str, env: str, actor_id: str,
+        idempotency_key: str,
+    ) -> int:
+        """Connector retirement cascades to source/binding availability facts."""
+        rows = (await self.session.scalars(select(DataSource).where(
+            DataSource.connector_id == connector_id,
+            DataSource.tenant_id == tenant_id, DataSource.env == env,
+            DataSource.status == "active",
+        ))).all()
+        for source in rows:
+            source.status = "retired"
+            await self._revoke_active_bindings_for_source(
+                source.source_id, tenant_id=tenant_id, env=env, actor_id=actor_id,
+                idempotency_key=idempotency_key,
+                reason="connector_revoked")
+            self._emit(
+                action="datasource.retired", entity_type="DataSource",
+                entity_id=source.source_id, tenant_id=tenant_id, env=env,
+                version=source.version, actor_id=actor_id,
+                idempotency_key=idempotency_key,
+                details={"reason": "connector_revoked", "connector_id": connector_id},
+            )
+        return len(rows)
+
     async def revoke_connector(self, connector_id: str, *, tenant_id: str,
                                env: str, actor_id: str = "",
                                idempotency_key: str = "") -> ConnectorView:
@@ -691,17 +786,22 @@ class ControlPlaneRegistry:
             raise RegistryValidationError("connector is not registered in tenant/env")
         fingerprint = _fingerprint({
             "operation": "connector.revoke", "connector_id": connector_id,
-            "tenant_id": tenant_id, "env": env,
+            "tenant_id": tenant_id, "env": env, "actor_id": actor_id,
         })
         _check_idempotency(row, fingerprint=fingerprint,
                            idempotency_key=idempotency_key)
         if row.status != "active":
             _with_idempotency(row, fingerprint=fingerprint,
                               idempotency_key=idempotency_key)
+            if idempotency_key:
+                await self.session.flush()
             return _connector_view(row)
         row.status = "retired"
         _with_idempotency(row, fingerprint=fingerprint,
                           idempotency_key=idempotency_key)
+        await self._retire_active_sources_for_connector(
+            connector_id, tenant_id=tenant_id, env=env, actor_id=actor_id,
+            idempotency_key=idempotency_key)
         await self.session.flush()
         self._emit(action="connector.revoked", entity_type="Connector",
                    entity_id=row.connector_id, tenant_id=tenant_id, env=env,
@@ -883,6 +983,8 @@ class ControlPlaneRegistry:
         else:
             _with_idempotency(row, fingerprint=fingerprint,
                               idempotency_key=idempotency_key)
+            if idempotency_key:
+                await self.session.flush()
         return _binding_view(row)
 
     async def register_data_source(
@@ -921,7 +1023,23 @@ class ControlPlaneRegistry:
         row = await self.session.scalar(select(DataSource).where(
             DataSource.source_id == source.source_id,
             DataSource.tenant_id == tenant_id, DataSource.env == env))
-        fingerprint = _fingerprint(source)
+        # A data-source write is identified by the complete persistence
+        # request, not merely the wire contract.  Connector attachment,
+        # write override and actor are security-relevant audit facts.
+        fingerprint = _fingerprint({
+            "operation": "datasource.register", "source": source.model_dump(mode="json"),
+            "connector_id": connector, "allow_write": allow_write,
+            "actor_id": actor_id,
+        })
+        if row is not None:
+            _check_idempotency(row, fingerprint=fingerprint,
+                               idempotency_key=idempotency_key)
+            if (idempotency_key and
+                    _idempotency_fingerprints(row).get(idempotency_key) == fingerprint):
+                return _source_view(row)
+            if row.status != "active":
+                raise RegistryValidationError(
+                    "retired data source cannot be reactivated")
         payload = {
             "connector_id": connector, "version": source.version,
             "protocol": source.protocol, "endpoint": endpoint,
@@ -936,8 +1054,11 @@ class ControlPlaneRegistry:
         action = "datasource.registered"
         if row is None:
             row = DataSource(source_id=source.source_id, tenant_id=tenant_id,
-                             env=env, lineage={"source_fingerprint": fingerprint,
-                                               "registered_by": actor_id}, **payload)
+                             env=env, lineage={
+                                 "source_fingerprint": fingerprint,
+                                 "registered_by": actor_id,
+                                 "idempotency_fingerprints": {},
+                             }, **payload)
             self.session.add(row)
         elif _version_key(source.version) < _version_key(row.version):
             raise RegistryCompatibilityError("data source version is older than registered version")
@@ -948,8 +1069,14 @@ class ControlPlaneRegistry:
         else:
             for key, value in payload.items():
                 setattr(row, key, value)
-            row.lineage = {"source_fingerprint": fingerprint, "registered_by": actor_id}
+            row.lineage = {
+                **dict(row.lineage or {}),
+                "source_fingerprint": fingerprint,
+                "registered_by": actor_id,
+            }
             action = "datasource.updated"
+        _with_idempotency(row, fingerprint=fingerprint,
+                          idempotency_key=idempotency_key)
         await self.session.flush()
         self._emit(action=action, entity_type="DataSource", entity_id=row.source_id,
                    tenant_id=tenant_id, env=env, version=row.version,
@@ -961,38 +1088,74 @@ class ControlPlaneRegistry:
 
     async def rotate_data_source_secret(
         self, source_id: str, *, tenant_id: str, env: str, secret_ref: str,
-        actor_id: str = "",
+        actor_id: str = "", idempotency_key: str = "",
     ) -> DataSourceView:
         tenant_id, env = _scope(tenant_id, env)
+        if not idempotency_key.strip():
+            raise RegistryValidationError("idempotency_key is required")
         secret_ref = _safe_secret_ref(secret_ref)
         row = await self.session.scalar(select(DataSource).where(
             DataSource.source_id == source_id, DataSource.tenant_id == tenant_id,
             DataSource.env == env))
         if row is None:
             raise RegistryValidationError("data source is not registered")
+        fingerprint = _fingerprint({
+            "operation": "datasource.secret_rotated", "source_id": source_id,
+            "tenant_id": tenant_id, "env": env, "secret_ref": secret_ref,
+            "actor_id": actor_id,
+        })
+        _check_idempotency(row, fingerprint=fingerprint,
+                           idempotency_key=idempotency_key)
+        if _idempotency_fingerprints(row).get(idempotency_key) == fingerprint:
+            return _source_view(row)
+        if row.status != "active":
+            raise RegistryValidationError(
+                "retired data source cannot be reactivated")
         row.version = _bump_version(row.version)
         row.secret_ref = secret_ref
-        row.status = "active"
+        _with_idempotency(row, fingerprint=fingerprint,
+                          idempotency_key=idempotency_key)
         await self.session.flush()
         self._emit(action="datasource.secret_rotated", entity_type="DataSource",
                    entity_id=source_id, tenant_id=tenant_id, env=env,
                    version=row.version, actor_id=actor_id,
-                   secret_ref_present=True)
+                   idempotency_key=idempotency_key, secret_ref_present=True)
         return _source_view(row)
 
     async def revoke_data_source(self, source_id: str, *, tenant_id: str,
-                                 env: str, actor_id: str = "") -> DataSourceView:
+                                 env: str, actor_id: str = "",
+                                 idempotency_key: str = "") -> DataSourceView:
         tenant_id, env = _scope(tenant_id, env)
+        if not idempotency_key.strip():
+            raise RegistryValidationError("idempotency_key is required")
         row = await self.session.scalar(select(DataSource).where(
             DataSource.source_id == source_id, DataSource.tenant_id == tenant_id,
             DataSource.env == env))
         if row is None:
             raise RegistryValidationError("data source is not registered")
+        fingerprint = _fingerprint({
+            "operation": "datasource.revoked", "source_id": source_id,
+            "tenant_id": tenant_id, "env": env, "actor_id": actor_id,
+        })
+        _check_idempotency(row, fingerprint=fingerprint,
+                           idempotency_key=idempotency_key)
+        if _idempotency_fingerprints(row).get(idempotency_key) == fingerprint:
+            return _source_view(row)
+        _with_idempotency(row, fingerprint=fingerprint,
+                          idempotency_key=idempotency_key)
+        if row.status != "active":
+            await self.session.flush()
+            return _source_view(row)
         row.status = "retired"
+        revoked_bindings = await self._revoke_active_bindings_for_source(
+            source_id, tenant_id=tenant_id, env=env, actor_id=actor_id,
+            idempotency_key=idempotency_key, reason="data_source_revoked")
         await self.session.flush()
         self._emit(action="datasource.revoked", entity_type="DataSource",
                    entity_id=source_id, tenant_id=tenant_id, env=env,
-                   version=row.version, actor_id=actor_id)
+                   version=row.version, actor_id=actor_id,
+                   idempotency_key=idempotency_key,
+                   details={"revoked_binding_count": revoked_bindings})
         return _source_view(row)
 
     async def list_data_sources(self, *, tenant_id: str,
@@ -1005,10 +1168,149 @@ class ControlPlaneRegistry:
         ).order_by(DataSource.source_id))).all()
         return tuple(_source_view(row) for row in rows)
 
+    async def register_access_policy(
+        self, policy: AccessPolicyContract | Mapping[str, Any], *,
+        actor_id: str = "", idempotency_key: str = "",
+        tenant_id: str | None = None, env: str | None = None,
+    ) -> AccessPolicyView:
+        """Register a versioned policy without wiring it into runtime authorize."""
+        if not idempotency_key.strip():
+            raise RegistryValidationError("idempotency_key is required")
+        if not isinstance(policy, AccessPolicyContract):
+            try:
+                policy = AccessPolicyContract.model_validate(policy)
+            except Exception as exc:
+                raise RegistryValidationError("invalid access policy contract") from exc
+        requested_tenant = policy.tenant_id if tenant_id is None else tenant_id
+        requested_env = policy.env if env is None else env
+        tenant_id, env = _scope(requested_tenant, requested_env)
+        _assert_entity_scope(policy, tenant_id, env)
+        fingerprint = _fingerprint(policy)
+        row = await self.session.scalar(select(AccessPolicy).where(
+            AccessPolicy.policy_id == policy.policy_id,
+            AccessPolicy.tenant_id == tenant_id, AccessPolicy.env == env))
+        # Idempotency conflicts are checked before dependency lookups.  This
+        # keeps a replay/conflict deterministic and guarantees no mutation
+        # occurs while still allowing the normal dependency gate below.
+        if row is not None:
+            _check_idempotency(row, fingerprint=fingerprint,
+                               idempotency_key=idempotency_key)
+            if _idempotency_fingerprints(row).get(idempotency_key) == fingerprint:
+                return _access_policy_view(row)
+            if row.application_id != policy.application_id:
+                raise RegistryCompatibilityError(
+                    "existing policy_id cannot be rebound to another application")
+        application = await self.session.scalar(select(Application).where(
+            Application.application_id == policy.application_id,
+            Application.tenant_id == tenant_id, Application.env == env,
+            Application.status == "active"))
+        if application is None:
+            raise RegistryScopeError("application is not active in tenant/env")
+        capabilities = (await self.session.scalars(select(Capability).where(
+            Capability.application_id == policy.application_id,
+            Capability.tenant_id == tenant_id, Capability.env == env,
+            Capability.status == "active"))).all()
+        declared_scopes = {
+            scope
+            for capability in capabilities
+            for scope in (capability.operation_scope or ())
+        }
+        missing_scopes = set(policy.operation_scope) - declared_scopes
+        if missing_scopes:
+            raise RegistryScopeError(
+                "policy operation_scope is not declared by an active capability")
+        if row is not None:
+            if row.status != "active":
+                raise RegistryValidationError("revoked access policy cannot be reactivated")
+            if _version_key(policy.version) < _version_key(row.version):
+                raise RegistryCompatibilityError("access policy version is older than registered version")
+            if policy.version == row.version and (row.lineage or {}).get("policy_fingerprint") != fingerprint:
+                raise RegistryValidationError("same policy version has different contract")
+        payload = {
+            "application_id": policy.application_id, "tenant_id": tenant_id,
+            "env": env, "version": policy.version, "effect": policy.effect,
+            "operation_scope": list(policy.operation_scope),
+            "resource_scope": list(policy.resource_scope),
+            "approval_required": policy.approval_required,
+            "approval_role": policy.approval_role or "",
+            "policy_json": _redact(policy.policy_json), "status": "active",
+        }
+        action = "access_policy.registered"
+        if row is None:
+            row = AccessPolicy(
+                policy_id=policy.policy_id,
+                lineage={"policy_fingerprint": fingerprint,
+                         "registered_by": actor_id,
+                         "idempotency_fingerprints": {}}, **payload)
+            self.session.add(row)
+        elif policy.version != row.version:
+            prior_keys = _idempotency_fingerprints(row)
+            for key, value in payload.items():
+                setattr(row, key, value)
+            row.lineage = {"policy_fingerprint": fingerprint,
+                           "registered_by": actor_id,
+                           "idempotency_fingerprints": prior_keys}
+            action = "access_policy.updated"
+        else:
+            action = "access_policy.registration_replay"
+        _with_idempotency(row, fingerprint=fingerprint, idempotency_key=idempotency_key)
+        await self.session.flush()
+        if action != "access_policy.registration_replay":
+            self._emit(action=action, entity_type="AccessPolicy", entity_id=row.policy_id,
+                       tenant_id=tenant_id, env=env, version=row.version,
+                       actor_id=actor_id, idempotency_key=idempotency_key,
+                       details={"effect": row.effect,
+                                "approval_required": bool(row.approval_required)})
+        return _access_policy_view(row)
+
+    async def list_access_policies(self, *, tenant_id: str,
+                                   env: str) -> tuple[AccessPolicyView, ...]:
+        tenant_id, env = _scope(tenant_id, env)
+        rows = (await self.session.scalars(select(AccessPolicy).where(
+            AccessPolicy.tenant_id == tenant_id,
+            AccessPolicy.env == env,
+        ).order_by(AccessPolicy.application_id, AccessPolicy.policy_id))).all()
+        return tuple(_access_policy_view(row) for row in rows)
+
+    async def revoke_access_policy(self, policy_id: str, *, tenant_id: str,
+                                   env: str, actor_id: str = "",
+                                   idempotency_key: str = "") -> AccessPolicyView:
+        tenant_id, env = _scope(tenant_id, env)
+        if not idempotency_key.strip():
+            raise RegistryValidationError("idempotency_key is required")
+        row = await self.session.scalar(select(AccessPolicy).where(
+            AccessPolicy.policy_id == policy_id,
+            AccessPolicy.tenant_id == tenant_id, AccessPolicy.env == env))
+        if row is None:
+            elsewhere = await self.session.scalar(select(AccessPolicy).where(
+                AccessPolicy.policy_id == policy_id))
+            if elsewhere is not None:
+                raise RegistryScopeError("access policy is outside tenant/env scope")
+            raise RegistryValidationError("access policy is not registered in tenant/env")
+        fingerprint = _fingerprint({"operation": "access_policy.revoke",
+                                    "policy_id": policy_id,
+                                    "tenant_id": tenant_id, "env": env})
+        _check_idempotency(row, fingerprint=fingerprint,
+                           idempotency_key=idempotency_key)
+        if _idempotency_fingerprints(row).get(idempotency_key) == fingerprint:
+            return _access_policy_view(row)
+        _with_idempotency(row, fingerprint=fingerprint, idempotency_key=idempotency_key)
+        if row.status == "active":
+            row.status = "retired"
+            await self.session.flush()
+            self._emit(action="access_policy.revoked", entity_type="AccessPolicy",
+                       entity_id=row.policy_id, tenant_id=tenant_id, env=env,
+                       version=row.version, actor_id=actor_id,
+                       idempotency_key=idempotency_key)
+        else:
+            await self.session.flush()
+        return _access_policy_view(row)
+
 
 __all__ = [
-    "ApplicationView", "BindingView", "CapabilityView", "ConnectorView", "ControlPlaneRegistry",
+    "AccessPolicyView", "ApplicationView", "BindingView", "CapabilityView", "ConnectorView", "ControlPlaneRegistry",
     "DataSourceView", "RegistryAuditEvent", "RegistryCompatibilityError",
-    "RegistryEndpointError", "RegistryError", "RegistryScopeError",
+    "RegistryEndpointError", "RegistryError", "RegistryIdempotencyConflict",
+    "RegistryScopeError",
     "RegistryValidationError",
 ]

@@ -8,6 +8,7 @@ models.
 
 from .contracts import (
     AccessMode,
+    AccessPolicyContract,
     AgentBindingContract,
     ApplicationManifest,
     CapabilityContract,
@@ -47,6 +48,8 @@ from .runtime import (
     BindingResolutionError,
     CircuitOpenError,
     ConnectorRuntime,
+    ConnectorTestAuthority,
+    ConnectorTestView,
     ConnectorTimeoutError,
     ConnectorTransport,
     ControlPlaneRuntimeError,
@@ -62,9 +65,20 @@ from .runtime import (
     TransportResult,
     TransportRuntimeError,
 )
+from .access_policy_runtime import (
+    AccessPolicyReceipt,
+    AccessPolicyRuntimeChecker,
+    AccessPolicyRuntimeError,
+    ApprovalReceipt,
+    ApprovalVerificationRequest,
+    RegistryAccessPolicyLoader,
+    make_access_policy_checker,
+    make_registry_access_policy_loader,
+)
 
 __all__ = [
     "AccessMode",
+    "AccessPolicyContract",
     "AgentBindingContract",
     "ApplicationManifest",
     "CapabilityContract",
@@ -98,6 +112,8 @@ __all__ = [
     "BindingResolutionError",
     "CircuitOpenError",
     "ConnectorRuntime",
+    "ConnectorTestAuthority",
+    "ConnectorTestView",
     "ConnectorTimeoutError",
     "ConnectorTransport",
     "ControlPlaneRuntimeError",
@@ -112,4 +128,12 @@ __all__ = [
     "SecretResolver",
     "TransportResult",
     "TransportRuntimeError",
+    "AccessPolicyReceipt",
+    "AccessPolicyRuntimeChecker",
+    "AccessPolicyRuntimeError",
+    "ApprovalReceipt",
+    "ApprovalVerificationRequest",
+    "RegistryAccessPolicyLoader",
+    "make_access_policy_checker",
+    "make_registry_access_policy_loader",
 ]

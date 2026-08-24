@@ -123,8 +123,7 @@ function ResourcePage({ resource, scope }: { resource: ResourceKey; scope: Scope
   }, [resource, scope, reload]);
 
   const items = useMemo(() => state.response ? readItems(state.response) : [], [state.response]);
-  const expectedGap = resource === "applications" || resource === "policies";
-  return <section className="page"><div className="page-head"><div><p className="kicker">AGENT API · {scope.env.toUpperCase()}</p><h2>{labels[resource]}</h2><p className="muted">Tenant-scoped records from the Agent Control Plane.</p>{expectedGap && <p className="gap-note">Expected gap: this Agent API currently has no list endpoint for {labels[resource]}; unavailable is shown fail-closed.</p>}</div><button className="secondary" onClick={() => setReload((value) => value + 1)} disabled={state.loading}>Refresh</button></div>
+  return <section className="page"><div className="page-head"><div><p className="kicker">AGENT API · {scope.env.toUpperCase()}</p><h2>{labels[resource]}</h2><p className="muted">Tenant-scoped records from the Agent Control Plane.</p></div><button className="secondary" onClick={() => setReload((value) => value + 1)} disabled={state.loading}>Refresh</button></div>
     {resource === "connectors" && <ConnectorForm scope={scope} onDone={() => setReload((value) => value + 1)} />}
     {resource === "bindings" && <BindingForm scope={scope} onDone={() => setReload((value) => value + 1)} />}
     {state.loading ? <div className="panel loading">Loading scoped data…</div> : state.error ? <Unavailable error={state.error} /> : <RecordTable items={items} />}

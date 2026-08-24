@@ -203,6 +203,16 @@ TABLE_DB: dict[str, str] = {
     "training_metrics": PLATFORM,
     "training_artifacts": PLATFORM,
 
+    # 3H5 durable deletion-request coordination.  These are secret-free
+    # governance receipts, not the physical PG/Lake/Doris/Dataset targets.
+    "deletion_request_ledger": PLATFORM,
+    "deletion_layer_ledger": PLATFORM,
+    "dataset_version_deletion_governance": PLATFORM,
+    "dataset_published_object_inventory": PLATFORM,
+    # 0152 durable publication idempotency/replay authority.  It stores only
+    # hashes and receipt metadata; Factory sample payloads never enter it.
+    "dataset_publication_requests": PLATFORM,
+
     # 3J0-4 Agent Control Plane authority. ERP/Admin consume contracts/RPC;
     # they must not import these ORM tables directly.
     "agent_control_applications": AGENT_CONTROL,

@@ -34,7 +34,11 @@ from app.domain.models import Base, now, uid
 
 
 TRAINING_TRIGGERS = frozenset({
-    "manual", "scheduled", "drift", "evaluation", "experiment",
+    # Continuous-training scheduler triggers (3G1).  ``evaluation`` and
+    # ``experiment`` remain accepted for existing 3E4 callers and stored job
+    # lineage; they are compatibility values, not aliases for the scheduler.
+    "manual", "scheduled", "threshold", "drift", "performance",
+    "evaluation", "experiment",
 })
 JOB_STATUSES = ("queued", "running", "succeeded", "failed", "cancelled")
 RUN_STATUSES = JOB_STATUSES
@@ -161,7 +165,8 @@ class TrainingJob(_TrainingEntity, Base):
         CheckConstraint("env IN ('sim','prod')", name="ck_training_jobs_env"),
         CheckConstraint("version >= 1", name="ck_training_jobs_version"),
         CheckConstraint(
-            "trigger IN ('manual','scheduled','drift','evaluation','experiment')",
+            "trigger IN ('manual','scheduled','threshold','drift','performance',"
+            "'evaluation','experiment')",
             name="ck_training_jobs_trigger"),
         CheckConstraint(
             "status IN ('queued','running','succeeded','failed','cancelled')",

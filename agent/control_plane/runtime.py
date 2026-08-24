@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import inspect
 import json
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -95,6 +96,78 @@ class ConnectorTransport(Protocol):
 
     def connection_test(self, *, connector: ConnectorContract, secret: str,
                         timeout_ms: int) -> Any: ...
+
+
+_CONNECTOR_TEST_ERROR_CODES = frozenset({
+    "runtime_error", "binding_resolution_failed", "authorization_denied",
+    "secret_resolution_failed", "transport_failed", "network_unavailable",
+    "timeout", "retry_exhausted", "circuit_open", "idempotency_required",
+    "dead_letter_not_found", "replay_failed",
+})
+
+
+@dataclass(frozen=True)
+class ConnectorTestView:
+    """Secret-free result returned by a ConnectorTest authority.
+
+    The authority owns connector/binding lookup, secret resolution, transport
+    execution, and audit emission.  This DTO deliberately has no transport
+    payload or error message field: callers get stable operational metadata,
+    never a third-party response or a resolver value.
+    """
+
+    status: str
+    connector_id: str
+    tenant_id: str
+    env: str
+    application_id: str
+    application_version: str
+    attempts: int = 1
+    latency_ms: float | None = None
+    error_code: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in {"healthy", "degraded", "unhealthy"}:
+            raise ValueError("connector test status is invalid")
+        for name in (
+            "connector_id", "tenant_id", "env", "application_id",
+            "application_version",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} is required")
+        if (isinstance(self.attempts, bool) or not isinstance(self.attempts, int)
+                or self.attempts < 1):
+            raise ValueError("attempts must be positive")
+        if self.latency_ms is not None and (
+                isinstance(self.latency_ms, bool)
+                or not isinstance(self.latency_ms, (int, float))
+                or not math.isfinite(float(self.latency_ms))
+                or self.latency_ms < 0):
+            raise ValueError("latency_ms must be non-negative")
+        if self.status == "healthy" and self.error_code is not None:
+            raise ValueError("healthy connector test cannot have error_code")
+        if (self.status != "healthy"
+                and self.error_code not in _CONNECTOR_TEST_ERROR_CODES):
+            raise ValueError("error_code is invalid")
+
+
+class ConnectorTestAuthority(Protocol):
+    """Injected authority for scoped connector tests.
+
+    Implementations must resolve only the supplied tenant/env/application /
+    application-version/connector scope, use ``secret_ref`` through an
+    injected secret resolver, and emit a scoped audit event.  The API does not
+    provide a fallback transport or secret store; an absent implementation is
+    an explicit 501.
+    """
+
+    def test_connector(
+        self, *, connector_id: str, tenant_id: str, env: str,
+        application_id: str, application_version: str,
+        operation_scope: Sequence[str], idempotency_key: str | None,
+        actor_id: str,
+    ) -> ConnectorTestView | Mapping[str, Any] | TransportResult: ...
 
 
 @dataclass(frozen=True)
@@ -676,7 +749,8 @@ class ConnectorRuntime:
 __all__ = [
     "AuthorizationRuntimeError", "BindingContext", "BindingResolutionError",
     "CircuitOpenError", "ConnectorRuntime", "ConnectorTimeoutError",
-    "ConnectorTransport", "ControlPlaneRuntimeError", "DeadLetterNotFoundError",
+    "ConnectorTestAuthority", "ConnectorTestView", "ConnectorTransport",
+    "ControlPlaneRuntimeError", "DeadLetterNotFoundError",
     "DeadLetterRecord", "IdempotencyError", "ReplayError", "RetryExhaustedError",
     "NetworkTransportError", "RuntimeAuthorizationRequest",
     "SecretResolutionError", "SecretResolver",

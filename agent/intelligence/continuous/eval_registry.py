@@ -154,6 +154,79 @@ class ContinuousEvalRegistryAdapter:
             raise ContinuousEvalRegistryError("case_not_in_suite")
         return suite, case
 
+    async def validate_trigger_scope(self, *, event: TriggerEvent,
+                                     suite_id: str) -> Mapping[str, Any] | None:
+        """Validate a transport claim before a continuous-eval mutation.
+
+        ``suite_id`` is the immutable registry row id for the advertised
+        suite key/version.  The event boundary calls this before runner work;
+        compare/record retain their existing checks as defense in depth.
+        """
+        if not isinstance(suite_id, str) or not suite_id.strip():
+            raise ContinuousEvalRegistryError("suite_id_required")
+        suite, _case = await self._scope(event)
+        if suite.id != suite_id.strip():
+            raise ContinuousEvalRegistryError("suite_id_scope_conflict")
+        # A transport replay may arrive after the consumer process restarted.
+        # Reuse persisted Registry evidence (rather than a second delivery
+        # table) to reject a reused event id whose immutable trigger lineage
+        # has changed before runner work or a registry mutation begins.
+        rows = (await self.session.execute(
+            select(EvalRegistryRun, EvalRegistryResult)
+            .join(EvalRegistryResult,
+                  EvalRegistryResult.run_id == EvalRegistryRun.id)
+            .where(EvalRegistryRun.tenant_id == self.tenant_id,
+                   EvalRegistryResult.tenant_id == self.tenant_id))).all()
+        expected_lineage = event.as_lineage()
+        matches: list[tuple[EvalRegistryRun, EvalRegistryResult, Mapping[str, Any]]] = []
+        for existing_run, existing_result in rows:
+            evidence = existing_result.evidence
+            if not isinstance(evidence, Mapping):
+                continue
+            lineage = evidence.get("trigger_lineage")
+            if not isinstance(lineage, Mapping):
+                continue
+            if lineage.get("trigger_event_id") != event.event_id:
+                continue
+            if _jsonable(lineage) != _jsonable(expected_lineage):
+                raise ContinuousEvalRegistryError("event_id_payload_conflict")
+            status = evidence.get("decision_status")
+            run_id = evidence.get("continuous_run_id")
+            if status not in {"no_regression", "insufficient_baseline"} or \
+                    not isinstance(run_id, str) or not run_id:
+                raise ContinuousEvalRegistryError("event_replay_receipt_invalid")
+            if (existing_run.suite_id != suite.id or
+                    existing_result.case_id != _case.id or
+                    existing_result.run_id != existing_run.id or
+                    evidence.get("tenant_id") != self.tenant_id or
+                    evidence.get("env") != event.env or
+                    evidence.get("suite_key") != event.suite_key or
+                    evidence.get("suite_version") != event.suite_version or
+                    evidence.get("case_key") != _case.case_key or
+                    evidence.get("case_version") != _case.version or
+                    evidence.get("run_key") != existing_run.run_key):
+                raise ContinuousEvalRegistryError("event_replay_receipt_invalid")
+            matches.append((existing_run, existing_result, evidence))
+        if not matches:
+            return None
+        if len(matches) != 1:
+            # Registry has no independent delivery table.  More than one
+            # result for the same immutable event is ambiguous and cannot
+            # honestly be acknowledged as one durable replay.
+            raise ContinuousEvalRegistryError("event_replay_receipt_ambiguous")
+        _run, _result, evidence = matches[0]
+        # This is a durable replay receipt, not a new evaluation.  Its exact
+        # shape is checked again by the transport consumer before broker ack.
+        return {
+            "event_id": event.event_id,
+            "fingerprint": expected_lineage.get("trigger_envelope_fingerprint", ""),
+            "scope": (event.tenant_id, event.env, suite.id,
+                      event.suite_key, event.suite_version),
+            "status": evidence["decision_status"],
+            "run_id": evidence["continuous_run_id"],
+            "lineage": expected_lineage,
+        }
+
     @staticmethod
     def _validate_call(event: TriggerEvent, run: EvalRun,
                        result: EvaluationOutput) -> None:
@@ -219,8 +292,10 @@ class ContinuousEvalRegistryAdapter:
         return {
             "tenant_id": self.tenant_id, "env": event.env,
             "suite_key": event.suite_key, "suite_version": event.suite_version,
+            "trigger_lineage": event.as_lineage(),
             "case_key": case.case_key, "case_version": case.version,
             "run_key": run.run_key, "score": _finite(result.score, "score"),
+            "continuous_run_id": run.run_id,
             "passed": result.passed, "sample_count": result.sample_count,
             "metrics": _safe(result.metrics), "evidence": _safe(result.evidence),
             "decision_status": decision.status,
@@ -316,6 +391,15 @@ class ContinuousEvalRegistryAdapter:
             EvalRegistryResult.tenant_id == self.tenant_id))
         if reloaded_run is None or reloaded_result is None:
             raise ContinuousEvalRegistryError("readback_failure")
+        try:
+            # Broker ack is only legal after the Registry authority's run and
+            # result are visible to a different consumer/session.  A nested
+            # transaction alone would otherwise be rolled back when this
+            # injected session closes, leaving a false durable receipt.
+            await self.session.commit()
+        except Exception as exc:
+            await self.session.rollback()
+            raise ContinuousEvalRegistryError("durable_commit_failed") from exc
         return ContinuousEvalRegistryWrite(
             evaluator=evaluator, run=reloaded_run, result=reloaded_result,
             payload_fingerprint=fingerprint, idempotent=False)

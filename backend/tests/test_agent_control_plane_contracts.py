@@ -117,6 +117,40 @@ def test_connector_rejects_inline_secret_and_url_credentials():
         ConnectorContract(**_connector(endpoint="https://user:pass@example.test"))
 
 
+@pytest.mark.parametrize(
+    "secret_ref",
+    (
+        "https://user:password@example.test/secret",
+        "vault://tenant-1/orders?token=raw-token",
+        "vault://tenant-1/orders?password=raw-password",
+        "vault://tenant-1/orders?secret=raw-secret",
+        "vault://tenant-1/orders?signature=raw-signature",
+        "vault://tenant-1/orders?api_key=raw-key",
+        "vault://tenant-1/orders?access_token=raw-token",
+        "vault://tenant-1/orders?X-Amz-Credential=raw-key",
+        "vault://tenant-1/orders#token=raw-token",
+        "vault://tenant-1/orders#token:raw-token",
+        "Bearer raw-token",
+        "token=raw-token",
+        "secret: raw-secret",
+    ),
+)
+def test_secret_ref_rejects_embedded_credentials_and_sensitive_query(secret_ref):
+    with pytest.raises(ValidationError, match="secret_ref|credential|userinfo"):
+        ConnectorContract(**_connector(secret_ref=secret_ref))
+    with pytest.raises(ValidationError, match="secret_ref|credential|userinfo"):
+        DataSourceContract(
+            source_id="catalog",
+            version="1.0.0",
+            tenant_id="tenant-1",
+            env="prod",
+            protocol="data_api",
+            endpoint="https://agent.example.test/v1/data",
+            data_classification="internal",
+            secret_ref=secret_ref,
+        )
+
+
 def test_data_source_accepts_only_secret_reference():
     source = DataSourceContract(
         source_id="catalog",
@@ -130,6 +164,16 @@ def test_data_source_accepts_only_secret_reference():
         secret_ref="secret://map/catalog",
     )
     assert source.secret_ref == "secret://map/catalog"
+    assert DataSourceContract(
+        source_id="catalog",
+        version="1.0.0",
+        tenant_id="tenant-1",
+        env="prod",
+        protocol="data_api",
+        endpoint="https://agent.example.test/v1/data",
+        data_classification="internal",
+        secret_ref="vault://tenant-1/catalog?version=1",
+    ).secret_ref == "vault://tenant-1/catalog?version=1"
     with pytest.raises(ValidationError, match="inline credential"):
         DataSourceContract(
             source_id="catalog",
