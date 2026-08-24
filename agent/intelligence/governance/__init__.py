@@ -21,10 +21,20 @@ from agent.intelligence.governance.consent import (
     VALID_TENANT_CONSENT_SCOPES, ConsentViolation,
     assert_may_enter_shared_dataset, consent_scope_for)
 from agent.intelligence.governance.sample_meta import SampleMeta, SampleMetaError
+from agent.intelligence.governance.local_hardening import (
+    AclDrillReceipt, BackupRestoreReceipt, CHAOS_SCENARIOS,
+    ChaosScenarioReceipt, HardeningScope, LoadDrillReceipt,
+    LocalAclDrill, LocalBackupRestoreDrill, LocalChaosDrill,
+    LocalHardeningError, LocalLoadDrill,
+)
 
 __all__ = [
     "CONSENT_ABSENT", "CONSENT_NONE", "CONSENT_OWN_MODELS",
     "CONSENT_SHARED_MODELS", "VALID_TENANT_CONSENT_SCOPES",
     "ConsentViolation", "assert_may_enter_shared_dataset",
     "consent_scope_for", "SampleMeta", "SampleMetaError",
+    "AclDrillReceipt", "BackupRestoreReceipt", "CHAOS_SCENARIOS",
+    "ChaosScenarioReceipt", "HardeningScope", "LoadDrillReceipt",
+    "LocalAclDrill", "LocalBackupRestoreDrill", "LocalChaosDrill",
+    "LocalHardeningError", "LocalLoadDrill",
 ]

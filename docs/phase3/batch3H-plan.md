@@ -1,11 +1,17 @@
 # 三期批次 3H · Hardening（任务级实施计划）
 
-日期：2026-08-16 · 状态：**预拆解 v1**（开工前按当时实测回填 §0）
+日期：2026-08-16 · 状态：**本地工具已收口 / 真实环境验收待运行**
 周期：**6 周** · 工作量约 **26 人日** · 需约 **0.9 人并行**
 上游：`docs/phase3/plan.md` §19.8/§20 · 输入文档 §45(3H)/§50/§51 · 全部前序批次出口
 
 > 本批次 = 三期收口：§45 3H 全项（Scale/HA/Cost/Security/Governance/DR/Benchmark/Load/Chaos）+ plan §20 全部出口指标终验。
 > 纪律：**硬化不引入新能力**——本批次发现的能力缺口记录进四期输入，不现场加活。
+
+> 2026-08-24 本地更新：负载、备份恢复、ACL 与四类 Chaos 已形成统一的
+> fail-closed 演练接口和定向测试，见
+> [`batch3H0-4-local-hardening-verification.md`](evidence/batch3H0-4-local-hardening-verification.md)。
+> 这些接口只接受 `hardening-*` 专用 `sim` scope 和 injected authority；真实基础设施
+> 报告、持续窗口、RTO/RPO 与生产验收仍按本计划出口单独执行。
 
 ---
 

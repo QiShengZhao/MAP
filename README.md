@@ -1489,7 +1489,19 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | **3G Continuous Intelligence** | Continuous Eval/Training/Optimization · Auto Experiment/Promotion | **本地完成**：五类训练触发、持久 ledger、自动实验及 sim 白名单 L4 Promotion 全循环已落地，prod 强制转人工 |
 | **3I 数据中台** | Metric Registry · DWS · Data API（指标口径唯一） | **本地完成**：Registry、DWD/DWS/ADS、Data API、DQ、Catalog、报表与定向测试已落地 |
 | **3J Agent 接入控制面** | Agent Console · Application/Capability/DataSource/Connector/Binding · secret_ref · 租户/env/操作范围策略 · MAPstore/行业应用接入 | **PARTIAL**：控制面、Console、API、策略和本地验收已落地；DataSource rotation/revoke 已接入独立 `AGENT_CONTROL` registry（opaque `secret_ref`、semver patch、durable idempotency、connector/source/binding 退役级联）；真实 Secret Manager、Connector、PostgreSQL RLS/DR、持久化审计和 MAPstore 端到端待验 |
-| **3H Hardening** | 压测 / HA / 安全 / DR · artifact 完整性 · 四层删除治理 | **PARTIAL**：artifact SHA-256 authority、durable deletion ledger/strict receipt bridge、Dataset governance/inventory 和 PG→Lake→Doris→Dataset 四层本地协调器已落地；本地规模压测、备份恢复、ACL 与 Chaos 工具仍待收口 |
+| **3H Hardening** | 压测 / HA / 安全 / DR · artifact 完整性 · 四层删除治理 | **本地完成**：artifact SHA-256 authority、四层删除协调器，以及负载 P95/清理回读、manifest 备份恢复、ACL 越权负测和四类 Chaos 的 fail-closed 本地工具均已落地；真实基础设施运行与 RTO/RPO 归部署验收 |
+
+#### 3H 本地硬化演练边界
+
+`LocalLoadDrill`、`LocalBackupRestoreDrill`、`LocalAclDrill` 与
+`LocalChaosDrill` 统一要求 `hardening-*` 专用租户和 `sim` 环境，并将负载清理、
+恢复 manifest/readback、跨租户/env/任意 SQL/内联凭据/无审批写入拒绝，以及
+消费者宕机、Doris 不可用、训练中断、结算器落后四场恢复信号绑定到精确、
+secret-free receipt。异常、额外字段、scope 漂移或未验证回读一律失败关闭，Chaos
+无论成功失败都执行 stop。证据见
+[`batch3H0-4-local-hardening-verification.md`](docs/phase3/evidence/batch3H0-4-local-hardening-verification.md)。
+这些工具不创建真实基础设施客户端，也不把本地 injected authority 外推为真实规模、
+ACL、备份恢复、RTO/RPO 或生产故障演练证据。
 
 #### 3C2-3 Workflow → 3D Experiment draft 边界
 
