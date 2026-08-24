@@ -11,7 +11,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from sqlalchemy import (
     CheckConstraint,
@@ -49,6 +49,17 @@ _JOB_TRANSITIONS: dict[str, frozenset[str]] = {
     "cancelled": frozenset(),
 }
 _SAFE_TOKEN = re.compile(r"[\r\n;|&`$<>]")
+_RAW_SECRET_TAG = re.compile(
+    r"^(?:bearer|token|password|passwd|secret|credential|"
+    r"authorization|api[_-]?key)\s*[:=]\s*.+$",
+    re.IGNORECASE,
+)
+_SENSITIVE_REF_KEY = re.compile(
+    r"(?:token|password|passwd|secret|credential|authorization|bearer|auth|"
+    r"api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|cookie|"
+    r"signature|sig)",
+    re.IGNORECASE,
+)
 
 
 class TrainingContractError(ValueError):
@@ -77,14 +88,34 @@ def _nonempty(value: Any, name: str) -> None:
         raise ValueError(f"{name} is required")
 
 
-def _validate_secret_ref(value: str | None) -> None:
+def validate_secret_ref(value: str | None) -> None:
+    """Validate an opaque external secret handle without exposing its value."""
     if value is None or value == "":
         return
     _nonempty(value, "secret_ref")
-    if _SAFE_TOKEN.search(value) or value.startswith(("sk-", "token-")):
+    if (any(ch.isspace() for ch in value) or _SAFE_TOKEN.search(value)
+            or value.lower().startswith(("sk-", "pk-", "token-", "token_"))
+            or value.lower().startswith("bearer ")
+            or _RAW_SECRET_TAG.search(value)):
         raise TrainerAdapterError("secret_ref must be an opaque reference")
-    if "://" not in value:
+    parsed = urlsplit(value)
+    if not parsed.scheme or "://" not in value:
         raise TrainerAdapterError("secret_ref must be an opaque URI reference")
+    if parsed.username is not None or parsed.password is not None:
+        raise TrainerAdapterError("secret_ref must not contain URL userinfo")
+    for key, item in parse_qsl(parsed.query, keep_blank_values=True):
+        if (_SENSITIVE_REF_KEY.search(key) or _RAW_SECRET_TAG.search(item)
+                or item.lower().startswith(("sk-", "pk-", "token-", "token_"))
+                or item.lower().startswith("bearer ")):
+            raise TrainerAdapterError("secret_ref contains sensitive query data")
+    if (_SENSITIVE_REF_KEY.search(parsed.fragment)
+            or _RAW_SECRET_TAG.search(parsed.fragment)
+            or parsed.fragment.lower().startswith(("sk-", "pk-", "token-", "token_", "bearer "))):
+        raise TrainerAdapterError("secret_ref contains sensitive fragment data")
+
+
+# Private compatibility alias for existing domain callers.
+_validate_secret_ref = validate_secret_ref
 
 
 def _validate_uri(value: str, name: str) -> None:
@@ -92,6 +123,12 @@ def _validate_uri(value: str, name: str) -> None:
     parsed = urlsplit(value)
     if parsed.username or parsed.password:
         raise TrainerAdapterError(f"{name} must not contain URL userinfo")
+    for key, item in parse_qsl(parsed.query, keep_blank_values=True):
+        if (_SENSITIVE_REF_KEY.search(key) or _RAW_SECRET_TAG.search(item)):
+            raise TrainerAdapterError(f"{name} must not contain credential query data")
+    if (_SENSITIVE_REF_KEY.search(parsed.fragment)
+            or _RAW_SECRET_TAG.search(parsed.fragment)):
+        raise TrainerAdapterError(f"{name} must not contain credential fragment data")
 
 
 class _TrainingEntity:
@@ -165,7 +202,7 @@ class TrainingJob(_TrainingEntity, Base):
         if hasattr(self, "status") and self.status not in JOB_STATUSES:
             raise ValueError(f"unsupported training status: {self.status!r}")
         if hasattr(self, "secret_ref"):
-            _validate_secret_ref(self.secret_ref)
+            validate_secret_ref(self.secret_ref)
 
     def transition(self, status: str) -> None:
         if status not in JOB_STATUSES:
@@ -219,7 +256,7 @@ class TrainingConfig(_TrainingEntity, Base):
         if hasattr(self, "config") and not isinstance(self.config, Mapping):
             raise ValueError("training config must be a mapping")
         if hasattr(self, "secret_ref"):
-            _validate_secret_ref(self.secret_ref)
+            validate_secret_ref(self.secret_ref)
 
 
 class TrainingDataset(_TrainingEntity, Base):
@@ -455,7 +492,7 @@ class ApiFineTuneAdapter:
     def __init__(self, *, provider: str, endpoint_uri: str, secret_ref: str):
         _nonempty(provider, "provider")
         _validate_uri(endpoint_uri, "endpoint_uri")
-        _validate_secret_ref(secret_ref)
+        validate_secret_ref(secret_ref)
         self.provider = provider
         self.endpoint_uri = endpoint_uri
         self.secret_ref = secret_ref
@@ -554,5 +591,5 @@ __all__ = [
     "TRAINING_TRIGGERS", "TrainerAdapter", "TrainerAdapterError",
     "TrainingConfig", "TrainingContractError", "TrainingDataset",
     "TrainingArtifact", "TrainingJob", "TrainingMetric", "TrainingRequest", "TrainingRun",
-    "TrainingStateError", "TrainingSubmission",
+    "TrainingStateError", "TrainingSubmission", "validate_secret_ref",
 ]

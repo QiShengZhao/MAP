@@ -1529,6 +1529,7 @@ docker compose logs -f risk-consumer flink-jobmanager doris-fe
 ## Phase 3 本地收口日志
 
 - 2026-08-24 · 3E3 Model Registry admission：Registry artifact 的 canonical URI/SHA-256 经显式 byte authority 验证后才可进入既有 evaluated gate；artifact 与 EvalSuite/benchmark 身份持久绑定，跨 session 精确重放不重读对象。该闭环仅为本地 SQLite/fake object storage 验证，不代表生产 S3/IAM、部署或 serving 已完成。
+- 2026-08-24 · 3E4 TrainingJob → TrainingRun：冻结 DatasetVersion 与同租户/env TrainingConfig 先持久化并回读 queued TrainingJob，再经既有 Trainer Adapter submission authority 写入并回读唯一 queued TrainingRun；重放绑定完整 job/run/descriptor 身份，失败保留 Job 且不伪造 Run。该闭环仅落本地训练元数据，不启动 trainer、GPU、provider 请求或生产部署。
 
 ---
 
