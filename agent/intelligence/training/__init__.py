@@ -23,6 +23,7 @@ from .lineage import (
     sample_models,
     trajectory_models,
 )
+from .submission_service import TrainingSubmissionError, TrainingSubmissionService
 
 __all__ = [
     "ReproducibilityError", "ReproducibilityResult",
@@ -33,4 +34,5 @@ __all__ = [
     "FullLineageError", "LineageWriteReport", "record_full_lineage",
     "model_datasets", "model_samples", "model_trajectories", "sample_models",
     "trajectory_models",
+    "TrainingSubmissionError", "TrainingSubmissionService",
 ]

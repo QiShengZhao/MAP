@@ -109,9 +109,17 @@ def test_api_adapter_only_emits_secret_ref_and_never_runs_network():
     assert result.mode == "api"
     assert result.request["secret_ref"] == "vault://provider/token"
     assert "token" not in result.request
-    with pytest.raises(TrainerAdapterError, match="secret_ref"):
-        ApiFineTuneAdapter(provider="p", endpoint_uri="https://p.test",
-                           secret_ref="sk-live")
+    for unsafe in (
+        "sk-live", "pk-live", "Bearer live-token", "token:live-token",
+        "vault://user:pass@vault/provider", "vault://provider/token?token=raw",
+        "vault://provider/token#signature=raw",
+    ):
+        with pytest.raises(TrainerAdapterError, match="secret_ref"):
+            ApiFineTuneAdapter(provider="p", endpoint_uri="https://p.test",
+                               secret_ref=unsafe)
+    with pytest.raises(TrainerAdapterError, match="endpoint_uri"):
+        ApiFineTuneAdapter(provider="p", endpoint_uri="https://p.test?token=raw",
+                           secret_ref="vault://provider/token")
 
 
 def test_local_lora_adapter_returns_external_non_shell_command():
