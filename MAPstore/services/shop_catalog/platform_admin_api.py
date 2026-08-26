@@ -4,11 +4,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from pydantic import ValidationError
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
-from MAPstore.backend.domain.catalog_models import (OpsAutomationRun,
+from MAPstore.backend.domain.catalog_models import (FxRate, OpsAutomationRun,
     PlatformContent, Product, ProductVariant, ShopCategory, ProductReview,
     ShopBlogPost, ShopNewsletterSubscriber, ShopReferral, ShopImage,
     PurchaseOrder, PurchaseOrderLine)
@@ -25,12 +26,30 @@ def verify_internal(x_internal_token: str = Header(...)) -> None:
         raise HTTPException(403, "forbidden")
 
 
+def _blog_public(row: ShopBlogPost) -> dict:
+    return {
+        "id": row.id, "slug": row.slug, "title": row.title,
+        "excerpt": row.excerpt, "body": row.body, "status": row.status,
+        "cover_url": row.cover_url, "author": row.author, "tag": row.tag,
+        "titles": row.titles or {}, "excerpts": row.excerpts or {},
+        "bodies": row.bodies or {},
+        "published_at": (row.published_at.isoformat()
+                         if row.published_at else None),
+        "created_at": row.created_at.isoformat(),
+        "updated_at": row.updated_at.isoformat(),
+    }
+
+
 @router.get("/overview", dependencies=[Depends(verify_internal)])
 async def catalog_overview(tenant_id: str = "", by_tenant: int = 0,
                            db=Depends(get_db)):
     today = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     day0 = today - timedelta(days=6)
-    product_filter = [Product.active.is_(True),
+    active_variant = select(ProductVariant.id).where(
+        ProductVariant.tenant_id == Product.tenant_id,
+        ProductVariant.product_id == Product.id,
+        ProductVariant.active.is_(True)).exists()
+    product_filter = [Product.active.is_(True), ~active_variant,
                       Product.stock <= Product.safety_stock]
     variant_filter = [ProductVariant.active.is_(True),
                       ProductVariant.stock <= ProductVariant.safety_stock]
@@ -60,11 +79,18 @@ async def catalog_overview(tenant_id: str = "", by_tenant: int = 0,
                        "actions_today": actions_today},
     }
     if by_tenant:
-        rows = (await db.execute(select(Product.tenant_id, func.count())
-                .where(Product.active.is_(True),
+        product_rows = (await db.execute(select(Product.tenant_id, func.count())
+                .where(Product.active.is_(True), ~active_variant,
                        Product.stock <= Product.safety_stock)
                 .group_by(Product.tenant_id))).all()
-        result["by_tenant"] = {tid: int(count or 0) for tid, count in rows}
+        variant_rows = (await db.execute(select(ProductVariant.tenant_id, func.count())
+                .where(ProductVariant.active.is_(True),
+                       ProductVariant.stock <= ProductVariant.safety_stock)
+                .group_by(ProductVariant.tenant_id))).all()
+        counts = {tid: int(count or 0) for tid, count in product_rows}
+        for tid, count in variant_rows:
+            counts[tid] = counts.get(tid, 0) + int(count or 0)
+        result["by_tenant"] = counts
     return result
 
 
@@ -72,11 +98,28 @@ def _tenant(request: Request, fallback: str) -> str:
     return request.headers.get("x-platform-tenant-id") or fallback
 
 
-def _product_public(row) -> dict:
+def _product_public(row, stock_summary: dict | None = None) -> dict:
+    summary = stock_summary or {}
+    active_variant_count = int(summary.get("active_variant_count", 0))
+    stock_source = "sku" if active_variant_count else "spu"
+    effective_stock = (int(summary.get("variant_stock", 0))
+                       if active_variant_count else int(row.stock or 0))
+    effective_safety_stock = (int(summary.get("variant_safety_stock", 0))
+                              if active_variant_count
+                              else int(row.safety_stock or 0))
+    low_stock = (bool(summary.get("low_variant_count", 0))
+                 if active_variant_count
+                 else effective_stock <= effective_safety_stock)
     return {"id": row.id, "slug": row.slug or row.id, "name": row.name,
             "description": row.description, "image_url": row.image_url,
             "price_cents": row.price_cents, "currency": row.currency,
-            "stock": row.stock, "safety_stock": row.safety_stock,
+            "stock": effective_stock, "spu_stock": int(row.stock or 0),
+            "safety_stock": effective_safety_stock,
+            "spu_safety_stock": int(row.safety_stock or 0),
+            "stock_source": stock_source, "low_stock": low_stock,
+            "variant_count": int(summary.get("variant_count", 0)),
+            "active_variant_count": active_variant_count,
+            "variant_stock": int(summary.get("variant_stock", 0)),
             "weight_g": row.weight_g, "option_names": row.option_names or [],
             "category_id": row.category_id or "", "zone_id": row.zone_id,
             "active": row.active, "compliance_required": row.compliance_required,
@@ -86,6 +129,81 @@ def _product_public(row) -> dict:
             "names": row.names or {}, "descriptions": row.descriptions or {},
             "compare_at_price_cents": row.compare_at_price_cents or 0,
             "tags": row.tags or [], "created_at": row.created_at.isoformat()}
+
+
+async def _variant_stock_summaries(db, product_ids: list[str]) -> dict[str, dict]:
+    """Return SKU-owned stock in one query; SPU stock is only a no-SKU fallback."""
+    if not product_ids:
+        return {}
+    rows = (await db.execute(select(
+        ProductVariant.product_id,
+        func.count(ProductVariant.id).label("variant_count"),
+        func.count(ProductVariant.id).filter(
+            ProductVariant.active.is_(True)).label("active_variant_count"),
+        func.coalesce(func.sum(ProductVariant.stock).filter(
+            ProductVariant.active.is_(True)), 0).label("variant_stock"),
+        func.coalesce(func.sum(ProductVariant.safety_stock).filter(
+            ProductVariant.active.is_(True)), 0).label("variant_safety_stock"),
+        func.count(ProductVariant.id).filter(
+            ProductVariant.active.is_(True),
+            ProductVariant.stock <= ProductVariant.safety_stock,
+        ).label("low_variant_count"),
+    ).where(ProductVariant.product_id.in_(product_ids)).group_by(
+        ProductVariant.product_id))).all()
+    return {row.product_id: dict(row._mapping) for row in rows}
+
+
+async def _catalog_data_health(db, tenant_id: str) -> dict:
+    product_scope = [Product.tenant_id == tenant_id] if tenant_id else []
+    variant_scope = [ProductVariant.tenant_id == tenant_id] if tenant_id else []
+    category_scope = [ShopCategory.tenant_id == tenant_id] if tenant_id else []
+    active_variant = select(ProductVariant.id).where(
+        ProductVariant.product_id == Product.id,
+        ProductVariant.tenant_id == Product.tenant_id,
+        ProductVariant.active.is_(True)).exists()
+    counts = {
+        "products": int(await db.scalar(select(func.count()).select_from(
+            Product).where(*product_scope)) or 0),
+        "active_products": int(await db.scalar(select(func.count()).select_from(
+            Product).where(*product_scope, Product.active.is_(True))) or 0),
+        "active_skus": int(await db.scalar(select(func.count()).select_from(
+            ProductVariant).where(*variant_scope,
+                                  ProductVariant.active.is_(True))) or 0),
+        "categories": int(await db.scalar(select(func.count()).select_from(
+            ShopCategory).where(*category_scope,
+                                ShopCategory.active.is_(True))) or 0),
+        "missing_category": int(await db.scalar(select(func.count()).select_from(
+            Product).where(*product_scope, Product.active.is_(True),
+                           Product.category_id == "")) or 0),
+        "missing_image": int(await db.scalar(select(func.count()).select_from(
+            Product).where(*product_scope, Product.active.is_(True),
+                           Product.image_url == "")) or 0),
+        "low_stock": int((await db.scalar(select(func.count()).select_from(
+            Product).where(*product_scope, Product.active.is_(True),
+                           ~active_variant,
+                           Product.stock <= Product.safety_stock)) or 0) +
+            (await db.scalar(select(func.count()).select_from(
+                ProductVariant).where(*variant_scope,
+                                      ProductVariant.active.is_(True),
+                                      ProductVariant.stock <=
+                                      ProductVariant.safety_stock)) or 0)),
+    }
+    alerts = []
+    if counts["active_products"] == 0:
+        alerts.append({"table": "products", "severity": "critical",
+                       "message": "没有可售商品，商城无法完成下单"})
+    for key, message in (
+        ("missing_category", "在售商品缺少分类"),
+        ("missing_image", "在售商品缺少主图"),
+        ("low_stock", "商品或 SKU 已达到安全库存线"),
+    ):
+        if counts[key]:
+            alerts.append({"table": key, "severity": "warning",
+                           "message": f"{message}：{counts[key]}"})
+    return {"store_status": ("active" if counts["active_products"] else
+                              "greenfield"),
+            "counts": counts, "alerts": alerts,
+            "ok": not any(a["severity"] == "critical" for a in alerts)}
 
 
 def _category_public(row) -> dict:
@@ -116,7 +234,8 @@ async def catalog_admin_dispatch(path: str, request: Request,
     from MAPstore.services.shop_catalog.internal_api import (
         ProductCreateIn, ProductListIn, ProductUpdateIn, VariantCreateIn,
         VariantUpdateIn, categories as catalog_categories,
-        product_create, product_list, product_update, product_variants,
+        product_create, product_delete, product_list, product_update,
+        product_variants,
         variant_create, variant_delete, variant_update)
     tid = _tenant(request, "")
     parts = [p for p in path.strip("/").split("/") if p]
@@ -125,6 +244,14 @@ async def catalog_admin_dispatch(path: str, request: Request,
     body = (await request.json() if raw and method in {"POST", "PUT"}
             and "application/json" in request.headers.get("content-type", "")
             else {})
+
+    if parts == ["data-health"] and method == "GET":
+        return await _catalog_data_health(db, tid)
+    if parts == ["data-health", "seed-baseline"] and method == "POST":
+        # Compatibility endpoint: health is now evaluated from live Catalog
+        # facts and no mutable baseline is created.
+        return {"report": await _catalog_data_health(db, tid),
+                "baseline_seeded": False, "mode": "live_snapshot"}
 
     # PO is Catalog-owned: it adjusts the Catalog product projection directly
     # in one owner transaction.  The platform only forwards this legacy URL;
@@ -227,8 +354,22 @@ async def catalog_admin_dispatch(path: str, request: Request,
         from MAPstore.backend.platform_services import shop_automation as auto
         run_tenant = body.get("tenant_id") or tid
         runs = await auto.run_kinds(db, run_tenant, body.get("kinds") or [])
-        return {"runs": len(runs),
+        return {"runs": [auto._run_public(row) for row in runs],
                 "actions": sum(len(row.actions or []) for row in runs)}
+    if parts == ["automation", "runs"] and method == "GET":
+        from MAPstore.backend.platform_services import shop_automation as auto
+        limit = min(max(int(request.query_params.get("limit", 100)), 1), 500)
+        rows = (await db.scalars(select(OpsAutomationRun).where(
+            OpsAutomationRun.tenant_id == tid).order_by(
+            OpsAutomationRun.created_at.desc()).limit(limit))).all()
+        total = await db.scalar(select(func.count()).select_from(
+            OpsAutomationRun).where(OpsAutomationRun.tenant_id == tid))
+        return {"runs": [auto._run_public(row) for row in rows],
+                "total": int(total or 0)}
+    if parts == ["fx-rates"] and method == "GET":
+        rows = (await db.scalars(select(FxRate).order_by(FxRate.currency))).all()
+        return {"rates": {
+            row.currency.upper(): float(row.rate_to_usd) for row in rows}}
 
     if parts[:1] == ["content"]:
         def public(row):
@@ -322,7 +463,15 @@ async def catalog_admin_dispatch(path: str, request: Request,
                 category_id=request.query_params.get("category_id", ""),
                 page=int(request.query_params.get("page", 1)),
                     page_size=min(int(request.query_params.get("page_size", 200)), 100)), db)
-            return {"products": result["products"],
+            summaries = await _variant_stock_summaries(
+                db, [row["id"] for row in result["products"]])
+            product_rows = (await db.scalars(select(Product).where(
+                Product.id.in_([item["id"] for item in result["products"]])))).all()
+            by_id = {row.id: row for row in product_rows}
+            products = [_product_public(by_id[item["id"]],
+                                        summaries.get(item["id"]))
+                        for item in result["products"] if item["id"] in by_id]
+            return {"products": products,
                     "total": result.get("total", len(result["products"]))}
         if len(parts) == 1 and method == "POST":
             result = await product_create(ProductCreateIn(
@@ -330,23 +479,56 @@ async def catalog_admin_dispatch(path: str, request: Request,
             return result.get("product", result)
         if len(parts) == 2 and parts[1] in {"batch", "batch-create"} and method == "POST":
             items = body.get("items", [])
-            out = []
+            results = []
+            products = []
             for item in items:
                 payload = item.get("data", item)
-                if parts[1] == "batch" and item.get("product_id"):
-                    row = await db.scalar(select(Product).where(
-                        Product.id == item["product_id"], Product.tenant_id == tid))
-                    if row:
-                        for key, value in payload.items():
-                            if hasattr(row, key):
-                                setattr(row, key, value)
-                        out.append(_product_public(row))
-                else:
-                    result = await product_create(ProductCreateIn(
+                created_product_id = ""
+                try:
+                    if parts[1] == "batch" and item.get("product_id"):
+                        pid = str(item["product_id"])
+                        row = await db.scalar(select(Product).where(
+                            Product.id == pid, Product.tenant_id == tid))
+                        if row is None:
+                            raise HTTPException(404, "product not found")
+                        await product_update(ProductUpdateIn(
+                            tenant_id=tid, product_id=pid, patch=payload), db)
+                        row = await db.scalar(select(Product).where(
+                            Product.id == pid, Product.tenant_id == tid))
+                        public = _product_public(row)
+                        products.append(public)
+                        results.append({"ok": True, "product": public})
+                        continue
+
+                    created = await product_create(ProductCreateIn(
                         tenant_id=tid, product=payload), db)
-                    out.append(result.get("product", result))
-            await db.commit()
-            return {"products": out, "results": out}
+                    created_product_id = created["product"]["id"]
+                    variants = []
+                    for variant_payload in item.get("variants", []):
+                        variant = await variant_create(
+                            created_product_id,
+                            VariantCreateIn(tenant_id=tid, **variant_payload),
+                            db)
+                        variants.append(variant["variant"])
+                    row = await db.scalar(select(Product).where(
+                        Product.id == created_product_id,
+                        Product.tenant_id == tid))
+                    # Batch-create returns the SPU master record and variants
+                    # separately. Lists/details may expose effective SKU
+                    # inventory, but this response keeps SPU stock truthful.
+                    public = _product_public(row)
+                    products.append(public)
+                    results.append({"ok": True, "product": public,
+                                    "variants": variants})
+                except (HTTPException, IntegrityError, ValidationError,
+                        TypeError, ValueError) as exc:
+                    await db.rollback()
+                    if created_product_id:
+                        await product_delete(created_product_id, tid, db=db)
+                    detail = (exc.detail if isinstance(exc, HTTPException)
+                              else str(exc))
+                    results.append({"ok": False, "error": str(detail)})
+            return {"products": products, "results": results}
         if len(parts) == 2 and method in {"GET", "PUT", "DELETE"}:
             pid = parts[1]
             row = await db.scalar(select(Product).where(
@@ -354,7 +536,8 @@ async def catalog_admin_dispatch(path: str, request: Request,
             if not row:
                 raise HTTPException(404, "product not found")
             if method == "GET":
-                return _product_public(row)
+                summaries = await _variant_stock_summaries(db, [row.id])
+                return _product_public(row, summaries.get(row.id))
             if method == "DELETE":
                 await db.execute(delete(ProductVariant).where(
                     ProductVariant.product_id == pid,
@@ -430,8 +613,16 @@ async def catalog_admin_dispatch(path: str, request: Request,
                     ShopCategory.parent_id == row.id))
                 if has_child:
                     raise HTTPException(409, "cannot delete category with children")
+                active_product = await db.scalar(select(Product.id).where(
+                    Product.tenant_id == tid,
+                    Product.category_id == row.id,
+                    Product.active.is_(True)))
+                if active_product:
+                    raise HTTPException(
+                        409, "cannot delete category used by active products")
                 # Products remain Catalog records; only their optional
-                # category relation is removed.
+                # category relation is removed. Active listings are blocked
+                # above so the sellable-catalog invariant cannot be broken.
                 await db.execute(update(Product).where(
                     Product.tenant_id == tid, Product.category_id == row.id
                 ).values(category_id=""))
@@ -492,37 +683,62 @@ async def catalog_admin_dispatch(path: str, request: Request,
         if len(parts) == 2 and method == "GET":
             rows = (await db.scalars(select(ShopBlogPost).where(
                 ShopBlogPost.tenant_id == tid).order_by(ShopBlogPost.created_at.desc()))).all()
-            return {"posts": [{"id": r.id, "slug": r.slug, "title": r.title,
-                               "excerpt": r.excerpt, "body": r.body, "status": r.status,
-                               "cover_url": r.cover_url, "author": r.author,
-                               "tag": r.tag, "created_at": r.created_at.isoformat()} for r in rows]}
+            return {"posts": [_blog_public(row) for row in rows]}
         if len(parts) == 2 and method == "POST":
+            status = body.get("status", "draft")
+            if status not in {"draft", "published"}:
+                raise HTTPException(400, "status must be draft or published")
             row = ShopBlogPost(tenant_id=tid, **{k: body.get(k, "") for k in (
                 "slug", "title", "excerpt", "body", "cover_url", "author", "tag")},
-                status=body.get("status", "draft"), titles=body.get("titles", {}),
-                excerpts=body.get("excerpts", {}), bodies=body.get("bodies", {}))
-            db.add(row); await db.commit(); return {"id": row.id}
+                status=status, titles=body.get("titles", {}),
+                excerpts=body.get("excerpts", {}), bodies=body.get("bodies", {}),
+                published_at=datetime.utcnow() if status == "published" else None)
+            db.add(row)
+            try:
+                await db.commit()
+            except IntegrityError as exc:
+                await db.rollback()
+                raise HTTPException(409, "blog slug already exists") from exc
+            return _blog_public(row)
         if len(parts) == 3:
             row = await db.scalar(select(ShopBlogPost).where(
                 ShopBlogPost.id == parts[2], ShopBlogPost.tenant_id == tid))
             if not row: raise HTTPException(404, "post not found")
-            if method == "DELETE": await db.delete(row)
+            if method == "DELETE":
+                await db.delete(row)
             else:
-                for key, value in body.items():
-                    if hasattr(row, key): setattr(row, key, value)
-            await db.commit(); return {"ok": True}
+                status = body.get("status", row.status)
+                if status not in {"draft", "published"}:
+                    raise HTTPException(400, "status must be draft or published")
+                for key in ("slug", "title", "excerpt", "body", "cover_url",
+                            "author", "tag", "titles", "excerpts", "bodies",
+                            "status"):
+                    if key in body:
+                        setattr(row, key, body[key])
+                if status == "published" and row.published_at is None:
+                    row.published_at = datetime.utcnow()
+            try:
+                await db.commit()
+            except IntegrityError as exc:
+                await db.rollback()
+                raise HTTPException(409, "blog slug already exists") from exc
+            return {"ok": True} if method == "DELETE" else _blog_public(row)
 
     if parts[:2] == ["shop", "newsletter"] and method == "GET":
         rows = (await db.scalars(select(ShopNewsletterSubscriber).where(
             ShopNewsletterSubscriber.tenant_id == tid).order_by(
                 ShopNewsletterSubscriber.created_at.desc()))).all()
-        return {"subscribers": [{"id": r.id, "email": r.email, "lang": r.lang,
-                                 "status": r.status, "created_at": r.created_at.isoformat()} for r in rows]}
+        subscribers = [{"id": r.id, "email": r.email, "lang": r.lang,
+                        "status": r.status, "created_at": r.created_at.isoformat()}
+                       for r in rows]
+        return {"total": len(subscribers), "subscribers": subscribers}
     if parts[:2] == ["shop", "referrals"] and method == "GET":
         rows = (await db.scalars(select(ShopReferral).where(
             ShopReferral.tenant_id == tid).order_by(ShopReferral.created_at.desc()))).all()
-        return {"referrals": [{"id": r.id, "email": r.email,
-                               "friend_email": r.friend_email, "code": r.code,
-                               "status": r.status, "created_at": r.created_at.isoformat()} for r in rows]}
+        referrals = [{"id": r.id, "email": r.email,
+                      "friend_email": r.friend_email, "code": r.code,
+                      "status": r.status, "created_at": r.created_at.isoformat()}
+                     for r in rows]
+        return {"total": len(referrals), "referrals": referrals}
 
     raise HTTPException(404, "catalog admin route not found")

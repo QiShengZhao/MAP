@@ -267,19 +267,19 @@ jobs:
           for d in api worker scheduler sandbox-reaper billing-reporter burn-monitor; do
             kubectl -n agent-platform set image "deployment/$d" "*=$IMG" 2>/dev/null || true
           done
-          for d in shop-catalog shop-order shop-support; do
+          for d in shop-catalog shop-order shop-support shop-erp; do
             kubectl -n agent-platform set image "deployment/$d" "*=$IMG"
           done
 
       - name: Wait for rollout
         run: |
-          for d in api shop-catalog shop-order shop-support; do
+          for d in api shop-catalog shop-order shop-support shop-erp; do
             kubectl -n agent-platform rollout status "deployment/$d" --timeout=300s
           done
 
       - name: Smoke check via Ingress services
         run: |
-          for d in shop-catalog shop-order shop-support; do
+          for d in shop-catalog shop-order shop-support shop-erp; do
             kubectl -n agent-platform run "smoke-$d" --rm -i --restart=Never \
               --image=curlimages/curl:8.10.1 -- \
               -fsS "http://$d:8000/healthz"

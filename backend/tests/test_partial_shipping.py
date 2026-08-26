@@ -154,10 +154,18 @@ async def test_over_shipping_is_refused_before_anything_is_written(client):
 
     r = await client.post(f"/v1/erp/fulfillment/batches/{batch_id}/ship",
                           headers=h, json={"tracking": {oid: {
+                              "tracking_no": "TRK-OVERSHIP",
                               "items": [{"order_item_id": line_ids[0],
                                          "qty": 5}]}}})
     assert r.status_code == 409, r.text
     assert "exceeds remaining quantity" in r.text
+
+    missing_tracking = await client.post(
+        f"/v1/erp/fulfillment/batches/{batch_id}/ship", headers=h,
+        json={"tracking": {oid: {
+            "items": [{"order_item_id": line_ids[0], "qty": 1}]}}})
+    assert missing_tracking.status_code == 422
+    assert "tracking_no is required" in missing_tracking.text
 
     async with db_mod.SessionLocal() as s:
         product = await s.scalar(select(Product).where(Product.id == pid))

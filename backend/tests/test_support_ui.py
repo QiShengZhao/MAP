@@ -34,7 +34,8 @@ async def test_storefront_contact_route_reachable(client):
 
 async def test_storefront_contact_page_is_owned_by_mapstore(client):
     """客服入口由 MAPstore React 前台承载，旧版 shop.js 已删除。"""
-    source = Path("../MAPstore/webfront/apps/shopfront/src/pages/content.tsx")
+    source = (Path(__file__).resolve().parents[2]
+              / "MAPstore/webfront/apps/shopfront/src/pages/content.tsx")
     text = source.read_text(encoding="utf-8")
     assert "export function ContactPage" in text
     assert "/support/guest/tickets" not in text

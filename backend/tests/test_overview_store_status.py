@@ -2,7 +2,7 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
+from app.domain.models import SellerShop, Tenant, User, PLATFORM_TENANT_SLUG
 from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.backend.domain.commerce_order_models import Order
 
@@ -62,8 +62,16 @@ async def test_overview_tenant_breakdown(client, db_session):
     h = await _make_admin(client, db_session, "ov-ten@x.com")
     pt = await _ensure_platform(db_session)
     other = Tenant(name="租户B", slug="tenant-b-ov", plan="pro")
+    internal_only = Tenant(name="内部租户", slug="internal-ov", plan="pro")
     db_session.add(other)
+    db_session.add(internal_only)
     await db_session.flush()
+    db_session.add_all([
+        SellerShop(tenant_id=pt.id, store_name="平台自营",
+                   store_slug="platform-ov", status="active"),
+        SellerShop(tenant_id=other.id, store_name="租户B店铺",
+                   store_slug="tenant-b-shop-ov", status="active"),
+    ])
     db_session.add(Order(
         tenant_id=pt.id, user_id="u1", order_no="SHOP-OV-PT",
         status="paid", is_test=False, currency="USD", total_cents=5000))
@@ -76,8 +84,9 @@ async def test_overview_tenant_breakdown(client, db_session):
 
     ov = (await client.get("/v1/platform/overview?by_tenant=1", headers=h)).json()
     rows = ov["shop"]["by_tenant"]
-    assert len(rows) >= 2
+    assert len(rows) == 2
     by_id = {r["tenant_id"]: r for r in rows}
+    assert internal_only.id not in by_id
     assert by_id[pt.id]["gmv_cents"] == 5000
     assert by_id[other.id]["gmv_cents"] == 3000
 

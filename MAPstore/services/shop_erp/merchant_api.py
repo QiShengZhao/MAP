@@ -26,7 +26,9 @@ async def merchant_product(
         ctx: MerchantContext = Depends(require_merchant_scope("product.read")),
         db=Depends(get_db_catalog)):
     row = (await CatalogClient().products_brief([product_id], db=db)).get(product_id)
-    if row is None or not getattr(row, "active", True):
+    if (row is None
+            or getattr(row, "tenant_id", None) != ctx.tenant_id
+            or not getattr(row, "active", True)):
         raise HTTPException(404, "product not found")
     return {"product": vars(row)}
 

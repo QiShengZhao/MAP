@@ -69,7 +69,7 @@ export function Img({
   if (!src || errored) {
     return (
       <div className={cn("flex items-center justify-center bg-gradient-to-br from-cobalt-50 to-cobalt-100", className)}>
-        <span className="font-serif text-4xl text-cobalt-300">{alt.slice(0, 1) || "青"}</span>
+        <span className="font-serif text-4xl text-cobalt-300">{alt.slice(0, 1) || "M"}</span>
       </div>
     );
   }
@@ -97,17 +97,18 @@ function ProductImage({ p, className }: { p: Product; className?: string }) {
   return <Img src={p.image_url} alt={p.name} className={cn("h-full w-full", className)} />;
 }
 
-export function ProductCard({ p, searchQuery }: { p: Product; searchQuery?: string }) {
+export function ProductCard({ p, searchQuery, shop }: { p: Product; searchQuery?: string; shop?: string }) {
   const { t } = useI18n();
   const { add } = useCart();
   const { openCart } = useUI();
   const off = discountPct(p.price_cents, p.compare_at_price_cents);
   const rating = p.rating?.average ?? 0;
   const slug = p.slug || p.id;
+  const productUrl = `/product/${slug}${shop ? `?shop=${encodeURIComponent(shop)}` : ""}`;
   const lowStock = p.in_stock && p.stock != null && p.stock <= 10;
   return (
     <SmartLink
-      to={`/product/${slug}`}
+      to={productUrl}
       onClick={() => {
         if (searchQuery) {
           trackShopEvent("search_click", { query: searchQuery, product_id: p.id });
@@ -127,14 +128,14 @@ export function ProductCard({ p, searchQuery }: { p: Product; searchQuery?: stri
           ))}
           {!p.in_stock && <span className="chip bg-ink/80 text-white border-ink/80">{t("common.outOfStock")}</span>}
         </div>
-        {p.in_stock && (
+        {p.in_stock && !(p.variants?.length) && (
           <button
             type="button"
             aria-label={t("product.addToCart")}
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              add(p, 1);
+              add(p, 1, undefined, shop);
               openCart();
             }}
             className="absolute bottom-3 right-3 z-10 flex h-10 w-10 items-center justify-center rounded-full bg-cobalt-600 text-white shadow-lift transition-all duration-300 hover:bg-cobalt-700 opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 focus-visible:opacity-100"
@@ -242,6 +243,19 @@ export function RatingStars({ value }: { value: number }) {
   );
 }
 
+const DEPARTMENT_ICONS: Record<string, string> = {
+  electronics: "📱", computers: "💻", "home-kitchen": "🏠", fashion: "👟",
+  "beauty-personal-care": "✨", "health-household": "🩺", "grocery-gourmet": "🛒",
+  baby: "🍼", "toys-games": "🧩", "sports-outdoors": "🏕️", "pet-supplies": "🐾",
+  automotive: "🚘", "tools-home-improvement": "🛠️", "office-products": "📎",
+  books: "📚", "arts-crafts-sewing": "🎨", "industrial-scientific": "🔬",
+  "musical-instruments": "🎵", "video-games": "🎮",
+};
+
+export function categoryIcon(category: Category): string {
+  return category.icon || DEPARTMENT_ICONS[category.slug || ""] || "▪";
+}
+
 export function CategoryCard({ c }: { c: Category }) {
   const slug = c.slug || c.id;
   return (
@@ -250,7 +264,7 @@ export function CategoryCard({ c }: { c: Category }) {
       className="group card-surface flex flex-col items-center gap-3 p-5 text-center transition-all duration-300 hover:-translate-y-1 hover:shadow-lift"
     >
       <div className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-full bg-cobalt-50 text-3xl transition-colors group-hover:bg-cobalt-100">
-        {c.image_url ? <Img src={c.image_url} alt={c.name} className="h-full w-full" /> : c.icon || "🛍️"}
+        {c.image_url ? <Img src={c.image_url} alt={c.name} className="h-full w-full" /> : categoryIcon(c)}
       </div>
       <span className="font-medium text-ink group-hover:text-cobalt-700">{c.name}</span>
     </SmartLink>

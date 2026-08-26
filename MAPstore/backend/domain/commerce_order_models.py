@@ -3,8 +3,8 @@ from datetime import datetime
 
 from sqlalchemy import (String, ForeignKey, JSON, Index, Integer, Boolean,
                         DateTime, UniqueConstraint, Text, BigInteger, Float,
-                        LargeBinary)
-from sqlalchemy.orm import Mapped, mapped_column
+                        LargeBinary, CheckConstraint)
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from app.infra.db_base import Base, now, uid
 
@@ -73,6 +73,18 @@ class SellerPayout(Base):
     external_ref: Mapped[str] = mapped_column(String(128), default="")  # 支付机构交易号
 class ShippingZone(Base):
     __tablename__ = "shipping_zones"
+    __table_args__ = (
+        CheckConstraint(
+            "free_shipping_threshold_cents >= 0 AND free_shipping_max_weight_g >= 0",
+            name="ck_shipping_zone_free_threshold_nonnegative"),
+        CheckConstraint(
+            "handling_business_days >= 0 AND transit_min_business_days >= 0 "
+            "AND transit_max_business_days >= 0",
+            name="ck_shipping_zone_sla_days_nonnegative"),
+        CheckConstraint(
+            "transit_min_business_days <= transit_max_business_days",
+            name="ck_shipping_zone_transit_range"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     name: Mapped[str] = mapped_column(String(128))
@@ -82,12 +94,63 @@ class ShippingZone(Base):
     # 计重运费：首重克数内只收 base_fee，超出部分按每千克费率加收（0 = 不计重）
     per_kg_fee_cents: Mapped[int] = mapped_column(Integer, default=0)
     free_weight_g: Mapped[int] = mapped_column(Integer, default=0)
+    # 0 means the rule is disabled.  These values are buyer-facing business
+    # days and are deliberately stored on the zone so quotes and orders use
+    # one auditable SLA configuration.
+    free_shipping_threshold_cents: Mapped[int] = mapped_column(Integer, default=0)
+    free_shipping_max_weight_g: Mapped[int] = mapped_column(Integer, default=0)
+    handling_business_days: Mapped[int] = mapped_column(Integer, default=0)
+    transit_min_business_days: Mapped[int] = mapped_column(Integer, default=0)
+    transit_max_business_days: Mapped[int] = mapped_column(Integer, default=0)
     # 市场币种 + 发货仓：同一商品可按 zone 展示本地价
     currency: Mapped[str] = mapped_column(String(8), default="USD")
     warehouse: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        # SQLAlchemy column defaults are normally applied at INSERT time.
+        # Admin validation and quote/unit paths can inspect a newly-created
+        # zone before flush, so keep the production-safe zero defaults true in
+        # memory as well as in the database.
+        for field in (
+                "free_shipping_threshold_cents", "free_shipping_max_weight_g",
+                "handling_business_days", "transit_min_business_days",
+                "transit_max_business_days"):
+            if getattr(self, field, None) is None:
+                setattr(self, field, 0)
+        minimum = int(self.transit_min_business_days or 0)
+        maximum = int(self.transit_max_business_days or 0)
+        if minimum > maximum:
+            raise ValueError("transit_min_business_days cannot exceed transit_max_business_days")
+
+    @property
+    def processing_business_days(self) -> int:
+        """Compatibility name for integrations that call handling processing."""
+        return int(self.handling_business_days or 0)
+
+    @processing_business_days.setter
+    def processing_business_days(self, value: int) -> None:
+        self.handling_business_days = value
+
+    @validates("free_shipping_threshold_cents", "free_shipping_max_weight_g",
+               "handling_business_days",
+               "transit_min_business_days", "transit_max_business_days")
+    def _validate_sla_integer(self, key: str, value: object) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"{key} must be a non-negative integer")
+        if key == "transit_max_business_days" and value < int(self.transit_min_business_days or 0):
+            raise ValueError("transit_max_business_days cannot be less than transit_min_business_days")
+        return value
 class Order(Base):
     __tablename__ = "orders"
+    __table_args__ = (
+        # A checkout attempt is a financial write.  The browser can retry a
+        # timed-out request, and payment-session creation must never turn that
+        # retry into a second order / inventory reservation.
+        UniqueConstraint("checkout_idempotency_key",
+                         name="uq_orders_checkout_idempotency_key"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)  # 买家租户
     # 批次 D · 拆单/合单/补发：子单指向父单；original=普通订单。
@@ -114,6 +177,15 @@ class Order(Base):
     # 查询令牌的 SHA-256（明文只在下单响应里返回一次，不落库）
     guest_token_hash: Mapped[str] = mapped_column(String(64), default="",
                                                   index=True)
+    # Checkout request replay.  The key is supplied by the browser and the
+    # fingerprint rejects accidental reuse with a different basket.
+    checkout_idempotency_key: Mapped[str | None] = mapped_column(String(128),
+                                                                   nullable=True)
+    checkout_request_hash: Mapped[str] = mapped_column(String(64), default="")
+    # The original hosted-checkout URL is part of the replay response.  Without
+    # persisting it, a network retry would create another payment session.
+    checkout_url: Mapped[str] = mapped_column(String(2048), default="")
+    checkout_expires_at: Mapped[str] = mapped_column(String(64), default="")
     waffo_session_id: Mapped[str] = mapped_column(String(64), default="")
     # 支付单号（Stripe 存 pi_*）：webhook 退款/争议按此反查，需索引
     waffo_order_id: Mapped[str] = mapped_column(String(64), default="",
@@ -430,7 +502,7 @@ class TaxRule(Base):
     rate_bps: Mapped[int] = mapped_column(Integer, default=0)      # 2000 = 20%
     duty_rate_bps: Mapped[int] = mapped_column(Integer, default=0)
     de_minimis_cents: Mapped[int] = mapped_column(Integer, default=0)
-    # 低于起征点时是否连进口增值税一并免征（美国是，欧盟 2021 起不是）
+    # 低于起征点时是否连进口税一并免征；必须按目的国当期法规显式配置
     de_minimis_waives_tax: Mapped[bool] = mapped_column(default=False)
     incoterm: Mapped[str] = mapped_column(String(8), default="DDP")  # DDP|DDU
     # 标价是否已含税（欧盟 B2C 法定含税展示；美国习惯不含税）

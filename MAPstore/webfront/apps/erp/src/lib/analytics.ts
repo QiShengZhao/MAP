@@ -16,7 +16,7 @@ function sessionId(): string {
   }
 }
 
-/** ERP 商家操作埋点：fire-and-forget，失败静默，绝不影响主流程。 */
+/** 电商工作台商家操作埋点：fire-and-forget，失败静默，绝不影响主流程。 */
 export function trackEvent(
   api: ApiClient,
   event: string,

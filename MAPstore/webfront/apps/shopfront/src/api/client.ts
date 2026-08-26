@@ -1,4 +1,4 @@
-import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop, ContentItem, ProductQuestion } from "./types";
+import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop, ContentItem, ProductQuestion, CheckoutResult, OrderSummary } from "./types";
 import { session } from "./session";
 import { analyticsSessionId } from "@/lib/analytics";
 import {
@@ -84,9 +84,9 @@ export function currentLang(): string {
 
 async function req<T>(
   path: string,
-  opts: { method?: string; query?: Record<string, any>; body?: unknown; auth?: boolean } = {},
+  opts: { method?: string; query?: Record<string, any>; body?: unknown; auth?: boolean; idempotencyKey?: string } = {},
 ): Promise<T> {
-  const { method = "GET", query, body, auth } = opts;
+  const { method = "GET", query, body, auth, idempotencyKey } = opts;
   const l = currentLang();
   const fullQuery = { ...(query ?? {}), lang: l || undefined };
   let url = path;
@@ -101,6 +101,7 @@ async function req<T>(
   const headers: Record<string, string> = {};
   if (body) headers["Content-Type"] = "application/json";
   if (l) headers["Accept-Language"] = l;
+  if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   // 只在需要鉴权的接口带令牌：公开接口带上无效令牌会被后端判为「凭据无效」
   // 直接 401，比不带更糟
   if (auth && session.token) headers.Authorization = `Bearer ${session.token}`;
@@ -129,14 +130,15 @@ async function req<T>(
 /** 后端分类是带 children 的两级树；前台导航与分类页查找都用扁平列表 */
 function flattenCategories(r: any): Category[] {
   const out: Category[] = [];
-  const walk = (nodes: any[]) => {
+  const walk = (nodes: any[], parentId = "") => {
     for (const n of nodes || []) {
       out.push({
         id: n.id, name: n.name, slug: n.slug,
+        parent_id: parentId,
         description: n.description || "",
         product_count: n.product_count ?? 0,
       });
-      if (Array.isArray(n.children) && n.children.length) walk(n.children);
+      if (Array.isArray(n.children) && n.children.length) walk(n.children, n.id);
     }
   };
   walk(pick<any>(r, "categories"));
@@ -189,21 +191,30 @@ export const shopApi = {
     withMock(req<any>("/v1/shop/products", { query: params }).then(toProductList),
              () => mockProducts(params)),
 
-  getProduct: (idOrSlug: string) =>
-    withMock(req<Product>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}`),
+  getProduct: (idOrSlug: string, shop?: string) =>
+    withMock(req<Product>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}`, {
+      query: shop ? { shop } : undefined,
+    }),
              () => mockProduct(idOrSlug)),
 
-  getShippingQuote: (country: string, items: string) =>
-    req<{ currency: string; subtotal_cents: number; shipping_fee_cents: number; total_cents: number; tax: { payable_cents: number; tax_cents: number } }>(
-      "/v1/shop/quote", { query: { country, items } }),
+  getShippingQuote: (country: string, items: string, shop?: string) =>
+    req<{ currency: string; subtotal_cents: number; shipping_fee_cents: number; total_cents: number;
+      zone: string; service_level: string; eta_min_business_days: number;
+      eta_max_business_days: number; zone_details?: { free_shipping_threshold_cents: number;
+        free_shipping_max_weight_g: number }; tax: { payable_cents: number; tax_cents: number;
+          duty_cents: number; due_on_delivery_cents: number; collected: boolean;
+          incoterm: "DDP" | "DDU" } }>(
+      "/v1/shop/quote", { query: { country, items, shop } }),
 
-  getPaymentMethods: (country: string, currency: string) =>
+  getPaymentMethods: (country: string, currency: string, shop?: string) =>
     req<{ methods: Array<{ code: string; display_name: string; kind: string; cod: boolean }> }>(
-      "/v1/shop/payment-methods", { query: { country, currency } }),
+      "/v1/shop/payment-methods", { query: { country, currency, shop } }),
 
-  getReviews: (idOrSlug: string): Promise<Review[]> =>
+  getReviews: (idOrSlug: string, shop?: string): Promise<Review[]> =>
     withMock(
-      req<any>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}/reviews`)
+      req<any>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}/reviews`, {
+        query: shop ? { shop } : undefined,
+      })
         .then((r) => pick<any>(r, "reviews").map(toReview)),
       () => mockReviews(idOrSlug),
     ),
@@ -213,7 +224,7 @@ export const shopApi = {
       `/v1/shop/ugc/products/${encodeURIComponent(idOrSlug)}/qa`,
       { query: shop ? { shop } : undefined }),
 
-  askProductQuestion: (payload: { product_id: string; question: string }) =>
+  askProductQuestion: (payload: { product_id: string; question: string; shop?: string }) =>
     req<{ id: string; status: string }>("/v1/shop/ugc/questions", {
       method: "POST", body: payload, auth: true,
     }),
@@ -300,8 +311,18 @@ export const shopApi = {
                          { method: "DELETE", auth: true }),
 
   // ---------- 下单 ----------
-  createOrder: (payload: unknown) =>
-    req<any>("/v1/shop/orders", { method: "POST", body: payload, auth: true }),
+  createOrder: (payload: unknown, idempotencyKey: string): Promise<CheckoutResult> =>
+    req<CheckoutResult>("/v1/shop/orders", {
+      method: "POST", body: payload, auth: true, idempotencyKey,
+    }),
+
+  getOrders: (): Promise<{ orders: OrderSummary[] }> =>
+    req<{ orders: OrderSummary[] }>("/v1/shop/orders", { auth: true }),
+
+  lookupGuestOrder: (order_no: string, token: string): Promise<OrderSummary> =>
+    req<OrderSummary>("/v1/shop/guest/orders/lookup", {
+      method: "POST", body: { order_no, token },
+    }),
 
   // ---------- 账户 ----------
   login: async (payload: { email: string; password: string }) => {

@@ -31,6 +31,18 @@ SCHEMA_VERSION = 1
 DEAD = "dead"
 
 
+def _agent_dispatch_enabled() -> bool:
+    """Whether this process is allowed to materialize ERP Agent runs.
+
+    The standalone shop-erp image deliberately does not contain the Agent
+    runtime or ``agent_dispatch`` module.  Domain events still belong on the
+    ERP Redis bus there; they must not become failed outbox rows merely because
+    the optional Agent consumer is absent.  Empty/default role preserves the
+    monolith behavior for existing deployments.
+    """
+    return (settings.SERVICE_ROLE or "").strip().lower() != "shop-erp"
+
+
 def build_envelope(event) -> dict:
     """发布到 Redis 的事件信封。
 
@@ -103,11 +115,12 @@ async def publish_pending_events(limit: int = 100) -> int:
             event.attempts += 1
             event.locked_at = now
             try:
-                from MAPstore.services.shop_erp.agent_dispatch import dispatch_event
-                agent_run_id = await dispatch_event(db, event)
-                if agent_run_id:
-                    event.payload = {**(event.payload or {}),
-                                     "agent_run_id": agent_run_id}
+                if _agent_dispatch_enabled():
+                    from MAPstore.services.shop_erp.agent_dispatch import dispatch_event
+                    agent_run_id = await dispatch_event(db, event)
+                    if agent_run_id:
+                        event.payload = {**(event.payload or {}),
+                                         "agent_run_id": agent_run_id}
                 await redis_client.publish(
                     f"erp:events:{event.tenant_id}",
                     json.dumps(build_envelope(event), default=str))

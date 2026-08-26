@@ -89,7 +89,7 @@ async def validate_workflow(workflow_id: str, request: Request,
 
 @router.post("/workflows/{workflow_id}/runs", status_code=202)
 async def trigger_workflow(workflow_id: str, request: Request,
-                           req: dict[str, Any], auth=Depends(get_auth)):
+                           req: dict[str, Any], auth=Depends(require_admin)):
     path = f"/v1/workflows/{workflow_id}/runs"
     return await _forward(request, "POST", path, body=req)
 
@@ -113,7 +113,7 @@ async def get_workflow_run(run_id: str, request: Request,
 
 @router.post("/workflow-runs/{run_id}/cancel")
 async def cancel_workflow_run(run_id: str, request: Request,
-                              auth=Depends(get_auth)):
+                              auth=Depends(require_admin)):
     path = f"/v1/workflow-runs/{run_id}/cancel"
     return await _forward(request, "POST", path)
 

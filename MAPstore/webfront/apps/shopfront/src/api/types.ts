@@ -3,8 +3,12 @@ export interface ProductVariant {
   id: string;
   label?: string;
   sku?: string;
+  options?: Record<string, string>;
   price_cents: number;
   stock?: number;
+  in_stock?: boolean;
+  image_url?: string;
+  weight_g?: number;
 }
 
 export interface ProductRating {
@@ -28,6 +32,8 @@ export interface Product {
   category?: string;
   badges?: string[];
   variants?: ProductVariant[];
+  /** 后台维护的规格维度顺序，例如 ["Color", "Size"]。 */
+  option_names?: string[];
   price_from?: boolean;
   /* 价税展示（B4）。后端总是给全这几个键，可选是为了兼容 mock 与旧缓存响应。
      price_cents 的语义没变：含税报价下它本就是含税价，不含税报价下是净价。
@@ -64,6 +70,8 @@ export interface Category {
   id: string;
   name: string;
   slug?: string;
+  /** 空字符串为一级部门；公开接口的 children 在客户端扁平化时补回父级。 */
+  parent_id?: string;
   icon?: string;
   image_url?: string;
   description?: string;
@@ -114,6 +122,30 @@ export interface CartItem {
   currency: string;
   qty: number;
   slug?: string;
+  variant_id?: string;
+  variant_sku?: string;
+  variant_label?: string;
+  /** Seller store slug. Empty means the first-party platform store. */
+  shop?: string;
+}
+
+export interface CheckoutResult {
+  order_id: string;
+  order_no: string;
+  total_cents: number;
+  checkout_url: string;
+  expires_at?: string | null;
+  guest_token?: string | null;
+}
+
+export interface OrderSummary {
+  id: string;
+  order_no: string;
+  status: string;
+  currency: string;
+  total_cents: number;
+  created_at: string;
+  items?: Array<{ product_name: string; qty: number; unit_price_cents: number }>;
 }
 
 export interface ProductListResult {

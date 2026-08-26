@@ -1,9 +1,13 @@
 """平台管理 API：仅平台管理员跨租户读写。"""
 from sqlalchemy import select
+from fastapi.security import HTTPAuthorizationCredentials
+from starlette.requests import Request
 
 from MAPstore.backend.domain import erp_models  # noqa: F401  注册 ERP 表（shop-apply 写 erp_audit_events）
+from MAPstore.runtime.auth import get_auth as get_shop_auth
 from app.domain.models import (Run, RunStatus, SellerShop, Session, User,
                                Workspace)
+from app.api.routes_platform import _platform_counters
 
 
 async def _register(client, email, tenant_name):
@@ -41,6 +45,47 @@ async def test_overview_counts_all_tenants(client, db_session):
     assert d["tenants"] == 3  # a + b + boss-tenant
     assert d["users"] == 3
     assert d["disabled_users"] == 0
+
+
+async def test_platform_counters_use_one_database_round_trip():
+    """跨区 Neon 上的六个平台计数必须合并成一次 SQL 执行。"""
+    class _Result:
+        def one(self):
+            class _Row:
+                _mapping = {
+                    "tenants": 3,
+                    "users": 4,
+                    "disabled_users": 1,
+                    "active_runs": 2,
+                    "total_runs": 7,
+                    "total_tokens": 123,
+                }
+            return _Row()
+
+    class _DB:
+        def __init__(self):
+            self.calls = 0
+            self.statement = None
+
+        async def execute(self, statement):
+            self.calls += 1
+            self.statement = statement
+            return _Result()
+
+    db = _DB()
+    assert await _platform_counters(db) == {
+        "tenants": 3,
+        "users": 4,
+        "disabled_users": 1,
+        "active_runs": 2,
+        "total_runs": 7,
+        "total_tokens": 123,
+    }
+    assert db.calls == 1
+    sql = str(db.statement)
+    for label in ("tenants", "users", "disabled_users", "active_runs",
+                  "total_runs", "total_tokens"):
+        assert label in sql
 
 
 async def test_list_tenants_and_set_plan(client, db_session):
@@ -82,16 +127,24 @@ async def test_pause_and_resume_tenant(client, db_session):
     assert r.status_code == 409
 
 
-async def test_disable_user_blocks_login(client, db_session):
-    cred_victim, _, _ = await _register(client, "victim@x.com", "victim-tenant")
+async def test_disable_user_immediately_revokes_platform_and_shop_access(
+        client, db_session, redis):
+    cred_victim, _, victim_h = await _register(
+        client, "victim@x.com", "victim-tenant")
     h = await _make_platform_admin(client, db_session)
 
     users = (await client.get("/v1/platform/users", headers=h)).json()
     victim = next(u for u in users if u["email"] == "victim@x.com")
     assert victim["disabled"] is False
+    assert (await client.get("/v1/workspaces", headers=victim_h)).status_code == 200
+    assert (await client.get("/v1/erp/products", headers=victim_h)).status_code == 200
 
     assert (await client.post(f"/v1/platform/users/{victim['id']}/disable",
                               headers=h)).status_code == 200
+    assert await redis.exists(f"auth:deny:user:{victim['id']}")
+    # The same issued JWT is rejected by both Platform and Shop runtime.
+    assert (await client.get("/v1/workspaces", headers=victim_h)).status_code == 403
+    assert (await client.get("/v1/erp/products", headers=victim_h)).status_code == 403
     # 被禁用后无法登录
     r = await client.post("/v1/auth/login", json=cred_victim)
     assert r.status_code == 403
@@ -100,6 +153,9 @@ async def test_disable_user_blocks_login(client, db_session):
     # 启用后恢复登录
     assert (await client.post(f"/v1/platform/users/{victim['id']}/enable",
                               headers=h)).status_code == 200
+    assert not await redis.exists(f"auth:deny:user:{victim['id']}")
+    assert (await client.get("/v1/workspaces", headers=victim_h)).status_code == 200
+    assert (await client.get("/v1/erp/products", headers=victim_h)).status_code == 200
     r = await client.post("/v1/auth/login", json=cred_victim)
     assert r.status_code == 200
 
@@ -124,6 +180,31 @@ async def test_grant_platform_admin(client, db_session):
                              headers=h, json={"grant": True})).status_code == 200
     users = (await client.get("/v1/platform/users", headers=h)).json()
     assert next(u for u in users if u["id"] == rookie["id"])["is_platform_admin"]
+
+
+async def test_revoke_platform_admin_immediately_removes_padm_from_shop_runtime(
+        client, db_session, redis):
+    target_cred, _, _ = await _register(client, "target-admin@x.com", "target")
+    target = await db_session.scalar(select(User).where(
+        User.email == target_cred["email"]))
+    target.is_platform_admin = True
+    await db_session.commit()
+    target_token = (await client.post("/v1/auth/login", json=target_cred)).json()[
+        "access_token"]
+    target_h = {"Authorization": f"Bearer {target_token}"}
+    assert (await client.get("/v1/platform/users", headers=target_h)).status_code == 200
+
+    actor_h = await _make_platform_admin(client, db_session)
+    assert (await client.put(f"/v1/platform/users/{target.id}/platform-admin",
+                             headers=actor_h, json={"grant": False})).status_code == 200
+    assert await redis.exists(f"auth:deny:padm:{target.id}")
+    assert (await client.get("/v1/platform/users", headers=target_h)).status_code == 403
+
+    shop_context = await get_shop_auth(
+        Request({"type": "http", "headers": [], "state": {}}),
+        HTTPAuthorizationCredentials(scheme="Bearer", credentials=target_token),
+    )
+    assert shop_context.is_platform_admin is False
 
 
 async def test_cross_tenant_runs_and_incidents(client, db_session):

@@ -61,12 +61,23 @@ async def adjust_inventory(req: InventoryAdjustIn, db=Depends(get_db_erp)):
         ErpWarehouse.tenant_id == req.tenant_id,
         ErpWarehouse.is_default.is_(True),
         ErpWarehouse.active.is_(True)))
-    # A seller without a warehouse has no ERP inventory mirror yet.  Keep the
-    # old no-op behavior, but make it explicit in the DTO (never touch a
-    # caller's ORDER session or manufacture a local mirror).
+    # The old no-op response made an ORDER outbox row ``sent`` even though no
+    # ERP inventory or movement was written. That is a false success at the
+    # payment boundary. A first order may bootstrap the neutral platform
+    # fulfillment warehouse; the inventory mirror is initialized from the
+    # already-committed Catalog snapshot below, so no stock is fabricated.
     if not warehouse_id:
-        return {"ok": True, "order_id": req.order_id,
-                "mtype": req.mtype, "items": [], "skipped": "no_warehouse"}
+        warehouse = ErpWarehouse(
+            tenant_id=req.tenant_id,
+            name="Platform cross-border fulfillment",
+            code="DEFAULT",
+            region="US",
+            is_default=True,
+            active=True,
+        )
+        db.add(warehouse)
+        await db.flush()
+        warehouse_id = warehouse.id
     try:
         out = []
         for line in req.lines:
@@ -80,6 +91,7 @@ async def adjust_inventory(req: InventoryAdjustIn, db=Depends(get_db_erp)):
                 req.mtype,
                 req.reason,
                 ref_id=line.line_ref,
+                catalog_stock_is_current=True,
                 sync_catalog=False,
             )
             out.append({"product_id": line.product_id,

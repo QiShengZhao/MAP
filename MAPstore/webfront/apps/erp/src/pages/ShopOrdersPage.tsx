@@ -25,6 +25,8 @@ export function ShopOrdersPage() {
     queryFn: () => erpApi(api).shopOrders({
       status: status || undefined, q: submittedSearch || undefined,
     }),
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
   });
   const { data: detail } = useQuery({
     queryKey: ["erp", "shop-order", detailId],

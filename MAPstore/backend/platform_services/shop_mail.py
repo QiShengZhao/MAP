@@ -15,9 +15,26 @@ def _money(cents: int, currency: str) -> str:
 
 
 async def _buyer_email(db, order) -> str:
-    from app.domain.models import User
-    user = await db.get(User, order.user_id)
-    return (user.email or "") if user else ""
+    # Guest checkout already snapshots the address on the Order row.  Reading
+    # it first is both cheaper and essential in the split deployment: ORDER
+    # does not own the platform users table.
+    guest_email = (getattr(order, "guest_email", "") or "").strip()
+    if guest_email:
+        return guest_email
+    user_id = (getattr(order, "user_id", "") or "").strip()
+    if not user_id:
+        return ""
+    try:
+        # Login users belong to Platform; never query User through an ORDER
+        # session. user_brief uses the Platform RPC when services are split and
+        # only falls back to a local lookup in explicitly supported monoliths.
+        from app.infra.service_client import platform_client
+        brief = await platform_client.user_brief(user_id, db=db)
+        return (brief.get("email", "") or "").strip()
+    except Exception:  # noqa: BLE001 - email is non-critical to payment
+        log.warning("buyer email lookup failed user=%s order=%s",
+                    user_id, getattr(order, "order_no", ""), exc_info=True)
+        return ""
 
 
 async def notify_paid(db, order, items: list) -> None:

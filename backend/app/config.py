@@ -1,6 +1,7 @@
 import json
 import logging
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings
@@ -10,6 +11,11 @@ log = logging.getLogger("config")
 
 class Settings(BaseSettings):
     ENV: str = "dev"                       # dev | test | staging | production
+    # Split services share this Settings model but must not receive unrelated
+    # platform/Agent secrets merely to enable production hardening.  Compose
+    # and Kubernetes set an explicit role for every commerce microservice;
+    # the empty default preserves the full platform validation contract.
+    SERVICE_ROLE: str = ""
 
     # ---- Nacos（配置中心 + 注册中心）----
     NACOS_ENABLED: bool = False            # 开关：置 true 才连 Nacos
@@ -262,7 +268,7 @@ class Settings(BaseSettings):
 
     # 跨境商城 Stripe 收款（Waffo 税类白名单不含实体商品，实体商品走 Stripe）
     STRIPE_SHOP_KEY: str = ""                 # sk_test_ / sk_live_
-    STRIPE_SHOP_WEBHOOK_SECRET: str = ""      # whsec_（商城专用 webhook 端点）
+    STRIPE_SHOP_WEBHOOK_SECRET: str = ""      # whsec_；轮换窗口可逗号分隔新旧值
     SHOP_LOW_STOCK_THRESHOLD: int = 5         # 库存穿越该阈值时邮件预警
     STRIPE_PRICE_BASE_MONTH: str = ""
     STRIPE_PRICE_BASE_YEAR: str = ""
@@ -507,27 +513,61 @@ class Settings(BaseSettings):
     def _production_hardening(self):
         if self.ENV != "production":
             return self
+        role = (self.SERVICE_ROLE or "").strip().lower()
+        shop_role = role in {
+            "shop-catalog", "shop-order", "shop-support", "shop-erp",
+        }
         problems = []
-        if self.JWT_SECRET in ("dev-secret", "dev-only-secret") or len(self.JWT_SECRET) < 32:
+        if (self.JWT_SECRET in ("dev-secret", "dev-only-secret",
+                               "dev-only-secret-change-in-production")
+                or len(self.JWT_SECRET) < 32):
             problems.append("JWT_SECRET must be >=32 bytes and non-default")
         if "*" in self.CORS_ORIGINS:
             problems.append("CORS_ORIGINS must not contain '*'")
         if "*" in self.TRUSTED_HOSTS:
             problems.append("TRUSTED_HOSTS must be explicit")
-        if self.KAFKA_SECURITY_PROTOCOL == "PLAINTEXT":
-            problems.append("Kafka must use SASL_SSL in production")
-        if self.SANDBOX_BACKEND not in ("k8s", "docker"):
-            problems.append("SANDBOX_BACKEND must be 'k8s' or 'docker' in production")
-        if self.SANDBOX_BACKEND == "docker" and self.SANDBOX_DOCKER_ALLOW_NET:
-            problems.append("SANDBOX_DOCKER_ALLOW_NET must be false in production")
+        # Commerce services neither run Agent sandboxes nor consume Kafka.
+        # Requiring those unrelated secrets/options previously encouraged
+        # operators to leave the shop containers in ENV=dev.  Platform and
+        # Agent processes retain the original full production contract.
+        if not shop_role:
+            if self.KAFKA_SECURITY_PROTOCOL == "PLAINTEXT":
+                problems.append("Kafka must use SASL_SSL in production")
+            if self.SANDBOX_BACKEND not in ("k8s", "docker"):
+                problems.append("SANDBOX_BACKEND must be 'k8s' or 'docker' in production")
+            if self.SANDBOX_BACKEND == "docker" and self.SANDBOX_DOCKER_ALLOW_NET:
+                problems.append("SANDBOX_DOCKER_ALLOW_NET must be false in production")
         if not self.INTERNAL_TOKEN or len(self.INTERNAL_TOKEN) < 32:
             problems.append("INTERNAL_TOKEN required (>=32 bytes)")
         if not self.SECURE_COOKIES:
             problems.append("SECURE_COOKIES must be true")
-        if len(self.RISK_WEBHOOK_SECRET) < 32:
+        if not shop_role and len(self.RISK_WEBHOOK_SECRET) < 32:
             problems.append("RISK_WEBHOOK_SECRET must be >=32 bytes in production")
-        if len(self.ERP_SUPPLIER_WEBHOOK_SECRET) < 32:
-            problems.append("ERP_SUPPLIER_WEBHOOK_SECRET must be >=32 bytes in production")
+        if role in {"", "api", "platform", "shop-erp"}:
+            if len(self.ERP_SUPPLIER_WEBHOOK_SECRET) < 32:
+                problems.append("ERP_SUPPLIER_WEBHOOK_SECRET must be >=32 bytes in production")
+        if role in {"", "api", "platform", "shop-order"}:
+            shop_url = self.SHOP_PUBLIC_URL.strip().rstrip("/")
+            parsed_shop_url = urlsplit(shop_url) if shop_url else None
+            if not shop_url:
+                problems.append("SHOP_PUBLIC_URL is required for production checkout redirects")
+            elif (parsed_shop_url.scheme != "https" or not parsed_shop_url.netloc):
+                problems.append("SHOP_PUBLIC_URL must be an absolute HTTPS URL")
+            elif (parsed_shop_url.hostname or "").lower() in {
+                    "localhost", "127.0.0.1", "::1"}:
+                problems.append("SHOP_PUBLIC_URL must not point to localhost")
+        if role == "shop-order" and not self.SECRET_ENCRYPTION_KEYS.strip():
+            problems.append(
+                "SECRET_ENCRYPTION_KEYS is required for production payment-channel custody")
+        if role == "shop-order":
+            webhook_secrets = [item.strip() for item in
+                               self.STRIPE_SHOP_WEBHOOK_SECRET.split(",")
+                               if item.strip()]
+            if (not webhook_secrets or any(
+                    not item.startswith("whsec_") or len(item) < 16
+                    for item in webhook_secrets)):
+                problems.append(
+                    "STRIPE_SHOP_WEBHOOK_SECRET requires one or more valid whsec_ values")
         if problems:
             raise RuntimeError("PRODUCTION CONFIG REFUSED:\n- " + "\n- ".join(problems))
         return self

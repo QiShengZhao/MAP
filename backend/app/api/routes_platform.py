@@ -14,11 +14,15 @@ from sqlalchemy import select, func
 from app.api.deps import AuthContext, require_platform_admin
 from app.config import settings
 from app.domain.models import (BillingAccount, RiskIncident, Run, RunStatus,
-                               PLATFORM_TENANT_SLUG, Tenant,
+                               PLATFORM_TENANT_SLUG, SellerShop, Tenant,
                                TenantMember,
                                UsageRecord, User)
 from app.infra.db import get_db
 from app.infra.redis_client import get_redis
+from app.security.access_denial import (allow_platform_admin, allow_user,
+                                        deny_platform_admin, deny_user,
+                                        is_platform_admin_denied,
+                                        is_user_denied)
 from app.platform_services.billing import BillingService
 from app.analytics.data_api import data_api, shape_endpoint_response
 from app.infra.erp_events_client import erp_events_client
@@ -26,6 +30,36 @@ from app.infra.erp_events_client import erp_events_client
 log = logging.getLogger("api.platform")
 router = APIRouter(prefix="/v1/platform", tags=["platform"])
 padm = Depends(require_platform_admin)
+
+
+# Keep the platform-database counters in one round trip.  This endpoint is
+# commonly used during the admin page cold start and the production Platform
+# database may be several regions away from the API.  Independent scalar
+# queries turn that latency into six sequential network waits; scalar
+# subqueries preserve each counter's original semantics without creating a
+# cross-join.
+async def _platform_counters(db) -> dict[str, int]:
+    row = (await db.execute(select(
+        select(func.count()).select_from(Tenant).scalar_subquery().label(
+            "tenants"),
+        select(func.count()).select_from(User).scalar_subquery().label(
+            "users"),
+        select(func.count()).select_from(User).where(
+            User.disabled_at.is_not(None)).scalar_subquery().label(
+                "disabled_users"),
+        select(func.count()).select_from(Run).where(
+            Run.status.in_([RunStatus.running, RunStatus.queued,
+                            RunStatus.awaiting_approval])).scalar_subquery().label(
+                                "active_runs"),
+        select(func.count()).select_from(Run).scalar_subquery().label(
+            "total_runs"),
+        select(func.coalesce(func.sum(UsageRecord.quantity), 0)).where(
+            UsageRecord.kind == "tokens").scalar_subquery().label(
+                "total_tokens"),
+    ))).one()._mapping
+    return {key: int(row[key] or 0) for key in (
+        "tenants", "users", "disabled_users", "active_runs", "total_runs",
+        "total_tokens")}
 
 
 
@@ -37,16 +71,13 @@ async def _overview_legacy(tenant_id: str = "", by_tenant: int = 0,
     from app.infra.commerce_admin_client import (
         catalog_admin_client, order_admin_client)
 
-    tenants = await db.scalar(select(func.count()).select_from(Tenant))
-    users = await db.scalar(select(func.count()).select_from(User))
-    disabled = await db.scalar(select(func.count()).select_from(User).where(
-        User.disabled_at.is_not(None)))
-    active_runs = await db.scalar(select(func.count()).select_from(Run).where(
-        Run.status.in_([RunStatus.running, RunStatus.queued,
-                        RunStatus.awaiting_approval])))
-    total_runs = await db.scalar(select(func.count()).select_from(Run))
-    tokens = await db.scalar(select(func.coalesce(
-        func.sum(UsageRecord.quantity), 0)).where(UsageRecord.kind == "tokens"))
+    counters = await _platform_counters(db)
+    tenants = counters["tenants"]
+    users = counters["users"]
+    disabled = counters["disabled_users"]
+    active_runs = counters["active_runs"]
+    total_runs = counters["total_runs"]
+    tokens = counters["total_tokens"]
     redis = await get_redis()
     paused_tenants = 0
     async for _ in redis.scan_iter("risk:paused:*", count=200):
@@ -76,15 +107,17 @@ async def _overview_legacy(tenant_id: str = "", by_tenant: int = 0,
     if by_tenant:
         order_tenants = order.get("by_tenant", {})
         stock_tenants = catalog.get("by_tenant", {})
-        tenant_rows = (await db.scalars(select(Tenant))).all()
+        tenant_rows = (await db.execute(select(Tenant, SellerShop).join(
+            SellerShop, SellerShop.tenant_id == Tenant.id))).all()
         shop["by_tenant"] = [{
-            "tenant_id": row.id, "tenant_name": row.name, "slug": row.slug,
-            "gmv_cents": int(order_tenants.get(row.id, {}).get("gmv_cents", 0)),
-            "orders": int(order_tenants.get(row.id, {}).get("orders", 0)),
-            "low_stock": int(stock_tenants.get(row.id, 0)),
+            "tenant_id": tenant.id, "tenant_name": tenant.name,
+            "slug": shop_row.store_slug, "shop_status": shop_row.status,
+            "gmv_cents": int(order_tenants.get(tenant.id, {}).get("gmv_cents", 0)),
+            "orders": int(order_tenants.get(tenant.id, {}).get("orders", 0)),
+            "low_stock": int(stock_tenants.get(tenant.id, 0)),
             "store_status": ("active" if int(
-                order_tenants.get(row.id, {}).get("orders", 0)) else "greenfield"),
-        } for row in tenant_rows]
+                order_tenants.get(tenant.id, {}).get("orders", 0)) else "greenfield"),
+        } for tenant, shop_row in tenant_rows]
     visible_active = int(active_runs or 0) + int(automation.get("active_runs", 0))
     visible_total = int(total_runs or 0) + int(automation.get("total_runs", 0))
     return {"tenants": tenants, "users": users, "disabled_users": disabled,
@@ -243,7 +276,20 @@ async def disable_user(user_id: str, auth: AuthContext = padm,
     if u.id == auth.user_id:
         raise HTTPException(400, "cannot disable yourself")
     u.disabled_at = datetime.utcnow()
-    await db.commit()
+    # Fail closed across the two stores: never commit a disabled user without
+    # first making every independently deployed JWT verifier reject it.
+    redis = await get_redis()
+    already_denied = await is_user_denied(redis, u.id)
+    if not already_denied:
+        await deny_user(redis, u.id)
+    try:
+        await db.commit()
+    except Exception:
+        # The DB change did not become durable, so restore the prior marker
+        # state.  A cleanup failure remains fail-closed and is surfaced.
+        if not already_denied:
+            await allow_user(redis, u.id)
+        raise
     return {"ok": True}
 
 
@@ -255,6 +301,7 @@ async def enable_user(user_id: str, auth: AuthContext = padm,
         raise HTTPException(404, "user not found")
     u.disabled_at = None
     await db.commit()
+    await allow_user(await get_redis(), u.id)
     return {"ok": True}
 
 
@@ -271,7 +318,23 @@ async def set_platform_admin(user_id: str, req: PlatformAdminReq,
     if u.id == auth.user_id and not req.grant:
         raise HTTPException(400, "cannot revoke yourself")
     u.is_platform_admin = req.grant
-    await db.commit()
+    redis = await get_redis()
+    if req.grant:
+        # Do not make a JWT privileged until the source-of-truth grant commits.
+        await db.commit()
+        await allow_platform_admin(redis, u.id)
+    else:
+        # Revocation is fail-closed for every service that trusts the existing
+        # padm JWT claim, then the DB transition is committed.
+        already_denied = await is_platform_admin_denied(redis, u.id)
+        if not already_denied:
+            await deny_platform_admin(redis, u.id)
+        try:
+            await db.commit()
+        except Exception:
+            if not already_denied:
+                await allow_platform_admin(redis, u.id)
+            raise
     return {"ok": True}
 
 

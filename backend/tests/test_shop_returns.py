@@ -165,7 +165,7 @@ def _patch_stripe(monkeypatch, refunds=None):
         return {"id": "cs_1", "url": "https://checkout.test/c"}
 
     async def fake_refund(self, pi, reason="requested_by_customer",
-                          amount_cents=0):
+                          amount_cents=0, **kwargs):
         if refunds is not None:
             refunds.append(amount_cents)
         return {"id": "re_rma"}

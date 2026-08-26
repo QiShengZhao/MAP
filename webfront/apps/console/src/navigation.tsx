@@ -1,7 +1,14 @@
-/** Admin 平台治理路由能力矩阵。F Agent 工作台暂不纳入。 */
+/** 平台 Admin 路由能力矩阵。
+ *
+ * 这里仅承载跨租户的平台治理与电商监管；Agent 的配置、运行、MCP、
+ * 工作流、评测与沙箱均属于 Agent 工作台，不在平台 Admin 暴露。
+ */
+export type ConsoleNavGroup = "platform" | "commerce" | "operations";
+
 export interface ConsoleNavItem {
   route: string;
   label: string;
+  group: ConsoleNavGroup;
   permission: string;
   apiMethods: string[];
   status: "ready" | "partial";
@@ -10,66 +17,41 @@ export interface ConsoleNavItem {
 }
 
 export const CONSOLE_NAVIGATION: ConsoleNavItem[] = [
-  { route: "/", label: "Dashboard", permission: "platform.read",
-    apiMethods: ["dashboard"], status: "ready" },
-  { route: "/users", label: "Platform Users",
+  { route: "/", label: "平台总览", group: "platform", permission: "platform.read",
+    apiMethods: ["platformOverview"], status: "ready", icon: "◫" },
+  { route: "/users", label: "平台用户",
+    group: "platform",
     permission: "platform.users", apiMethods: ["listMembers"], status: "ready" },
-  { route: "/members", label: "Team & Roles",
-    permission: "platform.users",
-    apiMethods: ["listMembers", "setMemberRole"], status: "ready" },
-  { route: "/shops", label: "Shops", permission: "platform.shops",
+  { route: "/shops", label: "商家与店铺", group: "commerce", permission: "platform.shops",
     apiMethods: ["listShops"], status: "ready" },
-  { route: "/billing", label: "Billing", permission: "platform.billing",
-    apiMethods: ["billing"], status: "ready" },
-  { route: "/payments", label: "Payment Channels",
+  { route: "/payments", label: "支付通道", group: "commerce",
     permission: "platform.payments",
     apiMethods: ["paymentChannels"], status: "ready" },
-  { route: "/payouts", label: "Payouts", permission: "platform.finance",
+  { route: "/payouts", label: "结算与提现", group: "commerce", permission: "platform.finance",
     apiMethods: ["payouts"], status: "ready" },
-  { route: "/risk", label: "Risk", permission: "platform.risk",
-    apiMethods: ["riskRules"], status: "ready" },
-  { route: "/sandboxes", label: "Sandboxes", permission: "platform.sandbox",
-    apiMethods: ["listSandboxes"], status: "ready" },
-  { route: "/mcp", label: "MCP", permission: "platform.mcp",
-    apiMethods: ["listMcpServers"], status: "ready" },
-  { route: "/workflow-governance", label: "Workflows", permission: "platform.workflow",
-    apiMethods: ["listWorkflows", "listWorkflowRuns"], status: "ready" },
-  { route: "/eval", label: "Eval Registry", permission: "platform.eval",
-    apiMethods: ["listEvalSuites", "getEvalSuite", "listEvalRuns", "triggerEvalRun",
-      "evalGateStatus", "evalRegression", "evalDivergence"], status: "ready" },
-  { route: "/playbooks", label: "Playbooks", permission: "platform.rsi",
-    apiMethods: ["rsiPlaybooks", "rsiJobs"], status: "ready", icon: "◈" },
-  { route: "/rsi", label: "RSI Operations", permission: "platform.rsi",
-    apiMethods: ["rsiJobs", "rsiDeployments", "rsiPacing"], status: "ready", icon: "↻" },
-  { route: "/api-keys", label: "API Keys", permission: "platform.apikeys",
-    apiMethods: ["listApiKeys", "createApiKey", "rotateApiKey"], status: "ready" },
-  { route: "/config", label: "Agent Config", permission: "platform.config",
-    apiMethods: ["policy", "listAgents", "listSkills"], status: "ready" },
-  { route: "/commerce/products", label: "Commerce · Products",
+  { route: "/commerce/products", label: "平台商品",
+    group: "commerce",
     permission: "platform.commerce",
     apiMethods: ["platformProducts", "createPlatformProduct"], status: "ready" },
-  { route: "/commerce/categories", label: "Commerce · Categories",
+  { route: "/commerce/categories", label: "商品分类", group: "commerce",
     permission: "platform.commerce",
     apiMethods: ["platformCategories", "createPlatformCategory"], status: "ready" },
-  { route: "/commerce/orders", label: "Commerce · Orders",
+  { route: "/commerce/orders", label: "商城订单", group: "commerce",
     permission: "platform.commerce",
     apiMethods: ["platformOrders"], status: "ready" },
-  { route: "/commerce/coupons", label: "Commerce · Coupons",
+  { route: "/commerce/coupons", label: "平台优惠券", group: "commerce",
     permission: "platform.commerce",
     apiMethods: ["platformCoupons", "createPlatformCoupon"], status: "ready" },
-  { route: "/commerce/content", label: "Commerce · Content",
+  { route: "/commerce/content", label: "商城内容", group: "commerce",
     permission: "platform.commerce",
     apiMethods: ["platformContent", "createPlatformContent"], status: "ready" },
-  { route: "/commerce/blog", label: "Commerce · Blog",
+  { route: "/commerce/blog", label: "品牌内容", group: "commerce",
     permission: "platform.commerce",
     apiMethods: ["platformBlogPosts", "createPlatformBlogPost"], status: "ready" },
-  { route: "/annotation", label: "Annotation", permission: "platform.annotation",
-    apiMethods: ["listAnnotationTasks", "claimAnnotationTask", "submitAnnotationTask"],
-    status: "ready" },
-  { route: "/logs", label: "Logs & Ops", permission: "platform.ops",
+  { route: "/logs", label: "平台日志", group: "operations", permission: "platform.ops",
     apiMethods: ["logs"], status: "ready" },
-  { route: "/ops", label: "Server Health", permission: "platform.ops",
+  { route: "/ops", label: "服务健康", group: "operations", permission: "platform.ops",
     apiMethods: ["serverHealth", "pipelineStatus", "dataHealth"], status: "ready" },
-  { route: "/audit", label: "Audit Trail", permission: "platform.audit",
+  { route: "/audit", label: "审计记录", group: "operations", permission: "platform.audit",
     apiMethods: ["platformAudit"], status: "ready" },
 ];

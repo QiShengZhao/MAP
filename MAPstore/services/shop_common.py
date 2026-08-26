@@ -80,8 +80,10 @@ async def resolve_shop_id(db, shop: str | None) -> str:
 # miss 触发跨洋 Neon 查询），Redis 不可用时降级进程内。TTL 300s，
 # 店铺状态变更最多 5 分钟内生效。
 import time as _time
+import asyncio as _asyncio
 from app.infra.simple_cache import get as _cache_get, set as _cache_set
 _shopid_cache: dict[str, tuple[float, str | None]] = {}
+_shopid_locks: dict[str, _asyncio.Lock] = {}
 _SHOPID_TTL = 300.0
 
 
@@ -94,10 +96,23 @@ async def _cached_id(key: str, fn) -> str | None:
     mem = _shopid_cache.get(full)
     if mem and now < mem[0]:
         return mem[1]
-    value = await fn()
-    await _cache_set(full, value, _SHOPID_TTL)
-    _shopid_cache[full] = (now + _SHOPID_TTL, value)
-    return value
+    # Collapse concurrent cold-cache storefront requests into one authority
+    # lookup.  Without single-flight, the first product grid can fan dozens of
+    # identical cross-region Platform RPCs out at once and make the cold start
+    # slower for every caller.
+    lock = _shopid_locks.setdefault(full, _asyncio.Lock())
+    async with lock:
+        hit = await _cache_get(full)
+        if hit is not None:
+            return hit
+        now = _time.monotonic()
+        mem = _shopid_cache.get(full)
+        if mem and now < mem[0]:
+            return mem[1]
+        value = await fn()
+        await _cache_set(full, value, _SHOPID_TTL)
+        _shopid_cache[full] = (now + _SHOPID_TTL, value)
+        return value
 
 
 async def invalidate_shop_id_cache() -> None:
@@ -108,6 +123,7 @@ async def invalidate_shop_id_cache() -> None:
     from app.infra.simple_cache import invalidate_prefix
     await invalidate_prefix("shopid:")
     _shopid_cache.clear()
+    _shopid_locks.clear()
 
 
 
@@ -153,11 +169,16 @@ def _total_weight(lines) -> int:
 
 
 def _orders_page_url() -> str:
-    """支付成功回跳地址：配置了独立站门面则回子域，否则回客户端订单页。"""
+    """支付成功回跳地址：使用公开商城的真实 BrowserRouter 路由。"""
     base = settings.SHOP_PUBLIC_URL.strip().rstrip("/")
-    if base:
-        return f"{base}/#/orders"
-    return f"{settings.BILLING_PUBLIC_URL}/desktop/#/orders"
+    if not base:
+        if settings.ENV == "production":
+            raise RuntimeError(
+                "SHOP_PUBLIC_URL is required for production checkout redirects")
+        return f"{settings.BILLING_PUBLIC_URL.rstrip('/')}/desktop/#/orders"
+    if base.endswith("/store"):
+        return f"{base}/orders"
+    return f"{base}/store/orders"
 
 
 

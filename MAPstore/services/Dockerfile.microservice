@@ -12,13 +12,16 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt
 COPY backend/app/__init__.py backend/app/config.py backend/app/
 COPY backend/app/infra/__init__.py backend/app/infra/db_base.py backend/app/infra/db.py backend/app/infra/db_bindings.py backend/app/infra/
 COPY backend/app/infra/redis_client.py backend/app/infra/service_client.py backend/app/infra/simple_cache.py backend/app/infra/trace.py backend/app/infra/
+COPY backend/app/infra/readiness.py backend/app/infra/readiness.py
 COPY backend/app/infra/nacos_registry.py backend/app/infra/object_storage.py backend/app/infra/ai_crawler.py backend/app/infra/social_crawler.py backend/app/infra/
 COPY backend/app/infra/lx_storage_guard.py /srv/backend/app/infra/lx_storage_guard.py
 COPY backend/app/infra/erp_inventory_client.py backend/app/infra/erp_storefront_client.py backend/app/infra/
-COPY backend/app/security/__init__.py backend/app/security/hardening.py backend/app/security/jwt_keys.py backend/app/security/secret_box.py backend/app/security/
+COPY backend/app/infra/metric_repo.py backend/app/infra/metric_repo.py
+COPY backend/app/security/__init__.py backend/app/security/access_denial.py backend/app/security/hardening.py backend/app/security/jwt_keys.py backend/app/security/mailer.py backend/app/security/secret_box.py backend/app/security/
 COPY backend/app/observability/__init__.py backend/app/observability/tracing.py backend/app/observability/
 COPY backend/app/eventbus/__init__.py backend/app/eventbus/bus.py backend/app/eventbus/avro_serde.py backend/app/eventbus/kafka_client.py backend/app/eventbus/schemas.py backend/app/eventbus/
 COPY backend/app/analytics/__init__.py backend/app/analytics/data_api.py backend/app/analytics/service.py backend/app/analytics/
+COPY backend/app/analytics/metrics backend/app/analytics/metrics
 COPY backend/analytics/__init__.py backend/analytics/doris_client.py backend/analytics/
 COPY backend/app/runtime/__init__.py backend/app/runtime/budget.py backend/app/runtime/guardrails.py backend/app/runtime/model_router.py backend/app/runtime/model_provider.py backend/app/runtime/model_stats.py backend/app/runtime/
 COPY backend/app/domain /srv/backend/app/domain
@@ -47,27 +50,31 @@ EXPOSE 8000
 FROM shop_runtime AS shop_catalog
 COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
 COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/catalog_models.py MAPstore/backend/domain/c4_product_model.py MAPstore/backend/domain/c6_ugc_models.py MAPstore/backend/domain/d6_data_transfer.py /srv/backend/MAPstore/backend/domain/
-COPY MAPstore/services/shop_catalog /srv/backend/MAPstore/services/shop_catalog
+COPY MAPstore/services/shop_catalog MAPstore/services/shop_catalog
+# Catalog owns the storefront HTML/assets and SEO/SPA routes.  The platform
+# gateway proxies /store/* here, so omitting this explicit copy makes a healthy
+# Catalog image return 404 for every buyer page.
+COPY MAPstore/static/store /srv/backend/MAPstore/static/store
 CMD ["uvicorn", "MAPstore.services.shop_catalog.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM shop_runtime AS shop_order
 COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
 COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/commerce_order_models.py MAPstore/backend/domain/order_models.py MAPstore/backend/domain/order_event_models.py MAPstore/backend/domain/e4_apac.py /srv/backend/MAPstore/backend/domain/
 COPY MAPstore/backend/platform_services /srv/backend/MAPstore/backend/platform_services
-COPY MAPstore/services/shop_order /srv/backend/MAPstore/services/shop_order
+COPY MAPstore/services/shop_order MAPstore/services/shop_order
 CMD ["uvicorn", "MAPstore.services.shop_order.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM shop_runtime AS shop_support
 COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
 COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/support_models.py /srv/backend/MAPstore/backend/domain/
-COPY MAPstore/services/shop_support /srv/backend/MAPstore/services/shop_support
+COPY MAPstore/services/shop_support MAPstore/services/shop_support
 CMD ["uvicorn", "MAPstore.services.shop_support.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM shop_runtime AS shop_erp
 COPY MAPstore/__init__.py /srv/backend/MAPstore/__init__.py
-COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/erp_models.py MAPstore/backend/domain/c5_storefront_models.py MAPstore/backend/domain/d3_inventory_integrity.py MAPstore/backend/domain/d4_openapi_models.py MAPstore/backend/domain/d6_data_transfer.py MAPstore/backend/domain/e1_notifications.py MAPstore/backend/domain/e2_customers.py MAPstore/backend/domain/e3_b2b.py MAPstore/backend/domain/e4_apac.py /srv/backend/MAPstore/backend/domain/
+COPY MAPstore/backend/domain/__init__.py MAPstore/backend/domain/erp_models.py MAPstore/backend/domain/fulfillment_saga_models.py MAPstore/backend/domain/c5_storefront_models.py MAPstore/backend/domain/d3_inventory_integrity.py MAPstore/backend/domain/d4_openapi_models.py MAPstore/backend/domain/d6_data_transfer.py MAPstore/backend/domain/e1_notifications.py MAPstore/backend/domain/e2_customers.py MAPstore/backend/domain/e3_b2b.py MAPstore/backend/domain/e4_apac.py /srv/backend/MAPstore/backend/domain/
 COPY MAPstore/backend/platform_services /srv/backend/MAPstore/backend/platform_services
-COPY MAPstore/services/shop_erp /srv/backend/MAPstore/services/shop_erp
+COPY MAPstore/services/shop_erp MAPstore/services/shop_erp
 CMD ["uvicorn", "MAPstore.services.shop_erp.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 ARG SERVICE

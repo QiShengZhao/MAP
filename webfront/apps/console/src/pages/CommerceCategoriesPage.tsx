@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, EmptyState, Spinner, useAuth, type AdminCategory } from "@map/shared";
+import { QueryError } from "../components/QueryError";
 
 export function CommerceCategoriesPage() {
   const { admin } = useAuth();
@@ -13,7 +14,7 @@ export function CommerceCategoriesPage() {
   const [parentId, setParentId] = useState("");
   const [names, setNames] = useState<Record<string, string>>({});
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["admin-categories"],
     queryFn: () => admin.platformCategories(),
   });
@@ -92,6 +93,8 @@ export function CommerceCategoriesPage() {
 
       {isLoading ? (
         <div className="flex justify-center py-10"><Spinner /></div>
+      ) : isError ? (
+        <QueryError error={error} onRetry={() => refetch()} label="分类数据加载失败" />
       ) : cats.length === 0 ? (
         <EmptyState title="暂无分类" hint="先创建一级分类，再添加子分类" />
       ) : (

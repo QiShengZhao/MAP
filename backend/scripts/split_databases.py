@@ -33,8 +33,8 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 sys.path.insert(0, str(BACKEND.parent))
 
-from sqlalchemy import inspect, select, text  # noqa: E402
-from sqlalchemy.schema import CreateIndex, CreateTable  # noqa: E402
+from sqlalchemy import CheckConstraint, inspect, select, text  # noqa: E402
+from sqlalchemy.schema import AddConstraint, CreateIndex, CreateTable  # noqa: E402
 from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
 
 from app.infra.db_base import Base  # noqa: E402
@@ -53,6 +53,7 @@ from MAPstore.backend.domain import (catalog_models, commerce_order_models,
                                      d3_inventory_integrity, d4_openapi_models,
                                      d6_data_transfer, e1_notifications,
                                      e2_customers, e3_b2b, e4_apac,
+                                     fulfillment_saga_models,
                                      order_event_models,
                                      order_models)  # noqa: F401,E402
 from agent.domain import models as agent_models  # noqa: F401,E402
@@ -165,6 +166,24 @@ async def _bootstrap(url: str, db_name: str) -> None:
                 for index in table.indexes:
                     if index.name and index.name not in known_indexes:
                         await conn.execute(CreateIndex(index, if_not_exists=True))
+                # ``CREATE TABLE IF NOT EXISTS`` cannot evolve constraints on
+                # an already-owned vertical database.  Add named CHECKs
+                # explicitly so model/Alembic safety invariants (for example
+                # non-negative shipping SLA values and min <= max) are also
+                # present in the real Order database.  Other constraint kinds
+                # remain explicit migrations because adding a UNIQUE/FK can
+                # require a data-cleanup decision.
+                if conn.dialect.name != "sqlite":
+                    known_checks = await conn.run_sync(lambda c: {
+                        item.get("name") for item in
+                        inspect(c).get_check_constraints(name)
+                    })
+                    for constraint in table.constraints:
+                        if (isinstance(constraint, CheckConstraint)
+                                and constraint.name
+                                and constraint.name not in known_checks):
+                            await conn.execute(AddConstraint(constraint))
+                            known_checks.add(constraint.name)
             await _apply_rls(conn)
             await _grant_runtime(conn, db_name)
     finally:

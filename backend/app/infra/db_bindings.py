@@ -237,6 +237,7 @@ TABLE_DB: dict[str, str] = {
     "product_questions": CATALOG,
     "product_answers": CATALOG,
     "review_invite_outbox": CATALOG,
+    "stock_adjustment_idempotencies": CATALOG,
     "product_variants": CATALOG,
     "product_zone_prices": CATALOG,    # 按市场 zone 的本地标价
     "shop_categories": CATALOG,
@@ -357,6 +358,7 @@ TABLE_DB: dict[str, str] = {
     "seller_payouts": ORDER,
     "processed_webhook_events": ORDER,  # 支付回调幂等表，跟随交易
     "order_erp_stock_outbox": ORDER,    # 订单事务内可靠投递 ERP 库存 RPC
+    "checkout_sagas": ORDER,            # Checkout 库存/支付跨服务补偿协调
     "order_domain_events": ORDER,      # 订单事务内可靠发布领域事实
     # 支付通道配置（B6-4）：与 shipping_zones / tax_rules 同理——收款选路
     # 是下单能力，管理端低频写、交易域逐单读（B6-5 的 get_payment_provider
@@ -366,6 +368,7 @@ TABLE_DB: dict[str, str] = {
     # 推进。把这两张放 ORDER 会导致 shop-erp 的 ERP 会话在物理分库后直接缺表。
     "erp_fulfillment_batches": ERP,
     "erp_fulfillment_items": ERP,
+    "erp_fulfillment_sagas": ERP,
 
     # ---------------- support ----------------
     "support_tickets": SUPPORT,

@@ -56,7 +56,8 @@ class PaymentProvider:
             method: str = "", shipping_fee_cents: int = 0,
             tax_cents: int = 0, allowed_countries: list[str] | None = None,
             customer_email: str | None = None,
-            metadata: dict | None = None) -> CheckoutResult:
+            metadata: dict | None = None,
+            idempotency_key: str = "") -> CheckoutResult:
         """创建一次收银台会话。
 
         ``shipping_fee_cents``/``tax_cents``/``allowed_countries`` 是电商场景
@@ -71,8 +72,18 @@ class PaymentProvider:
         """查询一次收银台会话的真实状态（取消前预检 / 继续支付）。"""
         return {}
 
-    async def refund(self, provider_ref: str, amount_cents: int = 0) -> dict:
-        """退款；``amount_cents<=0`` 表示全额退。"""
+    async def expire_checkout(self, provider_ref: str) -> dict:
+        """Expire an unpaid hosted checkout during durable saga recovery."""
+        return {"ok": False, "error": "provider does not support expiration"}
+
+    async def refund(self, provider_ref: str, amount_cents: int = 0,
+                     idempotency_key: str = "") -> dict:
+        """退款；``amount_cents<=0`` 表示全额退。
+
+        ``idempotency_key`` is optional so non-Stripe/stub providers keep their
+        old contract. Providers that support remote retries should forward it
+        to their API client.
+        """
         return {"ok": False, "error": "provider not configured"}
 
     def verify_webhook(self, payload: bytes, sig: str) -> dict:
@@ -91,6 +102,7 @@ class PaymentProvider:
              "order_ref":    业务订单号（我们塞进 metadata 的那个）
              "payment_ref":  收款引用（退款/对账用它定位订单）
              "amount_cents": 本次事件涉及金额
+             "currency":     收款币种（ISO 4217 大写）
              "total_cents":  原始收款总额（退款对账区分全额/部分）
              "dispute_ref":  争议单号
              "reason":       争议原因
@@ -100,7 +112,8 @@ class PaymentProvider:
         安全忽略，而不是被按 Stripe 的字段猜。
         """
         return {"kind": "", "event_id": "", "order_ref": "",
-                "payment_ref": "", "amount_cents": 0, "total_cents": 0,
+                "payment_ref": "", "amount_cents": 0, "currency": "",
+                "total_cents": 0,
                 "dispute_ref": "", "reason": "", "raw": event}
 
     def supported_methods(self, country: str) -> list[str]:

@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, EmptyState, Spinner, useAuth, type AdminContent } from "@map/shared";
+import { QueryError } from "../components/QueryError";
 
 const LANGS = ["en", "zh-CN", "zh-TW", "ja", "ko", "de", "fr", "es", "pt", "it", "nl", "ru", "pl", "sv", "tr", "ar", "th", "vi", "id", "hi", "ms", "he"];
 const TYPE_LABEL: Record<string, string> = {
@@ -26,7 +27,7 @@ export function CommerceContentPage() {
     sort_order: "0", active: true, startAt: "", endAt: "", titles: {}, bodies: {},
   });
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["admin-content", type],
     queryFn: () => admin.platformContent({ type: type || undefined }),
   });
@@ -89,6 +90,8 @@ export function CommerceContentPage() {
       </div>
       {isLoading ? (
         <div className="flex justify-center py-10"><Spinner /></div>
+      ) : isError ? (
+        <QueryError error={error} onRetry={() => refetch()} label="内容数据加载失败" />
       ) : items.length === 0 ? (
         <EmptyState title="暂无内容" hint="点击右上角「新建内容」发布第一条" />
       ) : (

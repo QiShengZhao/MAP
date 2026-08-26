@@ -12,8 +12,9 @@
    含税模式下税额要从价格里"倒推"出来，而不是在价格上"加"。
 
 3. De minimis（起征点）
-   低于目的国起征额的小包裹免征关税（部分国家连进口增值税一并免）。
-   例：美国 800 美元、欧盟 IOSS 150 欧元。
+   低于目的国起征额的小包裹是否免征关税/税费取决于目的国当期法规与
+   申报事实；不得把历史阈值当作美国上线默认。生产配置无起征点豁免时
+   以 DDU/DAP 展示交付时可能由承运商收取的费用。
 
 金额一律用整数分计算，避免浮点误差；除法统一四舍五入到分。
 """
@@ -150,13 +151,14 @@ def compute_tax(rule, goods_cents: int, shipping_cents: int = 0,
     """按目的国税规计算税费。
 
     rule 为 TaxRule（或任何具备同名属性的对象）；rule 为 None 表示该目的地
-    未配置税规，返回全零明细（不收税、不展示），由运营决定是否补配置。
+    未配置税规，返回 DDU/DAP 全零明细（平台不代收，也绝不把 0 显示成已预付），
+    由运营决定是否补配置。
 
     goods_cents 为商品小计，discount_cents 为优惠券折扣（先抵减再计税，
     与各国增值税实务一致：税基是实际成交价）。
     """
     if rule is None:
-        return TaxBreakdown()
+        return TaxBreakdown(incoterm=DDU)
 
     rate = max(0, int(getattr(rule, "rate_bps", 0) or 0))
     duty_rate = max(0, int(getattr(rule, "duty_rate_bps", 0) or 0))

@@ -9,6 +9,7 @@ on:
     branches: [main, "codex/**"]
     paths:
       - "MAPstore/webfront/**"
+      - "MAPstore/static/erp/**"
       - "webfront/package.json"
       - "webfront/package-lock.json"
       - ".github/workflows/webfront.yml"
@@ -16,6 +17,7 @@ on:
     branches: [main]
     paths:
       - "MAPstore/webfront/**"
+      - "MAPstore/static/erp/**"
       - "webfront/package.json"
       - "webfront/package-lock.json"
       - ".github/workflows/webfront.yml"
@@ -42,6 +44,12 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Install MAPstore dependencies
+        working-directory: MAPstore/webfront
+        # MAPstore is an independent workspace because its release artifacts
+        # and deployment cadence differ from the platform console.
+        run: npm install --ignore-scripts
 
       - name: Typecheck all workspaces
         run: npm run typecheck

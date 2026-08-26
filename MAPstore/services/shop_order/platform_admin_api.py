@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import re
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import Response
@@ -10,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from MAPstore.backend.domain.commerce_order_models import Order, RefundRequest, ShopFunnelEvent
+from MAPstore.backend.domain.order_models import OrderErpStockOutbox
 from app.infra.db import get_db_for
 from app.infra.db_bindings import ORDER
 from MAPstore.contracts import order as order_contract
@@ -17,6 +19,127 @@ from MAPstore.contracts import order as order_contract
 
 router = APIRouter(prefix="/internal/platform-admin", tags=["internal-platform-admin"])
 get_db = get_db_for(ORDER)
+
+_PAYMENT_PROVIDER_RE = re.compile(r"^[a-z][a-z0-9_]{1,15}$")
+
+
+def _channel_public(row: PaymentChannel) -> dict:
+    return {"id": row.id, "provider": row.provider,
+            "display_name": row.display_name, "enabled": row.enabled,
+            "countries": row.countries or [], "currencies": row.currencies or [],
+            "priority": row.priority, "capabilities": row.capabilities or {},
+            "secret_masked": row.secret_masked, "key_version": row.key_version,
+            "has_secret": bool(row.secret_ciphertext), "last_error": row.last_error,
+            "updated_at": row.updated_at.isoformat() if row.updated_at else ""}
+
+
+def _channel_codes(values: list, width: int) -> list[str]:
+    normalized: list[str] = []
+    for raw in values or []:
+        value = str(raw or "").strip().upper()
+        if not value:
+            continue
+        if len(value) != width:
+            raise HTTPException(400, f"expected ISO code of length {width}: {value!r}")
+        if value not in normalized:
+            normalized.append(value)
+    return normalized
+
+
+def _validate_channel_body(body: dict) -> str:
+    provider = str(body.get("provider", ""))
+    if not _PAYMENT_PROVIDER_RE.fullmatch(provider):
+        raise HTTPException(422, "invalid payment provider identifier")
+    priority = int(body.get("priority", 100))
+    if priority < 0 or priority > 10_000:
+        raise HTTPException(422, "priority must be between 0 and 10000")
+    return provider
+
+
+_SHIPPING_ZONE_INT_FIELDS = (
+    "base_fee_cents", "addl_item_fee_cents", "per_kg_fee_cents",
+    "free_weight_g", "free_shipping_threshold_cents",
+    "free_shipping_max_weight_g", "handling_business_days",
+    "transit_min_business_days", "transit_max_business_days",
+)
+
+
+def _shipping_zone_values(body: dict) -> dict:
+    """Normalize and validate the admin shipping-zone write contract."""
+    values = {k: body[k] for k in (
+        "name", "countries", "base_fee_cents", "addl_item_fee_cents",
+        "per_kg_fee_cents", "free_weight_g", "free_shipping_threshold_cents",
+        "free_shipping_max_weight_g", "handling_business_days",
+        "transit_min_business_days", "transit_max_business_days",
+        "currency", "warehouse") if k in body}
+    # ``processing_business_days`` is accepted as an integration alias while
+    # the persisted canonical field remains handling_business_days.
+    if "handling_business_days" not in values and "processing_business_days" in body:
+        values["handling_business_days"] = body["processing_business_days"]
+    if "name" in values:
+        values["name"] = str(values["name"] or "").strip()
+        if not values["name"] or len(values["name"]) > 128:
+            raise HTTPException(422, "shipping zone name must be 1-128 characters")
+    if "countries" in values:
+        if not isinstance(values["countries"], list):
+            raise HTTPException(422, "countries must be an array of ISO-2 codes")
+        values["countries"] = _channel_codes(values["countries"], 2)
+        if not values["countries"]:
+            raise HTTPException(422, "shipping zone must contain at least one country")
+    if "currency" in values:
+        currency = str(values["currency"] or "").strip().upper()
+        if len(currency) != 3 or not currency.isalpha():
+            raise HTTPException(422, "currency must be an ISO-4217 alpha-3 code")
+        values["currency"] = currency
+    if "warehouse" in values:
+        values["warehouse"] = str(values["warehouse"] or "").strip()
+        if len(values["warehouse"]) > 64:
+            raise HTTPException(422, "warehouse label must be at most 64 characters")
+    for key in _SHIPPING_ZONE_INT_FIELDS:
+        if key not in values:
+            continue
+        value = values[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise HTTPException(422, f"{key} must be a non-negative integer")
+    minimum = values.get("transit_min_business_days")
+    maximum = values.get("transit_max_business_days")
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise HTTPException(422, "transit_min_business_days cannot exceed transit_max_business_days")
+    return values
+
+
+def _shipping_zone_public(row) -> dict:
+    handling = int(row.handling_business_days or 0)
+    transit_min = int(row.transit_min_business_days or 0)
+    transit_max = int(row.transit_max_business_days or 0)
+    return {
+        "id": row.id, "name": row.name, "countries": row.countries or [],
+        "base_fee_cents": int(row.base_fee_cents or 0),
+        "addl_item_fee_cents": int(row.addl_item_fee_cents or 0),
+        "per_kg_fee_cents": int(getattr(row, "per_kg_fee_cents", 0) or 0),
+        "free_weight_g": int(getattr(row, "free_weight_g", 0) or 0),
+        "free_shipping_threshold_cents": int(getattr(row, "free_shipping_threshold_cents", 0) or 0),
+        "free_shipping_max_weight_g": int(getattr(row, "free_shipping_max_weight_g", 0) or 0),
+        "handling_business_days": handling,
+        "processing_business_days": handling,
+        "transit_min_business_days": transit_min,
+        "transit_max_business_days": transit_max,
+        "eta_min_business_days": handling + transit_min,
+        "eta_max_business_days": handling + transit_max,
+        "service_level": "tracked_standard",
+        "currency": row.currency, "warehouse": row.warehouse,
+    }
+
+
+def _store_channel_secret(row: PaymentChannel, secret: str) -> None:
+    from app.security.secret_box import ENVELOPE_VERSION, SecretBoxError, require_secret_box
+    try:
+        box = require_secret_box()
+    except SecretBoxError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    row.secret_ciphertext = box.encrypt(secret)
+    row.secret_masked = box.mask(secret)
+    row.key_version = ENVELOPE_VERSION
 
 
 def verify_internal(x_internal_token: str = Header(...)) -> None:
@@ -101,6 +224,87 @@ def _admin_tenant(request: Request) -> str:
         "x-platform-tenant-id", "")
 
 
+def _stock_outbox_public(row: OrderErpStockOutbox) -> dict:
+    """Redacted operational DTO; replay never exposes request credentials."""
+    return {
+        "id": row.id,
+        "tenant_id": row.tenant_id,
+        "order_id": row.order_id,
+        "operation_key": row.operation_key,
+        "product_id": row.product_id,
+        "variant_id": row.variant_id,
+        "qty": int(row.qty or 0),
+        "mtype": row.mtype,
+        "reason": row.reason,
+        "status": row.status,
+        "attempts": int(row.attempts or 0),
+        "available_at": row.available_at.isoformat() if row.available_at else None,
+        "last_error": row.last_error or "",
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+async def _list_stock_outbox(request: Request, db, *, status: str = "",
+                             order_id: str = "", limit: int = 100,
+                             offset: int = 0) -> dict:
+    """List ORDER-owned ERP stock deliveries for platform operations.
+
+    An omitted tenant filter deliberately means all tenants: this route is
+    reachable through the platform-admin facade, whose JWT is the global
+    authorization boundary. Direct callers still need the internal token.
+    """
+    tenant_id = request.query_params.get("tenant_id", "").strip()
+    stmt = select(OrderErpStockOutbox)
+    count_stmt = select(func.count()).select_from(OrderErpStockOutbox)
+    filters = []
+    if tenant_id:
+        filters.append(OrderErpStockOutbox.tenant_id == tenant_id)
+    if status:
+        if status not in {"pending", "processing", "failed", "sent", "dead"}:
+            raise HTTPException(422, "invalid outbox status")
+        filters.append(OrderErpStockOutbox.status == status)
+    if order_id:
+        filters.append(OrderErpStockOutbox.order_id == order_id.strip())
+    if filters:
+        stmt = stmt.where(*filters)
+        count_stmt = count_stmt.where(*filters)
+    total = await db.scalar(count_stmt)
+    rows = (await db.scalars(stmt.order_by(OrderErpStockOutbox.updated_at.desc())
+                             .offset(offset).limit(limit))).all()
+    return {"total": int(total or 0), "limit": limit, "offset": offset,
+            "items": [_stock_outbox_public(row) for row in rows]}
+
+
+async def _replay_stock_outbox(outbox_id: str, db) -> dict:
+    """Requeue one dead/failed delivery under a row lock.
+
+    Resetting attempts is an explicit operator action that reopens the
+    terminal dead-letter gate. Sent rows are immutable and repeated replay
+    requests are harmless; processing rows are rejected to avoid racing a
+    live worker lease.
+    """
+    row = await db.scalar(select(OrderErpStockOutbox).where(
+        OrderErpStockOutbox.id == outbox_id).with_for_update())
+    if not row:
+        raise HTTPException(404, "ERP stock outbox row not found")
+    if row.status == "sent":
+        return {"ok": True, "replayed": False, "reason": "already_sent",
+                "item": _stock_outbox_public(row)}
+    if row.status == "processing":
+        raise HTTPException(409, "ERP stock outbox row is being processed")
+    previous = row.status
+    if previous not in {"pending", "failed", "dead"}:
+        raise HTTPException(409, f"cannot replay outbox row in {previous} state")
+    row.status = "pending"
+    row.attempts = 0
+    row.available_at = datetime.utcnow()
+    row.last_error = ""
+    await db.commit()
+    return {"ok": True, "replayed": previous != "pending",
+            "previous_status": previous, "item": _stock_outbox_public(row)}
+
+
 def _return_admin(row, order=None, buyer_email: str = "") -> dict:
     """Wire DTO for the platform RMA facade.
 
@@ -159,7 +363,7 @@ async def _restock_return(db, row, rows) -> int:
     """Restock only resellable received units through the Catalog boundary."""
     from MAPstore.backend.platform_services.shop_rma import RESELL
     from app.infra.service_client import catalog_client
-    from MAPstore.backend.domain.commerce_order_models import OrderItem
+    from MAPstore.backend.domain.commerce_order_models import Order, OrderItem
 
     lines: list[dict] = []
     for inspection in rows:
@@ -174,10 +378,20 @@ async def _restock_return(db, row, rows) -> int:
                           "variant_id": item.variant_id or "", "qty": qty})
     if not lines:
         return 0
+    order = await db.get(Order, row.order_id)
+    if order is None:
+        raise HTTPException(404, "order not found")
+    seller_tenant_id = order.seller_tenant_id or order.tenant_id
     result = await catalog_client.adjust_stock(
-        lines, release=True, idempotency_key=f"return:{row.id}:restock", db=db)
+        lines, tenant_id=seller_tenant_id, release=True,
+        idempotency_key=f"return:{row.id}:restock", db=db)
     if not result.get("ok"):
         raise HTTPException(409, "return inventory restock rejected")
+    from MAPstore.services.shop_order.erp_stock_outbox import enqueue_stock_adjustments
+    await enqueue_stock_adjustments(
+        db, tenant_id=seller_tenant_id, order_id=order.id, lines=lines,
+        rollback=True, reason="退货验收入库",
+        operation_key=f"return:{row.id}:restock")
     return sum(int(line["qty"]) for line in lines)
 
 
@@ -313,6 +527,19 @@ async def order_admin_dispatch(path: str, request: Request,
                     query in str(item.get("order_no") or "").lower() or
                     query in str(item.get("buyer_email") or "").lower()]
             return result
+        if len(parts) == 2 and parts[1] == "erp-stock-outbox" and method == "GET":
+            try:
+                limit = min(max(int(request.query_params.get("limit", 100)), 1), 500)
+                offset = max(int(request.query_params.get("offset", 0)), 0)
+            except ValueError as exc:
+                raise HTTPException(422, "limit and offset must be integers") from exc
+            return await _list_stock_outbox(
+                request, db, status=request.query_params.get("status", ""),
+                order_id=request.query_params.get("order_id", ""),
+                limit=limit, offset=offset)
+        if (len(parts) == 4 and parts[1] == "erp-stock-outbox"
+                and parts[3] == "replay" and method == "POST"):
+            return await _replay_stock_outbox(parts[2], db)
         if len(parts) == 2 and parts[1] == "export.csv" and method == "GET":
             import csv
             import io
@@ -508,13 +735,8 @@ async def order_admin_dispatch(path: str, request: Request,
         stmt = select(ShippingZone).where(ShippingZone.tenant_id == tid)
         if len(parts) == 1 and method == "GET":
             rows = (await db.scalars(stmt)).all()
-            return {"zones": [{"id": z.id, "name": z.name, "countries": z.countries or [],
-                               "base_fee_cents": z.base_fee_cents,
-                               "addl_item_fee_cents": z.addl_item_fee_cents,
-                               "currency": z.currency, "warehouse": z.warehouse} for z in rows]}
-        values = {k: body[k] for k in ("name", "countries", "base_fee_cents",
-                 "addl_item_fee_cents", "per_kg_fee_cents", "free_weight_g",
-                 "currency", "warehouse") if k in body}
+            return {"zones": [_shipping_zone_public(z) for z in rows]}
+        values = _shipping_zone_values(body)
         row = await db.scalar(select(ShippingZone).where(
             ShippingZone.id == (parts[1] if len(parts) == 2 else ""), ShippingZone.tenant_id == tid)) if len(parts) == 2 else None
         if method == "POST": row = ShippingZone(tenant_id=tid, **values); db.add(row)
@@ -527,33 +749,74 @@ async def order_admin_dispatch(path: str, request: Request,
                 raise HTTPException(409, "shipping zone is used by products")
             await db.delete(row)
         else:
+            minimum = int(values.get("transit_min_business_days",
+                                     row.transit_min_business_days or 0))
+            maximum = int(values.get("transit_max_business_days",
+                                     row.transit_max_business_days or 0))
+            if minimum > maximum:
+                raise HTTPException(422, "transit_min_business_days cannot exceed transit_max_business_days")
             for key, value in values.items(): setattr(row, key, value)
-        await db.commit(); return {"id": row.id, "ok": True}
+        await db.commit()
+        if method == "DELETE":
+            return {"id": row.id, "ok": True}
+        return {**_shipping_zone_public(row), "ok": True}
 
     if parts[:1] == ["payment-channels"]:
         if len(parts) == 1 and method == "GET":
-            rows = (await db.scalars(select(PaymentChannel))).all()
-            return {"channels": [{"id": r.id, "provider": r.provider, "display_name": r.display_name,
-                                  "enabled": r.enabled, "countries": r.countries or [],
-                                  "currencies": r.currencies or []} for r in rows]}
+            from app.security.secret_box import SecretBoxError, get_secret_box
+            rows = (await db.scalars(select(PaymentChannel).order_by(
+                PaymentChannel.priority, PaymentChannel.provider))).all()
+            try: configured = get_secret_box() is not None
+            except SecretBoxError: configured = False
+            return {"channels": [_channel_public(row) for row in rows],
+                    "secret_box_configured": configured}
         if len(parts) == 1 and method == "POST":
-            row = PaymentChannel(provider=body.get("provider", ""),
+            provider = _validate_channel_body(body)
+            if await db.scalar(select(PaymentChannel.id).where(PaymentChannel.provider == provider)):
+                raise HTTPException(409, "payment channel already exists")
+            row = PaymentChannel(provider=provider,
                                  display_name=body.get("display_name", ""),
                                  enabled=body.get("enabled", False),
-                                 countries=body.get("countries", []),
-                                 currencies=body.get("currencies", []),
+                                 countries=_channel_codes(body.get("countries", []), 2),
+                                 currencies=_channel_codes(body.get("currencies", []), 3),
                                  priority=body.get("priority", 100),
                                  capabilities=body.get("capabilities", {}))
-            db.add(row); await db.commit(); return {"id": row.id, "provider": row.provider}
+            if body.get("secret"): _store_channel_secret(row, str(body["secret"]))
+            db.add(row)
+            try: await db.commit()
+            except IntegrityError as exc:
+                await db.rollback()
+                raise HTTPException(409, "payment channel already exists") from exc
+            return _channel_public(row)
         if len(parts) == 2 and method in {"PUT", "DELETE"}:
             row = await db.scalar(select(PaymentChannel).where(
                 PaymentChannel.provider == parts[1]))
             if not row: raise HTTPException(404, "payment channel not found")
-            if method == "DELETE": await db.delete(row); await db.commit(); return {"ok": True}
-            for key in ("display_name", "enabled", "countries", "currencies", "priority", "capabilities"):
-                if key in body: setattr(row, key, body[key])
-            await db.commit(); return {"id": row.id, "provider": row.provider}
-        if len(parts) == 3 and parts[2] == "probe": return {"ok": True, "provider": parts[1]}
+            if method == "DELETE":
+                if row.enabled: raise HTTPException(409, "disable the channel before deleting it")
+                await db.delete(row); await db.commit(); return {"ok": True}
+            provider = _validate_channel_body(body)
+            if provider != parts[1]: raise HTTPException(400, "provider is immutable; create a new channel")
+            row.display_name = body.get("display_name", "")
+            row.enabled = bool(body.get("enabled", False))
+            row.countries = _channel_codes(body.get("countries", []), 2)
+            row.currencies = _channel_codes(body.get("currencies", []), 3)
+            row.priority = int(body.get("priority", 100))
+            row.capabilities = body.get("capabilities", {})
+            if body.get("clear_secret"): row.secret_ciphertext = row.secret_masked = row.key_version = ""
+            elif body.get("secret"): _store_channel_secret(row, str(body["secret"]))
+            await db.commit(); return _channel_public(row)
+        if len(parts) == 3 and parts[2] == "probe":
+            from MAPstore.backend.platform_services.payment import get_payment_provider
+            row = await db.scalar(select(PaymentChannel).where(PaymentChannel.provider == parts[1]))
+            if not row: raise HTTPException(404, "payment channel not found")
+            instance = await get_payment_provider(db, row.provider)
+            result = await instance.ping()
+            row.last_error = "" if result.get("ok") else str(result.get("error") or "probe failed")[:500]
+            await db.commit()
+            response = _channel_public(row)
+            response.update(ok=bool(result.get("ok")), error=row.last_error)
+            return response
 
     if parts[:1] == ["tax-rules"]:
         if len(parts) == 1 and method == "GET":

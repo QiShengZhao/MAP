@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "@map/shared";
 import { trackPageView } from "./lib/analytics";
 import { Layout } from "./components/Layout";
@@ -26,6 +26,7 @@ import { B2bPage } from "./pages/B2bPage";
 import { ApacPaymentsPage } from "./pages/ApacPaymentsPage";
 import { DataCatalogPage } from "./pages/DataCatalogPage";
 import { ReportsPage } from "./pages/ReportsPage";
+import { canAccessErpPermission } from "./navigation";
 
 function usePageTracking() {
   const { api } = useAuth();
@@ -33,6 +34,13 @@ function usePageTracking() {
   useEffect(() => {
     trackPageView(api);
   }, [api, location.pathname]);
+}
+
+function RoleRoute({ permission }: { permission: string }) {
+  const { session } = useAuth();
+  return session && canAccessErpPermission(permission, session.role)
+    ? <Outlet />
+    : <Navigate to="/" replace />;
 }
 
 export function App() {
@@ -53,6 +61,10 @@ export function App() {
       <Route path="/login" element={<Navigate to="/" replace />} />
       <Route element={<Layout />}>
         <Route path="/" element={<DashboardPage />} />
+        <Route path="/stats" element={<StatsPage />} />
+        <Route path="/reports" element={<ReportsPage />} />
+        <Route path="/data-catalog" element={<DataCatalogPage />} />
+        <Route element={<RoleRoute permission="erp.sourcing" />}>
         <Route path="/sourcing" element={<SourcingPage />} />
         <Route path="/suppliers" element={<Navigate to="/sourcing?tab=suppliers" replace />} />
         <Route path="/purchase" element={<Navigate to="/sourcing?tab=purchase" replace />} />
@@ -68,9 +80,6 @@ export function App() {
         <Route path="/customers" element={<CustomerPage />} />
         <Route path="/crm" element={<Navigate to="/customers?tab=crm" replace />} />
         <Route path="/support" element={<Navigate to="/customers?tab=support" replace />} />
-        <Route path="/stats" element={<StatsPage />} />
-        <Route path="/reports" element={<ReportsPage />} />
-        <Route path="/data-catalog" element={<DataCatalogPage />} />
         <Route path="/agent" element={<AgentPage />} />
         <Route path="/agent/workflows" element={<Navigate to="/agent?tab=workflows" replace />} />
         <Route path="/agent/workflows/:workflowId/edit" element={<WorkflowEditorPage />} />
@@ -93,6 +102,7 @@ export function App() {
         <Route path="/website" element={<Navigate to="/store?tab=website" replace />} />
         <Route path="/settlement" element={<Navigate to="/store?tab=settlement" replace />} />
         <Route path="/channels" element={<Navigate to="/store?tab=channels" replace />} />
+        </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

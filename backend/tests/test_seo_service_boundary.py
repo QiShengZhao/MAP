@@ -97,6 +97,26 @@ def test_gateway_preserves_catalog_response(monkeypatch) -> None:
     assert response.headers["location"] == "/product/vase"
 
 
+@pytest.mark.parametrize("path", ["/store", "/store/", "/store/assets/app.js",
+                                  "/store/product/blue-vase"])
+def test_storefront_html_assets_and_deep_links_stay_catalog_owned(
+        monkeypatch, path: str) -> None:
+    """Platform must not bypass Catalog's redirect and SEO injection."""
+    calls = []
+
+    async def fake_request(request, setting_name, service_name):
+        calls.append((request.url.path, setting_name, service_name))
+        return httpx.Response(200, content=b"catalog-owned")
+
+    monkeypatch.setattr(routes_store_gateway, "_service_request", fake_request)
+    app = FastAPI()
+    app.include_router(routes_store_gateway.router)
+    response = TestClient(app).get(path)
+    assert response.status_code == 200
+    assert response.content == b"catalog-owned"
+    assert calls == [(path, "CATALOG_SERVICE_URL", "catalog")]
+
+
 def test_gateway_forwards_method_body_auth_and_response_headers(monkeypatch) -> None:
     seen = {}
 

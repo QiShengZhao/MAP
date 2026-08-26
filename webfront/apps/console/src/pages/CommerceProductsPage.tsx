@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, EmptyState, Spinner, useAuth, type AdminCategory, type AdminProduct } from "@map/shared";
+import { QueryError } from "../components/QueryError";
 
 const LANGS = ["en", "zh-CN", "zh-TW", "ja", "ko", "de", "fr", "es", "pt", "it", "nl", "ru", "pl", "sv", "tr", "ar", "th", "vi", "id", "hi", "ms", "he"];
 
@@ -44,15 +45,18 @@ export function CommerceProductsPage() {
 
   const save = useMutation({
     mutationFn: () => {
-      const body = {
+      const body: Partial<AdminProduct> = {
         name: form.name, description: form.description, image_url: form.image_url,
         price_cents: Number(form.price_cents), currency: form.currency,
-        stock: Number(form.stock), safety_stock: Number(form.safety_stock),
         weight_g: Number(form.weight_g), category_id: form.category_id,
         active: form.active,
         names: Object.fromEntries(Object.entries(form.names).filter(([, v]) => v)),
         descriptions: Object.fromEntries(Object.entries(form.descriptions).filter(([, v]) => v)),
       };
+      if (!editing || editing.stock_source !== "sku") {
+        body.stock = Number(form.stock);
+        body.safety_stock = Number(form.safety_stock);
+      }
       return editing
         ? admin.updatePlatformProduct(editing.id, body)
         : admin.createPlatformProduct(body);
@@ -102,6 +106,7 @@ export function CommerceProductsPage() {
         <Button onClick={openNew}>新建商品</Button>
       </div>
       {err && <p className="mb-3 text-sm text-err">{err}</p>}
+      {catsQ.isError && <div className="mb-3"><QueryError error={catsQ.error} onRetry={() => catsQ.refetch()} label="商品分类加载失败" /></div>}
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <input className={`${inputCls} min-w-[220px]`} placeholder="按名称搜索"
           value={keyword} onChange={(e) => setKeyword(e.target.value)} />
@@ -109,6 +114,8 @@ export function CommerceProductsPage() {
 
       {productsQ.isLoading ? (
         <div className="flex justify-center py-10"><Spinner /></div>
+      ) : productsQ.isError ? (
+        <QueryError error={productsQ.error} onRetry={() => productsQ.refetch()} label="商品数据加载失败" />
       ) : products.length === 0 ? (
         <EmptyState title="暂无商品" hint="点击右上角「新建商品」开始铺货" />
       ) : (
@@ -138,7 +145,10 @@ export function CommerceProductsPage() {
                       </div>
                     </td>
                     <td className="px-4 py-3">{p.price_cents ? `$${(p.price_cents / 100).toFixed(2)}` : "—"}</td>
-                    <td className="px-4 py-3">{p.stock}</td>
+                    <td className="px-4 py-3">
+                      <span className={p.low_stock ? "text-warn" : ""}>{p.stock}</span>
+                      <span className="ml-1 text-xs text-dim">{p.stock_source === "sku" ? `SKU · ${p.active_variant_count}` : "SPU"}</span>
+                    </td>
                     <td className="px-4 py-3 text-dim">{cat?.name ?? "未分类"}</td>
                     <td className="px-4 py-3">
                       <button
@@ -193,10 +203,13 @@ export function CommerceProductsPage() {
                 </label>
                 <label className="block text-xs text-dim">库存
                   <input type="number" className={inputCls} value={form.stock}
+                    disabled={editing?.stock_source === "sku"}
                     onChange={(e) => setForm({ ...form, stock: e.target.value })} />
+                  {editing?.stock_source === "sku" && <span className="mt-1 block text-[11px] text-dim">库存由 {editing.active_variant_count} 个在售 SKU 维护，请在电商工作台调整 SKU。</span>}
                 </label>
                 <label className="block text-xs text-dim">安全库存
                   <input type="number" className={inputCls} value={form.safety_stock}
+                    disabled={editing?.stock_source === "sku"}
                     onChange={(e) => setForm({ ...form, safety_stock: e.target.value })} />
                 </label>
                 <label className="block text-xs text-dim">重量（g）

@@ -15,13 +15,21 @@ export function FulfillmentPage() {
   const [tracking, setTracking] = useState<Record<string, string>>({});
   const [printBatch, setPrintBatch] = useState<BatchDetail | null>(null);
 
-  const { data: orders, isLoading: oLoading } = useQuery({ queryKey: ["erp", "f-orders"], queryFn: () => erpApi(api).fulfillmentOrders() });
-  const { data: batches, isLoading: bLoading, refetch } = useQuery({ queryKey: ["erp", "batches"], queryFn: () => erpApi(api).batches() });
+  const { data: orders, isLoading: oLoading } = useQuery({
+    queryKey: ["erp", "f-orders"], queryFn: () => erpApi(api).fulfillmentOrders(),
+    refetchInterval: 15_000, refetchIntervalInBackground: false,
+  });
+  const { data: batches, isLoading: bLoading, refetch } = useQuery({
+    queryKey: ["erp", "batches"], queryFn: () => erpApi(api).batches(),
+    refetchInterval: 15_000, refetchIntervalInBackground: false,
+  });
   const { data: carriersRes } = useQuery({ queryKey: ["erp", "carriers"], queryFn: () => erpApi(api).carriers() });
   const { data: detail, refetch: refetchDetail } = useQuery({
     queryKey: ["erp", "batch", batchId],
     queryFn: () => erpApi(api).batchDetail(batchId!),
     enabled: !!batchId,
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
   });
 
   const carriers = (carriersRes?.carriers ?? []).filter((c) => c.is_active) as CarrierRow[];
@@ -41,7 +49,7 @@ export function FulfillmentPage() {
   });
   const ship = useMutation({
     mutationFn: () => erpApi(api).shipBatch(batchId!, tracking),
-    onSuccess: (r) => { invalidate(); refetchDetail(); toast.ok(`已发货 ${r.shipped} 单`); setBatchId(null); setTracking({}); trackEvent(api, "ship", { shipped: r.shipped }); },
+    onSuccess: (r) => { invalidate(); refetchDetail(); toast.ok(r.status === "processing" ? `发货请求已入队（${r.queued ?? 0} 单），处理中` : `已发货 ${r.shipped} 单`); setBatchId(null); setTracking({}); trackEvent(api, "ship", { shipped: r.shipped, queued: r.queued ?? 0 }); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "发货失败"),
   });
   const cancelBatch = useMutation({
@@ -131,7 +139,7 @@ export function FulfillmentPage() {
 
       <Modal open={!!batchId && !!detail} onClose={() => setBatchId(null)}
         title={`批次发货 · ${detail?.batch.name ?? ""}`} width="max-w-2xl">
-        <p className="mb-3 text-xs text-dim">为每笔订单填写运单号，提交后：订单置 shipped、生成物流轨迹、自动扣减库存。</p>
+        <p className="mb-3 text-xs text-dim">为每笔订单填写运单号，提交后进入可靠发货队列；库存扣减与订单运单会在处理完成后更新。</p>
         <div className="space-y-3">
           {detailOrders.map((o) => (
             <div key={o.order_id} className="rounded-lg border border-border bg-surface p-3">

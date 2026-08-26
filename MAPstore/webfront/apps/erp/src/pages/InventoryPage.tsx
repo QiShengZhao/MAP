@@ -27,6 +27,8 @@ export function InventoryPage() {
       keyword: keyword || undefined, warehouse_id: warehouseId || undefined,
       low_stock_only: lowStockOnly, page, page_size: 20,
     }),
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
   });
   const productsQ = useInfiniteQuery({
     queryKey: ["erp", "products-inf"],
@@ -36,7 +38,10 @@ export function InventoryPage() {
   });
   const productItems = productsQ.data?.pages.flatMap((p) => p.items) ?? [];
   const { data: whs } = useQuery({ queryKey: ["erp", "warehouses"], queryFn: () => erpApi(api).warehouses() });
-  const { data: low } = useQuery({ queryKey: ["erp", "lowstock"], queryFn: () => erpApi(api).lowStock() });
+  const { data: low } = useQuery({
+    queryKey: ["erp", "lowstock"], queryFn: () => erpApi(api).lowStock(),
+    refetchInterval: 15_000, refetchIntervalInBackground: false,
+  });
   const { data: moves } = useQuery({
     queryKey: ["erp", "movements", mvPage],
     queryFn: () => erpApi(api).movements({ page: mvPage, page_size: 20 }),
@@ -64,6 +69,7 @@ export function InventoryPage() {
 
   const items = inv?.items ?? [];
   const lowProducts = (low?.products ?? []) as Array<{ name: string; stock: number; safety_stock: number }>;
+  const lowVariants = low?.variants ?? [];
   const warehouses = whs?.warehouses ?? [];
   const productOptions = productItems.map((p) => ({ id: p.id, name: p.name }));
 
@@ -110,13 +116,19 @@ export function InventoryPage() {
             onClick={() => doMv.mutate(mv)}>执行</Button>
         </Card>
 
-        <Card title="库存预警" desc="主档库存 ≤ 安全库存">
-          {lowProducts.length === 0 ? <Empty label="库存充足 🎉" /> : (
+        <Card title="库存预警" desc="按实际销售单元（SKU 优先）判断">
+          {lowProducts.length + lowVariants.length === 0 ? <Empty label="库存充足 🎉" /> : (
             <div className="space-y-2">
               {lowProducts.map((p, i) => (
                 <div key={i} className="flex items-center justify-between rounded-lg bg-err/10 px-3 py-2 text-sm">
                   <span className="truncate">{p.name}</span>
                   <span className="shrink-0 font-semibold text-err">{p.stock} / 安全 {p.safety_stock}</span>
+                </div>
+              ))}
+              {lowVariants.map((v) => (
+                <div key={v.id} className="flex items-center justify-between rounded-lg bg-err/10 px-3 py-2 text-sm">
+                  <span className="truncate">SKU · {v.sku}</span>
+                  <span className="shrink-0 font-semibold text-err">{v.stock} / 安全 {v.safety_stock}</span>
                 </div>
               ))}
             </div>
@@ -166,12 +178,12 @@ export function InventoryPage() {
       <Table<ErpInventoryRow>
         rowKey={(r) => r.id}
         cols={[
-          { key: "product", label: "商品", render: (r) => <span className="font-medium">{r.product_name}</span> },
-          { key: "warehouse", label: "仓库", render: (r) => r.warehouse },
-          { key: "qty", label: "可用", render: (r) => <span className={r.qty <= r.safety_stock ? "font-semibold text-err" : ""}>{r.qty}</span> },
+          { key: "product", label: "商品 / SKU", render: (r) => <span className="font-medium">{r.product_name}{r.sku && <small className="block text-dim">{r.sku}</small>}</span> },
+          { key: "warehouse", label: "仓库", render: (r) => <span>{r.warehouse}{r.source === "catalog_unallocated" && <Badge tone="warn">待分仓</Badge>}</span> },
+          { key: "qty", label: "可用", render: (r) => <span className={r.available <= r.safety_stock ? "font-semibold text-err" : ""}>{r.available}</span> },
           { key: "locked", label: "占用", render: (r) => r.locked_qty },
           { key: "safety", label: "安全库存", render: (r) => r.safety_stock },
-          { key: "status", label: "状态", render: (r) => <Badge tone={r.qty <= r.safety_stock ? "err" : "accent"}>{r.qty <= r.safety_stock ? "需补货" : "充足"}</Badge> },
+          { key: "status", label: "状态", render: (r) => <Badge tone={r.available <= r.safety_stock ? "err" : "accent"}>{r.available <= r.safety_stock ? "需补货" : "充足"}</Badge> },
         ]}
         rows={items}
         loading={isLoading}

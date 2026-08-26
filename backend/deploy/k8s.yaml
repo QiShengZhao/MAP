@@ -57,7 +57,7 @@ spec:
             - { name: SUPPORT_SERVICE_URL, value: "http://shop-support:8000" }
             - { name: ERP_SERVICE_URL, value: "http://shop-erp:8000" }
           ports: [{ containerPort: 8000 }]
-          readinessProbe: { httpGet: { path: /healthz, port: 8000 } }
+          readinessProbe: { httpGet: { path: /readyz, port: 8000 } }
 ---
 apiVersion: apps/v1
 kind: Deployment

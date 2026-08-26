@@ -23,12 +23,14 @@ services:
       DORIS_HOST: doris-fe
       DORIS_QUERY_PORT: "9030"
       DORIS_DATABASE: map_analytics
+      ANALYTICS_DATA_API_ENABLED: ${ANALYTICS_DATA_API_ENABLED:-true}
+      ANALYTICS_PG_FALLBACK_ENABLED: ${ANALYTICS_PG_FALLBACK_ENABLED:-false}
     ports: ["127.0.0.1:8000:8000"]
     depends_on: [postgres, redis, minio]
     volumes: ["newapidata:/newapi-data:ro"]
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -40,6 +42,11 @@ services:
     # .env carries shared runtime settings; these explicit values override
     # any shared DB URLs so each service can only use its own database.
     environment:
+      ENV: ${ENV:-dev}
+      SERVICE_ROLE: shop-catalog
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:8000","http://127.0.0.1:8000"]}'
+      TRUSTED_HOSTS: '${TRUSTED_HOSTS:-["localhost","127.0.0.1","shop.metaflowing.com"]}'
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
       DATABASE_URL: postgresql+asyncpg://catalog_runtime:catalog_runtime@shop-catalog-db:5432/shop_catalog
       CATALOG_DATABASE_URL: postgresql+asyncpg://catalog_runtime:catalog_runtime@shop-catalog-db:5432/shop_catalog
       DB_ALLOW_SHARED_FALLBACK: "false"
@@ -55,7 +62,7 @@ services:
       nacos: { condition: service_started }
     command: uvicorn MAPstore.services.shop_catalog.main:app --host 0.0.0.0 --port 8000
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -64,6 +71,11 @@ services:
     image: map-shop-order:local
     restart: unless-stopped
     environment:
+      ENV: ${ENV:-dev}
+      SERVICE_ROLE: shop-order
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:8000","http://127.0.0.1:8000"]}'
+      TRUSTED_HOSTS: '${TRUSTED_HOSTS:-["localhost","127.0.0.1","shop.metaflowing.com"]}'
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
       DATABASE_URL: postgresql+asyncpg://order_runtime:order_runtime@shop-order-db:5432/shop_order
       ORDER_DATABASE_URL: postgresql+asyncpg://order_runtime:order_runtime@shop-order-db:5432/shop_order
       DB_ALLOW_SHARED_FALLBACK: "false"
@@ -74,13 +86,35 @@ services:
       CATALOG_SERVICE_URL: http://shop-catalog:8000
       ERP_SERVICE_URL: http://shop-erp:8000
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
+      # SHOP_BASE_URL is the release-gate probe target.  Checkout return URLs
+      # are application settings and must be passed to Order explicitly.
+      SHOP_PUBLIC_URL: ${SHOP_PUBLIC_URL:-}
+      BILLING_PUBLIC_URL: ${BILLING_PUBLIC_URL:-}
+      # Private checkout credentials are intentionally scoped to shop-order;
+      # production supplies them via an external --env-file/secret manager.
+      STRIPE_SHOP_KEY: ${STRIPE_SHOP_KEY:-}
+      STRIPE_SHOP_WEBHOOK_SECRET: ${STRIPE_SHOP_WEBHOOK_SECRET:-}
+      # Required in production so the Admin payment-channel source of truth
+      # can encrypt, rotate and probe provider credentials without exposing
+      # them to sibling services.
+      SECRET_ENCRYPTION_KEYS: ${SECRET_ENCRYPTION_KEYS:-}
+      TRACK17_API_KEY: ${TRACK17_API_KEY:-}
+      # Transactional buyer/admin notifications are owned by shop-order and
+      # are part of production readiness; sibling services never receive the
+      # SMTP credential set.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:-}
     depends_on:
       shop-order-db: { condition: service_healthy }
       redis: { condition: service_healthy }
       nacos: { condition: service_started }
     command: uvicorn MAPstore.services.shop_order.main:app --host 0.0.0.0 --port 8000
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -89,6 +123,11 @@ services:
     image: map-shop-support:local
     restart: unless-stopped
     environment:
+      ENV: ${ENV:-dev}
+      SERVICE_ROLE: shop-support
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:8000","http://127.0.0.1:8000"]}'
+      TRUSTED_HOSTS: '${TRUSTED_HOSTS:-["localhost","127.0.0.1","shop.metaflowing.com"]}'
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
       DATABASE_URL: postgresql+asyncpg://support_runtime:support_runtime@shop-support-db:5432/shop_support
       SUPPORT_DATABASE_URL: postgresql+asyncpg://support_runtime:support_runtime@shop-support-db:5432/shop_support
       DB_ALLOW_SHARED_FALLBACK: "false"
@@ -104,7 +143,7 @@ services:
       nacos: { condition: service_started }
     command: uvicorn MAPstore.services.shop_support.main:app --host 0.0.0.0 --port 8000
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -117,6 +156,11 @@ services:
     # back to the service container and make the Registry-backed Data API miss
     # Doris.  Host-side analytics tools keep their 127.0.0.1:9030 defaults.
     environment:
+      ENV: ${ENV:-dev}
+      SERVICE_ROLE: shop-erp
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:8000","http://127.0.0.1:8000"]}'
+      TRUSTED_HOSTS: '${TRUSTED_HOSTS:-["localhost","127.0.0.1","shop.metaflowing.com"]}'
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
       DATABASE_URL: postgresql+asyncpg://erp_runtime:erp_runtime@shop-erp-db:5432/shop_erp
       ERP_DATABASE_URL: postgresql+asyncpg://erp_runtime:erp_runtime@shop-erp-db:5432/shop_erp
       DB_ALLOW_SHARED_FALLBACK: "false"
@@ -127,18 +171,20 @@ services:
       CATALOG_SERVICE_URL: http://shop-catalog:8000
       ORDER_SERVICE_URL: http://shop-order:8000
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
-      AGENT_SERVICE_URL: http://agent:8000
+      ERP_SUPPLIER_WEBHOOK_SECRET: ${ERP_SUPPLIER_WEBHOOK_SECRET:-}
+      TRACK17_API_KEY: ${TRACK17_API_KEY:-}
       DORIS_HOST: doris-fe
       DORIS_QUERY_PORT: "9030"
       DORIS_DATABASE: map_analytics
+      ANALYTICS_DATA_API_ENABLED: ${ANALYTICS_DATA_API_ENABLED:-true}
+      ANALYTICS_PG_FALLBACK_ENABLED: ${ANALYTICS_PG_FALLBACK_ENABLED:-false}
     depends_on:
       shop-erp-db: { condition: service_healthy }
       redis: { condition: service_healthy }
       nacos: { condition: service_started }
-      agent: { condition: service_started }
     command: uvicorn MAPstore.services.shop_erp.main:app --host 0.0.0.0 --port 8000
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -192,8 +238,10 @@ services:
       start_period: 40s
   db-migrate:
     build: .
-    environment:
-      DATABASE_URL: postgresql+asyncpg://agent_admin:agent_admin@postgres:5432/agent_platform
+    # Use exactly the same production connection as api.  A hard-coded local
+    # postgres URL can report a successful migration while the live API keeps
+    # serving an older schema.
+    env_file: .env
     depends_on:
       postgres:
         condition: service_healthy

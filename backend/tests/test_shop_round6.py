@@ -216,7 +216,7 @@ async def test_partial_refund_request_and_approval(client, db_session,
     captured = {}
 
     async def fake_refund(self, pi, reason="requested_by_customer",
-                          amount_cents=0):
+                          amount_cents=0, **kwargs):
         captured["pi"] = pi
         captured["amount"] = amount_cents
         return {"id": "re_partial"}
@@ -250,7 +250,7 @@ async def test_partial_refunds_accumulate_and_block_overdraw(
     total = order.total_cents
 
     async def fake_refund(self, pi, reason="requested_by_customer",
-                          amount_cents=0):
+                          amount_cents=0, **kwargs):
         return {"id": "re_x"}
     monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
                         fake_refund)
@@ -283,13 +283,21 @@ async def test_partial_refunds_accumulate_and_block_overdraw(
 
 # ---------- webhook 幂等 ----------
 async def test_claim_webhook_event_is_idempotent(db_session):
-    from app.api.routes_billing import claim_webhook_event
+    from MAPstore.services.shop_order.internal_api import (
+        WebhookClaimIn, claim_webhook_event)
 
-    assert await claim_webhook_event(db_session, "stripe_shop", "evt_1",
-                                     "checkout.session.completed") is True
+    async def claim(provider: str, event_id: str, event_type: str = "") -> bool:
+        result = await claim_webhook_event(
+            WebhookClaimIn(provider=provider, event_id=event_id,
+                           event_type=event_type),
+            db_session)
+        return bool(result["claimed"])
+
+    assert await claim("stripe_shop", "evt_1",
+                       "checkout.session.completed") is True
     # 同一事件重投被数据库唯一键挡下
-    assert await claim_webhook_event(db_session, "stripe_shop", "evt_1",
-                                     "checkout.session.completed") is False
+    assert await claim("stripe_shop", "evt_1",
+                       "checkout.session.completed") is False
     # 不同事件 / 不同渠道互不影响
-    assert await claim_webhook_event(db_session, "stripe_shop", "evt_2") is True
-    assert await claim_webhook_event(db_session, "waffo", "evt_1") is True
+    assert await claim("stripe_shop", "evt_2") is True
+    assert await claim("waffo", "evt_1") is True

@@ -2,7 +2,7 @@
 
 设计原则（与 payout_gateway 一致，桩先行、安全可扩展）：
 - 默认/未知渠道走 ``StubConnector``：不触网、不真实出单/出金，仅做安全 no-op。
-- ``self`` 渠道走 ``SelfConnector``：共享库直连，双向打通自有商城
+- ``self`` 渠道走 ``SelfConnector``：通过 Catalog/Order owner RPC 双向打通自有商城
   （商品上架+多语文案 / 订单回流 / 库存一致性核对）。
 - ``1688``/``alibaba``/``factory``/``wholesaler`` 供货源走 ``Ali1688SupplyConnector``：
   三项凭据齐全时发起真实 1688/Alibaba 开放平台抓取并经 ``_1688Adapter`` normalize，
@@ -23,13 +23,17 @@ import json as _json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import urllib.error as _ue
 import urllib.parse as _up
 import urllib.request as _ur
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from app.config import settings
+from app.infra.db import session_for
+from app.infra.db_bindings import ERP
 from MAPstore.backend.domain.erp_models import ErpAgentAction, ErpAgentApproval, ErpChannelListing
 from app.infra.service_client import CatalogClient, OrderClient
 from MAPstore.services.shop_erp import erp_ai
@@ -46,6 +50,19 @@ _EXTERNAL_CHANNELS = {"amazon", "temu", "tiktok"}
 
 def _now() -> datetime:
     return datetime.utcnow()
+
+
+def _publish_operation_id(tenant_id: str, channel: str,
+                          product_id: str) -> str:
+    """Stable create-listing key; retries for one product/channel reuse it."""
+    raw = f"{tenant_id}\x00{channel}\x00{product_id}".encode("utf-8")
+    return f"listing-create:{hashlib.sha256(raw).hexdigest()}"
+
+
+def _listing_payload_hash(payload: dict) -> str:
+    raw = _json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -174,10 +191,10 @@ class StubConnector(ChannelConnector):
 
 
 # ---------------------------------------------------------------------------
-# 自有 shop 连接器（共享库双向打通）
+# 自有 shop 连接器（Catalog / Order owner RPC 双向打通）
 # ---------------------------------------------------------------------------
 class SelfConnector(ChannelConnector):
-    provider = "shared_database"
+    provider = "catalog_order_rpc"
     channel = "self"
 
     def __init__(self, channel: str = "self"):
@@ -185,13 +202,10 @@ class SelfConnector(ChannelConnector):
 
     async def publish_product(self, *, db, auth, product_id, channel="self",
                               langs: list[str] | None = None) -> ConnectorResult:
-        """真正『打通自有 shop』：AI 生成多语 listing 并上架到商城商品主档。
-
-        共享库下 ERP 的 ``Product`` 即商城商品；这里写回本地化标题/卖点并把
-        ``active`` 置为 True，等价于完成铺货。
-        """
-        p = (await CatalogClient().products_brief([product_id], db=db)).get(product_id)
-        if not p:
+        """生成多语 listing，并由 Catalog owner 原子写回商品主档。"""
+        catalog = CatalogClient()
+        p = (await catalog.products_brief([product_id], db=db)).get(product_id)
+        if not p or getattr(p, "tenant_id", "") != auth.tenant_id:
             return ConnectorResult(False, self.provider, "publish_product",
                                    error="product not found")
         langs = langs or ["en"]
@@ -210,8 +224,14 @@ class SelfConnector(ChannelConnector):
             names_out[lg] = title
             if ai and ai.get("bullets"):
                 desc_out[lg] = "\n".join(f"• {b}" for b in ai["bullets"])
-        p.names = names_out
-        p.descriptions = desc_out
+        try:
+            await catalog.update_product(
+                tenant_id=auth.tenant_id, product_id=product_id,
+                patch={"names": names_out, "descriptions": desc_out,
+                       "active": True}, db=db)
+        except Exception as exc:  # Catalog unavailable/validation failed: no fake publish.
+            return ConnectorResult(False, self.provider, "publish_product",
+                                   error=str(exc))
         listing = await db.scalar(select(ErpChannelListing).where(
             ErpChannelListing.tenant_id == auth.tenant_id,
             ErpChannelListing.product_id == product_id,
@@ -241,9 +261,24 @@ class SelfConnector(ChannelConnector):
 
     async def sync_inventory(self, *, db, auth,
                              product_id: str | None = None) -> ConnectorResult:
-        """库存一致性核对：共享库下 ERP 库存即商城可用量，这里把 listing 状态对齐。"""
-        ids = [product_id] if product_id else []
-        prods = list((await CatalogClient().products_brief(ids, db=db)).values())
+        """从 Catalog owner 读取库存/上架状态并对齐 ERP 渠道投影。"""
+        catalog = CatalogClient()
+        if product_id:
+            prods = list((await catalog.products_brief(
+                [product_id], db=db)).values())
+        else:
+            prods = []
+            page = 1
+            while True:
+                result = await catalog.list_products(
+                    tenant_id=auth.tenant_id, page=page, page_size=100, db=db)
+                rows = list(result.get("products", []))
+                prods.extend(SimpleNamespace(**row) for row in rows)
+                if not rows or len(prods) >= int(result.get("total", 0)):
+                    break
+                page += 1
+        prods = [p for p in prods
+                 if getattr(p, "tenant_id", "") == auth.tenant_id]
         synced = 0
         for p in prods:
             listing = await db.scalar(select(ErpChannelListing).where(
@@ -418,6 +453,11 @@ class ExternalMarketplaceConnector(ChannelConnector):
     provider = "external"
     channel = "external"
     env_required: tuple[str, ...] = ()
+    # Server-side create idempotency is explicit for TikTok and inherent in
+    # Amazon's stable-SKU PUT.  Temu create has no documented request key, so
+    # an ambiguous transport failure is held for reconciliation instead of
+    # risking a duplicate create.
+    publish_request_idempotent = False
 
     def __init__(self, channel: str):
         self.channel = channel
@@ -467,25 +507,152 @@ class ExternalMarketplaceConnector(ChannelConnector):
         listing.last_error = ""
         await db.flush()
 
+    async def _reserve_publish(self, *, tenant_id: str, product_id: str,
+                               operation_id: str,
+                               payload_hash: str) -> tuple[str, str]:
+        """Durably serialize a create-listing side effect in the ERP owner.
+
+        The reservation commits before the network call and the completion is
+        committed immediately afterwards.  Therefore a later failure in the
+        caller's wider transaction cannot cause a second remote create.
+        """
+        for attempt in range(2):
+            async with session_for(ERP) as owned:
+                listing = await owned.scalar(select(ErpChannelListing).where(
+                    ErpChannelListing.tenant_id == tenant_id,
+                    ErpChannelListing.product_id == product_id,
+                    ErpChannelListing.channel == self.channel).with_for_update())
+                if listing is not None:
+                    meta = dict(listing.metadata_json or {})
+                    existing_key = str(meta.get("publish_operation_id") or "")
+                    if listing.status == "published":
+                        return "published", str(listing.external_id or "")
+                    if listing.status == "publishing":
+                        return "in_flight", ""
+                    if listing.status == "reconcile_required":
+                        return "reconcile_required", ""
+                    if existing_key and existing_key != operation_id:
+                        return "conflict", ""
+                else:
+                    listing = ErpChannelListing(
+                        tenant_id=tenant_id, product_id=product_id,
+                        channel=self.channel)
+                    owned.add(listing)
+                listing.status = "publishing"
+                listing.last_error = ""
+                listing.metadata_json = {
+                    **(listing.metadata_json or {}),
+                    "publish_operation_id": operation_id,
+                    "publish_payload_hash": payload_hash,
+                    "publish_started_at": _now().isoformat(),
+                    "publish_attempts": int((listing.metadata_json or {}).get(
+                        "publish_attempts", 0)) + 1,
+                }
+                try:
+                    await owned.commit()
+                    return "reserved", ""
+                except IntegrityError:
+                    await owned.rollback()
+                    if attempt == 0:
+                        continue
+                    raise
+        return "conflict", ""  # pragma: no cover - loop always returns/raises
+
+    async def _complete_publish(self, *, tenant_id: str, product_id: str,
+                                operation_id: str, external_id: str) -> None:
+        async with session_for(ERP) as owned:
+            listing = await owned.scalar(select(ErpChannelListing).where(
+                ErpChannelListing.tenant_id == tenant_id,
+                ErpChannelListing.product_id == product_id,
+                ErpChannelListing.channel == self.channel).with_for_update())
+            if listing is None or str((listing.metadata_json or {}).get(
+                    "publish_operation_id") or "") != operation_id:
+                raise RuntimeError("publish reservation was lost")
+            listing.status = "published"
+            listing.external_id = str(external_id or "")
+            listing.last_synced_at = _now()
+            listing.last_error = ""
+            listing.metadata_json = {
+                **(listing.metadata_json or {}),
+                "publish_completed_at": _now().isoformat(),
+            }
+            await owned.commit()
+
+    async def _fail_publish(self, *, tenant_id: str, product_id: str,
+                            operation_id: str, error: str,
+                            ambiguous: bool) -> None:
+        async with session_for(ERP) as owned:
+            listing = await owned.scalar(select(ErpChannelListing).where(
+                ErpChannelListing.tenant_id == tenant_id,
+                ErpChannelListing.product_id == product_id,
+                ErpChannelListing.channel == self.channel).with_for_update())
+            if listing is None or str((listing.metadata_json or {}).get(
+                    "publish_operation_id") or "") != operation_id:
+                return
+            listing.status = "reconcile_required" if ambiguous else "failed"
+            listing.last_error = error[:2000]
+            listing.metadata_json = {
+                **(listing.metadata_json or {}),
+                "publish_failed_at": _now().isoformat(),
+                "publish_failure_ambiguous": ambiguous,
+            }
+            await owned.commit()
+
     async def publish_product(self, *, db, auth, product_id, channel="",
                               langs=None) -> ConnectorResult:
         if not self.enabled:
             return self._not_configured("publish_product")
         p = (await CatalogClient().products_brief([product_id], db=db)).get(product_id)
-        if not p:
+        if not p or getattr(p, "tenant_id", "") != auth.tenant_id:
             return ConnectorResult(False, self.provider, "publish_product",
                                    error="product not found")
         payload = self._listing_payload(p, langs)
+        operation_id = _publish_operation_id(
+            auth.tenant_id, self.channel, product_id)
+        payload_hash = _listing_payload_hash(payload)
+        state, external = await self._reserve_publish(
+            tenant_id=auth.tenant_id, product_id=product_id,
+            operation_id=operation_id, payload_hash=payload_hash)
+        if state == "published":
+            return ConnectorResult(
+                True, self.provider, "publish_product",
+                data={"product_id": product_id, "external_id": external,
+                      "channel": self.channel, "deduplicated": True,
+                      "operation_id": operation_id})
+        if state != "reserved":
+            errors = {
+                "in_flight": "publish already in progress",
+                "reconcile_required": (
+                    "previous publish result is ambiguous; reconciliation required"),
+                "conflict": "publish operation conflict",
+            }
+            return ConnectorResult(False, self.provider, "publish_product",
+                                   error=errors.get(state, state))
+        payload["operation_id"] = operation_id
         try:
             external = await self._do_publish(payload)
         except Exception as ex:
+            ambiguous = (not self.publish_request_idempotent and
+                         isinstance(ex, (_ue.URLError, TimeoutError,
+                                         ConnectionError)))
+            try:
+                await self._fail_publish(
+                    tenant_id=auth.tenant_id, product_id=product_id,
+                    operation_id=operation_id, error=str(ex),
+                    ambiguous=ambiguous)
+            except Exception:  # noqa: BLE001 - preserve platform error
+                log.exception("%s publish failure persistence failed product=%s",
+                              self.channel, product_id)
             return ConnectorResult(False, self.provider, "publish_product",
                                    error=f"publish failed: {str(ex)[:200]}")
-        await self._upsert_listing(db, auth, product_id, external)
+        await self._complete_publish(
+            tenant_id=auth.tenant_id, product_id=product_id,
+            operation_id=operation_id, external_id=external)
         return ConnectorResult(
             True, self.provider, "publish_product",
             data={"product_id": product_id, "external_id": external,
-                  "channel": self.channel})
+                  "channel": self.channel,
+                  "operation_id": operation_id})
 
     async def _do_publish(self, payload: dict) -> str:
         raise NotImplementedError
@@ -510,8 +677,21 @@ class ExternalMarketplaceConnector(ChannelConnector):
                              product_id: str | None = None) -> ConnectorResult:
         if not self.enabled:
             return self._not_configured("sync_inventory")
-        ids = [product_id] if product_id else []
-        prods = list((await CatalogClient().products_brief(ids, db=db)).values())
+        if product_id:
+            ids = [product_id]
+        else:
+            ids = list((await db.scalars(select(
+                ErpChannelListing.product_id).where(
+                    ErpChannelListing.tenant_id == auth.tenant_id,
+                    ErpChannelListing.channel == self.channel,
+                    ErpChannelListing.status == "published"))).all())
+        prods = []
+        catalog = CatalogClient()
+        for offset in range(0, len(ids), 200):
+            prods.extend((await catalog.products_brief(
+                ids[offset:offset + 200], db=db)).values())
+        prods = [p for p in prods
+                 if getattr(p, "tenant_id", "") == auth.tenant_id]
         synced: list[dict] = []
         for p in prods:
             try:
@@ -536,6 +716,7 @@ class AmazonConnector(ExternalMarketplaceConnector):
     channel = "amazon"
     env_required = ("AMAZON_CLIENT_ID", "AMAZON_CLIENT_SECRET",
                     "AMAZON_REFRESH_TOKEN", "AMAZON_MARKETPLACE_ID")
+    publish_request_idempotent = True
 
     def __init__(self, channel: str = "amazon"):
         super().__init__(channel)
@@ -680,6 +861,7 @@ class TikTokConnector(ExternalMarketplaceConnector):
     channel = "tiktok"
     env_required = ("TIKTOK_SHOP_APP_KEY", "TIKTOK_SHOP_APP_SECRET",
                     "TIKTOK_SHOP_ACCESS_TOKEN")
+    publish_request_idempotent = True
     api_version = "202312"
 
     def __init__(self, channel: str = "tiktok"):
@@ -706,6 +888,7 @@ class TikTokConnector(ExternalMarketplaceConnector):
 
     async def _do_publish(self, payload: dict) -> str:
         data = await self._tiktok_call("product/create", {
+            "idempotency_key": payload["operation_id"],
             "title": payload["title"],
             "description": payload["description"],
             "price": payload["price_cents"],

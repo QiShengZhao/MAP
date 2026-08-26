@@ -8,6 +8,7 @@ Waffo Pancake 税类白名单不含实体商品（仅 digital_goods/saas 等）�
 import hashlib
 import hmac
 import logging
+import string
 import time
 
 import httpx
@@ -17,6 +18,30 @@ from app.config import settings
 log = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://api.stripe.com"
+# Keep the API contract explicit. Relying on the account default version makes
+# a deploy change behaviour when an operator upgrades the Stripe workbench.
+STRIPE_API_VERSION = "2026-07-29.dahlia"
+
+# Stripe Checkout's shipping-address enum is narrower than ISO 3166-1. Keep
+# this fail-closed list synchronized with the pinned Checkout Sessions API
+# contract instead of letting Stripe reject a session after stock is reserved.
+STRIPE_UNSUPPORTED_SHIPPING_COUNTRIES = frozenset({
+    "AS", "CC", "CU", "CX", "FM", "HM", "IR", "KP", "MH", "MP", "NF",
+    "PW", "SY", "UM", "VI",
+})
+STRIPE_MAX_ALLOWED_COUNTRIES = 200
+
+
+def _integration_suffix(stable_key: str) -> str:
+    """Return eight letters stable for one checkout attempt.
+
+    Stripe requires an integration_identifier suffix of eight letters on
+    current API versions. It must remain stable when the same Idempotency-Key
+    is retried, otherwise Stripe rejects the retry as a parameter mismatch.
+    """
+    digest = hashlib.sha256(stable_key.encode("utf-8")).digest()
+    alphabet = string.ascii_lowercase
+    return "".join(alphabet[b % len(alphabet)] for b in digest[:8])
 
 
 class StripeShopError(RuntimeError):
@@ -32,6 +57,29 @@ class StripeShopClient:
         if not self.api_key:
             raise StripeShopError("STRIPE_SHOP_KEY not configured")
 
+    @staticmethod
+    def _headers(idempotency_key: str = "") -> dict[str, str]:
+        headers = {"Stripe-Version": STRIPE_API_VERSION}
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
+        return headers
+
+    @staticmethod
+    def _allowed_countries(values: list[str] | None) -> list[str]:
+        countries: list[str] = []
+        for raw in values or []:
+            country = str(raw or "").strip().upper()
+            if (len(country) != 2 or not country.isalpha()
+                    or country in STRIPE_UNSUPPORTED_SHIPPING_COUNTRIES):
+                raise StripeShopError(
+                    f"Stripe Checkout does not support shipping country {country or '<empty>'}")
+            if country not in countries:
+                countries.append(country)
+        if len(countries) > STRIPE_MAX_ALLOWED_COUNTRIES:
+            raise StripeShopError(
+                "Stripe Checkout allowed_countries exceeds the provider limit")
+        return countries
+
     async def create_checkout_session(
             self, order_no: str, currency: str, items: list[dict],
             shipping_fee_cents: int, shipping_name: str = "国际运费",
@@ -39,7 +87,8 @@ class StripeShopClient:
             customer_email: str | None = None,
             success_url: str = "", cancel_url: str = "",
             metadata: dict | None = None,
-            tax_cents: int = 0, tax_name: str = "Tax & duties") -> dict:
+            tax_cents: int = 0, tax_name: str = "Tax & duties",
+            idempotency_key: str = "") -> dict:
         """创建一次性付款 Checkout Session。
 
         items: [{"name": 商品名, "unit_amount": 分, "quantity": n}]
@@ -49,15 +98,21 @@ class StripeShopClient:
             "mode": "payment",
             "success_url": success_url,
             "cancel_url": cancel_url or success_url,
+            "integration_identifier": (
+                "map-shop-" + _integration_suffix(idempotency_key or order_no)),
             # 新账户默认启用 Managed Payments，与 shipping 参数互斥，需显式关闭
             "managed_payments[enabled]": "false",
             "payment_intent_data[metadata][order_no]": order_no,
-            "metadata[order_no]": order_no,
         }
-        for idx, cc in enumerate((allowed_countries or [])[:20]):
-            data[f"shipping_address_collection[allowed_countries][{idx}]"] = cc
+        # order_no is a routing/security field. Apply caller metadata first,
+        # then write the reserved value so a collision cannot redirect a
+        # verified payment to another order.
         for key, val in (metadata or {}).items():
-            data[f"metadata[{key}]"] = val
+            if key != "order_no":
+                data[f"metadata[{key}]"] = val
+        data["metadata[order_no]"] = order_no
+        for idx, cc in enumerate(self._allowed_countries(allowed_countries)):
+            data[f"shipping_address_collection[allowed_countries][{idx}]"] = cc
         if customer_email:
             data["customer_email"] = customer_email
         i = 0
@@ -84,7 +139,8 @@ class StripeShopClient:
         async with httpx.AsyncClient(timeout=self.timeout) as http:
             resp = await http.post(
                 f"{self.base_url}/v1/checkout/sessions", data=data,
-                auth=(self.api_key, ""))
+                auth=(self.api_key, ""),
+                headers=self._headers(idempotency_key))
         return self._check(resp)
 
     @staticmethod
@@ -105,12 +161,24 @@ class StripeShopClient:
         async with httpx.AsyncClient(timeout=self.timeout) as http:
             resp = await http.get(
                 f"{self.base_url}/v1/checkout/sessions/{session_id}",
-                auth=(self.api_key, ""))
+                auth=(self.api_key, ""),
+                headers=self._headers())
+        return self._check(resp)
+
+    async def expire_checkout_session(self, session_id: str) -> dict:
+        """Expire an unpaid Checkout Session so an orphan cannot be paid later."""
+        if not session_id:
+            raise StripeShopError("empty session id")
+        async with httpx.AsyncClient(timeout=self.timeout) as http:
+            resp = await http.post(
+                f"{self.base_url}/v1/checkout/sessions/{session_id}/expire",
+                auth=(self.api_key, ""), headers=self._headers())
         return self._check(resp)
 
     async def create_refund(self, payment_intent: str,
                             reason: str = "requested_by_customer",
-                            amount_cents: int = 0) -> dict:
+                            amount_cents: int = 0,
+                            idempotency_key: str = "") -> dict:
         """按 payment_intent 退款；amount_cents > 0 时为部分退款，否则全额。"""
         if not payment_intent:
             raise StripeShopError("empty payment intent")
@@ -119,7 +187,8 @@ class StripeShopClient:
             data["amount"] = str(int(amount_cents))
         async with httpx.AsyncClient(timeout=self.timeout) as http:
             resp = await http.post(f"{self.base_url}/v1/refunds",
-                                   data=data, auth=(self.api_key, ""))
+                                   data=data, auth=(self.api_key, ""),
+                                   headers=self._headers(idempotency_key))
         return self._check(resp)
 
     async def ping(self) -> dict:
@@ -129,29 +198,49 @@ class StripeShopClient:
         """
         async with httpx.AsyncClient(timeout=self.timeout) as http:
             resp = await http.get(f"{self.base_url}/v1/balance",
-                                  auth=(self.api_key, ""))
+                                  auth=(self.api_key, ""),
+                                  headers=self._headers())
         return self._check(resp)
 
 
 def verify_webhook_signature(payload: bytes, sig_header: str,
                              secret: str = "", tolerance: int = 300) -> bool:
-    """Stripe-Signature 头验签（t=...,v1=...），HMAC-SHA256 + 防重放窗口。"""
-    secret = secret or settings.STRIPE_SHOP_WEBHOOK_SECRET
-    if not secret or not sig_header:
+    """Stripe-Signature 头验签（t=...,v1=...），HMAC-SHA256 + 防重放窗口。
+
+    ``secret``/配置可在轮换窗口用逗号分隔新旧 endpoint secret；任一密钥
+    命中即通过。Stripe secret 本身不含逗号，单值配置保持完全兼容。
+    """
+    configured = secret or settings.STRIPE_SHOP_WEBHOOK_SECRET
+    secrets = [item.strip() for item in configured.split(",") if item.strip()]
+    if not secrets or not sig_header:
         return False
-    parts = dict(p.split("=", 1) for p in sig_header.split(",")
-                 if "=" in p)
-    t, v1 = parts.get("t", "").strip(), parts.get("v1", "").strip()
-    if not t or not v1:
+    timestamp = ""
+    signatures: list[str] = []
+    for raw_part in sig_header.split(","):
+        if "=" not in raw_part:
+            continue
+        key, value = raw_part.split("=", 1)
+        key, value = key.strip(), value.strip()
+        if key == "t":
+            # Stripe emits one timestamp. Reject duplicates rather than
+            # silently selecting one attacker-controlled value.
+            if timestamp:
+                return False
+            timestamp = value
+        elif key == "v1" and value:
+            # Secret rotation can produce multiple v1 signatures; all are
+            # valid candidates for comparison.
+            signatures.append(value)
+    if not timestamp or not signatures:
         return False
     try:
-        if abs(time.time() - int(t)) > tolerance:
+        if abs(time.time() - int(timestamp)) > tolerance:
             return False
-        expected = hmac.new(
-            secret.encode(), f"{t}.".encode() + payload,
-            hashlib.sha256).hexdigest()
-        return any(hmac.compare_digest(expected, v)
-                   for v in v1.split(" "))
+        signed = f"{timestamp}.".encode() + payload
+        expected = [hmac.new(item.encode(), signed, hashlib.sha256).hexdigest()
+                    for item in secrets]
+        return any(hmac.compare_digest(candidate, value)
+                   for candidate in expected for value in signatures)
     except Exception:
         log.exception("stripe webhook signature verification failed")
         return False

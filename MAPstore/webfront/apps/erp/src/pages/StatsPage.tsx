@@ -43,7 +43,7 @@ export function StatsPage() {
 
       <Card
         title="📈 运营分析"
-        desc="ERP 商家使用行为 + 商城买家行为（自埋点）"
+        desc="电商工作台商家行为 + 商城买家行为（自埋点）"
         actions={
           <div className="flex items-center gap-2">
             {[7, 30].map((d) => (

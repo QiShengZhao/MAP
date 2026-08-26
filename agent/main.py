@@ -13,6 +13,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import settings
+from app.infra.db_bindings import PLATFORM
+from app.infra.readiness import check_readiness
 # 激活 AgentDef/WorkflowDef/Skill 的版本快照监听器。该副作用属于 Agent
 # 运行边界，不能放在共享 app.domain 初始化中，否则 X 应用会反向依赖 Agent。
 from app.domain import version_models as _version_models  # noqa: F401
@@ -58,7 +60,10 @@ app = FastAPI(title="MAP Agent Service", version="1.0.0", lifespan=lifespan)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BodySizeLimitMiddleware)
 if settings.ENV == "production":
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.TRUSTED_HOSTS)
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=[*settings.TRUSTED_HOSTS, "agent"],
+    )
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -92,3 +97,8 @@ app.include_router(internal_api.router)
 @app.get("/healthz")
 async def healthz():
     return {"ok": True}
+
+
+@app.get("/readyz")
+async def readyz():
+    return await check_readiness(PLATFORM)

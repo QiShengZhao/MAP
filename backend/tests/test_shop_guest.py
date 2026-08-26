@@ -64,9 +64,12 @@ def _patch_stripe(monkeypatch, sink=None):
 
 
 async def _guest_order(client, product, monkeypatch, email="buyer@guest.com",
-                       sink=None):
+                       sink=None, idempotency_key=None):
     _patch_stripe(monkeypatch, sink)
+    headers = ({"Idempotency-Key": idempotency_key}
+               if idempotency_key else None)
     r = await client.post("/v1/shop/orders",
+                          headers=headers,
                           json={"product_id": product.id, "qty": 1,
                                 "address": ADDR, "guest_email": email})
     assert r.status_code == 200, r.text
@@ -102,6 +105,66 @@ async def test_guest_checkout_requires_valid_email(client, db_session,
                               json={"product_id": product.id, "qty": 1,
                                     "address": ADDR, "guest_email": bad})
         assert r.status_code == 400, f"{bad} 应被拒绝"
+
+
+async def test_guest_checkout_idempotency_replays_original_order(
+        client, db_session, monkeypatch):
+    _, product = await _setup(db_session)
+    key = "guest-checkout-retry-1"
+    sink = []
+    first = await _guest_order(client, product, monkeypatch, sink=sink,
+                               idempotency_key=key)
+    second = await _guest_order(client, product, monkeypatch, sink=sink,
+                                idempotency_key=key)
+
+    assert second["order_id"] == first["order_id"]
+    assert second["order_no"] == first["order_no"]
+    assert second["checkout_url"] == first["checkout_url"]
+    assert second["guest_token"] is None  # never persist credential plaintext
+    assert sink == ["buyer@guest.com"], "retry must not create another payment session"
+    await db_session.refresh(product)
+    assert product.stock == 9, "retry must not reserve stock twice"
+
+
+async def test_checkout_idempotency_key_rejects_different_payload(
+        client, db_session, monkeypatch):
+    _, product = await _setup(db_session)
+    key = "guest-checkout-conflict-1"
+    await _guest_order(client, product, monkeypatch, idempotency_key=key)
+    r = await client.post("/v1/shop/orders", headers={"Idempotency-Key": key},
+                          json={"product_id": product.id, "qty": 2,
+                                "address": ADDR, "guest_email": "buyer@guest.com"})
+    assert r.status_code == 409
+    assert "idempotency" in r.json()["detail"]
+
+
+async def test_waffo_checkout_uses_stable_attempt_external_reference(
+        client, db_session, monkeypatch):
+    """Waffo has no HTTP header primitive; its merchant external ID is stable."""
+    _, product = await _setup(db_session)
+    product.payment_provider = "waffo"
+    product.waffo_product_id = "PROD_attempt"
+    await db_session.commit()
+    from app.infra import waffo
+
+    captured = {}
+    monkeypatch.setattr(waffo.PancakeClient, "__init__", lambda self: None)
+
+    async def create(self, product_id, currency, **kwargs):
+        captured["product_id"] = product_id
+        captured.update(kwargs)
+        return {"sessionId": "waffo_attempt", "checkoutUrl": "https://waffo.test/c"}
+
+    monkeypatch.setattr(waffo.PancakeClient, "create_checkout_session", create)
+    key = "waffo-checkout-attempt-1"
+    r = await client.post("/v1/shop/orders", headers={"Idempotency-Key": key},
+                          json={"product_id": product.id, "qty": 1,
+                                "address": ADDR, "guest_email": "waffo@guest.com"})
+
+    assert r.status_code == 200, r.text
+    assert captured["product_id"] == "PROD_attempt"
+    assert captured["external_order_id"] == f"shop:{key}"
+    assert captured["metadata"]["order_no"] == r.json()["order_no"]
 
 
 async def test_logged_in_order_has_no_guest_token(client, db_session,

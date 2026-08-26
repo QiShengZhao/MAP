@@ -5,6 +5,9 @@ forwarded to the physical database owner and no commerce ORM is imported here.
 """
 from __future__ import annotations
 
+import json
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
@@ -15,11 +18,13 @@ from app.infra.commerce_admin_client import (
     catalog_admin_client, order_admin_client,
 )
 from app.infra.db import get_db
+from app.infra.erp_events_client import erp_events_client
 from app.infra.redis_client import get_redis
 
 
 router = APIRouter()
 padm = Depends(require_platform_admin)
+log = logging.getLogger("api.platform.commerce")
 
 
 async def _platform_tenant(db) -> str:
@@ -37,6 +42,38 @@ async def _catalog(request: Request, db) -> object:
 async def _order(request: Request, db) -> object:
     return await order_admin_client.forward(
         request, platform_tenant_id=await _platform_tenant(db))
+
+
+async def _record_payment_channel_audit(request: Request, auth: AuthContext,
+                                        response) -> None:
+    """Best-effort audit delivery after the Order-owned operation committed.
+
+    The channel mutation is authoritative once the Order response is received.
+    An ERP audit transport failure must be observable, but cannot turn that
+    completed mutation into an HTTP error that prompts an operator retry.
+    """
+    suffix = request.url.path.removeprefix(
+        "/v1/platform/payment-channels").strip("/")
+    provider = suffix.split("/", 1)[0] if suffix else ""
+    action = {"GET": "payment_channel.viewed",
+              "POST": "payment_channel.created",
+              "PUT": "payment_channel.updated",
+              "DELETE": "payment_channel.deleted"}[request.method]
+    if suffix.endswith("/probe"):
+        action = "payment_channel.probed"
+    try:
+        safe_body = json.loads(bytes(response.body)) if response.body else {}
+    except (TypeError, ValueError):
+        safe_body = {}
+    try:
+        await erp_events_client.record_audit(
+            tenant_id=auth.tenant_id, actor_id=auth.user_id,
+            actor_kind=auth.actor_kind, action=action,
+            entity_type="payment_channel", entity_id=provider,
+            after=safe_body,
+            metadata={"source": "platform_commerce_facade"})
+    except Exception:  # audit is post-commit observability, never user outcome
+        log.exception("payment-channel audit delivery failed after owner success")
 
 
 
@@ -80,6 +117,8 @@ async def catalog_admin_facade(request: Request, auth: AuthContext = padm,
 @router.api_route("/payment-channels/{provider}/probe", methods=["POST"])
 @router.api_route("/orders/export.csv", methods=["GET"])
 @router.api_route("/orders", methods=["GET"])
+@router.api_route("/orders/erp-stock-outbox", methods=["GET"])
+@router.api_route("/orders/erp-stock-outbox/{outbox_id}/replay", methods=["POST"])
 @router.api_route("/orders/{order_id}/ship", methods=["POST"])
 @router.api_route("/orders/{order_id}/refund", methods=["POST"])
 @router.api_route("/refund-requests", methods=["GET"])
@@ -91,7 +130,14 @@ async def catalog_admin_facade(request: Request, auth: AuthContext = padm,
 @router.api_route("/shipments/{shipment_id}/tracking", methods=["GET"])
 async def order_admin_facade(request: Request, auth: AuthContext = padm,
                              db=Depends(get_db)):
-    return await _order(request, db)
+    response = await _order(request, db)
+    if request.url.path.startswith("/v1/platform/payment-channels"):
+        # Authentication and actor identity are Platform-owned, so the
+        # administrative audit belongs here while channel state remains
+        # exclusively Order-owned.  Only the already-redacted response is
+        # recorded; request bodies may contain a plaintext secret.
+        await _record_payment_channel_audit(request, auth, response)
+    return response
 
 
 @router.api_route("/shops/{tenant_id}/settlement", methods=["GET"])

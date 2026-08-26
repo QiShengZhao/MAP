@@ -27,6 +27,7 @@ from MAPstore.backend.domain import (  # noqa: F401,E402
     e3_b2b,
     e4_apac,
     erp_models,
+    fulfillment_saga_models,
     order_event_models,
     order_models,
     support_models,

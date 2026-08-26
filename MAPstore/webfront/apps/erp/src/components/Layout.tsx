@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "@map/shared";
-import { ERP_NAVIGATION } from "../navigation";
+import { canAccessErpPermission, ERP_NAVIGATION } from "../navigation";
 
 const NAV = ERP_NAVIGATION.map((n) => ({
   to: n.route,
   key: n.label,
+  section: n.section,
+  permission: n.permission,
   icon: n.icon ?? "•",
   end: n.end ?? n.route === "/",
 }));
@@ -27,6 +29,7 @@ export function Layout() {
   };
 
   const title = TITLES[pathname] ?? "工作台";
+  const visibleNav = NAV.filter((item) => session && canAccessErpPermission(item.permission, session.role));
 
   return (
     <div className="flex h-full">
@@ -42,31 +45,37 @@ export function Layout() {
           </span>
           {!collapsed && (
             <div className="min-w-0">
-              <b className="block truncate text-[15px]">MAP · ERP</b>
-              <small className="block truncate text-dim">一站式跨境运营</small>
+              <b className="block truncate text-[15px]">MAP · 电商工作台</b>
+              <small className="block truncate text-dim">商家经营与履约中心</small>
             </div>
           )}
         </div>
         <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto px-2 py-2">
-          {NAV.map((n) => (
-            <NavLink
-              key={n.to}
-              to={n.to}
-              end={n.end}
-              title={collapsed ? n.key : undefined}
-              className={({ isActive }) =>
-                `flex items-center gap-2.5 rounded-md px-2.5 py-[7px] text-[13px] transition-colors ${
-                  collapsed ? "justify-center" : ""
-                } ${
-                  isActive
-                    ? "bg-accent/10 font-medium text-accent"
-                    : "text-dim hover:bg-surface hover:text-text"
-                }`
-              }
-            >
-              <span className="text-base leading-none">{n.icon}</span>
-              {!collapsed && <span className="truncate">{n.key}</span>}
-            </NavLink>
+          {visibleNav.map((n, index) => (
+            <div key={n.to}>
+              {!collapsed && (index === 0 || visibleNav[index - 1].section !== n.section) && (
+                <div className="px-2.5 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-dim/70">
+                  {n.section}
+                </div>
+              )}
+              <NavLink
+                to={n.to}
+                end={n.end}
+                title={collapsed ? n.key : undefined}
+                className={({ isActive }) =>
+                  `flex items-center gap-2.5 rounded-md px-2.5 py-[7px] text-[13px] transition-colors ${
+                    collapsed ? "justify-center" : ""
+                  } ${
+                    isActive
+                      ? "bg-accent/10 font-medium text-accent"
+                      : "text-dim hover:bg-surface hover:text-text"
+                  }`
+                }
+              >
+                <span className="text-base leading-none">{n.icon}</span>
+                {!collapsed && <span className="truncate">{n.key}</span>}
+              </NavLink>
+            </div>
           ))}
         </nav>
         {!collapsed && (
@@ -97,7 +106,7 @@ export function Layout() {
           <div className="ml-auto flex items-center gap-3">
             {isPlatformAdmin && (
               <span className="rounded-full bg-accent/15 px-2 py-0.5 text-xs text-accent">
-                平台账号
+                平台管理员
               </span>
             )}
             {!collapsed && (

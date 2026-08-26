@@ -714,6 +714,11 @@ const Platform = (() => {
           el('span', {class: 'dim'}, `${(z.countries || []).join(', ')} · 首件 ${money(z.base_fee_cents)} · 加件 ${money(z.addl_item_fee_cents)}` +
             (z.per_kg_fee_cents
               ? ` · 计重 ${money(z.per_kg_fee_cents)}/kg（免 ${z.free_weight_g || 0}g）`
+              : '') +
+            ` · ${z.service_level === 'tracked_standard' ? 'Tracked standard' : 'Tracked'} · ETA ${z.eta_min_business_days || 0}-${z.eta_max_business_days || 0} business days` +
+            (z.free_shipping_threshold_cents
+              ? ` · 满 ${money(z.free_shipping_threshold_cents)} 免邮` +
+                (z.free_shipping_max_weight_g ? `（≤${z.free_shipping_max_weight_g}g）` : '')
               : '')),
           el('span', {class: 'spacer'}),
           el('button', {class: 'mini ghost', onclick: () => zoneForm(z)}, '编辑'),
@@ -748,6 +753,16 @@ const Platform = (() => {
       value: String((v.per_kg_fee_cents ?? 0) / 100)});
     const freeG = el('input', {type: 'number',
       value: String(v.free_weight_g ?? 0)});
+    const freeThreshold = el('input', {type: 'number',
+      value: String((v.free_shipping_threshold_cents ?? 0) / 100)});
+    const freeMaxWeight = el('input', {type: 'number',
+      value: String(v.free_shipping_max_weight_g ?? 0)});
+    const handling = el('input', {type: 'number', min: '0',
+      value: String(v.handling_business_days ?? v.processing_business_days ?? 0)});
+    const transitMin = el('input', {type: 'number', min: '0',
+      value: String(v.transit_min_business_days ?? 0)});
+    const transitMax = el('input', {type: 'number', min: '0',
+      value: String(v.transit_max_business_days ?? 0)});
     openModal(z ? `编辑分区 — ${z.name}` : '新增运费分区', el('div', {class: 'form'},
       field('分区名称 *', name),
       field('国家代码列表 *', countries, '逗号分隔的 ISO 二字码，如 US, CA'),
@@ -755,7 +770,12 @@ const Platform = (() => {
       field('加件运费（元/件）', addl),
       field('计重费率（元/千克）', perKg,
         '0 表示不计重；超出免重部分按商品重量加收'),
-      field('免重克数', freeG, '该重量以内不收计重费')), [
+      field('免重克数', freeG, '该重量以内不收计重费'),
+      field('满额免邮门槛（元）', freeThreshold, '0 表示不启用'),
+      field('满额免邮最大重量（克）', freeMaxWeight, '0 表示不限制重量'),
+      field('处理时效（工作日）', handling),
+      field('运输时效最短（工作日）', transitMin),
+      field('运输时效最长（工作日）', transitMax, '买家看到的 ETA 为处理 + 运输')), [
       el('button', {class: 'ghost', onclick: zonesDlg}, '返回'),
       el('button', {onclick: async () => {
         const body = {
@@ -766,6 +786,11 @@ const Platform = (() => {
           addl_item_fee_cents: Math.round(parseFloat(addl.value || '0') * 100),
           per_kg_fee_cents: Math.round(parseFloat(perKg.value || '0') * 100),
           free_weight_g: parseInt(freeG.value || '0', 10) || 0,
+          free_shipping_threshold_cents: Math.round(parseFloat(freeThreshold.value || '0') * 100),
+          free_shipping_max_weight_g: parseInt(freeMaxWeight.value || '0', 10) || 0,
+          handling_business_days: parseInt(handling.value || '0', 10) || 0,
+          transit_min_business_days: parseInt(transitMin.value || '0', 10) || 0,
+          transit_max_business_days: parseInt(transitMax.value || '0', 10) || 0,
         };
         if (!body.name || !body.countries.length) {
           toast('请填写分区名称与国家列表', 'error');

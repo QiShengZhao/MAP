@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, EmptyState, Spinner, useAuth, type AdminBlogPost } from "@map/shared";
+import { QueryError } from "../components/QueryError";
 
 export function CommerceBlogPage() {
   const { admin } = useAuth();
@@ -12,7 +13,7 @@ export function CommerceBlogPage() {
   const emptyForm = { slug: "", title: "", excerpt: "", body: "", status: "draft" as string, titles: {} as Record<string, string>, excerpts: {} as Record<string, string>, bodies: {} as Record<string, string> };
   const [form, setForm] = useState(emptyForm);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["admin-blog"],
     queryFn: () => admin.platformBlogPosts(),
   });
@@ -65,6 +66,8 @@ export function CommerceBlogPage() {
       {err && <p className="mb-3 text-sm text-err">{err}</p>}
       {isLoading ? (
         <div className="flex justify-center py-10"><Spinner /></div>
+      ) : isError ? (
+        <QueryError error={error} onRetry={() => refetch()} label="博客数据加载失败" />
       ) : posts.length === 0 ? (
         <EmptyState title="暂无文章" hint="点击右上角「新建文章」开始创作" />
       ) : (

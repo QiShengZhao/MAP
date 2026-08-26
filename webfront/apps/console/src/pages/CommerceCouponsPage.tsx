@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, EmptyState, Spinner, useAuth, type AdminCoupon } from "@map/shared";
+import { QueryError } from "../components/QueryError";
 
 export function CommerceCouponsPage() {
   const { admin } = useAuth();
@@ -9,7 +10,7 @@ export function CommerceCouponsPage() {
   const [err, setErr] = useState("");
   const [form, setForm] = useState({ code: "", kind: "percent" as "percent" | "fixed", value: "10", min_subtotal_cents: "0", max_uses: "0", active: true });
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["admin-coupons"],
     queryFn: () => admin.platformCoupons(),
   });
@@ -74,6 +75,8 @@ export function CommerceCouponsPage() {
       </div>
       {isLoading ? (
         <div className="flex justify-center py-10"><Spinner /></div>
+      ) : isError ? (
+        <QueryError error={error} onRetry={() => refetch()} label="优惠券数据加载失败" />
       ) : coupons.length === 0 ? (
         <EmptyState title="暂无优惠券" hint="在上方创建第一张券" />
       ) : (

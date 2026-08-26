@@ -7,11 +7,15 @@ all run against the ORDER database in one service process.
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from MAPstore.backend.domain.commerce_order_models import Order
+from MAPstore.backend.domain.order_models import CheckoutSaga
+from app.infra.db import session_for
+from app.infra.db_bindings import ORDER
+from app.infra.service_client import catalog_client
 from MAPstore.services.shop_order import order_statemachine as osm
 from MAPstore.services.shop_order.api import _restock_order, confirm_shop_order
 
@@ -50,8 +54,17 @@ async def cancel_unpaid(db, cutoff: str) -> dict:
                             order.order_no)
                 continue
             if session.get("payment_status") == "paid":
-                await confirm_shop_order(
-                    db, order.order_no, session.get("payment_intent") or "")
+                found = await confirm_shop_order(
+                    db, order.order_no, session.get("payment_intent") or "",
+                    amount_cents=session.get("amount_total"),
+                    currency=session.get("currency"))
+                if not found:
+                    # A paid provider session with incomplete/mismatched money
+                    # facts is an incident, not permission to cancel or mark
+                    # paid. Leave it pending for the next reconciliation tick.
+                    log.error("paid session reconciliation rejected: %s",
+                              order.order_no)
+                    continue
                 confirmed += 1
                 continue
         try:
@@ -66,3 +79,182 @@ async def cancel_unpaid(db, cutoff: str) -> dict:
     if cancelled or confirmed:
         await db.commit()
     return {"cancelled": cancelled, "confirmed": confirmed}
+
+
+async def _release_saga_stock(db, saga: CheckoutSaga) -> None:
+    """Release a reservation only after replaying its original intent."""
+    if not saga.stock_lines:
+        return
+    rows = [{"product_id": row["product_id"],
+             "variant_id": row.get("variant_id", ""),
+             "qty": int(row["qty"])} for row in saga.stock_lines]
+    result = await catalog_client.adjust_stock(
+        rows, tenant_id=saga.tenant_id, release=True,
+        idempotency_key=f"{saga.stock_operation_key}:release", db=db)
+    if not result.get("ok"):
+        raise RuntimeError("catalog checkout compensation rejected")
+
+
+async def _replay_saga_reservation(db, saga: CheckoutSaga) -> None:
+    """Make an uncertain reservation definite using its original idempotency keys."""
+    for row in saga.stock_lines or []:
+        result = await catalog_client.adjust_stock(
+            [{"product_id": row["product_id"],
+              "variant_id": row.get("variant_id", ""),
+              "qty": int(row["qty"])}],
+            tenant_id=saga.tenant_id,
+            idempotency_key=row["idempotency_key"], db=db)
+        if not result.get("ok"):
+            raise RuntimeError("catalog checkout reservation replay rejected")
+
+
+async def _recover_checkout_saga(db, saga: CheckoutSaga) -> None:
+    """Finish or compensate one stale checkout intent without process memory."""
+    order = None
+    if saga.order_id:
+        order = await db.scalar(select(Order).where(Order.id == saga.order_id))
+    if order is None:
+        order = await db.scalar(select(Order).where(
+            Order.checkout_idempotency_key == saga.checkout_key))
+    if order is not None:
+        saga.status = "committed"
+        saga.order_id = order.id
+        saga.provider_ref = (order.stripe_session_id or order.waffo_session_id or "")
+        saga.checkout_url = order.checkout_url or ""
+        saga.last_error = ""
+        await db.commit()
+        return
+
+    # A crash can happen after Catalog commits but before this checkpoint. A
+    # replay first makes the reservation definite; the release then cannot
+    # accidentally add stock for a line whose original request never landed.
+    await _replay_saga_reservation(db, saga)
+    if not saga.stock_lines:
+        saga.status = "compensated"
+        saga.last_error = ""
+        await db.commit()
+        return
+
+    if saga.status in {"started", "reserving", "inventory_reserved"}:
+        await _release_saga_stock(db, saga)
+        saga.status = "compensated"
+        saga.last_error = ""
+        await db.commit()
+        return
+
+    provider_name = (saga.payment_provider or "").lower()
+    if provider_name != "stripe":
+        # Waffo has no durable expire/refund adapter in this service. Keep the
+        # reservation and make the incident explicit rather than releasing
+        # stock while a provider-side checkout may still be payable.
+        saga.status = "manual_review"
+        saga.last_error = "orphan checkout provider requires manual review"
+        await db.commit()
+        return
+
+    from MAPstore.backend.platform_services.payment import get_payment_provider
+    provider = await get_payment_provider(db, "stripe")
+    payload = saga.checkout_payload or {}
+    if not saga.provider_ref:
+        checkout = await provider.create_checkout(
+            order_no=saga.order_no, currency=payload["currency"],
+            items=payload["items"], success_url=payload["success_url"],
+            cancel_url=payload.get("cancel_url", ""),
+            country=payload.get("country", ""),
+            shipping_fee_cents=int(payload.get("shipping_fee_cents", 0)),
+            tax_cents=int(payload.get("tax_cents", 0)),
+            allowed_countries=payload.get("allowed_countries", []),
+            customer_email=payload.get("customer_email") or None,
+            metadata=payload.get("metadata", {}),
+            idempotency_key=payload["idempotency_key"])
+        if not checkout.ok or not checkout.provider_ref:
+            raise RuntimeError("orphan checkout recreation failed")
+        saga.provider_ref = checkout.provider_ref
+        saga.checkout_url = checkout.checkout_url or ""
+        await db.commit()
+
+    session = await provider.retrieve(saga.provider_ref)
+    payment_status = str(session.get("payment_status") or "").lower()
+    if payment_status == "paid":
+        payment_ref = str(session.get("payment_intent") or "")
+        if not payment_ref:
+            saga.status = "manual_review"
+            saga.last_error = "paid orphan checkout has no payment reference"
+            await db.commit()
+            return
+        refund = await provider.refund(
+            payment_ref, idempotency_key=f"map-orphan-refund:{saga.id}")
+        if not isinstance(refund, dict) or not refund.get("id"):
+            raise RuntimeError("orphan checkout refund was not confirmed")
+    else:
+        # Stripe returns ``status=expired`` on a replay after a successful
+        # expire call. Treat that terminal state as success so a worker retry
+        # never turns an already-compensated checkout into a permanent error.
+        session_status = str(session.get("status") or "").lower()
+        if session_status != "expired":
+            expired = await provider.expire_checkout(saga.provider_ref)
+            if not isinstance(expired, dict) or (
+                    not expired.get("id") and
+                    expired.get("status") != "expired"):
+                raise RuntimeError("orphan checkout expiration was not confirmed")
+
+    await _release_saga_stock(db, saga)
+    saga.status = "compensated"
+    saga.last_error = ""
+    await db.commit()
+
+
+async def reconcile_checkout_sagas(db, *, limit: int = 20,
+                                   stale_after_minutes: int = 5) -> dict:
+    """Recover committed/abandoned checkout intents and report outcomes."""
+    now = datetime.utcnow()
+    cutoff = now - timedelta(minutes=max(0, stale_after_minutes))
+    active = ("started", "reserving", "inventory_reserved", "checkout_pending",
+              "checkout_created", "failed", "reconciling")
+    rows = (await db.scalars(select(CheckoutSaga).where(
+        CheckoutSaga.status.in_(active),
+        CheckoutSaga.available_at <= now,
+        or_(CheckoutSaga.updated_at <= cutoff,
+            CheckoutSaga.updated_at.is_(None))).with_for_update(skip_locked=True)
+        .order_by(CheckoutSaga.created_at).limit(min(max(limit, 1), 100)))).all()
+    recovered = failed = 0
+    for saga in rows:
+        saga.status = "reconciling"
+        saga.attempts = int(saga.attempts or 0) + 1
+        saga.updated_at = now
+    if rows:
+        await db.commit()
+    for saga in rows:
+        saga_id = saga.id
+        try:
+            await _recover_checkout_saga(db, saga)
+            recovered += 1
+        except Exception as exc:  # retain a durable retryable incident
+            await db.rollback()
+            current = await db.get(CheckoutSaga, saga_id)
+            if current is None:
+                continue
+            current.status = "failed"
+            current.last_error = str(exc)[:2000]
+            current.available_at = datetime.utcnow() + timedelta(
+                seconds=min(300, 2 ** min(int(current.attempts or 1), 8)))
+            current.updated_at = datetime.utcnow()
+            await db.commit()
+            failed += 1
+            log.exception("checkout saga recovery failed id=%s", saga.id)
+    return {"scanned": len(rows), "recovered": recovered, "failed": failed}
+
+
+async def checkout_saga_loop(interval: float = 30.0) -> None:
+    """Continuously recover checkout side effects after process/DB failures."""
+    import asyncio
+
+    while True:
+        try:
+            async with session_for(ORDER) as db:
+                await reconcile_checkout_sagas(db)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("checkout saga recovery loop failed")
+        await asyncio.sleep(interval)

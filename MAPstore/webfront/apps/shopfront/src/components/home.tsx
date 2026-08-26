@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { useI18n } from "@/i18n";
 import { useSeo } from "@/seo/useSeo";
 import { useCategories, useProducts } from "@/api/hooks";
 import { cn } from "@/lib/cn";
-import { Container, SectionTitle, CategoryCard, ProductCard, CountdownTimer, Skeleton, EmptyState, CountUp } from "./ui";
+import { Container, SectionTitle, CategoryCard, ProductCard, CountdownTimer, Skeleton, CountUp } from "./ui";
 import { BannerCarousel } from "./content";
 import {
   Reveal,
@@ -20,6 +20,69 @@ import {
 export function HomePage() {
   useSeo();
   return <HomeSections />;
+}
+
+/** Apple Store 的商品入口密度 + Google Store 的场景导购，落在真实目录搜索上。 */
+function CommerceHero() {
+  const { t } = useI18n();
+  const navigate = useNavigate();
+  const [query, setQuery] = useState("");
+  const { data: categories } = useCategories();
+  const departments = (categories ?? []).filter((category) => !category.parent_id);
+  const { data: products, isLoading } = useProducts({ sort: "new", limit: 2 });
+  const starters = [t("home.aiPrompt1"), t("home.aiPrompt2"), t("home.aiPrompt3")];
+  const submit = (value = query) => {
+    const next = value.trim();
+    navigate(next ? `/search?q=${encodeURIComponent(next)}` : "/shop");
+  };
+
+  return (
+    <section className="relative overflow-hidden border-b border-line bg-[radial-gradient(circle_at_80%_10%,rgba(36,99,170,0.16),transparent_34%),linear-gradient(180deg,#f8fbff_0%,#ffffff_100%)] py-10 sm:py-14">
+      <div className="pointer-events-none absolute -left-20 top-24 h-56 w-56 rounded-full border-[40px] border-cobalt-50/80" />
+      <Container className="relative grid items-center gap-10 lg:grid-cols-[1.05fr_.95fr]">
+        <div>
+          <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-cobalt-200 bg-white px-3 py-1.5 text-xs font-semibold text-cobalt-700 shadow-sm">
+            <span className="relative flex h-2 w-2"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-jade opacity-60" /><span className="relative inline-flex h-2 w-2 rounded-full bg-jade" /></span>
+            {t("home.aiBadge")}
+          </div>
+          <h1 className="max-w-2xl font-serif text-4xl font-semibold leading-[1.08] text-ink sm:text-6xl">{t("home.shopHeroTitle")}</h1>
+          <p className="mt-4 max-w-xl text-base leading-7 text-ink-dim sm:text-lg">{t("home.shopHeroSub")}</p>
+          <form className="mt-7 rounded-2xl border border-cobalt-200 bg-white p-2 shadow-lift" onSubmit={(event) => { event.preventDefault(); submit(); }}>
+            <div className="flex items-center gap-2">
+              <span className="ml-3 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-cobalt-50 text-cobalt-700" aria-hidden="true">✦</span>
+              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("home.aiPlaceholder")} aria-label={t("home.aiPlaceholder")} className="min-w-0 flex-1 border-0 bg-transparent px-1 py-3 text-sm text-ink outline-none placeholder:text-ink-faint sm:text-base" />
+              <button type="submit" className="btn-primary shrink-0 px-4 sm:px-6">{t("home.aiSubmit")}</button>
+            </div>
+          </form>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {starters.map((starter) => <button key={starter} type="button" onClick={() => { setQuery(starter); submit(starter); }} className="chip bg-white text-xs transition-colors hover:border-cobalt-300 hover:text-cobalt-700">{starter}</button>)}
+          </div>
+        </div>
+
+        <div className="rounded-[28px] border border-cobalt-100 bg-white/90 p-4 shadow-lift backdrop-blur sm:p-5">
+          <div className="mb-4 flex items-end justify-between gap-4">
+            <div><p className="eyebrow">{t("home.latestEyebrow")}</p><h2 className="mt-1 font-serif text-2xl font-semibold text-ink">{t("home.latestTitle")}</h2></div>
+            <Link to="/shop?sort=new" className="shrink-0 text-sm font-medium link-cobalt">{t("common.viewAll")} →</Link>
+          </div>
+          {isLoading ? (
+            <div className="grid grid-cols-2 gap-3"><Skeleton className="h-72 rounded-2xl" /><Skeleton className="h-72 rounded-2xl" /></div>
+          ) : products?.items.length ? (
+            <div className="grid grid-cols-2 gap-3">{products.items.map((product) => <ProductCard key={product.id} p={product} />)}</div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              {[
+                { icon: "◇", title: t("home.discoverNew"), to: "/shop?sort=new" },
+                { icon: "⌁", title: t("home.discoverDeals"), to: "/sale" },
+                { icon: "◎", title: t("home.discoverPopular"), to: "/shop?sort=rating" },
+                { icon: "✦", title: t("home.discoverGifts"), to: "/kits" },
+              ].map((entry) => <Link key={entry.to} to={entry.to} className="group flex min-h-32 flex-col justify-between rounded-2xl bg-cobalt-50/70 p-4 transition-all hover:-translate-y-0.5 hover:bg-cobalt-100/70"><span className="text-2xl text-cobalt-600">{entry.icon}</span><span className="font-medium text-ink group-hover:text-cobalt-700">{entry.title} →</span></Link>)}
+            </div>
+          )}
+        </div>
+      </Container>
+      {departments.length > 0 && <Container className="relative mt-9 flex gap-3 overflow-x-auto pb-2">{departments.slice(0, 12).map((category) => <Link key={category.id} to={`/c/${category.slug || category.id}`} className="chip shrink-0 bg-white px-4 py-2 text-sm shadow-sm hover:border-cobalt-300 hover:text-cobalt-700">{category.name}</Link>)}</Container>}
+    </section>
+  );
 }
 
 function VideoHero() {
@@ -57,6 +120,7 @@ function VideoHero() {
 export function CategoryShowcase() {
   const { t } = useI18n();
   const { data: cats, isLoading } = useCategories();
+  const departments = (cats ?? []).filter((category) => !category.parent_id);
   return (
     <section className="py-14">
       <Container>
@@ -70,11 +134,18 @@ export function CategoryShowcase() {
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
             {Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-32" />)}
           </div>
-        ) : !cats || cats.length === 0 ? (
-          <EmptyState title={t("common.empty")} hint="Categories will appear here once catalog data is connected." />
+        ) : departments.length === 0 ? (
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+            {[
+              { icon: "◇", title: t("home.discoverNew"), to: "/shop?sort=new" },
+              { icon: "⌁", title: t("home.discoverDeals"), to: "/sale" },
+              { icon: "◎", title: t("home.discoverPopular"), to: "/shop?sort=rating" },
+              { icon: "✦", title: t("home.discoverGifts"), to: "/kits" },
+            ].map((entry) => <Link key={entry.to} to={entry.to} className="group rounded-2xl border border-line bg-white p-5 shadow-card transition-all hover:-translate-y-1 hover:shadow-lift"><span className="text-3xl text-cobalt-600">{entry.icon}</span><h3 className="mt-6 font-medium text-ink group-hover:text-cobalt-700">{entry.title}</h3></Link>)}
+          </div>
         ) : (
           <Reveal stagger={55} className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
-            {cats.map((c) => <CategoryCard key={c.id} c={c} />)}
+            {departments.map((c) => <CategoryCard key={c.id} c={c} />)}
           </Reveal>
         )}
       </Container>
@@ -137,15 +208,7 @@ export function TrendingNow() {
       </section>
     );
   }
-  if (items.length === 0) {
-    return (
-      <section className="py-14">
-        <Container>
-          <EmptyState title={t("common.empty")} hint="Trending products will appear here once catalog data is connected." />
-        </Container>
-      </section>
-    );
-  }
+  if (items.length === 0) return null;
   return (
     <HorizontalGallery
       eyebrow={t("home.trendStripEyebrow")}
@@ -153,6 +216,21 @@ export function TrendingNow() {
       items={items}
       to="/shop?sort=rating"
     />
+  );
+}
+
+function AiShoppingGuide() {
+  const { t } = useI18n();
+  const steps = [
+    { n: "01", icon: "⌁", title: t("home.aiStep1Title"), body: t("home.aiStep1Body") },
+    { n: "02", icon: "◇", title: t("home.aiStep2Title"), body: t("home.aiStep2Body") },
+    { n: "03", icon: "✓", title: t("home.aiStep3Title"), body: t("home.aiStep3Body") },
+  ];
+  return (
+    <section className="py-16"><Container><div className="overflow-hidden rounded-[32px] bg-cobalt-900 text-white shadow-lift"><div className="grid lg:grid-cols-[.82fr_1.18fr]">
+      <div className="relative flex flex-col justify-between overflow-hidden p-8 sm:p-10"><div className="absolute -right-24 -top-24 h-64 w-64 rounded-full border-[52px] border-white/5" /><div className="relative"><div className="text-xs font-semibold uppercase tracking-[0.2em] text-cobalt-200">{t("home.aiBadge")}</div><h2 className="mt-3 font-serif text-3xl font-semibold sm:text-4xl">{t("home.aiGuideTitle")}</h2><p className="mt-4 max-w-md leading-7 text-cobalt-100/85">{t("home.aiGuideSub")}</p></div><Link to={`/search?q=${encodeURIComponent(t("home.aiPrompt1"))}`} className="btn mt-8 w-fit bg-white text-cobalt-800 hover:bg-cobalt-50">{t("home.aiTry")} →</Link></div>
+      <div className="grid gap-px bg-white/10 sm:grid-cols-3">{steps.map((step) => <div key={step.n} className="flex min-h-64 flex-col bg-cobalt-800/80 p-7"><div className="flex items-center justify-between text-cobalt-200"><span className="text-2xl">{step.icon}</span><span className="text-xs tracking-widest">{step.n}</span></div><h3 className="mt-auto font-serif text-xl font-semibold">{step.title}</h3><p className="mt-2 text-sm leading-6 text-cobalt-100/75">{step.body}</p></div>)}</div>
+    </div></div></Container></section>
   );
 }
 
@@ -187,7 +265,7 @@ function TrustBar() {
 function StatsBand() {
   const { t } = useI18n();
   const stats = [
-    { value: 120, suffix: "+", label: t("home.statCountries"), decimals: 0 },
+    { value: 1, suffix: "", label: t("home.statCountries"), decimals: 0 },
     { value: 50, suffix: "k+", label: t("home.statCustomers"), decimals: 0 },
     { value: 4.9, suffix: "★", label: t("home.statRating"), decimals: 1 },
     { value: 1, suffix: "M+", label: t("home.statOrders"), decimals: 0 },
@@ -260,47 +338,21 @@ function Newsletter() {
 }
 
 export function HomeSections() {
-  const { t } = useI18n();
   return (
     <>
+      {/* Keep the landing page commerce-first. Brand/editorial modules belong on
+          CMS pages; rendering all of them here pushed the catalog below the fold
+          and repeated the same discovery/promotions message several times. */}
       <BannerCarousel />
-      <VideoHero />
-      <Marquee items={[t("home.mq1"), t("home.mq2"), t("home.mq3"), t("home.mq4"), t("home.mq5"), t("home.mq6")]} />
-      <TrustBar />
+      <CommerceHero />
       <Reveal>
         <CategoryShowcase />
       </Reveal>
+      <TrendingNow />
       <Reveal>
         <Promotions />
       </Reveal>
-      <ScrollyVideo
-        steps={[
-          { kicker: t("home.scrollK1"), title: t("home.scrollT1"), sub: t("home.scrollS1") },
-          { kicker: t("home.scrollK2"), title: t("home.scrollT2"), sub: t("home.scrollS2") },
-          { kicker: t("home.scrollK3"), title: t("home.scrollT3"), sub: t("home.scrollS3") },
-        ]}
-      />
-      <EditorialSplit
-        eyebrow={t("home.ed1Eyebrow")}
-        title={t("home.ed1Title")}
-        body={t("home.ed1Body")}
-        cta={t("home.ed1Cta")}
-        to="/shop?sort=new"
-        video={DEMO_VIDEOS.product}
-      />
-      <TrendingNow />
-      <EditorialSplit
-        eyebrow={t("home.ed2Eyebrow")}
-        title={t("home.ed2Title")}
-        body={t("home.ed2Body")}
-        cta={t("home.ed2Cta")}
-        to="/coverage"
-        video={DEMO_VIDEOS.scroll}
-        reverse
-      />
-      <SocialFeed />
-      <StatsBand />
-      <Newsletter />
+      <TrustBar />
     </>
   );
 }

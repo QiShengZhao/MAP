@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from MAPstore.backend.domain import erp_models  # noqa: F401  注册 ERP 表（shop-apply 写 erp_audit_events）
 from app.domain.models import PLATFORM_TENANT_SLUG, SellerShop, Tenant
+from MAPstore.backend.domain.c6_ugc_models import ProductQuestion
 from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.backend.domain.commerce_order_models import Order, ShippingZone
 
@@ -150,6 +151,44 @@ async def test_seller_shop_detail_and_order(client, db_session, monkeypatch):
     r = await client.post("/v1/shop/orders", headers=h, json={
         "product_id": platform_product.id, "qty": 1, "address": ADDR})
     assert r.status_code == 200, r.text
+
+
+async def test_seller_context_covers_quote_payment_and_question(
+        client, db_session, monkeypatch):
+    """Every buyer-facing operation must resolve the same seller shop."""
+    _patch_stripe(monkeypatch)
+    reg, buyer_headers = await _register(client, "buyer-seller@x.com", "buyer-seller")
+    buyer_tenant = reg["tenant_id"]
+    seller_reg, _ = await _register(client, "seller-context@x.com", "seller-context")
+    seller_tid = seller_reg["tenant_id"]
+    await _mk_shop_catalog(db_session, seller_tid, [("Seller Context Item", 2000)])
+    db_session.add(SellerShop(tenant_id=seller_tid, store_name="Context Shop",
+                              store_slug="context-shop", status="active"))
+    await db_session.commit()
+    product = await db_session.scalar(select(Product).where(Product.tenant_id == seller_tid))
+
+    quote = await client.get("/v1/shop/quote", params={
+        "country": "US", "items": f"{product.id}:1", "shop": "context-shop"})
+    assert quote.status_code == 200 and quote.json()["subtotal_cents"] == 2000
+    methods = await client.get("/v1/shop/payment-methods", params={
+        "country": "US", "currency": "USD", "shop": "context-shop"})
+    assert methods.status_code == 200
+    reviews = await client.get(
+        f"/v1/shop/products/{product.id}/reviews",
+        params={"shop": "context-shop"})
+    assert reviews.status_code == 200
+    qa = await client.get(f"/v1/shop/ugc/products/{product.id}/qa",
+                          params={"shop": "context-shop"})
+    assert qa.status_code == 200
+
+    question = await client.post("/v1/shop/ugc/questions", headers=buyer_headers,
+                                 json={"product_id": product.id,
+                                       "shop": "context-shop",
+                                       "question": "Does this ship this week?"})
+    assert question.status_code == 200, question.text
+    row = await db_session.get(ProductQuestion, question.json()["id"])
+    assert row.tenant_id == seller_tid and row.user_id != seller_tid
+    assert row.user_id and buyer_tenant != seller_tid
 
 
 async def test_inactive_shop_not_visible(client, db_session):

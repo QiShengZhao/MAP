@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { EmptyState, Spinner, useAuth, type AdminOrder } from "@map/shared";
+import { QueryError } from "../components/QueryError";
 
 const STATUS: Record<string, { l: string; cls: string }> = {
   pending: { l: "待支付", cls: "bg-yellow-500/15 text-yellow-500" },
@@ -16,7 +17,7 @@ export function CommerceOrdersPage() {
   const { admin } = useAuth();
   const [status, setStatus] = useState("");
   const [q, setQ] = useState("");
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["admin-orders", status, q],
     queryFn: () => admin.platformOrders({ status: status || undefined, q: q || undefined }),
   });
@@ -39,6 +40,8 @@ export function CommerceOrdersPage() {
       </div>
       {isLoading ? (
         <div className="flex justify-center py-10"><Spinner /></div>
+      ) : isError ? (
+        <QueryError error={error} onRetry={() => refetch()} label="订单数据加载失败" />
       ) : orders.length === 0 ? (
         <EmptyState title="暂无订单" hint="买家下单后会出现在这里" />
       ) : (

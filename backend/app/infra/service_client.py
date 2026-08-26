@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from types import SimpleNamespace
 
@@ -31,6 +32,15 @@ log = logging.getLogger("infra.service_client")
 
 
 _TIMEOUT = httpx.Timeout(5.0, connect=2.0)
+# Platform currently lives on a remote Neon region while the commerce services
+# run in HK. A cold TLS/database wake-up is routinely ~6s, so the generic 5s
+# budget turns a healthy authoritative read into a false 503. Keep ordinary
+# service RPCs tight, but give cross-region identity/shop reads and the outer
+# Stripe webhook hop explicit end-to-end budgets.
+_PLATFORM_TIMEOUT = httpx.Timeout(10.0, connect=2.0)
+_CATALOG_TIMEOUT = httpx.Timeout(15.0, connect=2.0)
+_STRIPE_WEBHOOK_TIMEOUT = httpx.Timeout(15.0, connect=2.0)
+_READ_RETRY_DELAY = 0.2
 
 
 class StockAdjustResult(dict):
@@ -48,6 +58,7 @@ class ServiceClient:
 
     #: settings 里的 URL 字段名，如 "CATALOG_SERVICE_URL"
     url_setting: str = ""
+    request_timeout: httpx.Timeout = _TIMEOUT
 
     def __init__(self, force_local: bool = False):
         self._force_local = force_local
@@ -67,14 +78,33 @@ class ServiceClient:
         「假装成功」比拒绝服务危险得多。
         """
         url = f"{self.base_url}{path}"
-        try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-                r = await client.request(
-                    method, url,
-                    headers={"X-Internal-Token": settings.INTERNAL_TOKEN}, **kw)
-        except httpx.HTTPError as exc:
-            log.error("service rpc failed: %s %s (%s)", method, url, exc)
-            raise HTTPException(503, "upstream service unavailable")
+        # One bounded retry is reserved for safe reads.  Cross-region platform
+        # identity resolution can hit a transient database/TLS cold start; a
+        # second GET is safe, while retrying stock/payment writes here would be
+        # money-unsafe unless that endpoint supplies its own idempotency key.
+        attempts = 2 if method.upper() in {"GET", "HEAD"} else 1
+        r = None
+        for attempt in range(attempts):
+            try:
+                async with httpx.AsyncClient(timeout=self.request_timeout) as client:
+                    r = await client.request(
+                        method, url,
+                        headers={"X-Internal-Token": settings.INTERNAL_TOKEN}, **kw)
+            except httpx.HTTPError as exc:
+                if attempt + 1 < attempts:
+                    log.warning("service rpc transient failure, retrying: %s %s (%s)",
+                                method, url, exc)
+                    await asyncio.sleep(_READ_RETRY_DELAY)
+                    continue
+                log.error("service rpc failed: %s %s (%s)", method, url, exc)
+                raise HTTPException(503, "upstream service unavailable")
+            if r.status_code >= 500 and attempt + 1 < attempts:
+                log.warning("service rpc transient 5xx, retrying: %s %s -> %s",
+                            method, url, r.status_code)
+                await asyncio.sleep(_READ_RETRY_DELAY)
+                continue
+            break
+        assert r is not None
         if r.status_code >= 500:
             log.error("service rpc 5xx: %s %s -> %s", method, url, r.status_code)
             raise HTTPException(503, "upstream service error")
@@ -107,6 +137,7 @@ class PlatformClient(ServiceClient):
     """平台域（users / tenants）。远端 = 主 API 进程。"""
 
     url_setting = "PLATFORM_SERVICE_URL"
+    request_timeout = _PLATFORM_TIMEOUT
 
     async def record_usage(self, payload: dict, db=None) -> bool:
         """Record platform-owned usage through its RPC boundary."""
@@ -276,6 +307,11 @@ class AgentClient(ServiceClient):
 class CatalogClient(ServiceClient):
     """商品域（products / variants）。"""
 
+    # Public Catalog reads may fan out to the cross-region Platform authority
+    # on a cold cache.  The API gateway must outlive that bounded downstream
+    # call instead of returning 503 while Catalog completes successfully.
+    request_timeout = _CATALOG_TIMEOUT
+
     url_setting = "CATALOG_SERVICE_URL"
 
     async def list_synonyms(self, tenant_id: str, db=None) -> list[dict]:
@@ -351,6 +387,8 @@ class CatalogClient(ServiceClient):
 
     async def list_products(self, *, tenant_id: str, keyword: str = "",
                             category_id: str = "", active: bool | None = None,
+                            product_ids: list[str] | None = None,
+                            low_stock_only: bool = False,
                             page: int = 1, page_size: int = 20, db=None) -> dict:
         if not self.remote and db is None:
             raise HTTPException(503, "catalog product RPC unavailable")
@@ -358,10 +396,13 @@ class CatalogClient(ServiceClient):
             raise HTTPException(503, "service RPC unavailable")
             return await product_list(ProductListIn(tenant_id=tenant_id, keyword=keyword,
                                                     category_id=category_id, active=active,
+                                                    product_ids=product_ids,
+                                                    low_stock_only=low_stock_only,
                                                     page=page, page_size=page_size), db)
         return await self._call("POST", "/internal/catalog/products/list", json={
             "tenant_id": tenant_id, "keyword": keyword, "category_id": category_id,
-            "active": active, "page": page, "page_size": page_size})
+            "active": active, "product_ids": product_ids,
+            "low_stock_only": low_stock_only, "page": page, "page_size": page_size})
 
     async def update_product(self, *, tenant_id: str, product_id: str,
                              patch: dict, operation_id: str = "", db=None) -> dict:
@@ -395,6 +436,7 @@ class CatalogClient(ServiceClient):
     async def upsert_product_draft(self, *, tenant_id: str, payload: dict,
                                    previous_product_id: str = "",
                                    proposed_update: bool = False,
+                                   operation_id: str = "",
                                    db=None) -> dict:
         """Create/update an ERP product draft through the catalog boundary.
 
@@ -404,7 +446,8 @@ class CatalogClient(ServiceClient):
         """
         body = {"tenant_id": tenant_id, "payload": payload,
                 "previous_product_id": previous_product_id,
-                "proposed_update": proposed_update}
+                "proposed_update": proposed_update,
+                "operation_id": operation_id}
         if not self.remote:
             if db is not None:
                 raise HTTPException(503, "service RPC unavailable")
@@ -448,13 +491,14 @@ class CatalogClient(ServiceClient):
         return vars(row)
 
     async def delete_product(self, *, tenant_id: str, product_id: str,
-                             db=None) -> dict:
+                             operation_id: str = "", db=None) -> dict:
         """Compensate a product created by an aborted cross-service saga."""
         if not self.remote:
             raise HTTPException(503, "catalog RPC unavailable")
         return await self._call(
             "DELETE", f"/internal/catalog/products/{product_id}",
-            params={"tenant_id": tenant_id})
+            params={"tenant_id": tenant_id,
+                    "operation_id": operation_id})
 
     async def variants(self, *, tenant_id: str, product_ids: list[str],
                        include_inactive: bool = True, db=None) -> list[dict]:
@@ -547,7 +591,8 @@ class CatalogClient(ServiceClient):
         """
         if delta == 0:
             return {"ok": True, "deduplicated": True}
-        payload = {"lines": [{"product_id": product_id,
+        payload = {"tenant_id": tenant_id,
+                   "lines": [{"product_id": product_id,
                                "variant_id": variant_id,
                                "qty": abs(delta)}],
                    "release": delta > 0,
@@ -559,7 +604,7 @@ class CatalogClient(ServiceClient):
         if db is None:
             raise HTTPException(503, "catalog stock RPC unavailable")
         return await adjust_stock_local(
-            db, payload["lines"], release=payload["release"],
+            db, tenant_id, payload["lines"], release=payload["release"],
             fulfill_reserved=fulfill_reserved)
 
     async def products_brief(self, product_ids: list[str], db=None
@@ -629,7 +674,8 @@ class CatalogClient(ServiceClient):
             return data.get("lines", [])
         raise HTTPException(503, "catalog RPC unavailable")
 
-    async def adjust_stock(self, lines: list[dict], *, release: bool = False,
+    async def adjust_stock(self, lines: list[dict], *, tenant_id: str,
+                           release: bool = False,
                            idempotency_key: str = "", db=None) -> StockAdjustResult:
         """扣减（或回补）库存，整批原子成功/失败；False = 库存不足。
 
@@ -639,18 +685,20 @@ class CatalogClient(ServiceClient):
         分库模式在 catalog 侧独立提交，幂等键防支付回调重放重复扣减，
         调用方失败时必须以 release=True 补偿。
         """
-        payload = {"lines": lines, "release": release,
+        payload = {"tenant_id": tenant_id, "lines": lines, "release": release,
                    "idempotency_key": idempotency_key}
         if self.remote:
             data = await self._call("POST", "/internal/catalog/stock/adjust",
                                     json=payload)
             return StockAdjustResult(data)
         if db is not None:
-            return StockAdjustResult(await adjust_stock_local(db, lines, release=release))
+            return StockAdjustResult(await adjust_stock_local(
+                db, tenant_id, lines, release=release))
         from app.infra.db import session_maker
         from app.infra.db_bindings import CATALOG
         async with session_maker(CATALOG)() as local_db:
-            result = await adjust_stock_local(local_db, lines, release=release)
+            result = await adjust_stock_local(
+                local_db, tenant_id, lines, release=release)
             if result.get("ok"):
                 await local_db.commit()
             else:
@@ -705,7 +753,8 @@ class OrderClient(ServiceClient):
         if not self.remote:
             raise HTTPException(503, "order RPC unavailable")
         try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            async with httpx.AsyncClient(
+                    timeout=_STRIPE_WEBHOOK_TIMEOUT) as client:
                 response = await client.post(
                     f"{self.base_url}/internal/orders/payment/stripe-webhook",
                     content=payload,
@@ -971,7 +1020,7 @@ def promo_rule_snapshot(rule) -> dict:
             "created_at": rule.created_at.isoformat()}
 
 
-async def adjust_stock_local(db, lines: list[dict], *, release: bool,
+async def adjust_stock_local(db, tenant_id: str, lines: list[dict], *, release: bool,
                              fulfill_reserved: bool = False) -> bool:
     """整批库存增减（单库路径 / catalog /internal 端点共用）。
 

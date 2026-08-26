@@ -6,3 +6,13 @@
 - Update the affected README status, capability matrix, API, architecture, project structure, deployment, or verification description so it matches the code truthfully.
 - A code change without a corresponding `README.md` update is incomplete and must not be committed or pushed.
 - Before committing, verify that any staged code change is accompanied by a staged `README.md` change.
+
+## Production delivery standard (mandatory)
+
+- When the user asks to launch, go live, deploy to production, or validate against launch standards, treat the request as an end-to-end production delivery. A minimal patch, prototype, local-only fix, partial audit, or list of follow-up work is not completion.
+- Complete every engineering-fixable P0 and P1 item within the requested scope. Do not defer large, difficult, cross-service, migration, test, deployment, observability, security, performance, or integration work to the user merely because a smaller patch is available.
+- Delivery includes, as applicable: code and configuration, schema/data migrations, dependency and image builds, secret wiring without disclosure, deployment manifests, rollout, health/readiness probes, cross-service integration, production-like end-to-end tests, security and money-safety checks, observability, backup/rollback preparation, and truthful documentation.
+- Do not declare a production task complete until the requested production environment is deployed and verified on its real entry points. Local tests and sandbox tests are necessary evidence, but they do not substitute for production rollout and post-deploy smoke checks.
+- Use explicit release gates with fail-closed behavior. Record the exact commands/checks and distinguish verified facts from assumptions. Never weaken a gate, fabricate business data, or silently fall back to fake services to obtain a passing result.
+- Inputs that only the user or business owner can decide—such as countries served, prices, shipping fees, delivery SLAs, legal text, live-account approval, or credentials not already authorized—must normally be requested as concrete blockers. If the user authorizes using industry/platform standards, research current authoritative benchmarks and choose conservative, reversible launch defaults; document the benchmark, assumptions, and rollback/edit path instead of returning the decision to the user. Continue all independent engineering work while waiting, and never present those business decisions as engineering work left for the user to finish.
+- Preserve the requested product boundary. If the user excludes a subsystem (for example Agent), do not change, deploy, or broaden into that subsystem while completing the rest of the production delivery.

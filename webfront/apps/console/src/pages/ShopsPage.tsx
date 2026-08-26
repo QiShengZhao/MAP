@@ -9,6 +9,7 @@ import {
   useAuth,
   type AdminShop,
 } from "@map/shared";
+import { QueryError } from "../components/QueryError";
 
 const STATUS: Record<string, { l: string; cls: string }> = {
   apply: { l: "待审核", cls: "bg-yellow-500/15 text-yellow-500" },
@@ -27,7 +28,7 @@ export function ShopsPage() {
   const [editing, setEditing] = useState<AdminShop | null>(null);
   const [rate, setRate] = useState("");
 
-  const { data, isLoading, refetch } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["admin-shops", status, keyword],
     queryFn: () => admin.listAdminShops({ status: status || undefined, keyword: keyword || undefined, page_size: 200 }),
   });
@@ -87,6 +88,8 @@ export function ShopsPage() {
 
       {isLoading ? (
         <div className="flex justify-center py-10"><Spinner /></div>
+      ) : isError ? (
+        <QueryError error={error} onRetry={() => refetch()} label="店铺数据加载失败" />
       ) : shops.length === 0 ? (
         <EmptyState title="暂无店铺" hint="商家提交入驻申请后会出现在这里" />
       ) : (

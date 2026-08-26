@@ -12,6 +12,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import settings
+from app.infra.db_bindings import SUPPORT
+from app.infra.readiness import check_readiness
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_support import api as support_api
@@ -34,7 +36,10 @@ app = FastAPI(title="MAP Shop Support Service", version="1.0.0",
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BodySizeLimitMiddleware)
 if settings.ENV == "production":
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.TRUSTED_HOSTS)
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=[*settings.TRUSTED_HOSTS, "shop-support"],
+    )
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -51,3 +56,8 @@ app.include_router(support_internal.router)
 @app.get("/healthz")
 async def healthz():
     return {"ok": True}
+
+
+@app.get("/readyz")
+async def readyz():
+    return await check_readiness(SUPPORT)

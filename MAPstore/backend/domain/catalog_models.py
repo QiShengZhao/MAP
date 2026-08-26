@@ -140,6 +140,30 @@ class ProductVariant(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
+
+
+class StockAdjustmentIdempotency(Base):
+    """Durable receipt for a Catalog stock adjustment.
+
+    The receipt is committed in the same transaction as the stock mutation.
+    This makes a retry after a failed commit eligible to run again, while a
+    committed receipt prevents a network retry from applying the mutation a
+    second time.  The request hash rejects reuse of a key for different stock
+    operations.
+    """
+    __tablename__ = "stock_adjustment_idempotencies"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key",
+                         name="uq_stock_adjustment_idempotency_tenant_key"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 index=True)
+
+
 class PurchaseOrder(Base):
     """采购单（PO）：供应商补货 → 到仓后校准库存。
 

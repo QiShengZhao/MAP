@@ -15,34 +15,34 @@ export const useProducts = (params?: Record<string, any>, enabled = true) =>
     enabled,
   });
 
-export const useProduct = (idOrSlug?: string) =>
+export const useProduct = (idOrSlug?: string, shop?: string) =>
   useQuery({
-    queryKey: ["product", idOrSlug, currentLang()],
-    queryFn: () => shopApi.getProduct(idOrSlug as string),
+    queryKey: ["product", idOrSlug, shop, currentLang()],
+    queryFn: () => shopApi.getProduct(idOrSlug as string, shop),
     enabled: !!idOrSlug,
   });
 
-export const useReviews = (idOrSlug?: string) =>
+export const useReviews = (idOrSlug?: string, shop?: string) =>
   useQuery({
-    queryKey: ["reviews", idOrSlug],
-    queryFn: () => shopApi.getReviews(idOrSlug as string),
+    queryKey: ["reviews", idOrSlug, shop],
+    queryFn: () => shopApi.getReviews(idOrSlug as string, shop),
     enabled: !!idOrSlug,
   });
 
-export const useProductQa = (idOrSlug?: string) =>
+export const useProductQa = (idOrSlug?: string, shop?: string) =>
   useQuery({
-    queryKey: ["product-qa", idOrSlug, currentLang()],
-    queryFn: () => shopApi.getProductQa(idOrSlug as string),
+    queryKey: ["product-qa", idOrSlug, shop, currentLang()],
+    queryFn: () => shopApi.getProductQa(idOrSlug as string, shop),
     enabled: !!idOrSlug,
   });
 
-export const useAskProductQuestion = (idOrSlug?: string) => {
+export const useAskProductQuestion = (idOrSlug?: string, shop?: string) => {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (payload: { product_id: string; question: string }) =>
+    mutationFn: (payload: { product_id: string; question: string; shop?: string }) =>
       shopApi.askProductQuestion(payload),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["product-qa", idOrSlug] });
+      qc.invalidateQueries({ queryKey: ["product-qa", idOrSlug, shop] });
     },
   });
 };

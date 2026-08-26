@@ -1,4 +1,5 @@
 """Order-owned carrier tracking poller."""
+import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from MAPstore.backend.domain.commerce_order_models import (
 from MAPstore.backend.platform_services.carriers import (
     RegistrationResult, get_carrier_adapter, normalize_carrier_status)
 from MAPstore.contracts.order import ALLOWED as ORDER_ALLOWED, DELIVERED
+from MAPstore.services.shop_order import order_statemachine as osm
 
 import logging
 log = logging.getLogger("shop_order.tracking")
@@ -252,7 +254,24 @@ async def poll_shop_tracking() -> int:
             order = orders.get(shipment.order_id)
             siblings = [s for s in siblings_by_order.get(shipment.order_id, [])
                         if s.id != shipment.id]
+            original_order_status = order.status if order is not None else ""
             _apply_tracking_status(shipment, order, status, siblings=siblings)
+            if (order is not None and order.status == DELIVERED
+                    and original_order_status != DELIVERED):
+                # The pure helper keeps its historical in-memory contract for
+                # adapter tests, while persistence must use the order CAS state
+                # machine. Otherwise a simultaneous refund can be overwritten
+                # by a late carrier poll after the row lock snapshot.
+                order.status = original_order_status
+                try:
+                    await osm.transition(
+                        db, order, DELIVERED,
+                        reason=f"carrier delivered shipment {shipment.id}")
+                except (osm.InvalidOrderTransition,
+                        osm.StaleOrderTransition):
+                    log.warning(
+                        "delivery transition rejected after concurrent order change: %s",
+                        order.order_no)
             if shipment.status == "shipped" and events:
                 shipment.status = "in_transit"
             changed = (await _append_tracking_events(db, shipment, events)
@@ -261,3 +280,18 @@ async def poll_shop_tracking() -> int:
             await db.commit()
             log.info("track17 poll updated %d shipments", updated)
     return updated
+
+
+async def tracking_poll_loop() -> None:
+    """Continuously refresh active buyer shipments inside their owner service.
+
+    Keeping this loop in Order lets the independently deployed commerce stack
+    update tracking without requiring the platform/Agent scheduler process.
+    """
+    interval = max(settings.TRACK17_POLL_MINUTES, 5) * 60
+    while True:
+        try:
+            await poll_shop_tracking()
+        except Exception:  # noqa: BLE001
+            log.exception("shop tracking poll error")
+        await asyncio.sleep(interval)

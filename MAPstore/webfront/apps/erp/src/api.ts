@@ -1,4 +1,4 @@
-// ERP 工作台 API 封装（/v1/erp/* 九大模块）
+// 电商工作台 API 封装（兼容使用 /v1/erp/* 技术路径）
 import type { ApiClient, McpServerDef, WorkflowDef, WorkflowRun } from "@map/shared";
 
 export interface ErpProduct {
@@ -8,6 +8,9 @@ export interface ErpProduct {
   active: boolean; image_url: string; barcode: string;
   purchase_price_cents: number; supplier_name: string; source_channel: string;
   sales_30d: number; in_transit: number; listing_status: string;
+  variant_count: number; active_variant_count: number; variant_stock: number;
+  spu_stock: number; stock_source: "spu" | "sku"; low_stock: boolean;
+  storefront_ready: boolean;
   replenishment: "high" | "mid" | "low";
 }
 export interface ErpVariant {
@@ -15,7 +18,7 @@ export interface ErpVariant {
   price_cents: number; stock: number; reserved_stock: number; safety_stock: number;
   weight_g: number; image_url: string; active: boolean;
 }
-export interface ErpImageRow { id: string; url: string; sort_order: number; is_primary: boolean }
+export interface ErpImageRow { id: string; url: string; sort_order: number; is_primary: boolean; source?: "erp" | "catalog" }
 export interface ErpProductDetail {
   product: Record<string, unknown> & { option_names?: string[]; name?: string; image_url?: string };
   variants: ErpVariant[];
@@ -23,7 +26,7 @@ export interface ErpProductDetail {
   channels?: Array<{ channel: string; status: string; external_id: string; last_synced_at: string | null; last_error: string }>;
 }
 export interface ErpWarehouse { id: string; name: string; code: string; region: string; is_default: boolean; active: boolean }
-export interface ErpInventoryRow { id: string; product_id: string; product_name: string; variant_id: string; warehouse: string; qty: number; locked_qty: number; safety_stock: number }
+export interface ErpInventoryRow { id: string; product_id: string; product_name: string; variant_id: string; sku: string; warehouse: string; qty: number; locked_qty: number; available: number; safety_stock: number; source: "warehouse" | "catalog_unallocated" }
 export interface ErpSupplier { id: string; name: string; contact_person: string; phone: string; email: string; country: string; source_channel: string; external_id: string; payment_terms: string; rating: number; active: boolean; note: string }
 export interface PurchaseSuggestion { product_id: string; variant_id?: string; sku?: string; name: string; stock: number; safety_stock: number; sold_30d: number; velocity_daily?: number; reorder_point?: number; on_order?: number; suggest_qty: number; urgency?: "urgent" | "soon" | "ok" }
 export interface TaskRow { id: string; status: string; created_at: string; error?: string; attempts?: number; max_attempts?: number; source_channel?: string; source_url?: string; product_id?: string; name?: string; migrated_count?: number; action?: string; target_channel?: string; plan_time?: string | null; result_json?: Record<string, unknown>; published?: boolean; target?: string | null }
@@ -45,7 +48,8 @@ export interface AnalyticsOverview {
     top_searches: Array<{ query: string; count: number }>;
   };
 }
-export interface CarrierRow { id: string; code: string; name: string; type: string; api_type: string; tracking_url: string; is_active: boolean; sort_order: number; config: string }
+export interface CarrierRow { id: string; code: string; name: string; type: string; api_type: string; tracking_url: string; is_active: boolean; sort_order: number; config: string; provider_code: number | null }
+export interface Track17CarrierCatalogRow { provider_code: number; name: string; name_en: string; country_iso: string; homepage: string }
 export interface FOrder { id: string; order_no: string; total_cents: number; currency: string; address: Record<string, string>; created_at: string; items: Array<{ product_name: string; qty: number; variant_label: string }> }
 export interface BatchRow { id: string; name: string; carrier: string; carrier_name: string; status: string; order_count: number; print_count: number; created_at: string }
 export interface BatchDetailOrder { order_id: string; order_no: string; status: string; tracking_no: string; carrier: string; carrier_name: string; address: Record<string, string>; items: Array<{ product_name: string; qty: number; variant_label: string }> }
@@ -105,8 +109,19 @@ export interface ShopCoupon {
 }
 export interface ShopTracking {
   carrier: string; tracking_no: string; status: string;
-  track17_registered: boolean; shipped_at: string | null; delivered_at: string | null;
+  track17_registered: boolean; tracking_supported: boolean;
+  shipped_at: string | null; delivered_at: string | null;
   events: Array<{ occurred_at: string | null; location: string; description: string }>;
+}
+export interface LogisticsShipment {
+  id: string; order_id: string; order_no: string; carrier: string; tracking_no: string;
+  status: string; track17_registered: boolean; tracking_supported: boolean; shipped_at: string | null;
+  delivered_at: string | null; event_count: number;
+  latest_event: { occurred_at: string | null; location: string; description: string } | null;
+}
+export interface LogisticsShipmentsResponse {
+  summary: { total: number; in_transit: number; delivered: number; exception: number; unregistered: number };
+  shipments: LogisticsShipment[];
 }
 export interface SupportTicketRow {
   id: string; subject: string; status: string; priority: string; timezone: string;
@@ -304,12 +319,12 @@ export function erpApi(api: ApiClient) {
     createWarehouse: (body: Record<string, unknown>) => api.post("/v1/erp/warehouses", body),
     updateWarehouse: (id: string, body: Record<string, unknown>) => api.put<{ ok: boolean }>(`/v1/erp/warehouses/${id}`, body),
     inventory: (p: { product_id?: string; warehouse_id?: string; low_stock_only?: boolean; keyword?: string; page?: number; page_size?: number }) =>
-      api.get<{ total: number; page: number; page_size: number; items: ErpInventoryRow[] }>("/v1/erp/inventory", q(p)),
+      api.get<{ total: number; page: number; page_size: number; unallocated_count: number; items: ErpInventoryRow[] }>("/v1/erp/inventory", q(p)),
     movement: (body: Record<string, unknown>) => api.post("/v1/erp/inventory/movement", body),
     transfer: (body: Record<string, unknown>) => api.post("/v1/erp/inventory/transfer", body),
     movements: (p: { product_id?: string; page?: number; page_size?: number }) =>
       api.get<{ total: number; page: number; page_size: number; items: Array<{ id: string; type: string; qty: number; reason: string; ref_id: string; created_at: string }> }>("/v1/erp/inventory/movements", q(p)),
-    lowStock: () => api.get<{ products: Array<{ name: string; stock: number; safety_stock: number }>; variants: unknown[] }>("/v1/erp/inventory/low-stock"),
+    lowStock: () => api.get<{ products: Array<{ name: string; stock: number; safety_stock: number }>; variants: Array<{ id: string; sku: string; stock: number; safety_stock: number }> }>("/v1/erp/inventory/low-stock"),
     // 供应商
     suppliers: (p: { keyword?: string; page?: number; page_size?: number }) =>
       api.get<{ total: number; page: number; page_size: number; suppliers: ErpSupplier[] }>("/v1/erp/suppliers", q(p)),
@@ -359,6 +374,10 @@ export function erpApi(api: ApiClient) {
     updateCarrier: (id: string, body: Partial<CarrierRow>) =>
       api.patch<{ ok: boolean }>(`/v1/erp/carriers/${id}`, body),
     deleteCarrier: (id: string) => api.del<{ ok: boolean }>(`/v1/erp/carriers/${id}`),
+    track17CarrierCatalog: (p: { q?: string; country?: string; limit?: number } = {}) =>
+      api.get<{ source: string; total: number; carriers: Track17CarrierCatalogRow[] }>("/v1/erp/carriers/17track/catalog", q(p)),
+    syncTrack17Carriers: (providerCodes: number[]) =>
+      api.post<{ ok: boolean; created: number; updated: number; missing: number[]; total: number }>("/v1/erp/carriers/17track/sync", { provider_codes: providerCodes }),
     // 打单发货
     fulfillmentOrders: () => api.get<{ orders: FOrder[] }>("/v1/erp/fulfillment/orders"),
     batches: () => api.get<{ batches: BatchRow[] }>("/v1/erp/fulfillment/batches"),
@@ -366,7 +385,7 @@ export function erpApi(api: ApiClient) {
       api.post<{ ok: boolean; id: string; order_count: number }>("/v1/erp/fulfillment/batches", body),
     batchDetail: (id: string) => api.get<BatchDetail>(`/v1/erp/fulfillment/batches/${id}`),
     cancelBatch: (id: string) => api.post<{ ok: boolean }>(`/v1/erp/fulfillment/batches/${id}/cancel`, {}),
-    shipBatch: (id: string, tracking: Record<string, string>) => api.post<{ ok: boolean; status: string; shipped: number }>(`/v1/erp/fulfillment/batches/${id}/ship`, { tracking }),
+    shipBatch: (id: string, tracking: Record<string, string>) => api.post<{ ok: boolean; status: string; shipped: number; queued?: number }>(`/v1/erp/fulfillment/batches/${id}/ship`, { tracking }),
     // 商城运营补充：不重复实现 ERP 已有商品/采购/履约页面
     splitOrder: (orderId: string, body: { order_item_id: string; qty: number; reason?: string }) =>
       api.post<{ ok: boolean; child_order_id: string }>(`/v1/erp/orders/${orderId}/split`, body),
@@ -408,6 +427,8 @@ export function erpApi(api: ApiClient) {
     shopOrders: (p?: { status?: string; q?: string }) => api.get<{ orders: ShopOrder[] }>("/v1/erp/shop/orders", q(p)),
     shopOrder: (id: string) => api.get<{ order: ShopOrder }>(`/v1/erp/shop/orders/${id}`),
     shopShipmentTracking: (id: string) => api.get<ShopTracking>(`/v1/erp/shop/shipments/${id}/tracking`),
+    logisticsShipments: (p?: { status?: string; q?: string }) =>
+      api.get<LogisticsShipmentsResponse>("/v1/erp/logistics/shipments", q(p)),
     refundShopOrder: (id: string, body?: { amount_cents?: number }) => api.post<{ ok: boolean; status: string; refund_id: string; refunded_cents: number; restocked: boolean }>(`/v1/erp/shop/orders/${id}/refund`, body ?? {}),
     shopRefundRequests: (status?: string) => api.get<{ refund_requests: ShopRefundRequest[] }>("/v1/erp/shop/refund-requests", q(status ? { status } : undefined)),
     approveShopRefund: (id: string) => api.post<{ ok: boolean; status: string; refund_id: string }>(`/v1/erp/shop/refund-requests/${id}/approve`, {}),

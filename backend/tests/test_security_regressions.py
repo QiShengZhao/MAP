@@ -27,6 +27,18 @@ async def test_websocket_rejects_client_tenant_mismatch(
         await authenticate_websocket(token, "tenant-2", db_session)
 
 
+async def test_websocket_rejects_shared_disabled_user_marker(
+        db_session, redis, monkeypatch):
+    from app.api import routes_ws
+
+    monkeypatch.setattr(routes_ws, "redis_client", redis)
+    await redis.set("auth:deny:user:user-1", "1")
+    token = issue_access("user-1", "tenant-1", "member")
+
+    with pytest.raises(ValueError, match="account disabled"):
+        await authenticate_websocket(token, "tenant-1", db_session)
+
+
 async def test_websocket_requires_workspace_membership(db_session):
     workspace = Workspace(
         id="workspace-1", tenant_id="tenant-1", name="Private")
@@ -50,4 +62,3 @@ async def test_websocket_admin_can_access_tenant_workspace(db_session):
     result = await validate_workspace_access(workspace.id, auth, db_session)
 
     assert result.id == workspace.id
-

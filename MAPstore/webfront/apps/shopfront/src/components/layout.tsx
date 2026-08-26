@@ -9,14 +9,24 @@ import { useCategories } from "@/api/hooks";
 import { mockState } from "@/api/client";
 import { cn } from "@/lib/cn";
 import { money } from "@/lib/format";
-import { Container, Img } from "./ui";
+import { categoryIcon, Container, Img } from "./ui";
+
+function BrandMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 40 40" className={cn("h-9 w-9", className)} aria-hidden="true">
+      <rect x="1" y="1" width="38" height="38" rx="11" fill="#fff" stroke="#DCE5F1" />
+      <path d="M8 29V11" fill="none" stroke="#2D6CDF" strokeWidth="6" strokeLinecap="round" />
+      <path d="M8 11l12 12" fill="none" stroke="#EF6A5B" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M20 23l12-12" fill="none" stroke="#F2B84B" strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M32 11v18" fill="none" stroke="#2FA36B" strokeWidth="6" strokeLinecap="round" />
+    </svg>
+  );
+}
 
 function Logo() {
   return (
     <SmartLink to="/" className="flex items-center gap-2">
-      <span className="flex h-9 w-9 items-center justify-center rounded-full border border-cobalt-200 bg-cobalt-50 font-serif text-lg text-cobalt-700">
-        青
-      </span>
+      <BrandMark />
       <span className="font-serif text-xl font-semibold tracking-tight text-ink">
         MAP <span className="text-cobalt-700">Shop</span>
       </span>
@@ -69,6 +79,10 @@ function MegaMenu() {
   const { t } = useI18n();
   const { data: cats } = useCategories();
   const [open, setOpen] = useState(false);
+  const [activeId, setActiveId] = useState("");
+  const parents = (cats ?? []).filter((category) => !category.parent_id);
+  const active = parents.find((category) => category.id === activeId) ?? parents[0];
+  const children = (cats ?? []).filter((category) => category.parent_id === active?.id);
   return (
     <div className="relative" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
       <NavLink to="/shop" className="nav-link" onMouseEnter={() => setOpen(true)}>
@@ -78,18 +92,32 @@ function MegaMenu() {
         </svg>
       </NavLink>
       {open && (
-        <div className="absolute left-0 top-full z-50 w-[640px] max-w-[90vw] rounded-2xl border border-line bg-white p-5 shadow-lift animate-fadeIn">
-          <div className="grid grid-cols-3 gap-3">
-            {(cats ?? []).slice(0, 9).map((c) => (
-              <SmartLink key={c.id} to={`/c/${c.slug || c.id}`} className="flex items-center gap-2 rounded-xl p-2 hover:bg-cobalt-50">
-                <span className="text-xl">{c.icon || "🛍️"}</span>
-                <span className="text-sm text-ink">{c.name}</span>
+        <div className="absolute left-[-260px] top-full z-50 grid h-[520px] w-[760px] max-w-[90vw] grid-cols-[280px_1fr] overflow-hidden rounded-2xl border border-line bg-white shadow-lift animate-fadeIn">
+          <div className="overflow-y-auto border-r border-line bg-cobalt-50/40 p-2">
+            <div className="px-3 pb-2 pt-2 text-xs font-semibold uppercase tracking-widest text-ink-faint">{t("nav.categories")}</div>
+            {parents.map((category) => (
+              <SmartLink
+                key={category.id}
+                to={`/c/${category.slug || category.id}`}
+                onMouseEnter={() => setActiveId(category.id)}
+                className={cn("flex items-center justify-between rounded-xl px-3 py-2.5 text-sm", active?.id === category.id ? "bg-white font-medium text-cobalt-700 shadow-sm" : "text-ink hover:bg-white/80")}
+              >
+                <span className="flex min-w-0 items-center gap-2"><span className="w-6 text-center text-base">{categoryIcon(category)}</span><span className="truncate">{category.name}</span></span>
+                <span className="text-ink-faint">›</span>
               </SmartLink>
             ))}
           </div>
-          <SmartLink to="/shop" className="mt-3 inline-block text-sm font-medium link-cobalt">
-            {t("common.viewAll")} →
-          </SmartLink>
+          <div className="overflow-y-auto p-6">
+            {active && <>
+              <div className="mb-5 flex items-center justify-between gap-4 border-b border-line pb-4">
+                <SmartLink to={`/c/${active.slug || active.id}`} className="flex items-center gap-3 font-serif text-2xl font-semibold text-ink hover:text-cobalt-700"><span>{categoryIcon(active)}</span>{active.name}</SmartLink>
+                <SmartLink to={`/c/${active.slug || active.id}`} className="shrink-0 text-sm link-cobalt">{t("common.viewAll")} →</SmartLink>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {children.map((category) => <SmartLink key={category.id} to={`/c/${category.slug || category.id}`} className="rounded-xl border border-transparent px-3 py-3 text-sm text-ink-dim hover:border-cobalt-100 hover:bg-cobalt-50 hover:text-cobalt-700">{category.name}</SmartLink>)}
+              </div>
+            </>}
+          </div>
         </div>
       )}
     </div>
@@ -309,9 +337,17 @@ export function Header() {
 
 export function CartDrawer() {
   const { t } = useI18n();
-  const { items, subtotalCents, currency, setQty, remove } = useCart();
+  const { items, subtotalCents, currency, notice, clearNotice, setQty, remove } = useCart();
   const { cartOpen, setCartOpen } = useUI();
   const navigate = useNavigate();
+  useEffect(() => {
+    if (!cartOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setCartOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [cartOpen, setCartOpen]);
   if (!cartOpen) return null;
   return (
     <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true">
@@ -324,6 +360,12 @@ export function CartDrawer() {
           </button>
         </div>
         <div className="flex-1 overflow-y-auto p-5">
+          {notice && (
+            <div className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-err/30 bg-err/10 p-3 text-sm text-err" role="alert">
+              <span>{t(notice)}</span>
+              <button type="button" onClick={clearNotice} aria-label={t("common.close")}>✕</button>
+            </div>
+          )}
           {items.length === 0 ? (
             <p className="py-12 text-center text-ink-dim">{t("cart.empty")}</p>
           ) : (
@@ -337,14 +379,14 @@ export function CartDrawer() {
                     <p className="line-clamp-2 text-sm font-medium text-ink">{i.name}</p>
                     <p className="text-sm text-cobalt-700">{money(i.price_cents, i.currency)}</p>
                     <div className="mt-auto flex items-center gap-2">
-                      <button className="h-7 w-7 rounded-full border border-line" onClick={() => setQty(i.id, i.qty - 1)}>
+                      <button type="button" aria-label={t("product.qtyDec")} className="h-7 w-7 rounded-full border border-line" onClick={() => setQty(i.id, i.qty - 1)}>
                         −
                       </button>
                       <span className="w-6 text-center text-sm">{i.qty}</span>
-                      <button className="h-7 w-7 rounded-full border border-line" onClick={() => setQty(i.id, i.qty + 1)}>
+                      <button type="button" aria-label={t("product.qtyInc")} className="h-7 w-7 rounded-full border border-line" onClick={() => setQty(i.id, i.qty + 1)}>
                         +
                       </button>
-                      <button className="ml-auto text-xs text-ink-faint hover:text-err" onClick={() => remove(i.id)}>
+                      <button type="button" className="ml-auto text-xs text-ink-faint hover:text-err" onClick={() => remove(i.id)}>
                         {t("cart.remove")}
                       </button>
                     </div>

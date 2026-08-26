@@ -6,6 +6,13 @@
  */
 const TOKEN_KEY = "mapshop_token";
 const EMAIL_KEY = "mapshop_email";
+const GUEST_ORDERS_KEY = "mapshop_guest_orders";
+
+export interface GuestOrderAccess {
+  order_no: string;
+  token: string;
+  saved_at: string;
+}
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
@@ -55,5 +62,28 @@ export const session = {
     return () => {
       listeners.delete(fn);
     };
+  },
+};
+
+/**
+ * A guest token is an order credential, not merely a display value.  Retain it
+ * locally immediately after the sole successful create-order response so the
+ * buyer can return from hosted payment and view the order without an account.
+ */
+export const guestOrderStore = {
+  get(): GuestOrderAccess[] {
+    try {
+      const value = JSON.parse(localStorage.getItem(GUEST_ORDERS_KEY) || "[]");
+      return Array.isArray(value) ? value.filter((row): row is GuestOrderAccess =>
+        typeof row?.order_no === "string" && typeof row?.token === "string") : [];
+    } catch {
+      return [];
+    }
+  },
+  save(orderNo: string, token: string) {
+    if (!orderNo || !token) return;
+    const withoutCurrent = guestOrderStore.get().filter((row) => row.order_no !== orderNo);
+    const next = [{ order_no: orderNo, token, saved_at: new Date().toISOString() }, ...withoutCurrent].slice(0, 10);
+    try { localStorage.setItem(GUEST_ORDERS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
   },
 };

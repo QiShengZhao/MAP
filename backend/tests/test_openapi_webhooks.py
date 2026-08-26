@@ -198,6 +198,25 @@ async def test_merchant_business_api_enforces_key_and_scope(
     assert missing.status_code == 401
 
 
+async def test_merchant_product_detail_cannot_cross_tenants(
+        client, db_session):
+    plain = new_api_key_plain()
+    foreign = Product(tenant_id="tenant-d4-foreign", name="Foreign product",
+                      price_cents=1000, stock=3, active=True)
+    db_session.add_all([
+        MerchantApiKey(tenant_id=TENANT, name="merchant-tenant-guard",
+                       key_hash=_hash_key(plain), key_prefix=plain[:8],
+                       secret_masked=_mask(plain), scopes=["product.read"]),
+        foreign,
+    ])
+    await db_session.commit()
+
+    response = await client.get(
+        f"/v1/merchant/products/{foreign.id}",
+        headers={"Authorization": f"Bearer {plain}"})
+    assert response.status_code == 404
+
+
 async def test_webhook_dispatcher_delivers_matching_published_outbox(
         db_session, monkeypatch):
     sub = await create_subscription(

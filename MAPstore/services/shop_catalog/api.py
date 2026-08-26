@@ -19,7 +19,7 @@ from app.infra.db_bindings import CATALOG
 from app.infra.service_client import order_client, platform_client
 from app.infra.simple_cache import cached as _cached
 from MAPstore.services.shop_common import (
-    _load_products, _load_variants, _orders_page_url, _variant_label,
+    _load_products, _orders_page_url, _variant_label,
     _variant_price, _variant_public, _variant_weight, platform_tenant_id,
     resolve_shop_id, _resolve_variant, resolve_product_pricing,
 )
@@ -65,6 +65,23 @@ async def allocate_product_slug(db, tenant_id: str, name: str, *,
 async def _cached_list(key: str, ttl: float, fn):
     """缓存包装：序列化为可缓存结果（列表需包一层避免与 None 混淆）。"""
     return await _cached(key, ttl, fn)
+
+
+async def _load_variants(db, product_ids: list[str]) -> dict[str, list[ProductVariant]]:
+    """Catalog owner-side variant read; never RPC back into this same service."""
+    if not product_ids:
+        return {}
+    rows = (await db.scalars(
+        select(ProductVariant).where(
+            ProductVariant.product_id.in_(product_ids),
+            ProductVariant.active.is_(True),
+        ).order_by(ProductVariant.product_id, ProductVariant.sort_order,
+                   ProductVariant.sku)
+    )).all()
+    grouped: dict[str, list[ProductVariant]] = {}
+    for row in rows:
+        grouped.setdefault(row.product_id, []).append(row)
+    return grouped
 
 
 # ---------- 浏览（免登录） ----------

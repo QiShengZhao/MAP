@@ -5,6 +5,7 @@ from sqlalchemy import select
 from app.infra.db import SessionLocal, set_tenant_context
 from app.infra.redis_client import redis_client
 from app.api.deps import AuthContext
+from app.security.access_denial import is_platform_admin_denied, is_user_denied
 from app.security.jwt_keys import verify
 from app.domain.models import (TenantMember, Workspace, WorkspaceMember, Session,
                                Message, Run, ApprovalRequest, ApprovalStatus)
@@ -22,6 +23,8 @@ async def authenticate_websocket(token, requested_tenant_id, db):
         raise ValueError("tenant mismatch")
     if await redis_client.exists(f"jwt:revoked:{claims['jti']}"):
         raise ValueError("token revoked")
+    if await is_user_denied(redis_client, claims["sub"]):
+        raise ValueError("account disabled")
     await set_tenant_context(db, claims["tid"])
     member = (await db.execute(select(TenantMember).where(
         TenantMember.tenant_id == claims["tid"],
@@ -31,7 +34,9 @@ async def authenticate_websocket(token, requested_tenant_id, db):
     return AuthContext(
         user_id=claims["sub"], tenant_id=claims["tid"],
         role=member.role, jti=claims["jti"],
-        is_platform_admin=bool(claims.get("padm")),
+        is_platform_admin=(bool(claims.get("padm")) and not
+                           await is_platform_admin_denied(
+                               redis_client, claims["sub"])),
     )
 
 
@@ -86,6 +91,16 @@ async def websocket_endpoint(ws: WebSocket):
     try:
         while True:
             frame = json.loads(await ws.receive_text())
+            # A websocket can outlive the short HTTP request that originally
+            # authenticated it.  Re-check the shared account marker before
+            # accepting each client command so a disable is effective on an
+            # already connected client as well.
+            if await is_user_denied(redis_client, user_id):
+                await ws.close(code=4403)
+                break
+            if auth.is_platform_admin and await is_platform_admin_denied(
+                    redis_client, user_id):
+                auth.is_platform_admin = False
             t = frame.get("type")
             if t == "message.create":
                 async with SessionLocal() as db:

@@ -4,10 +4,11 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#f5f5f7">
 <meta name="description" content="{{meta_desc}}">
+<!--SEO_HEAD-->
 <!--HREFLANG-->
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b8cff'/%3E%3Ctext x='16' y='22' font-size='18' font-weight='700' fill='white' text-anchor='middle' font-family='sans-serif'%3EM%3C/text%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="/site/icons/map.svg">
 <style>
-:root{--bg:#ffffff;--bg-alt:#f5f5f7;--text:#1d1d1f;--dim:#86868b;
+:root{--bg:#ffffff;--bg-alt:#f5f5f7;--card:#ffffff;--text:#1d1d1f;--dim:#86868b;
 --accent:#0071e3;--accent-hover:#0077ed;
 --shadow-soft:0 20px 60px rgba(0,0,0,.08);
 --shadow-hover:0 28px 70px rgba(0,0,0,.12);
@@ -39,12 +40,13 @@ background:radial-gradient(circle,rgba(29,29,31,.04),transparent 68%);animation-
 padding:10px 22px;margin-top:16px;border-radius:20px;border:1px solid rgba(0,0,0,.06);
 background:rgba(255,255,255,.72);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
 box-shadow:0 10px 40px rgba(0,0,0,.04)}
-.brand-mark{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;
-background:linear-gradient(135deg,#0071e3,#5856d6);color:#fff;font-weight:700;
+.brand-mark{width:36px;height:36px;border-radius:11px;display:block;
 box-shadow:0 6px 18px rgba(0,113,227,.28)}
+.brand-mark img{display:block;width:100%;height:100%}
 .topbar b{font-size:16px;font-weight:700;letter-spacing:-.01em}
 .topbar small{color:var(--dim);margin-left:6px;font-size:11px;letter-spacing:.08em;text-transform:uppercase}
 .spacer{flex:1}
+.nav-links{display:flex;align-items:center;gap:2px}
 a.link{color:var(--text);text-decoration:none;font-size:13px;font-weight:500;
 padding:7px 14px;border-radius:10px;transition:all .3s cubic-bezier(.22,1,.36,1)}
 a.link:hover{color:var(--accent);background:rgba(0,113,227,.06)}
@@ -97,6 +99,24 @@ box-shadow:0 14px 34px rgba(0,113,227,.3)}
 .btn.ghost{color:var(--text);background:var(--bg-alt)}
 .btn.ghost:hover{background:#e8e8ed;transform:translateY(-2px)}
 
+/* ═══ 产品实证：把能力从口号变成可理解的交付过程 ═══ */
+.proof{max-width:900px;margin:58px auto 0;padding:8px;border-radius:30px;
+background:linear-gradient(135deg,rgba(0,113,227,.16),rgba(88,86,214,.08),rgba(255,255,255,.8));
+box-shadow:var(--shadow-soft)}
+.proof-shell{background:rgba(255,255,255,.92);border-radius:24px;padding:25px 28px;text-align:left}
+.proof-top{display:flex;justify-content:space-between;align-items:center;gap:16px;padding-bottom:20px;border-bottom:1px solid rgba(0,0,0,.06)}
+.proof-product{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:700}
+.proof-product .dot{width:10px;height:10px;border-radius:50%;background:#34c759;box-shadow:0 0 0 5px rgba(52,199,89,.12)}
+.proof-state{font-size:12px;color:var(--accent);font-weight:650;background:rgba(0,113,227,.08);padding:6px 10px;border-radius:99px}
+.proof-prompt{margin:20px 0;padding:15px 17px;border-radius:15px;background:var(--bg-alt);font-size:15px;line-height:1.55}
+.proof-prompt strong{display:block;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin-bottom:5px}
+.proof-flow{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.proof-step{position:relative;padding:14px 14px 13px;border-radius:15px;background:#fff;border:1px solid rgba(0,0,0,.06)}
+.proof-step:not(:last-child)::after{content:"→";position:absolute;right:-17px;top:50%;z-index:2;color:#a1a1a6;font-weight:700}
+.proof-step b{display:block;font-size:13px;margin-bottom:4px}.proof-step span{color:var(--dim);font-size:12px;line-height:1.35;display:block}
+.proof-note{display:flex;gap:16px;flex-wrap:wrap;color:var(--dim);font-size:12px;margin-top:17px}
+.proof-note span::before{content:"✓";color:var(--accent);font-weight:700;margin-right:6px}
+
 /* ═══ 数据条（大号深色数字 + 灰色说明）═══ */
 .stats{display:flex;justify-content:center;gap:80px;flex-wrap:wrap;padding:64px 0 8px}
 .stat{text-align:center}
@@ -121,8 +141,9 @@ background:radial-gradient(300px circle at var(--mx,50%) var(--my,50%),rgba(0,11
 opacity:0;transition:opacity .4s;pointer-events:none}
 .prod-card:hover{transform:translateY(-6px);box-shadow:var(--shadow-hover)}
 .prod-card:hover::before{opacity:1}
-.prod-card .p-ico{font-size:26px;width:56px;height:56px;border-radius:16px;
+.prod-card .p-ico{width:56px;height:56px;border-radius:16px;
 display:grid;place-items:center;background:var(--bg-alt);margin-bottom:8px}
+.prod-card .p-ico img{width:48px;height:48px;display:block}
 .prod-card .p-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
 .prod-card h3{font-size:24px;font-weight:700;letter-spacing:-.01em}
 .prod-card .p-tag{font-size:11px;color:var(--accent);font-weight:600;letter-spacing:.06em;
@@ -145,6 +166,17 @@ opacity:0;transition:opacity .4s;pointer-events:none}
 font-size:22px;margin-bottom:18px;background:#fff;box-shadow:0 8px 24px rgba(0,0,0,.05)}
 .feat h3{font-size:18px;font-weight:700;margin-bottom:8px;letter-spacing:-.01em}
 .feat p{color:var(--dim);font-size:14.5px}
+
+/* ═══ 场景与转化：说明三个产品如何协同，而非孤立展示 ═══ */
+.journey{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(300px,.95fr);gap:28px;align-items:stretch}
+.journey-panel{border-radius:28px;padding:38px;background:#16171a;color:#fff;box-shadow:var(--shadow-soft)}
+.journey-panel h3{font-size:28px;line-height:1.18;letter-spacing:-.02em;max-width:400px}.journey-panel>p{color:#b6b6bb;margin:14px 0 30px;max-width:440px}
+.journey-list{display:grid;gap:12px}.journey-item{display:grid;grid-template-columns:32px 1fr;gap:12px;align-items:start;padding:14px;border-radius:16px;background:rgba(255,255,255,.07)}
+.journey-num{display:grid;place-items:center;width:28px;height:28px;border-radius:9px;background:rgba(0,113,227,.9);font-size:12px;font-weight:700}.journey-item b{display:block;font-size:14px}.journey-item span{display:block;margin-top:3px;color:#b6b6bb;font-size:13px}
+.assurance{display:grid;gap:14px}.assurance-card{padding:24px;border-radius:22px;background:var(--bg-alt)}
+.assurance-card b{display:block;font-size:16px;margin-bottom:7px}.assurance-card p{color:var(--dim);font-size:14px}.assurance-card .mini{color:var(--accent);font-size:12px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;margin-bottom:9px}
+.final-cta{margin-top:30px;display:flex;align-items:center;justify-content:space-between;gap:18px;padding:30px 34px;border-radius:26px;background:linear-gradient(115deg,#edf5ff,#f4f1ff)}
+.final-cta h3{font-size:22px;letter-spacing:-.01em}.final-cta p{color:var(--dim);font-size:14px;margin-top:5px}
 
 /* ═══ 下载区（白卡 + 柔和阴影）═══ */
 .dl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:22px}
@@ -188,8 +220,12 @@ footer nav a:hover{color:var(--text)}
 @media(max-width:640px){
 .hero{padding-top:72px}.stats{gap:36px}.topbar small{display:none}
 .topbar{top:8px;margin-top:8px}
+.nav-links{order:3;width:100%;overflow-x:auto;padding-top:2px}.topbar{flex-wrap:wrap;padding:10px 14px}.spacer{display:none}
+.topbar a.link{white-space:nowrap;padding:6px 9px;font-size:12px}
 .section{padding:64px 0}
 .prod-card{padding:32px 24px}
+.proof{margin-top:40px}.proof-shell{padding:20px}.proof-flow{grid-template-columns:1fr 1fr;gap:9px}.proof-step:not(:last-child)::after{display:none}
+.journey{grid-template-columns:1fr}.journey-panel{padding:30px 24px}.final-cta{align-items:flex-start;flex-direction:column;padding:26px 24px}
 }
 </style>
 <!--SEO_JSON_LD-->
@@ -199,14 +235,17 @@ footer nav a:hover{color:var(--text)}
 
 <div class="wrap">
   <!-- 顶栏：官网不放管理后台入口，管理端仅 admin 子域可达 -->
-  <nav class="topbar">
-    <span class="brand-mark">M</span>
+  <nav class="topbar" aria-label="{{nav_aria}}">
+    <span class="brand-mark"><img src="/site/icons/map.svg" width="36" height="36" alt="MAP"></span>
     <span><b>MAP</b><small>{{brand_small}}</small></span>
     <span class="spacer"></span>
-    <a class="link" href="#products">{{nav_products}}</a>
-    <a class="link" href="/pricing/">{{nav_pricing}}</a>
-    <a class="link" href="/store/" rel="noopener">{{nav_shop}}</a>
-    <a class="link" href="#download">{{nav_download}}</a>
+    <div class="nav-links">
+      <a class="link" href="#products">{{nav_products}}</a>
+      <a class="link" href="#how-it-works">{{nav_how}}</a>
+      <a class="link" href="/pricing/">{{nav_pricing}}</a>
+      <a class="link" href="https://shop.metaflowing.com/store/" rel="noopener">{{nav_shop}}</a>
+      <a class="link" href="#download">{{nav_download}}</a>
+    </div>
     <div class="lang-wrap">
       <button class="lang-btn" type="button" id="langBtn" aria-haspopup="true" aria-expanded="false">🌐 {{lang_cur}}</button>
       <div class="lang-menu" id="langMenu" hidden>{{lang_menu}}</div>
@@ -218,9 +257,43 @@ footer nav a:hover{color:var(--text)}
     <h1><span class="blur-line">{{h1_l1}}</span><span class="blur-line">{{h1_l2_pre}}<span class="grad">{{h1_l2_grad}}</span></span></h1>
     <p class="copy">{{hero_copy}}</p>
     <div class="cta-row">
-      <a class="btn primary" href="#products">{{cta_primary}}</a>
+      <a class="btn primary" href="#how-it-works">{{cta_primary}}</a>
       <a class="btn ghost" href="#download">{{cta_ghost}}</a>
     </div>
+    <div class="proof reveal" aria-label="{{proof_aria}}">
+      <div class="proof-shell">
+        <div class="proof-top"><div class="proof-product"><span class="dot"></span>MAP Agent · {{proof_product}}</div><span class="proof-state">{{proof_state}}</span></div>
+        <div class="proof-prompt"><strong>{{proof_request_label}}</strong>{{proof_request}}</div>
+        <div class="proof-flow">
+          <div class="proof-step"><b>{{proof_s1_t}}</b><span>{{proof_s1_d}}</span></div>
+          <div class="proof-step"><b>{{proof_s2_t}}</b><span>{{proof_s2_d}}</span></div>
+          <div class="proof-step"><b>{{proof_s3_t}}</b><span>{{proof_s3_d}}</span></div>
+          <div class="proof-step"><b>{{proof_s4_t}}</b><span>{{proof_s4_d}}</span></div>
+        </div>
+        <div class="proof-note"><span>{{proof_n1}}</span><span>{{proof_n2}}</span><span>{{proof_n3}}</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="how-it-works">
+    <h2 class="reveal">{{journey_h2}}</h2>
+    <p class="sub reveal">{{journey_sub}}</p>
+    <div class="journey">
+      <div class="journey-panel reveal">
+        <h3>{{journey_title}}</h3><p>{{journey_copy}}</p>
+        <div class="journey-list">
+          <div class="journey-item"><span class="journey-num">01</span><div><b>{{journey_1_t}}</b><span>{{journey_1_d}}</span></div></div>
+          <div class="journey-item"><span class="journey-num">02</span><div><b>{{journey_2_t}}</b><span>{{journey_2_d}}</span></div></div>
+          <div class="journey-item"><span class="journey-num">03</span><div><b>{{journey_3_t}}</b><span>{{journey_3_d}}</span></div></div>
+        </div>
+      </div>
+      <div class="assurance reveal">
+        <div class="assurance-card"><div class="mini">{{assurance_1_k}}</div><b>{{assurance_1_t}}</b><p>{{assurance_1_d}}</p></div>
+        <div class="assurance-card"><div class="mini">{{assurance_2_k}}</div><b>{{assurance_2_t}}</b><p>{{assurance_2_d}}</p></div>
+        <div class="assurance-card"><div class="mini">{{assurance_3_k}}</div><b>{{assurance_3_t}}</b><p>{{assurance_3_d}}</p></div>
+      </div>
+    </div>
+    <div class="final-cta reveal"><div><h3>{{final_title}}</h3><p>{{final_copy}}</p></div><a class="btn primary" href="#download">{{final_cta}}</a></div>
   </section>
 
   <div class="stats reveal">
@@ -234,19 +307,19 @@ footer nav a:hover{color:var(--text)}
     <p class="sub reveal">{{prod_sub}}</p>
     <div class="prod-grid">
       <a class="prod-card reveal" href="#download">
-        <div class="p-ico">🤖</div>
+        <div class="p-ico"><img src="/site/icons/agent.svg" width="48" height="48" alt=""></div>
         <div class="p-head"><h3>{{p1_name}}</h3><span class="p-tag">{{p1_tag}}</span></div>
         <p>{{p1_desc}}</p>
         <span class="p-cta">{{p1_cta}}</span>
       </a>
-      <a class="prod-card reveal" href="/store/">
-        <div class="p-ico">🛍️</div>
+      <a class="prod-card reveal" href="https://shop.metaflowing.com/store/">
+        <div class="p-ico"><img src="/site/icons/shop.svg" width="48" height="48" alt=""></div>
         <div class="p-head"><h3>{{p2_name}}</h3><span class="p-tag">{{p2_tag}}</span></div>
         <p>{{p2_desc}}</p>
         <span class="p-cta">{{p2_cta}}</span>
       </a>
-      <a class="prod-card reveal" href="/erp/">
-        <div class="p-ico">🏪</div>
+      <a class="prod-card reveal" href="https://erp.metaflowing.com/erp/">
+        <div class="p-ico"><img src="/site/icons/workbench.svg" width="48" height="48" alt=""></div>
         <div class="p-head"><h3>{{p3_name}}</h3><span class="p-tag">{{p3_tag}}</span></div>
         <p>{{p3_desc}}</p>
         <span class="p-cta">{{p3_cta}}</span>
@@ -293,7 +366,7 @@ footer nav a:hover{color:var(--text)}
 <footer>
   <nav>
     <a href="/pricing/">{{foot_pricing}}</a>
-    <a href="/store/">{{foot_shop}}</a>
+    <a href="https://shop.metaflowing.com/store/">{{foot_shop}}</a>
     <a href="/desktop/#/orders">{{foot_orders}}</a>
     <a href="/terms/">{{foot_terms}}</a>
     <a href="/privacy/">{{foot_privacy}}</a>

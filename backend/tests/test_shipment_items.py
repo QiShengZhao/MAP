@@ -119,7 +119,10 @@ async def test_backfill_covers_every_line_of_legacy_shipments(db_session):
                             carrier="ups", tracking_no="TRK-D"))
     await db_session.commit()
 
-    conn = await db_session.connection()
+    # db_session routes Order-owned ORM models to the Order database.  Run the
+    # raw migration SQL against that same owner binding, not the default
+    # Platform connection.
+    conn = await db_session.connection(bind_arguments={"mapper": Shipment})
     written = await conn.run_sync(
         lambda sync_conn: _migration().backfill_shipment_items(sync_conn))
     await db_session.commit()
@@ -137,7 +140,7 @@ async def test_backfill_agrees_with_0083_shipped_qty(db_session):
                             carrier="ups", tracking_no="TRK-E"))
     await db_session.commit()
 
-    conn = await db_session.connection()
+    conn = await db_session.connection(bind_arguments={"mapper": Shipment})
     await conn.run_sync(
         lambda sync_conn: _migration().backfill_shipment_items(sync_conn))
     await db_session.commit()
@@ -159,11 +162,11 @@ async def test_backfill_is_idempotent(db_session):
     await db_session.commit()
 
     mig = _migration()
-    conn = await db_session.connection()
+    conn = await db_session.connection(bind_arguments={"mapper": Shipment})
     first = await conn.run_sync(
         lambda sync_conn: mig.backfill_shipment_items(sync_conn))
     await db_session.commit()
-    conn = await db_session.connection()
+    conn = await db_session.connection(bind_arguments={"mapper": Shipment})
     second = await conn.run_sync(
         lambda sync_conn: mig.backfill_shipment_items(sync_conn))
     await db_session.commit()
@@ -177,7 +180,7 @@ async def test_backfill_is_idempotent(db_session):
 async def test_backfill_skips_orders_without_shipments(db_session):
     """未发货订单不该凭空长出运单明细。"""
     await _order_with_lines(db_session, "SI-006", qtys=(2,))
-    conn = await db_session.connection()
+    conn = await db_session.connection(bind_arguments={"mapper": Shipment})
     written = await conn.run_sync(
         lambda sync_conn: _migration().backfill_shipment_items(sync_conn))
     await db_session.commit()

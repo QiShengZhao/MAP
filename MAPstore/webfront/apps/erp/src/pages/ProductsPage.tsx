@@ -5,11 +5,11 @@ import { erpApi, type CategoryRow, type ErpProduct, type ErpVariant } from "../a
 import { Badge, Card, Field, Modal, PageHeader, Table, fmtMoney, inputCls, selectCls, statusTone, useToast } from "../components/ui";
 
 interface NewProduct { name: string; price_cents: string; currency: string; category_id: string; option_names: string; stock: string; safety_stock: string; purchase_price_cents: string; barcode: string; description: string; image_url: string; names: Record<string, string>; descriptions: Record<string, string>; active: boolean }
-interface VarForm { sku: string; options: Record<string, string>; price_cents: string; stock: string; safety_stock: string; weight_g: string; image_url: string }
+interface VarForm { sku: string; options: Record<string, string>; price_cents: string; stock: string; safety_stock: string; weight_g: string; image_url: string; active: boolean }
 const emptyNew: NewProduct = { name: "", price_cents: "0", currency: "USD", category_id: "", option_names: "", stock: "0", safety_stock: "5", purchase_price_cents: "0", barcode: "", description: "", image_url: "", names: {}, descriptions: {}, active: true };
-const emptyVar: VarForm = { sku: "", options: {}, price_cents: "0", stock: "0", safety_stock: "5", weight_g: "0", image_url: "" };
+const emptyVar: VarForm = { sku: "", options: {}, price_cents: "0", stock: "0", safety_stock: "5", weight_g: "0", image_url: "", active: true };
 
-const listingLabel = (s: string) => ({ published: "已刊登", draft: "草稿", error: "错误", not_listed: "未刊登" }[s] ?? s);
+const listingLabel = (s: string) => ({ published: "已分发", draft: "分发草稿", error: "分发错误", not_listed: "未分发渠道" }[s] ?? s);
 const listingTone = (s: string): "accent" | "err" | "warn" | "neutral" => s === "not_listed" ? "neutral" : statusTone(s);
 const replTone = (r: string) => r === "high" ? "err" : r === "mid" ? "warn" : "neutral";
 const replLabel = (r: string) => r === "high" ? "高" : r === "mid" ? "中" : "低";
@@ -22,6 +22,27 @@ const LANGS: Array<[string, string]> = [
   ["vi", "Tiếng Việt"], ["id", "Bahasa Indonesia"], ["hi", "हिन्दी"],
   ["ms", "Bahasa Melayu"], ["he", "עברית"],
 ];
+
+interface MatrixDimension { name: string; values: string[] }
+
+function parseMatrixDimensions(raw: string): MatrixDimension[] {
+  return raw.split(/\n+/).map((line) => {
+    const [name, values = ""] = line.split(/[=：:]/, 2);
+    return {
+      name: name.trim(),
+      values: values.split(/[,，]/).map((value) => value.trim()).filter(Boolean),
+    };
+  }).filter((dimension) => dimension.name && dimension.values.length > 0);
+}
+
+function matrixCombinations(dimensions: MatrixDimension[]): Array<Record<string, string>> {
+  if (dimensions.length === 0) return [];
+  return dimensions.reduce<Array<Record<string, string>>>(
+    (rows, dimension) => rows.flatMap((row) =>
+      dimension.values.map((value) => ({ ...row, [dimension.name]: value }))),
+    [{}],
+  );
+}
 
 export function ProductsPage() {
   const { api } = useAuth();
@@ -43,6 +64,11 @@ export function ProductsPage() {
   const [varForm, setVarForm] = useState<VarForm>(emptyVar);
   const [editingVar, setEditingVar] = useState<ErpVariant | null>(null);
   const [showVarForm, setShowVarForm] = useState(false);
+  const [matrixOpen, setMatrixOpen] = useState(false);
+  const [matrixLines, setMatrixLines] = useState("颜色=黑色,白色\n尺寸=S,M,L");
+  const [matrixPrefix, setMatrixPrefix] = useState("");
+  const [matrixPrice, setMatrixPrice] = useState("0");
+  const [matrixStock, setMatrixStock] = useState("0");
   const [uploading, setUploading] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [adjustOpen, setAdjustOpen] = useState(false);
@@ -57,14 +83,14 @@ export function ProductsPage() {
   const importRef = useRef<HTMLInputElement>(null);
 
   const qk = ["erp", "products", keyword, categoryId, status, supplierId, lowStock, page];
-  const { data, isLoading, isError, refetch } = useQuery({ queryKey: qk, queryFn: () => erpApi(api).products({
+  const { data, isLoading, isError, isFetching, dataUpdatedAt, refetch } = useQuery({ queryKey: qk, queryFn: () => erpApi(api).products({
     keyword: keyword || undefined,
     category_id: categoryId || undefined,
     supplier_id: supplierId || undefined,
     active: status === "all" ? undefined : status === "active",
     low_stock_only: lowStock,
     page, page_size: pageSize,
-  }) });
+  }), refetchInterval: 10_000, refetchIntervalInBackground: false });
   const { data: cats } = useQuery({ queryKey: ["erp", "categories"], queryFn: () => erpApi(api).categories() });
   const { data: sups } = useQuery({ queryKey: ["erp", "suppliers"], queryFn: () => erpApi(api).suppliers({ page_size: 200 }) });
   const { data: detail, isLoading: detailLoading } = useQuery({
@@ -80,6 +106,10 @@ export function ProductsPage() {
   const toggleAll = () => setSelected(selSet.size === items.length && items.length > 0 ? [] : items.map((p) => p.id));
   const clearSel = () => setSelected([]);
   const items = data?.items ?? [];
+  const pageSkuCount = items.reduce((total, product) => total + product.variant_count, 0);
+  const pageActiveSkuCount = items.reduce((total, product) => total + product.active_variant_count, 0);
+  const storefrontReadyCount = items.filter((product) => product.storefront_ready).length;
+  const pageLowStockCount = items.filter((product) => product.stock <= product.safety_stock).length;
 
   // 通用上传：原生 fetch + FormData（ApiClient 仅支持 JSON body）
   async function uploadFile(path: string, file: File): Promise<string> {
@@ -146,6 +176,38 @@ export function ProductsPage() {
     onSuccess: () => { invalidate(); toast.ok(editingVar ? "规格已更新" : "规格已添加"); setVarForm(emptyVar); setEditingVar(null); setShowVarForm(false); },
     onError: (e) => err(e, "规格保存失败"),
   });
+  const createMatrix = useMutation({
+    mutationFn: async () => {
+      if (!detailId) throw new Error("请先选择 SPU");
+      const dimensions = parseMatrixDimensions(matrixLines);
+      const combinations = matrixCombinations(dimensions);
+      const prefix = matrixPrefix.trim().replace(/\s+/g, "-").toUpperCase();
+      if (!prefix) throw new Error("请填写 SKU 前缀");
+      if (dimensions.length === 0) throw new Error("至少填写一个有效规格维度");
+      if (combinations.length > 100) throw new Error("一次最多生成 100 个 SKU");
+      const existing = new Set((detail?.variants ?? []).map((variant) => variant.sku));
+      const rows = combinations.map((options, index) => ({
+        sku: `${prefix}-${String(index + 1).padStart(3, "0")}`,
+        options,
+      }));
+      if (rows.some((row) => existing.has(row.sku))) throw new Error("SKU 前缀与现有 SKU 冲突");
+      await erpApi(api).updateProduct(detailId, { option_names: dimensions.map((d) => d.name) });
+      for (const row of rows) {
+        await erpApi(api).createVariant(detailId, {
+          ...row,
+          price_cents: Number(matrixPrice), stock: Number(matrixStock),
+          safety_stock: 5, weight_g: 0, image_url: "", active: true,
+        });
+      }
+      return rows.length;
+    },
+    onSuccess: (count) => {
+      invalidate();
+      toast.ok(`已生成 ${count} 个 SKU`);
+      setMatrixOpen(false);
+    },
+    onError: (e) => err(e, e instanceof Error ? e.message : "SKU 矩阵生成失败"),
+  });
   const saveProduct = useMutation({
     mutationFn: () => erpApi(api).updateProduct(detailId!, {
       name: editForm.name, price_cents: Number(editForm.price_cents),
@@ -200,6 +262,7 @@ export function ProductsPage() {
 
   async function onDropAt(targetIdx: number) {
     if (dragIdx === null || dragIdx === targetIdx) return;
+    if (gallery.some((image) => image.source === "catalog")) return;
     const next = [...gallery];
     const [moved] = next.splice(dragIdx, 1);
     next.splice(targetIdx, 0, moved);
@@ -263,8 +326,35 @@ export function ProductsPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="产品管理" desc="商品主档 · SKU 规格 · 商品图册 · ERP 采购属性"
-        actions={<Button onClick={() => setNewOpen(true)}>＋ 新建商品</Button>} />
+      <PageHeader title="SPU / SKU 商品中心" desc="一个 SPU 管商品信息，多个 SKU 管规格、价格、库存与商城销售状态"
+        actions={<div className="flex flex-wrap items-center justify-end gap-2">
+          <span className="text-xs text-dim">自动同步 · 10 秒{dataUpdatedAt ? ` · ${new Date(dataUpdatedAt).toLocaleTimeString()}` : ""}</span>
+          <Button variant="ghost" disabled={isFetching} onClick={() => refetch()}>{isFetching ? "同步中…" : "立即同步"}</Button>
+          <Button onClick={() => setNewOpen(true)}>＋ 新建 SPU</Button>
+        </div>} />
+
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <Card bodyClass="p-4">
+          <p className="text-xs text-dim">SPU 商品总数</p>
+          <p className="mt-1 text-2xl font-semibold">{data?.total ?? 0}</p>
+          <p className="mt-1 text-xs text-dim">当前筛选下的商品主档</p>
+        </Card>
+        <Card bodyClass="p-4">
+          <p className="text-xs text-dim">本页 SKU</p>
+          <p className="mt-1 text-2xl font-semibold">{pageSkuCount}</p>
+          <p className="mt-1 text-xs text-dim">其中 {pageActiveSkuCount} 个在商城启用</p>
+        </Card>
+        <Card bodyClass="p-4">
+          <p className="text-xs text-dim">商城就绪 SPU</p>
+          <p className="mt-1 text-2xl font-semibold text-accent">{storefrontReadyCount}</p>
+          <p className="mt-1 text-xs text-dim">已满足标题、分类、价格和 SKU 状态</p>
+        </Card>
+        <Card bodyClass="p-4">
+          <p className="text-xs text-dim">低库存 SPU</p>
+          <p className={`mt-1 text-2xl font-semibold ${pageLowStockCount ? "text-err" : ""}`}>{pageLowStockCount}</p>
+          <p className="mt-1 text-xs text-dim">库存已触及安全库存线</p>
+        </Card>
+      </div>
 
       <Card bodyClass="p-4">
         <div className="flex flex-wrap items-center gap-3">
@@ -316,24 +406,30 @@ export function ProductsPage() {
         cols={[
           { key: "sel", label: <input type="checkbox" checked={selSet.size === items.length && items.length > 0} onChange={toggleAll} />,
             render: (p) => <input type="checkbox" checked={selSet.has(p.id)} onChange={() => toggle(p.id)} /> },
-          { key: "name", label: "商品", render: (p) => (
+          { key: "name", label: "SPU 商品", render: (p) => (
             <div className="flex items-center gap-2">
               {p.image_url
                 ? <img src={p.image_url} alt="" className="h-8 w-8 rounded object-cover" />
                 : <span className="flex h-8 w-8 items-center justify-center rounded bg-surface text-dim">📦</span>}
-              <span className="font-medium">{p.name}</span>
+              <span><span className="block font-medium">{p.name}</span>
+                <span className="text-[11px] text-dim">SPU · {p.id.slice(0, 8)}</span></span>
             </div>) },
+          { key: "sku", label: "SKU", render: (p) => (
+            <div><span className="font-semibold">{p.variant_count}</span>
+              <span className="ml-1 text-xs text-dim">个</span>
+              <p className="text-[11px] text-dim">可售 {p.active_variant_count} · 库存 {p.variant_stock}</p></div>) },
           { key: "price", label: "售价", render: (p) => fmtMoney(p.price_cents, p.currency) },
-          { key: "stock", label: "库存", render: (p) => <span className={p.stock <= p.safety_stock ? "font-semibold text-err" : ""}>{p.stock}</span> },
+          { key: "stock", label: "库存", render: (p) => <span className={p.low_stock ? "font-semibold text-err" : ""}>{p.stock}<small className="ml-1 text-dim">{p.stock_source === "sku" ? "SKU" : "SPU"}</small></span> },
           { key: "safety", label: "安全库存", render: (p) => p.safety_stock },
           { key: "sales", label: "近30日销量", render: (p) => p.sales_30d },
           { key: "transit", label: "在途", render: (p) => p.in_transit > 0 ? <span className="text-accent">{p.in_transit}</span> : "—" },
           { key: "repl", label: "补货紧急度", render: (p) => <Badge tone={replTone(p.replenishment)}>{replLabel(p.replenishment)}</Badge> },
-          { key: "listing", label: "刊登状态", render: (p) => <Badge tone={listingTone(p.listing_status)}>{listingLabel(p.listing_status)}</Badge> },
+          { key: "listing", label: "渠道分发", render: (p) => <Badge tone={listingTone(p.listing_status)}>{listingLabel(p.listing_status)}</Badge> },
+          { key: "storefront", label: "商城同步", render: (p) => <Badge tone={p.storefront_ready ? "accent" : "warn"}>{p.storefront_ready ? "商城可售" : "待完善"}</Badge> },
           { key: "purchase", label: "采购价", render: (p) => p.purchase_price_cents ? fmtMoney(p.purchase_price_cents, p.currency) : "—" },
           { key: "barcode", label: "条码", render: (p) => p.barcode || "—" },
           { key: "active", label: "状态", render: (p) => <Badge tone={p.active ? "accent" : "neutral"}>{p.active ? "在售" : "下架"}</Badge> },
-          { key: "op", label: "操作", action: true, render: (p) => <Button variant="ghost" onClick={() => openDetail(p)}>管理</Button> },
+          { key: "op", label: "操作", action: true, render: (p) => <Button variant="ghost" onClick={() => openDetail(p)}>管理 SPU / SKU</Button> },
         ]}
         rows={items}
         loading={isLoading}
@@ -423,7 +519,7 @@ export function ProductsPage() {
 
       {/* 商品详情弹窗：基本信息 + 图册 + SKU */}
       <Modal open={!!detailId} onClose={() => setDetailId(null)}
-        title={`商品管理 · ${detail?.product.name ?? ""}`} width="max-w-2xl">
+        title={`SPU 商品档案 · ${detail?.product.name ?? ""}`} width="max-w-6xl">
         {detailLoading || !detail ? null : (
           <div className="space-y-5">
             {/* 基本信息（只读摘要 / 编辑表单） */}
@@ -480,7 +576,7 @@ export function ProductsPage() {
               ) : (
                 <div className="grid grid-cols-2 gap-x-3 text-sm">
                   <Field label="售价"><span className="font-medium">{fmtMoney(detail.product.price_cents as number, String(detail.product.currency ?? "USD"))}</span></Field>
-                  <Field label="库存 / 安全"><span className="font-medium">{detail.product.stock as number} / {detail.product.safety_stock as number}</span></Field>
+                  <Field label={`${detail.product.stock_source === "sku" ? "SKU" : "SPU"} 库存 / 安全`}><span className="font-medium">{detail.product.stock as number} / {detail.product.safety_stock as number}</span></Field>
                   <Field label="采购价"><span className="font-medium">{fmtMoney(detail.product.purchase_price_cents as number, String(detail.product.currency ?? "USD"))}</span></Field>
                   <Field label="条码"><span className="font-medium">{String(detail.product.barcode ?? "—")}</span></Field>
                   <Field label="重量(g)"><span className="font-medium">{detail.product.weight_g as number}</span></Field>
@@ -507,22 +603,22 @@ export function ProductsPage() {
                 <div className="flex gap-2 overflow-x-auto pb-1">
                   {gallery.map((img, i) => (
                     <div key={img.id}
-                      draggable
-                      onDragStart={() => setDragIdx(i)}
+                      draggable={img.source !== "catalog"}
+                      onDragStart={() => { if (img.source !== "catalog") setDragIdx(i); }}
                       onDragOver={(e) => e.preventDefault()}
                       onDrop={() => onDropAt(i)}
-                      className={`group relative shrink-0 cursor-grab rounded-lg ${dragIdx === i ? "opacity-40" : ""}`}
-                      title="拖拽排序">
+                      className={`group relative shrink-0 rounded-lg ${img.source === "catalog" ? "" : "cursor-grab"} ${dragIdx === i ? "opacity-40" : ""}`}
+                      title={img.source === "catalog" ? "商城主图（上传图册后可管理）" : "拖拽排序"}>
                       <img src={img.url} alt="" className="h-20 w-20 rounded-lg border border-border object-cover" />
                       {img.is_primary && <span className="absolute left-1 top-1 rounded bg-accent px-1 text-[10px] text-white">主图</span>}
-                      <div className="absolute inset-0 hidden flex-col items-center justify-center gap-1 rounded-lg bg-black/60 group-hover:flex">
+                      {img.source !== "catalog" && <div className="absolute inset-0 hidden flex-col items-center justify-center gap-1 rounded-lg bg-black/60 group-hover:flex">
                         {!img.is_primary && (
                           <button onClick={() => setPrimary.mutate(img.id)}
                             className="rounded bg-white/90 px-2 py-0.5 text-[11px] text-black">设为主图</button>
                         )}
                         <button onClick={() => delImage.mutate(img.id)}
                           className="rounded bg-err/90 px-2 py-0.5 text-[11px] text-white">删除</button>
-                      </div>
+                      </div>}
                     </div>
                   ))}
                 </div>
@@ -532,17 +628,53 @@ export function ProductsPage() {
             {/* SKU 管理 */}
             <div>
               <div className="mb-2 flex items-center justify-between">
-                <h3 className="text-sm font-semibold">SKU 规格（{detail.variants.length}）</h3>
-                <Button variant="ghost" onClick={() => { setEditingVar(null); setVarForm({ ...emptyVar, options: Object.fromEntries(dims.map((d) => [d, ""])) }); setShowVarForm(true); }}>
-                  ＋ 添加规格
-                </Button>
+                <div>
+                  <h3 className="text-sm font-semibold">SKU 规格矩阵（{detail.variants.length}）</h3>
+                  <p className="text-xs text-dim">每个 SKU 独立维护规格、销售价、库存、图片和商城状态</p>
+                </div>
+                <div className="flex gap-2">
+                  <Button variant="ghost" onClick={() => { setMatrixPrefix(String(detail.product.name ?? "SPU").slice(0, 12)); setMatrixLines(dims.length ? dims.map((d) => `${d}=`).join("\n") : "颜色=黑色,白色\n尺寸=S,M,L"); setMatrixOpen((open) => !open); }}>
+                    批量生成 SKU
+                  </Button>
+                  <Button variant="ghost" onClick={() => { setEditingVar(null); setVarForm({ ...emptyVar, options: Object.fromEntries(dims.map((d) => [d, ""])) }); setShowVarForm(true); }}>
+                    ＋ 单个 SKU
+                  </Button>
+                </div>
               </div>
+              {matrixOpen && (
+                <div className="mb-3 rounded-lg border border-accent/40 bg-surface p-4">
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <Field label="规格维度与选项">
+                      <textarea rows={4} className={inputCls} value={matrixLines}
+                        onChange={(e) => setMatrixLines(e.target.value)}
+                        placeholder={"颜色=黑色,白色\n尺寸=S,M,L"} />
+                    </Field>
+                    <div className="grid grid-cols-2 gap-x-3">
+                      <Field label="SKU 前缀"><input className={inputCls} value={matrixPrefix}
+                        onChange={(e) => setMatrixPrefix(e.target.value)} placeholder="例如 TS2026" /></Field>
+                      <Field label="每个 SKU 初始库存"><input type="number" min="0" className={inputCls} value={matrixStock}
+                        onChange={(e) => setMatrixStock(e.target.value)} /></Field>
+                      <Field label="SKU 售价（分，0=随 SPU）"><input type="number" min="0" className={inputCls} value={matrixPrice}
+                        onChange={(e) => setMatrixPrice(e.target.value)} /></Field>
+                      <div className="self-end pb-3 text-sm">
+                        将生成 <strong>{matrixCombinations(parseMatrixDimensions(matrixLines)).length}</strong> 个 SKU
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex justify-end gap-2">
+                    <Button variant="ghost" onClick={() => setMatrixOpen(false)}>取消</Button>
+                    <Button disabled={createMatrix.isPending} onClick={() => createMatrix.mutate()}>
+                      {createMatrix.isPending ? "生成中…" : "生成 SKU 矩阵"}
+                    </Button>
+                  </div>
+                </div>
+              )}
               <div className="max-h-56 overflow-y-auto rounded-lg border border-border">
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b border-border text-left text-xs text-dim">
                       <th className="px-3 py-2">SKU</th><th className="px-3 py-2">规格</th>
-                      <th className="px-3 py-2">价格</th><th className="px-3 py-2">库存</th><th className="px-3 py-2">操作</th>
+                      <th className="px-3 py-2">价格</th><th className="px-3 py-2">库存</th><th className="px-3 py-2">状态</th><th className="px-3 py-2">操作</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -552,16 +684,17 @@ export function ProductsPage() {
                         <td className="px-3 py-2 text-dim">{Object.entries(v.options).map(([k, val]) => `${k}:${val}`).join(" · ") || "—"}</td>
                         <td className="px-3 py-2">{v.price_cents ? fmtMoney(v.price_cents) : "随主档"}</td>
                         <td className="px-3 py-2">{v.stock}</td>
+                        <td className="px-3 py-2"><Badge tone={v.active ? "accent" : "neutral"}>{v.active ? "启用" : "停用"}</Badge></td>
                         <td className="px-3 py-2">
                           <span className="row-actions">
-                            <Button variant="ghost" onClick={() => { setEditingVar(v); setVarForm({ sku: v.sku, options: { ...v.options }, price_cents: String(v.price_cents), stock: String(v.stock), safety_stock: String(v.safety_stock), weight_g: String(v.weight_g), image_url: v.image_url }); setShowVarForm(true); }}>编辑</Button>
+                            <Button variant="ghost" onClick={() => { setEditingVar(v); setVarForm({ sku: v.sku, options: { ...v.options }, price_cents: String(v.price_cents), stock: String(v.stock), safety_stock: String(v.safety_stock), weight_g: String(v.weight_g), image_url: v.image_url, active: v.active }); setShowVarForm(true); }}>编辑</Button>
                             <Button variant="ghost" onClick={() => delVariant.mutate(v.id)}>删除</Button>
                           </span>
                         </td>
                       </tr>
                     ))}
                     {detail.variants.length === 0 && (
-                      <tr><td colSpan={5} className="px-3 py-6 text-center text-sm text-dim">暂无规格{dims.length > 0 ? `，按维度 ${dims.join(" / ")} 添加 SKU` : ""}</td></tr>
+                      <tr><td colSpan={6} className="px-3 py-6 text-center text-sm text-dim">暂无规格{dims.length > 0 ? `，按维度 ${dims.join(" / ")} 添加 SKU` : ""}</td></tr>
                     )}
                   </tbody>
                 </table>
@@ -583,6 +716,11 @@ export function ProductsPage() {
                       onChange={(e) => setVarForm({ ...varForm, stock: e.target.value })} /></Field>
                     <Field label="重量(g)"><input type="number" className={inputCls} value={varForm.weight_g}
                       onChange={(e) => setVarForm({ ...varForm, weight_g: e.target.value })} /></Field>
+                    <label className="flex items-center gap-2 self-end pb-2 text-sm">
+                      <input type="checkbox" checked={varForm.active}
+                        onChange={(e) => setVarForm({ ...varForm, active: e.target.checked })} />
+                      在商城启用此 SKU
+                    </label>
                     {editingVar && (
                       <div className="col-span-2 flex items-center gap-2">
                         {varForm.image_url && <img src={varForm.image_url} alt="" className="h-10 w-10 rounded border border-border object-cover" />}

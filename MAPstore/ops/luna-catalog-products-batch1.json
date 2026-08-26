@@ -1,0 +1,482 @@
+[
+  {
+    "external_id": "luna-image2-catalog-v1:electronics",
+    "category_slug": "electronics",
+    "category_name": "Electronics",
+    "category_name_zh": "电子数码",
+    "parent_category_slug": "",
+    "department_order": 1,
+    "product_slug": "map-electronics-starter",
+    "name": "MAP Essentials Electronics Starter",
+    "description": "A practical white-label electronics essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/electronics.png",
+    "price_cents": 4914,
+    "currency": "USD",
+    "initial_stock": 37,
+    "safety_stock": 7,
+    "weight_g": 1514,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-ELECTRONICS-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  },
+  {
+    "external_id": "luna-image2-catalog-v1:mobile-phones-accessories",
+    "category_slug": "mobile-phones-accessories",
+    "category_name": "Mobile Phones & Accessories",
+    "category_name_zh": "手机及配件",
+    "parent_category_slug": "electronics",
+    "department_order": 1,
+    "product_slug": "map-mobile-phones-accessories-starter",
+    "name": "MAP Essentials Mobile Phones & Accessories Starter",
+    "description": "A practical white-label mobile phones & accessories essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/mobile-phones-accessories.png",
+    "price_cents": 3381,
+    "currency": "USD",
+    "initial_stock": 51,
+    "safety_stock": 10,
+    "weight_g": 1231,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-MOBILE-PHONES-ACCESSORIES-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  },
+  {
+    "external_id": "luna-image2-catalog-v1:audio-headphones",
+    "category_slug": "audio-headphones",
+    "category_name": "Audio & Headphones",
+    "category_name_zh": "影音与耳机",
+    "parent_category_slug": "electronics",
+    "department_order": 1,
+    "product_slug": "map-audio-headphones-starter",
+    "name": "MAP Essentials Audio & Headphones Starter",
+    "description": "A practical white-label audio & headphones essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/audio-headphones.png",
+    "price_cents": 5368,
+    "currency": "USD",
+    "initial_stock": 44,
+    "safety_stock": 8,
+    "weight_g": 718,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-AUDIO-HEADPHONES-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  },
+  {
+    "external_id": "luna-image2-catalog-v1:tv-video",
+    "category_slug": "tv-video",
+    "category_name": "TV & Video",
+    "category_name_zh": "电视与影音",
+    "parent_category_slug": "electronics",
+    "department_order": 1,
+    "product_slug": "map-tv-video-starter",
+    "name": "MAP Essentials TV & Video Starter",
+    "description": "A practical white-label tv & video essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/tv-video.png",
+    "price_cents": 4721,
+    "currency": "USD",
+    "initial_stock": 32,
+    "safety_stock": 6,
+    "weight_g": 1321,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-TV-VIDEO-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  },
+  {
+    "external_id": "luna-image2-catalog-v1:cameras-photography",
+    "category_slug": "cameras-photography",
+    "category_name": "Cameras & Photography",
+    "category_name_zh": "相机与摄影",
+    "parent_category_slug": "electronics",
+    "department_order": 1,
+    "product_slug": "map-cameras-photography-starter",
+    "name": "MAP Essentials Cameras & Photography Starter",
+    "description": "A practical white-label cameras & photography essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/cameras-photography.png",
+    "price_cents": 3493,
+    "currency": "USD",
+    "initial_stock": 78,
+    "safety_stock": 15,
+    "weight_g": 1343,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-CAMERAS-PHOTOGRAPHY-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  },
+  {
+    "external_id": "luna-image2-catalog-v1:wearable-technology",
+    "category_slug": "wearable-technology",
+    "category_name": "Wearable Technology",
+    "category_name_zh": "智能穿戴",
+    "parent_category_slug": "electronics",
+    "department_order": 1,
+    "product_slug": "map-wearable-technology-starter",
+    "name": "MAP Essentials Wearable Technology Starter",
+    "description": "A practical white-label wearable technology essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/wearable-technology.png",
+    "price_cents": 4670,
+    "currency": "USD",
+    "initial_stock": 83,
+    "safety_stock": 16,
+    "weight_g": 1270,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-WEARABLE-TECHNOLOGY-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  },
+  {
+    "external_id": "luna-image2-catalog-v1:smart-home",
+    "category_slug": "smart-home",
+    "category_name": "Smart Home",
+    "category_name_zh": "智能家居",
+    "parent_category_slug": "electronics",
+    "department_order": 1,
+    "product_slug": "map-smart-home-starter",
+    "name": "MAP Essentials Smart Home Starter",
+    "description": "A practical white-label smart home essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/smart-home.png",
+    "price_cents": 5639,
+    "currency": "USD",
+    "initial_stock": 76,
+    "safety_stock": 15,
+    "weight_g": 989,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-SMART-HOME-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  },
+  {
+    "external_id": "luna-image2-catalog-v1:computers",
+    "category_slug": "computers",
+    "category_name": "Computers",
+    "category_name_zh": "电脑与配件",
+    "parent_category_slug": "",
+    "department_order": 2,
+    "product_slug": "map-computers-starter",
+    "name": "MAP Essentials Computers Starter",
+    "description": "A practical white-label computers essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/computers.png",
+    "price_cents": 7976,
+    "currency": "USD",
+    "initial_stock": 85,
+    "safety_stock": 17,
+    "weight_g": 826,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-COMPUTERS-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  },
+  {
+    "external_id": "luna-image2-catalog-v1:laptops",
+    "category_slug": "laptops",
+    "category_name": "Laptops",
+    "category_name_zh": "笔记本电脑",
+    "parent_category_slug": "computers",
+    "department_order": 2,
+    "product_slug": "map-laptops-starter",
+    "name": "MAP Essentials Laptops Starter",
+    "description": "A practical white-label laptops essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/laptops.png",
+    "price_cents": 8332,
+    "currency": "USD",
+    "initial_stock": 88,
+    "safety_stock": 17,
+    "weight_g": 1182,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-LAPTOPS-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  },
+  {
+    "external_id": "luna-image2-catalog-v1:desktops-monitors",
+    "category_slug": "desktops-monitors",
+    "category_name": "Desktops & Monitors",
+    "category_name_zh": "台式机与显示器",
+    "parent_category_slug": "computers",
+    "department_order": 2,
+    "product_slug": "map-desktops-monitors-starter",
+    "name": "MAP Essentials Desktops & Monitors Starter",
+    "description": "A practical white-label desktops & monitors essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/desktops-monitors.png",
+    "price_cents": 5708,
+    "currency": "USD",
+    "initial_stock": 91,
+    "safety_stock": 18,
+    "weight_g": 1058,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-DESKTOPS-MONITORS-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  },
+  {
+    "external_id": "luna-image2-catalog-v1:computer-components",
+    "category_slug": "computer-components",
+    "category_name": "Computer Components",
+    "category_name_zh": "电脑组件",
+    "parent_category_slug": "computers",
+    "department_order": 2,
+    "product_slug": "map-computer-components-starter",
+    "name": "MAP Essentials Computer Components Starter",
+    "description": "A practical white-label computer components essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/computer-components.png",
+    "price_cents": 4432,
+    "currency": "USD",
+    "initial_stock": 40,
+    "safety_stock": 8,
+    "weight_g": 1032,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-COMPUTER-COMPONENTS-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  },
+  {
+    "external_id": "luna-image2-catalog-v1:storage-networking",
+    "category_slug": "storage-networking",
+    "category_name": "Storage & Networking",
+    "category_name_zh": "存储与网络",
+    "parent_category_slug": "computers",
+    "department_order": 2,
+    "product_slug": "map-storage-networking-starter",
+    "name": "MAP Essentials Storage & Networking Starter",
+    "description": "A practical white-label storage & networking essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/storage-networking.png",
+    "price_cents": 3754,
+    "currency": "USD",
+    "initial_stock": 83,
+    "safety_stock": 16,
+    "weight_g": 354,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-STORAGE-NETWORKING-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  },
+  {
+    "external_id": "luna-image2-catalog-v1:keyboards-mice",
+    "category_slug": "keyboards-mice",
+    "category_name": "Keyboards & Mice",
+    "category_name_zh": "键盘与鼠标",
+    "parent_category_slug": "computers",
+    "department_order": 2,
+    "product_slug": "map-keyboards-mice-starter",
+    "name": "MAP Essentials Keyboards & Mice Starter",
+    "description": "A practical white-label keyboards & mice essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/keyboards-mice.png",
+    "price_cents": 9976,
+    "currency": "USD",
+    "initial_stock": 69,
+    "safety_stock": 13,
+    "weight_g": 1576,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-KEYBOARDS-MICE-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  },
+  {
+    "external_id": "luna-image2-catalog-v1:printers-scanners",
+    "category_slug": "printers-scanners",
+    "category_name": "Printers & Scanners",
+    "category_name_zh": "打印机与扫描仪",
+    "parent_category_slug": "computers",
+    "department_order": 2,
+    "product_slug": "map-printers-scanners-starter",
+    "name": "MAP Essentials Printers & Scanners Starter",
+    "description": "A practical white-label printers & scanners essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/printers-scanners.png",
+    "price_cents": 9909,
+    "currency": "USD",
+    "initial_stock": 50,
+    "safety_stock": 10,
+    "weight_g": 1509,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-PRINTERS-SCANNERS-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  },
+  {
+    "external_id": "luna-image2-catalog-v1:home-kitchen",
+    "category_slug": "home-kitchen",
+    "category_name": "Home & Kitchen",
+    "category_name_zh": "家居与厨具",
+    "parent_category_slug": "",
+    "department_order": 3,
+    "product_slug": "map-home-kitchen-starter",
+    "name": "MAP Essentials Home & Kitchen Starter",
+    "description": "A practical white-label home & kitchen essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/home-kitchen.png",
+    "price_cents": 4620,
+    "currency": "USD",
+    "initial_stock": 36,
+    "safety_stock": 7,
+    "weight_g": 1220,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-HOME-KITCHEN-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  },
+  {
+    "external_id": "luna-image2-catalog-v1:kitchen-dining",
+    "category_slug": "kitchen-dining",
+    "category_name": "Kitchen & Dining",
+    "category_name_zh": "厨房与餐厨",
+    "parent_category_slug": "home-kitchen",
+    "department_order": 3,
+    "product_slug": "map-kitchen-dining-starter",
+    "name": "MAP Essentials Kitchen & Dining Starter",
+    "description": "A practical white-label kitchen & dining essential selected for everyday use. Ready to ship with dependable materials, clean presentation, and straightforward care.",
+    "image_url": "/store/products/catalog/kitchen-dining.png",
+    "price_cents": 9051,
+    "currency": "USD",
+    "initial_stock": 95,
+    "safety_stock": 19,
+    "weight_g": 651,
+    "option_names": [
+      "Edition"
+    ],
+    "sku": "MAP-KITCHEN-DINING-STD",
+    "options": {
+      "Edition": "Standard"
+    },
+    "active": true,
+    "product_tags": [
+      "map-essentials",
+      "luna-image2",
+      "new"
+    ]
+  }
+]

@@ -202,6 +202,8 @@ def test_microservice_dockerfile_copies_only_selected_shop_service() -> None:
     assert "COPY MAPstore/backend MAPstore/backend" not in dockerfile
     assert "COPY MAPstore/services MAPstore/services" not in dockerfile
     assert "ARG SERVICE=" in dockerfile
+    assert ("COPY MAPstore/static/store "
+            "/srv/backend/MAPstore/static/store") in dockerfile
 
 
 def test_shop_auth_is_stateless_and_has_no_platform_orm_dependency() -> None:
@@ -221,8 +223,53 @@ def test_erp_workflow_facade_has_no_platform_local_fallback() -> None:
     assert "AGENT_SERVICE_URL is required" in source
 
 
-def test_split_erp_routes_workflows_to_agent_service() -> None:
+def test_erp_agent_page_has_no_platform_control_surface() -> None:
+    """ERP only exposes merchant automation; platform controls live elsewhere."""
+    source = (MAPSTORE / "webfront/apps/erp/src/pages/AgentPage.tsx").read_text()
+    assert "./agent/platform/" not in source
+    for label in ("MCP", "沙箱", "平台运维能力", "策略 / Agents / 技能"):
+        assert label not in source
+
+
+def test_erp_navigation_separates_traditional_commerce_from_extensions() -> None:
+    source = (MAPSTORE / "webfront/apps/erp/src/navigation.tsx").read_text()
+    for section in ('section: "经营"', 'section: "履约"', 'section: "客户"',
+                    'section: "渠道"', 'section: "扩展"'):
+        assert section in source
+    assert 'label: "自动化任务", section: "扩展"' in source
+    assert 'label: "数据资产（只读）", section: "扩展"' in source
+
+
+def test_erp_user_facing_name_is_commerce_workspace() -> None:
+    layout = (MAPSTORE / "webfront/apps/erp/src/components/Layout.tsx").read_text()
+    login = (MAPSTORE / "webfront/apps/erp/src/pages/LoginPage.tsx").read_text()
+    html = (MAPSTORE / "webfront/apps/erp/index.html").read_text()
+    assert "MAP · 电商工作台" in layout
+    assert "MAP · 电商工作台" in login
+    assert "MAP · 电商工作台" in html
+    assert "MAP · ERP 工作台" not in layout + login + html
+
+
+def test_split_erp_does_not_depend_on_agent_service() -> None:
     compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "AGENT_SERVICE_URL: http://agent:8000" in compose
+    k8s = (REPO_ROOT / "backend/deploy/k8s-shop.yaml").read_text(
+        encoding="utf-8")
+    assert "AGENT_SERVICE_URL:" not in compose
+    assert "AGENT_SERVICE_URL" not in k8s
     domain_init = (REPO_ROOT / "backend/app/domain/__init__.py").read_text()
     assert "from app.domain import version_models" not in domain_init
+
+
+def test_production_trusted_hosts_include_internal_service_dns() -> None:
+    """Explicit public host allow-lists must not break authenticated RPCs."""
+    expected = {
+        "MAPstore/services/shop_catalog/main.py": "shop-catalog",
+        "MAPstore/services/shop_order/main.py": "shop-order",
+        "MAPstore/services/shop_support/main.py": "shop-support",
+        "MAPstore/services/shop_erp/main.py": "shop-erp",
+        "agent/main.py": "agent",
+        "backend/app/main.py": "api",
+    }
+    for relative, internal_host in expected.items():
+        source = (REPO_ROOT / relative).read_text(encoding="utf-8")
+        assert f'"{internal_host}"' in source, relative

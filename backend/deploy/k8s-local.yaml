@@ -173,7 +173,7 @@ spec:
             - { name: ERP_SERVICE_URL, value: "http://shop-erp:8000" }
           ports: [{ containerPort: 8000 }]
           readinessProbe:
-            httpGet: { path: /healthz, port: 8000 }
+            httpGet: { path: /readyz, port: 8000 }
             initialDelaySeconds: 5
             periodSeconds: 10
 ---
@@ -245,7 +245,7 @@ spec:
             - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
           ports: [{ containerPort: 8000 }]
           readinessProbe:
-            httpGet: { path: /healthz, port: 8000 }
+            httpGet: { path: /readyz, port: 8000 }
             initialDelaySeconds: 5
             periodSeconds: 10
 ---
@@ -277,7 +277,7 @@ spec:
             - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
           ports: [{ containerPort: 8000 }]
           readinessProbe:
-            httpGet: { path: /healthz, port: 8000 }
+            httpGet: { path: /readyz, port: 8000 }
             initialDelaySeconds: 5
             periodSeconds: 10
 ---
@@ -309,7 +309,7 @@ spec:
             - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
           ports: [{ containerPort: 8000 }]
           readinessProbe:
-            httpGet: { path: /healthz, port: 8000 }
+            httpGet: { path: /readyz, port: 8000 }
             initialDelaySeconds: 5
             periodSeconds: 10
 ---
@@ -343,7 +343,7 @@ spec:
             - { name: SUPPORT_SERVICE_URL, value: "http://shop-support:8000" }
           ports: [{ containerPort: 8000 }]
           readinessProbe:
-            httpGet: { path: /healthz, port: 8000 }
+            httpGet: { path: /readyz, port: 8000 }
             initialDelaySeconds: 5
             periodSeconds: 10
 ---

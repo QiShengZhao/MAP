@@ -15,6 +15,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import settings
+from app.infra.db_bindings import ERP
+from app.infra.readiness import check_readiness
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_erp import api as erp_api
@@ -32,13 +34,16 @@ from MAPstore.services.shop_erp import notifications_internal_api
 from MAPstore.services.shop_erp import data_transfer_api
 from MAPstore.services.shop_erp import storefront_internal_api
 from MAPstore.services.shop_erp import apac_market_api
+from MAPstore.services.shop_erp import reports_api
 from MAPstore.services.shop_erp.events import outbox_loop
+from MAPstore.services.shop_erp.customer_sync import customer_sync_loop
 from MAPstore.services.shop_erp.purchase_patrol import patrol_loop
 from MAPstore.services.shop_erp.supplier_follow_up import follow_up_loop
 from MAPstore.services.shop_erp.purchase_tracking import purchase_tracking_loop
 from MAPstore.services.shop_erp.stock_sync import stock_sync_loop
 from MAPstore.services.shop_erp.apac_market import notification_dispatch_loop
 from MAPstore.services.shop_erp.domain_events_shadow import domain_events_shadow_loop
+from MAPstore.services.shop_erp.fulfillment_saga import fulfillment_saga_loop
 
 
 @asynccontextmanager
@@ -56,6 +61,8 @@ async def lifespan(app: FastAPI):
     webhook_worker = asyncio.create_task(
         erp_webhooks.webhook_dispatch_loop())
     shadow_worker = asyncio.create_task(domain_events_shadow_loop())
+    customer_worker = asyncio.create_task(customer_sync_loop())
+    fulfillment_worker = asyncio.create_task(fulfillment_saga_loop())
     try:
         yield
     finally:
@@ -67,10 +74,13 @@ async def lifespan(app: FastAPI):
         notifications.cancel()
         webhook_worker.cancel()
         shadow_worker.cancel()
+        customer_worker.cancel()
+        fulfillment_worker.cancel()
         await asyncio.gather(worker, patrol, follow_up, tracking, stock_sync,
                              notifications,
                              webhook_worker,
                              shadow_worker,
+                             customer_worker, fulfillment_worker,
                              return_exceptions=True)
         deregister_app(nacos_handle)
 
@@ -81,7 +91,10 @@ app = FastAPI(title="MAP Shop ERP Service", version="1.0.0",
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BodySizeLimitMiddleware)
 if settings.ENV == "production":
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.TRUSTED_HOSTS)
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=[*settings.TRUSTED_HOSTS, "shop-erp"],
+    )
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -111,8 +124,14 @@ app.include_router(apac_market_api.tax_router)
 app.include_router(apac_market_api.carriers_router)
 app.include_router(apac_market_api.setup_router)
 app.include_router(order_operations_api.router)
+app.include_router(reports_api.router)
 
 
 @app.get("/healthz")
 async def healthz():
     return {"ok": True}
+
+
+@app.get("/readyz")
+async def readyz():
+    return await check_readiness(ERP)

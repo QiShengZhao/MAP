@@ -89,7 +89,14 @@ def normalize_carrier_status(status: object) -> str:
 
 def get_carrier_adapter(carrier: str | None) -> CarrierAdapter | None:
     """返回已支持承运商的适配器；未知承运商保持手工物流模式。"""
-    key = (str(carrier or "").strip().lower()
+    raw = str(carrier or "").strip().lower()
+    if raw.startswith("17track:"):
+        provider_code = raw.removeprefix("17track:").strip()
+        if provider_code.isdigit() and int(provider_code) > 0:
+            from MAPstore.backend.platform_services.tracking17 import Track17Adapter
+
+            return Track17Adapter(carrier_code=int(provider_code))
+    key = (raw
            .replace("_", "").replace("-", "").replace(" ", ""))
     if key in {"17track", "track17"}:
         from MAPstore.backend.platform_services.tracking17 import Track17Adapter

@@ -15,20 +15,42 @@ def test_checkout_completed_maps_all_reference_fields():
     norm = StripePaymentProvider().normalize_webhook_event(_stripe(
         "checkout.session.completed",
         {"mode": "payment", "id": "cs_test_1", "payment_intent": "pi_123",
-         "amount_total": 8600, "metadata": {"order_no": "SHOP-42"}}))
+         "payment_status": "paid", "amount_total": 8600, "currency": "usd",
+         "metadata": {"order_no": "SHOP-42"}}))
     assert norm["kind"] == "checkout_completed"
     assert norm["event_id"] == "evt_1"
     assert norm["order_ref"] == "SHOP-42"
     assert norm["payment_ref"] == "pi_123"
     assert norm["amount_cents"] == 8600
+    assert norm["currency"] == "USD"
 
 
-def test_checkout_without_payment_intent_falls_back_to_session_id():
+def test_checkout_without_paid_payment_intent_is_ignored():
     norm = StripePaymentProvider().normalize_webhook_event(_stripe(
         "checkout.session.completed",
         {"mode": "payment", "id": "cs_test_2",
-         "metadata": {"order_no": "SHOP-43"}}))
-    assert norm["payment_ref"] == "cs_test_2"
+         "payment_status": "paid", "metadata": {"order_no": "SHOP-43"}}))
+    assert norm["kind"] == ""
+
+
+def test_async_checkout_success_maps_like_completed():
+    norm = StripePaymentProvider().normalize_webhook_event(_stripe(
+        "checkout.session.async_payment_succeeded",
+        {"mode": "payment", "payment_intent": "pi_async",
+         "payment_status": "paid", "amount_total": 1200, "currency": "eur",
+         "metadata": {"order_no": "SHOP-44"}}))
+    assert norm["kind"] == "checkout_completed"
+    assert norm["payment_ref"] == "pi_async"
+    assert norm["currency"] == "EUR"
+
+
+def test_completed_unpaid_session_is_ignored_until_async_success():
+    norm = StripePaymentProvider().normalize_webhook_event(_stripe(
+        "checkout.session.completed",
+        {"mode": "payment", "payment_intent": "pi_pending",
+         "payment_status": "unpaid", "amount_total": 1200,
+         "metadata": {"order_no": "SHOP-46"}}))
+    assert norm["kind"] == ""
 
 
 def test_subscription_mode_checkout_is_ignored():
@@ -37,7 +59,8 @@ def test_subscription_mode_checkout_is_ignored():
     norm = StripePaymentProvider().normalize_webhook_event(_stripe(
         "checkout.session.completed",
         {"mode": "subscription", "id": "cs_sub",
-         "metadata": {"order_no": "SHOP-44"}}))
+         "payment_status": "paid", "payment_intent": "pi_sub",
+         "metadata": {"order_no": "SHOP-45"}}))
     assert norm["kind"] == ""
     assert norm["event_id"] == "evt_1"     # 幂等键仍在，重复订阅事件可短路
 

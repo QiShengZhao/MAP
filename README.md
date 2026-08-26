@@ -62,10 +62,37 @@
 
 面向跨境买家的**游客免登录也可下单**的商品商城，由后端当作静态资源统一托管。源码是 **React SPA**（`MAPstore/webfront/apps/shopfront`），vite `base=/store/`，构建产物落入 `MAPstore/static/store/`；原 `webfront/apps/shopfront` 与 `backend/app/static/store` 目录已经删除。视觉为青花瓷主题（釉白 `#FBF9F3` + 钴蓝 `#2E5C9E`）。旧 URL `/shopfront/` 仍 **301** 到 `/store/`。
 
-- **入口**：`/store/`
-- **技术**：React + react-router + TanStack Query + Tailwind；SEO（JSON-LD / sitemap / SSR 兜底）
-- **i18n**：22 语种字典在 `MAPstore/webfront/apps/shopfront/src/i18n/`；缺词回退英文；`ms` / `he` 目前为英文占位
+- **入口**：`/store/`；生产裸域 `metaflowing.com` 以固定 `308` 保留路径和查询参数跳转到 `https://www.metaflowing.com`，不反射 Host；商城、Admin 与 ERP 的入口/SPA 深链显式支持无响应体的 `HEAD` 探测
+- **技术**：React + react-router + TanStack Query + Tailwind；SEO（JSON-LD / sitemap / SSR 兜底）。`/store/*` 由 Platform 网关转发给 Catalog，Catalog 镜像显式携带 `MAPstore/static/store`，避免服务健康但买家入口因缺构建产物返回 `404`
+- **品牌图标**：页头、页脚、favicon 与社交分享图统一使用原创四色 `M` 几何标，替代旧“青”字印章；四色分别表达发现、选择、交易与履约
+- **i18n**：22 语种字典在 `MAPstore/webfront/apps/shopfront/src/i18n/`；导航、商品、购物车、结账、DDU/DAP、配送披露以及加载失败/重试等上线关键键均逐语种本地化，门禁会校验 22 个 locale、占位符一致性与禁用的 worldwide/190+/220+ 承诺，非关键缺词才回退英文；`ms` / `he` 已完成完整字典，不再是英文占位
 - **真实数据**：商品/分类来自电商微服务 `GET /v1/shop/products`、`/v1/shop/categories`；支付用 Stripe + Waffo；履约/工单接入 `shop_support`
+- **商品优先买家路径**：首页只保留 Banner、搜索/导购、新品、一级分类、热卖、促销与信任信息，不再把官网式视频/编辑/社交长页放在进店首屏；无效分类明确显示空状态。商品详情的价格、库存、图片、规格和吸底加购统一绑定当前 SKU，购物车提示跨店隔离，结账在无有效运费报价时禁止提交并保留真实错误。
+- **支付方式展示**：`GET /v1/shop/payment-methods` 合并店铺配置的 APAC 方式与 PaymentChannel 选中的在线收单方式（例如 Stripe card），并分别按国家/币种过滤，避免结算页遗漏实际可用的收单渠道
+- **问答身份真实性**：买家可对目标店铺的商品提问和回答，店铺租户从商品/问题事实解析而不误用买家账号租户；公开回答端点始终写入 `buyer` 身份，忽略客户端伪造的商家角色。
+- **配送 SLA 与计价**：运费分区由 Order 服务持有并可在 Admin 的“运费分区”中配置；写入契约会规范化并校验 ISO-2 国家码、ISO-4217 币种、金额/重量和 SLA 区间。每个分区返回 tracked standard、处理/运输工作日 ETA 区间、计重费率、满额免邮门槛及可选的免邮最大重量。当前可重复执行的 `backend/scripts/seed_shop.py` 默认配置为 `United States · Tracked Standard`、US/USD、$14.99 首件（500g 内）、$6.00/kg、满 $125 且不超过 2kg 免邮、处理 2 天 + 运输 11–20 天（买家 ETA 13–22 天）。经营参数参考 Shopify 的分区/固定费率/免邮门槛模型与 eBay 的跨境标准时效、≤2 天处理建议；美国进口披露按 CBP 已取消全球 de minimis 免税的现行口径，因此不伪造 $800 豁免。
+- **垂直库约束演进**：`backend/scripts/split_databases.py migrate` 除了幂等补齐归属表、列和索引，还会为 PostgreSQL 既有表补齐模型中命名的 `CHECK` 约束；新增唯一键/外键仍走显式迁移，避免自动清洗或误改生产数据。Order 库因此与 `0154` 的运费非负及 SLA 区间约束保持一致。
+- **上线配送与税费口径**：launch 配送区覆盖 `US/CA/GB/DE/JP/SG/AU/BR/ZA/AE`，商城界面支持的 22 种语言与配送国家分开治理，不能由语言自动推断物流可用性；每个目的地都在结账时以真实 Quote 确认。结算税规为 DDU/DAP，未接入关税/税费计算时不虚构税率或 de minimis 豁免，买家应被明确告知承运商可能在交付时收取进口关税、税费及报关费。Quote 返回 `tax.collected`、`due_on_delivery_cents` 与 `incoterm`，结算页仅在实际代收时显示已收税额，否则展示交付时可能收取的 DDU/DAP 说明，不把零显示为预付。上线关键配送/SEO 文案逐语种本地化，门禁拒绝旧的 worldwide/190+/220+ 或 prepaid claims。
+- **生产配置边界**：`backend/scripts/seed_shop.py` 的默认 ORM 路径仅用于非生产演示；`ENV=production` 下无 `--production-config` 会 fail closed。生产路径通过 Order owner HTTP API 幂等核对/写入美国专属区、跨区域 launch 市场区及 DDU 税务规则，并通过 Catalog owner 的分页接口把跨区域销售商品从单一区域绑定中安全解绑；未知旧分区会先阻断，不能靠自然顺序命中。先运行 dry-run，实际写入必须同时传 `--apply` 与 `SHOP_CONFIG_APPLY=1`，写入后脚本重新 GET 校验批准的 10 个 launch 市场、分区无重叠、DDU、无 de-minimis waiver 及商品无残留单区绑定。
+- **结算失败关闭与端到端幂等**：结算失败会保留购物车并展示真实错误，不再生成前端伪订单；每次结算使用稳定 `Idempotency-Key`，Order 在库存、优惠与支付副作用前预占并校验请求摘要，同键同请求重放原响应、同键异请求返回 `409`。Stripe 继续透传同一幂等键，Waffo 使用稳定外部流水号，支付或优惠失败会补偿已扣库存。
+- **Stripe 收货国约束**：Stripe Checkout 只接收订单已校验的单一目的国，不再把整个分区列表传入后静默截断前 20 个；国家码会标准化、去重并按 Stripe Checkout 的地址枚举 fail closed，避免运费报价成功但托管收银台无法选择实际目的国。
+- **库存副作用键边界**：Order 对“结账键 + 商品 + SKU”的完整业务身份做 SHA-256 后生成 Catalog 库存幂等键，稳定重放且始终满足 128 字符接口上限；不会因 UUID 组合过长让规格商品结账在库存扣减前返回 `422`。
+- **多店铺上下文**：商家店铺 slug 从商品卡、详情、评价/问答、购物车、试算、支付一路传到订单；购物车只允许同一店铺商品并给出明确换店提示，后端再次校验目标店铺，避免跨租户串单。登录买家和持游客查单凭证的买家均可在 `/store/orders` 查看订单。
+- **SPU/SKU 交易链路**：ERP 以商品主档（SPU）维护标题、图册、主价格和规格维度；无 SKU 时 SPU 库存生效，有 active SKU 时库存、安全库存和预警以 SKU 为权威，SPU 库存不重复累计。每个 SKU 独立维护规格组合、售价、库存、安全库存、图片与商城启用状态。商城商品页必须选中可售 SKU，购物车、运费试算和下单请求都会携带 `variant_id`，同一 SPU 的不同 SKU 分行结算并由 Catalog 原子扣减对应库存。
+- **可见的 SPU/SKU 商品中心**：电商工作台商品列表直接显示每个 SPU 的 SKU 总数、可售 SKU、SKU 库存和商城就绪状态，并提供“管理 SPU / SKU”入口；规格矩阵支持按“维度=选项”批量生成最多 100 个 SKU，同时写回 SPU 规格维度，避免逐条建 SKU。
+- **搜索兜底**：自然语言导购查询复用真实 `/search` 与商品 API；无精确命中时展示新品/热门/优惠/礼物路径和热门商品，不把用户丢进空白结果页
+- **商品目录维护**：`MAPstore/scripts/maintain_platform_catalog.py` 幂等维护平台自营商城目录；当前采用 Amazon Departments 式综合零售结构，视觉装修不参与业务分类，执行前默认仅预览，设置 `CATALOG_APPLY=1` 才写入
+- **目录多语言**：`MAPstore/scripts/localize_platform_catalog.py` 补齐 22 语目录名；默认只审计缺失项，`CATALOG_LOCALIZE_APPLY=1` 时先在内存中生成并校验完整矩阵、全部批次成功后才持久化。所有译名均通过受治理内部模型路由并以 `catalog_translation` 记账，不调用公共翻译服务；线上展示始终读取已持久化结果
+- **生产目录直写**：`MAPstore/scripts/direct_localize_platform_catalog.py` 使用本地静态电商词典生成缺失 20 语，完全不调用模型路由或公共翻译服务；通过 Catalog 内部 API 幂等写入、失效树缓存，并在写入后审计 135×22 完整性。可用 `CATALOG_LOCALIZE_ONLY=zh-TW` 对单一语言做窄范围修订
+- **平台自营商品铺货**：`MAPstore/scripts/seed_luna_catalog_products.py` 从 19 个一级类目和 116 个子类目生成可审计的 135 行白牌商品清单（`MAPstore/ops/luna-catalog-products.json` / `.csv`）。脚本以 `source + external_id` 和稳定 slug 幂等调用 Catalog import/update API，每个分类直挂一个 active SPU、一个有库存的 active SKU，图片统一引用 `/store/products/catalog/<category-slug>.png`；设置 `CATALOG_APPLY=1` 并传 `--apply` 才会写入，完成后自动失效商品/分类缓存并逐类审计。图片分批交付时可用 `--category-slugs` 仅发布已有正式商品图的品类，防止无图商品提前上架。Catalog import/create 只接受显式 `stripe` / `waffo` 支付渠道；若历史 Luna 商品曾因导入旧逻辑落成 `waffo`，使用 `MAPstore/scripts/repair_luna_catalog_payment_provider.py`（默认 dry-run，`--apply` 还需 `CATALOG_APPLY=1`）按该 source 与 manifest 的 exact external_id 窄范围修复，缺失引用只报告、不创建商品。
+- **商品上架与合规写入门禁**：商品 create/update/batch/import 在 Catalog owner 内对合并后的最终状态 fail closed 校验；active 商品必须同时具备大于 0 的售价和分类，且在主文案或任一语言译文声称 CE、FCC、RoHS、UN38.3 等认证时必须提交匹配的结构化、未过期证书，电池合规商品必须持有 UN38.3。未上架草稿可保留待核文案，但激活时必须重新通过同一门禁；`backend/scripts/audit_cert_claims.py` 与在线写路径复用同一套标志识别和类型归一规则，避免平台 facade、ERP、批量导入或历史扫描出现规则漂移。
+- 平台批量创建/更新逐项委托 Catalog owner 的同一上架门禁并返回逐项结果；规格创建失败会补偿删除本次新建商品。仍被在售商品引用的分类禁止删除，需先下架相关商品，避免破坏可售目录不变量。
+- **跨服务与渠道发布幂等**：ERP 供货导入以“租户 + 渠道 + 外部商品 ID”生成稳定 Catalog `operation_id`；Catalog 草稿先提交而 ERP 落库失败时，仅对本次新建草稿做条件补偿并原子清理幂等引用，重试仍只产生一件商品。Temu/TikTok 刊登在 ERP owner 先持久预留发布键：TikTok 同时向官方 create API 传稳定 `idempotency_key`；Temu 明确失败可安全重试，网络结果不明则进入 `reconcile_required` 并禁止再次 create，避免重复刊登。
+- **Catalog 所有者读取**：公开商品列表在 `shop-catalog` 内直接批量读取本域 active SKU，不再通过 `catalog_client` 反向 RPC 自己；商品首次有规格后仍可正常返回列表，不会因未配置自调用 URL 出现 503。
+- **渠道连接器所有者边界**：ERP 的自有商城连接器通过 Catalog owner RPC 分页读取商品并写回多语文案/上架状态，通过 Order owner RPC 拉取订单；任一 owner 不可用时同步状态为 `error`，不会把空结果伪报为 connected，也不会退回 ERP 跨库写。外部平台发布会校验商品租户归属，批量库存同步只读取该租户已发布的渠道 listing，并以每批最多 200 个商品调用 Catalog 快照接口。
+- **电商工作台实时性**：React Query 在窗口重新聚焦和网络恢复时自动刷新；商品中心可见期间每 10 秒同步 Catalog，并显示最近同步时间和“立即同步”按钮。商城订单、库存/低库存、履约批次与售后申请等外部状态页每 15 秒刷新，标签页进入后台后停止轮询，兼顾运营时效与服务负载。
+- **库存一致性与未分仓投影**：商品列表、CSV 导出、Catalog 统计、低库存筛选/预警、补货紧急度和商品详情统一按实际销售单元计算；有 active SKU 时不再把 `SPU.stock=0` 误判为缺货。历史导入但尚未建立 ERP 仓位台账的商城库存会在库存页显示为“未分仓（商城库存）”，包含 SKU、可用、占用和安全库存；它是只读投影，不会伪造默认仓分配。支付后的订单库存 outbox 不允许以“无仓库”空结果伪装为 `sent`：首笔订单 RPC 会建立中性默认履约仓，按已提交的 Catalog 当前库存初始化 ERP 镜像并记录一条幂等流水，后续重试只读回同一流水，避免二次扣减。订单行的完整引用继续参与幂等 UUID 计算，但写入 `erp_stock_movements.ref_id` 前会对超长引用保存完整 SHA-256（不截断、不碰撞，严格适配 PostgreSQL `varchar(64)`）。商品详情在 ERP 图册为空时会回退显示 Catalog 主图，渠道分发状态与自有商城可售状态分栏表达。
+- **目录导航**：公开分类树在客户端保留一级/二级关系；首页只展示一级部门，桌面端商城菜单使用“全部部门 + 当前部门二级类目”的双栏导航，分类页继续展示所属二级入口，避免 135 个节点被错误平铺
 - **多端复用**：`MAPstore/webfront/apps/erp` 与平台侧 `webfront/apps/console` 共享设计令牌；Console 属于平台管理面，不迁入 X 应用目录
 
 **首页模块**（`MAPstore/webfront/apps/shopfront/src/components/home.tsx`）：
@@ -73,11 +100,13 @@
 | 模块 | 实现 |
 |---|---|
 | 🖼 BannerCarousel | 运营位轮播 |
-| 🎬 VideoHero | 视频背景主视觉 + CTA |
-| 🗂 CategoryShowcase | 分类网格，数据来自分类接口 |
+| ✦ CommerceHero | 购物优先首屏：自然语言 AI 导购入口 + 新品/价格卡 + 快捷场景入口 + 分类横滑；查询进入真实 `/search` 商品结果 |
+| 🗂 CategoryShowcase | 分类网格，数据来自分类接口；目录为空时使用新品/优惠/热门/礼物入口，不暴露技术占位文案 |
+| 🛍 TrendingNow | 热门商品横向陈列，价格与快捷加购前置 |
 | 🎉 Promotions | 限时秒杀（倒计时）+ 新客 / 推荐 |
-| 🔥 TrendingNow | 热门商品卡 |
-| ✨ 其它 | Marquee · TrustBar · ScrollyVideo · EditorialSplit · SocialFeed · Newsletter |
+| 🤖 AiShoppingGuide | 需求表达 → 聚焦选购 → 用户确认的 AI-native 导购路径说明 |
+| 🛡 TrustBar | 配送、支付和售后信任信息；只表达实际配置可支撑的能力 |
+| ✨ 其它 | AnnouncementBar · Marquee · Newsletter；官网式长视频、编辑与社交模块不进入商城首页 |
 
 **本地预览**：
 
@@ -94,7 +123,8 @@ PYTHONPATH=.. uvicorn app.main:app --reload
 |---|---|---|
 | 🛒 商城前台 | <https://shop.metaflowing.com/store/> | 公网 HTTPS 入口 |
 | 📖 API 文档 | <https://shop.metaflowing.com/docs> | 平台 API / 网关文档 |
-| ❤️ 健康检查 | <https://shop.metaflowing.com/healthz> | 返回 `{"ok": true}` |
+| ❤️ 存活检查 | <https://shop.metaflowing.com/healthz> | 仅表示进程可响应，返回 `{"ok": true}` |
+| 🚦 就绪检查 | <https://shop.metaflowing.com/readyz> | 校验本服务数据库与 Redis；依赖异常时返回 `503` |
 
 旧的 `shop.cabvqfg.kdns.fr` 已下线，不再作为访问入口。
 
@@ -102,7 +132,7 @@ PYTHONPATH=.. uvicorn app.main:app --reload
 
 ## 🏪 商家后台（ERP）与平台管理端（Admin）分工
 
-### ERP 商家后台（`/erp/`）
+### 电商工作台（技术路径 `/erp/`）
 
 顶栏导航登记在 `MAPstore/webfront/apps/erp/src/navigation.tsx`（18 项）。核心经营走枢纽页（部分带子 Tab），二期 D/E 扩展页单列：
 
@@ -112,30 +142,17 @@ PYTHONPATH=.. uvicorn app.main:app --reload
 | 🏭 货源 | 供应商 / 智能采购 / 数据采集 / 数据搬家 / 刊登上货 |
 | 🏬 库存 | 产品管理 / 库存管理 |
 | 🏪 商铺 | 商城订单 / 售后审批 / 优惠券 / 网站管理 / 渠道与分发 / 结算中心 |
-| 🚚 物流 | 物流承运商 / 打单发货 |
+| 🚚 物流 | 运单监控（30 秒刷新 / 异常与未注册提醒 / 完整轨迹）/ 物流承运商 / 打单发货 |
 | 👥 客户 | CRM / 客服工单 |
 | 📈 数据统计 | 销售/利润指标 + 运营埋点看板 + Agent 自然语言问数 |
 | 🤖 Agent 工作台 | 运行、审批、供应源、AI 生成、Workflow（平台账号额外见下） |
 | 🌏 二期扩展 | 亚太开站 / 开放 API·Webhook / 订单操作 / 分仓路由 / 库存完整性 / 数据导入导出 / 通知 / 会员积分 / B2B 报价 / 亚太支付 |
 
-### ERP 双角色：平台账号 vs 普通商户
+### 电商工作台最小权限
 
-ERP 同时服务**平台自营账号**和**普通商户账号**，区别在于账号权限：
+ERP 只承载当前店铺的经营职责，不再因为 JWT 含 `padm` 而暴露平台级成员、风控、沙箱、MCP 或 Agent 配置。`owner/admin` 可执行经营写操作；`member` 仅可查看总览与经营分析。前端路由和侧边栏按角色收口只是交互层防误触，所有服务端接口仍独立鉴权；工作流触发和取消明确要求 `owner/admin`，普通成员直接请求返回 `403`。平台治理统一进入 Admin 或 Agent Console。
 
-- 普通商户：只看到自己的货源 / 库存 / 商铺 / 物流 / 客户 / 数据统计。
-- 平台账号（`is_platform_admin=true`，即 JWT `padm` 声明）：额外在「Agent 工作台」看到平台专属能力，并带「平台账号」徽标。
-
-平台账号在 ERP「Agent 工作台」额外可见的平台模块：
-
-- 运行（跨租户运行监控）
-- 编排治理
-- MCP
-- 成员
-- 风控
-- 沙箱
-- 策略 / Agents / 技能
-
-后端所有平台模块接口均走 `require_platform_admin`（`padm`）鉴权，普通商户即使直接请求也会 `403`。
+商城独立发布不注入或启动 Agent：Compose 与 `k8s-shop.yaml` 的 shop-erp 均不配置 `AGENT_SERVICE_URL`；遗留 Agent 审批入口在该模式下会在任何 ERP 读取/写入前 fail closed 返回 `503`。商户开放 API 的商品详情同时核验快照 `tenant_id`，跨租户 ID 一律按不存在返回 `404`。
 
 ### Admin 平台管理端（`/admin/`）
 
@@ -149,6 +166,8 @@ Admin 只保留平台级职责，导航见 `webfront/apps/console/src/navigation
 | 资金 / 提现 | 提现审核、打款/驳回 |
 | 支付通道 | 收单通道配置、密钥加密录入、国家/币种选路、连通性自测 |
 | Token 计费 | 平台 vs 商家 token 用量、套餐/席位/优惠码 |
+
+平台禁用用户或收回平台管理员权限时，先写入共享 Redis 拒绝标记，再提交授权变更；Platform HTTP/SSE、WebSocket（握手及已连接命令）和电商微服务都会即时拒绝旧 JWT。支付通道变更由 Order 持有事实，Platform 仅通过 DTO RPC 写入 ERP 审计所有者，避免跨库 ORM；审计暂时不可用会记录告警但不会把已成功的通道变更伪装成失败并诱发重试。
 | 风控 / 沙箱 / MCP / 编排 | 平台级治理（与 ERP 平台账号模块对应） |
 | Eval Registry | 套件 / 运行 / 门禁 / 回归 / 背离（三期 3B） |
 | 标注工作台 | 标注任务领取与提交（三期 3B） |
@@ -163,7 +182,7 @@ Admin 只保留平台级职责，导航见 `webfront/apps/console/src/navigation
 | 来源 | 说明 | 上报端点 |
 |---|---|---|
 | 商城买家（`shopfront`） | `page_view` / `search` / 转化漏斗 | `POST /v1/shop/track` |
-| ERP 商家（`erp`） | `page_view` / `login` / `ship` / `purchase` / `ticket` | `POST /v1/erp/analytics/track` |
+| 电商工作台商家（技术标识 `erp`） | `page_view` / `login` / `ship` / `purchase` / `ticket` | `POST /v1/erp/analytics/track` |
 
 ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使用行为与买家转化漏斗。
 
@@ -221,6 +240,150 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 | **X 应用边界** | 电商唯一物理实现位于 `MAPstore/`：微服务、Commerce Pack、纯电商模型/适配器、ERP/Storefront 源码与构建产物；旧目录与兼容符号链接均已删除，消费者直接使用 `MAPstore.*` |
 | **镜像边界** | `agent/Dockerfile` 承载 Agent 实现；`MAPstore/services/Dockerfile.microservice` 使用 catalog/order/support/erp 四个显式 stage，每个镜像只复制本服务、本域模型、contracts 与最小 runtime，不复制完整 `backend/app` 或其他商城服务实现 |
 | **数据面** | 本机 compose：`doris-fe` + `doris-be` 单节点（[ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md)）；交易面 VPS 与分析数据面分离，商城不依赖 Doris 才能提供基础服务 |
+
+#### 传统电商三端边界
+
+传统电商主链路按用户与事实源分为三端；Agent 与数据中台是扩展能力，不再混入
+ERP 的平台管理面。现有 API 和历史深链接暂时保持兼容，后续删除必须以真实云端
+流量验证为前提。
+
+| 入口 | 用户 | 负责 | 明确不负责 |
+|---|---|---|---|
+| **Shopfront `/store/`** | 买家 | 浏览、搜索、购物车、结账、订单与售后入口 | 商家经营配置、平台治理、Agent 配置 |
+| **电商工作台 `/erp/`** | 商家员工/商家管理员 | 商品库存、采购供应、订单履约、客户客服、店铺渠道与经营报表 | 平台级成员/风险/沙箱/MCP/Agent 配置；这些入口已从电商工作台自动化页移除 |
+| **Platform Admin `/admin/`** | 平台管理员 | 租户与店铺准入、平台治理、计费风险和跨店运营 facade | 直接持有 Catalog/Order/ERP 业务实现或数据库 |
+| **Agent Console** | Agent/平台治理人员 | Application、DataSource、Connector、Binding、Policy、Health、Audit | 电商订单、库存、支付等业务事实 |
+
+电商工作台侧边栏按“经营 / 履约 / 客户 / 渠道 / 扩展”分区；数据资产标为只读，
+Agent 在电商工作台中改称“自动化任务”，仅展示当前店铺的任务与审批。平台级 Agent
+运维统一进入独立 `webfront/apps/agent-console`。
+
+支付通道配置由 Order 服务统一持有：密钥仅加密入库、管理响应只返回掩码，启用通道
+禁止直接删除并支持真实 provider 探测；Platform facade 只负责管理员鉴权和脱敏审计。
+Compose 会把 `STRIPE_SHOP_KEY` 与独立的 `STRIPE_SHOP_WEBHOOK_SECRET` 显式注入
+`shop-order`，由 Order 创建 Checkout Session 并校验 Stripe Webhook 签名；生产值只存
+部署环境或密钥系统，不写入镜像、README 或 Git。Stripe 公钥只允许进入前端公开配置。
+Order 微服务镜像显式包含 SMTP mailer，并在应用启动阶段加载通知依赖；打包缺失会让
+readiness 失败，而不会在订单与库存已经提交后才向买家返回 `500`。
+商城 Stripe REST 请求固定在 `2026-07-29.dahlia` API 版本；Checkout 使用动态支付方式
+（不硬编码 `payment_method_types`），并带稳定的 `Idempotency-Key` 与
+`integration_identifier`，超时重试不会重复建会话。Webhook 使用商城专用签名密钥、
+原始请求体验签（含时间窗口与密钥轮换下的多个 `v1`）后才解析；生产密钥优先使用最小
+权限的 Restricted API Key（`rk_`），并通过密钥系统注入，禁止写入源码、镜像或日志。
+订单只接受 `payment_status=paid` 且带真实 `payment_intent` 的 Checkout 事件，并同时处理
+异步支付成功事件，避免未完成付款被履约或把 `cs_` 会话号误当成退款号。
+Stripe Checkout webhook 还必须把事件的已付金额与 ISO 4217 币种逐分、逐币种匹配
+Order 持久化的 `total_cents`/`currency`；任一缺失或不匹配都会 fail closed，不会置为
+`paid`。非 webhook 的历史三参数 `confirm_shop_order` 调用保持兼容。
+管理端退款也按订单身份与本次退款后的累计退款位置生成稳定 Stripe `Idempotency-Key`；
+远端退款成功而本地事务随后重试时复用同键，下一累计退款位置使用不同键，避免重复退款。
+`charge.refunded` 按 Stripe 累计已退额做差额对账，并同步累计可冲减的 DDP 销项税；
+订单行锁串行化不同退款事件，防止并发重复冲销台账、领域事件或库存回补。Stripe 原始
+charge 总额或累计退款额与订单快照不一致时 fail closed。`charge.dispute.created` 只触发
+争议告警；两类事件先以数据库 `(provider, event_id)` 去重，业务处理失败会释放 claim
+并返回失败，让 Stripe 按投递策略重试。
+退款台账冲回属于退款事务的关键步骤：写入失败会回滚本地退款状态并让 Stripe webhook
+重投，禁止在买家已经退款后吞掉异常而永久留下虚高商家余额。Webhook 签名配置允许用
+逗号分隔新旧 endpoint secret 做无中断轮换；任一配置值都必须是 `whsec_`，签名有效但
+缺少 Stripe event id 的请求仍返回 `400`，不进入业务处理。
+继续支付与超时取消触发的 Stripe 主动查单同样要求真实 `payment_intent`，并逐分、逐币种
+核对订单；普通退款与迟到付款自动退款都使用稳定幂等键，只有拿到有效退款对象才落本地
+退款状态，空响应或错误对象一律失败关闭。
+
+Stripe Dashboard 的商城 webhook endpoint 必须订阅完整事件集：
+`checkout.session.completed`、`checkout.session.async_payment_succeeded`、
+`charge.refunded`、`charge.dispute.created`。缺少异步支付成功事件会让部分已付款订单
+永远停留在待支付；缺少退款或争议事件会让售后与风险对账失真。
+支付确认中的商家分账属于非关键副作用，运行在独立数据库 SAVEPOINT 内；结算表缺失或
+写入失败只记录告警并回滚该副作用，不会污染支付确认事务、阻断订单置为 `paid` 或支付通知。
+分账计提所需的店铺 `store_slug` 与 `commission_rate_bps` 属于 Platform 域；Order
+通过 `PlatformClient.seller_shop_by_tenant` 读取不可变快照，单体模式才复用同一会话，
+分库生产绝不在 Order 数据库直接查询 `SellerShop`。SAVEPOINT 是故障隔离兜底，不是
+跨库读取的正常路径；平台 RPC 不可用时必须告警并阻断上线验证，避免支付成功而商家账未计提。
+平台数据库跨区域冷启动可能超过通用 5 秒 RPC 预算，因此 Platform 权威读取使用 10 秒预算；安全的 GET/HEAD 瞬态失败最多有一次有界重试，写请求绝不做传输层自动重试。Catalog 的平台租户/店铺冷缓存使用 single-flight，将同一进程的并发首次请求合并为一次权威 RPC；API→Catalog 的公开商城读取外层预算为 15 秒，避免 Catalog 最终成功但网关提前返回 `503`。
+Stripe 公网入口到 Order 的支付回调使用 15 秒端到端预算；其他商城内部 RPC 仍保持 5 秒快速失败。
+支付成功邮件与售后/低库存/争议通知由 Order 服务统一持有 SMTP mailer：游客直接使用订单
+快照中的 `guest_email`，登录买家通过 Platform 的 `user_brief` RPC 获取邮箱。生产环境的
+`shop-order /readyz` 会以不泄密的原因码校验 SMTP host、sender、端口、认证配对及管理员
+收件人；缺失或不完整时返回 `503`（`component=smtp`、`release_blocker=smtp_configuration`），
+不进入流量池。已配置后的瞬时投递失败仍是支付后的非关键副作用，但只记录不含收件人/正文
+的订单级告警，不能把“未配置”伪装成成功。
+
+独立 `shop-erp` 镜像的领域事件 outbox 只负责把 `inventory.adjusted` 等事件可靠发布到
+Redis，并将行推进为 `published`；它不会导入或调用 `agent_dispatch`，也不会创建
+`ErpAgentRun`。这样 ERP 在不含 Agent 包的生产容器中仍可正常发布事件。单体/默认角色仍
+保留原有 Agent 事件分发语义；该边界由
+`backend/tests/test_shop_erp_standalone_boundary.py` 验证。
+
+Catalog 库存调整以 `(tenant_id, idempotency_key)` 的数据库收据与库存更新组成同一事务，
+不依赖易丢失的 Redis `SETNX`。完全相同的请求可安全重放，请求体冲突返回 `409`；商品、
+SKU 与父商品租户不一致返回 `404`。Order 的扣减、取消回补与售后回补均传递租户和稳定
+操作键。Checkout 另由 `checkout_sagas` 持久化协调：任何 Catalog/Stripe 副作用前先提交
+意图，后台 worker 或内部维护接口会重放库存意图、查询并过期未付款孤儿 Stripe Checkout，
+对已付款孤儿使用稳定幂等键退款，再释放库存。无法安全确认补偿结果的非 Stripe 通道进入
+`manual_review`，禁止盲目回补或假成功。
+
+ERP 发货使用 `erp_fulfillment_sagas` durable saga：先提交发货意图，再分步推进 ERP
+库存 movement 与幂等 Order shipment；失败由 worker 从已提交步骤恢复，避免跨库双提交
+窗口和重复出库。movement ref 包含订单、订单行、商品、variant 与操作标识；首次 ERP
+镜像使用当前 Catalog 快照初始化，后续由可靠库存事件推进，不重复应用历史变更。Order
+同时提供仅平台管理员可用的 ERP 库存 outbox 查询与安全重放接口；已发送记录保持幂等，
+处理中记录拒绝并发重放。隔离的 `shop-erp` 镜像显式复制 saga 模型模块，部署边界测试会
+阻止“本机测试通过、容器启动时缺模块”的发布回归。
+
+RMA 验收入库按订单的卖家租户回补 Catalog，只回补实际收到且判定可二次销售的数量；
+同一操作同时写入 Order 持久化 ERP 库存 outbox，RPC 重试依靠稳定 return 操作键去重，
+避免买家租户误用于商品归属而返回 404，也避免 Catalog 与 ERP 库存投影分叉。
+
+所有六个应用容器区分 `/healthz` 存活探针和 `/readyz` 就绪探针：后者按服务逻辑库执行 `SELECT 1` 并检查 Redis。Compose 与 Kubernetes 的 readiness/healthcheck 均使用 `/readyz`，liveness 保持 `/healthz`；生产 `TrustedHost` 除公网域名外显式允许 compose/Kubernetes 内部服务 DNS 名，保证服务间 RPC 不会被 Host 校验误拒绝。
+
+前端 CI 分别安装平台与 `MAPstore/webfront` 两个 workspace 后执行类型检查及三端构建；
+两个 workspace 的所有应用统一使用 `react-router-dom` 7.18.2（与 React 18
+兼容），锁文件必须同步更新；发布前分别执行 `npm audit --omit=dev`，生产依赖审计
+必须为零漏洞。
+`webfront/package-lock.json` 同步纳入 `apps/agent-console` workspace，发布门禁使用 `npm ci` 验证锁文件与 workspace 清单一致。
+Admin 与电商工作台总览默认继续以 Registry/ADS 为主路径；微服务镜像显式打包 Metric Registry 运行时。如生产 ADS/DWS 未备齐，只能显式设置 `ANALYTICS_DATA_API_ENABLED=false` 且 `ANALYTICS_PG_FALLBACK_ENABLED=true` 进入迁移期 PG 直读，避先等待必然失败的 Doris 查询；不允许静默降级。
+迁移期 `/v1/platform/overview` 的租户、用户、禁用用户、运行和 token 计数在一次
+平台库 `SELECT` 中完成（标量子查询保持原统计口径），避免跨区 Neon 的多次顺序往返；
+商城 Catalog/Order 聚合仍按各自服务边界调用，接口返回契约不变。
+Kubernetes 发布门禁对 `shop-catalog`、`shop-order`、`shop-support`、`shop-erp` 全部执行
+镜像固定、rollout 等待和服务内健康烟测，避免电商工作台漏发。ERP 生产构建把 React 与
+TanStack Query 拆为稳定 vendor chunk，避免单个入口包超过 Vite 的 500 kB 发布告警。
+
+VPS 生产发布执行 [`backend/scripts/shop_release_gate.sh`](backend/scripts/shop_release_gate.sh)，
+门禁优先使用项目 `.venv-test` 解释器（也可通过 `PYTHON` 显式指定），并在运行测试前硬性要求 Python 3.10+，避免系统旧 Python 造成假失败。
+公网烟测默认使用 5 秒连接超时、30 秒单请求上限和 2 次全错误重试（可通过 `SHOP_CONNECT_TIMEOUT_SECONDS` / `SHOP_REQUEST_TIMEOUT_SECONDS` / `SHOP_CURL_RETRIES` 收紧），网络异常会可控失败而不会无限挂起发布任务。
+必须显式提供 `SHOP_BASE_URL`、生产公开商城 `SHOP_PUBLIC_URL`、`STRIPE_SHOP_KEY` 和
+`STRIPE_SHOP_WEBHOOK_SECRET`、`SMTP_HOST`、`SMTP_FROM` 与 `PLATFORM_ADMIN_EMAILS`；
+`SMTP_PORT` 默认为 465 但必须是 1–65535 的整数，SMTP 用户名与密码必须成对出现。
+HTTPS 生产目标若缺少公开商城 URL，或 URL 指向
+`localhost`/回落到 `BILLING_PUBLIC_URL`，门禁直接失败，不会降级为仅构建检查。
+Checkout 回跳统一生成 `/store/orders`（成功）和 `/store/cart`（取消）；仅本地开发保留
+`BILLING_PUBLIC_URL/desktop/#/orders` 默认值。
+线上烟测按“`/v1/shop/zones` 非空且每个分区有国家 → 可售商品及其可售 SKU（有规格时）→ `/v1/shop/quote`
+成功且金额自洽 → 同一国家/币种的 `/v1/shop/payment-methods` 至少包含一个 `kind=online`
+且 `cod=false` 的方式”顺序校验；空配送分区、无可售商品、试算失败、无在线收单方式或
+非法 JSON 均直接阻断发布。
+当前上线基线是 22 种商城语言与跨区域配送分别验收：语言门禁逐一校验所有 locale 的
+导航、购物车、结账与 DDU/DAP 关键文案；配送门禁要求美国独立 tracked standard 区和
+批准的跨区域 launch 市场区无国家码重叠。门禁会对
+`US/CA/GB/DE/JP/SG/AU/BR/ZA/AE` 分别验证可追踪报价、1–35 个工作日内的有效时效、
+在线非 COD 支付方式，以及 `DDU` 且 `collected=false` 的税费声明。跨区域经营默认值为
+USD 19.99 基础运费、首 500g 后 USD 8/kg、满 USD 199 且不超过 2kg 免邮、2 个工作日
+处理加 8–22 个工作日运输；这是参考 DHL eCommerce 跨境 tracked standard 与保守
+长距离时效的可逆启动值，不等于承运商保证。Store 元数据只声明“支持目的地”，并扫描拒绝
+“所有地区必达、190+/220+、预付关税/税费”等假声明；找不到税务规则时保持 `DDU`，不能伪装为已代收零税费。
+经营基准来源：DHL eCommerce 官方的
+[International Shipping Services](https://www.dhl.com/us-en/home/ecommerce/shipping-services/international-shipping-services.html)
+给出 Europe/Canada 4–8 工作日、rest-of-world 8–14 工作日及 DDU 税费到付边界；本站把
+长距离上限放宽到 22 工作日。Stripe 官方
+[Supported currencies](https://docs.stripe.com/currencies) 说明卡支付可覆盖 135+ 展示币种；
+当前商品仍以 USD 展示，具体本地支付方式由 Checkout 按买家国家和账户资格动态显示。
+源码契约测试从测试文件位置解析仓库根目录，不依赖调用者当前工作目录，保证本机、CI 与生产门禁执行同一组检查。
+订单到 Checkout Session 的成功路径与缺少支付配置时的回滚由
+`backend/tests/test_shop_release_gate.py` 在隔离测试库中验证，不向生产经营库写入烟测订单；
+并按 [`商城生产发布门禁`](docs/phase2/runbooks/shop-production-release.md) 留存迁移、四库 RLS、
+异机备份/恢复演练和支付 sandbox 全链路证据。
 
 | 组件 | 职责 |
 |------|------|
@@ -475,8 +638,8 @@ queued ──► running ──► awaiting_approval ──► running
 | **模型** | 多 Provider（OpenAI / Anthropic / vLLM）+ 成本选路 + 熔断 |
 | **计费** | Stripe |
 | **可观测** | OpenTelemetry + RunEvent 审计 + Doris 分析仓 |
-| **前端（平台端 + X 应用）** | Vite + React + TypeScript + Tailwind；平台端源码在 `webfront/`，电商 ERP/Storefront 源码在 `MAPstore/webfront/`，构建产物分别由后端托管 `backend/app/static/admin/` 与 `MAPstore/static/{erp,store}/` |
-| **前端（官网/条款/desktop）** | 静态 HTML，后端 `StaticFiles` 托管 |
+| **前端（平台端 + X 应用）** | Vite + React + TypeScript + Tailwind；平台 Admin 仅提供跨租户治理、电商监管与系统运维，不承载 Agent 配置/运行/工作流/MCP/评测；平台端源码在 `webfront/`，电商 ERP/Storefront 源码在 `MAPstore/webfront/`，构建产物分别由后端以绝对静态目录托管 `backend/app/static/admin/` 与 `MAPstore/static/{erp,store}/`，不依赖启动 cwd。|
+| **前端（官网/条款/desktop）** | 静态 HTML，后端 `StaticFiles` 托管；官网 `/site/` 提供多语言产品叙事、Agent 工作流示意、跨产品入口、canonical / Open Graph / JSON-LD 与同源 SVG 产品图标 |
 
 ---
 
@@ -626,9 +789,9 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   ├── analytics/                 # 分析查询服务层（强制 tenant/env 谓词；3I Data API 地基）
 │   │   ├── i18n/                      # 站点文案（site_texts）
 │   │   │
-│   │   └── static/                    # StaticFiles 统一托管（React 构建产物 + 静态站点）
+│   │   └── static/                    # StaticFiles 以 main.py 绝对路径托管（不依赖启动 cwd）
 │   │       ├── admin/                  #   平台管理控制台（React，webfront/apps/console 产物）
-│   │       ├── billing/ · pricing/ · privacy/ · terms/ · site/ · desktop/
+│   │       ├── billing/ · pricing/ · privacy/ · terms/ · site/ · desktop/  # site 含产品 SVG 图标与多语言官网模板
 │   │       ├── css/ · js/             #   共享样式与脚本
 │   │       └── robots.txt
 │   │
@@ -1007,7 +1170,7 @@ GET    /v1/platform/refund-requests        退款申请列表
 POST   /v1/platform/refund-requests/{id}/approve  审批退款
 
 # 运费 / 税 / 优惠券
-GET    /v1/platform/shipping-zones         运费区
+GET    /v1/platform/shipping-zones         运费区（费率、免邮门槛/重量上限、tracked SLA 与 ETA）
 GET    /v1/platform/tax-rules              税率规则
 GET    /v1/platform/coupons                优惠券
 PUT    /v1/platform/coupons/{id}           编辑优惠券
@@ -1035,9 +1198,11 @@ GET    /v1/platform/gateway-status          网关状态
 
 # 运营（platform-ops）
 GET    /v1/platform/purchase-orders         采购单
-POST   /v1/platform/automation/run          触发自动化
-GET    /v1/platform/automation/runs         自动化运行记录
-GET    /v1/platform/fx-rates                汇率
+POST   /v1/platform/automation/run          触发自动化；返回逐条运行记录及动作汇总
+GET    /v1/platform/automation/runs         按平台租户隔离的自动化运行记录
+GET    /v1/platform/fx-rates                Catalog 权威当前汇率快照
+GET/POST/PUT/DELETE /v1/platform/shop/blog  Catalog owner 内容运营；草稿不落发布时间，首次发布写入且后续编辑保留原发布时间
+GET    /v1/platform/shop/newsletter · /shop/referrals  Catalog owner 运营列表，返回租户隔离明细与 total
 GET    /v1/platform/inventory               库存
 GET    /v1/platform/observability/pipelines 数据管道
 GET    /v1/platform/server-health            服务器状态（CPU/内存/磁盘/负载）
@@ -1085,6 +1250,8 @@ GET    /category/{slug}           分类页（SSR）
 GET    /guides/{category}         指南页（SSR）
 GET    /store/                    商城前台入口（React SPA）
 GET    /site/                     官网入口
+GET    /healthz                   进程存活探针（不检查外部依赖）
+GET    /readyz                    就绪探针（本服务数据库 + Redis）
 ```
 
 </details>
@@ -1119,9 +1286,9 @@ POST   /v1/shop/contact                   联系表单 → 客服工单（shop_s
 
 # 交易与订单（shop_order）
 POST   /v1/shop/track                     物流轨迹回写（回调）
-POST   /v1/shop/quote                     运费/税费试算
-GET    /v1/shop/zones                     可配送区域
-POST   /v1/shop/orders                    下单（游客亦可）
+GET    /v1/shop/quote                     运费/税费试算（返回 tracked SLA、ETA 与满额免邮判定）
+GET    /v1/shop/zones                     可配送区域（tracked SLA、ETA 区间、免邮门槛/重量上限）
+POST   /v1/shop/orders                    下单（游客亦可；必须携带稳定 Idempotency-Key；单店铺）
 GET    /v1/shop/orders                    订单列表
 GET    /v1/shop/orders/{id}               订单详情
 POST   /v1/shop/orders/{id}/pay           支付
@@ -1160,6 +1327,8 @@ POST   /v1/erp/products/batch          批量
 GET    /v1/erp/products/export         导出
 POST   /v1/erp/products/import         导入
 POST   /v1/erp/products/{id}/variants 规格
+PUT    /v1/erp/products/{id}/variants/{variant_id}  编辑 SKU（价格/库存/规格/商城启用状态）
+DELETE /v1/erp/products/{id}/variants/{variant_id}  删除无未完成订单引用的 SKU
 POST   /v1/erp/products/{id}/images    图片
 GET    /v1/erp/inventory               库存
 POST   /v1/erp/inventory/movement      库存变动
@@ -1183,6 +1352,7 @@ GET    /v1/erp/fulfillment/orders      履约单
 POST   /v1/erp/fulfillment/batches     发货批次
 POST   /v1/erp/fulfillment/batches/{id}/ship  发货
 GET    /v1/erp/carriers                承运商
+GET    /v1/erp/logistics/shipments     商城运单监控（状态/搜索/全租户概览）
 
 # 站点与店铺
 GET    /v1/erp/website/sites           站点
@@ -1209,9 +1379,13 @@ POST   /v1/erp/agent/runs/{id}/approve 审批
 GET    /v1/erp/settlement              结算
 GET    /v1/erp/payouts                 提现
 GET    /v1/erp/crm/contacts            CRM 联系人
+POST   /v1/erp/crm/sync-orders         从 Order RPC 幂等刷新商城客户/订单时间线投影
 GET    /v1/erp/stats/overview          经营概览
 GET    /v1/erp/commerce/overview       电商概览
-POST   /v1/erp/analytics/track          ERP 商家操作埋点
+GET    /v1/erp/reports/daily           商城日经营报表（Order RPC）
+GET    /v1/erp/reports/funnel          买家转化漏斗（Order analytics RPC）
+GET    /v1/erp/reports/inventory-turnover  库存周转（Catalog + Order RPC）
+POST   /v1/erp/analytics/track          电商工作台商家操作埋点
 GET    /v1/erp/analytics/overview       运营埋点看板聚合
 
 # 任务（采集 / 刊登 / 搬家）
@@ -1258,6 +1432,54 @@ docker compose --profile tools run --rm db-migrate
 
 现网交易面按 [T-BIZ4](docs/phase2/decisions/topology.md) 使用 **VPS Docker Compose 分服务部署**；数据面（Doris 等）按 [ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md) 跑本机 compose，与交易面分离。
 
+### VPS Compose 生产密钥注入（商城支付与物流）
+
+生产密钥文件必须放在仓库外（例如 `/etc/map/shop-production.env`），权限设为
+`0600`，由密钥管理系统写入；不要在仓库内创建 `.env.production`、把密钥写入
+命令行，或把生产值复制到 `.env.production.example`。启动前用同一个外置文件渲染
+Compose 并确认支付与物流变量已注入（不要打印值）：
+
+```bash
+SHOP_ENV=/etc/map/shop-production.env
+test -r "$SHOP_ENV" && test "$(stat -f '%Lp' "$SHOP_ENV" 2>/dev/null || stat -c '%a' "$SHOP_ENV")" = 600
+docker compose --env-file "$SHOP_ENV" config --quiet
+docker compose --env-file "$SHOP_ENV" up -d shop-catalog shop-order shop-support shop-erp
+```
+
+`docker-compose.yml` 只向 `shop-order` 显式传入
+`STRIPE_SHOP_KEY` 与 `STRIPE_SHOP_WEBHOOK_SECRET`；两者分别是 Stripe 私钥和
+商城 webhook 签名密钥，不得出现在任何 `VITE_*`/`PUBLIC_*` 前端变量、镜像构建参数、
+静态产物或 Git 文件中。发布前运行 `backend/tests/test_shop_deployment_boundaries.py`
+并按 [`商城生产发布门禁`](docs/phase2/runbooks/shop-production-release.md) 留存
+配置校验、迁移和 sandbox 支付证据；若任一支付变量为空，应保持商城真实收款关闭。
+`SHOP_BASE_URL` 仅是 release gate 的公网探测地址，不会自动注入 Order；Compose 必须
+显式传入 `SHOP_PUBLIC_URL`（商城订单回跳）和 `BILLING_PUBLIC_URL`（无独立商城门面时的
+兼容回跳）。
+
+公网 `/readyz` 必须由反向代理转发到平台 `api:8000/readyz`；若公网仍返回 404，说明
+反代规则或运行镜像不是当前发布版本，属于上线阻断项。依赖数据库或 Redis 不可用时
+`/readyz` 返回 503 是预期的 fail-closed 就绪信号，不能当作可发布；应先恢复依赖并在
+同一公网地址重试，`/healthz` 只用于进程存活，不可替代就绪检查。
+
+`TRACK17_API_KEY` 只显式注入 `shop-order` 与 `shop-erp`：前者负责买家订单运单注册、
+轨迹轮询和状态回写，后者负责采购物流追踪。两类轮询均由各自业务所有者服务常驻执行，
+独立商城部署不依赖平台/Agent scheduler。该值同样只能存在于权限为 `0600` 的外置生产
+密钥文件中；未配置时两个服务保持手工运单模式，不伪造在线物流轨迹。
+
+ERP「物流承运商」支持从 17TRACK 官方运输商代码目录导入：
+`GET /v1/erp/carriers/17track/catalog` 按名称、数字代码或国家搜索公开目录，
+`POST /v1/erp/carriers/17track/sync` 一次幂等写入至多 50 家租户级承运商。导入记录使用
+稳定业务码 `17track:<provider_code>`，发货注册与轨迹查询都会把对应数字代码传给
+17TRACK，避免仅靠运单号猜测。目录响应在服务进程内缓存一小时；上游不可用时接口返回
+`503`，不会用陈旧的伪造目录兜底。17TRACK 没有公开读取账号后台「常用运输商」设置的
+API，因此前端明确要求管理员从官方目录勾选同一批运输商，不依赖未文档化的后台私有
+接口；重复同步只更新已导入主数据，不删除未勾选记录，移除仍走显式删除操作。
+
+电商工作台发货时必须提交承运商签发的真实 `tracking_no`，缺失时返回 `422`，不得用
+批次号或订单号拼接伪运单。ERP 承运商主数据的 UUID 会在租户边界内解析成稳定 `code`
+再传给 Order；历史待处理履约任务在派发时也会重新解析。运单概览由 Order 所有者接口
+聚合，手工或未知承运商可以显示真实人工轨迹，但不会被误报为“未注册 17TRACK”。
+
 ### 现网分服务拓扑（商城远程 / Agent 本地）
 
 现网商城部署在 VPS `45.207.195.102`，从零初始化独立数据面：
@@ -1266,11 +1488,40 @@ docker compose --profile tools run --rm db-migrate
 - `shop-order` → 独立 order PostgreSQL
 - `shop-support` → 独立 support PostgreSQL
 - `shop-erp` → 独立 ERP PostgreSQL
-- 平台 API 使用独立 platform PostgreSQL；服务间通过 HTTP 网关通信，不跨库 ORM
-- Agent 运行在本地，通过 FRP 暴露受控内部端口供 ERP 调用；VPS 不运行 Agent 容器
+- 平台 API 使用 VPS Compose 内独立 platform PostgreSQL；服务间通过 HTTP 网关通信，不跨库 ORM
+- 商城发布边界不依赖或启动 Agent；`shop-erp` 的 Compose 环境和依赖图均不包含 Agent，VPS 商城发布不运行 Agent 容器；ERP 调用 Order owner 时省略未设置的可选查询参数，避免把空值误编码成无效布尔条件
 - Caddy 负责 HTTPS，`shop.metaflowing.com` 反代到 API `:8000`
 
 > 远程部署允许重建商城数据；生产密钥、FRP token 和数据库密码只保存在部署环境，不写入 README 或 Git。
+
+#### Platform 数据库本地化切换记录（2026-08-27）
+
+Platform API 已从达到计算配额上限的 Neon 实例切换到 VPS Compose 的本地 PostgreSQL 16，
+运行时使用独立的 `NOSUPERUSER NOBYPASSRLS` 账号，不复用迁移管理员。迁移使用服务器上
+最新可恢复的 Platform 备份（2026-08-25 05:49 UTC），先恢复到隔离数据库，再将 Alembic
+从 `0130` 升级到 `0155`；切换前后快照、环境回滚副本及 SHA-256 清单保存在服务器
+`/opt/map/backups/platform-local-migration-20260827/`，目录权限为 `0700`、文件权限为
+`0600`。恢复过程中产生的明文 SQL 已在生成并校验迁移后 custom-format dump 后删除。
+
+切换后的生产核验：Platform API、本地 PostgreSQL、Catalog、Order、ERP、Support 容器均为
+`healthy`；恢复库包含 9 个用户、9 个租户和 9 条租户成员关系；公网 ERP 登录页返回 `200`，
+已存在账号的错误密码请求返回 `401 invalid credentials`，不再因外部数据库配额返回 `500`。
+因 Neon 已拒绝新的数据库连接，无法取得 2026-08-25 05:49 UTC 之后的增量；这段时间若发生
+Platform 用户、租户或权限写入，须以业务记录核对后再做定向补录。Catalog、Order、ERP、
+Support 使用各自独立的现行数据库，不受该 Platform 备份时间点影响。
+
+VPS SSH 入口使用 [`backend/scripts/install_ssh_guard.sh`](backend/scripts/install_ssh_guard.sh)
+安装持久化 `MAP_SSH_GUARD` iptables 链，按源 IP 限制新的 SSH TCP 连接并由
+`map-ssh-guard.service` 在重启后恢复。安装后必须用第二条独立 SSH 会话验证仍可登录；
+回滚执行 `sudo bash backend/scripts/install_ssh_guard.sh remove`。该保护不替代后续的
+密钥登录、关闭 root 密码认证和上游防火墙白名单。
+
+每次发布先运行 [`backend/scripts/shop_backup.sh`](backend/scripts/shop_backup.sh) 生成运行时
+快照、四个商城逻辑库 dump 与 SHA-256 清单，再用
+[`backend/scripts/shop_restore_drill.sh`](backend/scripts/shop_restore_drill.sh) 在一次性数据库
+中恢复校验，禁止向生产库回灌演练数据。服务器本地备份只提供快速回滚；真实上线还必须
+把加密副本复制到独立故障域并验证保留策略，未配置异机目的地时应在发布结论中明确列为
+灾备风险，不能宣称完整 DR 已通过。
 
 ### FlClash / Clash 通用规则
 
@@ -1307,6 +1558,11 @@ docker compose --profile test run --rm tests
 pytest --cov=app --cov-report=html     # 覆盖率报告
 ```
 
+商城资金回归 `backend/tests/test_shop_b0_money_leaks.py` 会在文件级 fixture
+中清空微服务 URL，并通过 Catalog 所有者事务 helper 提供隔离的本地库存边界；
+因此即使工作区 `.env` 含生产服务地址，定向测试也不会触发真实 RPC 或改变生产
+服务的 fail-closed 行为。
+
 ### CI/CD 流水线
 
 `main` 与 `codex/**` 分支 push / PR 触发 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：
@@ -1315,7 +1571,7 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 |---|---|
 | **pytest** | 单元测试 + 覆盖率 ≥40% |
 | **PostgreSQL RLS** | 迁移 + `scripts/check_rls.py` 租户隔离校验 |
-| **compose smoke** | `docker compose` 启动 + `/healthz` |
+| **compose smoke** | `docker compose` 启动；`/healthz` 验证存活、`/readyz` 验证数据库与 Redis 就绪 |
 | **Container image** | Docker 镜像构建 |
 | **Publish GHCR** | 仅 `main` push：发布至 `ghcr.io/<repo>` |
 
@@ -1338,6 +1594,14 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | `test_skill_catalog.py` | 目录 + HTTPS 导入安全校验 |
 | `test_queue_reliability.py` · `test_runner_reliability.py` | 队列接管 / Worker 可靠性 |
 | `test_billing_reliability.py` · `test_security_regressions.py` | 计费上报 / 安全回归 |
+| `test_payment_provider.py` · `test_payment_webhook_normalize.py` | Stripe Checkout 版本/幂等、动态支付方式约束、验签与事件规范化 |
+| `test_refund_money_safety.py` | 退款累计资金上限、Stripe 退款重试幂等位置、webhook 退税记录与金额不一致 fail-closed |
+| `test_stripe_webhook_reliability.py` | Stripe webhook 失败释放事件 claim，确保 Stripe 重试可恢复 |
+| `test_shop_tenant_resolution_reliability.py` | 商城冷缓存 single-flight 与安全读瞬态重试，写请求不自动重试 |
+| `test_shop_erp_customer_projection.py` · `test_shop_erp_report_routes.py` | 订单到 CRM 幂等投影、guest/profile 故障隔离与 split ERP 经营报表 RPC |
+| `test_apac_market.py` · `test_channel_connectors.py` | APAC 支付/税规及自有商城/外部渠道连接器通过 Catalog/Order owner ASGI RPC 联调；owner 缺失 fail closed，不允许测试依赖掩盖生产跨库边界 |
+| `test_shop_b0_money_leaks.py` | 支付确认与商家分账 SAVEPOINT 隔离，结算表故障不污染订单事务 |
+| `test_shop_mail.py` | 游客邮箱快照、登录用户 Platform RPC、SMTP 配置 fail-closed 与 readiness 发布阻断 |
 | `test_db_security.py` | RLS 策略存在性 |
 | `test_flink_metrics_sink.py` | Flink 7 指标 JSON 形状与 `risk_consumer` 口径交叉校验（不依赖 pyflink） |
 | `test_event_schema_v3.py` | RunEvent v3 / DomainEvent 序列化 |
@@ -1360,6 +1624,16 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | `KAFKA_SECURITY_PROTOCOL` | PLAINTEXT | SASL_SSL + mTLS |
 | `SANDBOX_BACKEND` | local | 现网 T-BIZ4 为 compose + `local`/`docker`；`k8s + gVisor` 仅在启用 K8s 沙箱时 |
 | `INTERNAL_TOKEN` | 弱默认值 | ≥32 字节随机 |
+
+生产 `TRUSTED_HOSTS` 只列公网域名时，Platform API 会额外允许 Compose 内部 DNS
+主机 `api`，供 Catalog、Order、Support、ERP 通过带内部令牌的 RPC 调用；它不替代公网
+域名白名单。
+
+迁移同时支持本地 SQLite 验证与 VPS PostgreSQL：涉及对象键约束时按数据库方言使用
+相应的子串函数，发布前仍须在目标 PostgreSQL 上运行完整迁移。
+
+Compose 的 `db-migrate` 服务继承与 `api` 相同的 `.env` 数据库连接；禁止把迁移任务
+指向独立的本机默认库，否则会出现“迁移成功、线上 schema 未更新”的假阳性。
 | `SECURE_COOKIES` | false | true |
 | `KAFKA_RF` | 1 | ≥3（min.insync.replicas=2） |
 | `RISK_WEBHOOK_SECRET` | dev | ≥32 字节随机 |
@@ -1636,6 +1910,15 @@ coordinator、真实 RLS、跨租户回读或跨进程 worker/API retry 演练�
 或 completed receipt 当作四层删除已完成。
 
 **数据面部署（ADR-01）**：本机 Docker Compose 单节点 Doris FE+BE；交易面（VPS）与数据面分离，数据面故障不伤交易。查询只走 `app.analytics`（强制 tenant/env 谓词），X 应用不直连 Doris。
+
+#### Admin 商城数据接线（2026-08-27）
+
+- Admin 商品列表以 Catalog 为唯一数据源：有在售 SKU 时，库存、低库存和安全库存均按 SKU 聚合；只有无 SKU 商品才回退 SPU 库存。界面会标明 `SKU` / `SPU`，并禁止在 Admin 误改 SKU 商品的 SPU 库存。
+- “商家经营概览”只统计已经存在 `seller_shops` 门面的租户，不再把平台内部租户、账号租户或 Agent 租户误算为商家。
+- `/v1/platform/data-health` 由 Catalog 实时计算在售商品、SKU、分类、缺分类、缺主图和低库存，不再使用已失效的通用数据基线；兼容的 `seed-baseline` 只返回标记为 `live_snapshot` 的实时快照，不写入伪基线。
+- `/v1/platform/commerce-health` 检查 Platform API 的 PostgreSQL/Redis，以及 Catalog、Order、ERP、Support 四个商城服务的 `/readyz`。Admin 商城运维页不再展示 Agent/数据管道心跳。
+- Admin 经营、店铺、提现、支付、商品、分类、订单、优惠券、内容、博客和运维查询均区分“真实空数据”与“接口失败”，失败时显示原因与重试入口。
+- `/v1/platform/server-health` 明确为 Platform API 容器视角；`/v1/platform/logs` 明确为当前 API 进程内存日志（非持久、重启清空），避免把它误认为全服务器或全商城服务日志。
 
 #### 三期 3D 实验平台（已交付）
 

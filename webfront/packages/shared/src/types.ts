@@ -423,7 +423,14 @@ export interface AdminProduct {
   price_cents: number;
   currency: string;
   stock: number;
+  spu_stock: number;
   safety_stock: number;
+  spu_safety_stock: number;
+  stock_source: "spu" | "sku";
+  low_stock: boolean;
+  variant_count: number;
+  active_variant_count: number;
+  variant_stock: number;
   weight_g: number;
   option_names: string[];
   category_id: string;

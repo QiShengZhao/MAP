@@ -300,6 +300,27 @@ def test_store_home_injects_org_and_breadcrumb(seo_client):
     assert crumbs and crumbs[0]["itemListElement"][0]["name"] == "Home"
 
 
+def test_store_head_serves_static_status_without_rendering_or_body(
+        seo_client, monkeypatch):
+    """HEAD probes must be cheap and match SPA GET reachability."""
+    from MAPstore.services.shop_catalog import seo as seo_module
+
+    def fail(*args, **kwargs):
+        raise AssertionError("HEAD must not render SEO or query catalog data")
+
+    monkeypatch.setattr(seo_module, "_inject_home", fail)
+    monkeypatch.setattr(seo_module, "_store_home_ssr", fail)
+    for path in ("/store/", "/store/shop", "/store/favicon.svg"):
+        r = seo_client.head(path)
+        assert r.status_code == 200, path
+        assert r.content == b"", path
+
+    r = seo_client.head("/store", follow_redirects=False)
+    assert r.status_code == 307
+    assert r.headers["location"] == "/store/"
+    assert r.content == b""
+
+
 def test_product_seo_page_404(seo_client):
     assert seo_client.get("/product/not-exist").status_code == 404
 

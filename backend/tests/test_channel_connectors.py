@@ -8,6 +8,8 @@
 - /v1/erp/distribution/run 生成待审批分发任务；/agent/runs/{id}/approve 后商品上架
 - /channels/connections/1688/sync 供货源拉取 → AI 选品入库
 """
+import urllib.error
+
 import pytest
 from sqlalchemy import select
 
@@ -20,6 +22,8 @@ from MAPstore.services.shop_erp.connectors import (
     _sign_alibaba, _sign_temu, _sign_tiktok,
 )
 from MAPstore.services.shop_erp.source_adapters import get_source_adapter
+from MAPstore.services.shop_erp.agent_runtime import start_source_import
+from app.infra.service_client import CatalogClient
 
 pytestmark = pytest.mark.asyncio
 
@@ -48,10 +52,12 @@ async def test_get_connector_registry():
     assert channel_kind("amazon") == "external"
 
 
-async def test_self_connector_publish_and_pull(db_session):
+async def test_self_connector_publish_and_pull(client, db_session):
+    # Connector reads/writes cross the real Catalog/Order ASGI owner mesh.
+    # ``db_session`` is only used to seed and verify owner rows.
     auth = _Auth("t_self")
     p = Product(tenant_id="t_self", name="Test SKU", price_cents=1990,
-                stock=10, active=False)
+                stock=10, category_id="c1", active=False)
     db_session.add(p)
     await db_session.commit()
     await db_session.refresh(p)
@@ -75,10 +81,12 @@ async def test_self_connector_publish_and_pull(db_session):
     p.active = False
     await db_session.commit()
     inv = await sc.sync_inventory(db=db_session, auth=auth)
+    assert inv.data["checked"] == 1
     assert inv.success and inv.data["synced"] >= 1
 
 
-async def test_1688_supply_connector_fetch_and_ingest(db_session):
+async def test_1688_supply_connector_fetch_and_ingest(client, db_session):
+    # Source import persists product drafts through the Catalog owner RPC.
     auth = _Auth("t_supply")
     c = Ali1688SupplyConnector(channel="1688")
     f = await c.fetch_offers(db=db_session, auth=auth, limit=20)
@@ -96,6 +104,58 @@ async def test_1688_supply_connector_fetch_and_ingest(db_session):
     assert all(r.status == "awaiting_approval" for r in runs)
 
 
+async def test_source_import_catalog_draft_compensates_failed_erp_commit(
+        client, db_session, monkeypatch):
+    """A split Catalog commit is undone when the ERP transaction cannot commit.
+
+    The retry reuses the same stable operation identity and can create exactly
+    one fresh draft because compensation removes Catalog's operation record.
+    """
+    auth = _Auth("t_supply_compensate")
+    connector = Ali1688SupplyConnector(channel="1688")
+    payload = (await connector.fetch_offers(
+        db=db_session, auth=auth, limit=1)).data["offers"][0]
+
+    real_commit = db_session.commit
+    failed = False
+
+    async def fail_once():
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise RuntimeError("forced ERP commit failure")
+        return await real_commit()
+
+    monkeypatch.setattr(db_session, "commit", fail_once)
+    with pytest.raises(RuntimeError, match="forced ERP commit failure"):
+        await start_source_import(db_session, auth, payload)
+
+    # The second attempt is not trapped behind a stale Catalog operation ref
+    # and produces one ERP-visible product/snapshot.
+    result = await start_source_import(db_session, auth, payload)
+    assert result["status"] == "awaiting_approval"
+    products = await CatalogClient().tenant_products(
+        auth.tenant_id, limit=20, db=db_session)
+    assert [row["id"] for row in products] == [result["product_id"]]
+
+
+async def test_catalog_draft_operation_id_is_owner_side_idempotent(
+        client, db_session):
+    catalog = CatalogClient()
+    operation_id = "source-product:" + "a" * 64
+    kwargs = {
+        "tenant_id": "t_supply_catalog_idem",
+        "payload": {"name": "Stable supplier draft", "price_cents": 1000},
+        "operation_id": operation_id,
+        "db": db_session,
+    }
+    first = await catalog.upsert_product_draft(**kwargs)
+    replay = await catalog.upsert_product_draft(**kwargs)
+    assert first["product"]["id"] == replay["product"]["id"]
+    assert replay["deduplicated"] is True
+    assert replay["operation"] == "created"
+
+
 async def test_self_sync_and_distribution_approval(client, db_session):
     reg, h = await _register(client, "chan@x.com", "chan-1")
     tid = reg["tenant_id"]
@@ -111,6 +171,7 @@ async def test_self_sync_and_distribution_approval(client, db_session):
     body = rs.json()
     assert body["status"] == "connected" and body["kind"] == "self"
     assert "inventory" in body["result"] and "orders" in body["result"]
+    assert body["result"]["inventory"]["checked"] >= 1
 
     # AI 分发：仅未上架 → 生成 1 件待审批任务（全自治 + 审批闸）
     rd = await client.post("/v1/erp/distribution/run", headers=h,
@@ -132,6 +193,22 @@ async def test_self_sync_and_distribution_approval(client, db_session):
     assert r1688.status_code == 200, r1688.text
     assert r1688.json()["kind"] == "supply"
     assert (r1688.json()["result"].get("count") or 0) >= 1
+
+
+async def test_self_sync_reports_order_owner_outage(client, monkeypatch):
+    """Owner RPC outages must not be reported as a connected self channel."""
+    from app.config import settings
+
+    _, headers = await _register(client, "chan-owner-down@x.com",
+                                 "chan-owner-down")
+    monkeypatch.setattr(settings, "ORDER_SERVICE_URL", "")
+    response = await client.post(
+        "/v1/erp/channels/connections/self/sync", headers=headers)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "error"
+    assert "orders" in body["result"]["errors"]
+    assert body["result"]["orders"] == {}
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +289,7 @@ async def test_external_connector_not_configured(monkeypatch, db_session):
         assert inv.success is False
 
 
-async def test_amazon_publish_and_sync(monkeypatch, db_session):
+async def test_amazon_publish_and_sync(client, monkeypatch, db_session):
     from app.config import settings
     monkeypatch.setattr(settings, "AMAZON_CLIENT_ID", "cid")
     monkeypatch.setattr(settings, "AMAZON_CLIENT_SECRET", "csec")
@@ -257,7 +334,7 @@ async def test_amazon_publish_and_sync(monkeypatch, db_session):
     assert inv.success and inv.data["count"] == 1
 
 
-async def test_temu_publish_signs_request(monkeypatch, db_session):
+async def test_temu_publish_signs_request(client, monkeypatch, db_session):
     from app.config import settings
     monkeypatch.setattr(settings, "TEMU_APP_KEY", "ak")
     monkeypatch.setattr(settings, "TEMU_APP_SECRET", "as")
@@ -280,12 +357,16 @@ async def test_temu_publish_signs_request(monkeypatch, db_session):
     r = await conn.publish_product(db=db_session, auth=auth, product_id=p.id,
                                    channel="temu")
     assert r.success and r.data["external_id"] == "G123"
+    replay = await conn.publish_product(
+        db=db_session, auth=auth, product_id=p.id, channel="temu")
+    assert replay.success and replay.data["deduplicated"] is True
+    assert len(calls) == 1
     sent = calls[0]
     assert sent["sign"] == _sign_temu(sent, "as")
     assert sent["type"] == "bg.product.create"
 
 
-async def test_tiktok_publish_signs_request(monkeypatch, db_session):
+async def test_tiktok_publish_signs_request(client, monkeypatch, db_session):
     from app.config import settings
     monkeypatch.setattr(settings, "TIKTOK_SHOP_APP_KEY", "tk")
     monkeypatch.setattr(settings, "TIKTOK_SHOP_APP_SECRET", "ts")
@@ -309,10 +390,83 @@ async def test_tiktok_publish_signs_request(monkeypatch, db_session):
     r = await conn.publish_product(db=db_session, auth=auth, product_id=p.id,
                                    channel="tiktok")
     assert r.success and r.data["external_id"] == "P999"
+    replay = await conn.publish_product(
+        db=db_session, auth=auth, product_id=p.id, channel="tiktok")
+    assert replay.success and replay.data["deduplicated"] is True
+    assert len(calls) == 1
     url, sent = calls[0]
     assert "product/create" in url
     assert sent["sign"] == _sign_tiktok(sent, "ts")
     assert sent["shop_id"] == "SHOP1"
+    assert sent["idempotency_key"] == r.data["operation_id"]
+
+
+async def test_temu_explicit_failure_is_durably_retryable(
+        client, monkeypatch, db_session):
+    """A definite Temu rejection releases the durable gate for a safe retry."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "TEMU_APP_KEY", "ak")
+    monkeypatch.setattr(settings, "TEMU_APP_SECRET", "as")
+    monkeypatch.setattr(settings, "TEMU_ACCESS_TOKEN", "atok")
+    calls = 0
+
+    async def fake_http(method, url, *, params=None, json_body=None,
+                        data=None, headers=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {"error_code": 40001, "error_msg": "definite rejection"}
+        return {"result": {"goods_id": "G-RETRY"}}
+
+    conn = TemuConnector()
+    monkeypatch.setattr(conn, "_http_json", fake_http)
+    auth = _Auth("t_temu_retry")
+    p = Product(tenant_id=auth.tenant_id, name="Temu Retry",
+                price_cents=1990, stock=3, active=False)
+    db_session.add(p)
+    await db_session.commit()
+    await db_session.refresh(p)
+
+    first = await conn.publish_product(
+        db=db_session, auth=auth, product_id=p.id, channel="temu")
+    assert first.success is False
+    retry = await conn.publish_product(
+        db=db_session, auth=auth, product_id=p.id, channel="temu")
+    assert retry.success is True and retry.data["external_id"] == "G-RETRY"
+    assert calls == 2
+
+
+async def test_temu_ambiguous_network_failure_blocks_duplicate_create(
+        client, monkeypatch, db_session):
+    """Without provider idempotency, an unknown result fails closed."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "TEMU_APP_KEY", "ak")
+    monkeypatch.setattr(settings, "TEMU_APP_SECRET", "as")
+    monkeypatch.setattr(settings, "TEMU_ACCESS_TOKEN", "atok")
+    calls = 0
+
+    async def fake_http(method, url, *, params=None, json_body=None,
+                        data=None, headers=None):
+        nonlocal calls
+        calls += 1
+        raise urllib.error.URLError("response lost")
+
+    conn = TemuConnector()
+    monkeypatch.setattr(conn, "_http_json", fake_http)
+    auth = _Auth("t_temu_ambiguous")
+    p = Product(tenant_id=auth.tenant_id, name="Temu Ambiguous",
+                price_cents=1990, stock=3, active=False)
+    db_session.add(p)
+    await db_session.commit()
+    await db_session.refresh(p)
+
+    first = await conn.publish_product(
+        db=db_session, auth=auth, product_id=p.id, channel="temu")
+    assert first.success is False
+    replay = await conn.publish_product(
+        db=db_session, auth=auth, product_id=p.id, channel="temu")
+    assert replay.success is False and "reconciliation required" in replay.error
+    assert calls == 1
 
 
 async def test_distribution_to_amazon_end_to_end(client, db_session, monkeypatch):

@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Card, Spinner, useAuth } from "@map/shared";
+import { QueryError } from "../components/QueryError";
 
 interface ServerHealth {
   hostname: string;
@@ -16,13 +17,13 @@ interface ServerHealth {
   uptime_seconds: number | null;
 }
 
-interface PipelineStatus {
-  pipelines: Array<{
+interface CommerceHealth {
+  services: Array<{
     name: string;
     ok: boolean;
-    stale: boolean;
-    last_beat_at: number | null;
-    age_seconds: number | null;
+    status_code: number | null;
+    latency_ms: number | null;
+    detail: string;
   }>;
   unhealthy: number;
   healthy: number;
@@ -55,9 +56,9 @@ export function OpsPage() {
     queryFn: () => api.get<ServerHealth>("/v1/platform/server-health"),
     refetchInterval: 15000,
   });
-  const pipelines = useQuery({
-    queryKey: ["ops", "pipelines"],
-    queryFn: () => api.get<PipelineStatus>("/v1/platform/observability/pipelines"),
+  const commerce = useQuery({
+    queryKey: ["ops", "commerce-health"],
+    queryFn: () => api.get<CommerceHealth>("/v1/platform/commerce-health"),
     refetchInterval: 15000,
   });
   const data = useQuery({
@@ -79,7 +80,12 @@ export function OpsPage() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-4 p-6">
-      <h2 className="text-lg font-semibold">平台运维</h2>
+      <div>
+        <h2 className="text-lg font-semibold">商城运维</h2>
+        <p className="text-sm text-dim">商城服务、Catalog 数据与 Platform API 容器状态</p>
+      </div>
+
+      {server.isError && <QueryError error={server.error} onRetry={() => server.refetch()} label="API 容器状态加载失败" />}
 
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
         <Card>
@@ -115,13 +121,13 @@ export function OpsPage() {
       </div>
 
       <Card>
-        <h3 className="mb-3 text-sm font-semibold">服务器</h3>
+        <h3 className="mb-3 text-sm font-semibold">Platform API 容器</h3>
         {server.isLoading ? (
           <Spinner />
         ) : (
           <div className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">
             <div>
-              <p className="text-xs text-dim">主机</p>
+              <p className="text-xs text-dim">容器主机名</p>
               <p className="font-medium">{s?.hostname ?? "—"}</p>
             </div>
             <div>
@@ -147,16 +153,18 @@ export function OpsPage() {
       </Card>
 
       <Card>
-        <h3 className="mb-3 text-sm font-semibold">管道心跳</h3>
-        {pipelines.isLoading ? (
+        <h3 className="mb-3 text-sm font-semibold">商城服务</h3>
+        {commerce.isLoading ? (
           <Spinner />
+        ) : commerce.isError ? (
+          <QueryError error={commerce.error} onRetry={() => commerce.refetch()} label="商城服务状态加载失败" />
         ) : (
           <div className="space-y-2">
-            {pipelines.data?.pipelines.map((p) => (
+            {commerce.data?.services.map((p) => (
               <div key={p.name} className="flex items-center justify-between text-sm">
                 <span className="font-medium">{p.name}</span>
                 <span className={p.ok ? "text-ok" : "text-err"}>
-                  {p.ok ? "正常" : p.age_seconds ? `失联 ${Math.round(p.age_seconds)}s` : "失联"}
+                  {p.ok ? `正常${p.latency_ms != null ? ` · ${p.latency_ms}ms` : ""}` : p.detail}
                 </span>
               </div>
             ))}
@@ -168,6 +176,8 @@ export function OpsPage() {
         <h3 className="mb-3 text-sm font-semibold">数据健康</h3>
         {data.isLoading ? (
           <Spinner />
+        ) : data.isError ? (
+          <QueryError error={data.error} onRetry={() => data.refetch()} label="Catalog 数据健康加载失败" />
         ) : (
           <div className="space-y-2 text-sm">
             {data.data?.alerts.length ? (
@@ -177,8 +187,10 @@ export function OpsPage() {
                   {a.message}
                 </p>
               ))
-            ) : (
+            ) : data.isSuccess && data.data.ok ? (
               <p className="text-dim">无异常告警</p>
+            ) : (
+              <p className="text-warn">数据健康状态尚未确认</p>
             )}
           </div>
         )}

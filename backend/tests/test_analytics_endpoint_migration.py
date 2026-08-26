@@ -154,7 +154,11 @@ async def test_flag_off_stats_trend_no_longer_uses_session_factory_bypass(
     # 按值导入的旧写法，打哨兵要打在 MAPstore.services.shop_erp.api 这个命名空间里
     # 才会被 stats_trend 实际调用到（打 db_mod 那份不影响已绑定的引用）。
     import MAPstore.services.shop_erp.api as erp_api
-    monkeypatch.setattr(erp_api, "session_factory", _bypass_sentinel)
+    # Newer ERP modules remove the bypass import entirely, which is stronger
+    # evidence than replacing it with the sentinel.  Older compatible module
+    # shapes still get the runtime guard below.
+    if hasattr(erp_api, "session_factory"):
+        monkeypatch.setattr(erp_api, "session_factory", _bypass_sentinel)
 
     r = await client.get("/v1/erp/stats/trend?days=7", headers=h)
     assert r.status_code == 200, r.text

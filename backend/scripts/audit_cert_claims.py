@@ -15,8 +15,9 @@ import sys
 
 from sqlalchemy import select
 
-from app.api.routes_platform import _CERT_CLAIM_RULES, _norm_cert_type
 from MAPstore.backend.domain.catalog_models import Product
+from MAPstore.services.shop_catalog.compliance import (
+    CERT_CLAIM_RULES, normalize_cert_type)
 from app.infra.db import SessionLocal
 
 
@@ -30,11 +31,11 @@ def _texts(p: Product) -> dict[str, str]:
 
 
 def claims_without_certificate(p: Product) -> dict[str, list[str]]:
-    held = {_norm_cert_type(c.get("type")) for c in (p.certifications or [])
+    held = {normalize_cert_type(c.get("type")) for c in (p.certifications or [])
             if isinstance(c, dict) and c.get("type")}
     found: dict[str, list[str]] = {}
     for lang, text in _texts(p).items():
-        missing = [claim for claim, pat in _CERT_CLAIM_RULES
+        missing = [claim for claim, pat in CERT_CLAIM_RULES
                    if pat.search(text) and claim not in held]
         if missing:
             found[lang] = missing

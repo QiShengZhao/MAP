@@ -110,6 +110,13 @@ async def test_receiving_fewer_units_restocks_only_what_arrived(
                          "condition": rma.NEW, "disposition": rma.RESELL}]})
     assert resp.status_code == 200, resp.text
     assert resp.json()["restocked_units"] == 1
+    from sqlalchemy import select
+    from MAPstore.backend.domain.order_models import OrderErpStockOutbox
+    outbox = await db_session.scalar(select(OrderErpStockOutbox).where(
+        OrderErpStockOutbox.operation_key == f"return:{rid}:restock"))
+    assert outbox is not None
+    assert outbox.tenant_id == product.tenant_id
+    assert outbox.qty == 1 and outbox.mtype == "restock"
 
     await db_session.refresh(product)
     assert product.stock == before + 1, "按申请量回补了，实收只有 1 件"
@@ -196,7 +203,7 @@ def _patch_refund(monkeypatch, refund_id):
     from MAPstore.backend.platform_services import stripe_shop
 
     async def fake_refund(self, pi, reason="requested_by_customer",
-                          amount_cents=0):
+                          amount_cents=0, **kwargs):
         return {"id": refund_id}
     monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
                         fake_refund)

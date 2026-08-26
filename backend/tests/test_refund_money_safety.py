@@ -29,6 +29,22 @@ from test_shop_round6 import (_make_admin, _paid_order, _register,
 pytestmark = pytest.mark.asyncio
 
 
+async def test_refund_settlement_failure_is_not_swallowed(monkeypatch):
+    """A ledger failure must roll back local refund state and remain retryable."""
+    from types import SimpleNamespace
+
+    from MAPstore.backend.platform_services import shop_settlement
+    from MAPstore.services.shop_order.api import refund_settlement
+
+    async def fail(*args, **kwargs):
+        raise RuntimeError("ledger unavailable")
+
+    monkeypatch.setattr(shop_settlement, "accrue_order_refund", fail)
+    order = SimpleNamespace(order_no="SHOP-LEDGER-FAIL")
+    with pytest.raises(RuntimeError, match="ledger unavailable"):
+        await refund_settlement(object(), order, 100, "100")
+
+
 async def _as_seller_shop(db_session, product, rate_bps=1000):
     """把商品所属租户注册成有抽成的卖家店铺，让分账台账真正动起来。
 
@@ -66,7 +82,7 @@ def _patch_refund(monkeypatch, refund_id="re_x", delay=False):
     from MAPstore.backend.platform_services import stripe_shop
 
     async def fake_refund(self, pi, reason="requested_by_customer",
-                          amount_cents=0):
+                          amount_cents=0, **kwargs):
         if delay:
             await asyncio.sleep(0)      # 让出调度，制造交错
         return {"id": refund_id}
@@ -100,6 +116,32 @@ async def test_partial_refund_of_a_discounted_order_never_overpays(
 
     await db_session.refresh(order)
     assert order.refunded_cents <= paid
+
+
+async def test_ambiguous_provider_refund_never_advances_local_money_state(
+        client, db_session, monkeypatch):
+    """An empty adapter response is not evidence that money was returned."""
+    from MAPstore.backend.platform_services import stripe_shop
+
+    _, product = await _setup_shop(db_session)
+    _, headers = await _register(client, "b3-empty@x.com", "b3-empty")
+    order = await _paid_order(client, db_session, monkeypatch, headers,
+                              product, qty=1)
+    admin = await _make_admin(client, db_session)
+
+    async def ambiguous_refund(self, pi, reason="requested_by_customer",
+                               amount_cents=0, **kwargs):
+        return {}
+
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
+                        ambiguous_refund)
+    response = await client.post(
+        f"/v1/platform/orders/{order.id}/refund", headers=admin,
+        json={"amount_cents": 1})
+    assert response.status_code == 502
+    await db_session.refresh(order)
+    assert order.status == "paid"
+    assert int(order.refunded_cents or 0) == 0
 
 
 async def test_line_allocation_closes_with_the_order_totals(

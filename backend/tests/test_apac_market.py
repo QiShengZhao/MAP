@@ -108,7 +108,10 @@ async def test_b2b_quote_moq_and_approval(db_session):
     assert quote.status == "approved"
 
 
-async def test_apac_payment_tax_carrier(db_session):
+async def test_apac_payment_tax_carrier(db_session, client):
+    # E4 money/tax configuration is Order-owned.  ``client`` supplies the
+    # split-service ASGI mesh so this exercises the real owner RPC contract;
+    # the ERP session is deliberately not accepted as a cross-database fallback.
     await apac.register_payment_method(
         db_session, tenant_id=TENANT, code="paynow", countries=["SG"],
         currencies=["SGD"])
@@ -143,7 +146,9 @@ async def test_apac_setup_schema_and_validation_are_agent_friendly():
     assert any("payment_methods" in error for error in errors)
 
 
-async def test_apac_setup_applies_all_sections_idempotently(db_session):
+async def test_apac_setup_applies_all_sections_idempotently(db_session, client):
+    # Payment/tax rows below must cross the Order owner boundary even though
+    # the focused fixture seeds every logical database for assertions.
     config = {
         "providers": [{"code": "line-main", "channel": "line"}],
         "preferences": [{"user_id": "u1", "channel": "line"}],

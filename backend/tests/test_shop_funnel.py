@@ -201,7 +201,9 @@ async def test_session_row_is_unique_per_session(client, db_session):
 
 
 def test_shop_js_emits_funnel_track_calls():
-    src = Path("../MAPstore/webfront/apps/shopfront/src/api/track.ts").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parents[2]
+           / "MAPstore/webfront/apps/shopfront/src/api/track.ts").read_text(
+               encoding="utf-8")
     assert "export function trackFunnel(" in src
     for ev in ("product_view", "add_to_cart", "begin_checkout",
                "payment_redirect"):

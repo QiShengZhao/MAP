@@ -15,6 +15,7 @@ from app.domain.models import (TenantMember, User, Workspace, WorkspaceMember,
                                now)
 from app.infra.db import get_db, set_tenant_context, tenant_session
 from app.infra.redis_client import get_redis
+from app.security.access_denial import is_platform_admin_denied, is_user_denied
 from app.security.jwt_keys import verify
 from app.security.passwords import hash_password, verify_password
 
@@ -91,6 +92,8 @@ async def get_auth(request: Request,
     r = await get_redis()
     if await r.exists(f"jwt:revoked:{claims['jti']}"):
         raise HTTPException(401, "token revoked")
+    if await is_user_denied(r, claims["sub"]):
+        raise HTTPException(403, "account disabled")
 
     member = await db.scalar(select(TenantMember).where(
         TenantMember.tenant_id == claims["tid"],
@@ -105,7 +108,9 @@ async def get_auth(request: Request,
 
     ctx = AuthContext(user_id=claims["sub"], tenant_id=claims["tid"],
                       role=member.role, jti=claims["jti"],
-                      is_platform_admin=bool(claims.get("padm")))
+                      is_platform_admin=(bool(claims.get("padm")) and not
+                                         await is_platform_admin_denied(
+                                             r, claims["sub"])))
     request.state.tenant_id = ctx.tenant_id
     request.state.user_id = ctx.user_id
     return ctx
@@ -122,14 +127,22 @@ async def get_auth_sse(token: str = Query(...), db: AsyncSession = Depends(get_d
     r = await get_redis()
     if await r.exists(f"jwt:revoked:{claims['jti']}"):
         raise HTTPException(401, "token revoked")
+    if await is_user_denied(r, claims["sub"]):
+        raise HTTPException(403, "account disabled")
     member = await db.scalar(select(TenantMember).where(
         TenantMember.tenant_id == claims["tid"],
         TenantMember.user_id == claims["sub"]))
     if not member:
         raise HTTPException(403, "not a member of this tenant")
-    return AuthContext(user_id=claims["sub"], tenant_id=claims["tid"],
-                      role=member.role, jti=claims["jti"],
-                      is_platform_admin=bool(claims.get("padm")))
+    user = await db.get(User, claims["sub"])
+    if user and user.disabled_at is not None:
+        raise HTTPException(403, "account disabled")
+    return AuthContext(
+        user_id=claims["sub"], tenant_id=claims["tid"], role=member.role,
+        jti=claims["jti"],
+        is_platform_admin=(bool(claims.get("padm")) and not
+                           await is_platform_admin_denied(r, claims["sub"])),
+    )
 
 
 async def get_tenant_db(auth: AuthContext = Depends(get_auth)):

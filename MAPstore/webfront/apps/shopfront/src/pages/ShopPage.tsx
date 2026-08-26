@@ -14,7 +14,7 @@ export function ShopPage() {
     queryFn: () => shopApi.getShop(slug),
     retry: false,
   });
-  const { data: products, isLoading } = useProducts({ shop: slug, page_size: 60 });
+  const { data: products, isLoading, isError: productsError, refetch: refetchProducts } = useProducts({ shop: slug, page_size: 60 });
   const shop = shopQ.data;
 
   useSeo({
@@ -61,10 +61,15 @@ export function ShopPage() {
         </span>
       </header>
       <section className="mt-8 grid grid-cols-2 gap-4 pb-16 sm:grid-cols-3 lg:grid-cols-4">
-        {(products?.items ?? []).map((p) => <ProductCard key={p.id} p={p} />)}
+        {(products?.items ?? []).map((p) => <ProductCard key={p.id} p={p} shop={slug} />)}
       </section>
       {isLoading && <div className="flex justify-center py-10"><Spinner /></div>}
-      {!isLoading && (products?.items ?? []).length === 0 && (
+      {productsError && (
+        <EmptyState title={t("common.loadError")} hint="">
+          <button type="button" className="btn-outline mt-3" onClick={() => refetchProducts()}>{t("common.retry")}</button>
+        </EmptyState>
+      )}
+      {!isLoading && !productsError && (products?.items ?? []).length === 0 && (
         <EmptyState title={t("shop.empty")} hint="" />
       )}
     </Container>

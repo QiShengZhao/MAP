@@ -34,6 +34,8 @@ def test_facade_has_every_legacy_commerce_url():
         "/shop/blog", "/shop/blog/{post_id}", "/shop/newsletter",
         "/shop/referrals", "/orders", "/orders/export.csv",
         "/orders/{order_id}/ship", "/orders/{order_id}/refund",
+        "/orders/erp-stock-outbox",
+        "/orders/erp-stock-outbox/{outbox_id}/replay",
         "/returns", "/returns/{return_id}/approve",
         "/returns/{return_id}/reject", "/returns/{return_id}/receive",
         "/returns/{return_id}/refund", "/shipping-zones",

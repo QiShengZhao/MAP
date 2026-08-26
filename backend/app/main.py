@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import json as _json
+import mimetypes
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,6 +11,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import settings
 from app.infra.object_storage import object_storage
+from app.infra.db_bindings import PLATFORM
+from app.infra.readiness import check_readiness
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from app.infra.ai_crawler import AICrawlerMiddleware, ga_ai_crawler_gtag_snippet
@@ -91,11 +94,17 @@ app = FastAPI(title="Multi-Tenant Distributed AI Agent Platform",
 # independent from the legacy backend/app/static tree so a clean checkout can
 # build and serve them without compatibility symlinks.
 _MAPSTORE_STATIC_ROOT = Path(__file__).resolve().parents[2] / "MAPstore" / "static"
+_STATIC_ROOT = Path(__file__).resolve().parent / "static"
 
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BodySizeLimitMiddleware)
 if settings.ENV == "production":
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.TRUSTED_HOSTS)
+    # Commerce services call the Platform authority through Docker DNS
+    # (``http://api:8000``).  Keep that internal host explicit even when the
+    # public allow-list only contains internet-facing domains; otherwise a
+    # valid signed internal request is rejected before route authentication.
+    app.add_middleware(TrustedHostMiddleware,
+                       allowed_hosts=[*settings.TRUSTED_HOSTS, "api"])
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -124,12 +133,19 @@ app.include_router(routes_workflow.runs_router)
 async def healthz():
     return {"ok": True}
 
+
+@app.get("/readyz")
+async def readyz():
+    return await check_readiness(PLATFORM)
+
 # 子域名入口：admin.metaflowing.com 直达管理端（重定向到 /admin/ 路径）、
 # erp.metaflowing.com 直达商家后台（重定向 /erp/）。www 走官网/桌面端。
 # 页面路径用 307 重定向而非透明改写：浏览器 URL 必须与 SPA basename 对齐，
 # 否则 React Router 匹配不到路由导致白屏。API / 共享静态资源 / 健康检查
 # 保持原样，否则子域下的 /v1、/js、/css 请求会被错误加前缀导致 404。
 _SUBDOMAIN_PREFIXES = {"admin.": "/admin/", "erp.": "/erp/"}
+_BARE_PUBLIC_HOST = "metaflowing.com"
+_CANONICAL_PUBLIC_ORIGIN = "https://www.metaflowing.com"
 _SUBDOMAIN_SKIP = ("/v1/", "/internal/", "/js/", "/css/", "/releases/",
                   "/latest-release", "/healthz", "/favicon")
 
@@ -153,6 +169,23 @@ async def admin_host_rewrite(request: Request, call_next):
 async def _admin_host_rewrite(request: Request, call_next):
     host = (request.headers.get("host") or "").split(":")[0].lower()
     path = request.scope["path"]
+    # Production's apex domain must have one canonical origin.  Keep this
+    # allow-list exact (rather than reflecting the Host header) so the
+    # redirect cannot become an open redirect.  The raw path/query are
+    # retained, which is important for storefront deep links and tracking
+    # parameters; 308 also preserves HEAD and non-GET methods correctly.
+    if settings.ENV == "production" and host == _BARE_PUBLIC_HOST:
+        raw_path = request.scope.get("raw_path", path.encode("utf-8"))
+        try:
+            target_path = raw_path.decode("ascii")
+        except UnicodeDecodeError:
+            target_path = path
+        raw_query = request.scope.get("query_string", b"")
+        query = raw_query.decode("ascii") if raw_query else ""
+        target = f"{_CANONICAL_PUBLIC_ORIGIN}{target_path}"
+        if query:
+            target += f"?{query}"
+        return RedirectResponse(target, status_code=308)
     for prefix, base in _SUBDOMAIN_PREFIXES.items():
         if host.startswith(prefix):
             if path == "/" or path == base.rstrip("/"):
@@ -187,6 +220,11 @@ async def root_entry():
 async def admin_entry():
     return RedirectResponse("/admin/")
 
+
+@app.head("/admin", include_in_schema=False)
+async def admin_head_entry():
+    return RedirectResponse("/admin/")
+
 @app.get("/desktop", include_in_schema=False)
 async def desktop_entry():
     return RedirectResponse("/desktop/")
@@ -215,6 +253,11 @@ async def erp_entry():  # ERP 工作台（与 shop 同源同库，商家后台�
     return RedirectResponse("/erp/")
 
 
+@app.head("/erp", include_in_schema=False)
+async def erp_head_entry():
+    return RedirectResponse("/erp/")
+
+
 @app.get("/erp/{rest:path}", include_in_schema=False)
 async def erp_spa(rest: str):
     # ERP 为 React SPA：带后缀的静态资源按文件返回，其余深链回退入口 HTML
@@ -225,15 +268,41 @@ async def erp_spa(rest: str):
     return FileResponse(root / "index.html")
 
 
+def _spa_head(root: Path, rest: str) -> Response:
+    """Return SPA/static status metadata without reading an HTML body."""
+    root = root.resolve()
+    target = (root / rest).resolve()
+    if not (rest and target.is_relative_to(root) and target.is_file()):
+        target = root / "index.html"
+    if not target.is_file():
+        return Response(status_code=404)
+    media_type, _ = mimetypes.guess_type(target.name)
+    headers = {"Content-Length": str(target.stat().st_size)}
+    if media_type:
+        headers["Content-Type"] = media_type
+    return Response(status_code=200, headers=headers)
+
+
+@app.head("/erp/{rest:path}", include_in_schema=False)
+async def erp_spa_head(rest: str):
+    return _spa_head(_MAPSTORE_STATIC_ROOT / "erp", rest)
+
+
 @app.get("/admin/{rest:path}", include_in_schema=False)
 async def admin_spa(rest: str):
     # 管理端为 React SPA（console 构建产物）：静态资源按文件返回，
     # 其余深链回退入口 HTML（含路径穿越防护：is_relative_to 校验）
-    root = Path("app/static/admin").resolve()
+    # 使用模块绝对路径，避免从仓库根目录、容器工作目录等不同 cwd 启动时 500。
+    root = (_STATIC_ROOT / "admin").resolve()
     p = (root / rest).resolve()
     if rest and p.is_relative_to(root) and p.is_file():
         return FileResponse(p)
     return FileResponse(root / "index.html")
+
+
+@app.head("/admin/{rest:path}", include_in_schema=False)
+async def admin_spa_head(rest: str):
+    return _spa_head(_STATIC_ROOT / "admin", rest)
 
 
 @app.get("/orders", include_in_schema=False)
@@ -348,4 +417,5 @@ async def client_config():
     return Response(js, media_type="application/javascript",
                     headers={"Cache-Control": "no-store"})
 
-app.mount("/", StaticFiles(directory="app/static", html=True), name="console")
+app.mount("/", StaticFiles(directory=_STATIC_ROOT,
+                           html=True), name="console")

@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import yaml
 from fastapi import HTTPException
+from starlette.responses import Response
 
 from app.config import settings
 from app.infra import service_client
@@ -118,6 +119,8 @@ async def test_erp_event_client_sends_token_and_tenant(monkeypatch):
             return httpx.Response(200, json={"events": [{"id": "e-1"}]})
         if request.url.path.endswith("/replay"):
             return httpx.Response(200, json={"replayed": True})
+        if request.url.path.endswith("/audit") and request.method == "POST":
+            return httpx.Response(200, json={"id": "audit-1"})
         return httpx.Response(200, json={"enqueued": True})
 
     real = httpx.AsyncClient
@@ -131,12 +134,67 @@ async def test_erp_event_client_sends_token_and_tenant(monkeypatch):
     assert await client.enqueue_price_changed(
         tenant_id="t-1", product_id="p-1", old_cents=10,
         new_cents=12) is True
+    assert await client.record_audit(
+        tenant_id="t-1", actor_id="admin-1", actor_kind="user",
+        action="payment_channel.updated", entity_type="payment_channel",
+        entity_id="stripe", after={"provider": "stripe"}) == "audit-1"
 
     assert all(r.headers["X-Internal-Token"] == settings.INTERNAL_TOKEN
                for r in seen)
     assert seen[0].url.params["tenant_id"] == "t-1"
     assert json.loads(seen[1].content)["tenant_id"] == "t-1"
     assert json.loads(seen[2].content)["tenant_id"] == "t-1"
+    audit_body = json.loads(seen[3].content)
+    assert audit_body["tenant_id"] == "t-1"
+    assert audit_body["actor_id"] == "admin-1"
+    assert audit_body["after"] == {"provider": "stripe"}
+
+
+async def test_erp_audit_write_rpc_persists_only_its_dto(db_session):
+    from MAPstore.services.shop_erp import events_internal_api as api
+
+    result = await api.write_audit(api.AuditWriteIn(
+        tenant_id="tenant-a", actor_id="admin-a", actor_kind="user",
+        action="payment_channel.updated", entity_type="payment_channel",
+        entity_id="stripe", after={"provider": "stripe"}), db=db_session)
+    assert result["id"]
+    events = await api.list_audit(tenant_id="tenant-a", limit=200,
+                                  db=db_session)
+    assert events["events"][0]["action"] == "payment_channel.updated"
+    assert events["events"][0]["entity_id"] == "stripe"
+
+
+def test_platform_commerce_payment_audit_uses_erp_dto_client_only():
+    source = (ROOT / "backend/app/api/routes_platform_commerce.py").read_text(
+        encoding="utf-8")
+    assert "from app.infra.erp_events_client import erp_events_client" in source
+    assert "await erp_events_client.record_audit(" in source
+    assert "MAPstore.services.shop_erp.audit" not in source
+    assert "ErpAuditEvent" not in source
+
+
+async def test_payment_channel_audit_failure_does_not_fail_owner_response(
+        monkeypatch, caplog):
+    """The Order mutation is already complete when the audit RPC is attempted."""
+    from app.api.deps import AuthContext
+    from app.api.routes_platform_commerce import _record_payment_channel_audit
+    from starlette.requests import Request
+
+    async def unavailable(**kwargs):
+        raise HTTPException(503, "ERP events RPC unavailable")
+
+    monkeypatch.setattr(
+        "app.api.routes_platform_commerce.erp_events_client.record_audit",
+        unavailable)
+    scope = {"type": "http", "method": "PUT",
+             "path": "/v1/platform/payment-channels/stripe", "headers": []}
+    await _record_payment_channel_audit(
+        Request(scope),
+        AuthContext(user_id="admin-a", tenant_id="tenant-a", role="owner",
+                    is_platform_admin=True),
+        Response('{"provider":"stripe","secret_masked":"***"}',
+                 media_type="application/json"))
+    assert "audit delivery failed after owner success" in caplog.text
 
 
 async def test_catalog_decision_client_is_remote_only_and_tenant_scoped(

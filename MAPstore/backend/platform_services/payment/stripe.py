@@ -53,7 +53,8 @@ class StripePaymentProvider(PaymentProvider):
             method: str = "", shipping_fee_cents: int = 0,
             tax_cents: int = 0, allowed_countries: list[str] | None = None,
             customer_email: str | None = None,
-            metadata: dict | None = None) -> CheckoutResult:
+            metadata: dict | None = None,
+            idempotency_key: str = "") -> CheckoutResult:
         # 不在这里用 available() 短路——StripeShopClient() 构造期已经会在
         # 未配置时抛 StripeShopError，交给下面统一的 except 转译。提前用
         # settings.STRIPE_SHOP_KEY 判断会绕开测试对 StripeShopClient.__init__
@@ -66,7 +67,8 @@ class StripePaymentProvider(PaymentProvider):
                 allowed_countries=allowed_countries,
                 customer_email=customer_email,
                 success_url=success_url, cancel_url=cancel_url,
-                metadata=metadata, tax_cents=tax_cents)
+                metadata=metadata, tax_cents=tax_cents,
+                idempotency_key=idempotency_key)
         except StripeShopError as e:
             raise PaymentError(str(e)) from e
         return CheckoutResult(ok=True, provider=self.provider,
@@ -83,13 +85,24 @@ class StripePaymentProvider(PaymentProvider):
         except StripeShopError as e:
             raise PaymentError(str(e)) from e
 
-    async def refund(self, provider_ref: str, amount_cents: int = 0) -> dict:
+    async def expire_checkout(self, provider_ref: str) -> dict:
+        if not provider_ref:
+            return {"ok": False, "error": "empty provider_ref"}
+        from MAPstore.backend.platform_services.stripe_shop import StripeShopError
+        try:
+            return await self._client().expire_checkout_session(provider_ref)
+        except StripeShopError as e:
+            raise PaymentError(str(e)) from e
+
+    async def refund(self, provider_ref: str, amount_cents: int = 0,
+                     idempotency_key: str = "") -> dict:
         if not provider_ref:
             return {"ok": False, "error": "empty provider_ref"}
         from MAPstore.backend.platform_services.stripe_shop import StripeShopError
         try:
             return await self._client().create_refund(
-                provider_ref, amount_cents=amount_cents)
+                provider_ref, amount_cents=amount_cents,
+                idempotency_key=idempotency_key)
         except StripeShopError as e:
             raise PaymentError(str(e)) from e
 
@@ -118,16 +131,26 @@ class StripePaymentProvider(PaymentProvider):
         obj = (event.get("data") or {}).get("object") or {}
         out = {"kind": "", "event_id": event.get("id") or "",
                "order_ref": "", "payment_ref": "", "amount_cents": 0,
-               "total_cents": 0, "dispute_ref": "", "reason": "",
+               "currency": "", "total_cents": 0,
+               "dispute_ref": "", "reason": "",
                "raw": event}
-        if etype == "checkout.session.completed":
-            if obj.get("mode") != "payment":
+        if etype in ("checkout.session.completed",
+                     "checkout.session.async_payment_succeeded"):
+            # With dynamic payment methods, completed may precede an
+            # asynchronous bank/redirect payment. Only a paid session with a
+            # real PaymentIntent is safe to turn into an order payment; the
+            # latter is also required for subsequent refunds.
+            payment_intent = obj.get("payment_intent") or ""
+            if (obj.get("mode") != "payment"
+                    or obj.get("payment_status") != "paid"
+                    or not payment_intent):
                 return out
             out.update(
                 kind="checkout_completed",
                 order_ref=(obj.get("metadata") or {}).get("order_no", ""),
-                payment_ref=obj.get("payment_intent") or obj.get("id") or "",
-                amount_cents=int(obj.get("amount_total") or 0))
+                payment_ref=payment_intent,
+                amount_cents=int(obj.get("amount_total") or 0),
+                currency=str(obj.get("currency") or "").upper())
         elif etype == "charge.refunded":
             out.update(
                 kind="refund",

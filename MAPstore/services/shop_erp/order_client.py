@@ -74,7 +74,9 @@ class ErpOrderClient(ServiceClient):
                                    currency: str = "", cod: bool | None = None,
                                    db=None) -> list[dict]:
         params = {"tenant_id": tenant_id, "country": country,
-                  "currency": currency, "cod": cod}
+                  "currency": currency}
+        if cod is not None:
+            params["cod"] = cod
         return (await self._call("GET", "/internal/orders/payment-methods",
                                  params=params)).get("methods", [])
     async def upsert_tax_rule(self, tenant_id: str, payload: dict, *,
@@ -94,8 +96,11 @@ class ErpOrderClient(ServiceClient):
         return await self._call("POST", "/internal/orders/analytics/events",
                                 params=params, json=dict(payload))
     async def analytics_overview(self, tenant_id: str, *, source: str,
-                                 since=None, limit: int = 1000, db=None) -> dict:
-        params = {"tenant_id": tenant_id, "source": source, "limit": limit}
+                                 since=None, limit: int = 1000,
+                                 platform_scope: bool = False,
+                                 db=None) -> dict:
+        params = {"tenant_id": tenant_id, "source": source, "limit": limit,
+                  "platform_scope": platform_scope}
         if since:
             params["since"] = self._time(since)
         return await self._call("GET", "/internal/orders/analytics/overview",
@@ -118,12 +123,15 @@ class ErpOrderClient(ServiceClient):
         return await self._call("GET", "/internal/orders/sales-trend",
                                 params=params)
     async def list_shipments(self, tenant_id: str, *, order_id: str = "",
-                             status: str = "", limit: int = 100, db=None) -> dict:
+                             status: str = "", q: str = "",
+                             limit: int = 100, db=None) -> dict:
         params = {"tenant_id": tenant_id, "limit": limit}
         if order_id:
             params["order_id"] = order_id
         if status:
             params["status"] = status
+        if q:
+            params["q"] = q
         return await self._call("GET", "/internal/orders/shipments",
                                 params=params)
     async def shipment_detail(self, shipment_id: str, tenant_id: str,

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, Card, EmptyState, Spinner, useAuth, type PaymentChannel } from "@map/shared";
+import { QueryError } from "../components/QueryError";
 
 const emptyForm = {
   provider: "",
@@ -195,6 +196,8 @@ export function PaymentChannelsPage() {
 
       {q.isLoading ? (
         <div className="flex justify-center py-10"><Spinner /></div>
+      ) : q.isError ? (
+        <QueryError error={q.error} onRetry={() => q.refetch()} label="支付通道加载失败" />
       ) : channels.length === 0 && !editing ? (
         <EmptyState title="还没有支付通道" hint="新建一条，粘贴密钥后无需重新部署即可下单" />
       ) : (

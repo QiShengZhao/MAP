@@ -38,10 +38,10 @@ export function AboutPage() {
     description: t("about.seoDesc"),
   });
   const stats = [
-    { n: "20+", l: t("about.statLangs") },
-    { n: "190+", l: t("about.statCountries") },
-    { n: "500k+", l: t("about.statOrders") },
-    { n: "4.8★", l: t("about.statRating") },
+    { n: "22", l: t("about.statLangs") },
+    { n: "1 · US", l: t("about.statCountries") },
+    { n: "13–22", l: t("about.statOrders") },
+    { n: "DDU", l: t("about.statRating") },
   ];
   return (
     <Container className="py-12">
@@ -93,8 +93,8 @@ export function ContactPage() {
         <div className="card-surface flex flex-col gap-3 p-6 text-sm">
           <div>
             <p className="font-medium text-ink">{t("account.email")}</p>
-            <a className="link-cobalt" href="mailto:support@mapshop.example">
-              support@mapshop.example
+            <a className="link-cobalt" href="mailto:support@metaflowing.com">
+              support@metaflowing.com
             </a>
           </div>
           <div>
@@ -201,12 +201,12 @@ export function CoveragePage() {
     description: t("coverage.seoDesc"),
   });
   const regions = [
-    { r: t("coverage.r1"), c: "United States · Canada · Mexico" },
-    { r: t("coverage.r2"), c: "UK · Germany · France · Spain · Italy · Nordics" },
-    { r: t("coverage.r3"), c: "China · Japan · Korea · Australia · Singapore" },
-    { r: t("coverage.r4"), c: "UAE · Saudi Arabia · Qatar" },
-    { r: t("coverage.r5"), c: "Brazil · Argentina · Chile" },
-    { r: t("coverage.r6"), c: "South Africa · Nigeria · Kenya" },
+    { r: "United States", c: "Dedicated tracked lane · quote confirmed at checkout" },
+    { r: "Canada & Europe", c: "Tracked standard to supported destinations · DDU/DAP" },
+    { r: "Asia-Pacific", c: "Tracked standard to supported destinations · DDU/DAP" },
+    { r: "Latin America", c: "Tracked standard to supported destinations · DDU/DAP" },
+    { r: "Middle East & Africa", c: "Tracked standard to supported destinations · DDU/DAP" },
+    { r: "Languages", c: "22 storefront languages · destination availability confirmed at checkout" },
   ];
   return (
     <Container className="py-12">
@@ -282,7 +282,7 @@ export function ReferPage() {
           className="mt-5 flex flex-col gap-3"
           onSubmit={(e) => {
             e.preventDefault();
-            refer.mutate({ email: "me@mapshop.example", friend_email: friend });
+            refer.mutate({ email: "me@shop.metaflowing.com", friend_email: friend });
           }}
         >
           <input

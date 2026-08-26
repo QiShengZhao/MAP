@@ -131,7 +131,7 @@ async def test_remote_apac_configuration_uses_order_dtos(monkeypatch):
         ("PUT", "/internal/orders/payment-methods", {"tenant_id": "tenant-1"}),
         ("GET", "/internal/orders/payment-methods", {
             "tenant_id": "tenant-1", "country": "SG", "currency": "",
-            "cod": ""}),
+        }),
         ("PUT", "/internal/orders/tax-rules", {"tenant_id": "tenant-1"}),
         ("GET", "/internal/orders/tax-rules", {
             "tenant_id": "tenant-1", "country": "SG", "regime": ""}),

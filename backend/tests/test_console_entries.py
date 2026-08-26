@@ -29,6 +29,12 @@ async def test_root_redirects_to_site(client):
     assert r.headers["location"] == "/site/"
 
 
+async def test_platform_readiness_checks_bound_dependencies(client):
+    response = await client.get("/readyz")
+    assert response.status_code == 200
+    assert response.json() == {"ok": True}
+
+
 async def test_site_entry_served(client):
     r = await client.get("/site/")
     assert r.status_code == 200
@@ -44,6 +50,14 @@ async def test_site_entry_served(client):
     assert "shopView" in body
     # 多语言 SEO：输出 hreflang alternate（含 x-default）
     assert 'hreflang="en"' in body and 'hreflang="x-default"' in body
+    # 官网输出单一 canonical、社交分享元信息和产品结构化数据；产品图标为同源 SVG。
+    assert 'rel="canonical"' in body and 'property="og:title"' in body
+    assert '"@type": "SoftwareApplication"' in body
+    assert '/site/icons/agent.svg' in body
+    assert "{{" not in body
+    icon = await client.get("/site/icons/agent.svg")
+    assert icon.status_code == 200
+    assert "image/svg+xml" in icon.headers.get("content-type", "")
 
 
 async def test_site_language_negotiation(client):
@@ -53,6 +67,7 @@ async def test_site_language_negotiation(client):
     assert r.status_code == 200
     assert 'lang="zh"' in r.text
     assert "产品矩阵" in r.text
+    assert "{{" not in r.text
     # Accept-Language 首段匹配（zh-CN → zh）
     r = await client.get("/site/", headers={"accept-language": "zh-CN,zh;q=0.9"})
     assert 'lang="zh"' in r.text
@@ -116,8 +131,11 @@ async def test_admin_spa_deep_link(client):
     r = await client.get("/admin/runs")
     assert r.status_code == 200
     assert 'id="root"' in r.text
-    # 静态资源按文件返回
-    r = await client.get("/admin/assets/index-BuJFvroW.js")
+    # 静态资源按当前构建指纹返回（不可写死 Vite hash）。
+    entry = await client.get("/admin/")
+    match = re.search(r'(/admin/assets/index-[^"\']+\.js)', entry.text)
+    assert match, "admin entry bundle not found"
+    r = await client.get(match.group(1))
     assert r.status_code == 200
 
 
@@ -138,6 +156,51 @@ async def test_subdomain_host_rewrite(client):
     r = await client.get("/healthz", headers={"host": "admin.metaflowing.com"})
     assert r.status_code == 200
     assert r.json()["ok"] is True
+    r = await client.head("/", headers={"host": "admin.metaflowing.com"})
+    assert r.status_code == 307
+    assert r.headers["location"] == "/admin/"
+
+
+async def test_production_apex_redirects_to_canonical_www_for_get_and_head(
+        client, monkeypatch):
+    """The apex must never serve a second origin (including HEAD probes)."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "ENV", "production")
+    for method in ("GET", "HEAD"):
+        r = await client.request(
+            method, "/store/?utm_source=launch&utm_source=launch2",
+            headers={"host": "metaflowing.com"})
+        assert r.status_code == 308
+        assert r.headers["location"] == (
+            "https://www.metaflowing.com/store/"
+            "?utm_source=launch&utm_source=launch2")
+        assert "metaflowing.com.evil.example" not in r.headers["location"]
+
+    # The canonical host remains directly serviceable and is not redirected
+    # back to itself.  HEAD must be accepted by the same static entry.
+    for method in ("GET", "HEAD"):
+        r = await client.request(method, "/store/",
+                                 headers={"host": "www.metaflowing.com"})
+        assert r.status_code == 200
+
+
+async def test_production_apex_preserves_admin_and_erp_paths(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "ENV", "production")
+    for path in ("/admin/", "/erp/"):
+        r = await client.get(path, headers={"host": "metaflowing.com"})
+        assert r.status_code == 308
+        assert r.headers["location"] == f"https://www.metaflowing.com{path}"
+
+    # Admin/ERP entry points work on the canonical host for both browser
+    # navigations and load-balancer HEAD health probes.
+    for path in ("/admin/", "/erp/"):
+        for method in ("GET", "HEAD"):
+            r = await client.request(method, path,
+                                     headers={"host": "www.metaflowing.com"})
+            assert r.status_code == 200, (method, path)
 
 
 async def test_erp_host_rewrite(client):
@@ -156,6 +219,9 @@ async def test_erp_host_rewrite(client):
     r = await client.get("/erp/assets/index-CDxmmxJk.js",
                          headers={"host": "erp.metaflowing.com"})
     assert r.status_code == 200
+    r = await client.head("/", headers={"host": "erp.metaflowing.com"})
+    assert r.status_code == 307
+    assert r.headers["location"] == "/erp/"
 
 
 async def test_store_entry_served(client):

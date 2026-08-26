@@ -1,0 +1,118 @@
+{
+  "generatedAt": "2026-08-25T09:18:54.852Z",
+  "count": 16,
+  "products": [
+    {
+      "slug": "electronics",
+      "productNameEn": "Wireless noise-cancelling headphones",
+      "productNameZh": "无线降噪耳机",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative Wireless noise-cancelling headphones.\nSubject: Wireless noise-cancelling headphones, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/electronics.png"
+    },
+    {
+      "slug": "mobile-phones-accessories",
+      "productNameEn": "Modern smartphone with slim case",
+      "productNameZh": "智能手机与保护壳",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative Modern smartphone with slim case.\nSubject: Modern smartphone with slim case, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/mobile-phones-accessories.png"
+    },
+    {
+      "slug": "audio-headphones",
+      "productNameEn": "True wireless earbuds in charging case",
+      "productNameZh": "真无线耳机充电盒",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative True wireless earbuds in charging case.\nSubject: True wireless earbuds in charging case, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/audio-headphones.png"
+    },
+    {
+      "slug": "tv-video",
+      "productNameEn": "Slim 4K smart television",
+      "productNameZh": "纤薄4K智能电视",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative Slim 4K smart television.\nSubject: Slim 4K smart television, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/tv-video.png"
+    },
+    {
+      "slug": "cameras-photography",
+      "productNameEn": "Mirrorless digital camera",
+      "productNameZh": "无反数码相机",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative Mirrorless digital camera.\nSubject: Mirrorless digital camera, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/cameras-photography.png"
+    },
+    {
+      "slug": "wearable-technology",
+      "productNameEn": "Fitness smartwatch",
+      "productNameZh": "健身智能手表",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative Fitness smartwatch.\nSubject: Fitness smartwatch, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/wearable-technology.png"
+    },
+    {
+      "slug": "smart-home",
+      "productNameEn": "Minimal smart speaker",
+      "productNameZh": "简约智能音箱",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative Minimal smart speaker.\nSubject: Minimal smart speaker, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/smart-home.png"
+    },
+    {
+      "slug": "computers",
+      "productNameEn": "Ultrabook laptop",
+      "productNameZh": "轻薄笔记本电脑",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative Ultrabook laptop.\nSubject: Ultrabook laptop, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/computers.png"
+    },
+    {
+      "slug": "laptops",
+      "productNameEn": "Ultrabook laptop",
+      "productNameZh": "轻薄笔记本电脑",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative Ultrabook laptop.\nSubject: Ultrabook laptop, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/laptops.png"
+    },
+    {
+      "slug": "desktops-monitors",
+      "productNameEn": "All-in-one desktop computer",
+      "productNameZh": "一体式台式电脑",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative All-in-one desktop computer.\nSubject: All-in-one desktop computer, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/desktops-monitors.png"
+    },
+    {
+      "slug": "computer-components",
+      "productNameEn": "DDR5 desktop memory kit",
+      "productNameZh": "DDR5台式机内存套装",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative DDR5 desktop memory kit.\nSubject: DDR5 desktop memory kit, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/computer-components.png"
+    },
+    {
+      "slug": "storage-networking",
+      "productNameEn": "Portable solid-state drive",
+      "productNameZh": "便携式固态硬盘",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative Portable solid-state drive.\nSubject: Portable solid-state drive, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/storage-networking.png"
+    },
+    {
+      "slug": "keyboards-mice",
+      "productNameEn": "Compact mechanical keyboard",
+      "productNameZh": "紧凑型机械键盘",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative Compact mechanical keyboard.\nSubject: Compact mechanical keyboard, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/keyboards-mice.png"
+    },
+    {
+      "slug": "printers-scanners",
+      "productNameEn": "Compact laser printer",
+      "productNameZh": "小型激光打印机",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative Compact laser printer.\nSubject: Compact laser printer, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/printers-scanners.png"
+    },
+    {
+      "slug": "home-kitchen",
+      "productNameEn": "Electric gooseneck kettle",
+      "productNameZh": "温控手冲电热水壶",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative Electric gooseneck kettle.\nSubject: Electric gooseneck kettle, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/home-kitchen.png"
+    },
+    {
+      "slug": "kitchen-dining",
+      "productNameEn": "Ceramic pour-over coffee maker",
+      "productNameZh": "陶瓷手冲咖啡壶",
+      "prompt": "Use case: product-mockup\nAsset type: square e-commerce catalog main image\nScene/backdrop: clean light warm-gray studio background\nStyle/medium: realistic modern commercial product photography\nComposition/framing: square 1:1 composition, a single product centered with generous clean space, front three-quarter view\nLighting/mood: soft diffused studio light with a subtle natural shadow beneath\nColor palette: neutral product colors on a pale warm-gray background\nConstraints: no text, no logo, no brand marks, no watermark, no extra objects, no people, no packaging copy, commercially usable catalog style\nPrimary request: one representative Ceramic pour-over coffee maker.\nSubject: Ceramic pour-over coffee maker, shown as the only main subject, realistic proportions and materials.\nMaterials/textures: crisp tactile detail appropriate to the product.\nText (verbatim): none",
+      "filePath": "/products/catalog/kitchen-dining.png"
+    }
+  ]
+}

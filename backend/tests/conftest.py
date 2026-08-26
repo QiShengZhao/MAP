@@ -32,7 +32,8 @@ from MAPstore.backend.domain import (  # noqa: E402,F401
     c4_product_model, c5_storefront_models, c6_ugc_models, catalog_models,
     commerce_order_models, d3_inventory_integrity, d4_openapi_models,
     d6_data_transfer, e1_notifications, e2_customers, e3_b2b, e4_apac,
-    erp_models, order_event_models, order_models, support_models,
+    erp_models, fulfillment_saga_models, order_event_models, order_models,
+    support_models,
 )
 from agent.domain import models as agent_models  # noqa: E402,F401
 # Agent 版本表不在共享 ``app.domain`` 初始化时自动加载，以免

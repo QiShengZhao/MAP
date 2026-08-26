@@ -40,7 +40,7 @@ export function LoginPage() {
             E
           </span>
           <div>
-            <h1 className="text-lg font-semibold">MAP · ERP 工作台</h1>
+            <h1 className="text-lg font-semibold">MAP · 电商工作台</h1>
             <p className="text-xs text-dim">一站式跨境电商运营服务</p>
           </div>
         </div>

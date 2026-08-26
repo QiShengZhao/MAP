@@ -13,6 +13,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.infra.redis_client import get_redis
+from app.security.access_denial import is_platform_admin_denied, is_user_denied
 from app.security.jwt_keys import verify
 
 _bearer = HTTPBearer(auto_error=False)
@@ -59,10 +60,13 @@ async def get_auth(
     redis = await get_redis()
     if await redis.exists(f"jwt:revoked:{claims['jti']}"):
         raise HTTPException(401, "token revoked")
+    if await is_user_denied(redis, claims["sub"]):
+        raise HTTPException(403, "account disabled")
     context = AuthContext(
         user_id=str(claims["sub"]), tenant_id=str(claims["tid"]),
         role=str(claims["role"]), jti=str(claims["jti"]),
-        is_platform_admin=bool(claims.get("padm")),
+        is_platform_admin=(bool(claims.get("padm")) and not
+                           await is_platform_admin_denied(redis, claims["sub"])),
     )
     request.state.tenant_id = context.tenant_id
     request.state.user_id = context.user_id
@@ -94,4 +98,3 @@ def require_admin(auth: AuthContext = Depends(get_auth)) -> AuthContext:
     if not auth.is_admin:
         raise HTTPException(403, "admin role required")
     return auth
-

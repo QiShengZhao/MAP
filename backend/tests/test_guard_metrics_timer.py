@@ -121,8 +121,7 @@ def test_original_tick_jobs_registered_in_original_order():
 def test_original_background_jobs_plus_guard_metrics_timer_registered():
     bg = set(registry.background_job_names())
     assert bg == {"resume_scanner_loop", "stale_paused_scanner_loop",
-                 "shop_tracking_loop", "trajectory_archive_loop",
-                 "guard_metrics_timer",
+                 "trajectory_archive_loop", "guard_metrics_timer",
                  "outcome_settler_timer",
                  # 3B2-1：Eval-prod 背离监控周报定时任务，见
                  # agent.intelligence.eval_registry.divergence_job。

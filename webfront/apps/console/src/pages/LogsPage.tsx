@@ -1,12 +1,20 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Card, Spinner, useAuth } from "@map/shared";
+import { QueryError } from "../components/QueryError";
 
 interface LogEntry {
   ts: number;
   level: string;
   logger: string;
   message: string;
+}
+
+interface LogsResponse {
+  logs: LogEntry[];
+  scope: string;
+  durable: boolean;
+  retention: string;
 }
 
 const LEVELS = ["ALL", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"];
@@ -25,10 +33,10 @@ export function LogsPage() {
   const [query, setQuery] = useState("");
   const [submitted, setSubmitted] = useState("");
 
-  const { data, isLoading, refetch, isFetching } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["platform-logs", level, submitted],
     queryFn: () =>
-      api.get<{ logs: LogEntry[] }>("/v1/platform/logs", {
+      api.get<LogsResponse>("/v1/platform/logs", {
         level: level === "ALL" ? undefined : level,
         query: submitted || undefined,
         limit: 300,
@@ -45,6 +53,8 @@ export function LogsPage() {
           <Button variant="ghost" onClick={() => refetch()}>刷新</Button>
         </div>
       </div>
+
+      <p className="text-xs text-warn">当前仅显示 Platform API 进程日志，进程重启后清空；商城各服务可用性请以“商城运维”为准。</p>
 
       <Card>
         <div className="flex flex-wrap items-center gap-2">
@@ -77,6 +87,8 @@ export function LogsPage() {
       <Card>
         {isLoading ? (
           <div className="flex justify-center py-10"><Spinner /></div>
+        ) : isError ? (
+          <QueryError error={error} onRetry={() => refetch()} label="日志加载失败" />
         ) : (
           <div className="max-h-[65vh] overflow-y-auto font-mono text-xs leading-6">
             {(data?.logs ?? []).map((log, i) => (

@@ -33,6 +33,11 @@ spec:
           # domains' credentials. Provision this service-specific Secret with
           # shared runtime settings plus only the catalog DB key.
           env:
+            - { name: ENV, value: "production" }
+            - { name: SERVICE_ROLE, value: "shop-catalog" }
+            - { name: CORS_ORIGINS, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: CORS_ORIGINS } } }
+            - { name: TRUSTED_HOSTS, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: TRUSTED_HOSTS } } }
+            - { name: SECURE_COOKIES, value: "true" }
             - { name: CATALOG_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: CATALOG_DATABASE_URL } } }
             - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: CATALOG_DATABASE_URL } } }
             - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-catalog-env, key: JWT_SECRET } } }
@@ -41,9 +46,10 @@ spec:
             - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
             - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
             - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
+            - { name: ERP_SERVICE_URL, value: "http://shop-erp:8000" }
           ports: [{ containerPort: 8000 }]
           readinessProbe:
-            httpGet: { path: /healthz, port: 8000 }
+            httpGet: { path: /readyz, port: 8000 }
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
@@ -89,6 +95,11 @@ spec:
           # Never use platform-env: it would inject platform and other-domain
           # database credentials into this service.
           env:
+            - { name: ENV, value: "production" }
+            - { name: SERVICE_ROLE, value: "shop-order" }
+            - { name: CORS_ORIGINS, valueFrom: { secretKeyRef: { name: shop-order-env, key: CORS_ORIGINS } } }
+            - { name: TRUSTED_HOSTS, valueFrom: { secretKeyRef: { name: shop-order-env, key: TRUSTED_HOSTS } } }
+            - { name: SECURE_COOKIES, value: "true" }
             - { name: ORDER_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: ORDER_DATABASE_URL } } }
             - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: ORDER_DATABASE_URL } } }
             - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-order-env, key: JWT_SECRET } } }
@@ -97,9 +108,24 @@ spec:
             - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
             - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
             - { name: CATALOG_SERVICE_URL, value: "http://shop-catalog:8000" }
+            - { name: ERP_SERVICE_URL, value: "http://shop-erp:8000" }
+            - { name: SHOP_PUBLIC_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: SHOP_PUBLIC_URL } } }
+            - { name: BILLING_PUBLIC_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: BILLING_PUBLIC_URL } } }
+            - { name: STRIPE_SHOP_KEY, valueFrom: { secretKeyRef: { name: shop-order-env, key: STRIPE_SHOP_KEY } } }
+            - { name: STRIPE_SHOP_WEBHOOK_SECRET, valueFrom: { secretKeyRef: { name: shop-order-env, key: STRIPE_SHOP_WEBHOOK_SECRET } } }
+            - { name: SECRET_ENCRYPTION_KEYS, valueFrom: { secretKeyRef: { name: shop-order-env, key: SECRET_ENCRYPTION_KEYS } } }
+            # Transactional mail is required by shop-order readiness in
+            # production. Keep credentials in the service-specific Secret;
+            # never use envFrom or the platform Secret here.
+            - { name: SMTP_HOST, valueFrom: { secretKeyRef: { name: shop-order-env, key: SMTP_HOST } } }
+            - { name: SMTP_PORT, valueFrom: { secretKeyRef: { name: shop-order-env, key: SMTP_PORT } } }
+            - { name: SMTP_USER, valueFrom: { secretKeyRef: { name: shop-order-env, key: SMTP_USER } } }
+            - { name: SMTP_PASSWORD, valueFrom: { secretKeyRef: { name: shop-order-env, key: SMTP_PASSWORD } } }
+            - { name: SMTP_FROM, valueFrom: { secretKeyRef: { name: shop-order-env, key: SMTP_FROM } } }
+            - { name: PLATFORM_ADMIN_EMAILS, valueFrom: { secretKeyRef: { name: shop-order-env, key: PLATFORM_ADMIN_EMAILS } } }
           ports: [{ containerPort: 8000 }]
           readinessProbe:
-            httpGet: { path: /healthz, port: 8000 }
+            httpGet: { path: /readyz, port: 8000 }
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
@@ -145,6 +171,11 @@ spec:
           # Never use platform-env: it would inject platform and other-domain
           # database credentials into this service.
           env:
+            - { name: ENV, value: "production" }
+            - { name: SERVICE_ROLE, value: "shop-support" }
+            - { name: CORS_ORIGINS, valueFrom: { secretKeyRef: { name: shop-support-env, key: CORS_ORIGINS } } }
+            - { name: TRUSTED_HOSTS, valueFrom: { secretKeyRef: { name: shop-support-env, key: TRUSTED_HOSTS } } }
+            - { name: SECURE_COOKIES, value: "true" }
             - { name: SUPPORT_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-support-env, key: SUPPORT_DATABASE_URL } } }
             - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-support-env, key: SUPPORT_DATABASE_URL } } }
             - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-support-env, key: JWT_SECRET } } }
@@ -155,7 +186,7 @@ spec:
             - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
           ports: [{ containerPort: 8000 }]
           readinessProbe:
-            httpGet: { path: /healthz, port: 8000 }
+            httpGet: { path: /readyz, port: 8000 }
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
@@ -315,6 +346,11 @@ spec:
           # Never use platform-env: it would inject platform and other-domain
           # database credentials into this service.
           env:
+            - { name: ENV, value: "production" }
+            - { name: SERVICE_ROLE, value: "shop-erp" }
+            - { name: CORS_ORIGINS, valueFrom: { secretKeyRef: { name: shop-erp-env, key: CORS_ORIGINS } } }
+            - { name: TRUSTED_HOSTS, valueFrom: { secretKeyRef: { name: shop-erp-env, key: TRUSTED_HOSTS } } }
+            - { name: SECURE_COOKIES, value: "true" }
             - { name: ERP_DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-erp-env, key: ERP_DATABASE_URL } } }
             - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: shop-erp-env, key: ERP_DATABASE_URL } } }
             - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: shop-erp-env, key: JWT_SECRET } } }
@@ -325,9 +361,9 @@ spec:
             - { name: ORDER_SERVICE_URL, value: "http://shop-order:8000" }
             - { name: SUPPORT_SERVICE_URL, value: "http://shop-support:8000" }
             - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
-            - { name: AGENT_SERVICE_URL, value: "http://agent:8000" }
+            - { name: ERP_SUPPLIER_WEBHOOK_SECRET, valueFrom: { secretKeyRef: { name: shop-erp-env, key: ERP_SUPPLIER_WEBHOOK_SECRET } } }
           ports: [{ containerPort: 8000 }]
-          readinessProbe: { httpGet: { path: /healthz, port: 8000 }, periodSeconds: 10 }
+          readinessProbe: { httpGet: { path: /readyz, port: 8000 }, periodSeconds: 10 }
 ---
 apiVersion: v1
 kind: Service

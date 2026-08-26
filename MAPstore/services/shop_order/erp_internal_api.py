@@ -7,7 +7,8 @@
 
 * 每个端点都要求 ``X-Internal-Token``；
 * 每个端点都要求 ``tenant_id``，订单按 seller_tenant_id 归属（兼容旧的
-  seller_tenant_id 为空且买家租户相同的历史单）；
+  seller_tenant_id 为空且买家租户相同的历史单）；唯一平台口径例外是受内部
+  token 保护的 ``shopfront`` 分析聚合，它可显式请求 ``platform_scope``；
 * 只返回值快照，不返回 ORM 对象；
 * 发货创建以订单+运单号幂等，状态迁移和数量上限在订单域内校验。
 """
@@ -19,7 +20,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
@@ -134,6 +135,7 @@ def _shipment_snapshot(shipment: Shipment, items: list[ShipmentItem] | None = No
         "tracking_no": shipment.tracking_no or "",
         "track17_num": shipment.track17_num or "",
         "track17_registered": bool(shipment.track17_registered),
+        "tracking_supported": get_carrier_adapter(shipment.carrier) is not None,
         "status": shipment.status,
         "shipped_at": _iso(shipment.shipped_at),
         "delivered_at": _iso(shipment.delivered_at),
@@ -361,6 +363,15 @@ async def maintenance_cancel_unpaid(req: CancelUnpaidIn, db=Depends(get_db)):
     return await cancel_unpaid(db, req.cutoff)
 
 
+@router.post("/maintenance/reconcile-checkout-sagas",
+             dependencies=[Depends(verify_internal)])
+async def maintenance_reconcile_checkout_sagas(
+        limit: int = Query(20, ge=1, le=100), db=Depends(get_db)):
+    """Run one bounded recovery pass for durable checkout side effects."""
+    from MAPstore.services.shop_order.maintenance import reconcile_checkout_sagas
+    return await reconcile_checkout_sagas(db, limit=limit)
+
+
 @router.get("/tenant-orders", dependencies=[Depends(verify_internal)])
 async def tenant_orders(
         tenant_id: str = Query(..., min_length=1, max_length=36),
@@ -439,12 +450,16 @@ async def record_analytics_event(req: AnalyticsEventIn,
 @router.get("/analytics/overview", dependencies=[Depends(verify_internal)])
 async def analytics_overview(source: str = Query(..., max_length=32),
                              tenant_id: str = Query(..., min_length=1, max_length=36),
+                             platform_scope: bool = Query(False),
                              since: str = "", limit: int = Query(1000, ge=1, le=5000),
                              db=Depends(get_db)):
     start = _parse_time(since, "since") if since else datetime.min
-    where = (AnalyticsEvent.source == source,
-             AnalyticsEvent.tenant_id == tenant_id,
-             AnalyticsEvent.created_at >= start)
+    if platform_scope and source != "shopfront":
+        raise HTTPException(422, "platform_scope is only valid for shopfront analytics")
+    where = [AnalyticsEvent.source == source,
+             AnalyticsEvent.created_at >= start]
+    if not platform_scope:
+        where.append(AnalyticsEvent.tenant_id == tenant_id)
     page_views = await db.scalar(select(func.count()).select_from(
         AnalyticsEvent).where(*where, AnalyticsEvent.event == "page_view"))
     searches = await db.scalar(select(func.count()).select_from(
@@ -553,17 +568,83 @@ async def _load_shipment(db, tenant_id: str, shipment_id: str,
 @router.get("/shipments", dependencies=[Depends(verify_internal)])
 async def list_shipments(
         tenant_id: str = Query(..., min_length=1, max_length=36),
-        order_id: str = "", status: str = "",
+        order_id: str = "", status: str = "", q: str = "",
         limit: int = Query(100, ge=1, le=500), db=Depends(get_db)):
-    stmt = (select(Shipment).join(Order, Order.id == Shipment.order_id)
-            .where(_tenant_order_filter(tenant_id)))
+    base_filters = [_tenant_order_filter(tenant_id)]
     if order_id:
-        stmt = stmt.where(Shipment.order_id == order_id)
-    if status:
+        base_filters.append(Shipment.order_id == order_id)
+    normalized_carrier = func.lower(func.replace(func.replace(func.replace(
+        Shipment.carrier, "_", ""), "-", ""), " ", ""))
+    tracking_supported = or_(
+        normalized_carrier.in_(("17track", "track17")),
+        normalized_carrier.like("17track:%"))
+    summary_row = (await db.execute(select(
+        func.count(Shipment.id),
+        func.coalesce(func.sum(case((Shipment.status.in_((
+            "shipped", "in_transit", "out_for_delivery")), 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Shipment.status == "delivered", 1),
+                                    else_=0)), 0),
+        func.coalesce(func.sum(case((Shipment.status.in_((
+            "exception", "returned")), 1), else_=0)), 0),
+        func.coalesce(func.sum(case((and_(
+            tracking_supported,
+            Shipment.track17_registered.is_(False)), 1), else_=0)), 0),
+    ).select_from(Shipment).join(Order, Order.id == Shipment.order_id)
+      .where(*base_filters))).one()
+
+    stmt = (select(Shipment, Order.order_no)
+            .join(Order, Order.id == Shipment.order_id)
+            .where(*base_filters))
+    if status == "unregistered":
+        stmt = stmt.where(tracking_supported,
+                          Shipment.track17_registered.is_(False))
+    elif status == "in_transit":
+        stmt = stmt.where(Shipment.status.in_((
+            "shipped", "in_transit", "out_for_delivery")))
+    elif status:
         stmt = stmt.where(Shipment.status == status)
-    rows = (await db.scalars(stmt.order_by(Shipment.shipped_at.desc())
-                             .limit(limit))).all()
-    return {"shipments": [_shipment_snapshot(row) for row in rows]}
+    query = (q or "").strip()
+    if query:
+        needle = f"%{query}%"
+        stmt = stmt.where(or_(
+            Order.order_no.ilike(needle), Shipment.tracking_no.ilike(needle),
+            Shipment.carrier.ilike(needle)))
+    pairs = (await db.execute(stmt.order_by(
+        Shipment.shipped_at.desc(), Shipment.id).limit(limit))).all()
+    shipment_ids = [shipment.id for shipment, _ in pairs]
+    events_by_shipment: dict[str, list[TrackingEvent]] = {}
+    if shipment_ids:
+        events = (await db.scalars(select(TrackingEvent).where(
+            TrackingEvent.shipment_id.in_(shipment_ids)).order_by(
+                TrackingEvent.occurred_at.desc().nullslast(),
+                TrackingEvent.created_at.desc()))).all()
+        for event in events:
+            events_by_shipment.setdefault(event.shipment_id, []).append(event)
+
+    shipments = []
+    for shipment, order_no in pairs:
+        events = events_by_shipment.get(shipment.id, [])
+        latest = events[0] if events else None
+        shipments.append({
+            **_shipment_snapshot(shipment),
+            "order_no": order_no or "",
+            "event_count": len(events),
+            "latest_event": ({
+                "occurred_at": _iso(latest.occurred_at),
+                "location": latest.location or "",
+                "description": latest.description or "",
+            } if latest is not None else None),
+        })
+    return {
+        "shipments": shipments,
+        "summary": {
+            "total": int(summary_row[0] or 0),
+            "in_transit": int(summary_row[1] or 0),
+            "delivered": int(summary_row[2] or 0),
+            "exception": int(summary_row[3] or 0),
+            "unregistered": int(summary_row[4] or 0),
+        },
+    }
 
 
 @router.get("/shipments/{shipment_id}", dependencies=[Depends(verify_internal)])

@@ -1,7 +1,10 @@
-"""Static deployment guards for shop database and service boundaries."""
+"""Static deployment guards for shop database, payment, and service boundaries."""
 
+import re
+import subprocess
 from pathlib import Path
 
+from sqlalchemy import select
 import yaml
 
 
@@ -9,7 +12,25 @@ ROOT = Path(__file__).resolve().parents[2]
 K8S_SHOP = ROOT / "backend/deploy/k8s-shop.yaml"
 K8S_DATABASES = ROOT / "backend/deploy/k8s-shop-databases.yaml"
 COMPOSE = ROOT / "docker-compose.yml"
+MICROSERVICE_DOCKERFILE = ROOT / "MAPstore/services/Dockerfile.microservice"
+ORDER_API = ROOT / "MAPstore/services/shop_order/api.py"
 ROLE_INIT = ROOT / "backend/deploy/shop-db-runtime-roles.sql"
+ENV_EXAMPLE = ROOT / ".env.example"
+PRODUCTION_ENV_EXAMPLE = ROOT / ".env.production.example"
+FRONTEND_ROOTS = (ROOT / "webfront", ROOT / "MAPstore/webfront", ROOT / "MAPstore/static")
+
+SHOP_STRIPE_KEYS = ("STRIPE_SHOP_KEY", "STRIPE_SHOP_WEBHOOK_SECRET")
+SHOP_MAIL_KEYS = ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD",
+                  "SMTP_FROM", "PLATFORM_ADMIN_EMAILS")
+SHOP_RETURN_URL_KEYS = ("SHOP_PUBLIC_URL", "BILLING_PUBLIC_URL")
+SHOP_PRODUCTION_ENV = ("ENV", "SERVICE_ROLE", "CORS_ORIGINS",
+                       "TRUSTED_HOSTS", "SECURE_COOKIES")
+SHOP_WEBHOOK_EVENTS = (
+    "checkout.session.completed",
+    "checkout.session.async_payment_succeeded",
+    "charge.refunded",
+    "charge.dispute.created",
+)
 
 SHOP_DATABASES = {
     "shop-catalog": "CATALOG_DATABASE_URL",
@@ -40,6 +61,14 @@ def test_shop_k8s_pods_use_service_specific_secrets() -> None:
         assert "envFrom" not in container
 
         env = {item["name"]: item for item in container["env"]}
+        assert env["ENV"] == {"name": "ENV", "value": "production"}
+        assert env["SERVICE_ROLE"] == {
+            "name": "SERVICE_ROLE", "value": service}
+        assert env["SECURE_COOKIES"] == {
+            "name": "SECURE_COOKIES", "value": "true"}
+        for shared_key in ("CORS_ORIGINS", "TRUSTED_HOSTS"):
+            assert env[shared_key]["valueFrom"]["secretKeyRef"] == {
+                "name": expected_secret, "key": shared_key}
         for variable in (database_key, "DATABASE_URL"):
             reference = env[variable]["valueFrom"]["secretKeyRef"]
             assert reference == {"name": expected_secret, "key": database_key}
@@ -50,6 +79,17 @@ def test_shop_k8s_pods_use_service_specific_secrets() -> None:
         for foreign_key in SHOP_DATABASES.values():
             if foreign_key != database_key:
                 assert foreign_key not in env
+    order_env = {item["name"]: item for item in deployments["shop-order"][
+        "spec"]["template"]["spec"]["containers"][0]["env"]}
+    for key in (*SHOP_STRIPE_KEYS, "SECRET_ENCRYPTION_KEYS",
+                *SHOP_RETURN_URL_KEYS):
+        assert order_env[key]["valueFrom"]["secretKeyRef"] == {
+            "name": "shop-order-env", "key": key}
+    erp_env = {item["name"]: item for item in deployments["shop-erp"][
+        "spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert erp_env["ERP_SUPPLIER_WEBHOOK_SECRET"]["valueFrom"][
+        "secretKeyRef"] == {
+            "name": "shop-erp-env", "key": "ERP_SUPPLIER_WEBHOOK_SECRET"}
 
 
 def test_shop_compose_overrides_shared_database_url() -> None:
@@ -68,11 +108,245 @@ def test_shop_compose_overrides_shared_database_url() -> None:
         assert environment["DATABASE_URL"] == url
         assert environment[domain_key] == url
         assert environment["DB_ALLOW_SHARED_FALLBACK"] == "false"
+        assert environment["ENV"] == "${ENV:-dev}"
+        assert environment["SERVICE_ROLE"] == service
+        assert environment["CORS_ORIGINS"].startswith("${CORS_ORIGINS:-")
+        assert environment["TRUSTED_HOSTS"].startswith("${TRUSTED_HOSTS:-")
+        assert environment["SECURE_COOKIES"] == "${SECURE_COOKIES:-false}"
         assert "env_file" not in services[service]
         for foreign_key in SHOP_DATABASES.values():
             if foreign_key != domain_key:
                 assert foreign_key not in environment
-        assert not any("ADMIN" in key for key in environment)
+        admin_keys = {"PLATFORM_ADMIN_EMAILS"} if service == "shop-order" else set()
+        assert not any("ADMIN" in key and key not in admin_keys
+                       for key in environment)
+
+
+def test_shop_compose_scopes_production_secrets_to_owning_services() -> None:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    assert services["shop-order"]["environment"]["SECRET_ENCRYPTION_KEYS"] == (
+        "${SECRET_ENCRYPTION_KEYS:-}")
+    assert services["shop-erp"]["environment"][
+        "ERP_SUPPLIER_WEBHOOK_SECRET"] == "${ERP_SUPPLIER_WEBHOOK_SECRET:-}"
+    for service in ("shop-catalog", "shop-support", "shop-erp"):
+        assert "SECRET_ENCRYPTION_KEYS" not in services[service]["environment"]
+    for service in ("shop-catalog", "shop-order", "shop-support"):
+        assert "ERP_SUPPLIER_WEBHOOK_SECRET" not in services[service]["environment"]
+
+
+def test_shop_order_compose_injects_shop_stripe_secrets_explicitly() -> None:
+    """Only shop-order receives the checkout key and webhook signing secret.
+
+    The values deliberately remain Compose interpolations: production injects
+    them from an external, mode-appropriate env file or secret manager, while
+    local Compose can still start with empty values for non-payment work.
+    """
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    order_env = services["shop-order"]["environment"]
+    for key in SHOP_STRIPE_KEYS:
+        assert order_env[key] == f"${{{key}:-}}"
+
+    for service, config in services.items():
+        if service == "shop-order":
+            continue
+        assert not SHOP_STRIPE_KEYS[0] in config.get("environment", {})
+        assert not SHOP_STRIPE_KEYS[1] in config.get("environment", {})
+
+
+def test_shop_order_k8s_injects_transactional_mail_from_service_secret() -> None:
+    deployment = _shop_deployments()["shop-order"]
+    env = {item["name"]: item for item in
+           deployment["spec"]["template"]["spec"]["containers"][0]["env"]}
+    for key in SHOP_MAIL_KEYS:
+        assert env[key]["valueFrom"]["secretKeyRef"] == {
+            "name": "shop-order-env", "key": key}
+
+
+def test_shop_order_compose_injects_transactional_mail_only_to_order() -> None:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    order_env = services["shop-order"]["environment"]
+    for key in SHOP_MAIL_KEYS:
+        expected = f"${{{key}:-}}" if key != "SMTP_PORT" else "${SMTP_PORT:-465}"
+        assert order_env[key] == expected
+    for service, config in services.items():
+        if service == "shop-order":
+            continue
+        assert not any(key in config.get("environment", {})
+                       for key in SHOP_MAIL_KEYS)
+
+
+def test_shop_order_compose_passes_checkout_return_urls_explicitly() -> None:
+    """The release-gate target is distinct from Order's checkout URLs."""
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    order_env = services["shop-order"]["environment"]
+    for key in SHOP_RETURN_URL_KEYS:
+        assert order_env[key] == f"${{{key}:-}}"
+    assert "SHOP_BASE_URL" not in order_env
+
+
+def test_shop_stripe_webhook_event_set_is_supported_and_documented() -> None:
+    """Dashboard subscriptions must include every event the handler consumes."""
+    provider = (ROOT / "MAPstore/backend/platform_services/payment/stripe.py").read_text(
+        encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for event in SHOP_WEBHOOK_EVENTS:
+        assert event in provider
+        assert event in readme
+
+
+def test_public_and_service_readiness_routes_are_declared() -> None:
+    """A proxy can only forward readiness if every deployed app declares it."""
+    for path in (
+        ROOT / "backend/app/main.py",
+        ROOT / "MAPstore/services/shop_catalog/main.py",
+        ROOT / "MAPstore/services/shop_order/main.py",
+        ROOT / "MAPstore/services/shop_support/main.py",
+        ROOT / "MAPstore/services/shop_erp/main.py",
+    ):
+        assert '@app.get("/readyz")' in path.read_text(encoding="utf-8")
+
+
+def test_settlement_boundary_uses_platform_snapshot_not_order_orm() -> None:
+    """Order settlement must not import/select platform SellerShop directly."""
+    source = (ROOT / "MAPstore/backend/platform_services/shop_settlement.py").read_text(
+        encoding="utf-8")
+    assert "from app.infra.service_client import ns, platform_client" in source
+    assert "select(SellerShop)" not in source
+    assert "seller_shop_by_tenant(tenant_id, db=db)" in source
+
+
+def test_cross_region_platform_and_stripe_webhook_have_explicit_budgets() -> None:
+    """Cold Neon reads must not exceed the generic commerce RPC timeout."""
+    source = (ROOT / "backend/app/infra/service_client.py").read_text(
+        encoding="utf-8")
+    assert "_PLATFORM_TIMEOUT = httpx.Timeout(10.0, connect=2.0)" in source
+    assert "request_timeout = _PLATFORM_TIMEOUT" in source
+    assert "_CATALOG_TIMEOUT = httpx.Timeout(15.0, connect=2.0)" in source
+    assert "request_timeout = _CATALOG_TIMEOUT" in source
+    assert "_STRIPE_WEBHOOK_TIMEOUT = httpx.Timeout(15.0, connect=2.0)" in source
+    assert "timeout=_STRIPE_WEBHOOK_TIMEOUT" in source
+
+
+def test_analytics_runtime_and_explicit_fallback_are_deployable() -> None:
+    """ERP must contain Registry imports and both dashboards expose rollback."""
+    dockerfile = MICROSERVICE_DOCKERFILE.read_text(encoding="utf-8")
+    assert "backend/app/analytics/metrics" in dockerfile
+    assert "backend/app/infra/metric_repo.py" in dockerfile
+
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    expected = "${ANALYTICS_PG_FALLBACK_ENABLED:-false}"
+    data_api = "${ANALYTICS_DATA_API_ENABLED:-true}"
+    assert services["api"]["environment"]["ANALYTICS_PG_FALLBACK_ENABLED"] == expected
+    assert services["shop-erp"]["environment"]["ANALYTICS_PG_FALLBACK_ENABLED"] == expected
+    assert services["api"]["environment"]["ANALYTICS_DATA_API_ENABLED"] == data_api
+    assert services["shop-erp"]["environment"]["ANALYTICS_DATA_API_ENABLED"] == data_api
+
+
+def test_erp_image_contains_durable_fulfillment_saga_model() -> None:
+    """The isolated ERP image must not pass tests then fail imports at boot."""
+    dockerfile = MICROSERVICE_DOCKERFILE.read_text(encoding="utf-8")
+    erp_stage = dockerfile.split("FROM shop_runtime AS shop_erp", 1)[1]
+    assert "fulfillment_saga_models.py" in erp_stage
+
+
+async def test_settlement_accrual_uses_remote_shop_rate_snapshot(
+        db_session, monkeypatch) -> None:
+    """A split Order DB can accrue using a platform RPC DTO, not SellerShop ORM."""
+    from MAPstore.backend.domain.commerce_order_models import Order, SellerLedgerEntry
+    from MAPstore.backend.platform_services import shop_settlement
+
+    calls: list[tuple[str, object]] = []
+
+    async def fake_shop_by_tenant(tenant_id: str, db=None) -> dict:
+        calls.append((tenant_id, db))
+        return {
+            "exists": True,
+            "tenant_id": tenant_id,
+            "store_slug": "remote-seller",
+            "commission_rate_bps": 1250,
+        }
+
+    monkeypatch.setattr(shop_settlement.platform_client,
+                        "seller_shop_by_tenant", fake_shop_by_tenant)
+    order = Order(
+        tenant_id="buyer-tenant", seller_tenant_id="seller-tenant",
+        user_id="buyer", order_no="SHOP-RPC-SETTLE", status="paid",
+        currency="USD", subtotal_cents=10000, total_cents=10000,
+        address={})
+    db_session.add(order)
+    await db_session.flush()
+
+    result = await shop_settlement.accrue_order_paid(db_session, order)
+    assert result == {"base_cents": 10000, "commission_cents": 1250,
+                      "net_cents": 8750}
+    assert calls == [("seller-tenant", db_session)]
+    rows = (await db_session.scalars(select(SellerLedgerEntry).where(
+        SellerLedgerEntry.ref_id == order.id))).all()
+    assert {(row.entry_type, row.amount_cents) for row in rows} == {
+        (shop_settlement.SALE, 10000),
+        (shop_settlement.COMMISSION, -1250),
+    }
+
+
+def test_shop_order_image_loads_mailer_before_serving_orders() -> None:
+    """A missing notification dependency must fail readiness, not checkout."""
+    dockerfile = MICROSERVICE_DOCKERFILE.read_text(encoding="utf-8")
+    assert "backend/app/security/mailer.py" in dockerfile
+
+    source = ORDER_API.read_text(encoding="utf-8")
+    module_import = "from MAPstore.backend.platform_services import shop_mail"
+    assert module_import in source
+    assert source.index(module_import) < source.index('@router.post("/orders")')
+
+
+def test_shop_stripe_secrets_are_documented_in_both_env_templates() -> None:
+    """Both templates must declare the same shop-only payment inputs."""
+    for path in (ENV_EXAMPLE, PRODUCTION_ENV_EXAMPLE):
+        text = path.read_text(encoding="utf-8")
+        names = {
+            line.split("=", 1)[0].strip()
+            for line in text.splitlines()
+            if line and not line.lstrip().startswith("#") and "=" in line
+        }
+        assert set(SHOP_STRIPE_KEYS) <= names
+
+    production = PRODUCTION_ENV_EXAMPLE.read_text(encoding="utf-8")
+    for key in SHOP_STRIPE_KEYS:
+        line = next(line for line in production.splitlines()
+                    if line.startswith(f"{key}="))
+        assert "<" in line and ">" in line
+
+
+def test_shop_stripe_secrets_never_appear_in_frontend_sources_or_artifacts() -> None:
+    """Private checkout credentials belong to the order service only."""
+    secret_pattern = re.compile(
+        r"STRIPE_SHOP_(?:KEY|WEBHOOK_SECRET)|"
+        r"(?:sk|whsec)_(?:test|live)_[A-Za-z0-9]+"
+    )
+    for root in FRONTEND_ROOTS:
+        if not root.exists():
+            continue
+        for path in root.rglob("*"):
+            if not path.is_file() or "node_modules" in path.parts:
+                continue
+            try:
+                content = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            assert not secret_pattern.search(content), path
+
+
+def test_root_secret_env_files_are_not_git_tracked() -> None:
+    """Only the checked-in, placeholder templates may be root env files."""
+    tracked = subprocess.run(
+        ["git", "ls-files", "-z", "--", ".env*"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=False,
+    ).stdout.decode().split("\0")
+    tracked = {path for path in tracked if path}
+    assert tracked <= {".env.example", ".env.production.example"}
 
 
 def test_shop_deployments_use_distinct_images() -> None:
@@ -88,6 +362,18 @@ def test_shop_deployments_use_distinct_images() -> None:
     compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
     for service in SHOP_DATABASES:
         assert compose[service]["image"] == f"map-{service}:local"
+
+
+def test_shop_readiness_checks_dependencies_but_liveness_stays_process_only() -> None:
+    deployments = _shop_deployments()
+    compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    for service, deployment in deployments.items():
+        container = deployment["spec"]["template"]["spec"]["containers"][0]
+        assert container["readinessProbe"]["httpGet"]["path"] == "/readyz"
+        if "livenessProbe" in container:
+            assert container["livenessProbe"]["httpGet"]["path"] == "/healthz"
+        command = " ".join(compose[service]["healthcheck"]["test"])
+        assert "/readyz" in command
 
 
 def test_platform_api_has_no_shop_database_credentials() -> None:

@@ -37,6 +37,19 @@ class ReplayIn(BaseModel):
     tenant_id: str = Field(min_length=1, max_length=36)
 
 
+class AuditWriteIn(BaseModel):
+    """Trusted Platform-to-ERP audit DTO; it deliberately contains no ORM row."""
+    tenant_id: str = Field(min_length=1, max_length=36)
+    actor_id: str = Field(default="", max_length=36)
+    actor_kind: str = Field(default="user", max_length=16)
+    action: str = Field(min_length=1, max_length=64)
+    entity_type: str = Field(default="", max_length=64)
+    entity_id: str = Field(default="", max_length=64)
+    before: dict = Field(default_factory=dict)
+    after: dict = Field(default_factory=dict)
+    metadata: dict = Field(default_factory=dict)
+
+
 def _event_dto(event) -> dict:
     return {
         "id": event.id,
@@ -75,6 +88,24 @@ async def list_audit(tenant_id: str = "", actor_kind: str = "",
         "after_json": row.after_json,
         "created_at": row.created_at.isoformat(),
     } for row in rows]}
+
+
+@router.post("/audit", dependencies=[Depends(verify_internal)])
+async def write_audit(req: AuditWriteIn, db=Depends(get_db_erp)):
+    """Write a Platform-originated audit record in the ERP authority.
+
+    This keeps the Platform process DTO-only: it never imports ERP ORM models
+    or writes through a Platform-bound session.
+    """
+    row = ErpAuditEvent(
+        tenant_id=req.tenant_id, actor_id=req.actor_id,
+        actor_kind=req.actor_kind, action=req.action,
+        entity_type=req.entity_type, entity_id=req.entity_id,
+        before_json=req.before, after_json=req.after,
+        metadata_json=req.metadata)
+    db.add(row)
+    await db.commit()
+    return {"id": row.id}
 
 
 @router.get("/dead", dependencies=[Depends(verify_internal)])

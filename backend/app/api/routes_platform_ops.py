@@ -2,17 +2,21 @@
 
 从 routes_platform 拆出（#38），前缀仍为 /v1/platform。"""
 import logging
+import asyncio
+import time
 from datetime import datetime
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select, func
+from sqlalchemy import select, func, text
 
 from app.api.deps import AuthContext, require_platform_admin
 from app.config import settings
 from app.domain.models import (ApiKey, BillingAccount, PLATFORM_TENANT_SLUG,
                                RiskRule, Tenant)
 from app.infra.db import get_db
+from app.infra.redis_client import get_redis
 
 log = logging.getLogger("api.platform.ops")
 router = APIRouter(prefix="/v1/platform", tags=["platform-ops"])
@@ -38,6 +42,7 @@ async def server_health(auth: AuthContext = padm):
     import shutil
 
     info = {
+        "scope": "platform-api-container",
         "hostname": _platform.node(),
         "cpu_count": os.cpu_count() or 0,
         "load_avg": None,
@@ -99,6 +104,56 @@ async def server_health(auth: AuthContext = padm):
     return info
 
 
+async def _probe_commerce_service(name: str, base_url: str) -> dict:
+    if not base_url:
+        return {"name": name, "ok": False, "status_code": None,
+                "latency_ms": None, "detail": "service URL not configured"}
+    started = time.perf_counter()
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(3.0, connect=1.0)) as client:
+            response = await client.get(f"{base_url.rstrip('/')}/readyz")
+        return {"name": name, "ok": response.status_code == 200,
+                "status_code": response.status_code,
+                "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                "detail": "ready" if response.status_code == 200 else "not ready"}
+    except httpx.HTTPError:
+        return {"name": name, "ok": False, "status_code": None,
+                "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                "detail": "unreachable"}
+
+
+@router.get("/commerce-health")
+async def commerce_health(auth: AuthContext = padm, db=Depends(get_db)):
+    """Readiness for the services that actually power the online store."""
+    platform_ok = True
+    details = []
+    try:
+        await db.execute(text("SELECT 1"))
+        redis = await get_redis()
+        await redis.ping()
+    except Exception:
+        platform_ok = False
+        log.exception("platform commerce dependencies are not ready")
+    details.append({"name": "platform-api", "ok": platform_ok,
+                    "status_code": 200 if platform_ok else 503,
+                    "latency_ms": None,
+                    "detail": "ready" if platform_ok else "database or redis unavailable"})
+    probes = await asyncio.gather(*(
+        _probe_commerce_service(name, getattr(settings, setting, ""))
+        for name, setting in (
+            ("catalog", "CATALOG_SERVICE_URL"),
+            ("order", "ORDER_SERVICE_URL"),
+            ("erp", "ERP_SERVICE_URL"),
+            ("support", "SUPPORT_SERVICE_URL"),
+        )
+    ))
+    details.extend(probes)
+    healthy = sum(1 for item in details if item["ok"])
+    unhealthy = len(details) - healthy
+    return {"services": details, "healthy": healthy, "unhealthy": unhealthy,
+            "status": "ok" if unhealthy == 0 else "degraded"}
+
+
 @router.get("/logs")
 async def platform_logs(
     level: str | None = None,
@@ -109,7 +164,9 @@ async def platform_logs(
     """日志管理：读取 api 进程最近日志（内存环形缓冲）。"""
     from app.platform_services.log_buffer import recent_logs
     limit = max(1, min(limit, 1000))
-    return {"logs": recent_logs(level=level, query=query, limit=limit)}
+    return {"logs": recent_logs(level=level, query=query, limit=limit),
+            "scope": "platform-api", "durable": False,
+            "retention": "current_process"}
 
 
 @router.get("/token-usage")

@@ -33,6 +33,7 @@ import uuid as _uuid
 from datetime import datetime, timedelta
 from typing import Literal
 
+import httpx
 from fastapi import (APIRouter, Depends, Header, HTTPException, Query, Request,
                      UploadFile)
 from fastapi.responses import Response
@@ -62,6 +63,7 @@ from MAPstore.backend.domain.erp_models import (
     ErpWebsiteSeo, ErpWebsiteSite, ErpChannelStore,
     CrmContact, CrmInteraction, CrmTask,
 )
+from MAPstore.backend.domain.fulfillment_saga_models import ErpFulfillmentSaga
 from app.infra.db import get_db_for, session_for
 from app.infra.db_bindings import ERP
 from MAPstore.services.shop_erp.order_client import erp_order_client
@@ -78,6 +80,11 @@ from MAPstore.services.shop_erp.agent_runtime import (
     _action, apply_source_update, start_source_import)
 from MAPstore.services.shop_erp.events import enqueue_event, enqueue_price_changed
 from MAPstore.services.shop_erp.stock_ops import InsufficientStockError, atomic_adjust_stock
+from MAPstore.services.shop_erp.fulfillment_saga import (
+    dispatch_pending_fulfillment_sagas, enqueue_fulfillment_saga)
+from MAPstore.services.shop_erp.carrier_refs import resolve_carrier_code
+from MAPstore.backend.platform_services.tracking17 import (
+    TRACK17_CARRIER_CATALOG_URL, fetch_track17_carrier_catalog)
 from MAPstore.services.shop_erp.source_adapters import list_source_adapters
 from MAPstore.services.shop_erp.connectors import get_connector, channel_kind
 
@@ -87,6 +94,7 @@ get_db_erp = get_db_for(ERP)
 _erp_operator = require_role("owner", "admin", "operator", "manager")
 _erp_admin = require_role("owner", "admin")
 _SUPPLIER_CHANNELS = {"1688", "alibaba", "factory", "wholesaler"}
+_MAX_SUPPLIER_PRODUCT_FILTER_IDS = 10_000
 
 _IMAGE_MIME = {"image/png": ".png", "image/jpeg": ".jpg",
                "image/webp": ".webp", "image/gif": ".gif"}
@@ -392,7 +400,18 @@ async def request_channel_sync(channel: str,
             inv = await connector.sync_inventory(db=db, auth=auth)
             orders = await connector.pull_orders(db=db, auth=auth)
             result = {"inventory": inv.data, "orders": orders.data}
-            status = "connected"
+            failures = {
+                name: item.error or f"{name} owner RPC failed"
+                for name, item in (("inventory", inv), ("orders", orders))
+                if not item.success
+            }
+            if failures:
+                result["errors"] = failures
+                last_error = "; ".join(
+                    f"{name}: {error}" for name, error in failures.items())[:200]
+                status = "error"
+            else:
+                status = "connected"
         elif kind == "supply":
             ing = await connector.ingest_offers(db=db, auth=auth)
             result = ing.data
@@ -929,6 +948,11 @@ async def _capture_rejection_eval_case(tenant_id: str, decision_id: str,
 async def reject_agent_run(run_id: str, reason: str = "",
                            auth: AuthContext = Depends(_erp_admin),
                            db=Depends(get_db_erp)):
+    # The commerce-only deployment deliberately excludes the Agent service.
+    # Fail before reading or mutating ERP state: otherwise the old flow could
+    # commit a rejection and only then fail while contacting/importing Agent.
+    if not settings.AGENT_SERVICE_URL:
+        raise HTTPException(503, "Agent subsystem is not enabled")
     run = await db.scalar(select(ErpAgentRun).where(
         ErpAgentRun.tenant_id == auth.tenant_id, ErpAgentRun.id == run_id))
     if not run or run.status != "awaiting_approval":
@@ -1201,6 +1225,49 @@ def _replenishment(stock: int, safety: int, sales_30d: int) -> str:
     return "low"
 
 
+def _stock_projection(product: dict, variants: list[dict]) -> dict:
+    """Return the sellable-unit stock view without mutating the SPU master.
+
+    Active SKUs are authoritative when present.  The raw SPU quantity is kept
+    separately so callers can explain the source instead of presenting two
+    contradictory stock numbers.
+    """
+    active_variants = [v for v in variants if bool(v.get("active"))]
+    if active_variants:
+        return {
+            "stock": sum(int(v.get("stock", 0)) for v in active_variants),
+            "reserved_stock": sum(int(v.get("reserved_stock", 0))
+                                  for v in active_variants),
+            "safety_stock": sum(int(v.get("safety_stock", 0))
+                                for v in active_variants),
+            "low_stock": any(int(v.get("stock", 0)) <=
+                             int(v.get("safety_stock", 0))
+                             for v in active_variants),
+            "stock_source": "sku",
+            "active_variants": active_variants,
+        }
+    stock = int(product.get("stock", 0))
+    safety = int(product.get("safety_stock", 0))
+    return {"stock": stock,
+            "reserved_stock": int(product.get("reserved_stock", 0)),
+            "safety_stock": safety, "low_stock": stock <= safety,
+            "stock_source": "spu", "active_variants": []}
+
+
+def _projected_replenishment(projection: dict, sales_30d: int) -> str:
+    variants = projection["active_variants"]
+    if variants:
+        levels = [_replenishment(int(v.get("stock", 0)),
+                                 int(v.get("safety_stock", 0)), 0)
+                  for v in variants]
+        if "high" in levels:
+            return "high"
+        if "mid" in levels:
+            return "mid"
+    return _replenishment(projection["stock"], projection["safety_stock"],
+                          sales_30d)
+
+
 @router.get("/products")
 async def list_products(keyword: str | None = Query(None),
                         category_id: str | None = Query(None),
@@ -1212,11 +1279,26 @@ async def list_products(keyword: str | None = Query(None),
                         auth: AuthContext = Depends(get_auth),
                         db=Depends(get_db_erp)):
     tid = auth.tenant_id
+    supplier_product_ids: list[str] | None = None
+    if supplier_id:
+        supplier_product_ids = list((await db.scalars(select(ErpProductExtra.product_id).where(
+            ErpProductExtra.tenant_id == tid,
+            ErpProductExtra.supplier_id == supplier_id,
+        ).limit(_MAX_SUPPLIER_PRODUCT_FILTER_IDS + 1))).all())
+        if len(supplier_product_ids) > _MAX_SUPPLIER_PRODUCT_FILTER_IDS:
+            raise HTTPException(422, "supplier product filter exceeds 10000 items; refine the query")
     result = await catalog_client.list_products(
         tenant_id=tid, keyword=keyword or "", category_id=category_id or "",
-        active=active, page=page, page_size=page_size, db=db)
+        active=active, product_ids=supplier_product_ids,
+        low_stock_only=low_stock_only, page=page, page_size=page_size, db=db)
     rows = result.get("products", [])
     ids = [p["id"] for p in rows]
+    variant_rows = (await catalog_client.variants(
+        tenant_id=tid, product_ids=ids, include_inactive=True, db=db)
+        if ids else [])
+    variants_by_product: dict[str, list[dict]] = {}
+    for variant in variant_rows:
+        variants_by_product.setdefault(str(variant.get("product_id", "")), []).append(variant)
     extras = {e.product_id: e for e in
               (await db.scalars(select(ErpProductExtra).where(
                   ErpProductExtra.tenant_id == tid,
@@ -1228,26 +1310,37 @@ async def list_products(keyword: str | None = Query(None),
     out = []
     for p in rows:
         e = extras.get(p["id"])
-        if supplier_id and (not e or e.supplier_id != supplier_id):
-            continue
-        if low_stock_only and p.get("stock", 0) > p.get("safety_stock", 0):
-            continue
+        product_variants = variants_by_product.get(p["id"], [])
+        projection = _stock_projection(p, product_variants)
+        active_variants = projection["active_variants"]
+        sales_30d = metrics.get(p["id"], {}).get("sales_30d", 0)
         out.append({
             "id": p["id"], "name": p["name"], "category_id": p.get("category_id", ""),
             "price_cents": p["price_cents"], "currency": p["currency"],
-            "stock": p.get("stock", 0), "reserved_stock": p.get("reserved_stock", 0),
-            "safety_stock": p.get("safety_stock", 0),
+            "stock": projection["stock"],
+            "reserved_stock": projection["reserved_stock"],
+            "safety_stock": projection["safety_stock"],
+            "spu_stock": int(p.get("stock", 0)),
+            "stock_source": projection["stock_source"],
+            "low_stock": projection["low_stock"],
             "active": p["active"], "image_url": p.get("image_url", ""),
             "weight_g": p.get("weight_g", 0), "description": p.get("description", ""),
             "barcode": e.barcode if e else "",
             "purchase_price_cents": e.purchase_price_cents if e else 0,
             "supplier_name": suppliers.get(e.supplier_id, "") if e else "",
             "source_channel": e.source_channel if e else "self",
-            "sales_30d": metrics.get(p["id"], {}).get("sales_30d", 0),
+            "sales_30d": sales_30d,
             "in_transit": metrics.get(p["id"], {}).get("in_transit", 0),
             "listing_status": metrics.get(p["id"], {}).get("listing_status", "not_listed"),
-            "replenishment": _replenishment(p.get("stock", 0), p.get("safety_stock", 0),
-                                            metrics.get(p["id"], {}).get("sales_30d", 0)),
+            "variant_count": len(product_variants),
+            "active_variant_count": len(active_variants),
+            "variant_stock": projection["stock"],
+            "storefront_ready": bool(
+                p.get("active") and p.get("name") and p.get("category_id")
+                and p.get("price_cents", 0) > 0
+                and ((active_variants and projection["stock"] > 0)
+                     if product_variants else projection["stock"] > 0)),
+            "replenishment": _projected_replenishment(projection, sales_30d),
         })
     return {"total": result.get("total", len(out)), "page": page, "items": out}
 
@@ -1266,6 +1359,7 @@ class ProductUpdate(BaseModel):
     names: dict | None = None            # 多语言 {locale: 名}（合并写）
     descriptions: dict | None = None     # 多语言 {locale: 描述}（合并写）
     slug: str | None = None
+    option_names: list[str] | None = None
 
 
 @router.put("/products/{product_id}")
@@ -1381,13 +1475,21 @@ async def export_products(keyword: str | None = Query(None),
     """导出商品 CSV（text/csv）。沿用列表筛选条件。"""
     tid = auth.tenant_id
     rows = await catalog_client.tenant_products(tid, limit=500, db=db)
+    product_ids = [p["id"] for p in rows]
+    variant_rows = (await catalog_client.variants(
+        tenant_id=tid, product_ids=product_ids, include_inactive=True, db=db)
+        if product_ids else [])
+    variants_by_product: dict[str, list[dict]] = {}
+    for variant in variant_rows:
+        variants_by_product.setdefault(str(variant.get("product_id", "")), []).append(variant)
+    projections = {p["id"]: _stock_projection(
+        p, variants_by_product.get(p["id"], [])) for p in rows}
     needle = (keyword or "").casefold()
     rows = [p for p in rows
             if (not needle or needle in str(p.get("name", "")).casefold())
             and (not category_id or p.get("category_id") == category_id)
             and (active is None or bool(p.get("active")) is active)
-            and (not low_stock_only or int(p.get("stock", 0))
-                 <= int(p.get("safety_stock", 0)))]
+            and (not low_stock_only or projections[p["id"]]["low_stock"])]
     extras = {e.product_id: e for e in (await db.scalars(select(ErpProductExtra).where(
         ErpProductExtra.tenant_id == tid,
         ErpProductExtra.product_id.in_([p["id"] for p in rows])))).all()}
@@ -1403,11 +1505,12 @@ async def export_products(keyword: str | None = Query(None),
     for p in rows:
         e = extras.get(p["id"])
         m = metrics.get(p["id"], {})
+        projection = projections[p["id"]]
         w.writerow([
             p["id"], p.get("name", ""), p.get("category_id", ""),
             p.get("price_cents", 0), p.get("currency", "USD"),
-            p.get("stock", 0), p.get("reserved_stock", 0),
-            p.get("safety_stock", 0), p.get("weight_g", 0),
+            projection["stock"], projection["reserved_stock"],
+            projection["safety_stock"], p.get("weight_g", 0),
             int(bool(p.get("active"))),
             e.barcode if e else "", e.purchase_price_cents if e else 0,
             suppliers.get(e.supplier_id, "") if e else "",
@@ -1498,6 +1601,14 @@ async def get_product(product_id: str, auth: AuthContext = Depends(get_auth),
         ErpProductImage.product_id == product_id)
         .order_by(ErpProductImage.is_primary.desc(),
                   ErpProductImage.sort_order))).all()
+    projection = _stock_projection(p, variants)
+    image_payload = [{"id": i.id, "url": i.url, "sort_order": i.sort_order,
+                      "is_primary": i.is_primary, "source": "erp"}
+                     for i in images]
+    if not image_payload and p.get("image_url"):
+        image_payload.append({"id": f"catalog:{product_id}",
+                              "url": p["image_url"], "sort_order": 0,
+                              "is_primary": True, "source": "catalog"})
     listings = (await db.scalars(select(ErpChannelListing).where(
         ErpChannelListing.tenant_id == tid,
         ErpChannelListing.product_id == product_id)
@@ -1507,9 +1618,12 @@ async def get_product(product_id: str, auth: AuthContext = Depends(get_auth),
         "description": p.get("description", ""),
         "names": p.get("names", {}), "descriptions": p.get("descriptions", {}),
         "price_cents": p.get("price_cents", 0),
-         "currency": p.get("currency", "USD"), "stock": p.get("stock", 0),
-         "reserved_stock": p.get("reserved_stock", 0),
-         "safety_stock": p.get("safety_stock", 0), "weight_g": p.get("weight_g", 0),
+         "currency": p.get("currency", "USD"), "stock": projection["stock"],
+         "reserved_stock": projection["reserved_stock"],
+         "safety_stock": projection["safety_stock"],
+         "spu_stock": int(p.get("stock", 0)),
+         "stock_source": projection["stock_source"],
+         "weight_g": p.get("weight_g", 0),
         "category_id": p.get("category_id", ""), "active": p.get("active", False),
         "image_url": p.get("image_url", ""),
         "compliance_required": p.get("compliance_required", False),
@@ -1529,9 +1643,7 @@ async def get_product(product_id: str, auth: AuthContext = Depends(get_auth),
          "safety_stock": v.get("safety_stock", 0), "weight_g": v.get("weight_g", 0),
         "image_url": v.get("image_url", ""), "active": v.get("active", False)}
         for v in variants],
-         "images": [{
-             "id": i.id, "url": i.url, "sort_order": i.sort_order,
-             "is_primary": i.is_primary} for i in images],
+         "images": image_payload,
          "channels": [{
              "channel": x.channel, "status": x.status,
              "external_id": x.external_id,
@@ -1578,6 +1690,7 @@ class VariantCreate(BaseModel):
     safety_stock: int = Field(default=5, ge=0)
     weight_g: int = Field(default=0, ge=0)           # 0 = 随主档
     image_url: str = ""
+    active: bool = True
 
 
 async def _product_or_404(db, tid: str, product_id: str) -> dict:
@@ -1892,31 +2005,66 @@ async def list_inventory(product_id: str | None = Query(None),
     warehouses = {w.id: w for w in
                   (await db.scalars(select(ErpWarehouse).where(
                       ErpWarehouse.tenant_id == tid))).all()}
-    products = await catalog_client.products_brief(
-        [r.product_id for r in rows], db=db)
-    needle = (keyword or "").casefold()
-    if needle:
-        rows = [r for r in rows if needle in getattr(
-            products.get(r.product_id), "name", "").casefold()]
-    if low_stock_only:
-        rows = [r for r in rows if (r.qty - r.locked_qty) <= int(getattr(
-            products.get(r.product_id), "safety_stock", 0))]
-    total = len(rows)
-    rows = rows[(page - 1) * page_size:page * page_size]
+    catalog_products = await catalog_client.tenant_products(tid, limit=500, db=db)
+    if product_id:
+        catalog_products = [p for p in catalog_products if p["id"] == product_id]
+    product_map = {p["id"]: p for p in catalog_products}
+    product_ids = list(product_map)
+    variants = (await catalog_client.variants(
+        tenant_id=tid, product_ids=product_ids, include_inactive=False, db=db)
+        if product_ids else [])
+    variant_map = {v["id"]: v for v in variants}
+    variants_by_product: dict[str, list[dict]] = {}
+    for variant in variants:
+        variants_by_product.setdefault(variant["product_id"], []).append(variant)
+    allocated = {(r.product_id, r.variant_id or "") for r in rows}
     out = []
     for r in rows:
-        p = products.get(r.product_id)
+        p = product_map.get(r.product_id, {})
+        variant = variant_map.get(r.variant_id) if r.variant_id else None
+        safety = int((variant or p).get("safety_stock", 0))
         out.append({
             "id": r.id, "product_id": r.product_id,
-            "product_name": p.name if p else "",
-            "variant_id": r.variant_id,
+            "product_name": p.get("name", ""),
+            "variant_id": r.variant_id, "sku": (variant or {}).get("sku", ""),
             "warehouse": warehouses.get(r.warehouse_id).name
             if r.warehouse_id in warehouses else "",
             "qty": r.qty, "locked_qty": r.locked_qty,
-            "safety_stock": p.safety_stock if p else 0,
+            "available": r.qty - r.locked_qty, "safety_stock": safety,
+            "source": "warehouse",
         })
+    # Catalog imports and seeded products predate a warehouse allocation.  Show
+    # them explicitly as unallocated instead of reporting an empty ERP ledger
+    # or silently assigning stock to an arbitrary warehouse.
+    if not warehouse_id:
+        for p in catalog_products:
+            units = variants_by_product.get(p["id"]) or [{**p, "id": "", "sku": ""}]
+            for unit in units:
+                variant_id = unit["id"] if variants_by_product.get(p["id"]) else ""
+                if (p["id"], variant_id) in allocated:
+                    continue
+                available = int(unit.get("stock", 0))
+                locked = int(unit.get("reserved_stock", 0))
+                out.append({
+                    "id": f"catalog-unallocated:{variant_id or p['id']}",
+                    "product_id": p["id"], "product_name": p.get("name", ""),
+                    "variant_id": variant_id, "sku": unit.get("sku", ""),
+                    "warehouse": "未分仓（商城库存）", "qty": available + locked,
+                    "locked_qty": locked, "available": available,
+                    "safety_stock": int(unit.get("safety_stock", 0)),
+                    "source": "catalog_unallocated",
+                })
+    needle = (keyword or "").casefold()
+    if needle:
+        out = [r for r in out if needle in r["product_name"].casefold()
+               or needle in r["sku"].casefold()]
+    if low_stock_only:
+        out = [r for r in out if r["available"] <= r["safety_stock"]]
+    total = len(out)
+    unallocated_count = sum(1 for r in out if r["source"] == "catalog_unallocated")
+    out = out[(page - 1) * page_size:page * page_size]
     return {"total": total, "page": page, "page_size": page_size,
-            "items": out}
+            "unallocated_count": unallocated_count, "items": out}
 
 
 class MovementIn(BaseModel):
@@ -3873,7 +4021,7 @@ async def create_fulfillment_batch(body: BatchCreate,
         existing = (await s.scalars(select(ErpFulfillmentItem).where(
             ErpFulfillmentItem.tenant_id == auth.tenant_id,
             ErpFulfillmentItem.order_id.in_(order_ids_in),
-            ErpFulfillmentItem.status.in_(["pending", "printed"])))).all()
+            ErpFulfillmentItem.status.in_(["pending", "printed", "shipping"])))).all()
         open_lines: dict[str, set] = {}
         for row in existing:
             open_lines.setdefault(row.order_id, set()).add(
@@ -3922,7 +4070,7 @@ class CarrierCreate(BaseModel):
     code: str = ""
     name: str
     type: str = "express"          # express/line/rail/sea/air
-    api_type: str = "manual"       # manual/4px/yuntu/sf/...
+    api_type: str = "manual"       # manual/17track/4px/yuntu/sf/...
     tracking_url: str = ""
     is_active: bool = True
     sort_order: int = 0
@@ -3940,6 +4088,40 @@ class CarrierUpdate(BaseModel):
     config: str | None = None
 
 
+class Track17CarrierSyncIn(BaseModel):
+    provider_codes: list[int] = Field(min_length=1, max_length=50)
+
+    @field_validator("provider_codes")
+    @classmethod
+    def _valid_provider_codes(cls, value: list[int]) -> list[int]:
+        if any(code <= 0 for code in value):
+            raise ValueError("provider_codes must be positive")
+        return list(dict.fromkeys(value))
+
+
+def _track17_provider_code(carrier: ErpCarrier) -> int | None:
+    prefix = "17track:"
+    if carrier.code.lower().startswith(prefix):
+        value = carrier.code[len(prefix):]
+        if value.isdigit() and int(value) > 0:
+            return int(value)
+    try:
+        config = json.loads(carrier.config or "{}")
+        value = int(config.get("provider_code"))
+        return value if value > 0 else None
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+
+
+async def _track17_catalog_or_503() -> list[dict]:
+    try:
+        return await fetch_track17_carrier_catalog()
+    except (httpx.HTTPError, ValueError) as exc:
+        log.warning("17TRACK carrier catalog unavailable: %s", exc)
+        raise HTTPException(
+            503, "17TRACK carrier catalog is temporarily unavailable") from exc
+
+
 @router.get("/carriers")
 async def list_carriers(auth: AuthContext = Depends(get_auth),
                         db=Depends(get_db_erp)):
@@ -3951,7 +4133,93 @@ async def list_carriers(auth: AuthContext = Depends(get_auth),
         "id": c.id, "code": c.code, "name": c.name, "type": c.type,
         "api_type": c.api_type, "tracking_url": c.tracking_url,
         "is_active": c.is_active, "sort_order": c.sort_order,
-        "config": c.config} for c in rows]}
+        "config": c.config,
+        "provider_code": _track17_provider_code(c)} for c in rows]}
+
+
+@router.get("/carriers/17track/catalog")
+async def track17_carrier_catalog(
+        q: str = Query("", max_length=80),
+        country: str = Query("", max_length=2),
+        limit: int = Query(100, ge=1, le=200),
+        _auth: AuthContext = Depends(get_auth)):
+    rows = await _track17_catalog_or_503()
+    needle = q.strip().casefold()
+    country_iso = country.strip().upper()
+    filtered = [row for row in rows
+                if (not needle or needle in row["name"].casefold()
+                    or needle in row["name_en"].casefold()
+                    or needle in str(row["provider_code"]))
+                and (not country_iso
+                     or row["country_iso"] == country_iso)]
+    return {"source": TRACK17_CARRIER_CATALOG_URL,
+            "total": len(filtered), "carriers": filtered[:limit]}
+
+
+@router.post("/carriers/17track/sync")
+async def sync_track17_carriers(
+        body: Track17CarrierSyncIn,
+        auth: AuthContext = Depends(_erp_operator),
+        db=Depends(get_db_erp)):
+    catalog = {row["provider_code"]: row
+               for row in await _track17_catalog_or_503()}
+    selected = [catalog[code] for code in body.provider_codes
+                if code in catalog]
+    missing = [code for code in body.provider_codes if code not in catalog]
+    codes = [f"17track:{row['provider_code']}" for row in selected]
+    existing = {row.code: row for row in (await db.scalars(
+        select(ErpCarrier).where(
+            ErpCarrier.tenant_id == auth.tenant_id,
+            ErpCarrier.code.in_(codes)))).all()} if codes else {}
+    max_sort = int(await db.scalar(select(func.max(ErpCarrier.sort_order)).where(
+        ErpCarrier.tenant_id == auth.tenant_id)) or 0)
+    created = 0
+    updated = 0
+    tracking_url = "https://t.17track.net/zh-cn#nums={tracking}"
+    for index, item in enumerate(selected, start=1):
+        code = f"17track:{item['provider_code']}"
+        config = json.dumps({
+            "source": "17track_catalog",
+            "provider_code": item["provider_code"],
+            "name_en": item["name_en"],
+            "country_iso": item["country_iso"],
+            "homepage": item["homepage"],
+        }, ensure_ascii=False, sort_keys=True)
+        carrier = existing.get(code)
+        if carrier is None:
+            carrier = ErpCarrier(
+                tenant_id=auth.tenant_id, code=code, name=item["name"],
+                type="express", api_type="17track",
+                tracking_url=tracking_url, is_active=True,
+                sort_order=max_sort + index, config=config)
+            db.add(carrier)
+            created += 1
+        else:
+            carrier.name = item["name"]
+            carrier.api_type = "17track"
+            carrier.tracking_url = tracking_url
+            carrier.config = config
+            carrier.updated_at = _now()
+            updated += 1
+    record_audit(
+        db, auth, action="carrier.track17_synced",
+        entity_type="carrier_catalog", entity_id="17track",
+        after={"created": created, "updated": updated,
+               "missing": missing, "selected": len(body.provider_codes)})
+    await db.commit()
+    return {"ok": True, "created": created, "updated": updated,
+            "missing": missing, "total": created + updated}
+
+
+@router.get("/logistics/shipments")
+async def logistics_shipments(
+        status: str = Query("", max_length=32),
+        q: str = Query("", max_length=128),
+        limit: int = Query(200, ge=1, le=500),
+        auth: AuthContext = Depends(get_auth)):
+    """Tenant-scoped shipment monitor backed exclusively by Order RPC."""
+    return await erp_order_client.list_shipments(
+        auth.tenant_id, status=status.strip(), q=q.strip(), limit=limit)
 
 
 @router.post("/carriers")
@@ -4116,6 +4384,13 @@ async def cancel_fulfillment_batch(batch_id: str,
     items = (await db.scalars(select(ErpFulfillmentItem).where(
         ErpFulfillmentItem.tenant_id == tid,
         ErpFulfillmentItem.batch_id == batch_id))).all()
+    if b.status == "processing" or any(i.status == "shipping" for i in items):
+        raise HTTPException(409, "发货处理中，请等待结果后再取消")
+    sagas = (await db.scalars(select(ErpFulfillmentSaga).where(
+        ErpFulfillmentSaga.tenant_id == tid,
+        ErpFulfillmentSaga.batch_id == batch_id))).all()
+    for saga in sagas:
+        await db.delete(saga)
     for i in items:
         await db.delete(i)
     await db.delete(b)
@@ -4192,7 +4467,12 @@ def _shipping_plan(lines: list, parcel: ShipParcelIn) -> list[tuple]:
 async def ship_batch(batch_id: str, body: ShipIn,
                      auth: AuthContext = Depends(_erp_operator),
                      db=Depends(get_db_erp)):
-    """发货批次：订单事实通过 Order RPC，ERP 只保留批次与库存镜像。"""
+    """Queue a durable cross-database shipment saga.
+
+    The intent is committed in ERP before any Order RPC.  A best-effort worker
+    tick keeps the historical synchronous UX when both services are healthy;
+    retries always resume from the committed saga markers.
+    """
     tid = auth.tenant_id
     batch = await db.scalar(select(ErpFulfillmentBatch).where(
         ErpFulfillmentBatch.tenant_id == tid,
@@ -4202,9 +4482,12 @@ async def ship_batch(batch_id: str, body: ShipIn,
     items = (await db.scalars(select(ErpFulfillmentItem).where(
         ErpFulfillmentItem.tenant_id == tid,
         ErpFulfillmentItem.batch_id == batch_id,
-        ErpFulfillmentItem.status.in_(["pending", "printed"]))
+        ErpFulfillmentItem.status.in_(["pending", "printed", "shipping"]))
         .with_for_update())).all()
     if not items:
+        if batch.status == "shipped":
+            return {"ok": True, "status": "shipped", "shipped": batch.order_count,
+                    "queued": 0, "skipped": []}
         raise HTTPException(400, "no pending items")
     now = _now()
     wid = await _default_warehouse(db, tid)
@@ -4238,70 +4521,62 @@ async def ship_batch(batch_id: str, body: ShipIn,
         if not requested:
             skipped.append(detail.get("order_no", order_id))
             continue
-        carrier = (fitems[0].carrier or parcel.carrier or batch.carrier)
-        tracking_no = parcel.tracking_no or f"{batch_id}:{order_id}"
-        adjusted: list[tuple[str, str, int]] = []
+        carrier = await resolve_carrier_code(
+            db, tid, fitems[0].carrier or parcel.carrier or batch.carrier)
+        tracking_no = parcel.tracking_no.strip()
+        saga_items = []
+        for line in requested:
+            snap = next((x for x in detail.get("items", [])
+                         if x.get("id") == line.order_item_id), None)
+            if not snap:
+                raise HTTPException(404, "order item not found")
+            remaining = (int(snap.get("qty", 0))
+                         - int(snap.get("shipped_qty", 0))
+                         - int(snap.get("cancelled_qty", 0)))
+            if line.qty > max(0, remaining):
+                raise HTTPException(
+                    409, f"shipment quantity exceeds remaining quantity for "
+                    f"{line.order_item_id}")
+            saga_items.append({
+                "order_item_id": line.order_item_id,
+                "product_id": str(snap.get("product_id") or ""),
+                "variant_id": str(snap.get("variant_id") or ""),
+                "qty": line.qty,
+            })
+        # Never synthesize a tracking number from internal IDs. That value was
+        # previously sent to 17TRACK as if it were a carrier-issued number,
+        # creating permanent bogus registrations. All storefront fulfillment
+        # now requires the real carrier tracking number; manual carriers can
+        # still use their own free-form number.
+        if not tracking_no:
+            raise HTTPException(422, "tracking_no is required")
+        operation_key = f"fulfillment:{batch_id}:{order_id}"
         try:
-            # Reserve the ERP mirror first. If the order RPC fails, compensate
-            # each successful movement before surfacing the failure.
-            for line in requested:
-                snap = next((x for x in detail.get("items", [])
-                             if x.get("id") == line.order_item_id), None)
-                if not snap:
-                    raise HTTPException(404, "order item not found")
-                await atomic_adjust_stock(
-                    db, tid, wid, snap.get("product_id", ""),
-                    snap.get("variant_id", ""), -line.qty,
-                    "fulfill_out", "打单发货",
-                    ref_id=f"{batch_id}:{order_id}:{line.order_item_id}",
-                    by=auth.user_id)
-                adjusted.append((snap.get("product_id", ""),
-                                 snap.get("variant_id", ""), line.qty))
-            await erp_order_client.create_shipment(
-                tid, {"order_id": order_id, "carrier": carrier,
-                      "tracking_no": tracking_no, "items": [
-                          {"order_item_id": line.order_item_id,
-                           "qty": line.qty}
-                          for line in requested]},
-                db=db)
-        except InsufficientStockError as exc:
-            # A stock rejection is an expected domain conflict, not an ASGI
-            # exception. Roll back the shipment unit of work, persist an ERP
-            # failure event for operators, then return a stable 409.
-            await db.rollback()
-            await enqueue_event(
-                db, tenant_id=tid, event_type="fulfillment.failed",
-                idempotency_key=f"fulfillment-failed:{batch_id}:{order_id}",
-                aggregate_type="fulfillment_batch", aggregate_id=batch_id,
-                payload={"batch_id": batch_id, "order_id": order_id,
-                         "reason": str(exc)})
-            await db.commit()
+            await enqueue_fulfillment_saga(
+                db, tenant_id=tid, batch_id=batch_id, order_id=order_id,
+                operation_key=operation_key, warehouse_id=wid,
+                carrier=carrier, tracking_no=tracking_no, items=saga_items)
+        except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
-        except Exception:
-            for product_id, variant_id, qty in reversed(adjusted):
-                try:
-                    await atomic_adjust_stock(
-                        db, tid, wid, product_id, variant_id, qty,
-                        "fulfill_compensate", "订单 RPC 失败",
-                        ref_id=f"{batch_id}:{order_id}:{product_id}",
-                        by=auth.user_id)
-                except Exception:
-                    log.exception("shipment compensation failed batch=%s order=%s",
-                                  batch_id, order_id)
-            raise
         for item in fitems:
-            item.status = "shipped"
+            item.status = "shipping"
             item.tracking_no = tracking_no
-            item.shipped_at = now
+            item.shipped_at = None
 
-    batch.status = "shipped" if all(x.status == "shipped" for x in items) else "partial"
+    batch.status = "processing"
     batch.updated_at = now
-    record_audit(db, auth, action="fulfillment_batch.shipped",
+    record_audit(db, auth, action="fulfillment_batch.shipment_queued",
                  entity_type="fulfillment_batch", entity_id=batch_id,
                  after={"status": batch.status, "skipped": skipped})
     await db.commit()
+    # Advance immediately when possible.  The durable row remains the source
+    # of truth if either this call or the downstream RPC is unavailable.
+    await dispatch_pending_fulfillment_sagas(db=db)
+    await db.refresh(batch)
+    shipped = len([x for x in items if x.status == "shipped"])
     return {"ok": True, "status": batch.status,
-            "shipped": len(items) - len(skipped), "skipped": skipped}
+            "shipped": shipped, "queued": len(by_order) - len(skipped),
+            "skipped": skipped}
 # ============================================================
 # 9. 数据统计（Agent 问数，失败降级）
 # ============================================================
@@ -4373,6 +4648,19 @@ async def ops_health(auth: AuthContext = Depends(get_auth), db=Depends(get_db_er
             ErpOutboxEvent).where(ErpOutboxEvent.tenant_id == tid,
                                   ErpOutboxEvent.status.in_(
                                       ["pending", "processing"]))),
+        "fulfillment_sagas_failed": await db.scalar(
+            select(func.count()).select_from(ErpFulfillmentSaga).where(
+                ErpFulfillmentSaga.tenant_id == tid,
+                ErpFulfillmentSaga.status == "failed")),
+        "fulfillment_sagas_dead": await db.scalar(
+            select(func.count()).select_from(ErpFulfillmentSaga).where(
+                ErpFulfillmentSaga.tenant_id == tid,
+                ErpFulfillmentSaga.status.in_(["dead", "rejected"]))),
+        "fulfillment_sagas_pending": await db.scalar(
+            select(func.count()).select_from(ErpFulfillmentSaga).where(
+                ErpFulfillmentSaga.tenant_id == tid,
+                ErpFulfillmentSaga.status.in_([
+                    "pending", "processing", "stock_applied"]))),
         "pending_approvals": await db.scalar(
             select(func.count()).select_from(ErpAgentApproval).where(
                 ErpAgentApproval.tenant_id == tid,
@@ -4401,11 +4689,13 @@ async def ops_health(auth: AuthContext = Depends(get_auth), db=Depends(get_db_er
     checks = {key: int(value or 0) for key, value in checks.items()}
     critical = (checks["outbox_failed"] or
                 checks["outbox_dead"] or
+                checks["fulfillment_sagas_failed"] or
+                checks["fulfillment_sagas_dead"] or
                 checks["overdue_purchase_orders"] or
                 checks["follow_ups_awaiting_connector"] or
                 checks["follow_ups_failed"])
-    warning = checks["outbox_pending"] or checks["pending_approvals"] or checks[
-        "shipments_unpolled"]
+    warning = (checks["outbox_pending"] or checks["fulfillment_sagas_pending"] or
+               checks["pending_approvals"] or checks["shipments_unpolled"])
     status = "critical" if critical else "warn" if warning else "green"
     return {"tenant_id": tid, "status": status, "checks": checks,
             "generated_at": now.isoformat()}
@@ -4764,10 +5054,20 @@ async def _analytics_overview_buyer_agg(db, ptid: str,
                        "failed, falling back to PG direct query",
                        exc_info=True)
     buyer = await erp_order_client.analytics_overview(
-        ptid, source="shopfront", since=since, limit=1000, db=db)
-    # The Order service owns the event table and returns the normalized
-    # aggregation DTO.  Keep this adapter deliberately lossless so the shared
-    # response shaper has one contract for local and split deployments.
+        ptid, source="shopfront", since=since, limit=1000,
+        platform_scope=True, db=db)
+    # Order returns a generic event aggregation DTO.  The Data API contract
+    # exposes the checkout funnel as a named field, so normalize the RPC
+    # response at this boundary instead of making the shared response shaper
+    # depend on which backend happened to serve the request.
+    buyer = dict(buyer or {})
+    funnel_names = {"product_view", "add_to_cart", "begin_checkout",
+                    "payment_success", "payment_fail"}
+    buyer.setdefault(
+        "funnel",
+        [row for row in buyer.get("events", [])
+         if row.get("event") in funnel_names],
+    )
     return buyer
 
 
@@ -6497,6 +6797,14 @@ class CrmEnrichIn(BaseModel):
 class CrmDraftIn(BaseModel):
     context: str = ""
     lang: str = ""
+
+
+@router.post("/crm/sync-orders")
+async def crm_sync_orders(auth: AuthContext = Depends(_erp_operator),
+                          db=Depends(get_db_erp)):
+    """Idempotently refresh the operational CRM projection from Order RPCs."""
+    from MAPstore.services.shop_erp.customer_sync import sync_storefront_customers
+    return {"ok": True, **await sync_storefront_customers(db, auth.tenant_id)}
 
 
 def _contact_public(c: CrmContact) -> dict:

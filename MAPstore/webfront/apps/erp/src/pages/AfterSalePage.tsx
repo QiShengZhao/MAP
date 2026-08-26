@@ -14,6 +14,8 @@ export function AfterSalePage() {
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["erp", "shop-refunds", status],
     queryFn: () => erpApi(api).shopRefundRequests(status || undefined),
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
   });
   const error = (e: unknown, fallback: string) => toast.err(e instanceof ApiClientError ? e.message : fallback);
   const invalidate = () => qc.invalidateQueries({ queryKey: ["erp", "shop-refunds"] });

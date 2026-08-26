@@ -85,7 +85,7 @@ def test_no_creditable_tax_for_ddu():
 # ---------- 未配置税规 ----------
 def test_no_rule_means_no_tax():
     b = compute_tax(None, 10_000, 500)
-    assert b == TaxBreakdown()
+    assert b == TaxBreakdown(incoterm=DDU)
     assert b.payable_cents == 0 and b.buyer_pays_on_delivery_cents == 0
 
 
@@ -188,6 +188,14 @@ def test_ddu_does_not_add_to_payable():
     assert b.collected is False
     assert b.payable_cents == 0, "DDU 下不得把税费计入应付"
     assert b.buyer_pays_on_delivery_cents == 2_700
+
+
+def test_missing_tax_rule_is_zero_amount_ddu_not_fake_prepaid_tax():
+    b = compute_tax(None, 10_000, 1_000)
+    assert b.incoterm == DDU
+    assert b.collected is False
+    assert b.payable_cents == 0
+    assert b.buyer_pays_on_delivery_cents == 0
 
 
 def test_ddp_collects_tax_and_duty():

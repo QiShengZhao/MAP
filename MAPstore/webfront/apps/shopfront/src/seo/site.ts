@@ -7,16 +7,16 @@ export const SITE = {
   name: "MAP Shop",
   title: "MAP Shop · 青花瓷跨境商城",
   description:
-    "MAP Shop 跨境多商家商城 —— 全球好物，青花瓷般典雅呈现。透明报价、预付税费、门到门实时追踪，让每一次跨境购物都温润而确定。",
+    "MAP Shop 跨境商城 —— 支持 22 种语言；可配送目的地、真实运费与时效以结账报价为准，关税、税费及报关费可能由承运商在交付时收取。",
   // 对外正式域名（部署时通过 VITE_SITE_URL 覆盖）
-  url: (import.meta.env.VITE_SITE_URL as string | undefined) || "https://mapshop.example",
+  url: (import.meta.env.VITE_SITE_URL as string | undefined) || "https://shop.metaflowing.com",
   // 前端挂载路径（由 vite.config.ts 的 base 派生，见 lib/base.ts）
   basePath: BASE_PATH,
   locale: "zh_CN",
   // 默认分享图（建议替换为 1200x630 的 PNG，见 docs/seo.md）
   image:
     (import.meta.env.VITE_OG_IMAGE as string | undefined) ||
-    "https://mapshop.example/store/og-default.svg",
+    "https://shop.metaflowing.com/store/og-default.svg",
   twitter: "@mapshop",
 };
 

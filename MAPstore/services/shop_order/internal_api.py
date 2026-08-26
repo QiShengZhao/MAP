@@ -8,7 +8,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
@@ -100,21 +100,63 @@ async def stripe_webhook(request: Request, db=Depends(get_db)):
         return Response("OK")
     norm = provider.normalize_webhook_event(event)
     event_id = norm["event_id"]
-    if event_id:
-        claimed = await claim_webhook_event(WebhookClaimIn(
+    if not event_id:
+        # Genuine Stripe Events always have an id.  A signed-but-idless body
+        # cannot participate in the database idempotency claim and must not
+        # mutate payment state.
+        return Response("Missing event id", status_code=400)
+    claimed = False
+    try:
+        claimed_result = await claim_webhook_event(WebhookClaimIn(
             provider="stripe_shop", event_id=event_id,
             event_type=event.get("type", "")), db)
-        if not claimed["claimed"]:
+        claimed = bool(claimed_result["claimed"])
+        if not claimed:
             return Response("OK")
-    kind = norm["kind"]
-    if kind == "checkout_completed" and norm["order_ref"].startswith("SHOP-"):
-        await confirm_shop_order(db, norm["order_ref"], norm["payment_ref"])
-    elif kind == "refund":
-        await reconcile_stripe_refund(db, norm["payment_ref"],
-                                      norm["amount_cents"], norm["total_cents"])
-    elif kind == "dispute":
-        await notify_stripe_dispute(db, norm["payment_ref"],
-                                    norm["dispute_ref"], norm["reason"])
+        kind = norm["kind"]
+        if kind == "checkout_completed" and norm["order_ref"].startswith("SHOP-"):
+            # The Stripe event carries the authoritative amount/currency paid.
+            # Forward both so Order can fail closed before changing status;
+            # retain the old call shape for custom/legacy normalizers.
+            if "amount_cents" in norm and "currency" in norm:
+                confirmed = await confirm_shop_order(
+                    db, norm["order_ref"], norm["payment_ref"],
+                    amount_cents=norm["amount_cents"],
+                    currency=norm["currency"])
+            else:
+                confirmed = await confirm_shop_order(
+                    db, norm["order_ref"], norm["payment_ref"])
+            if not confirmed:
+                # Do not acknowledge a paid event that could not be reconciled
+                # to the persisted order. Releasing the claim in the exception
+                # handler makes the event retryable and visible in Stripe's
+                # failed-webhook dashboard instead of silently losing money.
+                raise RuntimeError(
+                    f"Stripe payment did not reconcile: {norm['order_ref']}")
+        elif kind == "refund":
+            await reconcile_stripe_refund(db, norm["payment_ref"],
+                                          norm["amount_cents"],
+                                          norm["total_cents"])
+        elif kind == "dispute":
+            await notify_stripe_dispute(db, norm["payment_ref"],
+                                        norm["dispute_ref"], norm["reason"])
+    except Exception:
+        # Claiming before business handling closes the duplicate window, but a
+        # failed handler must remain retryable. Roll back uncommitted order
+        # mutations, remove only our claim, then let FastAPI return 500 so
+        # Stripe retries the event. Handler functions that already committed
+        # remain protected by their own state/amount idempotency.
+        if claimed and event_id:
+            try:
+                await db.rollback()
+                await db.execute(delete(ProcessedWebhookEvent).where(
+                    ProcessedWebhookEvent.provider == "stripe_shop",
+                    ProcessedWebhookEvent.event_id == event_id))
+                await db.commit()
+            except Exception:  # noqa: BLE001 - preserve the original failure
+                log.exception("failed to release Stripe webhook claim %s",
+                              event_id)
+        raise
     return Response("OK")
 
 

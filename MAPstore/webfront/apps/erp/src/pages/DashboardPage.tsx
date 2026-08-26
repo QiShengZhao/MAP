@@ -76,7 +76,7 @@ export function DashboardPage() {
         </div>
       </Card>
 
-      <Card title="ERP 运行健康" desc="队列、审批、采购与物流运行状态">
+      <Card title="电商运营健康" desc="队列、审批、采购与物流运行状态">
         <div className="flex flex-wrap items-center gap-3">
           <Badge tone={health?.status === "critical" ? "err" : health?.status === "warn" ? "warn" : "accent"}>{health?.status ?? "loading"}</Badge>
           <span className="text-sm text-dim">失败 Outbox {health?.checks.outbox_failed ?? 0}</span>

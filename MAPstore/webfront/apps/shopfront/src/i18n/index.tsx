@@ -54,7 +54,7 @@ export type Lang = (typeof LANGS)[number]["code"];
 
 const RTL = new Set(["ar", "he", "fa", "ur"]);
 
-/* 已维护翻译的字典：20 语种完整本地化；ms/he 暂为 en 副本占位（待翻译）。 */
+/* 22 个商城语种；购买关键路径全部本地化，非关键缺词回退英文。 */
 const dicts: Record<Lang, Record<string, string>> = {
   en, "zh-CN": zh, "zh-TW": zhTW, ja, ko, de, fr, es, pt, it, nl, ru, pl, sv, tr, ar, th, vi, id, hi, ms, he,
 };

@@ -74,6 +74,44 @@ async def test_erp_products_and_extra(client):
     assert d["product"]["purchase_price_cents"] == 500
 
 
+async def test_erp_product_supplier_and_low_stock_filters_paginate_before_page(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp-product-filter@x.com", "erp-product-filter")
+    p1 = await _make_product(client, db_mod, reg["tenant_id"], "supplier-a-healthy", stock=10, safety=2)
+    p2 = await _make_product(client, db_mod, reg["tenant_id"], "supplier-a-low", stock=1, safety=2)
+    p3 = await _make_product(client, db_mod, reg["tenant_id"], "supplier-b-low", stock=1, safety=2)
+    async with db_mod.SessionLocal() as session:
+        session.add_all([
+            erp_models.ErpProductExtra(tenant_id=reg["tenant_id"], product_id=p1,
+                                       supplier_id="supplier-a"),
+            erp_models.ErpProductExtra(tenant_id=reg["tenant_id"], product_id=p2,
+                                       supplier_id="supplier-a"),
+        ])
+        await session.commit()
+
+    first_supplier_page = await client.get("/v1/erp/products", headers=h,
+                                           params={"supplier_id": "supplier-a", "page": 1,
+                                                   "page_size": 1})
+    second_supplier_page = await client.get("/v1/erp/products", headers=h,
+                                            params={"supplier_id": "supplier-a", "page": 2,
+                                                    "page_size": 1})
+    assert first_supplier_page.status_code == second_supplier_page.status_code == 200
+    assert first_supplier_page.json()["total"] == second_supplier_page.json()["total"] == 2
+    assert {first_supplier_page.json()["items"][0]["id"],
+            second_supplier_page.json()["items"][0]["id"]} == {p1, p2}
+
+    first_low_stock_page = await client.get("/v1/erp/products", headers=h,
+                                            params={"low_stock_only": "true", "page": 1,
+                                                    "page_size": 1})
+    second_low_stock_page = await client.get("/v1/erp/products", headers=h,
+                                             params={"low_stock_only": "true", "page": 2,
+                                                     "page_size": 1})
+    assert first_low_stock_page.status_code == second_low_stock_page.status_code == 200
+    assert first_low_stock_page.json()["total"] == second_low_stock_page.json()["total"] == 2
+    assert {first_low_stock_page.json()["items"][0]["id"],
+            second_low_stock_page.json()["items"][0]["id"]} == {p2, p3}
+
+
 async def test_erp_inventory_movement_syncs_stock(client):
     from app.infra import db as db_mod
     from sqlalchemy import func, select
@@ -136,6 +174,70 @@ async def test_erp_inventory_low_stock(client):
     r = await client.get("/v1/erp/inventory/low-stock", headers=h)
     assert r.status_code == 200
     assert len(r.json()["products"]) == 1
+
+
+async def test_erp_variant_stock_is_authoritative_across_products_inventory_and_detail(client):
+    """A variant product must not be reported low merely because SPU.stock is zero."""
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp-sku-stock@x.com", "erp-sku-stock")
+    tid = reg["tenant_id"]
+    async with db_mod.SessionLocal() as session:
+        product = Product(tenant_id=tid, name="SKU 库存商品", price_cents=2999,
+                          stock=0, safety_stock=7, active=True,
+                          category_id="c1", image_url="/products/sku-stock.webp")
+        session.add(product)
+        await session.flush()
+        variant = ProductVariant(tenant_id=tid, product_id=product.id,
+                                 sku="SKU-STOCK-001", price_cents=2999,
+                                 stock=65, reserved_stock=2,
+                                 safety_stock=7, active=True)
+        session.add(variant)
+        await session.commit()
+        product_id = product.id
+
+    products = (await client.get("/v1/erp/products", headers=h)).json()
+    assert products["total"] == 1
+    row = products["items"][0]
+    assert row["stock"] == 65
+    assert row["reserved_stock"] == 2
+    assert row["spu_stock"] == 0
+    assert row["stock_source"] == "sku"
+    assert row["low_stock"] is False
+    assert row["replenishment"] == "low"
+    assert row["storefront_ready"] is True
+
+    low_products = (await client.get(
+        "/v1/erp/products", headers=h,
+        params={"low_stock_only": "true"})).json()
+    assert low_products["total"] == 0
+    assert low_products["items"] == []
+
+    low_alerts = (await client.get(
+        "/v1/erp/inventory/low-stock", headers=h)).json()
+    assert low_alerts == {"products": [], "variants": []}
+
+    from app.infra.service_client import catalog_client
+    stats = await catalog_client.product_stats(tenant_id=tid)
+    assert stats["products"]["available"] == 65
+    assert stats["products"]["reserved"] == 2
+    assert stats["products"]["low_stock"] == 0
+
+    inventory = (await client.get("/v1/erp/inventory", headers=h)).json()
+    assert inventory["total"] == 1
+    assert inventory["unallocated_count"] == 1
+    stock_row = inventory["items"][0]
+    assert stock_row["source"] == "catalog_unallocated"
+    assert stock_row["sku"] == "SKU-STOCK-001"
+    assert stock_row["available"] == 65
+    assert stock_row["qty"] == 67
+
+    detail = (await client.get(
+        f"/v1/erp/products/{product_id}", headers=h)).json()
+    assert detail["product"]["stock"] == 65
+    assert detail["product"]["stock_source"] == "sku"
+    assert detail["images"] == [{
+        "id": f"catalog:{product_id}", "url": "/products/sku-stock.webp",
+        "sort_order": 0, "is_primary": True, "source": "catalog"}]
 
 
 async def test_erp_ops_health_reports_green_tenant(client):
@@ -490,6 +592,59 @@ async def test_erp_collection_parse_fallback(client):
                           json={"source_url": "https://x.example/p",
                                 "raw_text": "some product text"})
     assert r.json()["status"] == "failed"
+
+
+async def test_erp_imports_track17_catalog_with_tenant_scoped_upsert(
+        client, monkeypatch):
+    from MAPstore.services.shop_erp import api as erp_api
+
+    async def fake_catalog():
+        return [
+            {"provider_code": 3011, "name": "中国邮政",
+             "name_en": "China Post", "country_iso": "CN",
+             "homepage": "https://example.test/china-post"},
+            {"provider_code": 21051, "name": "USPS", "name_en": "USPS",
+             "country_iso": "US", "homepage": "https://www.usps.com/"},
+        ]
+
+    monkeypatch.setattr(erp_api, "fetch_track17_carrier_catalog", fake_catalog)
+    _, headers = await _register(
+        client, "erp-track17@x.com", "erp-track17")
+
+    catalog = await client.get(
+        "/v1/erp/carriers/17track/catalog", headers=headers,
+        params={"q": "邮政"})
+    assert catalog.status_code == 200
+    assert catalog.json()["total"] == 1
+    assert catalog.json()["carriers"][0]["provider_code"] == 3011
+
+    synced = await client.post(
+        "/v1/erp/carriers/17track/sync", headers=headers,
+        json={"provider_codes": [3011, 999999]})
+    assert synced.status_code == 200
+    assert synced.json() == {
+        "ok": True, "created": 1, "updated": 0,
+        "missing": [999999], "total": 1,
+    }
+    repeated = await client.post(
+        "/v1/erp/carriers/17track/sync", headers=headers,
+        json={"provider_codes": [3011]})
+    assert repeated.status_code == 200
+    assert repeated.json()["created"] == 0
+    assert repeated.json()["updated"] == 1
+
+    carriers = (await client.get(
+        "/v1/erp/carriers", headers=headers)).json()["carriers"]
+    assert len(carriers) == 1
+    assert carriers[0]["code"] == "17track:3011"
+    assert carriers[0]["provider_code"] == 3011
+    assert carriers[0]["api_type"] == "17track"
+
+    _, foreign_headers = await _register(
+        client, "erp-track17-foreign@x.com", "erp-track17-foreign")
+    foreign = await client.get("/v1/erp/carriers", headers=foreign_headers)
+    assert foreign.status_code == 200
+    assert foreign.json()["carriers"] == []
 
 
 async def test_erp_fulfillment_batch_and_ship(client):
@@ -965,9 +1120,11 @@ async def test_erp_variant_crud(client):
 
     # 更新
     r = await client.put(f"/v1/erp/products/{pid}/variants/{vid}", headers=h,
-                         json={"sku": "M6-RED", "options": {"Color": "Red"},
-                               "price_cents": 1300, "stock": 3})
+                        json={"sku": "M6-RED", "options": {"Color": "Red"},
+                               "price_cents": 1300, "stock": 3, "active": False})
     assert r.status_code == 200
+    r = await client.get(f"/v1/erp/products/{pid}", headers=h)
+    assert r.json()["variants"][0]["active"] is False
     # 删除
     r = await client.delete(f"/v1/erp/products/{pid}/variants/{vid}", headers=h)
     assert r.status_code == 200

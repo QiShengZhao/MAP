@@ -15,10 +15,12 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 
+from types import SimpleNamespace
+
 from sqlalchemy import func, select
 
 from app.config import settings
-from app.domain.models import SellerShop
+from app.infra.service_client import ns, platform_client
 from MAPstore.backend.domain.commerce_order_models import Order, SellerLedgerEntry, SellerPayout
 # 金额舍入的**唯一**实现：半值进位、纯整数。税费链路一直用它，B3-2 起
 # 抽成也用它，两套约定并存造成的一两分差额就此消失。
@@ -87,11 +89,21 @@ def commission_cents(base: int, rate_bps: int) -> int:
     return min(base, _round_div(base * rate_bps, 10000))
 
 
-async def _seller_shop(db, tenant_id: str) -> SellerShop | None:
+async def _seller_shop(db, tenant_id: str) -> SimpleNamespace | None:
+    """Read the platform-owned shop as a boundary snapshot.
+
+    SellerShop belongs to the platform database.  Order is a separate owner in
+    production, so selecting that ORM model on the Order session raises
+    ``UndefinedTable`` and the caller's settlement SAVEPOINT silently skips
+    the seller ledger.  PlatformClient uses the internal RPC in split mode and
+    its same-session compatibility path in a monolith/test.
+    """
     if not tenant_id:
         return None
-    return await db.scalar(select(SellerShop).where(
-        SellerShop.tenant_id == tenant_id))
+    snapshot = await platform_client.seller_shop_by_tenant(tenant_id, db=db)
+    if not snapshot.get("exists"):
+        return None
+    return ns(snapshot)
 
 
 async def _has_entry(db, ref_id: str, entry_type: str) -> bool:

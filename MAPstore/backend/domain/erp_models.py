@@ -735,7 +735,7 @@ class ErpFulfillmentBatch(Base):
     name: Mapped[str] = mapped_column(String(128), default="")
     carrier: Mapped[str] = mapped_column(String(64), default="")
     status: Mapped[str] = mapped_column(String(24), default="draft")
-    # draft/printed/shipped/partial
+    # draft/printed/processing/shipped/partial
     order_count: Mapped[int] = mapped_column(Integer, default=0)
     print_count: Mapped[int] = mapped_column(Integer, default=0)
     note: Mapped[str] = mapped_column(Text, default="")
@@ -755,7 +755,7 @@ class ErpFulfillmentItem(Base):
     order_id: Mapped[str] = mapped_column(String(36), index=True)
     order_no: Mapped[str] = mapped_column(String(32), default="")
     status: Mapped[str] = mapped_column(String(24), default="pending")
-    # pending/printed/shipped
+    # pending/printed/shipping/shipped
     tracking_no: Mapped[str] = mapped_column(String(128), default="")
     carrier: Mapped[str] = mapped_column(String(64), default="")  # 订单级承运商
     shipped_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -778,7 +778,7 @@ class ErpCarrier(Base):
     code: Mapped[str] = mapped_column(String(32), default="")  # 业务码（如 SF_INTL）
     name: Mapped[str] = mapped_column(String(128))
     type: Mapped[str] = mapped_column(String(24), default="express")  # express/line/rail/sea/air
-    api_type: Mapped[str] = mapped_column(String(32), default="manual")  # manual/4px/yuntu/sf...
+    api_type: Mapped[str] = mapped_column(String(32), default="manual")  # manual/17track/4px/yuntu/sf...
     tracking_url: Mapped[str] = mapped_column(Text, default="")  # 查询URL模板，{tracking} 占位
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)

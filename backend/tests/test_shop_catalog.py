@@ -133,6 +133,123 @@ async def test_bundle_checkout_deducts_children_and_keeps_parent_order_line(
         child_a.id: 2, child_b.id: 1}
 
 
+async def test_luna_import_preserves_stripe_and_is_checkout_compatible(
+        client, db_session, monkeypatch):
+    """Seed-shaped Catalog imports must take the Stripe checkout branch."""
+    pt, categories, _ = await _setup(db_session)
+    from MAPstore.services.shop_catalog.internal_api import (
+        ProductImportIn, product_import)
+
+    result = await product_import(ProductImportIn(
+        tenant_id=pt.id, source="luna-image2-catalog-v1", rows=[{
+            "external_id": "luna-image2-catalog-v1:apparel",
+            "name": "Luna Apparel Starter", "price_cents": 2400,
+            "currency": "USD", "stock": 4, "active": True,
+            "category_id": categories["apparel"].id,
+            "payment_provider": "stripe",
+        }]), db_session)
+    imported = result["products"][0]
+    assert imported["payment_provider"] == "stripe"
+    # A later partial import must not reset the existing provider to the ORM
+    # default merely because the field is omitted.
+    updated = await product_import(ProductImportIn(
+        tenant_id=pt.id, source="luna-image2-catalog-v1", rows=[{
+            "external_id": "luna-image2-catalog-v1:apparel",
+            "name": "Luna Apparel Starter Updated",
+        }]), db_session)
+    assert updated["products"][0]["payment_provider"] == "stripe"
+
+    _patch_stripe(monkeypatch)
+    checkout = await client.post("/v1/shop/orders", json={
+        "product_id": imported["id"], "qty": 1,
+        "guest_email": "luna-import@x.test", "address": ADDR,
+    })
+    assert checkout.status_code == 200, checkout.text
+    order = await db_session.get(Order, checkout.json()["order_id"])
+    assert order.payment_provider == "stripe"
+
+
+async def test_catalog_create_allows_only_safe_payment_provider_values(
+        db_session):
+    pt, categories, _ = await _setup(db_session)
+    from fastapi import HTTPException
+    from MAPstore.services.shop_catalog.internal_api import (
+        ProductCreateIn, product_create)
+
+    created = await product_create(ProductCreateIn(
+        tenant_id=pt.id, product={
+            "name": "Created Stripe product", "price_cents": 1800,
+            "category_id": categories["apparel"].id,
+            "payment_provider": " stripe ",
+        }), db_session)
+    assert created["product"]["payment_provider"] == "stripe"
+
+    with pytest.raises(HTTPException) as exc:
+        await product_create(ProductCreateIn(
+            tenant_id=pt.id, product={
+                "name": "Created invalid product",
+                "payment_provider": "paypal",
+            }), db_session)
+    assert exc.value.status_code == 422
+
+
+async def test_catalog_import_rejects_unknown_payment_provider_without_write(
+        db_session):
+    pt, categories, _ = await _setup(db_session)
+    from fastapi import HTTPException
+    from MAPstore.services.shop_catalog.internal_api import (
+        ProductImportIn, product_import)
+
+    with pytest.raises(HTTPException) as exc:
+        await product_import(ProductImportIn(
+            tenant_id=pt.id, source="luna-image2-catalog-v1", rows=[{
+                "external_id": "luna-image2-catalog-v1:invalid",
+                "name": "Invalid provider", "category_id": categories["apparel"].id,
+                "payment_provider": "https://attacker.example/checkout",
+            }]), db_session)
+    assert exc.value.status_code == 422
+    assert await db_session.scalar(select(Product).where(
+        Product.name == "Invalid provider")) is None
+
+
+async def test_luna_provider_repair_is_scoped_dry_run_and_idempotent(db_session):
+    pt, categories, _ = await _setup(db_session)
+    from MAPstore.services.shop_catalog.internal_api import (
+        ProductImportIn, ProductPaymentProviderRepairIn, product_import,
+        product_payment_provider_repair)
+
+    imported = await product_import(ProductImportIn(
+        tenant_id=pt.id, source="luna-image2-catalog-v1", rows=[{
+            "external_id": "luna-image2-catalog-v1:repair",
+            "name": "Luna repair target", "price_cents": 2200,
+            "active": True, "category_id": categories["apparel"].id,
+        }]), db_session)
+    pid = imported["products"][0]["id"]
+    req = ProductPaymentProviderRepairIn(
+        tenant_id=pt.id, source="luna-image2-catalog-v1",
+        external_ids=["luna-image2-catalog-v1:repair",
+                      "luna-image2-catalog-v1:missing"], apply=False)
+    dry = await product_payment_provider_repair(req, db_session)
+    assert dry["dry_run"] is True
+    assert dry["would_update"] == 1
+    assert dry["updated"] == 0
+    assert dry["missing_external_ids"] == ["luna-image2-catalog-v1:missing"]
+    row = await db_session.get(Product, pid)
+    assert row.payment_provider == "waffo"
+
+    applied = await product_payment_provider_repair(req.model_copy(update={
+        "apply": True, "external_ids": ["luna-image2-catalog-v1:repair"]
+    }), db_session)
+    assert applied["updated"] == 1
+    await db_session.refresh(row)
+    assert row.payment_provider == "stripe"
+    replay = await product_payment_provider_repair(req.model_copy(update={
+        "apply": True, "external_ids": ["luna-image2-catalog-v1:repair"]
+    }), db_session)
+    assert replay["updated"] == 0
+    assert replay["already_correct"] == 1
+
+
 async def test_bundle_checkout_rolls_back_children_when_one_is_short(
         client, db_session, monkeypatch):
     pt, _, _ = await _setup(db_session)
@@ -215,6 +332,36 @@ async def test_bundle_restock_uses_order_snapshot_not_parent_stock(
     assert child.reserved_stock == 0
 
 
+async def test_restock_rejection_fails_closed_before_erp_outbox(
+        db_session, monkeypatch):
+    """Catalog remains authoritative when a release is rejected."""
+    pt, _, products = await _setup(db_session)
+    order = Order(tenant_id=pt.id, seller_tenant_id=pt.id,
+                  user_id="guest", guest_email="reject@x.test",
+                  order_no="RESTOCK-REJECT", total_cents=2000)
+    db_session.add(order)
+    await db_session.flush()
+    db_session.add(OrderItem(
+        tenant_id=pt.id, order_id=order.id, product_id=products["tee"].id,
+        product_name=products["tee"].name, qty=1))
+    await db_session.commit()
+
+    from fastapi import HTTPException
+    from MAPstore.backend.domain.order_models import OrderErpStockOutbox
+    from MAPstore.services.shop_order import api as shop_order_api
+
+    async def reject_release(*args, **kwargs):
+        assert kwargs["release"] is True
+        return {"ok": False, "product_id": products["tee"].id}
+
+    monkeypatch.setattr(shop_order_api.catalog_client, "adjust_stock",
+                        reject_release)
+    with pytest.raises(HTTPException) as exc:
+        await shop_order_api._restock_order(db_session, order)
+    assert exc.value.status_code == 503
+    assert await db_session.scalar(select(OrderErpStockOutbox.id)) is None
+
+
 async def test_ugc_answer_api_derives_product_from_question(client, db_session):
     _, _, products = await _setup(db_session)
     _, headers = await _register(client, "ugc-answer-api@x.com", "ugc-answer-api")
@@ -231,6 +378,15 @@ async def test_ugc_answer_api_derives_product_from_question(client, db_session):
     assert answer_response.status_code == 200, answer_response.text
     answer = await db_session.get(ProductAnswer, answer_response.json()["id"])
     assert answer.product_id == products["tee"].id
+    assert answer.role == "buyer"
+
+    spoofed_response = await client.post("/v1/shop/ugc/answers",
+        headers=headers,
+        json={"question_id": question_id, "body": "Still yes.",
+              "role": "merchant"})
+    assert spoofed_response.status_code == 200, spoofed_response.text
+    await db_session.refresh(answer)
+    assert answer.role == "buyer"
 
 
 async def test_public_product_model_api_returns_tenant_scoped_details(
@@ -257,7 +413,49 @@ async def test_public_payment_methods_filter_by_country_and_currency(
     response = await client.get("/v1/shop/payment-methods", params={
         "shop": "platform", "country": "SG", "currency": "SGD"})
     assert response.status_code == 200, response.text
-    assert [row["code"] for row in response.json()["methods"]] == ["paynow"]
+    methods = response.json()["methods"]
+    # PaymentChannel routing is part of the public checkout contract.  The
+    # configured SG PayNow row is retained and the available Stripe acquirer
+    # contributes its card method as a separate online option.
+    assert [row["code"] for row in methods] == ["paynow", "card"]
+    assert methods[1] == {
+        "code": "card", "display_name": "Credit or debit card",
+        "kind": "online", "countries": ["SG"], "currencies": ["SGD"],
+        "cod": False, "provider": "stripe",
+    }
+    # The MY-only COD row must not leak into SG.
+    assert all(row["code"] != "cod" for row in methods)
+
+
+async def test_public_payment_methods_include_actual_online_acquirer(
+        client, db_session, monkeypatch):
+    """The public contract follows PaymentChannel routing, not only APAC rows."""
+    await _setup(db_session)
+    from MAPstore.backend.platform_services import payment
+
+    class Acquirer:
+        provider = "stripe"
+
+        def available(self):
+            return True
+
+        def supported_methods(self, country):
+            assert country == "US"
+            return ["card"]
+
+    async def selected(db, name="", **kwargs):
+        assert kwargs == {"country": "US", "currency": "USD"}
+        return Acquirer()
+
+    monkeypatch.setattr(payment, "get_payment_provider", selected)
+    response = await client.get("/v1/shop/payment-methods", params={
+        "shop": "platform", "country": "US", "currency": "USD"})
+    assert response.status_code == 200, response.text
+    assert response.json()["methods"] == [{
+        "code": "card", "display_name": "Credit or debit card",
+        "kind": "online", "countries": ["US"], "currencies": ["USD"],
+        "cod": False, "provider": "stripe",
+    }]
 
 
 # ---------- 商品多语言（按国家/语言匹配） ----------
@@ -401,7 +599,11 @@ async def test_category_admin_crud_and_two_level_limit(client, db_session):
         f"/v1/platform/categories/{cats['apparel'].id}",
         headers=h)).status_code == 409
 
-    # 删除分类会解绑商品而不是连坐删商品
+    # 在售商品仍引用分类时禁止删除，避免制造无分类的在售商品；先下架后可解绑。
+    assert (await client.delete(f"/v1/platform/categories/{cats['drink'].id}",
+                                headers=h)).status_code == 409
+    prods["mug"].active = False
+    await db_session.commit()
     assert (await client.delete(f"/v1/platform/categories/{cats['drink'].id}",
                                 headers=h)).status_code == 200
     await db_session.refresh(prods["mug"])

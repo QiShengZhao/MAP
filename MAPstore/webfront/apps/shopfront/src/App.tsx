@@ -16,7 +16,7 @@ import { Header, Footer, CartDrawer, MockBadge } from "@/components/layout";
 import { ScrollProgress } from "@/components/ScrollProgress";
 import { Spinner } from "@/components/ui";
 import { HomePage } from "@/components/home";
-import { AnnouncementBar } from "@/components/content";
+import { AnnouncementBar, CmsPage } from "@/components/content";
 import { trackShopEvent } from "@/lib/analytics";
 import { shopApi } from "@/api/client";
 
@@ -29,6 +29,7 @@ const CartPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.Car
 const CheckoutPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.CheckoutPage })));
 const SearchPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.SearchPage })));
 const AccountPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.AccountPage })));
+const OrdersPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.OrdersPage })));
 
 const AboutPage = lazy(() => import("@/pages/content").then((m) => ({ default: m.AboutPage })));
 const ContactPage = lazy(() => import("@/pages/content").then((m) => ({ default: m.ContactPage })));
@@ -44,7 +45,6 @@ const ReviewsPage = lazy(() => import("@/pages/content").then((m) => ({ default:
 const BlogPage = lazy(() => import("@/pages/content").then((m) => ({ default: m.BlogPage })));
 const BlogArticlePage = lazy(() => import("@/pages/content").then((m) => ({ default: m.BlogArticlePage })));
 const NotFoundPage = lazy(() => import("@/pages/content").then((m) => ({ default: m.NotFoundPage })));
-const CmsPageLazy = lazy(() => import("@/components/content").then((m) => ({ default: m.CmsPage })));
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
@@ -131,6 +131,7 @@ export default function App() {
                   <Route path="/checkout" element={<CheckoutPage />} />
                   <Route path="/search" element={<SearchPage />} />
                   <Route path="/account" element={<AccountPage />} />
+                  <Route path="/orders" element={<OrdersPage />} />
                   <Route path="/about" element={<AboutPage />} />
                   <Route path="/contact" element={<ContactPage />} />
                   <Route path="/faq" element={<FaqPage />} />
@@ -144,7 +145,7 @@ export default function App() {
                   <Route path="/reviews" element={<ReviewsPage />} />
                   <Route path="/journal" element={<BlogPage />} />
                   <Route path="/journal/:slug" element={<BlogArticlePage />} />
-                  <Route path="/pages/:handle" element={<CmsPageLazy />} />
+                  <Route path="/pages/:handle" element={<CmsPage />} />
                   <Route path="*" element={<NotFoundPage />} />
                 </Route>
               </Routes>
