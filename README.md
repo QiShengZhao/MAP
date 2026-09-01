@@ -787,7 +787,7 @@ alembic upgrade head
 > 迁移使用同步 `psycopg2`；应用运行时仍用 `asyncpg`，`DATABASE_URL` 在 `alembic/env.py` 中自动转换。
 > `alembic/env.py` 会显式注册仓库根目录与 `backend/` 导入根，因此从仓库根、`backend/`、CI 或迁移容器执行时都能一致加载 `MAPstore`、`agent` 与 `app` 模型，不依赖调用终端预设 `PYTHONPATH`。
 > PostgreSQL 按 revision 分事务执行迁移，避免多次全表重放 RLS 时把整条迁移链的 relation locks 一直持有到 `head`、耗尽默认 `max_locks_per_transaction`；每个已完成 revision 都以 Alembic 版本号作为可审计前滚边界。
-> 已拆分的 Catalog / Order / Support / ERP 物理库由 `scripts/split_databases.py migrate` 做归属表增量演进；对已有数据表新增必填列时，会在同一事务内按模型列类型编码默认值（包括 JSON、日期等）完成回填，再设置 `NOT NULL`。缺少安全默认值且存在历史行时迁移会失败关闭，不能用隐式 `NULL` 绕过模型约束。
+> 已拆分的 Catalog / Order / Support / ERP 物理库由 `scripts/split_databases.py migrate` 做归属表增量演进；对已有数据表新增必填列时，会在同一事务内按模型列类型编码默认值（包括 JSON、日期等）完成回填，再设置 `NOT NULL`。缺少安全默认值且存在历史行时迁移会失败关闭，不能用隐式 `NULL` 绕过模型约束。`schema-prune` 只使用显式的 `*_DATABASE_ADMIN_URL` 执行 DDL，运行时账号保持 DML-only，不能借发布工具取得删表权限。
 > 生产环境需为运行时角色执行 `backend/deploy/postgres-init.sql`（CI 与 compose 已包含）；可用 `python scripts/check_rls.py` 验证 RLS 不可绕过。
 > 历史 `0037` 的 ERP 部分唯一索引及 `0113` 的 lineage 唯一约束均兼容 `0001` 已按当前模型预建对象的空库路径：存在时幂等复用，不存在时按历史迁移补齐；因此从空库执行完整迁移链与目标 PostgreSQL 前滚可使用同一迁移语义。
 

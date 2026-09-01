@@ -95,6 +95,24 @@ async def test_add_required_column_refuses_populated_table_without_default():
         await split._add_missing_column(conn, table, table.c.required_value)
 
 
+@pytest.mark.asyncio
+async def test_schema_prune_command_uses_admin_url(monkeypatch):
+    calls = []
+
+    monkeypatch.setattr(
+        split, "_targets", lambda: {bind.CATALOG: "runtime-url"})
+    monkeypatch.setattr(
+        split, "_admin_url", lambda db_name: f"admin-url-{db_name}")
+
+    async def fake_prune(url, db_name):
+        calls.append((url, db_name))
+
+    monkeypatch.setattr(split, "_schema_prune", fake_prune)
+
+    assert await split._schema_command(prune=True) == 0
+    assert calls == [("admin-url-catalog", bind.CATALOG)]
+
+
 async def _tables(engine):
     async with engine.connect() as conn:
         return await conn.run_sync(lambda c: set(inspect(c).get_table_names()))

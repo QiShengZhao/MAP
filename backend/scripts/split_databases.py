@@ -563,7 +563,10 @@ async def _schema_command(*, prune: bool) -> int:
     for db_name, url in targets.items():
         if prune:
             try:
-                await _schema_prune(url, db_name)
+                # Reconciliation can issue DROP TABLE and therefore must use
+                # the explicitly scoped migration owner.  Runtime roles stay
+                # DML-only and are intentionally unable to perform this DDL.
+                await _schema_prune(_admin_url(db_name), db_name)
             except Exception as exc:  # noqa: BLE001
                 print(f"!! {db_name} schema-prune 失败: {exc}", file=sys.stderr)
                 code = 1
