@@ -86,6 +86,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
+        transaction_per_migration=True,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -104,6 +105,11 @@ def run_migrations_online() -> None:
             connection=connection,
             target_metadata=target_metadata,
             compare_type=True,
+            # Several historical revisions reapply RLS across every
+            # tenant-owned table.  A single transaction for the whole chain
+            # retains all relation locks until head and exhausts PostgreSQL's
+            # default max_locks_per_transaction on an empty database.
+            transaction_per_migration=True,
         )
         with context.begin_transaction():
             context.run_migrations()
