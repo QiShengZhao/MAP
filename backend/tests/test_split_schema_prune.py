@@ -31,7 +31,7 @@ class _PostgresConnection:
         self.null_rows = null_rows
 
     async def execute(self, statement, params=None):
-        self.statements.append((str(statement), params))
+        self.statements.append((statement, params))
 
     async def scalar(self, statement):
         self.statements.append((str(statement), None))
@@ -63,21 +63,23 @@ async def test_bootstrap_rls_application_is_postgres_only():
 
 
 @pytest.mark.asyncio
-async def test_add_required_column_backfills_existing_postgres_rows():
+async def test_add_required_json_column_uses_typed_backfill():
     metadata = MetaData()
     table = Table(
         "orders", metadata,
-        Column("b2b_contact_id", String(36), nullable=False, default=""),
+        Column("b2b_quote_snapshot", JSON, nullable=False, default=dict),
     )
     conn = _PostgresConnection()
 
-    await split._add_missing_column(conn, table, table.c.b2b_contact_id)
+    await split._add_missing_column(conn, table, table.c.b2b_quote_snapshot)
 
-    assert "ADD COLUMN IF NOT EXISTS" in conn.statements[0][0]
-    assert "NOT NULL" not in conn.statements[0][0]
-    assert "UPDATE \"orders\"" in conn.statements[1][0]
-    assert conn.statements[1][1] == {"backfill": ""}
-    assert "SET NOT NULL" in conn.statements[2][0]
+    assert "ADD COLUMN IF NOT EXISTS" in str(conn.statements[0][0])
+    assert "NOT NULL" not in str(conn.statements[0][0])
+    update = conn.statements[1][0].compile(dialect=conn.dialect)
+    assert "UPDATE orders" in str(update)
+    assert update.params == {"b2b_quote_snapshot": {}}
+    assert update.binds["b2b_quote_snapshot"].type._type_affinity is JSON
+    assert "SET NOT NULL" in str(conn.statements[2][0])
 
 
 @pytest.mark.asyncio

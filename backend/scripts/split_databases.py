@@ -222,9 +222,13 @@ async def _add_missing_column(conn, table, column) -> None:
 
     value, has_default = _column_default(column)
     if has_default:
-        await conn.execute(text(
-            f'UPDATE "{table_name}" SET "{column_name}" = :backfill '
-            f'WHERE "{column_name}" IS NULL'), {"backfill": value})
+        # Use the mapped Column rather than an untyped text() bind.  asyncpg
+        # otherwise infers JSON/JSONB defaults such as ``{}`` as strings and
+        # rejects the Python dict before PostgreSQL can cast it.
+        await conn.execute(
+            table.update()
+            .where(column.is_(None))
+            .values({column_name: value}))
     else:
         null_rows = int(await conn.scalar(text(
             f'SELECT COUNT(*) FROM "{table_name}" '
