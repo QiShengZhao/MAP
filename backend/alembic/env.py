@@ -1,9 +1,21 @@
 """Alembic migration environment (sync driver; app runtime uses asyncpg)."""
 import os
+from pathlib import Path
+import sys
 from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
+
+# Alembic is invoked from both the repository root and ``backend/`` (CI and
+# the production runbook use the latter).  Register both import roots before
+# loading models so top-level ``MAPstore``/``agent`` packages and ``app`` are
+# available without relying on an ambient PYTHONPATH.
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+REPOSITORY_ROOT = BACKEND_ROOT.parent
+for import_root in (str(REPOSITORY_ROOT), str(BACKEND_ROOT)):
+    if import_root not in sys.path:
+        sys.path.insert(0, import_root)
 
 from app.config import settings
 from app.infra.db_base import Base

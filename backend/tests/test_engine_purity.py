@@ -260,17 +260,6 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         reason="`log_excerpt` 字段名中的 'erp' 是 'exc-erp-t' 的词内子串巧合，与领域词 ERP 系统无关。",
     ),
     AllowlistEntry(
-        path="rsi/model_path.py", line=71, literal=("commerce", "cart"),
-        kind="grandfathered_doc",
-        snippet='``"commerce.cart_recovery.decider.model"``）——``change_gate.',
-        reason=(
-            "``ModelRouteChange.target`` 字段文档举例说明这个标识符『长什么'"
-            "样』，字符串本身只是示例值，不参与本模块任何逻辑判断——模块"
-            "docstring 明确写『本模块域无关，不解释它的领域含义』。可考虑"
-            "换成完全抽象的占位符如 <domain>.<entity>.decider.model。"
-        ),
-    ),
-    AllowlistEntry(
         path="rsi/propose.py", line=54, literal=("erp",),
         kind="coincidence",
         snippet="underperform = summary.avg_actual_delta < summary.avg_expected_delta * 0.5",

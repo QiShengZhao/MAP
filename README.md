@@ -785,6 +785,7 @@ alembic upgrade head
 ```
 
 > 迁移使用同步 `psycopg2`；应用运行时仍用 `asyncpg`，`DATABASE_URL` 在 `alembic/env.py` 中自动转换。
+> `alembic/env.py` 会显式注册仓库根目录与 `backend/` 导入根，因此从仓库根、`backend/`、CI 或迁移容器执行时都能一致加载 `MAPstore`、`agent` 与 `app` 模型，不依赖调用终端预设 `PYTHONPATH`。
 > 生产环境需为运行时角色执行 `backend/deploy/postgres-init.sql`（CI 与 compose 已包含）；可用 `python scripts/check_rls.py` 验证 RLS 不可绕过。
 > 历史 `0113` 的 lineage 唯一约束直接随 `CREATE TABLE` 创建，不再对 SQLite 发出不支持的 `ALTER UNIQUE`；因此从空库执行完整迁移链与目标 PostgreSQL 前滚可使用同一迁移语义。
 

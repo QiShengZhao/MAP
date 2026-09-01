@@ -66,8 +66,8 @@ from agent.engine.rsi.pacing import (DeploymentRecord, PacingContext,
 class ModelRouteChange:
     """一次待上线的模型选路配置改动。
 
-    ``target`` 是这次改动挂靠的路由配置标识（如某个 decider 的
-    ``"commerce.cart_recovery.decider.model"``）——``change_gate.
+    ``target`` 是这次改动挂靠的路由配置标识（例如
+    ``"domain.entity.decider.model"``）——``change_gate.
     ChangeDescriptor.target`` 要求非空标识，本模块域无关，不解释它的
     领域含义。``old_model_id``/``new_model_id`` 必须不同，否则没有改动
     可言——构造期即拒，不允许一次「改了等于没改」的提案流入门禁。
