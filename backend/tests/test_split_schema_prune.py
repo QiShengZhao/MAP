@@ -3,6 +3,7 @@
 import pytest
 from sqlalchemy import (Column, DateTime, Integer, JSON, MetaData, String, Table,
                         inspect, select, text)
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.infra import db_bindings as bind
@@ -21,6 +22,20 @@ class _Connection:
 
     async def execute(self, statement):
         self.statements.append(str(statement))
+
+
+class _PostgresConnection:
+    def __init__(self, *, null_rows=0):
+        self.dialect = postgresql.dialect()
+        self.statements = []
+        self.null_rows = null_rows
+
+    async def execute(self, statement, params=None):
+        self.statements.append((str(statement), params))
+
+    async def scalar(self, statement):
+        self.statements.append((str(statement), None))
+        return self.null_rows
 
 
 @pytest.mark.asyncio
@@ -45,6 +60,37 @@ async def test_bootstrap_rls_application_is_postgres_only():
 
     assert "FORCE ROW LEVEL SECURITY" in postgres.statements[0]
     assert sqlite.statements == []
+
+
+@pytest.mark.asyncio
+async def test_add_required_column_backfills_existing_postgres_rows():
+    metadata = MetaData()
+    table = Table(
+        "orders", metadata,
+        Column("b2b_contact_id", String(36), nullable=False, default=""),
+    )
+    conn = _PostgresConnection()
+
+    await split._add_missing_column(conn, table, table.c.b2b_contact_id)
+
+    assert "ADD COLUMN IF NOT EXISTS" in conn.statements[0][0]
+    assert "NOT NULL" not in conn.statements[0][0]
+    assert "UPDATE \"orders\"" in conn.statements[1][0]
+    assert conn.statements[1][1] == {"backfill": ""}
+    assert "SET NOT NULL" in conn.statements[2][0]
+
+
+@pytest.mark.asyncio
+async def test_add_required_column_refuses_populated_table_without_default():
+    metadata = MetaData()
+    table = Table(
+        "orders", metadata,
+        Column("required_value", String(36), nullable=False),
+    )
+    conn = _PostgresConnection(null_rows=3)
+
+    with pytest.raises(RuntimeError, match="no model default for 3 existing rows"):
+        await split._add_missing_column(conn, table, table.c.required_value)
 
 
 async def _tables(engine):

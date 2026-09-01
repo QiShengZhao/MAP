@@ -328,6 +328,8 @@ TABLE_DB: dict[str, str] = {
     # ERP CRM（跨境 B2B 客户管理 + Agent 智能）
     "crm_accounts": ERP,
     "crm_contacts": ERP,
+    "crm_pipelines": ERP,
+    "crm_pipeline_stages": ERP,
     "crm_deals": ERP,
     "crm_deal_stage_history": ERP,
     "crm_interactions": ERP,

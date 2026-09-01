@@ -154,13 +154,7 @@ async def _bootstrap(url: str, db_name: str) -> None:
                         lambda c: {x["name"] for x in inspect(c).get_columns(name)})
                     for column in table.columns:
                         if column.name not in columns:
-                            # Additive evolution is deliberately idempotent;
-                            # destructive changes remain explicit migrations.
-                            ddl = column.type.compile(dialect=conn.dialect)
-                            nullable = "" if column.nullable else " NOT NULL"
-                            await conn.execute(text(
-                                f'ALTER TABLE "{name}" ADD COLUMN IF NOT EXISTS '
-                                f'"{column.name}" {ddl}{nullable}'))
+                            await _add_missing_column(conn, table, column)
                 known_indexes = await conn.run_sync(
                     lambda c: {i["name"] for i in inspect(c).get_indexes(name)})
                 for index in table.indexes:
@@ -188,6 +182,62 @@ async def _bootstrap(url: str, db_name: str) -> None:
             await _grant_runtime(conn, db_name)
     finally:
         await engine.dispose()
+
+
+def _column_default(column):
+    """Resolve a model default once for an existing-row backfill.
+
+    SQLAlchemy wraps callable defaults so they accept an optional execution
+    context.  Calling with ``None`` matches its normal Python-side behavior
+    for context-free defaults such as ``dict`` and ``now``.  Primary-key or
+    unique backfills remain fail-closed at the database constraint boundary;
+    the whole domain bootstrap runs in one transaction.
+    """
+    default = column.default
+    if default is None:
+        return None, False
+    value = default.arg
+    if callable(value):
+        value = value(None)
+    return value, True
+
+
+async def _add_missing_column(conn, table, column) -> None:
+    """Add one model column without breaking populated PostgreSQL tables.
+
+    Adding ``NOT NULL`` directly is valid only for an empty table.  Production
+    split databases already contain orders and ERP rows, so a new required
+    column must be added nullable, backfilled from its model default, and only
+    then constrained.  The caller's transaction makes all three statements
+    atomic and rolls them back together on any constraint/default failure.
+    """
+    table_name = table.name
+    column_name = column.name
+    ddl = column.type.compile(dialect=conn.dialect)
+    await conn.execute(text(
+        f'ALTER TABLE "{table_name}" ADD COLUMN IF NOT EXISTS '
+        f'"{column_name}" {ddl}'))
+    if column.nullable:
+        return
+
+    value, has_default = _column_default(column)
+    if has_default:
+        await conn.execute(text(
+            f'UPDATE "{table_name}" SET "{column_name}" = :backfill '
+            f'WHERE "{column_name}" IS NULL'), {"backfill": value})
+    else:
+        null_rows = int(await conn.scalar(text(
+            f'SELECT COUNT(*) FROM "{table_name}" '
+            f'WHERE "{column_name}" IS NULL')) or 0)
+        if null_rows:
+            raise RuntimeError(
+                f'{table_name}.{column_name} is required but has no model '
+                f'default for {null_rows} existing rows')
+
+    if conn.dialect.name == "postgresql":
+        await conn.execute(text(
+            f'ALTER TABLE "{table_name}" ALTER COLUMN '
+            f'"{column_name}" SET NOT NULL'))
 
 
 async def _count(conn, table: str) -> int:
