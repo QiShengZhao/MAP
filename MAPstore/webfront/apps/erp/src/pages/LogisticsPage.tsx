@@ -6,11 +6,13 @@ import { erpApi, type LogisticsShipment } from "../api";
 import { Badge, Card, Empty, ErrorBox, Modal, PageHeader, Stat, fmtTime, inputCls, selectCls, statusTone } from "../components/ui";
 import { CarriersPage } from "./CarriersPage";
 import { FulfillmentPage } from "./FulfillmentPage";
+import { FulfillmentRulesPage } from "./FulfillmentRulesPage";
 
 const TABS = [
   { key: "monitor", label: "运单监控" },
   { key: "carriers", label: "物流承运商" },
   { key: "fulfillment", label: "打单发货" },
+  { key: "rules", label: "订单规则" },
 ];
 
 const statusLabel: Record<string, string> = {
@@ -176,6 +178,7 @@ export function LogisticsPage() {
       {active === "monitor" && <ShipmentMonitor />}
       {active === "carriers" && <CarriersPage />}
       {active === "fulfillment" && <FulfillmentPage />}
+      {active === "rules" && <FulfillmentRulesPage />}
     </div>
   );
 }

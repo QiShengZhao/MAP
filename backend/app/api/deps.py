@@ -11,8 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.d5_roles import AgentServiceAccount, TENANT_ROLES
-from app.domain.models import (TenantMember, User, Workspace, WorkspaceMember,
-                               now)
+from app.domain.models import (Run, Session, TenantMember, User, Workspace,
+                               WorkspaceMember, now)
 from app.infra.db import get_db, set_tenant_context, tenant_session
 from app.infra.redis_client import get_redis
 from app.security.access_denial import is_platform_admin_denied, is_user_denied
@@ -203,6 +203,47 @@ async def check_workspace(workspace_id: str, auth: AuthContext,
         if not wm:
             raise HTTPException(403, "no access to this workspace")
     return ws
+
+
+async def check_session_access(session_id: str, auth: AuthContext,
+                               db: AsyncSession) -> Session:
+    """Resolve a session only when the caller can access its workspace.
+
+    Tenant RLS is necessary but not sufficient: ordinary tenant members may
+    belong to different private workspaces.  Return 404 for both absence and
+    denied membership so opaque IDs cannot be used as an enumeration oracle.
+    """
+    session = await db.scalar(select(Session).where(
+        Session.id == session_id,
+        Session.tenant_id == auth.tenant_id,
+    ))
+    if session is None:
+        raise HTTPException(404, "session not found")
+    try:
+        await check_workspace(session.workspace_id, auth, db)
+    except HTTPException as exc:
+        if exc.status_code in (403, 404):
+            raise HTTPException(404, "session not found") from exc
+        raise
+    return session
+
+
+async def check_run_access(run_id: str, auth: AuthContext,
+                           db: AsyncSession) -> Run:
+    """Resolve a run through its owning session/workspace boundary."""
+    run = await db.scalar(select(Run).where(
+        Run.id == run_id,
+        Run.tenant_id == auth.tenant_id,
+    ))
+    if run is None:
+        raise HTTPException(404, "run not found")
+    try:
+        await check_session_access(run.session_id, auth, db)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            raise HTTPException(404, "run not found") from exc
+        raise
+    return run
 
 
 async def get_auth_optional(

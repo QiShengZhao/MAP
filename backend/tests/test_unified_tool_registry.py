@@ -235,7 +235,7 @@ def test_erp_handlers_delegate_to_legacy():
     assert plan_via_handler == pure.build_replenishment_plan_fields(plan_item)
 
 
-async def test_erp_session_bound_handlers_delegate_to_legacy(db_session):
+async def test_erp_session_bound_handlers_delegate_to_legacy(client, db_session):
     """二期收口第一波新绑的 6 个 ERP 执行体：委托真实 db 写入/查询函数，
     不是照着旧逻辑另写一份。用 ``ErpSession`` 注入一个真实的（测试用）
     ``AsyncSession`` + ``AuthContext``，验证产出的数据库状态/返回值与
@@ -265,20 +265,27 @@ async def test_erp_session_bound_handlers_delegate_to_legacy(db_session):
     product = Product(tenant_id="t1", name="p1", price_cents=100, stock=10,
                       safety_stock=2, category_id="c1", active=True)
     db_session.add(product)
-    await db_session.flush()
+    await db_session.commit()
+    product_id = product.id
     adjust_out = await bound["commerce.inventory.adjust"]({
-        "__session__": session, "product_id": product.id, "variant_id": "",
+        "__session__": session, "product_id": product_id, "variant_id": "",
         "warehouse_id": "wh1", "delta": 5, "mtype": "manual_adjust",
         "reason": "test"})
     assert adjust_out["new_qty"] == 15
-    refreshed = await db_session.get(Product, product.id)
+    # ERP owns its mirror and durable outbox; Catalog changes only after the
+    # stock-sync worker has delivered the event across the RPC boundary.
+    from MAPstore.services.shop_erp.stock_sync import dispatch_pending_stock_sync
+    await db_session.commit()
+    assert await dispatch_pending_stock_sync(db=db_session) == 1
+    db_session.expire_all()
+    refreshed = await db_session.get(Product, product_id)
     assert refreshed.stock == 15
 
     # inventory.get_available：与直接调用 query_available_inventory 一致
     via_handler = await bound["commerce.inventory.get_available"]({
-        "__session__": session, "product_id": product.id})
+        "__session__": session, "product_id": product_id})
     direct = await query_available_inventory(
-        db_session, auth, {"product_id": product.id})
+        db_session, auth, {"product_id": product_id})
     assert via_handler == direct
     assert via_handler["items"][0]["available"] == 15
 
@@ -286,17 +293,19 @@ async def test_erp_session_bound_handlers_delegate_to_legacy(db_session):
     # 一致（AI 文案生成在测试环境无网关配置，降级为商品名，与
     # test_erp_listing_publish_fallback 同一条降级路径）。
     publish_out = await bound["commerce.listing.publish"]({
-        "__session__": session, "product_id": product.id})
+        "__session__": session, "product_id": product_id})
     assert publish_out["published"] is True
-    refreshed = await db_session.get(Product, product.id)
+    db_session.expire_all()
+    refreshed = await db_session.get(Product, product_id)
     assert refreshed.active is True
     unpublish_out = await bound["commerce.listing.unpublish"]({
-        "__session__": session, "product_id": product.id})
+        "__session__": session, "product_id": product_id})
     # "published" 在 _create_listing_task 里字面意思是「任务本身跑成功了」
     # （``task.status == "succeeded"``），unpublish 动作跑成功同样是 True——
     # 真正的『product 是否还挂着』看 Product.active。
     assert unpublish_out["published"] is True
-    refreshed = await db_session.get(Product, product.id)
+    db_session.expire_all()
+    refreshed = await db_session.get(Product, product_id)
     assert refreshed.active is False
 
     # purchase.follow_up：与直接调用 ensure_follow_up_task 一致；
@@ -396,7 +405,7 @@ def test_production_registry_seals_fully():
 
 
 async def test_product_create_draft_handler_delegates_to_persist(
-        db_session, monkeypatch):
+        client, db_session, monkeypatch):
     """三期 3C6-1 最后一个绑定：``commerce.product.create_draft`` 委托
     ``agent_runtime.persist_product_draft``（``start_source_import`` 原调用
     点用的同一个函数对象）。三点校验：

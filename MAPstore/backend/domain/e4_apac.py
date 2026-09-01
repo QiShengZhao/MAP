@@ -88,3 +88,30 @@ class ApacCarrierRoute(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
+
+
+class ApacSetupRequest(Base):
+    """Durable tenant-scoped idempotency receipt for APAC setup applies.
+
+    The setup operation spans ERP-owned sections and the ORDER RPC, so no
+    single database transaction can cover it.  Persisting only the request
+    fingerprint and result lets a retried request replay the exact result
+    without claiming that the cross-database work was atomic.
+    """
+    __tablename__ = "apac_setup_requests"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "request_id",
+                         name="uq_apac_setup_requests_tenant_request"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    request_id: Mapped[str] = mapped_column(String(128))
+    request_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    claim_token: Mapped[str] = mapped_column(String(64), default="")
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True)
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)

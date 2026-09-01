@@ -143,11 +143,21 @@ async def order_admin_facade(request: Request, auth: AuthContext = padm,
 @router.api_route("/shops/{tenant_id}/settlement", methods=["GET"])
 @router.api_route("/payouts", methods=["GET"])
 @router.api_route("/payouts/{payout_id}/settle", methods=["POST"])
-@router.api_route("/payouts/webhook", methods=["POST"])
 async def order_admin_settlement_facade(request: Request,
                                         auth: AuthContext = padm,
                                         db=Depends(get_db)):
     return await _order(request, db)
+
+
+@router.api_route("/payouts/webhook", methods=["POST"])
+async def payout_provider_webhook_facade(request: Request):
+    """Forward a provider webhook without platform-admin authentication.
+
+    The Order owner verifies the provider signature against the untouched body;
+    the platform only supplies the service-to-service token and preserves the
+    upstream response.  A webhook must never be forced through ``padm``.
+    """
+    return await order_admin_client.forward_provider_webhook(request)
 
 
 @router.api_route("/purchase-orders", methods=["GET", "POST"])
@@ -271,6 +281,8 @@ async def _set_shop_status(db, tenant_id: str, action: str) -> dict:
     # commerce service implementation.
     redis = await get_redis()
     await redis.delete("shop:tenant-ids")
+    from app.infra.simple_cache import invalidate_prefix
+    await invalidate_prefix("shopid:")
     return {"ok": True, "tenant_id": tenant_id, "status": shop.status}
 
 

@@ -67,12 +67,13 @@ async def test_write_rpc_is_not_retried_by_transport(monkeypatch):
 async def test_tenant_id_cold_cache_uses_single_flight(monkeypatch):
     calls = 0
     gate = asyncio.Event()
+    cache = {}
 
-    async def cache_miss(_key):
-        return None
+    async def cache_get(key):
+        return cache.get(key)
 
-    async def cache_set(*args):
-        return None
+    async def cache_set(key, value, _ttl):
+        cache[key] = value
 
     async def load():
         nonlocal calls
@@ -80,9 +81,8 @@ async def test_tenant_id_cold_cache_uses_single_flight(monkeypatch):
         await gate.wait()
         return "platform-1"
 
-    monkeypatch.setattr(shop_common, "_cache_get", cache_miss)
+    monkeypatch.setattr(shop_common, "_cache_get", cache_get)
     monkeypatch.setattr(shop_common, "_cache_set", cache_set)
-    shop_common._shopid_cache.clear()
     shop_common._shopid_locks.clear()
     tasks = [asyncio.create_task(shop_common._cached_id("ptid", load))
              for _ in range(12)]

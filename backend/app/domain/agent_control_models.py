@@ -1,6 +1,6 @@
 """Agent Control Plane persistence authority (3J0-4).
 
-These six tables are owned by the dedicated ``agent_control`` logical
+These seven tables are owned by the dedicated ``agent_control`` logical
 database.  They are deliberately separate from ERP/Admin domain models:
 those services consume the strict wire contracts and an eventual RPC/API,
 not these ORM classes.  Every relationship is tenant/environment scoped with
@@ -117,7 +117,7 @@ class _ControlPlaneEntity:
                 raise ValueError("binding expires_at must include an explicit timezone")
         if kwargs.get("revoked") and kwargs.get("status", "active") != "revoked":
             raise ValueError("revoked binding must have revoked status")
-        for field in ("config", "metadata_json", "policy_json", "lineage"):
+        for field in ("config", "metadata_json", "policy_json", "lineage", "details"):
             if field in kwargs:
                 _reject_inline_credentials(kwargs[field], field=field)
         super().__init__(**kwargs)
@@ -419,6 +419,46 @@ class AgentBinding(_ControlPlaneEntity, Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
 
 
+class ControlPlaneAuditEvent(_ControlPlaneEntity, Base):
+    """Append-only, tenant/environment-scoped control-plane audit receipt.
+
+    The registry writes one row in the same transaction as each connector,
+    data-source, or binding lifecycle mutation.  The row intentionally keeps
+    metadata only: ``secret_ref_present`` records that a reference was used,
+    while ``details`` is guarded against credential-shaped keys.  There is no
+    foreign key to the mutable entity because revocation/deletion history must
+    remain queryable after the entity is retired or removed.
+    """
+
+    __tablename__ = "agent_control_audit_events"
+    _enum_fields = {}
+    __table_args__ = (
+        _nonempty("tenant_id", "ck_ac_audit_tenant_required"),
+        _nonempty("action", "ck_ac_audit_action_required"),
+        _nonempty("entity_type", "ck_ac_audit_entity_type_required"),
+        _nonempty("entity_id", "ck_ac_audit_entity_id_required"),
+        CheckConstraint("env IN ('sim','prod')", name="ck_ac_audit_env"),
+        _nonempty("version", "ck_ac_audit_version_required"),
+        UniqueConstraint("id", "tenant_id", "env",
+                         name="uq_ac_audit_id_scope"),
+        Index("ix_ac_audit_tenant_env_created", "tenant_id", "env", "created_at"),
+        Index("ix_ac_audit_entity_scope", "tenant_id", "env", "entity_type", "entity_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    action: Mapped[str] = mapped_column(String(128), nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    entity_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    tenant_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    env: Mapped[str] = mapped_column(String(8), nullable=False, index=True)
+    version: Mapped[str] = mapped_column(String(64), nullable=False)
+    actor_id: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    idempotency_key: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    secret_ref_present: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    details: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
 @event.listens_for(AgentBinding, "before_insert")
 @event.listens_for(AgentBinding, "before_update")
 def _binding_expiry_and_revocation_guard(_mapper: Any, _connection: Any,
@@ -434,6 +474,7 @@ def _binding_expiry_and_revocation_guard(_mapper: Any, _connection: Any,
 __all__ = [
     "ACCESS_MODES", "AccessPolicy", "AgentBinding", "Application",
     "BINDING_STATUSES", "CONTROL_ENVS", "CONTROL_STATUSES", "Capability",
-    "Connector", "DATA_ACCESS_MODES", "DATA_CLASSIFICATIONS", "DataSource",
+    "Connector", "ControlPlaneAuditEvent", "DATA_ACCESS_MODES",
+    "DATA_CLASSIFICATIONS", "DataSource",
     "POLICY_EFFECTS", "POLICY_STATUSES", "PROTOCOLS", "RISK_LEVELS",
 ]

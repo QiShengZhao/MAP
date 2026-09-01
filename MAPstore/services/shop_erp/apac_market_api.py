@@ -198,7 +198,8 @@ async def transition_sub(subscription_id: str, req: SubscriptionTransitionIn,
                          db=Depends(get_db_catalog)):
     try:
         row = await apac.transition_subscription(
-            db, subscription_id=subscription_id, action=req.action)
+            db, subscription_id=subscription_id, action=req.action,
+            tenant_id=auth.tenant_id)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     await db.commit()
@@ -335,20 +336,22 @@ class PaymentMethodIn(BaseModel):
 class TaxRuleIn(BaseModel):
     country: str = Field(min_length=2, max_length=2)
     regime: str = Field(min_length=1, max_length=16)
-    rate_bps: int = Field(ge=0)
-    de_minimis_cents: int = Field(ge=0)
-    registration_threshold_cents: int = Field(ge=0)
+    rate_bps: int = Field(ge=0, le=10_000)
+    de_minimis_cents: int = Field(default=0, ge=0)
+    registration_threshold_cents: int = Field(default=0, ge=0)
     reverse_charge: bool = False
     invoice_required: bool = False
     active: bool = True
-    notes: str = ""
+    notes: str = Field(default="", max_length=255)
+    effective_from: str | None = None
+    effective_to: str | None = None
 
 
 class CarrierRouteIn(BaseModel):
     country: str = Field(min_length=2, max_length=2)
     carrier_code: str = Field(min_length=1, max_length=32)
     service_level: str = "standard"
-    priority: int = 100
+    priority: int = Field(default=100, ge=0, le=1_000_000)
     cod_supported: bool = False
     active: bool = True
     config: dict = Field(default_factory=dict)
@@ -390,9 +393,13 @@ async def configure_setup(req: ApacSetupIn,
                           catalog_db=Depends(get_db_catalog),
                           order_db=Depends(get_db_order)):
     config = req.model_dump()
-    result = await apac.configure_apac_setup(
-        support_db=support_db, catalog_db=catalog_db, order_db=order_db,
-        tenant_id=auth.tenant_id, config=config, dry_run=req.mode == "preview")
+    try:
+        result = await apac.configure_apac_setup(
+            support_db=support_db, catalog_db=catalog_db, order_db=order_db,
+            tenant_id=auth.tenant_id, config=config,
+            dry_run=req.mode == "preview")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return {"request_id": req.request_id, **result}
 
 
@@ -409,7 +416,9 @@ async def put_payment_method(req: PaymentMethodIn,
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     await db.commit()
-    return {"id": row.id, "code": row.code}
+    return {"id": row.id, "code": row.code,
+            "available": bool(getattr(row, "available", False)),
+            "availability": getattr(row, "availability", "")}
 
 
 @payments_router.get("/methods")
@@ -418,11 +427,16 @@ async def list_payment_methods(
         cod: bool | None = Query(default=None),
         auth: AuthContext = Depends(_erp_admin),
         db=Depends(get_db_order)):
-    rows = await apac.list_payment_methods(
-        db, tenant_id=auth.tenant_id, country=country, currency=currency,
-        cod=cod)
+    try:
+        rows = await apac.list_payment_methods(
+            db, tenant_id=auth.tenant_id, country=country, currency=currency,
+            cod=cod, usable_only=True)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return {"methods": [{"code": r.code, "kind": r.kind, "cod": r.cod,
-                         "countries": r.countries, "currencies": r.currencies}
+                         "countries": r.countries, "currencies": r.currencies,
+                         "available": bool(getattr(r, "available", False)),
+                         "availability": getattr(r, "availability", "")}
                         for r in rows]}
 
 
@@ -437,15 +451,20 @@ async def put_tax_rule(req: TaxRuleIn, auth: AuthContext = Depends(_erp_admin),
             registration_threshold_cents=req.registration_threshold_cents,
             reverse_charge=req.reverse_charge,
             invoice_required=req.invoice_required, active=req.active,
-            notes=req.notes)
+            notes=req.notes,
+            effective_from=_dt(req.effective_from),
+            effective_to=_dt(req.effective_to))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     await db.commit()
-    return {"id": row.id, "rate_bps": row.rate_bps}
+    return {"id": row.id, "rate_bps": row.rate_bps,
+            "source": "operator_configured", "authoritative": False,
+            "incoterm": "DDU", "collected": False}
 
 
 @tax_router.get("/rate")
-async def tax_rate(country: str, amount_cents: int = 0,
+async def tax_rate(country: str,
+                   amount_cents: int = Query(default=0, ge=0),
                    auth: AuthContext = Depends(_erp_admin),
                    db=Depends(get_db_order)):
     try:
@@ -454,28 +473,46 @@ async def tax_rate(country: str, amount_cents: int = 0,
             amount_cents=amount_cents)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {"country": country.upper(), "rate_bps": rate}
+    # This endpoint reports the stored operator declaration only.  No tax
+    # authority connector exists in E4, so it must not be presented as a
+    # verified/pre-collected amount.  Checkout's DDU/DAP default remains
+    # explicit and does not add this value to the payable total.
+    return {"country": country.upper(), "rate_bps": rate,
+            "source": "operator_configured", "authoritative": False,
+            "incoterm": "DDU", "collected": False}
 
 
 @carriers_router.put("/routes")
 async def put_carrier_route(req: CarrierRouteIn,
                             auth: AuthContext = Depends(_erp_admin),
                             db=Depends(get_db_catalog)):
-    row = await apac.upsert_carrier_route(
-        db, tenant_id=auth.tenant_id, country=req.country,
-        carrier_code=req.carrier_code, service_level=req.service_level,
-        priority=req.priority, cod_supported=req.cod_supported,
-        active=req.active, config=req.config)
+    try:
+        row = await apac.upsert_carrier_route(
+            db, tenant_id=auth.tenant_id, country=req.country,
+            carrier_code=req.carrier_code, service_level=req.service_level,
+            priority=req.priority, cod_supported=req.cod_supported,
+            active=req.active, config=req.config)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     await db.commit()
-    return {"id": row.id, "carrier_code": row.carrier_code}
+    available, availability = apac._carrier_integration_status(
+        row.carrier_code)
+    return {"id": row.id, "carrier_code": row.carrier_code,
+            "available": available, "availability": availability}
 
 
 @carriers_router.get("/route")
 async def route_carrier(country: str, cod: bool = False,
                         auth: AuthContext = Depends(_erp_admin),
                         db=Depends(get_db_catalog)):
-    rows = await apac.route_carrier(
-        db, tenant_id=auth.tenant_id, country=country, cod=cod)
+    try:
+        rows = await apac.route_carrier(
+            db, tenant_id=auth.tenant_id, country=country, cod=cod,
+            available_only=True)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return {"routes": [{"carrier_code": r.carrier_code,
                         "service_level": r.service_level,
-                        "priority": r.priority} for r in rows]}
+                        "priority": r.priority,
+                        "available": True,
+                        "availability": "integrated"} for r in rows]}

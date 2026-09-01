@@ -3,21 +3,24 @@
 
 仅服务间可调（X-Internal-Token）；/internal/* 不进 Ingress。
 """
+import hashlib
 import logging
+import secrets
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.infra.db import get_db_for
 from app.infra.db_bindings import ORDER
-from app.infra.service_client import OrderClient
 from MAPstore.backend.domain.commerce_order_models import (ProcessedWebhookEvent,
                                                            ShopPromoRule,
-                                                           Order, OrderItem)
+                                                           Order, OrderItem,
+                                                           ShippingZone,
+                                                           TaxRule)
 
 log = logging.getLogger("api.shop.order.internal")
 router = APIRouter(prefix="/internal/orders", tags=["internal"])
@@ -27,6 +30,54 @@ get_db = get_db_for(ORDER)
 def verify_internal(x_internal_token: str = Header(...)):
     if x_internal_token != settings.INTERNAL_TOKEN:
         raise HTTPException(403, "forbidden")
+
+
+def _merchant_order_filter(tenant_id: str):
+    """Seller ownership predicate for the narrow Merchant read RPC."""
+    return or_(
+        Order.seller_tenant_id == tenant_id,
+        and_(Order.seller_tenant_id == "", Order.tenant_id == tenant_id),
+    )
+
+
+def _merchant_order_snapshot(order: Order) -> dict:
+    """Stable value DTO for Merchant Open API order list reads."""
+    return {
+        "id": order.id,
+        "tenant_id": order.tenant_id,
+        "seller_tenant_id": order.seller_tenant_id or order.tenant_id,
+        "order_no": order.order_no,
+        "parent_order_id": order.parent_order_id or "",
+        "order_kind": order.order_kind or "original",
+        "status": order.status,
+        "is_test": bool(order.is_test),
+        "currency": order.currency,
+        "subtotal_cents": int(order.subtotal_cents or 0),
+        "shipping_fee_cents": int(order.shipping_fee_cents or 0),
+        "discount_cents": int(order.discount_cents or 0),
+        "tax_cents": int(order.tax_cents or 0),
+        "duty_cents": int(order.duty_cents or 0),
+        "total_cents": int(order.total_cents or 0),
+        "refunded_cents": int(order.refunded_cents or 0),
+        "coupon_code": order.coupon_code or "",
+        "address": dict(order.address or {}),
+        "guest_email": order.guest_email or "",
+        "paid_at": order.paid_at.isoformat() if order.paid_at else None,
+        "created_at": order.created_at.isoformat() if order.created_at else None,
+        "updated_at": order.updated_at.isoformat() if order.updated_at else None,
+    }
+
+
+def _order_brief_snapshot(order: Order) -> dict:
+    """Narrow cross-domain order identity/status DTO."""
+    return {
+        "id": order.id,
+        "order_no": order.order_no,
+        "tenant_id": order.tenant_id,
+        "user_id": order.user_id or "",
+        "guest_email": order.guest_email or "",
+        "status": order.status,
+    }
 
 
 class GuestVerifyIn(BaseModel):
@@ -202,8 +253,106 @@ def _parse_promo_time(value: str | None) -> datetime | None:
 
 @router.post("/order-nos", dependencies=[Depends(verify_internal)])
 async def order_nos(req: OrderIdsIn, db=Depends(get_db)):
-    client = OrderClient(force_local=True)
-    return {"order_nos": await client.order_nos(req.order_ids, db)}
+    ids = [item for item in dict.fromkeys(req.order_ids) if item]
+    rows = (await db.execute(
+        select(Order.id, Order.order_no).where(Order.id.in_(ids))
+    )).all()
+    return {"order_nos": {order_id: order_no for order_id, order_no in rows}}
+
+
+def _zone_snapshot(zone: ShippingZone) -> dict:
+    return {
+        "id": zone.id, "tenant_id": zone.tenant_id, "name": zone.name,
+        "countries": list(zone.countries or []),
+        "currency": zone.currency or "USD",
+        "warehouse": zone.warehouse or "",
+    }
+
+
+def _tax_rule_snapshot(rule: TaxRule) -> dict:
+    return {
+        "id": rule.id, "tenant_id": rule.tenant_id,
+        "country": rule.country or "", "kind": rule.kind or "",
+        "rate_bps": int(rule.rate_bps or 0),
+        "duty_rate_bps": int(rule.duty_rate_bps or 0),
+        "de_minimis_cents": int(rule.de_minimis_cents or 0),
+        "de_minimis_waives_tax": bool(rule.de_minimis_waives_tax),
+        "incoterm": rule.incoterm or "DDP",
+        "price_includes_tax": bool(rule.price_includes_tax),
+        "shipping_taxable": bool(rule.shipping_taxable),
+        "tax_id": rule.tax_id or "", "active": bool(rule.active),
+    }
+
+
+@router.get("/market-zone", dependencies=[Depends(verify_internal)])
+async def market_zone(tenant_id: str = Query(...),
+                      product_zone_id: str = Query(""),
+                      country: str = Query(""),
+                      zone_id: str = Query(""), db=Depends(get_db)):
+    """Resolve a storefront market to an Order-owned shipping-zone DTO."""
+    if zone_id:
+        zone = await db.scalar(select(ShippingZone).where(
+            ShippingZone.id == zone_id,
+            ShippingZone.tenant_id == tenant_id))
+        return {"zone": _zone_snapshot(zone) if zone else None}
+    country_code = country.strip().upper()
+    if not country_code:
+        return {"zone": None}
+    stmt = select(ShippingZone).where(ShippingZone.tenant_id == tenant_id)
+    if product_zone_id:
+        stmt = stmt.where(ShippingZone.id == product_zone_id)
+    zones = (await db.scalars(stmt)).all()
+    zone = next((row for row in zones if country_code in {
+        str(code).upper() for code in (row.countries or [])}), None)
+    return {"zone": _zone_snapshot(zone) if zone else None}
+
+
+@router.get("/tax-rule", dependencies=[Depends(verify_internal)])
+async def tax_rule(tenant_id: str = Query(...), country: str = Query(""),
+                   db=Depends(get_db)):
+    """Return the active exact-country rule, then the tenant fallback rule."""
+    country_code = country.strip().upper()
+    rows = (await db.scalars(select(TaxRule).where(
+        TaxRule.tenant_id == tenant_id,
+        TaxRule.active.is_(True),
+        TaxRule.country.in_([country_code, ""]),
+    ))).all()
+    rule = next((row for row in rows
+                 if (row.country or "").upper() == country_code), None)
+    if rule is None:
+        rule = next((row for row in rows if not row.country), None)
+    return {"rule": _tax_rule_snapshot(rule) if rule else None}
+
+
+@router.get("/merchant-orders", dependencies=[Depends(verify_internal)])
+async def merchant_orders(
+        tenant_id: str = Query(..., min_length=1, max_length=36),
+        status: str = Query("", max_length=32),
+        limit: int = Query(100, ge=1, le=100),
+        offset: int = Query(0, ge=0, le=1_000_000),
+        db=Depends(get_db)):
+    """Bounded seller-tenant page for the Merchant Open API.
+
+    This endpoint is separate from the legacy ERP operations facade so the
+    public read contract can evolve without coupling to order-operation code.
+    Ownership is applied in Order SQL, before pagination and before DTO
+    serialization; a caller cannot supply a second tenant selector.
+    """
+    stmt = select(Order).where(_merchant_order_filter(tenant_id))
+    if status:
+        stmt = stmt.where(Order.status == status)
+    total = int(await db.scalar(
+        select(func.count()).select_from(stmt.subquery())) or 0)
+    rows = (await db.scalars(
+        stmt.order_by(Order.updated_at.desc(), Order.id)
+        .offset(offset).limit(limit))).all()
+    return {
+        "orders": [_merchant_order_snapshot(row) for row in rows],
+        "offset": offset,
+        "limit": limit,
+        "total": total,
+        "has_more": offset + len(rows) < total,
+    }
 
 
 @router.get("/delivered-items/{user_id}",
@@ -254,24 +403,27 @@ async def order_brief(order_id: str,
                       user_id: str = Query(""),
                       db=Depends(get_db)):
     """订单概要；带 tenant_id+user_id 时附加归属校验（挂单场景）。"""
-    client = OrderClient(force_local=True)
+    stmt = select(Order).where(Order.id == order_id)
     if tenant_id or user_id:
-        brief = await client.order_brief_for_user(
-            order_id, tenant_id, user_id, db)
-    else:
-        brief = await client.order_brief(order_id, db)
-    if not brief:
+        stmt = stmt.where(
+            Order.tenant_id == tenant_id,
+            Order.user_id == user_id,
+        )
+    order = await db.scalar(stmt)
+    if not order:
         raise HTTPException(404, "order not found")
-    return brief
+    return _order_brief_snapshot(order)
 
 
 @router.post("/verify-guest", dependencies=[Depends(verify_internal)])
 async def verify_guest(req: GuestVerifyIn, db=Depends(get_db)):
-    client = OrderClient(force_local=True)
-    brief = await client.verify_guest_order(req.order_no, req.token, db)
-    if not brief:
+    order = await db.scalar(select(Order).where(
+        Order.order_no == req.order_no.strip()))
+    stored = order.guest_token_hash if order else ""
+    digest = hashlib.sha256(req.token.strip().encode()).hexdigest()
+    if not order or not stored or not secrets.compare_digest(stored, digest):
         raise HTTPException(404, "order not found")
-    return brief
+    return _order_brief_snapshot(order)
 
 
 @router.get("/promo-rules", dependencies=[Depends(verify_internal)])

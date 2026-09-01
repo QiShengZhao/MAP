@@ -52,6 +52,7 @@ import type {
   RsiDeployment,
   RsiPlaybookVersion,
   RsiPacingQuota,
+  ModelRoutePolicy,
 } from "../types";
 
 /** 面向终端用户的端点（get_auth）。 */
@@ -363,7 +364,8 @@ export function adminApi(api: ApiClient) {
     evalDivergence: (suiteKey: string, params?: { tenant_id?: string }) =>
       api.get<EvalDivergenceReport>(`/v1/eval/suites/${suiteKey}/divergence`, params),
 
-    // RSI operations（3C6-4）：只读；提案审批/部署仍走后端 gate/audit 通路。
+    // RSI operations（3C6-4）：候选批准仍只走后端 gate/audit；模型路由
+    // apply 只接收已持久化的 job/candidate 身份，不接收客户端权重。
     rsiPlaybooks: (params?: { tenant_id?: string; limit?: number }) =>
       api.get<{ playbooks: RsiPlaybookVersion[] }>("/v1/rsi/playbooks", params),
     rsiDeployments: (params?: { tenant_id?: string; limit?: number }) =>
@@ -372,6 +374,25 @@ export function adminApi(api: ApiClient) {
       api.get<{ jobs: OptimizationJob[] }>("/v1/rsi/jobs", params),
     rsiPacing: (params?: { tenant_id?: string; env?: string }) =>
       api.get<RsiPacingQuota>("/v1/rsi/pacing", params),
+    rsiModelRoutePolicies: (params?: {
+      tenant_id?: string;
+      env?: string;
+      target?: string;
+      active_only?: boolean;
+      limit?: number;
+    }) => api.get<{ policies: ModelRoutePolicy[] }>("/v1/rsi/model-route-policies", params),
+    rsiApplyModelRoutePolicy: (body: {
+      tenant_id?: string;
+      env: string;
+      job_id: string;
+      candidate_key: string;
+    }) => api.post<ModelRoutePolicy>("/v1/rsi/model-route-policies/apply", body),
+    rsiRollbackModelRoutePolicy: (policyId: string, body: {
+      tenant_id?: string;
+      idempotency_key: string;
+      reason: string;
+    }) => api.post<ModelRoutePolicy>(
+      `/v1/rsi/model-route-policies/${policyId}/rollback`, body),
   };
 }
 

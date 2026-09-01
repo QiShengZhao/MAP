@@ -1,6 +1,6 @@
 import json
 from fastapi import APIRouter, Header, HTTPException, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from app.config import settings
 from app.infra.db import get_db, set_tenant_context
@@ -27,6 +27,25 @@ async def internal_platform_tenant(db=Depends(get_db)):
 async def internal_user_brief(user_id: str, db=Depends(get_db)):
     from app.infra.service_client import PlatformClient
     return await PlatformClient(force_local=True).user_brief(user_id, db)
+
+
+class UsageRecordReq(BaseModel):
+    tenant_id: str = Field(min_length=1, max_length=36)
+    workspace_id: str = Field(default="", max_length=36)
+    run_id: str = Field(default="", max_length=36)
+    kind: str = Field(min_length=1, max_length=32)
+    detail: dict = Field(default_factory=dict)
+    quantity: int = Field(gt=0)
+
+
+@router.post("/platform/usage-records",
+             dependencies=[Depends(verify_internal)])
+async def internal_record_usage(req: UsageRecordReq, db=Depends(get_db)):
+    """Persist one platform-owned metering fact for a trusted service."""
+    from app.infra.service_client import PlatformClient
+    await PlatformClient(force_local=True).record_usage(
+        req.model_dump(), db=db)
+    return {"ok": True}
 
 
 # ---------- 商家店铺内部端点（catalog/order 经 service_client 调用） ----------
@@ -65,6 +84,16 @@ async def internal_shop_by_tenant(tenant_id: str, db=Depends(get_db)):
     from app.infra.service_client import PlatformClient
     return await PlatformClient(force_local=True).seller_shop_by_tenant(
         tenant_id, db)
+
+
+@router.post("/platform/shops/ensure-platform",
+             dependencies=[Depends(verify_internal)])
+async def internal_ensure_platform_shop(db=Depends(get_db)):
+    """Idempotently create the Platform-owned default storefront."""
+    from app.infra.service_client import PlatformClient
+    result = await PlatformClient(force_local=True).ensure_platform_shop(db)
+    await db.commit()
+    return result
 
 
 @router.get("/platform/shops/{slug}", dependencies=[Depends(verify_internal)])

@@ -33,6 +33,7 @@ const OrdersPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.O
 
 const AboutPage = lazy(() => import("@/pages/content").then((m) => ({ default: m.AboutPage })));
 const ContactPage = lazy(() => import("@/pages/content").then((m) => ({ default: m.ContactPage })));
+const EmailPreferencesPage = lazy(() => import("@/pages/content").then((m) => ({ default: m.EmailPreferencesPage })));
 const FaqPage = lazy(() => import("@/pages/content").then((m) => ({ default: m.FaqPage })));
 const PolicyPage = lazy(() => import("@/pages/content").then((m) => ({ default: m.PolicyPage })));
 const CoveragePage = lazy(() => import("@/pages/content").then((m) => ({ default: m.CoveragePage })));
@@ -134,6 +135,7 @@ export default function App() {
                   <Route path="/orders" element={<OrdersPage />} />
                   <Route path="/about" element={<AboutPage />} />
                   <Route path="/contact" element={<ContactPage />} />
+                  <Route path="/email-preferences" element={<EmailPreferencesPage />} />
                   <Route path="/faq" element={<FaqPage />} />
                   <Route path="/policy/:slug" element={<PolicyPage />} />
                   <Route path="/coverage" element={<CoveragePage />} />

@@ -267,6 +267,16 @@ const zh_TW: Record<string, string> = {
   "price.taxOnDelivery": "稅費由承運商到付",
   "checkout.dduDisclosure": "進口關稅、稅費和報關費不會在結帳時收取。承運商可能在交付時收取這些費用（DDU/DAP）。",
   "checkout.estimatedDueOnDelivery": "預計交付時應付的進口費用：{amount}。這是估算金額，不代表已預先支付。",
+  "emailPrefs.title": "電子郵件偏好",
+  "emailPrefs.description": "管理電子報訂閱偏好，隨時可以選擇退出。",
+  "emailPrefs.enable": "啟用行銷電子郵件",
+  "emailPrefs.unsubscribe": "退訂",
+  "emailPrefs.pending": "更新中…",
+  "emailPrefs.enableSuccess": "✓ 偏好已儲存，已為此地址啟用行銷郵件。",
+  "emailPrefs.unsubscribeSuccess": "✓ 偏好已儲存，已為此地址停用行銷郵件。",
+  "emailPrefs.nonEnumeration": "無論此地址先前是否訂閱，本表單都會回傳相同回應。",
+  "emailPrefs.footerLink": "電子郵件偏好",
+  "emailPrefs.privacyControl": "隱私控制",
 };
 
 export default zh_TW;

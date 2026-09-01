@@ -62,14 +62,14 @@ ADDRESS_FIELDS = ("name", "phone", "country", "state", "city", "line1", "zip")
 # 转化漏斗事件白名单：前端只能上报这些，避免任意字符串污染 overview
 FUNNEL_EVENTS = frozenset({
     "product_view", "add_to_cart", "begin_checkout",
-    "payment_redirect", "payment_success", "payment_fail",
+    "payment_redirect", "payment_fail",
 })
 
 # 统一埋点白名单：漏斗事件 + 买家前台额外行为（旧漏斗表只写前者）
 # search_click：搜索结果点击，回填 shop_search_queries.clicked_product_id（C0）
 ANALYTICS_EVENTS = frozenset({
     "page_view", "search", "search_click", "product_view", "add_to_cart",
-    "begin_checkout", "payment_redirect", "payment_success", "payment_fail",
+    "begin_checkout", "payment_redirect", "payment_fail",
 })
 
 
@@ -796,8 +796,23 @@ async def list_payment_methods(country: str = "", currency: str = "",
                                cod: bool | None = Query(None),
                                shop: str | None = Query(None),
                                db=Depends(get_db)):
-    """买家结算前读取商家已配置的亚太支付方式。"""
+    """买家结算前读取真实可收款的支付方式。
+
+    ``PaymentMethod`` is an ERP registry declaration, not a gateway.  Only
+    methods that the Order-owned acquirer explicitly supports are returned;
+    this prevents an operator-entered PayNow/COD row from being presented as
+    a checkout option before a real provider and settlement path exist.
+    """
     tenant_id = await resolve_shop_id(db, shop)
+    # Online checkout routing is owned by PaymentChannel.  The E4 registry is
+    # projected only when this same authority is configured and supports the
+    # exact method code, so a registry row can never fabricate availability.
+    from MAPstore.backend.platform_services.payment import get_payment_provider
+    acquirer = await get_payment_provider(
+        db, country=country, currency=currency)
+    acquirer_available = bool(acquirer.available()) and acquirer.provider != "stub"
+    supported_methods = (set(acquirer.supported_methods(country))
+                         if acquirer_available else set())
     rows = (await db.scalars(select(PaymentMethod).where(
         PaymentMethod.tenant_id == tenant_id,
         PaymentMethod.enabled.is_(True)))).all()
@@ -809,19 +824,16 @@ async def list_payment_methods(country: str = "", currency: str = "",
             continue
         if cod is not None and row.cod is not cod:
             continue
+        row_config = row.config if isinstance(row.config, dict) else {}
+        configured_provider = str(row_config.get("provider") or "").strip().lower()
+        if (not acquirer_available or configured_provider != acquirer.provider
+                or row.code not in supported_methods or row.cod):
+            continue
         out.append({"code": row.code, "display_name": row.display_name,
                     "kind": row.kind, "countries": row.countries,
                     "currencies": row.currencies, "cod": row.cod,
-                    "provider": str((row.config or {}).get("provider") or "")})
-    # Online checkout routing is owned by PaymentChannel, not the legacy APAC
-    # PaymentMethod table.  Without projecting the selected acquirer here the
-    # storefront reports "no payment methods" even while create_order routes
-    # successfully to Stripe—a split-service contract mismatch that hides
-    # launch configuration errors and confuses buyers.
-    from MAPstore.backend.platform_services.payment import get_payment_provider
-    acquirer = await get_payment_provider(
-        db, country=country, currency=currency)
-    if acquirer.available() and acquirer.provider != "stub":
+                    "provider": configured_provider})
+    if acquirer_available:
         labels = {"card": "Credit or debit card"}
         for method in acquirer.supported_methods(country):
             if any(item["code"] == method and not item["cod"] for item in out):
@@ -868,6 +880,9 @@ class CreateOrderIn(BaseModel):
     shop: str | None = None
     # 访客下单必填：订单凭此邮箱送达与查询（已登录时忽略）
     guest_email: str | None = Field(None, max_length=255)
+    # Anonymous acquisition session. Stored on the order so the authoritative
+    # payment callback can close the attribution loop.
+    session_id: str = Field(default="", max_length=64)
 
 
 def _checkout_request_hash(req: CreateOrderIn) -> str:
@@ -1026,6 +1041,7 @@ async def create_order(req: CreateOrderIn,
         guest_token_hash=_hash_token(guest_token), order_no=order_no,
         checkout_idempotency_key=checkout_key,
         checkout_request_hash=request_hash,
+        marketing_session_id=(req.session_id or "")[:64],
     )
     # Keep the Order transaction pristine until the durable saga has recorded
     # the complete reservation intent and the hosted checkout outcome.  This
@@ -1144,6 +1160,18 @@ async def create_order(req: CreateOrderIn,
     discount = 0
     coupon_code_used = ""
     promo = None
+    member_tier = ""
+    if auth:
+        # Member pricing is an ERP-owned fact. Never accept it from the
+        # browser; an unavailable ERP simply withholds the discount and is
+        # surfaced in logs without taking the entire checkout down.
+        try:
+            from app.infra.erp_customer_client import erp_customer_client
+            member_tier = await erp_customer_client.member_tier(
+                tenant_id=shop_id, user_id=auth.user_id)
+        except Exception:  # noqa: BLE001 - safe pricing fallback, no grant
+            log.warning("member tier lookup unavailable tenant=%s user=%s",
+                        shop_id, auth.user_id, exc_info=True)
     if provider == "waffo" and req.coupon_code:
         raise HTTPException(
             400, "coupons currently support physical products only")
@@ -1152,7 +1180,8 @@ async def create_order(req: CreateOrderIn,
         lines=[PromoLine(product_id=p.id, qty=n,
                          unit_price_cents=_variant_price(p, v))
                for p, v, n in lines],
-        coupon_code=(req.coupon_code or "") if provider != "waffo" else "")
+        coupon_code=(req.coupon_code or "") if provider != "waffo" else "",
+        member_tier=member_tier)
     if promo.reason:
         await _release_checkout_stock(
             db, adjusted_lines, stock_operation_key, shop_id)
@@ -2220,8 +2249,113 @@ async def _bump_coupon_usage(db, order) -> None:
     if not order.coupon_code:
         return
     await db.execute(update(ShopCoupon).where(
+        ShopCoupon.tenant_id == order.seller_tenant_id,
         ShopCoupon.code == order.coupon_code)
         .values(used_count=ShopCoupon.used_count + 1))
+
+
+async def _record_authoritative_conversion(db, order) -> dict:
+    """Close the acquisition loop from the server-side paid transition.
+
+    Browser ``payment_success`` events are forgeable and frequently lost on a
+    redirect. The order's captured session is therefore joined to its original
+    attribution only after the payment provider has moved the order to paid.
+    This helper is idempotent and best-effort: analytics can never roll back a
+    valid payment transition.
+    """
+    session_id = (getattr(order, "marketing_session_id", "") or "")[:64]
+    if not session_id or order.status != "paid":
+        return {}
+    try:
+        async with db.begin_nested():
+            attribution_tenant = await platform_tenant_id(db)
+            session = await db.scalar(select(ShopSession).where(
+                ShopSession.tenant_id == attribution_tenant,
+                ShopSession.session_id == session_id))
+            attribution = {
+                "utm_source": session.last_utm_source if session else "",
+                "utm_medium": session.last_utm_medium if session else "",
+                "utm_campaign": session.last_utm_campaign if session else "",
+            }
+            recent = (await db.scalars(
+                select(AnalyticsEvent).where(
+                    AnalyticsEvent.tenant_id == attribution_tenant,
+                    AnalyticsEvent.source == "shopfront",
+                    AnalyticsEvent.event == "payment_success",
+                    AnalyticsEvent.session_id == session_id)
+                .order_by(AnalyticsEvent.created_at.desc()).limit(50)
+            )).all()
+            if any(str((event.meta or {}).get("order_id") or "") == order.id
+                   for event in recent):
+                return attribution
+            if session:
+                if order.user_id:
+                    session.user_id = order.user_id
+                session.converted_order_id = order.id
+                session.last_seen_at = datetime.utcnow()
+            meta = {
+                "order_id": order.id,
+                "order_no": order.order_no,
+                "revenue_cents": int(order.total_cents or 0),
+                "currency": order.currency,
+                "source": "server_payment",
+            }
+            db.add(AnalyticsEvent(
+                tenant_id=attribution_tenant, source="shopfront",
+                event="payment_success", actor=order.user_id or "",
+                session_id=session_id, path="/checkout/success", meta=meta))
+            db.add(ShopFunnelEvent(
+                tenant_id=attribution_tenant, event="payment_success",
+                session_id=session_id, order_id=order.id,
+                path="/checkout/success", meta=meta,
+                utm_source=(session.last_utm_source if session else ""),
+                utm_medium=(session.last_utm_medium if session else ""),
+                utm_campaign=(session.last_utm_campaign if session else ""),
+                referrer=(session.referrer if session else ""),
+                device=(session.device if session else ""),
+                country=(session.country if session else "")))
+            return attribution
+    except Exception:  # noqa: BLE001 - conversion telemetry is non-financial
+        log.exception("failed to record paid conversion order=%s",
+                      order.order_no)
+        return {}
+
+
+async def _publish_paid_marketing_event(db, order, attribution: dict) -> None:
+    """Best-effort ERP event; the ORDER outbox remains the durable paid fact."""
+    try:
+        from app.infra.erp_marketing_client import erp_marketing_client
+        address = order.address or {}
+        email = order.guest_email or ""
+        if not email and order.checkout_idempotency_key:
+            # Registered checkouts must not be reclassified as guest orders.
+            # The saga already holds the immutable email sent to the payment
+            # provider, so reuse that snapshot for the eventual ERP event.
+            payload = await db.scalar(select(CheckoutSaga.checkout_payload).where(
+                CheckoutSaga.checkout_key == order.checkout_idempotency_key))
+            email = str((payload or {}).get("customer_email") or "").strip().lower()
+        await erp_marketing_client.ingest_event({
+            "tenant_id": order.seller_tenant_id,
+            "event_type": "payment_success",
+            "event_key": f"order:{order.id}:payment_success",
+            "customer_id": order.user_id or "",
+            "session_id": order.marketing_session_id or "",
+            "order_id": order.id,
+            "email": email,
+            "name": str(address.get("name") or ""),
+            "properties": {
+                "order_no": order.order_no,
+                "revenue_cents": int(order.total_cents or 0),
+                "currency": order.currency,
+                "country": str(address.get("country") or ""),
+                "utm_source": str(attribution.get("utm_source") or ""),
+                "utm_medium": str(attribution.get("utm_medium") or ""),
+                "utm_campaign": str(attribution.get("utm_campaign") or ""),
+            },
+        })
+    except Exception:  # noqa: BLE001 - ERP outage cannot undo captured money
+        log.exception("paid marketing event unavailable order=%s",
+                      order.order_no)
 
 
 async def _accrue_settlement(db, order) -> None:
@@ -2403,7 +2537,10 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str, *,
                     db, order, osm.REFUNDED,
                     reason="auto-refund: out of stock after late payment",
                     extra={"refunded_cents": int(order.total_cents or 0)})
+    attribution = await _record_authoritative_conversion(db, order)
     await db.commit()
+    if order.status == "paid":
+        await _publish_paid_marketing_event(db, order, attribution)
     return True
 
 

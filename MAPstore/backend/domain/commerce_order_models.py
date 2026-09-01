@@ -150,6 +150,13 @@ class Order(Base):
         # retry into a second order / inventory reservation.
         UniqueConstraint("checkout_idempotency_key",
                          name="uq_orders_checkout_idempotency_key"),
+        # One approved quote can materialize at most one Order.  Non-B2B
+        # orders keep b2b_quote_id NULL, so they do not collide here.
+        Index("uq_orders_b2b_quote", "seller_tenant_id", "b2b_quote_id",
+              unique=True),
+        # A subscription period may materialize at most one invoice Order.
+        Index("uq_orders_subscription_period", "seller_tenant_id",
+              "subscription_id", "subscription_billing_period", unique=True),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)  # 买家租户
@@ -182,6 +189,28 @@ class Order(Base):
     checkout_idempotency_key: Mapped[str | None] = mapped_column(String(128),
                                                                    nullable=True)
     checkout_request_hash: Mapped[str] = mapped_column(String(64), default="")
+    # B2B approved-quote handoff snapshot.  Order owns the durable copy; the
+    # ERP quote remains the source of the request but never writes this DB.
+    b2b_quote_id: Mapped[str | None] = mapped_column(String(36),
+                                                      nullable=True, index=True)
+    b2b_contact_id: Mapped[str] = mapped_column(String(36), default="",
+                                                index=True)
+    b2b_quote_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    b2b_contact_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    b2b_handoff_request_hash: Mapped[str] = mapped_column(String(64),
+                                                          default="")
+    subscription_id: Mapped[str | None] = mapped_column(String(36),
+                                                         nullable=True,
+                                                         index=True)
+    subscription_billing_period: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True)
+    subscription_invoice_request_hash: Mapped[str] = mapped_column(
+        String(64), default="")
+    # Storefront attribution session captured with the checkout intent.  It is
+    # later resolved by the server-side payment callback, never trusted as a
+    # client-reported conversion event.
+    marketing_session_id: Mapped[str] = mapped_column(String(64), default="",
+                                                       index=True)
     # The original hosted-checkout URL is part of the replay response.  Without
     # persisting it, a network retry would create another payment session.
     checkout_url: Mapped[str] = mapped_column(String(2048), default="")

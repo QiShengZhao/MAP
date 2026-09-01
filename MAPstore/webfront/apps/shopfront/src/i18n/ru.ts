@@ -267,6 +267,16 @@ const ru: Record<string, string> = {
   "price.taxCollected": "Налог взимается при оформлении",
   "checkout.dduDisclosure": "Импортные пошлины, налоги и сборы за оформление не взимаются при оформлении. Перевозчик может взыскать их при доставке (DDU/DAP).",
   "checkout.estimatedDueOnDelivery": "Ориентировочные импортные сборы при доставке: {amount}. Это оценка, а не сумма, взысканная нами.",
+  "emailPrefs.title": "Настройки электронной почты",
+  "emailPrefs.description": "Управляйте подпиской на рассылку и отказывайтесь от неё в любое время.",
+  "emailPrefs.enable": "Включить маркетинговые письма",
+  "emailPrefs.unsubscribe": "Отписаться",
+  "emailPrefs.pending": "Обновление…",
+  "emailPrefs.enableSuccess": "✓ Настройки сохранены. Маркетинговые письма включены для этого адреса.",
+  "emailPrefs.unsubscribeSuccess": "✓ Настройки сохранены. Маркетинговые письма отключены для этого адреса.",
+  "emailPrefs.nonEnumeration": "Форма возвращает одинаковый ответ независимо от прежнего статуса подписки адреса.",
+  "emailPrefs.footerLink": "Настройки электронной почты",
+  "emailPrefs.privacyControl": "Контроль конфиденциальности",
 };
 
 export default ru;

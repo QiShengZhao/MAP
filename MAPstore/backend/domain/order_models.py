@@ -68,3 +68,62 @@ class CheckoutSaga(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                   onupdate=now)
+
+
+class B2bOrderHandoff(Base):
+    """Order-owned durable coordinator for an approved B2B quote.
+
+    The row is committed before Catalog is called.  A process crash after a
+    reservation therefore reuses the same attempt/key, while a failed local
+    Order write can advance to a fresh attempt after compensation.  The ERP
+    quote is never allowed to write this table directly.
+    """
+    __tablename__ = "b2b_order_handoffs"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key",
+                         name="uq_b2b_order_handoffs_tenant_key"),
+        Index("ix_b2b_order_handoffs_status", "status", "updated_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    request_hash: Mapped[str] = mapped_column(String(64), default="")
+    quote_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    contact_id: Mapped[str] = mapped_column(String(36), default="")
+    order_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    # The composite status/updated_at index below is the sole status index.
+    status: Mapped[str] = mapped_column(String(24), default="reserving")
+    stock_lines: Mapped[list] = mapped_column(JSON, default=list)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                  onupdate=now)
+
+
+class SubscriptionOrderHandoff(Base):
+    """ORDER-owned durable coordinator for subscription invoice creation."""
+    __tablename__ = "subscription_order_handoffs"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key",
+                         name="uq_subscription_order_handoffs_tenant_key"),
+        UniqueConstraint("tenant_id", "subscription_id", "billing_period_key",
+                         name="uq_subscription_order_handoffs_period"),
+        Index("ix_subscription_order_handoffs_status", "status", "updated_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    subscription_id: Mapped[str] = mapped_column(String(36), index=True)
+    billing_period_key: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    request_hash: Mapped[str] = mapped_column(String(64), default="")
+    order_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(24), default="reserving")
+    stock_lines: Mapped[list] = mapped_column(JSON, default=list)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                  onupdate=now)

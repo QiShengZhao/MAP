@@ -536,7 +536,9 @@ async def test_ship_rolls_back_on_failure(client, monkeypatch):
 
     monkeypatch.setattr(fulfillment_saga, "atomic_adjust_stock", _boom)
     r = await client.post(f"/v1/erp/fulfillment/batches/{batch_id}/ship",
-                          headers=h, json={})
+                          headers=h,
+                          json={"tracking": {
+                              oid: {"tracking_no": "TEST-REL-001"}}})
     assert r.status_code == 200
     assert r.json()["status"] == "processing"
 

@@ -267,6 +267,16 @@ const th: Record<string, string> = {
   "price.taxCollected": "ภาษีที่เรียกเก็บเมื่อชำระเงิน",
   "checkout.dduDisclosure": "เราไม่เรียกเก็บภาษีนำเข้า ภาษี และค่าดำเนินพิธีการเมื่อชำระเงิน ผู้ขนส่งอาจเรียกเก็บเมื่อส่งมอบ (DDU/DAP)",
   "checkout.estimatedDueOnDelivery": "ค่าธรรมเนียมนำเข้าโดยประมาณที่ต้องชำระเมื่อส่งมอบ: {amount} จำนวนนี้เป็นการประมาณ ไม่ใช่ยอดที่ชำระล่วงหน้า",
+  "emailPrefs.title": "การตั้งค่าอีเมล",
+  "emailPrefs.description": "จัดการการรับจดหมายข่าวและยกเลิกการสมัครได้ทุกเมื่อ",
+  "emailPrefs.enable": "เปิดใช้อีเมลการตลาด",
+  "emailPrefs.unsubscribe": "ยกเลิกการสมัคร",
+  "emailPrefs.pending": "กำลังอัปเดต…",
+  "emailPrefs.enableSuccess": "✓ บันทึกการตั้งค่าแล้ว เปิดใช้อีเมลการตลาดสำหรับที่อยู่นี้แล้ว",
+  "emailPrefs.unsubscribeSuccess": "✓ บันทึกการตั้งค่าแล้ว ปิดใช้อีเมลการตลาดสำหรับที่อยู่นี้แล้ว",
+  "emailPrefs.nonEnumeration": "แบบฟอร์มนี้ให้คำตอบเดียวกันไม่ว่าอีเมลนี้เคยสมัครไว้หรือไม่",
+  "emailPrefs.footerLink": "การตั้งค่าอีเมล",
+  "emailPrefs.privacyControl": "การควบคุมความเป็นส่วนตัว",
 };
 
 export default th;

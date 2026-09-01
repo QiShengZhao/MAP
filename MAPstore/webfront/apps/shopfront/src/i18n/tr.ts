@@ -267,6 +267,16 @@ const tr: Record<string, string> = {
   "price.taxCollected": "Vergi ödeme sırasında tahsil edilir",
   "checkout.dduDisclosure": "İthalat vergileri, harçlar ve gümrükleme ücretleri ödeme sırasında tahsil edilmez. Taşıyıcı bunları teslimatta tahsil edebilir (DDU/DAP).",
   "checkout.estimatedDueOnDelivery": "Teslimatta tahmini ithalat ücretleri: {amount}. Bu bir tahmindir, tarafımızca tahsil edilmiş bir tutar değildir.",
+  "emailPrefs.title": "E-posta tercihleri",
+  "emailPrefs.description": "Bülten e-posta tercihlerinizi yönetin ve istediğiniz zaman abonelikten çıkın.",
+  "emailPrefs.enable": "Pazarlama e-postalarını etkinleştir",
+  "emailPrefs.unsubscribe": "Abonelikten çık",
+  "emailPrefs.pending": "Güncelleniyor…",
+  "emailPrefs.enableSuccess": "✓ Tercih kaydedildi. Bu adres için pazarlama e-postaları etkinleştirildi.",
+  "emailPrefs.unsubscribeSuccess": "✓ Tercih kaydedildi. Bu adres için pazarlama e-postaları devre dışı bırakıldı.",
+  "emailPrefs.nonEnumeration": "Bu form, adres daha önce abone olmuş olsa da olmasa da aynı yanıtı döndürür.",
+  "emailPrefs.footerLink": "E-posta tercihleri",
+  "emailPrefs.privacyControl": "Gizlilik kontrolü",
 };
 
 export default tr;

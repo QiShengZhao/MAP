@@ -99,14 +99,32 @@ async def sync_storefront_customers(db, tenant_id: str, *, limit: int = 500) -> 
     for email, snapshot in customers.items():
         contact = await db.scalar(select(CrmContact).where(
             CrmContact.tenant_id == tenant_id,
-            func.lower(CrmContact.email) == email).order_by(CrmContact.created_at))
+            CrmContact.merged_into_id.is_(None),
+            func.lower(CrmContact.email) == email)
+            .order_by(CrmContact.created_at).with_for_update())
+        if contact is None:
+            # A storefront identity may still use the duplicate's historic
+            # email after CRM merge.  Follow the immutable lineage to the
+            # survivor instead of updating the merged record or recreating its
+            # deterministic primary key.
+            merged = await db.scalar(select(CrmContact).where(
+                CrmContact.tenant_id == tenant_id,
+                CrmContact.merged_into_id.is_not(None),
+                func.lower(CrmContact.email) == email,
+            ).order_by(CrmContact.merged_at.desc(), CrmContact.id.asc()))
+            if merged is not None:
+                contact = await db.scalar(select(CrmContact).where(
+                    CrmContact.tenant_id == tenant_id,
+                    CrmContact.id == merged.merged_into_id,
+                    CrmContact.merged_into_id.is_(None)).with_for_update())
         if contact is None:
             contact = CrmContact(
                 id=_stable_id("crm-contact", tenant_id, email),
                 tenant_id=tenant_id, email=email, name=snapshot["name"],
                 phone=snapshot["phone"], country=snapshot["country"],
                 currency=snapshot["currency"], tags=["shop_customer"],
-                segment="buyer", status="regular")
+                segment="buyer", status="active",
+                lead_source="storefront", lifecycle_stage="customer")
             db.add(contact)
             created_contacts += 1
         else:
@@ -118,6 +136,11 @@ async def sync_storefront_customers(db, tenant_id: str, *, limit: int = 500) -> 
             contact.phone = contact.phone or snapshot["phone"]
             contact.country = contact.country or snapshot["country"]
             contact.currency = snapshot["currency"] or contact.currency
+            if contact.status == "regular":
+                contact.status = "active"
+            if contact.lifecycle_stage == "lead":
+                contact.lifecycle_stage = "customer"
+            contact.lead_source = contact.lead_source or "storefront"
             updated_contacts += 1
         active_orders = [o for o in snapshot["orders"]
                          if o.get("status") not in _CANCELLED]

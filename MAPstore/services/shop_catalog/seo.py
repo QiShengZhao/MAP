@@ -488,9 +488,9 @@ async def llms_txt(db=Depends(get_db)):
     out.append("")
     # 第二部分：品牌介绍（纯文本，100-150 字）
     out.append(
-        f"{STORE_NAME} is a cross-border storefront on the MAP platform, "
-        f"curating first-party audio, computing and home-office gear for US "
-        f"delivery with import charges disclosed at checkout.")
+        f"{STORE_NAME} offers first-party audio, computing and home-office "
+        f"goods for US delivery, with tracking and import charges disclosed "
+        f"at checkout.")
     out.append("")
     # 第三部分：核心产品分类（名称 + 链接 + 一句话说明）
     out.append("Product Categories")

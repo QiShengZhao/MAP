@@ -169,6 +169,7 @@ async def test_self_sync_and_distribution_approval(client, db_session):
     rs = await client.post("/v1/erp/channels/connections/self/sync", headers=h)
     assert rs.status_code == 200, rs.text
     body = rs.json()
+    assert body["ok"] is True
     assert body["status"] == "connected" and body["kind"] == "self"
     assert "inventory" in body["result"] and "orders" in body["result"]
     assert body["result"]["inventory"]["checked"] >= 1
@@ -206,9 +207,34 @@ async def test_self_sync_reports_order_owner_outage(client, monkeypatch):
         "/v1/erp/channels/connections/self/sync", headers=headers)
     assert response.status_code == 200, response.text
     body = response.json()
+    assert body["ok"] is False
     assert body["status"] == "error"
     assert "orders" in body["result"]["errors"]
     assert body["result"]["orders"] == {}
+
+
+async def test_unconfigured_and_unknown_syncs_fail_closed(client, monkeypatch):
+    """A failed provider/unknown channel is never reported as connected."""
+    from app.config import settings
+
+    _, headers = await _register(client, "chan-fail-closed@x.com",
+                                 "chan-fail-closed")
+    monkeypatch.setattr(settings, "ENV", "production")
+    monkeypatch.setattr(settings, "SUPPLY_1688_APP_KEY", "")
+    monkeypatch.setattr(settings, "SUPPLY_1688_API_SECRET", "")
+
+    supply = await client.post(
+        "/v1/erp/channels/connections/1688/sync", headers=headers)
+    assert supply.status_code == 200, supply.text
+    assert supply.json()["ok"] is False
+    assert supply.json()["status"] == "error"
+    assert supply.json()["result"]["error"]
+
+    unknown = await client.post(
+        "/v1/erp/channels/connections/not-a-provider/sync", headers=headers)
+    assert unknown.status_code == 200, unknown.text
+    assert unknown.json()["ok"] is False
+    assert unknown.json()["status"] == "error"
 
 
 # ---------------------------------------------------------------------------

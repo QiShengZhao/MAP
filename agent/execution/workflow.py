@@ -2174,6 +2174,13 @@ class WorkflowEngine:
             payload = {"value": payload}
         wait = bool(node.get("wait", True))
         timeout = max(0, int(node.get("timeout_sec") or 3600))
+        # Persist the parent's running-node/event state before the child uses
+        # its independent session.  Besides making the call chain durable,
+        # this releases SQLite's writer lock in local/test deployments; on
+        # PostgreSQL it prevents a synchronous child from waiting on parent
+        # rows that are still held by an open transaction.
+        async with self._db_lock:
+            await db.commit()
         # 子流程创建/轮询使用独立 session：避免与并行节点共享
         # session 的 flush/commit 交错（见并发落库踩坑）
         async with tenant_session(self.tenant_id) as sub_db:

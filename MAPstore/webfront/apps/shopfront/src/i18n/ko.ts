@@ -267,6 +267,16 @@ const ko: Record<string, string> = {
   "price.taxOnDelivery": "세금은 배송 시 납부",
   "checkout.dduDisclosure": "수입 관세, 세금 및 통관 수수료는 결제 시 수금하지 않습니다. 운송업체가 배송 시 청구할 수 있습니다(DDU/DAP).",
   "checkout.estimatedDueOnDelivery": "배송 시 납부할 예상 수입 비용: {amount}. 이는 견적이며 선납 금액이 아닙니다.",
+  "emailPrefs.title": "이메일 환경설정",
+  "emailPrefs.description": "뉴스레터 이메일 수신 설정을 관리하고 언제든지 수신을 거부할 수 있습니다.",
+  "emailPrefs.enable": "마케팅 이메일 켜기",
+  "emailPrefs.unsubscribe": "구독 취소",
+  "emailPrefs.pending": "업데이트 중…",
+  "emailPrefs.enableSuccess": "✓ 설정이 저장되었습니다. 이 주소의 마케팅 이메일을 활성화했습니다.",
+  "emailPrefs.unsubscribeSuccess": "✓ 설정이 저장되었습니다. 이 주소의 마케팅 이메일을 비활성화했습니다.",
+  "emailPrefs.nonEnumeration": "이전에 구독했는지 여부와 관계없이 이 양식은 동일한 응답을 반환합니다.",
+  "emailPrefs.footerLink": "이메일 환경설정",
+  "emailPrefs.privacyControl": "개인정보 관리",
 };
 
 export default ko;

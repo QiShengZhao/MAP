@@ -45,6 +45,9 @@ TABLE_DB: dict[str, str] = {
     "memory_items": PLATFORM,
     "sandbox_sessions": PLATFORM,
     "billing_accounts": PLATFORM,
+    # Waffo subscription idempotency must commit with BillingAccount.  Shop
+    # payment webhook receipts remain ORDER-owned processed_webhook_events.
+    "billing_webhook_receipts": PLATFORM,
     "api_keys": PLATFORM,              # new-api 调用密钥（一租户多 key）
     # 批次 D · D5：agent 服务账号是身份域，随平台库（鉴权在平台会话）。
     "agent_service_accounts": PLATFORM,
@@ -83,21 +86,18 @@ TABLE_DB: dict[str, str] = {
     "erp_agent_memories": ERP,
     "erp_outbox_events": ERP,
     "erp_audit_events": ERP,
-    # Agent 决策/结果（二期批次 A · N2）。概念上属平台域，但**唯一写方**是
-    # MAPstore/services/shop_erp/api.py 的决策捕获，跑在 CATALOG 会话上；绑 PLATFORM
-    # 会在分库那天写进没有该表的库。按本文件既定的「表随访问方会话」规则
-    # 归 CATALOG，与上面 erp_agent_* 同批。批次 F 的结算器要从平台侧读它时
-    # 走 service_client RPC，不要直连。
+    # Agent 决策/结果由 Agent 内部 API 持久化，随 PLATFORM 权威库；ERP
+    # 只能通过 AgentClient RPC 写入，不能用自身会话直写这些模型。
     "agent_decisions": PLATFORM,
     "decision_outcomes": PLATFORM,
+    # Outcome and its delivery intent commit atomically on PLATFORM; a
+    # retrying DTO-only relay hands the event to the ERP-owned outbox.
+    "decision_outcome_event_outbox": PLATFORM,
     # 外生冲击持久化（3A0-8b，顺手处理 settler.py 同款"零调用方"问题）。
     # 概念上与 guard_targets 同属治理概念，但**唯一读方**
-    # （intelligence.outcome.settler._active_shock）已经持有
-    # session_for(CATALOG) 会话（同一批次里扫 agent_decisions/
-    # decision_outcomes 用的那个），按本文件既定的"表随访问方会话"规则
-    # （与上面 agent_decisions 同一先例）归 CATALOG，避免结算器每条决策
-    # 额外开一个跨库会话。运维直写走 CATALOG 库。
-    "exogenous_shocks": CATALOG,       # lane P 3A0-8b
+    # （intelligence.outcome.settler._active_shock）与决策结算同属平台治理
+    # 事务，因此随 PLATFORM，避免结算器跨库读取权威输入。
+    "exogenous_shocks": PLATFORM,       # lane P 3A0-8b
     # 轨迹归档由 backend/app/scheduling/scheduler.py 的平台会话写，故随平台。
     "agent_trajectories": PLATFORM,
     "eval_cases": PLATFORM,
@@ -193,6 +193,7 @@ TABLE_DB: dict[str, str] = {
     "model_costs": PLATFORM,
     "model_providers": PLATFORM,
     "model_deployments": PLATFORM,
+    "model_route_policies": PLATFORM,
     # Training metadata authority (3E4-1); execution remains external to the
     # platform process and model bytes remain in the model artifact store.
     "training_jobs": PLATFORM,
@@ -221,6 +222,7 @@ TABLE_DB: dict[str, str] = {
     "agent_control_connectors": AGENT_CONTROL,
     "agent_control_bindings": AGENT_CONTROL,
     "agent_control_access_policies": AGENT_CONTROL,
+    "agent_control_audit_events": AGENT_CONTROL,
 
     # ---------------- catalog ----------------
     "products": CATALOG,
@@ -279,6 +281,7 @@ TABLE_DB: dict[str, str] = {
     "payment_methods": ORDER,
     "apac_tax_rules": ORDER,
     "apac_carrier_routes": ERP,
+    "apac_setup_requests": ERP,
     # 批次 E · E1 通知（支持域）
     # APAC notification configuration/outbox is only written by shop_erp;
     # keep it with the ERP workflow that owns dispatch and retries.
@@ -290,6 +293,7 @@ TABLE_DB: dict[str, str] = {
     "customer_points_ledgers": ERP,
     "customer_store_credits": ERP,
     "customer_subscriptions": ERP,
+    "subscription_billing_receipts": ERP,
     "b2b_price_tiers": ERP,
     "b2b_quote_requests": ERP,
     "b2b_quote_lines": ERP,
@@ -322,9 +326,14 @@ TABLE_DB: dict[str, str] = {
     "webhook_subscriptions": ERP,
     "webhook_deliveries": ERP,
     # ERP CRM（跨境 B2B 客户管理 + Agent 智能）
+    "crm_accounts": ERP,
     "crm_contacts": ERP,
+    "crm_deals": ERP,
+    "crm_deal_stage_history": ERP,
     "crm_interactions": ERP,
     "crm_tasks": ERP,
+    "crm_property_definitions": ERP,
+    "crm_saved_views": ERP,
 
     # ---------------- order ----------------
     "orders": ORDER,
@@ -359,6 +368,8 @@ TABLE_DB: dict[str, str] = {
     "processed_webhook_events": ORDER,  # 支付回调幂等表，跟随交易
     "order_erp_stock_outbox": ORDER,    # 订单事务内可靠投递 ERP 库存 RPC
     "checkout_sagas": ORDER,            # Checkout 库存/支付跨服务补偿协调
+    "b2b_order_handoffs": ORDER,        # Approved B2B quote handoff coordinator
+    "subscription_order_handoffs": ORDER,  # Subscription invoice coordinator
     "order_domain_events": ORDER,      # 订单事务内可靠发布领域事实
     # 支付通道配置（B6-4）：与 shipping_zones / tax_rules 同理——收款选路
     # 是下单能力，管理端低频写、交易域逐单读（B6-5 的 get_payment_provider
@@ -368,6 +379,7 @@ TABLE_DB: dict[str, str] = {
     # 推进。把这两张放 ORDER 会导致 shop-erp 的 ERP 会话在物理分库后直接缺表。
     "erp_fulfillment_batches": ERP,
     "erp_fulfillment_items": ERP,
+    "erp_fulfillment_rules": ERP,
     "erp_fulfillment_sagas": ERP,
 
     # ---------------- support ----------------

@@ -238,6 +238,24 @@ export interface RsiPacingQuota {
   };
 }
 
+export interface ModelRoutePolicy {
+  id: string;
+  tenant_id: string;
+  env: string;
+  target: string;
+  version: number;
+  status: "active" | "superseded";
+  operation: "apply" | "rollback";
+  weights: Record<string, number>;
+  source_job_id: string;
+  source_candidate_key: string;
+  previous_policy_id?: string | null;
+  lineage: Record<string, unknown>;
+  created_by: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
 // ── 编排（Workflow）/ MCP ──
 export type WorkflowNodeType =
   | "agent" | "tool" | "condition" | "loop" | "join" | "approval"

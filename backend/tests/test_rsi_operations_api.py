@@ -1,9 +1,15 @@
 """3C6-4 RSI operations API: auth, tenant isolation and real pacing usage."""
+import json
 from datetime import datetime, timedelta
 
+from app.domain.model_registry_models import ModelProvider
 from app.domain.rsi_models import RsiDeploymentRecord
-from app.domain.optimization_models import OptimizationJobRecord
+from app.domain.optimization_models import (
+    OptimizationCandidateRecord,
+    OptimizationJobRecord,
+)
 from app.domain.version_models import PlaybookVersion
+from app.infra.optimization_repo import candidate_evidence_digest
 
 
 async def _register(client, email, tenant_name):
@@ -73,3 +79,158 @@ async def test_rsi_operations_are_tenant_isolated_and_pacing_is_persisted(
     assert quota.status_code == 200
     assert quota.json()["usage"]["deployed_count"] == 2
     assert quota.json()["usage"]["remaining"] == quota.json()["policy"]["weekly_cap"] - 2
+
+
+def _route_job(job_id: str, candidate_key: str,
+               weights: dict[str, float]):
+    target = "commerce.default"
+    encoded = json.dumps(weights, sort_keys=True, separators=(",", ":"))
+    params = {"route_weights": encoded}
+    payload = {"weights": weights, "objective": 0.9}
+    audit = {
+        "gate": {
+            "approved": True,
+            "reason": "approved",
+            "change_type": "model",
+            "rsi_level": "L-A",
+            "target": target,
+            "description": "operator-approved route",
+        },
+        "human_confirmation": {
+            "confirmed_by": "route-reviewer@example.test",
+            "confirmed_at": "2026-08-31T12:00:00+00:00",
+            "actor_role": "platform_operator",
+            "note": "reviewed",
+        },
+        "candidate_digest": candidate_evidence_digest(
+            change_type="model",
+            rsi_level="L-A",
+            target=target,
+            params=params,
+            payload=payload,
+        ),
+    }
+    return (
+        OptimizationJobRecord(
+            id=job_id,
+            tenant_id="tenant-a",
+            kind="l_a_model_route",
+            status="closed",
+            objective_metric="route_objective",
+            objective_direction="maximize",
+            search_space={"choices": {"route_weights": [encoded]}},
+        ),
+        OptimizationCandidateRecord(
+            tenant_id="tenant-a",
+            job_id=job_id,
+            candidate_key=candidate_key,
+            change_type="model",
+            rsi_level="L-A",
+            target=target,
+            params=params,
+            payload=payload,
+            status="evaluated",
+            score=0.9,
+            reward=0,
+            rank=1,
+            applied=True,
+            human_confirmed_by="route-reviewer@example.test",
+            human_confirmed_at="2026-08-31T12:00:00+00:00",
+            human_confirmed_role="platform_operator",
+            apply_audit=audit,
+        ),
+    )
+
+
+async def test_model_route_policy_apply_list_and_compare_and_set_rollback(
+        client, db_session):
+    admin = await _platform_admin(
+        client, db_session, email="route-admin@example.com")
+    tampered_job, tampered_candidate = _route_job(
+        "route-api-job-tampered", "route-api-candidate-tampered",
+        {"provider-a": 1})
+    tampered_encoded = json.dumps(
+        {"provider-b": 1}, sort_keys=True, separators=(",", ":"))
+    tampered_candidate.params = {"route_weights": tampered_encoded}
+    tampered_candidate.payload = {
+        "weights": {"provider-b": 1}, "objective": 0.9}
+    db_session.add_all([
+        ModelProvider(
+            tenant_id="tenant-a", env="prod", name="provider-a",
+            provider_type="openai", config={"secret_ref": "secret://a"}),
+        ModelProvider(
+            tenant_id="tenant-a", env="prod", name="provider-b",
+            provider_type="openai", config={"secret_ref": "secret://b"}),
+        *_route_job("route-api-job-1", "route-api-candidate-1",
+                    {"provider-a": 8, "provider-b": 2}),
+        *_route_job("route-api-job-2", "route-api-candidate-2",
+                    {"provider-a": 1, "provider-b": 9}),
+        tampered_job,
+        tampered_candidate,
+    ])
+    await db_session.commit()
+
+    body1 = {
+        "tenant_id": "tenant-a", "env": "prod",
+        "job_id": "route-api-job-1",
+        "candidate_key": "route-api-candidate-1",
+    }
+    first = await client.post(
+        "/v1/rsi/model-route-policies/apply", headers=admin, json=body1)
+    assert first.status_code == 200, first.text
+    assert first.json()["weights"] == {"provider-a": 0.8, "provider-b": 0.2}
+
+    # The serving endpoint accepts identities only; raw client weights are a
+    # schema error rather than an alternate bypass around persisted evidence.
+    smuggled = await client.post(
+        "/v1/rsi/model-route-policies/apply", headers=admin,
+        json={**body1, "weights": {"provider-b": 1}})
+    assert smuggled.status_code == 422
+    tampered = await client.post(
+        "/v1/rsi/model-route-policies/apply", headers=admin, json={
+            "tenant_id": "tenant-a", "env": "prod",
+            "job_id": "route-api-job-tampered",
+            "candidate_key": "route-api-candidate-tampered",
+        })
+    assert tampered.status_code == 422
+    assert "changed after gate" in tampered.text
+
+    second = await client.post(
+        "/v1/rsi/model-route-policies/apply", headers=admin, json={
+            "tenant_id": "tenant-a", "env": "prod",
+            "job_id": "route-api-job-2",
+            "candidate_key": "route-api-candidate-2",
+        })
+    assert second.status_code == 200, second.text
+    assert second.json()["version"] == 2
+
+    listed = await client.get(
+        "/v1/rsi/model-route-policies?tenant_id=tenant-a&env=prod",
+        headers=admin)
+    assert listed.status_code == 200
+    assert {(row["version"], row["status"])
+            for row in listed.json()["policies"]} == {
+                (1, "superseded"), (2, "active")}
+
+    rollback_body = {
+        "tenant_id": "tenant-a",
+        "idempotency_key": "incident-route-api-1",
+        "reason": "provider-b error spike",
+    }
+    rolled_back = await client.post(
+        f"/v1/rsi/model-route-policies/{second.json()['id']}/rollback",
+        headers=admin, json=rollback_body)
+    assert rolled_back.status_code == 200, rolled_back.text
+    assert rolled_back.json()["version"] == 3
+    assert rolled_back.json()["weights"] == first.json()["weights"]
+    replay = await client.post(
+        f"/v1/rsi/model-route-policies/{second.json()['id']}/rollback",
+        headers=admin, json=rollback_body)
+    assert replay.status_code == 200
+    assert replay.json()["id"] == rolled_back.json()["id"]
+
+    stale = await client.post(
+        f"/v1/rsi/model-route-policies/{second.json()['id']}/rollback",
+        headers=admin, json={**rollback_body,
+                             "idempotency_key": "incident-route-api-stale"})
+    assert stale.status_code == 409

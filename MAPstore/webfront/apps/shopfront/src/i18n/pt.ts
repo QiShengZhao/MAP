@@ -267,6 +267,16 @@ const pt: Record<string, string> = {
   "price.taxCollected": "Imposto cobrado no checkout",
   "checkout.dduDisclosure": "Direitos aduaneiros, impostos e taxas de despacho não são cobrados no checkout. A transportadora pode cobrá-los na entrega (DDU/DAP).",
   "checkout.estimatedDueOnDelivery": "Encargos de importação estimados na entrega: {amount}. É uma estimativa, não um valor cobrado por nós.",
+  "emailPrefs.title": "Preferências de e-mail",
+  "emailPrefs.description": "Gerencie as preferências da newsletter e cancele a inscrição quando quiser.",
+  "emailPrefs.enable": "Ativar e-mails de marketing",
+  "emailPrefs.unsubscribe": "Cancelar inscrição",
+  "emailPrefs.pending": "Atualizando…",
+  "emailPrefs.enableSuccess": "✓ Preferência salva. Os e-mails de marketing estão ativados para este endereço.",
+  "emailPrefs.unsubscribeSuccess": "✓ Preferência salva. Os e-mails de marketing estão desativados para este endereço.",
+  "emailPrefs.nonEnumeration": "Este formulário retorna a mesma resposta, independentemente de o endereço já estar inscrito.",
+  "emailPrefs.footerLink": "Preferências de e-mail",
+  "emailPrefs.privacyControl": "Controle de privacidade",
 };
 
 export default pt;

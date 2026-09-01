@@ -71,6 +71,7 @@ async def test_fulfillment_resolves_carrier_master_to_adapter_key(
     monkeypatch.setattr(erp_api, "enqueue_fulfillment_saga", enqueue)
     monkeypatch.setattr(erp_api, "dispatch_pending_fulfillment_sagas", no_dispatch)
     monkeypatch.setattr(erp_api, "_default_warehouse", warehouse)
+    monkeypatch.setattr(erp_api, "route_fulfillment_package", warehouse)
 
     result = await erp_api.ship_batch(
         batch.id,

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta
 
 from types import SimpleNamespace
@@ -336,6 +337,24 @@ async def seller_balance(db, tenant_id: str) -> dict:
         select(func.coalesce(func.sum(SellerPayout.amount_cents), 0)).where(
             SellerPayout.tenant_id == tenant_id,
             SellerPayout.status == "paid")) or 0)
+    pending_rows = (await db.execute(
+        select(SellerPayout.currency,
+               func.coalesce(func.sum(SellerPayout.amount_cents), 0))
+        .where(SellerPayout.tenant_id == tenant_id,
+               SellerPayout.status == "requested")
+        .group_by(SellerPayout.currency))).all()
+    paid_rows = (await db.execute(
+        select(SellerPayout.currency,
+               func.coalesce(func.sum(SellerPayout.amount_cents), 0))
+        .where(SellerPayout.tenant_id == tenant_id,
+               SellerPayout.status == "paid")
+        .group_by(SellerPayout.currency))).all()
+    pending_by_currency = {
+        str(code or "USD").upper(): int(amount or 0)
+        for code, amount in pending_rows}
+    paid_by_currency = {
+        str(code or "USD").upper(): int(amount or 0)
+        for code, amount in paid_rows}
     return {
         "balance_cents": balance,                       # 可提现（已扣冻结）
         "sales_cents": by_type.get(SALE, 0),
@@ -344,8 +363,14 @@ async def seller_balance(db, tenant_id: str) -> dict:
         "commission_refund_cents": by_type.get(COMMISSION_REFUND, 0),
         "payout_pending_cents": pending,                # 提现审核中（已冻结）
         "payout_paid_cents": paid_out,
+        "payout_pending_by_currency": pending_by_currency,
+        "payout_paid_by_currency": paid_by_currency,
         # 以下三个是 B5-3 新增的诚实字段，既有键的语义一个没动
         "currencies": by_currency,                      # {币种: 面值合计}
+        # Explicit name for callers that need to make a payout decision.  The
+        # legacy balance_cents remains for single-currency clients and is not
+        # used by request_payout when more than one currency is present.
+        "available_by_currency": by_currency,
         "mixed_currency": len(by_currency) > 1,
         "balance_usd_cents": balance_usd,               # None = 有流水缺快照
     }
@@ -386,22 +411,52 @@ async def _balance_by_currency(db, tenant_id: str) -> tuple[dict, int | None]:
 
 async def request_payout(db, tenant_id: str, amount_cents: int,
                          method: str = "bank", account_info: str = "",
-                         note: str = "") -> SellerPayout:
-    """提现申请：校验余额 → 建提现单 + 写负向流水冻结。调用方 commit。"""
+                         note: str = "", currency: str = "") -> SellerPayout:
+    """提现申请：按币种校验余额后建单并写负向流水冻结。
+
+    The historical API omitted currency and remains valid when exactly one
+    currency has a positive balance.  Once a seller has balances in multiple
+    currencies, an explicit ISO-4217 code is mandatory; face values in EUR and
+    USD are never added to authorize a withdrawal.
+    """
     from fastapi import HTTPException
     if amount_cents <= 0:
         raise HTTPException(400, "amount must be positive")
+    selected_currency = (currency or "").strip().upper()
+    if selected_currency and not re.fullmatch(r"[A-Z]{3}", selected_currency):
+        raise HTTPException(400, "currency must be a 3-letter ISO code")
+    # Serialize withdrawals for this seller before reading the balance.  A
+    # payout freezes funds by appending a negative ledger entry; without this
+    # lock two concurrent requests could both authorize against the same sale
+    # rows and overdraw the currency bucket.  A seller with no ledger rows has
+    # no positive balance and therefore cannot pass the check below.
+    await db.execute(select(SellerLedgerEntry.id).where(
+        SellerLedgerEntry.tenant_id == tenant_id).with_for_update())
     bal = await seller_balance(db, tenant_id)
-    if amount_cents > bal["balance_cents"]:
-        raise HTTPException(400, "amount exceeds available balance")
+    available = {
+        str(code).upper(): int(value or 0)
+        for code, value in (bal.get("available_by_currency") or {}).items()
+        if int(value or 0) > 0
+    }
+    if not selected_currency:
+        if len(available) > 1:
+            raise HTTPException(
+                400, "currency is required when multiple currencies have balances")
+        selected_currency = next(iter(available), "USD")
+    currency_balance = int(available.get(selected_currency, 0))
+    if amount_cents > currency_balance:
+        raise HTTPException(
+            400, f"amount exceeds available balance for {selected_currency}")
     payout = SellerPayout(tenant_id=tenant_id, amount_cents=amount_cents,
-                          method=method, account_info=account_info,
+                          currency=selected_currency, method=method,
+                          account_info=account_info,
                           seller_note=note, status="requested")
     db.add(payout)
     await db.flush()
     db.add(SellerLedgerEntry(
         tenant_id=tenant_id, entry_type=PAYOUT, ref_id=payout.id,
-        amount_cents=-amount_cents, memo="提现申请冻结"))
+        amount_cents=-amount_cents, currency=selected_currency,
+        memo="提现申请冻结"))
     await db.flush()
     return payout
 
@@ -422,8 +477,19 @@ async def _payout_with_retry(gw, **kw) -> "object":
             res = type("R", (), {"success": False, "provider": gw.provider,
                                  "error": str(ex), "transaction_id": "",
                                  "raw": {}})()
-        if res.success:
+        if not hasattr(res, "success"):
+            res = type("R", (), {
+                "success": False, "provider": getattr(gw, "provider", "unknown"),
+                "error": "gateway returned an invalid response",
+                "transaction_id": "", "raw": {},
+            })()
+        if res.success and str(res.transaction_id or "").strip():
             return res
+        if res.success:
+            # A successful response without a provider reference cannot be
+            # reconciled safely. Retry it under the same fail-closed rule.
+            res.success = False
+            res.error = res.error or "gateway returned no transaction id"
         last = res
         if attempt < settings.PAYOUT_MAX_RETRIES:
             await asyncio.sleep(settings.PAYOUT_RETRY_BACKOFF * (2 ** attempt))
@@ -475,17 +541,32 @@ async def settle_payout(db, payout: SellerPayout, approve: bool,
             gw, amount_cents=payout.amount_cents, currency=payout.currency,
             method=payout.method, account_info=payout.account_info,
             payout_id=payout.id, tenant_id=payout.tenant_id)
-        if res.success:
-            payout.status = "paid"
+        # A gateway success without an immutable provider reference is
+        # ambiguous: marking the payout paid would make reconciliation and
+        # retry safety impossible.  Treat it as a failure and keep the amount
+        # requested/frozen until a real transfer id is available.
+        if res.success and str(res.transaction_id or "").strip():
             payout.external_ref = res.transaction_id
+            if res.transfer_status == "paid":
+                payout.status = "paid"
+            else:
+                # Request acceptance is not settlement confirmation.  Keep
+                # the amount frozen in ``requested`` until a signed provider
+                # callback confirms the terminal paid state.
+                payout.status = "requested"
+                payout.settled_at = None
+                payout.admin_note = (
+                    f"{payout.admin_note} | 打款已提交[{res.provider}]，等待通道确认"
+                )[:255]
         else:
             # 真实通道失败：保持 requested，记录错误，人工重试
             payout.status = "requested"
             payout.settled_at = None
+            error = res.error or "gateway returned no transaction id"
             payout.admin_note = (
-                f"{payout.admin_note} | 打款失败[{res.provider}]: {res.error}"
+                f"{payout.admin_note} | 打款失败[{res.provider}]: {error}"
             )[:255]
-            log.warning("payout %s gateway failed: %s", payout.id, res.error)
+            log.warning("payout %s gateway failed: %s", payout.id, error)
             await db.flush()
             return payout
     else:
@@ -493,6 +574,7 @@ async def settle_payout(db, payout: SellerPayout, approve: bool,
         db.add(SellerLedgerEntry(
             tenant_id=payout.tenant_id, entry_type=PAYOUT_REVERSAL,
             ref_id=payout.id, amount_cents=payout.amount_cents,
+            currency=payout.currency,
             memo="提现被驳回，冻结金额退回"))
     await db.flush()
     return payout

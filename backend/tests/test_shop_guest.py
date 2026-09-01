@@ -5,6 +5,7 @@ from sqlalchemy import select
 from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
 from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, ShippingZone
+from MAPstore.backend.domain.order_models import CheckoutSaga
 
 pytestmark = pytest.mark.asyncio
 
@@ -180,6 +181,9 @@ async def test_logged_in_order_has_no_guest_token(client, db_session,
     assert r.json()["guest_token"] is None
     order = await db_session.get(Order, r.json()["order_id"])
     assert order.user_id and order.guest_email == ""
+    saga = await db_session.scalar(select(CheckoutSaga).where(
+        CheckoutSaga.order_id == order.id))
+    assert saga and saga.checkout_payload["customer_email"] == "member@x.com"
 
 
 async def test_invalid_bearer_token_is_rejected_not_treated_as_guest(

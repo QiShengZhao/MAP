@@ -121,7 +121,10 @@ def test_original_tick_jobs_registered_in_original_order():
 def test_original_background_jobs_plus_guard_metrics_timer_registered():
     bg = set(registry.background_job_names())
     assert bg == {"resume_scanner_loop", "stale_paused_scanner_loop",
-                 "trajectory_archive_loop", "guard_metrics_timer",
+                 # Trajectory archival is Agent-owned and is started by
+                 # agent.main; registering it here would run a duplicate in
+                 # the platform scheduler process.
+                 "guard_metrics_timer",
                  "outcome_settler_timer",
                  # 3B2-1：Eval-prod 背离监控周报定时任务，见
                  # agent.intelligence.eval_registry.divergence_job。
@@ -139,9 +142,6 @@ def test_original_background_jobs_plus_guard_metrics_timer_registered():
                  # 3A2-6：domain-events Avro→JSON 桥接常驻模式（见
                  # analytics.ingest.domain_events_bridge）。
                  "domain_events_bridge_timer",
-                 # 3A1-3：domain-events 影子对比两周调度（见
-                 # app.eventbus.domain_events_shadow）。
-                 "domain_events_shadow_report_timer",
                  # 3A6-2：PG 明细表清理任务（ADR-21，见
                  # agent.intelligence.governance.retention）。flag 默认关。
                  "retention_sweeper_timer",

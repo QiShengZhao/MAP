@@ -310,6 +310,16 @@ const en: Record<string, string> = {
   "price.taxOnDelivery": "Taxes due on delivery",
   "checkout.dduDisclosure": "Import duties, taxes, and brokerage are not collected at checkout. Your carrier may collect them on delivery (DDU/DAP).",
   "checkout.estimatedDueOnDelivery": "Estimated import charges due on delivery: {amount}. This is an estimate, not a prepaid amount.",
+  "emailPrefs.title": "Email preferences",
+  "emailPrefs.description": "Manage newsletter email preferences and opt out at any time.",
+  "emailPrefs.enable": "Enable marketing email",
+  "emailPrefs.unsubscribe": "Unsubscribe",
+  "emailPrefs.pending": "Updating…",
+  "emailPrefs.enableSuccess": "✓ Preference saved. Marketing email is enabled for this address.",
+  "emailPrefs.unsubscribeSuccess": "✓ Preference saved. Marketing email is disabled for this address.",
+  "emailPrefs.nonEnumeration": "This form returns the same response whether or not the address was previously subscribed.",
+  "emailPrefs.footerLink": "Email preferences",
+  "emailPrefs.privacyControl": "Privacy control",
 };
 
 

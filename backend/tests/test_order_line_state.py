@@ -10,8 +10,9 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+from app.infra.db_bindings import ORDER
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, Shipment
 
 pytestmark = pytest.mark.asyncio
@@ -31,29 +32,33 @@ def _backfill_sql() -> tuple[str, ...]:
     return mod.BACKFILL_SQL
 
 
-async def _platform(db):
-    pt = await db.scalar(select(Tenant).where(
-        Tenant.slug == PLATFORM_TENANT_SLUG))
-    if not pt:
-        pt = Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
-                    plan="enterprise")
-        db.add(pt)
-        await db.flush()
-    return pt
+@pytest.fixture
+async def db_session(db_engines):
+    """Run ORM and migration Core SQL against the ORDER physical owner.
+
+    The repository-wide fixture routes mapped ORM classes with ``binds`` but
+    an unqualified ``text()`` statement uses its PLATFORM default bind.  A
+    migration is executed separately against each owner database, so this
+    focused test needs a plain ORDER-bound session to exercise the real
+    deployment topology.
+    """
+    factory = async_sessionmaker(db_engines[ORDER], expire_on_commit=False)
+    async with factory() as session:
+        yield session
 
 
 async def _order(db, no: str, status: str, qty: int = 3,
                  with_shipment: bool = False) -> Order:
-    pt = await _platform(db)
-    order = Order(tenant_id=pt.id, user_id="u-ls", order_no=no, status=status,
+    tenant_id = "tenant-line-state"
+    order = Order(tenant_id=tenant_id, user_id="u-ls", order_no=no, status=status,
                   currency="USD", subtotal_cents=3000, total_cents=3000,
                   address=ADDR)
     db.add(order)
     await db.flush()
-    db.add(OrderItem(tenant_id=pt.id, order_id=order.id, product_id="p-1",
+    db.add(OrderItem(tenant_id=tenant_id, order_id=order.id, product_id="p-1",
                      product_name="杯子", unit_price_cents=1000, qty=qty))
     if with_shipment:
-        db.add(Shipment(tenant_id=pt.id, order_id=order.id, carrier="ups",
+        db.add(Shipment(tenant_id=tenant_id, order_id=order.id, carrier="ups",
                         tracking_no=f"TRK-{no}"))
     await db.commit()
     return order

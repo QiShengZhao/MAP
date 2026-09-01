@@ -83,6 +83,13 @@ class Settings(BaseSettings):
     SMTP_USER: str = ""
     SMTP_PASSWORD: str = ""
     SMTP_FROM: str = ""                       # 空则用 SMTP_USER
+    # Notification adapters read provider credentials either from these
+    # explicitly scoped settings or from an encrypted NotificationProvider
+    # secret reference; raw message payloads never carry access tokens.
+    LINE_CHANNEL_ACCESS_TOKEN: str = ""
+    WHATSAPP_ACCESS_TOKEN: str = ""
+    WHATSAPP_PHONE_NUMBER_ID: str = ""
+    WHATSAPP_API_VERSION: str = "v20.0"
     EMAIL_CODE_TTL_SECONDS: int = 600
     REQUIRE_EMAIL_CODE: bool = True           # 注册必须邮箱验证码（测试环境可关）
     # 短信验证码：unisms（合一短信，国内主用）/ twilio（海外备选）
@@ -97,6 +104,9 @@ class Settings(BaseSettings):
     RATE_LIMIT_DEFAULT: str = "120/minute"
     RATE_LIMIT_AUTH: str = "10/minute"
     SECURE_COOKIES: bool = False
+    # Webhook subscriptions remain HTTPS-only unless a test/development
+    # process explicitly opts into local HTTP endpoints.
+    WEBHOOK_ALLOW_LOCAL_HTTP: bool = False
 
     # 模型
     OPENAI_API_KEY: str = ""
@@ -109,6 +119,10 @@ class Settings(BaseSettings):
     MODEL_REGISTRY_ENABLED: bool = False
     MODEL_REGISTRY_TENANT_ID: str = ""
     MODEL_REGISTRY_ENV: str = ""
+    # Opt-in governed provider weights.  When enabled, policy-authority
+    # failures are fail-closed rather than silently bypassing an approved
+    # rollout.  Routes without an active policy retain baseline ordering.
+    MODEL_ROUTE_POLICY_ENABLED: bool = False
 
     # ---- ERP 智能运营（Agent 化）----
     # 灰度开关：false 时全部 agent 调用点降级为规则/默认值，核心业务不受影响
@@ -153,7 +167,9 @@ class Settings(BaseSettings):
     PAYOUT_MAX_RETRIES: int = 2             # 打款瞬时失败重试次数（指数退避）
     PAYOUT_RETRY_BACKOFF: float = 0.5       # 重试退避基数（秒）
     STRIPE_SECRET_KEY: str = ""
+    PAYOUT_STRIPE_WEBHOOK_SECRET: str = ""  # Stripe Connect payout endpoint secret
     WISE_API_TOKEN: str = ""
+    PAYOUT_WISE_WEBHOOK_SECRET: str = ""  # Wise callback HMAC secret
     PAYPAL_CLIENT_ID: str = ""
     PAYPAL_SECRET: str = ""
 
@@ -270,6 +286,9 @@ class Settings(BaseSettings):
     STRIPE_SHOP_KEY: str = ""                 # sk_test_ / sk_live_
     STRIPE_SHOP_WEBHOOK_SECRET: str = ""      # whsec_；轮换窗口可逗号分隔新旧值
     SHOP_LOW_STOCK_THRESHOLD: int = 5         # 库存穿越该阈值时邮件预警
+    # 未支付结算在此时间后进入营销弃购事件；只触发 consent-aware dry-run Flow。
+    SHOP_ABANDONED_CHECKOUT_MINUTES: int = 60
+    SHOP_ABANDONED_CHECKOUT_POLL_SECONDS: int = 300
     STRIPE_PRICE_BASE_MONTH: str = ""
     STRIPE_PRICE_BASE_YEAR: str = ""
     STRIPE_PRICE_SEAT_MONTH: str = ""

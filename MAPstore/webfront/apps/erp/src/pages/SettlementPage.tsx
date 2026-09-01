@@ -23,6 +23,7 @@ export function SettlementPage() {
   const toast = useToast();
   const [showApply, setShowApply] = useState(false);
   const [amount, setAmount] = useState("");
+  const [selectedCurrency, setSelectedCurrency] = useState("");
   const [method, setMethod] = useState("bank");
   const [account, setAccount] = useState("");
   const [note, setNote] = useState("");
@@ -58,14 +59,19 @@ export function SettlementPage() {
   const err = (e: unknown, fallback: string) => toast.err(e instanceof ApiClientError ? e.message : fallback);
   const invalidate = () => qc.invalidateQueries({ queryKey: ["erp", "settlement"] });
 
-  const balance = data?.balance_cents ?? 0;
-  const currency = (data?.recent[0]?.currency) || payouts?.payouts[0]?.currency || "USD";
+  const balances = data?.available_by_currency ?? data?.currencies ?? {};
+  const balanceCurrencies = Object.keys(balances).filter((code) => (balances[code] ?? 0) > 0).sort();
+  const currency = selectedCurrency || balanceCurrencies[0]
+    || data?.recent[0]?.currency || payouts?.payouts[0]?.currency || "USD";
+  const balance = balances[currency]
+    ?? (data?.mixed_currency ? 0 : data?.balance_cents ?? 0);
+  const hasWithdrawableBalance = balanceCurrencies.length > 0 || balance > 0;
 
   const apply = useMutation({
     mutationFn: () => {
       const cents = Math.round((parseFloat(amount) || 0) * 100);
       return erpApi(api).requestShopPayout({
-        amount_cents: cents, method, account_info: account, note,
+        amount_cents: cents, currency, method, account_info: account, note,
       });
     },
     onSuccess: () => {
@@ -155,7 +161,7 @@ export function SettlementPage() {
             <Button variant="ghost" disabled={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
               导出收入报表 CSV
             </Button>
-            <Button variant="primary" disabled={balance <= 0} onClick={() => setShowApply(true)}>
+            <Button variant="primary" disabled={!hasWithdrawableBalance} onClick={() => setShowApply(true)}>
               申请提现
             </Button>
           </>
@@ -163,11 +169,13 @@ export function SettlementPage() {
       />
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
-        {metrics.map((m) => (
+        {(data?.mixed_currency
+          ? Object.entries(balances).map(([code, cents]) => ({ label: `${code} 可提现`, cents, currency: code, tone: "pos" as const }))
+          : metrics.map((m) => ({ ...m, currency }))).map((m) => (
           <Card key={m.label} bodyClass="p-3">
             <p className="text-xs text-dim">{m.label}</p>
             <p className={`mt-1 text-lg font-semibold ${m.tone === "pos" ? "text-ok" : m.tone === "neg" ? "text-err" : "text-text"}`}>
-              {fmtMoney(m.cents, currency)}
+              {fmtMoney(m.cents, m.currency)}
             </p>
           </Card>
         ))}
@@ -250,6 +258,17 @@ export function SettlementPage() {
           <div className="rounded-md bg-surface p-3 text-dim">
             当前可提现余额：<b className="text-text">{fmtMoney(balance, currency)}</b>
           </div>
+          {balanceCurrencies.length > 1 && (
+            <div>
+              <label className="mb-1 block text-xs text-dim">提现币种</label>
+              <select className={selectCls} value={currency}
+                onChange={(e) => setSelectedCurrency(e.target.value)}>
+                {balanceCurrencies.map((code) => (
+                  <option key={code} value={code}>{code} · {fmtMoney(balances[code], code)}</option>
+                ))}
+              </select>
+            </div>
+          )}
           <div>
             <label className="mb-1 block text-xs text-dim">提现金额（{currency}）</label>
             <input className={inputCls} type="number" min="0" step="0.01"
@@ -261,9 +280,6 @@ export function SettlementPage() {
             <label className="mb-1 block text-xs text-dim">收款方式</label>
             <select className={selectCls} value={method} onChange={(e) => setMethod(e.target.value)}>
               <option value="bank">银行电汇</option>
-              <option value="paypal">PayPal</option>
-              <option value="wise">Wise</option>
-              <option value="crypto">加密货币</option>
             </select>
           </div>
           <div>

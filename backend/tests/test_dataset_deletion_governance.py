@@ -19,7 +19,11 @@ from agent.intelligence.dataset.deletion_eligibility import (
     DatasetDeletionEligibilityRequest, DatasetDeletionEligibilityService,
 )
 from agent.intelligence.dataset.deletion_governance import DatasetDeletionGovernanceAuthority
-from agent.intelligence.dataset.parquet import GovernedParquetPublisher, SampleContentResolver
+from agent.intelligence.dataset.parquet import (
+    GovernedParquetPublisher,
+    ParquetAuthorizationReceipt,
+    SampleContentResolver,
+)
 
 _NOW = datetime(2026, 8, 25, 12, tzinfo=timezone.utc)
 
@@ -30,6 +34,9 @@ class _Store:
 
     async def put(self, key, body, *, mime, bucket):
         self.objects[(bucket, key)] = body
+
+    async def get(self, key, *, bucket):
+        return self.objects[(bucket, key)]
 
 
 class _EmptyResolver(SampleContentResolver):
@@ -84,9 +91,20 @@ async def _seed(session, *, legal_hold=False, references_clear=True,
 
 async def _publish_inventory(session, dataset, version):
     store = _Store()
+
+    def authorize(request):
+        return ParquetAuthorizationReceipt(
+            request_id=request.request_id, tenant_id=request.tenant_id,
+            env=request.env, dataset_id=request.dataset_id,
+            version=request.version, actor_id=request.actor_id,
+            object_key=request.object_key, row_count=request.row_count,
+            content_hash=request.content_hash, operation=request.operation,
+            allowed=True, authority="deletion-governance-test",
+            authority_version="v1", authorized_at=_NOW.isoformat())
+
     publisher = GovernedParquetPublisher(
         session, storage=store, bucket="map-datasets", bucket_ensurer=lambda _bucket: None,
-        authorizer=lambda _request: True, content_resolver=_EmptyResolver())
+        authorizer=authorize, content_resolver=_EmptyResolver())
     result = await publisher.publish(tenant_id=dataset.tenant_id, env="sim",
                                      dataset_id=dataset.id, version=version.version, actor_id="reviewer")
     inventory = await session.scalar(select(DatasetPublishedObjectInventory).where(

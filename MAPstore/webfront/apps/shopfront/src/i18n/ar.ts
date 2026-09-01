@@ -267,6 +267,16 @@ const ar: Record<string, string> = {
   "price.taxCollected": "الضريبة المحصّلة عند الدفع",
   "checkout.dduDisclosure": "لا تُحصّل رسوم الاستيراد والضرائب والتخليص عند الدفع. قد يَحصّل الناقل هذه الرسوم عند التسليم (DDU/DAP).",
   "checkout.estimatedDueOnDelivery": "رسوم الاستيراد المقدّرة المستحقة عند التسليم: {amount}. هذا تقدير وليس مبلغًا مدفوعًا مسبقًا.",
+  "emailPrefs.title": "تفضيلات البريد الإلكتروني",
+  "emailPrefs.description": "أدر تفضيلات النشرة البريدية وألغِ الاشتراك في أي وقت.",
+  "emailPrefs.enable": "تفعيل رسائل التسويق",
+  "emailPrefs.unsubscribe": "إلغاء الاشتراك",
+  "emailPrefs.pending": "جارٍ التحديث…",
+  "emailPrefs.enableSuccess": "✓ تم حفظ التفضيل. تم تفعيل رسائل التسويق لهذا العنوان.",
+  "emailPrefs.unsubscribeSuccess": "✓ تم حفظ التفضيل. تم تعطيل رسائل التسويق لهذا العنوان.",
+  "emailPrefs.nonEnumeration": "يعرض هذا النموذج الاستجابة نفسها سواء كان العنوان مشتركًا سابقًا أم لا.",
+  "emailPrefs.footerLink": "تفضيلات البريد الإلكتروني",
+  "emailPrefs.privacyControl": "التحكم بالخصوصية",
 };
 
 export default ar;

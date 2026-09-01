@@ -119,7 +119,8 @@ async def atomic_adjust_stock(db, tid, warehouse_id, product_id, variant_id,
         idempotency_key=f"inventory-adjusted:{movement_id}",
         aggregate_type="stock_movement", aggregate_id=movement_id,
         payload={"product_id": product_id, "variant_id": variant_id,
-                 "delta": delta, "reason": reason, "ref_id": ref_id,
+                 "delta": delta, "type": mtype,
+                 "reason": reason, "ref_id": ref_id,
                  "movement_id": movement_id})
     if sync_catalog and catalog_client.remote:
         await enqueue_event(db, tenant_id=tid,

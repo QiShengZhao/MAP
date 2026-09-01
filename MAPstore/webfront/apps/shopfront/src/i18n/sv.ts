@@ -267,6 +267,16 @@ const sv: Record<string, string> = {
   "price.taxCollected": "Skatt tas ut i kassan",
   "checkout.dduDisclosure": "Importtullar, skatter och klareringsavgifter tas inte ut i kassan. Transportören kan ta ut dem vid leverans (DDU/DAP).",
   "checkout.estimatedDueOnDelivery": "Beräknade importavgifter vid leverans: {amount}. Detta är en uppskattning, inte ett belopp som tagits ut av oss.",
+  "emailPrefs.title": "E-postinställningar",
+  "emailPrefs.description": "Hantera dina nyhetsbrevsinställningar och avregistrera dig när som helst.",
+  "emailPrefs.enable": "Aktivera marknadsföringsmejl",
+  "emailPrefs.unsubscribe": "Avsluta prenumeration",
+  "emailPrefs.pending": "Uppdaterar…",
+  "emailPrefs.enableSuccess": "✓ Inställningen har sparats. Marknadsföringsmejl är aktiverade för adressen.",
+  "emailPrefs.unsubscribeSuccess": "✓ Inställningen har sparats. Marknadsföringsmejl är inaktiverade för adressen.",
+  "emailPrefs.nonEnumeration": "Formuläret ger samma svar oavsett om adressen tidigare varit prenumerant.",
+  "emailPrefs.footerLink": "E-postinställningar",
+  "emailPrefs.privacyControl": "Integritetskontroll",
 };
 
 export default sv;

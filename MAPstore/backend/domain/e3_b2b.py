@@ -56,6 +56,15 @@ class B2bQuoteRequest(Base):
         DateTime, nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True)
+    # Durable ERP-side receipt for the Order handoff.  These fields are only
+    # written after Order has acknowledged creation; an empty order_id means
+    # the quote has not been handed off successfully yet.
+    handoff_idempotency_key: Mapped[str] = mapped_column(
+        String(128), default="", index=True)
+    handoff_request_hash: Mapped[str] = mapped_column(
+        String(64), default="")
+    order_id: Mapped[str] = mapped_column(
+        String(36), default="", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,

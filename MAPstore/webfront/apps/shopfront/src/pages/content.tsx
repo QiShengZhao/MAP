@@ -26,9 +26,82 @@ import {
   useProducts,
   useSaleProducts,
   useSendContactMessage,
+  useSession,
   useSubscribeNewsletter,
+  useUnsubscribeNewsletter,
   useWishlist,
 } from "@/api/hooks";
+
+/* ============ 邮件偏好 / 退订 ============ */
+export function EmailPreferencesPage() {
+  const { t } = useI18n();
+  const [email, setEmail] = useState("");
+  const subscribe = useSubscribeNewsletter();
+  const unsubscribe = useUnsubscribeNewsletter();
+  const pending = subscribe.isPending || unsubscribe.isPending;
+  useSeo({
+    title: t("emailPrefs.title"),
+    description: t("emailPrefs.description"),
+    canonical: pageUrl("/email-preferences"),
+    noindex: true,
+  });
+  return (
+    <Container className="py-16">
+      <div className="mx-auto max-w-xl rounded-3xl border border-line bg-white p-8 shadow-soft">
+        <p className="eyebrow">{t("emailPrefs.privacyControl")}</p>
+        <h1 className="mt-2 font-serif text-3xl text-ink">{t("emailPrefs.title")}</h1>
+        <p className="mt-3 text-sm leading-relaxed text-ink-dim">
+          {t("emailPrefs.description")}
+        </p>
+        <form
+          className="mt-6 space-y-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (email.trim()) {
+              subscribe.reset();
+              unsubscribe.mutate(email.trim());
+            }
+          }}
+        >
+          <label className="block text-sm font-medium text-ink" htmlFor="preference-email">
+            {t("newsletter.placeholder")}
+          </label>
+          <input
+            id="preference-email"
+            className="input w-full"
+            type="email"
+            required
+            autoComplete="email"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            placeholder={t("newsletter.placeholder")}
+          />
+          <div className="grid gap-2 sm:grid-cols-2">
+            <button
+              className="btn border border-line bg-white text-ink hover:border-cobalt-300 disabled:opacity-60"
+              disabled={pending || !email.trim()}
+              type="button"
+              onClick={() => {
+                unsubscribe.reset();
+                subscribe.mutate(email.trim());
+              }}
+            >
+              {t("emailPrefs.enable")}
+            </button>
+            <button className="btn-primary disabled:opacity-60" disabled={pending} type="submit">
+              {pending ? t("emailPrefs.pending") : t("emailPrefs.unsubscribe")}
+            </button>
+          </div>
+        </form>
+        {subscribe.isSuccess && <p className="mt-4 rounded-xl bg-jade/10 p-3 text-sm text-jade">{t("emailPrefs.enableSuccess")}</p>}
+        {subscribe.isError && <p className="mt-4 rounded-xl bg-coral/10 p-3 text-sm text-coral">{(subscribe.error as Error).message}</p>}
+        {unsubscribe.isSuccess && <p className="mt-4 rounded-xl bg-jade/10 p-3 text-sm text-jade">{t("emailPrefs.unsubscribeSuccess")}</p>}
+        {unsubscribe.isError && <p className="mt-4 rounded-xl bg-coral/10 p-3 text-sm text-coral">{(unsubscribe.error as Error).message}</p>}
+        <p className="mt-5 text-xs text-ink-faint">{t("emailPrefs.nonEnumeration")}</p>
+      </div>
+    </Container>
+  );
+}
 
 /* ============ 关于我们 ============ */
 export function AboutPage() {
@@ -259,10 +332,14 @@ export function ReferPage() {
   const { t } = useI18n();
   useSeo({ title: t("refer.title"), noindex: true });
   const refer = useCreateReferral();
+  const session = useSession();
+  const [email, setEmail] = useState(session.email || "");
   const [friend, setFriend] = useState("");
-  const [link] = useState(() => `${location.origin}/?ref=${Math.random().toString(36).slice(2, 8)}`);
+  const code = refer.data?.code || "";
+  const link = code ? `${location.origin}/?ref=${encodeURIComponent(code)}` : "";
   const [copied, setCopied] = useState(false);
   const copy = () => {
+    if (!link) return;
     navigator.clipboard?.writeText(link);
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
@@ -273,8 +350,8 @@ export function ReferPage() {
       <div className="mx-auto max-w-xl card-surface p-7">
         <p className="text-sm text-ink-dim">{t("refer.copy")}</p>
         <div className="mt-2 flex gap-2">
-          <input className="input" readOnly value={link} />
-          <button className="btn-primary whitespace-nowrap" onClick={copy}>
+          <input className="input" readOnly value={link} placeholder={t("refer.copy")} />
+          <button className="btn-primary whitespace-nowrap disabled:opacity-50" disabled={!link} onClick={copy}>
             {copied ? t("common.copied") : t("refer.copy")}
           </button>
         </div>
@@ -282,9 +359,18 @@ export function ReferPage() {
           className="mt-5 flex flex-col gap-3"
           onSubmit={(e) => {
             e.preventDefault();
-            refer.mutate({ email: "me@shop.metaflowing.com", friend_email: friend });
+            refer.mutate({ email: email.trim(), friend_email: friend.trim() });
           }}
         >
+          <input
+            className="input"
+            required
+            type="email"
+            readOnly={session.isLoggedIn}
+            placeholder={t("newsletter.placeholder")}
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
           <input
             className="input"
             required
@@ -293,10 +379,11 @@ export function ReferPage() {
             value={friend}
             onChange={(e) => setFriend(e.target.value)}
           />
-          <button className="btn-ghost w-full" type="submit">
+          <button className="btn-ghost w-full disabled:opacity-60" disabled={refer.isPending} type="submit">
             {t("refer.invite")}
           </button>
           {refer.isSuccess && <p className="text-sm text-jade">✓ {t("checkout.success")}</p>}
+          {refer.isError && <p className="text-sm text-coral">{(refer.error as Error).message}</p>}
         </form>
       </div>
     </Container>

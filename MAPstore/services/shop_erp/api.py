@@ -30,15 +30,16 @@ import math
 import re
 import time
 import uuid as _uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 import httpx
 from fastapi import (APIRouter, Depends, Header, HTTPException, Query, Request,
                      UploadFile)
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import Integer, String, cast, delete, func, or_, select, update
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from sqlalchemy import Integer, String, and_, cast, delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.analytics import service as analytics_service
 from app.analytics.data_api import (data_api as analytics_data_api,
@@ -61,11 +62,22 @@ from MAPstore.backend.domain.erp_models import (
     ErpProductImage, ErpPurchaseItem, ErpPurchaseOrder, ErpStockMovement,
     ErpSupplier, ErpWarehouse, ErpWebsiteI18n, ErpWebsitePage,
     ErpWebsiteSeo, ErpWebsiteSite, ErpChannelStore,
-    CrmContact, CrmInteraction, CrmTask,
+    CrmAccount, CrmContact, CrmDeal, CrmDealStageHistory, CrmInteraction, CrmTask,
+    CrmPipeline, CrmPipelineStage,
+    CrmPropertyDefinition, CrmSavedView,
 )
+from MAPstore.backend.domain.e2_customers import (
+    CustomerPointsLedger, CustomerProfile, CustomerStoreCredit,
+    CustomerSubscription,
+)
+from MAPstore.backend.domain.e3_b2b import B2bQuoteRequest
 from MAPstore.backend.domain.fulfillment_saga_models import ErpFulfillmentSaga
+from MAPstore.backend.domain.marketing_models import (
+    FlowEnrollment, MarketingConsent, MarketingConsentHistory,
+    MarketingDelivery, MarketingEvent,
+)
 from app.infra.db import get_db_for, session_for
-from app.infra.db_bindings import ERP
+from app.infra.db_bindings import ERP, PLATFORM
 from MAPstore.services.shop_erp.order_client import erp_order_client
 from app.infra.object_storage import object_storage
 from app.infra.redis_client import redis_client
@@ -83,6 +95,10 @@ from MAPstore.services.shop_erp.stock_ops import InsufficientStockError, atomic_
 from MAPstore.services.shop_erp.fulfillment_saga import (
     dispatch_pending_fulfillment_sagas, enqueue_fulfillment_saga)
 from MAPstore.services.shop_erp.carrier_refs import resolve_carrier_code
+from MAPstore.services.shop_erp.fulfillment_rules import (
+    active_fulfillment_rules, first_matching_rule)
+from MAPstore.services.shop_erp.warehouse_routing import (
+    route_fulfillment_package)
 from MAPstore.backend.platform_services.tracking17 import (
     TRACK17_CARRIER_CATALOG_URL, fetch_track17_carrier_catalog)
 from MAPstore.services.shop_erp.source_adapters import list_source_adapters
@@ -103,6 +119,17 @@ _IMAGE_MAX = 2 * 1024 * 1024
 
 def _now():
     return datetime.utcnow()
+
+
+def _crm_audit_value(value):
+    """Keep audit JSON serializable while retaining useful before/after data."""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, list):
+        return [_crm_audit_value(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _crm_audit_value(item) for key, item in value.items()}
+    return value
 
 
 def _payment_due_at(terms: str) -> datetime | None:
@@ -388,7 +415,7 @@ async def request_channel_sync(channel: str,
 
     - self：双向打通——库存一致性核对 + 商城订单回流
     - 供货源（1688/alibaba/factory/wholesaler）：拉取 offer → AI 选品入库
-    - 其他/未配置：桩 no-op
+    - 其他/未配置：fail closed，不伪报已连接
     """
     channel = channel.strip().lower()
     connector = get_connector(channel)
@@ -415,16 +442,29 @@ async def request_channel_sync(channel: str,
         elif kind == "supply":
             ing = await connector.ingest_offers(db=db, auth=auth)
             result = ing.data
-            status = "connected"
+            status = "connected" if ing.success else "error"
+            last_error = "" if ing.success else (ing.error or
+                                                   "supplier sync failed")[:200]
+            if last_error:
+                result["error"] = last_error
         elif kind == "external":
             orders = await connector.pull_orders(db=db, auth=auth)
             inv = await connector.sync_inventory(db=db, auth=auth)
             result = {"orders": orders.data, "inventory": inv.data}
-            status = "connected" if (orders.success and inv.success) else "error"
+            failures = [item.error for item in (orders, inv)
+                        if not item.success and item.error]
+            status = "connected" if not failures else "error"
+            last_error = "; ".join(failures)[:200]
+            if failures:
+                result["errors"] = failures
         else:
             stub = await connector.health(db=db, auth=auth)
             result = stub.data
-            status = "connected"
+            status = "connected" if stub.success else "error"
+            last_error = "" if stub.success else (stub.error or
+                                                   "channel is not configured")[:200]
+            if last_error:
+                result["error"] = last_error
     except Exception as ex:  # 连接器异常不阻断接口，记录到连接行
         log.warning("channel %s sync failed: %s", channel, ex)
         last_error = str(ex)[:200]
@@ -447,7 +487,8 @@ async def request_channel_sync(channel: str,
         aggregate_type="channel", aggregate_id=channel,
         payload={"channel": channel, "kind": kind, "status": status})
     await db.commit()
-    return {"ok": True, "channel": channel, "status": status, "kind": kind,
+    return {"ok": status == "connected", "channel": channel,
+            "status": status, "kind": kind,
             "result": result}
 
 
@@ -932,7 +973,7 @@ async def _capture_rejection_eval_case(tenant_id: str, decision_id: str,
     from app.infra.db import session_for
     from agent.intelligence.eval_registry.capture import capture_rejection_case
     try:
-        async with session_for(ERP) as pdb:
+        async with session_for(PLATFORM) as pdb:
             # 3B0-2 委托切换：双写旧 eval_cases（字段级不变）+ 新
             # eval_registry_cases，弃用封口在 3B 出口（plan §3.3）。
             await capture_rejection_case(
@@ -4001,10 +4042,12 @@ async def create_fulfillment_batch(body: BatchCreate,
         # lines 可选：[{order_item_id, qty}]。省略＝整单，与既有行为一致。
         items_in = [{"order_id": it.get("order_id"),
                      "carrier": (it.get("carrier") or ""),
+                     "warehouse_id": "", "routing_rule_id": "",
                      "lines": list(it.get("lines") or [])}
                     for it in body.items]
     else:
-        items_in = [{"order_id": oid, "carrier": body.carrier, "lines": []}
+        items_in = [{"order_id": oid, "carrier": body.carrier,
+                     "warehouse_id": "", "routing_rule_id": "", "lines": []}
                     for oid in body.order_ids]
     items_in = [it for it in items_in if it["order_id"]]
     if not items_in:
@@ -4030,6 +4073,49 @@ async def create_fulfillment_batch(body: BatchCreate,
             if _batch_lines_conflict(open_lines.get(it["order_id"], set()),
                                      it["lines"]):
                 raise HTTPException(409, "order already in a batch")
+        # 物流/分仓规则只在建批次时求值并把结果固化到批次行。人工传入的
+        # carrier 优先；规则仍可补 warehouse。规则之后被编辑不会改变已打印
+        # 批次，符合仓库作业的可追溯性要求。
+        rules = await active_fulfillment_rules(s, auth.tenant_id)
+        rule_assignments: list[dict] = []
+        if rules:
+            for it in items_in:
+                detail = await erp_order_client.order_detail(
+                    it["order_id"], auth.tenant_id, db=s)
+                matched = first_matching_rule(detail, rules)
+                if matched is None:
+                    continue
+                if matched.carrier_id:
+                    carrier_exists = await s.scalar(select(ErpCarrier.id).where(
+                        ErpCarrier.tenant_id == auth.tenant_id,
+                        ErpCarrier.id == matched.carrier_id,
+                        ErpCarrier.is_active.is_(True)))
+                    if carrier_exists is None:
+                        raise HTTPException(
+                            409, f"fulfillment rule {matched.name} references "
+                                 "an inactive carrier")
+                if matched.warehouse_id:
+                    warehouse_exists = await s.scalar(select(ErpWarehouse.id).where(
+                        ErpWarehouse.tenant_id == auth.tenant_id,
+                        ErpWarehouse.id == matched.warehouse_id,
+                        ErpWarehouse.active.is_(True)))
+                    if warehouse_exists is None:
+                        raise HTTPException(
+                            409, f"fulfillment rule {matched.name} references "
+                                 "an inactive warehouse")
+                applied_carrier = ""
+                if not it["carrier"] and matched.carrier_id:
+                    it["carrier"] = matched.carrier_id
+                    applied_carrier = matched.carrier_id
+                if matched.warehouse_id:
+                    it["warehouse_id"] = matched.warehouse_id
+                if applied_carrier or matched.warehouse_id:
+                    it["routing_rule_id"] = matched.id
+                    rule_assignments.append({
+                        "order_id": it["order_id"], "rule_id": matched.id,
+                        "carrier_id": applied_carrier,
+                        "warehouse_id": matched.warehouse_id or "",
+                    })
         # 批次级承运商：全同则取该值，否则标记混合（__mixed__）
         carriers_seen = {it["carrier"] for it in items_in}
         batch_carrier = carriers_seen.pop() if len(carriers_seen) == 1 else "__mixed__"
@@ -4052,11 +4138,14 @@ async def create_fulfillment_batch(body: BatchCreate,
                     tenant_id=auth.tenant_id, batch_id=batch.id,
                     order_id=oid, order_no=valid[oid]["order_no"],
                     carrier=it["carrier"],
+                    routing_rule_id=it["routing_rule_id"],
+                    warehouse_id=it["warehouse_id"],
                     order_item_id=spec["order_item_id"], qty=spec["qty"]))
         record_audit(s, auth, action="fulfillment_batch.created",
                      entity_type="fulfillment_batch", entity_id=batch.id,
                      after={"order_count": len(order_ids_in),
-                            "mixed_carrier": batch_carrier == "__mixed__"})
+                            "mixed_carrier": batch_carrier == "__mixed__",
+                            "rule_assignments": rule_assignments})
         await s.commit()
         batch_id = batch.id
     return {"ok": True, "id": batch_id, "order_count": len(order_ids_in)}
@@ -4356,6 +4445,8 @@ async def fulfillment_batch_detail(batch_id: str,
             "status": i.status, "tracking_no": i.tracking_no,
             "carrier": i.carrier,
             "carrier_name": carriers.get(i.carrier, i.carrier or "—"),
+            "routing_rule_id": i.routing_rule_id or "",
+            "warehouse_id": i.warehouse_id or "",
             "address": o.get("address", {}),
             "items": order_items.get(i.order_id, []),
             "total_cents": o.get("total_cents", 0),
@@ -4490,7 +4581,6 @@ async def ship_batch(batch_id: str, body: ShipIn,
                     "queued": 0, "skipped": []}
         raise HTTPException(400, "no pending items")
     now = _now()
-    wid = await _default_warehouse(db, tid)
     skipped: list[str] = []
     by_order: dict[str, list] = {}
     for item in items:
@@ -4550,6 +4640,33 @@ async def ship_batch(batch_id: str, body: ShipIn,
         # still use their own free-form number.
         if not tracking_no:
             raise HTTPException(422, "tracking_no is required")
+        rule_warehouses = {str(item.warehouse_id or "") for item in fitems
+                           if item.warehouse_id}
+        if len(rule_warehouses) > 1:
+            raise HTTPException(409, "batch has conflicting warehouse assignments")
+        required_warehouse_id = next(iter(rule_warehouses), "")
+        address = detail.get("address") or {}
+        destination_region = str(
+            address.get("country") or address.get("country_code")
+            or address.get("countryCode") or "").strip().upper()
+        # Preserve the greenfield onboarding contract: a merchant with Catalog
+        # stock but no ERP warehouse yet gets one neutral default warehouse.
+        # Once warehouses exist, the package router below selects by region,
+        # priority and actual available stock instead of always using default.
+        await _default_warehouse(db, tid)
+        wid = await route_fulfillment_package(
+            db, tenant_id=tid, items=saga_items,
+            destination_region=destination_region,
+            required_warehouse_id=required_warehouse_id,
+            idempotency_key=f"fulfillment-route:{batch_id}:{order_id}")
+        if not wid:
+            if required_warehouse_id:
+                raise HTTPException(
+                    409, "rule-selected warehouse is inactive or lacks stock")
+            raise HTTPException(
+                409, "no active warehouse can fulfill the complete package")
+        for item in fitems:
+            item.warehouse_id = wid
         operation_key = f"fulfillment:{batch_id}:{order_id}"
         try:
             await enqueue_fulfillment_saga(
@@ -6601,6 +6718,7 @@ def _payout_public(p: dict) -> dict:
 
 class PayoutRequestIn(BaseModel):
     amount_cents: int = Field(..., gt=0)
+    currency: str = Field("", pattern=r"^(|[A-Za-z]{3})$")
     method: str = Field("bank", max_length=32)
     account_info: str = Field("", max_length=512)
     note: str = Field("", max_length=255)
@@ -6747,11 +6865,13 @@ async def erp_request_payout(body: PayoutRequestIn,
         raise HTTPException(400, "shop must be active to request payout")
     data = await erp_order_client.request_payout(
         auth.tenant_id, {"amount_cents": body.amount_cents,
+                         "currency": body.currency.upper(),
                          "method": body.method, "account_info": body.account_info,
                          "note": body.note}, db=db)
     record_audit(db, auth, action="settlement.payout.request",
                  entity_type="seller_payout", entity_id=data.get("payout", {}).get("id", ""),
-                 after={"amount_cents": body.amount_cents})
+                 after={"amount_cents": body.amount_cents,
+                        "currency": body.currency.upper()})
     await db.commit()
     return {"ok": True, "payout": _payout_public(data.get("payout", {}))}
 
@@ -6760,34 +6880,321 @@ async def erp_request_payout(body: PayoutRequestIn,
 # 14. CRM（跨境 B2B 客户管理 + Agent 智能）
 # ============================================================
 class CrmContactIn(BaseModel):
-    name: str = ""
-    company: str = ""
-    email: str = ""
-    phone: str = ""
-    country: str = ""
-    language: str = "en"
-    timezone: str = "UTC"
-    currency: str = "USD"
-    tags: list[str] = []
-    segment: str = ""
-    status: str = "lead"
-    note: str = ""
+    name: str = Field(default="", max_length=128)
+    company: str = Field(default="", max_length=160)
+    email: str = Field(default="", max_length=255)
+    phone: str = Field(default="", max_length=64)
+    country: str = Field(default="", max_length=64)
+    language: str = Field(default="en", max_length=16)
+    timezone: str = Field(default="UTC", max_length=48)
+    currency: str = Field(default="USD", max_length=8)
+    tags: list[str] = Field(default_factory=list)
+    segment: str = Field(default="", max_length=48)
+    status: str = Field(default="lead", max_length=24)
+    account_id: str = Field(default="", max_length=36)
+    lead_source: str = Field(default="", max_length=48)
+    owner_id: str = Field(default="", max_length=36)
+    lifecycle_stage: Literal["lead", "marketing_qualified", "sales_qualified", "customer", "evangelist"] = "lead"
+    custom_fields: dict = Field(default_factory=dict)
+    note: str = Field(default="", max_length=10000)
 
+    @field_validator("currency")
+    @classmethod
+    def valid_currency(cls, v):
+        v = v.upper().strip()
+        if not re.fullmatch(r"[A-Z]{3}", v):
+            raise ValueError("currency must be a 3-letter ISO code")
+        return v
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v):
+        value = (v or "").strip().lower()
+        if value and ("@" not in value or len(value) > 255):
+            raise ValueError("email must be valid")
+        return value
+
+
+class CrmContactMergeIn(BaseModel):
+    secondary_id: str = Field(min_length=1, max_length=36)
+
+
+CRM_DEAL_STAGES = ("qualification", "discovery", "proposal", "negotiation", "closed_won", "closed_lost")
+CRM_DEAL_REASONS = ("", "price", "timing", "competition", "no_budget", "not_fit", "other")
+CRM_DEAL_STAGE_DEFAULTS = {
+    "qualification": {"probability_bps": 1000, "forecast_category": "pipeline"},
+    "discovery": {"probability_bps": 2500, "forecast_category": "pipeline"},
+    "proposal": {"probability_bps": 5000, "forecast_category": "best_case"},
+    "negotiation": {"probability_bps": 7500, "forecast_category": "commit"},
+}
+CRM_PIPELINE_DEFAULT_NAME = "Sales pipeline"
+CRM_PIPELINE_DEFAULT_STAGES = (
+    {"key": "qualification", "name": "Qualification", "sort_order": 10,
+     "probability_bps": 1000, "forecast_category": "pipeline", "closed_state": "open"},
+    {"key": "discovery", "name": "Discovery", "sort_order": 20,
+     "probability_bps": 2500, "forecast_category": "pipeline", "closed_state": "open"},
+    {"key": "proposal", "name": "Proposal", "sort_order": 30,
+     "probability_bps": 5000, "forecast_category": "best_case", "closed_state": "open"},
+    {"key": "negotiation", "name": "Negotiation", "sort_order": 40,
+     "probability_bps": 7500, "forecast_category": "commit", "closed_state": "open"},
+    {"key": "closed_won", "name": "Closed won", "sort_order": 50,
+     "probability_bps": 10000, "forecast_category": "closed", "closed_state": "won"},
+    {"key": "closed_lost", "name": "Closed lost", "sort_order": 60,
+     "probability_bps": 0, "forecast_category": "omitted", "closed_state": "lost"},
+)
+
+class CrmAccountIn(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    domain: str = Field(default="", max_length=255)
+    industry: str = Field(default="", max_length=96)
+    country: str = Field(default="", max_length=64)
+    owner_id: str = Field(default="", max_length=36)
+    note: str = Field(default="", max_length=10000)
+
+
+class CrmPipelineIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    is_default: bool = False
+    sort_order: int = Field(default=0, ge=0, le=2_147_483_647)
+
+    @field_validator("name")
+    @classmethod
+    def valid_name(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("pipeline name is required")
+        return value
+
+
+class CrmPipelineStageIn(BaseModel):
+    key: str = Field(min_length=1, max_length=32)
+    name: str = Field(min_length=1, max_length=128)
+    sort_order: int = Field(default=0, ge=0, le=2_147_483_647)
+    probability_bps: int = Field(default=0, ge=0, le=10000)
+    forecast_category: Literal["pipeline", "best_case", "commit", "closed", "omitted"] = "pipeline"
+    is_closed: bool = False
+    closed_state: Literal["open", "won", "lost"] = "open"
+
+    @field_validator("key")
+    @classmethod
+    def valid_key(cls, value):
+        value = value.strip().lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", value):
+            raise ValueError("stage key must contain only lowercase letters, numbers, _ or -")
+        return value
+
+    @field_validator("name")
+    @classmethod
+    def valid_name(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("stage name is required")
+        return value
+
+    @model_validator(mode="after")
+    def validate_closed_state(self):
+        if self.is_closed != (self.closed_state != "open"):
+            raise ValueError("is_closed must match closed_state")
+        if self.closed_state == "won" and (self.probability_bps != 10000 or self.forecast_category != "closed"):
+            raise ValueError("won stage requires probability 10000 and closed forecast")
+        if self.closed_state == "lost" and (self.probability_bps != 0 or self.forecast_category != "omitted"):
+            raise ValueError("lost stage requires probability 0 and omitted forecast")
+        return self
+
+class CrmDealIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    account_id: str = Field(default="", max_length=36)
+    contact_id: str = Field(default="", max_length=36)
+    pipeline_id: str | None = Field(default=None, max_length=36)
+    stage: str | None = Field(default=None, max_length=32)
+    amount_cents: int = Field(default=0, ge=0, le=2_147_483_647)
+    probability_bps: int | None = Field(default=None, ge=0, le=10000)
+    forecast_category: Literal["pipeline", "best_case", "commit", "closed", "omitted"] | None = None
+    currency: str = "USD"
+    expected_close_at: str | None = None
+    outcome_reason: str = Field(default="", max_length=255)
+    owner_id: str = Field(default="", max_length=36)
+    note: str = Field(default="", max_length=10000)
+
+    @field_validator("currency")
+    @classmethod
+    def deal_currency(cls, v):
+        v = v.upper().strip()
+        if not re.fullmatch(r"[A-Z]{3}", v):
+            raise ValueError("currency must be a 3-letter ISO code")
+        return v
+
+    @field_validator("outcome_reason")
+    @classmethod
+    def deal_reason(cls, v):
+        if v not in CRM_DEAL_REASONS:
+            raise ValueError("invalid outcome reason")
+        return v
+
+    @field_validator("expected_close_at")
+    @classmethod
+    def valid_close_date(cls, v):
+        if v:
+            try: datetime.fromisoformat(v)
+            except ValueError: raise ValueError("expected_close_at must be ISO datetime")
+        return v
 
 class CrmInteractionIn(BaseModel):
-    contact_id: str
-    channel: str = "note"
-    direction: str = "out"
-    summary: str = ""
-    sentiment: str = ""
+    contact_id: str = Field(min_length=1, max_length=36)
+    channel: str = Field(default="note", max_length=24)
+    direction: str = Field(default="out", max_length=16)
+    summary: str = Field(default="", max_length=10000)
+    sentiment: str = Field(default="", max_length=16)
+    occurred_at: str | None = Field(default=None, max_length=64)
+    source: str = Field(default="", max_length=32)
+    external_id: str | None = Field(default=None, max_length=128)
+
+    @field_validator("external_id")
+    @classmethod
+    def normalize_external_id(cls, value):
+        value = value.strip() if value else None
+        return value or None
+
+
+class CrmInteractionCorrectionIn(BaseModel):
+    summary: str = Field(default="", max_length=10000)
+    channel: str = Field(default="note", max_length=24)
+    direction: str = Field(default="out", max_length=16)
+    sentiment: str = Field(default="", max_length=16)
+    occurred_at: str | None = Field(default=None, max_length=64)
+    source: str = Field(default="", max_length=32)
+    external_id: str | None = Field(default=None, max_length=128)
+
+    @field_validator("external_id")
+    @classmethod
+    def normalize_external_id(cls, value):
+        value = value.strip() if value else None
+        return value or None
 
 
 class CrmTaskIn(BaseModel):
-    contact_id: str
-    task_type: str = "follow_up"
-    priority: str = "normal"
-    due_at: str | None = None
-    note: str = ""
+    contact_id: str = Field(min_length=1, max_length=36)
+    task_type: str = Field(default="follow_up", max_length=32)
+    priority: Literal["high", "normal", "low"] = "normal"
+    due_at: str | None = Field(default=None, max_length=64)
+    note: str = Field(default="", max_length=4000)
+
+
+class CrmTaskUpdate(BaseModel):
+    """运营台编辑任务时允许的字段白名单。"""
+    contact_id: str | None = Field(default=None, min_length=1, max_length=36)
+    task_type: str | None = Field(default=None, max_length=32)
+    priority: Literal["high", "normal", "low"] | None = None
+    due_at: str | None = Field(default=None, max_length=64)
+    done: bool | None = None
+    note: str | None = Field(default=None, max_length=4000)
+
+    @model_validator(mode="after")
+    def reject_null_required_fields(self):
+        for field in ("contact_id", "task_type", "priority", "done", "note"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+
+class CrmTaskBulkUpdate(BaseModel):
+    task_ids: list[str] = Field(min_length=1, max_length=100)
+    done: bool
+
+    @model_validator(mode="after")
+    def valid_ids(self):
+        if len(set(self.task_ids)) != len(self.task_ids):
+            raise ValueError("task_ids must be unique")
+        if any(len(task_id) > 36 for task_id in self.task_ids):
+            raise ValueError("task_id is too long")
+        return self
+
+
+class CrmContactBulkUpdate(BaseModel):
+    """联系人批量运营更新；只暴露经过校验的 CRM 字段。"""
+    contact_ids: list[str] = Field(min_length=1, max_length=100)
+    owner_id: str | None = Field(default=None, max_length=36)
+    lifecycle_stage: Literal["lead", "marketing_qualified", "sales_qualified", "customer", "evangelist"] | None = None
+    tags: list[str] | None = Field(default=None, max_length=50)
+    tag_operation: Literal["add", "remove", "replace"] = "add"
+    custom_fields: dict | None = None
+
+    @model_validator(mode="after")
+    def require_update(self):
+        if (self.owner_id is None and self.lifecycle_stage is None
+                and self.tags is None and self.custom_fields is None):
+            raise ValueError("at least one update field is required")
+        if len(set(self.contact_ids)) != len(self.contact_ids):
+            raise ValueError("contact_ids must be unique")
+        if any(len(contact_id) > 36 for contact_id in self.contact_ids):
+            raise ValueError("contact_id is too long")
+        if any(len(tag) > 64 for tag in (self.tags or [])):
+            raise ValueError("tag is too long")
+        return self
+
+
+CRM_PROPERTY_TYPES = ("text", "number", "date", "boolean", "select")
+CRM_PROPERTY_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+CRM_PROPERTY_RESERVED_KEYS = {
+    "id", "name", "company", "email", "phone", "status", "tags",
+    "segment", "owner_id", "lifecycle_stage", "custom_fields",
+}
+
+
+class CrmPropertyDefinitionIn(BaseModel):
+    key: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=128)
+    type: Literal["text", "number", "date", "boolean", "select"] = "text"
+    options: list[str] = Field(default_factory=list, max_length=100)
+    required: bool = False
+    status: Literal["active", "archived"] = "active"
+    sort: int = Field(default=0, ge=0, le=100000)
+
+    @field_validator("key")
+    @classmethod
+    def valid_property_key(cls, value):
+        value = value.strip().lower()
+        if not CRM_PROPERTY_KEY_RE.fullmatch(value) or value in CRM_PROPERTY_RESERVED_KEYS:
+            raise ValueError("key must be lowercase snake_case and not a reserved field")
+        return value
+
+    @field_validator("options")
+    @classmethod
+    def valid_options(cls, value):
+        cleaned = list(dict.fromkeys(item.strip() for item in value if item.strip()))
+        if any(len(item) > 128 for item in cleaned):
+            raise ValueError("property option is too long")
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_select_options(self):
+        if self.type == "select" and not self.options:
+            raise ValueError("select property requires options")
+        if self.type != "select" and self.options:
+            raise ValueError("options are only supported for select properties")
+        return self
+
+
+class CrmSavedViewIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    filters: dict = Field(default_factory=dict)
+    columns: list[str] = Field(default_factory=list, max_length=100)
+    sort: list[dict] = Field(default_factory=list, max_length=10)
+    status: Literal["active", "archived"] = "active"
+
+
+_CRM_IMPORT_MAX_ROWS = 5_000
+_CRM_IMPORT_MAX_BYTES = 5 * 1024 * 1024
+_CRM_IMPORT_ERROR_LIMIT = 50
+_CRM_IMPORT_COLUMNS = {
+    "name", "company", "email", "phone", "country", "language", "timezone",
+    "currency", "tags", "custom_fields", "segment", "status", "account_id", "lead_source",
+    "owner_id", "lifecycle_stage", "note",
+    # Read-only columns emitted by the export endpoint are accepted for a
+    # round-trip and intentionally ignored by CrmContactIn.
+    "id", "order_count", "lifetime_value_cents", "last_order_at",
+    "created_at", "updated_at",
+}
 
 
 class CrmEnrichIn(BaseModel):
@@ -6797,6 +7204,895 @@ class CrmEnrichIn(BaseModel):
 class CrmDraftIn(BaseModel):
     context: str = ""
     lang: str = ""
+
+
+def _account_public(a: CrmAccount) -> dict:
+    return {"id": a.id, "name": a.name, "domain": a.domain, "industry": a.industry,
+            "country": a.country, "owner_id": a.owner_id, "note": a.note,
+            "archived_at": a.archived_at.isoformat() if a.archived_at else None,
+            "created_at": a.created_at.isoformat(), "updated_at": a.updated_at.isoformat()}
+
+
+def _deal_public(d: CrmDeal) -> dict:
+    return {"id": d.id, "name": d.name, "account_id": d.account_id, "contact_id": d.contact_id,
+            "pipeline_id": d.pipeline_id, "stage": d.stage, "amount_cents": d.amount_cents, "currency": d.currency,
+            "probability_bps": d.probability_bps, "forecast_category": d.forecast_category,
+            "expected_close_at": d.expected_close_at.isoformat() if d.expected_close_at else None,
+            "outcome_reason": d.outcome_reason, "owner_id": d.owner_id, "note": d.note,
+            "archived_at": d.archived_at.isoformat() if d.archived_at else None,
+            "created_at": d.created_at.isoformat(), "updated_at": d.updated_at.isoformat()}
+
+
+def _crm_stage_public(stage: CrmPipelineStage) -> dict:
+    return {"id": stage.id, "pipeline_id": stage.pipeline_id, "key": stage.key,
+            "name": stage.name, "sort_order": stage.sort_order,
+            "probability_bps": stage.probability_bps,
+            "forecast_category": stage.forecast_category,
+            "is_closed": stage.is_closed, "closed_state": stage.closed_state,
+            "archived_at": stage.archived_at.isoformat() if stage.archived_at else None,
+            "created_at": stage.created_at.isoformat(),
+            "updated_at": stage.updated_at.isoformat()}
+
+
+def _crm_pipeline_public(pipeline: CrmPipeline, stages: list[CrmPipelineStage] | None = None) -> dict:
+    return {"id": pipeline.id, "name": pipeline.name, "is_default": pipeline.is_default,
+            "sort_order": pipeline.sort_order,
+            "archived_at": pipeline.archived_at.isoformat() if pipeline.archived_at else None,
+            "created_at": pipeline.created_at.isoformat(),
+            "updated_at": pipeline.updated_at.isoformat(),
+            "stages": [_crm_stage_public(stage) for stage in (stages or [])]}
+
+
+async def _crm_default_pipeline(db, tid: str) -> CrmPipeline:
+    """Return (and lazily create) the tenant's default pipeline."""
+    pipeline = await db.scalar(select(CrmPipeline).where(
+        CrmPipeline.tenant_id == tid, CrmPipeline.is_default.is_(True),
+        CrmPipeline.archived_at.is_(None)).order_by(CrmPipeline.sort_order.asc(),
+                                                     CrmPipeline.id.asc()))
+    if not pipeline:
+        pipeline = await db.scalar(select(CrmPipeline).where(
+            CrmPipeline.tenant_id == tid, CrmPipeline.archived_at.is_(None)).order_by(
+                CrmPipeline.sort_order.asc(), CrmPipeline.id.asc()))
+    if pipeline:
+        pipeline.is_default = True
+        pipeline.updated_at = _now()
+    else:
+        candidate = CrmPipeline(
+            tenant_id=tid, name=CRM_PIPELINE_DEFAULT_NAME,
+            is_default=True, sort_order=0)
+        try:
+            async with db.begin_nested():
+                db.add(candidate)
+                await db.flush()
+            pipeline = candidate
+        except IntegrityError:
+            # The partial unique index is the authority when two first-use
+            # requests race for one tenant. The winner is safe to reuse.
+            pipeline = await db.scalar(select(CrmPipeline).where(
+                CrmPipeline.tenant_id == tid,
+                CrmPipeline.is_default.is_(True),
+                CrmPipeline.archived_at.is_(None)).order_by(
+                    CrmPipeline.sort_order.asc(), CrmPipeline.id.asc()))
+            if not pipeline:
+                raise HTTPException(409, "default pipeline creation conflict")
+    stage_exists = await db.scalar(select(CrmPipelineStage.id).where(
+        CrmPipelineStage.tenant_id == tid, CrmPipelineStage.pipeline_id == pipeline.id,
+        CrmPipelineStage.archived_at.is_(None)).limit(1))
+    if not stage_exists:
+        try:
+            async with db.begin_nested():
+                for spec in CRM_PIPELINE_DEFAULT_STAGES:
+                    db.add(CrmPipelineStage(
+                        tenant_id=tid, pipeline_id=pipeline.id,
+                        is_closed=spec["closed_state"] != "open", **spec))
+                await db.flush()
+        except IntegrityError:
+            # Another request completed the same deterministic default stage
+            # set. Anything short of that remains a real conflict.
+            stage_exists = await db.scalar(select(CrmPipelineStage.id).where(
+                CrmPipelineStage.tenant_id == tid,
+                CrmPipelineStage.pipeline_id == pipeline.id,
+                CrmPipelineStage.archived_at.is_(None)).limit(1))
+            if not stage_exists:
+                raise HTTPException(409, "default pipeline stage conflict")
+    await db.flush()
+    return pipeline
+
+
+async def _crm_pipeline(db, tid: str, pipeline_id: str, *, allow_archived: bool = False) -> CrmPipeline:
+    pipeline = await db.scalar(select(CrmPipeline).where(
+        CrmPipeline.id == pipeline_id, CrmPipeline.tenant_id == tid))
+    if not pipeline:
+        raise HTTPException(400, "pipeline not found")
+    if pipeline.archived_at is not None and not allow_archived:
+        raise HTTPException(409, "pipeline is archived")
+    return pipeline
+
+
+async def _crm_pipeline_stage(db, tid: str, pipeline_id: str, key: str,
+                              *, allow_archived: bool = False) -> CrmPipelineStage:
+    stage = await db.scalar(select(CrmPipelineStage).where(
+        CrmPipelineStage.tenant_id == tid, CrmPipelineStage.pipeline_id == pipeline_id,
+        CrmPipelineStage.key == key))
+    if not stage:
+        raise HTTPException(422, "stage is not valid for this pipeline")
+    if stage.archived_at is not None and not allow_archived:
+        raise HTTPException(409, "stage is archived")
+    return stage
+
+
+async def _crm_account(db, tid: str, account_id: str, *, allow_archived: bool = False):
+    if not account_id:
+        return None
+    row = await db.scalar(select(CrmAccount).where(CrmAccount.id == account_id,
+                                                   CrmAccount.tenant_id == tid))
+    if not row:
+        raise HTTPException(400, "account not found")
+    if row.archived_at is not None and not allow_archived:
+        raise HTTPException(409, "account is archived")
+    return row
+
+
+async def _crm_contact(db, tid: str, contact_id: str, *, allow_archived: bool = False):
+    if not contact_id:
+        return None
+    row = await db.scalar(select(CrmContact).where(CrmContact.id == contact_id,
+                                                   CrmContact.tenant_id == tid)
+                          .with_for_update())
+    if not row:
+        raise HTTPException(400, "contact not found")
+    if row.merged_into_id:
+        raise HTTPException(409, "contact has been merged")
+    if row.archived_at is not None and not allow_archived:
+        raise HTTPException(409, "contact is archived")
+    return row
+
+
+def _crm_require_active(row, label: str):
+    if getattr(row, "merged_into_id", None):
+        raise HTTPException(409, f"{label} has been merged")
+    if row.archived_at is not None:
+        raise HTTPException(409, f"{label} is archived")
+    return row
+
+
+@router.get("/crm/accounts")
+async def crm_list_accounts(search: str = "", include_archived: bool = False,
+                            page: int = Query(1, ge=1),
+                            page_size: int = Query(50, ge=1, le=200),
+                            auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    stmt = select(CrmAccount).where(CrmAccount.tenant_id == auth.tenant_id)
+    if not include_archived:
+        stmt = stmt.where(CrmAccount.archived_at.is_(None))
+    if search:
+        stmt = stmt.where(CrmAccount.name.ilike(f"%{search}%"))
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(stmt.order_by(CrmAccount.name.asc(), CrmAccount.id.asc())
+                             .offset((page - 1) * page_size).limit(page_size))).all()
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "accounts": [_account_public(a) for a in rows]}
+
+
+@router.post("/crm/accounts")
+async def crm_create_account(body: CrmAccountIn, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    exists = await db.scalar(select(CrmAccount).where(CrmAccount.tenant_id == auth.tenant_id, CrmAccount.name == body.name))
+    if exists:
+        raise HTTPException(409, "account already exists")
+    a = CrmAccount(tenant_id=auth.tenant_id, **body.model_dump())
+    db.add(a); await db.flush()
+    record_audit(db, auth, action="crm.account.create", entity_type="crm_account",
+                 entity_id=a.id, after={"name": a.name})
+    await db.commit(); await db.refresh(a)
+    return {"ok": True, "account": _account_public(a)}
+
+
+@router.post("/crm/accounts/{account_id}/archive")
+async def crm_archive_account(account_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    a = await db.scalar(select(CrmAccount).where(CrmAccount.id == account_id, CrmAccount.tenant_id == auth.tenant_id))
+    if not a: raise HTTPException(404, "account not found")
+    active_contact = await db.scalar(select(CrmContact.id).where(
+        CrmContact.tenant_id == auth.tenant_id, CrmContact.account_id == account_id,
+        CrmContact.archived_at.is_(None)).limit(1))
+    active_deal = await db.scalar(select(CrmDeal.id).where(
+        CrmDeal.tenant_id == auth.tenant_id, CrmDeal.account_id == account_id,
+        CrmDeal.archived_at.is_(None)).limit(1))
+    if active_contact or active_deal:
+        raise HTTPException(409, "account has active contacts or deals; migrate or archive them first")
+    if a.archived_at is None:
+        a.archived_at = _now(); a.updated_at = _now()
+    record_audit(db, auth, action="crm.account.archive", entity_type="crm_account",
+                 entity_id=a.id, after={"archived_at": a.archived_at.isoformat()})
+    await db.commit(); await db.refresh(a)
+    return {"ok": True, "account": _account_public(a)}
+
+
+@router.post("/crm/accounts/{account_id}/restore")
+async def crm_restore_account(account_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    a = await db.scalar(select(CrmAccount).where(CrmAccount.id == account_id, CrmAccount.tenant_id == auth.tenant_id))
+    if not a: raise HTTPException(404, "account not found")
+    a.archived_at = None; a.updated_at = _now()
+    record_audit(db, auth, action="crm.account.restore", entity_type="crm_account",
+                 entity_id=a.id, after={"archived_at": None})
+    await db.commit(); await db.refresh(a)
+    return {"ok": True, "account": _account_public(a)}
+
+@router.get("/crm/accounts/{account_id}")
+async def crm_get_account(account_id: str,
+                           contacts_page: int = Query(1, ge=1),
+                           contacts_page_size: int = Query(50, ge=1, le=200),
+                           deals_page: int = Query(1, ge=1),
+                           deals_page_size: int = Query(50, ge=1, le=200),
+                           auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    a = await db.scalar(select(CrmAccount).where(CrmAccount.id == account_id, CrmAccount.tenant_id == auth.tenant_id))
+    if not a: raise HTTPException(404, "account not found")
+    # Detail remains backward compatible while allowing independently paged
+    # related collections through query parameters.
+    contacts = select(CrmContact).where(CrmContact.tenant_id == auth.tenant_id,
+                                        CrmContact.account_id == account_id,
+                                        CrmContact.archived_at.is_(None))
+    deals = select(CrmDeal).where(CrmDeal.tenant_id == auth.tenant_id,
+                                  CrmDeal.account_id == account_id,
+                                  CrmDeal.archived_at.is_(None))
+    contacts_total = await db.scalar(select(func.count()).select_from(contacts.subquery()))
+    deals_total = await db.scalar(select(func.count()).select_from(deals.subquery()))
+    contact_rows = (await db.scalars(contacts.order_by(CrmContact.name.asc(), CrmContact.id.asc())
+                                     .offset((contacts_page - 1) * contacts_page_size).limit(contacts_page_size))).all()
+    deal_rows = (await db.scalars(deals.order_by(CrmDeal.updated_at.desc(), CrmDeal.id.asc())
+                                  .offset((deals_page - 1) * deals_page_size).limit(deals_page_size))).all()
+    return {"account": _account_public(a), "contacts": [_contact_public(c) for c in contact_rows],
+            "contacts_total": int(contacts_total or 0), "contacts_page": contacts_page,
+            "contacts_page_size": contacts_page_size, "deals": [_deal_public(d) for d in deal_rows],
+            "deals_total": int(deals_total or 0), "deals_page": deals_page,
+            "deals_page_size": deals_page_size}
+
+
+@router.put("/crm/accounts/{account_id}")
+async def crm_update_account(account_id: str, body: CrmAccountIn, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    a = await db.scalar(select(CrmAccount).where(CrmAccount.id == account_id, CrmAccount.tenant_id == auth.tenant_id))
+    if not a: raise HTTPException(404, "account not found")
+    _crm_require_active(a, "account")
+    duplicate = await db.scalar(select(CrmAccount.id).where(
+        CrmAccount.tenant_id == auth.tenant_id,
+        CrmAccount.name == body.name, CrmAccount.id != account_id))
+    if duplicate: raise HTTPException(409, "account already exists")
+    before = {k: _crm_audit_value(getattr(a, k)) for k in body.model_fields}
+    for k, v in body.model_dump().items(): setattr(a, k, v)
+    a.updated_at = _now()
+    record_audit(db, auth, action="crm.account.update", entity_type="crm_account",
+                 entity_id=a.id, before=before, after={k: _crm_audit_value(getattr(a, k)) for k in body.model_fields})
+    await db.commit(); await db.refresh(a)
+    return {"ok": True, "account": _account_public(a)}
+
+
+@router.get("/crm/pipelines")
+async def crm_list_pipelines(include_archived: bool = False,
+                             page: int = Query(1, ge=1),
+                             page_size: int = Query(50, ge=1, le=200),
+                             auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    await _crm_default_pipeline(db, auth.tenant_id)
+    stmt = select(CrmPipeline).where(CrmPipeline.tenant_id == auth.tenant_id)
+    if not include_archived:
+        stmt = stmt.where(CrmPipeline.archived_at.is_(None))
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    pipelines = (await db.scalars(stmt.order_by(CrmPipeline.sort_order.asc(),
+                                                  CrmPipeline.name.asc(),
+                                                  CrmPipeline.id.asc())
+                                  .offset((page - 1) * page_size).limit(page_size))).all()
+    result = []
+    for pipeline in pipelines:
+        stages = (await db.scalars(select(CrmPipelineStage).where(
+            CrmPipelineStage.tenant_id == auth.tenant_id,
+            CrmPipelineStage.pipeline_id == pipeline.id,
+            *( [] if include_archived else [CrmPipelineStage.archived_at.is_(None)] )
+        ).order_by(CrmPipelineStage.sort_order.asc(), CrmPipelineStage.key.asc(),
+                   CrmPipelineStage.id.asc()))).all()
+        result.append(_crm_pipeline_public(pipeline, stages))
+    await db.commit()
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "pipelines": result}
+
+
+@router.post("/crm/pipelines")
+async def crm_create_pipeline(body: CrmPipelineIn,
+                              auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    duplicate = await db.scalar(select(CrmPipeline.id).where(
+        CrmPipeline.tenant_id == auth.tenant_id, CrmPipeline.name == body.name,
+        CrmPipeline.archived_at.is_(None)))
+    if duplicate:
+        raise HTTPException(409, "pipeline already exists")
+    if body.is_default:
+        await db.execute(update(CrmPipeline).where(
+            CrmPipeline.tenant_id == auth.tenant_id).values(is_default=False))
+    pipeline = CrmPipeline(tenant_id=auth.tenant_id, **body.model_dump())
+    db.add(pipeline)
+    try:
+        await db.flush()
+        for spec in CRM_PIPELINE_DEFAULT_STAGES:
+            db.add(CrmPipelineStage(
+                tenant_id=auth.tenant_id, pipeline_id=pipeline.id,
+                is_closed=spec["closed_state"] != "open", **spec))
+        await db.flush()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "pipeline name or default conflicts") from exc
+    record_audit(db, auth, action="crm.pipeline.create", entity_type="crm_pipeline",
+                 entity_id=pipeline.id, after={"name": pipeline.name})
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "pipeline creation conflicts") from exc
+    await db.refresh(pipeline)
+    return {"ok": True, "pipeline": _crm_pipeline_public(pipeline)}
+
+
+@router.put("/crm/pipelines/{pipeline_id}")
+async def crm_update_pipeline(pipeline_id: str, body: CrmPipelineIn,
+                              auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    pipeline = await _crm_pipeline(db, auth.tenant_id, pipeline_id)
+    duplicate = await db.scalar(select(CrmPipeline.id).where(
+        CrmPipeline.tenant_id == auth.tenant_id, CrmPipeline.name == body.name,
+        CrmPipeline.id != pipeline_id, CrmPipeline.archived_at.is_(None)))
+    if duplicate:
+        raise HTTPException(409, "pipeline already exists")
+    before = {"name": pipeline.name, "is_default": pipeline.is_default,
+              "sort_order": pipeline.sort_order}
+    if body.is_default:
+        await db.execute(update(CrmPipeline).where(
+            CrmPipeline.tenant_id == auth.tenant_id,
+            CrmPipeline.id != pipeline_id).values(is_default=False))
+    elif pipeline.is_default:
+        # A tenant must always retain an active default pipeline.
+        body = body.model_copy(update={"is_default": True})
+    for key, value in body.model_dump().items():
+        setattr(pipeline, key, value)
+    pipeline.updated_at = _now()
+    record_audit(db, auth, action="crm.pipeline.update", entity_type="crm_pipeline",
+                 entity_id=pipeline.id,
+                 before=before,
+                 after={"name": pipeline.name, "is_default": pipeline.is_default,
+                        "sort_order": pipeline.sort_order})
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "pipeline update conflicts") from exc
+    await db.refresh(pipeline)
+    return {"ok": True, "pipeline": _crm_pipeline_public(pipeline)}
+
+
+@router.delete("/crm/pipelines/{pipeline_id}")
+async def crm_delete_pipeline(pipeline_id: str,
+                              auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    pipeline = await _crm_pipeline(db, auth.tenant_id, pipeline_id)
+    if pipeline.is_default:
+        raise HTTPException(409, "default pipeline cannot be deleted")
+    linked = await db.scalar(select(CrmDeal.id).where(
+        CrmDeal.tenant_id == auth.tenant_id, CrmDeal.pipeline_id == pipeline_id).limit(1))
+    if linked:
+        raise HTTPException(409, "pipeline has associated deals")
+    historical = await db.scalar(select(CrmDealStageHistory.id).where(
+        CrmDealStageHistory.tenant_id == auth.tenant_id,
+        or_(CrmDealStageHistory.from_pipeline_id == pipeline_id,
+            CrmDealStageHistory.to_pipeline_id == pipeline_id,
+            CrmDealStageHistory.pipeline_id == pipeline_id)).limit(1))
+    if historical:
+        raise HTTPException(409, "pipeline is referenced by deal history")
+    await db.execute(delete(CrmPipelineStage).where(
+        CrmPipelineStage.tenant_id == auth.tenant_id,
+        CrmPipelineStage.pipeline_id == pipeline_id))
+    await db.delete(pipeline)
+    record_audit(db, auth, action="crm.pipeline.delete", entity_type="crm_pipeline",
+                 entity_id=pipeline_id, after={"deleted": True})
+    await db.commit()
+    return {"ok": True, "deleted_id": pipeline_id}
+
+
+@router.get("/crm/pipelines/{pipeline_id}/stages")
+async def crm_list_pipeline_stages(pipeline_id: str, include_archived: bool = False,
+                                   page: int = Query(1, ge=1),
+                                   page_size: int = Query(200, ge=1, le=200),
+                                   auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    await _crm_pipeline(db, auth.tenant_id, pipeline_id, allow_archived=include_archived)
+    stmt = select(CrmPipelineStage).where(
+        CrmPipelineStage.tenant_id == auth.tenant_id,
+        CrmPipelineStage.pipeline_id == pipeline_id)
+    if not include_archived:
+        stmt = stmt.where(CrmPipelineStage.archived_at.is_(None))
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(stmt.order_by(CrmPipelineStage.sort_order.asc(),
+                                            CrmPipelineStage.key.asc(),
+                                            CrmPipelineStage.id.asc())
+                             .offset((page - 1) * page_size).limit(page_size))).all()
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "stages": [_crm_stage_public(row) for row in rows]}
+
+
+@router.post("/crm/pipelines/{pipeline_id}/stages")
+async def crm_create_pipeline_stage(pipeline_id: str, body: CrmPipelineStageIn,
+                                    auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    await _crm_pipeline(db, auth.tenant_id, pipeline_id)
+    duplicate = await db.scalar(select(CrmPipelineStage.id).where(
+        CrmPipelineStage.tenant_id == auth.tenant_id,
+        CrmPipelineStage.pipeline_id == pipeline_id,
+        CrmPipelineStage.key == body.key))
+    if duplicate:
+        raise HTTPException(409, "stage already exists in pipeline")
+    stage = CrmPipelineStage(tenant_id=auth.tenant_id, pipeline_id=pipeline_id,
+                             **body.model_dump())
+    db.add(stage)
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "stage conflicts with the pipeline") from exc
+    record_audit(db, auth, action="crm.pipeline_stage.create",
+                 entity_type="crm_pipeline_stage", entity_id=stage.id,
+                 after={"pipeline_id": pipeline_id, "key": stage.key,
+                        "name": stage.name})
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "stage creation conflicts") from exc
+    await db.refresh(stage)
+    return {"ok": True, "stage": _crm_stage_public(stage)}
+
+
+@router.put("/crm/pipelines/{pipeline_id}/stages/{stage_id}")
+async def crm_update_pipeline_stage(pipeline_id: str, stage_id: str,
+                                    body: CrmPipelineStageIn,
+                                    auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    await _crm_pipeline(db, auth.tenant_id, pipeline_id)
+    stage = await db.scalar(select(CrmPipelineStage).where(
+        CrmPipelineStage.id == stage_id, CrmPipelineStage.tenant_id == auth.tenant_id,
+        CrmPipelineStage.pipeline_id == pipeline_id))
+    if not stage:
+        raise HTTPException(404, "stage not found")
+    before = {"pipeline_id": stage.pipeline_id, "key": stage.key,
+              "name": stage.name, "sort_order": stage.sort_order,
+              "probability_bps": stage.probability_bps,
+              "forecast_category": stage.forecast_category,
+              "is_closed": stage.is_closed, "closed_state": stage.closed_state}
+    linked = await db.scalar(select(CrmDeal.id).where(
+        CrmDeal.tenant_id == auth.tenant_id, CrmDeal.pipeline_id == pipeline_id,
+        CrmDeal.stage == stage.key).limit(1))
+    if linked and (body.key != stage.key
+                   or body.closed_state != stage.closed_state):
+        raise HTTPException(
+            409, "cannot change the key or closed state of a stage with associated deals")
+    duplicate = await db.scalar(select(CrmPipelineStage.id).where(
+        CrmPipelineStage.tenant_id == auth.tenant_id,
+        CrmPipelineStage.pipeline_id == pipeline_id,
+        CrmPipelineStage.key == body.key, CrmPipelineStage.id != stage_id))
+    if duplicate:
+        raise HTTPException(409, "stage already exists in pipeline")
+    for key, value in body.model_dump().items():
+        setattr(stage, key, value)
+    stage.updated_at = _now()
+    record_audit(db, auth, action="crm.pipeline_stage.update",
+                 entity_type="crm_pipeline_stage", entity_id=stage.id,
+                 before=before,
+                 after={"pipeline_id": pipeline_id, "key": stage.key,
+                        "name": stage.name, "sort_order": stage.sort_order,
+                        "probability_bps": stage.probability_bps})
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "stage update conflicts") from exc
+    await db.refresh(stage)
+    return {"ok": True, "stage": _crm_stage_public(stage)}
+
+
+@router.delete("/crm/pipelines/{pipeline_id}/stages/{stage_id}")
+async def crm_delete_pipeline_stage(pipeline_id: str, stage_id: str,
+                                    auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    await _crm_pipeline(db, auth.tenant_id, pipeline_id)
+    stage = await db.scalar(select(CrmPipelineStage).where(
+        CrmPipelineStage.id == stage_id, CrmPipelineStage.tenant_id == auth.tenant_id,
+        CrmPipelineStage.pipeline_id == pipeline_id))
+    if not stage:
+        raise HTTPException(404, "stage not found")
+    linked = await db.scalar(select(CrmDeal.id).where(
+        CrmDeal.tenant_id == auth.tenant_id, CrmDeal.pipeline_id == pipeline_id,
+        CrmDeal.stage == stage.key).limit(1))
+    if linked:
+        raise HTTPException(409, "stage has associated deals")
+    historical = await db.scalar(select(CrmDealStageHistory.id).where(
+        CrmDealStageHistory.tenant_id == auth.tenant_id,
+        or_(and_(CrmDealStageHistory.from_pipeline_id == pipeline_id,
+                 CrmDealStageHistory.from_stage == stage.key),
+            and_(CrmDealStageHistory.to_pipeline_id == pipeline_id,
+                 CrmDealStageHistory.to_stage == stage.key),
+            and_(CrmDealStageHistory.pipeline_id == pipeline_id,
+                 CrmDealStageHistory.to_stage == stage.key))).limit(1))
+    if historical:
+        raise HTTPException(409, "stage is referenced by deal history")
+    record_audit(db, auth, action="crm.pipeline_stage.delete",
+                 entity_type="crm_pipeline_stage", entity_id=stage.id,
+                 after={"pipeline_id": pipeline_id, "key": stage.key,
+                        "deleted": True})
+    await db.delete(stage); await db.commit()
+    return {"ok": True, "deleted_id": stage_id}
+
+
+@router.get("/crm/deals")
+async def crm_list_deals(stage: str = "", owner_id: str = "", account_id: str = "", include_archived: bool = False,
+                         pipeline_id: str = "",
+                         page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+                         auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    stmt = select(CrmDeal).where(CrmDeal.tenant_id == auth.tenant_id)
+    if not include_archived:
+        stmt = stmt.where(CrmDeal.archived_at.is_(None))
+    if pipeline_id:
+        await _crm_pipeline(db, auth.tenant_id, pipeline_id,
+                             allow_archived=include_archived)
+        stmt = stmt.where(CrmDeal.pipeline_id == pipeline_id)
+    if stage:
+        if pipeline_id:
+            await _crm_pipeline_stage(db, auth.tenant_id, pipeline_id, stage,
+                                      allow_archived=include_archived)
+        stmt = stmt.where(CrmDeal.stage == stage)
+    if owner_id: stmt = stmt.where(CrmDeal.owner_id == owner_id)
+    if account_id: stmt = stmt.where(CrmDeal.account_id == account_id)
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(stmt.order_by(CrmDeal.updated_at.desc(), CrmDeal.id.asc())
+                             .offset((page - 1) * page_size).limit(page_size))).all()
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "deals": [_deal_public(d) for d in rows]}
+
+
+@router.post("/crm/deals")
+async def crm_create_deal(body: CrmDealIn, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    await _crm_account(db, auth.tenant_id, body.account_id); await _crm_contact(db, auth.tenant_id, body.contact_id)
+    pipeline = (await _crm_pipeline(db, auth.tenant_id, body.pipeline_id)
+                if body.pipeline_id else await _crm_default_pipeline(db, auth.tenant_id))
+    stage_key = body.stage
+    if not stage_key:
+        first_stage = (await db.scalars(select(CrmPipelineStage).where(
+            CrmPipelineStage.tenant_id == auth.tenant_id,
+            CrmPipelineStage.pipeline_id == pipeline.id,
+            CrmPipelineStage.archived_at.is_(None),
+            CrmPipelineStage.closed_state == "open").order_by(
+                CrmPipelineStage.sort_order.asc(), CrmPipelineStage.key.asc(),
+                CrmPipelineStage.id.asc()).limit(1))).first()
+        if not first_stage:
+            raise HTTPException(409, "pipeline has no active open stage")
+        stage_key = first_stage.key
+    stage = await _crm_pipeline_stage(db, auth.tenant_id, pipeline.id, stage_key)
+    if stage.closed_state == "won":
+        probability_bps, forecast_category = 10000, "closed"
+    elif stage.closed_state == "lost":
+        if not body.outcome_reason:
+            raise HTTPException(422, "lost stages require outcome reason")
+        probability_bps, forecast_category = 0, "omitted"
+    else:
+        probability_bps = (body.probability_bps if body.probability_bps is not None
+                           else stage.probability_bps)
+        forecast_category = (body.forecast_category if body.forecast_category is not None
+                             else stage.forecast_category)
+    values = body.model_dump(); due = values.pop("expected_close_at")
+    values["pipeline_id"] = pipeline.id
+    values["stage"] = stage.key
+    values["probability_bps"] = probability_bps
+    values["forecast_category"] = forecast_category
+    values["expected_close_at"] = datetime.fromisoformat(due) if due else None
+    d = CrmDeal(tenant_id=auth.tenant_id, **values); db.add(d); await db.flush()
+    db.add(CrmDealStageHistory(
+        tenant_id=auth.tenant_id, deal_id=d.id, pipeline_id=d.pipeline_id,
+        from_pipeline_id="", to_pipeline_id=d.pipeline_id,
+        to_stage=d.stage, changed_by=auth.user_id or ""))
+    record_audit(db, auth, action="crm.deal.create", entity_type="crm_deal",
+                 entity_id=d.id, after={"name": d.name, "pipeline_id": d.pipeline_id,
+                                        "stage": d.stage})
+    await db.commit(); await db.refresh(d)
+    return {"ok": True, "deal": _deal_public(d)}
+
+
+@router.put("/crm/deals/{deal_id}")
+async def crm_update_deal(deal_id: str, body: CrmDealIn, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    d = await db.scalar(select(CrmDeal).where(CrmDeal.id == deal_id, CrmDeal.tenant_id == auth.tenant_id))
+    if not d: raise HTTPException(404, "deal not found")
+    _crm_require_active(d, "deal")
+    old = d.stage
+    old_pipeline_id = d.pipeline_id
+    old_pipeline = await _crm_pipeline(db, auth.tenant_id, d.pipeline_id or "") if d.pipeline_id else await _crm_default_pipeline(db, auth.tenant_id)
+    old_stage = await _crm_pipeline_stage(db, auth.tenant_id, old_pipeline.id, old,
+                                          allow_archived=True)
+    pipeline = (await _crm_pipeline(db, auth.tenant_id, body.pipeline_id)
+                if body.pipeline_id else old_pipeline)
+    stage_key = body.stage if body.stage is not None else old
+    stage = await _crm_pipeline_stage(db, auth.tenant_id, pipeline.id, stage_key)
+    if old_stage.closed_state != "open" and (pipeline.id != old_pipeline.id or stage.key != old):
+        raise HTTPException(409, "closed deals must be reopened before changing stage")
+    if stage.closed_state == "won":
+        probability_bps, forecast_category = 10000, "closed"
+    elif stage.closed_state == "lost":
+        same_closed_stage = (pipeline.id == old_pipeline.id
+                             and stage.key == old
+                             and old_stage.closed_state == "lost")
+        outcome_reason = body.outcome_reason or (
+            d.outcome_reason if same_closed_stage else "")
+        if not outcome_reason:
+            raise HTTPException(422, "lost stages require outcome reason")
+        probability_bps, forecast_category = 0, "omitted"
+    else:
+        probability_bps = (body.probability_bps if body.probability_bps is not None
+                           else stage.probability_bps)
+        forecast_category = (body.forecast_category if body.forecast_category is not None
+                             else stage.forecast_category)
+    await _crm_account(db, auth.tenant_id, body.account_id); await _crm_contact(db, auth.tenant_id, body.contact_id)
+    before = {"name": d.name, "pipeline_id": d.pipeline_id, "stage": d.stage, "amount_cents": d.amount_cents,
+              "probability_bps": d.probability_bps,
+              "expected_close_at": d.expected_close_at.isoformat() if d.expected_close_at else None}
+    values = body.model_dump(); due = values.pop("expected_close_at")
+    values["pipeline_id"] = pipeline.id
+    values["stage"] = stage.key
+    values["probability_bps"] = probability_bps
+    values["forecast_category"] = forecast_category
+    if stage.closed_state == "lost":
+        values["outcome_reason"] = outcome_reason
+    values["expected_close_at"] = datetime.fromisoformat(due) if due else None
+    for k, v in values.items(): setattr(d, k, v)
+    if old != d.stage or old_pipeline_id != d.pipeline_id:
+        db.add(CrmDealStageHistory(
+            tenant_id=auth.tenant_id, deal_id=d.id,
+            pipeline_id=d.pipeline_id,
+            from_pipeline_id=old_pipeline_id or old_pipeline.id,
+            to_pipeline_id=d.pipeline_id,
+            from_stage=old, to_stage=d.stage,
+            changed_by=auth.user_id or ""))
+    d.updated_at = _now()
+    record_audit(db, auth, action="crm.deal.update", entity_type="crm_deal",
+                 entity_id=d.id, before=before,
+                 after={"name": d.name, "pipeline_id": d.pipeline_id, "stage": d.stage, "amount_cents": d.amount_cents,
+                        "probability_bps": d.probability_bps,
+                        "expected_close_at": d.expected_close_at.isoformat() if d.expected_close_at else None})
+    await db.commit(); await db.refresh(d)
+    return {"ok": True, "deal": _deal_public(d)}
+
+
+@router.post("/crm/deals/{deal_id}/archive")
+async def crm_archive_deal(deal_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    d = await db.scalar(select(CrmDeal).where(CrmDeal.id == deal_id, CrmDeal.tenant_id == auth.tenant_id))
+    if not d: raise HTTPException(404, "deal not found")
+    d.archived_at = d.archived_at or _now(); d.updated_at = _now()
+    record_audit(db, auth, action="crm.deal.archive", entity_type="crm_deal", entity_id=d.id,
+                 after={"archived_at": d.archived_at.isoformat()})
+    await db.commit(); await db.refresh(d)
+    return {"ok": True, "deal": _deal_public(d)}
+
+
+@router.post("/crm/deals/{deal_id}/restore")
+async def crm_restore_deal(deal_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    d = await db.scalar(select(CrmDeal).where(CrmDeal.id == deal_id, CrmDeal.tenant_id == auth.tenant_id))
+    if not d: raise HTTPException(404, "deal not found")
+    pipeline = (await _crm_pipeline(db, auth.tenant_id, d.pipeline_id)
+                if d.pipeline_id else await _crm_default_pipeline(db, auth.tenant_id))
+    await _crm_pipeline_stage(db, auth.tenant_id, pipeline.id, d.stage)
+    if not d.pipeline_id:
+        d.pipeline_id = pipeline.id
+    d.archived_at = None; d.updated_at = _now()
+    record_audit(db, auth, action="crm.deal.restore", entity_type="crm_deal", entity_id=d.id,
+                 after={"archived_at": None})
+    await db.commit(); await db.refresh(d)
+    return {"ok": True, "deal": _deal_public(d)}
+
+
+class CrmDealReopenIn(BaseModel):
+    stage: str | None = Field(default=None, max_length=32)
+
+
+@router.post("/crm/deals/{deal_id}/reopen")
+async def crm_reopen_deal(deal_id: str, body: CrmDealReopenIn = CrmDealReopenIn(), auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    d = await db.scalar(select(CrmDeal).where(CrmDeal.id == deal_id, CrmDeal.tenant_id == auth.tenant_id))
+    if not d: raise HTTPException(404, "deal not found")
+    _crm_require_active(d, "deal")
+    pipeline = (await _crm_pipeline(db, auth.tenant_id, d.pipeline_id)
+                if d.pipeline_id else await _crm_default_pipeline(db, auth.tenant_id))
+    current = await _crm_pipeline_stage(db, auth.tenant_id, pipeline.id, d.stage,
+                                        allow_archived=True)
+    if current.closed_state == "open":
+        raise HTTPException(409, "only closed deals can be reopened")
+    if not d.pipeline_id:
+        d.pipeline_id = pipeline.id
+    target_key = body.stage
+    if not target_key:
+        target = (await db.scalars(select(CrmPipelineStage).where(
+            CrmPipelineStage.tenant_id == auth.tenant_id,
+            CrmPipelineStage.pipeline_id == pipeline.id,
+            CrmPipelineStage.archived_at.is_(None),
+            CrmPipelineStage.closed_state == "open").order_by(
+                CrmPipelineStage.sort_order.asc(), CrmPipelineStage.key.asc(),
+                CrmPipelineStage.id.asc()).limit(1))).first()
+        if not target:
+            raise HTTPException(409, "pipeline has no open stage")
+    else:
+        target = await _crm_pipeline_stage(db, auth.tenant_id, pipeline.id, target_key)
+    if target.closed_state != "open":
+        raise HTTPException(422, "reopen target must be an open stage")
+    before = {"pipeline_id": d.pipeline_id, "stage": d.stage,
+              "probability_bps": d.probability_bps,
+              "forecast_category": d.forecast_category}
+    d.stage = target.key; d.probability_bps = target.probability_bps
+    d.forecast_category = target.forecast_category; d.outcome_reason = ""; d.updated_at = _now()
+    db.add(CrmDealStageHistory(tenant_id=auth.tenant_id, deal_id=d.id,
+                               pipeline_id=d.pipeline_id,
+                               from_pipeline_id=d.pipeline_id,
+                               to_pipeline_id=d.pipeline_id,
+                               from_stage=before["stage"], to_stage=d.stage,
+                               changed_by=auth.user_id or ""))
+    record_audit(db, auth, action="crm.deal.reopen", entity_type="crm_deal", entity_id=d.id,
+                 before=before, after={"pipeline_id": d.pipeline_id,
+                                       "stage": d.stage, "probability_bps": d.probability_bps,
+                                       "forecast_category": d.forecast_category})
+    await db.commit(); await db.refresh(d)
+    return {"ok": True, "deal": _deal_public(d)}
+
+
+@router.get("/crm/pipeline")
+async def crm_pipeline(include_archived: bool = False, pipeline_id: str = "",
+                       auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    if pipeline_id:
+        await _crm_pipeline(db, auth.tenant_id, pipeline_id,
+                             allow_archived=include_archived)
+    else:
+        await _crm_default_pipeline(db, auth.tenant_id)
+    filters = [CrmDeal.tenant_id == auth.tenant_id]
+    if not include_archived:
+        filters.append(CrmDeal.archived_at.is_(None))
+    if pipeline_id:
+        filters.append(CrmDeal.pipeline_id == pipeline_id)
+    weighted = func.coalesce(func.sum(CrmDeal.amount_cents * CrmDeal.probability_bps), 0)
+    stage_rows = (await db.execute(select(
+        CrmDeal.pipeline_id, CrmDeal.stage, CrmDeal.currency, func.count(),
+        func.coalesce(func.sum(CrmDeal.amount_cents), 0), weighted
+    ).where(*filters).group_by(CrmDeal.pipeline_id, CrmDeal.stage,
+                               CrmDeal.currency))).all()
+    forecast_rows = (await db.execute(select(
+        CrmDeal.forecast_category, CrmDeal.currency, func.count(),
+        func.coalesce(func.sum(CrmDeal.amount_cents), 0), weighted
+    ).where(*filters).group_by(
+        CrmDeal.forecast_category, CrmDeal.currency))).all()
+    currencies = sorted({str(row[2] or "UNKNOWN") for row in stage_rows}
+                        | {str(row[1] or "UNKNOWN") for row in forecast_rows})
+    pipeline_stmt = select(CrmPipeline).where(CrmPipeline.tenant_id == auth.tenant_id)
+    if pipeline_id:
+        pipeline_stmt = pipeline_stmt.where(CrmPipeline.id == pipeline_id)
+    elif not include_archived:
+        pipeline_stmt = pipeline_stmt.where(CrmPipeline.archived_at.is_(None))
+    pipeline_rows = (await db.scalars(pipeline_stmt.order_by(
+        CrmPipeline.sort_order.asc(), CrmPipeline.name.asc(), CrmPipeline.id.asc()))).all()
+    stage_stmt = select(CrmPipelineStage).where(
+        CrmPipelineStage.tenant_id == auth.tenant_id)
+    if pipeline_id:
+        stage_stmt = stage_stmt.where(CrmPipelineStage.pipeline_id == pipeline_id)
+    if not include_archived:
+        stage_stmt = stage_stmt.where(CrmPipelineStage.archived_at.is_(None))
+    definition_rows = (await db.scalars(stage_stmt.order_by(
+        CrmPipelineStage.pipeline_id.asc(), CrmPipelineStage.sort_order.asc(),
+        CrmPipelineStage.key.asc(), CrmPipelineStage.id.asc()))).all()
+    stage_keys = []
+    for stage in definition_rows:
+        if stage.key not in stage_keys:
+            stage_keys.append(stage.key)
+    # Preserve a visible bucket for a legacy stage even if its definition was
+    # archived or an old database contained an unexpected value.
+    for _, stage, *_ in stage_rows:
+        if stage not in stage_keys:
+            stage_keys.append(stage)
+    pipeline_by_currency = {
+        currency: {stage: {"count": 0, "amount_cents": 0,
+                           "weighted_amount_cents": 0}
+                   for stage in stage_keys}
+        for currency in currencies
+    }
+    pipeline_by_pipeline = {
+        row.id: {"pipeline": _crm_pipeline_public(
+            row, [stage for stage in definition_rows if stage.pipeline_id == row.id]),
+                 "by_currency": {}}
+        for row in pipeline_rows
+    }
+    forecast_categories = ("pipeline", "best_case", "commit", "closed", "omitted")
+    forecast_by_currency = {
+        currency: {category: {"count": 0, "amount_cents": 0,
+                              "weighted_amount_cents": 0}
+                   for category in forecast_categories}
+        for currency in currencies
+    }
+    for row_pipeline_id, stage, currency, count, amount, weighted_numerator in stage_rows:
+        currency = str(currency or "UNKNOWN")
+        if currency in pipeline_by_currency:
+            bucket = pipeline_by_currency[currency][stage]
+            bucket["count"] += int(count)
+            bucket["amount_cents"] += int(amount or 0)
+            bucket["weighted_amount_cents"] += int(weighted_numerator or 0) // 10000
+            row_bucket = {
+                "count": int(count), "amount_cents": int(amount or 0),
+                "weighted_amount_cents": int(weighted_numerator or 0) // 10000}
+            if row_pipeline_id in pipeline_by_pipeline:
+                by_currency = pipeline_by_pipeline[row_pipeline_id]["by_currency"]
+                by_currency.setdefault(currency, {key: {"count": 0, "amount_cents": 0,
+                                                         "weighted_amount_cents": 0}
+                                                   for key in stage_keys})
+                by_currency[currency][stage] = row_bucket
+    for category, currency, count, amount, weighted_numerator in forecast_rows:
+        currency = str(currency or "UNKNOWN")
+        if currency in forecast_by_currency and category in forecast_categories:
+            forecast_by_currency[currency][category] = {
+                "count": int(count), "amount_cents": int(amount or 0),
+                "weighted_amount_cents": int(weighted_numerator or 0) // 10000}
+    # Keep the original fields for existing clients. Amounts are only populated
+    # when there is one currency; a mixed-currency response must not invent a
+    # meaningless total. New clients should use the currency-keyed fields.
+    legacy_currency = currencies[0] if len(currencies) == 1 else None
+    stats = {}
+    for stage in stage_keys:
+        bucket = (pipeline_by_currency[legacy_currency][stage]
+                  if legacy_currency else None)
+        stats[stage] = {
+            "count": sum(pipeline_by_currency[currency][stage]["count"]
+                         for currency in currencies),
+            "amount_cents": bucket["amount_cents"] if bucket else 0,
+            "weighted_amount_cents": (bucket["weighted_amount_cents"]
+                                       if bucket else 0),
+            "currency": legacy_currency,
+        }
+    forecast = {}
+    for category in forecast_categories:
+        bucket = (forecast_by_currency[legacy_currency][category]
+                  if legacy_currency else None)
+        forecast[category] = {
+            "count": sum(forecast_by_currency[currency][category]["count"]
+                         for currency in currencies),
+            "amount_cents": bucket["amount_cents"] if bucket else 0,
+            "weighted_amount_cents": (bucket["weighted_amount_cents"]
+                                       if bucket else 0),
+            "currency": legacy_currency,
+        }
+    won_pairs = [(stage.pipeline_id, stage.key) for stage in definition_rows
+                 if stage.closed_state == "won"]
+    lost_pairs = [(stage.pipeline_id, stage.key) for stage in definition_rows
+                  if stage.closed_state == "lost"]
+    won_filter = (or_(*(and_(CrmDeal.pipeline_id == pair_pipeline,
+                             CrmDeal.stage == pair_stage)
+                        for pair_pipeline, pair_stage in won_pairs))
+                  if won_pairs else CrmDeal.stage == "closed_won")
+    lost_filter = (or_(*(and_(CrmDeal.pipeline_id == pair_pipeline,
+                              CrmDeal.stage == pair_stage)
+                         for pair_pipeline, pair_stage in lost_pairs))
+                   if lost_pairs else CrmDeal.stage == "closed_lost")
+    total, won, lost = (await db.execute(select(func.count(),
+                                                 func.count().filter(won_filter),
+                                                 func.count().filter(lost_filter))
+                                          .where(*filters))).one()
+    selected_pipeline = pipeline_id or next((row.id for row in pipeline_rows if row.is_default),
+                                            pipeline_rows[0].id if pipeline_rows else "")
+    selected_stages = [stage.key for stage in definition_rows
+                       if stage.pipeline_id == selected_pipeline]
+    return {"pipeline_id": selected_pipeline, "stages": selected_stages or stage_keys,
+            "pipelines": [pipeline_by_pipeline[row.id]["pipeline"]
+                          for row in pipeline_rows if row.id in pipeline_by_pipeline],
+            "pipeline_by_pipeline": pipeline_by_pipeline,
+            "pipeline": stats, "forecast": forecast,
+            "currencies": currencies, "pipeline_by_currency": pipeline_by_currency,
+            "forecast_by_currency": forecast_by_currency,
+            "metrics": {"total_deals": total, "won_deals": won, "lost_deals": lost,
+                        "win_rate": round(won / (won + lost), 4) if won + lost else 0}}
+
+
+@router.get("/crm/deals/{deal_id}/history")
+async def crm_deal_history(deal_id: str, auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    d = await db.scalar(select(CrmDeal).where(CrmDeal.id == deal_id, CrmDeal.tenant_id == auth.tenant_id))
+    if not d: raise HTTPException(404, "deal not found")
+    rows = (await db.scalars(select(CrmDealStageHistory).where(CrmDealStageHistory.deal_id == deal_id, CrmDealStageHistory.tenant_id == auth.tenant_id).order_by(CrmDealStageHistory.created_at))).all()
+    return {"history": [{"id": h.id, "pipeline_id": h.pipeline_id,
+                          "from_pipeline_id": h.from_pipeline_id,
+                          "to_pipeline_id": h.to_pipeline_id,
+                          "from_stage": h.from_stage, "to_stage": h.to_stage,
+                          "changed_by": h.changed_by,
+                          "created_at": h.created_at.isoformat()} for h in rows]}
 
 
 @router.post("/crm/sync-orders")
@@ -6810,13 +8106,19 @@ async def crm_sync_orders(auth: AuthContext = Depends(_erp_operator),
 def _contact_public(c: CrmContact) -> dict:
     return {
         "id": c.id, "name": c.name, "company": c.company, "email": c.email,
-        "phone": c.phone, "country": c.country, "language": c.language,
+        "phone": c.phone, "account_id": c.account_id, "lead_source": c.lead_source,
+        "owner_id": c.owner_id, "lifecycle_stage": c.lifecycle_stage,
+        "custom_fields": c.custom_fields or {},
+        "country": c.country, "language": c.language,
         "timezone": c.timezone, "currency": c.currency, "tags": c.tags or [],
         "segment": c.segment, "lifetime_value_cents": c.lifetime_value_cents,
         "order_count": c.order_count,
         "last_order_at": c.last_order_at.isoformat() if c.last_order_at else None,
         "health_score": c.health_score, "ai_summary": c.ai_summary,
         "status": c.status, "note": c.note,
+        "archived_at": c.archived_at.isoformat() if c.archived_at else None,
+        "merged_into_id": c.merged_into_id,
+        "merged_at": c.merged_at.isoformat() if c.merged_at else None,
         "created_at": c.created_at.isoformat(),
         "updated_at": c.updated_at.isoformat(),
     }
@@ -6827,6 +8129,9 @@ def _interaction_public(i: CrmInteraction) -> dict:
         "id": i.id, "contact_id": i.contact_id, "channel": i.channel,
         "direction": i.direction, "summary": i.summary,
         "sentiment": i.sentiment, "agent_drafted": i.agent_drafted,
+        "occurred_at": i.occurred_at.isoformat(), "source": i.source,
+        "external_id": i.external_id, "voided_at": i.voided_at.isoformat() if i.voided_at else None,
+        "correction_of_id": i.correction_of_id,
         "created_at": i.created_at.isoformat(),
     }
 
@@ -6837,17 +8142,88 @@ def _task_public(t: CrmTask) -> dict:
         "priority": t.priority,
         "due_at": t.due_at.isoformat() if t.due_at else None,
         "done": t.done, "note": t.note,
+        "archived_at": t.archived_at.isoformat() if t.archived_at else None,
         "created_at": t.created_at.isoformat(),
     }
 
 
-@router.get("/crm/contacts")
-async def crm_list_contacts(
-    search: str = "", tag: str = "", status: str = "", segment: str = "",
-    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
-    auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
-    """联系人列表（搜索 / 标签 / 状态 / 分群过滤）。"""
-    stmt = select(CrmContact).where(CrmContact.tenant_id == auth.tenant_id)
+def _parse_crm_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    # Date-only input is useful in the operations UI and means the start of
+    # that day in the tenant's (currently naive UTC) CRM timestamp convention.
+    try:
+        return datetime.fromisoformat(value if "T" in value else value + "T00:00:00")
+    except ValueError as exc:
+        raise HTTPException(422, "due_at must be an ISO datetime") from exc
+
+
+def _crm_interaction_datetime_key(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        try:
+            value = _parse_crm_datetime(value)
+        except HTTPException:
+            return value.strip()
+    if isinstance(value, datetime):
+        if value.tzinfo is not None and value.utcoffset() is not None:
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value.isoformat(timespec="microseconds")
+    return str(value).strip()
+
+
+def _crm_interaction_text_key(value) -> str:
+    return str(value or "").strip()
+
+
+def _crm_interaction_enum_key(value) -> str:
+    return _crm_interaction_text_key(value).casefold()
+
+
+def _crm_interaction_matches(existing: CrmInteraction, *, contact_id: str,
+                             channel: str, direction: str, summary: str,
+                             occurred_at, source: str,
+                             correction_of_id: str | None) -> bool:
+    return (
+        _crm_interaction_text_key(existing.contact_id)
+        == _crm_interaction_text_key(contact_id)
+        and _crm_interaction_enum_key(existing.channel)
+        == _crm_interaction_enum_key(channel)
+        and _crm_interaction_enum_key(existing.direction)
+        == _crm_interaction_enum_key(direction)
+        and _crm_interaction_text_key(existing.summary)
+        == _crm_interaction_text_key(summary)
+        and _crm_interaction_datetime_key(existing.occurred_at)
+        == _crm_interaction_datetime_key(occurred_at)
+        and _crm_interaction_enum_key(existing.source)
+        == _crm_interaction_enum_key(source)
+        and _crm_interaction_text_key(existing.correction_of_id)
+        == _crm_interaction_text_key(correction_of_id)
+    )
+
+
+def _crm_csv_safe(value) -> str:
+    """Prevent spreadsheet formula execution when opening exported CSVs."""
+    text = "" if value is None else str(value)
+    if text.startswith(("=", "+", "-", "@")):
+        return "'" + text
+    return text
+
+
+def _crm_csv_unescape(value: str) -> str:
+    """Undo our export guard for a safe import/export round trip."""
+    if value.startswith("'") and len(value) > 1 and value[1] in "=+-@":
+        return value[1:]
+    return value
+
+
+def _crm_contacts_stmt(tenant_id: str, *, search: str = "", tag: str = "",
+                       status: str = "", segment: str = "",
+                       include_archived: bool = False):
+    stmt = select(CrmContact).where(CrmContact.tenant_id == tenant_id)
+    if not include_archived:
+        stmt = stmt.where(CrmContact.archived_at.is_(None))
     if status:
         stmt = stmt.where(CrmContact.status == status)
     if segment:
@@ -6859,26 +8235,1209 @@ async def crm_list_contacts(
         stmt = stmt.where((CrmContact.name.ilike(like))
                           | (CrmContact.company.ilike(like))
                           | (CrmContact.email.ilike(like)))
-    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
-    rows = (await db.scalars(
-        stmt.order_by(CrmContact.updated_at.desc())
-        .offset((page - 1) * page_size).limit(page_size))).all()
+    return stmt
+
+
+CRM_CONTACT_SORT_FIELDS = {
+    "name": CrmContact.name, "company": CrmContact.company,
+    "email": CrmContact.email, "phone": CrmContact.phone,
+    "country": CrmContact.country, "status": CrmContact.status,
+    "lifecycle_stage": CrmContact.lifecycle_stage, "owner_id": CrmContact.owner_id,
+    "segment": CrmContact.segment, "health_score": CrmContact.health_score,
+    "lifetime_value_cents": CrmContact.lifetime_value_cents,
+    "order_count": CrmContact.order_count, "last_order_at": CrmContact.last_order_at,
+    "created_at": CrmContact.created_at, "updated_at": CrmContact.updated_at,
+}
+
+
+def _crm_property_public(row: CrmPropertyDefinition) -> dict:
+    return {"id": row.id, "key": row.key, "name": row.name,
+            "type": row.type, "options": list(row.options or []),
+            "required": row.required, "status": row.status, "sort": row.sort,
+            "created_at": row.created_at.isoformat(),
+            "updated_at": row.updated_at.isoformat()}
+
+
+def _crm_saved_view_public(row: CrmSavedView) -> dict:
+    return {"id": row.id, "name": row.name, "filters": row.filters or {},
+            "columns": row.columns or [], "sort": row.sort or [],
+            "status": row.status, "created_at": row.created_at.isoformat(),
+            "updated_at": row.updated_at.isoformat()}
+
+
+async def _crm_active_properties(db, tenant_id: str) -> dict[str, CrmPropertyDefinition]:
+    rows = (await db.scalars(select(CrmPropertyDefinition).where(
+        CrmPropertyDefinition.tenant_id == tenant_id,
+        CrmPropertyDefinition.status == "active").order_by(
+            CrmPropertyDefinition.sort, CrmPropertyDefinition.created_at))).all()
+    return {row.key: row for row in rows}
+
+
+def _custom_value_error(definition: CrmPropertyDefinition, value) -> str | None:
+    kind = definition.type
+    if kind == "text":
+        if not isinstance(value, str):
+            return "must be text"
+        if len(value) > 10000:
+            return "text exceeds 10000 characters"
+    elif kind == "number":
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(float(value)):
+            return "must be a finite number"
+    elif kind == "date":
+        if not isinstance(value, str):
+            return "must be an ISO date"
+        try:
+            datetime.fromisoformat(value)
+        except ValueError:
+            return "must be an ISO date"
+    elif kind == "boolean":
+        if not isinstance(value, bool):
+            return "must be boolean"
+    elif kind == "select":
+        if not isinstance(value, str) or value not in (definition.options or []):
+            return "must be one of the defined options"
+    return None
+
+
+async def _validate_custom_fields(db, tenant_id: str, incoming: dict,
+                                  existing: dict | None = None) -> dict:
+    if not isinstance(incoming, dict):
+        raise HTTPException(422, "custom_fields must be an object")
+    properties = await _crm_active_properties(db, tenant_id)
+    unknown = sorted(set(incoming) - set(properties))
+    if unknown:
+        raise HTTPException(422, f"unknown custom fields: {', '.join(unknown)}")
+    merged = dict(existing or {})
+    merged.update(incoming)
+    for key, definition in properties.items():
+        if definition.required and (key not in merged or merged[key] is None
+                                    or merged[key] == ""):
+            raise HTTPException(422, f"custom field {key} is required")
+        if key in merged and merged[key] is not None:
+            error = _custom_value_error(definition, merged[key])
+            if error:
+                raise HTTPException(422, f"custom field {key} {error}")
+    return merged
+
+
+async def _validate_custom_filter(db, tenant_id: str, value) -> dict:
+    if not isinstance(value, dict) or len(value) > 20:
+        raise HTTPException(422, "custom_fields filter must be an object with at most 20 keys")
+    properties = await _crm_active_properties(db, tenant_id)
+    normalized = {}
+    for key, condition in value.items():
+        if key not in properties:
+            raise HTTPException(422, f"unknown custom field filter: {key}")
+        if isinstance(condition, dict):
+            if set(condition) - {"op", "value"} or "op" not in condition:
+                raise HTTPException(422, "custom field filter supports only op and value")
+            op_name = condition["op"]
+            operand = condition.get("value")
+        else:
+            op_name, operand = "eq", condition
+        if op_name not in {"eq", "neq", "contains", "in", "gt", "gte", "lt", "lte"}:
+            raise HTTPException(422, "unsupported custom field filter operator")
+        if op_name == "in":
+            if not isinstance(operand, list) or len(operand) > 50:
+                raise HTTPException(422, "in filter requires at most 50 values")
+            values = operand
+        else:
+            values = [operand]
+        for item in values:
+            error = _custom_value_error(properties[key], item)
+            if error:
+                raise HTTPException(422, f"custom field filter {key} {error}")
+        if op_name == "contains" and properties[key].type != "text":
+            raise HTTPException(422, "contains is only supported for text fields")
+        normalized[key] = {"op": op_name, "value": operand}
+    return normalized
+
+
+def _crm_custom_accessor(definition: CrmPropertyDefinition, key: str):
+    """Build a typed JSON accessor without interpolating SQL text."""
+    try:
+        item = CrmContact.custom_fields[key]
+        if definition.type == "number":
+            return item.as_float()
+        if definition.type == "boolean":
+            return item.as_boolean()
+        # Dates stay ISO strings so lexical ordering matches chronological order.
+        return item.as_string()
+    except (AttributeError, NotImplementedError) as exc:
+        raise HTTPException(422, "custom field operation is not supported by this database") from exc
+
+
+async def _crm_custom_filter_expressions(db, tenant_id: str, filters: dict):
+    properties = await _crm_active_properties(db, tenant_id)
+    expressions = []
+    for key, condition in filters.items():
+        definition = properties.get(key)
+        if definition is None:
+            raise HTTPException(422, f"unknown custom field filter: {key}")
+        expr = _crm_custom_accessor(definition, key)
+        op_name = condition["op"]
+        operand = condition["value"]
+        try:
+            if op_name == "eq":
+                expressions.append(expr == operand)
+            elif op_name == "neq":
+                expressions.append(expr.is_not(None).self_group() & (expr != operand))
+            elif op_name == "contains":
+                expressions.append(expr.contains(operand, autoescape=True))
+            elif op_name == "in":
+                expressions.append(expr.in_(operand))
+            elif op_name == "gt":
+                expressions.append(expr > operand)
+            elif op_name == "gte":
+                expressions.append(expr >= operand)
+            elif op_name == "lt":
+                expressions.append(expr < operand)
+            elif op_name == "lte":
+                expressions.append(expr <= operand)
+            else:
+                raise HTTPException(422, "unsupported custom field filter operator")
+        except (AttributeError, NotImplementedError, TypeError, ValueError) as exc:
+            raise HTTPException(422, "custom field operation is not supported by this database") from exc
+    return expressions, properties
+
+
+def _custom_filter_matches(fields: dict, filters: dict) -> bool:
+    for key, condition in filters.items():
+        if key not in fields:
+            return False
+        actual = fields[key]
+        op_name, operand = condition["op"], condition["value"]
+        if op_name == "eq" and actual != operand:
+            return False
+        if op_name == "neq" and actual == operand:
+            return False
+        if op_name == "contains" and operand not in actual:
+            return False
+        if op_name == "in" and actual not in operand:
+            return False
+        if op_name in {"gt", "gte", "lt", "lte"}:
+            if op_name == "gt" and not actual > operand:
+                return False
+            if op_name == "gte" and not actual >= operand:
+                return False
+            if op_name == "lt" and not actual < operand:
+                return False
+            if op_name == "lte" and not actual <= operand:
+                return False
+    return True
+
+
+async def _validate_saved_view_filters(db, tenant_id: str, filters: dict) -> dict:
+    if not isinstance(filters, dict) or len(filters) > 20:
+        raise HTTPException(422, "filters must be an object with at most 20 keys")
+    allowed = {"search", "tag", "status", "segment", "custom_fields"}
+    unknown = set(filters) - allowed
+    if unknown:
+        raise HTTPException(422, f"unsupported view filters: {', '.join(sorted(unknown))}")
+    normalized = dict(filters)
+    if "custom_fields" in normalized:
+        normalized["custom_fields"] = await _validate_custom_filter(
+            db, tenant_id, normalized["custom_fields"])
+    return normalized
+
+
+async def _crm_property_references(db, tenant_id: str, key: str) -> list[CrmContact]:
+    contacts = (await db.scalars(select(CrmContact).where(
+        CrmContact.tenant_id == tenant_id))).all()
+    return [contact for contact in contacts
+            if key in (contact.custom_fields or {})]
+
+
+CRM_CONTACT_VIEW_COLUMNS = {
+    "name", "company", "email", "phone", "country", "status",
+    "lifecycle_stage", "owner_id", "tags", "segment", "health_score",
+    "lifetime_value_cents", "order_count", "last_order_at",
+}
+
+
+async def _validate_saved_view_layout(db, tenant_id: str, columns: list[str],
+                                     sort: list[dict]) -> tuple[list[str], list[dict]]:
+    properties = await _crm_active_properties(db, tenant_id)
+    allowed_columns = CRM_CONTACT_VIEW_COLUMNS | set(properties)
+    normalized_columns = list(dict.fromkeys(columns))
+    if any(column not in allowed_columns for column in normalized_columns):
+        raise HTTPException(422, "saved view contains an unsupported column")
+    normalized_sort = []
+    for item in sort:
+        if not isinstance(item, dict) or set(item) != {"field", "direction"}:
+            raise HTTPException(422, "sort entries must contain only field and direction")
+        if item["field"] not in allowed_columns:
+            raise HTTPException(422, "saved view contains an unsupported sort field")
+        if item["direction"] not in {"asc", "desc"}:
+            raise HTTPException(422, "sort direction must be asc or desc")
+        normalized_sort.append({"field": item["field"],
+                                "direction": item["direction"]})
+    return normalized_columns, normalized_sort
+
+
+async def _crm_view_references_property(db, tenant_id: str, key: str) -> bool:
+    views = (await db.scalars(select(CrmSavedView).where(
+        CrmSavedView.tenant_id == tenant_id))).all()
+    for view in views:
+        filters = view.filters or {}
+        custom = filters.get("custom_fields", {}) if isinstance(filters, dict) else {}
+        if isinstance(custom, dict) and key in custom:
+            return True
+        if key in (view.columns or []):
+            return True
+        if any(isinstance(item, dict) and item.get("field") == key
+               for item in (view.sort or [])):
+            return True
+    return False
+
+
+@router.get("/crm/properties")
+async def crm_list_properties(
+    status: str = Query("active", pattern="^(active|archived|all)$"),
+    auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    stmt = select(CrmPropertyDefinition).where(
+        CrmPropertyDefinition.tenant_id == auth.tenant_id)
+    if status != "all":
+        stmt = stmt.where(CrmPropertyDefinition.status == status)
+    rows = (await db.scalars(stmt.order_by(
+        CrmPropertyDefinition.sort, CrmPropertyDefinition.created_at))).all()
+    return {"properties": [_crm_property_public(row) for row in rows]}
+
+
+@router.post("/crm/properties")
+async def crm_create_property(body: CrmPropertyDefinitionIn,
+                              auth: AuthContext = Depends(_erp_admin),
+                              db=Depends(get_db_erp)):
+    exists = await db.scalar(select(CrmPropertyDefinition.id).where(
+        CrmPropertyDefinition.tenant_id == auth.tenant_id,
+        CrmPropertyDefinition.key == body.key))
+    if exists:
+        raise HTTPException(409, "property key already exists")
+    row = CrmPropertyDefinition(tenant_id=auth.tenant_id,
+                                **body.model_dump())
+    db.add(row)
+    await db.flush()
+    record_audit(db, auth, action="crm.property.create",
+                 entity_type="crm_property", entity_id=row.id,
+                 after={"key": row.key, "type": row.type})
+    await db.commit()
+    await db.refresh(row)
+    return {"ok": True, "property": _crm_property_public(row)}
+
+
+@router.put("/crm/properties/{property_id}")
+async def crm_update_property(property_id: str, body: CrmPropertyDefinitionIn,
+                              auth: AuthContext = Depends(_erp_admin),
+                              db=Depends(get_db_erp)):
+    row = await db.scalar(select(CrmPropertyDefinition).where(
+        CrmPropertyDefinition.id == property_id,
+        CrmPropertyDefinition.tenant_id == auth.tenant_id))
+    if not row:
+        raise HTTPException(404, "property not found")
+    duplicate = await db.scalar(select(CrmPropertyDefinition.id).where(
+        CrmPropertyDefinition.tenant_id == auth.tenant_id,
+        CrmPropertyDefinition.key == body.key,
+        CrmPropertyDefinition.id != property_id))
+    if duplicate:
+        raise HTTPException(409, "property key already exists")
+    references = await _crm_property_references(db, auth.tenant_id, row.key)
+    view_reference = await _crm_view_references_property(
+        db, auth.tenant_id, row.key)
+    values = body.model_dump()
+    if (references or view_reference) and any(values[field] != getattr(row, field)
+                          for field in ("key", "type", "options", "required")):
+        raise HTTPException(409, "property is referenced by contacts or views; archive it or edit only name/sort/status")
+    for field, value in values.items():
+        setattr(row, field, value)
+    row.updated_at = _now()
+    record_audit(db, auth, action="crm.property.update",
+                 entity_type="crm_property", entity_id=row.id,
+                 after={"key": row.key, "type": row.type, "status": row.status})
+    await db.commit()
+    await db.refresh(row)
+    return {"ok": True, "property": _crm_property_public(row)}
+
+
+@router.delete("/crm/properties/{property_id}")
+async def crm_delete_property(property_id: str,
+                              auth: AuthContext = Depends(_erp_admin),
+                              db=Depends(get_db_erp)):
+    row = await db.scalar(select(CrmPropertyDefinition).where(
+        CrmPropertyDefinition.id == property_id,
+        CrmPropertyDefinition.tenant_id == auth.tenant_id))
+    if not row:
+        raise HTTPException(404, "property not found")
+    if (await _crm_property_references(db, auth.tenant_id, row.key)
+            or await _crm_view_references_property(db, auth.tenant_id, row.key)):
+        raise HTTPException(409, "property is referenced by contacts or views; archive it instead")
+    await db.delete(row)
+    record_audit(db, auth, action="crm.property.delete",
+                 entity_type="crm_property", entity_id=property_id,
+                 after={"key": row.key})
+    await db.commit()
+    return {"ok": True, "deleted": property_id}
+
+
+@router.get("/crm/views")
+async def crm_list_saved_views(
+    status: str = Query("active", pattern="^(active|archived|all)$"),
+    auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    stmt = select(CrmSavedView).where(CrmSavedView.tenant_id == auth.tenant_id)
+    if status != "all":
+        stmt = stmt.where(CrmSavedView.status == status)
+    rows = (await db.scalars(stmt.order_by(CrmSavedView.name))).all()
+    return {"views": [_crm_saved_view_public(row) for row in rows]}
+
+
+@router.post("/crm/views")
+async def crm_create_saved_view(body: CrmSavedViewIn,
+                                auth: AuthContext = Depends(_erp_admin),
+                                db=Depends(get_db_erp)):
+    filters = await _validate_saved_view_filters(db, auth.tenant_id,
+                                                 body.filters)
+    columns, sort = await _validate_saved_view_layout(
+        db, auth.tenant_id, body.columns, body.sort)
+    exists = await db.scalar(select(CrmSavedView.id).where(
+        CrmSavedView.tenant_id == auth.tenant_id,
+        CrmSavedView.name == body.name))
+    if exists:
+        raise HTTPException(409, "view name already exists")
+    row = CrmSavedView(tenant_id=auth.tenant_id,
+                       **{**body.model_dump(), "filters": filters,
+                          "columns": columns, "sort": sort})
+    db.add(row)
+    await db.flush()
+    record_audit(db, auth, action="crm.view.create",
+                 entity_type="crm_saved_view", entity_id=row.id,
+                 after={"name": row.name})
+    await db.commit()
+    await db.refresh(row)
+    return {"ok": True, "view": _crm_saved_view_public(row)}
+
+
+@router.put("/crm/views/{view_id}")
+async def crm_update_saved_view(view_id: str, body: CrmSavedViewIn,
+                                auth: AuthContext = Depends(_erp_admin),
+                                db=Depends(get_db_erp)):
+    row = await db.scalar(select(CrmSavedView).where(
+        CrmSavedView.id == view_id, CrmSavedView.tenant_id == auth.tenant_id))
+    if not row:
+        raise HTTPException(404, "view not found")
+    duplicate = await db.scalar(select(CrmSavedView.id).where(
+        CrmSavedView.tenant_id == auth.tenant_id,
+        CrmSavedView.name == body.name, CrmSavedView.id != view_id))
+    if duplicate:
+        raise HTTPException(409, "view name already exists")
+    filters = await _validate_saved_view_filters(db, auth.tenant_id,
+                                                 body.filters)
+    columns, sort = await _validate_saved_view_layout(
+        db, auth.tenant_id, body.columns, body.sort)
+    for field, value in body.model_dump().items():
+        if field == "filters":
+            value = filters
+        elif field == "columns":
+            value = columns
+        elif field == "sort":
+            value = sort
+        setattr(row, field, value)
+    row.updated_at = _now()
+    record_audit(db, auth, action="crm.view.update",
+                 entity_type="crm_saved_view", entity_id=row.id,
+                 after={"name": row.name})
+    await db.commit()
+    await db.refresh(row)
+    return {"ok": True, "view": _crm_saved_view_public(row)}
+
+
+@router.delete("/crm/views/{view_id}")
+async def crm_delete_saved_view(view_id: str,
+                                auth: AuthContext = Depends(_erp_admin),
+                                db=Depends(get_db_erp)):
+    row = await db.scalar(select(CrmSavedView).where(
+        CrmSavedView.id == view_id, CrmSavedView.tenant_id == auth.tenant_id))
+    if not row:
+        raise HTTPException(404, "view not found")
+    await db.delete(row)
+    record_audit(db, auth, action="crm.view.delete",
+                 entity_type="crm_saved_view", entity_id=view_id,
+                 after={"name": row.name})
+    await db.commit()
+    return {"ok": True, "deleted": view_id}
+
+
+@router.get("/crm/contacts")
+async def crm_list_contacts(
+    search: str = "", tag: str = "", status: str = "", segment: str = "",
+    custom_fields: str = Query(""),
+    include_archived: bool = False,
+    sort_field: str = Query("updated_at"),
+    sort_direction: str = Query("desc"),
+    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+    auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    """联系人列表（搜索 / 标签 / 状态 / 分群过滤）。"""
+    stmt = _crm_contacts_stmt(auth.tenant_id, search=search, tag=tag,
+                              status=status, segment=segment,
+                              include_archived=include_archived)
+    if sort_direction not in {"asc", "desc"}:
+        raise HTTPException(422, "sort_direction must be asc or desc")
+    custom_filter = {}
+    if custom_fields:
+        try:
+            custom_filter = json.loads(custom_fields)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(422, "custom_fields filter must be valid JSON") from exc
+        custom_filter = await _validate_custom_filter(db, auth.tenant_id,
+                                                      custom_filter)
+    try:
+        filter_expressions, properties = await _crm_custom_filter_expressions(
+            db, auth.tenant_id, custom_filter)
+        stmt = stmt.where(*filter_expressions)
+        if sort_field in CRM_CONTACT_SORT_FIELDS:
+            sort_expr = CRM_CONTACT_SORT_FIELDS[sort_field]
+        else:
+            definition = properties.get(sort_field)
+            if definition is None:
+                raise HTTPException(422, "unsupported contact sort field")
+            sort_expr = _crm_custom_accessor(definition, sort_field)
+        ordering = (sort_expr.desc().nullslast() if sort_direction == "desc"
+                    else sort_expr.asc().nullslast())
+        total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+        rows = (await db.scalars(stmt.order_by(ordering, CrmContact.id.asc())
+                                 .offset((page - 1) * page_size).limit(page_size))).all()
+    except HTTPException:
+        raise
+    except (SQLAlchemyError, TypeError, ValueError) as exc:
+        raise HTTPException(422, "custom field filter or sort is not supported by this database") from exc
     return {"total": int(total or 0), "page": page, "page_size": page_size,
             "contacts": [_contact_public(c) for c in rows]}
 
 
+@router.get("/crm/contacts/export")
+async def crm_export_contacts(
+    search: str = "", tag: str = "", status: str = "", segment: str = "",
+    custom_fields: str = Query(""),
+    include_archived: bool = False,
+    auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    """导出当前联系人筛选结果；服务端限制单次最多 10,000 行。"""
+    stmt = _crm_contacts_stmt(auth.tenant_id, search=search, tag=tag,
+                              status=status, segment=segment,
+                              include_archived=include_archived)
+    custom_filter = {}
+    if custom_fields:
+        try:
+            custom_filter = await _validate_custom_filter(
+                db, auth.tenant_id, json.loads(custom_fields))
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(422, "custom_fields filter must be valid JSON") from exc
+    try:
+        filter_expressions, _ = await _crm_custom_filter_expressions(
+            db, auth.tenant_id, custom_filter)
+        stmt = stmt.where(*filter_expressions)
+        rows = (await db.scalars(stmt.order_by(
+            CrmContact.updated_at.desc(), CrmContact.id.asc()).limit(10_000))).all()
+    except HTTPException:
+        raise
+    except (SQLAlchemyError, TypeError, ValueError) as exc:
+        raise HTTPException(422, "custom field filter is not supported by this database") from exc
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["id", "name", "company", "email", "phone", "country",
+                     "status", "lifecycle_stage", "owner_id", "tags",
+                     "custom_fields", "segment", "order_count", "lifetime_value_cents",
+                     "last_order_at", "created_at", "updated_at"])
+    for c in rows:
+        writer.writerow([_crm_csv_safe(value) for value in (
+            c.id, c.name, c.company, c.email, c.phone, c.country, c.status,
+            c.lifecycle_stage, c.owner_id,
+            json.dumps(c.tags or [], ensure_ascii=False),
+            json.dumps(c.custom_fields or {}, ensure_ascii=False, separators=(",", ":")),
+            c.segment,
+            c.order_count, c.lifetime_value_cents,
+            c.last_order_at.isoformat() if c.last_order_at else "",
+            c.created_at.isoformat(), c.updated_at.isoformat())])
+    content = "\ufeff" + output.getvalue()
+    return Response(content=content, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition":
+                             'attachment; filename="crm_contacts.csv"'})
+
+
+@router.post("/crm/contacts/import")
+async def crm_import_contacts(file: UploadFile,
+                               dry_run: bool = Query(True),
+                               auth: AuthContext = Depends(_erp_admin),
+                               db=Depends(get_db_erp)):
+    """Validate or idempotently upsert CRM contacts from a UTF-8 CSV.
+
+    Preview and apply intentionally accept the same file, so an apply always
+    revalidates the exact bytes the operator reviewed.  Existing contacts are
+    matched only inside the authenticated tenant by normalized email.
+    """
+    raw = await file.read(_CRM_IMPORT_MAX_BYTES + 1)
+    if len(raw) > _CRM_IMPORT_MAX_BYTES:
+        raise HTTPException(413, "CSV file exceeds 5 MiB limit")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(422, "CSV must be UTF-8") from exc
+    reader = csv.DictReader(io.StringIO(text, newline=""), strict=True)
+    raw_headers = reader.fieldnames or []
+    if any(not isinstance(header, str) for header in raw_headers):
+        raise HTTPException(422, "CSV header is required")
+    headers = [header.strip().lower() for header in raw_headers]
+    if not headers or any(not header for header in headers):
+        raise HTTPException(422, "CSV header is required")
+    if len(set(headers)) != len(headers):
+        raise HTTPException(422, "CSV contains duplicate headers")
+    unsupported = sorted(set(headers) - _CRM_IMPORT_COLUMNS)
+    if unsupported:
+        raise HTTPException(422, f"unsupported CSV columns: {', '.join(unsupported)}")
+
+    field_max = {
+        "name": 128, "company": 160, "email": 255, "phone": 64,
+        "country": 64, "language": 16, "timezone": 48, "currency": 8,
+        "segment": 48, "status": 24, "account_id": 36,
+        "lead_source": 48, "owner_id": 36, "lifecycle_stage": 32,
+    }
+    errors: list[dict] = []
+    error_count = 0
+    candidates: list[tuple[int, CrmContactIn]] = []
+    seen_emails: set[str] = set()
+
+    def add_error(row_number: int, messages: list[str] | str):
+        nonlocal error_count
+        error_count += 1
+        if len(errors) < _CRM_IMPORT_ERROR_LIMIT:
+            errors.append({"row": row_number,
+                           "errors": [messages] if isinstance(messages, str)
+                           else messages})
+
+    try:
+        for row_number, source in enumerate(reader, start=2):
+            if row_number - 1 > _CRM_IMPORT_MAX_ROWS:
+                raise HTTPException(422, "CSV exceeds 5,000 data rows")
+            # DictReader keeps original header spelling; map it to the stable
+            # lower-case import contract and ignore no declared fields.
+            row = {headers[index]: _crm_csv_unescape(
+                       (source.get(raw_headers[index]) or "").strip())
+                   for index in range(len(headers))}
+            row_errors: list[str] = []
+            if not row.get("email"):
+                row_errors.append("email is required")
+            for field, max_len in field_max.items():
+                if len(row.get(field, "")) > max_len:
+                    row_errors.append(f"{field} exceeds {max_len} characters")
+            if "tags" in row and row.get("tags", ""):
+                tags_value = row["tags"]
+                if tags_value.startswith("["):
+                    try:
+                        parsed_tags = json.loads(tags_value)
+                        if not isinstance(parsed_tags, list) or any(
+                                not isinstance(tag, str) for tag in parsed_tags):
+                            raise ValueError
+                        row["tags"] = [tag.strip() for tag in parsed_tags
+                                        if tag.strip()]
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        row_errors.append("tags must be a comma-separated list or JSON string array")
+                else:
+                    row["tags"] = [tag.strip() for tag in
+                                    re.split(r"[,，]", tags_value) if tag.strip()]
+                if len(row.get("tags", [])) > 50:
+                    row_errors.append("tags cannot contain more than 50 items")
+            elif "tags" in row:
+                row["tags"] = []
+            if "custom_fields" in row and row.get("custom_fields", ""):
+                try:
+                    parsed_fields = json.loads(row["custom_fields"])
+                    if not isinstance(parsed_fields, dict):
+                        raise ValueError
+                    row["custom_fields"] = parsed_fields
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    row_errors.append("custom_fields must be a JSON object")
+            elif "custom_fields" in row:
+                row["custom_fields"] = {}
+            if row_errors:
+                add_error(row_number, row_errors)
+                continue
+            try:
+                model = CrmContactIn.model_validate(row)
+            except ValidationError as exc:
+                add_error(row_number, [str(item.get("msg", "invalid value"))
+                                       for item in exc.errors()])
+                continue
+            email = model.email
+            if email in seen_emails:
+                add_error(row_number, "duplicate email in CSV")
+                continue
+            seen_emails.add(email)
+            candidates.append((row_number, model))
+    except csv.Error as exc:
+        raise HTTPException(422, f"invalid CSV: {exc}") from exc
+
+    # Resolve tenant-owned accounts and existing contacts in two bounded
+    # queries instead of issuing up to two database round trips per CSV row.
+    requested_accounts = {model.account_id for _, model in candidates
+                          if model.account_id}
+    owned_accounts: set[str] = set()
+    requested_account_list = list(requested_accounts)
+    for offset in range(0, len(requested_account_list), 500):
+        owned_accounts.update((await db.scalars(select(CrmAccount.id).where(
+            CrmAccount.tenant_id == auth.tenant_id,
+            CrmAccount.id.in_(requested_account_list[offset:offset + 500])
+        ))).all())
+    account_valid: list[tuple[int, CrmContactIn]] = []
+    for row_number, model in candidates:
+        if model.account_id and model.account_id not in owned_accounts:
+            add_error(row_number, "account_id not found in tenant")
+        else:
+            account_valid.append((row_number, model))
+    emails = [model.email for _, model in account_valid]
+    existing_rows: list[CrmContact] = []
+    for offset in range(0, len(emails), 500):
+        existing_stmt = select(CrmContact).where(
+            CrmContact.tenant_id == auth.tenant_id,
+            CrmContact.merged_into_id.is_(None),
+            func.lower(CrmContact.email).in_(emails[offset:offset + 500])
+        )
+        if not dry_run:
+            existing_stmt = existing_stmt.with_for_update()
+        existing_rows.extend((await db.scalars(existing_stmt)).all())
+    existing_by_email = {(contact.email or "").strip().lower(): contact
+                         for contact in existing_rows}
+    valid: list[tuple[int, CrmContactIn, CrmContact | None]] = []
+    for row_number, model in account_valid:
+        existing = existing_by_email.get(model.email)
+        try:
+            await _validate_custom_fields(
+                db, auth.tenant_id,
+                model.model_dump(exclude_unset=True).get("custom_fields", {}),
+                existing=existing.custom_fields if existing else None)
+        except HTTPException as exc:
+            add_error(row_number, str(exc.detail))
+            continue
+        valid.append((row_number, model, existing))
+
+    creates = sum(1 for _, _, existing in valid if existing is None)
+    updates = len(valid) - creates
+    if not dry_run:
+        for row_number, model, existing in valid:
+            if existing is None:
+                contact = CrmContact(id=str(_uuid.uuid4()),
+                                     tenant_id=auth.tenant_id,
+                                     **model.model_dump())
+                db.add(contact)
+                record_audit(db, auth, action="crm.contact.import.create",
+                             entity_type="crm_contact", entity_id=contact.id,
+                             after={"email": contact.email,
+                                    "source_row": row_number})
+            else:
+                values = model.model_dump(exclude_unset=True)
+                values["custom_fields"] = await _validate_custom_fields(
+                    db, auth.tenant_id, values.get("custom_fields", {}),
+                    existing=existing.custom_fields or {})
+                for field, value in values.items():
+                    setattr(existing, field, value)
+                record_audit(db, auth, action="crm.contact.import.update",
+                             entity_type="crm_contact", entity_id=existing.id,
+                             after={"email": existing.email,
+                                    "source_row": row_number})
+        await db.commit()
+    return {"ok": True, "dry_run": dry_run, "total_rows": len(valid) + error_count,
+            "valid_rows": len(valid), "invalid_rows": error_count,
+            "created": creates if not dry_run else 0,
+            "updated": updates if not dry_run else 0,
+            "would_create": creates, "would_update": updates,
+            "errors": errors, "errors_truncated": error_count > len(errors)}
+
+
+@router.patch("/crm/contacts/bulk")
+async def crm_bulk_update_contacts(body: CrmContactBulkUpdate,
+                                   auth: AuthContext = Depends(_erp_admin),
+                                   db=Depends(get_db_erp)):
+    """批量更新联系人运营字段，严格按租户和数量边界执行。"""
+    rows = (await db.scalars(select(CrmContact).where(
+        CrmContact.tenant_id == auth.tenant_id,
+        CrmContact.id.in_(body.contact_ids)).with_for_update())).all()
+    if len(rows) != len(body.contact_ids):
+        raise HTTPException(404, "one or more contacts not found")
+    updates = body.model_dump(exclude_unset=True,
+                              exclude={"contact_ids", "tag_operation"})
+    for c in rows:
+        _crm_require_active(c, "contact")
+        before = {field: (list(getattr(c, field) or []) if field == "tags"
+                          else getattr(c, field)) for field in updates}
+        for field, value in updates.items():
+            if field == "tags":
+                incoming = list(dict.fromkeys(value or []))
+                existing = list(dict.fromkeys(c.tags or []))
+                if body.tag_operation == "replace":
+                    value = incoming
+                elif body.tag_operation == "remove":
+                    value = [tag for tag in existing if tag not in set(incoming)]
+                else:  # add is intentionally the safe backward-compatible default
+                    value = list(dict.fromkeys(existing + incoming))
+                if len(value) > 50:
+                    raise HTTPException(422, "resulting tags exceed 50 items")
+            if field == "custom_fields":
+                value = await _validate_custom_fields(
+                    db, auth.tenant_id, value or {}, existing=c.custom_fields or {})
+            setattr(c, field, value)
+        c.updated_at = _now()
+        record_audit(
+            db, auth, action="crm.contact.bulk_update",
+            entity_type="crm_contact", entity_id=c.id, before=before,
+            after={field: (list(getattr(c, field) or []) if field == "tags"
+                           else getattr(c, field)) for field in updates},
+            metadata={"tag_operation": body.tag_operation})
+    await db.commit()
+    return {"ok": True, "updated": len(rows),
+            "contact_ids": [c.id for c in rows]}
+
+
 @router.post("/crm/contacts")
 async def crm_create_contact(body: CrmContactIn,
-                              auth: AuthContext = Depends(_erp_operator),
+                              auth: AuthContext = Depends(_erp_admin),
                               db=Depends(get_db_erp)):
+    await _crm_account(db, auth.tenant_id, body.account_id)
+    await _validate_custom_fields(db, auth.tenant_id, body.custom_fields)
+    if body.email and await db.scalar(select(CrmContact.id).where(
+            CrmContact.tenant_id == auth.tenant_id,
+            CrmContact.merged_into_id.is_(None),
+            func.lower(CrmContact.email) == body.email)):
+        raise HTTPException(409, "contact email already exists")
     c = CrmContact(tenant_id=auth.tenant_id, **body.model_dump())
     db.add(c)
-    await db.commit()
-    await db.refresh(c)
+    await db.flush()
     record_audit(db, auth, action="crm.contact.create",
                  entity_type="crm_contact", entity_id=c.id,
                  after={"name": c.name})
+    await db.commit()
+    await db.refresh(c)
     return {"ok": True, "contact": _contact_public(c)}
+
+
+@router.post("/crm/contacts/{contact_id}/archive")
+async def crm_archive_contact(contact_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    c = await db.scalar(select(CrmContact).where(
+        CrmContact.id == contact_id,
+        CrmContact.tenant_id == auth.tenant_id).with_for_update())
+    if not c: raise HTTPException(404, "contact not found")
+    _crm_require_active(c, "contact")
+    c.archived_at = c.archived_at or _now(); c.updated_at = _now()
+    record_audit(db, auth, action="crm.contact.archive", entity_type="crm_contact", entity_id=c.id,
+                 after={"archived_at": c.archived_at.isoformat()})
+    await db.commit(); await db.refresh(c)
+    return {"ok": True, "contact": _contact_public(c)}
+
+
+@router.post("/crm/contacts/{contact_id}/restore")
+async def crm_restore_contact(contact_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    c = await db.scalar(select(CrmContact).where(
+        CrmContact.id == contact_id,
+        CrmContact.tenant_id == auth.tenant_id).with_for_update())
+    if not c: raise HTTPException(404, "contact not found")
+    if c.merged_into_id:
+        raise HTTPException(409, "merged contact cannot be restored")
+    if c.account_id:
+        await _crm_account(db, auth.tenant_id, c.account_id)
+    c.archived_at = None; c.updated_at = _now()
+    record_audit(db, auth, action="crm.contact.restore", entity_type="crm_contact", entity_id=c.id,
+                 after={"archived_at": None})
+    await db.commit(); await db.refresh(c)
+    return {"ok": True, "contact": _contact_public(c)}
+
+
+@router.post("/crm/contacts/{contact_id}/merge")
+async def crm_merge_contact(contact_id: str, body: CrmContactMergeIn,
+                            auth: AuthContext = Depends(_erp_admin),
+                            db=Depends(get_db_erp)):
+    """Merge a duplicate contact into the path contact atomically.
+
+    The path contact is the surviving primary record.  The secondary record is
+    retained as immutable lineage, while operational associations are moved to
+    the primary.  Consent is deliberately resolved fail-closed: a channel is
+    subscribed only when both records explicitly say subscribed.
+    """
+    if contact_id == body.secondary_id:
+        raise HTTPException(422, "primary and secondary contacts must differ")
+
+    # Stable lock ordering avoids two opposite-direction merge requests
+    # deadlocking.  Tenant filtering also prevents contact existence leakage.
+    contact_ids = sorted((contact_id, body.secondary_id))
+    contacts = (await db.scalars(select(CrmContact).where(
+        CrmContact.tenant_id == auth.tenant_id,
+        CrmContact.id.in_(contact_ids),
+    ).order_by(CrmContact.id.asc()).with_for_update())).all()
+    by_id = {contact.id: contact for contact in contacts}
+    primary = by_id.get(contact_id)
+    secondary = by_id.get(body.secondary_id)
+    if primary is None or secondary is None:
+        raise HTTPException(404, "one or more contacts not found")
+    _crm_require_active(primary, "primary contact")
+    _crm_require_active(secondary, "secondary contact")
+
+    async def reject_merge(reason: str, details: dict) -> None:
+        """Persist a rejected merge decision before returning 409."""
+        record_audit(
+            db, auth, action="crm.contact.merge_rejected",
+            entity_type="crm_contact", entity_id=primary.id,
+            before={"primary_id": primary.id, "secondary_id": secondary.id},
+            after={"status": "rejected", "reason": reason, **details})
+        await db.commit()
+        raise HTTPException(409, reason)
+
+    # E2 profiles are weakly linked by contact_id, while ledgers and
+    # subscriptions point at profile_id.  Lock profiles after the contacts
+    # (the same order used by membership_b2b writes) so a merge cannot race a
+    # balance mutation.  The primary profile survives; all secondary-owned
+    # append-only rows are reassigned before the duplicate profile is removed.
+    tenant_id = auth.tenant_id
+    profiles = (await db.scalars(select(CustomerProfile).where(
+        CustomerProfile.tenant_id == tenant_id,
+        CustomerProfile.contact_id.in_((primary.id, secondary.id)),
+    ).order_by(CustomerProfile.id.asc()).with_for_update())).all()
+    profile_by_contact = {profile.contact_id: profile for profile in profiles}
+    primary_profile = profile_by_contact.get(primary.id)
+    secondary_profile = profile_by_contact.get(secondary.id)
+    membership_summary = {
+        "primary_profile_id": primary_profile.id if primary_profile else None,
+        "secondary_profile_id": secondary_profile.id
+        if secondary_profile else None,
+        "profiles_reassigned": 0,
+        "profiles_retired": 0,
+        "points_ledger_redirected": 0,
+        "store_credit_ledger_redirected": 0,
+        "subscriptions_redirected": 0,
+        "points_balance_before": 0,
+        "points_balance_after": 0,
+        "store_credit_cents_before": 0,
+        "store_credit_cents_after": 0,
+    }
+
+    if primary_profile is not None and secondary_profile is not None:
+        if (primary_profile.user_id and secondary_profile.user_id
+                and primary_profile.user_id != secondary_profile.user_id):
+            await reject_merge(
+                "customer profiles have conflicting user_id values",
+                {"conflict": "user_id"})
+        primary_preferences = dict(primary_profile.preferences or {})
+        secondary_preferences = dict(secondary_profile.preferences or {})
+        preference_conflicts = sorted(
+            key for key in set(primary_preferences) & set(secondary_preferences)
+            if primary_preferences[key] != secondary_preferences[key])
+        if preference_conflicts:
+            await reject_merge(
+                "customer profiles have conflicting preferences",
+                {"conflict": "preferences", "keys": preference_conflicts})
+
+        tier_rank = {"bronze": 0, "silver": 1, "gold": 2, "platinum": 3}
+        if (primary_profile.tier not in tier_rank
+                or secondary_profile.tier not in tier_rank):
+            await reject_merge(
+                "customer profiles have an unknown tier",
+                {"conflict": "tier"})
+
+        # A non-empty ledger is authoritative for its profile cache.  Legacy
+        # profiles with no ledger rows are treated as opening balances; they
+        # are still conserved rather than silently discarded.
+        for label, model, amount_field, cache_field in (
+            ("points", CustomerPointsLedger, "delta", "points_balance"),
+            ("store_credit", CustomerStoreCredit, "amount_cents",
+             "store_credit_cents"),
+        ):
+            for profile in (primary_profile, secondary_profile):
+                count, total = (await db.execute(select(
+                    func.count(model.id),
+                    func.coalesce(func.sum(getattr(model, amount_field)), 0),
+                ).where(
+                    model.tenant_id == tenant_id,
+                    model.profile_id == profile.id,
+                ))).one()
+                if count and int(total or 0) != int(
+                        getattr(profile, cache_field) or 0):
+                    await reject_merge(
+                        f"{label} profile balance is not ledger-consistent",
+                        {"conflict": f"{label}_balance",
+                         "profile_id": profile.id,
+                         "cached": int(getattr(profile, cache_field) or 0),
+                         "ledger": int(total or 0)})
+
+        membership_summary["points_balance_before"] = (
+            int(primary_profile.points_balance or 0)
+            + int(secondary_profile.points_balance or 0))
+        membership_summary["store_credit_cents_before"] = (
+            int(primary_profile.store_credit_cents or 0)
+            + int(secondary_profile.store_credit_cents or 0))
+        primary_profile.points_balance = membership_summary[
+            "points_balance_before"]
+        primary_profile.store_credit_cents = membership_summary[
+            "store_credit_cents_before"]
+        primary_profile.user_id = primary_profile.user_id or secondary_profile.user_id
+        primary_profile.tier = max(
+            (primary_profile.tier, secondary_profile.tier),
+            key=lambda value: tier_rank[value])
+        primary_profile.preferences = {
+            **secondary_preferences, **primary_preferences}
+
+        points_result = await db.execute(update(CustomerPointsLedger).where(
+            CustomerPointsLedger.tenant_id == tenant_id,
+            CustomerPointsLedger.profile_id == secondary_profile.id,
+        ).values(profile_id=primary_profile.id))
+        credit_result = await db.execute(update(CustomerStoreCredit).where(
+            CustomerStoreCredit.tenant_id == tenant_id,
+            CustomerStoreCredit.profile_id == secondary_profile.id,
+        ).values(profile_id=primary_profile.id))
+        subscriptions_result = await db.execute(update(CustomerSubscription).where(
+            CustomerSubscription.tenant_id == tenant_id,
+            CustomerSubscription.profile_id == secondary_profile.id,
+        ).values(profile_id=primary_profile.id))
+        membership_summary["points_ledger_redirected"] = int(
+            points_result.rowcount or 0)
+        membership_summary["store_credit_ledger_redirected"] = int(
+            credit_result.rowcount or 0)
+        membership_summary["subscriptions_redirected"] = int(
+            subscriptions_result.rowcount or 0)
+        await db.delete(secondary_profile)
+        membership_summary["profiles_retired"] = 1
+    elif secondary_profile is not None:
+        # If the primary had no profile, retain the secondary profile's
+        # identity and move its weak contact reference.  This preserves every
+        # balance, ledger row, preference, and subscription without creating a
+        # synthetic profile.
+        secondary_profile.contact_id = primary.id
+        primary_profile = secondary_profile
+        membership_summary["primary_profile_id"] = primary_profile.id
+        membership_summary["profiles_reassigned"] = 1
+
+    if primary_profile is not None and not membership_summary[
+            "points_balance_before"]:
+        membership_summary["points_balance_before"] = int(
+            primary_profile.points_balance or 0)
+    if primary_profile is not None and not membership_summary[
+            "store_credit_cents_before"]:
+        membership_summary["store_credit_cents_before"] = int(
+            primary_profile.store_credit_cents or 0)
+
+    if primary_profile is not None:
+        membership_summary["points_balance_after"] = int(
+            primary_profile.points_balance or 0)
+        membership_summary["store_credit_cents_after"] = int(
+            primary_profile.store_credit_cents or 0)
+        active_subscription = await db.scalar(select(CustomerSubscription.id).where(
+            CustomerSubscription.tenant_id == tenant_id,
+            CustomerSubscription.profile_id == primary_profile.id,
+            CustomerSubscription.status == "active",
+        ).limit(1))
+        primary_profile.subscribed = active_subscription is not None
+        primary_profile.updated_at = _now()
+
+    # Preserve explicit primary choices while filling only genuinely empty
+    # profile fields from the duplicate.  Collection and commerce snapshots
+    # use deterministic, non-additive rules so merge cannot double-count.
+    fill_empty_fields = (
+        "name", "company", "account_id", "email", "phone", "country",
+        "language", "timezone", "currency", "segment", "status",
+        "lead_source", "owner_id", "lifecycle_stage", "note", "ai_summary",
+    )
+    for field in fill_empty_fields:
+        if not getattr(primary, field) and getattr(secondary, field):
+            setattr(primary, field, getattr(secondary, field))
+    merged_tags = list(dict.fromkeys(
+        list(primary.tags or []) + list(secondary.tags or [])))
+    if len(merged_tags) > 50:
+        raise HTTPException(
+            422, "merged contact tags would exceed 50; remove tags first")
+    primary.tags = merged_tags
+    secondary_custom_fields = dict(secondary.custom_fields or {})
+    secondary_custom_fields.update(primary.custom_fields or {})
+    primary.custom_fields = await _validate_custom_fields(
+        db, auth.tenant_id, secondary_custom_fields)
+    primary.order_count = max(int(primary.order_count or 0),
+                              int(secondary.order_count or 0))
+    primary.lifetime_value_cents = max(
+        int(primary.lifetime_value_cents or 0),
+        int(secondary.lifetime_value_cents or 0))
+    primary.last_order_at = max(
+        (value for value in (primary.last_order_at, secondary.last_order_at)
+         if value is not None), default=None)
+
+    merged_at = _now()
+    tenant_id = auth.tenant_id
+    redirected: dict[str, int] = {}
+
+    # Completed/history rows keep their original content and idempotency keys;
+    # only the operational contact reference moves to the surviving record.
+    for label, model in (
+        ("interactions", CrmInteraction),
+        ("tasks", CrmTask),
+        ("deals", CrmDeal),
+        ("marketing_events", MarketingEvent),
+    ):
+        result = await db.execute(update(model).where(
+            model.tenant_id == tenant_id,
+            model.contact_id == secondary.id,
+        ).values(contact_id=primary.id))
+        redirected[label] = int(result.rowcount or 0)
+
+    quote_result = await db.execute(update(B2bQuoteRequest).where(
+        B2bQuoteRequest.tenant_id == tenant_id,
+        B2bQuoteRequest.contact_id == secondary.id,
+    ).values(contact_id=primary.id))
+    redirected["b2b_quotes"] = int(quote_result.rowcount or 0)
+    redirected["customer_profiles"] = int(
+        membership_summary["profiles_reassigned"]
+        + membership_summary["profiles_retired"])
+    redirected["customer_points_ledgers"] = membership_summary[
+        "points_ledger_redirected"]
+    redirected["customer_store_credits"] = membership_summary[
+        "store_credit_ledger_redirected"]
+    redirected["customer_subscriptions"] = membership_summary[
+        "subscriptions_redirected"]
+
+    primary_health_score = int(
+        primary.health_score if primary.health_score is not None else 100)
+    secondary_health_score = int(
+        secondary.health_score if secondary.health_score is not None else 100)
+    primary.health_score = min(primary_health_score, secondary_health_score)
+
+    # A queued plan for the duplicate must never execute after identity merge.
+    # Sent/delivered history remains historical and is merely linked to the
+    # primary; planned/no-send dry-run/queued/pending states are superseded.
+    pending_delivery_states = ("planned", "dry_run", "queued", "pending")
+    superseded_deliveries = await db.execute(update(MarketingDelivery).where(
+        MarketingDelivery.tenant_id == tenant_id,
+        MarketingDelivery.contact_id == secondary.id,
+        MarketingDelivery.status.in_(pending_delivery_states),
+    ).values(status="superseded"))
+    redirected_deliveries = await db.execute(update(MarketingDelivery).where(
+        MarketingDelivery.tenant_id == tenant_id,
+        MarketingDelivery.contact_id == secondary.id,
+    ).values(contact_id=primary.id))
+    redirected["marketing_deliveries"] = int(
+        redirected_deliveries.rowcount or 0)
+
+    # Preserve intentional re-entry history owned by one contact.  A live
+    # enrollment is cancelled when the merged identity already has a live
+    # enrollment for the same flow, preventing double execution.
+    enrollments = (await db.scalars(select(FlowEnrollment).where(
+        FlowEnrollment.tenant_id == tenant_id,
+        FlowEnrollment.contact_id.in_((primary.id, secondary.id)),
+    ).order_by(FlowEnrollment.created_at.asc(), FlowEnrollment.id.asc())
+      .with_for_update())).all()
+    live_states = {"active", "paused"}
+    primary_live_flows = {
+        enrollment.flow_id for enrollment in enrollments
+        if enrollment.contact_id == primary.id
+        and enrollment.status in live_states
+    }
+    cancelled_enrollments = 0
+    redirected_enrollments = 0
+    for enrollment in enrollments:
+        if enrollment.contact_id != secondary.id:
+            continue
+        if (enrollment.status in live_states
+                and enrollment.flow_id in primary_live_flows):
+            enrollment.status = "cancelled"
+            enrollment.last_error = (
+                f"contact merged into {primary.id}; primary already has a "
+                f"live enrollment for flow {enrollment.flow_id}")
+            cancelled_enrollments += 1
+        elif enrollment.status in live_states:
+            # The first surviving live enrollment from the secondary now owns
+            # this flow slot; later live rows for the same flow are conflicts.
+            primary_live_flows.add(enrollment.flow_id)
+        enrollment.contact_id = primary.id
+        enrollment.updated_at = merged_at
+        redirected_enrollments += 1
+    redirected["flow_enrollments"] = redirected_enrollments
+
+    # Move the append-only consent history to the surviving identity, then
+    # append one explicit merge decision per channel.  Missing consent on
+    # either duplicate is treated as unsubscribed; unknown legacy values are
+    # treated as suppressed rather than silently granting permission.
+    history_result = await db.execute(update(MarketingConsentHistory).where(
+        MarketingConsentHistory.tenant_id == tenant_id,
+        MarketingConsentHistory.contact_id == secondary.id,
+    ).values(contact_id=primary.id))
+    redirected["consent_history"] = int(history_result.rowcount or 0)
+    consents = (await db.scalars(select(MarketingConsent).where(
+        MarketingConsent.tenant_id == tenant_id,
+        MarketingConsent.contact_id.in_((primary.id, secondary.id)),
+    ).order_by(MarketingConsent.channel.asc(), MarketingConsent.id.asc())
+      .with_for_update())).all()
+    consent_by_contact = {
+        primary.id: {},
+        secondary.id: {},
+    }
+    for consent in consents:
+        consent_by_contact[consent.contact_id][consent.channel] = consent
+    channels = sorted(set(consent_by_contact[primary.id])
+                      | set(consent_by_contact[secondary.id]))
+    consent_resolution: dict[str, str] = {}
+    consent_rank = {"subscribed": 0, "unsubscribed": 1, "suppressed": 2}
+
+    def conservative_status(value: str | None) -> str:
+        return value if value in consent_rank else "suppressed"
+
+    for channel in channels:
+        primary_consent = consent_by_contact[primary.id].get(channel)
+        secondary_consent = consent_by_contact[secondary.id].get(channel)
+        primary_status = (conservative_status(primary_consent.status)
+                          if primary_consent else "unsubscribed")
+        secondary_status = (conservative_status(secondary_consent.status)
+                            if secondary_consent else "unsubscribed")
+        resolved_status = max(
+            (primary_status, secondary_status),
+            key=lambda status: consent_rank[status])
+        current = primary_consent or secondary_consent
+        if primary_consent is not None and secondary_consent is not None:
+            await db.delete(secondary_consent)
+        elif secondary_consent is not None:
+            secondary_consent.contact_id = primary.id
+        current.status = resolved_status
+        current.source = "crm_contact_merge"
+        current.changed_at = merged_at
+        db.add(MarketingConsentHistory(
+            tenant_id=tenant_id, contact_id=primary.id, channel=channel,
+            status=resolved_status, source="crm_contact_merge",
+            changed_at=merged_at))
+        consent_resolution[channel] = resolved_status
+
+    secondary.merged_into_id = primary.id
+    secondary.merged_at = merged_at
+    secondary.archived_at = merged_at
+    secondary.updated_at = merged_at
+    primary.updated_at = merged_at
+
+    merge_summary = {
+        "primary_id": primary.id,
+        "secondary_id": secondary.id,
+        "redirected": redirected,
+        "membership": membership_summary,
+        "health_score": {
+            "primary_before": primary_health_score,
+            "secondary_before": secondary_health_score,
+            "resolved": primary.health_score,
+            "rule": "minimum",
+        },
+        "superseded_deliveries": int(superseded_deliveries.rowcount or 0),
+        "cancelled_enrollments": cancelled_enrollments,
+        "consent": consent_resolution,
+    }
+    record_audit(
+        db, auth, action="crm.contact.merge", entity_type="crm_contact",
+        entity_id=primary.id,
+        before={"primary_id": primary.id, "secondary_id": secondary.id},
+        after=merge_summary)
+    await db.commit()
+    await db.refresh(primary)
+    await db.refresh(secondary)
+    return {
+        "ok": True,
+        **merge_summary,
+        "primary": _contact_public(primary),
+        "merged_contact": _contact_public(secondary),
+    }
 
 
 @router.get("/crm/contacts/{contact_id}")
@@ -6886,7 +9445,9 @@ async def crm_get_contact(contact_id: str,
                           auth: AuthContext = Depends(_erp_operator),
                           db=Depends(get_db_erp)):
     c = await db.scalar(select(CrmContact).where(
-        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+        CrmContact.id == contact_id,
+        CrmContact.tenant_id == auth.tenant_id,
+        CrmContact.archived_at.is_(None)))
     if not c:
         raise HTTPException(404, "contact not found")
     return {"contact": _contact_public(c)}
@@ -6894,15 +9455,34 @@ async def crm_get_contact(contact_id: str,
 
 @router.put("/crm/contacts/{contact_id}")
 async def crm_update_contact(contact_id: str, body: CrmContactIn,
-                             auth: AuthContext = Depends(_erp_operator),
+                             auth: AuthContext = Depends(_erp_admin),
                              db=Depends(get_db_erp)):
     c = await db.scalar(select(CrmContact).where(
-        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+        CrmContact.id == contact_id,
+        CrmContact.tenant_id == auth.tenant_id).with_for_update())
     if not c:
         raise HTTPException(404, "contact not found")
-    for k, v in body.model_dump(exclude_unset=True).items():
+    _crm_require_active(c, "contact")
+    await _crm_account(db, auth.tenant_id, body.account_id)
+    if body.email and await db.scalar(select(CrmContact.id).where(
+            CrmContact.tenant_id == auth.tenant_id,
+            CrmContact.merged_into_id.is_(None),
+            func.lower(CrmContact.email) == body.email,
+            CrmContact.id != contact_id)):
+        raise HTTPException(409, "contact email already exists")
+    values = body.model_dump(exclude_unset=True)
+    values["custom_fields"] = await _validate_custom_fields(
+        db, auth.tenant_id, values.get("custom_fields", {}),
+        existing=c.custom_fields or {})
+    before = {field: _crm_audit_value(list(getattr(c, field) or []) if field == "tags"
+                      else getattr(c, field)) for field in values}
+    for k, v in values.items():
         setattr(c, k, v)
     c.updated_at = _now()
+    record_audit(db, auth, action="crm.contact.update", entity_type="crm_contact",
+                 entity_id=c.id, before=before,
+                 after={field: _crm_audit_value(list(getattr(c, field) or []) if field == "tags"
+                                else getattr(c, field)) for field in values})
     await db.commit()
     await db.refresh(c)
     return {"ok": True, "contact": _contact_public(c)}
@@ -6910,20 +9490,19 @@ async def crm_update_contact(contact_id: str, body: CrmContactIn,
 
 @router.delete("/crm/contacts/{contact_id}")
 async def crm_delete_contact(contact_id: str,
-                             auth: AuthContext = Depends(_erp_operator),
+                             auth: AuthContext = Depends(_erp_admin),
                              db=Depends(get_db_erp)):
     c = await db.scalar(select(CrmContact).where(
-        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+        CrmContact.id == contact_id,
+        CrmContact.tenant_id == auth.tenant_id).with_for_update())
     if not c:
         raise HTTPException(404, "contact not found")
-    await db.execute(delete(CrmInteraction).where(
-        CrmInteraction.contact_id == contact_id,
-        CrmInteraction.tenant_id == auth.tenant_id))
-    await db.execute(delete(CrmTask).where(
-        CrmTask.contact_id == contact_id, CrmTask.tenant_id == auth.tenant_id))
-    await db.delete(c)
-    await db.commit()
-    return {"ok": True}
+    _crm_require_active(c, "contact")
+    c.archived_at = c.archived_at or _now(); c.updated_at = _now()
+    record_audit(db, auth, action="crm.contact.archive", entity_type="crm_contact", entity_id=c.id,
+                 after={"archived_at": c.archived_at.isoformat(), "via": "delete"})
+    await db.commit(); await db.refresh(c)
+    return {"ok": True, "contact": _contact_public(c)}
 
 
 @router.post("/crm/contacts/{contact_id}/enrich")
@@ -6932,12 +9511,23 @@ async def crm_enrich_contact(contact_id: str, body: CrmEnrichIn,
                              db=Depends(get_db_erp)):
     """Agent 富集：标签 / 分群 / 健康分 / 摘要（网关不可用降级保留原值）。"""
     c = await db.scalar(select(CrmContact).where(
-        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+        CrmContact.id == contact_id,
+        CrmContact.tenant_id == auth.tenant_id))
     if not c:
         raise HTTPException(404, "contact not found")
+    _crm_require_active(c, "contact")
+    before = {"tags": list(c.tags or []), "segment": c.segment,
+              "health_score": c.health_score, "ai_summary": c.ai_summary}
     out = await erp_ai.crm_enrich_contact(
         auth.tenant_id, db, _contact_public(c), body.orders_summary)
     if out:
+        c = await db.scalar(select(CrmContact).where(
+            CrmContact.id == contact_id,
+            CrmContact.tenant_id == auth.tenant_id).with_for_update()
+            .execution_options(populate_existing=True))
+        if not c:
+            raise HTTPException(404, "contact not found")
+        _crm_require_active(c, "contact")
         if out.get("tags"):
             c.tags = out["tags"]
         if out.get("segment"):
@@ -6949,6 +9539,10 @@ async def crm_enrich_contact(contact_id: str, body: CrmEnrichIn,
         if out.get("next_action"):
             c.note = (c.note + "\n" if c.note else "") + "AI下一步: " + out["next_action"]
         c.updated_at = _now()
+        record_audit(db, auth, action="crm.contact.enrich", entity_type="crm_contact",
+                     entity_id=c.id, before=before,
+                     after={"tags": c.tags, "segment": c.segment,
+                                            "health_score": c.health_score})
         await db.commit()
         await db.refresh(c)
     return {"ok": True, "contact": _contact_public(c),
@@ -6961,16 +9555,30 @@ async def crm_draft_followup(contact_id: str, body: CrmDraftIn,
                              db=Depends(get_db_erp)):
     """Agent 多语言跟进草稿（写入互动时间线，标记 agent_drafted）。"""
     c = await db.scalar(select(CrmContact).where(
-        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+        CrmContact.id == contact_id,
+        CrmContact.tenant_id == auth.tenant_id))
     if not c:
         raise HTTPException(404, "contact not found")
+    _crm_require_active(c, "contact")
     lang = body.lang or c.language or "en"
     text = await erp_ai.crm_draft_followup(
         auth.tenant_id, db, _contact_public(c), body.context, lang)
     if text:
-        db.add(CrmInteraction(tenant_id=auth.tenant_id, contact_id=c.id,
-                              channel="email", direction="out",
-                              summary=text[:1000], agent_drafted=True))
+        c = await db.scalar(select(CrmContact).where(
+            CrmContact.id == contact_id,
+            CrmContact.tenant_id == auth.tenant_id).with_for_update()
+            .execution_options(populate_existing=True))
+        if not c:
+            raise HTTPException(404, "contact not found")
+        _crm_require_active(c, "contact")
+        interaction = CrmInteraction(tenant_id=auth.tenant_id, contact_id=c.id,
+                                      channel="email", direction="out",
+                                      summary=text[:1000], agent_drafted=True,
+                                      source="ai", occurred_at=_now())
+        db.add(interaction); await db.flush()
+        record_audit(db, auth, action="crm.interaction.create",
+                     entity_type="crm_interaction", entity_id=interaction.id,
+                     after={"contact_id": c.id, "source": "ai", "agent_drafted": True})
         await db.commit()
     return {"ok": True, "message": text, "ai_enabled": erp_ai.ai_enabled()}
 
@@ -6984,6 +9592,7 @@ async def crm_next_best_action(contact_id: str,
         CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
     if not c:
         raise HTTPException(404, "contact not found")
+    _crm_require_active(c, "contact")
     rows = (await db.scalars(select(CrmInteraction).where(
         CrmInteraction.contact_id == contact_id,
         CrmInteraction.tenant_id == auth.tenant_id)
@@ -6996,122 +9605,366 @@ async def crm_next_best_action(contact_id: str,
 
 @router.post("/crm/interactions")
 async def crm_create_interaction(body: CrmInteractionIn,
-                                 auth: AuthContext = Depends(_erp_operator),
+                                 auth: AuthContext = Depends(_erp_admin),
                                  db=Depends(get_db_erp)):
-    c = await db.scalar(select(CrmContact).where(
-        CrmContact.id == body.contact_id,
-        CrmContact.tenant_id == auth.tenant_id))
-    if not c:
-        raise HTTPException(404, "contact not found")
-    i = CrmInteraction(tenant_id=auth.tenant_id, **body.model_dump())
+    values = body.model_dump()
+    requested_occurred_at = _parse_crm_datetime(values.get("occurred_at"))
+    if body.external_id:
+        existing = await db.scalar(select(CrmInteraction).where(
+            CrmInteraction.tenant_id == auth.tenant_id,
+            CrmInteraction.external_id == body.external_id))
+        if existing:
+            if not _crm_interaction_matches(
+                    existing, contact_id=body.contact_id,
+                    channel=body.channel, direction=body.direction,
+                    summary=body.summary,
+                    occurred_at=requested_occurred_at or existing.occurred_at,
+                    source=body.source, correction_of_id=None):
+                raise HTTPException(409, "external_id is already used by a different interaction")
+            return {"ok": True, "idempotent": True, "interaction": _interaction_public(existing)}
+    # Idempotent replays above may read a historical interaction, but a new
+    # write must never attach to an archived contact.
+    await _crm_contact(db, auth.tenant_id, body.contact_id)
+    occurred_at = requested_occurred_at or _now()
+    values.pop("occurred_at")
+    values["occurred_at"] = occurred_at
+    i = CrmInteraction(tenant_id=auth.tenant_id, **values)
     db.add(i)
-    await db.commit()
-    await db.refresh(i)
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        if not body.external_id:
+            raise
+        await db.rollback()
+        winner = await db.scalar(select(CrmInteraction).where(
+            CrmInteraction.tenant_id == auth.tenant_id,
+            CrmInteraction.external_id == body.external_id))
+        if not winner:
+            raise exc
+        if not _crm_interaction_matches(
+                winner, contact_id=body.contact_id, channel=body.channel,
+                direction=body.direction, summary=body.summary,
+                occurred_at=requested_occurred_at or winner.occurred_at,
+                source=body.source, correction_of_id=None):
+            raise HTTPException(409, "external_id is already used by a different interaction")
+        return {"ok": True, "idempotent": True, "interaction": _interaction_public(winner)}
     record_audit(db, auth, action="crm.interaction.create",
                  entity_type="crm_interaction", entity_id=i.id,
-                 after={"channel": i.channel})
+                 after={"contact_id": i.contact_id, "occurred_at": occurred_at.isoformat(),
+                        "external_id": i.external_id})
+    await db.commit()
+    await db.refresh(i)
     return {"ok": True, "interaction": _interaction_public(i)}
 
 
 @router.get("/crm/contacts/{contact_id}/timeline")
 async def crm_timeline(contact_id: str,
+                       page: int = Query(1, ge=1),
+                       page_size: int = Query(50, ge=1, le=200),
+                       include_voided: bool = True,
                        auth: AuthContext = Depends(_erp_operator),
                        db=Depends(get_db_erp)):
     c = await db.scalar(select(CrmContact).where(
         CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
     if not c:
         raise HTTPException(404, "contact not found")
-    rows = (await db.scalars(select(CrmInteraction).where(
+    stmt = select(CrmInteraction).where(
         CrmInteraction.contact_id == contact_id,
         CrmInteraction.tenant_id == auth.tenant_id)
-        .order_by(CrmInteraction.created_at.desc()).limit(100))).all()
-    return {"interactions": [_interaction_public(i) for i in rows]}
+    if not include_voided:
+        stmt = stmt.where(CrmInteraction.voided_at.is_(None))
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(stmt.order_by(
+        CrmInteraction.occurred_at.desc(), CrmInteraction.created_at.desc(),
+        CrmInteraction.id.desc()).offset((page - 1) * page_size).limit(page_size))).all()
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "interactions": [_interaction_public(i) for i in rows]}
+
+
+@router.post("/crm/interactions/{interaction_id}/void")
+async def crm_void_interaction(interaction_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    original = await db.scalar(select(CrmInteraction).where(
+        CrmInteraction.id == interaction_id,
+        CrmInteraction.tenant_id == auth.tenant_id))
+    if not original: raise HTTPException(404, "interaction not found")
+    if original.voided_at is None:
+        original.voided_at = _now()
+        record_audit(db, auth, action="crm.interaction.void",
+                     entity_type="crm_interaction", entity_id=original.id,
+                     before={"voided_at": None},
+                     after={"voided_at": original.voided_at.isoformat()})
+        await db.commit(); await db.refresh(original)
+    return {"ok": True, "interaction": _interaction_public(original)}
+
+
+@router.post("/crm/interactions/{interaction_id}/correction")
+async def crm_correct_interaction(interaction_id: str, body: CrmInteractionCorrectionIn,
+                                  auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    original = await db.scalar(select(CrmInteraction).where(
+        CrmInteraction.id == interaction_id,
+        CrmInteraction.tenant_id == auth.tenant_id))
+    if not original: raise HTTPException(404, "interaction not found")
+    values = body.model_dump()
+    requested_occurred_at = _parse_crm_datetime(values.get("occurred_at"))
+    if body.external_id:
+        existing = await db.scalar(select(CrmInteraction).where(
+            CrmInteraction.tenant_id == auth.tenant_id,
+            CrmInteraction.external_id == body.external_id))
+        if existing:
+            if not _crm_interaction_matches(
+                    existing, contact_id=original.contact_id,
+                    channel=body.channel, direction=body.direction,
+                    summary=body.summary,
+                    occurred_at=requested_occurred_at or existing.occurred_at,
+                    source=body.source, correction_of_id=original.id):
+                raise HTTPException(409, "external_id is already used by a different interaction")
+            return {"ok": True, "idempotent": True, "interaction": _interaction_public(existing)}
+    await _crm_contact(db, auth.tenant_id, original.contact_id)
+    occurred_at = requested_occurred_at or original.occurred_at
+    values.pop("occurred_at")
+    values["occurred_at"] = occurred_at
+    corrected = CrmInteraction(tenant_id=auth.tenant_id, contact_id=original.contact_id,
+                               correction_of_id=original.id, **values)
+    db.add(corrected)
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        if not body.external_id:
+            raise
+        await db.rollback()
+        winner = await db.scalar(select(CrmInteraction).where(
+            CrmInteraction.tenant_id == auth.tenant_id,
+            CrmInteraction.external_id == body.external_id))
+        if not winner:
+            raise exc
+        if not _crm_interaction_matches(
+                winner, contact_id=original.contact_id, channel=body.channel,
+                direction=body.direction, summary=body.summary,
+                occurred_at=requested_occurred_at or winner.occurred_at,
+                source=body.source, correction_of_id=original.id):
+            raise HTTPException(409, "external_id is already used by a different interaction")
+        return {"ok": True, "idempotent": True, "interaction": _interaction_public(winner)}
+    record_audit(db, auth, action="crm.interaction.correction",
+                 entity_type="crm_interaction", entity_id=corrected.id,
+                 after={"correction_of_id": original.id,
+                        "occurred_at": occurred_at.isoformat()})
+    await db.commit(); await db.refresh(corrected)
+    return {"ok": True, "interaction": _interaction_public(corrected)}
 
 
 @router.get("/crm/tasks")
-async def crm_list_tasks(status: str = "", contact_id: str = "",
+async def crm_list_tasks(status: str = "", priority: str = "",
+                         overdue: bool = False, contact_id: str = "",
+                         include_archived: bool = False,
+                         page: int = Query(1, ge=1),
+                         page_size: int = Query(100, ge=1, le=500),
                          auth: AuthContext = Depends(_erp_operator),
                          db=Depends(get_db_erp)):
+    if status not in {"", "open", "done"}:
+        raise HTTPException(422, "invalid task status")
+    if priority not in {"", "high", "normal", "low"}:
+        raise HTTPException(422, "invalid task priority")
     stmt = select(CrmTask).where(CrmTask.tenant_id == auth.tenant_id)
+    if not include_archived:
+        stmt = stmt.where(CrmTask.archived_at.is_(None))
     if status == "open":
         stmt = stmt.where(CrmTask.done.is_(False))
     elif status == "done":
         stmt = stmt.where(CrmTask.done.is_(True))
+    if priority:
+        stmt = stmt.where(CrmTask.priority == priority)
+    if overdue:
+        stmt = stmt.where(CrmTask.done.is_(False), CrmTask.due_at < _now())
     if contact_id:
         stmt = stmt.where(CrmTask.contact_id == contact_id)
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
     rows = (await db.scalars(stmt.order_by(
-        CrmTask.due_at.asc().nullslast(), CrmTask.created_at.desc()))).all()
-    return {"tasks": [_task_public(t) for t in rows]}
+        CrmTask.done.asc(), CrmTask.due_at.asc().nullslast(),
+        CrmTask.created_at.desc()).offset((page - 1) * page_size)
+        .limit(page_size))).all()
+    contact_ids = {t.contact_id for t in rows if t.contact_id}
+    contacts = (await db.scalars(select(CrmContact).where(
+        CrmContact.tenant_id == auth.tenant_id,
+        CrmContact.id.in_(contact_ids)))).all() if contact_ids else []
+    names = {c.id: {"name": c.name, "email": c.email} for c in contacts}
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "tasks": [{**_task_public(t),
+                        "contact_name": names.get(t.contact_id, {}).get("name", ""),
+                        "contact_email": names.get(t.contact_id, {}).get("email", ""),
+                        "overdue": bool(not t.done and t.due_at and t.due_at < _now())}
+                       for t in rows]}
 
 
 @router.post("/crm/tasks")
 async def crm_create_task(body: CrmTaskIn,
-                          auth: AuthContext = Depends(_erp_operator),
+                          auth: AuthContext = Depends(_erp_admin),
                           db=Depends(get_db_erp)):
-    c = await db.scalar(select(CrmContact).where(
-        CrmContact.id == body.contact_id,
-        CrmContact.tenant_id == auth.tenant_id))
-    if not c:
-        raise HTTPException(404, "contact not found")
-    due = None
-    if body.due_at:
-        due = datetime.fromisoformat(body.due_at) if "T" in body.due_at \
-            else datetime.fromisoformat(body.due_at + "T00:00:00")
+    c = await _crm_contact(db, auth.tenant_id, body.contact_id)
+    due = _parse_crm_datetime(body.due_at)
     t = CrmTask(tenant_id=auth.tenant_id, contact_id=body.contact_id,
                 task_type=body.task_type, priority=body.priority,
                 due_at=due, note=body.note)
     db.add(t)
+    await db.flush()
+    record_audit(db, auth, action="crm.task.create", entity_type="crm_task",
+                 entity_id=t.id, after={"contact_id": t.contact_id, "done": t.done})
     await db.commit()
     await db.refresh(t)
     return {"ok": True, "task": _task_public(t)}
 
 
+@router.patch("/crm/tasks/bulk")
+async def crm_bulk_update_tasks(body: CrmTaskBulkUpdate,
+                                auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    rows = (await db.scalars(select(CrmTask).where(
+        CrmTask.tenant_id == auth.tenant_id,
+        CrmTask.id.in_(body.task_ids)))).all()
+    if len(rows) != len(body.task_ids):
+        raise HTTPException(404, "one or more tasks not found")
+    for task in rows:
+        _crm_require_active(task, "task")
+        before = {"done": task.done}
+        task.done = body.done
+        record_audit(db, auth, action="crm.task.complete" if body.done else "crm.task.reopen",
+                     entity_type="crm_task", entity_id=task.id, before=before,
+                     after={"done": task.done})
+    await db.commit()
+    return {"ok": True, "updated": len(rows), "task_ids": body.task_ids, "done": body.done}
+
+
 @router.patch("/crm/tasks/{task_id}")
-async def crm_update_task(task_id: str, body: dict,
-                          auth: AuthContext = Depends(_erp_operator),
+async def crm_update_task(task_id: str, body: CrmTaskUpdate,
+                          auth: AuthContext = Depends(_erp_admin),
                           db=Depends(get_db_erp)):
     t = await db.scalar(select(CrmTask).where(
         CrmTask.id == task_id, CrmTask.tenant_id == auth.tenant_id))
     if not t:
         raise HTTPException(404, "task not found")
-    if "done" in body:
-        t.done = bool(body["done"])
-    if "note" in body:
-        t.note = body["note"]
-    if "priority" in body:
-        t.priority = body["priority"]
+    _crm_require_active(t, "task")
+    values = body.model_dump(exclude_unset=True)
+    if "contact_id" in values:
+        if not values["contact_id"]:
+            raise HTTPException(422, "contact_id cannot be empty")
+        await _crm_contact(db, auth.tenant_id, values["contact_id"])
+    if "due_at" in values:
+        values["due_at"] = _parse_crm_datetime(values["due_at"])
+    before = {field: _crm_audit_value(getattr(t, field)) for field in values}
+    for field, value in values.items():
+        setattr(t, field, value)
+    record_audit(db, auth, action="crm.task.update", entity_type="crm_task",
+                 entity_id=t.id, before=before,
+                 after={field: _crm_audit_value(getattr(t, field)) for field in values})
     await db.commit()
     await db.refresh(t)
-    return {"ok": True, "task": _task_public(t)}
+    contact = await db.scalar(select(CrmContact).where(
+        CrmContact.tenant_id == auth.tenant_id, CrmContact.id == t.contact_id))
+    return {"ok": True, "task": {**_task_public(t),
+                                   "contact_name": contact.name if contact else "",
+                                   "contact_email": contact.email if contact else "",
+                                   "overdue": bool(not t.done and t.due_at and t.due_at < _now())}}
+
+
+@router.post("/crm/tasks/{task_id}/archive")
+async def crm_archive_task(task_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    task = await db.scalar(select(CrmTask).where(CrmTask.id == task_id, CrmTask.tenant_id == auth.tenant_id))
+    if not task: raise HTTPException(404, "task not found")
+    task.archived_at = task.archived_at or _now()
+    record_audit(db, auth, action="crm.task.archive", entity_type="crm_task", entity_id=task.id,
+                 after={"archived_at": task.archived_at.isoformat()})
+    await db.commit(); await db.refresh(task)
+    return {"ok": True, "task": _task_public(task)}
+
+
+@router.post("/crm/tasks/{task_id}/restore")
+async def crm_restore_task(task_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    task = await db.scalar(select(CrmTask).where(CrmTask.id == task_id, CrmTask.tenant_id == auth.tenant_id))
+    if not task: raise HTTPException(404, "task not found")
+    task.archived_at = None
+    record_audit(db, auth, action="crm.task.restore", entity_type="crm_task", entity_id=task.id,
+                 after={"archived_at": None})
+    await db.commit(); await db.refresh(task)
+    return {"ok": True, "task": _task_public(task)}
 
 
 async def _crm_overview_legacy(auth: AuthContext = Depends(_erp_operator),
                                db=Depends(get_db_erp)):
-    """CRM 总览：联系人总数 / 流失风险数 / 未完成任务 / 分状态分布。"""
+    """CRM 运营总览：联系人、任务、活动和销售预测指标。"""
     tid = auth.tenant_id
     total = await db.scalar(select(func.count()).select_from(
-        select(CrmContact).where(CrmContact.tenant_id == tid).subquery()))
+        select(CrmContact).where(CrmContact.tenant_id == tid,
+                                  CrmContact.archived_at.is_(None)).subquery()))
     at_risk = await db.scalar(select(func.count()).select_from(
         select(CrmContact).where(CrmContact.tenant_id == tid,
+                                 CrmContact.archived_at.is_(None),
                                  CrmContact.health_score < 50).subquery()))
     by_status = (await db.execute(select(CrmContact.status, func.count())
-                   .where(CrmContact.tenant_id == tid)
+                   .where(CrmContact.tenant_id == tid,
+                          CrmContact.archived_at.is_(None))
                    .group_by(CrmContact.status))).all()
     open_tasks = await db.scalar(select(func.count()).select_from(
         select(CrmTask).where(CrmTask.tenant_id == tid,
+                              CrmTask.archived_at.is_(None),
                               CrmTask.done.is_(False)).subquery()))
+    overdue_tasks = await db.scalar(select(func.count()).select_from(
+        select(CrmTask).where(CrmTask.tenant_id == tid,
+                              CrmTask.archived_at.is_(None),
+                              CrmTask.done.is_(False),
+                              CrmTask.due_at < _now()).subquery()))
+    recent_rows = (await db.scalars(select(CrmInteraction).where(
+        CrmInteraction.tenant_id == tid, CrmInteraction.voided_at.is_(None))
+        .order_by(CrmInteraction.occurred_at.desc(), CrmInteraction.created_at.desc(),
+                  CrmInteraction.id.desc()).limit(10))).all()
+    recent_contact_ids = {i.contact_id for i in recent_rows if i.contact_id}
+    recent_contacts = (await db.scalars(select(CrmContact).where(
+        CrmContact.tenant_id == tid, CrmContact.archived_at.is_(None),
+        CrmContact.id.in_(recent_contact_ids)))).all() if recent_contact_ids else []
+    contact_names = {c.id: c.name or c.email for c in recent_contacts}
+    recent_activities = [{**_interaction_public(i),
+                          "contact_name": contact_names.get(i.contact_id, "")}
+                         for i in recent_rows]
+    currency_rows = (await db.execute(select(
+        CrmDeal.currency,
+        func.coalesce(func.sum(CrmDeal.amount_cents), 0),
+        func.coalesce(func.sum(CrmDeal.amount_cents * CrmDeal.probability_bps), 0),
+    ).join(CrmPipelineStage, and_(
+        CrmPipelineStage.tenant_id == CrmDeal.tenant_id,
+        CrmPipelineStage.pipeline_id == CrmDeal.pipeline_id,
+        CrmPipelineStage.key == CrmDeal.stage,
+    )).where(
+        CrmDeal.tenant_id == tid, CrmDeal.archived_at.is_(None),
+        CrmPipelineStage.closed_state == "open",
+        CrmPipelineStage.archived_at.is_(None),
+    ).group_by(CrmDeal.currency))).all()
+    pipeline_by_currency = {
+        str(currency or "UNKNOWN"): {
+            "open_pipeline_cents": int(amount or 0),
+            "weighted_forecast_cents": int(weighted or 0) // 10000,
+        }
+        for currency, amount, weighted in currency_rows
+    }
+    currencies = sorted(pipeline_by_currency)
+    # Preserve scalar fields only for the unambiguous single-currency case.
+    legacy = pipeline_by_currency[currencies[0]] if len(currencies) == 1 else None
+    open_pipeline_cents = legacy["open_pipeline_cents"] if legacy else 0
+    weighted_forecast_cents = legacy["weighted_forecast_cents"] if legacy else 0
     return {"total_contacts": int(total or 0), "at_risk": int(at_risk or 0),
             "open_tasks": int(open_tasks or 0),
+            "overdue_tasks": int(overdue_tasks or 0),
+            "open_pipeline_cents": open_pipeline_cents,
+            "weighted_forecast_cents": weighted_forecast_cents,
+            "currencies": currencies,
+            "pipeline_by_currency": pipeline_by_currency,
+            "recent_activities": recent_activities,
             "by_status": {s: int(n) for s, n in by_status}}
 
 
 @router.get("/crm/overview")
 async def crm_overview(auth: AuthContext = Depends(_erp_operator),
                        db=Depends(get_db_erp)):
-    return await _run_endpoint_data_api(
-        "crm_overview", auth, db, _crm_overview_legacy,
-        dimensions=("tenant", "env"),
-        shaper=lambda value: shape_endpoint_response("crm_overview", value))
+    # The current ADS CRM contract only contains the original four fields;
+    # operational dashboard fields (overdue tasks, activities and forecast)
+    # must come from the tenant-scoped OLTP projection until ADS is extended.
+    return await _crm_overview_legacy(auth, db)
 
 
 # ============================================================

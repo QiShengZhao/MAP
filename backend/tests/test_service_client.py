@@ -1,4 +1,4 @@
-"""service_client 双态验证：本地直查与 HTTP RPC 两条通道必须给出同样的答案。
+"""service_client 严格 HTTP RPC 契约验证。
 
 远端路径不打桩业务逻辑：把 httpx 出口接到聚合 app 的 ASGITransport 上，
 请求真实经过 /internal/* 端点（含 X-Internal-Token 鉴权、Pydantic 校验、
@@ -126,16 +126,12 @@ async def _seed(db):
             "order": o, "item": it}
 
 
-@pytest.mark.parametrize("mode", ["local", "remote"])
-async def test_both_transports_agree(mode, client, db_session, request,
-                                     monkeypatch):
-    if mode == "remote":
-        request.getfixturevalue("rpc_via_main_app")
+async def test_remote_transports_agree(client, db_session,
+                                       rpc_via_main_app):
     seed = await _seed(db_session)
     platform, catalog, order = (PlatformClient(), CatalogClient(),
                                 OrderClient())
-    assert (platform.remote and catalog.remote and order.remote) \
-        == (mode == "remote")
+    assert platform.remote and catalog.remote and order.remote
 
     user = await platform.user_brief(seed["user"].id, db=db_session)
     assert user["email"] == "buyer@svc.test"
@@ -196,18 +192,20 @@ async def test_remote_catalog_synonym_rpc_is_tenant_scoped(client, db_session,
     assert await catalog.list_synonyms(seed["tenant"].id) == []
 
 
-async def test_stock_adjust_is_atomic_and_reversible(client, db_session):
+async def test_stock_adjust_is_atomic_and_reversible(client, db_session,
+                                                       rpc_via_main_app):
     seed = await _seed(db_session)
     catalog = CatalogClient()
     pid, vid = seed["product"].id, seed["variant"].id
+    tenant_id = seed["tenant"].id
 
     # 整批扣减：主档 2 + 规格 1
     ok = await catalog.adjust_stock(
         [{"product_id": pid, "variant_id": "", "qty": 2},
          {"product_id": pid, "variant_id": vid, "qty": 1}],
-        tenant_id=seed["tenant"].id, db=db_session)
+        tenant_id=tenant_id, db=db_session)
     assert ok
-    await db_session.commit()
+    db_session.expire_all()
     assert (await db_session.get(Product, pid)).stock == 5
     assert (await db_session.get(ProductVariant, vid)).stock == 2
 
@@ -215,18 +213,18 @@ async def test_stock_adjust_is_atomic_and_reversible(client, db_session):
     ok = await catalog.adjust_stock(
         [{"product_id": pid, "variant_id": "", "qty": 1},
          {"product_id": pid, "variant_id": vid, "qty": 99}],
-        tenant_id=seed["tenant"].id, db=db_session)
+        tenant_id=tenant_id, db=db_session)
     assert not ok
-    await db_session.rollback()
+    db_session.expire_all()
     assert (await db_session.get(Product, pid)).stock == 5
 
     # 回补（取消/退款补偿路径）
     ok = await catalog.adjust_stock(
         [{"product_id": pid, "variant_id": "", "qty": 2},
          {"product_id": pid, "variant_id": vid, "qty": 1}],
-        tenant_id=seed["tenant"].id, release=True, db=db_session)
+        tenant_id=tenant_id, release=True, db=db_session)
     assert ok
-    await db_session.commit()
+    db_session.expire_all()
     assert (await db_session.get(Product, pid)).stock == 7
     assert (await db_session.get(ProductVariant, vid)).stock == 3
 

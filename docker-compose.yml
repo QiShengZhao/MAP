@@ -90,6 +90,10 @@ services:
       # are application settings and must be passed to Order explicitly.
       SHOP_PUBLIC_URL: ${SHOP_PUBLIC_URL:-}
       BILLING_PUBLIC_URL: ${BILLING_PUBLIC_URL:-}
+      # Server-authored abandoned-checkout events feed the ERP marketing Flow
+      # runner; both knobs are safe operational tuning values, not secrets.
+      SHOP_ABANDONED_CHECKOUT_MINUTES: ${SHOP_ABANDONED_CHECKOUT_MINUTES:-60}
+      SHOP_ABANDONED_CHECKOUT_POLL_SECONDS: ${SHOP_ABANDONED_CHECKOUT_POLL_SECONDS:-300}
       # Private checkout credentials are intentionally scoped to shop-order;
       # production supplies them via an external --env-file/secret manager.
       STRIPE_SHOP_KEY: ${STRIPE_SHOP_KEY:-}

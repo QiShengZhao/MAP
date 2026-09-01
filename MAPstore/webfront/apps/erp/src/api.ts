@@ -49,10 +49,20 @@ export interface AnalyticsOverview {
   };
 }
 export interface CarrierRow { id: string; code: string; name: string; type: string; api_type: string; tracking_url: string; is_active: boolean; sort_order: number; config: string; provider_code: number | null }
+export interface FulfillmentRuleConditions {
+  countries?: string[]; currencies?: string[]; product_ids?: string[];
+  variant_skus?: string[]; min_total_cents?: number; max_total_cents?: number;
+  min_item_qty?: number; max_item_qty?: number;
+}
+export interface FulfillmentRule {
+  id: string; name: string; priority: number; enabled: boolean;
+  conditions: FulfillmentRuleConditions; carrier_id: string;
+  warehouse_id: string; created_at: string | null; updated_at: string | null;
+}
 export interface Track17CarrierCatalogRow { provider_code: number; name: string; name_en: string; country_iso: string; homepage: string }
 export interface FOrder { id: string; order_no: string; total_cents: number; currency: string; address: Record<string, string>; created_at: string; items: Array<{ product_name: string; qty: number; variant_label: string }> }
 export interface BatchRow { id: string; name: string; carrier: string; carrier_name: string; status: string; order_count: number; print_count: number; created_at: string }
-export interface BatchDetailOrder { order_id: string; order_no: string; status: string; tracking_no: string; carrier: string; carrier_name: string; address: Record<string, string>; items: Array<{ product_name: string; qty: number; variant_label: string }> }
+export interface BatchDetailOrder { order_id: string; order_no: string; status: string; tracking_no: string; carrier: string; carrier_name: string; routing_rule_id?: string; warehouse_id?: string; address: Record<string, string>; items: Array<{ product_name: string; qty: number; variant_label: string }> }
 export interface BatchDetail { batch: BatchRow; orders: BatchDetailOrder[] }
 export interface POrder { id: string; po_no: string; supplier_name: string; status: string; supplier_status: string; total_cents: number; issued_at?: string | null; expected_at?: string | null; created_at: string }
 export interface POrderDetail { order: { id: string; po_no: string; supplier_name: string; status: string; total_cents: number; note: string; expected_at: string | null; received_at: string | null; created_at: string; items: Array<{ id: string; product_id: string; product_name: string; variant_id: string; qty: number; unit_price_cents: number; received_qty: number; accepted_qty: number; rejected_qty: number; returned_qty: number }>; shipments: Array<{ id: string; carrier: string; tracking_no: string; status: string; tracking_status: string; tracking_events: Array<Record<string, string>>; shipped_at: string; delivered_at: string | null; last_polled_at: string | null; last_error: string; note: string }>; returns: Array<{ id: string; return_no: string; status: string; reason: string; items: Array<{ item_id: string; qty: number }>; total_cents: number; created_at: string }>; inspections: Array<{ id: string; purchase_item_id: string; status: string; received_qty: number; accepted_qty: number; rejected_qty: number; lot_no: string; serial_numbers: string[]; note: string; inspected_at: string }> } }
@@ -136,6 +146,28 @@ export interface SupportMessage {
 }
 export interface SupportTicketDetail extends SupportTicketRow { messages: SupportMessage[] }
 export interface SupportTemplate { id: string; locale: string; category: string; title: string; body: string }
+
+// 营销运营（/v1/erp/marketing/*）。字段允许后端渐进返回，前台以缺省值兼容旧租户。
+export interface MarketingSegment { id: string; name: string; description?: string; status?: string; rules?: Record<string, unknown>; member_count?: number; updated_at?: string; created_at?: string }
+export interface MarketingTemplate { id: string; name: string; channel?: string; subject?: string; content?: string; current_revision?: number; status?: string; created_at?: string; updated_at?: string }
+export interface MarketingTemplateRevision { id: string; tenant_id?: string; template_id: string; version: number; channel: string; subject: string; content: string; source?: string; created_by?: string; created_at?: string }
+export interface MarketingCampaignVariant { id: string; name: string; weight_bps: number; subject?: string; content?: string }
+export interface MarketingCampaign { id: string; name: string; status?: string; goal?: string; segment_id?: string | null; exclude_segment_ids?: string[]; audience_version?: number; template_id?: string | null; template_revision_id?: string | null; variants?: MarketingCampaignVariant[]; holdout_bps?: number; frequency_cap_hours?: number; budget_cents?: number; spent_cents?: number; starts_at?: string | null; ends_at?: string | null; channel?: string; utm?: Record<string, string>; coupon_code?: string | null; created_at?: string; updated_at?: string }
+export interface MarketingCampaignMetrics { planned?: number; suppressed?: number; holdout?: number; frequency_capped?: number; delivery_attempts?: number; sent?: number; delivered?: number; hard_bounce?: number; soft_bounce?: number; complaint?: number; open?: number; click?: number; conversion?: number; revenue_cents?: number; open_rate?: number; click_rate?: number; conversion_rate?: number; hard_bounce_rate?: number; soft_bounce_rate?: number; bounce_rate?: number; complaint_rate?: number; cpa_cents?: number; roas?: number; holdout_bps?: number; delivery_mode?: string; [key: string]: unknown }
+export interface MarketingVariantMetrics { variant_id?: string; id?: string; name?: string; planned?: number; suppressed?: number; holdout?: number; frequency_capped?: number; delivery_attempts?: number; sent?: number; delivered?: number; hard_bounce?: number; soft_bounce?: number; complaint?: number; bounce_rate?: number; complaint_rate?: number; open?: number; click?: number; conversion?: number; revenue_cents?: number; [key: string]: unknown }
+export interface MarketingCampaignPreflight { ready: boolean; errors: string[]; warnings: string[]; audience: number; eligible: number; suppressed: number; missing_route: number; holdout: number; frequency_cap: number }
+export interface MarketingFlowSplitRule { field: string; op?: string; operator?: string; value: unknown }
+export interface MarketingFlowSplitBranch { id: string; profile_rules?: Record<string, unknown>; event_rules?: Record<string, unknown>; next_step: number }
+export interface MarketingFlowStep { action?: "send" | "task" | "tag" | "coupon" | "split" | "exit"; channel?: string; delay_minutes?: number; template?: string; tag?: string; value?: string; reason?: string; branches?: MarketingFlowSplitBranch[]; otherwise?: { next_step: number }; [key: string]: unknown }
+export interface MarketingFlow { id: string; name: string; status?: string; trigger?: string; steps?: MarketingFlowStep[]; profile_rules?: Record<string, unknown>; include_segment_id?: string; exclude_segment_ids?: string[]; reentry_policy?: "once" | "always" | "after_delay"; reentry_after_hours?: number; max_attempts?: number; retry_backoff_seconds?: number; created_at?: string; updated_at?: string }
+export interface MarketingTrend { date: string; sent?: number; delivered?: number; open?: number; click?: number; conversion?: number; revenue_cents?: number; [key: string]: unknown }
+export interface MarketingEnrollment { id: string; flow_id: string; contact_id: string; status?: string; current_step?: number; attempts?: number; max_attempts?: number; last_attempt_at?: string | null; failed_at?: string | null; last_error?: string; next_run_at?: string; latest_delivery?: MarketingDelivery | null; updated_at?: string; [key: string]: unknown }
+export interface MarketingProviderFeedback { feedback_type: "hard_bounce" | "soft_bounce" | "complaint"; provider: string; provider_receipt: string; event_key: string; occurred_at?: string; details?: Record<string, unknown> }
+export interface MarketingConsent { id?: string; contact_id: string; channel: string; status: string; source?: string; suppression_reason?: string; provider_feedback?: MarketingProviderFeedback | null; changed_at?: string; contact_name?: string; contact_email?: string; contact?: { id: string; name?: string; email?: string } | null }
+export interface MarketingConsentsResponse { total: number; page: number; page_size: number; consents: MarketingConsent[] }
+export interface MarketingDelivery { id: string; contact_id?: string; contact?: { id: string; name?: string; email?: string } | null; channel?: string; action?: string; status?: string; provider?: string; payload?: { audience?: { include_segment_id?: string; exclude_segment_ids?: string[]; audience_version?: number }; skip_reason?: string; selection_snapshot?: Record<string, unknown>; exit_reason?: string; provider_receipt?: string; provider_feedback?: MarketingProviderFeedback; [key: string]: unknown }; consent_snapshot?: { suppression_reason?: string; suppressed?: boolean; split_selection?: Record<string, unknown>; exit_reason?: string; provider?: string; provider_receipt?: string; provider_feedback?: MarketingProviderFeedback; [key: string]: unknown }; created_at?: string; [key: string]: unknown }
+export interface MarketingAuditEvent { id: string; actor_id: string; action: string; entity_type: string; entity_id: string; before: Record<string, unknown>; after: Record<string, unknown>; metadata: Record<string, unknown>; created_at: string }
+export interface MarketingOverview { segments?: number; active_campaigns?: number; active_flows?: number; audience_members?: number; attributed_revenue_cents?: number; delivery_mode?: string; recent_campaigns?: MarketingCampaign[]; [key: string]: unknown }
 // 网站管理（/v1/erp/website/*）
 export interface WebsiteSite {
   id: string; code: string; name: string; domain: string; status: "draft" | "published" | "paused";
@@ -233,6 +265,9 @@ export interface ErpSettlement {
   balance_cents: number; sales_cents: number; commission_cents: number;
   refund_cents: number; commission_refund_cents: number;
   payout_pending_cents: number; payout_paid_cents: number;
+  currencies?: Record<string, number>;
+  available_by_currency?: Record<string, number>;
+  mixed_currency?: boolean;
   commission_rate_bps: number;
   recent: Array<{ id: string; entry_type: string; order_no: string; amount_cents: number; currency: string; memo: string; created_at: string }>;
 }
@@ -255,24 +290,79 @@ export interface CrmContact {
   tags: string[]; segment: string; lifetime_value_cents: number; order_count: number;
   last_order_at: string | null; health_score: number; ai_summary: string;
   status: string; note: string; created_at: string; updated_at: string;
+  account_id: string; lead_source: string; owner_id: string; lifecycle_stage: string;
+  custom_fields: Record<string, unknown>; archived_at: string | null;
+  merged_into_id: string | null; merged_at: string | null;
 }
+export interface CrmPropertyDefinition {
+  id: string; key: string; name: string;
+  type: "text" | "number" | "date" | "boolean" | "select";
+  options: string[]; required: boolean; status: "active" | "archived";
+  sort: number; created_at: string; updated_at: string;
+}
+export interface CrmSavedView {
+  id: string; name: string; filters: Record<string, unknown>;
+  columns: string[]; sort: Array<Record<string, unknown>>;
+  status: "active" | "archived"; created_at: string; updated_at: string;
+}
+export interface CrmAccount { id: string; name: string; domain: string; industry: string; country: string; owner_id: string; note: string; archived_at: string | null; created_at: string; updated_at: string; }
+export interface CrmPipelineStage { id: string; pipeline_id: string; key: string; name: string; sort_order: number; probability_bps: number; forecast_category: string; is_closed: boolean; closed_state: "open" | "won" | "lost"; archived_at: string | null; created_at: string; updated_at: string; }
+export interface CrmPipeline { id: string; name: string; is_default: boolean; sort_order: number; archived_at: string | null; created_at: string; updated_at: string; stages: CrmPipelineStage[]; }
+export interface CrmDeal { id: string; name: string; account_id: string; contact_id: string; pipeline_id: string; stage: string; amount_cents: number; currency: string; probability_bps: number; forecast_category: string; expected_close_at: string | null; outcome_reason: string; owner_id: string; note: string; archived_at: string | null; created_at: string; updated_at: string; }
 export interface CrmInteraction {
   id: string; contact_id: string; channel: string; direction: string;
-  summary: string; sentiment: string; agent_drafted: boolean; created_at: string;
+  summary: string; sentiment: string; agent_drafted: boolean; occurred_at: string; source: string; external_id: string | null; voided_at: string | null; correction_of_id: string | null; created_at: string;
 }
 export interface CrmTask {
   id: string; contact_id: string; task_type: string; priority: string;
-  due_at: string | null; done: boolean; note: string; created_at: string;
+  due_at: string | null; done: boolean; note: string; archived_at: string | null; created_at: string;
+  contact_name?: string; contact_email?: string; overdue?: boolean;
+}
+export interface CrmImportError { row: number; errors: string[] }
+export interface CrmImportResult {
+  ok: boolean; dry_run: boolean; total_rows: number; valid_rows: number;
+  invalid_rows: number; created: number; updated: number;
+  would_create: number; would_update: number; errors: CrmImportError[];
+  errors_truncated: boolean;
 }
 export interface CrmOverview {
   total_contacts: number; at_risk: number; open_tasks: number;
+  overdue_tasks?: number; open_pipeline_cents?: number;
+  weighted_forecast_cents?: number;
+  currencies?: string[];
+  pipeline_by_currency?: Record<string, { open_pipeline_cents: number; weighted_forecast_cents: number }>;
+  recent_activities?: Array<CrmInteraction & { contact_name?: string }>;
   by_status: Record<string, number>;
+}
+export interface CrmPipelineBucket {
+  count: number; amount_cents: number; weighted_amount_cents: number;
+  currency?: string | null;
+}
+export interface CrmPipelineResponse {
+  pipeline_id?: string;
+  stages: string[];
+  pipeline: Record<string, CrmPipelineBucket>;
+  forecast: Record<string, CrmPipelineBucket>;
+  pipelines?: CrmPipeline[];
+  pipeline_by_pipeline?: Record<string, { pipeline: CrmPipeline; by_currency: Record<string, Record<string, CrmPipelineBucket>> }>;
+  currencies: string[];
+  pipeline_by_currency: Record<string, Record<string, CrmPipelineBucket>>;
+  forecast_by_currency: Record<string, Record<string, CrmPipelineBucket>>;
+  metrics: { total_deals: number; won_deals: number; lost_deals: number; win_rate: number };
 }
 export interface CrmContactIn {
   name?: string; company?: string; email?: string; phone?: string;
   country?: string; language?: string; timezone?: string; currency?: string;
-  tags?: string[]; segment?: string; status?: string; note?: string;
+  tags?: string[]; segment?: string; status?: string; account_id?: string; lead_source?: string; owner_id?: string; lifecycle_stage?: string; custom_fields?: Record<string, unknown>; note?: string;
 }
+export interface CrmInteractionIn { contact_id: string; channel?: string; direction?: string; summary?: string; sentiment?: string; occurred_at?: string | null; source?: string; external_id?: string | null; }
+export interface CrmInteractionCorrectionIn { channel?: string; direction?: string; summary?: string; sentiment?: string; occurred_at?: string | null; source?: string; external_id?: string | null; }
+export interface CrmPropertyDefinitionIn { key: string; name: string; type?: CrmPropertyDefinition["type"]; options?: string[]; required?: boolean; status?: CrmPropertyDefinition["status"]; sort?: number; }
+export interface CrmSavedViewIn { name: string; filters?: Record<string, unknown>; columns?: string[]; sort?: Array<Record<string, unknown>>; status?: CrmSavedView["status"]; }
+export interface CrmAccountIn { name: string; domain?: string; industry?: string; country?: string; owner_id?: string; note?: string; }
+export interface CrmPipelineIn { name: string; is_default?: boolean; sort_order?: number; }
+export interface CrmPipelineStageIn { key: string; name: string; sort_order?: number; probability_bps?: number; forecast_category?: string; is_closed?: boolean; closed_state?: "open" | "won" | "lost"; }
+export interface CrmDealIn { name: string; pipeline_id?: string; account_id?: string; contact_id?: string; stage?: string; amount_cents?: number; probability_bps?: number; forecast_category?: string; currency?: string; expected_close_at?: string | null; outcome_reason?: string; owner_id?: string; note?: string; }
 
 export function erpApi(api: ApiClient) {
   const q = (v?: Record<string, string | number | boolean | undefined>) => v;
@@ -378,6 +468,16 @@ export function erpApi(api: ApiClient) {
       api.get<{ source: string; total: number; carriers: Track17CarrierCatalogRow[] }>("/v1/erp/carriers/17track/catalog", q(p)),
     syncTrack17Carriers: (providerCodes: number[]) =>
       api.post<{ ok: boolean; created: number; updated: number; missing: number[]; total: number }>("/v1/erp/carriers/17track/sync", { provider_codes: providerCodes }),
+    fulfillmentRules: () =>
+      api.get<{ rules: FulfillmentRule[] }>("/v1/erp/fulfillment/rules"),
+    createFulfillmentRule: (body: Omit<FulfillmentRule, "id" | "created_at" | "updated_at">) =>
+      api.post<{ rule: FulfillmentRule }>("/v1/erp/fulfillment/rules", body),
+    updateFulfillmentRule: (id: string, body: Partial<Omit<FulfillmentRule, "id" | "created_at" | "updated_at">>) =>
+      api.patch<{ rule: FulfillmentRule }>(`/v1/erp/fulfillment/rules/${id}`, body),
+    deleteFulfillmentRule: (id: string) =>
+      api.del<{ ok: boolean }>(`/v1/erp/fulfillment/rules/${id}`),
+    previewFulfillmentRule: (orderId: string) =>
+      api.post<{ matched: boolean; order_id: string; rule: FulfillmentRule | null }>("/v1/erp/fulfillment/rules/preview", { order_id: orderId }),
     // 打单发货
     fulfillmentOrders: () => api.get<{ orders: FOrder[] }>("/v1/erp/fulfillment/orders"),
     batches: () => api.get<{ batches: BatchRow[] }>("/v1/erp/fulfillment/batches"),
@@ -538,30 +638,117 @@ export function erpApi(api: ApiClient) {
     shopSettlementLedger: (p?: { entry_type?: string; page?: number; page_size?: number }) =>
       api.get<{ total: number; page: number; page_size: number; entries: LedgerEntry[] }>("/v1/erp/settlement/ledger", q(p)),
     shopPayouts: () => api.get<{ payouts: SellerPayout[] }>("/v1/erp/payouts"),
-    requestShopPayout: (body: { amount_cents: number; method?: string; account_info?: string; note?: string }) =>
+    requestShopPayout: (body: { amount_cents: number; currency?: string; method?: string; account_info?: string; note?: string }) =>
       api.post<{ ok: boolean; payout: SellerPayout }>("/v1/erp/payouts", body),
     // CRM（跨境 B2B 客户管理 + Agent 智能）
     crmOverview: () => api.get<CrmOverview>("/v1/erp/crm/overview"),
-    crmContacts: (p: { search?: string; tag?: string; status?: string; segment?: string; page?: number; page_size?: number }) =>
-      api.get<{ total: number; page: number; page_size: number; contacts: CrmContact[] }>("/v1/erp/crm/contacts", q(p)),
+    crmAccounts: (search?: string, include_archived = false, page = 1, page_size = 50) => api.get<{ total: number; page: number; page_size: number; accounts: CrmAccount[] }>("/v1/erp/crm/accounts", q({ ...(search ? { search } : {}), include_archived, page, page_size })),
+    crmAccount: (id: string, p?: { contacts_page?: number; contacts_page_size?: number; deals_page?: number; deals_page_size?: number }) => api.get<{ account: CrmAccount; contacts: CrmContact[]; contacts_total: number; contacts_page: number; contacts_page_size: number; deals: CrmDeal[]; deals_total: number; deals_page: number; deals_page_size: number }>(`/v1/erp/crm/accounts/${id}`, q(p)),
+    createCrmAccount: (body: CrmAccountIn) => api.post<{ ok: boolean; account: CrmAccount }>("/v1/erp/crm/accounts", body),
+    updateCrmAccount: (id: string, body: CrmAccountIn) => api.put<{ ok: boolean; account: CrmAccount }>(`/v1/erp/crm/accounts/${id}`, body),
+    archiveCrmAccount: (id: string) => api.post<{ ok: boolean; account: CrmAccount }>(`/v1/erp/crm/accounts/${id}/archive`, {}),
+    restoreCrmAccount: (id: string) => api.post<{ ok: boolean; account: CrmAccount }>(`/v1/erp/crm/accounts/${id}/restore`, {}),
+    crmPipelines: (p?: { include_archived?: boolean; page?: number; page_size?: number }) => api.get<{ total: number; page: number; page_size: number; pipelines: CrmPipeline[] }>("/v1/erp/crm/pipelines", q(p)),
+    createCrmPipeline: (body: CrmPipelineIn) => api.post<{ ok: boolean; pipeline: CrmPipeline }>("/v1/erp/crm/pipelines", body),
+    updateCrmPipeline: (id: string, body: CrmPipelineIn) => api.put<{ ok: boolean; pipeline: CrmPipeline }>(`/v1/erp/crm/pipelines/${id}`, body),
+    deleteCrmPipeline: (id: string) => api.del<{ ok: boolean; deleted_id: string }>(`/v1/erp/crm/pipelines/${id}`),
+    crmPipelineStages: (pipelineId: string, p?: { include_archived?: boolean; page?: number; page_size?: number }) => api.get<{ total: number; page: number; page_size: number; stages: CrmPipelineStage[] }>(`/v1/erp/crm/pipelines/${pipelineId}/stages`, q(p)),
+    createCrmPipelineStage: (pipelineId: string, body: CrmPipelineStageIn) => api.post<{ ok: boolean; stage: CrmPipelineStage }>(`/v1/erp/crm/pipelines/${pipelineId}/stages`, body),
+    updateCrmPipelineStage: (pipelineId: string, stageId: string, body: CrmPipelineStageIn) => api.put<{ ok: boolean; stage: CrmPipelineStage }>(`/v1/erp/crm/pipelines/${pipelineId}/stages/${stageId}`, body),
+    deleteCrmPipelineStage: (pipelineId: string, stageId: string) => api.del<{ ok: boolean; deleted_id: string }>(`/v1/erp/crm/pipelines/${pipelineId}/stages/${stageId}`),
+    crmDeals: (p?: { pipeline_id?: string; stage?: string; owner_id?: string; account_id?: string; include_archived?: boolean; page?: number; page_size?: number }) => api.get<{ total: number; page: number; page_size: number; deals: CrmDeal[] }>("/v1/erp/crm/deals", q(p)),
+    createCrmDeal: (body: CrmDealIn) => api.post<{ ok: boolean; deal: CrmDeal }>("/v1/erp/crm/deals", body),
+    updateCrmDeal: (id: string, body: CrmDealIn) => api.put<{ ok: boolean; deal: CrmDeal }>(`/v1/erp/crm/deals/${id}`, body),
+    archiveCrmDeal: (id: string) => api.post<{ ok: boolean; deal: CrmDeal }>(`/v1/erp/crm/deals/${id}/archive`, {}),
+    restoreCrmDeal: (id: string) => api.post<{ ok: boolean; deal: CrmDeal }>(`/v1/erp/crm/deals/${id}/restore`, {}),
+    reopenCrmDeal: (id: string, stage?: string) => api.post<{ ok: boolean; deal: CrmDeal }>(`/v1/erp/crm/deals/${id}/reopen`, stage === undefined ? {} : { stage }),
+    crmPipeline: (include_archived = false, pipeline_id?: string) => api.get<CrmPipelineResponse>("/v1/erp/crm/pipeline", q({ include_archived, ...(pipeline_id ? { pipeline_id } : {}) })),
+    crmDealHistory: (id: string) => api.get<{ history: Array<{ id: string; pipeline_id: string; from_pipeline_id: string; to_pipeline_id: string; from_stage: string; to_stage: string; changed_by: string; created_at: string }> }>(`/v1/erp/crm/deals/${id}/history`),
+    crmContacts: (p: { search?: string; tag?: string; status?: string; segment?: string; custom_fields?: Record<string, unknown>; include_archived?: boolean; sort_field?: string; sort_direction?: "asc" | "desc"; page?: number; page_size?: number } = {}) => {
+      const { custom_fields, ...rest } = p;
+      return api.get<{ total: number; page: number; page_size: number; contacts: CrmContact[] }>("/v1/erp/crm/contacts", q({ ...rest, ...(custom_fields ? { custom_fields: JSON.stringify(custom_fields) } : {}) }));
+    },
     crmContact: (id: string) => api.get<{ contact: CrmContact }>(`/v1/erp/crm/contacts/${id}`),
     createCrmContact: (body: CrmContactIn) => api.post<{ ok: boolean; contact: CrmContact }>("/v1/erp/crm/contacts", body),
     updateCrmContact: (id: string, body: CrmContactIn) => api.put<{ ok: boolean; contact: CrmContact }>(`/v1/erp/crm/contacts/${id}`, body),
     deleteCrmContact: (id: string) => api.del<{ ok: boolean }>(`/v1/erp/crm/contacts/${id}`),
+    archiveCrmContact: (id: string) => api.post<{ ok: boolean; contact: CrmContact }>(`/v1/erp/crm/contacts/${id}/archive`, {}),
+    restoreCrmContact: (id: string) => api.post<{ ok: boolean; contact: CrmContact }>(`/v1/erp/crm/contacts/${id}/restore`, {}),
+    mergeCrmContact: (primaryId: string, secondaryId: string) => api.post<{ ok: boolean; primary_id: string; secondary_id: string; primary: CrmContact; merged_contact: CrmContact; redirected: Record<string, number>; membership: Record<string, string | number | null>; health_score: { primary_before: number; secondary_before: number; resolved: number; rule: "minimum" }; superseded_deliveries: number; cancelled_enrollments: number; consent: Record<string, string> }>(`/v1/erp/crm/contacts/${primaryId}/merge`, { secondary_id: secondaryId }),
     enrichCrmContact: (id: string, orders_summary = "") =>
       api.post<{ ok: boolean; contact: CrmContact; ai: Record<string, unknown> | null; ai_enabled: boolean }>(`/v1/erp/crm/contacts/${id}/enrich`, { orders_summary }),
     draftFollowup: (id: string, body: { context?: string; lang?: string }) =>
       api.post<{ ok: boolean; message: string | null; ai_enabled: boolean }>(`/v1/erp/crm/contacts/${id}/draft-followup`, body),
     nextBestAction: (id: string) =>
       api.post<{ ok: boolean; action: Record<string, unknown> | null; ai_enabled: boolean }>(`/v1/erp/crm/contacts/${id}/next-action`, {}),
-    createInteraction: (body: { contact_id: string; channel?: string; direction?: string; summary?: string; sentiment?: string }) =>
-      api.post<{ ok: boolean; interaction: CrmInteraction }>("/v1/erp/crm/interactions", body),
-    timeline: (id: string) => api.get<{ interactions: CrmInteraction[] }>(`/v1/erp/crm/contacts/${id}/timeline`),
-    crmTasks: (p: { status?: string; contact_id?: string }) => api.get<{ tasks: CrmTask[] }>("/v1/erp/crm/tasks", q(p)),
+    createInteraction: (body: CrmInteractionIn) => api.post<{ ok: boolean; interaction: CrmInteraction }>("/v1/erp/crm/interactions", body),
+    timeline: (id: string, p?: { page?: number; page_size?: number; include_voided?: boolean }) => api.get<{ total: number; page: number; page_size: number; interactions: CrmInteraction[] }>(`/v1/erp/crm/contacts/${id}/timeline`, q(p)),
+    voidInteraction: (id: string) => api.post<{ ok: boolean; interaction: CrmInteraction }>(`/v1/erp/crm/interactions/${id}/void`, {}),
+    correctInteraction: (id: string, body: CrmInteractionCorrectionIn) => api.post<{ ok: boolean; interaction: CrmInteraction }>(`/v1/erp/crm/interactions/${id}/correction`, body),
+    crmTasks: (p: { status?: string; priority?: string; overdue?: boolean; contact_id?: string; include_archived?: boolean; page?: number; page_size?: number } = {}) =>
+      api.get<{ total: number; page: number; page_size: number; tasks: CrmTask[] }>("/v1/erp/crm/tasks", q(p)),
     createTask: (body: { contact_id: string; task_type?: string; priority?: string; due_at?: string | null; note?: string }) =>
       api.post<{ ok: boolean; task: CrmTask }>("/v1/erp/crm/tasks", body),
-    updateTask: (id: string, body: { done?: boolean; note?: string; priority?: string }) =>
+    updateTask: (id: string, body: { contact_id?: string; task_type?: string; done?: boolean; note?: string; priority?: string; due_at?: string | null }) =>
       api.patch<{ ok: boolean; task: CrmTask }>(`/v1/erp/crm/tasks/${id}`, body),
+    bulkUpdateCrmTasks: (body: { task_ids: string[]; done: boolean }) => api.patch<{ ok: boolean; updated: number; task_ids: string[] }>("/v1/erp/crm/tasks/bulk", body),
+    archiveCrmTask: (id: string) => api.post<{ ok: boolean; task: CrmTask }>(`/v1/erp/crm/tasks/${id}/archive`, {}),
+    restoreCrmTask: (id: string) => api.post<{ ok: boolean; task: CrmTask }>(`/v1/erp/crm/tasks/${id}/restore`, {}),
+    bulkUpdateCrmContacts: (body: { contact_ids: string[]; owner_id?: string; lifecycle_stage?: string; tags?: string[]; tag_operation?: "add" | "remove" | "replace" }) =>
+      api.patch<{ ok: boolean; updated: number; contact_ids: string[] }>("/v1/erp/crm/contacts/bulk", body),
+    crmContactsCsvUrl: (p?: { search?: string; tag?: string; status?: string; segment?: string; custom_fields?: Record<string, unknown>; include_archived?: boolean }) => {
+      const { custom_fields, ...rest } = p ?? {};
+      return api.url("/v1/erp/crm/contacts/export", q({ ...rest, ...(custom_fields ? { custom_fields: JSON.stringify(custom_fields) } : {}) }));
+    },
+    crmContactsImportUrl: (dryRun = true) =>
+      api.url("/v1/erp/crm/contacts/import", { dry_run: dryRun }),
+    crmProperties: (status = "active") => api.get<{ properties: CrmPropertyDefinition[] }>("/v1/erp/crm/properties", q({ status })),
+    createCrmProperty: (body: CrmPropertyDefinitionIn) => api.post<{ ok: boolean; property: CrmPropertyDefinition }>("/v1/erp/crm/properties", body),
+    updateCrmProperty: (id: string, body: CrmPropertyDefinitionIn) => api.put<{ ok: boolean; property: CrmPropertyDefinition }>(`/v1/erp/crm/properties/${id}`, body),
+    deleteCrmProperty: (id: string) => api.del<{ ok: boolean; deleted: string }>(`/v1/erp/crm/properties/${id}`),
+    crmSavedViews: (status = "active") => api.get<{ views: CrmSavedView[] }>("/v1/erp/crm/views", q({ status })),
+    createCrmSavedView: (body: CrmSavedViewIn) => api.post<{ ok: boolean; view: CrmSavedView }>("/v1/erp/crm/views", body),
+    updateCrmSavedView: (id: string, body: CrmSavedViewIn) => api.put<{ ok: boolean; view: CrmSavedView }>(`/v1/erp/crm/views/${id}`, body),
+    deleteCrmSavedView: (id: string) => api.del<{ ok: boolean; deleted: string }>(`/v1/erp/crm/views/${id}`),
+    // 营销运营：发送层当前为 dry-run/no-send，由后端明确返回 delivery_mode
+    marketingOverview: () => api.get<MarketingOverview>("/v1/erp/marketing/overview"),
+    marketingSegments: (p?: { page?: number; page_size?: number }) => api.get<{ total: number; page: number; page_size: number; segments: MarketingSegment[] }>("/v1/erp/marketing/segments", q(p)),
+    createMarketingSegment: (body: Record<string, unknown>) => api.post<MarketingSegment>("/v1/erp/marketing/segments", body),
+    updateMarketingSegment: (id: string, body: Record<string, unknown>) => api.put<MarketingSegment>(`/v1/erp/marketing/segments/${id}`, body),
+    deleteMarketingSegment: (id: string) => api.del<{ deleted?: boolean }>(`/v1/erp/marketing/segments/${id}`),
+    previewMarketingSegment: (body: { rules: Record<string, unknown> }, p?: { page?: number; page_size?: number }) => api.post<{ count?: number; member_count?: number; total?: number; page?: number; page_size?: number; members?: Array<Record<string, unknown>> }>("/v1/erp/marketing/segments/preview", body, q(p)),
+    marketingSegmentMembers: (id: string, p?: { page?: number; page_size?: number }) => api.get<{ total: number; page: number; page_size: number; members: Array<Record<string, unknown>> }>(`/v1/erp/marketing/segments/${id}/members`, q(p)),
+    marketingTemplates: () => api.get<{ templates: MarketingTemplate[] }>("/v1/erp/marketing/templates"),
+    marketingTemplateRevisions: (id: string) => api.get<{ revisions: MarketingTemplateRevision[] }>(`/v1/erp/marketing/templates/${id}/revisions`),
+    restoreMarketingTemplate: (id: string, revisionId: string) => api.post<MarketingTemplate>(`/v1/erp/marketing/templates/${id}/revisions/${revisionId}/restore`, {}),
+    createMarketingTemplate: (body: Record<string, unknown>) => api.post<MarketingTemplate>("/v1/erp/marketing/templates", body),
+    updateMarketingTemplate: (id: string, body: Record<string, unknown>) => api.put<MarketingTemplate>(`/v1/erp/marketing/templates/${id}`, body),
+    deleteMarketingTemplate: (id: string) => api.del<{ deleted?: boolean }>(`/v1/erp/marketing/templates/${id}`),
+    marketingCampaigns: (p?: { status?: string; channel?: string; from_date?: string; to_date?: string; page?: number; page_size?: number }) => api.get<{ total: number; page: number; page_size: number; campaigns: MarketingCampaign[] }>("/v1/erp/marketing/campaigns", q(p)),
+    createMarketingCampaign: (body: Record<string, unknown>) => api.post<MarketingCampaign>("/v1/erp/marketing/campaigns", body),
+    updateMarketingCampaign: (id: string, body: Record<string, unknown>) => api.put<MarketingCampaign>(`/v1/erp/marketing/campaigns/${id}`, body),
+    deleteMarketingCampaign: (id: string) => api.del<{ deleted?: boolean }>(`/v1/erp/marketing/campaigns/${id}`),
+    marketingCampaignMetrics: (id: string) => api.get<MarketingCampaignMetrics>(`/v1/erp/marketing/campaigns/${id}/metrics`),
+    marketingCampaignVariantMetrics: (id: string) => api.get<{ variants?: MarketingVariantMetrics[]; variant_metrics?: MarketingVariantMetrics[] } | MarketingVariantMetrics[]>(`/v1/erp/marketing/campaigns/${id}/variant-metrics`),
+    marketingCampaignDeliveries: (id: string, p?: { status?: string; page?: number; page_size?: number }) => api.get<{ total: number; page: number; page_size: number; deliveries: MarketingDelivery[] }>(`/v1/erp/marketing/campaigns/${id}/deliveries`, q(p)),
+    submitMarketingProviderFeedback: (body: { delivery_id: string; contact_id: string; channel: string; provider: string; provider_receipt: string; event_key: string; feedback_type: MarketingProviderFeedback["feedback_type"]; details?: Record<string, unknown>; occurred_at?: string }) => api.post<{ delivery: MarketingDelivery; created: boolean; replayed?: boolean }>("/v1/erp/marketing/provider-feedback", body),
+    transitionMarketingCampaign: (id: string, action: string, acknowledge_warnings = false) => api.post<MarketingCampaign>(`/v1/erp/marketing/campaigns/${id}/transition`, { action, acknowledge_warnings }),
+    cloneMarketingCampaign: (id: string) => api.post<MarketingCampaign>(`/v1/erp/marketing/campaigns/${id}/clone`, {}),
+    marketingCampaignPreflight: (id: string) => api.get<MarketingCampaignPreflight>(`/v1/erp/marketing/campaigns/${id}/preflight`),
+    marketingFlows: (p?: { page?: number; page_size?: number }) => api.get<{ total: number; page: number; page_size: number; flows: MarketingFlow[] }>("/v1/erp/marketing/flows", q(p)),
+    marketingTrends: (campaignId?: string) => api.get<{ trend: MarketingTrend[] }>("/v1/erp/marketing/trends", campaignId ? { campaign_id: campaignId } : undefined),
+    marketingFlowEnrollments: (id: string, p?: { page?: number; page_size?: number }) => api.get<{ total: number; page: number; page_size: number; enrollments: MarketingEnrollment[] }>(`/v1/erp/marketing/flows/${id}/enrollments`, q(p)),
+    retryMarketingEnrollment: (id: string) => api.post<MarketingEnrollment>(`/v1/erp/marketing/enrollments/${id}/retry`, {}),
+    marketingContactConsent: (id: string) => api.get<{ consents: MarketingConsent[] }>(`/v1/erp/marketing/contacts/${id}/consent`),
+    updateMarketingContactConsent: (id: string, body: { channel: string; status: string; source?: string }) => api.put<MarketingConsent>(`/v1/erp/marketing/contacts/${id}/consent`, body),
+    marketingContactConsentHistory: (id: string, p?: { page?: number; page_size?: number }) => api.get<{ total: number; page: number; page_size: number; history: MarketingConsent[] }>(`/v1/erp/marketing/contacts/${id}/consent/history`, q(p)),
+    marketingConsents: (p?: { channel?: string; status?: string; search?: string; page?: number; page_size?: number }) => api.get<MarketingConsentsResponse>("/v1/erp/marketing/consents", q(p)),
+    marketingConsentsCsvUrl: (p?: { channel?: string; status?: string; search?: string }) => api.url("/v1/erp/marketing/consents/export", q(p)),
+    marketingAudit: (p?: { page?: number; page_size?: number }) => api.get<{ total: number; page: number; page_size: number; events: MarketingAuditEvent[] }>("/v1/erp/marketing/audit", q(p)),
+    createMarketingFlow: (body: Record<string, unknown>) => api.post<MarketingFlow>("/v1/erp/marketing/flows", body),
+    updateMarketingFlow: (id: string, body: Record<string, unknown>) => api.put<MarketingFlow>(`/v1/erp/marketing/flows/${id}`, body),
+    deleteMarketingFlow: (id: string) => api.del<{ deleted?: boolean }>(`/v1/erp/marketing/flows/${id}`),
+    transitionMarketingFlow: (id: string, action: string) => api.post<MarketingFlow>(`/v1/erp/marketing/flows/${id}/transition`, { action }),
     // 商家收入报表（结算台账聚合）：JSON 预览 + CSV 导出 URL
     shopIncomeReport: (p: { period?: string; from_date?: string; to_date?: string;
       preset?: string; currency?: string; limit?: number; offset?: number }) =>

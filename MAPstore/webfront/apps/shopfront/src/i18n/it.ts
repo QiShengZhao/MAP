@@ -267,6 +267,16 @@ const it: Record<string, string> = {
   "price.taxCollected": "Imposta riscossa al checkout",
   "checkout.dduDisclosure": "Dazi, imposte e spese di sdoganamento non vengono riscossi al checkout. Il corriere può riscuoterli alla consegna (DDU/DAP).",
   "checkout.estimatedDueOnDelivery": "Oneri d’importazione stimati alla consegna: {amount}. È una stima, non un importo riscosso da noi.",
+  "emailPrefs.title": "Preferenze email",
+  "emailPrefs.description": "Gestisci le preferenze della newsletter e annulla l’iscrizione in qualsiasi momento.",
+  "emailPrefs.enable": "Attiva le email di marketing",
+  "emailPrefs.unsubscribe": "Annulla iscrizione",
+  "emailPrefs.pending": "Aggiornamento…",
+  "emailPrefs.enableSuccess": "✓ Preferenza salvata. Le email di marketing sono attive per questo indirizzo.",
+  "emailPrefs.unsubscribeSuccess": "✓ Preferenza salvata. Le email di marketing sono disattivate per questo indirizzo.",
+  "emailPrefs.nonEnumeration": "Questo modulo restituisce la stessa risposta, indipendentemente dalla precedente iscrizione.",
+  "emailPrefs.footerLink": "Preferenze email",
+  "emailPrefs.privacyControl": "Controllo della privacy",
 };
 
 export default it;

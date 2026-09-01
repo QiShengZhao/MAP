@@ -30,14 +30,6 @@ def _sig_header(key, payload: bytes, ts_ms: int | None = None) -> str:
     return f"t={t},v1={sig}"
 
 
-@pytest.fixture(autouse=True)
-def _clear_seen():
-    from app.api.routes_billing import _SEEN_EVENTS
-    _SEEN_EVENTS.clear()
-    yield
-    _SEEN_EVENTS.clear()
-
-
 async def test_waffo_webhook_valid_signature(client, monkeypatch):
     from app.config import settings
     waffo_key, _, waffo_pub = _keypair()
@@ -88,9 +80,10 @@ async def test_waffo_webhook_replay_rejected(client, monkeypatch):
 
 async def test_waffo_subscription_lifecycle(client, monkeypatch):
     """subscription.activated 开通 pro；subscription.canceled 降回 free。"""
-    from sqlalchemy import select
+    from sqlalchemy import func, select
     from app.config import settings
     from app.infra import db as db_mod
+    from app.domain.billing_webhook_models import BillingWebhookReceipt
     from app.domain.models import BillingAccount
 
     waffo_key, _, waffo_pub = _keypair()
@@ -116,11 +109,21 @@ async def test_waffo_subscription_lifecycle(client, monkeypatch):
         assert acc.plan == "pro"
         assert acc.status == "active"
         assert acc.waffo_order_id == "ORD_1"
+        first_period_end = acc.current_period_end
 
-    # 重复投递（同 delivery id）幂等返回 OK
+    # 重复投递（同 delivery id）从 durable receipt 命中；即使进程重启，
+    # current_period_end 也不会再次按「当前时间 + 31 天」向后漂移。
     r = await client.post("/v1/billing/waffo-webhook", content=payload,
                           headers={"X-Waffo-Signature": _sig_header(waffo_key, payload)})
     assert r.status_code == 200
+    async with db_mod.session_factory() as db:
+        acc = (await db.execute(select(BillingAccount).where(
+            BillingAccount.tenant_id == "tenant-waffo"))).scalar_one()
+        receipts = await db.scalar(select(func.count()).select_from(
+            BillingWebhookReceipt).where(
+                BillingWebhookReceipt.event_id == "dlv-a"))
+        assert acc.current_period_end == first_period_end
+        assert receipts == 1
 
     # 团队版商品映射到 enterprise 配额档
     payload = event("dlv-b", "subscription.payment_succeeded",
@@ -142,6 +145,108 @@ async def test_waffo_subscription_lifecycle(client, monkeypatch):
             BillingAccount.tenant_id == "tenant-waffo"))).scalar_one()
         assert acc.plan == "free"
         assert acc.status == "canceled"
+
+
+async def test_waffo_receipt_rolls_back_with_failed_billing_mutation(
+        client, monkeypatch):
+    from sqlalchemy import select
+    from app.api import routes_billing
+    from app.config import settings
+    from app.domain.billing_webhook_models import BillingWebhookReceipt
+    from app.infra import db as db_mod
+
+    waffo_key, _, waffo_pub = _keypair()
+    monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", waffo_pub)
+    payload = json.dumps({
+        "id": "dlv-retry", "eventType": "subscription.activated",
+        "data": {"orderId": "ORD_retry",
+                 "orderMerchantExternalId": "tenant-retry"},
+    }).encode()
+    original = routes_billing._handle_waffo_event
+
+    async def fail(_db, _event):
+        raise RuntimeError("injected billing failure")
+
+    monkeypatch.setattr(routes_billing, "_handle_waffo_event", fail)
+    r = await client.post(
+        "/v1/billing/waffo-webhook", content=payload,
+        headers={"X-Waffo-Signature": _sig_header(waffo_key, payload)})
+    assert r.status_code == 500
+    async with db_mod.session_factory() as db:
+        assert await db.get(BillingWebhookReceipt, {
+            "provider": "waffo", "event_id": "dlv-retry"}) is None
+
+    monkeypatch.setattr(routes_billing, "_handle_waffo_event", original)
+    r = await client.post(
+        "/v1/billing/waffo-webhook", content=payload,
+        headers={"X-Waffo-Signature": _sig_header(waffo_key, payload)})
+    assert r.status_code == 200
+    async with db_mod.session_factory() as db:
+        assert await db.scalar(select(BillingWebhookReceipt).where(
+            BillingWebhookReceipt.event_id == "dlv-retry")) is not None
+
+
+async def test_waffo_delivery_id_conflict_is_rejected(client, monkeypatch):
+    from app.config import settings
+
+    waffo_key, _, waffo_pub = _keypair()
+    monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", waffo_pub)
+
+    def event(order_id: str) -> bytes:
+        return json.dumps({
+            "id": "dlv-conflict", "eventType": "order.completed",
+            "data": {"orderId": order_id},
+        }).encode()
+
+    first = event("ORD_original")
+    assert (await client.post(
+        "/v1/billing/waffo-webhook", content=first,
+        headers={"X-Waffo-Signature": _sig_header(waffo_key, first)}
+    )).status_code == 200
+    changed = event("ORD_tampered")
+    r = await client.post(
+        "/v1/billing/waffo-webhook", content=changed,
+        headers={"X-Waffo-Signature": _sig_header(waffo_key, changed)})
+    assert r.status_code == 409
+
+
+async def test_waffo_webhook_requires_delivery_id(client, monkeypatch):
+    from app.config import settings
+
+    waffo_key, _, waffo_pub = _keypair()
+    monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", waffo_pub)
+    payload = json.dumps({
+        "eventType": "subscription.activated", "data": {},
+    }).encode()
+    r = await client.post(
+        "/v1/billing/waffo-webhook", content=payload,
+        headers={"X-Waffo-Signature": _sig_header(waffo_key, payload)})
+    assert r.status_code == 400
+
+
+async def test_billing_webhook_receipt_is_platform_owned_and_append_only(
+        db_session):
+    from app.domain.billing_webhook_models import BillingWebhookReceipt
+    from app.infra.db_bindings import PLATFORM, TABLE_DB
+
+    assert TABLE_DB["billing_webhook_receipts"] == PLATFORM
+    receipt = BillingWebhookReceipt(
+        provider="waffo", event_id="dlv-immutable", tenant_id="tenant-1",
+        event_type="subscription.activated", payload_digest="a" * 64,
+    )
+    db_session.add(receipt)
+    await db_session.commit()
+
+    receipt.event_type = "subscription.canceled"
+    with pytest.raises(ValueError, match="append-only"):
+        await db_session.commit()
+    await db_session.rollback()
+    await db_session.refresh(receipt)
+
+    await db_session.delete(receipt)
+    with pytest.raises(ValueError, match="cannot be deleted"):
+        await db_session.commit()
+    await db_session.rollback()
 
 
 async def test_pancake_client_sign_headers(monkeypatch):

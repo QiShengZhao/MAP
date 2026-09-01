@@ -111,6 +111,8 @@ spec:
             - { name: ERP_SERVICE_URL, value: "http://shop-erp:8000" }
             - { name: SHOP_PUBLIC_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: SHOP_PUBLIC_URL } } }
             - { name: BILLING_PUBLIC_URL, valueFrom: { secretKeyRef: { name: shop-order-env, key: BILLING_PUBLIC_URL } } }
+            - { name: SHOP_ABANDONED_CHECKOUT_MINUTES, value: "60" }
+            - { name: SHOP_ABANDONED_CHECKOUT_POLL_SECONDS, value: "300" }
             - { name: STRIPE_SHOP_KEY, valueFrom: { secretKeyRef: { name: shop-order-env, key: STRIPE_SHOP_KEY } } }
             - { name: STRIPE_SHOP_WEBHOOK_SECRET, valueFrom: { secretKeyRef: { name: shop-order-env, key: STRIPE_SHOP_WEBHOOK_SECRET } } }
             - { name: SECRET_ENCRYPTION_KEYS, valueFrom: { secretKeyRef: { name: shop-order-env, key: SECRET_ENCRYPTION_KEYS } } }

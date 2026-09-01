@@ -24,6 +24,7 @@ from MAPstore.services.shop_catalog.compliance import (
     validate_product_compliance,
     validate_product_listing,
 )
+from MAPstore.services.shop_catalog.stock_operations import atomic_stock_swap
 
 log = logging.getLogger("api.shop.catalog.internal")
 router = APIRouter(prefix="/internal/catalog", tags=["internal"])
@@ -66,6 +67,14 @@ class StockAdjustIn(BaseModel):
     release: bool = False
     fulfill_reserved: bool = False
     idempotency_key: str = Field("", max_length=128)
+
+
+class StockSwapIn(BaseModel):
+    """One atomic release+deduct used by order item replacement."""
+    tenant_id: str = Field(min_length=1, max_length=36)
+    release_lines: list[StockLine] = Field(min_length=1, max_length=100)
+    deduct_lines: list[StockLine] = Field(min_length=1, max_length=100)
+    idempotency_key: str = Field(min_length=1, max_length=128)
 
 
 class BundleLinesIn(BaseModel):
@@ -466,6 +475,7 @@ async def product_update(req: ProductUpdateIn, db=Depends(get_db)):
         if key in {"name", "price_cents", "currency", "category_id",
                    "description", "image_url", "weight_g", "stock",
                    "safety_stock", "zone_id", "option_names", "active",
+                   "slug",
                    "payment_provider", "waffo_product_id",
                    "compare_at_price_cents", "tags", "product_kind",
                    "compliance_required", "battery", "certifications"}:
@@ -771,15 +781,100 @@ async def _allocate_slug_for_import(db, tenant_id: str, name: str,
 
 
 @router.get("/products", dependencies=[Depends(verify_internal)])
-async def tenant_products(tenant_id: str, limit: int = 200,
+async def tenant_products(tenant_id: str, limit: int = 200, offset: int = 0,
+                          include_inactive: bool = True,
                           db=Depends(get_db)):
     """Bounded tenant product snapshots for ERP and data-transfer jobs."""
     from MAPstore.backend.domain.catalog_models import Product
     limit = min(max(limit, 1), 500)
-    rows = (await db.scalars(select(Product).where(
-        Product.tenant_id == tenant_id).order_by(Product.created_at.desc())
-        .limit(limit))).all()
-    return {"products": [_product_dto(row) for row in rows]}
+    if offset < 0 or offset > 1_000_000:
+        raise HTTPException(422, "offset must be between 0 and 1000000")
+    stmt = select(Product).where(Product.tenant_id == tenant_id)
+    if not include_inactive:
+        stmt = stmt.where(Product.active.is_(True))
+    total = int(await db.scalar(select(func.count()).select_from(
+        stmt.subquery())) or 0)
+    rows = (await db.scalars(stmt.order_by(Product.created_at.desc(), Product.id)
+        .offset(offset).limit(limit))).all()
+    return {"products": [_product_dto(row) for row in rows],
+            "offset": offset, "limit": limit, "total": total,
+            "has_more": offset + len(rows) < total}
+
+
+@router.get("/inventory", dependencies=[Depends(verify_internal)])
+async def tenant_inventory(
+        tenant_id: str,
+        page: int = 1,
+        page_size: int = 100,
+        include_inactive: bool = False,
+        db=Depends(get_db)):
+    """Return a bounded tenant inventory page owned by Catalog.
+
+    A product is one page item; variant stock is nested below its product so a
+    product with many SKUs cannot make the response exceed ``page_size``.
+    Both product and variant predicates include ``tenant_id``: an internal
+    caller cannot use a product id from another tenant to discover stock.
+    """
+    from MAPstore.backend.domain.catalog_models import Product, ProductVariant
+
+    if page < 1 or page > 10_000:
+        raise HTTPException(422, "page must be between 1 and 10000")
+    if page_size < 1 or page_size > 100:
+        raise HTTPException(422, "page_size must be between 1 and 100")
+    stmt = select(Product).where(Product.tenant_id == tenant_id)
+    if not include_inactive:
+        stmt = stmt.where(Product.active.is_(True))
+    count_stmt = select(func.count()).select_from(stmt.subquery())
+    total = int(await db.scalar(count_stmt) or 0)
+    rows = (await db.scalars(
+        stmt.order_by(Product.created_at.desc(), Product.id)
+        .offset((page - 1) * page_size).limit(page_size))).all()
+    product_ids = [row.id for row in rows]
+    variants_by_product: dict[str, list] = {pid: [] for pid in product_ids}
+    if product_ids:
+        variant_stmt = select(ProductVariant).where(
+            ProductVariant.tenant_id == tenant_id,
+            ProductVariant.product_id.in_(product_ids))
+        if not include_inactive:
+            variant_stmt = variant_stmt.where(ProductVariant.active.is_(True))
+        variants = (await db.scalars(variant_stmt.order_by(
+            ProductVariant.product_id, ProductVariant.sort_order,
+            ProductVariant.id))).all()
+        for variant in variants:
+            variants_by_product[variant.product_id].append({
+                "variant_id": variant.id,
+                "sku": variant.sku or "",
+                "stock": int(variant.stock or 0),
+                "reserved_stock": int(variant.reserved_stock or 0),
+                "available_stock": max(
+                    int(variant.stock or 0) - int(variant.reserved_stock or 0), 0),
+                "safety_stock": int(variant.safety_stock or 0),
+                "active": bool(variant.active),
+            })
+    items = []
+    for row in rows:
+        stock = int(row.stock or 0)
+        reserved = int(row.reserved_stock or 0)
+        items.append({
+            "product_id": row.id,
+            "variant_id": "",
+            "sku": "",
+            "name": row.name or "",
+            "stock": stock,
+            "reserved_stock": reserved,
+            "available_stock": max(stock - reserved, 0),
+            "safety_stock": int(row.safety_stock or 0),
+            "active": bool(row.active),
+            "variants": variants_by_product[row.id],
+        })
+    return {
+        "inventory": items,
+        "items": items,
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "has_more": page * page_size < total,
+    }
 
 
 @router.get("/zone-price", dependencies=[Depends(verify_internal)])
@@ -1135,6 +1230,27 @@ async def stock_adjust(req: StockAdjustIn, db=Depends(get_db)):
         # the key difference from the former Redis SETNX-before-commit flow.
         await db.rollback()
         raise
+
+
+@router.post("/stock/swap", dependencies=[Depends(verify_internal)])
+async def stock_swap(req: StockSwapIn, db=Depends(get_db)):
+    """Atomically replace one stock target with another.
+
+    Catalog is the only owner allowed to mutate its stock.  The two sides and
+    their idempotency receipt share one transaction: insufficient replacement
+    stock rolls back the release as well, so Order can fail closed without a
+    compensating partial movement.
+    """
+    result = await atomic_stock_swap(
+        db, req.tenant_id,
+        [line.model_dump() for line in req.release_lines],
+        [line.model_dump() for line in req.deduct_lines],
+        req.idempotency_key)
+    if result.get("ok"):
+        await db.commit()
+    else:
+        await db.rollback()
+    return result
 
 
 @router.post("/review-invites", dependencies=[Depends(verify_internal)])

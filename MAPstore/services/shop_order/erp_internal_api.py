@@ -14,8 +14,11 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
+import hashlib
+import json
 import logging
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -25,10 +28,16 @@ from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, Order, OrderItem, RefundRequest, SellerLedgerEntry, SellerPayout, Shipment, ShipmentItem, ShopCoupon, TrackingEvent, tracking_event_fingerprint
+from MAPstore.backend.domain.order_event_models import OrderDomainEvent
+from MAPstore.backend.domain.order_models import B2bOrderHandoff, SubscriptionOrderHandoff
 from app.infra.db import get_db_for
 from app.infra.db_bindings import ORDER
+from app.infra.service_client import catalog_client
 from MAPstore.services.shop_order import order_statemachine as osm
-from MAPstore.backend.platform_services.shop_settlement import income_report, request_payout
+from MAPstore.backend.platform_services.shop_settlement import (
+    apply_payout_webhook, income_report, request_payout, seller_balance,
+    settle_payout,
+)
 from MAPstore.services.shop_order.order_operations import (
     change_order_address, merge_orders, replace_order_item,
     reship_order_item, split_order_item,
@@ -41,6 +50,49 @@ from MAPstore.backend.platform_services.carriers import (
 router = APIRouter(prefix="/internal/orders", tags=["internal-erp-orders"])
 get_db = get_db_for(ORDER)
 log = logging.getLogger("shop_order.erp_internal")
+
+_B2B_ALLOWED_CREDIT_TERMS = frozenset({0, 15, 30, 45, 60, 90})
+
+_SENSITIVE_CONFIG_KEYS = frozenset({
+    "access_token", "api_key", "authorization", "client_secret",
+    "password", "private_key", "secret", "token",
+})
+_TENANT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,35}$")
+
+
+def _require_scoped_tenant(value: str) -> str:
+    """Reject blank/control-character tenant scopes at the RPC authority."""
+    tenant_id = str(value or "").strip()
+    if not _TENANT_ID_RE.fullmatch(tenant_id):
+        raise HTTPException(422, "tenant_id is required")
+    return tenant_id
+
+
+def _reject_sensitive_config(value: Any, *, path: str = "config") -> None:
+    """Do not let an internal caller persist plaintext provider credentials."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if str(key).strip().lower() in _SENSITIVE_CONFIG_KEYS:
+                raise HTTPException(
+                    422, f"{path}.{key} is not allowed; use a secret reference")
+            _reject_sensitive_config(child, path=f"{path}.{key}")
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            _reject_sensitive_config(child, path=f"{path}[{index}]")
+
+
+def _redact_sensitive_config(value: Any) -> Any:
+    """Redact legacy rows before returning a DTO across the internal boundary."""
+    if isinstance(value, dict):
+        return {
+            str(key): ("[redacted]" if str(key).strip().lower()
+                       in _SENSITIVE_CONFIG_KEYS
+                       else _redact_sensitive_config(child))
+            for key, child in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_sensitive_config(child) for child in value]
+    return value
 
 
 def verify_internal(x_internal_token: str = Header(...)) -> None:
@@ -213,6 +265,10 @@ class CouponIn(BaseModel):
 
 class PayoutIn(BaseModel):
     amount_cents: int = Field(gt=0)
+    # Empty keeps the legacy single-currency contract.  The settlement service
+    # requires this field whenever more than one currency has an available
+    # balance, so callers can never authorize a cross-currency face-value sum.
+    currency: str = Field(default="", max_length=8)
     method: str = Field(default="bank", max_length=32)
     account_info: str = Field(default="", max_length=512)
     note: str = Field(default="", max_length=255)
@@ -232,13 +288,15 @@ class PaymentMethodUpsertIn(BaseModel):
 class TaxRuleUpsertIn(BaseModel):
     country: str = Field(min_length=2, max_length=2)
     regime: str = Field(min_length=1, max_length=16)
-    rate_bps: int = Field(ge=0)
+    rate_bps: int = Field(ge=0, le=10_000)
     de_minimis_cents: int = Field(default=0, ge=0)
     registration_threshold_cents: int = Field(default=0, ge=0)
     reverse_charge: bool = False
     invoice_required: bool = False
     active: bool = True
     notes: str = Field(default="", max_length=255)
+    effective_from: str = Field(default="", max_length=64)
+    effective_to: str = Field(default="", max_length=64)
 
 
 class AnalyticsEventIn(BaseModel):
@@ -280,11 +338,13 @@ class OrderSplitIn(BaseModel):
     order_item_id: str = Field(min_length=1, max_length=36)
     qty: int = Field(gt=0)
     reason: str = Field(default="", max_length=2000)
+    idempotency_key: str = Field(default="", max_length=128)
 
 
 class OrderMergeIn(BaseModel):
     order_ids: list[str] = Field(min_length=2, max_length=500)
     reason: str = Field(default="", max_length=2000)
+    idempotency_key: str = Field(default="", max_length=128)
 
 
 class OrderAddressIn(BaseModel):
@@ -295,13 +355,82 @@ class OrderAddressIn(BaseModel):
 class OrderReplaceItemIn(BaseModel):
     order_item_id: str = Field(min_length=1, max_length=36)
     replacement_product_id: str = Field(min_length=1, max_length=36)
+    replacement_variant_id: str = Field(default="", max_length=36)
     reason: str = Field(default="", max_length=2000)
+    idempotency_key: str = Field(default="", max_length=128)
 
 
 class OrderReshipIn(BaseModel):
     order_item_id: str = Field(min_length=1, max_length=36)
     qty: int = Field(default=1, gt=0)
     reason: str = Field(default="", max_length=2000)
+    idempotency_key: str = Field(default="", max_length=128)
+
+
+class B2bQuoteLineIn(BaseModel):
+    tenant_id: str = Field(min_length=1, max_length=36)
+    quote_id: str = Field(min_length=1, max_length=36)
+    product_id: str = Field(min_length=1, max_length=36)
+    variant_id: str = Field(default="", max_length=36)
+    product_name: str = Field(default="", max_length=255)
+    variant_sku: str = Field(default="", max_length=64)
+    variant_label: str = Field(default="", max_length=255)
+    qty: int = Field(gt=0, le=100_000)
+    unit_price_cents: int = Field(ge=0)
+    line_total_cents: int = Field(ge=0)
+
+
+class B2bApprovedQuoteIn(BaseModel):
+    """Value-only ERP -> Order handoff contract.
+
+    ERP sends immutable quote/contact/line snapshots.  The Order service
+    validates their internal consistency and owns the resulting order,
+    inventory reservation, and idempotency receipt.
+    """
+    tenant_id: str = Field(min_length=1, max_length=36)
+    quote_id: str = Field(min_length=1, max_length=36)
+    contact_id: str = Field(min_length=1, max_length=36)
+    quote_status: str = Field(pattern="^approved$")
+    quote_snapshot: dict
+    contact_snapshot: dict
+    lines: list[B2bQuoteLineIn] = Field(min_length=1, max_length=500)
+    currency: str = Field(min_length=3, max_length=3)
+    subtotal_cents: int = Field(ge=0)
+    discount_cents: int = Field(ge=0)
+    tax_cents: int = Field(ge=0)
+    total_cents: int = Field(ge=0)
+    credit_terms_days: int = Field(ge=0, le=365)
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+
+class SubscriptionInvoiceLineIn(BaseModel):
+    product_id: str = Field(min_length=1, max_length=36)
+    variant_id: str = Field(default="", max_length=36)
+    product_name: str = Field(default="", max_length=255)
+    variant_sku: str = Field(default="", max_length=64)
+    variant_label: str = Field(default="", max_length=255)
+    qty: int = Field(gt=0, le=100_000)
+    unit_price_cents: int = Field(ge=0)
+    line_total_cents: int = Field(ge=0)
+
+
+class SubscriptionInvoiceIn(BaseModel):
+    """Value-only ERP -> Order authority contract for one billing period."""
+    tenant_id: str = Field(min_length=1, max_length=36)
+    subscription_id: str = Field(min_length=1, max_length=36)
+    billing_period_key: str = Field(min_length=1, max_length=64)
+    contact_id: str = Field(min_length=1, max_length=36)
+    subscription_snapshot: dict
+    contact_snapshot: dict
+    product_snapshot: dict
+    variant_snapshot: dict = Field(default_factory=dict)
+    lines: list[SubscriptionInvoiceLineIn] = Field(min_length=1, max_length=1)
+    currency: str = Field(min_length=3, max_length=3)
+    subtotal_cents: int = Field(ge=0)
+    discount_cents: int = Field(ge=0)
+    tax_cents: int = Field(ge=0)
+    total_cents: int = Field(ge=0)
+    idempotency_key: str = Field(min_length=1, max_length=128)
 
 
 async def _load_order(db, tenant_id: str, order_id: str,
@@ -372,11 +501,745 @@ async def maintenance_reconcile_checkout_sagas(
     return await reconcile_checkout_sagas(db, limit=limit)
 
 
+def _b2b_request_hash(req: B2bApprovedQuoteIn) -> str:
+    """Fingerprint all handoff facts except no server-side mutable state."""
+    encoded = json.dumps(req.model_dump(mode="json"), sort_keys=True,
+                         separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _subscription_request_hash(req: SubscriptionInvoiceIn) -> str:
+    encoded = json.dumps(req.model_dump(mode="json"), sort_keys=True,
+                         separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _b2b_stock_key(handoff: B2bOrderHandoff) -> str:
+    """Stable per-attempt key, bounded to Catalog's 128-character contract."""
+    raw = (f"b2b:{handoff.tenant_id}:{handoff.idempotency_key}:"
+           f"{int(handoff.attempt or 1)}")
+    return "b2b-order-stock:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _b2b_order_checkout_key(req: B2bApprovedQuoteIn) -> str:
+    """Derive a globally unique Order key from the tenant-scoped request key."""
+    raw = f"b2b-order:{req.tenant_id}:{req.idempotency_key}"
+    return "b2b-order:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _b2b_order_result(order: Order, *, deduplicated: bool = False) -> dict:
+    return {
+        "order_id": order.id,
+        "order_no": order.order_no,
+        "status": order.status,
+        "payment_provider": order.payment_provider or "invoice",
+        "payment_status": "invoice_pending",
+        "currency": order.currency,
+        "subtotal_cents": int(order.subtotal_cents or 0),
+        "discount_cents": int(order.discount_cents or 0),
+        "tax_cents": int(order.tax_cents or 0),
+        "total_cents": int(order.total_cents or 0),
+        "deduplicated": deduplicated,
+    }
+
+
+def _assert_unpaid_invoice_order(order: Order, *, kind: str) -> None:
+    """Reject a receipt that points at a paid/non-invoice Order.
+
+    Handoff receipts are not allowed to launder a later payment-state change
+    into a billing success response.  A mismatch is an integrity incident and
+    must be reconciled by the owning Order service.
+    """
+    if order.status != "pending_payment" or order.payment_provider != "invoice":
+        raise HTTPException(503, f"{kind} receipt points to an invalid Order")
+
+
+async def _b2b_compensate_stock(tenant_id: str, lines: list[dict],
+                                stock_key: str) -> None:
+    """Release a reservation through Catalog, failing closed if it cannot."""
+    result = await catalog_client.adjust_stock(
+        lines, tenant_id=tenant_id, release=True,
+        idempotency_key=f"{stock_key}:release")
+    if not result.get("ok"):
+        raise HTTPException(503, "inventory compensation was not acknowledged")
+
+
+async def _b2b_fail_after_stock(db, handoff_id: str, tenant_id: str,
+                                lines: list[dict], stock_key: str,
+                                error: str) -> None:
+    """Persist compensation intent, release stock, then mark the attempt failed.
+
+    Any failure after Catalog accepts a reservation must compensate before the
+    request is retried.  ``compensating`` is committed before the RPC, so a
+    crash can safely replay the same release key.
+    """
+    await _b2b_mark_compensating(db, handoff_id, lines, error)
+    try:
+        await _b2b_compensate_stock(tenant_id, lines, stock_key)
+    except HTTPException:
+        # Keep the durable state compensating.  A later same-key request must
+        # replay release before starting a new reservation attempt.
+        raise
+    except Exception as exc:
+        raise HTTPException(503, "inventory compensation requires reconciliation") from exc
+    await _b2b_mark_failed(db, handoff_id, error)
+
+
+async def _b2b_mark_compensating(db, handoff_id: str, lines: list[dict],
+                                 error: str) -> None:
+    """Durably record that a Catalog release is required before retry."""
+    row = await db.scalar(select(B2bOrderHandoff).where(
+        B2bOrderHandoff.id == handoff_id).with_for_update())
+    if row is not None:
+        row.status = "compensating"
+        row.stock_lines = list(lines)
+        row.last_error = str(error or "")[:2000]
+        await db.commit()
+
+
+async def _b2b_mark_failed(db, handoff_id: str, error: str,
+                           *, manual_review: bool = False) -> None:
+    row = await db.scalar(select(B2bOrderHandoff).where(
+        B2bOrderHandoff.id == handoff_id).with_for_update())
+    if row is not None:
+        row.status = "manual_review" if manual_review else "failed"
+        row.last_error = str(error or "")[:2000]
+        await db.commit()
+
+
+async def _b2b_replay_compensation(db, handoff: B2bOrderHandoff) -> None:
+    """Finish a previously recorded release before another reserve attempt."""
+    lines = list(handoff.stock_lines or [])
+    if lines:
+        await _b2b_compensate_stock(
+            handoff.tenant_id, lines, _b2b_stock_key(handoff))
+    await _b2b_mark_failed(db, handoff.id, handoff.last_error)
+    # ``_b2b_mark_failed`` uses a locking read and its own commit.  Keep the
+    # caller's instance in sync so the retry branch below increments the new
+    # attempt instead of treating this stale row as compensating.
+    handoff.status = "failed"
+
+
+def _subscription_order_checkout_key(tenant_id: str, subscription_id: str,
+                                     period_key: str) -> str:
+    raw = f"subscription-invoice:{tenant_id}:{subscription_id}:{period_key}"
+    return "subscription-invoice:" + hashlib.sha256(
+        raw.encode("utf-8")).hexdigest()
+
+
+def _subscription_stock_key(handoff: SubscriptionOrderHandoff) -> str:
+    raw = (f"subscription:{handoff.tenant_id}:{handoff.subscription_id}:"
+           f"{handoff.billing_period_key}:{int(handoff.attempt or 1)}")
+    return "subscription-order-stock:" + hashlib.sha256(
+        raw.encode("utf-8")).hexdigest()
+
+
+def _subscription_order_result(order: Order, *, deduplicated: bool = False) -> dict:
+    return {
+        "order_id": order.id,
+        "order_no": order.order_no,
+        "status": order.status,
+        "payment_provider": order.payment_provider or "invoice",
+        "payment_status": "invoice_pending",
+        "currency": order.currency,
+        "subtotal_cents": int(order.subtotal_cents or 0),
+        "discount_cents": int(order.discount_cents or 0),
+        "tax_cents": int(order.tax_cents or 0),
+        "total_cents": int(order.total_cents or 0),
+        "deduplicated": deduplicated,
+    }
+
+
+async def _subscription_compensate_stock(tenant_id: str, lines: list[dict],
+                                         stock_key: str) -> None:
+    result = await catalog_client.adjust_stock(
+        lines, tenant_id=tenant_id, release=True,
+        idempotency_key=f"{stock_key}:release")
+    if not result.get("ok"):
+        raise HTTPException(503, "subscription inventory compensation was not acknowledged")
+
+
+async def _subscription_mark_failed(db, handoff_id: str, error: str,
+                                    *, manual_review: bool = False) -> None:
+    row = await db.scalar(select(SubscriptionOrderHandoff).where(
+        SubscriptionOrderHandoff.id == handoff_id).with_for_update())
+    if row is not None:
+        row.status = "manual_review" if manual_review else "failed"
+        row.last_error = str(error or "")[:2000]
+        await db.commit()
+
+
+async def _subscription_mark_compensating(db, handoff_id: str,
+                                          lines: list[dict], error: str) -> None:
+    row = await db.scalar(select(SubscriptionOrderHandoff).where(
+        SubscriptionOrderHandoff.id == handoff_id).with_for_update())
+    if row is not None:
+        row.status = "compensating"
+        row.stock_lines = list(lines)
+        row.last_error = str(error or "")[:2000]
+        await db.commit()
+
+
+async def _subscription_fail_after_stock(
+        db, handoff_id: str, tenant_id: str, lines: list[dict], stock_key: str,
+        error: str) -> None:
+    await _subscription_mark_compensating(db, handoff_id, lines, error)
+    try:
+        await _subscription_compensate_stock(tenant_id, lines, stock_key)
+    except HTTPException:
+        # Keep compensating so a later retry replays the same release key.
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            503, "subscription inventory compensation requires reconciliation") from exc
+    await _subscription_mark_failed(db, handoff_id, error)
+
+
+async def _subscription_replay_compensation(
+        db, handoff: SubscriptionOrderHandoff) -> None:
+    lines = list(handoff.stock_lines or [])
+    if lines:
+        await _subscription_compensate_stock(
+            handoff.tenant_id, lines, _subscription_stock_key(handoff))
+    await _subscription_mark_failed(db, handoff.id, handoff.last_error)
+    handoff.status = "failed"
+
+
+@router.post("/b2b/approved-quote", dependencies=[Depends(verify_internal)])
+async def create_b2b_order_from_quote(req: B2bApprovedQuoteIn,
+                                      db=Depends(get_db)):
+    """Order authority for an approved B2B quote.
+
+    This endpoint deliberately does not use the public checkout/payment path:
+    it creates an explicitly unpaid invoice order and reserves stock through
+    Catalog's conditional, idempotent RPC.  Price and contact facts are the
+    approved snapshots supplied by ERP, never re-read from a mutable ERP or
+    catalog table.
+    """
+    currency = (req.currency or "").strip().upper()
+    if len(currency) != 3 or not currency.isalpha():
+        raise HTTPException(422, "currency must be a three-letter ISO code")
+    if req.quote_snapshot.get("quote_id") != req.quote_id:
+        raise HTTPException(409, "quote snapshot is not bound to quote_id")
+    if req.quote_snapshot.get("tenant_id") != req.tenant_id:
+        raise HTTPException(409, "quote snapshot tenant mismatch")
+    if req.quote_snapshot.get("contact_id") != req.contact_id:
+        raise HTTPException(409, "quote snapshot contact mismatch")
+    if req.quote_snapshot.get("status") != "approved":
+        raise HTTPException(409, "quote snapshot is not approved")
+    if not req.quote_snapshot.get("approved_at"):
+        raise HTTPException(409, "quote snapshot is missing approved_at")
+    try:
+        approved_at = datetime.fromisoformat(
+            str(req.quote_snapshot["approved_at"]).replace("Z", "+00:00"))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(409, "quote approval snapshot is invalid") from exc
+    if approved_at.tzinfo is not None:
+        approved_at = approved_at.astimezone(timezone.utc).replace(tzinfo=None)
+    if approved_at > datetime.utcnow():
+        raise HTTPException(409, "quote approval snapshot is in the future")
+    if req.contact_snapshot.get("tenant_id") != req.tenant_id:
+        raise HTTPException(409, "contact snapshot tenant mismatch")
+    if req.contact_snapshot.get("contact_id") != req.contact_id:
+        raise HTTPException(409, "contact snapshot contact mismatch")
+    if not req.contact_snapshot.get("profile_id"):
+        raise HTTPException(409, "contact snapshot is missing profile identity")
+    if req.credit_terms_days not in _B2B_ALLOWED_CREDIT_TERMS:
+        raise HTTPException(409, "credit terms are not an approved B2B term")
+
+    expires_at = req.quote_snapshot.get("expires_at")
+    if expires_at:
+        try:
+            expires = datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
+            if expires.tzinfo is not None:
+                expires = expires.astimezone(timezone.utc).replace(tzinfo=None)
+        except ValueError as exc:
+            raise HTTPException(409, "quote expiration snapshot is invalid") from exc
+        if expires <= datetime.utcnow():
+            raise HTTPException(409, "quote has expired")
+
+    subtotal = 0
+    stock_lines: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for line in req.lines:
+        if line.tenant_id != req.tenant_id or line.quote_id != req.quote_id:
+            raise HTTPException(409, "quote line is not bound to quote tenant/id")
+        if line.line_total_cents != line.qty * line.unit_price_cents:
+            raise HTTPException(409, "quote line amount is invalid")
+        identity = (line.product_id, line.variant_id or "")
+        if identity in seen:
+            raise HTTPException(409, "quote contains duplicate product/variant lines")
+        seen.add(identity)
+        subtotal += line.line_total_cents
+        stock_lines.append({"product_id": line.product_id,
+                            "variant_id": line.variant_id or "",
+                            "qty": line.qty})
+    if subtotal != req.subtotal_cents:
+        raise HTTPException(409, "quote subtotal does not match its lines")
+    if req.discount_cents > subtotal:
+        raise HTTPException(409, "quote discount exceeds subtotal")
+    if req.total_cents != subtotal - req.discount_cents + req.tax_cents:
+        raise HTTPException(409, "quote total does not match its lines")
+    snapshot_currency = str(req.quote_snapshot.get("currency") or "").strip().upper()
+    if snapshot_currency != currency:
+        raise HTTPException(409, "quote snapshot currency mismatch")
+    for name in ("subtotal_cents", "discount_cents", "tax_cents", "total_cents",
+                 "credit_terms_days"):
+        try:
+            snapshot_value = int(req.quote_snapshot.get(name, -1))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(409, f"quote snapshot {name} is invalid") from exc
+        if snapshot_value != int(getattr(req, name)):
+            raise HTTPException(409, f"quote snapshot {name} mismatch")
+
+    request_hash = _b2b_request_hash(req)
+    checkout_key = _b2b_order_checkout_key(req)
+    handoff = await db.scalar(select(B2bOrderHandoff).where(
+        B2bOrderHandoff.tenant_id == req.tenant_id,
+        B2bOrderHandoff.idempotency_key == req.idempotency_key).with_for_update())
+    if handoff is None:
+        handoff = B2bOrderHandoff(
+            tenant_id=req.tenant_id, idempotency_key=req.idempotency_key,
+            request_hash=request_hash, quote_id=req.quote_id,
+            contact_id=req.contact_id, stock_lines=stock_lines,
+            status="reserving", attempt=1)
+        db.add(handoff)
+        try:
+            await db.flush()
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            handoff = await db.scalar(select(B2bOrderHandoff).where(
+                B2bOrderHandoff.tenant_id == req.tenant_id,
+                B2bOrderHandoff.idempotency_key == req.idempotency_key).with_for_update())
+            if handoff is None:
+                raise HTTPException(409, "B2B handoff claim is in progress")
+    if handoff.request_hash != request_hash:
+        raise HTTPException(409, "idempotency key was already used for another B2B quote")
+    if handoff.status == "manual_review":
+        raise HTTPException(503, "B2B handoff requires inventory reconciliation")
+    if handoff.status == "compensating":
+        # The previous worker committed intent before attempting release.  Do
+        # not reserve again until the same release operation is acknowledged.
+        try:
+            await _b2b_replay_compensation(db, handoff)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(
+                503, "inventory compensation requires reconciliation") from exc
+    if handoff.status == "completed" and handoff.order_id:
+        order = await db.scalar(select(Order).where(
+            Order.id == handoff.order_id,
+            Order.tenant_id == req.tenant_id,
+            Order.seller_tenant_id == req.tenant_id).with_for_update())
+        if order is not None:
+            _assert_unpaid_invoice_order(order, kind="B2B handoff")
+            return _b2b_order_result(order, deduplicated=True)
+        # A completed receipt without its Order is an integrity incident, not
+        # permission to create a second order.
+        raise HTTPException(503, "B2B handoff receipt has no Order")
+
+    # A crashed worker may leave creating + order_id after Order committed but
+    # before the completion checkpoint.  Recover it idempotently.
+    if handoff.order_id:
+        order = await db.scalar(select(Order).where(
+            Order.id == handoff.order_id,
+            Order.tenant_id == req.tenant_id,
+            Order.seller_tenant_id == req.tenant_id).with_for_update())
+        if order is not None:
+            _assert_unpaid_invoice_order(order, kind="B2B handoff")
+            handoff.status = "completed"
+            await db.commit()
+            return _b2b_order_result(order, deduplicated=True)
+        handoff.order_id = ""
+        handoff.status = "reserving"
+        await db.commit()
+
+    if handoff.status == "failed":
+        handoff.attempt = int(handoff.attempt or 1) + 1
+        handoff.status = "reserving"
+        handoff.last_error = ""
+        handoff.stock_lines = stock_lines
+        await db.commit()
+    elif handoff.status not in {"reserving", "creating"}:
+        raise HTTPException(409, "B2B handoff is not retryable")
+
+    stock_key = _b2b_stock_key(handoff)
+    try:
+        result = await catalog_client.adjust_stock(
+            stock_lines, tenant_id=req.tenant_id, release=False,
+            idempotency_key=stock_key)
+    except Exception:
+        # Keep reserving state: the same idempotent stock key is safe to retry.
+        raise
+    if not result.get("ok"):
+        await _b2b_mark_failed(db, handoff.id, "inventory unavailable")
+        raise HTTPException(409, "inventory unavailable")
+
+    order = Order(
+        tenant_id=req.tenant_id, seller_tenant_id=req.tenant_id,
+        user_id=str(req.contact_snapshot.get("user_id") or ""),
+        guest_email=str(req.contact_snapshot.get("email") or ""),
+        order_no="B2B-" + hashlib.sha256(
+            f"{req.tenant_id}:{req.idempotency_key}".encode()).hexdigest()[:20].upper(),
+        status="pending_payment", payment_provider="invoice",
+        currency=currency, subtotal_cents=req.subtotal_cents,
+        discount_cents=req.discount_cents, tax_cents=req.tax_cents,
+        total_cents=req.total_cents, address={},
+        checkout_idempotency_key=checkout_key,
+        checkout_request_hash=request_hash,
+        b2b_quote_id=req.quote_id, b2b_contact_id=req.contact_id,
+        b2b_quote_snapshot=req.quote_snapshot,
+        b2b_contact_snapshot=req.contact_snapshot,
+        b2b_handoff_request_hash=request_hash,
+    )
+    db.add(order)
+    handoff.status = "creating"
+    handoff.order_id = order.id or ""
+    handoff_id = handoff.id
+    attempted_order_id = ""
+    # ``uid`` is a SQLAlchemy default and is assigned only at INSERT.  Flush
+    # first so the durable handoff row carries the actual order id atomically.
+    try:
+        await db.flush()
+        handoff.order_id = order.id
+        attempted_order_id = order.id
+        for line in req.lines:
+            db.add(OrderItem(
+                tenant_id=req.tenant_id, order_id=order.id,
+                product_id=line.product_id, product_name=line.product_name,
+                unit_price_cents=line.unit_price_cents, qty=line.qty,
+                variant_id=line.variant_id or "", variant_sku=line.variant_sku,
+                variant_label=line.variant_label,
+            ))
+        db.add(OrderDomainEvent(
+            tenant_id=req.tenant_id, event_type="order.created",
+            idempotency_key=f"{checkout_key}:created",
+            aggregate_type="order", aggregate_id=order.id,
+            payload={"order_id": order.id, "order_no": order.order_no,
+                     "status": order.status, "total_cents": order.total_cents,
+                     "kind": "b2b_invoice"},
+        ))
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        existing = await db.scalar(select(Order).where(
+            Order.checkout_idempotency_key == checkout_key,
+            Order.tenant_id == req.tenant_id,
+            Order.seller_tenant_id == req.tenant_id))
+        if existing is not None:
+            _assert_unpaid_invoice_order(existing, kind="B2B handoff")
+            if existing.checkout_request_hash != request_hash:
+                await _b2b_fail_after_stock(
+                    db, handoff.id, req.tenant_id, stock_lines, stock_key,
+                    "idempotency key was already used for another order")
+                raise HTTPException(409, "idempotency key was already used for another order")
+            handoff = await db.scalar(select(B2bOrderHandoff).where(
+                B2bOrderHandoff.id == handoff.id).with_for_update())
+            handoff.order_id = existing.id
+            handoff.status = "completed"
+            await db.commit()
+            return _b2b_order_result(existing, deduplicated=True)
+        await _b2b_fail_after_stock(
+            db, handoff.id, req.tenant_id, stock_lines, stock_key,
+            "Order creation failed")
+        raise HTTPException(503, "Order creation failed; inventory was compensated")
+    except Exception as exc:
+        await db.rollback()
+        # A commit error is ambiguous: the database may have committed the
+        # Order before the connection failed.  Resolve by id before releasing
+        # stock, otherwise a successfully committed Order could lose its
+        # reservation and a retry would incorrectly treat it as new.
+        committed_order = await db.scalar(select(Order).where(
+            Order.id == attempted_order_id,
+            Order.tenant_id == req.tenant_id,
+            Order.seller_tenant_id == req.tenant_id))
+        if committed_order is not None:
+            _assert_unpaid_invoice_order(committed_order, kind="B2B handoff")
+            handoff = await db.scalar(select(B2bOrderHandoff).where(
+                B2bOrderHandoff.id == handoff_id).with_for_update())
+            if handoff is not None:
+                handoff.order_id = committed_order.id
+                handoff.status = "completed"
+                await db.commit()
+            return _b2b_order_result(committed_order, deduplicated=True)
+        await _b2b_fail_after_stock(
+            db, handoff_id, req.tenant_id, stock_lines, stock_key, str(exc))
+        raise HTTPException(503, "Order creation failed; inventory was compensated") from exc
+
+    # This checkpoint is intentionally separate from the Order commit.  If it
+    # fails, the next same-key request observes order_id and completes it;
+    # no second Order or stock reservation can be produced.
+    try:
+        handoff.status = "completed"
+        await db.commit()
+    except Exception:
+        await db.rollback()
+    return _b2b_order_result(order)
+
+
+@router.post("/subscriptions/invoice", dependencies=[Depends(verify_internal)])
+async def create_subscription_invoice(req: SubscriptionInvoiceIn,
+                                      db=Depends(get_db)):
+    """Create one unpaid invoice Order for one subscription billing period."""
+    expected_key = _subscription_order_checkout_key(
+        req.tenant_id, req.subscription_id, req.billing_period_key)
+    if req.idempotency_key != expected_key:
+        raise HTTPException(409, "subscription invoice key is not period-scoped")
+    snapshot = req.subscription_snapshot
+    if (snapshot.get("subscription_id") != req.subscription_id
+            or snapshot.get("tenant_id") != req.tenant_id
+            or snapshot.get("billing_period_key") != req.billing_period_key
+            or snapshot.get("status") != "active"):
+        raise HTTPException(409, "subscription snapshot is not bound")
+    if snapshot.get("product_id") != req.lines[0].product_id:
+        raise HTTPException(409, "subscription product snapshot mismatch")
+    if snapshot.get("variant_id", "") != (req.lines[0].variant_id or ""):
+        raise HTTPException(409, "subscription variant snapshot mismatch")
+    if req.contact_snapshot.get("tenant_id") != req.tenant_id:
+        raise HTTPException(409, "subscription contact tenant mismatch")
+    if req.contact_snapshot.get("contact_id") != req.contact_id:
+        raise HTTPException(409, "subscription contact mismatch")
+    if not req.contact_snapshot.get("profile_id"):
+        raise HTTPException(409, "subscription contact profile is missing")
+    if (not isinstance(req.product_snapshot.get("id"), str)
+            or req.product_snapshot.get("id") != req.lines[0].product_id
+            or not isinstance(req.product_snapshot.get("tenant_id"), str)
+            or req.product_snapshot.get("tenant_id") != req.tenant_id
+            or req.product_snapshot.get("active") is not True
+            or not isinstance(req.product_snapshot.get("name"), str)
+            or not req.product_snapshot["name"].strip()):
+        raise HTTPException(409, "subscription product snapshot is invalid")
+    line = req.lines[0]
+    if line.line_total_cents != line.qty * line.unit_price_cents:
+        raise HTTPException(409, "subscription invoice line amount is invalid")
+    try:
+        snapshot_qty = int(snapshot.get("quantity", -1))
+        product_price = req.product_snapshot.get("price_cents", -1)
+        variant_unit_price = req.variant_snapshot.get(
+            "unit_price_cents", product_price)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(409, "subscription price snapshot is invalid") from exc
+    if (isinstance(product_price, bool) or not isinstance(product_price, int)
+            or product_price < 0):
+        raise HTTPException(409, "subscription product price snapshot is invalid")
+    if (isinstance(variant_unit_price, bool)
+            or not isinstance(variant_unit_price, int)
+            or variant_unit_price < 0):
+        raise HTTPException(409, "subscription variant price snapshot is invalid")
+    if snapshot_qty != line.qty or line.unit_price_cents != variant_unit_price:
+        raise HTTPException(409, "subscription quantity/price snapshot mismatch")
+    if req.variant_snapshot:
+        if (not isinstance(req.variant_snapshot.get("id"), str)
+                or req.variant_snapshot.get("id") != line.variant_id
+                or req.variant_snapshot.get("product_id") != line.product_id
+                or req.variant_snapshot.get("tenant_id") != req.tenant_id
+                or req.variant_snapshot.get("active") is not True
+                or not isinstance(req.variant_snapshot.get("sku"), str)
+                or not req.variant_snapshot["sku"].strip()
+                or not isinstance(req.variant_snapshot.get("price_cents"), int)
+                or req.variant_snapshot["price_cents"] < 0
+                or not isinstance(req.variant_snapshot.get("unit_price_cents"), int)
+                or req.variant_snapshot["unit_price_cents"] < 0):
+            raise HTTPException(409, "subscription variant snapshot is invalid")
+    currency = str(req.currency or "").strip().upper()
+    if len(currency) != 3 or not currency.isalpha():
+        raise HTTPException(409, "subscription invoice currency is invalid")
+    if str(req.product_snapshot.get("currency") or "").strip().upper() != currency:
+        raise HTTPException(409, "subscription product currency mismatch")
+    if req.discount_cents != 0 or req.tax_cents != 0:
+        raise HTTPException(409, "subscription invoice cannot add discount or tax")
+    if req.subtotal_cents != line.line_total_cents or req.total_cents != req.subtotal_cents:
+        raise HTTPException(409, "subscription invoice total is invalid")
+
+    request_hash = _subscription_request_hash(req)
+    stock_lines = [{"product_id": line.product_id,
+                    "variant_id": line.variant_id or "", "qty": line.qty}]
+    handoff = await db.scalar(select(SubscriptionOrderHandoff).where(
+        SubscriptionOrderHandoff.tenant_id == req.tenant_id,
+        SubscriptionOrderHandoff.idempotency_key == req.idempotency_key
+    ).with_for_update())
+    if handoff is None:
+        handoff = SubscriptionOrderHandoff(
+            tenant_id=req.tenant_id, subscription_id=req.subscription_id,
+            billing_period_key=req.billing_period_key,
+            idempotency_key=req.idempotency_key, request_hash=request_hash,
+            stock_lines=stock_lines, status="reserving", attempt=1)
+        db.add(handoff)
+        try:
+            await db.flush()
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            handoff = await db.scalar(select(SubscriptionOrderHandoff).where(
+                SubscriptionOrderHandoff.tenant_id == req.tenant_id,
+                SubscriptionOrderHandoff.idempotency_key == req.idempotency_key
+            ).with_for_update())
+            if handoff is None:
+                raise HTTPException(409, "subscription invoice claim is in progress")
+    if handoff.request_hash != request_hash:
+        raise HTTPException(409, "subscription invoice key payload mismatch")
+    if handoff.status == "manual_review":
+        raise HTTPException(503, "subscription invoice requires reconciliation")
+    if handoff.status == "compensating":
+        try:
+            await _subscription_replay_compensation(db, handoff)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(503, "subscription inventory compensation requires reconciliation") from exc
+    if handoff.status == "completed" and handoff.order_id:
+        order = await db.scalar(select(Order).where(
+            Order.id == handoff.order_id,
+            Order.tenant_id == req.tenant_id,
+            Order.seller_tenant_id == req.tenant_id,
+            Order.subscription_id == req.subscription_id,
+            Order.subscription_billing_period == req.billing_period_key))
+        if order is None:
+            raise HTTPException(503, "subscription invoice receipt has no scoped Order")
+        _assert_unpaid_invoice_order(order, kind="subscription billing")
+        return _subscription_order_result(order, deduplicated=True)
+    if handoff.order_id:
+        order = await db.scalar(select(Order).where(
+            Order.id == handoff.order_id,
+            Order.tenant_id == req.tenant_id,
+            Order.seller_tenant_id == req.tenant_id,
+            Order.subscription_id == req.subscription_id,
+            Order.subscription_billing_period == req.billing_period_key))
+        if order is not None:
+            _assert_unpaid_invoice_order(order, kind="subscription billing")
+            handoff.status = "completed"
+            await db.commit()
+            return _subscription_order_result(order, deduplicated=True)
+        handoff.order_id = ""
+        handoff.status = "reserving"
+        await db.commit()
+    if handoff.status == "failed":
+        handoff.attempt = int(handoff.attempt or 1) + 1
+        handoff.status = "reserving"
+        handoff.last_error = ""
+        handoff.stock_lines = stock_lines
+        await db.commit()
+    elif handoff.status not in {"reserving", "creating"}:
+        raise HTTPException(409, "subscription invoice is not retryable")
+
+    stock_key = _subscription_stock_key(handoff)
+    try:
+        result = await catalog_client.adjust_stock(
+            stock_lines, tenant_id=req.tenant_id, release=False,
+            idempotency_key=stock_key)
+    except Exception:
+        raise
+    if not result.get("ok"):
+        await _subscription_mark_failed(db, handoff.id, "inventory unavailable")
+        raise HTTPException(409, "subscription inventory unavailable")
+
+    order = Order(
+        tenant_id=req.tenant_id, seller_tenant_id=req.tenant_id,
+        user_id=str(req.contact_snapshot.get("user_id") or ""),
+        guest_email=str(req.contact_snapshot.get("email") or ""),
+        order_no="SUB-" + hashlib.sha256(
+            f"{req.tenant_id}:{req.subscription_id}:{req.billing_period_key}".encode()
+        ).hexdigest()[:20].upper(),
+        status="pending_payment", payment_provider="invoice", currency=currency,
+        subtotal_cents=req.subtotal_cents, discount_cents=0, tax_cents=0,
+        total_cents=req.total_cents, address={},
+        checkout_idempotency_key=req.idempotency_key,
+        checkout_request_hash=request_hash,
+        subscription_id=req.subscription_id,
+        subscription_billing_period=req.billing_period_key,
+        subscription_invoice_request_hash=request_hash,
+    )
+    db.add(order)
+    handoff.status = "creating"
+    handoff.order_id = order.id or ""
+    handoff_id = handoff.id
+    attempted_order_id = ""
+    try:
+        await db.flush()
+        handoff.order_id = order.id
+        attempted_order_id = order.id
+        db.add(OrderItem(
+            tenant_id=req.tenant_id, order_id=order.id,
+            product_id=line.product_id, product_name=line.product_name,
+            unit_price_cents=line.unit_price_cents, qty=line.qty,
+            variant_id=line.variant_id or "", variant_sku=line.variant_sku,
+            variant_label=line.variant_label,
+        ))
+        db.add(OrderDomainEvent(
+            tenant_id=req.tenant_id, event_type="order.created",
+            idempotency_key=f"{req.idempotency_key}:created",
+            aggregate_type="order", aggregate_id=order.id,
+            payload={"order_id": order.id, "order_no": order.order_no,
+                     "status": order.status, "total_cents": order.total_cents,
+                     "kind": "subscription_invoice"},
+        ))
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        existing = await db.scalar(select(Order).where(
+            Order.checkout_idempotency_key == req.idempotency_key,
+            Order.tenant_id == req.tenant_id,
+            Order.seller_tenant_id == req.tenant_id))
+        if existing is None:
+            existing = await db.scalar(select(Order).where(
+                Order.tenant_id == req.tenant_id,
+                Order.seller_tenant_id == req.tenant_id,
+                Order.subscription_id == req.subscription_id,
+                Order.subscription_billing_period == req.billing_period_key))
+        if existing is not None:
+            _assert_unpaid_invoice_order(existing, kind="subscription billing")
+            if existing.subscription_invoice_request_hash != request_hash:
+                await _subscription_fail_after_stock(
+                    db, handoff.id, req.tenant_id, stock_lines, stock_key,
+                    "subscription invoice payload conflict")
+                raise HTTPException(409, "subscription invoice period already has another Order")
+            handoff = await db.scalar(select(SubscriptionOrderHandoff).where(
+                SubscriptionOrderHandoff.id == handoff.id).with_for_update())
+            handoff.order_id = existing.id
+            handoff.status = "completed"
+            await db.commit()
+            return _subscription_order_result(existing, deduplicated=True)
+        await _subscription_fail_after_stock(
+            db, handoff.id, req.tenant_id, stock_lines, stock_key,
+            "subscription Order creation failed")
+        raise HTTPException(503, "subscription Order creation failed; inventory was compensated")
+    except Exception as exc:
+        await db.rollback()
+        committed_order = await db.scalar(select(Order).where(
+            Order.id == attempted_order_id,
+            Order.tenant_id == req.tenant_id,
+            Order.seller_tenant_id == req.tenant_id,
+            Order.subscription_id == req.subscription_id,
+            Order.subscription_billing_period == req.billing_period_key))
+        if committed_order is not None:
+            _assert_unpaid_invoice_order(committed_order, kind="subscription billing")
+            handoff = await db.scalar(select(SubscriptionOrderHandoff).where(
+                SubscriptionOrderHandoff.id == handoff_id).with_for_update())
+            if handoff is not None:
+                handoff.order_id = committed_order.id
+                handoff.status = "completed"
+                await db.commit()
+            return _subscription_order_result(committed_order, deduplicated=True)
+        await _subscription_fail_after_stock(
+            db, handoff_id, req.tenant_id, stock_lines, stock_key, str(exc))
+        raise HTTPException(503, "subscription Order creation failed; inventory was compensated") from exc
+
+    try:
+        handoff.status = "completed"
+        await db.commit()
+    except Exception:
+        await db.rollback()
+    return _subscription_order_result(order)
+
+
 @router.get("/tenant-orders", dependencies=[Depends(verify_internal)])
 async def tenant_orders(
         tenant_id: str = Query(..., min_length=1, max_length=36),
         since: str = "", until: str = "", status: str = "",
         limit: int = Query(50, ge=1, le=500),
+        offset: int = Query(0, ge=0, le=1_000_000),
         db=Depends(get_db)):
     """ERP 的订单增量列表；订单域只返回 seller tenant 所属订单。"""
     stmt = select(Order).where(_tenant_order_filter(tenant_id))
@@ -386,9 +1249,13 @@ async def tenant_orders(
         stmt = stmt.where(Order.updated_at < _parse_time(until, "until"))
     if status:
         stmt = stmt.where(Order.status == status)
+    total = int(await db.scalar(
+        select(func.count()).select_from(stmt.subquery())) or 0)
     rows = (await db.scalars(stmt.order_by(Order.updated_at.desc(), Order.id)
-                             .limit(limit))).all()
-    return {"orders": [_order_snapshot(row) for row in rows]}
+                             .offset(offset).limit(limit))).all()
+    return {"orders": [_order_snapshot(row) for row in rows],
+            "offset": offset, "limit": limit, "total": total,
+            "has_more": offset + len(rows) < total}
 
 
 async def order_detail(order_id: str,
@@ -1017,18 +1884,7 @@ async def settlement_ledger(
 @router.get("/settlement/summary", dependencies=[Depends(verify_internal)])
 async def settlement_summary(tenant_id: str = Query(..., min_length=1, max_length=36),
                              db=Depends(get_db)):
-    rows = (await db.scalars(select(SellerLedgerEntry).where(
-        SellerLedgerEntry.tenant_id == tenant_id))).all()
-    payout_rows = (await db.scalars(select(SellerPayout).where(
-        SellerPayout.tenant_id == tenant_id))).all()
-    by_type: dict[str, int] = {}
-    for row in rows:
-        by_type[row.entry_type] = by_type.get(row.entry_type, 0) + int(row.amount_cents or 0)
-    return {"tenant_id": tenant_id, "balance_cents": sum(by_type.values()),
-            "by_entry_type": by_type,
-            "payouts": {"requested": sum(1 for p in payout_rows if p.status == "requested"),
-                         "paid": sum(1 for p in payout_rows if p.status == "paid"),
-                         "rejected": sum(1 for p in payout_rows if p.status == "rejected")}}
+    return await seller_balance(db, _require_scoped_tenant(tenant_id))
 
 
 @router.get("/payouts", dependencies=[Depends(verify_internal)])
@@ -1055,7 +1911,8 @@ async def create_payout(req: PayoutIn,
                         tenant_id: str = Query(..., min_length=1, max_length=36),
                         db=Depends(get_db)):
     payout = await request_payout(db, tenant_id, req.amount_cents,
-                                  req.method, req.account_info, req.note)
+                                  req.method, req.account_info, req.note,
+                                  currency=req.currency)
     await db.commit()
     return {"ok": True, "payout": {
         "id": payout.id, "tenant_id": payout.tenant_id,
@@ -1068,12 +1925,14 @@ async def create_payout(req: PayoutIn,
 
 # ---------- ERP configuration reads/writes owned by ORDER ----------
 def _payment_method_snapshot(row) -> dict:
+    config = row.config if isinstance(row.config, dict) else {}
     return {
         "id": row.id, "tenant_id": row.tenant_id, "code": row.code,
         "display_name": row.display_name or "", "kind": row.kind or "wallet",
         "countries": list(row.countries or []),
         "currencies": list(row.currencies or []), "cod": bool(row.cod),
-        "enabled": bool(row.enabled), "config": dict(row.config or {}),
+        "enabled": bool(row.enabled),
+        "config": _redact_sensitive_config(config),
     }
 
 
@@ -1086,6 +1945,8 @@ def _tax_rule_snapshot(row) -> dict:
         "registration_threshold_cents": int(row.registration_threshold_cents or 0),
         "reverse_charge": bool(row.reverse_charge),
         "invoice_required": bool(row.invoice_required),
+        "effective_from": _iso(row.effective_from),
+        "effective_to": _iso(row.effective_to),
         "active": bool(row.active), "notes": row.notes or "",
     }
 
@@ -1096,8 +1957,10 @@ async def upsert_payment_method_internal(
         tenant_id: str = Query(..., min_length=1, max_length=36),
         db=Depends(get_db)):
     from MAPstore.backend.domain.e4_apac import PAYMENT_METHODS, PaymentMethod
+    tenant_id = _require_scoped_tenant(tenant_id)
     if req.code not in PAYMENT_METHODS:
         raise HTTPException(422, "unknown payment method")
+    _reject_sensitive_config(req.config, path="payment_method.config")
     row = await db.scalar(select(PaymentMethod).where(
         PaymentMethod.tenant_id == tenant_id, PaymentMethod.code == req.code))
     if row is None:
@@ -1120,6 +1983,7 @@ async def list_payment_methods_internal(
         country: str = "", currency: str = "", cod: bool | None = None,
         db=Depends(get_db)):
     from MAPstore.backend.domain.e4_apac import PaymentMethod
+    tenant_id = _require_scoped_tenant(tenant_id)
     rows = (await db.scalars(select(PaymentMethod).where(
         PaymentMethod.tenant_id == tenant_id,
         PaymentMethod.enabled.is_(True)))).all()
@@ -1141,9 +2005,16 @@ async def upsert_tax_rule_internal(
         tenant_id: str = Query(..., min_length=1, max_length=36),
         db=Depends(get_db)):
     from MAPstore.backend.domain.e4_apac import ApacTaxRule, TAX_REGIMES
+    tenant_id = _require_scoped_tenant(tenant_id)
     if req.regime not in TAX_REGIMES:
         raise HTTPException(422, "unknown tax regime")
     country = req.country.upper()
+    expected_regimes = {
+        "JP": "jct", "AU": "au_gst", "SG": "sg_gst",
+        "KR": "kr_vat", "MY": "my_sst",
+    }
+    if expected_regimes.get(country) != req.regime:
+        raise HTTPException(422, "tax regime does not match country")
     row = await db.scalar(select(ApacTaxRule).where(
         ApacTaxRule.tenant_id == tenant_id,
         ApacTaxRule.country == country,
@@ -1157,6 +2028,11 @@ async def upsert_tax_rule_internal(
     row.registration_threshold_cents = req.registration_threshold_cents
     row.reverse_charge = req.reverse_charge
     row.invoice_required = req.invoice_required
+    row.effective_from = _parse_time(req.effective_from, "effective_from")
+    row.effective_to = _parse_time(req.effective_to, "effective_to")
+    if (row.effective_from and row.effective_to
+            and row.effective_to <= row.effective_from):
+        raise HTTPException(422, "effective_to must be after effective_from")
     row.active = req.active
     row.notes = req.notes
     await db.commit()
@@ -1168,6 +2044,7 @@ async def list_tax_rules_internal(
         tenant_id: str = Query(..., min_length=1, max_length=36),
         country: str = "", regime: str = "", db=Depends(get_db)):
     from MAPstore.backend.domain.e4_apac import ApacTaxRule
+    tenant_id = _require_scoped_tenant(tenant_id)
     stmt = select(ApacTaxRule).where(ApacTaxRule.tenant_id == tenant_id)
     if country:
         stmt = stmt.where(ApacTaxRule.country == country.upper())
@@ -1199,8 +2076,10 @@ async def _run_order_operation(db, operation, *, tenant_id: str,
         await db.commit()
         return result
     except HTTPException:
+        await db.rollback()
         raise
     except ValueError as exc:
+        await db.rollback()
         message = str(exc)
         status = 404 if "not found" in message else 400
         raise HTTPException(status, message) from exc
@@ -1215,7 +2094,8 @@ async def split_order_operation(order_id: str, req: OrderSplitIn,
     child = await _run_order_operation(
         db, split_order_item, tenant_id=tenant_id, actor_id=actor_id,
         actor_kind=actor_kind, order_id=order_id,
-        order_item_id=req.order_item_id, qty=req.qty, reason=req.reason)
+        order_item_id=req.order_item_id, qty=req.qty, reason=req.reason,
+        operation_key=req.idempotency_key)
     return {"ok": True, "child_order_id": child.id}
 
 
@@ -1227,7 +2107,8 @@ async def merge_orders_operation(req: OrderMergeIn,
                                  db=Depends(get_db)):
     main = await _run_order_operation(
         db, merge_orders, tenant_id=tenant_id, actor_id=actor_id,
-        actor_kind=actor_kind, order_ids=req.order_ids, reason=req.reason)
+        actor_kind=actor_kind, order_ids=req.order_ids, reason=req.reason,
+        operation_key=req.idempotency_key)
     return {"ok": True, "order_id": main.id}
 
 
@@ -1261,7 +2142,9 @@ async def replace_order_item_operation(
         db, replace_order_item, tenant_id=tenant_id, actor_id=actor_id,
         actor_kind=actor_kind,
         order_id=order_id, order_item_id=order_item_id,
-        replacement_product_id=req.replacement_product_id, reason=req.reason)
+        replacement_product_id=req.replacement_product_id,
+        replacement_variant_id=req.replacement_variant_id,
+        reason=req.reason, operation_key=req.idempotency_key)
     return {"ok": True, "order_item_id": item.id}
 
 
@@ -1275,7 +2158,8 @@ async def reship_order_item_operation(
     child = await _run_order_operation(
         db, reship_order_item, tenant_id=tenant_id, actor_id=actor_id,
         actor_kind=actor_kind, order_id=order_id,
-        order_item_id=req.order_item_id, qty=req.qty, reason=req.reason)
+        order_item_id=req.order_item_id, qty=req.qty, reason=req.reason,
+        operation_key=req.idempotency_key)
     return {"ok": True, "child_order_id": child.id}
 
 

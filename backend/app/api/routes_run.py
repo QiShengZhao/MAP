@@ -5,7 +5,8 @@ from pydantic import BaseModel
 from sqlalchemy import select, func
 from app.infra.db import get_db
 from app.infra.redis_client import get_redis, redis_client
-from app.api.deps import get_auth, check_workspace
+from app.api.deps import (check_run_access, check_session_access,
+                          check_workspace, get_auth)
 from app.domain.models import Session, Message, Run, RunStatus, RunEvent
 from app.scheduling.queue import RunQueue
 from app.platform_services.policy import PolicyService
@@ -52,8 +53,8 @@ async def create_message(req: CreateMessageReq, auth=Depends(get_auth),
         raise HTTPException(429, "concurrent run quota exceeded")
 
     if req.session_id:
-        session = await db.get(Session, req.session_id)
-        if not session or session.tenant_id != auth.tenant_id:
+        session = await check_session_access(req.session_id, auth, db)
+        if session.workspace_id != req.workspace_id:
             raise HTTPException(404, "session not found")
     else:
         session = Session(tenant_id=auth.tenant_id, workspace_id=req.workspace_id,
@@ -74,26 +75,20 @@ async def create_message(req: CreateMessageReq, auth=Depends(get_auth),
 
 @router.get("/runs/{run_id}")
 async def get_run(run_id: str, auth=Depends(get_auth), db=Depends(get_db)):
-    run = await db.get(Run, run_id)
-    if not run or run.tenant_id != auth.tenant_id:
-        raise HTTPException(404, "run not found")
+    run = await check_run_access(run_id, auth, db)
     return {"id": run.id, "status": run.status.value, "usage": run.usage,
             "error": run.error, "created_at": run.created_at}
 
 @router.post("/runs/{run_id}/cancel")
 async def cancel_run(run_id: str, auth=Depends(get_auth), db=Depends(get_db)):
-    run = await db.get(Run, run_id)
-    if not run or run.tenant_id != auth.tenant_id:
-        raise HTTPException(404, "run not found")
+    await check_run_access(run_id, auth, db)
     await redis_client.set(f"cancel:run:{run_id}", "1", ex=3600)
     return {"ok": True}
 
 @router.get("/runs/{run_id}/events")
 async def list_run_events(run_id: str, after_seq: int = 0,
                           auth=Depends(get_auth), db=Depends(get_db)):
-    run = await db.get(Run, run_id)
-    if not run or run.tenant_id != auth.tenant_id:
-        raise HTTPException(404, "run not found")
+    await check_run_access(run_id, auth, db)
     rows = (await db.execute(select(RunEvent)
         .where(RunEvent.run_id == run_id, RunEvent.seq > after_seq)
         .order_by(RunEvent.seq))).scalars().all()
@@ -103,9 +98,7 @@ async def list_run_events(run_id: str, after_seq: int = 0,
 @router.get("/sessions/{session_id}/messages")
 async def list_messages(session_id: str, auth=Depends(get_auth),
                         db=Depends(get_db)):
-    s = await db.get(Session, session_id)
-    if not s or s.tenant_id != auth.tenant_id:
-        raise HTTPException(404, "session not found")
+    await check_session_access(session_id, auth, db)
     rows = (await db.execute(select(Message)
         .where(Message.session_id == session_id)
         .order_by(Message.created_at))).scalars().all()

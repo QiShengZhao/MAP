@@ -267,6 +267,16 @@ const id: Record<string, string> = {
   "price.taxCollected": "Pajak ditagih saat checkout",
   "checkout.dduDisclosure": "Bea masuk, pajak, dan biaya pialang tidak ditagih saat checkout. Kurir dapat menagihnya saat pengantaran (DDU/DAP).",
   "checkout.estimatedDueOnDelivery": "Perkiraan biaya impor yang jatuh tempo saat pengantaran: {amount}. Ini adalah perkiraan, bukan jumlah prabayar.",
+  "emailPrefs.title": "Preferensi email",
+  "emailPrefs.description": "Kelola preferensi email buletin dan berhenti berlangganan kapan saja.",
+  "emailPrefs.enable": "Aktifkan email pemasaran",
+  "emailPrefs.unsubscribe": "Berhenti berlangganan",
+  "emailPrefs.pending": "Memperbarui…",
+  "emailPrefs.enableSuccess": "✓ Preferensi tersimpan. Email pemasaran diaktifkan untuk alamat ini.",
+  "emailPrefs.unsubscribeSuccess": "✓ Preferensi tersimpan. Email pemasaran dinonaktifkan untuk alamat ini.",
+  "emailPrefs.nonEnumeration": "Formulir ini memberikan respons yang sama, terlepas dari apakah alamat pernah berlangganan.",
+  "emailPrefs.footerLink": "Preferensi email",
+  "emailPrefs.privacyControl": "Kontrol privasi",
 };
 
 export default id;

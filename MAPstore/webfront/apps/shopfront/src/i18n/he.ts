@@ -308,6 +308,16 @@ const he: Record<string, string> = {
   "price.taxOnDelivery": "המסים לתשלום בעת המסירה",
   "checkout.dduDisclosure": "מכס יבוא, מסים ועמילות אינם נגבים בקופה. חברת השילוח עשויה לגבות אותם בעת המסירה (DDU/DAP).",
   "checkout.estimatedDueOnDelivery": "חיובי יבוא משוערים לתשלום בעת המסירה: {amount}. זהו אומדן ולא סכום ששולם מראש.",
+  "emailPrefs.title": "העדפות דוא״ל",
+  "emailPrefs.description": "ניהול העדפות הדיוור וביטול המנוי בכל עת.",
+  "emailPrefs.enable": "הפעלת דוא״ל שיווקי",
+  "emailPrefs.unsubscribe": "ביטול הרשמה",
+  "emailPrefs.pending": "מעדכן…",
+  "emailPrefs.enableSuccess": "✓ ההעדפה נשמרה. דוא״ל שיווקי הופעל עבור כתובת זו.",
+  "emailPrefs.unsubscribeSuccess": "✓ ההעדפה נשמרה. דוא״ל שיווקי הושבת עבור כתובת זו.",
+  "emailPrefs.nonEnumeration": "הטופס מחזיר אותה תשובה ללא קשר לשאלה אם הכתובת הייתה רשומה בעבר.",
+  "emailPrefs.footerLink": "העדפות דוא״ל",
+  "emailPrefs.privacyControl": "בקרת פרטיות",
 };
 
 export default he;

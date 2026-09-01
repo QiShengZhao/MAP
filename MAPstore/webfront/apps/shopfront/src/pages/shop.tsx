@@ -16,7 +16,7 @@ import { shopApi } from "@/api/client";
 import { guestOrderStore } from "@/api/session";
 import type { CheckoutResult, OrderSummary } from "@/api/types";
 import { cn } from "@/lib/cn";
-import { trackShopEvent } from "@/lib/analytics";
+import { analyticsSessionId, trackShopEvent } from "@/lib/analytics";
 import { money } from "@/lib/format";
 import {
   Breadcrumbs,
@@ -675,6 +675,7 @@ export function CheckoutPage() {
     setSubmitting(true);
     const payload = {
       guest_email: form.email,
+      session_id: analyticsSessionId(),
       address: {
         name: form.name, country, line1: form.address,
         city: form.city, state: "", zip: "", phone: "", line2: "",

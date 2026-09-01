@@ -12,9 +12,10 @@ from app.config import settings
 from MAPstore.backend.domain.catalog_models import (FxRate, OpsAutomationRun,
     PlatformContent, Product, ProductVariant, ShopCategory, ProductReview,
     ShopBlogPost, ShopNewsletterSubscriber, ShopReferral, ShopImage,
-    PurchaseOrder, PurchaseOrderLine)
+    ProductZonePrice, PurchaseOrder, PurchaseOrderLine)
 from app.infra.db import get_db_for
 from app.infra.db_bindings import CATALOG
+from app.infra.service_client import order_client
 
 
 router = APIRouter(prefix="/internal/platform-admin", tags=["internal-platform-admin"])
@@ -432,6 +433,60 @@ async def catalog_admin_dispatch(path: str, request: Request,
                 return public(row)
 
     if parts[:1] == ["products"]:
+        if (len(parts) == 3 and parts[2] == "zone-prices"
+                and method == "GET"):
+            product = await db.scalar(select(Product).where(
+                Product.id == parts[1], Product.tenant_id == tid))
+            if product is None:
+                raise HTTPException(404, "product not found")
+            rows = (await db.scalars(select(ProductZonePrice).where(
+                ProductZonePrice.product_id == product.id))).all()
+            return {"prices": [{
+                "id": row.id, "product_id": row.product_id,
+                "zone_id": row.zone_id,
+                "price_cents": int(row.price_cents or 0),
+                "currency": row.currency,
+            } for row in rows]}
+        if (len(parts) == 4 and parts[2] == "zone-prices"
+                and method == "PUT"):
+            product = await db.scalar(select(Product).where(
+                Product.id == parts[1], Product.tenant_id == tid))
+            if product is None:
+                raise HTTPException(404, "product not found")
+            zone = await order_client.market_zone(
+                tenant_id=tid, zone_id=parts[3])
+            if zone is None:
+                raise HTTPException(404, "zone not found")
+            try:
+                price_cents = int(body.get("price_cents", 0))
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(422, "price_cents must be an integer") from exc
+            if price_cents <= 0:
+                raise HTTPException(422, "price_cents must be positive")
+            currency = str(body.get("currency") or zone.currency
+                           or "USD").strip().upper()
+            row = await db.scalar(select(ProductZonePrice).where(
+                ProductZonePrice.product_id == product.id,
+                ProductZonePrice.zone_id == zone.id))
+            if row is None:
+                row = ProductZonePrice(product_id=product.id,
+                    zone_id=zone.id, price_cents=price_cents,
+                    currency=currency)
+                db.add(row)
+            else:
+                row.price_cents = price_cents
+                row.currency = currency
+            try:
+                await db.commit()
+            except IntegrityError as exc:
+                await db.rollback()
+                raise HTTPException(409, "zone price already exists") from exc
+            return {
+                "id": row.id, "product_id": row.product_id,
+                "zone_id": row.zone_id,
+                "price_cents": int(row.price_cents or 0),
+                "currency": row.currency,
+            }
         if parts == ["products", "sync-waffo"] and method == "POST":
             from MAPstore.backend.platform_services import shop_waffo_sync
             return await shop_waffo_sync.sync_waffo_products(db, tid)
@@ -740,5 +795,62 @@ async def catalog_admin_dispatch(path: str, request: Request,
                       "status": r.status, "created_at": r.created_at.isoformat()}
                      for r in rows]
         return {"total": len(referrals), "referrals": referrals}
+
+    if parts == ["inventory"] and method == "GET":
+        """SKU-level inventory owned and serialized by Catalog."""
+        sku_level = request.query_params.get("sku_level", "1") != "0"
+        products = (await db.scalars(select(Product).where(
+            Product.tenant_id == tid).order_by(Product.name))).all()
+        variants = (await db.scalars(select(ProductVariant).where(
+            ProductVariant.tenant_id == tid,
+            ProductVariant.active.is_(True)))).all()
+        by_product: dict[str, list[ProductVariant]] = {}
+        for variant in variants:
+            by_product.setdefault(variant.product_id, []).append(variant)
+        items = []
+        for product in products:
+            product_variants = by_product.get(product.id, [])
+            if sku_level and product_variants:
+                for variant in product_variants:
+                    items.append({
+                        "product_id": product.id,
+                        "product_name": product.name,
+                        "variant_id": variant.id,
+                        "sku": variant.sku,
+                        "options": variant.options or {},
+                        "price_cents": variant.price_cents
+                        or product.price_cents,
+                        "currency": product.currency,
+                        "stock": int(variant.stock or 0),
+                        "safety_stock": int(variant.safety_stock or 0),
+                        "low_stock": variant.stock <= variant.safety_stock,
+                        "level": "sku",
+                    })
+                continue
+            stock = (sum(int(variant.stock or 0)
+                         for variant in product_variants)
+                     if product_variants else int(product.stock or 0))
+            items.append({
+                "product_id": product.id,
+                "product_name": product.name,
+                "variant_id": None,
+                "sku": "",
+                "options": {},
+                "price_cents": product.price_cents,
+                "currency": product.currency,
+                "stock": stock,
+                "safety_stock": int(product.safety_stock or 0),
+                "low_stock": (any(
+                    variant.stock <= variant.safety_stock
+                    for variant in product_variants)
+                    if product_variants
+                    else stock <= product.safety_stock),
+                "level": "product",
+            })
+        return {
+            "items": items,
+            "sku_count": sum(item["level"] == "sku" for item in items),
+            "low_stock_count": sum(item["low_stock"] for item in items),
+        }
 
     raise HTTPException(404, "catalog admin route not found")

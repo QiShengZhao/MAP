@@ -21,7 +21,9 @@ from MAPstore.services.shop_order import api as order_api
 from MAPstore.services.shop_order.erp_stock_outbox import stock_outbox_loop
 from MAPstore.services.shop_order.domain_event_outbox import domain_event_loop
 from MAPstore.services.shop_order.tracking_poll import tracking_poll_loop
-from MAPstore.services.shop_order.maintenance import checkout_saga_loop
+from MAPstore.services.shop_order.maintenance import (
+    abandoned_checkout_loop, checkout_saga_loop,
+)
 
 
 @asynccontextmanager
@@ -36,6 +38,7 @@ async def lifespan(app: FastAPI):
     domain_worker = asyncio.create_task(domain_event_loop())
     tracking_worker = asyncio.create_task(tracking_poll_loop())
     checkout_saga_worker = asyncio.create_task(checkout_saga_loop())
+    abandoned_checkout_worker = asyncio.create_task(abandoned_checkout_loop())
     try:
         yield
     finally:
@@ -43,8 +46,9 @@ async def lifespan(app: FastAPI):
         domain_worker.cancel()
         tracking_worker.cancel()
         checkout_saga_worker.cancel()
+        abandoned_checkout_worker.cancel()
         await asyncio.gather(worker, domain_worker, tracking_worker,
-                             checkout_saga_worker,
+                             checkout_saga_worker, abandoned_checkout_worker,
                              return_exceptions=True)
     deregister_app(nacos_handle)
 

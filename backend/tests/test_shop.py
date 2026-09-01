@@ -483,9 +483,7 @@ def _sig(key, payload: bytes) -> str:
 
 
 async def test_webhook_shop_branch_confirms_order(client, db_session, monkeypatch):
-    from app.api.routes_billing import _SEEN_EVENTS
     from app.config import settings
-    _SEEN_EVENTS.clear()
     zone, product = await _setup_shop(db_session)
     _patch_checkout(monkeypatch)
     _, h = await _register(client, "pay@x.com", "pay-t")
@@ -519,7 +517,6 @@ async def test_webhook_shop_branch_confirms_order(client, db_session, monkeypatc
                                "Content-Type": "application/json"})
     await db_session.refresh(order)
     assert order.status == "paid" and order.waffo_order_id == "ORD_w1"
-    _SEEN_EVENTS.clear()
 
 
 # ---------- 超时取消回补库存 ----------

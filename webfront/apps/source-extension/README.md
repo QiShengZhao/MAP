@@ -14,5 +14,8 @@ The extension only submits a structured snapshot to
 `POST /v1/erp/agent/source-import`. It does not publish directly to the Shop.
 The ERP Agent creates a draft and requires approval before publishing.
 
-For production, configure CORS and restrict `host_permissions` to the approved
-ERP origin instead of using the broad development permissions in `manifest.json`.
+The manifest grants static content access only to 1688 and Alibaba. Access to a
+configured ERP origin is requested at runtime for that exact origin, and the
+Bearer token is stored in `chrome.storage.session` rather than durable local
+storage. Production ERP origins must use HTTPS; HTTP is accepted only for a
+local development origin.

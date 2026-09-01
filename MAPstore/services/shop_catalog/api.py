@@ -795,6 +795,57 @@ async def subscribe_newsletter(req: NewsletterIn, db=Depends(get_db)):
         db.add(ShopNewsletterSubscriber(
             tenant_id=shop_id, email=email, lang=req.lang))
     await db.commit()
+    # Marketing consent is ERP-owned. Keep Catalog's acquisition record even
+    # if ERP is temporarily unavailable; the flow runner fails closed when its
+    # consent ledger is missing, so an outage can never turn into an unwanted
+    # send.
+    try:
+        from app.infra.erp_marketing_client import erp_marketing_client
+        await erp_marketing_client.record_email_consent(
+            tenant_id=shop_id, email=email, status="subscribed",
+            source="storefront_newsletter_form")
+        await erp_marketing_client.ingest_event({
+            "tenant_id": shop_id,
+            "event_type": "newsletter_subscribed",
+            "event_key": f"newsletter:{shop_id}:{email}",
+            "email": email,
+            "properties": {"lang": req.lang, "source": "storefront"},
+        })
+    except Exception:  # noqa: BLE001 - acquisition survives ERP outage
+        log.exception("newsletter consent sync unavailable tenant=%s",
+                      shop_id)
+    return {"ok": True}
+
+
+@router.post("/newsletter/unsubscribe")
+async def unsubscribe_newsletter(req: NewsletterIn, db=Depends(get_db)):
+    """Honor a one-click email opt-out even if the local list has no row.
+
+    Keeping a suppression row is intentional: deleting or ignoring an unknown
+    address could let a later import silently subscribe it again. ERP receives
+    the same authoritative state and appends the consent change to its audit
+    history. The response is non-enumerating.
+    """
+    shop_id = await resolve_shop_id(db, req.shop or None)
+    email = req.email.strip().lower()
+    row = await db.scalar(select(ShopNewsletterSubscriber).where(
+        ShopNewsletterSubscriber.tenant_id == shop_id,
+        ShopNewsletterSubscriber.email == email))
+    if row:
+        row.status = "unsubscribed"
+    else:
+        db.add(ShopNewsletterSubscriber(
+            tenant_id=shop_id, email=email, lang=req.lang,
+            status="unsubscribed", source="one_click_unsubscribe"))
+    await db.commit()
+    try:
+        from app.infra.erp_marketing_client import erp_marketing_client
+        await erp_marketing_client.record_email_consent(
+            tenant_id=shop_id, email=email, status="unsubscribed",
+            source="storefront_one_click_unsubscribe")
+    except Exception:  # noqa: BLE001 - local suppression remains fail-closed
+        log.exception("newsletter unsubscribe sync unavailable tenant=%s",
+                      shop_id)
     return {"ok": True}
 
 
@@ -828,6 +879,18 @@ async def create_referral(req: ReferralIn, db=Depends(get_db)):
         db.add(ShopReferral(tenant_id=shop_id, email=email,
                             friend_email=friend, code=code))
         await db.commit()
+    try:
+        from app.infra.erp_marketing_client import erp_marketing_client
+        await erp_marketing_client.ingest_event({
+            "tenant_id": shop_id,
+            "event_type": "referral_created",
+            "event_key": f"referral:{shop_id}:{email}:{friend}",
+            "email": email,
+            "properties": {"friend_email": friend, "code": code},
+        })
+    except Exception:  # noqa: BLE001 - referral row is the source of truth
+        log.exception("referral marketing event unavailable tenant=%s",
+                      shop_id)
     return {"ok": True, "code": code}
 
 

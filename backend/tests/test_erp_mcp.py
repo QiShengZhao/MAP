@@ -37,6 +37,14 @@ def client(monkeypatch):
     fake_db = FakeDb()
     # mcp_server 绑定 CATALOG 逻辑库（get_db_erp），须覆盖该依赖而非默认 get_db
     app.dependency_overrides[mcp_mod.get_db_erp] = lambda: fake_db
+    # MCP protocol tests isolate JSON-RPC framing from Catalog transport.  The
+    # production handler is intentionally RPC-only after service separation;
+    # return an empty authoritative snapshot here instead of reopening a
+    # cross-database ORM fallback through FakeDb.
+    async def empty_product_search(_self, _tenant_id, *, query="", db=None):
+        return {}
+    monkeypatch.setattr(
+        mcp_mod.CatalogClient, "products_search", empty_product_search)
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
 
 

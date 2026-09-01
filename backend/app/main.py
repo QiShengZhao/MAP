@@ -25,7 +25,8 @@ from app.api import (routes_auth, routes_workspace, routes_run, routes_stream,
                      routes_store_gateway,
                      routes_workflow, routes_mcp, routes_platform_agent,
                      routes_agent_accounts, routes_eval, routes_annotation,
-                     routes_data_platform, routes_metrics)
+                     routes_data_platform, routes_metrics,
+                     routes_dataset_metadata)
 from app.api import routes_rsi
 from app.api import routes_experiment
 async def bootstrap_platform_admins():
@@ -123,7 +124,7 @@ for r in (routes_auth, routes_workspace, routes_run, routes_stream,
           routes_store_gateway,
           routes_workflow, routes_mcp, routes_platform_agent,
           routes_agent_accounts, routes_eval, routes_annotation,
-          routes_data_platform, routes_metrics, routes_rsi,
+          routes_data_platform, routes_metrics, routes_dataset_metadata, routes_rsi,
           routes_experiment):
     app.include_router(r.router)
 app.include_router(routes_agent.models_router)

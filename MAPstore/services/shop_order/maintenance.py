@@ -9,15 +9,19 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import exists, or_, select
 
-from MAPstore.backend.domain.commerce_order_models import Order
+from MAPstore.backend.domain.commerce_order_models import (
+    Order, ShopFunnelEvent, ShopSession,
+)
 from MAPstore.backend.domain.order_models import CheckoutSaga
 from app.infra.db import session_for
 from app.infra.db_bindings import ORDER
 from app.infra.service_client import catalog_client
+from app.infra.erp_marketing_client import erp_marketing_client
 from MAPstore.services.shop_order import order_statemachine as osm
 from MAPstore.services.shop_order.api import _restock_order, confirm_shop_order
+from MAPstore.services.shop_common import platform_tenant_id
 
 log = logging.getLogger("shop_order.maintenance")
 
@@ -257,4 +261,101 @@ async def checkout_saga_loop(interval: float = 30.0) -> None:
             raise
         except Exception:
             log.exception("checkout saga recovery loop failed")
+        await asyncio.sleep(interval)
+
+
+async def publish_abandoned_checkouts(db, *, now: datetime | None = None,
+                                      min_age_minutes: int = 60,
+                                      limit: int = 100) -> dict:
+    """Publish consent-aware abandoned-checkout triggers idempotently.
+
+    A checkout is considered abandoned only after it has remained unpaid for
+    the configured delay. Successful publication is marked in the Order
+    database with a server-authored funnel event; an ERP outage leaves no
+    marker, so the next tick retries safely. ERP's tenant/event-key constraint
+    is the final duplicate guard if a crash lands between RPC and local commit.
+    """
+    current = now or datetime.utcnow()
+    cutoff = current - timedelta(minutes=max(5, min_age_minutes))
+    marker_exists = exists(select(ShopFunnelEvent.id).where(
+        ShopFunnelEvent.tenant_id == Order.seller_tenant_id,
+        ShopFunnelEvent.event == "abandoned_checkout",
+        ShopFunnelEvent.order_id == Order.id))
+    rows = (await db.scalars(select(Order).where(
+        Order.status == "pending_payment",
+        Order.created_at <= cutoff,
+        Order.guest_email != "",
+        Order.seller_tenant_id != "",
+        ~marker_exists,
+    ).order_by(Order.created_at).limit(min(max(limit, 1), 500)))).all()
+    published = failed = 0
+    attribution_tenant = await platform_tenant_id(db)
+    for order in rows:
+        session_id = (order.marketing_session_id or "")[:64]
+        session = None
+        if session_id:
+            session = await db.scalar(select(ShopSession).where(
+                ShopSession.tenant_id == attribution_tenant,
+                ShopSession.session_id == session_id))
+        address = order.address or {}
+        try:
+            await erp_marketing_client.ingest_event({
+                "tenant_id": order.seller_tenant_id,
+                "event_type": "abandoned_checkout",
+                "event_key": f"order:{order.id}:abandoned_checkout",
+                "customer_id": order.user_id or "",
+                "session_id": session_id,
+                "order_id": order.id,
+                "email": order.guest_email,
+                "name": str(address.get("name") or ""),
+                "properties": {
+                    "order_no": order.order_no,
+                    "value_cents": int(order.total_cents or 0),
+                    "currency": order.currency,
+                    "country": str(address.get("country") or ""),
+                    "utm_source": session.last_utm_source if session else "",
+                    "utm_medium": session.last_utm_medium if session else "",
+                    "utm_campaign": session.last_utm_campaign if session else "",
+                    "abandoned_at": current.isoformat(),
+                },
+            })
+        except Exception:  # noqa: BLE001 - retry on the next scheduler tick
+            failed += 1
+            log.exception("abandoned checkout publication failed order=%s",
+                          order.order_no)
+            continue
+        db.add(ShopFunnelEvent(
+            tenant_id=order.seller_tenant_id,
+            event="abandoned_checkout", session_id=session_id,
+            order_id=order.id, path="/checkout", env="prod",
+            meta={"source": "server_scheduler",
+                  "value_cents": int(order.total_cents or 0)},
+            utm_source=session.last_utm_source if session else "",
+            utm_medium=session.last_utm_medium if session else "",
+            utm_campaign=session.last_utm_campaign if session else "",
+            referrer=session.referrer if session else "",
+            device=session.device if session else "",
+            country=session.country if session else ""))
+        await db.commit()
+        published += 1
+    return {"scanned": len(rows), "published": published,
+            "failed": failed}
+
+
+async def abandoned_checkout_loop() -> None:
+    """Continuously turn stale unpaid checkouts into ERP Flow triggers."""
+    import asyncio
+    from app.config import settings
+
+    interval = max(30, settings.SHOP_ABANDONED_CHECKOUT_POLL_SECONDS)
+    while True:
+        try:
+            async with session_for(ORDER) as db:
+                await publish_abandoned_checkouts(
+                    db,
+                    min_age_minutes=settings.SHOP_ABANDONED_CHECKOUT_MINUTES)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("abandoned checkout loop failed")
         await asyncio.sleep(interval)

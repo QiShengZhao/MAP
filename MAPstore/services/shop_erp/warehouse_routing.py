@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from sqlalchemy import select, update
 
 from MAPstore.backend.domain.erp_models import ErpInventory, ErpWarehouse
+from app.infra.service_client import catalog_client
 from MAPstore.services.shop_erp.events import enqueue_event
 from MAPstore.services.shop_erp.stock_ops import InsufficientStockError
 
@@ -93,6 +94,101 @@ async def route_order_items(db, *, tenant_id: str,
                  "warehouse_ids": out,
                  "destination_region": destination_region})
     return out
+
+
+async def route_fulfillment_package(
+        db, *, tenant_id: str, items: list[dict],
+        destination_region: str = "", required_warehouse_id: str = "",
+        idempotency_key: str = "") -> str:
+    """Choose one active warehouse that can fulfil the whole package.
+
+    A shipment saga currently represents one physical parcel and one tracking
+    number, so assigning each line to a different warehouse would create a
+    shipment that cannot exist operationally.  This package-level router first
+    aggregates repeated SKU lines, then selects the first region/priority
+    candidate with enough *available* stock for every SKU.  A rule-selected
+    warehouse is treated as a required candidate and fails closed when it is
+    inactive or short on stock.
+    """
+    needs: dict[tuple[str, str], int] = {}
+    for item in items:
+        product_id = str(item.get("product_id") or "")
+        variant_id = str(item.get("variant_id") or "")
+        qty = int(item.get("qty") or 0)
+        if not product_id or qty <= 0:
+            continue
+        key = (product_id, variant_id)
+        needs[key] = needs.get(key, 0) + qty
+    if not needs:
+        return ""
+
+    warehouses = await _warehouse_candidates(
+        db, tenant_id, destination_region.strip().upper())
+    if required_warehouse_id:
+        warehouses = [row for row in warehouses
+                      if row.id == required_warehouse_id]
+
+    # A newly onboarded merchant can still have Catalog stock that has not yet
+    # been allocated to an ERP warehouse.  Treat that stock as available for
+    # the first selected warehouse only when *no* ERP row exists for the SKU;
+    # once any warehouse owns the SKU, missing rows in other warehouses mean
+    # zero rather than an invitation to duplicate the Catalog master balance.
+    unallocated: dict[tuple[str, str], int] = {}
+    for (product_id, variant_id), _qty in needs.items():
+        any_inventory = await db.scalar(select(ErpInventory.id).where(
+            ErpInventory.tenant_id == tenant_id,
+            ErpInventory.product_id == product_id,
+            ErpInventory.variant_id == variant_id).limit(1))
+        if any_inventory:
+            continue
+        if variant_id:
+            variants = await catalog_client.variants(
+                tenant_id=tenant_id, product_ids=[product_id],
+                include_inactive=True, db=db)
+            snapshot = next((row for row in variants
+                             if str(row.get("id") or "") == variant_id), None)
+        else:
+            snapshot = await catalog_client.product(
+                tenant_id=tenant_id, product_id=product_id, db=db)
+        if snapshot is not None:
+            unallocated[(product_id, variant_id)] = (
+                int(snapshot.get("stock", 0))
+                + int(snapshot.get("reserved_stock", 0)))
+
+    chosen = ""
+    for warehouse in warehouses:
+        available = True
+        for (product_id, variant_id), qty in needs.items():
+            if await _available_in_warehouse(
+                    db, tenant_id, warehouse.id, product_id, variant_id, qty):
+                continue
+            if unallocated.get((product_id, variant_id), -1) >= qty:
+                continue
+            available = False
+            break
+        if available:
+            chosen = warehouse.id
+            break
+    if not chosen:
+        return ""
+
+    await enqueue_event(
+        db, tenant_id=tenant_id, event_type="inventory.package_routed",
+        idempotency_key=(idempotency_key
+                         or f"package-route:{tenant_id}:{_now().timestamp()}"),
+        aggregate_type="fulfillment_package", aggregate_id=chosen,
+        payload={
+            "tenant_id": tenant_id,
+            "warehouse_id": chosen,
+            "required_warehouse_id": required_warehouse_id,
+            "destination_region": destination_region,
+            "items": [
+                {"product_id": product_id, "variant_id": variant_id,
+                 "qty": qty}
+                for (product_id, variant_id), qty in needs.items()
+            ],
+        })
+    return chosen
 
 
 async def lock_inventory(db, *, tenant_id: str, warehouse_id: str,

@@ -6,17 +6,16 @@
  * 请求会被浏览器在导航时直接丢掉，正好丢在漏斗最关键的那一环。
  */
 
+import { analyticsSessionId } from "@/lib/analytics";
+
 /** 后端 FUNNEL_EVENTS 白名单；不在其中的事件后端返回 400。 */
 export type FunnelEvent =
   | "product_view"
   | "add_to_cart"
   | "begin_checkout"
   | "payment_redirect"
-  | "payment_success"
   | "payment_fail";
 
-// MAPstore storefront 的会话 key；同一访客在商城路由间往返不会被算成两个会话。
-const SID_KEY = "sf_funnel_sid";
 const ATTR_KEY = "sf_funnel_attr";
 
 interface Attribution {
@@ -40,17 +39,6 @@ function safeSet(store: Storage, k: string, v: string) {
   } catch {
     /* 隐私模式：埋点降级为无会话，不报错 */
   }
-}
-
-function sessionId(): string {
-  let sid = safeGet(localStorage, SID_KEY);
-  if (!sid) {
-    sid =
-      (typeof crypto !== "undefined" && crypto.randomUUID?.()) ||
-      `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-    safeSet(localStorage, SID_KEY, sid);
-  }
-  return sid;
 }
 
 /** 落地时的 UTM/referrer，整个会话内固定复用。
@@ -98,7 +86,10 @@ interface TrackExtra {
 export function trackFunnel(event: FunnelEvent, extra: TrackExtra = {}): void {
   const body = JSON.stringify({
     event,
-    session_id: sessionId(),
+    // 商品曝光、漏斗和下单必须使用同一个 session id，支付回调才能把
+    // 最终订单准确归到首次/末次触点。过去这里另建了 sf_funnel_sid，
+    // 与 analytics.ts 的页面事件天然割裂。
+    session_id: analyticsSessionId(),
     product_id: extra.product_id || "",
     order_id: extra.order_id || "",
     variant_id: extra.variant_id || "",

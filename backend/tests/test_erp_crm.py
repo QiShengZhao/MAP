@@ -77,6 +77,36 @@ async def test_crm_contact_crud_and_filters(client):
     assert body["by_status"].get("regular") == 1
 
 
+async def test_crm_contact_archive_hides_detail_until_restore(client):
+    _, h = await _register(client, "crm-archive@x.com", "crm-archive")
+    cid = (await client.post("/v1/erp/crm/contacts", headers=h, json={
+        "name": "Archived Contact", "email": "archived@x.com",
+    })).json()["contact"]["id"]
+
+    archived = await client.post(
+        f"/v1/erp/crm/contacts/{cid}/archive", headers=h)
+    assert archived.status_code == 200
+    assert archived.json()["contact"]["archived_at"] is not None
+    assert (await client.get(
+        f"/v1/erp/crm/contacts/{cid}", headers=h)).status_code == 404
+
+    default_list = await client.get("/v1/erp/crm/contacts", headers=h)
+    assert default_list.status_code == 200
+    assert default_list.json()["total"] == 0
+    archived_list = await client.get(
+        "/v1/erp/crm/contacts", headers=h,
+        params={"include_archived": True})
+    assert archived_list.status_code == 200
+    assert archived_list.json()["total"] == 1
+
+    restored = await client.post(
+        f"/v1/erp/crm/contacts/{cid}/restore", headers=h)
+    assert restored.status_code == 200
+    assert restored.json()["contact"]["archived_at"] is None
+    assert (await client.get(
+        f"/v1/erp/crm/contacts/{cid}", headers=h)).status_code == 200
+
+
 async def test_crm_interaction_timeline_and_tasks(client):
     reg, h = await _register(client, "crm2@x.com", "crm2")
     cid = (await client.post("/v1/erp/crm/contacts", headers=h, json={

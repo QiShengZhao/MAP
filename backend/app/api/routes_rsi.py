@@ -1,24 +1,33 @@
-"""Read-only RSI operations surface (3C6-4).
+"""RSI operations surface (3C6-4 plus governed model-route rollout).
 
 The console pages consume these endpoints instead of embedding fixtures.  This
-module deliberately exposes no apply/approve mutation: candidate approval and
-deployment remain the existing gate/audit paths.
+module cannot approve a candidate or accept client-supplied weights.  Its one
+serving mutation may only continue a persisted, already approved and audited
+MODEL candidate; rollback is compare-and-set against the active policy.
 """
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from app.api.deps import AuthContext, require_platform_admin
 from app.domain.optimization_models import (OptimizationCandidateRecord,
                                             OptimizationJobRecord)
+from app.domain.model_registry_models import ModelRoutePolicy
 from app.domain.rsi_models import RsiDeploymentRecord
 from app.domain.version_models import PlaybookVersion
 from agent.engine.rsi.pacing import PacingPolicy
 from app.infra.db import get_db
 from app.config import settings
+from app.infra.model_route_rollout import (
+    ModelRouteRolloutConflict,
+    ModelRouteRolloutError,
+    apply_persisted_route_candidate,
+    rollback_route_policy,
+)
 
 router = APIRouter(prefix="/v1/rsi", tags=["rsi-operations"])
 padm = Depends(require_platform_admin)
@@ -32,6 +41,43 @@ def _effective_tenant(auth: AuthContext, tenant_id: str | None) -> str:
     admin cross-tenant audit query.
     """
     return tenant_id or auth.tenant_id
+
+
+class ModelRouteApplyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: str | None = None
+    env: str = Field(min_length=1, max_length=16)
+    job_id: str = Field(min_length=1, max_length=64)
+    candidate_key: str = Field(min_length=1, max_length=200)
+
+
+class ModelRouteRollbackIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: str | None = None
+    idempotency_key: str = Field(min_length=1, max_length=200)
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+def _route_policy_public(row: ModelRoutePolicy) -> dict:
+    return {
+        "id": row.id,
+        "tenant_id": row.tenant_id,
+        "env": row.env,
+        "target": row.target,
+        "version": row.version,
+        "status": row.status,
+        "operation": row.operation,
+        "weights": row.weights,
+        "source_job_id": row.source_job_id,
+        "source_candidate_key": row.source_candidate_key,
+        "previous_policy_id": row.previous_policy_id,
+        "lineage": row.lineage,
+        "created_by": row.created_by,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
 
 
 @router.get("/playbooks")
@@ -101,6 +147,83 @@ async def list_optimization_jobs(tenant_id: str | None = Query(None), limit: int
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     } for row in jobs]}
+
+
+@router.get("/model-route-policies")
+async def list_model_route_policies(
+    tenant_id: str | None = Query(None),
+    env: str | None = Query(None, min_length=1, max_length=16),
+    target: str | None = Query(None, min_length=1, max_length=200),
+    active_only: bool = Query(False),
+    limit: int = Query(100, ge=1, le=500),
+    auth: AuthContext = padm,
+    db=Depends(get_db),
+):
+    effective_tenant = _effective_tenant(auth, tenant_id)
+    query = select(ModelRoutePolicy).where(
+        ModelRoutePolicy.tenant_id == effective_tenant)
+    if env:
+        query = query.where(ModelRoutePolicy.env == env)
+    if target:
+        query = query.where(ModelRoutePolicy.target == target)
+    if active_only:
+        query = query.where(ModelRoutePolicy.status == "active")
+    rows = (await db.scalars(query.order_by(
+        ModelRoutePolicy.created_at.desc()).limit(limit))).all()
+    return {"policies": [_route_policy_public(row) for row in rows]}
+
+
+@router.post("/model-route-policies/apply")
+async def apply_model_route_policy(
+    req: ModelRouteApplyIn,
+    auth: AuthContext = padm,
+    db=Depends(get_db),
+):
+    tenant_id = _effective_tenant(auth, req.tenant_id)
+    try:
+        row = await apply_persisted_route_candidate(
+            db,
+            tenant_id=tenant_id,
+            env=req.env,
+            job_id=req.job_id,
+            candidate_key=req.candidate_key,
+            created_by=auth.user_id,
+        )
+    except ModelRouteRolloutConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ModelRouteRolloutError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return _route_policy_public(row)
+
+
+@router.post("/model-route-policies/{policy_id}/rollback")
+async def rollback_model_route_policy(
+    policy_id: str,
+    req: ModelRouteRollbackIn,
+    auth: AuthContext = padm,
+    db=Depends(get_db),
+):
+    tenant_id = _effective_tenant(auth, req.tenant_id)
+    current = await db.scalar(select(ModelRoutePolicy).where(
+        ModelRoutePolicy.id == policy_id,
+        ModelRoutePolicy.tenant_id == tenant_id,
+    ))
+    if current is None:
+        raise HTTPException(404, "model route policy not found")
+    try:
+        row = await rollback_route_policy(
+            db,
+            tenant_id=tenant_id,
+            env=current.env,
+            target=current.target,
+            expected_active_policy_id=policy_id,
+            idempotency_key=req.idempotency_key,
+            actor=auth.user_id,
+            reason=req.reason,
+        )
+    except ModelRouteRolloutError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return _route_policy_public(row)
 
 
 @router.get("/pacing")

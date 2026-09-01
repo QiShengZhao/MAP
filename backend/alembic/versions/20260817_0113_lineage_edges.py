@@ -45,10 +45,10 @@ def upgrade() -> None:
             sa.Column("dst_id", sa.String(200), nullable=False),
             sa.Column("edge_type", sa.String(64), nullable=False),
             sa.Column("created_at", sa.DateTime(), nullable=False),
+            sa.UniqueConstraint(
+                "src_type", "src_id", "dst_type", "dst_id", "edge_type",
+                name="uq_lineage_edges_dedupe"),
         )
-        op.create_unique_constraint(
-            "uq_lineage_edges_dedupe", "lineage_edges",
-            ["src_type", "src_id", "dst_type", "dst_id", "edge_type"])
         op.create_index(
             "ix_lineage_edges_tenant_src", "lineage_edges",
             ["tenant_id", "src_type", "src_id"])

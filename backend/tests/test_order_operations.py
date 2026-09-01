@@ -1,15 +1,52 @@
 """批次 D · D0/D1 订单操作审计与改址/改品服务。"""
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, OrderOperation
+from MAPstore.services.shop_catalog.stock_operations import atomic_stock_swap
 from MAPstore.services.shop_order.order_operations import (
     ADDRESS_CHANGE, ITEM_REPLACE, change_order_address, record_order_operation,
     merge_orders, replace_order_item, reship_order_item, split_order_item)
+from app.infra.service_client import catalog_client, product_snapshot
 
 pytestmark = pytest.mark.asyncio
 
 TENANT = "tenant-d0"
+
+
+@pytest.fixture
+def catalog_authority(monkeypatch):
+    """Provide the same Catalog-owned snapshots/stock boundary as production."""
+    async def products_brief(ids, db=None):
+        rows = (await db.scalars(select(Product).where(Product.id.in_(ids)))).all()
+        return {row.id: type("CatalogProduct", (), product_snapshot(row))()
+                for row in rows}
+
+    async def variants_brief(ids, db=None):
+        return {pid: [] for pid in ids}
+
+    async def swap_stock(*, tenant_id, release_lines, deduct_lines,
+                         idempotency_key, db=None):
+        return await atomic_stock_swap(db, tenant_id, release_lines,
+                                       deduct_lines, idempotency_key)
+
+    async def adjust_stock(lines, *, tenant_id, idempotency_key="", db=None,
+                           **kwargs):
+        for line in lines:
+            result = await db.execute(update(Product).where(
+                Product.id == line["product_id"],
+                Product.tenant_id == tenant_id,
+                Product.stock >= line["qty"]).values(
+                stock=Product.stock - line["qty"]))
+            if result.rowcount != 1:
+                return {"ok": False}
+        return {"ok": True}
+
+    monkeypatch.setattr(catalog_client, "products_brief", products_brief)
+    monkeypatch.setattr(catalog_client, "variants_brief", variants_brief)
+    monkeypatch.setattr(catalog_client, "swap_stock", swap_stock)
+    monkeypatch.setattr(catalog_client, "adjust_stock", adjust_stock)
 
 
 async def _order(db, status="pending_payment"):
@@ -28,6 +65,15 @@ async def _item(db, order, product_id="p1"):
     db.add(item)
     await db.flush()
     return item
+
+
+async def _product(db, product_id, *, stock=10, price=1000):
+    product = Product(id=product_id, tenant_id=TENANT, name=product_id,
+                      price_cents=price, currency="USD", stock=stock,
+                      active=True)
+    db.add(product)
+    await db.flush()
+    return product
 
 
 async def test_change_address_records_audit(db_session):
@@ -59,7 +105,10 @@ async def test_change_address_blocked_after_shipped(db_session):
             address={"country": "CA"})
 
 
-async def test_replace_item_sets_original_item_and_audit(db_session):
+async def test_replace_item_sets_original_item_and_audit(db_session,
+                                                         catalog_authority):
+    await _product(db_session, "old-product", stock=0)
+    await _product(db_session, "new-product")
     order = await _order(db_session)
     item = await _item(db_session, order, product_id="old-product")
     changed = await replace_order_item(
@@ -85,7 +134,7 @@ async def test_unknown_operation_rejected(db_session):
 
 
 async def test_split_order_item_creates_child_and_tracks_allocated(db_session):
-    order = await _order(db_session)
+    order = await _order(db_session, status="paid")
     item = await _item(db_session, order, product_id="p1")
     child = await split_order_item(
         db_session, tenant_id=TENANT, order_id=order.id,
@@ -99,8 +148,8 @@ async def test_split_order_item_creates_child_and_tracks_allocated(db_session):
         OrderItem.order_id == child.id))).one()
     assert child_item.qty == 1
     assert child_item.original_item_id == item.id
-    # 原行 qty 保持原始订购量不变，allocated_qty 记录已拆出数量
-    assert item.qty == 2
+    # Parent and child form an exact partition of the original quantity.
+    assert item.qty == 1
     assert item.allocated_qty == 1
     assert item.original_qty == 2
     rows = (await db_session.scalars(select(OrderOperation).where(
@@ -110,7 +159,7 @@ async def test_split_order_item_creates_child_and_tracks_allocated(db_session):
 
 
 async def test_split_requires_smaller_positive_qty(db_session):
-    order = await _order(db_session)
+    order = await _order(db_session, status="paid")
     item = await _item(db_session, order, product_id="p1")
     with pytest.raises(ValueError, match="positive"):
         await split_order_item(db_session, tenant_id=TENANT, order_id=order.id,
@@ -121,7 +170,8 @@ async def test_split_requires_smaller_positive_qty(db_session):
 
 
 async def test_reship_order_item_creates_child_without_mutating_parent(
-        db_session):
+        db_session, catalog_authority):
+    await _product(db_session, "p1")
     order = await _order(db_session, status="delivered")
     item = await _item(db_session, order, product_id="p1")
     child = await reship_order_item(
@@ -138,7 +188,7 @@ async def test_reship_order_item_creates_child_without_mutating_parent(
 
 
 async def test_merge_orders_combines_items_and_marks_sources(db_session):
-    order_a = await _order(db_session)
+    order_a = await _order(db_session, status="paid")
     order_b = Order(tenant_id=TENANT, user_id="user1", order_no="D0-ORDER-B",
                     status="paid", subtotal_cents=2000, total_cents=2000)
     db_session.add(order_b)
@@ -160,7 +210,9 @@ async def test_merge_orders_combines_items_and_marks_sources(db_session):
     assert len(items) == 2
     p1 = [i for i in items if i.product_id == "p1"][0]
     assert p1.qty == 4          # 同商品同规格累加（2 + 2）
-    assert main.subtotal_cents == 6000
+    # Authoritative paid-order totals are conserved; they are not recomputed
+    # from mutable line snapshots during an operational merge.
+    assert main.subtotal_cents == 3000
     rows = (await db_session.scalars(select(OrderOperation).where(
         OrderOperation.order_id == order_b.id,
         OrderOperation.operation == "merge"))).all()
@@ -168,7 +220,7 @@ async def test_merge_orders_combines_items_and_marks_sources(db_session):
 
 
 async def test_merge_rejects_different_buyers(db_session):
-    order_a = await _order(db_session)
+    order_a = await _order(db_session, status="paid")
     order_b = Order(tenant_id=TENANT, user_id="other", order_no="D0-ORDER-B",
                     status="paid")
     db_session.add(order_b)

@@ -30,7 +30,13 @@ from agent.control_plane.registry import (
     RegistryError, RegistryIdempotencyConflict, RegistryScopeError,
     RegistryValidationError,
 )
-from agent.control_plane.runtime import ConnectorTestAuthority, ConnectorTestView, TransportResult
+from agent.control_plane.runtime import (
+    AuthorizationRuntimeError, BindingResolutionError, ConnectorEndpointError,
+    ConnectorTestAuthority, ConnectorTestView, ConnectorTimeoutError,
+    ControlPlaneRuntimeError, NetworkTransportError, ProviderResponseError,
+    SecretResolutionError, TransportResult, TransportRuntimeError,
+    UnsupportedConnectorError,
+)
 from app.api.deps import AuthContext, get_auth
 from app.infra.db import get_db_for
 from app.infra.db_bindings import AGENT_CONTROL
@@ -264,8 +270,18 @@ def _http_error(exc: Exception) -> HTTPException:
             return default
         return detail or default
 
-    if isinstance(exc, (RegistryScopeError, PolicyScopeError)):
+    if isinstance(exc, (RegistryScopeError, PolicyScopeError,
+                        AuthorizationRuntimeError)):
         return HTTPException(403, safe_detail("control-plane scope denied"))
+    if isinstance(exc, UnsupportedConnectorError):
+        return HTTPException(501, "connector protocol test is unavailable")
+    if isinstance(exc, ConnectorEndpointError):
+        return HTTPException(422, "connector endpoint is not safe for probing")
+    if isinstance(exc, (BindingResolutionError, SecretResolutionError,
+                        ConnectorTimeoutError, NetworkTransportError,
+                        ProviderResponseError, TransportRuntimeError,
+                        ControlPlaneRuntimeError)):
+        return HTTPException(503, "connector test provider is unavailable")
     if isinstance(exc, RegistryCompatibilityError):
         return HTTPException(409, safe_detail("control-plane compatibility conflict"))
     if isinstance(exc, RegistryIdempotencyConflict):
@@ -743,10 +759,53 @@ async def revoke_binding(binding_id: str, req: ScopeIn,
 
 
 @router.get("/health")
-async def control_plane_health(tenant_id: str = Query(...), env: str = Query(...),
-                               auth: AuthContext = Depends(get_auth)):
+async def control_plane_health(
+    tenant_id: str = Query(...), env: str = Query(...),
+    connector_id: str | None = Query(None),
+    application_id: str | None = Query(None),
+    application_version: str | None = Query(None),
+    operation_scope: tuple[str, ...] = Query(("connector:test",)),
+    auth: AuthContext = Depends(get_auth),
+    authority: ConnectorTestAuthority | Callable[..., Any] | None = Depends(
+        get_connector_test_authority),
+):
+    """Run one bounded connector probe when the complete scope is explicit.
+
+    The original aggregate health endpoint remains unavailable without a
+    deployed probe authority.  Supplying a connector/application/version
+    selects the same registry-backed, policy-authorized test authority used by
+    ``POST .../connectors/{id}/test``; no metadata is presented as live health.
+    """
     _scope(auth, tenant_id, env)
-    _unsupported("health query")
+    if not connector_id or not application_id or not application_version:
+        _unsupported("health query")
+    if authority is None:
+        _unsupported("connector health authority")
+    operation = getattr(authority, "health_connector", None)
+    if operation is None:
+        operation = getattr(authority, "health", None)
+    if operation is None:
+        operation = getattr(authority, "test_connector", None)
+    if operation is None and callable(authority):
+        operation = authority
+    if not callable(operation):
+        _unsupported("connector health authority")
+    try:
+        req = ConnectorTestIn(
+            tenant_id=tenant_id, env=env, application_id=application_id,
+            application_version=application_version,
+            operation_scope=operation_scope)
+        result = operation(
+            connector_id=connector_id, tenant_id=tenant_id, env=env,
+            application_id=application_id,
+            application_version=application_version,
+            operation_scope=req.operation_scope, idempotency_key=None,
+            actor_id=auth.user_id)
+        if inspect.isawaitable(result):
+            result = await result
+        return _connector_test_public(result, req=req, connector_id=connector_id)
+    except Exception as exc:
+        raise _http_error(exc) from exc
 
 
 def _audit_public(event: Any) -> dict[str, Any]:
@@ -760,6 +819,7 @@ def _audit_public(event: Any) -> dict[str, Any]:
         "env": event.env, "version": event.version,
         "actor_id": event.actor_id, "idempotency_key": event.idempotency_key,
         "secret_ref_present": bool(event.secret_ref_present),
+        "occurred_at": getattr(event, "occurred_at", None),
         "details": details,
     }
 
@@ -767,11 +827,23 @@ def _audit_public(event: Any) -> dict[str, Any]:
 @router.get("/audit")
 async def control_plane_audit(tenant_id: str = Query(...), env: str = Query(...),
                               auth: AuthContext = Depends(get_auth),
+                              registry: ControlPlaneRegistry = Depends(get_control_registry),
                               audit_query: Callable[..., Any] | None = Depends(get_audit_query)):
     _scope(auth, tenant_id, env)
     if audit_query is None:
+        # The registry's durable audit table is the local authority.  Keep the
+        # injectable provider for deployments that stream audit receipts to a
+        # dedicated backend, but never fall back to a process-local list.
+        audit_query = getattr(registry, "list_audit_events", None)
+    if audit_query is None or not callable(audit_query):
         _unsupported("persistent audit query")
-    events = audit_query(tenant_id, env)
+    try:
+        events = audit_query(tenant_id=tenant_id, env=env)
+    except TypeError:
+        # Existing remote audit providers use the historical positional
+        # `(tenant_id, env)` contract.  The durable registry path above is
+        # keyword-only, so retain that public seam without weakening scope.
+        events = audit_query(tenant_id, env)
     if inspect.isawaitable(events):
         events = await events
     try:

@@ -1,5 +1,7 @@
 """Private persistence API owned by the Agent service."""
 
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -22,7 +24,23 @@ class DecisionIn(BaseModel):
 
 @router.post("/decisions", dependencies=[Depends(verify_internal)])
 async def record_decision(req: DecisionIn, db=Depends(get_db)):
-    row = AgentDecision(**req.payload)
+    payload = dict(req.payload)
+    # JSON RPC transports timestamps as ISO-8601 strings, while SQLAlchemy's
+    # DateTime columns require datetime objects (SQLite enforces this too).
+    # Parse only the model's temporal fields and reject malformed authority
+    # input instead of persisting ambiguous strings.
+    for field in ("created_at", "decided_at", "acted_at"):
+        value = payload.get(field)
+        if value is None or isinstance(value, datetime):
+            continue
+        if not isinstance(value, str):
+            raise HTTPException(422, f"{field} must be an ISO-8601 timestamp")
+        try:
+            payload[field] = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise HTTPException(
+                422, f"{field} must be an ISO-8601 timestamp") from exc
+    row = AgentDecision(**payload)
     db.add(row)
     await db.commit()
     return {"id": row.id}

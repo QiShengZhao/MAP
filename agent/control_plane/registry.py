@@ -13,8 +13,8 @@ import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Mapping
-from urllib.parse import urlsplit
+from typing import Any, Callable, Iterable, Mapping, Sequence
+from urllib.parse import parse_qsl, urlsplit
 
 from sqlalchemy import select
 
@@ -23,8 +23,10 @@ from agent.control_plane.contracts import (
     AccessPolicyContract, ConnectorContract, DataSourceContract,
     validate_secret_ref,
 )
+from agent.control_plane.policy import redact_event_payload
 from app.domain.agent_control_models import (
-    AccessPolicy, AgentBinding, Application, Capability, Connector, DataSource,
+    AccessPolicy, AgentBinding, Application, Capability, Connector,
+    ControlPlaneAuditEvent, DataSource,
 )
 
 
@@ -64,6 +66,7 @@ class RegistryAuditEvent:
     idempotency_key: str = ""
     secret_ref_present: bool = False
     details: Mapping[str, Any] = field(default_factory=dict)
+    occurred_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -224,12 +227,23 @@ def _redact(value: Any) -> Any:
     return value
 
 
+def _audit_details(value: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Return recursively secret-free details for memory and durable audit."""
+    if value is None:
+        return {}
+    redacted = redact_event_payload(value)
+    return dict(redacted) if isinstance(redacted, Mapping) else {}
+
+
 def _endpoint_policy(protocol: str, endpoint: str) -> str:
     if not isinstance(endpoint, str) or not endpoint.strip():
         raise RegistryEndpointError("endpoint is required")
     if _SQL_TEXT.search(endpoint):
         raise RegistryEndpointError("endpoint contains SQL or command text")
-    parsed = urlsplit(endpoint.strip())
+    try:
+        parsed = urlsplit(endpoint.strip())
+    except ValueError as exc:
+        raise RegistryEndpointError("endpoint is malformed") from exc
     if parsed.scheme not in _SCHEME_ALLOWLIST.get(protocol, frozenset()):
         raise RegistryEndpointError(
             f"endpoint scheme is not allowed for protocol {protocol!r}")
@@ -237,7 +251,23 @@ def _endpoint_policy(protocol: str, endpoint: str) -> str:
         raise RegistryEndpointError("endpoint must not contain URL userinfo")
     if parsed.fragment:
         raise RegistryEndpointError("endpoint fragments are not allowed")
-    hostname = (parsed.hostname or "").lower().rstrip(".")
+    sensitive_query_markers = (
+        "token", "password", "secret", "credential", "authorization",
+        "bearer", "signature", "apikey", "accesskey", "privatekey",
+        "clientsecret", "cookie", "auth",
+    )
+    if any(
+            any(marker in re.sub(r"[^a-z0-9]", "", key.lower())
+                for marker in sensitive_query_markers)
+            or re.search(
+                r"(?i)\b(?:bearer|token|password|secret|api[_-]?key|"
+                r"credential|authorization)\s*[:= ]\s*\S+", value)
+            for key, value in parse_qsl(parsed.query, keep_blank_values=True)):
+        raise RegistryEndpointError("endpoint query must not contain credentials")
+    try:
+        hostname = (parsed.hostname or "").lower().rstrip(".")
+    except ValueError as exc:
+        raise RegistryEndpointError("endpoint hostname is malformed") from exc
     if not hostname:
         raise RegistryEndpointError("endpoint hostname is required")
     if hostname in _PRIVATE_HOSTNAMES or hostname.endswith(_PRIVATE_SUFFIXES):
@@ -331,6 +361,19 @@ def _access_policy_view(row: AccessPolicy) -> AccessPolicyView:
         approval_role=row.approval_role or "", status=row.status)
 
 
+def _audit_event_view(row: ControlPlaneAuditEvent) -> RegistryAuditEvent:
+    occurred_at = row.created_at
+    if occurred_at is not None and (
+            occurred_at.tzinfo is None or occurred_at.utcoffset() is None):
+        occurred_at = occurred_at.replace(tzinfo=timezone.utc)
+    return RegistryAuditEvent(
+        action=row.action, entity_type=row.entity_type, entity_id=row.entity_id,
+        tenant_id=row.tenant_id, env=row.env, version=row.version,
+        actor_id=row.actor_id or "", idempotency_key=row.idempotency_key or "",
+        secret_ref_present=bool(row.secret_ref_present),
+        details=_audit_details(row.details), occurred_at=occurred_at)
+
+
 def _idempotency_fingerprints(row: Any) -> dict[str, str]:
     lineage = row.lineage if isinstance(row.lineage, Mapping) else {}
     values = lineage.get("idempotency_fingerprints", {})
@@ -384,17 +427,73 @@ class ControlPlaneRegistry:
         self.audit_sink = audit_sink
         self.audit_events: list[RegistryAuditEvent] = []
 
+    async def list_audit_events(
+        self, *, tenant_id: str, env: str, entity_type: str | None = None,
+        entity_id: str | None = None, action: str | None = None,
+        limit: int = 500,
+    ) -> tuple[RegistryAuditEvent, ...]:
+        """Read durable audit receipts in exactly one tenant/environment.
+
+        The scope predicates are mandatory and applied before optional
+        filters.  This is a read-only query of the control-plane authority;
+        it never falls back to the process-local ``audit_events`` list.
+        """
+        tenant_id, env = _scope(tenant_id, env)
+        if (isinstance(limit, bool) or not isinstance(limit, int)
+                or not 1 <= limit <= 1_000):
+            raise RegistryValidationError("audit limit must be between 1 and 1000")
+        statement = select(ControlPlaneAuditEvent).where(
+            ControlPlaneAuditEvent.tenant_id == tenant_id,
+            ControlPlaneAuditEvent.env == env,
+        )
+        if entity_type is not None:
+            if not isinstance(entity_type, str) or not entity_type.strip():
+                raise RegistryValidationError("audit entity_type is invalid")
+            statement = statement.where(
+                ControlPlaneAuditEvent.entity_type == entity_type.strip())
+        if entity_id is not None:
+            if not isinstance(entity_id, str) or not entity_id.strip():
+                raise RegistryValidationError("audit entity_id is invalid")
+            statement = statement.where(
+                ControlPlaneAuditEvent.entity_id == entity_id.strip())
+        if action is not None:
+            if not isinstance(action, str) or not action.strip():
+                raise RegistryValidationError("audit action is invalid")
+            statement = statement.where(ControlPlaneAuditEvent.action == action.strip())
+        statement = statement.order_by(
+            ControlPlaneAuditEvent.created_at.desc(),
+            ControlPlaneAuditEvent.id.desc()).limit(limit)
+        rows = (await self.session.scalars(statement)).all()
+        return tuple(_audit_event_view(row) for row in rows)
+
+    async def query_audit_events(self, **kwargs: Any) -> tuple[RegistryAuditEvent, ...]:
+        """Compatibility alias for callers naming this operation a query."""
+        return await self.list_audit_events(**kwargs)
+
     def _emit(self, *, action: str, entity_type: str, entity_id: str,
               tenant_id: str, env: str, version: str, actor_id: str = "",
               idempotency_key: str = "", secret_ref_present: bool = False,
               details: Mapping[str, Any] | None = None) -> RegistryAuditEvent:
+        safe_details = _audit_details(details)
+        occurred_at = datetime.now(timezone.utc)
         event = RegistryAuditEvent(
             action=action, entity_type=entity_type, entity_id=entity_id,
             tenant_id=tenant_id, env=env, version=version,
             actor_id=actor_id, idempotency_key=idempotency_key,
             secret_ref_present=secret_ref_present,
-            details=dict(details or {}))
+            details=safe_details, occurred_at=occurred_at)
         self.audit_events.append(event)
+        # The audit receipt is part of the caller-owned transaction.  A
+        # commit therefore makes the lifecycle mutation and its receipt
+        # durable together, while rollback removes both.  Only the presence
+        # of a secret_ref is recorded; no secret material or reference value
+        # is persisted in the receipt details.
+        self.session.add(ControlPlaneAuditEvent(
+            action=action, entity_type=entity_type, entity_id=entity_id,
+            tenant_id=tenant_id, env=env, version=version,
+            actor_id=actor_id, idempotency_key=idempotency_key,
+            secret_ref_present=secret_ref_present, details=safe_details,
+            created_at=occurred_at))
         if self.audit_sink is not None:
             self.audit_sink(event)
         return event
@@ -421,6 +520,13 @@ class ControlPlaneRegistry:
         _assert_entity_scope(manifest, tenant_id, env)
         if agent_version and manifest.compatible_agent_versions and agent_version not in manifest.compatible_agent_versions:
             raise RegistryCompatibilityError("agent version is not compatible with manifest")
+        # Validate every connector before creating/updating the application
+        # row.  A malformed manifest must not leave a partially flushed
+        # application that only becomes invalid when its connector pack is
+        # upserted later in this method.
+        for connector in manifest.connector_packs:
+            _endpoint_policy(connector.protocol, connector.endpoint or "")
+            _safe_secret_ref(connector.secret_ref)
         fingerprint = _fingerprint(manifest)
         row = await self._application(manifest.application_id, tenant_id, env)
         if row is not None:
@@ -509,13 +615,17 @@ class ControlPlaneRegistry:
                                 tenant_id: str, env: str, actor_id: str) -> Connector:
         _assert_entity_scope(contract, tenant_id, env)
         endpoint = _endpoint_policy(contract.protocol, contract.endpoint or "")
+        # Application manifests use the same connector authority as direct
+        # connector registration.  Never let a manifest silently create an
+        # executable connector with an empty or inline credential reference.
+        secret_ref = _safe_secret_ref(contract.secret_ref)
         fingerprint = _fingerprint(contract)
         row = await self.session.scalar(select(Connector).where(
             Connector.connector_id == contract.connector_id,
             Connector.tenant_id == tenant_id, Connector.env == env))
         payload = {
             "version": contract.version, "protocol": contract.protocol,
-            "endpoint": endpoint, "secret_ref": contract.secret_ref or "",
+            "endpoint": endpoint, "secret_ref": secret_ref,
             "retry_policy": contract.retry.model_dump(mode="json"),
             "status": "active",
         }
@@ -718,6 +828,200 @@ class ControlPlaneRegistry:
         if row is None:
             raise RegistryValidationError("connector is not registered in tenant/env")
         return _connector_view(row)
+
+    async def resolve_connector_test_binding(
+        self, connector_id: str, *, tenant_id: str, env: str,
+        application_id: str, application_version: str,
+        operation_scope: Sequence[str],
+    ) -> Any:
+        """Resolve one executable binding for the connector-test authority.
+
+        The public registry views intentionally omit ``secret_ref``.  This is
+        the narrow internal seam for runtime execution: it returns a
+        ``BindingContext`` containing a validated contract for the injected
+        runtime, but it never serializes that context or puts it in an audit
+        event.  Every lookup is exact tenant/environment scoped and requires
+        one active binding; ambiguity is fail-closed.
+        """
+        tenant_id, env = _scope(tenant_id, env)
+        if not isinstance(connector_id, str) or not connector_id.strip():
+            raise RegistryValidationError("connector_id is required")
+        if not isinstance(application_id, str) or not application_id.strip():
+            raise RegistryValidationError("application_id is required")
+        if not isinstance(application_version, str) or not application_version.strip():
+            raise RegistryValidationError("application_version is required")
+        if (not isinstance(operation_scope, (tuple, list)) or not operation_scope
+                or any(not isinstance(item, str) or not item.strip()
+                       for item in operation_scope)
+                or len(set(operation_scope)) != len(operation_scope)):
+            raise RegistryValidationError("operation_scope is required")
+
+        connector_row = await self.session.scalar(select(Connector).where(
+            Connector.connector_id == connector_id.strip(),
+            Connector.tenant_id == tenant_id, Connector.env == env,
+            Connector.status == "active"))
+        if connector_row is None:
+            raise RegistryValidationError("connector is not active in tenant/env")
+        # Re-run the endpoint gate for rows created before the current policy
+        # was installed; runtime must not inherit unsafe persisted metadata.
+        endpoint = _endpoint_policy(connector_row.protocol,
+                                    connector_row.endpoint or "")
+        secret_ref = _safe_secret_ref(connector_row.secret_ref)
+
+        application = await self.session.scalar(select(Application).where(
+            Application.application_id == application_id.strip(),
+            Application.tenant_id == tenant_id, Application.env == env,
+            Application.status == "active"))
+        if application is None or application.version != application_version.strip():
+            raise RegistryValidationError(
+                "application is not active at the requested version")
+
+        rows = (await self.session.scalars(select(AgentBinding).where(
+            AgentBinding.application_id == application.application_id,
+            AgentBinding.tenant_id == tenant_id, AgentBinding.env == env,
+            AgentBinding.status == "active", AgentBinding.revoked.is_(False),
+        ).order_by(AgentBinding.binding_id))).all()
+        candidates: list[tuple[AgentBinding, Capability, DataSource]] = []
+        requested = set(operation_scope)
+        for row in rows:
+            try:
+                _ensure_expiry_timezone(row)
+                if _is_expired(row.expires_at):
+                    row.status = "expired"
+                    continue
+                capability = await self.session.scalar(select(Capability).where(
+                    Capability.application_id == row.application_id,
+                    Capability.name == row.capability_name,
+                    Capability.version == row.capability_version,
+                    Capability.tenant_id == tenant_id, Capability.env == env,
+                    Capability.status == "active"))
+                source = await self.session.scalar(select(DataSource).where(
+                    DataSource.source_id == row.data_source_id,
+                    DataSource.tenant_id == tenant_id, DataSource.env == env,
+                    DataSource.status == "active"))
+                if capability is None or source is None:
+                    continue
+                if source.connector_id != connector_id.strip():
+                    continue
+                if not requested.issubset(set(row.operation_scope or ())):
+                    continue
+                if not requested.issubset(set(capability.operation_scope or ())):
+                    continue
+                # A probe is a read-only liveness check.  Never select a
+                # write capability merely because its binding happens to
+                # mention the requested scope.
+                if capability.access != "read":
+                    continue
+                if source.protocol != connector_row.protocol:
+                    continue
+                expected_access = "read_only" if capability.access == "read" else "read_write"
+                if source.access_mode != expected_access:
+                    continue
+                candidates.append((row, capability, source))
+            except (TypeError, ValueError):
+                # Corrupt legacy rows are not executable.  Do not expose the
+                # underlying values in a runtime or HTTP error.
+                continue
+        if len(candidates) != 1:
+            raise RegistryValidationError(
+                "connector test requires one active matching binding")
+
+        row, capability_row, source_row = candidates[0]
+        try:
+            capability = CapabilityContract(
+                application_id=capability_row.application_id,
+                name=capability_row.name, version=capability_row.version,
+                tenant_id=capability_row.tenant_id, env=capability_row.env,
+                input_schema=dict(capability_row.input_schema or {}),
+                output_schema=dict(capability_row.output_schema or {}),
+                access=capability_row.access,
+                operation_scope=tuple(capability_row.operation_scope or ()),
+                risk_level=capability_row.risk_level,
+                approval_required=bool(capability_row.approval_required),
+                approval_role=capability_row.approval_role or None,
+                idempotency_key=capability_row.idempotency_key or None,
+                timeout_ms=capability_row.timeout_ms,
+            )
+            binding = AgentBindingContract(
+                binding_id=row.binding_id, version=row.version,
+                tenant_id=row.tenant_id, env=row.env,
+                application_id=row.application_id,
+                capability_name=row.capability_name,
+                capability_version=row.capability_version,
+                data_source_id=row.data_source_id,
+                operation_scope=tuple(row.operation_scope or ()),
+                expires_at=row.expires_at,
+                approval_ref=row.approval_ref or None,
+                revoked=bool(row.revoked),
+            )
+            connector = ConnectorContract(
+                connector_id=connector_row.connector_id,
+                version=connector_row.version, tenant_id=connector_row.tenant_id,
+                env=connector_row.env, protocol=connector_row.protocol,
+                endpoint=endpoint, secret_ref=secret_ref,
+                timeout_ms=max(1, int(getattr(capability_row, "timeout_ms", 30_000))),
+                retry=connector_row.retry_policy or {},
+            )
+        except (TypeError, ValueError) as exc:
+            raise RegistryValidationError("registered runtime contract is invalid") from exc
+        from .runtime import BindingContext
+        await self.session.flush()
+        return BindingContext(
+            capability=capability, binding=binding, connector=connector,
+            application_version=application.version,
+            resolved_data_source_id=source_row.source_id,
+            resolved_connector_id=connector_row.connector_id,
+            policy_id=getattr(row, "policy_id", None) or None,
+        )
+
+    # Explicitly named alias for callers that use the runtime terminology.
+    async def resolve_runtime_binding(self, *args: Any, **kwargs: Any) -> Any:
+        return await self.resolve_connector_test_binding(*args, **kwargs)
+
+    async def record_connector_test(
+        self, *, connector_id: str, tenant_id: str, env: str,
+        application_id: str, application_version: str, binding_id: str,
+        operation_scope: Sequence[str], status: str, attempts: int = 1,
+        latency_ms: float | None = None, error_code: str | None = None,
+        actor_id: str = "", idempotency_key: str = "",
+    ) -> RegistryAuditEvent:
+        """Persist a secret-free connector execution receipt."""
+        tenant_id, env = _scope(tenant_id, env)
+        values = (connector_id, application_id, application_version, binding_id)
+        if any(not isinstance(item, str) or not item.strip() for item in values):
+            raise RegistryValidationError("connector test receipt scope is required")
+        if (not isinstance(operation_scope, (tuple, list)) or not operation_scope
+                or any(not isinstance(item, str) or not item.strip()
+                       for item in operation_scope)):
+            raise RegistryValidationError("connector test receipt scope is invalid")
+        if status not in {"healthy", "degraded", "unhealthy"}:
+            raise RegistryValidationError("connector test receipt status is invalid")
+        if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 1:
+            raise RegistryValidationError("connector test receipt attempts is invalid")
+        if latency_ms is not None and (
+                isinstance(latency_ms, bool) or not isinstance(latency_ms, (int, float))
+                or latency_ms < 0):
+            raise RegistryValidationError("connector test receipt latency is invalid")
+        connector = await self.session.scalar(select(Connector).where(
+            Connector.connector_id == connector_id,
+            Connector.tenant_id == tenant_id, Connector.env == env))
+        if connector is None:
+            raise RegistryValidationError("connector is not registered in tenant/env")
+        event = self._emit(
+            action="connector.test", entity_type="Connector", entity_id=connector_id,
+            tenant_id=tenant_id, env=env, version=connector.version,
+            actor_id=actor_id, idempotency_key=idempotency_key,
+            secret_ref_present=bool(connector.secret_ref),
+            details={
+                "application_id": application_id,
+                "application_version": application_version,
+                "binding_id": binding_id,
+                "operation_scope": tuple(operation_scope),
+                "status": status, "attempts": attempts,
+                "latency_ms": latency_ms, "error_code": error_code or "",
+            })
+        await self.session.flush()
+        return event
 
     async def list_connectors(self, *, tenant_id: str, env: str) -> tuple[ConnectorView, ...]:
         tenant_id, env = _scope(tenant_id, env)

@@ -12,6 +12,7 @@ from agent.engine.eval.change_gate import (ChangeDescriptor, ChangeType,
 from agent.engine.eval.runner import Decider
 from agent.engine.rsi.levels import SelfImproveLevel
 from agent.engine.rsi.optimization_job import (CandidateEvaluation,
+                                             HumanConfirmation,
                                              OptimizationCandidate,
                                              OptimizationJob,
                                              OptimizationObjective,
@@ -66,6 +67,8 @@ class ModelRouterOfflineOptimizer:
     """从历史 fact_model_calls 搜索 provider 权重。
 
     候选只描述策略；``apply`` 必须显式传 gate，防止离线回放直接切生产。
+    真正 serving 由外层 ``app.infra.model_route_rollout`` 持久化，且额外要求
+    ``HumanConfirmation`` 审计以满足 applied candidate 的存储不变量。
     """
 
     def __init__(self, *, failure_penalty: float = 1.0,
@@ -151,8 +154,9 @@ class ModelRouterOfflineOptimizer:
     def apply(candidate: RoutingCandidate, *, gate_report: ChangeGateReport):
         """Apply only with the real report returned by ``gate_change``.
 
-        The route table mutation remains an outer infrastructure concern; this
-        method is intentionally a fail-closed evidence check.
+        The route table mutation remains an outer infrastructure concern
+        implemented by ``app.infra.model_route_rollout``; this method is the
+        engine-side fail-closed evidence check.
         """
         if not isinstance(gate_report, ChangeGateReport) \
                 or not gate_report.approved:
@@ -162,6 +166,7 @@ class ModelRouterOfflineOptimizer:
     async def gate_candidate(self, *, job_id: str, target: str,
                              candidate: RoutingCandidate, suite: EvalSuite,
                              decider: Decider, human_approved: bool = False,
+                             confirmation: HumanConfirmation | None = None,
                              registry=None, policy=None) -> OptimizationJob:
         """Route an offline candidate through the canonical ``gate_change``.
 
@@ -189,7 +194,8 @@ class ModelRouterOfflineOptimizer:
         job.start_search()
         job.add_candidate(opt_candidate)
         report = await gate_change(
-            descriptor, suite, decider, human_approved=human_approved,
+            descriptor, suite, decider,
+            human_approved=human_approved or confirmation is not None,
             registry=registry, policy=policy)
         if not report.approved:
             job.record_failure(opt_candidate.candidate_id, report.reason)
@@ -201,7 +207,8 @@ class ModelRouterOfflineOptimizer:
                                                   reward=0.0))
         job.mark_evaluated()
         job.rank()
-        job.mark_applied(opt_candidate.candidate_id, gate_report=report)
+        job.mark_applied(opt_candidate.candidate_id, gate_report=report,
+                         confirmation=confirmation)
         job.close()
         return job
 

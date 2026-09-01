@@ -267,6 +267,16 @@ const nl: Record<string, string> = {
   "price.taxCollected": "Belasting geïnd bij het afrekenen",
   "checkout.dduDisclosure": "Invoerrechten, belastingen en inklaringskosten worden niet bij het afrekenen geïnd. De vervoerder kan ze bij levering innen (DDU/DAP).",
   "checkout.estimatedDueOnDelivery": "Geschatte invoerkosten bij levering: {amount}. Dit is een schatting, geen bedrag dat door ons is geïnd.",
+  "emailPrefs.title": "E-mailvoorkeuren",
+  "emailPrefs.description": "Beheer je nieuwsbriefvoorkeuren en schrijf je op elk moment uit.",
+  "emailPrefs.enable": "Marketing-e-mails inschakelen",
+  "emailPrefs.unsubscribe": "Uitschrijven",
+  "emailPrefs.pending": "Bijwerken…",
+  "emailPrefs.enableSuccess": "✓ Voorkeur opgeslagen. Marketing-e-mails zijn ingeschakeld voor dit adres.",
+  "emailPrefs.unsubscribeSuccess": "✓ Voorkeur opgeslagen. Marketing-e-mails zijn uitgeschakeld voor dit adres.",
+  "emailPrefs.nonEnumeration": "Dit formulier geeft dezelfde reactie, ongeacht of het adres eerder was ingeschreven.",
+  "emailPrefs.footerLink": "E-mailvoorkeuren",
+  "emailPrefs.privacyControl": "Privacybeheer",
 };
 
 export default nl;

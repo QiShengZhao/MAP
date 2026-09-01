@@ -289,6 +289,9 @@ export const shopApi = {
   subscribeNewsletter: (payload: { email: string; lang?: string }) =>
     req<{ ok: boolean }>("/v1/shop/newsletter/subscribe", { method: "POST", body: payload }),
 
+  unsubscribeNewsletter: (payload: { email: string; lang?: string }) =>
+    req<{ ok: boolean }>("/v1/shop/newsletter/unsubscribe", { method: "POST", body: payload }),
+
   createReferral: (payload: { email: string; friend_email: string }) =>
     req<{ ok: boolean; code?: string }>("/v1/shop/referrals", { method: "POST", body: payload }),
 

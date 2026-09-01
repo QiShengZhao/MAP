@@ -747,6 +747,7 @@ async def test_channel_connection_and_replenishment_plan(client):
     assert r.status_code == 200
     # amazon 现归类为外部平台：未配置凭据 → 安全桩返回 error（提示需配置），
     # 配置齐全后才会真正拉单/同步库存。
+    assert r.json()["ok"] is False
     assert r.json()["status"] == "error"
     assert r.json()["kind"] == "external"
 

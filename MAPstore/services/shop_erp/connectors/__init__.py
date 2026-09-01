@@ -1,16 +1,17 @@
 """渠道连接器框架：统一对接『各个平台体系』（自有 shop + 1688/阿里供货源 + 外部销售平台）。
 
 设计原则（与 payout_gateway 一致，桩先行、安全可扩展）：
-- 默认/未知渠道走 ``StubConnector``：不触网、不真实出单/出金，仅做安全 no-op。
+- 默认/未知渠道走 ``StubConnector``：不触网并 fail closed，不伪报成功。
 - ``self`` 渠道走 ``SelfConnector``：通过 Catalog/Order owner RPC 双向打通自有商城
   （商品上架+多语文案 / 订单回流 / 库存一致性核对）。
 - ``1688``/``alibaba``/``factory``/``wholesaler`` 供货源走 ``Ali1688SupplyConnector``：
-  三项凭据齐全时发起真实 1688/Alibaba 开放平台抓取并经 ``_1688Adapter`` normalize，
-  否则返回确定性 mock offer（桩，不触网）；``ingest_offers`` 复用 ``start_source_import``
-  完成「供货源拉取 → AI 选品入库（带人工审批闸）」闭环。
+  凭据齐全时发起真实 1688/Alibaba 开放平台抓取并经 ``_1688Adapter`` normalize；
+  未配置或真实请求失败均 fail closed。确定性 fixture 仅在显式测试模式或注入
+  ``offer_fetcher`` 时可用；``ingest_offers`` 复用 ``start_source_import`` 完成
+  「供货源拉取 → AI 选品入库（带人工审批闸）」闭环。
 - ``amazon``/``temu``/``tiktok`` 外部销售平台走 ``ExternalMarketplaceConnector`` 子类：
-  各自凭据齐全时按平台签名规范发起真实 API 调用（刊登/拉单/库存同步），否则返回
-  「未配置」安全桩（不出单、不触网）。
+  各自凭据齐全时按平台签名规范发起真实 API 调用（刊登/拉单/库存同步），否则
+  fail closed（不出单、不触网）。
 
 拿到真实凭据后，框架与 ``get_connector()`` 注册表无需改动；真实分支集中在各
 Connector 的 ``_do_*`` / ``_fetch_real_*`` 方法，HTTP 层统一走 ``_http_json``。
@@ -19,8 +20,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json as _json
 import logging
+import os
+import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import SimpleNamespace
@@ -41,6 +46,91 @@ from MAPstore.services.shop_erp.agent_runtime import start_source_import
 from MAPstore.services.shop_erp.source_adapters import get_source_adapter
 
 log = logging.getLogger("shop.erp.connectors")
+
+# Provider endpoints are intentionally fixed.  The only configurable endpoint
+# is the 1688 gateway, which is constrained to the provider-owned hosts below;
+# this prevents a tenant/configuration typo from turning an ERP sync into SSRF.
+_ALLOWED_PROVIDER_HOSTS = {
+    "api.amazon.com",
+    "sellingpartnerapi-na.amazon.com",
+    "sellingpartnerapi-eu.amazon.com",
+    "sellingpartnerapi-fe.amazon.com",
+    "open-api.temu.com",
+    "open-api.tiktokshop.com",
+    "gw.open.1688.com",
+    "gw.open.alibaba.com",
+}
+_SECRET_FIELD_RE = re.compile(
+    r"(?i)((?:access[_-]?token|api[_-]?key|client[_-]?secret|password|secret|token)=)[^&\s,}]+"
+)
+
+
+class ConnectorHTTPError(RuntimeError):
+    """A provider request failed without retaining a response/credential."""
+
+
+class ConnectorResponseError(RuntimeError):
+    """The provider returned a malformed or incomplete response."""
+
+
+def _safe_error(exc: Exception | str, *, max_length: int = 200) -> str:
+    """Return a useful error while keeping credentials out of state/logs."""
+    text = str(exc)
+    for key in (
+            "SUPPLY_1688_APP_KEY", "SUPPLY_1688_API_SECRET",
+            "SUPPLY_1688_ACCESS_TOKEN", "AMAZON_CLIENT_ID",
+            "AMAZON_CLIENT_SECRET", "AMAZON_REFRESH_TOKEN",
+            "TEMU_APP_KEY", "TEMU_APP_SECRET", "TEMU_ACCESS_TOKEN",
+            "TIKTOK_SHOP_APP_KEY", "TIKTOK_SHOP_APP_SECRET",
+            "TIKTOK_SHOP_ACCESS_TOKEN", "TIKTOK_SHOP_SHOP_ID"):
+        value = str(getattr(settings, key, "") or "")
+        if value:
+            text = text.replace(value, "[REDACTED]")
+    text = _SECRET_FIELD_RE.sub(r"\1[REDACTED]", text)
+    return text[:max_length]
+
+
+def _provider_url(url: str, *, allowed_hosts: set[str] | None = None) -> str:
+    """Validate provider URLs before opening a socket.
+
+    urllib follows redirects by default; the opener in ``_http_json`` also
+    disables that behavior, so both the initial URL and redirect target are
+    constrained.  No HTTP/local endpoint is accepted outside explicit tests.
+    """
+    if not isinstance(url, str) or any(
+            char.isspace() or ord(char) < 0x20 or ord(char) == 0x7f
+            for char in url):
+        raise ConnectorHTTPError("provider URL is invalid")
+    try:
+        parsed = _up.urlsplit(url)
+        host = parsed.hostname
+        _ = parsed.port  # force malformed-port validation
+    except (TypeError, ValueError):
+        raise ConnectorHTTPError("provider URL is invalid") from None
+    if parsed.scheme.lower() != "https" or not host or parsed.username is not None \
+            or parsed.password is not None or parsed.fragment:
+        raise ConnectorHTTPError("provider URL must be HTTPS without userinfo/fragment")
+    try:
+        host = host.encode("idna").decode("ascii").lower().rstrip(".")
+    except UnicodeError:
+        raise ConnectorHTTPError("provider URL host is invalid") from None
+    hosts = allowed_hosts or _ALLOWED_PROVIDER_HOSTS
+    if host not in hosts:
+        raise ConnectorHTTPError("provider URL host is not allowlisted")
+    return url
+
+
+def _test_mode_enabled() -> bool:
+    """Allow fixtures only in an explicit non-production test process."""
+    runtime_env = str(getattr(settings, "ENV", "production")).strip().lower()
+    override = (os.getenv("ERP_CONNECTOR_TEST_MODE") or "").strip().lower()
+    if override:
+        return (override in {"1", "true", "yes", "on"} and
+                runtime_env in {"test", "testing", "dev", "development"})
+    if runtime_env in {"test", "testing"}:
+        return True
+    return (runtime_env in {"dev", "development"} and
+            bool(getattr(settings, "ERP_CONNECTOR_TEST_MODE", False)))
 
 # 供货源渠道集合（与 api.py 中 _SUPPLIER_CHANNELS 保持一致）
 _SUPPLY_CHANNELS = {"1688", "alibaba", "factory", "wholesaler"}
@@ -106,6 +196,7 @@ class ChannelConnector:
 
     provider: str = "base"
     channel: str = ""
+    http_timeout: float = 20.0
 
     async def publish_product(self, *, db, auth, product_id: str,
                               channel: str = "", langs: list[str] | None = None
@@ -138,9 +229,20 @@ class ChannelConnector:
     async def _http_json(self, method: str, url: str, *, params: dict | None = None,
                          json_body: dict | None = None, data: dict | None = None,
                          headers: dict | None = None) -> dict:
-        """发起 HTTP 请求并返回解析后的 JSON（含错误响应体）。"""
+        """发起受限 HTTP 请求并返回 JSON。
+
+        Provider failures are raised instead of being converted to an empty
+        object (which callers could mistake for a successful mutation).
+        Redirects are rejected so credentials never follow an untrusted host.
+        """
+        _provider_url(url)
+        timeout = max(1.0, min(float(getattr(self, "http_timeout", 20.0)), 60.0))
 
         def _do():
+            class _NoRedirect(_ur.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    return None
+
             hdrs = dict(headers or {})
             body = None
             if json_body is not None:
@@ -155,39 +257,52 @@ class ChannelConnector:
                 full = full + sep + _up.urlencode(params)
             req = _ur.Request(full, data=body, method=method.upper(), headers=hdrs)
             try:
-                with _ur.urlopen(req, timeout=20) as resp:
+                opener = _ur.build_opener(_NoRedirect)
+                with opener.open(req, timeout=timeout) as resp:
                     raw = resp.read().decode("utf-8")
             except _ue.HTTPError as e:
-                raw = e.read().decode("utf-8") or "{}"
+                # Do not retain provider response bodies: they may contain
+                # access tokens or sensitive order/customer data.
+                raise ConnectorHTTPError(
+                    f"provider HTTP failure (status={e.code})") from None
+            except (_ue.URLError, TimeoutError, OSError) as exc:
+                raise ConnectorHTTPError("provider network failure") from None
             try:
-                return _json.loads(raw)
+                parsed = _json.loads(raw)
             except _json.JSONDecodeError:
-                return {"raw": raw}
+                raise ConnectorResponseError("provider returned invalid JSON") from None
+            if not isinstance(parsed, dict):
+                raise ConnectorResponseError("provider returned a non-object JSON response")
+            return parsed
 
         return await asyncio.to_thread(_do)
 
 
 class StubConnector(ChannelConnector):
-    """安全桩：不触网，所有动作返回 no-op 成功。用于未知/未配置渠道。"""
+    """Unknown channels fail closed without touching a remote service."""
 
     provider = "stub"
 
     async def publish_product(self, *, db, auth, product_id, channel="",
                               langs=None) -> ConnectorResult:
-        return ConnectorResult(True, self.provider, "publish_product",
-                               data={"noop": True, "product_id": product_id})
+        return ConnectorResult(False, self.provider, "publish_product",
+                               error="channel connector is not configured")
 
     async def pull_orders(self, *, db, auth, since=None, limit=50) -> ConnectorResult:
-        return ConnectorResult(True, self.provider, "pull_orders",
-                               data={"noop": True, "orders": []})
+        return ConnectorResult(False, self.provider, "pull_orders",
+                               error="channel connector is not configured")
 
     async def sync_inventory(self, *, db, auth, product_id=None) -> ConnectorResult:
-        return ConnectorResult(True, self.provider, "sync_inventory",
-                               data={"noop": True})
+        return ConnectorResult(False, self.provider, "sync_inventory",
+                               error="channel connector is not configured")
 
     async def fetch_offers(self, *, db, auth, limit=20) -> ConnectorResult:
-        return ConnectorResult(True, self.provider, "fetch_offers",
-                               data={"noop": True, "offers": []})
+        return ConnectorResult(False, self.provider, "fetch_offers",
+                               error="channel connector is not configured")
+
+    async def health(self, *, db, auth) -> ConnectorResult:
+        return ConnectorResult(False, self.provider, "health",
+                               error="channel connector is not configured")
 
 
 # ---------------------------------------------------------------------------
@@ -302,34 +417,102 @@ class Ali1688SupplyConnector(ChannelConnector):
     provider = "1688"
     channel = "1688"
 
-    def __init__(self, channel: str = "1688"):
-        self.channel = channel
+    def __init__(self, channel: str = "1688", *, offer_fetcher=None,
+                 test_mode: bool | None = None):
+        self.channel = (channel or "1688").strip().lower()
+        # ``offer_fetcher`` is deliberately dependency injection, never a
+        # production fallback.  It lets tests exercise normalization without
+        # making a network call or manufacturing a provider success.
+        self._offer_fetcher = offer_fetcher
+        if test_mode is None:
+            self._test_mode = _test_mode_enabled()
+        else:
+            # An explicit fixture flag still cannot enable fake provider data
+            # in a production process.
+            self._test_mode = bool(test_mode) and str(
+                getattr(settings, "ENV", "production")).lower() in {
+                    "test", "testing", "dev", "development"}
 
     def _real_enabled(self) -> bool:
         return bool(settings.SUPPLY_1688_APP_KEY and settings.SUPPLY_1688_API_SECRET)
 
     async def fetch_offers(self, *, db, auth,
                            limit: int = 20) -> ConnectorResult:
-        """拉取供货源 offer。
+        """Fetch offers from a real provider or an explicitly injected fixture."""
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            return ConnectorResult(False, self.provider, "fetch_offers",
+                                   error="limit must be an integer")
+        if limit < 1 or limit > 100:
+            return ConnectorResult(False, self.provider, "fetch_offers",
+                                   error="limit must be between 1 and 100")
+        adapter = get_source_adapter(self.channel)
+        if self._offer_fetcher is not None:
+            try:
+                fetched = self._offer_fetcher(limit=limit)
+                raw_offers = await fetched if inspect.isawaitable(fetched) else fetched
+                if not isinstance(raw_offers, list):
+                    raise ConnectorResponseError("injected offer provider returned a non-list")
+                offers = self._normalize_offers(adapter, raw_offers[:limit])
+                return ConnectorResult(
+                    True, self.provider, "fetch_offers",
+                    data={"offers": offers, "stub": True, "injected": True,
+                          "count": len(offers), "channel": self.channel})
+            except Exception as ex:  # noqa: BLE001 - boundary reports safe error
+                return ConnectorResult(False, self.provider, "fetch_offers",
+                                       error=_safe_error(ex))
 
-        真实分支：当 ``SUPPLY_1688_APP_KEY`` + ``SUPPLY_1688_API_SECRET`` 配置齐全，
-        发起 1688/Alibaba 开放平台 ``alibaba.product.search`` 请求，原始报文经
-        ``_1688Adapter.normalize`` 统一成 canonical payload。
-        桩分支：凭据缺失时返回确定性 mock 目录（不触网，保持安全）。
-        真实分支异常时自动降级回桩，避免阻断选品入库流程。
-        """
+        # There is no represented API contract for generic factory/wholesaler
+        # channels.  Never route those names to 1688 and claim provider data.
+        if self.channel not in {"1688", "alibaba"}:
+            if self._test_mode:
+                return ConnectorResult(
+                    True, self.provider, "fetch_offers",
+                    data={"offers": self._fixture_offers(limit, self.channel), "stub": True,
+                          "injected": True, "channel": self.channel})
+            return ConnectorResult(
+                False, self.provider, "fetch_offers",
+                error=f"{self.channel} provider contract is not configured")
         if self._real_enabled():
             try:
                 raw_offers = await self._fetch_real_1688_offers(limit=limit)
-                adapter = get_source_adapter(self.channel)
-                offers = [adapter.normalize(r) for r in raw_offers]
+                offers = self._normalize_offers(adapter, raw_offers)
                 return ConnectorResult(
                     True, self.provider, "fetch_offers",
                     data={"offers": offers, "stub": False,
                           "count": len(offers), "channel": self.channel})
-            except Exception as ex:  # 真实抓取失败 → 安全降级到桩
-                log.warning("%s real fetch failed, falling back to stub: %s",
-                            self.channel, ex)
+            except Exception as ex:  # Never turn provider failure into fake data.
+                log.warning("%s real fetch failed", self.channel)
+                return ConnectorResult(False, self.provider, "fetch_offers",
+                                       error=_safe_error(ex))
+        if not self._test_mode:
+            missing = [name for name in ("SUPPLY_1688_APP_KEY",
+                                         "SUPPLY_1688_API_SECRET")
+                       if not getattr(settings, name, "")]
+            return ConnectorResult(
+                False, self.provider, "fetch_offers",
+                error=f"{self.channel} 未配置凭据（缺少 {', '.join(missing)}）")
+        return ConnectorResult(
+            True, self.provider, "fetch_offers",
+            data={"offers": self._fixture_offers(limit, self.channel), "stub": True,
+                  "injected": True, "channel": self.channel})
+
+    @staticmethod
+    def _normalize_offers(adapter, raw_offers: list[dict]) -> list[dict]:
+        normalized: list[dict] = []
+        for item in raw_offers:
+            if not isinstance(item, dict):
+                raise ConnectorResponseError("provider offer is not an object")
+            offer = adapter.normalize(item)
+            if not offer.get("external_product_id") or not offer.get("title"):
+                raise ConnectorResponseError("provider offer is missing its id/title")
+            normalized.append(offer)
+        return normalized
+
+    @staticmethod
+    def _fixture_offers(limit: int, channel: str = "1688") -> list[dict]:
+        """Deterministic fixture catalog, reachable only in test mode."""
         offers: list[dict] = []
         # 确定性 mock 目录：12 个差异化品类，供 AI 选品 / 铺货演示
         catalog = [
@@ -346,14 +529,13 @@ class Ali1688SupplyConnector(ChannelConnector):
             ("智能体脂秤", 2490, 990, 4.6),
             ("折叠旅行双肩包", 5990, 2990, 4.7),
         ]
-        for i, (title, price, cost, qs) in enumerate(
-                catalog[:min(limit, 12)], start=1):
+        for i, (title, price, cost, qs) in enumerate(catalog[:limit], start=1):
             offers.append({
-                "source_channel": self.channel,
-                "external_product_id": f"{self.channel}-SKU-{i:04d}",
+                "source_channel": channel,
+                "external_product_id": f"{channel}-SKU-{i:04d}",
                 "seller_id": f"seller-{i:03d}",
-                "title": f"{title}（{self.channel} 供货）",
-                "description": "由供货源同步的示例商品，用于 AI 选品入库演示。",
+                "title": f"{title}（{channel} 测试供货）",
+                "description": "测试用示例商品；不代表真实供应商库存或价格。",
                 "currency": "USD",
                 "price_cents": price,
                 "supplier_cost_cents": cost,
@@ -366,13 +548,11 @@ class Ali1688SupplyConnector(ChannelConnector):
                 "category_id": "",
                 "images": [],
                 "variants": [{
-                    "sku": f"{self.channel}-SKU-{i:04d}-A",
+                    "sku": f"{channel}-SKU-{i:04d}-A",
                     "price_cents": price, "stock": 0,
                 }],
             })
-        return ConnectorResult(
-            True, self.provider, "fetch_offers",
-            data={"offers": offers, "stub": True, "channel": self.channel})
+        return offers
 
     async def _fetch_real_1688_offers(self, *, limit: int = 20) -> list[dict]:
         """真实 1688/Alibaba 开放平台搜索（system 风格 + MD5 签名）。
@@ -383,42 +563,79 @@ class Ali1688SupplyConnector(ChannelConnector):
         app_key = settings.SUPPLY_1688_APP_KEY
         secret = settings.SUPPLY_1688_API_SECRET
         api_name = "alibaba.product.search"
-        params: dict[str, str] = {
-            "method": api_name,
-            "app_key": app_key,
-            "timestamp": _now().strftime("%Y-%m-%d %H:%M:%S"),
-            "format": "json",
-            "v": "2",
-            "sign_method": "md5",
-            "keywords": "cross border hot sale",
-            "pageSize": str(min(limit, 50)),
-            "pageNo": "1",
-        }
-        if settings.SUPPLY_1688_ACCESS_TOKEN:
-            params["session"] = settings.SUPPLY_1688_ACCESS_TOKEN
-        params["sign"] = _sign_alibaba(params, secret)
-        url = f"{settings.SUPPLY_1688_GATEWAY}/2/{api_name}"
-        resp = await self._http_json("POST", url, data=params)
-        result = (resp or {}).get("alibaba_product_search_response", {})
-        arr = (((result.get("result_to_return") or {}).get("offeringArray")) or [])
         out: list[dict] = []
-        for o in arr:
-            out.append({
-                "offerId": o.get("id") or o.get("offerId"),
-                "subject": o.get("subject"),
-                "detail": o.get("detail"),
-                "price": o.get("price"),
-                "moq": o.get("moq"),
-                "sellerId": o.get("sellerId") or o.get("memberId"),
-                "image": (o.get("image") or (o.get("imageList") or [None])[0]),
-                "skus": o.get("skuArray") or [],
-            })
+        page_size = min(limit, 50)
+        seen_ids: set[str] = set()
+        max_pages = (limit + page_size - 1) // page_size
+        for page_no in range(1, max_pages + 1):
+            params: dict[str, str] = {
+                "method": api_name,
+                "app_key": app_key,
+                "timestamp": _now().strftime("%Y-%m-%d %H:%M:%S"),
+                "format": "json",
+                "v": "2",
+                "sign_method": "md5",
+                "keywords": "cross border hot sale",
+                "pageSize": str(page_size),
+                "pageNo": str(page_no),
+            }
+            if settings.SUPPLY_1688_ACCESS_TOKEN:
+                params["session"] = settings.SUPPLY_1688_ACCESS_TOKEN
+            params["sign"] = _sign_alibaba(params, secret)
+            url = f"{settings.SUPPLY_1688_GATEWAY}/2/{api_name}"
+            resp = await self._http_json("POST", url, data=params)
+            result = (resp or {}).get("alibaba_product_search_response")
+            if not isinstance(result, dict):
+                raise ConnectorResponseError("1688 response missing search result")
+            returned = result.get("result_to_return")
+            if not isinstance(returned, dict):
+                raise ConnectorResponseError("1688 response missing result_to_return")
+            arr = returned.get("offeringArray")
+            if arr is None:
+                raise ConnectorResponseError("1688 response missing offeringArray")
+            if not isinstance(arr, list):
+                raise ConnectorResponseError("1688 offeringArray is not a list")
+            page_ids: set[str] = set()
+            for o in arr:
+                if not isinstance(o, dict):
+                    raise ConnectorResponseError("1688 offer is not an object")
+                offer_id = str(o.get("id") or o.get("offerId") or "").strip()
+                if not offer_id:
+                    raise ConnectorResponseError("1688 offer is missing offerId")
+                if offer_id in seen_ids:
+                    continue
+                page_ids.add(offer_id)
+                out.append({
+                    "offerId": offer_id,
+                    "subject": o.get("subject"),
+                    "detail": o.get("detail"),
+                    "price": o.get("price"),
+                    "moq": o.get("moq"),
+                    "sellerId": o.get("sellerId") or o.get("memberId"),
+                    "image": (o.get("image") or (o.get("imageList") or [None])[0]),
+                    "skus": o.get("skuArray") or [],
+                })
+            seen_ids.update(page_ids)
+            total_raw = (returned.get("totalCount") or returned.get("total") or
+                         returned.get("total_count") or 0)
+            try:
+                total = int(total_raw or 0)
+            except (TypeError, ValueError):
+                total = 0
+            if (len(out) >= limit or not arr or not page_ids or
+                    (len(arr) < page_size and (not total or len(out) >= total))):
+                break
         return out
 
     async def ingest_offers(self, *, db, auth,
                             limit: int = 20) -> ConnectorResult:
         """拉取 → 逐条 AI 选品入库（复用 start_source_import，自带人工审批闸）。"""
         res = await self.fetch_offers(db=db, auth=auth, limit=limit)
+        if not res.success:
+            return ConnectorResult(False, self.provider, "ingest_offers",
+                                   error=res.error,
+                                   data={"runs": [], "count": 0,
+                                         "channel": self.channel})
         offers = res.data.get("offers", [])
         runs: list[dict] = []
         for off in offers:
@@ -429,22 +646,23 @@ class Ali1688SupplyConnector(ChannelConnector):
                     "status": out.get("status"), "run_id": out.get("run_id"),
                 })
             except Exception as ex:  # 单条失败不影响其余
-                log.warning("ingest offer %s failed: %s",
-                            off.get("external_product_id"), ex)
+                log.warning("ingest offer failed channel=%s", self.channel)
                 runs.append({
                     "external_product_id": off.get("external_product_id"),
-                    "error": str(ex)[:200],
+                    "error": _safe_error(ex),
                 })
+        failures = [run for run in runs if run.get("error")]
         return ConnectorResult(
-            True, self.provider, "ingest_offers",
-            data={"runs": runs, "count": len(runs), "channel": self.channel})
+            not failures, self.provider, "ingest_offers",
+            data={"runs": runs, "count": len(runs), "channel": self.channel},
+            error=(f"{len(failures)} offer imports failed" if failures else ""))
 
 
 # ---------------------------------------------------------------------------
-# 外部销售平台连接器（Amazon / Temu / TikTok）—— 真实 API 门控，未配置即安全桩
+# 外部销售平台连接器（Amazon / Temu / TikTok）—— 真实 API 门控，未配置即 fail closed
 # ---------------------------------------------------------------------------
 class ExternalMarketplaceConnector(ChannelConnector):
-    """外部销售平台连接器基类：真实 API 调用（受配置凭据门控），未配置则安全桩。
+    """外部销售平台连接器基类：真实 API 调用（受配置凭据门控），未配置即失败。
 
     子类只需实现 ``_do_publish`` / ``_do_pull_orders`` / ``_do_sync_inventory``
     三个平台专属方法；门控、商品读取、listing 落库、错误包裹统一在此处理。
@@ -526,6 +744,8 @@ class ExternalMarketplaceConnector(ChannelConnector):
                     meta = dict(listing.metadata_json or {})
                     existing_key = str(meta.get("publish_operation_id") or "")
                     if listing.status == "published":
+                        if str(meta.get("publish_payload_hash") or "") != payload_hash:
+                            return "payload_conflict", ""
                         return "published", str(listing.external_id or "")
                     if listing.status == "publishing":
                         return "in_flight", ""
@@ -590,7 +810,7 @@ class ExternalMarketplaceConnector(ChannelConnector):
                     "publish_operation_id") or "") != operation_id:
                 return
             listing.status = "reconcile_required" if ambiguous else "failed"
-            listing.last_error = error[:2000]
+            listing.last_error = _safe_error(error, max_length=2000)
             listing.metadata_json = {
                 **(listing.metadata_json or {}),
                 "publish_failed_at": _now().isoformat(),
@@ -625,6 +845,8 @@ class ExternalMarketplaceConnector(ChannelConnector):
                 "reconcile_required": (
                     "previous publish result is ambiguous; reconciliation required"),
                 "conflict": "publish operation conflict",
+                "payload_conflict": (
+                    "published payload changed; use an explicit listing update"),
             }
             return ConnectorResult(False, self.provider, "publish_product",
                                    error=errors.get(state, state))
@@ -633,21 +855,35 @@ class ExternalMarketplaceConnector(ChannelConnector):
             external = await self._do_publish(payload)
         except Exception as ex:
             ambiguous = (not self.publish_request_idempotent and
-                         isinstance(ex, (_ue.URLError, TimeoutError,
-                                         ConnectionError)))
+                         isinstance(ex, (ConnectorHTTPError, _ue.URLError,
+                                         TimeoutError, ConnectionError)))
             try:
                 await self._fail_publish(
                     tenant_id=auth.tenant_id, product_id=product_id,
-                    operation_id=operation_id, error=str(ex),
+                    operation_id=operation_id, error=_safe_error(ex),
                     ambiguous=ambiguous)
             except Exception:  # noqa: BLE001 - preserve platform error
-                log.exception("%s publish failure persistence failed product=%s",
-                              self.channel, product_id)
+                log.exception("%s publish failure persistence failed", self.channel)
             return ConnectorResult(False, self.provider, "publish_product",
-                                   error=f"publish failed: {str(ex)[:200]}")
-        await self._complete_publish(
-            tenant_id=auth.tenant_id, product_id=product_id,
-            operation_id=operation_id, external_id=external)
+                                   error=f"publish failed: {_safe_error(ex)}")
+        try:
+            await self._complete_publish(
+                tenant_id=auth.tenant_id, product_id=product_id,
+                operation_id=operation_id, external_id=external)
+        except Exception as ex:
+            # A remote create succeeded but local reconciliation did not.  Do
+            # not report success or permit an automatic duplicate create.
+            log.exception("%s publish completion persistence failed", self.channel)
+            try:
+                await self._fail_publish(
+                    tenant_id=auth.tenant_id, product_id=product_id,
+                    operation_id=operation_id, error="completion persistence failed",
+                    ambiguous=True)
+            except Exception:  # noqa: BLE001
+                log.exception("%s publish reconciliation persistence failed",
+                              self.channel)
+            return ConnectorResult(False, self.provider, "publish_product",
+                                   error="publish result requires reconciliation")
         return ConnectorResult(
             True, self.provider, "publish_product",
             data={"product_id": product_id, "external_id": external,
@@ -662,10 +898,21 @@ class ExternalMarketplaceConnector(ChannelConnector):
         if not self.enabled:
             return self._not_configured("pull_orders")
         try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            return ConnectorResult(False, self.provider, "pull_orders",
+                                   error="limit must be an integer")
+        if limit < 1 or limit > 500:
+            return ConnectorResult(False, self.provider, "pull_orders",
+                                   error="limit must be between 1 and 500")
+        try:
             orders = await self._do_pull_orders(since=since, limit=limit)
         except Exception as ex:
             return ConnectorResult(False, self.provider, "pull_orders",
-                                   error=f"pull failed: {str(ex)[:200]}")
+                                   error=f"pull failed: {_safe_error(ex)}")
+        if not isinstance(orders, list):
+            return ConnectorResult(False, self.provider, "pull_orders",
+                                   error="provider returned an invalid order list")
         return ConnectorResult(
             True, self.provider, "pull_orders",
             data={"orders": orders, "count": len(orders), "channel": self.channel})
@@ -693,17 +940,21 @@ class ExternalMarketplaceConnector(ChannelConnector):
         prods = [p for p in prods
                  if getattr(p, "tenant_id", "") == auth.tenant_id]
         synced: list[dict] = []
+        failed: list[dict] = []
         for p in prods:
             try:
                 ext = await self._do_sync_inventory(
                     self._sku_for(p), int(getattr(p, "stock", 0) or 0))
                 synced.append({"product_id": p.id, "external_id": ext})
             except Exception as ex:
-                log.warning("%s sync_inventory %s failed: %s",
-                            self.channel, p.id, ex)
+                log.warning("%s sync_inventory failed product=%s",
+                            self.channel, p.id)
+                failed.append({"product_id": p.id, "error": _safe_error(ex)})
         return ConnectorResult(
-            True, self.provider, "sync_inventory",
-            data={"synced": synced, "count": len(synced), "channel": self.channel})
+            not failed, self.provider, "sync_inventory",
+            data={"synced": synced, "failed": failed, "count": len(synced),
+                  "channel": self.channel},
+            error=(f"{len(failed)} inventory updates failed" if failed else ""))
 
     async def _do_sync_inventory(self, sku: str, qty: int) -> str:
         raise NotImplementedError
@@ -722,15 +973,19 @@ class AmazonConnector(ExternalMarketplaceConnector):
         super().__init__(channel)
 
     def _region_host(self) -> str:
-        return {
+        region = (settings.AMAZON_SP_API_REGION or "").lower().strip()
+        try:
+            return {
             "na": "sellingpartnerapi-na.amazon.com",
             "eu": "sellingpartnerapi-eu.amazon.com",
             "fe": "sellingpartnerapi-fe.amazon.com",
-        }.get((settings.AMAZON_SP_API_REGION or "na").lower(),
-              "sellingpartnerapi-na.amazon.com")
+            }[region]
+        except KeyError:
+            raise ConnectorResponseError("unsupported Amazon SP-API region") from None
 
     async def _lwa_token(self) -> str:
-        if getattr(self, "_lwa", ""):
+        if (getattr(self, "_lwa", "") and
+                time.monotonic() < getattr(self, "_lwa_expires_at", 0.0)):
             return self._lwa
         resp = await self._http_json(
             "POST", "https://api.amazon.com/auth/o2/token",
@@ -739,13 +994,19 @@ class AmazonConnector(ExternalMarketplaceConnector):
                   "client_id": settings.AMAZON_CLIENT_ID,
                   "client_secret": settings.AMAZON_CLIENT_SECRET})
         tok = (resp or {}).get("access_token") or ""
+        if not isinstance(tok, str) or not tok.strip():
+            raise ConnectorResponseError("Amazon LWA response missing access_token")
         self._lwa = tok
+        # Leave a safety margin before the provider's advertised expiry.
+        expires = int((resp or {}).get("expires_in") or 3600)
+        self._lwa_expires_at = time.monotonic() + max(1, min(expires, 86400)) - 30
         return tok
 
     async def _do_publish(self, payload: dict) -> str:
         token = await self._lwa_token()
+        sku = _up.quote(str(payload["sku"]), safe="")
         url = (f"https://{self._region_host()}/listings/2021-08-01/items/"
-               f"{payload['sku']}?marketplaceIds={settings.AMAZON_MARKETPLACE_ID}")
+               f"{sku}?marketplaceIds={_up.quote(settings.AMAZON_MARKETPLACE_ID, safe='')}")
         body = {
             "productType": "PRODUCT",
             "patches": [
@@ -763,29 +1024,56 @@ class AmazonConnector(ExternalMarketplaceConnector):
                                               "Accept": "application/json"})
         errs = (resp or {}).get("errors")
         if errs:
-            raise RuntimeError(str(errs))
-        return (resp or {}).get("sku") or payload["sku"]
+            raise RuntimeError("Amazon provider rejected listing")
+        remote_sku = (resp or {}).get("sku")
+        if not isinstance(remote_sku, str) or not remote_sku.strip():
+            raise ConnectorResponseError("Amazon listing response missing sku")
+        return remote_sku
 
     async def _do_pull_orders(self, since=None, limit=50) -> list[dict]:
         token = await self._lwa_token()
-        params = {"MarketplaceIds": settings.AMAZON_MARKETPLACE_ID,
-                  "MaxResults": str(min(limit, 100))}
-        if since is not None:
-            params["CreatedAfter"] = since.strftime("%Y-%m-%dT%H:%M:%SZ")
-        resp = await self._http_json(
-            "GET", f"https://{self._region_host()}/orders/v0/orders",
-            params=params, headers={"x-amz-access-token": token})
-        arr = ((resp or {}).get("payload") or {}).get("Orders") or []
-        return [{"order_id": o.get("AmazonOrderId"),
-                 "status": o.get("OrderStatus"),
-                 "total": (o.get("OrderTotal") or {}).get("Amount", 0),
-                 "currency": (o.get("OrderTotal") or {}).get("CurrencyCode", ""),
-                 "purchased_at": o.get("PurchaseDate")} for o in arr]
+        orders: list[dict] = []
+        next_token = ""
+        seen_tokens: set[str] = set()
+        while len(orders) < limit:
+            params = {"MarketplaceIds": settings.AMAZON_MARKETPLACE_ID,
+                      "MaxResults": str(min(limit - len(orders), 100))}
+            if next_token:
+                params = {"NextToken": next_token}
+            elif since is not None:
+                params["CreatedAfter"] = since.strftime("%Y-%m-%dT%H:%M:%SZ")
+            resp = await self._http_json(
+                "GET", f"https://{self._region_host()}/orders/v0/orders",
+                params=params, headers={"x-amz-access-token": token})
+            payload = (resp or {}).get("payload")
+            if not isinstance(payload, dict):
+                raise ConnectorResponseError("Amazon orders response missing payload")
+            arr = payload.get("Orders")
+            if arr is None or not isinstance(arr, list):
+                raise ConnectorResponseError("Amazon orders response missing Orders")
+            for o in arr:
+                if not isinstance(o, dict) or not o.get("AmazonOrderId"):
+                    raise ConnectorResponseError(
+                        "Amazon orders response contains an invalid order")
+                orders.append({"order_id": o.get("AmazonOrderId"),
+                               "status": o.get("OrderStatus"),
+                               "total": (o.get("OrderTotal") or {}).get("Amount", 0),
+                               "currency": (o.get("OrderTotal") or {}).get("CurrencyCode", ""),
+                               "purchased_at": o.get("PurchaseDate")})
+            next_token = str(payload.get("NextToken") or "")
+            if not next_token or not arr:
+                break
+            if next_token in seen_tokens:
+                raise ConnectorResponseError(
+                    "Amazon orders pagination did not advance")
+            seen_tokens.add(next_token)
+        return orders[:limit]
 
     async def _do_sync_inventory(self, sku: str, qty: int) -> str:
         token = await self._lwa_token()
-        url = (f"https://{self._region_host()}/listings/2021-08-01/items/{sku}"
-               f"?marketplaceIds={settings.AMAZON_MARKETPLACE_ID}")
+        encoded_sku = _up.quote(str(sku), safe="")
+        url = (f"https://{self._region_host()}/listings/2021-08-01/items/{encoded_sku}"
+               f"?marketplaceIds={_up.quote(settings.AMAZON_MARKETPLACE_ID, safe='')}")
         body = {"productType": "PRODUCT",
                 "patches": [{"op": "replace",
                              "path": "/attributes/fulfillable_quantity",
@@ -794,7 +1082,9 @@ class AmazonConnector(ExternalMarketplaceConnector):
                                      headers={"x-amz-access-token": token})
         errs = (resp or {}).get("errors")
         if errs:
-            raise RuntimeError(str(errs))
+            raise RuntimeError("Amazon provider rejected inventory update")
+        if not isinstance(resp, dict):
+            raise ConnectorResponseError("Amazon inventory response is invalid")
         return sku
 
 
@@ -822,9 +1112,15 @@ class TemuConnector(ExternalMarketplaceConnector):
             "POST",
             f"https://open-api.temu.com/api/{self.api_version}/{api_name}",
             json_body=params)
-        if (resp or {}).get("error_code") not in (None, 0):
-            raise RuntimeError(str(resp.get("error_msg") or resp.get("error_code")))
-        return (resp or {}).get("result") or {}
+        error_code = (resp or {}).get("error_code")
+        if error_code not in (None, 0, "0", ""):
+            raise RuntimeError("Temu provider rejected request")
+        result = (resp or {}).get("result", {})
+        if result is None:
+            result = {}
+        if not isinstance(result, dict):
+            raise ConnectorResponseError("Temu response result is not an object")
+        return result
 
     async def _do_publish(self, payload: dict) -> str:
         data = await self._temu_call("bg.product.create", {
@@ -835,18 +1131,52 @@ class TemuConnector(ExternalMarketplaceConnector):
             "skc_list": [{"out_sku_id": payload["sku"],
                           "sku_price": payload["price_cents"]}],
         })
-        return data.get("goods_id") or payload["sku"]
+        goods_id = data.get("goods_id")
+        if not isinstance(goods_id, (str, int)) or not str(goods_id).strip():
+            raise ConnectorResponseError("Temu create response missing goods_id")
+        return str(goods_id)
 
     async def _do_pull_orders(self, since=None, limit=50) -> list[dict]:
-        data = await self._temu_call("bg.order.list.get",
-                                     {"page_size": min(limit, 100),
-                                      "order_status": 0})
-        arr = data.get("order_list") or []
-        return [{"order_id": o.get("order_sn"),
-                 "status": o.get("order_status_desc"),
-                 "total": o.get("pay_amount"),
-                 "currency": o.get("currency"),
-                 "purchased_at": o.get("created_time")} for o in arr]
+        orders: list[dict] = []
+        page = 1
+        seen_pages: set[int] = set()
+        while len(orders) < limit:
+            if page in seen_pages:
+                raise ConnectorResponseError("Temu orders pagination did not advance")
+            seen_pages.add(page)
+            data = await self._temu_call("bg.order.list.get",
+                                         {"page_no": page,
+                                          "page_size": min(limit - len(orders), 100),
+                                          "order_status": 0})
+            arr = data.get("order_list")
+            if arr is None or not isinstance(arr, list):
+                raise ConnectorResponseError("Temu orders response missing order_list")
+            for o in arr:
+                if not isinstance(o, dict) or not o.get("order_sn"):
+                    raise ConnectorResponseError(
+                        "Temu orders response contains an invalid order")
+                orders.append({"order_id": o.get("order_sn"),
+                               "status": o.get("order_status_desc"),
+                               "total": o.get("pay_amount"),
+                               "currency": o.get("currency"),
+                               "purchased_at": o.get("created_time")})
+            next_page = data.get("next_page") or data.get("nextPage")
+            has_more = data.get("has_more", data.get("hasMore", False))
+            if isinstance(has_more, str):
+                has_more = has_more.strip().lower() in {"1", "true", "yes"}
+            try:
+                next_page_number = int(next_page) if next_page not in (None, "") else 0
+            except (TypeError, ValueError):
+                raise ConnectorResponseError("Temu orders pagination token is invalid")
+            if next_page_number in (0, page) and not has_more:
+                break
+            if next_page_number in (0, page):
+                page += 1
+            else:
+                page = next_page_number
+            if not arr:
+                break
+        return orders[:limit]
 
     async def _do_sync_inventory(self, sku: str, qty: int) -> str:
         await self._temu_call("bg.stock.update",
@@ -882,9 +1212,15 @@ class TikTokConnector(ExternalMarketplaceConnector):
             method,
             f"https://open-api.tiktokshop.com/api/{self.api_version}/{api_path}",
             params=params, json_body=data if method == "POST" else None)
-        if (resp or {}).get("code") not in (0, None):
-            raise RuntimeError(str(resp.get("message") or resp.get("code")))
-        return (resp or {}).get("data") or {}
+        code = (resp or {}).get("code")
+        if code not in (0, None, "0", ""):
+            raise RuntimeError("TikTok Shop provider rejected request")
+        result = (resp or {}).get("data", {})
+        if result is None:
+            result = {}
+        if not isinstance(result, dict):
+            raise ConnectorResponseError("TikTok response data is not an object")
+        return result
 
     async def _do_publish(self, payload: dict) -> str:
         data = await self._tiktok_call("product/create", {
@@ -896,17 +1232,39 @@ class TikTokConnector(ExternalMarketplaceConnector):
             "skus": [{"outer_sku_id": payload["sku"],
                       "price": payload["price_cents"]}],
         })
-        return data.get("product_id") or payload["sku"]
+        product_id = data.get("product_id")
+        if not isinstance(product_id, (str, int)) or not str(product_id).strip():
+            raise ConnectorResponseError("TikTok create response missing product_id")
+        return str(product_id)
 
     async def _do_pull_orders(self, since=None, limit=50) -> list[dict]:
-        data = await self._tiktok_call("order/list",
-                                       {"page_size": min(limit, 100)})
-        arr = data.get("orders") or []
-        return [{"order_id": o.get("order_id"),
-                 "status": o.get("order_status"),
-                 "total": o.get("total_amount"),
-                 "currency": o.get("currency"),
-                 "purchased_at": o.get("create_time")} for o in arr]
+        orders: list[dict] = []
+        page_token = ""
+        while len(orders) < limit:
+            request = {"page_size": min(limit - len(orders), 100)}
+            if page_token:
+                request["page_token"] = page_token
+            data = await self._tiktok_call("order/list", request)
+            arr = data.get("orders")
+            if arr is None or not isinstance(arr, list):
+                raise ConnectorResponseError("TikTok orders response missing orders")
+            for o in arr:
+                if not isinstance(o, dict) or not o.get("order_id"):
+                    raise ConnectorResponseError(
+                        "TikTok orders response contains an invalid order")
+                orders.append({"order_id": o.get("order_id"),
+                               "status": o.get("order_status"),
+                               "total": o.get("total_amount"),
+                               "currency": o.get("currency"),
+                               "purchased_at": o.get("create_time")})
+            next_page = data.get("next_page_token") or data.get("nextPageToken")
+            if not next_page or not arr:
+                break
+            next_page = str(next_page)
+            if next_page == page_token:
+                raise ConnectorResponseError("TikTok orders pagination did not advance")
+            page_token = next_page
+        return orders[:limit]
 
     async def _do_sync_inventory(self, sku: str, qty: int) -> str:
         await self._tiktok_call("product/stock/update",
@@ -930,7 +1288,7 @@ _REGISTRY: dict[str, type[ChannelConnector]] = {
 
 
 def get_connector(channel: str) -> ChannelConnector:
-    """按渠道名返回连接器实例；未知/未配置 → StubConnector（安全 no-op）。"""
+    """按渠道名返回连接器实例；未知渠道返回 fail-closed StubConnector。"""
     ch = (channel or "").strip().lower()
     cls = _REGISTRY.get(ch)
     return cls(channel=ch) if cls else StubConnector()

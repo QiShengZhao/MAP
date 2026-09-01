@@ -34,7 +34,11 @@ from MAPstore.services.shop_erp import notifications_internal_api
 from MAPstore.services.shop_erp import data_transfer_api
 from MAPstore.services.shop_erp import storefront_internal_api
 from MAPstore.services.shop_erp import apac_market_api
+from MAPstore.services.shop_erp import membership_b2b_api
 from MAPstore.services.shop_erp import reports_api
+from MAPstore.services.shop_erp import marketing_api
+from MAPstore.services.shop_erp import customer_internal_api
+from MAPstore.services.shop_erp import fulfillment_rules_api
 from MAPstore.services.shop_erp.events import outbox_loop
 from MAPstore.services.shop_erp.customer_sync import customer_sync_loop
 from MAPstore.services.shop_erp.purchase_patrol import patrol_loop
@@ -44,6 +48,7 @@ from MAPstore.services.shop_erp.stock_sync import stock_sync_loop
 from MAPstore.services.shop_erp.apac_market import notification_dispatch_loop
 from MAPstore.services.shop_erp.domain_events_shadow import domain_events_shadow_loop
 from MAPstore.services.shop_erp.fulfillment_saga import fulfillment_saga_loop
+from MAPstore.services.shop_erp.marketing_service import marketing_tick_loop
 
 
 @asynccontextmanager
@@ -63,6 +68,7 @@ async def lifespan(app: FastAPI):
     shadow_worker = asyncio.create_task(domain_events_shadow_loop())
     customer_worker = asyncio.create_task(customer_sync_loop())
     fulfillment_worker = asyncio.create_task(fulfillment_saga_loop())
+    marketing_worker = asyncio.create_task(marketing_tick_loop())
     try:
         yield
     finally:
@@ -76,11 +82,13 @@ async def lifespan(app: FastAPI):
         shadow_worker.cancel()
         customer_worker.cancel()
         fulfillment_worker.cancel()
+        marketing_worker.cancel()
         await asyncio.gather(worker, patrol, follow_up, tracking, stock_sync,
                              notifications,
                              webhook_worker,
                              shadow_worker,
                              customer_worker, fulfillment_worker,
+                             marketing_worker,
                              return_exceptions=True)
         deregister_app(nacos_handle)
 
@@ -116,15 +124,24 @@ app.include_router(events_internal_api.router)
 app.include_router(notifications_internal_api.router)
 app.include_router(data_transfer_api.router)
 app.include_router(storefront_internal_api.router)
+# Strict E2/E3 replacement routes are mounted before the legacy APAC facade;
+# E1 notification and E4 APAC routes remain provided by apac_market_api.
+app.include_router(membership_b2b_api.customers_router)
+app.include_router(membership_b2b_api.b2b_router)
+app.include_router(customer_internal_api.router)
 app.include_router(apac_market_api.notifications_router)
-app.include_router(apac_market_api.customers_router)
-app.include_router(apac_market_api.b2b_router)
+# E2 membership and E3 B2B are served by the strict routers above; keeping the
+# legacy routers mounted here would publish duplicate paths and ambiguous
+# OpenAPI operations.  Their E1/E4 siblings remain mounted below.
 app.include_router(apac_market_api.payments_router)
 app.include_router(apac_market_api.tax_router)
 app.include_router(apac_market_api.carriers_router)
 app.include_router(apac_market_api.setup_router)
 app.include_router(order_operations_api.router)
 app.include_router(reports_api.router)
+app.include_router(marketing_api.router)
+app.include_router(marketing_api.internal_router)
+app.include_router(fulfillment_rules_api.router)
 
 
 @app.get("/healthz")

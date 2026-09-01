@@ -26,6 +26,7 @@ import { B2bPage } from "./pages/B2bPage";
 import { ApacPaymentsPage } from "./pages/ApacPaymentsPage";
 import { DataCatalogPage } from "./pages/DataCatalogPage";
 import { ReportsPage } from "./pages/ReportsPage";
+import { MarketingPage } from "./pages/MarketingPage";
 import { canAccessErpPermission } from "./navigation";
 
 function usePageTracking() {
@@ -63,6 +64,7 @@ export function App() {
         <Route path="/" element={<DashboardPage />} />
         <Route path="/stats" element={<StatsPage />} />
         <Route path="/reports" element={<ReportsPage />} />
+        <Route path="/marketing" element={<MarketingPage />} />
         <Route path="/data-catalog" element={<DataCatalogPage />} />
         <Route element={<RoleRoute permission="erp.sourcing" />}>
         <Route path="/sourcing" element={<SourcingPage />} />
@@ -77,6 +79,7 @@ export function App() {
         <Route path="/logistics" element={<LogisticsPage />} />
         <Route path="/carriers" element={<Navigate to="/logistics?tab=carriers" replace />} />
         <Route path="/fulfillment" element={<Navigate to="/logistics?tab=fulfillment" replace />} />
+        <Route path="/fulfillment-rules" element={<Navigate to="/logistics?tab=rules" replace />} />
         <Route path="/customers" element={<CustomerPage />} />
         <Route path="/crm" element={<Navigate to="/customers?tab=crm" replace />} />
         <Route path="/support" element={<Navigate to="/customers?tab=support" replace />} />

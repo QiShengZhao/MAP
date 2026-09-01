@@ -415,10 +415,11 @@ async def test_public_payment_methods_filter_by_country_and_currency(
     assert response.status_code == 200, response.text
     methods = response.json()["methods"]
     # PaymentChannel routing is part of the public checkout contract.  The
-    # configured SG PayNow row is retained and the available Stripe acquirer
-    # contributes its card method as a separate online option.
-    assert [row["code"] for row in methods] == ["paynow", "card"]
-    assert methods[1] == {
+    # configured SG PayNow row is only a registry declaration and is not
+    # exposed until a provider explicitly supports that method; the available
+    # Stripe acquirer contributes its real card method.
+    assert [row["code"] for row in methods] == ["card"]
+    assert methods[0] == {
         "code": "card", "display_name": "Credit or debit card",
         "kind": "online", "countries": ["SG"], "currencies": ["SGD"],
         "cod": False, "provider": "stripe",

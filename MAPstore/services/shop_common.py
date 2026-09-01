@@ -15,7 +15,7 @@ from app.config import settings
 # tests/test_db_boundaries.py 白名单），拆完 order→catalog RPC 后移除
 from MAPstore.backend.domain.commerce_order_models import ShippingZone, ShopCoupon, TaxRule
 from app.infra.db import get_db, set_tenant_context
-from app.infra.service_client import catalog_client, platform_client
+from app.infra.service_client import catalog_client, order_client, platform_client
 
 
 async def platform_tenant_id(db) -> str:
@@ -32,9 +32,8 @@ async def ensure_platform_shop(db) -> str:
 
     首次创建即 commit 持久化（幂等）；后续调用直接返回已有店铺。
     """
-    ptid = await platform_tenant_id(db)
-    shop = await platform_client.seller_shop_by_tenant(ptid, db=db)
-    return shop.get("id") or ptid
+    shop = await platform_client.ensure_platform_shop(db=db)
+    return shop["id"]
 
 
 async def resolve_shop_id(db, shop: str | None) -> str:
@@ -79,10 +78,8 @@ async def resolve_shop_id(db, shop: str | None) -> str:
 # shop_id / platform_tenant_id 缓存：优先 Redis（多 worker 共享，避免轮询
 # miss 触发跨洋 Neon 查询），Redis 不可用时降级进程内。TTL 300s，
 # 店铺状态变更最多 5 分钟内生效。
-import time as _time
 import asyncio as _asyncio
 from app.infra.simple_cache import get as _cache_get, set as _cache_set
-_shopid_cache: dict[str, tuple[float, str | None]] = {}
 _shopid_locks: dict[str, _asyncio.Lock] = {}
 _SHOPID_TTL = 300.0
 
@@ -92,10 +89,6 @@ async def _cached_id(key: str, fn) -> str | None:
     hit = await _cache_get(full)
     if hit is not None:
         return hit
-    now = _time.monotonic()
-    mem = _shopid_cache.get(full)
-    if mem and now < mem[0]:
-        return mem[1]
     # Collapse concurrent cold-cache storefront requests into one authority
     # lookup.  Without single-flight, the first product grid can fan dozens of
     # identical cross-region Platform RPCs out at once and make the cold start
@@ -105,13 +98,8 @@ async def _cached_id(key: str, fn) -> str | None:
         hit = await _cache_get(full)
         if hit is not None:
             return hit
-        now = _time.monotonic()
-        mem = _shopid_cache.get(full)
-        if mem and now < mem[0]:
-            return mem[1]
         value = await fn()
         await _cache_set(full, value, _SHOPID_TTL)
-        _shopid_cache[full] = (now + _SHOPID_TTL, value)
         return value
 
 
@@ -122,7 +110,6 @@ async def invalidate_shop_id_cache() -> None:
     """
     from app.infra.simple_cache import invalidate_prefix
     await invalidate_prefix("shopid:")
-    _shopid_cache.clear()
     _shopid_locks.clear()
 
 
@@ -527,18 +514,12 @@ async def lock_order_fx(db, currency: str,
 async def resolve_market_zone(db, product: Product, *,
                               country: str | None = None,
                               zone_id: str | None = None):
-    """按 zone_id 或目的国解析市场分区（定价用；未命中返回 None）。"""
-    if zone_id:
-        z = await db.get(ShippingZone, zone_id)
-        if z and z.tenant_id == product.tenant_id:
-            return z
-        return None
-    cc = (country or "").strip().upper()
-    if not cc:
-        return None
-    zones = (await db.scalars(select(ShippingZone).where(
-        ShippingZone.tenant_id == product.tenant_id))).all()
-    return _match_zone(zones, product, cc)
+    """按 zone_id 或目的国解析 Order 权威市场分区 DTO。"""
+    return await order_client.market_zone(
+        tenant_id=product.tenant_id,
+        product_zone_id=getattr(product, "zone_id", "") or "",
+        country=(country or "").strip().upper(),
+        zone_id=(zone_id or "").strip(), db=db)
 
 
 async def resolve_tax_rule(db, tenant_id: str, country: str | None):
@@ -549,12 +530,9 @@ async def resolve_tax_rule(db, tenant_id: str, country: str | None):
     代码决定。各写一份的下场在这一批里见过两次了（B3-6 的价内税、B5 的汇率
     历史）：不会报错，只会慢慢分叉。
     """
-    cc = (country or "").strip().upper()
-    rows = (await db.scalars(select(TaxRule).where(
-        TaxRule.tenant_id == tenant_id, TaxRule.active.is_(True),
-        TaxRule.country.in_([cc, ""])))).all()
-    exact = next((r for r in rows if (r.country or "").upper() == cc), None)
-    return exact or next((r for r in rows if not r.country), None)
+    return await order_client.tax_rule(
+        tenant_id=tenant_id,
+        country=(country or "").strip().upper(), db=db)
 
 
 # 无税规（或未传目的国）时的展示口径：就是今天的行为——标价原样显示，不声称

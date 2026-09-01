@@ -2,8 +2,9 @@
 
 通知中心把「发什么、怎么发、发给谁、发没发出去」四件事拆成三张表：
 
-- ``notification_providers``：通道级配置（LINE / KakaoTalk / WhatsApp 等），
-  密钥/发件人/模板变量都塞在 ``config`` JSON 里，加通道不重新部署。
+- ``notification_providers``：通道级配置（email / LINE / WhatsApp 等），
+  非敏感端点/模板变量在 ``config`` JSON 里；凭据只走 SecretBox 密文或
+  settings secret reference，加通道不重新部署。
 - ``notification_preferences``：按用户 × 通道的偏好开关与联系目标，
   同一条业务通知据此路由到用户愿意接收的通道。
 - ``notification_messages``：发送 outbox，事务内落库、幂等去重、失败重试，
@@ -18,8 +19,11 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.infra.db_base import Base, now, uid
 
 
+# Only channels with a concrete delivery adapter are advertised here.  Keep
+# unsupported channels out of setup/API validation: accepting one and then
+# pretending that it was delivered is worse than rejecting configuration.
 NOTIFICATION_CHANNELS: frozenset[str] = frozenset({
-    "email", "in_app", "line", "kakaotalk", "whatsapp",
+    "email", "line", "whatsapp",
 })
 
 
@@ -87,6 +91,10 @@ class NotificationMessage(Base):
     max_attempts: Mapped[int] = mapped_column(Integer, default=3)
     idempotency_key: Mapped[str] = mapped_column(String(128))
     last_error: Mapped[str] = mapped_column(Text, default="")
+    # Native provider id returned by the transport (for example a WhatsApp
+    # message id).  It is deliberately separate from ``idempotency_key``:
+    # the former is an external receipt, the latter is our durable send key.
+    provider_message_id: Mapped[str] = mapped_column(String(255), default="")
     next_retry_at: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

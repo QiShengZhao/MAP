@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useI18n } from "@/i18n";
 import { useSeo } from "@/seo/useSeo";
-import { useCategories, useProducts } from "@/api/hooks";
+import { useCategories, useProducts, useSubscribeNewsletter } from "@/api/hooks";
 import { cn } from "@/lib/cn";
 import { Container, SectionTitle, CategoryCard, ProductCard, CountdownTimer, Skeleton, CountUp } from "./ui";
 import { BannerCarousel } from "./content";
@@ -309,6 +309,7 @@ function SocialFeed() {
 
 function Newsletter() {
   const { t } = useI18n();
+  const subscribe = useSubscribeNewsletter();
   const [email, setEmail] = useState("");
   return (
     <section className="py-14">
@@ -323,12 +324,17 @@ function Newsletter() {
                 className="mx-auto mt-6 flex max-w-md gap-2"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  setEmail("");
+                  if (!email.trim()) return;
+                  subscribe.mutate(email.trim(), {
+                    onSuccess: () => setEmail(""),
+                  });
                 }}
               >
-                <input className="input bg-white/95" placeholder={t("newsletter.placeholder")} value={email} onChange={(e) => setEmail(e.target.value)} />
-                <button className="btn shrink-0 bg-white text-cobalt-800 hover:bg-cobalt-50">{t("common.subscribe")}</button>
+                <input className="input bg-white/95" type="email" required placeholder={t("newsletter.placeholder")} value={email} onChange={(e) => setEmail(e.target.value)} />
+                <button disabled={subscribe.isPending} className="btn shrink-0 bg-white text-cobalt-800 hover:bg-cobalt-50 disabled:opacity-60">{t("common.subscribe")}</button>
               </form>
+              {subscribe.isSuccess && <p className="mt-3 text-sm text-white">✓ {t("newsletter.success")}</p>}
+              {subscribe.isError && <p className="mt-3 text-sm text-cobalt-100">{(subscribe.error as Error).message}</p>}
             </div>
           </div>
         </Reveal>
@@ -353,6 +359,7 @@ export function HomeSections() {
         <Promotions />
       </Reveal>
       <TrustBar />
+      <Newsletter />
     </>
   );
 }

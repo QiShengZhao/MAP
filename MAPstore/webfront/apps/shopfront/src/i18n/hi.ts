@@ -267,6 +267,16 @@ const hi: Record<string, string> = {
   "price.taxCollected": "चेकआउट पर वसूला गया टैक्स",
   "checkout.dduDisclosure": "आयात शुल्क, टैक्स और ब्रोकरेज शुल्क चेकआउट पर नहीं लिए जाते। कैरियर डिलीवरी पर इन्हें वसूल सकता है (DDU/DAP)।",
   "checkout.estimatedDueOnDelivery": "डिलीवरी पर देय अनुमानित आयात शुल्क: {amount}। यह अनुमान है, प्रीपेड राशि नहीं।",
+  "emailPrefs.title": "ईमेल प्राथमिकताएँ",
+  "emailPrefs.description": "न्यूज़लेटर ईमेल प्राथमिकताएँ प्रबंधित करें और कभी भी सदस्यता रद्द करें।",
+  "emailPrefs.enable": "मार्केटिंग ईमेल चालू करें",
+  "emailPrefs.unsubscribe": "सदस्यता रद्द करें",
+  "emailPrefs.pending": "अपडेट हो रहा है…",
+  "emailPrefs.enableSuccess": "✓ प्राथमिकता सहेजी गई। इस पते के लिए मार्केटिंग ईमेल चालू हैं।",
+  "emailPrefs.unsubscribeSuccess": "✓ प्राथमिकता सहेजी गई। इस पते के लिए मार्केटिंग ईमेल बंद हैं।",
+  "emailPrefs.nonEnumeration": "यह फ़ॉर्म समान उत्तर देता है, चाहे यह पता पहले सदस्यता ले चुका हो या नहीं।",
+  "emailPrefs.footerLink": "ईमेल प्राथमिकताएँ",
+  "emailPrefs.privacyControl": "गोपनीयता नियंत्रण",
 };
 
 export default hi;

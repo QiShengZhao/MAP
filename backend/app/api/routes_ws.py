@@ -1,10 +1,11 @@
 import asyncio, json
 from datetime import datetime
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 from app.infra.db import SessionLocal, set_tenant_context
 from app.infra.redis_client import redis_client
-from app.api.deps import AuthContext
+from app.api.deps import (AuthContext, check_run_access,
+                          check_session_access)
 from app.security.access_denial import is_platform_admin_denied, is_user_denied
 from app.security.jwt_keys import verify
 from app.domain.models import (TenantMember, Workspace, WorkspaceMember, Session,
@@ -107,8 +108,15 @@ async def websocket_endpoint(ws: WebSocket):
                     await set_tenant_context(db, tenant_id)
                     sid = frame.get("session_id")
                     if sid:
-                        s = await db.get(Session, sid)
-                        if not s or s.tenant_id != tenant_id:
+                        try:
+                            s = await check_session_access(sid, auth, db)
+                        except HTTPException:
+                            await ws.send_json({"type": "error",
+                                                "error": "session not found"})
+                            continue
+                        requested_workspace = frame.get("workspace_id")
+                        if (requested_workspace
+                                and requested_workspace != s.workspace_id):
                             await ws.send_json({"type": "error",
                                                 "error": "session not found"})
                             continue
@@ -140,6 +148,14 @@ async def websocket_endpoint(ws: WebSocket):
             elif t == "run.subscribe":
                 rid = frame["run_id"]
                 if rid not in subscriptions:
+                    async with SessionLocal() as db:
+                        await set_tenant_context(db, tenant_id)
+                        try:
+                            await check_run_access(rid, auth, db)
+                        except HTTPException:
+                            await ws.send_json({"type": "error",
+                                                "error": "run not found"})
+                            continue
                     subscriptions[rid] = asyncio.create_task(forward_events(rid))
             elif t == "approval.decide" and auth.is_admin:
                 async with SessionLocal() as db:

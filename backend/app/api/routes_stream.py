@@ -4,7 +4,7 @@ from sse_starlette.sse import EventSourceResponse
 from sqlalchemy import select
 from app.infra.db import tenant_session
 from app.infra.redis_client import redis_client
-from app.api.deps import get_auth_sse
+from app.api.deps import check_run_access, get_auth_sse
 from app.domain.models import Run, RunEvent, RunStatus
 
 router = APIRouter(prefix="/v1", tags=["stream"])
@@ -14,9 +14,7 @@ TERMINAL = ("run.completed", "run.failed", "run.cancelled")
 async def stream_run(run_id: str, auth=Depends(get_auth_sse),
                      last_event_id: str | None = Header(None)):
     async with tenant_session(auth.tenant_id) as db:
-        run = await db.get(Run, run_id)
-        if not run or run.tenant_id != auth.tenant_id:
-            raise HTTPException(404, "run not found")
+        await check_run_access(run_id, auth, db)
     channel = f"tenant:{auth.tenant_id}:run:{run_id}:events"
     start_seq = int(last_event_id) if (last_event_id or "").isdigit() else 0
 

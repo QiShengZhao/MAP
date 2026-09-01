@@ -14,6 +14,7 @@ from app.domain.model_registry_models import (
     ModelCost,
     ModelDeployment,
     ModelProvider,
+    ModelRoutePolicy,
     ModelVersion,
 )
 from app.infra.db_bindings import PLATFORM, TABLE_DB
@@ -49,7 +50,7 @@ def _version(**overrides):
     return ModelVersion(**data)
 
 
-def test_registry_has_eight_entities_and_platform_ownership():
+def test_registry_and_route_authority_have_platform_ownership():
     assert MODEL_TYPES == {
         "external", "open_weight", "fine_tuned", "distilled",
         "reward", "embedding", "rerank", "judge",
@@ -59,15 +60,18 @@ def test_registry_has_eight_entities_and_platform_ownership():
     tables = (
         "models", "model_versions", "model_artifacts", "model_capabilities",
         "model_benchmarks", "model_costs", "model_providers", "model_deployments",
+        "model_route_policies",
     )
     assert all(TABLE_DB[name] == PLATFORM for name in tables)
     assert {Model, ModelVersion, ModelArtifact, ModelCapability,
-            ModelBenchmark, ModelCost, ModelProvider, ModelDeployment}
+            ModelBenchmark, ModelCost, ModelProvider, ModelDeployment,
+            ModelRoutePolicy}
 
 
 def test_all_registry_entities_carry_tenant_environment_and_version():
     entities = (Model, ModelVersion, ModelArtifact, ModelCapability,
-                ModelBenchmark, ModelCost, ModelProvider, ModelDeployment)
+                ModelBenchmark, ModelCost, ModelProvider, ModelDeployment,
+                ModelRoutePolicy)
     for entity in entities:
         columns = entity.__table__.columns
         assert "tenant_id" in columns

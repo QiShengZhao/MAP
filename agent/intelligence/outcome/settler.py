@@ -10,13 +10,14 @@
       -> per-domain ``OutcomeResolver.observe()`` 取当前观测值
       -> 判 verdict（hit/miss/inconclusive/confounded，规则见下方
          「verdict 判定规则」与 ``OutcomeSettler._resolve_verdict``）
-      -> 写一行 ``DecisionOutcome``（CATALOG 会话，与 outbox 事件同一事务）
+      -> 写一行 ``DecisionOutcome``（PLATFORM 权威会话）
       -> 尽力回填同 ``decision_id`` 的 ``AgentTrajectory.outcome_verdict``
          并搭车写一条 ``Outcome -> Decision`` 血缘边（3A6-1 首批写入方①，
          H8，见 ``_backfill_trajectory``）（PLATFORM 会话，独立事务——两库
          不通，失败只记日志见 ``MAPstore/services/shop_erp/api.py::
          _capture_rejection_eval_case`` 同款「两阶段尽力而为」先例）
-      -> 经 ERP outbox ``enqueue_event("decision.settled", ...)`` 发事件
+      -> 同一 PLATFORM 事务写 ``decision_outcome_event_outbox`` 投递意图
+      -> 重试 worker 经幂等内部 RPC 交给 ERP-owned outbox 发事件
 
 == H2 冻结物：``decision.settled`` 事件体 ==============================
 
@@ -73,7 +74,7 @@ settled_at）是本任务顺手带上的调试/下游便利信息，**不在 H2 
   两个进程同时选中同一决策时，后提交的一方 flush 时撞唯一键，本模块捕获
   ``IntegrityError`` 后回滚该决策的这一小段事务、记日志、跳过，不影响本批
   其余决策的处理。
-- 每个决策独立开关（写 DecisionOutcome + enqueue_event）与提交：一个决策
+- 每个决策独立开关（写 DecisionOutcome + PLATFORM relay outbox）与提交：一个决策
   的失败不牵连同批其它决策（不共享未提交的事务状态）。
 - 单批 ≤500（``DEFAULT_BATCH_LIMIT``）：候选查询本身按 ``acted_at`` 升序，
   最老的最先处理；若候选数达到批大小上限，视为落后信号（``capped=True``），
@@ -98,20 +99,23 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from app.domain import guard_models
 from app.domain.lineage_models import EdgeType
-from agent.domain.models import AgentDecision, AgentTrajectory, DecisionOutcome
+from agent.domain.models import (
+    AgentDecision, AgentTrajectory, DecisionOutcome,
+    DecisionOutcomeEventOutbox,
+)
 from app.infra import db as db_mod
-from app.infra.db_bindings import CATALOG, PLATFORM
+from app.infra.db_bindings import PLATFORM
+from app.infra.erp_events_client import erp_events_client
 from agent.intelligence.lineage import record_edge
 from agent.intelligence.outcome.resolvers import (OutcomeResolver, ResolverError,
                                                 default_resolvers)
 from app.scheduling import registry
-from MAPstore.services.shop_erp.events import enqueue_event
 
 log = logging.getLogger("outcome-settler")
 
@@ -271,10 +275,12 @@ class OutcomeSettler:
     模块 docstring「已知局限」）。"""
 
     def __init__(self, resolvers: dict[str, OutcomeResolver] | None = None,
-                max_resolve_attempts: int = DEFAULT_MAX_RESOLVE_ATTEMPTS):
+                max_resolve_attempts: int = DEFAULT_MAX_RESOLVE_ATTEMPTS,
+                event_client=None):
         self.resolvers = resolvers if resolvers is not None \
             else default_resolvers()
         self.max_resolve_attempts = max_resolve_attempts
+        self.event_client = event_client or erp_events_client
         self._fail_counts: dict[str, int] = {}
 
     def _reset_for_tests(self) -> None:
@@ -395,11 +401,13 @@ class OutcomeSettler:
                      "elsewhere, skipping", decision.id)
             return None
 
-        await enqueue_event(
-            cdb, tenant_id=decision.tenant_id, event_type="decision.settled",
-            idempotency_key=f"decision.settled:{decision.id}:{WINDOW_PRIMARY}",
-            aggregate_type="agent_decision", aggregate_id=decision.id,
-            payload=_settled_event_payload(decision, outcome))
+        cdb.add(DecisionOutcomeEventOutbox(
+            decision_id=decision.id, tenant_id=decision.tenant_id,
+            event_type="decision.settled", aggregate_type="agent_decision",
+            aggregate_id=decision.id,
+            idempotency_key=(
+                f"decision.settled:{decision.id}:{WINDOW_PRIMARY}"),
+            payload=_settled_event_payload(decision, outcome)))
         await cdb.commit()
 
         await _backfill_trajectory(
@@ -408,13 +416,97 @@ class OutcomeSettler:
         return SettleOutcome(decision_id=decision.id, verdict=v.verdict,
                              feeds_rsi=v.feeds_rsi)
 
+    async def _claim_due_events(self, *, now: datetime,
+                                limit: int) -> list[dict]:
+        """Atomically claim PLATFORM relay rows without holding a DB lock
+        across the network call.  A crashed claim is recoverable after five
+        minutes; the ERP receiver is idempotent, so an ambiguous response is
+        safe to retry.
+        """
+        async with db_mod.session_for(PLATFORM) as cdb:
+            await cdb.execute(update(DecisionOutcomeEventOutbox).where(
+                DecisionOutcomeEventOutbox.status == "processing",
+                DecisionOutcomeEventOutbox.locked_at.isnot(None),
+                DecisionOutcomeEventOutbox.locked_at < now - timedelta(minutes=5),
+            ).values(status="failed", locked_at=None, available_at=now))
+            rows = (await cdb.scalars(
+                select(DecisionOutcomeEventOutbox).where(
+                    DecisionOutcomeEventOutbox.status.in_(["pending", "failed"]),
+                    DecisionOutcomeEventOutbox.available_at <= now,
+                    DecisionOutcomeEventOutbox.attempts
+                    < DecisionOutcomeEventOutbox.max_attempts,
+                ).with_for_update(skip_locked=True)
+                .order_by(DecisionOutcomeEventOutbox.created_at)
+                .limit(limit))).all()
+            claims: list[dict] = []
+            for row in rows:
+                row.status = "processing"
+                row.attempts += 1
+                row.locked_at = now
+                claims.append({
+                    "id": row.id, "tenant_id": row.tenant_id,
+                    "decision_id": row.decision_id,
+                    "idempotency_key": row.idempotency_key,
+                    "payload": dict(row.payload or {}),
+                })
+            await cdb.commit()
+            return claims
+
+    async def _finish_event_delivery(self, *, event_id: str, ok: bool,
+                                     error: str, now: datetime) -> None:
+        async with db_mod.session_for(PLATFORM) as cdb:
+            row = await cdb.scalar(select(DecisionOutcomeEventOutbox).where(
+                DecisionOutcomeEventOutbox.id == event_id).with_for_update())
+            if row is None or row.status != "processing":
+                return
+            row.locked_at = None
+            if ok:
+                row.status = "sent"
+                row.sent_at = now
+                row.last_error = ""
+            else:
+                row.last_error = error[:2000]
+                if row.attempts >= row.max_attempts:
+                    row.status = "dead"
+                else:
+                    row.status = "failed"
+                    delay = min(2 ** max(row.attempts - 1, 0), 300)
+                    row.available_at = now + timedelta(seconds=delay)
+            await cdb.commit()
+
+    async def deliver_pending_events(self, *, now: datetime | None = None,
+                                     limit: int = 100) -> int:
+        """Deliver claimed outcome events through the DTO-only ERP client."""
+        now = now or datetime.utcnow()
+        claims = await self._claim_due_events(now=now, limit=limit)
+        delivered = 0
+        for claim in claims:
+            try:
+                accepted = await self.event_client.enqueue_decision_settled(
+                    tenant_id=claim["tenant_id"],
+                    decision_id=claim["decision_id"],
+                    idempotency_key=claim["idempotency_key"],
+                    payload=claim["payload"])
+                if not accepted:
+                    raise RuntimeError("ERP event authority rejected outcome")
+            except Exception as exc:  # noqa: BLE001 - durable retry boundary
+                log.warning("outcome event delivery failed for %s: %s",
+                            claim["decision_id"], exc)
+                await self._finish_event_delivery(
+                    event_id=claim["id"], ok=False, error=str(exc), now=now)
+            else:
+                delivered += 1
+                await self._finish_event_delivery(
+                    event_id=claim["id"], ok=True, error="", now=now)
+        return delivered
+
     async def run_once(self, *, now: datetime | None = None,
                        batch_limit: int = DEFAULT_BATCH_LIMIT
                        ) -> SettleBatchResult:
         """跑一轮：扫候选 → 逐条判定 → 落库/发事件。每条决策独立事务，
         互不牵连（见模块 docstring「幂等与批量语义」）。"""
         now = now or datetime.utcnow()
-        async with db_mod.session_for(CATALOG) as cdb:
+        async with db_mod.session_for(PLATFORM) as cdb:
             candidates = await self._due_candidates(
                 cdb, now=now, limit=batch_limit)
             result = SettleBatchResult(
@@ -507,7 +599,19 @@ async def run_outcome_settler_tick() -> SettleBatchResult | None:
     的纪律。"""
     if not settings.OUTCOME_SETTLER_ENABLED:
         return None
-    result = await get_outcome_settler().run_once()
+    settler = get_outcome_settler()
+    # Drain old relay rows first so a resolver/database failure in this tick
+    # cannot starve already committed events.  Drain once more afterwards to
+    # make newly settled outcomes visible without waiting another interval.
+    try:
+        await settler.deliver_pending_events()
+    except Exception:  # noqa: BLE001 - settlement must remain independently live
+        log.exception("outcome event relay pre-drain failed")
+    result = await settler.run_once()
+    try:
+        await settler.deliver_pending_events()
+    except Exception:  # noqa: BLE001
+        log.exception("outcome event relay post-drain failed")
     if result.capped:
         log.warning(
             "outcome settler hit batch limit (%d candidates) — "

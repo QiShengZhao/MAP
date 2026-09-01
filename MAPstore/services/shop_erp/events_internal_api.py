@@ -1,8 +1,11 @@
 """Tenant-scoped internal RPC for the ERP-owned event outbox."""
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.config import settings
@@ -10,7 +13,7 @@ from app.infra.db import get_db_for
 from app.infra.db_bindings import ERP
 from MAPstore.backend.domain.erp_models import ErpAuditEvent
 from MAPstore.services.shop_erp.events import (
-    dead_letter_events, enqueue_price_changed, replay_event,
+    dead_letter_events, enqueue_event, enqueue_price_changed, replay_event,
 )
 
 
@@ -48,6 +51,33 @@ class AuditWriteIn(BaseModel):
     before: dict = Field(default_factory=dict)
     after: dict = Field(default_factory=dict)
     metadata: dict = Field(default_factory=dict)
+
+
+class DecisionSettledPayload(BaseModel):
+    """Exact frozen H2 event contract plus the documented debug fields."""
+    model_config = ConfigDict(extra="forbid")
+    decision_id: str = Field(min_length=1, max_length=36)
+    window: str = Field(min_length=1, max_length=16)
+    verdict: Literal["hit", "miss", "inconclusive", "confounded"]
+    observed_delta: float | None
+    baseline_value: float | None
+    feeds_rsi: bool
+    env: Literal["sim", "prod"]
+    tenant_id: str = Field(min_length=1, max_length=36)
+    domain: str = Field(max_length=32)
+    playbook_id: str = Field(max_length=128)
+    observed_signal: str = Field(max_length=128)
+    confounded_reason: str = Field(max_length=64)
+    settled_at: datetime
+
+
+class DecisionSettledIn(BaseModel):
+    """Frozen Agent outcome DTO accepted by the ERP event authority."""
+    model_config = ConfigDict(extra="forbid")
+    tenant_id: str = Field(min_length=1, max_length=36)
+    decision_id: str = Field(min_length=1, max_length=36)
+    idempotency_key: str = Field(min_length=1, max_length=255)
+    payload: DecisionSettledPayload
 
 
 def _event_dto(event) -> dict:
@@ -134,3 +164,28 @@ async def price_changed(req: PriceChangedIn, db=Depends(get_db_erp)):
         new_cents=req.new_cents, currency=req.currency, source=req.source)
     await db.commit()
     return {"enqueued": req.old_cents != req.new_cents}
+
+
+@router.post("/decision-settled", dependencies=[Depends(verify_internal)])
+async def decision_settled(req: DecisionSettledIn, db=Depends(get_db_erp)):
+    """Idempotently materialize a Platform outcome in the ERP outbox.
+
+    Scope fields are checked twice (request envelope and frozen payload) so a
+    malformed trusted-service call cannot publish one tenant's fact under
+    another tenant or aggregate.
+    """
+    payload = req.payload.model_dump(mode="json")
+    if payload.get("tenant_id") != req.tenant_id:
+        raise HTTPException(422, "payload tenant_id does not match envelope")
+    if payload.get("decision_id") != req.decision_id:
+        raise HTTPException(422, "payload decision_id does not match envelope")
+    expected_key = f"decision.settled:{req.decision_id}:{payload.get('window', '')}"
+    if req.idempotency_key != expected_key:
+        raise HTTPException(422, "invalid decision.settled idempotency key")
+    event = await enqueue_event(
+        db, tenant_id=req.tenant_id, event_type="decision.settled",
+        idempotency_key=req.idempotency_key,
+        aggregate_type="agent_decision", aggregate_id=req.decision_id,
+        payload=payload)
+    await db.commit()
+    return {"enqueued": True, "event_id": event.id if event else ""}

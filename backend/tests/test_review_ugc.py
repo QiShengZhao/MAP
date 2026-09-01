@@ -4,13 +4,15 @@ from sqlalchemy import select
 
 from MAPstore.backend.domain.c6_ugc_models import (
     ProductAnswer, ProductQuestion, ReviewInviteOutbox)
-from MAPstore.backend.domain.erp_models import ErpOutboxEvent
 from MAPstore.backend.domain.catalog_models import Product, ProductReview
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem
 from MAPstore.services.shop_catalog.ugc import (
     MAX_REVIEW_PHOTOS, create_product_answer, create_product_question,
     public_qa, public_review, validate_review_photos)
-from MAPstore.services.shop_order.review_invite import enqueue_review_invites
+from MAPstore.services.shop_catalog.internal_api import (
+    ReviewInvitesIn,
+    review_invites,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -75,11 +77,15 @@ async def test_review_invite_emitted_once_per_item(db_session):
                      qty=1, unit_price_cents=1000)
     db_session.add(item)
     await db_session.flush()
-    first = await enqueue_review_invites(db_session, order=order)
-    second = await enqueue_review_invites(db_session, order=order)
-    assert first == 1
-    assert second == 0
-    outbox = (await db_session.scalars(select(ErpOutboxEvent).where(
-        ErpOutboxEvent.tenant_id == TENANT,
-        ErpOutboxEvent.event_type == "review.invited"))).all()
+    request = ReviewInvitesIn(
+        order={"id": order.id, "tenant_id": order.tenant_id,
+               "seller_tenant_id": order.seller_tenant_id,
+               "user_id": order.user_id},
+        items=[{"id": item.id, "product_id": item.product_id}])
+    first = await review_invites(request, db_session)
+    second = await review_invites(request, db_session)
+    assert first["written"] == 1
+    assert second["written"] == 0
+    outbox = (await db_session.scalars(select(ReviewInviteOutbox).where(
+        ReviewInviteOutbox.tenant_id == TENANT))).all()
     assert len(outbox) == 1

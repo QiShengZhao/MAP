@@ -64,6 +64,48 @@ class CommerceAdminClient:
                         media_type=upstream.headers.get("content-type"),
                         headers=response_headers)
 
+    async def forward_provider_webhook(self, request: Request) -> Response:
+        """Forward a signed provider callback with exact body bytes.
+
+        Provider signatures cover the original body and provider-specific
+        headers.  This transport intentionally does not read/re-encode JSON and
+        does not require a platform-admin JWT; the Order owner performs the
+        signature verification and business update.
+        """
+        if not self.base_url:
+            raise HTTPException(503, f"{self.service} service unavailable")
+        suffix = request.url.path.removeprefix("/v1/platform")
+        url = f"{self.base_url}/internal/platform-admin{suffix}"
+        headers = {"X-Internal-Token": settings.INTERNAL_TOKEN}
+        # Preserve only the provider headers needed for signature verification.
+        # A deny-list would also forward hop-by-hop/request-smuggling headers
+        # added by an untrusted caller.
+        allowed = {
+            "content-type", "stripe-signature", "x-signature-sha256",
+            "x-webhook-signature", "x-payout-provider",
+        }
+        for key, value in request.headers.items():
+            lowered = key.lower()
+            if lowered not in allowed and not lowered.startswith("paypal-"):
+                continue
+            headers[key] = value
+        try:
+            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+                upstream = await client.request(
+                    request.method, url, content=await request.body(),
+                    headers=headers)
+        except httpx.HTTPError as exc:
+            log.error("%s provider webhook RPC failed: %s %s",
+                      self.service, url, exc)
+            raise HTTPException(503, f"{self.service} service unavailable") from exc
+        response_headers = {}
+        for key in ("content-disposition", "etag", "last-modified"):
+            if key in upstream.headers:
+                response_headers[key] = upstream.headers[key]
+        return Response(content=upstream.content, status_code=upstream.status_code,
+                        media_type=upstream.headers.get("content-type"),
+                        headers=response_headers)
+
     async def request_json(self, method: str, path: str, *,
                            params: dict | None = None,
                            json: dict | None = None) -> dict:

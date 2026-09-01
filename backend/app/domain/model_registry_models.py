@@ -27,6 +27,7 @@ from sqlalchemy import (
     UniqueConstraint,
     event,
     inspect,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -416,6 +417,101 @@ class ModelDeployment(Base):
         self.status = target
         if target == "retired":
             self.retired_at = now()
+
+
+class ModelRoutePolicy(Base):
+    """Immutable provider-weight rollout history for one logical route.
+
+    ``OptimizationCandidateRecord`` proves that a candidate passed the shared
+    RSI gate; this table is the serving authority consumed by ``ModelRouter``.
+    Superseded rows remain available for rollback and audit instead of being
+    overwritten in place.
+    """
+
+    __tablename__ = "model_route_policies"
+    __table_args__ = (
+        UniqueConstraint("id", "tenant_id", "env",
+                         name="uq_model_route_policies_id_tenant_env"),
+        UniqueConstraint("tenant_id", "env", "target", "version",
+                         name="uq_model_route_policies_scope_version"),
+        UniqueConstraint("tenant_id", "env", "idempotency_key",
+                         name="uq_model_route_policies_idempotency"),
+        ForeignKeyConstraint(
+            ["previous_policy_id", "tenant_id", "env"],
+            ["model_route_policies.id", "model_route_policies.tenant_id",
+             "model_route_policies.env"], ondelete="RESTRICT"),
+        _nonempty("tenant_id", "ck_model_route_policies_tenant_required"),
+        _nonempty("env", "ck_model_route_policies_env_required"),
+        _nonempty("target", "ck_model_route_policies_target_required"),
+        _nonempty("idempotency_key",
+                  "ck_model_route_policies_idempotency_required"),
+        CheckConstraint("version >= 1",
+                        name="ck_model_route_policies_version_positive"),
+        CheckConstraint("status IN ('active','superseded')",
+                        name="ck_model_route_policies_status"),
+        CheckConstraint("operation IN ('apply','rollback')",
+                        name="ck_model_route_policies_operation"),
+        Index("ix_model_route_policies_scope",
+              "tenant_id", "env", "target"),
+        Index(
+            "uq_model_route_policies_active_scope",
+            "tenant_id", "env", "target", unique=True,
+            postgresql_where=text("status = 'active'"),
+            sqlite_where=text("status = 'active'"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    env: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    target: Mapped[str] = mapped_column(String(200), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False,
+                                        default="active")
+    operation: Mapped[str] = mapped_column(String(16), nullable=False,
+                                           default="apply")
+    weights: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_job_id: Mapped[str] = mapped_column(String(64), nullable=False,
+                                               default="")
+    source_candidate_key: Mapped[str] = mapped_column(
+        String(200), nullable=False, default="")
+    previous_policy_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True)
+    lineage: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_by: Mapped[str] = mapped_column(String(200), nullable=False,
+                                            default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
+@event.listens_for(ModelRoutePolicy, "before_update")
+def _route_policy_is_append_only(_mapper, _connection,
+                                 target: ModelRoutePolicy) -> None:
+    state = inspect(target)
+    immutable = (
+        "tenant_id", "env", "target", "version", "operation", "weights",
+        "idempotency_key", "source_job_id", "source_candidate_key",
+        "previous_policy_id", "lineage", "created_by", "created_at",
+    )
+    changed = [field for field in immutable
+               if state.attrs[field].history.has_changes()]
+    if changed:
+        raise ValueError(
+            f"model route policy history is immutable: {sorted(changed)}")
+    status = state.attrs.status.history
+    if status.has_changes():
+        previous = status.deleted[0] if status.deleted else ""
+        if previous != "active" or target.status != "superseded":
+            raise ValueError(
+                "model route policy status may only change active -> superseded")
+
+
+@event.listens_for(ModelRoutePolicy, "before_delete")
+def _route_policy_cannot_be_deleted(_mapper, _connection,
+                                    _target: ModelRoutePolicy) -> None:
+    raise ValueError("model route policy history cannot be deleted")
 
 
 @event.listens_for(ModelDeployment, "before_insert")

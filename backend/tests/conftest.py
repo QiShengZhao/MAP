@@ -279,8 +279,9 @@ async def client(redis, db_engines, monkeypatch):
 
     from app.runtime import budget as budget_mod
     monkeypatch.setattr(budget_mod, "redis_client", redis)
-    # shop_id / platform_tenant_id 进程内缓存按测试隔离（每个测试独立库）
-    monkeypatch.setattr(shop_common_mod, "_shopid_cache", {})
+    # Cached values live in this fixture's isolated fake Redis; only the
+    # process-local single-flight locks need resetting between databases.
+    monkeypatch.setattr(shop_common_mod, "_shopid_locks", {})
 
     async with AsyncClient(transport=ASGITransport(app=main.app),
                            base_url="http://test") as c:

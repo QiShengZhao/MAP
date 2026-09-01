@@ -267,6 +267,16 @@ const vi: Record<string, string> = {
   "price.taxCollected": "Thuế được thu khi thanh toán",
   "checkout.dduDisclosure": "Phí nhập khẩu, thuế và phí thông quan không được thu khi thanh toán. Đơn vị vận chuyển có thể thu khi giao hàng (DDU/DAP).",
   "checkout.estimatedDueOnDelivery": "Phí nhập khẩu ước tính phải trả khi giao hàng: {amount}. Đây là ước tính, không phải khoản đã trả trước.",
+  "emailPrefs.title": "Tùy chọn email",
+  "emailPrefs.description": "Quản lý tùy chọn nhận bản tin và hủy đăng ký bất cứ lúc nào.",
+  "emailPrefs.enable": "Bật email tiếp thị",
+  "emailPrefs.unsubscribe": "Hủy đăng ký",
+  "emailPrefs.pending": "Đang cập nhật…",
+  "emailPrefs.enableSuccess": "✓ Đã lưu tùy chọn. Email tiếp thị đã được bật cho địa chỉ này.",
+  "emailPrefs.unsubscribeSuccess": "✓ Đã lưu tùy chọn. Email tiếp thị đã được tắt cho địa chỉ này.",
+  "emailPrefs.nonEnumeration": "Biểu mẫu luôn trả về cùng một phản hồi dù địa chỉ đã từng đăng ký hay chưa.",
+  "emailPrefs.footerLink": "Tùy chọn email",
+  "emailPrefs.privacyControl": "Kiểm soát quyền riêng tư",
 };
 
 export default vi;

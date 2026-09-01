@@ -224,6 +224,63 @@ def _admin_tenant(request: Request) -> str:
         "x-platform-tenant-id", "")
 
 
+def _payout_webhook_signature(request: Request, provider: str) -> str:
+    """Read the provider signature without altering the request body."""
+    names = {
+        "stripe": "stripe-signature",
+        "wise": "x-signature-sha256",
+        "paypal": "paypal-transmission-sig",
+    }
+    return (request.headers.get(names.get(provider, ""), "")
+            or request.headers.get("x-webhook-signature", "")
+            or request.headers.get("signature", ""))
+
+
+def _normalize_payout_webhook(event: dict, provider: str) -> dict:
+    """Translate a verified provider event to the payout update contract."""
+    if not isinstance(event, dict):
+        return {}
+    # Explicit DTOs are retained for local/sandbox compatibility and for
+    # providers whose webhook payload is already normalized.
+    if event.get("external_ref"):
+        raw_status = str(event.get("status") or "").lower()
+        status = {"completed": "paid", "outgoing_payment_sent": "paid",
+                  "failed": "failed", "cancelled": "rejected",
+                  "canceled": "rejected", "rejected": "rejected"}.get(
+                      raw_status, raw_status)
+        return {"event_id": str(event.get("event_id") or event.get("id") or ""),
+                "external_ref": str(event.get("external_ref") or ""),
+                "status": status,
+                "note": str(event.get("note") or event.get("failure_message") or "")}
+    if provider == "stripe":
+        obj = ((event.get("data") or {}).get("object") or {})
+        event_type = str(event.get("type") or "").lower()
+        status = str(obj.get("status") or "").lower()
+        if event_type.endswith(".paid"):
+            status = "paid"
+        elif event_type.endswith(".failed"):
+            status = "failed"
+        elif event_type.endswith(".canceled") or event_type.endswith(".cancelled"):
+            status = "rejected"
+        return {"event_id": str(event.get("id") or ""),
+                "external_ref": str(obj.get("id") or ""),
+                "status": status,
+                "note": str(obj.get("failure_message") or obj.get("description") or "")}
+    if provider == "wise":
+        data = event.get("data") or {}
+        resource = data.get("resource") if isinstance(data, dict) else None
+        resource = resource if isinstance(resource, dict) else event
+        raw_status = str(resource.get("status") or event.get("status") or "").lower()
+        status = {"completed": "paid", "outgoing_payment_sent": "paid",
+                  "failed": "failed", "cancelled": "rejected",
+                  "canceled": "rejected", "rejected": "rejected"}.get(raw_status, raw_status)
+        return {"event_id": str(event.get("id") or ""),
+                "external_ref": str(resource.get("id") or resource.get("transfer_id") or ""),
+                "status": status,
+                "note": str(resource.get("failure_reason") or resource.get("error") or "")}
+    return {}
+
+
 def _stock_outbox_public(row: OrderErpStockOutbox) -> dict:
     """Redacted operational DTO; replay never exposes request credentials."""
     return {
@@ -499,7 +556,8 @@ async def order_admin_dispatch(path: str, request: Request,
         CouponIn, OrderRefundIn, PaymentMethodUpsertIn, ShipmentCreateIn,
         ShipmentLineIn, TaxRuleUpsertIn, coupon_usages, create_coupon,
         delete_coupon, list_coupons, list_payouts, refund_order,
-        settlement_ledger, settlement_summary, tenant_orders,
+        apply_payout_webhook, settle_payout, settlement_ledger,
+        settlement_summary, tenant_orders,
         update_coupon, upsert_payment_method_internal)
     tid = _admin_tenant(request)
     parts = [p for p in path.strip("/").split("/") if p]
@@ -509,9 +567,22 @@ async def order_admin_dispatch(path: str, request: Request,
 
     if parts[:1] == ["orders"]:
         if len(parts) == 1 and method == "GET":
+            try:
+                limit = int(request.query_params.get("limit", 200))
+                offset = int(request.query_params.get("offset", 0))
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    422, "limit and offset must be integers") from exc
+            if not 1 <= limit <= 500:
+                raise HTTPException(422, "limit must be between 1 and 500")
+            if not 0 <= offset <= 1_000_000:
+                raise HTTPException(
+                    422, "offset must be between 0 and 1000000")
             result = await tenant_orders(tenant_id=tid,
                 status=request.query_params.get("status", ""),
-                limit=min(int(request.query_params.get("limit", 200)), 500), db=db)
+                since=request.query_params.get("since", ""),
+                until=request.query_params.get("until", ""),
+                limit=limit, offset=offset, db=db)
             from app.infra.service_client import platform_client
             users: dict[str, dict] = {}
             for item in result["orders"]:
@@ -543,7 +614,10 @@ async def order_admin_dispatch(path: str, request: Request,
         if len(parts) == 2 and parts[1] == "export.csv" and method == "GET":
             import csv
             import io
-            result = await tenant_orders(tenant_id=tid, limit=5000, db=db)
+            # Direct endpoint calls do not receive FastAPI's parameter
+            # resolution, so every Query-backed argument must be concrete.
+            result = await tenant_orders(
+                tenant_id=tid, limit=5000, offset=0, db=db)
             buf = io.StringIO()
             writer = csv.writer(buf)
             writer.writerow(["订单号", "状态", "币种", "小计(元)", "运费(元)",
@@ -870,8 +944,122 @@ async def order_admin_dispatch(path: str, request: Request,
                     "recent": (await settlement_ledger(tenant_id=parts[1], limit=20, db=db)).get("entries", [])}
 
     if parts[:1] == ["payouts"]:
-        target = request.query_params.get("tenant_id") or tid
-        if len(parts) == 1 and method == "GET": return await list_payouts(tenant_id=target, limit=200, db=db)
-        if len(parts) == 2 and parts[1] == "webhook": return {"ok": True}
+        target = request.query_params.get("tenant_id", "").strip()
+        if len(parts) == 1 and method == "GET":
+            stmt = select(SellerPayout)
+            if target:
+                stmt = stmt.where(SellerPayout.tenant_id == target)
+            status = request.query_params.get("status", "").strip()
+            if status:
+                stmt = stmt.where(SellerPayout.status == status)
+            rows = (await db.scalars(
+                stmt.order_by(SellerPayout.created_at.desc()).limit(200)
+            )).all()
+            from app.infra.service_client import platform_client
+            shops: dict[str, dict] = {}
+            for tenant_id in dict.fromkeys(row.tenant_id for row in rows):
+                shops[tenant_id] = await platform_client.seller_shop_by_tenant(
+                    tenant_id)
+            return {"payouts": [{
+                "id": row.id, "tenant_id": row.tenant_id,
+                "store_name": shops.get(row.tenant_id, {}).get(
+                    "store_name", ""),
+                "amount_cents": int(row.amount_cents or 0),
+                "currency": row.currency, "status": row.status,
+                "method": row.method,
+                "seller_note": row.seller_note or "",
+                "admin_note": row.admin_note or "",
+                "external_ref": row.external_ref or "",
+                "created_at": row.created_at.isoformat(),
+                "settled_at": row.settled_at.isoformat()
+                if row.settled_at else None,
+            } for row in rows]}
+        if len(parts) == 2 and parts[1] == "webhook" and method == "POST":
+            # Provider webhooks are authenticated by their signature, not by a
+            # platform-admin JWT.  ``raw`` is the exact bytes received from
+            # the provider; parsing it before verification would invalidate
+            # Stripe's signed-body semantics.
+            provider = str(request.headers.get("x-payout-provider") or
+                           body.get("provider") or "").strip().lower()
+            if not provider:
+                # Real provider payloads do not carry our internal provider
+                # label. Infer it from the signature header first, then from
+                # the explicitly configured production channel.
+                if request.headers.get("stripe-signature"):
+                    provider = "stripe"
+                elif request.headers.get("x-signature-sha256"):
+                    provider = "wise"
+                elif request.headers.get("paypal-transmission-sig"):
+                    provider = "paypal"
+                else:
+                    provider = (settings.PAYOUT_PROVIDER or "").strip().lower()
+            if provider not in {"stripe", "wise", "paypal"}:
+                raise HTTPException(400, "unsupported payout webhook provider")
+            from MAPstore.backend.platform_services.payout_gateway import (
+                gateway_for_provider,
+            )
+            signature = _payout_webhook_signature(request, provider)
+            event = gateway_for_provider(provider).verify_webhook(raw, signature)
+            verified = event is not None
+            if event is None:
+                # Existing non-production sandbox fixtures submit the already
+                # normalized DTO without a provider signature.  This path is
+                # deliberately impossible in production; real provider
+                # payloads must pass the gateway verifier above.
+                if not (settings.ENV != "production" and settings.PAYOUT_SANDBOX
+                        and not signature and body.get("external_ref")
+                        and body.get("status")):
+                    raise HTTPException(400, "invalid payout webhook signature")
+                event = body
+            normalized = _normalize_payout_webhook(event, provider)
+            if verified and not normalized.get("event_id"):
+                raise HTTPException(422, "payout webhook has no event id")
+            external_ref = normalized.get("external_ref", "")
+            status = normalized.get("status", "")
+            if not external_ref:
+                raise HTTPException(422, "payout webhook has no external reference")
+            if status not in {"paid", "failed", "rejected"}:
+                # A validly signed, unrelated provider event is acknowledged
+                # explicitly, never as an empty downstream response.
+                return {"ok": True, "updated": False, "ignored": True,
+                        "reason": "unsupported payout event status"}
+            payout = await apply_payout_webhook(
+                db, external_ref, status, normalized.get("note", ""))
+            if payout is None:
+                # Unknown transfer ids are an integration error, not a success
+                # acknowledgement: the provider/operator must see it.
+                raise HTTPException(404, "payout not found for external reference")
+            await db.commit()
+            return {"ok": True, "updated": True, "payout": {
+                "id": payout.id, "tenant_id": payout.tenant_id,
+                "amount_cents": int(payout.amount_cents or 0),
+                "currency": payout.currency, "status": payout.status,
+                "external_ref": payout.external_ref or "",
+                "admin_note": payout.admin_note or "",
+            }}
+        if (len(parts) == 3 and parts[2] == "settle"
+                and method == "POST"):
+            payout = await db.scalar(select(SellerPayout).where(
+                SellerPayout.id == parts[1]).with_for_update())
+            if not payout:
+                raise HTTPException(404, "payout not found")
+            approve = body.get("approve")
+            if not isinstance(approve, bool):
+                raise HTTPException(422, "approve must be a boolean")
+            payout = await settle_payout(
+                db, payout, approve, str(body.get("admin_note") or ""))
+            await db.commit()
+            return {"ok": True, "payout": {
+                "id": payout.id, "tenant_id": payout.tenant_id,
+                "amount_cents": int(payout.amount_cents or 0),
+                "currency": payout.currency, "status": payout.status,
+                "method": payout.method,
+                "seller_note": payout.seller_note or "",
+                "admin_note": payout.admin_note or "",
+                "external_ref": payout.external_ref or "",
+                "created_at": payout.created_at.isoformat(),
+                "settled_at": payout.settled_at.isoformat()
+                if payout.settled_at else None,
+            }}
 
     raise HTTPException(404, "order admin route not found")

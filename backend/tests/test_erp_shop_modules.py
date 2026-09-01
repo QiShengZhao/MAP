@@ -149,26 +149,39 @@ async def test_order_syncs_seller_erp_inventory(client, db_session, monkeypatch)
     assert r.status_code == 200, r.text
     order_id = r.json()["order_id"]
 
+    # Order now hands ERP stock adjustments off through a durable outbox.
+    # Drive one worker tick explicitly because ASGITransport does not run the
+    # shop-order lifespan/background loop in this isolated integration test.
+    from MAPstore.services.shop_order.erp_stock_outbox import (
+        dispatch_pending_stock_adjustments,
+    )
+
     # 验证读走全新会话：客户端请求与 db_session 共享同一 SQLite 连接
     # （:memory: + StaticPool），交错会话读会拿到过期对象
     from MAPstore.backend.domain.erp_models import ErpOutboxEvent
     from app.infra import db as db_mod
+    async with db_mod.SessionLocal() as s:
+        assert await dispatch_pending_stock_adjustments(db=s) == 1
     async with db_mod.SessionLocal() as s:
         inv = await s.scalar(select(ErpInventory).where(
             ErpInventory.warehouse_id == wh.id,
             ErpInventory.product_id == p.id))
         assert inv.qty == 8
         mov = await s.scalar(select(ErpStockMovement).where(
-            ErpStockMovement.ref_id == order_id,
+            ErpStockMovement.tenant_id == tid,
+            ErpStockMovement.product_id == p.id,
             ErpStockMovement.type == "order"))
         assert mov is not None and mov.qty == 2
-        # 提交后经 CATALOG 会话补写 outbox 事件（分库后订单库无该表）
+        # ERP owns both the movement and its event. The durable line_ref is
+        # more precise than the historical bare order id and may be hashed in
+        # the varchar(64) movement column; the full key remains in the event.
         ev = await s.scalar(select(ErpOutboxEvent).where(
             ErpOutboxEvent.tenant_id == tid,
             ErpOutboxEvent.event_type == "inventory.adjusted",
-            ErpOutboxEvent.aggregate_id.like(f"{order_id}%:order")))
+            ErpOutboxEvent.aggregate_id == mov.id))
         assert ev is not None
-        assert (ev.payload or {}).get("ref_id") == order_id
+        assert (ev.payload or {}).get("ref_id", "").startswith(
+            f"{order_id}:checkout:")
         assert (ev.payload or {}).get("type") == "order"
 
     # 买家取消订单 → 回补
@@ -176,20 +189,24 @@ async def test_order_syncs_seller_erp_inventory(client, db_session, monkeypatch)
         "Authorization": f"Bearer {tok}"}, json={})
     assert r.status_code == 200, r.text
     async with db_mod.SessionLocal() as s:
+        assert await dispatch_pending_stock_adjustments(db=s) == 1
+    async with db_mod.SessionLocal() as s:
         inv = await s.scalar(select(ErpInventory).where(
             ErpInventory.warehouse_id == wh.id,
             ErpInventory.product_id == p.id))
         assert inv.qty == 10
         mov = await s.scalar(select(ErpStockMovement).where(
-            ErpStockMovement.ref_id == order_id,
+            ErpStockMovement.tenant_id == tid,
+            ErpStockMovement.product_id == p.id,
             ErpStockMovement.type == "restock"))
         assert mov is not None and mov.qty == 2
         ev = await s.scalar(select(ErpOutboxEvent).where(
             ErpOutboxEvent.tenant_id == tid,
             ErpOutboxEvent.event_type == "inventory.adjusted",
-            ErpOutboxEvent.aggregate_id.like(f"{order_id}%:restock")))
+            ErpOutboxEvent.aggregate_id == mov.id))
         assert ev is not None
-        assert (ev.payload or {}).get("ref_id") == order_id
+        assert (ev.payload or {}).get("ref_id", "").startswith(
+            f"{order_id}:restock:")
         assert (ev.payload or {}).get("type") == "restock"
 
 

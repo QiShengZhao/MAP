@@ -267,6 +267,16 @@ const pl: Record<string, string> = {
   "price.taxCollected": "Podatek pobrany przy kasie",
   "checkout.dduDisclosure": "Cła importowe, podatki i opłaty za odprawę nie są pobierane przy kasie. Przewoźnik może pobrać je przy dostawie (DDU/DAP).",
   "checkout.estimatedDueOnDelivery": "Szacowane opłaty importowe przy dostawie: {amount}. To szacunek, a nie kwota pobrana przez nas.",
+  "emailPrefs.title": "Preferencje e-mail",
+  "emailPrefs.description": "Zarządzaj preferencjami newslettera i zrezygnuj w dowolnym momencie.",
+  "emailPrefs.enable": "Włącz e-maile marketingowe",
+  "emailPrefs.unsubscribe": "Wypisz się",
+  "emailPrefs.pending": "Aktualizowanie…",
+  "emailPrefs.enableSuccess": "✓ Preferencje zapisane. E-maile marketingowe są włączone dla tego adresu.",
+  "emailPrefs.unsubscribeSuccess": "✓ Preferencje zapisane. E-maile marketingowe są wyłączone dla tego adresu.",
+  "emailPrefs.nonEnumeration": "Ten formularz zwraca taką samą odpowiedź niezależnie od wcześniejszej subskrypcji adresu.",
+  "emailPrefs.footerLink": "Preferencje e-mail",
+  "emailPrefs.privacyControl": "Kontrola prywatności",
 };
 
 export default pl;

@@ -267,6 +267,16 @@ const de: Record<string, string> = {
   "price.taxOnDelivery": "Steuern bei Lieferung fällig",
   "checkout.dduDisclosure": "Einfuhrabgaben, Steuern und Zollabfertigungsgebühren werden beim Checkout nicht erhoben. Der Versanddienstleister kann sie bei Lieferung erheben (DDU/DAP).",
   "checkout.estimatedDueOnDelivery": "Geschätzte Einfuhrkosten bei Lieferung: {amount}. Dies ist eine Schätzung und kein vorausbezahlter Betrag.",
+  "emailPrefs.title": "E-Mail-Einstellungen",
+  "emailPrefs.description": "Verwalte deine Newsletter-Einstellungen und melde dich jederzeit ab.",
+  "emailPrefs.enable": "Marketing-E-Mails aktivieren",
+  "emailPrefs.unsubscribe": "Abbestellen",
+  "emailPrefs.pending": "Wird aktualisiert…",
+  "emailPrefs.enableSuccess": "✓ Einstellungen gespeichert. Marketing-E-Mails sind für diese Adresse aktiviert.",
+  "emailPrefs.unsubscribeSuccess": "✓ Einstellungen gespeichert. Marketing-E-Mails sind für diese Adresse deaktiviert.",
+  "emailPrefs.nonEnumeration": "Dieses Formular gibt unabhängig vom bisherigen Abostatus dieselbe Antwort zurück.",
+  "emailPrefs.footerLink": "E-Mail-Einstellungen",
+  "emailPrefs.privacyControl": "Datenschutzkontrolle",
 };
 
 export default de;

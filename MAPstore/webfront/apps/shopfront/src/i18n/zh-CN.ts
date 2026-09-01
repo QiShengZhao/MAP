@@ -308,6 +308,16 @@ const zh: Record<string, string> = {
   "price.taxOnDelivery": "税费由承运商到付",
   "checkout.dduDisclosure": "进口关税、税费和报关费不会在结账时收取。承运商可能在交付时收取这些费用（DDU/DAP）。",
   "checkout.estimatedDueOnDelivery": "预计交付时应付的进口费用：{amount}。这是估算金额，不代表已预先支付。",
+  "emailPrefs.title": "邮件偏好",
+  "emailPrefs.description": "管理邮件订阅偏好，随时可以选择退出。",
+  "emailPrefs.enable": "启用营销邮件",
+  "emailPrefs.unsubscribe": "退订",
+  "emailPrefs.pending": "更新中…",
+  "emailPrefs.enableSuccess": "✓ 偏好已保存，已为此地址启用营销邮件。",
+  "emailPrefs.unsubscribeSuccess": "✓ 偏好已保存，已为此地址停用营销邮件。",
+  "emailPrefs.nonEnumeration": "无论该地址此前是否订阅，本表单都会返回相同响应。",
+  "emailPrefs.footerLink": "邮件偏好",
+  "emailPrefs.privacyControl": "隐私控制",
 };
 
 

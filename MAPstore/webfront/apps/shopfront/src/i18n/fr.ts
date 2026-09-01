@@ -267,6 +267,16 @@ const fr: Record<string, string> = {
   "price.taxOnDelivery": "Taxes dues à la livraison",
   "checkout.dduDisclosure": "Les droits d’importation, taxes et frais de dédouanement ne sont pas perçus au paiement. Le transporteur peut les facturer à la livraison (DDU/DAP).",
   "checkout.estimatedDueOnDelivery": "Frais d’importation estimés à payer à la livraison : {amount}. Il s’agit d’une estimation, pas d’un montant payé à l’avance.",
+  "emailPrefs.title": "Préférences e-mail",
+  "emailPrefs.description": "Gérez vos préférences de newsletter et désabonnez-vous à tout moment.",
+  "emailPrefs.enable": "Activer les e-mails marketing",
+  "emailPrefs.unsubscribe": "Se désabonner",
+  "emailPrefs.pending": "Mise à jour…",
+  "emailPrefs.enableSuccess": "✓ Préférence enregistrée. Les e-mails marketing sont activés pour cette adresse.",
+  "emailPrefs.unsubscribeSuccess": "✓ Préférence enregistrée. Les e-mails marketing sont désactivés pour cette adresse.",
+  "emailPrefs.nonEnumeration": "Ce formulaire renvoie la même réponse, que l’adresse ait été abonnée ou non.",
+  "emailPrefs.footerLink": "Préférences e-mail",
+  "emailPrefs.privacyControl": "Contrôle de la confidentialité",
 };
 
 export default fr;

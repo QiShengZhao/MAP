@@ -267,6 +267,16 @@ const ja: Record<string, string> = {
   "price.taxOnDelivery": "関税等は配送時にお支払い",
   "checkout.dduDisclosure": "輸入関税、税金、通関手数料はチェックアウトでは徴収しません。配送業者が配達時に請求する場合があります（DDU/DAP）。",
   "checkout.estimatedDueOnDelivery": "配達時に支払う推定輸入費用：{amount}。これは見積もりであり、事前納付額ではありません。",
+  "emailPrefs.title": "メール設定",
+  "emailPrefs.description": "ニュースレターのメール設定を管理し、いつでも配信停止できます。",
+  "emailPrefs.enable": "マーケティングメールを有効にする",
+  "emailPrefs.unsubscribe": "配信停止",
+  "emailPrefs.pending": "更新中…",
+  "emailPrefs.enableSuccess": "✓ 設定を保存しました。このアドレスへのマーケティングメールを有効にしました。",
+  "emailPrefs.unsubscribeSuccess": "✓ 設定を保存しました。このアドレスへのマーケティングメールを停止しました。",
+  "emailPrefs.nonEnumeration": "以前の購読状況にかかわらず、このフォームは同じ応答を返します。",
+  "emailPrefs.footerLink": "メール設定",
+  "emailPrefs.privacyControl": "プライバシー管理",
 };
 
 export default ja;

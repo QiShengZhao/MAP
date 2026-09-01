@@ -7,6 +7,7 @@ the gates therefore apply equally to an API service, a worker, or a replay.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 from urllib.parse import urlsplit
@@ -227,6 +228,12 @@ class ModelDeploymentService:
         if target == "serving" and not bool(getattr(self.version, "is_routable", False)):
             raise ModelAdmissionError(
                 "ModelVersion must pass EvalSuite benchmarks and be routable before serving")
+        if target == "serving":
+            routing_weight = float(
+                getattr(self.deployment, "routing_weight", 0) or 0)
+            if not math.isfinite(routing_weight) or routing_weight <= 0:
+                raise ModelAdmissionError(
+                    "serving deployment requires a positive finite routing_weight")
         if (self.provider_type in {"self_hosted", "self-hosted", "local"}
                 and target in {"canary", "serving"}):
             if endpoint_contract is None:

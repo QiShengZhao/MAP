@@ -1,5 +1,6 @@
 """供应源适配器：把不同来源的商品字段统一成 Agent canonical payload。"""
 from dataclasses import dataclass
+from collections.abc import Mapping
 
 
 @dataclass(frozen=True)
@@ -10,10 +11,14 @@ class SourceAdapter:
     capabilities: tuple[str, ...]
 
     def normalize(self, raw: dict) -> dict:
+        if not isinstance(raw, Mapping):
+            raise ValueError("source offer must be an object")
         return raw
 
 
 def _first(raw: dict, *keys, default=""):
+    if not isinstance(raw, Mapping):
+        return default
     for key in keys:
         value = raw.get(key)
         if value not in (None, ""):
@@ -23,6 +28,8 @@ def _first(raw: dict, *keys, default=""):
 
 class _1688Adapter(SourceAdapter):
     def normalize(self, raw: dict) -> dict:
+        if not isinstance(raw, Mapping):
+            raise ValueError("source offer must be an object")
         return {
             **raw,
             "external_product_id": _first(
@@ -42,6 +49,8 @@ class _1688Adapter(SourceAdapter):
 
 class _AlibabaAdapter(SourceAdapter):
     def normalize(self, raw: dict) -> dict:
+        if not isinstance(raw, Mapping):
+            raise ValueError("source offer must be an object")
         return {
             **raw,
             "external_product_id": _first(
@@ -61,6 +70,8 @@ class _AlibabaAdapter(SourceAdapter):
 
 class _GenericAdapter(SourceAdapter):
     def normalize(self, raw: dict) -> dict:
+        if not isinstance(raw, Mapping):
+            raise ValueError("source offer must be an object")
         return {**raw, "source_channel": self.channel,
                 "external_product_id": _first(
                     raw, "external_product_id", "product_id", "id"),
@@ -76,6 +87,8 @@ def _money_cents(value) -> int:
 
 
 def _money_value(raw: dict, cents_key: str, *keys: str) -> int:
+    if not isinstance(raw, Mapping):
+        return 0
     if raw.get(cents_key) not in (None, ""):
         try:
             return int(raw[cents_key])
@@ -99,6 +112,8 @@ _ADAPTERS = {
 
 
 def get_source_adapter(channel: str) -> SourceAdapter:
+    if not isinstance(channel, str) or not channel.strip():
+        raise ValueError(f"unsupported source channel: {channel}")
     try:
         return _ADAPTERS[channel.strip().lower()]
     except KeyError as exc:

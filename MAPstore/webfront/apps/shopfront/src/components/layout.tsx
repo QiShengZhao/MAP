@@ -5,7 +5,7 @@ import { SmartLink } from "@/router/SmartLink";
 import { useI18n, type Lang } from "@/i18n";
 import { useCart } from "@/state/cart";
 import { useUI } from "@/state/ui";
-import { useCategories } from "@/api/hooks";
+import { useCategories, useSubscribeNewsletter } from "@/api/hooks";
 import { mockState } from "@/api/client";
 import { cn } from "@/lib/cn";
 import { money } from "@/lib/format";
@@ -437,6 +437,7 @@ export function MockBadge() {
 
 export function Footer() {
   const { t } = useI18n();
+  const subscribe = useSubscribeNewsletter();
   const [email, setEmail] = useState("");
   const cols = [
     {
@@ -483,12 +484,17 @@ export function Footer() {
             className="mt-5 flex max-w-xs gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              setEmail("");
+              if (!email.trim()) return;
+              subscribe.mutate(email.trim(), {
+                onSuccess: () => setEmail(""),
+              });
             }}
           >
-            <input className="input" placeholder={t("newsletter.placeholder")} value={email} onChange={(e) => setEmail(e.target.value)} />
-            <button className="btn-primary shrink-0" type="submit">→</button>
+            <input className="input" type="email" required aria-label={t("newsletter.placeholder")} placeholder={t("newsletter.placeholder")} value={email} onChange={(e) => setEmail(e.target.value)} />
+            <button className="btn-primary shrink-0 disabled:opacity-60" disabled={subscribe.isPending} type="submit">→</button>
           </form>
+          {subscribe.isSuccess && <p className="mt-2 text-xs text-jade">✓ {t("newsletter.success")}</p>}
+          {subscribe.isError && <p className="mt-2 text-xs text-coral">{(subscribe.error as Error).message}</p>}
         </div>
         {cols.map((c) => (
           <div key={c.title}>
@@ -509,6 +515,7 @@ export function Footer() {
         <Container className="flex flex-col items-center justify-between gap-2 py-5 text-xs text-ink-faint sm:flex-row">
           <span>{t("footer.copyright", { year: new Date().getFullYear(), trust: t("home.heroTrust") })}</span>
           <span className="flex gap-4">
+            <SmartLink to="/email-preferences" className="hover:text-cobalt-700">{t("emailPrefs.footerLink")}</SmartLink>
             <SmartLink to="/policy/terms" className="hover:text-cobalt-700">{t("policy.terms")}</SmartLink>
             <SmartLink to="/policy/privacy" className="hover:text-cobalt-700">{t("policy.privacy")}</SmartLink>
           </span>

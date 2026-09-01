@@ -2,16 +2,23 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
 from app.infra.db import get_db
-from app.api.deps import get_auth, require_admin
-from app.domain.models import SandboxSession, Session
+from app.api.deps import check_session_access, get_auth, require_admin
+from app.domain.models import SandboxSession, Session, WorkspaceMember
 from app.runtime.sandbox import SandboxManager, Sandbox
 
 router = APIRouter(prefix="/v1/sandboxes", tags=["sandbox"])
 
 @router.get("")
 async def list_sandboxes(auth=Depends(get_auth), db=Depends(get_db)):
-    rows = (await db.execute(select(SandboxSession).where(
-        SandboxSession.tenant_id == auth.tenant_id))).scalars().all()
+    q = select(SandboxSession).where(
+        SandboxSession.tenant_id == auth.tenant_id)
+    if not auth.is_admin:
+        q = (q.join(Session, Session.id == SandboxSession.session_id)
+             .join(WorkspaceMember,
+                   WorkspaceMember.workspace_id == Session.workspace_id)
+             .where(WorkspaceMember.user_id == auth.user_id,
+                    WorkspaceMember.tenant_id == auth.tenant_id))
+    rows = (await db.execute(q)).scalars().all()
     return [{"id": s.id, "session_id": s.session_id, "pod": s.pod_name,
              "status": s.status, "created_at": s.created_at.isoformat()}
             for s in rows]
@@ -19,9 +26,7 @@ async def list_sandboxes(auth=Depends(get_auth), db=Depends(get_db)):
 @router.delete("/{session_id}")
 async def terminate_sandbox(session_id: str, auth=Depends(get_auth),
                             db=Depends(get_db)):
-    s = await db.get(Session, session_id)
-    if not s or s.tenant_id != auth.tenant_id:
-        raise HTTPException(404)
+    await check_session_access(session_id, auth, db)
     await SandboxManager.terminate(auth.tenant_id, session_id)
     return {"ok": True}
 

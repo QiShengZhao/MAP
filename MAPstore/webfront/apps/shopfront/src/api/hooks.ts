@@ -125,6 +125,12 @@ export const useSubscribeNewsletter = () =>
       shopApi.subscribeNewsletter({ email, lang: currentLang() }),
   });
 
+export const useUnsubscribeNewsletter = () =>
+  useMutation({
+    mutationFn: (email: string) =>
+      shopApi.unsubscribeNewsletter({ email, lang: currentLang() }),
+  });
+
 export const useCreateReferral = () =>
   useMutation({ mutationFn: (payload: { email: string; friend_email: string }) => shopApi.createReferral(payload) });
 

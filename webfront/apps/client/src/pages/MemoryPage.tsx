@@ -12,7 +12,7 @@ export function MemoryPage() {
   const { data, isLoading } = useQuery({ queryKey: ["memories"], queryFn: () => user.listMemories() });
 
   const create = useMutation({
-    mutationFn: (content: string) => user.createMemory({ content }),
+    mutationFn: (content: string) => user.createMemory({ content, scope: "user" }),
     onSuccess: () => {
       setDraft("");
       qc.invalidateQueries({ queryKey: ["memories"] });
