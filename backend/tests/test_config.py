@@ -3,6 +3,12 @@ import pytest
 from app.config import Settings
 
 
+def test_cors_allowlist_recovers_compose_unquoted_list(monkeypatch):
+    monkeypatch.setenv("CORS_ORIGINS", "[https://a.example,https://b.example]")
+    assert Settings(_env_file=None).CORS_ORIGINS == [
+        "https://a.example", "https://b.example"]
+
+
 def _production_settings(**overrides):
     values = {
         "ENV": "production",

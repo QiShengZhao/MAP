@@ -4,9 +4,24 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from pydantic import field_validator, model_validator
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
+from pydantic_settings.sources import EnvSettingsSource
 
 log = logging.getLogger("config")
+
+
+class _CorsAllowlistEnvSource(EnvSettingsSource):
+    """Leave CORS allowlists for the Settings validator to decode.
+
+    Pydantic Settings otherwise JSON-decodes list fields before field
+    validators run.  Compose can emit an explicit bracketed allowlist without
+    JSON quotes, so only this field needs to reach the validator unchanged.
+    """
+
+    def decode_complex_value(self, field_name, field, value):
+        if field_name == "CORS_ORIGINS":
+            return value
+        return super().decode_complex_value(field_name, field, value)
 
 
 class Settings(BaseSettings):
@@ -518,6 +533,16 @@ class Settings(BaseSettings):
     # 构造 Judge"这个更早的服务层决策是两层不同的默认方向,互不覆盖。
     EVAL_LLM_JUDGE_SUITES: str = "[]"
 
+    @classmethod
+    def settings_customise_sources(
+            cls, settings_cls, init_settings: PydanticBaseSettingsSource,
+            env_settings: PydanticBaseSettingsSource,
+            dotenv_settings: PydanticBaseSettingsSource,
+            file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (init_settings, _CorsAllowlistEnvSource(settings_cls),
+                dotenv_settings, file_secret_settings)
+
     @field_validator("JWT_KEYS", "CORS_ORIGINS", "TRUSTED_HOSTS", mode="before")
     @classmethod
     def _parse_json_list_or_dict(cls, v: Any):
@@ -525,6 +550,18 @@ class Settings(BaseSettings):
             try:
                 return json.loads(v)
             except json.JSONDecodeError:
+                # Docker Compose interpolation can deserialize a JSON-looking
+                # list into ``[https://a,https://b]`` before placing it in a
+                # container environment.  It is still an explicit allow-list,
+                # just no longer valid JSON.  Recover only that narrow shape;
+                # all other malformed settings retain Pydantic's normal
+                # fail-closed validation behavior.
+                raw = v.strip()
+                if raw.startswith("[") and raw.endswith("]"):
+                    values = [item.strip().strip("'\"")
+                              for item in raw[1:-1].split(",")]
+                    if values and all(values):
+                        return values
                 return v
         return v
 

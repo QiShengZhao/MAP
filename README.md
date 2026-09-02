@@ -1781,6 +1781,10 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | `SANDBOX_BACKEND` | local | 现网 T-BIZ4 为 compose + `local`/`docker`；`k8s + gVisor` 仅在启用 K8s 沙箱时 |
 | `INTERNAL_TOKEN` | 弱默认值 | ≥32 字节随机 |
 
+`CORS_ORIGINS` 推荐以 JSON 数组写入外置环境文件。Compose 若在服务环境中把
+该数组转换为无引号的方括号白名单，运行时会只恢复这一受限列表形式；空项、通配符
+和其他不合法生产配置仍会拒绝启动。
+
 生产 `TRUSTED_HOSTS` 只列公网域名时，Platform API 会额外允许 Compose 内部 DNS
 主机 `api`，供 Catalog、Order、Support、ERP 通过带内部令牌的 RPC 调用；它不替代公网
 域名白名单。
