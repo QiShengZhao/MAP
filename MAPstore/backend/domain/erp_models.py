@@ -779,7 +779,8 @@ class ErpFulfillmentRule(Base):
     """订单物流/分仓规则：优先级最小且首个命中的规则生效。
 
     条件与动作都限制在可审计的白名单内；规则只在建履约批次时求值，命中结果
-    随 ``ErpFulfillmentItem`` 固化，避免规则更新改变已进入仓库作业的订单。
+    随 ``ErpFulfillmentItem`` 固化，避免规则更新改变已进入仓库作业的订单。主
+    承运商不可用时，会按 ``fallback_carrier_ids`` 的稳定顺序选择第一个可用通道。
     """
     __tablename__ = "erp_fulfillment_rules"
     __table_args__ = (
@@ -795,6 +796,9 @@ class ErpFulfillmentRule(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     conditions_json: Mapped[dict] = mapped_column(JSON, default=dict)
     carrier_id: Mapped[str] = mapped_column(String(36), default="")
+    # 主通道不可用时按给定顺序尝试。这里只存租户内 Carrier UUID，不存密钥
+    # 或承运商的 API 请求体；渠道可用性由 ERP 服务的受限环境变量判断。
+    fallback_carrier_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
     warehouse_id: Mapped[str] = mapped_column(String(36), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,

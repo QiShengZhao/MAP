@@ -56,6 +56,12 @@ async def test_rule_crud_preview_and_batch_assignment_are_tenant_scoped(
         json={"code": "RULE-CARRIER", "name": "Rule carrier"})
     assert carrier_response.status_code == 200, carrier_response.text
     carrier_id = carrier_response.json()["id"]
+    primary_response = await client.post(
+        "/v1/erp/carriers", headers=headers,
+        json={"code": "RULE-PRIMARY", "name": "Primary carrier",
+              "config": '{"countries":["CA"]}'})
+    assert primary_response.status_code == 200, primary_response.text
+    primary_carrier_id = primary_response.json()["id"]
     assert (await client.post(
         "/v1/erp/warehouses", headers=headers,
         json={"name": "US rule warehouse", "code": "US-RULE",
@@ -80,12 +86,15 @@ async def test_rule_crud_preview_and_batch_assignment_are_tenant_scoped(
         json={
             "name": "US orders", "priority": 10,
             "conditions": {"countries": ["us"], "min_total_cents": 1000},
-            "carrier_id": carrier_id, "warehouse_id": warehouse_id,
+            "carrier_id": primary_carrier_id,
+            "fallback_carrier_ids": [carrier_id],
+            "warehouse_id": warehouse_id,
         })
     assert created.status_code == 200, created.text
     rule = created.json()["rule"]
     assert rule["conditions"] == {
         "countries": ["US"], "min_total_cents": 1000}
+    assert rule["fallback_carrier_ids"] == [carrier_id]
     assert (await client.get(
         "/v1/erp/fulfillment/rules", headers=foreign_headers)).json() == {
             "rules": []}
@@ -114,6 +123,8 @@ async def test_rule_crud_preview_and_batch_assignment_are_tenant_scoped(
         json={"order_id": order_id})
     assert preview.status_code == 200, preview.text
     assert preview.json()["rule"]["id"] == rule["id"]
+    assert preview.json()["carrier_selection"]["selected_carrier_id"] == carrier_id
+    assert preview.json()["carrier_selection"]["fallback_used"] is True
 
     batch_response = await client.post(
         "/v1/erp/fulfillment/batches", headers=headers,
@@ -122,6 +133,8 @@ async def test_rule_crud_preview_and_batch_assignment_are_tenant_scoped(
     batch_id = batch_response.json()["id"]
     detail = (await client.get(
         f"/v1/erp/fulfillment/batches/{batch_id}", headers=headers)).json()
+    # The primary carrier only serves CA, so the US order uses the configured
+    # secondary channel. This is a real routing fallback, not a fake label.
     assert detail["orders"][0]["carrier"] == carrier_id
     assert detail["orders"][0]["routing_rule_id"] == rule["id"]
     assert detail["orders"][0]["warehouse_id"] == warehouse_id
@@ -139,6 +152,7 @@ async def test_rule_crud_preview_and_batch_assignment_are_tenant_scoped(
             ErpAuditEvent.tenant_id == tenant_id,
             ErpAuditEvent.action == "fulfillment_batch.created"))
         assert audit.after_json["rule_assignments"][0]["rule_id"] == rule["id"]
+        assert audit.after_json["rule_assignments"][0]["fallback_used"] is True
 
     updated = await client.patch(
         f"/v1/erp/fulfillment/rules/{rule['id']}", headers=headers,

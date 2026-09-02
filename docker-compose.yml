@@ -182,6 +182,14 @@ services:
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
       ERP_SUPPLIER_WEBHOOK_SECRET: ${ERP_SUPPLIER_WEBHOOK_SECRET:-}
       TRACK17_API_KEY: ${TRACK17_API_KEY:-}
+      # Carrier booking credentials are ERP-only.  They must live in the
+      # deployment secret file, never in carrier master-data JSON or frontend.
+      FOURPX_APP_KEY: ${FOURPX_APP_KEY:-}
+      FOURPX_APP_SECRET: ${FOURPX_APP_SECRET:-}
+      FOURPX_API_BASE: ${FOURPX_API_BASE:-https://open.au.4px.com/router/api/service}
+      YUNEXPRESS_CUSTOMER_CODE: ${YUNEXPRESS_CUSTOMER_CODE:-}
+      YUNEXPRESS_API_KEY: ${YUNEXPRESS_API_KEY:-}
+      YUNEXPRESS_API_BASE: ${YUNEXPRESS_API_BASE:-}
       DORIS_HOST: doris-fe
       DORIS_QUERY_PORT: "9030"
       DORIS_DATABASE: map_analytics

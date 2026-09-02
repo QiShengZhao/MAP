@@ -165,7 +165,7 @@ CRM 的销售核心由 `crm_accounts`、租户自有的 `crm_pipelines`/`crm_pip
 
 补充的历史与送达质量不依赖 AI：跨管道商机变更显式保存 from/to 管道与阶段，被当前商机或历史引用的管道/阶段都不能破坏性删除；含 split 的编辑器同时锁定会使数字跳转目标失效的步骤新增、删除和重排。Provider 终态按 `soft bounce < hard bounce < complaint` 单调升级且全部进入频控窗口，低严重度后到回执不会覆盖高严重度结论；Campaign 与 Variant 分组指标分别暴露投递尝试、硬/软退信、投诉、总退信率与投诉率。新营销事件还持久记录 `occurred_at` 是否由调用方提供，使同 key 重放能够区分字段缺省与显式时间；历史事件因无法反推该事实保留原比较语义。
 
-对应 schema 迁移保持单头线性链：`0158` 营销控制面 → `0159` CRM 销售核心 → `0160` 订单营销 session → `0161` 通知 provider receipt → `0162` 营销模板/实验 → `0163` Agent 控制审计 → `0164` 亚太开站幂等 → `0165` B2B 订单交接 → `0166` CRM 自定义属性/保存视图 → `0167` 订阅计费回执/发票交接 → `0168` CRM 生命周期/互动更正 → `0169` 营销模板版本 → `0170` Campaign 排除受众与 Flow 可靠性 → `0171` CRM 联系人合并 lineage → `0172` Platform→ERP 决策结算事件可靠 relay → `0173` 模型路由策略 authority → `0174` Waffo 订阅 webhook 持久回执 → `0175` CRM 多销售管道 → `0176` 履约路由规则 → `0177` 营销 provider feedback 回执账本。其中 CRM/营销迁移使用 ownership 记录区分新建和已有对象，downgrade 只回滚本迁移拥有的对象，缺少 ownership 证据时 fail closed 保留数据。PostgreSQL 对新增租户表应用统一 RLS。
+对应 schema 迁移保持单头线性链：`0158` 营销控制面 → `0159` CRM 销售核心 → `0160` 订单营销 session → `0161` 通知 provider receipt → `0162` 营销模板/实验 → `0163` Agent 控制审计 → `0164` 亚太开站幂等 → `0165` B2B 订单交接 → `0166` CRM 自定义属性/保存视图 → `0167` 订阅计费回执/发票交接 → `0168` CRM 生命周期/互动更正 → `0169` 营销模板版本 → `0170` Campaign 排除受众与 Flow 可靠性 → `0171` CRM 联系人合并 lineage → `0172` Platform→ERP 决策结算事件可靠 relay → `0173` 模型路由策略 authority → `0174` Waffo 订阅 webhook 持久回执 → `0175` CRM 多销售管道 → `0176` 履约路由规则 → `0177` 营销 provider feedback 回执账本 → `0178` 履约承运商有序备用通道。其中 CRM/营销迁移使用 ownership 记录区分新建和已有对象，downgrade 只回滚本迁移拥有的对象，缺少 ownership 证据时 fail closed 保留数据。PostgreSQL 对新增租户表应用统一 RLS。
 
 ### 非营销/CRM MVP 收口（2026-08-31）
 
@@ -781,8 +781,8 @@ PYTHONPATH=.. python -m app.scheduling.scheduler                        # 终端
 ```bash
 cd backend
 alembic current                    # 以目标数据库实际状态为准
-alembic heads                      # 当前仓库应为单头：0177
-alembic history                    # 0001 初始 schema → … → 0177 marketing provider feedback receipts
+alembic heads                      # 当前仓库应为单头：0178
+alembic history                    # 0001 初始 schema → … → 0178 fulfillment carrier fallbacks
 alembic revision --autogenerate -m "describe change"
 alembic upgrade head
 ```
@@ -870,7 +870,8 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │       ├── 20260831_0174_billing_webhook_receipts.py #   Waffo 订阅回调持久回执
 │   │       ├── 20260901_0175_crm_deal_pipelines.py       #   CRM 多销售管道与阶段
 │   │       ├── 20260901_0176_fulfillment_routing_rules.py #   履约路由规则与批次分配
-│   │       └── 20260901_0177_marketing_provider_feedback_receipts.py # provider feedback 回执账本（当前 head）
+│   │       ├── 20260901_0177_marketing_provider_feedback_receipts.py # provider feedback 回执账本
+│   │       └── 20260902_0178_fulfillment_carrier_fallbacks.py #   承运商有序备用通道（当前 head）
 │   ├── analytics/                     # 三期数据面（与 app/analytics 查询层分开）
 │   │   ├── ddl/                       #   000 库 → 007 冷热策略（维/事实/ODS/DWD/MV）
 │   │   ├── ingest/                    #   routine_load · pg_sync · domain_events_bridge
@@ -1626,6 +1627,16 @@ docker compose --env-file "$SHOP_ENV" up -d shop-catalog shop-order shop-support
 轨迹轮询和状态回写，后者负责采购物流追踪。两类轮询均由各自业务所有者服务常驻执行，
 独立商城部署不依赖平台/Agent scheduler。该值同样只能存在于权限为 `0600` 的外置生产
 密钥文件中；未配置时两个服务保持手工运单模式，不伪造在线物流轨迹。
+
+ERP 履约规则支持一个主承运商和至多 10 个有序备用承运商。建批次时按目的国、承运商
+启用状态和 `carrier.config` 中的非敏感 `countries`/`service_code`/`auto_book` 路由；主通道
+不覆盖目的国、停用、配置无效，或 API 自动下单通道缺少服务产品或凭据时，会选择下一个
+合格通道，并把尝试列表及是否降级写入审计。`GET /v1/erp/carriers/availability?country=US`
+仅返回无密钥的可用性状态。4PX 使用 `FOURPX_APP_KEY`/`FOURPX_APP_SECRET`，云途使用
+`YUNEXPRESS_CUSTOMER_CODE`/`YUNEXPRESS_API_KEY`，两组变量仅注入 `shop-erp`；绝不写入
+承运商 JSON、前端或 Git。当前流程在没有承运商签发的真实运单号时仍拒绝发货：多通道路由
+不会伪造标签或轨迹。完成双方账号、服务产品、发件人资料和商品报关资料后，再对各通道做
+sandbox 下单联调并启用自动打单。
 
 ERP「物流承运商」支持从 17TRACK 官方运输商代码目录导入：
 `GET /v1/erp/carriers/17track/catalog` 按名称、数字代码或国家搜索公开目录，

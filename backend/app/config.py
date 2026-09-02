@@ -290,6 +290,14 @@ class Settings(BaseSettings):
     TRACK17_API_KEY: str = ""
     TRACK17_API_BASE: str = "https://api.17track.net/track/v2.2"
     TRACK17_POLL_MINUTES: int = 30
+    # 跨境承运商下单凭据只注入 ERP。ERP 中的 carrier.config 只能保存
+    # 目的国/服务产品等非敏感路由字段，绝不能保存 app secret 或 API key。
+    FOURPX_APP_KEY: str = ""
+    FOURPX_APP_SECRET: str = ""
+    FOURPX_API_BASE: str = "https://open.au.4px.com/router/api/service"
+    YUNEXPRESS_CUSTOMER_CODE: str = ""
+    YUNEXPRESS_API_KEY: str = ""
+    YUNEXPRESS_API_BASE: str = ""
     ERP_SUPPLIER_WEBHOOK_SECRET: str = ""
 
     # 二期批次 A · N4：轨迹归档（L-E 数据管道）。默认开——这条管道的价值全在

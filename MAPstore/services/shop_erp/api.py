@@ -97,6 +97,8 @@ from MAPstore.services.shop_erp.fulfillment_saga import (
 from MAPstore.services.shop_erp.carrier_refs import resolve_carrier_code
 from MAPstore.services.shop_erp.fulfillment_rules import (
     active_fulfillment_rules, first_matching_rule)
+from MAPstore.services.shop_erp.carrier_routing import (
+    carrier_readiness, destination_country, select_carrier)
 from MAPstore.services.shop_erp.warehouse_routing import (
     route_fulfillment_package)
 from MAPstore.backend.platform_services.tracking17 import (
@@ -4085,15 +4087,24 @@ async def create_fulfillment_batch(body: BatchCreate,
                 matched = first_matching_rule(detail, rules)
                 if matched is None:
                     continue
+                selected_carrier = None
+                carrier_selection = None
                 if matched.carrier_id:
-                    carrier_exists = await s.scalar(select(ErpCarrier.id).where(
+                    candidate_ids = [matched.carrier_id,
+                                     *(matched.fallback_carrier_ids or [])]
+                    candidate_rows = (await s.scalars(select(ErpCarrier).where(
                         ErpCarrier.tenant_id == auth.tenant_id,
-                        ErpCarrier.id == matched.carrier_id,
-                        ErpCarrier.is_active.is_(True)))
-                    if carrier_exists is None:
+                        ErpCarrier.id.in_(candidate_ids)))).all()
+                    carrier_selection = select_carrier(
+                        candidate_rows, primary_id=matched.carrier_id,
+                        fallback_ids=matched.fallback_carrier_ids or [],
+                        country=destination_country(detail))
+                    selected_carrier = carrier_selection.selected
+                    if selected_carrier is None:
+                        destination = destination_country(detail) or "unknown"
                         raise HTTPException(
-                            409, f"fulfillment rule {matched.name} references "
-                                 "an inactive carrier")
+                            409, f"fulfillment rule {matched.name} has no "
+                                 f"eligible carrier for destination {destination}")
                 if matched.warehouse_id:
                     warehouse_exists = await s.scalar(select(ErpWarehouse.id).where(
                         ErpWarehouse.tenant_id == auth.tenant_id,
@@ -4104,9 +4115,9 @@ async def create_fulfillment_batch(body: BatchCreate,
                             409, f"fulfillment rule {matched.name} references "
                                  "an inactive warehouse")
                 applied_carrier = ""
-                if not it["carrier"] and matched.carrier_id:
-                    it["carrier"] = matched.carrier_id
-                    applied_carrier = matched.carrier_id
+                if not it["carrier"] and selected_carrier is not None:
+                    it["carrier"] = selected_carrier.id
+                    applied_carrier = selected_carrier.id
                 if matched.warehouse_id:
                     it["warehouse_id"] = matched.warehouse_id
                 if applied_carrier or matched.warehouse_id:
@@ -4114,6 +4125,11 @@ async def create_fulfillment_batch(body: BatchCreate,
                     rule_assignments.append({
                         "order_id": it["order_id"], "rule_id": matched.id,
                         "carrier_id": applied_carrier,
+                        "fallback_used": bool(carrier_selection
+                                              and carrier_selection.fallback_used),
+                        "carrier_attempts": (
+                            carrier_selection.as_dict()["attempts"]
+                            if carrier_selection is not None else []),
                         "warehouse_id": matched.warehouse_id or "",
                     })
         # 批次级承运商：全同则取该值，否则标记混合（__mixed__）
@@ -4224,6 +4240,28 @@ async def list_carriers(auth: AuthContext = Depends(get_auth),
         "is_active": c.is_active, "sort_order": c.sort_order,
         "config": c.config,
         "provider_code": _track17_provider_code(c)} for c in rows]}
+
+
+@router.get("/carriers/availability")
+async def carrier_availability(
+        country: str = Query("", max_length=2),
+        auth: AuthContext = Depends(get_auth),
+        db=Depends(get_db_erp)):
+    """Expose a secret-free operational view used by route configuration.
+
+    A carrier with ``auto_book`` is eligible only when its service product and
+    process-scoped credentials are configured. Manual/17TRACK records remain
+    visible but cannot be mistaken for an API label-purchase connection.
+    """
+    destination = country.strip().upper()
+    if destination and (len(destination) != 2 or not destination.isalpha()):
+        raise HTTPException(422, "country must be ISO-3166 alpha-2")
+    rows = (await db.scalars(select(ErpCarrier).where(
+        ErpCarrier.tenant_id == auth.tenant_id).order_by(
+            ErpCarrier.sort_order, ErpCarrier.created_at, ErpCarrier.id))).all()
+    return {"country": destination,
+            "carriers": [carrier_readiness(row, destination).as_dict()
+                         for row in rows]}
 
 
 @router.get("/carriers/17track/catalog")
