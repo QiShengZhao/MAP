@@ -54,6 +54,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
       JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
       PLATFORM_SERVICE_URL: http://api:8000
+      ORDER_SERVICE_URL: http://shop-order:8000
       ERP_SERVICE_URL: http://shop-erp:8000
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
     depends_on:

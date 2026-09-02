@@ -134,6 +134,13 @@ def test_shop_compose_scopes_production_secrets_to_owning_services() -> None:
         assert "ERP_SUPPLIER_WEBHOOK_SECRET" not in services[service]["environment"]
 
 
+def test_shop_compose_wires_catalog_to_order_pricing_authority() -> None:
+    """Catalog product detail needs Order-owned zone and tax-rule RPCs."""
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    assert services["shop-catalog"]["environment"]["ORDER_SERVICE_URL"] == (
+        "http://shop-order:8000")
+
+
 def test_shop_order_compose_injects_shop_stripe_secrets_explicitly() -> None:
     """Only shop-order receives the checkout key and webhook signing secret.
 
