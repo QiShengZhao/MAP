@@ -275,7 +275,7 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 | **数据库账号** | 每个商城库的 migration/admin owner 与 runtime 登录分离；runtime 为 `NOSUPERUSER NOBYPASSRLS`，只持有本库表与 sequence 的数据面权限 |
 | **Agent 引擎** | 二期四引擎与三期智能闭环统一归属 `agent` 微服务：`agent/engine`、`agent/execution`、`agent/intelligence`；旧 `backend/app/{engine,execution,intelligence}` 命名空间已删除 |
 | **X 应用边界** | 电商唯一物理实现位于 `MAPstore/`：微服务、Commerce Pack、纯电商模型/适配器、ERP/Storefront 源码与构建产物；旧目录与兼容符号链接均已删除，消费者直接使用 `MAPstore.*` |
-| **镜像边界** | `agent/Dockerfile` 承载 Agent 实现；`MAPstore/services/Dockerfile.microservice` 使用 catalog/order/support/erp 四个显式 stage，每个镜像只复制本服务、本域模型、contracts 与最小 runtime，不复制完整 `backend/app` 或其他商城服务实现 |
+| **镜像边界** | `agent/Dockerfile` 承载 Agent 实现；`MAPstore/services/Dockerfile.microservice` 使用 catalog/order/support/erp 四个显式 stage，每个镜像只复制本服务、本域模型、contracts 与经启动/支付链路测试覆盖的 `app.infra` 客户端白名单，不复制完整 `backend/app` 或其他商城服务实现 |
 | **数据面** | 本机 compose：`doris-fe` + `doris-be` 单节点（[ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md)）；交易面 VPS 与分析数据面分离，商城不依赖 Doris 才能提供基础服务 |
 
 #### 传统电商三端边界

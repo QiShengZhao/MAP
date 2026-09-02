@@ -15,7 +15,7 @@ COPY backend/app/infra/redis_client.py backend/app/infra/service_client.py backe
 COPY backend/app/infra/readiness.py backend/app/infra/readiness.py
 COPY backend/app/infra/nacos_registry.py backend/app/infra/object_storage.py backend/app/infra/ai_crawler.py backend/app/infra/social_crawler.py backend/app/infra/
 COPY backend/app/infra/lx_storage_guard.py /srv/backend/app/infra/lx_storage_guard.py
-COPY backend/app/infra/erp_inventory_client.py backend/app/infra/erp_storefront_client.py backend/app/infra/
+COPY backend/app/infra/erp_customer_client.py backend/app/infra/erp_inventory_client.py backend/app/infra/erp_marketing_client.py backend/app/infra/erp_storefront_client.py backend/app/infra/waffo.py backend/app/infra/
 COPY backend/app/infra/metric_repo.py backend/app/infra/metric_repo.py
 COPY backend/app/security/__init__.py backend/app/security/access_denial.py backend/app/security/hardening.py backend/app/security/jwt_keys.py backend/app/security/mailer.py backend/app/security/secret_box.py backend/app/security/
 COPY backend/app/observability/__init__.py backend/app/observability/tracing.py backend/app/observability/

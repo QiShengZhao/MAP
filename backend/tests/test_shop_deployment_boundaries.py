@@ -249,6 +249,19 @@ def test_erp_image_contains_durable_fulfillment_saga_model() -> None:
     assert "fulfillment_saga_models.py" in erp_stage
 
 
+def test_shop_images_copy_every_explicit_infra_client_dependency() -> None:
+    """The shared image allow-list must cover all shop ``app.infra`` imports."""
+    dockerfile = MICROSERVICE_DOCKERFILE.read_text(encoding="utf-8")
+    for module in (
+        "erp_customer_client.py",
+        "erp_inventory_client.py",
+        "erp_marketing_client.py",
+        "erp_storefront_client.py",
+        "waffo.py",
+    ):
+        assert f"backend/app/infra/{module}" in dockerfile
+
+
 async def test_settlement_accrual_uses_remote_shop_rate_snapshot(
         db_session, monkeypatch) -> None:
     """A split Order DB can accrue using a platform RPC DTO, not SellerShop ORM."""
