@@ -31,7 +31,7 @@ const es: Record<string, string> = {
   "home.heroTitle": 'Productos seleccionados, presentados con elegancia',
   "home.heroSub": 'Envío con seguimiento a destinos admitidos; la disponibilidad y el plazo estimado se confirman al pagar. El transportista puede cobrar los aranceles de importación, impuestos y gastos de despacho en la entrega.',
   "home.heroCta": 'Comprar ahora',
-  "home.heroTrust": '20+ idiomas · Pago seguro · Más de 500 000 pedidos',
+  "home.heroTrust": '22 idiomas · Pago alojado seguro · Envío con seguimiento a destinos compatibles',
   "home.catEyebrow": 'Explorar el catálogo',
   "home.catTitle": 'Comprar por categoría',
   "home.catSub": 'Encuentra lo que necesitas en nuestras categorías propias',

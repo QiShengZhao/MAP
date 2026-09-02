@@ -35,7 +35,7 @@ const zh: Record<string, string> = {
   "home.heroTitle": "甄选好物，优雅呈现",
   "home.heroSub": "为支持的目的地提供可追踪配送；结账时确认目的地可用性与预计时效。进口关税、税费和报关费可能由承运商在交付时收取。",
   "home.heroCta": "立即选购",
-  "home.heroTrust": "20+ 语言 · 安全结账 · 50 万+ 订单",
+  "home.heroTrust": "22 种语言 · 安全托管结账 · 支持地区全程追踪配送",
   "home.catEyebrow": "浏览全部分类",
   "home.catTitle": "按分类选购",
   "home.catSub": "在自营分类中轻松找到你所需",

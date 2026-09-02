@@ -31,7 +31,7 @@ const fr: Record<string, string> = {
   "home.heroTitle": 'Des produits sélectionnés, présentés avec élégance',
   "home.heroSub": 'Livraison suivie vers les destinations prises en charge ; la disponibilité et le délai estimé sont confirmés au paiement. Les droits d’importation, taxes et frais de dédouanement peuvent être facturés par le transporteur à la livraison.',
   "home.heroCta": 'Acheter maintenant',
-  "home.heroTrust": '20+ langues · Paiement sécurisé · 500 000+ commandes',
+  "home.heroTrust": '22 langues · Paiement hébergé sécurisé · Livraison suivie vers les destinations prises en charge',
   "home.catEyebrow": 'Parcourir le catalogue',
   "home.catTitle": 'Acheter par catégorie',
   "home.catSub": 'Trouvez ce dont vous avez besoin dans nos catégories',

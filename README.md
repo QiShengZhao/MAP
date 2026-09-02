@@ -66,7 +66,7 @@
 - **技术**：React + react-router + TanStack Query + Tailwind；SEO（JSON-LD / sitemap / SSR 兜底）。`/store/*` 由 Platform 网关转发给 Catalog，Catalog 镜像显式携带 `MAPstore/static/store`，避免服务健康但买家入口因缺构建产物返回 `404`
 - **SEO / AI 索引**：`/llms.txt` 保持纯文本五段结构，品牌简介稳定在 100–150 字符合同内，分类、商品、指南和内容页均从真实数据动态生成
 - **品牌图标**：页头、页脚、favicon 与社交分享图统一使用原创四色 `M` 几何标，替代旧“青”字印章；四色分别表达发现、选择、交易与履约
-- **i18n**：22 语种字典在 `MAPstore/webfront/apps/shopfront/src/i18n/`；导航、商品、购物车、结账、DDU/DAP、配送披露以及加载失败/重试等上线关键键均逐语种本地化，门禁会校验 22 个 locale、占位符一致性与禁用的 worldwide/190+/220+ 承诺，非关键缺词才回退英文；`ms` / `he` 已完成完整字典，不再是英文占位
+- **i18n**：22 语种字典在 `MAPstore/webfront/apps/shopfront/src/i18n/`；导航、商品、购物车、结账、DDU/DAP、配送披露以及加载失败/重试等上线关键键均逐语种本地化，门禁会校验 22 个 locale、占位符一致性并拒绝 worldwide/190+/220+ 或未经验证的累计订单量承诺；首页信任条只陈述 22 语种、安全托管结账与支持地区的追踪配送，非关键缺词才回退英文；`ms` / `he` 已完成完整字典，不再是英文占位
 - **真实数据**：商品/分类来自电商微服务 `GET /v1/shop/products`、`/v1/shop/categories`；支付用 Stripe + Waffo；履约/工单接入 `shop_support`
 - **商品优先买家路径**：首页只保留 Banner、搜索/导购、新品、一级分类、热卖、促销与信任信息，不再把官网式视频/编辑/社交长页放在进店首屏；无效分类明确显示空状态。商品详情的价格、库存、图片、规格和吸底加购统一绑定当前 SKU，购物车提示跨店隔离，结账在无有效运费报价时禁止提交并保留真实错误。
 - **支付方式展示**：`GET /v1/shop/payment-methods` 合并店铺配置的 APAC 方式与 PaymentChannel 选中的在线收单方式（例如 Stripe card），并分别按国家/币种过滤，避免结算页遗漏实际可用的收单渠道

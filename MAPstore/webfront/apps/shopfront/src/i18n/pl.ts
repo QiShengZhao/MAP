@@ -31,7 +31,7 @@ const pl: Record<string, string> = {
   "home.heroTitle": 'Starannie wybrane produkty, dostarczane z gracją',
   "home.heroSub": 'Śledzona wysyłka do obsługiwanych miejsc docelowych; dostępność i szacowany czas są potwierdzane przy kasie. W przypadku DDU/DAP przewoźnik może pobrać przy dostawie cła importowe, podatki i opłaty za odprawę.',
   "home.heroCta": 'Kup teraz',
-  "home.heroTrust": '20+ języków · Bezpieczne zamówienie · Ponad 500 000 zamówień',
+  "home.heroTrust": '22 języki · Bezpieczny hostowany checkout · Śledzona dostawa do obsługiwanych miejsc',
   "home.catEyebrow": 'Przeglądaj katalog',
   "home.catTitle": 'Kupuj wg kategorii',
   "home.catSub": 'Znajdź to, czego potrzebujesz w naszych kategoriach',

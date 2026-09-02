@@ -31,7 +31,7 @@ const tr: Record<string, string> = {
   "home.heroTitle": 'Özenle seçilmiş ürünler, zarif bir şekilde kapınızda',
   "home.heroSub": 'Desteklenen varış noktalarına takipli gönderim; uygunluk ve tahmini süre ödeme sırasında doğrulanır. DDU/DAP kapsamında ithalat vergileri, harçlar ve gümrükleme ücretleri teslimatta taşıyıcı tarafından tahsil edilebilir.',
   "home.heroCta": 'Şimdi alışveriş yap',
-  "home.heroTrust": '20+ dil · Güvenli ödeme · 500.000+ sipariş',
+  "home.heroTrust": '22 dil · Güvenli barındırılan ödeme · Desteklenen bölgelere takipli teslimat',
   "home.catEyebrow": 'Kataloğa göz at',
   "home.catTitle": 'Kategoriye göre alışveriş',
   "home.catSub": 'İhtiyacınız olanı kendi kategorilerimizde bulun',

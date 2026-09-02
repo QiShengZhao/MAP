@@ -31,7 +31,7 @@ const ja: Record<string, string> = {
   "home.heroTitle": '厳選された品を、優雅に',
   "home.heroSub": '対応する配送先へ追跡付きでお届けします。配送先の利用可否とお届け予定日数はチェックアウトで確認できます。輸入関税、税金、通関手数料は配達時に配送業者が請求する場合があります。',
   "home.heroCta": '今すぐ購入',
-  "home.heroTrust": '20言語以上 · 安全な決済 · 50万件超の注文',
+  "home.heroTrust": '22言語 · 安全なホスト型決済 · 対応地域への追跡配送',
   "home.catEyebrow": 'カテゴリーを見る',
   "home.catTitle": 'カテゴリーから探す',
   "home.catSub": '自社カテゴリーから、お探しの商品が見つかります',

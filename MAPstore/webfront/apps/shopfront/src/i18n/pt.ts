@@ -31,7 +31,7 @@ const pt: Record<string, string> = {
   "home.heroTitle": 'Produtos selecionados, entregues com elegância',
   "home.heroSub": 'Envio rastreável para destinos compatíveis; disponibilidade e prazo estimado confirmados no checkout. Em DDU/DAP, direitos aduaneiros, impostos e taxas de despacho podem ser cobrados pela transportadora na entrega.',
   "home.heroCta": 'Comprar agora',
-  "home.heroTrust": '20+ idiomas · Checkout seguro · Mais de 500 mil pedidos',
+  "home.heroTrust": '22 idiomas · Checkout hospedado seguro · Entrega rastreada para destinos compatíveis',
   "home.catEyebrow": 'Explorar o catálogo',
   "home.catTitle": 'Comprar por categoria',
   "home.catSub": 'Encontre o que precisa nas nossas categorias próprias',

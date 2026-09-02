@@ -88,6 +88,22 @@ def test_brand_name_kept_untranslated(path: Path):
     assert _parse_dict(path).get("home.mq6") == "MAP Shop"
 
 
+@pytest.mark.parametrize("path", _locale_files(), ids=lambda p: p.stem)
+def test_hero_trust_has_no_unverified_order_volume_claim(path: Path):
+    """首页信任条只能描述已验证能力，不能伪造累计订单量。"""
+    value = _parse_dict(path).get("home.heroTrust", "").casefold()
+    assert value
+    forbidden = (
+        "500 000", "500.000", "500,000", "500 mil",
+        "50 万", "50 萬", "50万", "50만",
+        " orders", "bestellungen", "commandes", "pedidos", "ordini",
+        "bestellingen", "beställningar", "zamówień", "заказов",
+        "sipariş", "订单", "訂單", "注文", "주문",
+    )
+    found = [claim for claim in forbidden if claim in value]
+    assert not found, f"{path.stem} 的 home.heroTrust 含未验证订单量：{found}"
+
+
 def test_shopfront_reads_copy_from_mapstore_dictionary():
     """页面必须消费新 provider 的键，而不是旧版静态 shop.js。"""
     source = (SHOP_SRC / "pages/shop.tsx").read_text(encoding="utf-8")

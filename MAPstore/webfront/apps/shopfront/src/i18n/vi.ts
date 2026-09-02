@@ -31,7 +31,7 @@ const vi: Record<string, string> = {
   "home.heroTitle": 'Hàng hoá toàn cầu, giao tận nơi với phong cách tinh tế',
   "home.heroSub": 'Giao hàng đến các điểm đến được hỗ trợ; khả năng cung cấp và thời gian ước tính được xác nhận khi thanh toán. Mặc định áp dụng DDU/DAP và đơn vị vận chuyển có thể thu phí nhập khẩu khi giao hàng.',
   "home.heroCta": 'Mua ngay',
-  "home.heroTrust": 'Hỗ trợ 20+ ngôn ngữ · Thanh toán an toàn · Điểm đến được hỗ trợ',
+  "home.heroTrust": '22 ngôn ngữ · Thanh toán lưu trữ an toàn · Giao hàng có theo dõi đến điểm đến được hỗ trợ',
   "home.catEyebrow": 'Khám phá danh mục',
   "home.catTitle": 'Mua sắm theo danh mục',
   "home.catSub": 'Tìm thứ bạn cần trong các danh mục của chúng tôi',

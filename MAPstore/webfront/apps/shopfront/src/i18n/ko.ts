@@ -31,7 +31,7 @@ const ko: Record<string, string> = {
   "home.heroTitle": '엄선한 상품을, 우아하게',
   "home.heroSub": '지원되는 목적지에 추적 배송을 제공합니다. 목적지 이용 가능 여부와 예상 배송 기간은 결제 단계에서 확인할 수 있습니다. 수입 관세, 세금 및 통관 수수료는 배송 시 운송업체가 청구할 수 있습니다.',
   "home.heroCta": '지금 쇼핑하기',
-  "home.heroTrust": '20개 이상 언어 · 안전한 결제 · 50만 건 이상 주문',
+  "home.heroTrust": '22개 언어 · 안전한 호스팅 결제 · 지원 지역 추적 배송',
   "home.catEyebrow": '카테고리 둘러보기',
   "home.catTitle": '카테고리별 쇼핑',
   "home.catSub": '필요한 상품을 자영 카테고리에서 쉽게 찾아보세요',

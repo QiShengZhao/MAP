@@ -31,7 +31,7 @@ const id: Record<string, string> = {
   "home.heroTitle": 'Barang dari seluruh dunia, diantar dengan elegan',
   "home.heroSub": 'Pengiriman ke tujuan yang didukung; ketersediaan dan perkiraan waktu dikonfirmasi saat checkout. Berlaku DDU/DAP secara default, dan kurir dapat menagih biaya impor saat pengantaran.',
   "home.heroCta": 'Belanja sekarang',
-  "home.heroTrust": '20+ bahasa · Pembayaran aman · Tujuan yang didukung',
+  "home.heroTrust": '22 bahasa · Checkout terhost aman · Pengiriman terlacak ke tujuan yang didukung',
   "home.catEyebrow": 'Jelajahi katalog',
   "home.catTitle": 'Belanja per kategori',
   "home.catSub": 'Temukan yang Anda butuhkan dalam kategori kami',

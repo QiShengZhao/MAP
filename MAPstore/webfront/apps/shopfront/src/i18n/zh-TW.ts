@@ -31,7 +31,7 @@ const zh_TW: Record<string, string> = {
   "home.heroTitle": '嚴選好物，優雅呈現',
   "home.heroSub": '為支援的目的地提供可追蹤配送；結帳時確認目的地可用性與預計時效。進口關稅、稅費和報關費可能由承運商在交付時收取。',
   "home.heroCta": '立即選購',
-  "home.heroTrust": '20+ 種語言 · 安全結帳 · 50 萬+ 訂單',
+  "home.heroTrust": '22 種語言 · 安全託管結帳 · 支援地區全程追蹤配送',
   "home.catEyebrow": '瀏覽全部分類',
   "home.catTitle": '依分類選購',
   "home.catSub": '在自營分類中輕鬆找到你所需',

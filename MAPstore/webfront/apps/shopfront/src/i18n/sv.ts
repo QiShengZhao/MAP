@@ -31,7 +31,7 @@ const sv: Record<string, string> = {
   "home.heroTitle": 'Omsorgsfullt utvalda varor, levererade med grace',
   "home.heroSub": 'Spårbar frakt till destinationer som stöds; tillgänglighet och beräknad leveranstid bekräftas i kassan. Vid DDU/DAP kan transportören ta ut importtullar, skatter och klareringsavgifter vid leverans.',
   "home.heroCta": 'Handla nu',
-  "home.heroTrust": '20+ språk · Säker betalning · 500 000+ beställningar',
+  "home.heroTrust": '22 språk · Säker värdbaserad betalning · Spårad leverans till destinationer som stöds',
   "home.catEyebrow": 'Bläddra i katalogen',
   "home.catTitle": 'Handla per kategori',
   "home.catSub": 'Hitta vad du behöver i våra egna kategorier',

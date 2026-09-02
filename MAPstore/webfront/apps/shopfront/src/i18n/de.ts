@@ -31,7 +31,7 @@ const de: Record<string, string> = {
   "home.heroTitle": 'Ausgewählte Produkte, elegant präsentiert',
   "home.heroSub": 'Versand mit Sendungsverfolgung an unterstützte Ziele; Verfügbarkeit und voraussichtliche Laufzeit werden beim Checkout bestätigt. Einfuhrabgaben, Steuern und Zollabfertigungsgebühren können bei Lieferung vom Versanddienstleister erhoben werden.',
   "home.heroCta": 'Jetzt einkaufen',
-  "home.heroTrust": '20+ Sprachen · Sicherer Checkout · Über 500 000 Bestellungen',
+  "home.heroTrust": '22 Sprachen · Sicher gehosteter Checkout · Sendungsverfolgung in unterstützte Länder',
   "home.catEyebrow": 'Katalog durchstöbern',
   "home.catTitle": 'Nach Kategorie einkaufen',
   "home.catSub": 'Finden Sie, was Sie brauchen, in unseren eigenen Kategorien',

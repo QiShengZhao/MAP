@@ -31,7 +31,7 @@ const it: Record<string, string> = {
   "home.heroTitle": 'Prodotti selezionati, consegnati con eleganza',
   "home.heroSub": 'Spedizione tracciabile verso destinazioni supportate; disponibilità e tempi stimati sono confermati al checkout. Con DDU/DAP, dazi, imposte e spese di sdoganamento possono essere riscossi dal corriere alla consegna.',
   "home.heroCta": 'Acquista ora',
-  "home.heroTrust": '20+ lingue · Pagamento sicuro · Oltre 500 000 ordini',
+  "home.heroTrust": '22 lingue · Checkout ospitato sicuro · Spedizione tracciata verso destinazioni supportate',
   "home.catEyebrow": 'Esplora il catalogo',
   "home.catTitle": 'Acquista per categoria',
   "home.catSub": 'Trova ciò che ti serve nelle nostre categorie',

@@ -31,7 +31,7 @@ const nl: Record<string, string> = {
   "home.heroTitle": 'Zorgvuldig geselecteerde producten, elegant bezorgd',
   "home.heroSub": 'Traceerbare verzending naar ondersteunde bestemmingen; beschikbaarheid en geschatte levertijd worden bij het afrekenen bevestigd. Bij DDU/DAP kunnen invoerrechten, belastingen en inklaringskosten door de vervoerder bij levering worden geïnd.',
   "home.heroCta": 'Nu winkelen',
-  "home.heroTrust": '20+ talen · Veilig afrekenen · 500 000+ bestellingen',
+  "home.heroTrust": '22 talen · Veilig gehost afrekenen · Verzending met tracking naar ondersteunde bestemmingen',
   "home.catEyebrow": 'Blader door de catalogus',
   "home.catTitle": 'Winkelen per categorie',
   "home.catSub": 'Vind wat je nodig hebt in onze eigen categorieën',
