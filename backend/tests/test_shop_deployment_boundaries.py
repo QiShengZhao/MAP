@@ -301,6 +301,83 @@ async def test_settlement_accrual_uses_remote_shop_rate_snapshot(
     }
 
 
+async def test_internal_platform_shop_routes_bind_rls_context(monkeypatch) -> None:
+    """Trusted shop RPCs must bind tenant/service RLS before local queries."""
+    from app.api import routes_internal
+    from app.infra import service_client
+
+    events: list[tuple[str, str]] = []
+
+    class FakeDb:
+        async def commit(self):
+            events.append(("commit", ""))
+
+    class FakePlatformClient:
+        def __init__(self, force_local=False):
+            assert force_local is True
+
+        async def platform_tenant_id(self, db):
+            events.append(("platform_tenant_id", ""))
+            return "platform-tenant"
+
+        async def ensure_platform_shop(self, db):
+            events.append(("ensure", ""))
+            return {"id": "platform-shop"}
+
+        async def apply_seller_shop(self, *, tenant_id, **kwargs):
+            events.append(("apply", tenant_id))
+            return {"ok": True}
+
+        async def list_active_seller_shops(self, db):
+            events.append(("list", ""))
+            return []
+
+        async def seller_shop_by_tenant(self, tenant_id, db):
+            events.append(("by_tenant", tenant_id))
+            return {"exists": False}
+
+        async def seller_shop_by_slug(self, slug, db):
+            events.append(("by_slug", slug))
+            return {"exists": False}
+
+    async def fake_set_tenant_context(db, tenant_id):
+        events.append(("tenant_context", tenant_id))
+
+    async def fake_set_service_context(db):
+        events.append(("service_context", ""))
+
+    monkeypatch.setattr(service_client, "PlatformClient", FakePlatformClient)
+    monkeypatch.setattr(routes_internal, "set_tenant_context",
+                        fake_set_tenant_context)
+    monkeypatch.setattr(routes_internal, "set_service_context",
+                        fake_set_service_context)
+    db = FakeDb()
+
+    req = routes_internal.SellerShopApplyReq(
+        tenant_id="seller-tenant", store_name="Seller", store_slug="seller")
+    await routes_internal.internal_apply_shop(req, db)
+    await routes_internal.internal_list_shops(db)
+    await routes_internal.internal_shop_by_tenant("lookup-tenant", db)
+    await routes_internal.internal_ensure_platform_shop(db)
+    await routes_internal.internal_shop_by_slug("seller", db)
+
+    assert events == [
+        ("tenant_context", "seller-tenant"),
+        ("apply", "seller-tenant"),
+        ("commit", ""),
+        ("service_context", ""),
+        ("list", ""),
+        ("tenant_context", "lookup-tenant"),
+        ("by_tenant", "lookup-tenant"),
+        ("platform_tenant_id", ""),
+        ("tenant_context", "platform-tenant"),
+        ("ensure", ""),
+        ("commit", ""),
+        ("service_context", ""),
+        ("by_slug", "seller"),
+    ]
+
+
 def test_shop_order_image_loads_mailer_before_serving_orders() -> None:
     """A missing notification dependency must fail readiness, not checkout."""
     dockerfile = MICROSERVICE_DOCKERFILE.read_text(encoding="utf-8")

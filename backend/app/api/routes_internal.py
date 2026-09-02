@@ -3,7 +3,7 @@ from fastapi import APIRouter, Header, HTTPException, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from app.config import settings
-from app.infra.db import get_db, set_tenant_context
+from app.infra.db import get_db, set_service_context, set_tenant_context
 from app.infra.redis_client import redis_client
 from app.domain.models import Artifact, Run, RunStatus
 
@@ -64,6 +64,7 @@ class SellerShopApplyReq(BaseModel):
 async def internal_apply_shop(req: SellerShopApplyReq, db=Depends(get_db)):
     """Platform-owned write boundary for ERP seller applications."""
     from app.infra.service_client import PlatformClient
+    await set_tenant_context(db, req.tenant_id)
     result = await PlatformClient(force_local=True).apply_seller_shop(
         tenant_id=req.tenant_id, store_name=req.store_name,
         store_slug=req.store_slug, store_logo=req.store_logo,
@@ -75,6 +76,7 @@ async def internal_apply_shop(req: SellerShopApplyReq, db=Depends(get_db)):
 @router.get("/platform/shops", dependencies=[Depends(verify_internal)])
 async def internal_list_shops(db=Depends(get_db)):
     from app.infra.service_client import PlatformClient
+    await set_service_context(db)
     return await PlatformClient(force_local=True).list_active_seller_shops(db)
 
 
@@ -82,6 +84,7 @@ async def internal_list_shops(db=Depends(get_db)):
             dependencies=[Depends(verify_internal)])
 async def internal_shop_by_tenant(tenant_id: str, db=Depends(get_db)):
     from app.infra.service_client import PlatformClient
+    await set_tenant_context(db, tenant_id)
     return await PlatformClient(force_local=True).seller_shop_by_tenant(
         tenant_id, db)
 
@@ -91,7 +94,10 @@ async def internal_shop_by_tenant(tenant_id: str, db=Depends(get_db)):
 async def internal_ensure_platform_shop(db=Depends(get_db)):
     """Idempotently create the Platform-owned default storefront."""
     from app.infra.service_client import PlatformClient
-    result = await PlatformClient(force_local=True).ensure_platform_shop(db)
+    client = PlatformClient(force_local=True)
+    tenant_id = await client.platform_tenant_id(db)
+    await set_tenant_context(db, tenant_id)
+    result = await client.ensure_platform_shop(db)
     await db.commit()
     return result
 
@@ -99,6 +105,7 @@ async def internal_ensure_platform_shop(db=Depends(get_db)):
 @router.get("/platform/shops/{slug}", dependencies=[Depends(verify_internal)])
 async def internal_shop_by_slug(slug: str, db=Depends(get_db)):
     from app.infra.service_client import PlatformClient
+    await set_service_context(db)
     return await PlatformClient(force_local=True).seller_shop_by_slug(slug, db)
 
 class SidecarArtifactReq(BaseModel):
