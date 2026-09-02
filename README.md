@@ -1215,6 +1215,11 @@ POST   /v1/sandboxes/{id}/exec     执行命令
 会发送给模型，不能通过提示词或编排 JSON 降级。直接暴露给模型的仅是 MCP 输入
 schema；MCP 服务不能从公网匿名调用。
 
+Compose 部署把 Agent 控制面连接显式注入为 `AGENT_CONTROL_DATABASE_URL`（当前默认与
+平台库同集群）；即使 `DB_ALLOW_SHARED_FALLBACK=false`，API、Agent、Worker 仍可加载
+MCP Server、服务账号和工作流定义。控制面拆库时只需改为专用连接，不可依赖隐式
+fallback。
+
 </details>
 
 <details>

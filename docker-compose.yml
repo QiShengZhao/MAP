@@ -8,6 +8,10 @@ services:
     # and port explicit here while the host-side analytics tools continue to
     # use their 127.0.0.1:9030 defaults.
     environment:
+      # The Agent control-plane authority is intentionally explicit.  This
+      # deployment keeps it on the platform Postgres cluster, but disabling
+      # shared fallback must not make Agent/MCP workflows silently unavailable.
+      AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
       CATALOG_DATABASE_URL: ""
       ORDER_DATABASE_URL: ""
       SUPPORT_DATABASE_URL: ""
@@ -197,6 +201,8 @@ services:
     build: { context: ., dockerfile: agent/Dockerfile }
     restart: unless-stopped
     env_file: .env
+    environment:
+      AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
     depends_on: [postgres, redis, nacos]
     command: uvicorn agent.main:app --host 0.0.0.0 --port 8000
     healthcheck:
@@ -208,6 +214,8 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
+    environment:
+      AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
     depends_on: [postgres, redis, minio, nacos]
     volumes: ["newapidata:/newapi-data:ro"]
     command: python -m agent.execution.worker
@@ -219,6 +227,7 @@ services:
     # pg_sync 的宿主开发默认是 127.0.0.1:5433；容器内必须走
     # postgres:5432，否则调度器的同步 tick 会持续失败并拒绝心跳。
     environment:
+      AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
       CATALOG_DATABASE_URL: ""
       ORDER_DATABASE_URL: ""
       SUPPORT_DATABASE_URL: ""
