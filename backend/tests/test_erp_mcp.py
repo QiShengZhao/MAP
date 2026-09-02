@@ -23,6 +23,9 @@ class _ScalarsResult:
 class FakeDb:
     """最小 DB 桩：scalars 返回空、scalar 返回 None（查询类工具的空库行为）。"""
 
+    # set_tenant_context is a no-op for a non-PostgreSQL test session.
+    bind = None
+
     async def scalars(self, stmt):
         return _ScalarsResult([])
 

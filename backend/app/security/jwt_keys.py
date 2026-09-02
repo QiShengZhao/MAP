@@ -15,7 +15,7 @@ def _keys() -> dict[str, str]:
 
 
 def _issue(sub: str, tenant_id: str, role: str, typ: str, ttl: int,
-           *, platform_admin: bool = False) -> str:
+           *, platform_admin: bool = False, scopes: list[str] | None = None) -> str:
     now = int(time.time())
     payload = {
         "sub": sub, "tid": tenant_id, "role": role, "typ": typ,
@@ -23,6 +23,8 @@ def _issue(sub: str, tenant_id: str, role: str, typ: str, ttl: int,
     }
     if platform_admin:
         payload["padm"] = True
+    if scopes is not None:
+        payload["scopes"] = list(scopes)
     return jwt.encode(
         payload,
         _keys()[settings.JWT_ACTIVE_KID], algorithm="HS256",
@@ -37,6 +39,18 @@ def issue_access(sub: str, tenant_id: str, role: str, *, platform_admin: bool = 
 def issue_refresh(sub: str, tenant_id: str, *, platform_admin: bool = False) -> str:
     return _issue(sub, tenant_id, "", "refresh", settings.JWT_REFRESH_TTL_SECONDS,
                     platform_admin=platform_admin)
+
+
+def issue_mcp_agent(sub: str, tenant_id: str, role: str,
+                    scopes: list[str]) -> str:
+    """Issue a short-lived assertion for one configured MCP service account.
+
+    The assertion itself carries no reusable database credential.  The Shop
+    and ERP MCP authorities resolve ``sub`` over their authenticated internal
+    service boundary for every request, which makes service-account
+    deactivation effective immediately instead of waiting for this TTL.
+    """
+    return _issue(sub, tenant_id, role, "mcp_agent", 60, scopes=scopes)
 
 
 def verify(token: str) -> dict:

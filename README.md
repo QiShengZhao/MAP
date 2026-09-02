@@ -659,8 +659,8 @@ queued ──► running ──► awaiting_approval ──► running
 | 服务 | 职责 | 物理数据库 | 跨域方式 |
 |---|---|---|---|
 | `shop-catalog` | 分类、商品、规格、评价、内容/SEO | `shop_catalog` | Catalog internal HTTP API |
-| `shop-order` | 下单、支付、退款、运费、券、履约 | `shop_order` | Order internal HTTP API + outbox |
-| `shop-erp` | 商家后台、采购/库存、渠道、CRM 销售、营销控制面 + `/mcp` | `shop_erp` | ERP internal HTTP API + outbox |
+| `shop-order` | 下单、支付、退款、运费、券、履约 + 商城运营 `/mcp` | `shop_order` | Order internal HTTP API + outbox |
+| `shop-erp` | 商家后台、采购/库存、渠道、CRM 销售、营销控制面 + ERP `/mcp` | `shop_erp` | ERP internal HTTP API + outbox |
 | `shop-support` | 客服工单、SLA | `shop_support` | Support internal HTTP API |
 
 平台 API 只保留认证、授权和 HTTP facade；它不加载上述服务的 router/ORM，
@@ -1189,11 +1189,31 @@ PUT    /v1/mcp-servers/{id}        更新
 DELETE /v1/mcp-servers/{id}        删除
 POST   /v1/mcp-servers/{id}/test   连通性测试
 
+# 商城内置 MCP（Compose 内网地址）
+POST   http://shop-order:8000/mcp  # operations.overview / orders.* /
+                                   # fulfillment.list_exceptions /
+                                   # refunds.list_pending；发货、退款均需审批
+POST   http://shop-erp:8000/mcp    # 商品、库存、补货、采购、供应商与铺货计划
+
 # 代码沙箱（gVisor）
 GET    /v1/sandboxes               沙箱列表
 DELETE /v1/sandboxes/{id}          销毁
 POST   /v1/sandboxes/{id}/exec     执行命令
 ```
+
+用 [`backend/scripts/seed_commerce_operator_mcp.py`](backend/scripts/seed_commerce_operator_mcp.py)
+可为一个租户创建可撤销的 `commerce-operator-mcp` 服务账号（`operator` 角色与
+`commerce:*` / `erp:*` 最小 scope），把其非敏感账号 ID 注册到 `shop-mcp` 和
+`erp-mcp` 两个连接，并播种只读的「商城日常运营巡检」Agent/工作流。运行时会为
+每次 MCP 调用签发短时断言；商城服务再实时校验账号仍处于启用状态，因此配置不
+保存服务账号明文密钥，撤销即时生效。人类直接调用仍要求租户 `owner/admin` JWT。
+
+商城 MCP 的订单数据始终按卖家租户过滤，买家邮箱和地址只返回最小化脱敏快照。
+`fulfillment.create_shipment`、`refunds.execute` 和 ERP
+`distribution.approve` 都在 MCP 工具权威定义中标为 `requires_approval`：工作流
+执行器会先创建既有 HITL 审批，拒绝或超时不会向业务服务发出调用。工具元数据不
+会发送给模型，不能通过提示词或编排 JSON 降级。直接暴露给模型的仅是 MCP 输入
+schema；MCP 服务不能从公网匿名调用。
 
 </details>
 

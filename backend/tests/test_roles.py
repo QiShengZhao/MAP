@@ -4,6 +4,7 @@ import hashlib
 import pytest
 from sqlalchemy import select
 
+from app.config import settings
 from app.api.deps import AuthContext
 from app.domain.d5_roles import (
     AgentServiceAccount, ROLE_FINANCE, ROLE_OPERATIONS, ROLE_SUPPORT,
@@ -77,11 +78,28 @@ async def test_agent_account_crud_via_http(client):
     assert "token" not in listed[0]
     assert listed[0]["name"] == "shipbot"
 
+    # Commerce MCP services resolve only an account ID over their internal
+    # boundary; the reusable creation token is never returned from it.
+    resolved = await client.post("/internal/agent/resolve", headers={
+        "X-Internal-Token": settings.INTERNAL_TOKEN,
+        "X-Agent-Account-Id": created["id"],
+    })
+    assert resolved.status_code == 200
+    assert resolved.json() == {
+        "id": created["id"], "tenant_id": reg["tenant_id"],
+        "role": "operations", "scopes": ["order.read"],
+    }
+
     acct_id = created["id"]
     r = await client.patch(f"/v1/admin/agent-accounts/{acct_id}", headers=h,
                            json={"active": False})
     assert r.status_code == 200
     assert r.json()["active"] is False
+    revoked = await client.post("/internal/agent/resolve", headers={
+        "X-Internal-Token": settings.INTERNAL_TOKEN,
+        "X-Agent-Account-Id": acct_id,
+    })
+    assert revoked.status_code == 401
 
 
 async def test_set_role_validates_against_known_roles(client, db_session):

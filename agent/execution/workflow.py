@@ -42,6 +42,8 @@ from app.runtime.approval import ApprovalService
 from app.runtime.guardrails import GuardrailBlocked, Guardrails
 from app.runtime.mcp_client import McpError, call_tool as mcp_call_tool
 from app.runtime.mcp_client import load_tools as load_mcp_tools
+from app.runtime.mcp_client import requires_approval as mcp_requires_approval
+from app.runtime.mcp_client import schemas as mcp_schemas
 from app.runtime.model_provider import ToolCall
 from app.runtime.model_router import ModelRouter
 from agent.runtime.agents import AgentRegistry
@@ -1375,6 +1377,10 @@ class WorkflowEngine:
                     rctx, json_mode=True)
                 args = json.loads(rendered)
                 if comp_tool.startswith("mcp."):
+                    if mcp_requires_approval(mcp_tools, comp_tool):
+                        raise PermissionError(
+                            "MCP compensation requires a new human approval: "
+                            f"{comp_tool}")
                     output = await mcp_call_tool(
                         db, self.tenant_id, comp_tool, args)
                 else:
@@ -1597,7 +1603,7 @@ class WorkflowEngine:
             db, self.tenant_id)
         schemas = tools.schemas(only=agent.tool_names)
         if node.get("mcp", True):  # 默认暴露租户 MCP 业务工具
-            schemas += list(mcp_tools.values())
+            schemas += mcp_schemas(mcp_tools)
         for _ in range(max_turns):
             if not await BillingService.check_monthly_quota(
                     db, self.tenant_id):
@@ -1677,7 +1683,7 @@ class WorkflowEngine:
             db, self.tenant_id)
         schemas = tools.schemas(only=agent.tool_names)
         if node.get("mcp", True):  # 默认暴露租户 MCP 业务工具，同原路径
-            schemas += list(mcp_tools.values())
+            schemas += mcp_schemas(mcp_tools)
 
         async def _check_quota():
             return await BillingService.check_monthly_quota(db, self.tenant_id)
@@ -1731,8 +1737,9 @@ class WorkflowEngine:
                 execute_parallel=_execute_parallel,
                 parallel_enabled=settings.LOOP_ENGINE_PARALLEL_TOOLS,
                 parallel_whitelist=PARALLEL_SAFE_TOOLS,
-                requires_approval=lambda name: tools.requires_approval(
-                    name, policy),
+                requires_approval=lambda name: (
+                    tools.requires_approval(name, policy) or
+                    mcp_requires_approval(mcp_tools, name)),
                 termination_enabled=settings.LOOP_ENGINE_TERMINATION_ENABLED,
                 max_cost_usd_setting=settings.LOOP_ENGINE_MAX_COST_USD,
                 on_terminated=_on_terminated, shadow_hook=shadow_hook)
@@ -2274,6 +2281,23 @@ class WorkflowEngine:
             await self._emit(db, "tool.call",
                              {"id": call.id, "name": call.name,
                               "args": call.args})
+            try:
+                await Guardrails.check_tool_call(policy, call)
+                PolicyService.check_tool_allowed(policy, call.name)
+            except GuardrailBlocked as exc:
+                await self._emit(db, "tool.blocked",
+                                 {"name": call.name, "reason": str(exc)})
+                return json.dumps({"error": f"blocked by guardrail: {exc}"})
+            needs_approval = mcp_requires_approval(mcp_tools, call.name)
+            if needs_approval and critic_model and \
+                    settings.LOOP_ENGINE_CRITIC_ENABLED:
+                blocked, reason = await self._run_critic(db, call, critic_model)
+                if blocked:
+                    return json.dumps({"error": f"blocked by critic: {reason}"})
+            if needs_approval:
+                if not await self._request_approval(db, run, call):
+                    raise PermissionError(
+                        f"tool rejected or expired: {call.name}")
             output = await mcp_call_tool(db, self.tenant_id, call.name,
                                          call.args)
             await self._emit(db, "tool.result",

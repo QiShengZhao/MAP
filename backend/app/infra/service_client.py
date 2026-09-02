@@ -79,6 +79,8 @@ class ServiceClient:
         「假装成功」比拒绝服务危险得多。
         """
         url = f"{self.base_url}{path}"
+        headers = {"X-Internal-Token": settings.INTERNAL_TOKEN}
+        headers.update(kw.pop("headers", {}) or {})
         # Internal DTOs may contain datetimes/UUIDs copied from authoritative
         # ORM snapshots.  Normalize them at the single transport boundary so
         # every RPC emits valid JSON instead of failing inside httpx before the
@@ -96,7 +98,7 @@ class ServiceClient:
                 async with httpx.AsyncClient(timeout=self.request_timeout) as client:
                     r = await client.request(
                         method, url,
-                        headers={"X-Internal-Token": settings.INTERNAL_TOKEN}, **kw)
+                        headers=headers, **kw)
             except httpx.HTTPError as exc:
                 if attempt + 1 < attempts:
                     log.warning("service rpc transient failure, retrying: %s %s (%s)",
@@ -198,6 +200,21 @@ class PlatformClient(ServiceClient):
                 "display_name": u.display_name or "",
                 "is_platform_admin": bool(u.is_platform_admin),
                 "exists": True}
+
+    async def resolve_agent_account(self, account_id: str) -> dict:
+        """Resolve an active AgentServiceAccount for a commerce MCP call.
+
+        This is intentionally remote-only in split service deployments: a
+        commerce database must never import or query the platform identity
+        table directly.
+        """
+        if not account_id:
+            raise HTTPException(401, "missing agent account id")
+        if not self.remote:
+            raise HTTPException(503, "platform agent authentication unavailable")
+        return await self._call(
+            "POST", "/internal/agent/resolve",
+            headers={"X-Agent-Account-Id": account_id}, json={})
 
     # ---------- 商家店铺（SellerShop，platform 域门面） ----------
     async def seller_shop_by_slug(self, slug: str, db=None) -> dict:

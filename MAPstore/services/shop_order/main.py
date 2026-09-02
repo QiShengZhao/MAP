@@ -18,6 +18,7 @@ from app.infra.readiness import check_readiness
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_order import api as order_api
+from MAPstore.services.shop_order import mcp_server as shop_mcp
 from MAPstore.services.shop_order.erp_stock_outbox import stock_outbox_loop
 from MAPstore.services.shop_order.domain_event_outbox import domain_event_loop
 from MAPstore.services.shop_order.tracking_poll import tracking_poll_loop
@@ -72,6 +73,7 @@ app.add_middleware(
 )
 
 app.include_router(order_api.router)
+app.include_router(shop_mcp.router)  # 商城运营 MCP：订单/履约/退款的受控 Agent 接入
 
 # 内部端点：仅服务间可调（X-Internal-Token），Ingress 不路由 /internal/*
 from MAPstore.services.shop_order import internal_api as order_internal  # noqa: E402

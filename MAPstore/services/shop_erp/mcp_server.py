@@ -19,11 +19,11 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select
 
-from MAPstore.runtime.auth import AuthContext, get_auth
+from MAPstore.runtime.auth import AuthContext, get_mcp_auth as get_auth
 from MAPstore.backend.domain.erp_models import (
     ErpPurchaseOrder, ErpSupplier, ErpSupplierOffer,
 )
-from app.infra.db import get_db_for
+from app.infra.db import get_db_for, set_tenant_context
 from app.infra.db_bindings import ERP
 from app.infra.service_client import CatalogClient
 from MAPstore.services.shop_erp.stock_ops import query_available_inventory
@@ -120,6 +120,16 @@ TOOLS = [
                        "人工门控后调用）",
         "inputSchema": {"type": "object", "required": ["run_id"],
                         "properties": {"run_id": {"type": "string"}}},
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        # The platform MCP client turns this into a workflow HITL gate before
+        # the tool can be invoked.  Keeping the declaration at the authority
+        # prevents an LLM prompt or workflow author from downgrading the risk.
+        "_meta": {"map": {"risk": "high", "requires_approval": True}},
     },
 ]
 
@@ -138,25 +148,38 @@ def _iso(dt) -> str | None:
 
 async def _require_auth(request: Request, db) -> AuthContext:
     """从 Authorization Bearer 解析平台 JWT，并设置租户 RLS 上下文。"""
-    from fastapi.security import HTTPAuthorizationCredentials
-    raw = request.headers.get("authorization", "")
-    if not raw.lower().startswith("bearer "):
-        raise RpcError(-32001, "missing bearer token", http_status=401)
     try:
-        return await get_auth(
-            request,
-            HTTPAuthorizationCredentials(scheme="Bearer",
-                                         credentials=raw[7:].strip()),
-            db)
+        auth = await get_auth(request, None, db)
     except Exception as exc:  # noqa: BLE001
         status = int(getattr(exc, "status_code", 500))
         detail = getattr(exc, "detail", str(exc))
         raise RpcError(-32001, f"auth failed: {detail}",
                        http_status=status) from exc
+    if not auth.is_admin and not (
+            auth.actor_kind == "agent" and auth.role in {
+                "operator", "manager", "operations", "warehouse", "finance"}):
+        raise RpcError(-32001, "owner or admin role required", http_status=403)
+    # The MCP endpoint authenticates independently of the normal FastAPI
+    # dependency chain, so establish the PostgreSQL RLS tenant context here
+    # before any ERP authority query is issued.
+    await set_tenant_context(db, auth.tenant_id)
+    return auth
+
+
+def _require_scope(auth: AuthContext, tool_name: str) -> None:
+    """Limit non-human MCP accounts to their explicit ERP capabilities."""
+    if auth.is_admin:
+        return
+    mutating = {"channel.sync_1688", "distribution.plan", "distribution.approve"}
+    required = "erp:manage" if tool_name in mutating else "erp:read"
+    if required not in set(auth.scopes):
+        raise RpcError(-32001, f"agent token lacks required scope: {required}",
+                       http_status=403)
 
 
 # ---------- 工具实现 ----------
 async def _handle_tool(auth: AuthContext, db, name: str, args: dict) -> dict:
+    _require_scope(auth, name)
     if name == "product.search":
         keyword = str(args.get("keyword") or "").strip()
         source_channel = str(args.get("source_channel") or "").strip()

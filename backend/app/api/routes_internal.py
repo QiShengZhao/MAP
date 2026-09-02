@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from fastapi import APIRouter, Header, HTTPException, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -6,6 +7,7 @@ from app.config import settings
 from app.infra.db import get_db, set_service_context, set_tenant_context
 from app.infra.redis_client import redis_client
 from app.domain.models import Artifact, Run, RunStatus
+from app.domain.d5_roles import AgentServiceAccount
 
 router = APIRouter(prefix="/internal", tags=["internal"])
 
@@ -46,6 +48,32 @@ async def internal_record_usage(req: UsageRecordReq, db=Depends(get_db)):
     await PlatformClient(force_local=True).record_usage(
         req.model_dump(), db=db)
     return {"ok": True}
+
+
+@router.post("/agent/resolve", dependencies=[Depends(verify_internal)])
+async def internal_resolve_agent_account(
+        x_agent_account_id: str = Header(...), db=Depends(get_db)):
+    """Return the identity of an active MCP service account.
+
+    Only a Compose-internal caller possessing ``X-Internal-Token`` reaches
+    this endpoint.  The caller presents a short-lived signed assertion to the
+    Shop/ERP MCP service; that service then asks this endpoint to verify that
+    the referenced account still exists and is active.  No account secret is
+    stored in an MCP configuration or sent across this RPC.
+    """
+    account_id = x_agent_account_id.strip()
+    if not account_id:
+        raise HTTPException(401, "invalid agent account")
+    await set_service_context(db)
+    account = await db.scalar(select(AgentServiceAccount).where(
+        AgentServiceAccount.id == account_id,
+        AgentServiceAccount.active.is_(True)))
+    if account is None:
+        raise HTTPException(401, "invalid agent account")
+    account.last_used_at = datetime.utcnow()
+    await db.commit()
+    return {"id": account.id, "tenant_id": account.tenant_id,
+            "role": account.role, "scopes": account.scopes or []}
 
 
 # ---------- 商家店铺内部端点（catalog/order 经 service_client 调用） ----------
