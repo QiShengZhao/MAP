@@ -389,6 +389,13 @@ def test_shop_order_image_loads_mailer_before_serving_orders() -> None:
     assert source.index(module_import) < source.index('@router.post("/orders")')
 
 
+def test_order_quote_uses_owner_local_tax_rule_resolver() -> None:
+    """Order must not call its own remote-only OrderClient for tax quotes."""
+    source = ORDER_API.read_text(encoding="utf-8")
+    assert "from MAPstore.services.shop_common import _resolve_tax_rule" in source
+    assert "resolve_tax_rule as _resolve_tax_rule" not in source
+
+
 def test_shop_stripe_secrets_are_documented_in_both_env_templates() -> None:
     """Both templates must declare the same shop-only payment inputs."""
     for path in (ENV_EXAMPLE, PRODUCTION_ENV_EXAMPLE):

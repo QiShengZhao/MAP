@@ -269,7 +269,7 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 | 部署要点 | 说明 |
 |---|---|
 | **默认入口** | 浏览器只打到 `api:8000`；Compose 内 `api`、四个 `shop-*` 和 `agent` 统一听容器端口 `8000`，服务间通过 Compose DNS / HTTP URL 通信 |
-| **服务边界** | `backend/app/main.py` 只挂平台路由与纯 HTTP 网关；不导入 catalog/order/erp/support 的 router、ORM 或业务实现，缺少目标服务时 fail closed |
+| **服务边界** | `backend/app/main.py` 只挂平台路由与纯 HTTP 网关；不导入 catalog/order/erp/support 的 router、ORM 或业务实现，缺少目标服务时 fail closed；Order 内部运费/税务读取 owner-local 权威表，Catalog 展示侧通过 Order RPC 获取相同规则 |
 | **进程发现** | 各 `shop-*` / `agent` 独立进程；经 Nacos 注册发现，或用 `*_SERVICE_URL` 显式指定对端 |
 | **数据** | platform、agent-control、catalog、order、support、erp 使用六个逻辑/物理 PostgreSQL 权威库；跨域只允许 HTTP RPC / outbox，不允许跨库 ORM；租户表启用并强制 RLS |
 | **数据库账号** | 每个商城库的 migration/admin owner 与 runtime 登录分离；runtime 为 `NOSUPERUSER NOBYPASSRLS`，只持有本库表与 sequence 的数据面权限 |

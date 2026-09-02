@@ -392,10 +392,10 @@ async def _resolve_zone_for_products(db, products: list, country: str
     return zone
 
 
-# 税规解析下单侧与展示侧共用一份（B4-1）。原实现在这里，展示侧当时全文不查
-# TaxRule——「结算按什么税算」和「页面上写什么价」由两段互不相识的代码决定。
-# 别再复制回来：这一批已经因为同一个模式踩过两次（B3-6、B5）。
-from MAPstore.services.shop_common import resolve_tax_rule as _resolve_tax_rule  # noqa: E402
+# 下单运行在 Order 权威服务内，必须使用共享模块中的 owner-local 解析器；
+# Catalog 展示侧继续调用公开的 resolve_tax_rule RPC 包装。两侧共享选择规则，
+# 但不能让 Order 在生产环境反向调用自己的 OrderClient。
+from MAPstore.services.shop_common import _resolve_tax_rule  # noqa: E402
 
 
 def _warn_inclusive_price_tax_gap(country: str, tax, subtotal: int) -> None:
