@@ -133,23 +133,67 @@ def seed_agent_and_workflow(client: httpx.Client) -> str:
                ),
                "enabled": True,
            })
-    nodes = [{
-        "id": "daily_ops", "name": "商城负责人巡检", "type": "agent",
-        "agent_name": AGENT_NAME,
-        "prompt": (
-            "请执行今日商城只读经营巡检。使用 operations.overview（days=30）、"
-            "refunds.list_pending、fulfillment.list_exceptions，并调用 ERP 的 "
-            "inventory.get_available 与 replenishment.suggest。输出 SOP 规定的 JSON。"
-        ),
-        "skills": [SOP_NAME], "mcp": True, "max_turns": 10, "retry": 1,
-        "position": {"x": 80, "y": 120},
-    }]
+    # The operating data collection is deterministic rather than left to
+    # model tool-choice.  This makes every scheduled brief auditable: each
+    # required read executes before the model receives a summarisation task.
+    # The final agent node deliberately has no MCP schemas, so it cannot turn
+    # a daily brief into an unapproved operational action.
+    nodes = [
+        {
+            "id": "shop_overview", "name": "读取商城总览", "type": "tool",
+            "tool_name": "mcp.shop-mcp.operations.overview",
+            "args": {"days": 30}, "retry": 1,
+            "position": {"x": 80, "y": 120},
+        },
+        {
+            "id": "pending_refunds", "name": "读取待处理退款", "type": "tool",
+            "tool_name": "mcp.shop-mcp.refunds.list_pending",
+            "args": {"limit": 50}, "retry": 1,
+            "position": {"x": 320, "y": 120},
+        },
+        {
+            "id": "fulfillment_exceptions", "name": "读取履约异常", "type": "tool",
+            "tool_name": "mcp.shop-mcp.fulfillment.list_exceptions",
+            "args": {"limit": 50}, "retry": 1,
+            "position": {"x": 560, "y": 120},
+        },
+        {
+            "id": "inventory", "name": "读取可用库存", "type": "tool",
+            "tool_name": "mcp.erp-mcp.inventory.get_available",
+            "args": {"low_stock_only": True}, "retry": 1,
+            "position": {"x": 800, "y": 120},
+        },
+        {
+            "id": "replenishment", "name": "读取补货建议", "type": "tool",
+            "tool_name": "mcp.erp-mcp.replenishment.suggest",
+            "args": {}, "retry": 1,
+            "position": {"x": 1040, "y": 120},
+        },
+        {
+            "id": "daily_ops", "name": "商城负责人简报", "type": "agent",
+            "agent_name": AGENT_NAME,
+            "prompt": (
+                "基于已完成的商城总览、待处理退款、履约异常、可用库存和补货建议，"
+                "输出 SOP 规定的 JSON 经营简报。只总结已有输入，不调用工具、不编造数据，"
+                "不得建议或执行退款、发货、上架等写操作。"
+            ),
+            "skills": [SOP_NAME], "mcp": False, "max_turns": 3, "retry": 1,
+            "position": {"x": 1280, "y": 120},
+        },
+    ]
+    edges = [
+        {"from": "shop_overview", "to": "pending_refunds"},
+        {"from": "pending_refunds", "to": "fulfillment_exceptions"},
+        {"from": "fulfillment_exceptions", "to": "inventory"},
+        {"from": "inventory", "to": "replenishment"},
+        {"from": "replenishment", "to": "daily_ops"},
+    ]
     return upsert(client, list_path="/v1/workflows", create_path="/v1/workflows",
                   update_path="/v1/workflows/{id}", label="workflow", payload={
                       "name": WORKFLOW_NAME,
                       "description": "商城负责人通过 Shop / ERP MCP 读取真实经营数据，"
                                      "产出异常优先的日常运营简报。",
-                      "nodes": nodes, "edges": [], "enabled": True,
+                      "nodes": nodes, "edges": edges, "enabled": True,
                   })
 
 
