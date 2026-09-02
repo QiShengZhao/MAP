@@ -20,6 +20,7 @@ from MAPstore.backend.domain import commerce_order_models  # noqa: F401
 from MAPstore.backend.domain import support_models  # noqa: F401
 from MAPstore.backend.domain import order_models  # noqa: F401
 from MAPstore.backend.domain import order_event_models  # noqa: F401
+from MAPstore.backend.domain import marketing_models  # noqa: F401
 from agent.domain import models as agent_models  # noqa: F401
 from MAPstore.backend.domain import c4_product_model  # noqa: F401
 from MAPstore.backend.domain import c5_storefront_models  # noqa: F401
@@ -194,6 +195,20 @@ def test_erp_customer_apac_and_transfer_state_is_owned_by_erp():
     }
     assert all(bind.TABLE_DB[name] == bind.ERP for name in erp_owned)
     assert bind.TABLE_DB["product_import_refs"] == bind.CATALOG
+
+
+def test_erp_marketing_state_is_owned_by_erp():
+    """ERP marketing tables must survive vertical schema bootstrap/prune."""
+    erp_marketing = {
+        "erp_marketing_segments", "erp_marketing_templates",
+        "erp_marketing_template_revisions", "erp_marketing_campaigns",
+        "erp_marketing_flows", "erp_marketing_flow_enrollments",
+        "erp_marketing_deliveries", "erp_marketing_events",
+        "erp_marketing_provider_feedback_receipts",
+        "erp_marketing_consents", "erp_marketing_consent_history",
+    }
+    assert all(bind.TABLE_DB[name] == bind.ERP for name in erp_marketing)
+    assert erp_marketing <= set(bind.tables_of(bind.ERP))
 
 
 def test_services_do_not_grow_new_cross_db_references():

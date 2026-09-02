@@ -336,6 +336,20 @@ TABLE_DB: dict[str, str] = {
     "crm_tasks": ERP,
     "crm_property_definitions": ERP,
     "crm_saved_views": ERP,
+    # ERP 营销控制面：事件、许可、Campaign/Flow 与投递审计都由
+    # shop-erp 的 ERP 会话读写。必须显式登记，否则拆库 bootstrap 不会
+    # 创建这些表，schema-prune 还会把它们当作外域表删除。
+    "erp_marketing_segments": ERP,
+    "erp_marketing_templates": ERP,
+    "erp_marketing_template_revisions": ERP,
+    "erp_marketing_campaigns": ERP,
+    "erp_marketing_flows": ERP,
+    "erp_marketing_flow_enrollments": ERP,
+    "erp_marketing_deliveries": ERP,
+    "erp_marketing_events": ERP,
+    "erp_marketing_provider_feedback_receipts": ERP,
+    "erp_marketing_consents": ERP,
+    "erp_marketing_consent_history": ERP,
 
     # ---------------- order ----------------
     "orders": ORDER,

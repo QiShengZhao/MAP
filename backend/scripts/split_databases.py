@@ -54,6 +54,7 @@ from MAPstore.backend.domain import (catalog_models, commerce_order_models,
                                      d6_data_transfer, e1_notifications,
                                      e2_customers, e3_b2b, e4_apac,
                                      fulfillment_saga_models,
+                                     marketing_models,
                                      order_event_models,
                                      order_models)  # noqa: F401,E402
 from agent.domain import models as agent_models  # noqa: F401,E402
