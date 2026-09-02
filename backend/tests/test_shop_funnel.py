@@ -3,6 +3,7 @@
 注意：tracking_events 是物流轨迹表，不能拿来当转化漏斗；本功能用独立表。
 """
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -67,6 +68,48 @@ async def test_track_rejects_unknown_event(client):
         "session_id": "sess-x",
     })
     assert r.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_public_track_binds_platform_tenant_before_insert(monkeypatch):
+    """RPC 解析平台租户后必须回写 Order 会话的 PostgreSQL RLS 上下文。"""
+    from MAPstore.services.shop_order import api
+
+    events: list[tuple] = []
+
+    class FakeDb:
+        def add(self, row):
+            events.append(("add", type(row).__name__, row.tenant_id))
+
+        async def commit(self):
+            events.append(("commit",))
+
+    async def fake_rate_limit(*_args, **_kwargs):
+        events.append(("rate_limit",))
+
+    async def fake_platform_tenant_id(_db):
+        events.append(("platform_tenant",))
+        return "platform-tenant"
+
+    async def fake_set_tenant_context(_db, tenant_id):
+        events.append(("tenant_context", tenant_id))
+
+    monkeypatch.setattr(api, "rate_limit", fake_rate_limit)
+    monkeypatch.setattr(api, "platform_tenant_id", fake_platform_tenant_id)
+    monkeypatch.setattr(api, "set_tenant_context", fake_set_tenant_context)
+
+    response = await api.track_funnel(
+        api.FunnelTrackIn(event="page_view", session_id="rls-session"),
+        SimpleNamespace(), FakeDb())
+
+    assert response.status_code == 204
+    assert events == [
+        ("rate_limit",),
+        ("platform_tenant",),
+        ("tenant_context", "platform-tenant"),
+        ("add", "AnalyticsEvent", "platform-tenant"),
+        ("commit",),
+    ]
 
 
 @pytest.mark.asyncio

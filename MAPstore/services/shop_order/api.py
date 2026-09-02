@@ -24,7 +24,7 @@ from app.config import settings
 from MAPstore.backend.platform_services import shop_mail
 from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, BuyerAddress, Order, OrderItem, RefundRequest, ShippingZone, Shipment, ShipmentItem, ReturnRequest, ShopCoupon, ShopFunnelEvent, ShopSession, TaxRule, TrackingEvent
 from MAPstore.backend.domain.e4_apac import PaymentMethod
-from app.infra.db import get_db_for, session_for
+from app.infra.db import get_db_for, session_for, set_tenant_context
 from app.infra.db_bindings import ORDER
 from app.infra.object_storage import object_storage
 from app.infra.service_client import catalog_client, platform_client
@@ -190,6 +190,10 @@ async def track_funnel(req: FunnelTrackIn, request: Request,
     if len(meta) > 20:
         raise HTTPException(400, "meta too large")
     ptid = await platform_tenant_id(db)
+    # Public storefront sessions enter the Order DB with an empty RLS tenant.
+    # The platform tenant is resolved over RPC, so bind that returned authority
+    # before inserting analytics/session rows or PostgreSQL will reject them.
+    await set_tenant_context(db, ptid)
     session_id = (req.session_id or "")[:64]
     analytics_meta = dict(meta)
     if req.product_id:

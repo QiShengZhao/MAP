@@ -221,6 +221,8 @@ Admin 只保留平台级职责，导航见 `webfront/apps/console/src/navigation
 | 商城买家（`shopfront`） | `page_view` / `search` / 转化漏斗 | `POST /v1/shop/track` |
 | 电商工作台商家（技术标识 `erp`） | `page_view` / `login` / `ship` / `purchase` / `ticket` | `POST /v1/erp/analytics/track` |
 
+商城公开埋点先通过 Platform RPC 解析自营租户，再把该权威租户显式绑定到 Order 数据库会话的 PostgreSQL RLS 上下文后写入 `analytics_events`、漏斗与会话表；回归测试固定“解析 → 绑定 → 写入”的顺序，避免接口返回 `204` 却静默丢失买家漏斗。
+
 ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使用行为与买家转化漏斗。
 
 ### Token 计费（平台 vs 商家）
