@@ -108,7 +108,7 @@ async def get_auth(request: Request,
 
     ctx = AuthContext(user_id=claims["sub"], tenant_id=claims["tid"],
                       role=member.role, jti=claims["jti"],
-                      is_platform_admin=(bool(claims.get("padm")) and not
+                      is_platform_admin=(bool(claims.get("padm")) and bool(user and user.is_platform_admin) and not
                                          await is_platform_admin_denied(
                                              r, claims["sub"])))
     request.state.tenant_id = ctx.tenant_id
@@ -140,7 +140,7 @@ async def get_auth_sse(token: str = Query(...), db: AsyncSession = Depends(get_d
     return AuthContext(
         user_id=claims["sub"], tenant_id=claims["tid"], role=member.role,
         jti=claims["jti"],
-        is_platform_admin=(bool(claims.get("padm")) and not
+        is_platform_admin=(bool(claims.get("padm")) and bool(user and user.is_platform_admin) and not
                            await is_platform_admin_denied(r, claims["sub"])),
     )
 

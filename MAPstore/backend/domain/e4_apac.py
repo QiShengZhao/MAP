@@ -9,7 +9,7 @@ from app.infra.db_base import Base, now, uid
 
 
 PAYMENT_METHODS: frozenset[str] = frozenset({
-    "alipay", "wechat", "paypay", "konbini", "kakaopay", "paynow",
+    "card", "alipay", "wechat", "paypay", "konbini", "kakaopay", "paynow",
     "grabpay", "upi", "cod",
 })
 

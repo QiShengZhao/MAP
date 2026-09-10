@@ -30,12 +30,12 @@ _METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 # Catalog owns the read/catalog/UGC surface.  Everything else under
 # /v1/shop belongs to Order, except the contact form owned by Support.
 _CATALOG_SHOP_PREFIXES = (
-    "/v1/shop/categories", "/v1/shop/products", "/v1/shop/shops",
+    "/v1/shop/marketplace", "/v1/shop/categories", "/v1/shop/products", "/v1/shop/shops",
     "/v1/shop/reviews", "/v1/shop/my-reviews", "/v1/shop/reviewable",
     "/v1/shop/collections", "/v1/shop/blog", "/v1/shop/newsletter",
     "/v1/shop/referrals", "/v1/shop/wishlist", "/v1/shop/images",
     "/v1/shop/content", "/v1/shop/storefront", "/v1/shop/catalog/model",
-    "/v1/shop/ugc",
+    "/v1/shop/ugc", "/v1/shop/catalog-admin",
 )
 _CATALOG_ERP_PREFIXES = ("/v1/erp/catalog/model", "/v1/erp/storefront",
                          "/v1/erp/ugc")
@@ -132,3 +132,12 @@ async def erp_gateway(request: Request, rest: str = "") -> Response:
 async def merchant_gateway(request: Request, rest: str = "") -> Response:
     del rest
     return await _proxy(request, "ERP_SERVICE_URL", "erp")
+
+
+@router.api_route("/v1/platform/storefront", methods=_METHODS, include_in_schema=False)
+@router.api_route("/v1/platform/storefront/{rest:path}", methods=_METHODS,
+                  include_in_schema=False)
+async def platform_storefront_gateway(request: Request, rest: str = "") -> Response:
+    """Keep platform storefront authorization in its Catalog-owned API."""
+    del rest
+    return await _proxy(request, "CATALOG_SERVICE_URL", "catalog")

@@ -1,0 +1,25 @@
+{
+  "passed": true,
+  "checks": [
+    {
+      "app": "admin",
+      "url": "https://admin.metaflowing.com/admin/screen",
+      "realApi": true,
+      "fullscreen": true,
+      "refresh": true,
+      "metricOrPeriodSwitch": true,
+      "pageErrors": [],
+      "apiFailures": []
+    },
+    {
+      "app": "erp",
+      "url": "https://erp.metaflowing.com/erp/screen",
+      "realApi": true,
+      "fullscreen": true,
+      "refresh": true,
+      "metricOrPeriodSwitch": true,
+      "pageErrors": [],
+      "apiFailures": []
+    }
+  ]
+}

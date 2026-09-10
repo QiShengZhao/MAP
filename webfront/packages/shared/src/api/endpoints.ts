@@ -1,11 +1,6 @@
+import { platformCommerceApi } from "./platformCommerce";
 import type { ApiClient } from "./client";
 import type {
-  AdminBlogPost,
-  AdminCategory,
-  AdminContent,
-  AdminCoupon,
-  AdminOrder,
-  AdminProduct,
   AdminRun,
   AdminShopList,
   AdminShopSettlement,
@@ -61,11 +56,19 @@ export function userApi(api: ApiClient) {
     // auth
     login: (email: string, password: string, tenantId?: string) =>
       api.post<LoginResponse>("/v1/auth/login", { email, password, tenant_id: tenantId }, { anonymous: true }),
+    loginWithCode: (email: string, code: string) =>
+      api.post<LoginResponse>("/v1/auth/login-code", { email, code }, { anonymous: true }),
     // 注册只返回 { user_id, tenant_id }，不含 token —— 调用方需随后 login。
-    register: (email: string, password: string, tenantName: string) =>
+    sendEmailCode: (email: string) =>
+      api.post<{ sent: boolean; expires_in: number }>(
+        "/v1/auth/email-code",
+        { email },
+        { anonymous: true },
+      ),
+    register: (email: string, password: string, tenantName: string, code: string) =>
       api.post<{ user_id: string; tenant_id: string }>(
         "/v1/auth/register",
-        { email, password, tenant_name: tenantName },
+        { email, password, tenant_name: tenantName, code },
         { anonymous: true },
       ),
     logout: () => api.post<void>("/v1/auth/logout"),
@@ -258,50 +261,7 @@ export function adminApi(api: ApiClient) {
       api.post<{ ok: boolean; payout: SellerPayoutRow }>(`/v1/platform/payouts/${payoutId}/settle`, body),
     shopSettlement: (tenantId: string) =>
       api.get<AdminShopSettlement>(`/v1/platform/shops/${tenantId}/settlement`),
-    // 平台商城运营（/v1/platform/*，padm）
-    platformProducts: () =>
-      api.get<{ products: AdminProduct[]; low_stock_threshold: number }>("/v1/platform/products"),
-    createPlatformProduct: (body: Partial<AdminProduct>) =>
-      api.post<AdminProduct>("/v1/platform/products", body),
-    updatePlatformProduct: (id: string, body: Partial<AdminProduct>) =>
-      api.put<AdminProduct>(`/v1/platform/products/${id}`, body),
-    deletePlatformProduct: (id: string) =>
-      api.del<{ ok: boolean }>(`/v1/platform/products/${id}`),
-    platformCategories: () =>
-      api.get<{ categories: AdminCategory[] }>("/v1/platform/categories"),
-    createPlatformCategory: (body: Partial<AdminCategory>) =>
-      api.post<AdminCategory>("/v1/platform/categories", body),
-    updatePlatformCategory: (id: string, body: Partial<AdminCategory>) =>
-      api.put<AdminCategory>(`/v1/platform/categories/${id}`, body),
-    deletePlatformCategory: (id: string) =>
-      api.del<{ ok: boolean }>(`/v1/platform/categories/${id}`),
-    platformOrders: (params?: { status?: string; q?: string }) =>
-      api.get<{ orders: AdminOrder[] }>("/v1/platform/orders", params),
-    platformCoupons: () =>
-      api.get<{ coupons: AdminCoupon[] }>("/v1/platform/coupons"),
-    createPlatformCoupon: (body: Partial<AdminCoupon>) =>
-      api.post<AdminCoupon>("/v1/platform/coupons", body),
-    updatePlatformCoupon: (id: string, body: Partial<AdminCoupon>) =>
-      api.put<AdminCoupon>(`/v1/platform/coupons/${id}`, body),
-    deletePlatformCoupon: (id: string) =>
-      api.del<{ ok: boolean }>(`/v1/platform/coupons/${id}`),
-    platformBlogPosts: () =>
-      api.get<{ posts: AdminBlogPost[] }>("/v1/platform/shop/blog"),
-    createPlatformBlogPost: (body: Partial<AdminBlogPost>) =>
-      api.post<AdminBlogPost>("/v1/platform/shop/blog", body),
-    updatePlatformBlogPost: (id: string, body: Partial<AdminBlogPost>) =>
-      api.put<AdminBlogPost>(`/v1/platform/shop/blog/${id}`, body),
-    deletePlatformBlogPost: (id: string) =>
-      api.del<{ ok: boolean }>(`/v1/platform/shop/blog/${id}`),
-    // 平台内容（banner / 公告 / CMS 落地页）
-    platformContent: (params?: { type?: string; active?: boolean }) =>
-      api.get<{ items: AdminContent[] }>("/v1/platform/content", params),
-    createPlatformContent: (body: Partial<AdminContent>) =>
-      api.post<AdminContent>("/v1/platform/content", body),
-    updatePlatformContent: (id: string, body: Partial<AdminContent>) =>
-      api.put<AdminContent>(`/v1/platform/content/${id}`, body),
-    deletePlatformContent: (id: string) =>
-      api.del<{ ok: boolean }>(`/v1/platform/content/${id}`),
+    ...platformCommerceApi(api),
     // 支付通道（平台管理端配置收单，密钥加密入库）
     listPaymentChannels: () =>
       api.get<PaymentChannelList>("/v1/platform/payment-channels"),

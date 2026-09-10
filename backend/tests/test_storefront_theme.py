@@ -118,3 +118,54 @@ async def test_storefront_page_http_contract(client, db_session, monkeypatch):
     payload = response.json()
     assert payload["modules"] == [{"type": "hero", "title": "Sale"}]
     assert payload["variant_id"] == "hero"
+
+
+@pytest.mark.parametrize("status,expected_slug", [("active", "preview-own"), ("pending", ""), (None, "")])
+async def test_preview_shop_binding_uses_platform_tenant(client, db_session, monkeypatch,
+                                                       status, expected_slug):
+    from MAPstore.services.shop_catalog import storefront_api
+
+    async def resolve_preview(_client, *, token):
+        return {"tenant_id": TENANT, "page_id": "page-home", "modules": []}
+
+    monkeypatch.setattr(storefront_api, "preview_page", resolve_preview)
+    monkeypatch.setattr(storefront_api, "erp_storefront_client", DtoErpStorefront())
+    # The bound test session stores SellerShop in PLATFORM, separate from Catalog.
+    db_session.add(SellerShop(tenant_id="other-preview-tenant", store_name="Other",
+                              store_slug="preview-other", status="active"))
+    if status is not None:
+        db_session.add(SellerShop(tenant_id=TENANT, store_name="Own",
+                                  store_slug="preview-own", status=status))
+    await db_session.commit()
+    response = await client.get("/v1/shop/storefront/previews/binding-token")
+    assert response.status_code == 200, response.text
+    assert response.json()["tenant_id"] == TENANT
+    assert response.json()["shop_slug"] == expected_slug
+
+
+async def test_storefront_preview_frame_is_html_and_never_cacheable(client, monkeypatch, tmp_path):
+    from app.config import settings
+    from MAPstore.services.shop_catalog import seo, storefront_api
+
+    shell = tmp_path / "index.html"
+    shell.write_text("<html><head></head><body><div id='root'></div></body></html>",
+                     encoding="utf-8")
+
+    async def resolve_preview(_client, *, token):
+        assert token == "preview-token-1234567890"
+        return {"tenant_id": TENANT, "page_id": "page-home"}
+
+    monkeypatch.setattr(storefront_api, "preview_page", resolve_preview)
+    monkeypatch.setattr(seo, "_store_static_target", lambda _: shell)
+    monkeypatch.setattr(settings, "STOREFRONT_PREVIEW_FRAME_ANCESTORS",
+                        ["'self'", "http://127.0.0.1:5175"])
+    response = await client.get(
+        "/v1/shop/storefront/previews/preview-token-1234567890/frame")
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/html")
+    assert response.headers["cache-control"] == "no-store, private"
+    assert response.headers["content-security-policy"].endswith(
+        "frame-ancestors 'self' http://127.0.0.1:5175")
+    assert "x-frame-options" not in response.headers
+    assert "__MAP_STOREFRONT_PREVIEW__" in response.text
+    assert "/v1/shop/storefront/previews/preview-token-1234567890" in response.text

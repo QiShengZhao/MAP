@@ -136,12 +136,35 @@ class StripeShopClient:
             data[f"{p}[price_data][currency]"] = currency.lower()
             data[f"{p}[price_data][unit_amount]"] = str(int(tax_cents))
             data[f"{p}[price_data][product_data][name]"] = tax_name
+        if (metadata or {}).get("sale_kind") == "subscription":
+            interval = metadata.get("interval")
+            count = int(metadata.get("interval_count", "1"))
+            if interval not in {"month", "year"} or not 1 <= count <= (3 if interval == "year" else 12) or shipping_fee_cents:
+                raise StripeShopError("invalid recurring checkout terms")
+            data["mode"] = "subscription"
+            data.pop("payment_intent_data[metadata][order_no]", None)
+            data["subscription_data[metadata][order_no]"] = order_no
+            data["subscription_data[metadata][kind]"] = "shop"
+            for index in range(len(items) + (1 if tax_cents else 0)):
+                data[f"line_items[{index}][price_data][recurring][interval]"] = interval
+                data[f"line_items[{index}][price_data][recurring][interval_count]"] = str(count)
         async with httpx.AsyncClient(timeout=self.timeout) as http:
             resp = await http.post(
                 f"{self.base_url}/v1/checkout/sessions", data=data,
                 auth=(self.api_key, ""),
                 headers=self._headers(idempotency_key))
         return self._check(resp)
+
+    async def billing_request(self, method: str, resource: str, ref: str = "", *, data=None, params=None, idempotency_key="") -> dict:
+        allowed = {"subscriptions": "sub_", "invoices": "in_", "billing_portal/sessions": "", "payment_intents": "pi_"}
+        prefix = allowed.get(resource)
+        if prefix is None or (prefix and (not ref.startswith(prefix) or not all(c.isalnum() or c == "_" for c in ref))):
+            raise StripeShopError("invalid billing resource")
+        url = f"{self.base_url}/v1/{resource}" + (f"/{ref}" if ref else "")
+        async with httpx.AsyncClient(timeout=self.timeout) as http:
+            response = await http.request(method, url, data=data, params=params,
+                auth=(self.api_key, ""), headers=self._headers(idempotency_key))
+        return self._check(response)
 
     @staticmethod
     def _check(resp: httpx.Response) -> dict:
@@ -191,6 +214,18 @@ class StripeShopClient:
                                    headers=self._headers(idempotency_key))
         return self._check(resp)
 
+    async def get_refund(self, refund_id: str) -> dict:
+        """Read the current terminal state of an existing Refund object."""
+        refund_id = str(refund_id or "").strip()
+        if (not refund_id.startswith("re_")
+                or not all(ch.isalnum() or ch == "_" for ch in refund_id)):
+            raise StripeShopError("invalid refund id")
+        async with httpx.AsyncClient(timeout=self.timeout) as http:
+            resp = await http.get(
+                f"{self.base_url}/v1/refunds/{refund_id}",
+                auth=(self.api_key, ""), headers=self._headers())
+        return self._check(resp)
+
     async def ping(self) -> dict:
         """用一把密钥打 ``GET /v1/balance``——Stripe 官方的「这把 key 还能用吗」。
 
@@ -200,6 +235,26 @@ class StripeShopClient:
             resp = await http.get(f"{self.base_url}/v1/balance",
                                   auth=(self.api_key, ""),
                                   headers=self._headers())
+        return self._check(resp)
+
+    async def list_charge_refunds(self, charge_id: str, *, starting_after: str = "") -> dict:
+        """Read one bounded provider page for a signed charge-refunded event."""
+        if not charge_id.startswith("ch_") or not all(c.isalnum() or c == "_" for c in charge_id):
+            raise StripeShopError("invalid charge id")
+        params = {"charge": charge_id, "limit": 100}
+        if starting_after:
+            params["starting_after"] = starting_after
+        async with httpx.AsyncClient(timeout=self.timeout) as http:
+            resp = await http.get(f"{self.base_url}/v1/refunds", params=params,
+                                  auth=(self.api_key, ""), headers=self._headers())
+        return self._check(resp)
+
+    async def get_charge(self, charge_id: str) -> dict:
+        if not charge_id.startswith("ch_") or not all(c.isalnum() or c == "_" for c in charge_id):
+            raise StripeShopError("invalid charge id")
+        async with httpx.AsyncClient(timeout=self.timeout) as http:
+            resp = await http.get(f"{self.base_url}/v1/charges/{charge_id}",
+                                  auth=(self.api_key, ""), headers=self._headers())
         return self._check(resp)
 
 

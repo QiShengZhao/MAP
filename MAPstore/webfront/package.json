@@ -12,9 +12,11 @@
     "build": "npm run build:erp && npm run build:shopfront",
     "build:erp": "npm run build --workspace @map/erp",
     "build:shopfront": "npm run build --workspace @map/shopfront",
-    "typecheck": "npm run typecheck --workspaces --if-present"
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "verify:phase4a": "node scripts/verify-phase4a.mjs",
+    "verify:phase4g": "node scripts/verify-phase4g.mjs"
   },
   "engines": {
-    "node": ">=20"
+    "node": "^20.19.0 || >=22.12.0"
   }
 }

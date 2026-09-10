@@ -219,7 +219,9 @@ async def test_partial_refund_request_and_approval(client, db_session,
                           amount_cents=0, **kwargs):
         captured["pi"] = pi
         captured["amount"] = amount_cents
-        return {"id": "re_partial"}
+        return {"id": "re_partial", "status": "succeeded",
+                "amount": amount_cents, "currency": order.currency,
+                "payment_intent": pi}
     monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
                         fake_refund)
 
@@ -249,9 +251,18 @@ async def test_partial_refunds_accumulate_and_block_overdraw(
                               status="shipped")
     total = order.total_cents
 
+    refund_calls = 0
+
     async def fake_refund(self, pi, reason="requested_by_customer",
                           amount_cents=0, **kwargs):
-        return {"id": "re_x"}
+        nonlocal refund_calls
+        refund_calls += 1
+        return {"id": f"re_x_{refund_calls}", "status": "succeeded",
+                # A full Stripe refund omits ``amount`` from the request but
+                # returns the exact remaining amount in its response.
+                "amount": amount_cents or (total - half),
+                "currency": order.currency,
+                "payment_intent": pi}
     monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
                         fake_refund)
     padm = await _make_admin(client, db_session)

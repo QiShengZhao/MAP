@@ -106,6 +106,15 @@ class StripePaymentProvider(PaymentProvider):
         except StripeShopError as e:
             raise PaymentError(str(e)) from e
 
+    async def retrieve_refund(self, refund_ref: str) -> dict:
+        if not refund_ref:
+            return {}
+        from MAPstore.backend.platform_services.stripe_shop import StripeShopError
+        try:
+            return await self._client().get_refund(refund_ref)
+        except StripeShopError as e:
+            raise PaymentError(str(e)) from e
+
     def verify_webhook(self, payload: bytes, sig: str) -> dict:
         """签名无效抛 ``PaymentError``（调用方应回 400，Stripe 侧会重投）；
         签名有效但报文损坏返回空 dict（调用方应回 200，重投也无法自愈）。
@@ -157,6 +166,9 @@ class StripePaymentProvider(PaymentProvider):
                 payment_ref=obj.get("payment_intent") or "",
                 amount_cents=int(obj.get("amount_refunded") or 0),
                 total_cents=int(obj.get("amount") or 0))
+        elif etype in {"refund.created", "refund.updated"}:
+            if obj.get("status") == "succeeded":
+                out.update(kind="refund_object", payment_ref=obj.get("payment_intent") or "")
         elif etype == "charge.dispute.created":
             out.update(
                 kind="dispute",

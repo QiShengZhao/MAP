@@ -59,6 +59,15 @@ if [[ "$SHOP_BASE_URL" == https://* ]]; then
     fail "SHOP_PUBLIC_URL must not point to localhost for a production target"
   fi
 fi
+require_value YUNEXPRESS_APP_ID
+require_value YUNEXPRESS_APP_SECRET
+require_value YUNEXPRESS_SOURCE_KEY
+require_value YUNEXPRESS_API_BASE
+require_value COMMERCE_DELIVERY_E2E_MODE
+require_value COMMERCE_DELIVERY_E2E_EVIDENCE
+[[ "${VITE_USE_MOCK:-0}" == "0" ]] || fail "VITE_USE_MOCK must be 0 for a release build"
+[[ -f "$COMMERCE_DELIVERY_E2E_EVIDENCE" ]] || \
+  fail "COMMERCE_DELIVERY_E2E_EVIDENCE must name an existing evidence file"
 
 docker compose config --quiet
 "$PYTHON_BIN" backend/scripts/check_alembic_revisions.py
@@ -75,6 +84,13 @@ if [[ "${SKIP_WEBFRONT_BUILD:-0}" != "1" ]]; then
   npm --prefix webfront run typecheck
   npm --prefix MAPstore/webfront run build
 fi
+
+# A green unit/build gate is not evidence that Stripe callbacks and a carrier
+# actually completed the same order.  Validate the immutable bundle captured
+# by the authorized end-to-end runner; this also proves the selected
+# YunExpress service product is bound and covers that exact destination.
+"$PYTHON_BIN" backend/scripts/verify_commerce_delivery_e2e.py \
+  "$COMMERCE_DELIVERY_E2E_EVIDENCE"
 
 base="${SHOP_BASE_URL%/}"
 "${CURL[@]}" "$base/healthz" >/dev/null
@@ -154,15 +170,6 @@ if not countries:
 unique_countries = sorted(set(countries))
 if len(countries) != len(unique_countries):
     raise SystemExit("shipping zones contain overlapping country assignments")
-launch_countries = {
-    "US", "CA", "GB", "DE", "JP", "SG", "AU", "BR", "ZA", "AE",
-}
-missing = sorted(
-    code for code in launch_countries if code not in unique_countries)
-if missing:
-    raise SystemExit("shipping coverage misses approved launch markets: "
-                     + ",".join(missing))
-
 product = None
 variant_id = "-"
 for row in rows:
@@ -245,7 +252,19 @@ PY
 # Exercise approved launch markets across North America, Europe, Asia,
 # Oceania, South America, Africa, and the Middle East. Language coverage is
 # verified separately and never used as a proxy for shipping eligibility.
-LAUNCH_SMOKE_COUNTRIES=(US CA GB DE JP SG AU BR ZA AE)
+# Static zone entries are only merchant intent, not proof of carrier service.
+# The evidence validator above verifies one real provider-bound destination.
+# Quote/payment smoke every configured zone country without claiming all of
+# them can be released merely because they are present in local data.
+mapfile -t LAUNCH_SMOKE_COUNTRIES < <(
+  ZONES_JSON="$zones" "$PYTHON_BIN" - <<'PY'
+import json, os
+zones = json.loads(os.environ["ZONES_JSON"])
+print("\n".join(sorted({str(code).strip().upper()
+    for zone in zones.get("zones", []) if isinstance(zone, dict)
+    for code in zone.get("countries", []) if str(code).strip()})))
+PY
+)
 for launch_country in "${LAUNCH_SMOKE_COUNTRIES[@]}"; do
   check_quote "$launch_country"
 done

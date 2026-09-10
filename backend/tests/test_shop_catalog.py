@@ -15,6 +15,31 @@ ADDR = {"name": "John", "phone": "1", "country": "US", "state": "CA",
         "city": "LA", "line1": "1 Main St", "zip": "90001"}
 
 
+async def test_country_pricing_reads_catalog_owner_without_self_rpc(
+        client, db_session, monkeypatch):
+    from MAPstore.backend.domain.catalog_models import ProductZonePrice
+    from MAPstore.services import shop_common
+
+    _, _, products = await _setup(db_session)
+    product = products["tee"]
+    db_session.add(ProductZonePrice(product_id=product.id,
+        zone_id=product.zone_id, price_cents=1700, currency="USD"))
+    await db_session.commit()
+
+    async def no_self_rpc(*args, **kwargs):
+        raise AssertionError("Catalog must read its own zone price")
+
+    monkeypatch.setattr(shop_common.catalog_client, "zone_price", no_self_rpc)
+    response = await client.get(f"/v1/shop/products/{product.id}",
+                                params={"country": "US"})
+    assert response.status_code == 200, response.text
+    assert response.json()["price_cents"] == 1700
+    response = await client.get("/v1/shop/products", params={"country": "US"})
+    assert response.status_code == 200, response.text
+    row = next(p for p in response.json()["products"] if p["id"] == product.id)
+    assert row["price_cents"] == 1700
+
+
 async def _register(client, email, tenant):
     cred = {"email": email, "password": "Str0ng!Passw0rd"}
     await client.post("/v1/auth/register",
@@ -643,6 +668,11 @@ async def test_review_flow_and_moderation(client, db_session, monkeypatch):
     assert r.status_code == 200 and r.json()["status"] == "pending"
     rid = r.json()["review_id"]
 
+    stored = await db_session.get(ProductReview, rid)
+    assert stored.tenant_id == prods["mug"].tenant_id
+    mine = await client.get("/v1/shop/my-reviews", headers=h)
+    assert [row["id"] for row in mine.json()["reviews"]] == [rid]
+
     # 审核前不对外展示，也不计入评分
     pub = (await client.get(
         f"/v1/shop/products/{prods['mug'].id}/reviews")).json()
@@ -734,3 +764,31 @@ async def test_reviews_require_platform_admin_to_moderate(client, db_session):
     _, h = await _register(client, "plain-rev@x.com", "plain-rev")
     assert (await client.get("/v1/platform/reviews",
                              headers=h)).status_code == 403
+
+
+async def test_rating_sort_precedes_pagination(client, db_session):
+    from datetime import datetime, timedelta
+    pt, _, products = await _setup(db_session)
+    for offset, key in enumerate(('tee', 'mug', 'loose')):
+        products[key].created_at = datetime(2025, 1, 1) + timedelta(days=offset)
+    for index, (key, rating, status) in enumerate((
+        ('tee', 5, 'published'), ('tee', 5, 'published'),
+        ('mug', 5, 'published'), ('loose', 5, 'pending'),
+    )):
+        db_session.add(ProductReview(
+            tenant_id=pt.id, product_id=products[key].id, rating=rating,
+            status=status, user_id=f'rank-user-{index}',
+            order_id=f'rank-order-{index}', order_item_id=f'rank-item-{index}',
+        ))
+    await db_session.commit()
+    seen = []
+    for page in (1, 2, 3):
+        response = await client.get('/v1/shop/products', params={
+            'sort': 'rating', 'page': page, 'page_size': 1,
+        })
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body['total'] == 3
+        seen.append(body['products'][0]['id'])
+    # The oldest product wins on count; pending reviews never beat published ones.
+    assert seen == [products[key].id for key in ('tee', 'mug', 'loose')]

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Button, useAuth } from "@map/shared";
+import { Button } from "@map/shared";
+import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi } from "../api";
 import { Card, PageHeader, Stat, fmtMoney } from "../components/ui";
 
@@ -34,7 +35,7 @@ export function StatsPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="数据统计" desc="销售/利润指标 + 运营埋点看板 + Agent 自然语言问数" />
+      <PageHeader title="数据统计" desc="销售、利润与转化指标来自电商服务端；经营问数是可选内容增强，不影响核心报表" />
       <div className="grid grid-cols-3 gap-4">
         <Stat label="30 日销量" value={data?.sold_30d ?? 0} />
         <Stat label="30 日 GMV" value={fmtMoney(data?.gmv_cents ?? 0)} />
@@ -109,7 +110,7 @@ export function StatsPage() {
         </div>
       </Card>
 
-      <Card title="🤖 自然语言问数" desc="Agent 基于实时销售数据分析回答；不可用时自动降级">
+      <Card title="经营问数（可选增强）" desc="通过 ERP 统计接口分析已聚合销售数据；扩展未配置或请求失败时会明确显示，核心报表仍可使用">
         <div className="flex gap-2">
           <input value={question} onChange={(e) => setQuestion(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && question.trim() && ask.mutate(question)}
@@ -127,6 +128,7 @@ export function StatsPage() {
             ))}
           </div>
         )}
+        {ask.error && <p role="alert" className="mt-3 text-sm text-err">经营问数请求失败；未生成分析结果。</p>}
       </Card>
 
       <Card title="商品排行" desc="近 30 日 GMV / 预估利润">

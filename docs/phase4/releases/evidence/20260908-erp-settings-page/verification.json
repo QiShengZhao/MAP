@@ -1,0 +1,13 @@
+{
+  "release": "erp-settings-page-20260908",
+  "archive_sha256": "85c21ca4a77accaa1caff0ee5bc5d5f16cde655180305b024bfe82518ecef7ca",
+  "html_sha256": "22cdd62cdfcc60c1a19b85769892af76c805057733446b7e06116b67a0c64e43",
+  "checks": {
+    "build_typecheck": "passed",
+    "browser": "isolated session/API fixtures: account moved from header, workspace, URL reload/back, update states, logout, 390px; no JS errors",
+    "public_settings": 200,
+    "entry_assets_verified": 5,
+    "settings_lazy_chunk_verified": true
+  },
+  "rollback": "Restore /opt/map/releases/erp-settings-page-20260908/compose-before.yml to /opt/map/docker-compose.override.yml and docker compose up -d --no-deps api"
+}

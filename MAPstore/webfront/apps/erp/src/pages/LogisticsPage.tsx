@@ -1,19 +1,15 @@
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { WorkspaceTabs } from "../components/WorkspaceTabs";
+import { TradeDocumentsPage } from "./TradeDocumentsPage";
+import { WarehouseRoutingPage } from "./WarehouseRoutingPage";
 import { useQuery } from "@tanstack/react-query";
-import { ApiClientError, Button, useAuth } from "@map/shared";
+import { ApiClientError, Button } from "@map/shared";
+import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type LogisticsShipment } from "../api";
 import { Badge, Card, Empty, ErrorBox, Modal, PageHeader, Stat, fmtTime, inputCls, selectCls, statusTone } from "../components/ui";
 import { CarriersPage } from "./CarriersPage";
 import { FulfillmentPage } from "./FulfillmentPage";
 import { FulfillmentRulesPage } from "./FulfillmentRulesPage";
-
-const TABS = [
-  { key: "monitor", label: "运单监控" },
-  { key: "carriers", label: "物流承运商" },
-  { key: "fulfillment", label: "打单发货" },
-  { key: "rules", label: "订单规则" },
-];
 
 const statusLabel: Record<string, string> = {
   in_transit: "运输中", delivered: "已送达", exception: "异常", unregistered: "未注册",
@@ -154,31 +150,12 @@ function ShipmentMonitor() {
 }
 
 export function LogisticsPage() {
-  const [params, setParams] = useSearchParams();
-  const active = params.get("tab") ?? "monitor";
-
-  return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap gap-2">
-        {TABS.map((t) => (
-          <button
-            key={t.key}
-            onClick={() => setParams(t.key === "monitor" ? {} : { tab: t.key })}
-            className={`rounded-full px-4 py-2 text-sm transition-colors ${
-              active === t.key
-                ? "bg-accent text-white"
-                : "border border-border text-dim hover:bg-surface hover:text-text"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
-
-      {active === "monitor" && <ShipmentMonitor />}
-      {active === "carriers" && <CarriersPage />}
-      {active === "fulfillment" && <FulfillmentPage />}
-      {active === "rules" && <FulfillmentRulesPage />}
-    </div>
-  );
+  return <WorkspaceTabs tabs={[
+    { key: "fulfillment", content: <FulfillmentPage /> },
+    { key: "monitor", content: <ShipmentMonitor /> },
+    { key: "documents", content: <TradeDocumentsPage /> },
+    { key: "carriers", content: <CarriersPage /> },
+    { key: "rules", content: <FulfillmentRulesPage /> },
+    { key: "routing", content: <WarehouseRoutingPage /> },
+  ]} />;
 }

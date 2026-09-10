@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
-import { DEMO_VIDEOS } from "./VideoBackground";
 import { usePrefersReducedMotion } from "./Reveal";
 
 export type ScrollyStep = { kicker: string; title: string; sub?: string };
@@ -10,10 +9,10 @@ export type ScrollyStep = { kicker: string; title: string; sub?: string };
  * A tall section pins a full-screen video; as the user scrolls, the video
  * scrubs through its timeline (currentTime = progress * duration) and the
  * caption steps through `steps`. If the video source is unavailable it falls
- * back to a scroll-reactive cobalt gradient stage so the interaction still reads.
+ * back to a scroll-reactive action gradient stage so the interaction still reads.
  */
 export function ScrollyVideo({
-  src = DEMO_VIDEOS.scroll,
+  src,
   poster,
   steps,
   className,
@@ -85,9 +84,9 @@ export function ScrollyVideo({
         )}
         <div className="absolute inset-0 bg-gradient-to-t from-ink/70 via-ink/30 to-ink/40" />
         <div className="relative z-10 mx-auto max-w-2xl px-6 text-center text-white">
-          <div className="mb-3 text-xs font-semibold uppercase tracking-[0.28em] text-cobalt-100">{step.kicker}</div>
-          <h2 className="font-serif text-3xl font-semibold sm:text-5xl">{step.title}</h2>
-          {step.sub && <p className="mx-auto mt-4 max-w-md text-cobalt-50/90">{step.sub}</p>}
+          <div className="mb-3 text-xs font-semibold uppercase tracking-[0.28em] text-action-100">{step.kicker}</div>
+          <h2 className="font-sans text-3xl font-semibold sm:text-5xl">{step.title}</h2>
+          {step.sub && <p className="mx-auto mt-4 max-w-md text-action-50/90">{step.sub}</p>}
           <div className="mt-7 flex justify-center gap-2">
             {steps.map((_, i) => (
               <span

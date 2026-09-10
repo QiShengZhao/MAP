@@ -1,16 +1,17 @@
 """商城运营 MCP（JSON-RPC 2.0 over Streamable HTTP）。
 
-这个适配器把订单域已经存在的经营能力以 MCP 工具形式提供给 Agent：经营
-总览、订单和履约异常、退款待办，以及经审批后的发货与退款执行。它不开放
-支付凭据、买家完整地址或任意数据库查询。
+这个适配器把订单域已经存在的**只读**经营事实以 MCP 工具形式提供给独立
+Agent：经营总览、订单和履约异常、退款待办。它不开放支付凭据、买家完整
+地址、任意数据库查询，或任何会改变订单/资金状态的操作。
 
 认证与隔离：
 
 * 复用平台 JWT；只有店铺 ``owner`` / ``admin`` 能使用运营工具；
 * 已认证后切换到 Order 服务上下文，但每一条查询都强制以
   ``seller_tenant_id`` 过滤，兼容历史自营订单；
-* 高风险工具在 ``_meta.map.requires_approval`` 声明。平台工作流读取该
-  元数据并先进入既有 HITL 审批，MCP 只在审批完成后才会收到调用。
+* 发货和退款只由订单权威 API 在其自身审批/资金门禁中执行。由于 MCP 请求
+  目前没有可在订单端验证的一次性审批回执，写工具不会发布到 MCP；仅靠客户端
+  元数据宣称 ``requires_approval`` 不足以形成安全边界。
 
 挂载地址：``POST http://shop-order:8000/mcp``。
 """
@@ -21,9 +22,8 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import ValidationError
 from sqlalchemy import and_, case, func, or_, select
 
 from MAPstore.runtime.auth import AuthContext, get_mcp_auth as get_auth
@@ -65,7 +65,7 @@ def _tool(name: str, description: str, properties: dict[str, Any], *,
         "annotations": {
             "readOnlyHint": read_only,
             "destructiveHint": destructive,
-            "idempotentHint": read_only or name == "fulfillment.create_shipment",
+            "idempotentHint": read_only,
             "openWorldHint": False,
         },
         "_meta": {"map": {
@@ -114,39 +114,6 @@ TOOLS = [
         "查询待审核退款申请及关联订单、申请金额和原因。",
         {"limit": {"type": "integer", "minimum": 1, "maximum": 100,
                    "description": "最多返回条数，默认 50"}},
-    ),
-    _tool(
-        "fulfillment.create_shipment",
-        "为已支付订单创建运单并扣减对应订单行的待发货数量。必须先经过人工审批；"
-        "以订单号和运单号幂等。",
-        {
-            "order_id": {"type": "string"},
-            "carrier": {"type": "string"},
-            "tracking_no": {"type": "string"},
-            "warehouse_id": {"type": "string"},
-            "status": {"type": "string", "enum": ["shipped", "in_transit"]},
-            "items": {"type": "array", "minItems": 1, "items": {
-                "type": "object", "properties": {
-                    "order_item_id": {"type": "string"},
-                    "qty": {"type": "integer", "minimum": 1},
-                    "warehouse_id": {"type": "string"},
-                }, "required": ["order_item_id", "qty"],
-            }},
-        },
-        required=["order_id", "carrier", "tracking_no", "items"],
-        risk="high", requires_approval=True, read_only=False,
-    ),
-    _tool(
-        "refunds.execute",
-        "通过订单域执行在线退款，并按订单状态机处理库存回补与结算冲减。"
-        "必须先经过人工审批。amount_cents 为 0 时全额退款。",
-        {
-            "order_id": {"type": "string"},
-            "amount_cents": {"type": "integer", "minimum": 0,
-                             "description": "退款金额（分）；0=全额"},
-        },
-        required=["order_id"], risk="critical", requires_approval=True,
-        read_only=False, destructive=True,
     ),
 ]
 
@@ -212,10 +179,7 @@ def _require_scope(auth: AuthContext, tool_name: str) -> None:
     """Enforce service-account capabilities; human shop admins remain allowed."""
     if auth.is_admin:
         return
-    required = (
-        "commerce:fulfill" if tool_name == "fulfillment.create_shipment" else
-        "commerce:refund" if tool_name == "refunds.execute" else
-        "commerce:read")
+    required = "commerce:read"
     if required not in set(auth.scopes):
         raise RpcError(-32001, f"agent token lacks required scope: {required}",
                        http_status=403)
@@ -376,42 +340,6 @@ async def _pending_refunds(auth: AuthContext, db,
     } for request, order_no, currency, total_cents in rows]}
 
 
-async def _create_shipment(auth: AuthContext, db,
-                           args: dict[str, Any]) -> dict[str, Any]:
-    from MAPstore.services.shop_order.erp_internal_api import (
-        ShipmentCreateIn, create_shipment,
-    )
-    try:
-        body = ShipmentCreateIn(**args)
-    except ValidationError as exc:
-        raise RpcError(-32602, f"invalid shipment input: {exc}") from exc
-    try:
-        return await create_shipment(body, tenant_id=auth.tenant_id, db=db)
-    except HTTPException as exc:
-        raise RpcError(-32003, str(exc.detail), http_status=exc.status_code) \
-            from exc
-
-
-async def _execute_refund(auth: AuthContext, db,
-                          args: dict[str, Any]) -> dict[str, Any]:
-    from MAPstore.services.shop_order.erp_internal_api import (
-        OrderRefundIn, refund_order,
-    )
-    order_id = str(args.get("order_id") or "").strip()
-    if not order_id:
-        raise RpcError(-32602, "order_id is required")
-    try:
-        body = OrderRefundIn(amount_cents=args.get("amount_cents") or 0)
-    except ValidationError as exc:
-        raise RpcError(-32602, f"invalid refund input: {exc}") from exc
-    try:
-        return await refund_order(order_id, body, tenant_id=auth.tenant_id,
-                                  db=db)
-    except HTTPException as exc:
-        raise RpcError(-32003, str(exc.detail), http_status=exc.status_code) \
-            from exc
-
-
 async def _handle_tool(auth: AuthContext, db, name: str,
                        args: dict[str, Any]) -> dict[str, Any]:
     _require_scope(auth, name)
@@ -425,10 +353,6 @@ async def _handle_tool(auth: AuthContext, db, name: str,
         return await _fulfillment_exceptions(auth, db, args)
     if name == "refunds.list_pending":
         return await _pending_refunds(auth, db, args)
-    if name == "fulfillment.create_shipment":
-        return await _create_shipment(auth, db, args)
-    if name == "refunds.execute":
-        return await _execute_refund(auth, db, args)
     raise RpcError(-32602, f"unknown tool: {name}")
 
 

@@ -1,0 +1,54 @@
+{
+  "environment": "production endpoints, Stripe sandbox, real private MinIO",
+  "order_no": "SHOP-TYPE-1788857187",
+  "is_test": true,
+  "fixture_boundary": "Private Order-domain acceptance fixture; no public Catalog product, stock or business certificate created. Merchant create-to-order path covered separately by HTTP service integration tests.",
+  "checkout": {
+    "mode": "subscription",
+    "currency": "USD",
+    "amount_paid": 100,
+    "official_test_card": true,
+    "real_signed_webhook": true,
+    "order_after_payment": "paid",
+    "subscription_after_payment": "active"
+  },
+  "download": {
+    "unpaid": 403,
+    "paid": 200,
+    "exact_content_verified": true,
+    "wrong_owner": 404,
+    "after_period_end_cancel": 200,
+    "after_refund": 403
+  },
+  "portal": {
+    "http_status": 200,
+    "host": "billing.stripe.com"
+  },
+  "cycle_test": {
+    "reset_without_prorations": "No second invoice generated; not counted as renewal",
+    "always_invoice": {
+      "invoice": "in_1UDL9WCHi1RTOlmC01Eiezba",
+      "reason": "subscription_update",
+      "status": "paid",
+      "amount_paid": 0
+    },
+    "limitation": "No time-advanced paid renewal or live declined payment tested; failure/recovery and stale-event protection covered by service integration tests."
+  },
+  "cleanup": {
+    "initial_invoice": "in_1UDL0dCHi1RTOlmCXmlw4tHI",
+    "refund_status": "succeeded",
+    "refunded_cents": 100,
+    "order_status": "refunded",
+    "subscription_status": "canceled",
+    "access_hold": true,
+    "private_object_deleted": true,
+    "audit_records_retained": true
+  },
+  "healthy_services": [
+    "api",
+    "shop-catalog",
+    "shop-order",
+    "shop-erp"
+  ],
+  "agent_worker_scheduler_changed": false
+}

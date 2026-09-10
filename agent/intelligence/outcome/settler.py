@@ -105,6 +105,8 @@ from sqlalchemy.exc import IntegrityError
 from app.config import settings
 from app.domain import guard_models
 from app.domain.lineage_models import EdgeType
+from app.domain.metric_models import MetricSpec
+from app.analytics.metrics.registry import canonical_metric_name
 from agent.domain.models import (
     AgentDecision, AgentTrajectory, DecisionOutcome,
     DecisionOutcomeEventOutbox,
@@ -235,6 +237,23 @@ def _judge_hit_miss(decision: AgentDecision, delta: float) -> str:
             and abs(delta) >= decision.expected_min_delta:
         return "hit"
     return "miss"
+
+
+async def _registry_metric_identity(cdb, decision: AgentDecision) -> tuple[str, int]:
+    """Snapshot an exact active Metric Registry identity at settlement time.
+
+    ``expected_signal`` is an existing decision field, not a new metric. An
+    unregistered or inactive signal is deliberately left unlinked so outcome
+    settlement cannot invent a metric definition.
+    """
+    name = canonical_metric_name(str(decision.expected_signal or ""))
+    if not name:
+        return "", 0
+    metric = await cdb.scalar(select(MetricSpec).where(
+        MetricSpec.name == name, MetricSpec.status == "active"))
+    if metric is None or int(metric.current_version or 0) < 1:
+        return "", 0
+    return name, int(metric.current_version)
 
 
 @dataclass(frozen=True)
@@ -382,6 +401,8 @@ class OutcomeSettler:
         except _StillRetrying:
             return None
 
+        metric_name, metric_version = await _registry_metric_identity(
+            cdb, decision)
         outcome = DecisionOutcome(
             decision_id=decision.id, tenant_id=decision.tenant_id,
             env=decision.env, window=WINDOW_PRIMARY,
@@ -389,7 +410,10 @@ class OutcomeSettler:
             observed_signal=v.observed_signal, observed_delta=v.observed_delta,
             baseline_value=v.baseline_value, baseline_source=v.baseline_source,
             verdict=v.verdict, confounded_reason=v.confounded_reason,
-            feeds_rsi=v.feeds_rsi, notes=v.notes)
+            feeds_rsi=v.feeds_rsi,
+            correlation_version=1 if metric_name and metric_version > 0 else 0,
+            metric_name=metric_name, metric_version=metric_version,
+            source_signal_id="", notes=v.notes)
         cdb.add(outcome)
         try:
             await cdb.flush()
@@ -539,6 +563,10 @@ def _settled_event_payload(decision: AgentDecision,
         "playbook_id": decision.playbook_id,
         "observed_signal": outcome.observed_signal,
         "confounded_reason": outcome.confounded_reason,
+        "correlation_version": int(outcome.correlation_version or 0),
+        "metric_name": outcome.metric_name or "",
+        "metric_version": int(outcome.metric_version or 0),
+        "source_signal_id": outcome.source_signal_id or "",
         "settled_at": outcome.settled_at.isoformat()
         if outcome.settled_at else "",
     }

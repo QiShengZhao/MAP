@@ -31,7 +31,12 @@ services:
       ANALYTICS_PG_FALLBACK_ENABLED: ${ANALYTICS_PG_FALLBACK_ENABLED:-false}
     ports: ["127.0.0.1:8000:8000"]
     depends_on: [postgres, redis, minio]
-    volumes: ["newapidata:/newapi-data:ro"]
+    volumes:
+      - "newapidata:/newapi-data:ro"
+      # ERP is a separately built X-app.  Mount its reviewed static bundle
+      # read-only so an ERP frontend release can recreate only `api` without
+      # rebuilding or restarting the independent Agent service.
+      - "./MAPstore/static/erp:/srv/MAPstore/static/erp:ro"
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
@@ -108,6 +113,14 @@ services:
       # them to sibling services.
       SECRET_ENCRYPTION_KEYS: ${SECRET_ENCRYPTION_KEYS:-}
       TRACK17_API_KEY: ${TRACK17_API_KEY:-}
+      LOGISTICS_POLL_MINUTES: ${LOGISTICS_POLL_MINUTES:-30}
+      # Order owns shipment status and tracking-event persistence.  Give its
+      # poller the same YunExpress account as ERP booking without exposing it
+      # to Catalog, Support or the browser.
+      YUNEXPRESS_APP_ID: ${YUNEXPRESS_APP_ID:-}
+      YUNEXPRESS_APP_SECRET: ${YUNEXPRESS_APP_SECRET:-}
+      YUNEXPRESS_SOURCE_KEY: ${YUNEXPRESS_SOURCE_KEY:-}
+      YUNEXPRESS_API_BASE: ${YUNEXPRESS_API_BASE:-https://openapi-sbx.yunexpress.cn}
       # Transactional buyer/admin notifications are owned by shop-order and
       # are part of production readiness; sibling services never receive the
       # SMTP credential set.
@@ -144,6 +157,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
       JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
       PLATFORM_SERVICE_URL: http://api:8000
+      CATALOG_SERVICE_URL: http://shop-catalog:8000
       ORDER_SERVICE_URL: http://shop-order:8000
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
     depends_on:
@@ -156,7 +170,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
-  # shop-erp：一站式跨境电商运营服务（对标店小秘，Agent 化智能点走 LLM 网关）
+  # shop-erp：一站式跨境电商运营服务。独立 Agent 仅经内网 MCP 读取受控事实；
+  # 该服务不注入 Agent 控制面连接，也不依赖 Agent/Worker/Workflow 启动。
   shop-erp:
     build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, target: shop_erp, args: { SERVICE: shop_erp } }
     image: map-shop-erp:local
@@ -173,6 +188,11 @@ services:
       DATABASE_URL: postgresql+asyncpg://erp_runtime:erp_runtime@shop-erp-db:5432/shop_erp
       ERP_DATABASE_URL: postgresql+asyncpg://erp_runtime:erp_runtime@shop-erp-db:5432/shop_erp
       DB_ALLOW_SHARED_FALLBACK: "false"
+      # Product uploads must reach the object store over the Compose network.
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is required for product images}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY is required for product images}
+      S3_BUCKET: ${S3_BUCKET:-agent-artifacts}
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
       JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
@@ -182,14 +202,17 @@ services:
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
       ERP_SUPPLIER_WEBHOOK_SECRET: ${ERP_SUPPLIER_WEBHOOK_SECRET:-}
       TRACK17_API_KEY: ${TRACK17_API_KEY:-}
-      # Carrier booking credentials are ERP-only.  They must live in the
-      # deployment secret file, never in carrier master-data JSON or frontend.
+      LOGISTICS_POLL_MINUTES: ${LOGISTICS_POLL_MINUTES:-30}
+      # Carrier booking credentials live in the deployment secret file, never
+      # in carrier master-data JSON or frontend. YunExpress is also injected
+      # into Order above for owner-side tracking persistence.
       FOURPX_APP_KEY: ${FOURPX_APP_KEY:-}
       FOURPX_APP_SECRET: ${FOURPX_APP_SECRET:-}
       FOURPX_API_BASE: ${FOURPX_API_BASE:-https://open.au.4px.com/router/api/service}
-      YUNEXPRESS_CUSTOMER_CODE: ${YUNEXPRESS_CUSTOMER_CODE:-}
-      YUNEXPRESS_API_KEY: ${YUNEXPRESS_API_KEY:-}
-      YUNEXPRESS_API_BASE: ${YUNEXPRESS_API_BASE:-}
+      YUNEXPRESS_APP_ID: ${YUNEXPRESS_APP_ID:-}
+      YUNEXPRESS_APP_SECRET: ${YUNEXPRESS_APP_SECRET:-}
+      YUNEXPRESS_SOURCE_KEY: ${YUNEXPRESS_SOURCE_KEY:-}
+      YUNEXPRESS_API_BASE: ${YUNEXPRESS_API_BASE:-https://openapi-sbx.yunexpress.cn}
       DORIS_HOST: doris-fe
       DORIS_QUERY_PORT: "9030"
       DORIS_DATABASE: map_analytics
@@ -228,6 +251,19 @@ services:
     volumes: ["newapidata:/newapi-data:ro"]
     command: python -m agent.execution.worker
     deploy: { replicas: 3 }
+    healthcheck:
+      # The worker has no HTTP server.  Verify its PID and the Redis Streams
+      # consumer group it actually serves; a fixed-success or `ps` probe would
+      # only prove that a container exists, not that the task framework is
+      # reachable.  RunQueue.ensure_group() creates this group at startup.
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import os,redis; os.kill(1, 0); r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0')); groups=r.xinfo_groups('agent:run:queue'); group=next((g for g in groups if (g.get(b'name') or g.get('name')) in (b'workers','workers')), None); assert group is not None; consumers=r.xinfo_consumers('agent:run:queue','workers'); assert any(((c.get(b'name') or c.get('name') or b'').decode() if isinstance(c.get(b'name') or c.get('name'), bytes) else str(c.get(b'name') or c.get('name') or '')).startswith('worker-') and int(c.get(b'idle') or c.get('idle') or 10**9) < 30000 for c in consumers)"
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
   scheduler:
     build: .
     restart: unless-stopped
@@ -258,7 +294,10 @@ services:
       timeout: 10s
       retries: 3
       start_period: 40s
-  db-migrate:
+  # Platform/Agent authority migration only.  It is intentionally named and
+  # profiled separately from the commerce release runner below: do not point
+  # `scripts/init_db.py` / `alembic upgrade head` at an ORDER or ERP database.
+  platform-db-migrate:
     build: .
     # Use exactly the same production connection as api.  A hard-coded local
     # postgres URL can report a successful migration while the live API keeps
@@ -268,7 +307,38 @@ services:
       postgres:
         condition: service_healthy
     command: python scripts/init_db.py
-    profiles: [tools]
+    profiles: [platform-tools]
+  # ORDER + ERP release gate.  This image has no Agent process and receives
+  # only two migration-owner URLs; the runner rejects DATABASE_URL, shared
+  # fallback and every Platform/Agent/Catalog/Support credential.  It uses
+  # owner-scoped SQLAlchemy bootstrap + RLS verification, never global Alembic.
+  commerce-schema-release:
+    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, target: shop_order, args: { SERVICE: shop_order } }
+    image: map-commerce-schema-release:local
+    profiles: [commerce-release]
+    environment:
+      ENV: ${ENV:-dev}
+      SERVICE_ROLE: commerce-schema-release
+      DATABASE_URL: ""
+      DATABASE_ADMIN_URL: ""
+      AGENT_CONTROL_DATABASE_URL: ""
+      AGENT_CONTROL_DATABASE_ADMIN_URL: ""
+      CATALOG_DATABASE_URL: ""
+      CATALOG_DATABASE_ADMIN_URL: ""
+      SUPPORT_DATABASE_URL: ""
+      SUPPORT_DATABASE_ADMIN_URL: ""
+      ORDER_DATABASE_URL: ""
+      ERP_DATABASE_URL: ""
+      # Admin URLs are supplied only to this one-shot profile by the external
+      # release secret source.  Empty/missing values fail in the runner before
+      # any DDL; values are never logged.
+      ORDER_DATABASE_ADMIN_URL: ${ORDER_DATABASE_ADMIN_URL:-}
+      ERP_DATABASE_ADMIN_URL: ${ERP_DATABASE_ADMIN_URL:-}
+      DB_ALLOW_SHARED_FALLBACK: "false"
+    depends_on:
+      shop-order-db: { condition: service_healthy }
+      shop-erp-db: { condition: service_healthy }
+    command: ["python", "scripts/commerce_schema_release.py", "apply-and-verify"]
   nacos-init:
     build: .
     env_file: .env

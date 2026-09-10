@@ -1,0 +1,19 @@
+{
+  "passed": true,
+  "checks": [
+    {
+      "admin_scope": 0,
+      "global_shop_count": 1,
+      "shop_total_verified": true,
+      "pending_total_verified": true
+    },
+    {
+      "non_admin_path": "/v1/platform/overview",
+      "status": 403
+    },
+    {
+      "non_admin_path": "/v1/platform/shops",
+      "status": 403
+    }
+  ]
+}

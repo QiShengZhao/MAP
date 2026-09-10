@@ -3,7 +3,7 @@ import enum
 from datetime import datetime
 from sqlalchemy import (String, ForeignKey, JSON, Enum, Index, Integer, Boolean,
                         DateTime, UniqueConstraint, Text, BigInteger, Float,
-                        LargeBinary)
+                        LargeBinary, CheckConstraint)
 from sqlalchemy.orm import Mapped, mapped_column
 from app.infra.db_base import Base, now, uid
 
@@ -22,9 +22,18 @@ def tracking_event_fingerprint(occurred_at, location, description) -> str:
 # ---------- 租户 / 用户 ----------
 class Tenant(Base):
     __tablename__ = "tenants"
+    __table_args__ = (
+        CheckConstraint("commerce_kind IN ('merchant', 'self_operated')",
+                        name="ck_tenants_commerce_kind"),
+        Index("ix_tenants_commerce_kind", "commerce_kind"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     name: Mapped[str] = mapped_column(String(128))
     slug: Mapped[str] = mapped_column(String(64), unique=True)
+    # Explicit commerce ownership.  The canonical ``platform`` slug is only
+    # a migration seed; authorization must use this field thereafter.
+    commerce_kind: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="merchant", server_default="merchant")
     plan: Mapped[str] = mapped_column(String(32), default="free")
     settings: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

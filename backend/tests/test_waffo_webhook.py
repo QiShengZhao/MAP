@@ -272,3 +272,31 @@ async def test_pancake_client_sign_headers(monkeypatch):
                             canonical.encode(),
                             padding.PKCS1v15(), hashes.SHA256())
     assert headers["X-Merchant-Id"] == "MER_test"
+
+
+async def test_pancake_client_normalizes_transport_failure(monkeypatch):
+    """Checkout recovery must receive WaffoError, never a raw httpx error."""
+    import httpx
+    from app.config import settings
+    from app.infra import waffo
+
+    _, private_key, _ = _keypair()
+    monkeypatch.setattr(settings, "WAFFO_MERCHANT_ID", "MER_test")
+    monkeypatch.setattr(settings, "WAFFO_MERCHANT_PRIVATE_KEY", private_key)
+
+    class OfflineClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, *args, **kwargs):
+            raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(waffo.httpx, "AsyncClient", OfflineClient)
+    with pytest.raises(waffo.WaffoError, match="transport unavailable"):
+        await waffo.PancakeClient().action("/v1/actions/checkout/create-session")

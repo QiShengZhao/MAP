@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Card, Spinner, useAuth } from "@map/shared";
 import { QueryError } from "../components/QueryError";
@@ -20,7 +21,7 @@ export function DashboardPage() {
     <div className="mx-auto max-w-6xl space-y-6 overflow-y-auto p-6">
       <div>
         <p className="text-xs font-semibold uppercase tracking-[.14em] text-dim">Platform overview</p>
-        <h2 className="mt-1 text-xl font-semibold">平台经营总览</h2>
+        <div className="flex items-center justify-between"><h2 className="mt-1 text-xl font-semibold">平台经营总览</h2><Link to="/screen" className="rounded-lg bg-accent px-4 py-2 text-sm text-white">打开全商城大屏 ↗</Link></div>
         <p className="mt-1 text-sm text-dim">
           面向跨租户的商家、交易、结算与平台运行监管；Agent 相关操作已从此处移出。
         </p>

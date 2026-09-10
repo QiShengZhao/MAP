@@ -1,0 +1,49 @@
+{
+  "passed": true,
+  "checks": [
+    {
+      "id": "996ececc-25c3-4832-9bf9-a53211eb1d0d",
+      "skuCount": 3,
+      "inStock": 3,
+      "lowStock": false,
+      "priceRange": [
+        2499,
+        3499
+      ],
+      "snapshot": true
+    },
+    {
+      "id": "999e8ad7-c711-4531-b76e-1b311e195791",
+      "skuCount": 3,
+      "inStock": 3,
+      "lowStock": false,
+      "priceRange": [
+        3999,
+        6999
+      ],
+      "snapshot": true
+    },
+    {
+      "id": "97ceb756-bcff-4e80-b31a-b060098aeb1c",
+      "skuCount": 6,
+      "inStock": 5,
+      "lowStock": true,
+      "priceRange": [
+        599,
+        1999
+      ],
+      "snapshot": true
+    }
+  ],
+  "filteredSelection": true,
+  "saleDraftGuard": true,
+  "inventorySelector": true,
+  "inventoryBounds": true,
+  "skuImagesLoaded": true,
+  "pageErrors": [],
+  "apiFailures": [],
+  "businessWrites": [],
+  "blockedTelemetry": [
+    "/v1/erp/analytics/track"
+  ]
+}

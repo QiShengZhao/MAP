@@ -108,6 +108,141 @@ async def test_guest_checkout_requires_valid_email(client, db_session,
         assert r.status_code == 400, f"{bad} 应被拒绝"
 
 
+async def test_checkout_without_real_acquirer_leaves_no_saga_or_stock_hold(
+        client, db_session, monkeypatch):
+    """A delivery zone is insufficient: payment routing must pass before stock.
+
+    This nails the release invariant for countries that have a configured
+    delivery zone but no online payment route.  The request must fail before
+    the saga is persisted or the Catalog stock projection is adjusted.
+    """
+    _, product = await _setup(db_session)
+    from MAPstore.backend.platform_services import payment
+
+    class UnavailableAcquirer:
+        provider = "stub"
+
+        def available(self):
+            return False
+
+    async def no_acquirer(db, name="", **kwargs):
+        assert name == ""
+        assert kwargs == {"country": "US", "currency": "USD"}
+        return UnavailableAcquirer()
+
+    monkeypatch.setattr(payment, "get_payment_provider", no_acquirer)
+    key = "payment-route-preflight"
+    response = await client.post(
+        "/v1/shop/orders", headers={"Idempotency-Key": key}, json={
+            "product_id": product.id, "qty": 1, "address": ADDR,
+            "guest_email": "no-route@guest.com",
+        })
+    assert response.status_code == 502, response.text
+    assert "no payment channel" in response.json()["detail"]
+    await db_session.refresh(product)
+    assert product.stock == 10
+    assert await db_session.scalar(select(CheckoutSaga).where(
+        CheckoutSaga.checkout_key == key)) is None
+    assert await db_session.scalar(select(Order).where(
+        Order.checkout_idempotency_key == key)) is None
+
+
+async def test_checkout_without_supported_method_leaves_no_saga_or_stock_hold(
+        client, db_session, monkeypatch):
+    """An online provider with no destination method is not checkout-ready."""
+    _, product = await _setup(db_session)
+    from MAPstore.backend.platform_services import payment
+
+    class MethodlessAcquirer:
+        provider = "stripe"
+
+        def available(self):
+            return True
+
+        def supported_methods(self, country):
+            assert country == "US"
+            return []
+
+    async def no_supported_method(db, name="", **kwargs):
+        assert name == ""
+        assert kwargs == {"country": "US", "currency": "USD"}
+        return MethodlessAcquirer()
+
+    monkeypatch.setattr(payment, "get_payment_provider", no_supported_method)
+    key = "payment-method-preflight"
+    response = await client.post(
+        "/v1/shop/orders", headers={"Idempotency-Key": key}, json={
+            "product_id": product.id, "qty": 1, "address": ADDR,
+            "guest_email": "no-method@guest.com",
+        })
+    assert response.status_code == 502, response.text
+    assert "no payment channel" in response.json()["detail"]
+    await db_session.refresh(product)
+    assert product.stock == 10
+    assert await db_session.scalar(select(CheckoutSaga).where(
+        CheckoutSaga.checkout_key == key)) is None
+    assert await db_session.scalar(select(Order).where(
+        Order.checkout_idempotency_key == key)) is None
+
+
+async def test_waffo_preflight_failure_leaves_no_saga_or_stock_hold(
+        client, db_session, monkeypatch):
+    """A missing/unreadable Waffo SKU must fail before the stock boundary."""
+    _, product = await _setup(db_session)
+    product.payment_provider = "waffo"
+    product.waffo_product_id = "PROD_missing"
+    await db_session.commit()
+    from app.infra import waffo
+
+    class MissingWaffo:
+        def __init__(self, *args, **kwargs):
+            raise waffo.WaffoError(0, [{"message": "not configured"}])
+
+    monkeypatch.setattr(waffo, "PancakeClient", MissingWaffo)
+    key = "waffo-route-preflight"
+    response = await client.post(
+        "/v1/shop/orders", headers={"Idempotency-Key": key}, json={
+            "product_id": product.id, "qty": 1, "address": ADDR,
+            "guest_email": "no-waffo@guest.com",
+        })
+    assert response.status_code == 502, response.text
+    assert "no payment channel" in response.json()["detail"]
+    await db_session.refresh(product)
+    assert product.stock == 10
+    assert await db_session.scalar(select(CheckoutSaga).where(
+        CheckoutSaga.checkout_key == key)) is None
+    assert await db_session.scalar(select(Order).where(
+        Order.checkout_idempotency_key == key)) is None
+
+
+async def test_payment_methods_follow_waffo_cart_not_stripe(
+        client, db_session, monkeypatch):
+    """The buyer never sees a Stripe card for a concrete Waffo cart."""
+    _, product = await _setup(db_session)
+    product.payment_provider = "waffo"
+    product.waffo_product_id = "PROD_ready"
+    await db_session.commit()
+    from app.infra import waffo
+
+    class ReadyWaffo:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def get_onetime_product(self, product_id):
+            assert product_id == "PROD_ready"
+            return {"id": product_id, "status": "active"}
+
+    monkeypatch.setattr(waffo, "PancakeClient", ReadyWaffo)
+    response = await client.get("/v1/shop/payment-methods", params={
+        "country": "US", "currency": "USD", "items": f"{product.id}:1"})
+    assert response.status_code == 200, response.text
+    assert response.json()["methods"] == [{
+        "code": "waffo", "display_name": "Secure checkout", "kind": "online",
+        "countries": ["US"], "currencies": ["USD"], "cod": False,
+        "provider": "waffo",
+    }]
+
+
 async def test_guest_checkout_idempotency_replays_original_order(
         client, db_session, monkeypatch):
     _, product = await _setup(db_session)
@@ -151,11 +286,17 @@ async def test_waffo_checkout_uses_stable_attempt_external_reference(
     captured = {}
     monkeypatch.setattr(waffo.PancakeClient, "__init__", lambda self: None)
 
+    async def get_onetime_product(self, product_id):
+        assert product_id == "PROD_attempt"
+        return {"id": product_id, "status": "active"}
+
     async def create(self, product_id, currency, **kwargs):
         captured["product_id"] = product_id
         captured.update(kwargs)
         return {"sessionId": "waffo_attempt", "checkoutUrl": "https://waffo.test/c"}
 
+    monkeypatch.setattr(waffo.PancakeClient, "get_onetime_product",
+                        get_onetime_product)
     monkeypatch.setattr(waffo.PancakeClient, "create_checkout_session", create)
     key = "waffo-checkout-attempt-1"
     r = await client.post("/v1/shop/orders", headers={"Idempotency-Key": key},

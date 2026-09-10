@@ -44,7 +44,7 @@ US_ZONE = {
 # silently make every country using that language eligible for checkout. Keep
 # US in its own zone and expand this list only after a carrier lane is confirmed.
 GLOBAL_COUNTRIES = tuple("""
-CA GB DE JP SG AU BR ZA AE
+CA GB CN TW HK DE FR ES PT IT NL RU PL SE TR JP KR SG MY TH VN ID IN AU BR ZA AE IL
 """.split())
 
 GLOBAL_ZONE = {
@@ -277,7 +277,8 @@ async def _demo_seed() -> None:
     async with session_factory() as db:
         tenant = await db.scalar(select(Tenant).where(Tenant.slug == PLATFORM_TENANT_SLUG))
         if not tenant:
-            tenant = Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG, plan="enterprise")
+            tenant = Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
+                            plan="enterprise", commerce_kind="self_operated")
             db.add(tenant)
             await db.flush()
         zones = {}

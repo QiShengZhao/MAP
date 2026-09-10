@@ -6,11 +6,11 @@
 import hashlib
 import logging
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, case, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
@@ -25,6 +25,12 @@ from MAPstore.backend.domain.commerce_order_models import (ProcessedWebhookEvent
 log = logging.getLogger("api.shop.order.internal")
 router = APIRouter(prefix="/internal/orders", tags=["internal"])
 get_db = get_db_for(ORDER)
+
+# A process can die after an idempotent ORDER mutation has committed but before
+# its receipt outcome is marked. Do not let that narrow crash window strand a
+# signed Stripe event forever; immediate retries remain blocked, while a later
+# delivery can recover the lease after this conservative interval.
+_WEBHOOK_PROCESSING_LEASE = timedelta(minutes=10)
 
 
 def verify_internal(x_internal_token: str = Header(...)):
@@ -74,6 +80,9 @@ def _order_brief_snapshot(order: Order) -> dict:
         "id": order.id,
         "order_no": order.order_no,
         "tenant_id": order.tenant_id,
+        "seller_tenant_id": order.seller_tenant_id or order.tenant_id,
+        "total_cents": order.total_cents,
+        "currency": order.currency,
         "user_id": order.user_id or "",
         "guest_email": order.guest_email or "",
         "status": order.status,
@@ -91,8 +100,143 @@ class OrderIdsIn(BaseModel):
 
 class WebhookClaimIn(BaseModel):
     provider: str = Field(min_length=1, max_length=32)
-    event_id: str = Field(min_length=1, max_length=255)
+    event_id: str = Field(min_length=1, max_length=128)
     event_type: str = Field(default="", max_length=128)
+    # These optional fields let the verified Stripe boundary persist an
+    # evidence receipt while preserving the older generic internal claim RPC.
+    # The RPC itself remains internal-token protected; public traffic only
+    # reaches this model after the provider verifier has accepted the bytes.
+    payload_sha256: str = Field(default="", max_length=64)
+    verified_at: datetime | None = None
+    order_id: str = Field(default="", max_length=36)
+    order_no: str = Field(default="", max_length=64)
+    checkout_session_id: str = Field(default="", max_length=128)
+    payment_ref: str = Field(default="", max_length=128)
+    refund_ref: str = Field(default="", max_length=128)
+
+
+def _receipt_text(value: object, limit: int) -> str:
+    """Bound provider-derived identifiers before they reach durable evidence."""
+    return str(value or "").strip()[:limit]
+
+
+def _stripe_refund_reference(obj: dict) -> str:
+    """Best-effort refund object id from a signed Stripe charge payload."""
+    raw_direct = obj.get("refund")
+    direct = _receipt_text(
+        raw_direct.get("id") if isinstance(raw_direct, dict) else raw_direct,
+        128)
+    if direct:
+        return direct
+    refunds = obj.get("refunds") or {}
+    rows = refunds.get("data") if isinstance(refunds, dict) else refunds
+    if not isinstance(rows, list):
+        return ""
+    # Stripe's charge list is chronological; the newest refund is the best
+    # correlation for this delivery, and still cannot overwrite a first
+    # receipt on duplicate delivery.
+    for item in reversed(rows):
+        if isinstance(item, dict):
+            candidate = _receipt_text(item.get("id"), 128)
+            if candidate:
+                return candidate
+    return ""
+
+
+def _stripe_refund_amount(obj: dict, refund_ref: str) -> int | None:
+    """Return the signed event's individual refund amount, never raw data."""
+    direct = obj.get("refund")
+    if isinstance(direct, dict):
+        direct_id = _receipt_text(direct.get("id"), 128)
+        amount = direct.get("amount")
+        if (direct_id == refund_ref and isinstance(amount, int)
+                and not isinstance(amount, bool) and amount > 0):
+            return amount
+    refunds = obj.get("refunds") or {}
+    rows = refunds.get("data") if isinstance(refunds, dict) else refunds
+    if not isinstance(rows, list):
+        return None
+    for item in reversed(rows):
+        if not isinstance(item, dict):
+            continue
+        item_id = _receipt_text(item.get("id"), 128)
+        amount = item.get("amount")
+        if (item_id == refund_ref and isinstance(amount, int)
+                and not isinstance(amount, bool) and amount > 0):
+            return amount
+    return None
+
+
+async def _receipt_order_id(db, order_no: str, payment_ref: str) -> str:
+    """Resolve an ORDER id when a verified Stripe event carries a reference.
+
+    The checkout event normally has ``metadata.order_no``; refund/dispute
+    events normally only have the PaymentIntent.  This is evidence-only -- a
+    failed lookup must not turn a non-shop Stripe event into a money mutation.
+    """
+    try:
+        order = None
+        if order_no:
+            order = await db.scalar(select(Order).where(
+                Order.order_no == order_no))
+        if not order and payment_ref:
+            order = await db.scalar(select(Order).where(or_(
+                Order.payment_ref == payment_ref,
+                Order.waffo_order_id == payment_ref,
+            )))
+    except AttributeError:
+        # Lightweight unit doubles exercise the handler's retry semantics
+        # without an ORM session. Production DB failures must still propagate.
+        return ""
+    return _receipt_text(getattr(order, "id", ""), 36)
+
+
+async def _stripe_receipt_claim(event: dict, norm: dict, payload: bytes,
+                                db) -> WebhookClaimIn:
+    """Turn an already verified Stripe payload into secret-free receipt facts."""
+    data = event.get("data") if isinstance(event, dict) else {}
+    obj = data.get("object") if isinstance(data, dict) else {}
+    obj = obj if isinstance(obj, dict) else {}
+    event_type = _receipt_text(
+        event.get("type") if isinstance(event, dict) else "", 64)
+    order_no = _receipt_text(
+        norm.get("order_ref") or (obj.get("metadata") or {}).get("order_no"),
+        64)
+    payment_ref = _receipt_text(
+        norm.get("payment_ref") or obj.get("payment_intent"), 128)
+    checkout_session_id = ""
+    if event_type.startswith("checkout.session."):
+        checkout_session_id = _receipt_text(obj.get("id"), 128)
+    return WebhookClaimIn(
+        provider="stripe_shop",
+        event_id=_receipt_text(norm.get("event_id"), 128),
+        event_type=event_type,
+        payload_sha256=hashlib.sha256(payload).hexdigest(),
+        verified_at=datetime.utcnow(),
+        order_id=await _receipt_order_id(db, order_no, payment_ref),
+        order_no=order_no,
+        checkout_session_id=checkout_session_id,
+        payment_ref=payment_ref,
+        refund_ref=_stripe_refund_reference(obj),
+    )
+
+
+@router.get("/products/{product_id}/open-orders",
+            dependencies=[Depends(verify_internal)])
+async def product_open_orders(product_id: str, db=Depends(get_db)):
+    """Deletion guard DTO owned by Order.
+
+    A Catalog product cannot be hard-deleted while a non-final order item still
+    refers to it: later cancellation/refund and inventory reconciliation need
+    that immutable order reference.  The answer is intentionally just a
+    boolean so Catalog never receives ORDER ORM rows.
+    """
+    count = await db.scalar(
+        select(func.count()).select_from(OrderItem)
+        .join(Order, Order.id == OrderItem.order_id)
+        .where(OrderItem.product_id == product_id,
+               Order.status.notin_(("cancelled", "refunded", "delivered"))))
+    return {"has_open_orders": bool(count), "open_order_count": int(count or 0)}
 
 
 @router.get("/variants/{variant_id}/open-orders",
@@ -116,14 +260,131 @@ async def variant_open_orders(variant_id: str, db=Depends(get_db)):
 @router.post("/webhook-events/claim",
              dependencies=[Depends(verify_internal)])
 async def claim_webhook_event(req: WebhookClaimIn, db=Depends(get_db)):
-    db.add(ProcessedWebhookEvent(provider=req.provider, event_id=req.event_id,
-                                 event_type=req.event_type))
+    """Atomically claim one provider delivery and retain replay evidence.
+
+    A unique receipt row gives the first verified delivery the only business
+    processing lease.  Duplicate delivery counters are incremented by SQL,
+    not read-modify-write in Python, so concurrent Stripe retries cannot lose
+    evidence.  A retryable handler failure is the sole reclaimable state.
+    """
+    now_at = datetime.utcnow()
+    verified = req.verified_at is not None
+    first_delivery = {
+        "provider": req.provider,
+        "event_id": req.event_id,
+        "event_type": _receipt_text(req.event_type, 64),
+        "payload_sha256": _receipt_text(req.payload_sha256, 64),
+        "verified_at": req.verified_at,
+        "order_id": req.order_id,
+        "order_no": req.order_no,
+        "checkout_session_id": req.checkout_session_id,
+        "payment_ref": req.payment_ref,
+        "refund_ref": req.refund_ref,
+        "processing_outcome": "processing" if verified else "claimed",
+        "delivery_count": 1,
+        "duplicate_count": 0,
+        "payload_mismatch_count": 0,
+        "processing_started_at": req.verified_at if verified else None,
+        "last_seen_at": req.verified_at or now_at,
+        "last_error": "",
+        "created_at": now_at,
+    }
     try:
+        # Core INSERT avoids parking a duplicate ORM object in a long-lived
+        # session identity map before the unique-key race is resolved.
+        await db.execute(insert(ProcessedWebhookEvent).values(**first_delivery))
         await db.commit()
-        return {"claimed": True}
+        return {"claimed": True, "duplicate": False}
     except IntegrityError:
         await db.rollback()
-        return {"claimed": False}
+        # Only a pre-existing provider/event receipt is a safe duplicate.
+        # Treating another integrity failure (schema drift, an unexpected
+        # constraint, etc.) as an ACK would silently lose a paid event.
+        existing = await db.get(ProcessedWebhookEvent,
+                                (req.provider, req.event_id))
+        if existing is None:
+            raise
+    # Preserve the first accepted digest/correlation facts.  A signature can
+    # be valid after an endpoint-secret rotation, but Stripe must never reuse
+    # an event id for different bytes; record that anomaly without replaying
+    # the event's business effect.
+    existing_digest = func.coalesce(ProcessedWebhookEvent.payload_sha256, "")
+    update_values = {
+        "delivery_count": ProcessedWebhookEvent.delivery_count + 1,
+        "duplicate_count": ProcessedWebhookEvent.duplicate_count + 1,
+        "last_seen_at": now_at,
+    }
+    if req.payload_sha256:
+        update_values["payload_mismatch_count"] = case(
+            (and_(existing_digest != "",
+                  existing_digest != req.payload_sha256),
+             ProcessedWebhookEvent.payload_mismatch_count + 1),
+            else_=ProcessedWebhookEvent.payload_mismatch_count,
+        )
+    await db.execute(update(ProcessedWebhookEvent).where(
+        ProcessedWebhookEvent.provider == req.provider,
+        ProcessedWebhookEvent.event_id == req.event_id,
+    ).values(**update_values))
+    await db.commit()
+    receipt = await db.get(ProcessedWebhookEvent,
+                           (req.provider, req.event_id),
+                           populate_existing=True)
+    stored_digest = _receipt_text(
+        getattr(receipt, "payload_sha256", ""), 64)
+    payload_mismatch = bool(req.payload_sha256
+                            and stored_digest != req.payload_sha256)
+    if (verified and receipt and not payload_mismatch
+            and stored_digest == req.payload_sha256):
+        # A 500 is immediately retryable.  A worker/process crash after an
+        # idempotent business commit but before receipt completion is also
+        # recoverable after a bounded lease.  Keep fresh ``processing`` rows
+        # non-reclaimable so ordinary concurrent Stripe retries never execute
+        # the handler twice.
+        lease_expired_at = now_at - _WEBHOOK_PROCESSING_LEASE
+        stale_processing = (
+            receipt.processing_outcome == "processing"
+            and receipt.processing_started_at is not None
+            and receipt.processing_started_at <= lease_expired_at
+        )
+        reclaimed = await db.execute(update(ProcessedWebhookEvent).where(
+            ProcessedWebhookEvent.provider == req.provider,
+            ProcessedWebhookEvent.event_id == req.event_id,
+            or_(
+                ProcessedWebhookEvent.processing_outcome == "retryable_failure",
+                and_(
+                    ProcessedWebhookEvent.processing_outcome == "processing",
+                    ProcessedWebhookEvent.processing_started_at.is_not(None),
+                    ProcessedWebhookEvent.processing_started_at <= lease_expired_at,
+                ),
+            ),
+        ).values(processing_outcome="processing", processing_started_at=now_at,
+                 processed_at=None, last_error=""))
+        await db.commit()
+        if getattr(reclaimed, "rowcount", 0) == 1:
+            return {"claimed": True, "duplicate": True, "reclaimed": True,
+                    "reclaimed_stale_processing": stale_processing}
+    return {"claimed": False, "duplicate": True,
+            "payload_mismatch": payload_mismatch}
+
+
+async def _finish_webhook_receipt(db, event_id: str, outcome: str) -> None:
+    """Mark a verified Stripe receipt after its idempotent business handler."""
+    await db.execute(update(ProcessedWebhookEvent).where(
+        ProcessedWebhookEvent.provider == "stripe_shop",
+        ProcessedWebhookEvent.event_id == event_id,
+    ).values(processing_outcome=outcome, processed_at=datetime.utcnow(),
+             last_error=""))
+    await db.commit()
+
+
+async def _mark_webhook_receipt_retryable(db, event_id: str) -> None:
+    """Keep a verified failed delivery durable and eligible for a real retry."""
+    await db.execute(update(ProcessedWebhookEvent).where(
+        ProcessedWebhookEvent.provider == "stripe_shop",
+        ProcessedWebhookEvent.event_id == event_id,
+    ).values(processing_outcome="retryable_failure", processed_at=None,
+             processing_started_at=None, last_error="handler_failed"))
+    await db.commit()
 
 
 @router.post("/maintenance/poll-tracking",
@@ -150,62 +411,92 @@ async def stripe_webhook(request: Request, db=Depends(get_db)):
     if not event:
         return Response("OK")
     norm = provider.normalize_webhook_event(event)
-    event_id = norm["event_id"]
-    if not event_id:
+    event_id = _receipt_text(norm.get("event_id"), 128)
+    if not event_id or len(str(norm.get("event_id") or "")) > 128:
         # Genuine Stripe Events always have an id.  A signed-but-idless body
         # cannot participate in the database idempotency claim and must not
         # mutate payment state.
         return Response("Missing event id", status_code=400)
     claimed = False
     try:
-        claimed_result = await claim_webhook_event(WebhookClaimIn(
-            provider="stripe_shop", event_id=event_id,
-            event_type=event.get("type", "")), db)
+        receipt_claim = await _stripe_receipt_claim(event, norm, payload, db)
+        claimed_result = await claim_webhook_event(receipt_claim, db)
         claimed = bool(claimed_result["claimed"])
         if not claimed:
             return Response("OK")
-        kind = norm["kind"]
-        if kind == "checkout_completed" and norm["order_ref"].startswith("SHOP-"):
+        kind = norm.get("kind", "")
+        outcome = "ignored"
+        from MAPstore.services.shop_order.subscriptions import handle_subscription_event
+        subscription_handled = await handle_subscription_event(db, event)
+        if subscription_handled:
+            outcome = "processed"
+        elif (kind == "checkout_completed"
+                and str(norm.get("order_ref") or "").startswith("SHOP-")):
             # The Stripe event carries the authoritative amount/currency paid.
             # Forward both so Order can fail closed before changing status;
             # retain the old call shape for custom/legacy normalizers.
             if "amount_cents" in norm and "currency" in norm:
                 confirmed = await confirm_shop_order(
-                    db, norm["order_ref"], norm["payment_ref"],
+                    db, norm["order_ref"], norm.get("payment_ref", ""),
                     amount_cents=norm["amount_cents"],
                     currency=norm["currency"])
             else:
                 confirmed = await confirm_shop_order(
-                    db, norm["order_ref"], norm["payment_ref"])
+                    db, norm["order_ref"], norm.get("payment_ref", ""))
             if not confirmed:
                 # Do not acknowledge a paid event that could not be reconciled
-                # to the persisted order. Releasing the claim in the exception
-                # handler makes the event retryable and visible in Stripe's
-                # failed-webhook dashboard instead of silently losing money.
+                # to the persisted order. The exception handler retains a
+                # verified, retryable receipt so Stripe can redeliver without
+                # losing the signature/replay evidence.
                 raise RuntimeError(
                     f"Stripe payment did not reconcile: {norm['order_ref']}")
-        elif kind == "refund":
-            await reconcile_stripe_refund(db, norm["payment_ref"],
-                                          norm["amount_cents"],
-                                          norm["total_cents"])
+            outcome = "processed"
+        elif kind in {"refund", "refund_object"}:
+            data = event.get("data") if isinstance(event, dict) else {}
+            obj = data.get("object") if isinstance(data, dict) else {}
+            obj = obj if isinstance(obj, dict) else {}
+            if kind == "refund_object" and receipt_claim.order_id:
+                from MAPstore.services.shop_order.stripe_refund_readback import refunds_for_verified_refund
+                obj, refunds = await refunds_for_verified_refund(event)
+                norm = {**norm, "total_cents": obj.get("amount", 0)}
+            elif not receipt_claim.refund_ref and receipt_claim.order_id:
+                from MAPstore.services.shop_order.stripe_refund_readback import refunds_for_signed_charge
+                refunds = await refunds_for_signed_charge(event)
+            elif kind == "refund_object":
+                refunds = []
+            else:
+                refunds = [{"id": receipt_claim.refund_ref,
+                            "amount": _stripe_refund_amount(obj, receipt_claim.refund_ref),
+                            "cumulative": norm.get("amount_cents", 0)}]
+            reconciled = ""
+            for refund in refunds:
+                reconciled = await reconcile_stripe_refund(
+                    db, norm.get("payment_ref", ""),
+                    refund["cumulative"], norm.get("total_cents", 0),
+                    provider_refund_id=refund["id"],
+                    refund_amount_cents=refund["amount"],
+                    currency=_receipt_text(obj.get("currency"), 8),
+                    verified_webhook_event_id=receipt_claim.event_id,
+                    webhook_verified_at=receipt_claim.verified_at)
+            outcome = "processed" if reconciled else "ignored"
         elif kind == "dispute":
-            await notify_stripe_dispute(db, norm["payment_ref"],
-                                        norm["dispute_ref"], norm["reason"])
+            notified = await notify_stripe_dispute(
+                db, norm.get("payment_ref", ""),
+                norm.get("dispute_ref", ""), norm.get("reason", ""))
+            outcome = "processed" if notified else "ignored"
+        await _finish_webhook_receipt(db, event_id, outcome)
     except Exception:
         # Claiming before business handling closes the duplicate window, but a
         # failed handler must remain retryable. Roll back uncommitted order
-        # mutations, remove only our claim, then let FastAPI return 500 so
-        # Stripe retries the event. Handler functions that already committed
+        # mutations, retain a verified failure receipt, then let FastAPI return
+        # 500 so Stripe retries. Handler functions that already committed
         # remain protected by their own state/amount idempotency.
         if claimed and event_id:
             try:
                 await db.rollback()
-                await db.execute(delete(ProcessedWebhookEvent).where(
-                    ProcessedWebhookEvent.provider == "stripe_shop",
-                    ProcessedWebhookEvent.event_id == event_id))
-                await db.commit()
+                await _mark_webhook_receipt_retryable(db, event_id)
             except Exception:  # noqa: BLE001 - preserve the original failure
-                log.exception("failed to release Stripe webhook claim %s",
+                log.exception("failed to record Stripe webhook retry %s",
                               event_id)
         raise
     return Response("OK")
@@ -394,6 +685,7 @@ async def review_item(order_item_id: str, user_id: str = Query(...),
         "variant_label": item.variant_label or "",
         "product_name": item.product_name, "qty": item.qty,
         "delivered": order.status == "delivered",
+        "seller_tenant_id": order.seller_tenant_id,
     }
 
 

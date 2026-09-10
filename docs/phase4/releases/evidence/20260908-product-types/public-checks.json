@@ -1,0 +1,7 @@
+{
+  "shop": 200,
+  "erp": 200,
+  "catalog": 200,
+  "sale_policy_public": true,
+  "review_auth": 401
+}

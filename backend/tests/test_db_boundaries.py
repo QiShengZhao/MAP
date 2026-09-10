@@ -177,6 +177,8 @@ def test_erp_workflow_state_is_owned_by_erp():
     """ERP 编排状态不能因名称里涉及 fulfillment 就落进订单事实库。"""
     assert bind.TABLE_DB["erp_fulfillment_batches"] == bind.ERP
     assert bind.TABLE_DB["erp_fulfillment_items"] == bind.ERP
+    assert bind.TABLE_DB["erp_trade_documents"] == bind.ERP
+    assert "erp_trade_documents" in set(bind.tables_of(bind.ERP))
 
 
 def test_erp_customer_apac_and_transfer_state_is_owned_by_erp():

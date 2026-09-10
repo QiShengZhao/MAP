@@ -19,8 +19,14 @@ def test_seller_context_survives_product_to_checkout_chain():
     assert "?shop=${encodeURIComponent(shop)}" in card
     assert "useProduct(slug, shop || undefined)" in page
     assert "getShippingQuote(country, quoteItems, shop || undefined)" in page
-    assert "getPaymentMethods(country, currency, shop || undefined)" in page
+    assert '"checkout-payment-methods", country, paymentCurrency, shop, quoteItems' in page
+    assert "country, paymentCurrency, shop || undefined, quoteItems" in page
     assert "shop: shop || undefined" in page
     assert "shop?: string" in cart
-    assert "cartShop !== shop" in cart
+    groups = (SHOP / "lib" / "cart-groups.ts").read_text(encoding="utf-8")
+    assert "groupCart(items)" in cart
+    assert 'checkoutGroup(groups, checkoutParams.get("group"))' in page
+    assert "selectedGroup?.items ?? []" in page
+    assert "JSON.stringify([seller(shop), currency])" in groups
+    assert "consume(pending.items)" in page
     assert 'query: { country, items, shop }' in client

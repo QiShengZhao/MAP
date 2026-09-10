@@ -238,6 +238,13 @@ async def replace_order_item(db, *, tenant_id: str, order_id: str,
     product, variant, replacement_price, currency = await _replacement_snapshot(
         db, tenant_id=tenant_id, product_id=replacement_product_id,
         variant_id=(replacement_variant_id or "").strip())
+    from MAPstore.services.sale_policy import validate_sale_policy
+    if (item.sale_snapshot or {}).get("kind", "physical") != "physical":
+        raise ValueError("this delivery type requires a new customer checkout for replacement")
+    cfg = validate_sale_policy(vars(product) if not isinstance(product, dict) else product,
+        country=(order.address or {}).get("country", ""))
+    if cfg.kind != "physical":
+        raise ValueError("replacement must preserve physical fulfillment")
     old_variant_id = getattr(item, "variant_id", "") or ""
     if (item.product_id, old_variant_id) == (replacement_product_id, replacement_variant_id or ""):
         raise ValueError("replacement is the same item")
@@ -267,6 +274,7 @@ async def replace_order_item(db, *, tenant_id: str, order_id: str,
         item.variant_id = _field(variant, "id", "") or ""
         item.variant_sku = _field(variant, "sku", "") or ""
         item.variant_label = _variant_label(variant)
+        item.sale_snapshot = cfg.model_dump(mode="json")
         await record_order_operation(db, tenant_id=tenant_id, order_id=order_id,
             order_item_id=item.id, operation=ITEM_REPLACE, before=before,
             after={"product_id": item.product_id, "product_name": item.product_name,
@@ -306,12 +314,15 @@ async def _create_child_order(db, *, parent: Order, kind: str,
 
 
 def _copy_item_fields(item: OrderItem, child: Order, qty: int) -> OrderItem:
+    if (item.sale_snapshot or {}).get("kind") == "subscription":
+        raise ValueError("a billing subscription cannot be split into another order")
     return OrderItem(tenant_id=child.tenant_id, order_id=child.id,
         product_id=item.product_id, product_name=item.product_name,
         unit_price_cents=item.unit_price_cents, qty=qty, original_qty=qty,
         original_item_id=item.id, variant_id=item.variant_id,
         variant_sku=item.variant_sku, variant_label=item.variant_label,
         discount_cents=0, tax_cents=0,
+        sale_snapshot=dict(item.sale_snapshot or {}), customization=dict(item.customization or {}),
         bundle_components=list(item.bundle_components or []))
 
 
@@ -473,8 +484,14 @@ async def merge_orders(db, *, tenant_id: str, order_ids: list[str],
         .with_for_update())).all()
     if any(int(item.shipped_qty or 0) > 0 or int(item.allocated_qty or 0) > 0 for item in items):
         raise ValueError("orders with allocated or shipped lines cannot merge")
+    if any((item.sale_snapshot or {}).get("kind") == "subscription" for item in items):
+        raise ValueError("subscription orders cannot merge")
+    def merge_key(item):
+        return (item.product_id, item.variant_id or "", int(item.unit_price_cents or 0),
+                json.dumps(item.customization or {}, sort_keys=True, ensure_ascii=False),
+                json.dumps(item.sale_snapshot or {}, sort_keys=True, ensure_ascii=False))
     main_items = [item for item in items if item.order_id == main.id]
-    by_key = {(item.product_id, item.variant_id or ""): item for item in main_items}
+    by_key = {merge_key(item): item for item in main_items}
     original_totals = {row.id: {"subtotal_cents": int(row.subtotal_cents or 0),
         "shipping_fee_cents": int(row.shipping_fee_cents or 0),
         "discount_cents": int(row.discount_cents or 0), "tax_cents": int(row.tax_cents or 0),
@@ -483,7 +500,7 @@ async def merge_orders(db, *, tenant_id: str, order_ids: list[str],
     for oid in ids[1:]:
         source = by_id[oid]
         for item in [item for item in items if item.order_id == oid]:
-            key = (item.product_id, item.variant_id or "")
+            key = merge_key(item)
             target = by_key.get(key)
             if target is None:
                 item.order_id = main.id
@@ -552,6 +569,8 @@ async def reship_order_item(db, *, tenant_id: str, order_id: str,
                               order_item_id=order_item_id)
     if qty > int(item.qty or 0):
         raise ValueError("reship qty exceeds original line quantity")
+    if (item.sale_snapshot or {}).get("kind") in {"digital", "subscription"}:
+        raise ValueError("nonphysical items cannot be reshipped")
     stock_lines = _stock_rows(item, qty)
     stock = await catalog_client.adjust_stock(
         stock_lines, tenant_id=parent.seller_tenant_id or parent.tenant_id,

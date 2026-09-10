@@ -1,0 +1,191 @@
+........................................................................ [ 63%]
+.........................................                                [100%]
+=============================== warnings summary ===============================
+../../../private/tmp/map-marketplace-venv/lib/python3.12/site-packages/pydantic/_internal/_config.py:291
+  /private/tmp/map-marketplace-venv/lib/python3.12/site-packages/pydantic/_internal/_config.py:291: PydanticDeprecatedSince20: Support for class-based `config` is deprecated, use ConfigDict instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.9/migration/
+    warnings.warn(DEPRECATION_MESSAGE, DeprecationWarning)
+
+../../../private/tmp/map-marketplace-venv/lib/python3.12/site-packages/starlette/formparsers.py:12
+  /private/tmp/map-marketplace-venv/lib/python3.12/site-packages/starlette/formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+tests/test_sku_commerce_flow.py::test_upload_publish_select_buy_cancel_exact_sku
+  <frozen importlib._bootstrap>:488: DeprecationWarning: Type google._upb._message.MessageMapContainer uses PyType_Spec with a metaclass that has custom tp_new. This is deprecated and will no longer be allowed in Python 3.14.
+
+tests/test_sku_commerce_flow.py::test_upload_publish_select_buy_cancel_exact_sku
+  <frozen importlib._bootstrap>:488: DeprecationWarning: Type google._upb._message.ScalarMapContainer uses PyType_Spec with a metaclass that has custom tp_new. This is deprecated and will no longer be allowed in Python 3.14.
+
+tests/test_sku_commerce_flow.py::test_upload_publish_select_buy_cancel_exact_sku
+  /private/tmp/map-marketplace-venv/lib/python3.12/site-packages/passlib/utils/__init__.py:854: DeprecationWarning: 'crypt' is deprecated and slated for removal in Python 3.13
+    from crypt import crypt as _crypt
+
+tests/test_sku_commerce_flow.py::test_upload_publish_select_buy_cancel_exact_sku
+  /private/tmp/map-marketplace-venv/lib/python3.12/site-packages/pydantic/fields.py:826: PydanticDeprecatedSince20: Using extra keyword arguments on `Field` is deprecated and will be removed. Use `json_schema_extra` instead. (Extra keys: 'ne'). Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.9/migration/
+    warn(
+
+tests/test_sku_commerce_flow.py: 366 warnings
+tests/test_shop_variants.py: 1590 warnings
+tests/test_erp_api.py: 6426 warnings
+tests/test_erp_inventory_client.py: 59 warnings
+tests/test_stock_sync.py: 25 warnings
+tests/test_order_operation_invariants.py: 45 warnings
+  /Users/feifei/MAP/backend/app/infra/db_base.py:21: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    return datetime.utcnow()
+
+tests/test_sku_commerce_flow.py: 1 warning
+tests/test_erp_api.py: 76 warnings
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_erp/api.py:259: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    return datetime.utcnow()
+
+tests/test_sku_commerce_flow.py: 7 warnings
+tests/test_erp_api.py: 14 warnings
+tests/test_erp_inventory_client.py: 7 warnings
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_erp/stock_ops.py:32: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    return datetime.utcnow()
+
+tests/test_sku_commerce_flow.py: 6 warnings
+tests/test_erp_api.py: 15 warnings
+tests/test_stock_sync.py: 9 warnings
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_erp/stock_sync.py:34: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    return datetime.utcnow()
+
+tests/test_sku_commerce_flow.py::test_upload_publish_select_buy_cancel_exact_sku
+tests/test_shop_variants.py::test_order_requires_variant_when_product_has_them
+tests/test_shop_variants.py::test_order_deducts_variant_stock_only
+tests/test_shop_variants.py::test_variant_price_and_weight_drive_order_totals
+tests/test_shop_variants.py::test_same_product_different_variants_are_separate_lines
+tests/test_shop_variants.py::test_cancel_restocks_variant_not_product
+tests/test_shop_variants.py::test_variant_delete_blocked_by_open_order
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_order/promo_engine.py:94: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    now = datetime.utcnow()
+
+tests/test_sku_commerce_flow.py::test_upload_publish_select_buy_cancel_exact_sku
+tests/test_sku_commerce_flow.py::test_upload_publish_select_buy_cancel_exact_sku
+tests/test_erp_inventory_client.py::test_order_erp_outbox_is_durable_and_retries
+tests/test_erp_inventory_client.py::test_stale_processing_lease_is_reclaimed
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_order/erp_stock_outbox.py:65: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    now = datetime.utcnow()
+
+tests/test_sku_commerce_flow.py::test_upload_publish_select_buy_cancel_exact_sku
+tests/test_sku_commerce_flow.py::test_upload_publish_select_buy_cancel_exact_sku
+tests/test_erp_inventory_client.py::test_stale_processing_lease_is_reclaimed
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_order/erp_stock_outbox.py:116: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    row.updated_at = datetime.utcnow()
+
+tests/test_shop_variants.py::test_variant_label_renders_options_in_order
+  tests/test_shop_variants.py:17: PytestWarning: The test <Function test_variant_label_renders_options_in_order> is marked with '@pytest.mark.asyncio' but it is not an async function. Please remove the asyncio mark. If the test is not marked explicitly, check for global marks applied via 'pytestmark'.
+    def test_variant_label_renders_options_in_order():
+
+tests/test_shop_variants.py::test_variant_label_skips_empty_and_bad_shapes
+  tests/test_shop_variants.py:25: PytestWarning: The test <Function test_variant_label_skips_empty_and_bad_shapes> is marked with '@pytest.mark.asyncio' but it is not an async function. Please remove the asyncio mark. If the test is not marked explicitly, check for global marks applied via 'pytestmark'.
+    def test_variant_label_skips_empty_and_bad_shapes():
+
+tests/test_shop_variants.py::test_variant_price_and_weight_inherit_when_zero
+  tests/test_shop_variants.py:41: PytestWarning: The test <Function test_variant_price_and_weight_inherit_when_zero> is marked with '@pytest.mark.asyncio' but it is not an async function. Please remove the asyncio mark. If the test is not marked explicitly, check for global marks applied via 'pytestmark'.
+    def test_variant_price_and_weight_inherit_when_zero():
+
+tests/test_shop_variants.py::test_total_weight_accepts_both_line_shapes
+  tests/test_shop_variants.py:59: PytestWarning: The test <Function test_total_weight_accepts_both_line_shapes> is marked with '@pytest.mark.asyncio' but it is not an async function. Please remove the asyncio mark. If the test is not marked explicitly, check for global marks applied via 'pytestmark'.
+    def test_total_weight_accepts_both_line_shapes():
+
+tests/test_erp_api.py::test_purchase_reconciliation_uses_supplier_payment_terms
+  /Users/feifei/MAP/backend/tests/test_erp_api.py:387: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    assert due_at >= datetime.utcnow() + timedelta(days=29)
+
+tests/test_erp_api.py::test_erp_purchase_shipment_tracks_supplier_delivery
+tests/test_erp_api.py::test_supplier_shipment_webhook_is_signed_and_idempotent
+tests/test_erp_api.py::test_purchase_tracking_poll_updates_delivered_once
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_erp/purchase_lead_time.py:18: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    return datetime.utcnow()
+
+tests/test_erp_api.py::test_purchase_tracking_poll_updates_delivered_once
+  /Users/feifei/MAP/backend/tests/test_erp_api.py:497: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    "occurred_at": datetime.utcnow().isoformat(),
+
+tests/test_erp_api.py::test_purchase_tracking_poll_updates_delivered_once
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_erp/purchase_tracking.py:68: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    shipment.last_polled_at = datetime.utcnow()
+
+tests/test_erp_api.py::test_purchase_tracking_poll_updates_delivered_once
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_erp/purchase_tracking.py:75: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    shipment.delivered_at = shipment.delivered_at or datetime.utcnow()
+
+tests/test_erp_api.py::test_erp_fulfillment_batch_and_ship
+tests/test_erp_api.py::test_erp_fulfillment_batch_and_ship
+tests/test_erp_api.py::test_erp_fulfillment_batch_and_ship
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_erp/fulfillment_saga.py:37: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    return datetime.utcnow()
+
+tests/test_erp_api.py::test_default_erp_supplier_import_requires_preview_then_explicit_apply
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_erp/data_transfer.py:455: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    batch.preview_expires_at = datetime.utcnow().replace(microsecond=0) + timedelta(
+
+tests/test_erp_api.py::test_default_erp_supplier_import_requires_preview_then_explicit_apply
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_erp/data_transfer.py:497: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    if batch.preview_expires_at and datetime.utcnow() > batch.preview_expires_at:
+
+tests/test_erp_inventory_client.py::test_order_erp_outbox_is_durable_and_retries
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_order/erp_stock_outbox.py:107: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    row.available_at = datetime.utcnow() + timedelta(
+
+tests/test_erp_inventory_client.py::test_order_erp_outbox_is_durable_and_retries
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_order/erp_stock_outbox.py:109: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    row.updated_at = datetime.utcnow()
+
+tests/test_erp_inventory_client.py::test_order_erp_outbox_is_durable_and_retries
+  /Users/feifei/MAP/backend/tests/test_erp_inventory_client.py:110: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    row.available_at = datetime.utcnow() - timedelta(seconds=1)
+
+tests/test_erp_inventory_client.py::test_stale_processing_lease_is_reclaimed
+  /Users/feifei/MAP/backend/tests/test_erp_inventory_client.py:126: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    row.updated_at = datetime.utcnow() - timedelta(minutes=10)
+
+tests/test_erp_inventory_client.py::test_order_erp_outbox_admin_lists_and_replays_dead_rows
+  /Users/feifei/MAP/backend/tests/test_erp_inventory_client.py:150: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    available_at=datetime.utcnow(), last_error="erp unavailable")
+
+tests/test_erp_inventory_client.py::test_order_erp_outbox_admin_lists_and_replays_dead_rows
+tests/test_erp_inventory_client.py::test_order_erp_outbox_admin_lists_and_replays_dead_rows
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_order/platform_admin_api.py:358: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    row.available_at = datetime.utcnow()
+
+tests/test_erp_inventory_client.py::test_order_erp_outbox_admin_does_not_race_live_worker
+  /Users/feifei/MAP/backend/tests/test_erp_inventory_client.py:181: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    status="processing", attempts=1, available_at=datetime.utcnow())
+
+tests/test_erp_inventory_client.py::test_checkout_saga_recovery_failure_remains_retryable
+  /Users/feifei/MAP/backend/tests/test_erp_inventory_client.py:230: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    available_at=datetime.utcnow() - timedelta(minutes=10),
+
+tests/test_erp_inventory_client.py::test_checkout_saga_recovery_failure_remains_retryable
+  /Users/feifei/MAP/backend/tests/test_erp_inventory_client.py:231: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    updated_at=datetime.utcnow() - timedelta(minutes=10))
+
+tests/test_erp_inventory_client.py::test_checkout_saga_recovery_failure_remains_retryable
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_order/maintenance.py:216: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    now = datetime.utcnow()
+
+tests/test_erp_inventory_client.py::test_checkout_saga_recovery_failure_remains_retryable
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_order/maintenance.py:245: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    current.available_at = datetime.utcnow() + timedelta(
+
+tests/test_erp_inventory_client.py::test_checkout_saga_recovery_failure_remains_retryable
+  /Users/feifei/MAP/backend/../MAPstore/services/shop_order/maintenance.py:247: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    current.updated_at = datetime.utcnow()
+
+tests/test_stock_sync.py::test_stock_sync_success_is_idempotent
+tests/test_stock_sync.py::test_stock_sync_preserves_fulfillment_reservation_semantics
+tests/test_stock_sync.py::test_stock_sync_network_failure_is_persisted_for_retry
+  /Users/feifei/MAP/backend/tests/test_stock_sync.py:33: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    available_at=datetime.utcnow(),
+
+tests/test_stock_sync.py::test_stock_sync_network_failure_is_persisted_for_retry
+  /Users/feifei/MAP/backend/tests/test_stock_sync.py:76: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    assert event.available_at > datetime.utcnow()
+
+tests/test_stock_sync.py::test_stock_sync_network_failure_is_persisted_for_retry
+  /Users/feifei/MAP/backend/tests/test_stock_sync.py:80: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    event.available_at = datetime.utcnow() - timedelta(seconds=1)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+113 passed, 8700 warnings in 408.68s (0:06:48)

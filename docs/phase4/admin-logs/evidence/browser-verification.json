@@ -1,0 +1,15 @@
+{
+  "result": "passed",
+  "scope": "local isolated fixtures only",
+  "checks": [
+    "pagination 50/36",
+    "detail keyboard and focus restore",
+    "combined search/level/source filters",
+    "JSONL export scope",
+    "503 unknown metrics with previous snapshot",
+    "empty-state distinction",
+    "1280 desktop overflow",
+    "zero JS errors"
+  ],
+  "requests": 4
+}

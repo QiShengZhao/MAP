@@ -209,6 +209,12 @@ async def client(redis, db_engines, monkeypatch):
             yield s
 
     monkeypatch.setattr(db, "get_db", _get_db)
+    # ``storefront_internal_api`` captures an ERP-scoped dependency at module
+    # import time.  Binding the public factory alone leaves that cached
+    # dependency expecting a FastAPI Request, which breaks real Order -> ERP
+    # service-mesh calls before sale-readiness can execute.
+    from MAPstore.services.shop_erp import storefront_internal_api
+    monkeypatch.setattr(storefront_internal_api, "_raw_get_db", _get_db)
 
     # Route service-to-service httpx calls to the independently assembled ASGI
     # applications.  This is a transport boundary, not router inclusion: each

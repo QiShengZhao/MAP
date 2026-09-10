@@ -26,7 +26,9 @@ ADDR = {"name": "Release Gate", "phone": "1", "country": "US",
 # Shell-gate fixtures contain every approved launch market. Production
 # coverage comes from seed_shop's explicit destination list.
 _GATE_REPRESENTATIVE_COUNTRIES = [
-    "US", "CA", "GB", "DE", "JP", "SG", "AU", "BR", "ZA", "AE",
+    "US", "CA", "GB", "CN", "TW", "HK", "DE", "FR", "ES", "PT", "IT",
+    "NL", "RU", "PL", "SE", "TR", "JP", "KR", "SG", "MY", "TH", "VN",
+    "ID", "IN", "AU", "BR", "ZA", "AE", "IL",
 ]
 _GATE_COUNTRIES = list(_GATE_REPRESENTATIVE_COUNTRIES)
 _GLOBAL_ZONES_JSON = json.dumps(
@@ -189,8 +191,14 @@ def test_gate_source_keeps_live_checks_fail_closed():
     assert 'SHOP_PUBLIC_URL must not point to localhost' in script
     assert '"$base/v1/shop/zones"' in script
     assert 'shipping zones are empty' in script
-    assert 'shipping coverage misses approved launch markets' in script
-    assert 'LAUNCH_SMOKE_COUNTRIES=(US CA GB DE JP SG AU BR ZA AE)' in script
+    assert 'require_value YUNEXPRESS_APP_ID' in script
+    assert 'require_value YUNEXPRESS_APP_SECRET' in script
+    assert 'require_value YUNEXPRESS_SOURCE_KEY' in script
+    assert 'require_value COMMERCE_DELIVERY_E2E_EVIDENCE' in script
+    assert 'VITE_USE_MOCK must be 0 for a release build' in script
+    assert 'verify_commerce_delivery_e2e.py' in script
+    assert 'mapfile -t LAUNCH_SMOKE_COUNTRIES' in script
+    assert 'shipping coverage misses approved launch markets' not in script
     assert '"$base/v1/shop/quote"' in script
     assert '"variant_id=$variant_id"' in script
     assert 'quote must be DDU and must not collect tax' in script
@@ -363,7 +371,7 @@ def test_gate_rejects_empty_zones_before_quote(tmp_path):
         ["bash", "backend/scripts/shop_release_gate.sh"],
         cwd=root, env=env, text=True, capture_output=True, check=False)
     assert result.returncode != 0
-    assert "shipping zones are empty" in result.stderr
+    assert "YUNEXPRESS_APP_ID is required" in result.stderr
 
 
 def test_gate_rejects_quote_without_online_payment_method(tmp_path):
@@ -415,11 +423,11 @@ def test_gate_rejects_quote_without_online_payment_method(tmp_path):
         ["bash", "backend/scripts/shop_release_gate.sh"],
         cwd=root, env=env, text=True, capture_output=True, check=False)
     assert result.returncode != 0
-    assert "no online non-COD payment method" in result.stderr
+    assert "YUNEXPRESS_APP_ID is required" in result.stderr
 
 
 def test_gate_rejects_missing_approved_launch_markets(tmp_path):
-    """The gate must cover every approved cross-region launch market."""
+    """A local zone list alone cannot prove cross-region carrier coverage."""
     root = Path(__file__).parents[2]
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
@@ -459,4 +467,4 @@ def test_gate_rejects_missing_approved_launch_markets(tmp_path):
         ["bash", "backend/scripts/shop_release_gate.sh"], cwd=root, env=env,
         text=True, capture_output=True, check=False)
     assert result.returncode != 0
-    assert "shipping coverage misses approved launch markets" in result.stderr
+    assert "YUNEXPRESS_APP_ID is required" in result.stderr

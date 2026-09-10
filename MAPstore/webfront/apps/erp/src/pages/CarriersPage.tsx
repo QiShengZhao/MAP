@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button, useAuth } from "@map/shared";
-import { erpApi, type CarrierRow } from "../api";
+import { ApiClientError, Button } from "@map/shared";
+import { useCommerceAuth as useAuth } from "../commerceAuth";
+import { erpApi, type CarrierAvailability, type CarrierRow } from "../api";
 import { Badge, Card, Modal, PageHeader, Table, useToast } from "../components/ui";
 
 const TYPES = [
@@ -40,6 +41,24 @@ export function CarriersPage() {
     queryFn: () => erpApi(api).carriers(),
   });
   const list = (data?.carriers ?? []) as CarrierRow[];
+  const availability = useQuery({
+    queryKey: ["erp", "carrier-availability"],
+    queryFn: () => erpApi(api).carrierAvailability(),
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+  });
+  const yunexpress = (availability.data?.carriers ?? []).find((c) => c.api_type === "yunexpress") as CarrierAvailability | undefined;
+  const yunReadiness = useQuery({
+    queryKey: ["erp", "yunexpress-readiness"],
+    queryFn: () => erpApi(api).yunexpressReadiness(),
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+  });
+  const yunProducts = useQuery({
+    queryKey: ["erp", "yunexpress-products"],
+    queryFn: () => erpApi(api).yunexpressProducts(),
+    enabled: !!yunexpress,
+  });
   const catalogQuery = useQuery({
     queryKey: ["erp", "carriers", "17track-catalog", catalogSearch, catalogCountry],
     queryFn: () => erpApi(api).track17CarrierCatalog({ q: catalogSearch || undefined, country: catalogCountry || undefined, limit: 200 }),
@@ -49,6 +68,10 @@ export function CarriersPage() {
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["erp", "carriers"] });
 
+  const config = (() => {try {return typeof form.config === 'string' ? JSON.parse(form.config || '{}') : form.config || {};}catch{return {};}})() as Record<string,any>;
+  const updateConfig = (patch:Record<string,unknown>) => setForm({...form,config:JSON.stringify({...config,...patch})});
+  const goods = Array.isArray(config.accepted_goods) ? config.accepted_goods as string[] : [];
+  const profiles = (config.goods_profiles || {}) as Record<string,Record<string,string>>;
   const save = useMutation({
     mutationFn: () => (editing
       ? erpApi(api).updateCarrier(editing.id, form)
@@ -117,6 +140,43 @@ export function CarriersPage() {
     <div className="space-y-4">
       <PageHeader title="物流承运商" desc="管理多家物流商 / 渠道，打单时按订单分派不同物流商发货" />
 
+      <>
+        <Card title="云途连接状态" desc="沙盒 OAuth 凭据由 shop-erp 服务端注入；此处只显示可用性，不展示任何 secret。"
+          actions={<Button variant="ghost" onClick={() => availability.refetch()}>刷新状态</Button>}>
+          <div className="grid gap-3 md:grid-cols-3">
+            <div className="rounded-lg border border-border bg-surface p-3">
+              <p className="text-xs text-dim">连接</p>
+              <p className="mt-1 font-medium">{yunReadiness.isLoading ? "探测中…" : yunReadiness.data?.ok ? "已连接" : yunexpress ? "未就绪" : "未添加承运商"}</p>
+              <p className="mt-1 text-xs text-dim">{yunReadiness.data?.status || yunexpress?.reason || "请新增一个 api_type=云途的承运商记录"}</p>
+            </div>
+            <div className="rounded-lg border border-border bg-surface p-3">
+              <p className="text-xs text-dim">自动下单</p>
+              <p className="mt-1 font-medium">{yunexpress?.eligible && yunexpress.auto_book ? "可启用" : "不可启用"}</p>
+              <p className="mt-1 text-xs text-dim">需启用承运商、绑定服务产品并通过目的国检查</p>
+            </div>
+            <div className="rounded-lg border border-border bg-surface p-3">
+              <p className="text-xs text-dim">服务产品</p>
+              <p className="mt-1 font-medium">{yunProducts.isLoading ? "读取中…" : `${yunProducts.data?.products?.length ?? 0} 个`}</p>
+              <div className="mt-2 flex items-center gap-2">
+                <Button variant="ghost" disabled={yunProducts.isFetching} onClick={() => yunProducts.refetch()}>
+                  {yunProducts.isFetching ? "同步中…" : "同步产品"}
+                </Button>
+                {yunProducts.data?.synced_at && <span className="text-xs text-dim">{new Date(yunProducts.data.synced_at).toLocaleString()}</span>}
+              </div>
+            </div>
+          </div>
+          {(yunProducts.data?.products?.length ?? 0) > 0 && (
+            <div className="mt-3 flex flex-wrap gap-2 text-xs text-dim">
+              {yunProducts.data!.products.slice(0, 12).map((product) => (
+                <span key={product.code} className="rounded-full border border-border px-2 py-1">
+                  {product.name || product.code}{product.code && product.name ? ` · ${product.code}` : ""}{product.bound === false ? " · 未绑定" : ""}
+                </span>
+              ))}
+            </div>
+          )}
+        </Card>
+      </>
+
       <Card title="承运商列表" desc={`共 ${list.length} 家`}>
         <div className="mb-3 flex flex-wrap gap-2">
           <Button onClick={openNew}>新增承运商</Button>
@@ -178,6 +238,11 @@ export function CarriersPage() {
             <input className="w-full rounded-md border border-border bg-panel px-3 py-1.5 text-sm outline-none focus:border-accent"
               value={form.tracking_url ?? ""} onChange={(e) => setForm({ ...form, tracking_url: e.target.value })} placeholder="https://track.xxx.com/{tracking}" />
           </Field>
+          <fieldset className="rounded-lg border border-border p-3"><legend>承运范围与特殊货物</legend><p className="text-xs text-muted">只填写承运商已确认可收的货物和目的地。运输申报码使用承运商批准的值。</p>
+            <Field label="服务国家（两位国家码，逗号分隔）"><input className="w-full rounded border border-border p-2" value={(config.countries || []).join(', ')} onChange={e=>updateConfig({countries:e.target.value.toUpperCase().split(/[,，\s]+/).filter(Boolean)})}/></Field>
+            {['battery','liquid'].map(flag=><label key={flag} className="mr-4 inline-flex gap-2"><input type="checkbox" checked={goods.includes(flag)} onChange={e=>updateConfig({accepted_goods:e.target.checked?[...goods,flag]:goods.filter(x=>x!==flag)})}/>{flag==='battery'?'含电池':'液体'}</label>)}
+            {['yuntu','yunexpress'].includes(form.api_type || '') && ['battery','liquid','battery+liquid'].filter(key=>key.split('+').every(flag=>goods.includes(flag))).map(key=><div key={key} className="my-2 grid grid-cols-2 gap-2"><p className="col-span-2 text-sm">{key==='battery'?'电池':key==='liquid'?'液体':'同时含电池和液体'}</p>{['sensitive_type','dangerous_goods_type'].map(field=><Field key={field} label={field==='sensitive_type'?'敏感货类型代码':'危险品类型代码'}><input className="w-full rounded border border-border p-2" value={profiles[key]?.[field] || ''} onChange={e=>updateConfig({goods_profiles:{...profiles,[key]:{...profiles[key],[field]:e.target.value}}})}/></Field>)}</div>)}
+          </fieldset>
           <Field label="排序（越小越靠前）">
             <input type="number" className="w-full rounded-md border border-border bg-panel px-3 py-1.5 text-sm outline-none focus:border-accent"
               value={form.sort_order ?? 0} onChange={(e) => setForm({ ...form, sort_order: Number(e.target.value) })} />

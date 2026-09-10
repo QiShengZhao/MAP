@@ -1,0 +1,113 @@
+{
+  "passed": true,
+  "checks": [
+    {
+      "path": "index.html",
+      "sha256": "27e81d392097d0ffa48e944fee1dea8c5b9686dd2a6d3a3596fa53d5c66d195c"
+    },
+    {
+      "path": "assets/CustomerPage-CeHFRsnV.js",
+      "sha256": "d7f6cde9f04058d7ad448e70f231efd78ae9836844d512b05cbad79ea19360f7"
+    },
+    {
+      "path": "assets/CustomerPage-CsU-PJWH.css",
+      "sha256": "c6694d41e9d7168b2df8ec21c365e977c992fb865333b67ec8272fb5940e98fa"
+    },
+    {
+      "path": "assets/DashboardPage-NXC_huBy.js",
+      "sha256": "47cfd27cf12573b49818186584ea5188b24382f4185a7a973667bff65c3bcf82"
+    },
+    {
+      "path": "assets/ExceptionCenterPage-CcT4b8xY.js",
+      "sha256": "20976847455180bc9223da12627e10e01a09845bc9c1c41d1d7a3ec087a15574"
+    },
+    {
+      "path": "assets/FulfillmentPdaPage-BZ_448qf.js",
+      "sha256": "1ddf50bd662aeb6ec82bf189dcb70a0b9d340af9bc7a5a4940b8259431c75d17"
+    },
+    {
+      "path": "assets/InsightsPage--n1RGVIM.js",
+      "sha256": "3b04b4493e8d304e2baa9199e6af2724f9eb168b535c4ebd5a26b65042e0c9e1"
+    },
+    {
+      "path": "assets/LoginPage-BQGNo4Hf.js",
+      "sha256": "be0ba0eac249cae276f4de6aaf0addee70d14c1fdeaa0e5f89c60ac22d18d434"
+    },
+    {
+      "path": "assets/LogisticsPage-Cy1kXlTD.js",
+      "sha256": "2b97f7eb86307d71066b4eb85d82c5055fd2ab20063b702fab4aa557aa5835d0"
+    },
+    {
+      "path": "assets/MarketingPage-BD1ijFEW.js",
+      "sha256": "f8ef9994648343c049fa486cf64284c3213c97be0f5f37f19b6eb10786463089"
+    },
+    {
+      "path": "assets/OperationsScreen-DMJL8AVo.js",
+      "sha256": "b5b75380f636c2843ad36fc0c1463ca1b9a8c0b1dfdad35c4c010799adbcf1ef"
+    },
+    {
+      "path": "assets/OperationsScreen-alNzmqeT.css",
+      "sha256": "1c4edcfc28513fcc5349db5e6a3bbc5ef237e2df2414788445d0d0275b6e5ab8"
+    },
+    {
+      "path": "assets/OrderCenterPage-B6JItWsM.js",
+      "sha256": "35f90e85c1a7153de08133f564b5257f2053eacc3478359fab4086e753ed5106"
+    },
+    {
+      "path": "assets/QueryError-BOAxN_ns.js",
+      "sha256": "3cd57838ba9a5596adc247d355769671b9bb4a8fca5f4339f6009a831e90d22c"
+    },
+    {
+      "path": "assets/SettingsPage-DxVKHRvx.js",
+      "sha256": "60ab5521fa379bc03564523da1a51d4f4b5003322c93a1d5b2b0b7c2c0cd3f1f"
+    },
+    {
+      "path": "assets/SourcingPage-BjISBwpE.js",
+      "sha256": "a57320058ee7b9b092fa79069e3f36a62a23706eafde3231c6a2f83d6b6c2bfc"
+    },
+    {
+      "path": "assets/StockPage-ByfyqG-C.js",
+      "sha256": "5b737f21b151d6fb069365b551f5d10f882c5bbf4971cd66b1a03d2e8dbdc350"
+    },
+    {
+      "path": "assets/StorePage-Bn2D3bTk.js",
+      "sha256": "0098f37c8ebd8fe97542a43acf4127907f03255fcd281c67b5be7916252b465d"
+    },
+    {
+      "path": "assets/ToolsPage-Cu5MCaq_.js",
+      "sha256": "96b1ea4da96e31c48ee6a3aee4f27ce657ed1aecbab75de46cb6c3ca93906356"
+    },
+    {
+      "path": "assets/WorkspaceTabs-m1dwXt5R.js",
+      "sha256": "395a613875e52f994f0f9fd87cf15a867b5e5ef59d778f2f7c2ecc53e25cdca1"
+    },
+    {
+      "path": "assets/api-BDMS5p5Y.js",
+      "sha256": "b6f1e23337b66fc125f2ff28c8187768dcdf51d667ceebba1cbf58e9fce0121a"
+    },
+    {
+      "path": "assets/commerceAuth-CjN-Ph8h.js",
+      "sha256": "b940e2fd706a4a7bf27851689de6b4cefc5f844afad1bcf7761d24f4f7919869"
+    },
+    {
+      "path": "assets/index-B85ASiRv.js",
+      "sha256": "4ad29cfef1491702d37a7c997e8c89c311040edca39d3fdabfb5b8acad8ab49e"
+    },
+    {
+      "path": "assets/index-CnO8Yf8L.css",
+      "sha256": "5e25e041c3ba6d4c28947328c1cc01587b5c981ca88342f9c51a4a8f9e3551c3"
+    },
+    {
+      "path": "assets/query-vendor-Y9U-yd6j.js",
+      "sha256": "4dfafd4403632f31d38027aa46cbaf49adb92a88153d48e0677666acea41e315"
+    },
+    {
+      "path": "assets/react-vendor-CysdukSe.js",
+      "sha256": "884d930eb4507fbcc3bcb7a504e32d523c7d2ce09c4a6d384dc0b711c55d2690"
+    },
+    {
+      "path": "assets/rolldown-runtime-CbXtAM7H.js",
+      "sha256": "bbf7c5086ae414dc3f33777e3eebf16ea8631325b8bb4690d25091c03567f31a"
+    }
+  ]
+}

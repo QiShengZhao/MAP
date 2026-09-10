@@ -1,4 +1,4 @@
-"""Tenant-safe marketing segmentation and flow runner (no-send by default)."""
+"""Tenant-safe marketing segmentation and real notification delivery planning."""
 import hashlib
 import json
 import logging
@@ -10,6 +10,7 @@ from MAPstore.backend.domain.marketing_models import (MarketingSegment, Marketin
     MarketingConsentHistory, MarketingProviderFeedbackReceipt)
 from MAPstore.backend.domain.erp_models import CrmContact, CrmTask, ErpAuditEvent
 from app.infra.db_base import uid
+from MAPstore.services.shop_erp.apac_market import enqueue_notification
 
 log = logging.getLogger("shop_erp.marketing")
 
@@ -50,9 +51,9 @@ TRIGGER_EVENTS = {
 }
 
 CONTACT_BATCH_SIZE = 500
-MARKETING_CHANNELS = {"email", "sms", "whatsapp", "line", "kakao"}
+MARKETING_CHANNELS = {"email", "whatsapp", "line"}
 FREQUENCY_CAP_STATUSES = (
-    "planned", "dry_run", "queued", "pending", "processing",
+    "planned", "queued", "pending", "processing",
     "sending", "sent", "delivered", "hard_bounce", "soft_bounce",
     "complaint", "applied",
 )
@@ -194,6 +195,28 @@ PROVIDER_FEEDBACK_SEVERITY = {
     "complaint": 3,
 }
 NO_SEND_PROVIDERS = frozenset({"", "internal_no_send"})
+
+
+def _marketing_recipient(contact, channel: str) -> str:
+    """Resolve the concrete provider destination without inventing one."""
+    return str(getattr(contact, "email" if channel == "email" else "phone", "")
+               or "").strip()
+
+
+async def _enqueue_marketing_send(db, *, tenant_id: str, contact,
+                                  channel: str, idempotency_key: str,
+                                  subject: str, body: str,
+                                  payload: dict) -> tuple[str, str]:
+    """Create a durable notification outbox row or fail closed."""
+    messages = await enqueue_notification(
+        db, tenant_id=tenant_id, contact_id=contact.id,
+        recipient=_marketing_recipient(contact, channel), subject=subject,
+        body=body, idempotency_key=f"marketing:{idempotency_key}",
+        payload=payload, channel=channel)
+    message = next((row for row in messages if row.channel == channel), None)
+    if message is None:
+        return "provider_unavailable", ""
+    return "queued", str(message.provider_id or "")
 
 
 def _provider_feedback_snapshot(data: dict) -> dict:
@@ -916,7 +939,7 @@ async def campaign_preflight(db, tenant_id, campaign, now=None):
     stats = {"audience": 0, "eligible": 0, "suppressed": 0,
              "missing_route": 0, "holdout": 0, "frequency_cap": 0}
     channel = str(getattr(campaign, "channel", "") or "").strip()
-    if channel not in {"email", "sms", "whatsapp", "line", "kakao"}:
+    if channel not in MARKETING_CHANNELS:
         errors.append("campaign channel is required and must be supported")
     segment = None
     contact_batches = None
@@ -1049,7 +1072,7 @@ async def campaign_preflight(db, tenant_id, campaign, now=None):
             "warnings": list(dict.fromkeys(warnings)), **stats}
 
 async def prepare_campaign_deliveries(db, tenant_id, campaign):
-    """Materialize a consent-aware, no-send audience plan idempotently."""
+    """Materialize consent-aware provider outbox deliveries idempotently."""
     segment, contact_batches = await campaign_audience_members(
         db, tenant_id, campaign)
     template = None
@@ -1159,7 +1182,7 @@ async def prepare_campaign_deliveries(db, tenant_id, campaign):
                 "content": content,
             }
 
-            delivery_status = "suppressed" if suppressed else "dry_run"
+            delivery_status = "suppressed" if suppressed else "queued"
             frequency_capped = False
             if (not suppressed
                     and holdout_bucket < int(campaign.holdout_bps or 0)):
@@ -1169,12 +1192,21 @@ async def prepare_campaign_deliveries(db, tenant_id, campaign):
                 frequency_capped = contact.id in recent_contacts
                 if frequency_capped:
                     delivery_status = "frequency_capped"
+            provider_id = ""
+            if delivery_status == "queued":
+                delivery_status, provider_id = await _enqueue_marketing_send(
+                    db, tenant_id=tenant_id, contact=contact,
+                    channel=campaign.channel, idempotency_key=key,
+                    subject=subject, body=content,
+                    payload={"campaign_id": campaign.id,
+                             "contact_id": contact.id,
+                             "variant_id": str(selected_variant.get("id") or "")})
             row = MarketingDelivery(
                 id=uid(), tenant_id=tenant_id, campaign_id=campaign.id,
                 contact_id=contact.id,
                 channel=campaign.channel, action="send",
                 status=delivery_status,
-                idempotency_key=key, provider="internal_no_send",
+                idempotency_key=key, provider=provider_id,
                 payload={"campaign_id": campaign.id,
                          "audience_version": campaign.audience_version,
                          "goal": campaign.goal,
@@ -1492,7 +1524,7 @@ async def run_tick(db, tenant_id, now=None, limit=100):
                             contact, consent, channel)
                         consent_status = consent.status if consent else "unsubscribed"
                         suppressed = action == "send" and not allowed
-                        delivery_status = "suppressed" if suppressed else "dry_run"
+                        delivery_status = "suppressed" if suppressed else "queued"
                         if action == "tag":
                             tag = str(step.get("tag") or step.get("value")
                                       or step.get("template") or "").strip()[:48]
@@ -1507,12 +1539,25 @@ async def run_tick(db, tenant_id, now=None, limit=100):
                                 priority=str(step.get("priority") or "normal")[:16],
                                 note=str(step.get("note") or step.get("template") or "")[:2000]))
                             delivery_status = "applied"
+                        provider_id = ""
+                        if action == "send" and delivery_status == "queued":
+                            delivery_status, provider_id = await _enqueue_marketing_send(
+                                db, tenant_id=tenant_id, contact=contact,
+                                channel=channel, idempotency_key=key,
+                                subject=str(step.get("subject") or ""),
+                                body=str(step.get("content") or
+                                         step.get("template") or ""),
+                                payload={"flow_id": flow.id,
+                                         "enrollment_id": enrollment.id,
+                                         "contact_id": contact.id,
+                                         "step_index": step_index})
                         delivery = MarketingDelivery(
                             id=uid(), tenant_id=tenant_id, flow_id=flow.id,
                             enrollment_id=enrollment.id,
                             contact_id=contact.id, channel=channel,
                             action=action, status=delivery_status,
                             idempotency_key=key, payload=step,
+                            provider=provider_id,
                             consent_snapshot={
                                 "status": consent_status,
                                 "source": consent.source if consent else "missing",

@@ -1,37 +1,46 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button, useAuth } from "@map/shared";
+import { ApiClientError, Button } from "@map/shared";
+import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type ShopCoupon } from "../api";
 import { Badge, Card, Field, Modal, PageHeader, Table, fmtMoney, fmtTime, inputCls, selectCls, useToast } from "../components/ui";
 
 interface CouponForm { code: string; kind: "percent" | "fixed"; value: string; min: string; maxUses: string; expires: string; active: boolean }
 const empty: CouponForm = { code: "", kind: "percent", value: "10", min: "0", maxUses: "0", expires: "", active: true };
 
-export function CouponsPage() {
+export function CouponsPage({ scope = "shop" }: { scope?: "shop" | "platform" }) {
   const { api } = useAuth();
+  const couponBase = scope === "platform" ? "/v1/platform/coupons" : "/v1/erp/shop/coupons";
+  const coupons = {
+    list: () => api.get<{ coupons: ShopCoupon[] }>(couponBase),
+    create: (body: Record<string, unknown>) => api.post<ShopCoupon>(couponBase, body),
+    update: (id: string, body: Record<string, unknown>) => api.put<ShopCoupon>(`${couponBase}/${id}`, body),
+    remove: (id: string) => api.del<{ ok: boolean }>(`${couponBase}/${id}`),
+    usages: (id: string) => api.get<Awaited<ReturnType<ReturnType<typeof erpApi>["shopCouponUsages"]>>>(`${couponBase}/${id}/usages`),
+  };
   const qc = useQueryClient();
   const toast = useToast();
   const [form, setForm] = useState<CouponForm>(empty);
   const [editing, setEditing] = useState<ShopCoupon | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [usageId, setUsageId] = useState<string | null>(null);
-  const { data, isLoading, isError, refetch } = useQuery({ queryKey: ["erp", "shop-coupons"], queryFn: () => erpApi(api).shopCoupons() });
-  const { data: usages } = useQuery({ queryKey: ["erp", "coupon-usages", usageId], queryFn: () => erpApi(api).shopCouponUsages(usageId!), enabled: !!usageId });
+  const { data, isLoading, isError, refetch } = useQuery({ queryKey: ["erp", "shop-coupons", scope], queryFn: () => coupons.list() });
+  const { data: usages } = useQuery({ queryKey: ["erp", "coupon-usages", scope, usageId], queryFn: () => coupons.usages(usageId!), enabled: !!usageId });
   const error = (e: unknown, fallback: string) => toast.err(e instanceof ApiClientError ? e.message : fallback);
-  const invalidate = () => qc.invalidateQueries({ queryKey: ["erp", "shop-coupons"] });
+  const invalidate = () => qc.invalidateQueries({ queryKey: ["erp", "shop-coupons", scope] });
   const save = useMutation({
     mutationFn: () => {
       const body = { code: form.code, kind: form.kind, value: form.kind === "fixed" ? Math.round(Number(form.value) * 100) : Number(form.value), min_subtotal_cents: Math.round(Number(form.min) * 100), max_uses: Number(form.maxUses), expires_at: form.expires || null, active: form.active };
-      return editing ? erpApi(api).updateShopCoupon(editing.id, body) : erpApi(api).createShopCoupon(body);
+      return editing ? coupons.update(editing.id, body) : coupons.create(body);
     },
     onSuccess: () => { invalidate(); toast.ok(editing ? "优惠券已更新" : "优惠券已创建"); closeForm(); }, onError: (e) => error(e, "保存失败"),
   });
-  const del = useMutation({ mutationFn: (id: string) => erpApi(api).deleteShopCoupon(id), onSuccess: () => { invalidate(); toast.ok("优惠券已删除"); }, onError: (e) => error(e, "删除失败") });
+  const del = useMutation({ mutationFn: (id: string) => coupons.remove(id), onSuccess: () => { invalidate(); toast.ok("优惠券已删除"); }, onError: (e) => error(e, "删除失败") });
   const openEdit = (coupon?: ShopCoupon) => { setEditing(coupon ?? null); setFormOpen(true); setForm(coupon ? { code: coupon.code, kind: coupon.kind, value: coupon.kind === "fixed" ? String(coupon.value / 100) : String(coupon.value), min: String(coupon.min_subtotal_cents / 100), maxUses: String(coupon.max_uses), expires: coupon.expires_at?.slice(0, 19) ?? "", active: coupon.active } : empty); };
   const closeForm = () => { setEditing(null); setFormOpen(false); setForm(empty); };
   const rows = data?.coupons ?? [];
   return <div className="space-y-4">
-    <PageHeader title="优惠券" desc="管理商城促销码与使用记录" actions={<Button onClick={() => openEdit()}>＋ 新增优惠券</Button>} />
+    <PageHeader title={scope === "platform" ? "平台自营店优惠券" : "店铺优惠券"} desc={scope === "platform" ? "管理平台自营店优惠码；不代表跨商家通用券。" : "管理当前工作空间店铺的优惠码与使用记录。"} actions={<Button onClick={() => openEdit()}>＋ 新增优惠券</Button>} />
     <Card bodyClass="p-4"><div className="flex justify-end"><Button variant="ghost" onClick={() => refetch()}>刷新</Button></div></Card>
     <Table<ShopCoupon> rowKey={(c) => c.id} rows={rows} loading={isLoading} error={isError ? "优惠券加载失败" : null} onRetry={() => refetch()} empty="暂无优惠券" cols={[
       { key: "code", label: "优惠码", render: (c) => <code>{c.code}</code> },

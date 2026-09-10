@@ -62,18 +62,28 @@ export class ApiClient {
   }
 
   async request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
-    const res = await this.raw(path, opts);
+    return this.parse<T>(await this.response(path, opts));
+  }
+
+  /** 带会话认证的原始响应；二进制/流式调用同样复用 401 刷新与错误脱敏。 */
+  async response(path: string, opts: RequestOptions = {}): Promise<Response> {
+    let res = await this.raw(path, opts);
     // 401 → 尝试 refresh 一次后重放。
     if (res.status === 401 && !opts.anonymous) {
       const ok = await this.tryRefresh();
-      if (ok) {
-        const retry = await this.raw(path, opts);
-        return this.parse<T>(retry);
+      if (ok) res = await this.raw(path, opts);
+      else {
+        this.store.clear();
+        this.onUnauthorized?.();
       }
-      this.store.clear();
-      this.onUnauthorized?.();
     }
-    return this.parse<T>(res);
+    if (!res.ok) await this.throwResponseError(res);
+    return res;
+  }
+
+  async blob(path: string, opts: RequestOptions = {}): Promise<{ blob: Blob; response: Response }> {
+    const response = await this.response(path, opts);
+    return { blob: await response.blob(), response };
   }
 
   private async raw(path: string, opts: RequestOptions): Promise<Response> {
@@ -102,20 +112,29 @@ export class ApiClient {
         data = text;
       }
     }
-    if (!res.ok) {
-      const d = data as { detail?: unknown; code?: string } | undefined;
-      const message =
-        (typeof d?.detail === "string" && d.detail) ||
-        (typeof data === "string" && data) ||
-        `请求失败 (${res.status})`;
-      throw new ApiClientError({
-        status: res.status,
-        code: d?.code,
-        message,
-        detail: d?.detail ?? data,
-      });
-    }
     return data as T;
+  }
+
+  private async throwResponseError(res: Response): Promise<never> {
+    const text = await res.text();
+    let data: unknown = undefined;
+    if (text) {
+      try { data = JSON.parse(text); } catch { data = text; }
+    }
+    const d = data as { detail?: unknown; code?: string } | undefined;
+    const proxyHtml = typeof data === "string" && /<!doctype html|<html[\s>]/i.test(data);
+    const message =
+      (typeof d?.detail === "string" && d.detail) ||
+      (typeof data === "string" && !proxyHtml && data.length <= 500 && data) ||
+      (proxyHtml && res.status >= 500 && "服务暂时不可用，请稍后重试") ||
+      `请求失败 (${res.status})`;
+    throw new ApiClientError({
+      status: res.status,
+      code: d?.code,
+      message,
+      // 代理错误页可能包含上游实现、请求 ID 或服务器路径；不要透传给 UI/日志。
+      detail: proxyHtml ? undefined : (d?.detail ?? data),
+    });
   }
 
   /** 单飞 refresh：并发 401 只触发一次刷新。 */

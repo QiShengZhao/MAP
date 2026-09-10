@@ -1,5 +1,6 @@
 """Merchant-facing CRUD and preview API for deterministic fulfillment rules."""
 from __future__ import annotations
+from MAPstore.services.shop_erp.carrier_routing import order_shipping_flags
 
 from datetime import datetime
 
@@ -264,7 +265,7 @@ async def preview_rule(req: FulfillmentRulePreviewIn,
         selection = select_carrier(
             carriers, primary_id=matched.carrier_id,
             fallback_ids=matched.fallback_carrier_ids or [],
-            country=destination_country(order))
+            country=destination_country(order), shipping_flags=order_shipping_flags(order))
     return {
         "matched": matched is not None,
         "order_id": req.order_id,

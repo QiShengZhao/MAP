@@ -179,42 +179,56 @@ def _carrier_integration_status(carrier_code: str) -> tuple[bool, str]:
     return True, "integrated"
 
 
-def _payment_method_status(code: str, *, cod: bool,
-                           config: dict | None) -> tuple[bool, str]:
-    """Classify a registry row without claiming an unimplemented gateway.
+def _payment_method_static_status(code: str, *, cod: bool,
+                                  config: dict | None) -> str:
+    """Reject declarations that cannot be routed before calling Order.
 
-    ``PaymentProvider`` is the order-owned authority for collection.  The E4
-    registry has no local-wallet implementations yet, so a method without an
-    explicit provider/method binding is only a declaration.  COD is likewise
-    a policy flag until an order-owned COD settlement contract exists.
+    Actual provider selection lives in the Order service.  This helper only
+    validates fields that are local to the registry; it never instantiates a
+    provider or uses an ERP-side credential guess.
     """
     cfg = config or {}
     if code == "cod" or cod:
-        return False, "cod_settlement_not_implemented"
+        return "cod_settlement_not_implemented"
     provider_name = str(cfg.get("provider") or "").strip().lower()
     provider_method = str(cfg.get("provider_method") or code).strip().lower()
     if not provider_name:
-        return False, "provider_not_bound"
+        return "provider_not_bound"
+    # Checkout exposes the registry's code, not an ERP-only alias.  Reject an
+    # alias up front instead of showing a wallet that the buyer cannot select.
+    if provider_method != code:
+        return "provider_method_alias_unsupported"
+    return ""
+
+
+async def _order_payment_method_status(*, tenant_id: str, code: str,
+                                       countries: list[str], currencies: list[str],
+                                       cod: bool, enabled: bool,
+                                       config: dict, db) -> tuple[bool, str]:
+    """Get the payment verdict from Order's live channel-routing authority."""
+    if not enabled:
+        return False, "disabled"
+    static_error = _payment_method_static_status(code, cod=cod, config=config)
+    if static_error:
+        return False, static_error
+    # One saved declaration may cover several markets, but it must be checked
+    # per market.  A write response without a single route therefore makes no
+    # broad availability claim; the list endpoint checks each selected route.
+    if len(countries) != 1 or len(currencies) != 1:
+        return False, "route_scope_required"
     try:
-        from MAPstore.backend.platform_services.payment import instantiate_provider
-        provider = instantiate_provider(provider_name)
-        provider_name_actual = getattr(provider, "provider", "stub")
-        supported_methods = set(provider.supported_methods(""))
-        available = bool(provider.available())
-    except Exception:  # noqa: BLE001 - provider discovery must fail closed
-        return False, "provider_unsupported"
-    if provider_name_actual == "stub":
-        return False, "provider_unsupported"
-    if provider_method not in supported_methods:
-        return False, "provider_method_unsupported"
-    if not available:
-        return False, "provider_credentials_unavailable"
-    # The ERP session cannot inspect Order's PaymentChannel selection.  A
-    # provider being constructible (or even having env credentials) is not
-    # proof that Order will select that provider for this tenant/country/
-    # currency.  Keep the declaration unavailable until an Order-authority
-    # route check is added.
-    return False, "provider_available_but_order_route_unverified"
+        rows = await ErpOrderClient().payment_method_availability(
+            tenant_id, country=countries[0], currency=currencies[0], cod=cod,
+            db=db)
+    except Exception:  # saved configuration remains visible, but unavailable
+        log.warning("order payment route check failed tenant=%s code=%s",
+                    tenant_id, code, exc_info=True)
+        return False, "order_route_unavailable"
+    row = next((item for item in rows if item.get("code") == code), None)
+    if row is None:
+        return False, "order_route_unavailable"
+    return bool(row.get("available")), str(
+        row.get("availability") or "order_route_unavailable")
 
 
 def validate_apac_setup(config: dict) -> list[str]:
@@ -432,13 +446,17 @@ async def configure_apac_setup(*, support_db, catalog_db, order_db,
     warnings: list[str] = []
     if not errors:
         for row in config.get("payment_methods", []):
-            available, status = _payment_method_status(
+            status = _payment_method_static_status(
                 str(row.get("code") or "").strip().lower(),
                 cod=bool(row.get("cod", False)),
                 config=row.get("config") or {})
-            if row.get("enabled", True) and not available:
+            if row.get("enabled", True) and status:
                 warnings.append(
                     f"payment_methods.{row.get('code')}: {status}; not advertised")
+            elif row.get("enabled", True):
+                warnings.append(
+                    f"payment_methods.{row.get('code')}: "
+                    "Order route is checked after apply for each destination/currency")
         for row in config.get("tax_rules", []):
             warnings.append(
                 f"tax_rules.{str(row.get('country') or '').upper()}: "
@@ -1478,20 +1496,16 @@ async def register_payment_method(db, *, tenant_id: str, code: str,
         raise ValueError(f"unsupported payment method kind: {kind}")
     countries = _normalise_country_list(countries)
     currencies = _normalise_currency_list(currencies)
-    # PaymentMethod is a registry declaration.  It does not itself authorize
-    # collection; the Order-owned PaymentProvider remains the authority.
-    # Keep this status in the returned DTO/API so an operator cannot mistake a
-    # saved row for an enabled gateway.
-    available, availability = _payment_method_status(
-        code, cod=bool(cod), config=config)
     payload = {"code": code, "display_name": display_name or code,
                "kind": str(kind or "wallet").strip().lower(),
                "countries": countries, "currencies": currencies, "cod": cod,
                "enabled": enabled, "config": config or {}}
     row = SimpleNamespace(**await ErpOrderClient().upsert_payment_method(
         tenant_id, payload, db=db))
-    row.available = available
-    row.availability = availability
+    row.available, row.availability = await _order_payment_method_status(
+        tenant_id=tenant_id, code=code, countries=countries,
+        currencies=currencies, cod=bool(cod), enabled=bool(enabled),
+        config=config or {}, db=db)
     return row
 
 
@@ -1505,18 +1519,30 @@ async def list_payment_methods(db, *, tenant_id: str, country: str = "",
         country = _normalise_country(country)
     if currency:
         currency = _normalise_currency_list([currency])[0]
-    rows = await ErpOrderClient().list_payment_methods(
+    if not country or not currency:
+        # A provider route cannot be inferred safely across a multi-market
+        # declaration.  Return stored rows with an explicit unavailable state
+        # only when callers request the non-usable registry view.
+        rows = await ErpOrderClient().list_payment_methods(
+            tenant_id, country=country, currency=currency, cod=cod, db=db)
+        result = []
+        for raw in rows:
+            row = SimpleNamespace(**raw)
+            row.available = False
+            row.availability = (_payment_method_static_status(
+                str(getattr(row, "code", "") or "").strip().lower(),
+                cod=bool(getattr(row, "cod", False)),
+                config=getattr(row, "config", None) or {})
+                or "route_scope_required")
+            if not usable_only:
+                result.append(row)
+        return result
+    rows = await ErpOrderClient().payment_method_availability(
         tenant_id, country=country, currency=currency, cod=cod, db=db)
     result: list[SimpleNamespace] = []
     for raw in rows:
         row = SimpleNamespace(**raw)
-        available, availability = _payment_method_status(
-            str(getattr(row, "code", "") or "").strip().lower(),
-            cod=bool(getattr(row, "cod", False)),
-            config=getattr(row, "config", None) or {})
-        row.available = available
-        row.availability = availability
-        if usable_only and not available:
+        if usable_only and not bool(getattr(row, "available", False)):
             continue
         result.append(row)
     return result

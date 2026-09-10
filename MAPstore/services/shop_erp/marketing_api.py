@@ -1,4 +1,4 @@
-"""Marketing control plane API. All writes are tenant scoped and deliveries are dry-run."""
+"""Marketing control plane API backed by the unified notification outbox."""
 import csv
 import io
 import json
@@ -79,14 +79,14 @@ class SegmentPreviewIn(BaseModel):
     def validate_rules(cls, value): return _validated_rules(value)
 class TemplateIn(BaseModel):
     name: str = Field(min_length=1, max_length=160)
-    channel: Literal["email", "sms", "whatsapp", "line", "kakao"] = "email"
+    channel: Literal["email", "whatsapp", "line"] = "email"
     subject: str = Field(default="", max_length=255)
     content: str = Field(default="", max_length=100_000)
     status: Literal["draft", "active", "archived"] = "active"
 class TemplateRestoreIn(BaseModel):
     revision_id: str = Field(min_length=1, max_length=36)
 class CampaignIn(BaseModel):
-    name: str = Field(min_length=1, max_length=160); goal: Literal["awareness", "acquisition", "conversion", "revenue", "retention"] = "conversion"; channel: Literal["email", "sms", "whatsapp", "line", "kakao"] = "email"; budget_cents: int = Field(0, ge=0); segment_id: str = Field(default="", max_length=36); exclude_segment_ids: list[str] = Field(default_factory=list); template_id: str = Field(default="", max_length=36); variants: list[dict] = Field(default_factory=list); holdout_bps: int = Field(0, ge=0, le=5000); frequency_cap_hours: int = Field(0, ge=0, le=8760); coupon_code: str = Field(default="", max_length=80); utm: dict = Field(default_factory=dict); starts_at: datetime | None = None; ends_at: datetime | None = None
+    name: str = Field(min_length=1, max_length=160); goal: Literal["awareness", "acquisition", "conversion", "revenue", "retention"] = "conversion"; channel: Literal["email", "whatsapp", "line"] = "email"; budget_cents: int = Field(0, ge=0); segment_id: str = Field(default="", max_length=36); exclude_segment_ids: list[str] = Field(default_factory=list); template_id: str = Field(default="", max_length=36); variants: list[dict] = Field(default_factory=list); holdout_bps: int = Field(0, ge=0, le=5000); frequency_cap_hours: int = Field(0, ge=0, le=8760); coupon_code: str = Field(default="", max_length=80); utm: dict = Field(default_factory=dict); starts_at: datetime | None = None; ends_at: datetime | None = None
 
     @field_validator("exclude_segment_ids")
     @classmethod
@@ -215,7 +215,7 @@ class FlowIn(BaseModel):
             if not isinstance(step, dict) or step.get("action", "task") not in actions:
                 raise ValueError("invalid flow step action")
             action = step.get("action", "task")
-            if step.get("channel", "email") not in {"email", "sms", "whatsapp", "line", "kakao"}:
+            if step.get("channel", "email") not in {"email", "whatsapp", "line"}:
                 raise ValueError("invalid flow step channel")
             if action == "tag" and not str(
                     step.get("tag") or step.get("value") or
@@ -326,7 +326,7 @@ class ProviderFeedbackIn(BaseModel):
     """Normalized provider callback; public callers derive tenant from auth."""
     delivery_id: str = Field(min_length=1, max_length=36)
     contact_id: str = Field(min_length=1, max_length=36)
-    channel: Literal["email", "sms", "whatsapp", "line", "kakao"]
+    channel: Literal["email", "whatsapp", "line"]
     provider: str = Field(min_length=1, max_length=32)
     provider_receipt: str = Field(min_length=1, max_length=255)
     event_key: str = Field(min_length=1, max_length=160)
@@ -540,7 +540,7 @@ async def _supersede_campaign_plans(db, tenant_id: str, campaign) -> int:
         MarketingDelivery.tenant_id == tenant_id,
         MarketingDelivery.campaign_id == campaign.id,
         MarketingDelivery.status.in_(
-            ("planned", "dry_run", "queued", "pending", "suppressed",
+            ("planned", "queued", "pending", "suppressed",
              "holdout", "frequency_capped")),
         # Missing/null JSON values are legacy rows and belong to the current
         # version, matching the former Python payload.get(..., version).
@@ -562,7 +562,7 @@ async def overview(auth: AuthContext = Depends(get_auth), db=Depends(db_dep)):
     recent = (await db.scalars(select(MarketingCampaign).where(
         MarketingCampaign.tenant_id == t).order_by(
             MarketingCampaign.updated_at.desc()).limit(5))).all()
-    return {"segments": await db.scalar(select(func.count()).select_from(MarketingSegment).where(MarketingSegment.tenant_id == t)), "campaigns": await db.scalar(select(func.count()).select_from(MarketingCampaign).where(MarketingCampaign.tenant_id == t)), "active_campaigns": await db.scalar(select(func.count()).select_from(MarketingCampaign).where(MarketingCampaign.tenant_id == t, MarketingCampaign.status == "active")), "flows": await db.scalar(select(func.count()).select_from(MarketingFlow).where(MarketingFlow.tenant_id == t)), "active_flows": await db.scalar(select(func.count()).select_from(MarketingFlow).where(MarketingFlow.tenant_id == t, MarketingFlow.status == "active")), "audience_members": await db.scalar(select(func.count()).select_from(CrmContact).where(CrmContact.tenant_id == t, CrmContact.archived_at.is_(None), CrmContact.merged_into_id.is_(None))), "deliveries": await db.scalar(select(func.count()).select_from(MarketingDelivery).where(MarketingDelivery.tenant_id == t)), "attributed_revenue_cents": revenue, "delivery_mode": "dry_run", "recent_campaigns": [_public(row) for row in recent]}
+    return {"segments": await db.scalar(select(func.count()).select_from(MarketingSegment).where(MarketingSegment.tenant_id == t)), "campaigns": await db.scalar(select(func.count()).select_from(MarketingCampaign).where(MarketingCampaign.tenant_id == t)), "active_campaigns": await db.scalar(select(func.count()).select_from(MarketingCampaign).where(MarketingCampaign.tenant_id == t, MarketingCampaign.status == "active")), "flows": await db.scalar(select(func.count()).select_from(MarketingFlow).where(MarketingFlow.tenant_id == t)), "active_flows": await db.scalar(select(func.count()).select_from(MarketingFlow).where(MarketingFlow.tenant_id == t, MarketingFlow.status == "active")), "audience_members": await db.scalar(select(func.count()).select_from(CrmContact).where(CrmContact.tenant_id == t, CrmContact.archived_at.is_(None), CrmContact.merged_into_id.is_(None))), "deliveries": await db.scalar(select(func.count()).select_from(MarketingDelivery).where(MarketingDelivery.tenant_id == t)), "attributed_revenue_cents": revenue, "delivery_mode": "provider_outbox", "recent_campaigns": [_public(row) for row in recent]}
 
 @router.get("/audit")
 async def marketing_audit(page: int = Query(1, ge=1),
@@ -1092,7 +1092,8 @@ async def campaign_metrics(campaign_id: str, auth: AuthContext = Depends(get_aut
                 MarketingDelivery.status))).all()
     delivery_counts = {str(status): int(count or 0)
                        for status, count in delivery_rows}
-    planned = delivery_counts.get("dry_run", 0)
+    planned = (delivery_counts.get("queued", 0)
+               + delivery_counts.get("provider_unavailable", 0))
     suppressed = delivery_counts.get("suppressed", 0)
     holdout = delivery_counts.get("holdout", 0)
     frequency_capped = delivery_counts.get("frequency_capped", 0)
@@ -1118,8 +1119,7 @@ async def campaign_metrics(campaign_id: str, auth: AuthContext = Depends(get_aut
                "hard_bounce": hard_bounce, "soft_bounce": soft_bounce,
                "complaint": complaint,
                "delivery_attempts": delivery_attempts,
-               "delivery_mode": "provider_or_external"
-               if delivery_attempts else "dry_run",
+               "delivery_mode": "provider_outbox",
                "revenue_cents": revenue,
                "open_rate": counts["open"] / sent if sent else 0,
                "click_rate": counts["click"] / sent if sent else 0,
@@ -1470,7 +1470,7 @@ async def provider_feedback(req: ProviderFeedbackIn,
         req, tenant_id=auth.tenant_id, auth=auth, db=db)
 
 class ConsentIn(BaseModel):
-    channel: Literal["email", "sms", "whatsapp", "line", "kakao"] = "email"
+    channel: Literal["email", "whatsapp", "line"] = "email"
     status: str
     source: str = Field(default="api", max_length=80)
 
@@ -1759,7 +1759,7 @@ async def trends(campaign_id: str = "", days: int = Query(30, ge=1, le=365),
 @router.post("/tick")
 async def tick(auth: AuthContext = Depends(admin), db=Depends(db_dep)):
     campaigns = await advance_campaigns(db, auth.tenant_id)
-    rows = await run_tick(db, auth.tenant_id); return {"processed": len(rows), "campaigns_advanced": campaigns, "delivery_status": "dry_run_or_suppressed", "deliveries": [_public(x) for x in rows]}
+    rows = await run_tick(db, auth.tenant_id); return {"processed": len(rows), "campaigns_advanced": campaigns, "delivery_status": "provider_outbox_or_suppressed", "deliveries": [_public(x) for x in rows]}
 
 @internal_router.post("/events", dependencies=[Depends(verify_internal)])
 async def internal_event(req: InternalEventIn, db=Depends(db_dep)):

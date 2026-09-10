@@ -17,6 +17,7 @@ from app.infra.readiness import check_readiness
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_support import api as support_api
+from MAPstore.services.shop_support import desk_api, buyer_api
 from MAPstore.services.shop_support import internal_api as support_internal
 
 
@@ -48,6 +49,8 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "X-Tenant-Id", "Last-Event-ID", "X-Client"],
 )
 
+app.include_router(buyer_api.router)
+app.include_router(desk_api.router)
 app.include_router(support_api.router)
 app.include_router(support_api.shop_router)   # 前台联系表单 /v1/shop/contact
 app.include_router(support_internal.router)

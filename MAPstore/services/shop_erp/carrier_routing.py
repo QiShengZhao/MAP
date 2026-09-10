@@ -17,9 +17,13 @@ from dataclasses import dataclass
 from typing import Iterable, Mapping
 
 from app.config import settings
+from MAPstore.backend.platform_services.yunexpress_client import (
+    yunexpress_setting,
+)
 
 
 _BOOKING_PROVIDERS = frozenset({"4px", "yunexpress"})
+_IMPLEMENTED_BOOKING_PROVIDERS = frozenset({"yunexpress"})
 _TRACKING_PROVIDERS = frozenset({"17track"})
 _API_ALIASES = {"yuntu": "yunexpress"}
 
@@ -136,12 +140,15 @@ def _credentials_configured(api_type: str) -> bool:
         return bool(settings.FOURPX_APP_KEY.strip()
                     and settings.FOURPX_APP_SECRET.strip())
     if api_type == "yunexpress":
-        return bool(settings.YUNEXPRESS_CUSTOMER_CODE.strip()
-                    and settings.YUNEXPRESS_API_KEY.strip())
+        return bool(yunexpress_setting(settings, "YUNEXPRESS_APP_ID").strip()
+                    and yunexpress_setting(
+                        settings, "YUNEXPRESS_APP_SECRET").strip()
+                    and yunexpress_setting(
+                        settings, "YUNEXPRESS_SOURCE_KEY").strip())
     return False
 
 
-def carrier_readiness(carrier, country: str = "") -> CarrierReadiness:
+def carrier_readiness(carrier, country: str = "", *, shipping_flags: Iterable[str] = ()) -> CarrierReadiness:
     """Determine whether a carrier can be assigned without exposing secrets.
 
     ``auto_book`` makes API credentials and a configured service code required
@@ -159,6 +166,11 @@ def carrier_readiness(carrier, country: str = "") -> CarrierReadiness:
     countries, countries_error = _countries(config)
     auto_book, auto_book_error = _auto_book(config)
     error = error or countries_error or auto_book_error
+    accepted = config.get("accepted_goods", [])
+    if not isinstance(accepted, list) or any(not isinstance(x, str) for x in accepted) or not set(shipping_flags).issubset(set(accepted)):
+        error = "goods_not_supported"
+    if shipping_flags and api_type == "yunexpress" and not goods_profile(config, shipping_flags):
+        error = "goods_declaration_required"
     requested_country = str(country or "").strip().upper()
     destination_supported = not countries or (
         bool(requested_country) and requested_country in countries)
@@ -199,6 +211,10 @@ def carrier_readiness(carrier, country: str = "") -> CarrierReadiness:
         return CarrierReadiness(
             carrier_id, code, name, api_type, booking_mode, active,
             True, auto_book, False, False, "credentials_not_configured")
+    if api_type not in _IMPLEMENTED_BOOKING_PROVIDERS:
+        return CarrierReadiness(
+            carrier_id, code, name, api_type, booking_mode, active,
+            True, auto_book, False, False, "booking_client_unavailable")
     return CarrierReadiness(
         carrier_id, code, name, api_type, booking_mode, active,
         True, auto_book, True, True, "")
@@ -206,7 +222,7 @@ def carrier_readiness(carrier, country: str = "") -> CarrierReadiness:
 
 def select_carrier(carriers: Iterable, *, primary_id: str,
                    fallback_ids: Iterable[str] = (),
-                   country: str = "") -> CarrierSelection:
+                   country: str = "", shipping_flags: Iterable[str] = ()) -> CarrierSelection:
     """Choose the first ready channel in a deterministic, deduplicated order."""
     by_id = {str(getattr(row, "id", "") or ""): row for row in carriers}
     ordered: list[str] = []
@@ -222,10 +238,26 @@ def select_carrier(carriers: Iterable, *, primary_id: str,
                 carrier_id, "", "", "", "manual", False, False,
                 False, False, False, "carrier_not_found")
         else:
-            readiness = carrier_readiness(carrier, country)
+            readiness = carrier_readiness(carrier, country, shipping_flags=shipping_flags)
         attempts.append(readiness)
         if readiness.eligible:
             return CarrierSelection(
                 carrier, readiness, tuple(attempts),
                 fallback_used=index > 0)
     return CarrierSelection(None, None, tuple(attempts), False)
+
+
+def order_shipping_flags(order):
+    return {flag for item in (order or {}).get('items', []) for flag in (item.get('sale_snapshot') or {}).get('shipping_flags', [])}
+
+
+def goods_profile(config, flags):
+    profiles = config.get('goods_profiles') or {}
+    if not isinstance(profiles, dict):
+        return None
+    value = profiles.get('+'.join(sorted(set(flags))))
+    if not isinstance(value, dict) or not value.get('sensitive_type') or not value.get('dangerous_goods_type'):
+        return None
+    if any(not isinstance(v, (str, int)) or isinstance(v, bool) for v in value.values()):
+        return None
+    return {k: value[k] for k in ('sensitive_type', 'dangerous_goods_type')}

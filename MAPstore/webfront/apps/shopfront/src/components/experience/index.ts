@@ -1,5 +1,5 @@
 export { Reveal, usePrefersReducedMotion } from "./Reveal";
-export { VideoBackground, DEMO_VIDEOS } from "./VideoBackground";
+export { VideoBackground } from "./VideoBackground";
 export { ScrollyVideo } from "./ScrollyVideo";
 export { Marquee } from "./Marquee";
 export { HorizontalGallery } from "./HorizontalGallery";

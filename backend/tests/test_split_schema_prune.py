@@ -55,11 +55,25 @@ async def test_bootstrap_rls_application_is_postgres_only():
     postgres = _Connection("postgresql")
     sqlite = _Connection("sqlite")
 
-    await split._apply_rls(postgres)
-    await split._apply_rls(sqlite)
+    await split._apply_rls(postgres, bind.ORDER)
+    await split._apply_rls(sqlite, bind.ORDER)
 
-    assert "FORCE ROW LEVEL SECURITY" in postgres.statements[0]
+    assert any("FORCE ROW LEVEL SECURITY" in statement
+               for statement in postgres.statements)
     assert sqlite.statements == []
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_rls_is_strictly_scoped_to_the_requested_owner():
+    """A split bootstrap must never rewrite legacy Agent/platform policies."""
+    postgres = _Connection("postgresql")
+
+    await split._apply_rls(postgres, bind.ORDER)
+
+    statements = "\n".join(postgres.statements)
+    assert '"payment_refund_receipts"' in statements
+    assert '"erp_yunexpress_booking_receipts"' not in statements
+    assert '"agent_control_applications"' not in statements
 
 
 @pytest.mark.asyncio

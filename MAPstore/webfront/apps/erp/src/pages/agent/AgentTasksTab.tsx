@@ -3,7 +3,8 @@ import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, Spinner, useAuth } from "@map/shared";
 import { Card } from "../../components/ui";
-import { erpApi, type AgentRun } from "../../api";
+import type { AgentRun } from "../../api";
+import { agentApi } from "../../agentApi";
 import { Badge, Table, inputCls, statusTone, useToast } from "../../components/ui";
 
 export function AgentTasksTab() {
@@ -15,15 +16,15 @@ export function AgentTasksTab() {
 
   const agentRuns = useQuery({
     queryKey: ["erp", "agent-runs", statusFilter],
-    queryFn: () => erpApi(api).agentRuns(statusFilter || undefined),
+    queryFn: () => agentApi(api).agentRuns(statusFilter || undefined),
   });
   const workflowRuns = useQuery({
     queryKey: ["erp", "agent-workflow-runs", statusFilter],
-    queryFn: () => erpApi(api).agentWorkflowRuns({ limit: 100 }),
+    queryFn: () => agentApi(api).agentWorkflowRuns({ limit: 100 }),
   });
   const selectedRun = useQuery({
     queryKey: ["erp", "agent-run", selectedRunId],
-    queryFn: () => erpApi(api).agentRun(selectedRunId!),
+    queryFn: () => agentApi(api).agentRun(selectedRunId!),
     enabled: !!selectedRunId,
   });
 
@@ -34,13 +35,13 @@ export function AgentTasksTab() {
   };
 
   const approve = useMutation({
-    mutationFn: (id: string) => erpApi(api).approveAgentRun(id),
+    mutationFn: (id: string) => agentApi(api).approveAgentRun(id),
     onSuccess: () => { invalidate(); toast.ok("已审批并发布到自有 Shop"); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "审批失败"),
   });
 
   const reject = useMutation({
-    mutationFn: (id: string) => erpApi(api).rejectAgentRun(id, window.prompt("拒绝原因", "") ?? ""),
+    mutationFn: (id: string) => agentApi(api).rejectAgentRun(id, window.prompt("拒绝原因", "") ?? ""),
     onSuccess: () => { invalidate(); toast.ok("Agent 动作已拒绝"); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "拒绝失败"),
   });

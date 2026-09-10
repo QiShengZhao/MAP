@@ -6,7 +6,8 @@ tables or receive platform database credentials.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import re
 
 import jwt as pyjwt
 from fastapi import Depends, HTTPException, Request
@@ -71,6 +72,26 @@ async def get_auth(
         is_platform_admin=(bool(claims.get("padm")) and not
                            await is_platform_admin_denied(redis, claims["sub"])),
     )
+    # Tenant ERP operations and the operator desk resolve current membership
+    # and account kind with Platform. Failure is closed; cached JWT roles alone
+    # cannot restore removed memberships or blend governance with store work.
+    path = request.url.path
+    if path.startswith(("/v1/erp/", "/v1/support/", "/v1/shop/catalog-admin/")):
+        from app.infra.service_client import platform_client
+        legacy_support = path.startswith("/v1/support/") and not path.startswith("/v1/support/desk/")
+        identity = await platform_client.erp_identity(context.user_id, context.tenant_id,
+                                                      enforce_scope=not legacy_support)
+        manager = identity["account_type"] == "platform_manager"
+        if manager and not context.is_platform_admin:
+            raise HTTPException(403, "platform management session is revoked or stale")
+        review_download = request.method == "GET" and re.fullmatch(
+            r"/v1/erp/products/[^/]+/compliance-files/[^/]+", path)
+        if path.startswith("/v1/erp/") and manager and not review_download:
+            raise HTTPException(403, "platform management accounts cannot operate stores")
+        # A buyer may use a personal tenant, but a self-store operator must
+        # never acquire seller privileges in that tenant through legacy APIs.
+        role = identity["role"] if manager or identity["store_access"] else "member"
+        context = replace(context, role=role, is_platform_admin=manager)
     request.state.tenant_id = context.tenant_id
     request.state.user_id = context.user_id
     request.state.actor_kind = context.actor_kind

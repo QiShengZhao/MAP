@@ -1,0 +1,14 @@
+{
+  "release": "erp-settings-20260908",
+  "archive_sha256": "e5cffc1fdac66d9b2afc38f25bae261ae6e1bb4a18fd98f9f06c134f6209dbbe",
+  "html_sha256": "ce49767abf7779d105e08c9c97f3ba1e8ce486ddb59e9b062e23a80aff612e21",
+  "checks": {
+    "typecheck_and_build": "passed",
+    "browser": "profile, latest/update/error, Escape, 390px, no JS errors; isolated browser session/API fixtures",
+    "public_erp": 200,
+    "public_entry_assets_match": 5,
+    "api_health": "healthy"
+  },
+  "deployment": "ERP static mount; only API container recreated; old hashed assets retained",
+  "rollback": "Restore /opt/map/releases/erp-settings-20260908/compose-before.yml to /opt/map/docker-compose.override.yml; docker compose up -d --no-deps api"
+}

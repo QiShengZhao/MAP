@@ -11,7 +11,7 @@ from MAPstore.runtime.auth import AuthContext
 from MAPstore.services.shop_erp import data_transfer_api
 from MAPstore.services.shop_erp.data_transfer import (
     _serialize_export, bind_site, default_site_for_shop, export_entities,
-    import_products)
+    apply_import_products, import_products, preview_import_products)
 
 pytestmark = pytest.mark.asyncio
 
@@ -39,6 +39,43 @@ class FakeCatalog:
                 product.update(row)
             imported.append(product)
         return {"products": imported}
+
+    async def preview_product_import(self, *, tenant_id, source, external_ids,
+                                     db=None):
+        rows = []
+        for external_id in external_ids:
+            product = self.refs.get((tenant_id, source, external_id))
+            rows.append({"external_id": external_id,
+                         "status": "updated" if product else "created",
+                         **({"product_id": product["id"]} if product else {})})
+        return {"rows": rows}
+
+    async def import_product_drafts(self, *, tenant_id, source, rows,
+                                    update_existing=False, db=None):
+        products = []
+        statuses = []
+        for row in rows:
+            key = (tenant_id, source, row["external_id"])
+            product = self.refs.get(key)
+            if product and product.get("active") and not update_existing:
+                statuses.append({"external_id": row["external_id"],
+                                 "status": "conflict"})
+                continue
+            if product is None:
+                product = {"id": f"product-{len(self.refs) + 1}",
+                           "tenant_id": tenant_id, "active": False}
+                self.refs[key] = product
+                self.products.append(product)
+                status = "created"
+            else:
+                status = "updated"
+            product.update({key: value for key, value in row.items()
+                            if key not in {"stock", "reserved_stock", "active"}})
+            product["active"] = False
+            products.append(product)
+            statuses.append({"external_id": row["external_id"],
+                             "status": status, "product_id": product["id"]})
+        return {"products": products, "rows": statuses}
 
     async def tenant_products_page(self, tenant_id, *, limit=200, offset=0,
                                    include_inactive=True, db=None):
@@ -102,6 +139,74 @@ async def test_import_reports_missing_name(db_session):
     assert batch.status == "failed"
     assert batch.failed_rows == 1
     assert batch.error_report[0]["error"] == "name is required"
+
+
+async def test_import_preview_freezes_rows_and_apply_requires_token(db_session):
+    catalog = FakeCatalog()
+    preview = await preview_import_products(
+        db_session, tenant_id=TENANT, shop_id=TENANT, source="shopify",
+        rows=[{"external_id": "sku-1", "title": "Mug", "price": "12.00",
+                "stock": 99, "active": True}], catalog=catalog,
+        operation_key="preview-1")
+    assert preview["created"] == 1
+    assert preview["preview_token"]
+    assert catalog.products == []
+    with pytest.raises(ValueError, match="preview_token"):
+        await apply_import_products(
+            db_session, tenant_id=TENANT, batch_id=preview["batch_id"],
+            operation_key="apply-1", catalog=catalog)
+    applied = await apply_import_products(
+        db_session, tenant_id=TENANT, batch_id=preview["batch_id"],
+        preview_token=preview["preview_token"], operation_key="apply-1",
+        catalog=catalog)
+    assert applied["status"] == "succeeded"
+    assert catalog.products[0]["active"] is False
+    assert "stock" not in catalog.products[0]
+    retry = await apply_import_products(
+        db_session, tenant_id=TENANT, batch_id=preview["batch_id"],
+        preview_token=preview["preview_token"], operation_key="apply-1",
+        catalog=catalog)
+    assert retry["idempotent"] is True
+
+
+async def test_import_apply_rejects_tampered_preview(db_session):
+    catalog = FakeCatalog()
+    preview = await preview_import_products(
+        db_session, tenant_id=TENANT, shop_id=TENANT, source="csv",
+        rows=[{"external_id": "sku-tamper", "name": "Mug"}], catalog=catalog)
+    with pytest.raises(ValueError, match="invalid"):
+        await apply_import_products(
+            db_session, tenant_id=TENANT, batch_id=preview["batch_id"],
+            preview_token="tampered", operation_key="apply-tamper",
+            catalog=catalog)
+
+
+async def test_preview_idempotent_retry_rotates_unpredictable_token(db_session):
+    catalog = FakeCatalog()
+    kwargs = dict(db=db_session, tenant_id=TENANT, shop_id=TENANT,
+                  source="csv", rows=[{"external_id": "sku-repeat",
+                                       "name": "Mug"}], catalog=catalog,
+                  operation_key="preview-repeat")
+    first = await preview_import_products(**kwargs)
+    second = await preview_import_products(**kwargs)
+    assert first["preview_token"] != second["preview_token"]
+    assert first["preview_token"] != first["input_digest"]
+
+
+async def test_import_two_phase_api_contract_rejects_unknown_fields():
+    from pydantic import ValidationError
+    from MAPstore.services.shop_erp.data_transfer_api import (
+        ImportApplyIn, ImportPreviewIn)
+
+    preview = ImportPreviewIn(source="temu", operation_key="preview-1")
+    assert preview.source == "temu"
+    apply = ImportApplyIn(preview_id="batch-1", preview_token="token",
+                          apply_operation_key="apply-1")
+    assert apply.batch_id == ""
+    assert apply.preview_id == "batch-1"
+    with pytest.raises(ValidationError):
+        ImportApplyIn(batch_id="batch-1", preview_token="token",
+                      operation_key="apply-1", unexpected=True)
 
 
 async def test_export_products_is_versioned(db_session):

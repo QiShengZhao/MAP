@@ -57,3 +57,6 @@ workbuddy/image_manifest.json
 workbuddy/map_catalog_v1.json
 workbuddy/generated_images/
 .superpowers/
+
+# Encrypted offsite release backups and local restore keys (never commit).
+.release-backups/

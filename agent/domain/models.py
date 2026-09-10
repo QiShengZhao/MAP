@@ -102,6 +102,14 @@ class DecisionOutcome(Base):
     # 默认开会让未结算/存疑的样本悄悄进训练集。
     feeds_rsi: Mapped[bool] = mapped_column(Boolean, default=False)
     actual_cost_cents: Mapped[int] = mapped_column(Integer, default=0)
+    # 4F outcome correlation contract. Version 0/empty values preserve
+    # legacy outcomes; only an exact Registry metric is written by settler.
+    correlation_version: Mapped[int] = mapped_column(Integer, default=0)
+    metric_name: Mapped[str] = mapped_column(String(64), default="")
+    metric_version: Mapped[int] = mapped_column(Integer, default=0)
+    # Optional exact ORDER AnalyticsEvent id. Empty means no signal was
+    # durably linked; never infer it from a user, session, or timestamp.
+    source_signal_id: Mapped[str] = mapped_column(String(36), default="")
     notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 

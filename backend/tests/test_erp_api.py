@@ -691,6 +691,98 @@ async def test_erp_fulfillment_batch_and_ship(client):
     assert p["stock"] == 8
 
 
+async def test_erp_shop_orders_are_owner_paginated_and_export_is_never_silent(client):
+    """The workbench must neither stop at a fixed prefix nor emit a partial CSV."""
+    from app.infra import db as db_mod
+
+    reg, headers = await _register(client, "erp-order-pages@x.com", "erp-order-pages")
+    tenant_id = reg["tenant_id"]
+    product_id = await _make_product(client, db_mod, tenant_id, stock=10)
+    async with db_mod.SessionLocal() as session:
+        for number in range(1, 4):
+            order = Order(
+                tenant_id=tenant_id, user_id=reg["user_id"],
+                order_no=f"SHOP-WORKBENCH-{number:03}", status="paid",
+                subtotal_cents=1999, total_cents=1999,
+                address={"name": "Buyer", "country": "US"},
+            )
+            session.add(order)
+            await session.flush()
+            session.add(OrderItem(
+                tenant_id=tenant_id, order_id=order.id, product_id=product_id,
+                product_name="分页商品", unit_price_cents=1999, qty=1,
+            ))
+        await session.commit()
+
+    first = await client.get("/v1/erp/shop/orders", headers=headers,
+                             params={"page": 1, "page_size": 2})
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    assert first_body["pagination"] == {
+        "page": 1, "page_size": 2, "total": 3, "has_more": True,
+    }
+    assert first_body["total"] == 3
+    assert first_body["offset"] == 0
+    assert len(first_body["orders"]) == 2
+
+    second = await client.get("/v1/erp/shop/orders", headers=headers,
+                              params={"page": 2, "page_size": 2})
+    assert second.status_code == 200, second.text
+    second_body = second.json()
+    assert second_body["pagination"] == {
+        "page": 2, "page_size": 2, "total": 3, "has_more": False,
+    }
+    assert len(second_body["orders"]) == 1
+    assert {row["id"] for row in first_body["orders"]}.isdisjoint(
+        {row["id"] for row in second_body["orders"]})
+
+    # Registered buyer email is Platform-owned.  The workbench is allowed to
+    # search it only after exhaustively scanning the bounded Order result.
+    searched = await client.get("/v1/erp/shop/orders", headers=headers,
+                                params={"q": "erp-order-pages@x.com",
+                                        "page": 1, "page_size": 2})
+    assert searched.status_code == 200, searched.text
+    assert searched.json()["total"] == 3
+    assert len(searched.json()["orders"]) == 2
+
+    complete_csv = await client.get("/v1/erp/shop/orders/export.csv",
+                                    headers=headers)
+    assert complete_csv.status_code == 200, complete_csv.text
+    assert complete_csv.headers["X-Export-Complete"] == "true"
+    assert complete_csv.headers["X-Export-Total"] == "3"
+    text = complete_csv.content.decode("utf-8-sig")
+    assert "订单号" in text.splitlines()[0]
+    assert all(f"SHOP-WORKBENCH-{number:03}" in text for number in range(1, 4))
+
+    # A complete synchronous export is intentionally capped at 500 rows.  It
+    # must reject before creating a misleading first-500 CSV; callers can
+    # explicitly request labelled pages and assemble the full set themselves.
+    async with db_mod.SessionLocal() as session:
+        session.add_all([
+            Order(
+                tenant_id=tenant_id, user_id="",
+                order_no=f"SHOP-WORKBENCH-BULK-{number:04}", status="paid",
+                total_cents=100,
+            )
+            for number in range(501)
+        ])
+        await session.commit()
+
+    rejected = await client.get("/v1/erp/shop/orders/export.csv", headers=headers)
+    assert rejected.status_code == 422
+    assert "500-row limit" in rejected.json()["detail"]
+
+    export_page = await client.get("/v1/erp/shop/orders/export.csv", headers=headers,
+                                   params={"page": 2, "page_size": 2})
+    assert export_page.status_code == 200, export_page.text
+    assert export_page.headers["X-Export-Complete"] == "false"
+    assert export_page.headers["X-Export-Page"] == "2"
+    assert export_page.headers["X-Export-Page-Size"] == "2"
+    assert export_page.headers["X-Export-Total"] == "504"
+    assert export_page.headers["X-Export-Has-More"] == "true"
+    assert "orders_export_page_2.csv" in export_page.headers["Content-Disposition"]
+
+
 async def test_erp_stats_overview_and_ask(client):
     from app.infra import db as db_mod
     reg, h = await _register(client, "erp9@x.com", "erp9")
@@ -745,10 +837,10 @@ async def test_channel_connection_and_replenishment_plan(client):
     r = await client.post("/v1/erp/channels/connections/amazon/sync",
                           headers=h)
     assert r.status_code == 200
-    # amazon 现归类为外部平台：未配置凭据 → 安全桩返回 error（提示需配置），
-    # 配置齐全后才会真正拉单/同步库存。
+    # Amazon 现归类为外部平台：未配置凭据 → 显式未配置，
+    # 配置齐全并完成同步验证后才会真正拉单/同步库存。
     assert r.json()["ok"] is False
-    assert r.json()["status"] == "error"
+    assert r.json()["status"] == "not_configured"
     assert r.json()["kind"] == "external"
 
     supplier_connection = await client.put(
@@ -777,120 +869,87 @@ async def test_channel_connection_and_replenishment_plan(client):
     assert r.json()["purchase_order_id"]
 
 
-async def test_agent_source_import_requires_approval_before_shop_publish(client):
-    from app.infra import db as db_mod
-    from sqlalchemy import select
-    reg, h = await _register(client, "erp-agent-import@x.com", "erp-agent-import")
-    body = {
-        "source_channel": "1688",
-        "external_product_id": "offer-1001",
-        "offer_id": "offer-1001",
-        "seller_id": "seller-42",
-        "source_url": "https://detail.1688.com/offer/offer-1001.html",
-        "title": "USB-C Hub",
-        "description": "Aluminum USB-C hub",
-        "price_cents": 2999,
-        "category_id": "c1",
-        "supplier_cost_cents": 900,
-        "shipping_cost_cents": 300,
-        "variants": [{"sku": "HUB-BLACK", "options": {"color": "black"}}],
-        "idempotency_key": "1688:offer-1001:v1",
-    }
-    r = await client.post("/v1/erp/agent/source-import", headers=h, json=body)
-    assert r.status_code == 200
-    data = r.json()
-    assert data["status"] == "awaiting_approval"
-    product_id = data["product_id"]
-    detail = (await client.get(f"/v1/erp/agent/runs/{data['run_id']}",
-                               headers=h)).json()
-    assert any(a["tool"] == "listing.publish" and a["requires_approval"]
-               for a in detail["actions"])
-    offers = (await client.get("/v1/erp/agent/source-offers", headers=h,
-                               params={"product_id": product_id})).json()["offers"]
-    assert len(offers) == 1
-    assert offers[0]["source_channel"] == "1688"
-    assert offers[0]["unit_cost_cents"] == 900
-    memories = (await client.get("/v1/erp/agent/memories", headers=h)).json()[
-        "memories"]
-    assert memories[0]["scope_key"] == "1688"
-    async with db_mod.SessionLocal() as s:
-        product = await s.scalar(select(Product).where(Product.id == product_id))
-        assert product.active is False
-
-    r = await client.post(f"/v1/erp/agent/runs/{data['run_id']}/approve",
-                          headers=h)
-    assert r.status_code == 200
-    assert r.json()["status"] == "completed"
-    async with db_mod.SessionLocal() as s:
-        product = await s.scalar(select(Product).where(Product.id == product_id))
-        assert product.active is True
-    duplicate = await client.post("/v1/erp/agent/source-import", headers=h,
-                                  json=body)
-    assert duplicate.status_code == 200
-    assert duplicate.json()["run_id"] == data["run_id"]
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("post", "/v1/erp/agent/source-import", {
+            "source_channel": "1688", "external_product_id": "offer-1001",
+            "title": "USB-C Hub"}),
+        ("post", "/v1/erp/agent/source-import/queue", {
+            "source_channel": "factory", "external_product_id": "factory-1",
+            "title": "Queued product"}),
+        ("get", "/v1/erp/agent/source-offers", None),
+        ("get", "/v1/erp/agent/workflows", None),
+        ("post", "/v1/erp/distribution/run", {"channel": "self"}),
+        ("post", "/v1/erp/purchase/patrol", {}),
+    ],
+)
+async def test_default_erp_hides_agent_workflow_and_distribution_extensions(
+        client, method, path, body):
+    """Authenticated commerce callers cannot reach the legacy Agent facade."""
+    _, headers = await _register(
+        client, "erp-default-boundary@x.com", "erp-default-boundary")
+    request = getattr(client, method)
+    kwargs = {"headers": headers}
+    if body is not None:
+        kwargs["json"] = body
+    response = await request(path, **kwargs)
+    assert response.status_code == 404, response.text
 
 
-async def test_agent_source_import_can_be_queued_idempotently(client):
-    reg, h = await _register(client, "erp-agent-queue@x.com", "erp-agent-queue")
-    body = {"source_channel": "factory", "external_product_id": "factory-1",
-            "title": "Queued product", "idempotency_key": "factory-1:v1"}
-    first = await client.post("/v1/erp/agent/source-import/queue", headers=h,
-                             json=body)
-    second = await client.post("/v1/erp/agent/source-import/queue", headers=h,
-                              json=body)
-    assert first.status_code == 200 and second.status_code == 200
-    assert first.json()["status"] == "queued"
-    assert first.json()["run_id"] == second.json()["run_id"]
+async def test_default_erp_supplier_import_requires_preview_then_explicit_apply(
+        client):
+    """Supplier data enters Catalog only through the commerce-owned flow."""
+    registration, headers = await _register(
+        client, "erp-supplier-preview@x.com", "erp-supplier-preview")
+    preview = await client.post("/v1/erp/data-transfer/import/preview",
+                                headers=headers, json={
+        "shop_id": registration["tenant_id"],
+        "source": "1688",
+        "operation_key": "erp-supplier-preview-1",
+        "rows": [{
+            "external_id": "offer-1001", "title": "USB-C Hub",
+            "price_cents": 2999, "currency": "USD",
+            "variants": [{"sku": "HUB-BLACK",
+                          "options": {"color": "black"}}],
+        }],
+    })
+    assert preview.status_code == 200, preview.text
+    preview_body = preview.json()
+    assert preview_body["ok"] is True
+    assert preview_body["batch_id"]
+    assert preview_body["preview_token"]
+    assert preview_body["input_digest"]
+
+    # No Agent approval/run can materialize a supplier item.  The caller must
+    # submit the one-time frozen-preview token to the explicit apply endpoint.
+    applied = await client.post("/v1/erp/data-transfer/import/apply",
+                                headers=headers, json={
+        "batch_id": preview_body["batch_id"],
+        "preview_token": preview_body["preview_token"],
+        "input_digest": preview_body["input_digest"],
+        "operation_key": "erp-supplier-apply-1",
+    })
+    assert applied.status_code == 200, applied.text
+    result = applied.json()
+    assert result["ok"] is True
+    assert result["status"] == "succeeded"
+    assert result["created"] == 1
 
 
-async def test_agent_source_refresh_updates_existing_draft(client):
-    from app.infra import db as db_mod
-    from sqlalchemy import func, select
-    reg, h = await _register(client, "erp-agent-refresh@x.com", "erp-agent-refresh")
-    base = {"source_channel": "alibaba", "external_product_id": "p-9",
-            "title": "Cable v1", "price_cents": 1999,
-            "supplier_cost_cents": 500, "idempotency_key": "p-9:v1"}
-    first = await client.post("/v1/erp/agent/source-import", headers=h,
-                              json=base)
-    second = await client.post("/v1/erp/agent/source-import", headers=h,
-                               json={**base, "title": "Cable v2",
-                                     "idempotency_key": "p-9:v2"})
-    assert first.status_code == 200 and second.status_code == 200
-    assert first.json()["product_id"] == second.json()["product_id"]
-    async with db_mod.SessionLocal() as s:
-        count = await s.scalar(select(func.count()).select_from(Product).where(
-            Product.tenant_id == reg["tenant_id"]))
-        assert count == 1
-
-
-async def test_agent_source_refresh_of_published_product_requires_approval(client):
-    from app.infra import db as db_mod
-    from sqlalchemy import select
-    reg, h = await _register(client, "erp-agent-published-refresh@x.com",
-                             "erp-agent-published-refresh")
-    base = {"source_channel": "1688", "external_product_id": "p-10",
-            "title": "Published v1", "price_cents": 1999,
-            "supplier_cost_cents": 500, "idempotency_key": "p-10:v1",
-            "category_id": "c1"}
-    first = await client.post("/v1/erp/agent/source-import", headers=h,
-                              json=base)
-    await client.post(f"/v1/erp/agent/runs/{first.json()['run_id']}/approve",
-                      headers=h)
-    second = await client.post("/v1/erp/agent/source-import", headers=h,
-                               json={**base, "title": "Published v2",
-                                     "idempotency_key": "p-10:v2"})
-    assert second.json()["operation"] == "proposed_update"
-    async with db_mod.SessionLocal() as s:
-        product = await s.scalar(select(Product).where(
-            Product.id == first.json()["product_id"]))
-        assert product.name == "Published v1"
-    approved = await client.post(
-        f"/v1/erp/agent/runs/{second.json()['run_id']}/approve", headers=h)
-    assert approved.status_code == 200
-    async with db_mod.SessionLocal() as s:
-        product = await s.scalar(select(Product).where(
-            Product.id == first.json()["product_id"]))
-        assert product.name == "Published v2"
+async def test_connector_pull_preview_requires_a_verified_channel(client):
+    """An empty connector import must not bypass the channel status gate."""
+    registration, headers = await _register(
+        client, "erp-source-gate@x.com", "erp-source-gate")
+    response = await client.post("/v1/erp/data-transfer/import/preview",
+                                 headers=headers, json={
+        "shop_id": registration["tenant_id"],
+        "source": "1688",
+        "operation_key": "erp-source-gate-1",
+        "rows": [],
+    })
+    assert response.status_code == 409, response.text
+    assert "not verified" in response.json()["detail"]
 
 
 async def test_erp_create_product_and_categories(client):
@@ -1119,18 +1178,120 @@ async def test_erp_variant_crud(client):
                           json={"sku": "M6-BLACK", "options": {}})
     assert r.status_code == 409
 
-    # 更新
+    # 库存必须走带台账的 movement；编辑规格不能覆盖可售库存。
+    r = await client.put(f"/v1/erp/products/{pid}/variants/{vid}", headers=h,
+                         json={"stock": 3})
+    assert r.status_code == 409
     r = await client.put(f"/v1/erp/products/{pid}/variants/{vid}", headers=h,
                         json={"sku": "M6-RED", "options": {"Color": "Red"},
-                               "price_cents": 1300, "stock": 3, "active": False})
+                              "price_cents": 1300, "active": False})
     assert r.status_code == 200
     r = await client.get(f"/v1/erp/products/{pid}", headers=h)
     assert r.json()["variants"][0]["active"] is False
+    assert r.json()["variants"][0]["stock"] == 5
     # 删除
     r = await client.delete(f"/v1/erp/products/{pid}/variants/{vid}", headers=h)
     assert r.status_code == 200
     r = await client.get(f"/v1/erp/products/{pid}", headers=h)
     assert len(r.json()["variants"]) == 0
+
+
+async def test_erp_variant_matrix_is_atomic_and_validates_whole_request(client):
+    from app.infra import db as db_mod
+    reg, h = await _register(client, "erp-matrix@x.com", "erp-matrix")
+    pid = await _make_product(client, db_mod, reg["tenant_id"], stock=10)
+
+    r = await client.post(f"/v1/erp/products/{pid}/variants/matrix", headers=h,
+                          json={"option_names": ["Color", "Size"], "variants": [
+                              {"sku": "TS-BLACK-S", "options": {"Color": "Black", "Size": "S"},
+                               "price_cents": 1200, "stock": 8, "safety_stock": 2},
+                              {"sku": "TS-BLACK-M", "options": {"Color": "Black", "Size": "M"},
+                               "price_cents": 1200, "stock": 6, "safety_stock": 2},
+                          ]})
+    assert r.status_code == 200
+    assert r.json()["created"] == 2
+    detail = (await client.get(f"/v1/erp/products/{pid}", headers=h)).json()
+    assert detail["product"]["option_names"] == ["Color", "Size"]
+    assert [row["sku"] for row in detail["variants"]] == ["TS-BLACK-S", "TS-BLACK-M"]
+
+    # One conflicting row rejects the complete second matrix: NEW-S must not leak.
+    r = await client.post(f"/v1/erp/products/{pid}/variants/matrix", headers=h,
+                          json={"option_names": ["Color", "Size"], "variants": [
+                              {"sku": "NEW-S", "options": {"Color": "White", "Size": "S"}},
+                              {"sku": "ts-black-m", "options": {"Color": "White", "Size": "M"}},
+                          ]})
+    assert r.status_code == 409
+    detail = (await client.get(f"/v1/erp/products/{pid}", headers=h)).json()
+    assert [row["sku"] for row in detail["variants"]] == ["TS-BLACK-S", "TS-BLACK-M"]
+
+
+@pytest.mark.parametrize("payload,expected", [
+    ({"option_names": ["Size"], "variants": []}, 422),
+    ({"option_names": ["Size", "size"], "variants": [{"sku": "S1", "options": {"Size": "S", "size": "M"}}]}, 422),
+    ({"option_names": ["Size"], "variants": [{"sku": "S1", "options": {}}]}, 422),
+    ({"option_names": ["Size"], "variants": [{"sku": "  ", "options": {"Size": "S"}}]}, 422),
+    ({"option_names": ["Size"], "variants": [{"sku": "S1", "options": {"Size": " "}}]}, 422),
+    ({"option_names": ["Size"], "variants": [{"sku": "S1", "options": {"Size": "S"}, "stock": -1}]}, 422),
+    ({"option_names": ["Size"], "variants": [{"sku": "S1", "options": {"Size": "S"}, "stock": True}]}, 422),
+    ({"option_names": ["Size"], "variants": [{"sku": "S1", "options": {"Size": "S"}, "price_cents": 2147483648}]}, 422),
+    ({"option_names": ["Size"], "variants": [{"sku": "S1", "options": {"Size": "S"}}, {"sku": "s1", "options": {"Size": "M"}}]}, 409),
+    ({"option_names": ["Size"], "variants": [{"sku": "S1", "options": {"Size": "S"}}, {"sku": "S2", "options": {"Size": "s"}}]}, 409),
+    ({"option_names": ["Size"], "variants": [{"sku": f"S{index}", "options": {"Size": str(index)}} for index in range(101)]}, 422),
+])
+async def test_erp_variant_matrix_rejects_invalid_without_changing_master(client, payload, expected):
+    from app.infra import db as db_mod
+    reg, headers = await _register(client, "matrix-invalid@x.com", "matrix-invalid")
+    product_id = await _make_product(client, db_mod, reg["tenant_id"])
+    response = await client.post(f"/v1/erp/products/{product_id}/variants/matrix", headers=headers, json=payload)
+    assert response.status_code == expected, response.text
+    detail = (await client.get(f"/v1/erp/products/{product_id}", headers=headers)).json()
+    assert detail["variants"] == []
+    assert detail["product"]["option_names"] == []
+
+
+async def test_erp_variant_matrix_rolls_back_after_database_failure(client, monkeypatch):
+    from app.infra import db as db_mod
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import AsyncSession
+    reg, headers = await _register(client, "matrix-rollback@x.com", "matrix-rollback")
+    product_id = await _make_product(client, db_mod, reg["tenant_id"])
+    original_flush = AsyncSession.flush
+
+    async def fail_after_flush(session, *args, **kwargs):
+        injected = any(isinstance(row, ProductVariant) and row.sku == "FAIL-M" for row in session.new)
+        await original_flush(session, *args, **kwargs)
+        if injected:
+            raise IntegrityError("test failure after variant inserts", {}, Exception("injected conflict"))
+
+    monkeypatch.setattr(AsyncSession, "flush", fail_after_flush)
+    response = await client.post(f"/v1/erp/products/{product_id}/variants/matrix", headers=headers, json={
+        "option_names": ["Size"], "variants": [
+            {"sku": "FIRST-S", "options": {"Size": "S"}},
+            {"sku": "FAIL-M", "options": {"Size": "M"}},
+        ],
+    })
+    assert response.status_code == 409, response.text
+    detail = (await client.get(f"/v1/erp/products/{product_id}", headers=headers)).json()
+    assert detail["variants"] == []
+    assert detail["product"]["option_names"] == []
+
+
+async def test_erp_variant_matrix_tenant_and_existing_dimensions(client):
+    from app.infra import db as db_mod
+    reg, headers = await _register(client, "matrix-owner@x.com", "matrix-owner")
+    _, other_headers = await _register(client, "matrix-other@x.com", "matrix-other")
+    product_id = await _make_product(client, db_mod, reg["tenant_id"])
+    endpoint = f"/v1/erp/products/{product_id}/variants/matrix"
+    payload = {"option_names": ["Size"], "variants": [{"sku": "SIZE-S", "options": {"Size": "S"}}]}
+    assert (await client.post(endpoint, headers=other_headers, json=payload)).status_code == 404
+    assert (await client.post(endpoint, headers=headers, json=payload)).status_code == 200
+    payload["variants"][0]["sku"] = "ANOTHER-S"
+    assert (await client.post(endpoint, headers=headers, json=payload)).status_code == 409
+    payload = {"option_names": ["Color"], "variants": [{"sku": "COLOR-R", "options": {"Color": "Red"}}]}
+    assert (await client.post(endpoint, headers=headers, json=payload)).status_code == 409
+    detail = (await client.get(f"/v1/erp/products/{product_id}", headers=headers)).json()
+    assert detail["product"]["option_names"] == ["Size"]
+    assert len(detail["variants"]) == 1
 
 
 async def test_erp_product_create_with_option_names(client):

@@ -274,6 +274,10 @@ CREATE TABLE IF NOT EXISTS fact_outcomes (
   confounded_reason VARCHAR(64),
   feeds_rsi         BOOLEAN,
   actual_cost_cents INT,
+  correlation_version INT COMMENT '4F exact outcome/metric correlation schema',
+  metric_name       VARCHAR(64) COMMENT 'Metric Registry identity',
+  metric_version    INT COMMENT 'Metric Registry immutable version',
+  source_signal_id  VARCHAR(36) COMMENT 'Exact ORDER signal id; empty means unlinked',
   created_at        DATETIME,
   synced_at         DATETIME
 ) ENGINE=OLAP

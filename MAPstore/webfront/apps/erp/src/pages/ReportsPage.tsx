@@ -1,4 +1,4 @@
-import { useAuth } from "@map/shared";
+import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { useQuery } from "@tanstack/react-query";
 import { erpApi } from "../api";
 import { Badge, Card, Empty, ErrorBox, Loading, PageHeader, Stat, Table } from "../components/ui";
@@ -41,4 +41,3 @@ export function ReportsPage() {
     {daily.isError && <p className="mt-4 text-sm text-err">日报暂时无法加载，请稍后重试。</p>}
   </div>;
 }
-

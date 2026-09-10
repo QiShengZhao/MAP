@@ -26,11 +26,25 @@ from MAPstore.backend.platform_services.carriers import (
 from MAPstore.runtime.auth import AuthContext
 from MAPstore.services.shop_erp import api as erp_api
 from MAPstore.services.shop_erp import fulfillment_saga
+from MAPstore.services.shop_erp.carrier_refs import resolve_carrier_code
 from MAPstore.services.shop_order import erp_internal_api, tracking_poll
 
 
 def _auth(tenant_id: str = "seller-a") -> AuthContext:
     return AuthContext(user_id="operator-a", tenant_id=tenant_id, role="owner")
+
+
+async def test_yunexpress_master_code_resolves_to_order_tracking_adapter_key(
+        db_session):
+    carrier = ErpCarrier(
+        id="carrier-yun-key", tenant_id="seller-a", code="YT-US-01",
+        name="YunExpress US", api_type="yuntu", is_active=True)
+    db_session.add(carrier)
+    await db_session.commit()
+    assert await resolve_carrier_code(
+        db_session, "seller-a", carrier.id) == "yunexpress"
+    assert await resolve_carrier_code(
+        db_session, "seller-a", carrier.code) == "yunexpress"
 
 
 async def test_fulfillment_resolves_carrier_master_to_adapter_key(
@@ -258,7 +272,8 @@ async def test_durable_saga_creates_real_order_shipment_for_shippable_states(
 
 
 async def _seed_order(maker, *, order_id: str, buyer: str, seller: str,
-                      order_no: str, tracking: list[str]):
+                      order_no: str, tracking: list[str],
+                      carrier: str = "17track"):
     async with maker() as db:
         order = Order(
             id=order_id, tenant_id=buyer, seller_tenant_id=seller,
@@ -274,12 +289,67 @@ async def _seed_order(maker, *, order_id: str, buyer: str, seller: str,
         rows = []
         for number in tracking:
             row = Shipment(
-                tenant_id=buyer, order_id=order_id, carrier="17track",
+                tenant_id=buyer, order_id=order_id, carrier=carrier,
                 tracking_no=number, status="shipped")
             db.add(row)
             rows.append(row)
         await db.commit()
         return order.id, [row.id for row in rows]
+
+
+async def test_yunexpress_poll_persists_events_in_order_owner_database(
+        db_engines, monkeypatch):
+    """A YunExpress scan is durable Order data, not transient ERP UI data."""
+    from app.config import settings
+    from MAPstore.backend.platform_services.yunexpress_client import (
+        YunExpressClient,
+    )
+
+    monkeypatch.setattr(settings, "YUNEXPRESS_APP_ID", "app-id")
+    monkeypatch.setattr(settings, "YUNEXPRESS_APP_SECRET", "app-secret")
+    monkeypatch.setattr(settings, "YUNEXPRESS_SOURCE_KEY", "source-key")
+    maker = async_sessionmaker(db_engines[ORDER], expire_on_commit=False)
+    _, shipment_ids = await _seed_order(
+        maker, order_id="order-yun", buyer="buyer-yun", seller="seller-yun",
+        order_no="SHOP-YUN", tracking=["YT-REAL-1"],
+        carrier="YUNEXPRESS")
+
+    class FakeClient:
+        async def track(self, number):
+            assert number == "YT-REAL-1"
+            return {"events": [{
+                "status": "delivered",
+                "occurred_at": "2026-09-04T08:00:00Z",
+                "location": "Toronto",
+                "description": "Delivered to recipient",
+            }]}
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(
+        YunExpressClient, "from_settings",
+        staticmethod(lambda config: FakeClient()))
+
+    @asynccontextmanager
+    async def owned(_binding):
+        async with maker() as db:
+            yield db
+
+    monkeypatch.setattr(tracking_poll.db_mod, "session_for", owned)
+    assert await tracking_poll.poll_shop_tracking() == 1
+    async with maker() as db:
+        shipment = await db.get(Shipment, shipment_ids[0])
+        assert shipment.status == "delivered"
+        assert shipment.track17_registered is True
+        assert (await db.get(Order, "order-yun")).status == "delivered"
+        events = (await db.scalars(select(TrackingEvent).where(
+            TrackingEvent.shipment_id == shipment.id))).all()
+        assert len(events) == 1
+        assert events[0].location == "Toronto"
+
+    # Terminal shipments are not polled again and the event stays deduplicated.
+    assert await tracking_poll.poll_shop_tracking() == 0
 
 
 async def test_tracking_poll_is_idempotent_tenant_scoped_and_exception_safe(

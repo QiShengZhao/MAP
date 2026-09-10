@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import { variantForOptions, variantGallery } from './variant-selection.ts';
+const red={id:'red-s',sku:'SHIRT-RED-S',options:{Color:'Red',Size:'S'},image_url:'/red.jpg',price_cents:1000,in_stock:true};
+const blue={id:'blue-m',sku:'SHIRT-BLUE-M',options:{Color:'Blue',Size:'M'},image_url:'/blue.jpg',price_cents:2000,in_stock:true};
+const variants=[red,blue];
+assert.equal(variantForOptions(variants,{Color:'Blue',Size:'S'}),undefined,'Never silently select another size');
+assert.equal(variantForOptions(variants,{Color:'Blue',Size:'M'}),blue);
+assert.equal(variantForOptions(variants,{Color:'Red'}),undefined);
+assert.equal(variantForOptions([...variants,{...blue,id:'duplicate'}],blue.options),undefined,'Ambiguous combinations fail closed');
+const p={image_url:'/cover.jpg',images:[{url:'/red.jpg'},{url:'/blue.jpg'},{url:'/shared.jpg'}]};
+assert.deepEqual(variantGallery(p,blue),['/blue.jpg','/red.jpg','/shared.jpg']);
+assert.deepEqual(variantGallery(p,red),['/red.jpg','/blue.jpg','/shared.jpg']);
+assert.deepEqual(variantGallery({image_url:'/cover.jpg'},{...blue,image_url:''}),['/cover.jpg']);
+assert.deepEqual(variantGallery(undefined),[]);
+console.log('SKU selection: exact combinations, duplicate rejection, selected image priority and fallback passed.');

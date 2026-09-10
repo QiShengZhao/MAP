@@ -59,7 +59,7 @@ async def bootstrap_platform_tenant():
                 Tenant.slug == PLATFORM_TENANT_SLUG))
             if not t:
                 db.add(Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
-                              plan="enterprise"))
+                              plan="enterprise", commerce_kind="self_operated"))
                 await db.commit()
     except Exception:
         pass
@@ -98,7 +98,8 @@ _MAPSTORE_STATIC_ROOT = Path(__file__).resolve().parents[2] / "MAPstore" / "stat
 _STATIC_ROOT = Path(__file__).resolve().parent / "static"
 
 app.add_middleware(SecurityHeadersMiddleware)
-app.add_middleware(BodySizeLimitMiddleware)
+from MAPstore.runtime.upload_limits import DeliveryBodyLimitMiddleware
+app.add_middleware(DeliveryBodyLimitMiddleware)
 if settings.ENV == "production":
     # Commerce services call the Platform authority through Docker DNS
     # (``http://api:8000``).  Keep that internal host explicit even when the
@@ -148,7 +149,7 @@ _SUBDOMAIN_PREFIXES = {"admin.": "/admin/", "erp.": "/erp/"}
 _BARE_PUBLIC_HOST = "metaflowing.com"
 _CANONICAL_PUBLIC_ORIGIN = "https://www.metaflowing.com"
 _SUBDOMAIN_SKIP = ("/v1/", "/internal/", "/js/", "/css/", "/releases/",
-                  "/latest-release", "/healthz", "/favicon")
+                  "/latest-release", "/healthz", "/readyz", "/favicon")
 
 @app.middleware("http")
 async def admin_host_rewrite(request: Request, call_next):

@@ -122,6 +122,8 @@ def _product_public(row, stock_summary: dict | None = None) -> dict:
             "active_variant_count": active_variant_count,
             "variant_stock": int(summary.get("variant_stock", 0)),
             "weight_g": row.weight_g, "option_names": row.option_names or [],
+            "hs_code": row.hs_code,
+            "country_of_origin": row.country_of_origin,
             "category_id": row.category_id or "", "zone_id": row.zone_id,
             "active": row.active, "compliance_required": row.compliance_required,
             "battery": row.battery, "certifications": row.certifications or [],

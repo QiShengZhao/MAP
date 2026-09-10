@@ -1,5 +1,11 @@
 # Repository working rules
 
+## Shop product direction (2026-09-07)
+
+- Shop targets a general cross-border retail marketplace with multiple merchants. Prior category-themed boutique branding and associated visual concepts are retired and must not guide future work.
+- Prioritize product search, category navigation, comparable offers, destination-aware availability, merchant identity, and order/fulfillment clarity. AI assistance is an optional shopping aid.
+- The current reconstruction proposal is `docs/shop-marketplace-reconstruction.md`; its target capabilities are proposals, not claims of implemented or deployed behavior. This direction supersedes conflicting older branding plans.
+
 ## README synchronization (mandatory)
 
 - Every change to code, tests, migrations, configuration, build files, deployment files, or infrastructure must update `README.md` in the same change.

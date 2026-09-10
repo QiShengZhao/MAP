@@ -1,17 +1,21 @@
 """渠道连接器框架：统一对接『各个平台体系』（自有 shop + 1688/阿里供货源 + 外部销售平台）。
 
 设计原则（与 payout_gateway 一致，桩先行、安全可扩展）：
-- 默认/未知渠道走 ``StubConnector``：不触网并 fail closed，不伪报成功。
+- 默认/未知渠道走 ``StubConnector``：不触网并 fail closed，并把
+  ``unavailable`` 状态及未注册的渠道名交给 ERP 状态层；不能把桩当作已接入平台。
 - ``self`` 渠道走 ``SelfConnector``：通过 Catalog/Order owner RPC 双向打通自有商城
-  （商品上架+多语文案 / 订单回流 / 库存一致性核对）。
+  （已校验的多语上架 / 订单回流 / 可审计库存快照）。
 - ``1688``/``alibaba``/``factory``/``wholesaler`` 供货源走 ``Ali1688SupplyConnector``：
   凭据齐全时发起真实 1688/Alibaba 开放平台抓取并经 ``_1688Adapter`` normalize；
   未配置或真实请求失败均 fail closed。确定性 fixture 仅在显式测试模式或注入
-  ``offer_fetcher`` 时可用；``ingest_offers`` 复用 ``start_source_import`` 完成
-  「供货源拉取 → AI 选品入库（带人工审批闸）」闭环。
-- ``amazon``/``temu``/``tiktok`` 外部销售平台走 ``ExternalMarketplaceConnector`` 子类：
+  ``offer_fetcher`` 时可用；供货源数据只能走「拉取 → 冻结预览 → 显式 apply」
+  的电商导入流程，绝不经 Agent Run 旁路写入商城。
+- ``shopify``/``amazon``/``temu``/``tiktok`` 外部销售平台走 ``ExternalMarketplaceConnector`` 子类：
   各自凭据齐全时按平台签名规范发起真实 API 调用（刊登/拉单/库存同步），否则
   fail closed（不出单、不触网）。
+
+所有连接器还提供只读 ``pull_products`` 契约，返回统一商品行；该方法不会
+直接写 Catalog，供上层导入审批流程调用。
 
 拿到真实凭据后，框架与 ``get_connector()`` 注册表无需改动；真实分支集中在各
 Connector 的 ``_do_*`` / ``_fetch_real_*`` 方法，HTTP 层统一走 ``_http_json``。
@@ -20,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import inspect
 import json as _json
 import logging
@@ -28,7 +33,6 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from types import SimpleNamespace
 from typing import Any
 
 import urllib.error as _ue
@@ -39,24 +43,28 @@ from sqlalchemy.exc import IntegrityError
 from app.config import settings
 from app.infra.db import session_for
 from app.infra.db_bindings import ERP
-from MAPstore.backend.domain.erp_models import ErpAgentAction, ErpAgentApproval, ErpChannelListing
+from MAPstore.backend.domain.erp_models import ErpChannelListing
 from app.infra.service_client import CatalogClient, OrderClient
-from MAPstore.services.shop_erp import erp_ai
-from MAPstore.services.shop_erp.agent_runtime import start_source_import
 from MAPstore.services.shop_erp.source_adapters import get_source_adapter
 
 log = logging.getLogger("shop.erp.connectors")
 
-# Provider endpoints are intentionally fixed.  The only configurable endpoint
-# is the 1688 gateway, which is constrained to the provider-owned hosts below;
-# this prevents a tenant/configuration typo from turning an ERP sync into SSRF.
+
+# Provider endpoints are intentionally fixed.  Configurable 1688/Temu gateways
+# and tenant Shopify store domains are constrained to provider-owned hosts
+# below; this prevents a tenant/configuration typo from turning an ERP sync
+# into SSRF.
 _ALLOWED_PROVIDER_HOSTS = {
     "api.amazon.com",
     "sellingpartnerapi-na.amazon.com",
     "sellingpartnerapi-eu.amazon.com",
     "sellingpartnerapi-fe.amazon.com",
     "open-api.temu.com",
+    "openapi-b-global.temu.com",
+    "openapi-b-us.temu.com",
+    "openapi-b-eu.temu.com",
     "open-api.tiktokshop.com",
+    "open-api.tiktokglobalshop.com",
     "gw.open.1688.com",
     "gw.open.alibaba.com",
 }
@@ -82,8 +90,9 @@ def _safe_error(exc: Exception | str, *, max_length: int = 200) -> str:
             "AMAZON_CLIENT_SECRET", "AMAZON_REFRESH_TOKEN",
             "TEMU_APP_KEY", "TEMU_APP_SECRET", "TEMU_ACCESS_TOKEN",
             "TIKTOK_SHOP_APP_KEY", "TIKTOK_SHOP_APP_SECRET",
-            "TIKTOK_SHOP_ACCESS_TOKEN", "TIKTOK_SHOP_SHOP_ID"):
-        value = str(getattr(settings, key, "") or "")
+            "TIKTOK_SHOP_ACCESS_TOKEN", "TIKTOK_SHOP_SHOP_ID",
+            "SHOPIFY_ACCESS_TOKEN", "SHOPIFY_ADMIN_ACCESS_TOKEN"):
+        value = str(getattr(settings, key, "") or os.getenv(key, "") or "")
         if value:
             text = text.replace(value, "[REDACTED]")
     text = _SECRET_FIELD_RE.sub(r"\1[REDACTED]", text)
@@ -115,7 +124,11 @@ def _provider_url(url: str, *, allowed_hosts: set[str] | None = None) -> str:
     except UnicodeError:
         raise ConnectorHTTPError("provider URL host is invalid") from None
     hosts = allowed_hosts or _ALLOWED_PROVIDER_HOSTS
-    if host not in hosts:
+    # Shopify stores are tenant-provided subdomains, but the API hostname is
+    # still constrained to Shopify's managed namespace.  Custom domains are
+    # intentionally rejected until an explicit verified allow-list exists.
+    shopify_host = host.endswith(".myshopify.com") and host.count(".") == 2
+    if host not in hosts and not shopify_host:
         raise ConnectorHTTPError("provider URL host is not allowlisted")
     return url
 
@@ -135,7 +148,7 @@ def _test_mode_enabled() -> bool:
 # 供货源渠道集合（与 api.py 中 _SUPPLIER_CHANNELS 保持一致）
 _SUPPLY_CHANNELS = {"1688", "alibaba", "factory", "wholesaler"}
 # 外部销售平台集合（拉单/刊登/库存同步）
-_EXTERNAL_CHANNELS = {"amazon", "temu", "tiktok"}
+_EXTERNAL_CHANNELS = {"amazon", "temu", "tiktok", "shopify"}
 
 
 def _now() -> datetime:
@@ -176,6 +189,46 @@ def _sign_tiktok(params: dict, secret: str) -> str:
     return hashlib.sha256(f"{secret}{raw}{secret}".encode("utf-8")).hexdigest()
 
 
+def _sign_tiktok_v202309(params: dict, secret: str, path: str,
+                         body: dict | None = None) -> str:
+    """TikTok Shop v202309 HMAC signature (path + exact JSON body).
+
+    The legacy helper above is retained for existing non-product operations;
+    v202309 product reads must include the documented request path and body,
+    while excluding ``access_token`` and ``sign`` from query parameters.
+    """
+    raw_params = "".join(
+        f"{key}{params[key]}" for key in sorted(params)
+        if key not in {"sign", "access_token"})
+    raw = f"{path}{raw_params}"
+    if body:
+        raw += _json.dumps(body, ensure_ascii=False)
+    wrapped = f"{secret}{raw}{secret}".encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), wrapped, hashlib.sha256).hexdigest()
+
+
+def _amazon_offer_price(item: dict):
+    """Extract a display price from Catalog Items' optional offers dataset."""
+    offers = item.get("offers") or []
+    if not isinstance(offers, list):
+        raise ConnectorResponseError("Amazon catalog offers are invalid")
+    for offer in offers:
+        if not isinstance(offer, dict):
+            raise ConnectorResponseError("Amazon catalog offer is invalid")
+        price = offer.get("price")
+        if isinstance(price, dict) and price.get("amount") not in (None, ""):
+            return price["amount"]
+    return 0
+
+
+def _amazon_offer_currency(item: dict) -> str:
+    for offer in item.get("offers") or []:
+        price = offer.get("price") if isinstance(offer, dict) else None
+        if isinstance(price, dict) and price.get("currency"):
+            return str(price["currency"])
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # 结果载体
 # ---------------------------------------------------------------------------
@@ -207,6 +260,16 @@ class ChannelConnector:
                           limit: int = 50) -> ConnectorResult:
         raise NotImplementedError
 
+    async def pull_products(self, *, db, auth, limit: int = 50,
+                            cursor: str | None = None) -> ConnectorResult:
+        """Read products from the connected source; never mutates Catalog.
+
+        ``cursor`` is an opaque provider cursor returned in ``next_cursor``.
+        Implementations must enforce the tenant/channel boundary before any
+        import caller persists these rows.
+        """
+        raise NotImplementedError
+
     async def sync_inventory(self, *, db, auth,
                              product_id: str | None = None) -> ConnectorResult:
         raise NotImplementedError
@@ -218,7 +281,7 @@ class ChannelConnector:
 
     async def ingest_offers(self, *, db, auth,
                             limit: int = 20) -> ConnectorResult:
-        """拉取 → AI 选品入库（仅供货源连接器实现）。"""
+        """拉取供货源并创建冻结预览；调用方必须显式 apply 才会写 Catalog。"""
         raise NotImplementedError
 
     async def health(self, *, db, auth) -> ConnectorResult:
@@ -279,30 +342,90 @@ class ChannelConnector:
 
 
 class StubConnector(ChannelConnector):
-    """Unknown channels fail closed without touching a remote service."""
+    """Unknown channels fail closed without touching a remote service.
+
+    ``channel`` is deliberately retained instead of using an anonymous generic
+    stub.  The ERP API can therefore show the operator that this is an
+    unsupported channel, rather than looking like an ordinary connection that
+    merely has no recent data.
+    """
 
     provider = "stub"
 
+    def __init__(self, channel: str = ""):
+        self.channel = (channel or "").strip().lower()
+
+    def _unavailable(self, action: str) -> ConnectorResult:
+        channel = self.channel or "unknown"
+        return ConnectorResult(
+            False, self.provider, action,
+            data={"channel": self.channel, "connector_state": "unavailable",
+                  "sync_enabled": False, "registered": False},
+            error=f"{channel} 渠道未注册连接器，无法执行 {action}")
+
     async def publish_product(self, *, db, auth, product_id, channel="",
                               langs=None) -> ConnectorResult:
-        return ConnectorResult(False, self.provider, "publish_product",
-                               error="channel connector is not configured")
+        return self._unavailable("publish_product")
 
     async def pull_orders(self, *, db, auth, since=None, limit=50) -> ConnectorResult:
-        return ConnectorResult(False, self.provider, "pull_orders",
-                               error="channel connector is not configured")
+        return self._unavailable("pull_orders")
+
+    async def pull_products(self, *, db, auth, limit=50, cursor=None) -> ConnectorResult:
+        return self._unavailable("pull_products")
 
     async def sync_inventory(self, *, db, auth, product_id=None) -> ConnectorResult:
-        return ConnectorResult(False, self.provider, "sync_inventory",
-                               error="channel connector is not configured")
+        return self._unavailable("sync_inventory")
 
     async def fetch_offers(self, *, db, auth, limit=20) -> ConnectorResult:
-        return ConnectorResult(False, self.provider, "fetch_offers",
-                               error="channel connector is not configured")
+        return self._unavailable("fetch_offers")
 
     async def health(self, *, db, auth) -> ConnectorResult:
-        return ConnectorResult(False, self.provider, "health",
-                               error="channel connector is not configured")
+        return self._unavailable("health")
+
+
+class ManualWebhookConnector(ChannelConnector):
+    """Explicit service-only connector for supplier follow-up webhooks.
+
+    This is intentionally *not* a marketplace connector.  It is registered so
+    a persisted ``manual`` supplier callback is never silently represented by
+    ``StubConnector``; product, order and inventory synchronization remain
+    unavailable and are blocked by the ERP API.
+    """
+
+    provider = "manual_webhook"
+    channel = "manual"
+
+    def __init__(self, channel: str = "manual"):
+        self.channel = "manual"
+
+    def _service_only(self, action: str) -> ConnectorResult:
+        return ConnectorResult(
+            False, self.provider, action,
+            data={"channel": self.channel, "connector_state": "service_only",
+                  "sync_enabled": False, "registered": True},
+            error="manual 渠道仅支持供应商跟进回调，不支持商品、订单或库存同步")
+
+    async def publish_product(self, *, db, auth, product_id, channel="",
+                              langs=None) -> ConnectorResult:
+        return self._service_only("publish_product")
+
+    async def pull_orders(self, *, db, auth, since=None, limit=50) -> ConnectorResult:
+        return self._service_only("pull_orders")
+
+    async def pull_products(self, *, db, auth, limit=50, cursor=None) -> ConnectorResult:
+        return self._service_only("pull_products")
+
+    async def sync_inventory(self, *, db, auth, product_id=None) -> ConnectorResult:
+        return self._service_only("sync_inventory")
+
+    async def fetch_offers(self, *, db, auth, limit=20) -> ConnectorResult:
+        return self._service_only("fetch_offers")
+
+    async def health(self, *, db, auth) -> ConnectorResult:
+        return ConnectorResult(
+            True, self.provider, "health",
+            data={"channel": self.channel, "connector_state": "service_only",
+                  "sync_enabled": False, "registered": True})
 
 
 # ---------------------------------------------------------------------------
@@ -317,28 +440,37 @@ class SelfConnector(ChannelConnector):
 
     async def publish_product(self, *, db, auth, product_id, channel="self",
                               langs: list[str] | None = None) -> ConnectorResult:
-        """生成多语 listing，并由 Catalog owner 原子写回商品主档。"""
+        """Publish existing Catalog translations without generating substitutes."""
         catalog = CatalogClient()
         p = (await catalog.products_brief([product_id], db=db)).get(product_id)
         if not p or getattr(p, "tenant_id", "") != auth.tenant_id:
             return ConnectorResult(False, self.provider, "publish_product",
                                    error="product not found")
-        langs = langs or ["en"]
-        cat_name = ""
-        if p.category_id:
-            # Category names are catalog-owned; listing generation accepts the
-            # snapshot without opening a catalog ORM session.
-            cat_name = ""
+        langs = list(dict.fromkeys(
+            str(lang or "").strip() for lang in (langs or ["en"])
+        ))
+        if not langs or any(not lang for lang in langs):
+            return ConnectorResult(False, self.provider, "publish_product",
+                                   error="at least one language is required")
         names_out: dict = dict(p.names or {})
         desc_out: dict = dict(p.descriptions or {})
+        missing = []
         for lg in langs:
-            ai = await erp_ai.generate_listing_text(
-                auth.tenant_id, db, p.name, cat_name,
-                {"price": p.price_cents, "stock": p.stock}, lang=lg)
-            title = (ai.get("title") if ai and ai.get("title") else p.name)
-            names_out[lg] = title
-            if ai and ai.get("bullets"):
-                desc_out[lg] = "\n".join(f"• {b}" for b in ai["bullets"])
+            title = str(names_out.get(lg) or "").strip()
+            # ``Product.name`` is the verified default-storefront title, not
+            # an invented translation.  It may populate the canonical English
+            # entry only; every other requested locale must already be owned
+            # by Catalog before this connector can claim a multilingual list.
+            if not title and lg.lower() == "en":
+                title = str(p.name or "").strip()
+                if title:
+                    names_out[lg] = title
+            if not title:
+                missing.append(lg)
+        if missing:
+            return ConnectorResult(
+                False, self.provider, "publish_product",
+                error="translation_unavailable:" + ",".join(missing))
         try:
             await catalog.update_product(
                 tenant_id=auth.tenant_id, product_id=product_id,
@@ -361,7 +493,8 @@ class SelfConnector(ChannelConnector):
         await db.flush()
         return ConnectorResult(
             True, self.provider, "publish_product",
-            data={"product_id": product_id, "active": True, "langs": langs})
+            data={"product_id": product_id, "active": True, "langs": langs,
+                  "translation_source": "catalog"})
 
     async def pull_orders(self, *, db, auth, since=None,
                           limit: int = 50) -> ConnectorResult:
@@ -376,38 +509,119 @@ class SelfConnector(ChannelConnector):
 
     async def sync_inventory(self, *, db, auth,
                              product_id: str | None = None) -> ConnectorResult:
-        """从 Catalog owner 读取库存/上架状态并对齐 ERP 渠道投影。"""
+        """Project Catalog's SKU-level inventory into self-channel snapshots.
+
+        Catalog remains the stock authority.  ERP stores an explicitly marked
+        read projection in the channel listing so "sync succeeded" means a
+        real stock/SKU snapshot was read and persisted, not merely that an
+        active flag happened to match.
+        """
         catalog = CatalogClient()
+        rows: list[dict] = []
+        page = 1
+        while True:
+            result = await catalog.inventory_page(
+                auth.tenant_id, page=page, page_size=100,
+                include_inactive=True, db=db)
+            batch = list(result.get("inventory") or result.get("items") or [])
+            rows.extend(row for row in batch if isinstance(row, dict))
+            if not result.get("has_more"):
+                break
+            page += 1
+            if page > 10_000:
+                return ConnectorResult(False, self.provider, "sync_inventory",
+                                       error="catalog inventory pagination exceeded limit")
         if product_id:
-            prods = list((await catalog.products_brief(
-                [product_id], db=db)).values())
-        else:
-            prods = []
-            page = 1
-            while True:
-                result = await catalog.list_products(
-                    tenant_id=auth.tenant_id, page=page, page_size=100, db=db)
-                rows = list(result.get("products", []))
-                prods.extend(SimpleNamespace(**row) for row in rows)
-                if not rows or len(prods) >= int(result.get("total", 0)):
-                    break
-                page += 1
-        prods = [p for p in prods
-                 if getattr(p, "tenant_id", "") == auth.tenant_id]
-        synced = 0
-        for p in prods:
-            listing = await db.scalar(select(ErpChannelListing).where(
-                ErpChannelListing.tenant_id == auth.tenant_id,
-                ErpChannelListing.product_id == p.id,
-                ErpChannelListing.channel == "self"))
-            expected = "published" if p.active else "unpublished"
-            if listing and listing.status != expected:
-                listing.status = expected
-                synced += 1
+            rows = [row for row in rows if row.get("product_id") == product_id]
+            if not rows:
+                return ConnectorResult(False, self.provider, "sync_inventory",
+                                       error="product not found")
+
+        existing_rows = (await db.scalars(select(ErpChannelListing).where(
+            ErpChannelListing.tenant_id == auth.tenant_id,
+            ErpChannelListing.channel == "self"))).all()
+        existing = {row.product_id: row for row in existing_rows}
+        observed: set[str] = set()
+        created = updated = unchanged = 0
+        spu_stock = variant_stock = available_stock = variant_count = 0
+        observed_at = _now().isoformat()
+        for raw in rows:
+            pid = str(raw.get("product_id") or "")
+            if not pid:
+                continue
+            observed.add(pid)
+            variants = [{
+                "variant_id": str(item.get("variant_id") or ""),
+                "sku": str(item.get("sku") or ""),
+                "stock": int(item.get("stock") or 0),
+                "reserved_stock": int(item.get("reserved_stock") or 0),
+                "available_stock": int(item.get("available_stock") or 0),
+                "safety_stock": int(item.get("safety_stock") or 0),
+                "active": bool(item.get("active")),
+            } for item in (raw.get("variants") or []) if isinstance(item, dict)]
+            snapshot = {
+                "source": "catalog",
+                "stock": int(raw.get("stock") or 0),
+                "reserved_stock": int(raw.get("reserved_stock") or 0),
+                "available_stock": int(raw.get("available_stock") or 0),
+                "safety_stock": int(raw.get("safety_stock") or 0),
+                "active": bool(raw.get("active")),
+                "variants": variants,
+            }
+            spu_stock += snapshot["stock"]
+            available_stock += snapshot["available_stock"]
+            variant_stock += sum(item["stock"] for item in variants)
+            variant_count += len(variants)
+            listing = existing.get(pid)
+            if listing is None:
+                listing = ErpChannelListing(tenant_id=auth.tenant_id,
+                                            product_id=pid, channel="self")
+                db.add(listing)
+                created += 1
+                prior_snapshot = None
+            else:
+                previous = (listing.metadata_json or {}).get("inventory_snapshot")
+                prior_snapshot = ({key: value for key, value in previous.items()
+                                   if key != "observed_at"}
+                                  if isinstance(previous, dict) else None)
+            expected = "published" if snapshot["active"] else "unpublished"
+            if listing.status != expected or prior_snapshot != snapshot:
+                if listing.product_id in existing:
+                    updated += 1
+            else:
+                unchanged += 1
+            listing.status = expected
+            listing.last_synced_at = _now()
+            listing.last_error = ""
+            listing.metadata_json = {
+                **(listing.metadata_json or {}),
+                "inventory_snapshot": {**snapshot, "observed_at": observed_at},
+            }
+
+        missing = 0
+        if not product_id:
+            for pid, listing in existing.items():
+                if pid in observed:
+                    continue
+                missing += 1
+                listing.status = "unpublished"
+                listing.last_synced_at = _now()
+                listing.last_error = "catalog product no longer exists"
+                listing.metadata_json = {
+                    **(listing.metadata_json or {}),
+                    "inventory_snapshot": {"source": "catalog", "missing": True,
+                                           "observed_at": observed_at},
+                }
         await db.flush()
         return ConnectorResult(
             True, self.provider, "sync_inventory",
-            data={"checked": len(prods), "synced": synced})
+            data={"checked": len(rows), "synced": len(rows) + missing,
+                  "created": created, "updated": updated,
+                  "unchanged": unchanged, "missing": missing,
+                  "spu_stock": spu_stock, "variant_stock": variant_stock,
+                  "available_stock": available_stock,
+                  "variant_count": variant_count,
+                  "source": "catalog_inventory_snapshot"})
 
 
 # ---------------------------------------------------------------------------
@@ -497,6 +711,31 @@ class Ali1688SupplyConnector(ChannelConnector):
             True, self.provider, "fetch_offers",
             data={"offers": self._fixture_offers(limit, self.channel), "stub": True,
                   "injected": True, "channel": self.channel})
+
+    async def pull_products(self, *, db, auth, limit: int = 50,
+                            cursor: str | None = None) -> ConnectorResult:
+        """Read 1688/Alibaba offers as import rows without Catalog writes."""
+        if cursor not in (None, ""):
+            return ConnectorResult(False, self.provider, "pull_products",
+                                   error="1688 product cursor is not supported")
+        result = await self.fetch_offers(db=db, auth=auth, limit=limit)
+        if not result.success:
+            return ConnectorResult(False, self.provider, "pull_products",
+                                   error=result.error,
+                                   data={"products": [], "channel": self.channel})
+        adapter = get_source_adapter(self.channel)
+        try:
+            products = [adapter.normalize_product(row)
+                        for row in result.data.get("offers", [])]
+        except Exception as exc:
+            return ConnectorResult(False, self.provider, "pull_products",
+                                   error=_safe_error(exc),
+                                   data={"products": [], "channel": self.channel})
+        return ConnectorResult(True, self.provider, "pull_products",
+                               data={"products": products, "count": len(products),
+                                     "next_cursor": None,
+                                     "channel": self.channel,
+                                     "stub": bool(result.data.get("stub"))})
 
     @staticmethod
     def _normalize_offers(adapter, raw_offers: list[dict]) -> list[dict]:
@@ -629,37 +868,44 @@ class Ali1688SupplyConnector(ChannelConnector):
 
     async def ingest_offers(self, *, db, auth,
                             limit: int = 20) -> ConnectorResult:
-        """拉取 → 逐条 AI 选品入库（复用 start_source_import，自带人工审批闸）。"""
+        """拉取 → 冻结导入预览；不触发 Agent 或直接写入 Catalog。"""
         res = await self.fetch_offers(db=db, auth=auth, limit=limit)
         if not res.success:
             return ConnectorResult(False, self.provider, "ingest_offers",
                                    error=res.error,
-                                   data={"runs": [], "count": 0,
+                                   data={"rows": [], "count": 0,
                                          "channel": self.channel})
         offers = res.data.get("offers", [])
-        runs: list[dict] = []
-        for off in offers:
-            try:
-                out = await start_source_import(db, auth, off)
-                runs.append({
-                    "external_product_id": off["external_product_id"],
-                    "status": out.get("status"), "run_id": out.get("run_id"),
-                })
-            except Exception as ex:  # 单条失败不影响其余
-                log.warning("ingest offer failed channel=%s", self.channel)
-                runs.append({
-                    "external_product_id": off.get("external_product_id"),
-                    "error": _safe_error(ex),
-                })
-        failures = [run for run in runs if run.get("error")]
+        # Import lazily to avoid the connector <-> data-transfer registration
+        # cycle.  The preview is immutable and apply requires its one-time
+        # token plus an explicit operation key.
+        from MAPstore.services.shop_erp.data_transfer import preview_import_products
+        try:
+            preview = await preview_import_products(
+                db, tenant_id=auth.tenant_id, shop_id=auth.tenant_id,
+                source=self.channel, rows=offers, auth=auth,
+                operation_key=(
+                    f"supplier-preview:{auth.tenant_id}:{self.channel}:"
+                    f"{int(time.time() * 1000)}"),
+            )
+        except Exception as exc:  # do not imply a source import succeeded
+            return ConnectorResult(
+                False, self.provider, "ingest_offers",
+                data={"rows": [], "count": len(offers),
+                      "channel": self.channel},
+                error=_safe_error(exc),
+            )
         return ConnectorResult(
-            not failures, self.provider, "ingest_offers",
-            data={"runs": runs, "count": len(runs), "channel": self.channel},
-            error=(f"{len(failures)} offer imports failed" if failures else ""))
+            True, self.provider, "ingest_offers",
+            data={"mode": "import_preview", "requires_apply": True,
+                  "apply_endpoint": "/v1/erp/data-transfer/import/apply",
+                  "count": len(offers), "channel": self.channel,
+                  **preview},
+        )
 
 
 # ---------------------------------------------------------------------------
-# 外部销售平台连接器（Amazon / Temu / TikTok）—— 真实 API 门控，未配置即 fail closed
+# 外部销售平台连接器——真实 API 门控，未配置即 fail closed
 # ---------------------------------------------------------------------------
 class ExternalMarketplaceConnector(ChannelConnector):
     """外部销售平台连接器基类：真实 API 调用（受配置凭据门控），未配置即失败。
@@ -920,6 +1166,53 @@ class ExternalMarketplaceConnector(ChannelConnector):
     async def _do_pull_orders(self, since=None, limit=50) -> list[dict]:
         raise NotImplementedError
 
+    async def pull_products(self, *, db, auth, limit: int = 50,
+                            cursor: str | None = None) -> ConnectorResult:
+        if not self.enabled:
+            return self._not_configured("pull_products")
+        if not getattr(auth, "tenant_id", ""):
+            return ConnectorResult(False, self.provider, "pull_products",
+                                   error="tenant context is required")
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            return ConnectorResult(False, self.provider, "pull_products",
+                                   error="limit must be an integer")
+        if limit < 1 or limit > 1000:
+            return ConnectorResult(False, self.provider, "pull_products",
+                                   error="limit must be between 1 and 1000")
+        if cursor is not None and (not isinstance(cursor, str) or len(cursor) > 4096):
+            return ConnectorResult(False, self.provider, "pull_products",
+                                   error="cursor is invalid")
+        try:
+            raw = await self._do_pull_products(limit=limit, cursor=cursor)
+            if not isinstance(raw, dict):
+                raise ConnectorResponseError("provider product result is not an object")
+            items = raw.get("items")
+            if not isinstance(items, list):
+                raise ConnectorResponseError("provider product result is missing items")
+            adapter = get_source_adapter(self.channel)
+            products = [adapter.normalize_product(item) for item in items]
+            next_cursor = raw.get("next_cursor")
+            if next_cursor not in (None, "") and (
+                    not isinstance(next_cursor, str) or len(next_cursor) > 4096):
+                raise ConnectorResponseError("provider product cursor is invalid")
+            if cursor and next_cursor == cursor:
+                raise ConnectorResponseError("product pagination did not advance")
+        except Exception as ex:
+            return ConnectorResult(False, self.provider, "pull_products",
+                                   error=_safe_error(ex),
+                                   data={"products": [], "count": 0,
+                                         "channel": self.channel})
+        return ConnectorResult(True, self.provider, "pull_products",
+                               data={"products": products, "count": len(products),
+                                     "next_cursor": next_cursor or None,
+                                     "channel": self.channel})
+
+    async def _do_pull_products(self, *, limit: int = 50,
+                                cursor: str | None = None) -> dict:
+        raise NotImplementedError
+
     async def sync_inventory(self, *, db, auth,
                              product_id: str | None = None) -> ConnectorResult:
         if not self.enabled:
@@ -958,6 +1251,115 @@ class ExternalMarketplaceConnector(ChannelConnector):
 
     async def _do_sync_inventory(self, sku: str, qty: int) -> str:
         raise NotImplementedError
+
+
+class ShopifyConnector(ExternalMarketplaceConnector):
+    """Shopify Admin GraphQL product reader.
+
+    Shopify's official Admin API is a per-store GraphQL endpoint.  The store
+    domain is accepted only in the ``*.myshopify.com`` namespace by
+    ``_provider_url``; arbitrary domains from tenant configuration are not
+    allowed.  Access tokens are process/secret-manager values, never
+    ``config_json`` values.
+    """
+
+    provider = "shopify_admin_graphql"
+    channel = "shopify"
+
+    def __init__(self, channel: str = "shopify"):
+        super().__init__(channel)
+
+    @property
+    def _store_domain(self) -> str:
+        value = (getattr(settings, "SHOPIFY_STORE_DOMAIN", "") or
+                 getattr(settings, "SHOPIFY_SHOP_DOMAIN", "") or
+                 os.getenv("SHOPIFY_STORE_DOMAIN", "") or
+                 os.getenv("SHOPIFY_SHOP_DOMAIN", ""))
+        return str(value).strip().lower().rstrip("/")
+
+    @property
+    def _access_token(self) -> str:
+        return str(getattr(settings, "SHOPIFY_ACCESS_TOKEN", "") or
+                   getattr(settings, "SHOPIFY_ADMIN_ACCESS_TOKEN", "") or
+                   os.getenv("SHOPIFY_ACCESS_TOKEN", "") or
+                   os.getenv("SHOPIFY_ADMIN_ACCESS_TOKEN", "") or "")
+
+    @property
+    def enabled(self) -> bool:
+        # Do not accept a URL here: only a host is valid and _provider_url is
+        # the final SSRF/host check before the request.
+        return bool(self._store_domain and self._access_token)
+
+    def _not_configured(self, action: str) -> ConnectorResult:
+        missing = []
+        if not self._store_domain:
+            missing.append("SHOPIFY_STORE_DOMAIN")
+        if not self._access_token:
+            missing.append("SHOPIFY_ACCESS_TOKEN")
+        return ConnectorResult(False, self.provider, action,
+                               error=f"shopify 未配置凭据（缺少 {', '.join(missing)}）")
+
+    async def _do_pull_products(self, *, limit: int = 50,
+                                cursor: str | None = None) -> dict:
+        domain = self._store_domain
+        # A host-only value avoids accepting https://userinfo@host or a path.
+        if "://" in domain or any(ch in domain for ch in "@/?#"):
+            raise ConnectorHTTPError("Shopify store domain is invalid")
+        version = str(getattr(settings, "SHOPIFY_API_VERSION", "") or
+                     os.getenv("SHOPIFY_API_VERSION", "") or "2026-07").strip()
+        if not re.fullmatch(r"\d{4}-\d{2}", version):
+            raise ConnectorResponseError("Shopify API version is invalid")
+        query = """
+        query GetProducts($first: Int!, $after: String) {
+          products(first: $first, after: $after) {
+            nodes {
+              id title descriptionHtml productType onlineStoreUrl
+              images(first: 250) { nodes { url } }
+              variants(first: 250) {
+                nodes { id sku title price selectedOptions { name value } }
+              }
+            }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
+        """
+        payload = await self._http_json(
+            "POST", f"https://{domain}/admin/api/{version}/graphql.json",
+            json_body={"query": query, "variables": {
+                "first": min(limit, 250), "after": cursor or None}},
+            headers={"X-Shopify-Access-Token": self._access_token,
+                     "Accept": "application/json"})
+        if payload.get("errors"):
+            raise ConnectorResponseError("Shopify GraphQL returned errors")
+        data = payload.get("data")
+        products = data.get("products") if isinstance(data, dict) else None
+        if not isinstance(products, dict) or not isinstance(products.get("nodes"), list):
+            raise ConnectorResponseError("Shopify response missing data.products.nodes")
+        page_info = products.get("pageInfo")
+        if not isinstance(page_info, dict) or not isinstance(page_info.get("hasNextPage"), bool):
+            raise ConnectorResponseError("Shopify response missing products.pageInfo")
+        items = []
+        for product in products["nodes"]:
+            if not isinstance(product, dict):
+                raise ConnectorResponseError("Shopify product is not an object")
+            image_nodes = (product.get("images") or {}).get("nodes")
+            variant_nodes = (product.get("variants") or {}).get("nodes")
+            if not isinstance(image_nodes, list) or not isinstance(variant_nodes, list):
+                raise ConnectorResponseError("Shopify product media/variants shape is invalid")
+            items.append({
+                "external_id": product.get("id"), "name": product.get("title"),
+                "description": product.get("descriptionHtml", ""),
+                "images": [img.get("url") for img in image_nodes
+                            if isinstance(img, dict)],
+                "variants": variant_nodes, "price": ((variant_nodes[0] or {}).get("price", 0)
+                                                        if variant_nodes else 0),
+                "currency": "USD", "category": product.get("productType", ""),
+                "source_url": product.get("onlineStoreUrl", ""),
+            })
+        next_cursor = page_info.get("endCursor") if page_info.get("hasNextPage") else None
+        if next_cursor is not None and not isinstance(next_cursor, str):
+            raise ConnectorResponseError("Shopify pageInfo.endCursor is invalid")
+        return {"items": items, "next_cursor": next_cursor}
 
 
 class AmazonConnector(ExternalMarketplaceConnector):
@@ -1029,6 +1431,65 @@ class AmazonConnector(ExternalMarketplaceConnector):
         if not isinstance(remote_sku, str) or not remote_sku.strip():
             raise ConnectorResponseError("Amazon listing response missing sku")
         return remote_sku
+
+    async def _do_pull_products(self, *, limit: int = 50,
+                                cursor: str | None = None) -> dict:
+        seller_id = str(getattr(settings, "AMAZON_SELLER_ID", "") or
+                        os.getenv("AMAZON_SELLER_ID", "")).strip()
+        if not seller_id:
+            # Catalog Items search is a public-catalog discovery API and
+            # cannot enumerate a seller's inventory.  Seller listings must
+            # use searchListingsItems with an explicit sellerId.
+            raise ConnectorResponseError("Amazon product read requires AMAZON_SELLER_ID")
+        token = await self._lwa_token()
+        params = {
+            "marketplaceIds": settings.AMAZON_MARKETPLACE_ID,
+            "includedData": "summaries,attributes,offers,fulfillmentAvailability,productTypes",
+            "pageSize": str(min(limit, 20)),
+        }
+        if cursor:
+            params["pageToken"] = cursor
+        resp = await self._http_json(
+            "GET", f"https://{self._region_host()}/listings/2021-08-01/items/{_up.quote(seller_id, safe='')}",
+            params=params, headers={"x-amz-access-token": token,
+                                    "Accept": "application/json"})
+        items = resp.get("items")
+        if not isinstance(items, list):
+            raise ConnectorResponseError("Amazon catalog response missing items")
+        out = []
+        for item in items:
+            if not isinstance(item, dict):
+                raise ConnectorResponseError("Amazon catalog item is not an object")
+            sku = item.get("sku")
+            summaries = item.get("summaries")
+            if not isinstance(sku, str) or not sku.strip() or not isinstance(summaries, list):
+                raise ConnectorResponseError("Amazon listing item is missing sku/summaries")
+            summary = summaries[0] if summaries else {}
+            if not isinstance(summary, dict):
+                raise ConnectorResponseError("Amazon listing summary is invalid")
+            type_rows = item.get("productTypes") or []
+            if not isinstance(type_rows, list):
+                raise ConnectorResponseError("Amazon catalog productTypes are invalid")
+            category = ""
+            if type_rows:
+                if not isinstance(type_rows[0], dict):
+                    raise ConnectorResponseError("Amazon catalog productType is invalid")
+                category = type_rows[0].get("displayName") or type_rows[0].get("productType") or ""
+            out.append({
+                "external_id": sku,
+                "name": summary.get("itemName") or summary.get("brandName") or sku,
+                "description": "",
+                "images": [],
+                "variants": [],
+                "price": _amazon_offer_price(item),
+                "currency": _amazon_offer_currency(item) or "USD",
+                "category": category,
+                "source_url": (f"https://www.amazon.com/dp/{_up.quote(str(summary.get('asin')), safe='')}"
+                                if summary.get("asin") else ""),
+                "certifications": [],
+            })
+        return {"items": out, "next_cursor": resp.get("pagination", {}).get("nextToken")
+                if isinstance(resp.get("pagination"), dict) else None}
 
     async def _do_pull_orders(self, since=None, limit=50) -> list[dict]:
         token = await self._lwa_token()
@@ -1102,7 +1563,7 @@ class TemuConnector(ExternalMarketplaceConnector):
     async def _temu_call(self, api_name: str, data: dict) -> dict:
         params = {
             "app_key": settings.TEMU_APP_KEY,
-            "timestamp": str(int(_now().timestamp() * 1000)),
+            "timestamp": str(int(_now().timestamp())),
             "access_token": settings.TEMU_ACCESS_TOKEN,
             "type": api_name,
         }
@@ -1110,10 +1571,15 @@ class TemuConnector(ExternalMarketplaceConnector):
         params["sign"] = _sign_temu(params, settings.TEMU_APP_SECRET)
         resp = await self._http_json(
             "POST",
-            f"https://open-api.temu.com/api/{self.api_version}/{api_name}",
+            # Temu Partner Platform's documented router endpoint.  The
+            # region host can be selected per deployment; default GLOBAL is
+            # explicit rather than silently guessing a seller region.
+            f"https://{getattr(settings, 'TEMU_API_HOST', '') or os.getenv('TEMU_API_HOST', '') or 'openapi-b-global.temu.com'}/openapi/router",
             json_body=params)
-        error_code = (resp or {}).get("error_code")
+        error_code = (resp or {}).get("error_code", (resp or {}).get("errorCode"))
         if error_code not in (None, 0, "0", ""):
+            raise RuntimeError("Temu provider rejected request")
+        if (resp or {}).get("success") is False:
             raise RuntimeError("Temu provider rejected request")
         result = (resp or {}).get("result", {})
         if result is None:
@@ -1121,6 +1587,68 @@ class TemuConnector(ExternalMarketplaceConnector):
         if not isinstance(result, dict):
             raise ConnectorResponseError("Temu response result is not an object")
         return result
+
+    async def _do_pull_products(self, *, limit: int = 50,
+                                cursor: str | None = None) -> dict:
+        # Official Partner Platform operation: bg.local.goods.list.query.
+        # The cursor is intentionally local/opaque; provider page numbers are
+        # not exposed to callers as mutable state.
+        page = 1
+        if cursor:
+            match = re.fullmatch(r"page:(\d+)", cursor)
+            if not match or int(match.group(1)) < 1:
+                raise ConnectorResponseError("Temu product cursor is invalid")
+            page = int(match.group(1))
+        result = await self._temu_call("bg.local.goods.list.query", {
+            "goodsStatusFilterType": 1,
+            "pageNo": page,
+            "pageSize": min(limit, 100),
+        })
+        rows = result.get("goodsList") or result.get("productList")
+        if not isinstance(rows, list):
+            raise ConnectorResponseError("Temu product response missing goodsList")
+        items = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ConnectorResponseError("Temu product is not an object")
+            images = row.get("images") or row.get("imageList") or (
+                [row.get("thumbUrl")] if row.get("thumbUrl") else [])
+            if isinstance(images, list):
+                images = [img.get("url") if isinstance(img, dict) else img
+                          for img in images]
+            price = row.get("retailPrice") or row.get("listPrice") or row.get("price", 0)
+            currency = row.get("currency")
+            if not currency and isinstance(price, dict):
+                currency = price.get("currency") or price.get("currencyCode")
+            items.append({
+                "external_id": row.get("goodsId") or row.get("goods_id"),
+                "name": row.get("goodsName") or row.get("goods_name"),
+                "description": row.get("goodsDesc") or row.get("goods_desc", ""),
+                "images": images,
+                "variants": row.get("skuList") or row.get("skus") or [],
+                "price": price,
+                "currency": currency or "USD",
+                "category": row.get("catId") or row.get("category", ""),
+                "source_url": row.get("sourceUrl") or "",
+                "certifications": row.get("certifications") or [],
+            })
+        has_more = result.get("hasMore", result.get("has_more", False))
+        if isinstance(has_more, str):
+            has_more = has_more.lower() in {"1", "true", "yes"}
+        next_page = result.get("nextPage") or result.get("next_page")
+        if has_more and next_page in (None, ""):
+            next_page = page + 1
+        if has_more:
+            if isinstance(next_page, bool):
+                raise ConnectorResponseError("Temu product next page is invalid")
+            try:
+                next_page = int(next_page)
+            except (TypeError, ValueError):
+                raise ConnectorResponseError("Temu product next page is invalid") from None
+            if next_page < 1:
+                raise ConnectorResponseError("Temu product next page is invalid")
+        next_cursor = f"page:{next_page}" if has_more and next_page != page else None
+        return {"items": items, "next_cursor": next_cursor}
 
     async def _do_publish(self, payload: dict) -> str:
         data = await self._temu_call("bg.product.create", {
@@ -1237,6 +1765,64 @@ class TikTokConnector(ExternalMarketplaceConnector):
             raise ConnectorResponseError("TikTok create response missing product_id")
         return str(product_id)
 
+    async def _do_pull_products(self, *, limit: int = 50,
+                                cursor: str | None = None) -> dict:
+        # Official v202309 endpoint: POST /product/202309/products/search.
+        # ``shop_cipher`` is mandatory for cross-border shops and is kept in
+        # the secret/connection mechanism rather than emitted in row data.
+        shop_cipher = str(getattr(settings, "TIKTOK_SHOP_CIPHER", "") or
+                          os.getenv("TIKTOK_SHOP_CIPHER", "") or "")
+        if not shop_cipher:
+            raise ConnectorResponseError("TikTok Shop product read requires shop_cipher")
+        request = {"page_size": min(limit, 100),
+                   "return_draft_version": False,
+                   "shop_cipher": shop_cipher}
+        if cursor:
+            request["page_token"] = cursor
+        params = {"app_key": settings.TIKTOK_SHOP_APP_KEY,
+                  "timestamp": str(int(_now().timestamp())),
+                  "shop_cipher": shop_cipher}
+        params.update({k: v for k, v in request.items() if k != "shop_cipher"})
+        path = "/product/202309/products/search"
+        body = {k: v for k, v in request.items() if k != "shop_cipher"}
+        params["sign"] = _sign_tiktok_v202309(
+            params, settings.TIKTOK_SHOP_APP_SECRET, path, body)
+        resp = await self._http_json(
+            "POST", f"https://open-api.tiktokglobalshop.com{path}",
+            params=params, json_body=body,
+            headers={"x-tts-access-token": settings.TIKTOK_SHOP_ACCESS_TOKEN,
+                     "Accept": "application/json"})
+        code = resp.get("code")
+        if code not in (0, None, "0", ""):
+            raise ConnectorResponseError("TikTok Shop product search was rejected")
+        data = resp.get("data")
+        if not isinstance(data, dict) or not isinstance(data.get("products"), list):
+            raise ConnectorResponseError("TikTok Shop response missing data.products")
+        items = []
+        for product in data["products"]:
+            if not isinstance(product, dict):
+                raise ConnectorResponseError("TikTok Shop product is not an object")
+            images = product.get("main_images") or product.get("images") or []
+            if isinstance(images, list):
+                images = [image.get("url") if isinstance(image, dict) else image
+                          for image in images]
+            items.append({
+                "external_id": product.get("id") or product.get("product_id"),
+                "name": product.get("title"),
+                "description": product.get("description", ""),
+                "images": images,
+                "variants": product.get("skus") or [],
+                "price": product.get("price", 0),
+                "currency": product.get("currency") or "USD",
+                "category": product.get("category_id") or "",
+                "source_url": product.get("detail_link") or "",
+                "certifications": product.get("certifications") or [],
+            })
+        next_cursor = data.get("next_page_token") or data.get("nextPageToken")
+        if next_cursor is not None and not isinstance(next_cursor, str):
+            raise ConnectorResponseError("TikTok Shop page token is invalid")
+        return {"items": items, "next_cursor": next_cursor}
+
     async def _do_pull_orders(self, since=None, limit=50) -> list[dict]:
         orders: list[dict] = []
         page_token = ""
@@ -1277,10 +1863,14 @@ class TikTokConnector(ExternalMarketplaceConnector):
 # ---------------------------------------------------------------------------
 _REGISTRY: dict[str, type[ChannelConnector]] = {
     "self": SelfConnector,
+    # A manual supplier callback is a service-only integration.  Register it
+    # explicitly so it cannot be mistaken for an unknown marketplace channel.
+    "manual": ManualWebhookConnector,
     "1688": Ali1688SupplyConnector,
     "alibaba": Ali1688SupplyConnector,
     "factory": Ali1688SupplyConnector,
     "wholesaler": Ali1688SupplyConnector,
+    "shopify": ShopifyConnector,
     "amazon": AmazonConnector,
     "temu": TemuConnector,
     "tiktok": TikTokConnector,
@@ -1291,16 +1881,118 @@ def get_connector(channel: str) -> ChannelConnector:
     """按渠道名返回连接器实例；未知渠道返回 fail-closed StubConnector。"""
     ch = (channel or "").strip().lower()
     cls = _REGISTRY.get(ch)
-    return cls(channel=ch) if cls else StubConnector()
+    return cls(channel=ch) if cls else StubConnector(channel=ch)
 
 
 def channel_kind(channel: str) -> str:
-    """返回渠道类别：supply（供货源）/ self（自有）/ external（外部销售平台）/ other。"""
+    """返回渠道类别：supply/self/external/service/other。"""
     ch = (channel or "").strip().lower()
     if ch in _SUPPLY_CHANNELS:
         return "supply"
     if ch == "self":
         return "self"
+    if ch == "manual":
+        return "service"
     if ch in _EXTERNAL_CHANNELS:
         return "external"
     return "other"
+
+
+def connector_channels(*, include_service: bool = False) -> tuple[str, ...]:
+    """Return channels that may be displayed as commerce integrations.
+
+    The manual supplier callback is intentionally omitted from the default
+    list: it only appears when an existing callback record needs to be shown,
+    because it cannot sync a marketplace catalog, orders or stock.
+    """
+    channels = tuple(sorted(_REGISTRY))
+    if include_service:
+        return channels
+    return tuple(channel for channel in channels if channel_kind(channel) != "service")
+
+
+def connector_runtime_status(channel: str) -> dict[str, Any]:
+    """Describe the locally configured connector without making network I/O.
+
+    ``ready`` only means that this process has a registered connector and the
+    minimum runtime credentials.  It is *not* proof that a tenant has
+    connected the provider or that a remote synchronization succeeded; the API
+    adds that state from ``ErpChannelConnection``.
+    """
+    ch = (channel or "").strip().lower()
+    connector = get_connector(ch)
+    kind = channel_kind(ch)
+    base = {
+        "channel": ch,
+        "kind": kind,
+        "provider": connector.provider,
+        "registered": not isinstance(connector, StubConnector),
+    }
+    if isinstance(connector, StubConnector):
+        return {
+            **base,
+            "availability": "unavailable",
+            "sync_enabled": False,
+            "reason": f"{ch or 'unknown'} 渠道未注册连接器",
+        }
+    if isinstance(connector, ManualWebhookConnector):
+        return {
+            **base,
+            "availability": "service_only",
+            "sync_enabled": False,
+            "reason": "仅支持供应商跟进回调，不支持商品、订单或库存同步",
+        }
+    if kind == "self":
+        return {
+            **base,
+            "availability": "ready",
+            "sync_enabled": True,
+            "reason": "由 Catalog/Order owner RPC 提供",
+        }
+    if isinstance(connector, Ali1688SupplyConnector):
+        if ch not in {"1688", "alibaba"}:
+            return {
+                **base,
+                "availability": "unavailable",
+                "sync_enabled": False,
+                "reason": f"{ch} 尚无真实供货源 API 合约",
+            }
+        if connector._test_mode:
+            return {
+                **base,
+                "availability": "ready",
+                "sync_enabled": True,
+                "reason": "显式测试模式；生产环境不会使用测试供货数据",
+            }
+        if not connector._real_enabled():
+            missing = [name for name in ("SUPPLY_1688_APP_KEY",
+                                         "SUPPLY_1688_API_SECRET")
+                       if not getattr(settings, name, "")]
+            return {
+                **base,
+                "availability": "not_configured",
+                "sync_enabled": False,
+                "reason": f"{ch} 未配置凭据（缺少 {', '.join(missing)}）",
+            }
+        return {**base, "availability": "ready", "sync_enabled": True,
+                "reason": "运行时凭据已就绪，仍需完成商户连接并同步验证"}
+    if isinstance(connector, ExternalMarketplaceConnector):
+        if not connector.enabled:
+            missing = [name for name in connector.env_required
+                       if not getattr(settings, name, "")]
+            return {
+                **base,
+                "availability": "not_configured",
+                "sync_enabled": False,
+                "reason": f"{ch} 未配置凭据（缺少 {', '.join(missing)}）",
+            }
+        return {**base, "availability": "ready", "sync_enabled": True,
+                "reason": "运行时凭据已就绪，仍需完成商户连接并同步验证"}
+    # Future registered connectors must opt in to a known readiness contract;
+    # do not silently make them syncable merely because they exist in a map.
+    return {
+        **base,
+        "availability": "unavailable",
+        "sync_enabled": False,
+        "reason": f"{ch or 'unknown'} 连接器缺少可验证的运行时状态",
+    }

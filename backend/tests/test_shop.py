@@ -277,7 +277,12 @@ def _patch_checkout(monkeypatch):
     async def fake(self, product_id, currency, **kw):
         return {"checkoutUrl": "https://pay.example/c",
                 "sessionId": "sess-1", "expiresAt": "2026-08-05T00:00:00Z"}
+
+    async def fake_product(self, product_id):
+        return {"id": product_id, "status": "active"}
+
     monkeypatch.setattr(waffo.PancakeClient, "__init__", fake_init)
+    monkeypatch.setattr(waffo.PancakeClient, "get_onetime_product", fake_product)
     monkeypatch.setattr(waffo.PancakeClient, "create_checkout_session", fake)
 
 
@@ -1204,7 +1209,9 @@ async def test_webhook_revive_cancelled_order(client, db_session, monkeypatch):
 
     async def fake_refund(self, pi, **kw):
         calls.append((pi, kw.get("idempotency_key", "")))
-        return {"id": "re_1"}
+        return {"id": "re_1", "status": "succeeded",
+                "amount": order2.total_cents, "currency": order2.currency,
+                "payment_intent": pi}
     monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__", fake_init)
     monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
                         fake_refund)
@@ -1310,7 +1317,10 @@ async def test_admin_refund(client, db_session, monkeypatch):
 
     async def fake_refund(self, pi, **kw):
         calls.append(pi)
-        return {"id": "re_admin"}
+        refund_order = order if pi == "pi_ref1" else o2
+        return {"id": f"re_admin_{pi}", "status": "succeeded",
+                "amount": refund_order.total_cents,
+                "currency": refund_order.currency, "payment_intent": pi}
     monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
                         fake_refund)
     r = await client.post(f"/v1/platform/orders/{oid}/refund", headers=h)
@@ -1670,7 +1680,9 @@ async def test_refund_request_flow(client, db_session, monkeypatch):
     monkeypatch.setattr(shop_mail, "notify_refund_result", fake_result)
 
     async def fake_refund(self, pi, **kw):
-        return {"id": "re_rr"}
+        return {"id": "re_rr", "status": "succeeded",
+                "amount": order.total_cents, "currency": order.currency,
+                "payment_intent": pi}
     monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
                         fake_refund)
 
@@ -1739,6 +1751,29 @@ async def test_refund_request_flow(client, db_session, monkeypatch):
     r = await client.post(f"/v1/platform/refund-requests/{rrid2}/approve",
                           headers=h)
     assert r.status_code == 409
+
+
+async def test_refund_request_rejects_amount_above_remaining_balance(
+        client, db_session, monkeypatch):
+    """部分退款后，买家申请额只能覆盖尚未退款的余额。"""
+    _zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, buyer = await _register(client, "remaining@x.com", "remaining-buyer")
+    created = await client.post("/v1/shop/orders", headers=buyer,
+                                json={"product_id": product.id, "qty": 1,
+                                      "address": ADDR})
+    assert created.status_code == 200, created.text
+    order = await db_session.get(Order, created.json()["order_id"])
+    order.status = "partially_refunded"
+    order.refunded_cents = order.total_cents - 1
+    await db_session.commit()
+
+    response = await client.post(
+        f"/v1/shop/orders/{order.id}/refund-request", headers=buyer,
+        json={"reason": "remaining balance", "amount_cents": 2})
+
+    assert response.status_code == 400
+    assert "remaining refundable balance" in response.json()["detail"]
 
 
 # ---------- 发货与确认收货 ----------

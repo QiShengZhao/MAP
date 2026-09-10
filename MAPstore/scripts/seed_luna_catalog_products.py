@@ -212,6 +212,7 @@ def invalidate_cache(tenant_id: str) -> None:
 
 
 def run_apply(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    raise RuntimeError("Generated catalog publishing is retired; upload real SKU data through ERP")
     base, headers, tenant_id = api_config()
     category_endpoint = f"{base}/internal/catalog/categories/{tenant_id}"
     categories = request_json("GET", category_endpoint, headers).get("categories", [])
@@ -338,6 +339,8 @@ def main() -> None:
     if args.apply and os.environ.get("CATALOG_APPLY") != "1":
         raise SystemExit("refusing to write: set CATALOG_APPLY=1")
     base, headers, tenant_id = api_config()
+    if args.apply:
+        raise SystemExit("Retired: generated catalog fixtures cannot be published. Use ERP with real product/SKU data.")
     if args.audit:
         print(json.dumps(audit(base, headers, tenant_id, rows), ensure_ascii=False, indent=2))
     else:

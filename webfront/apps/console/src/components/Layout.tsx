@@ -36,7 +36,7 @@ export function Layout() {
   const title = TITLES[pathname] ?? t("console_title");
 
   return (
-    <div className="flex h-full">
+    <div className="flex h-full min-w-[1024px]">
       {/* 左侧极窄边栏：220px 文字模式 ↔ 56px 图标模式 */}
       <aside
         className={`flex shrink-0 flex-col border-r border-border bg-panel transition-[width] duration-200 ${
@@ -94,7 +94,7 @@ export function Layout() {
 
       {/* 主内容区：固定毛玻璃顶栏 + 独立滚动 */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center gap-3 border-b border-border/70 bg-white/70 px-4 backdrop-blur-[40px]">
+        <header className={`${pathname === "/screen" ? "hidden" : "flex"} sticky top-0 z-30 h-12 shrink-0 items-center gap-3 border-b border-border/70 bg-white/70 px-4 backdrop-blur-[40px]`}>
           <button
             onClick={toggle}
             title={collapsed ? "展开侧边栏" : "收起侧边栏"}
@@ -131,7 +131,7 @@ export function Layout() {
             {t("logout")}
           </button>
         </header>
-        <main className="min-h-0 flex-1 overflow-hidden">
+        <main className="min-h-0 flex-1 overflow-y-auto">
           <Outlet />
         </main>
       </div>

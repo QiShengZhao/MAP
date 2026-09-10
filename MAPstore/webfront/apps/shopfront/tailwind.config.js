@@ -5,35 +5,35 @@ export default {
   theme: {
     extend: {
       colors: {
-        // 青花瓷 · 釉白底
-        porcelain: {
-          DEFAULT: "#FBF9F3",
+        // 中性背景与清晰交互色
+        surface: {
+          DEFAULT: "#F5F6F8",
           50: "#FFFFFF",
-          100: "#F4F1E9",
-          200: "#EAE4D6",
+          100: "#F1F3F5",
+          200: "#E2E5EA",
         },
         // 墨字
         ink: {
-          DEFAULT: "#1C2A3A",
-          soft: "#34465A",
-          dim: "#5B6878",
-          faint: "#8A93A0",
+          DEFAULT: "#111827",
+          soft: "#273244",
+          dim: "#596273",
+          faint: "#8B93A1",
         },
-        // 青花钴蓝
-        cobalt: {
-          50: "#EAF0F8",
-          100: "#DCE6F2",
-          200: "#BCd0E8",
-          300: "#8FB0DC",
-          400: "#5E83BE",
-          500: "#2E5C9E",
-          600: "#234B8C",
-          700: "#1B3F73",
-          800: "#14346B",
-          900: "#0E2747",
+        // 交互主色
+        action: {
+          50: "#EEF4FF",
+          100: "#DCE8FF",
+          200: "#BDD2FF",
+          300: "#8DB3FF",
+          400: "#5B8BFA",
+          500: "#3268E8",
+          600: "#1F54D1",
+          700: "#183FA5",
+          800: "#173781",
+          900: "#102654",
         },
-        line: "#E2E6EC",
-        jade: "#3F7D6E",
+        line: "#E2E5EA",
+        success: "#2E7D68",
         err: "#C0392B",
       },
       fontFamily: {
@@ -46,9 +46,9 @@ export default {
         "3xl": "1.75rem",
       },
       boxShadow: {
-        soft: "0 8px 30px rgba(20,52,107,0.08)",
-        card: "0 4px 18px rgba(20,52,107,0.06)",
-        lift: "0 14px 44px rgba(20,52,107,0.14)",
+        soft: "0 10px 36px rgba(16,38,84,0.08)",
+        card: "0 4px 20px rgba(16,38,84,0.07)",
+        lift: "0 22px 70px rgba(16,38,84,0.16)",
       },
       keyframes: {
         fadeIn: { "0%": { opacity: "0", transform: "translateY(8px)" }, "100%": { opacity: "1", transform: "translateY(0)" } },

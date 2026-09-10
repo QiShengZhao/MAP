@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 
@@ -95,7 +96,12 @@ def test_agent_implementation_stays_outside_mapstore() -> None:
 
 
 def test_shop_runtime_has_no_eager_agent_implementation_imports() -> None:
-    """Commerce processes may call Agent over HTTP, but cannot embed it."""
+    """Commerce images never embed the Agent implementation.
+
+    The supported cross-product seam is the narrow, authenticated MCP adapter
+    mounted by the commerce services; it is not a direct Agent import or HTTP
+    facade embedded in the ERP runtime.
+    """
     service_root = MAPSTORE / "services"
     forbidden = ("agent", "agent.engine", "agent.execution", "agent.intelligence")
     violations: list[str] = []
@@ -193,9 +199,23 @@ def test_shop_service_sources_do_not_alias_domain_modules() -> None:
 
 def test_microservice_dockerfile_copies_only_selected_shop_service() -> None:
     dockerfile = (MAPSTORE / "services/Dockerfile.microservice").read_text()
-    for service in ("shop_catalog", "shop_order", "shop_support", "shop_erp"):
+    for service in ("shop_catalog", "shop_order", "shop_support"):
         assert f"FROM shop_runtime AS {service}" in dockerfile
         assert f"COPY MAPstore/services/{service} MAPstore/services/{service}" in dockerfile
+    # ERP has a stricter physical boundary: filtering in the same final stage
+    # would leave removed Agent source in an extractable earlier image layer.
+    # The final ERP stage therefore receives a filtered tree from a separate
+    # intermediate stage instead.
+    assert "FROM shop_runtime AS shop_erp_source" in dockerfile
+    assert "COPY MAPstore/services/shop_erp /srv/commerce-erp-source" in dockerfile
+    assert "FROM shop_runtime AS shop_erp" in dockerfile
+    assert ("COPY --from=shop_erp_source /srv/commerce-erp-source "
+            "/srv/backend/MAPstore/services/shop_erp") in dockerfile
+    for omitted in (
+        "agent_dispatch.py", "agent_executor.py", "agent_runtime.py",
+        "agent_tools.py", "purchase_patrol.py", "workflow_api.py",
+    ):
+        assert f"/srv/commerce-erp-source/{omitted}" in dockerfile
     assert "COPY MAPstore MAPstore" not in dockerfile
     assert "COPY backend backend" not in dockerfile
     assert "COPY backend/app backend/app" not in dockerfile
@@ -216,28 +236,73 @@ def test_shop_auth_is_stateless_and_has_no_platform_orm_dependency() -> None:
         assert "from app.api.deps import" not in source, path
 
 
-def test_erp_workflow_facade_has_no_platform_local_fallback() -> None:
-    source = (MAPSTORE / "services/shop_erp/workflow_api.py").read_text()
-    assert "app.api.routes_workflow" not in source
-    assert "from app.api" not in source
-    assert "AGENT_SERVICE_URL is required" in source
+def test_default_erp_entrypoint_mounts_mcp_not_agent_facades() -> None:
+    """The shipped ERP app has one optional Agent seam: internal MCP.
+
+    Legacy workflow/source-import code may remain in an unmounted extension
+    module for migration compatibility.  This test protects the production
+    entrypoint instead of treating that extension as part of ecommerce.
+    """
+    source = (MAPSTORE / "services/shop_erp/main.py").read_text(
+        encoding="utf-8")
+    assert "mcp_server as erp_mcp" in source
+    assert "app.include_router(erp_mcp.router)" in source
+    for forbidden in (
+        "workflow_api", "agent_dispatch", "agent_runtime", "agent_executor",
+    ):
+        assert forbidden not in source
 
 
-def test_erp_agent_page_has_no_platform_control_surface() -> None:
-    """ERP only exposes merchant automation; platform controls live elsewhere."""
-    source = (MAPSTORE / "webfront/apps/erp/src/pages/AgentPage.tsx").read_text()
-    assert "./agent/platform/" not in source
-    for label in ("MCP", "沙箱", "平台运维能力", "策略 / Agents / 技能"):
-        assert label not in source
+def test_erp_frontend_does_not_mount_agent_extension() -> None:
+    """The default ecommerce shell must not import or navigate to Agent UI."""
+    app = (MAPSTORE / "webfront/apps/erp/src/App.tsx").read_text(
+        encoding="utf-8")
+    navigation = (MAPSTORE / "webfront/apps/erp/src/navigation.tsx").read_text(
+        encoding="utf-8")
+    assert "AgentPage" not in app
+    assert "pages/agent/" not in app
+    assert "agentApi" not in app
+    assert 'route: "/agent' not in navigation
+    assert 'permission: "erp.agent"' not in navigation
 
 
 def test_erp_navigation_separates_traditional_commerce_from_extensions() -> None:
     source = (MAPSTORE / "webfront/apps/erp/src/navigation.tsx").read_text()
-    for section in ('section: "经营"', 'section: "履约"', 'section: "客户"',
-                    'section: "渠道"', 'section: "扩展"'):
+    for section in ('section: "经营"', 'section: "商品"', 'section: "履约"',
+                    'section: "客户"', 'section: "增长"', 'section: "自动化"'):
         assert section in source
-    assert 'label: "自动化任务", section: "扩展"' in source
-    assert 'label: "数据资产（只读）", section: "扩展"' in source
+
+    # Parse the route/permission pair from each nav object so a route cannot
+    # accidentally be placed in the right domain with the wrong entry guard.
+    entries = dict(re.findall(
+        r'\{ route: "([^"]+)"[^}]*?permission: "([^"]+)"', source))
+    assert entries["/logistics"] == "erp.fulfillment"
+    assert entries["/order-operations"] == "erp.fulfillment"
+    assert entries["/warehouse-routing"] == "erp.fulfillment"
+    assert entries["/inventory-integrity"] == "erp.inventory"
+    # The ecommerce X application must remain independently operable.  Agent
+    # automation lives behind its own application boundary and is not a route,
+    # permission, or runtime dependency of the production ERP shell.
+    assert "/agent" not in entries
+    assert 'permission: "erp.agent"' not in source
+
+    app = (MAPSTORE / "webfront/apps/erp/src/App.tsx").read_text()
+    assert 'path="/agent' not in app
+    assert 'pages/AgentPage' not in app
+    assert 'pages/agent/' not in app
+    fulfillment_guard = app.split(
+        '<Route element={<RoleRoute permission="erp.fulfillment" />}>', 1)[1].split(
+            "</Route>", 1)[0]
+    inventory_guard = app.split(
+        '<Route element={<RoleRoute permission="erp.inventory" />}>', 1)[1].split(
+            "</Route>", 1)[0]
+    for route in ("/logistics", "/fulfillment-pda", "/carriers",
+                  "/fulfillment", "/fulfillment-rules",
+                  "/order-operations", "/warehouse-routing"):
+        assert f'path="{route}"' in fulfillment_guard
+    assert 'path="/inventory-integrity"' in inventory_guard
+    assert 'path="/fulfillment" element={<Navigate to="/logistics?tab=fulfillment" replace />}' in app
+    assert 'path="/carriers" element={<Navigate to="/logistics?tab=carriers" replace />}' in app
 
 
 def test_erp_user_facing_name_is_commerce_workspace() -> None:

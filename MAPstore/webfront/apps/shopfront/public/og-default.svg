@@ -1,18 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#FBF9F3"/>
+      <stop offset="0" stop-color="#F5F6F8"/>
       <stop offset="1" stop-color="#EAF0F8"/>
     </linearGradient>
   </defs>
 
   <rect width="1200" height="630" fill="url(#bg)"/>
-
-  <!-- 青花瓷纹样：细线缠绕 -->
-  <g stroke="#8FB0DC" stroke-width="2" fill="none" opacity="0.5">
-    <path d="M0 540 Q 300 480 600 540 T 1200 540"/>
-    <path d="M0 90 Q 300 150 600 90 T 1200 90"/>
-  </g>
 
   <!-- MAP 多色 M：四段代表发现、选择、交易与履约。 -->
   <rect x="490" y="140" width="220" height="220" rx="54" fill="#fff" stroke="#DCE5F1" stroke-width="6"/>
@@ -22,9 +16,9 @@
   <path d="M665 190v120" fill="none" stroke="#2FA36B" stroke-width="32" stroke-linecap="round"/>
 
   <text x="600" y="430" text-anchor="middle"
-        font-family="'Noto Serif SC','Songti SC',Georgia,serif" font-size="84" font-weight="700" fill="#1C2A3A">MAP Shop</text>
+        font-family="Inter,system-ui,sans-serif" font-size="84" font-weight="700" fill="#1C2A3A">MAP Shop</text>
 
   <text x="600" y="500" text-anchor="middle"
         font-family="'Noto Sans SC',Inter,system-ui,sans-serif" font-size="34" fill="#5B6878"
-        letter-spacing="2">全球好物 · 青花瓷般典雅呈现</text>
+        letter-spacing="2">全球商品 · 清晰选购</text>
 </svg>

@@ -1,8 +1,8 @@
 // ERP 通用 UI 组件体系：Card / PageHeader / Stat / Badge / Table(状态化) /
 // Modal / Toast / Loading / Empty / ErrorBox —— 统一产品级交互，消除"架子感"。
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { cloneElement, isValidElement, useId, createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { Button } from "@map/shared";
+import { Button, StatusPanel } from "@map/shared";
 
 /* ---------------- Toast ---------------- */
 interface ToastItem { id: number; kind: "ok" | "err"; text: string }
@@ -59,14 +59,14 @@ export function Card({ title, desc, actions, children, className = "", bodyClass
 export function PageHeader({ title, desc, actions }: {
   title: ReactNode; desc?: ReactNode; actions?: ReactNode;
 }) {
-  // 固定毛玻璃：长列表滚动时操作按钮始终可见
+  // Workspaces own navigation; page headers stay in the content flow.
   return (
-    <div className="sticky top-0 z-20 -mx-6 mb-5 flex items-end justify-between border-b border-border/50 bg-white/70 px-6 pb-3 pt-4 backdrop-blur-[40px]">
+    <div className="mb-5 flex items-start justify-between gap-5 border-b border-border/70 pb-5">
       <div>
         <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
         {desc && <p className="mt-0.5 text-sm text-dim">{desc}</p>}
       </div>
-      {actions && <div className="flex gap-2">{actions}</div>}
+      {actions && <div className="flex w-full flex-wrap gap-2 sm:w-auto">{actions}</div>}
     </div>
   );
 }
@@ -111,33 +111,23 @@ export function Badge({ tone = "neutral", children }: {
 
 export function statusTone(s: string): "accent" | "err" | "warn" | "neutral" {
   const ok = ["succeeded", "success", "received", "shipped", "delivered", "paid", "active"];
-  const bad = ["failed", "cancelled", "cancelled"];
+  const bad = ["failed", "booking_failed", "cancelled"];
   if (ok.includes(s)) return "accent";
   if (bad.includes(s)) return "err";
-  if (["pending", "processing", "partial", "issued", "draft", "printed"].includes(s)) return "warn";
+  if (["pending", "processing", "partial", "booking_partial", "issued", "draft", "printed"].includes(s)) return "warn";
   return "neutral";
 }
 
 export function Loading({ label = "加载中…" }: { label?: string }) {
-  return (
-    <div className="flex items-center justify-center gap-3 py-12 text-sm text-dim">
-      <span className="h-4 w-4 animate-spin rounded-full border-2 border-dim border-t-transparent" />
-      {label}
-    </div>
-  );
+  return <StatusPanel status="loading" title={label} />;
 }
 
 export function Empty({ label = "暂无数据" }: { label?: string }) {
-  return <div className="py-12 text-center text-sm text-dim">{label}</div>;
+  return <StatusPanel status="empty" title={label} />;
 }
 
 export function ErrorBox({ msg, onRetry }: { msg: string; onRetry?: () => void }) {
-  return (
-    <div className="flex items-center justify-center gap-3 py-12 text-sm text-err">
-      <span>⚠ {msg}</span>
-      {onRetry && <Button variant="ghost" onClick={onRetry}>重试</Button>}
-    </div>
-  );
+  return <StatusPanel status="error" description={msg} action={onRetry && <Button variant="ghost" onClick={onRetry}>重试</Button>} />;
 }
 
 /* ---------------- 状态化表格 ---------------- */
@@ -271,10 +261,13 @@ export const selectCls = "rounded-lg border border-border bg-white px-2 py-2 tex
 export function Field({ label, children, className = "mb-3" }: {
   label: string; children: ReactNode; className?: string;
 }) {
+  const generatedId = useId();
+  const control = isValidElement<{id?:string}>(children) && typeof children.type === "string" && ["input", "select", "textarea"].includes(children.type) ? children : null;
+  const id = control?.props.id || generatedId;
   return (
     <div className={className}>
-      <label className="mb-1 block text-xs text-dim">{label}</label>
-      {children}
+      <label htmlFor={control ? id : undefined} className="mb-1 block text-xs text-dim">{label}</label>
+      {control ? cloneElement(control, {id}) : children}
     </div>
   );
 }

@@ -98,3 +98,11 @@ def test_base_provider_defaults_to_ignore_not_guess():
         {"anything": {"weird": True}})
     assert norm["kind"] == ""
     assert norm["raw"] == {"anything": {"weird": True}}
+
+
+def test_only_terminal_refund_objects_reconcile_money():
+    for event_type in ('refund.created', 'refund.updated'):
+        for status in ('pending', 'failed', 'requires_action', 'succeeded'):
+            norm = StripePaymentProvider().normalize_webhook_event(_stripe(event_type, {
+                'id': 're_1', 'payment_intent': 'pi_1', 'status': status}))
+            assert norm['kind'] == ('refund_object' if status == 'succeeded' else '')

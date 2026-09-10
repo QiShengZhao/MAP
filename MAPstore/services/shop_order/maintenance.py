@@ -58,10 +58,13 @@ async def cancel_unpaid(db, cutoff: str) -> dict:
                             order.order_no)
                 continue
             if session.get("payment_status") == "paid":
-                found = await confirm_shop_order(
-                    db, order.order_no, session.get("payment_intent") or "",
-                    amount_cents=session.get("amount_total"),
-                    currency=session.get("currency"))
+                if session.get('mode') == 'subscription':
+                    from MAPstore.services.shop_order.subscriptions import reconcile_subscription_checkout
+                    found = await reconcile_subscription_checkout(db, session)
+                else:
+                    found = await confirm_shop_order(
+                        db, order.order_no, session.get("payment_intent") or "",
+                        amount_cents=session.get("amount_total"), currency=session.get("currency"))
                 if not found:
                     # A paid provider session with incomplete/mismatched money
                     # facts is an incident, not permission to cancel or mark
@@ -133,7 +136,7 @@ async def _recover_checkout_saga(db, saga: CheckoutSaga) -> None:
     # replay first makes the reservation definite; the release then cannot
     # accidentally add stock for a line whose original request never landed.
     await _replay_saga_reservation(db, saga)
-    if not saga.stock_lines:
+    if not saga.checkout_payload and not saga.provider_ref:
         saga.status = "compensated"
         saga.last_error = ""
         await db.commit()
@@ -181,6 +184,24 @@ async def _recover_checkout_saga(db, saga: CheckoutSaga) -> None:
     payment_status = str(session.get("payment_status") or "").lower()
     if payment_status == "paid":
         payment_ref = str(session.get("payment_intent") or "")
+        if session.get('mode') == 'subscription':
+            from MAPstore.backend.platform_services.stripe_shop import StripeShopClient
+            from MAPstore.services.shop_order.subscriptions import ref, invoice_payment, invoice_subscription
+            client = StripeShopClient()
+            sid = ref(session.get('subscription'))
+            subscription = await client.billing_request('GET', 'subscriptions', sid)
+            if (subscription.get('metadata') or {}).get('order_no') != saga.order_no:
+                raise RuntimeError('orphan subscription identity mismatch')
+            if subscription.get('status') != 'canceled':
+                cancelled = await client.billing_request('DELETE', 'subscriptions', sid,
+                    idempotency_key=f'orphan-cancel:{saga.id}')
+                if cancelled.get('status') != 'canceled':
+                    raise RuntimeError('orphan subscription cancellation not confirmed')
+            invoice = await client.billing_request('GET', 'invoices', ref(session.get('invoice')), params={'expand[]':'payments'})
+            if invoice_subscription(invoice) != sid:
+                raise RuntimeError('orphan invoice identity mismatch')
+            payment_ref = invoice_payment(invoice)
+
         if not payment_ref:
             saga.status = "manual_review"
             saga.last_error = "paid orphan checkout has no payment reference"
@@ -188,8 +209,10 @@ async def _recover_checkout_saga(db, saga: CheckoutSaga) -> None:
             return
         refund = await provider.refund(
             payment_ref, idempotency_key=f"map-orphan-refund:{saga.id}")
-        if not isinstance(refund, dict) or not refund.get("id"):
-            raise RuntimeError("orphan checkout refund was not confirmed")
+        from MAPstore.services.shop_order.refund_service import (
+            ensure_succeeded_refund,
+        )
+        await ensure_succeeded_refund(provider, refund)
     else:
         # Stripe returns ``status=expired`` on a replay after a successful
         # expire call. Treat that terminal state as success so a worker retry

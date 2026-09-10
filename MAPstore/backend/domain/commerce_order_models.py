@@ -7,6 +7,9 @@ from sqlalchemy import (String, ForeignKey, JSON, Index, Integer, Boolean,
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from app.infra.db_base import Base, now, uid
+from MAPstore.backend.domain.receipt_storage_guards import (
+    PAYMENT_REFUND_RECEIPT_CHECKS,
+)
 
 
 def tracking_event_fingerprint(occurred_at, location, description) -> str:
@@ -282,6 +285,8 @@ class OrderItem(Base):
     tax_cents: Mapped[int] = mapped_column(Integer, default=0)
     # C4 bundle composition snapshot: child product ids and per-parent qty.
     bundle_components: Mapped[list] = mapped_column(JSON, default=list)
+    sale_snapshot: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    customization: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
 class OrderOperation(Base):
     """批次 D · 订单操作审计：拆单/合单/改址/改品/补发。"""
     __tablename__ = "order_operations"
@@ -431,6 +436,8 @@ class AnalyticsEvent(Base):
               "source", "event", "created_at"),
         Index("ix_analytics_events_tenant_created",
               "tenant_id", "created_at"),
+        UniqueConstraint("tenant_id", "idempotency_key",
+                         name="uq_analytics_events_tenant_idempotency"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True, default="")
@@ -440,6 +447,22 @@ class AnalyticsEvent(Base):
     session_id: Mapped[str] = mapped_column(String(64), default="", index=True)
     path: Mapped[str] = mapped_column(String(255), default="")
     meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    # 4F CommerceSignal envelope.  Nullable idempotency preserves legacy
+    # callers while keyed signals are exactly-once within a tenant.
+    env: Mapped[str] = mapped_column(String(8), default="prod", index=True)
+    actor_scope: Mapped[str] = mapped_column(String(24), default="anonymous")
+    locale: Mapped[str] = mapped_column(String(16), default="")
+    context: Mapped[dict] = mapped_column(JSON, default=dict)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                   index=True)
+    consent: Mapped[str] = mapped_column(String(24), default="unknown")
+    source_version: Mapped[str] = mapped_column(String(32),
+                                                 default="legacy:v1")
+    schema_version: Mapped[int] = mapped_column(Integer, default=1)
+    event_version: Mapped[int] = mapped_column(Integer, default=1)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128),
+                                                         nullable=True)
+    signal_fingerprint: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
 class ShopSearchQuery(Base):
     """站内搜索词（需求信号，不是行为日志）。
@@ -517,6 +540,73 @@ class RefundRequest(Base):
     refund_id: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class PaymentRefundReceipt(Base):
+    """Immutable, ORDER-owned evidence for a settled provider refund.
+
+    This is deliberately not a provider payload archive.  It records only the
+    identifiers and money facts that were checked against the authoritative
+    order before local refund counters, settlement, and state are advanced.
+    The two uniqueness guards make a provider refund id or a stable provider
+    idempotency key usable exactly once for one Order-owned money movement.
+    """
+    __tablename__ = "payment_refund_receipts"
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_refund_id",
+                         name="uq_payment_refund_receipts_provider_refund"),
+        UniqueConstraint("provider", "idempotency_key",
+                         name="uq_payment_refund_receipts_provider_key"),
+        UniqueConstraint("order_id", "cumulative_refunded_cents",
+                         name="uq_payment_refund_receipts_order_position"),
+        Index("ix_payment_refund_receipts_order_id", "order_id"),
+        Index("ix_payment_refund_receipts_payment_ref", "payment_ref"),
+        Index("ix_payment_refund_receipts_verified_at",
+              "provider_verified_at"),
+        CheckConstraint("amount_cents > 0",
+                        name="ck_payment_refund_receipts_amount_positive"),
+        CheckConstraint("cumulative_refunded_cents >= amount_cents",
+                        name="ck_payment_refund_receipts_cumulative_valid"),
+        *(CheckConstraint(expression, name=name)
+          for name, expression in PAYMENT_REFUND_RECEIPT_CHECKS),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    # Provider-generated `re_...`-style ID.  The raw provider response is
+    # intentionally never persisted here.
+    provider_refund_id: Mapped[str] = mapped_column(String(128))
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"))
+    order_no: Mapped[str] = mapped_column(String(64), default="")
+    payment_ref: Mapped[str] = mapped_column(String(128))
+    amount_cents: Mapped[int] = mapped_column(Integer)
+    # The post-refund Order counter.  It is both an audit fact and an
+    # additional guard against two provider operations claiming one position.
+    cumulative_refunded_cents: Mapped[int] = mapped_column(Integer)
+    currency: Mapped[str] = mapped_column(String(8))
+    # Deterministic key sent to the provider.  Persisting it makes a retry
+    # auditable without retaining a request body or buyer data.
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    # Receipts are inserted only after the provider has confirmed this state.
+    status: Mapped[str] = mapped_column(String(32), default="succeeded")
+    # ``order_execution`` means this service initiated and verified the
+    # provider refund.  ``provider_webhook`` is a verified external Stripe
+    # refund first observed through its signed delivery.
+    source: Mapped[str] = mapped_column(String(32), default="order_execution")
+    provider_verified_at: Mapped[datetime] = mapped_column(DateTime,
+                                                            default=now)
+    # A delivery receipt remains separate in processed_webhook_events.  These
+    # optional references only link that proof to this transaction evidence.
+    # PostgreSQL permits exactly one blank -> verified link transition; every
+    # other field and every later rewrite/delete is storage-rejected.
+    verified_webhook_event_id: Mapped[str] = mapped_column(String(128),
+                                                            default="", index=True)
+    webhook_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 index=True)
+
+
 class TaxRule(Base):
     """目的国税规：增值税/GST 税率、关税率、起征点与贸易术语。
 
@@ -543,14 +633,60 @@ class TaxRule(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
 class ProcessedWebhookEvent(Base):
-    """支付网关 webhook 事件级幂等：同一 (provider, event_id) 只处理一次。
+    """ORDER-owned verified payment-webhook receipt and idempotency key.
 
-    状态守卫（订单状态机）能挡住绝大多数重放，但并发重投仍有竞态窗口；
-    这里用唯一主键把去重下沉到数据库。"""
+    ``(provider, event_id)`` is still the business-side-effect guard, but the
+    row is deliberately more than a boolean claim.  A real payment E2E gate
+    must be able to prove *which signed provider delivery* was accepted,
+    whether it was replayed, which shop order/payment it referred to, and how
+    the handler finished -- without retaining the raw payment payload.
+
+    The provider event id and first accepted payload digest are immutable in
+    normal operation.  Duplicate deliveries only advance counters and the
+    last-seen timestamp; they must never replace the original evidence or
+    replay money-side effects.
+    """
     __tablename__ = "processed_webhook_events"
+    __table_args__ = (
+        Index("ix_processed_webhook_events_order_id", "order_id"),
+        Index("ix_processed_webhook_events_payment_ref", "payment_ref"),
+        Index("ix_processed_webhook_events_verified_at", "verified_at"),
+    )
     provider: Mapped[str] = mapped_column(String(32), primary_key=True)
     event_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     event_type: Mapped[str] = mapped_column(String(64), default="")
+    # SHA-256 of the exact bytes that passed provider signature verification.
+    # Legacy generic idempotency callers leave this blank; public Stripe
+    # webhooks always provide a 64-character digest.
+    payload_sha256: Mapped[str] = mapped_column(String(64), default="")
+    # An invalid signature never creates a receipt.  A non-null timestamp is
+    # therefore the durable proof that the provider verifier accepted it.
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                          nullable=True)
+    # Correlation facts are deliberately IDs/references only, never raw
+    # addresses, cards, or webhook JSON.
+    order_id: Mapped[str] = mapped_column(String(36), default="")
+    order_no: Mapped[str] = mapped_column(String(64), default="")
+    checkout_session_id: Mapped[str] = mapped_column(String(128), default="")
+    payment_ref: Mapped[str] = mapped_column(String(128), default="")
+    refund_ref: Mapped[str] = mapped_column(String(128), default="")
+    # processing | processed | ignored | retryable_failure | claimed
+    processing_outcome: Mapped[str] = mapped_column(String(32),
+                                                     default="claimed")
+    delivery_count: Mapped[int] = mapped_column(Integer, default=1)
+    duplicate_count: Mapped[int] = mapped_column(Integer, default=0)
+    # A validly signed provider should never reuse an event id with a changed
+    # body.  Keep the first digest and make such integrity incidents visible.
+    payload_mismatch_count: Mapped[int] = mapped_column(Integer, default=0)
+    processing_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                           nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime,
+                                                           nullable=True)
+    # Deliberately a stable category rather than an exception string: receipt
+    # evidence must not turn provider callbacks into an error-data sink.
+    last_error: Mapped[str] = mapped_column(String(128), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  index=True)
 class PaymentChannel(Base):
@@ -679,4 +815,35 @@ class ShopPromoRule(Base):
     ends_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     priority: Mapped[int] = mapped_column(Integer, default=100)
     active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class ShopSubscription(Base):
+    __tablename__ = 'shop_subscriptions'
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    order_id: Mapped[str] = mapped_column(String(36), unique=True)
+    provider_ref: Mapped[str] = mapped_column(String(128), unique=True)
+    customer_ref: Mapped[str] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(32), default='incomplete')
+    period_end: Mapped[int] = mapped_column(BigInteger, default=0)
+    cancel_at_period_end: Mapped[bool] = mapped_column(Boolean, default=False)
+    latest_invoice: Mapped[str] = mapped_column(String(128), default='')
+    latest_invoice_paid: Mapped[bool] = mapped_column(Boolean, default=False)
+    access_hold: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class ShopSubscriptionInvoice(Base):
+    __tablename__ = 'shop_subscription_invoices'
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    order_id: Mapped[str] = mapped_column(String(36), index=True)
+    subscription_ref: Mapped[str] = mapped_column(String(128), index=True)
+    payment_ref: Mapped[str] = mapped_column(String(128), default='')
+    amount_paid: Mapped[int] = mapped_column(Integer, default=0)
+    refunded_cents: Mapped[int] = mapped_column(Integer, default=0)
+    currency: Mapped[str] = mapped_column(String(8), default='')
+    status: Mapped[str] = mapped_column(String(32), default='draft')
+    hosted_invoice_url: Mapped[str] = mapped_column(Text, default='')
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

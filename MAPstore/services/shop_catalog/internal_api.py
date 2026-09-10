@@ -6,10 +6,11 @@
 import hashlib
 import json
 import logging
+import re
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Integer, case, delete, func, or_, select, update
+from sqlalchemy import Integer, case, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
@@ -46,6 +47,42 @@ def _validate_payment_provider(value) -> str:
     return provider
 
 
+def _normalize_trade_facts(values: dict) -> dict:
+    """Canonicalize optional legal/trade facts at the Catalog write boundary.
+
+    Empty values stay ``None`` so the owner snapshot can distinguish missing
+    merchant data from a guessed country or tariff code.  Separators commonly
+    used when displaying HS codes are accepted but never persisted.
+    """
+    normalized = dict(values)
+    normalized.pop("sale_review", None)  # review is platform-owned, never merchant input
+    normalized.pop("preorder_reserved", None)
+    if "sale_policy" in normalized:
+        from MAPstore.services.sale_policy import policy
+        normalized["sale_policy"] = policy(normalized["sale_policy"]).model_dump(mode="json")
+    if "hs_code" in normalized:
+        raw_hs = normalized.get("hs_code")
+        if raw_hs is None or not str(raw_hs).strip():
+            normalized["hs_code"] = None
+        else:
+            hs_code = re.sub(r"[.\-\s]", "", str(raw_hs).strip())
+            if not re.fullmatch(r"[0-9]{6,10}", hs_code):
+                raise HTTPException(
+                    422, "hs_code must contain 6 to 10 ASCII digits")
+            normalized["hs_code"] = hs_code
+    if "country_of_origin" in normalized:
+        raw_country = normalized.get("country_of_origin")
+        if raw_country is None or not str(raw_country).strip():
+            normalized["country_of_origin"] = None
+        else:
+            country = str(raw_country).strip().upper()
+            if not re.fullmatch(r"[A-Z]{2}", country):
+                raise HTTPException(
+                    422, "country_of_origin must be ISO 3166-1 alpha-2")
+            normalized["country_of_origin"] = country
+    return normalized
+
+
 def verify_internal(x_internal_token: str = Header(...)):
     if x_internal_token != settings.INTERNAL_TOKEN:
         raise HTTPException(403, "forbidden")
@@ -66,6 +103,7 @@ class StockAdjustIn(BaseModel):
     lines: list[StockLine] = Field(min_length=1, max_length=100)
     release: bool = False
     fulfill_reserved: bool = False
+    inventory_delta: bool = False
     idempotency_key: str = Field("", max_length=128)
 
 
@@ -126,11 +164,13 @@ class ProductBatchIn(BaseModel):
 
 
 def _stock_adjustment_hash(tenant_id: str, lines: list[dict], *,
-                           release: bool, fulfill_reserved: bool) -> str:
+                           release: bool, fulfill_reserved: bool, inventory_delta: bool = False) -> str:
     payload = {"tenant_id": tenant_id,
                "lines": lines,
                "release": release,
                "fulfill_reserved": fulfill_reserved}
+    if inventory_delta:
+        payload["inventory_delta"] = True
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"),
                          ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
@@ -138,7 +178,7 @@ def _stock_adjustment_hash(tenant_id: str, lines: list[dict], *,
 
 async def _adjust_owned_stock(db, tenant_id: str, lines: list[dict], *,
                               release: bool,
-                              fulfill_reserved: bool = False) -> dict:
+                              fulfill_reserved: bool = False, inventory_delta: bool = False) -> dict:
     """Atomically apply a stock batch in the Catalog authority.
 
     The caller owns commit/rollback. Conditional updates prevent overselling;
@@ -147,6 +187,10 @@ async def _adjust_owned_stock(db, tenant_id: str, lines: list[dict], *,
     """
     from MAPstore.backend.domain.catalog_models import Product, ProductVariant
 
+    # Product locks serialize checkout with hard deletion before ORDER commits.
+    await db.execute(select(Product.id).where(Product.tenant_id == tenant_id,
+        Product.id.in_(sorted({str(line["product_id"]) for line in lines})))
+        .order_by(Product.id).with_for_update())
     for line in lines:
         qty = int(line["qty"])
         variant_id = str(line.get("variant_id") or "")
@@ -164,6 +208,36 @@ async def _adjust_owned_stock(db, tenant_id: str, lines: list[dict], *,
         if owned is None:
             # Do not reveal whether an id exists in another tenant's catalog.
             raise HTTPException(404, "product not found")
+        parent = owned if not variant_id else await db.scalar(select(Product).where(
+            Product.id == product_id, Product.tenant_id == tenant_id))
+        from MAPstore.services.sale_policy import policy
+        cfg = policy(parent.sale_policy)
+        if cfg.lot_tracking and cfg.kind != "preorder" and not release and not fulfill_reserved and not inventory_delta:
+            from app.infra.erp_storefront_client import erp_storefront_client
+            lots = await erp_storefront_client.lot_availability(tenant_id=tenant_id,
+                product_id=product_id, variant_id=variant_id, shelf_days=cfg.minimum_shelf_life_days)
+            if lots['available'] < int(owned.reserved_stock or 0) + qty:
+                return {"ok": False, "product_id": product_id, "variant_id": variant_id}
+        if cfg.kind in {"digital", "subscription"}:
+            raise HTTPException(409, "nonphysical products do not have stock movements")
+        if inventory_delta and not fulfill_reserved:
+            stmt = update(model).where(model.id == key, model.tenant_id == tenant_id)
+            if not release:
+                stmt = stmt.where(model.stock >= qty)
+            if (await db.execute(stmt.values(stock=model.stock + (qty if release else -qty)))).rowcount != 1:
+                return {"ok": False, "product_id": product_id, "variant_id": variant_id}
+            continue
+        if cfg.kind == "preorder" and not fulfill_reserved:
+            stmt = update(Product).where(Product.id == product_id, Product.tenant_id == tenant_id)
+            if release:
+                stmt = stmt.where(Product.preorder_reserved >= qty).values(
+                    preorder_reserved=Product.preorder_reserved - qty)
+            else:
+                stmt = stmt.where(Product.preorder_reserved + qty <= cfg.preorder_capacity).values(
+                    preorder_reserved=Product.preorder_reserved + qty)
+            if (await db.execute(stmt)).rowcount != 1:
+                return {"ok": False, "product_id": product_id, "variant_id": variant_id}
+            continue
         column = (model.reserved_stock
                   if fulfill_reserved and not release else model.stock)
         delta = qty if release else -qty
@@ -187,6 +261,10 @@ async def _adjust_owned_stock(db, tenant_id: str, lines: list[dict], *,
             }
         else:
             values = {column.key: column + delta}
+            if not release:
+                # stock is already sellable. Keep the matching reservation so
+                # fulfillment consumes it rather than deducting stock again.
+                values[model.reserved_stock.key] = model.reserved_stock + qty
         if not release and not fulfill_reserved:
             stmt = stmt.where(column >= qty)
         if release:
@@ -218,6 +296,19 @@ class ProductImportIn(BaseModel):
     rows: list[dict] = Field(min_length=1, max_length=500)
 
 
+class ProductImportPreviewIn(BaseModel):
+    tenant_id: str = Field(min_length=1, max_length=36)
+    source: str = Field(min_length=1, max_length=24)
+    external_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class ProductDraftImportIn(BaseModel):
+    tenant_id: str = Field(min_length=1, max_length=36)
+    source: str = Field(min_length=1, max_length=24)
+    rows: list[dict] = Field(min_length=1, max_length=500)
+    update_existing: bool = False
+
+
 class ProductPaymentProviderRepairIn(BaseModel):
     tenant_id: str
     source: str = Field(min_length=1, max_length=24)
@@ -227,6 +318,7 @@ class ProductPaymentProviderRepairIn(BaseModel):
 
 
 class VariantCreateIn(BaseModel):
+    barcode: str = Field("", max_length=64)
     tenant_id: str
     sku: str = Field(min_length=1, max_length=64)
     options: dict = Field(default_factory=dict)
@@ -240,6 +332,7 @@ class VariantCreateIn(BaseModel):
 
 
 class VariantUpdateIn(BaseModel):
+    barcode: str | None = Field(None, max_length=64)
     tenant_id: str
     sku: str | None = Field(None, min_length=1, max_length=64)
     options: dict | None = None
@@ -250,6 +343,33 @@ class VariantUpdateIn(BaseModel):
     image_url: str | None = None
     sort_order: int | None = None
     active: bool | None = None
+
+
+class VariantMatrixRowIn(BaseModel):
+    barcode: str = Field("", max_length=64)
+    sku: str = Field(min_length=1, max_length=64)
+    options: dict[str, str]
+    price_cents: int = Field(0, ge=0, le=2147483647, strict=True)
+    stock: int = Field(0, ge=0, le=2147483647, strict=True)
+    safety_stock: int = Field(5, ge=0, le=2147483647, strict=True)
+    weight_g: int = Field(0, ge=0, le=2147483647, strict=True)
+    image_url: str = Field("", max_length=512)
+    active: bool = True
+
+
+class VariantMatrixCreateIn(BaseModel):
+    tenant_id: str
+    option_names: list[str] = Field(min_length=1, max_length=5)
+    variants: list[VariantMatrixRowIn] = Field(min_length=1, max_length=100)
+
+
+class VariantSchemaIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    tenant_id: str
+    option_names: list[str] = Field(max_length=5)
+    expected_option_names: list[str]
+    expected_options: dict[str, dict[str, str]]
+    options: dict[str, dict[str, str]]
 
 
 class VariantsListIn(BaseModel):
@@ -331,7 +451,9 @@ async def search_synonym_delete(synonym_id: str, tenant_id: str,
 
 def _product_dto(p) -> dict:
     from app.infra.service_client import product_snapshot
+    from MAPstore.services.product_edit_version import edit_version
     return product_snapshot(p) | {"slug": getattr(p, "slug", "") or "",
+                                  "edit_version": edit_version(product_snapshot(p)),
                                   "created_at": getattr(p, "created_at", None),
                                   "updated_at": getattr(p, "updated_at", None),
                                   "tags": getattr(p, "tags", None) or [],
@@ -341,7 +463,16 @@ def _product_dto(p) -> dict:
 
 def _product_validation_snapshot(row, patch: dict | None = None) -> dict:
     """Return the complete owner state used by all product publish guards."""
+    from MAPstore.services.sale_policy import policy
+    previous = policy(row.sale_policy)
+    if (previous.regulated_category != "none" or previous.shipping_flags) and not row.sale_review:
+        row.sale_review = {"status": "pending"}
     snapshot = {
+        "tenant_id": row.tenant_id,
+        "sale_policy": row.sale_policy or {},
+        "sale_review": row.sale_review or {},
+        "hs_code": row.hs_code, "country_of_origin": row.country_of_origin,
+        "payment_provider": row.payment_provider,
         "name": row.name,
         "description": row.description,
         "names": dict(row.names or {}),
@@ -368,6 +499,8 @@ def _product_validation_snapshot(row, patch: dict | None = None) -> dict:
 def _validate_product_publish_state(product: dict) -> None:
     validate_product_listing(product)
     validate_product_compliance(product)
+    from MAPstore.services.sale_policy import validate_sale_policy
+    validate_sale_policy(product, publishing=bool(product.get("active", True)))
 
 
 async def _tenant_category(db, tenant_id: str, category_id: str):
@@ -413,7 +546,7 @@ async def _record_operation(db, tenant_id: str, operation_id: str,
 async def product_create(req: ProductCreateIn, db=Depends(get_db)):
     """Catalog-owned product creation; ERP receives only a value snapshot."""
     from MAPstore.backend.domain.catalog_models import Product
-    values = dict(req.product)
+    values = _normalize_trade_facts(dict(req.product))
     if "payment_provider" in values:
         values["payment_provider"] = _validate_payment_provider(
             values["payment_provider"])
@@ -429,12 +562,17 @@ async def product_create(req: ProductCreateIn, db=Depends(get_db)):
     _validate_product_publish_state(values)
     allowed = {"tenant_id", "name", "description", "image_url", "names",
                "descriptions", "price_cents", "currency", "stock",
-               "safety_stock", "weight_g", "category_id", "option_names",
+               "safety_stock", "weight_g", "hs_code", "country_of_origin",
+               "category_id", "option_names",
                "zone_id", "active", "slug", "payment_provider",
                "waffo_product_id", "compare_at_price_cents", "tags",
                "product_kind", "compliance_required", "battery",
-               "certifications"}
+               "certifications", "sale_policy"}
     row = Product(**{k: v for k, v in values.items() if k in allowed})
+    from MAPstore.services.sale_policy import policy
+    cfg = policy(row.sale_policy)
+    if cfg.regulated_category != "none" or cfg.shipping_flags:
+        row.sale_review = {"status": "pending"}
     db.add(row)
     await db.flush()
     await _record_operation(db, req.tenant_id, req.operation_id, "erp-create", row.id)
@@ -445,7 +583,7 @@ async def product_create(req: ProductCreateIn, db=Depends(get_db)):
 @router.post("/products/update", dependencies=[Depends(verify_internal)])
 async def product_update(req: ProductUpdateIn, db=Depends(get_db)):
     from MAPstore.backend.domain.catalog_models import Product
-    patch = dict(req.patch)
+    patch = _normalize_trade_facts(dict(req.patch))
     if "payment_provider" in patch:
         patch["payment_provider"] = _validate_payment_provider(
             patch["payment_provider"])
@@ -454,19 +592,37 @@ async def product_update(req: ProductUpdateIn, db=Depends(get_db)):
     if previous and previous.id == req.product_id:
         return {"product": _product_dto(previous), "deduplicated": True}
     from MAPstore.services.shop_catalog.api import allocate_product_slug
-    row = await db.scalar(select(Product).where(
-        Product.tenant_id == req.tenant_id, Product.id == req.product_id))
+    row = await _tenant_product(db, req.tenant_id, req.product_id, lock=True)
     if not row:
         raise HTTPException(404, "product not found")
+    expected_version = patch.pop("expected_version", None)
+    if expected_version is not None:
+        from MAPstore.services.product_edit_version import edit_version
+        if expected_version != edit_version(product_snapshot(row)):
+            raise HTTPException(409, "商品已被修改，请刷新并重新编辑，避免覆盖他人修改")
     await _tenant_category(
         db, req.tenant_id, patch.get("category_id", row.category_id) or "")
+    if "option_names" in patch and patch["option_names"] != row.option_names:
+        from MAPstore.backend.domain.catalog_models import ProductVariant
+        if await db.scalar(select(ProductVariant.id).where(ProductVariant.product_id == row.id,
+                             ProductVariant.tenant_id == row.tenant_id).limit(1)):
+            raise HTTPException(409, "option dimensions cannot change while variants already exist")
+    if "sale_policy" in patch and patch["sale_policy"] != (row.sale_policy or {}):
+        from MAPstore.services.sale_policy import policy
+        old, new = policy(row.sale_policy), policy(patch["sale_policy"])
+        if old.kind != new.kind:
+            from app.infra.service_client import OrderClient
+            if row.reserved_stock or row.preorder_reserved or await OrderClient().product_has_open_orders(row.id):
+                raise HTTPException(409, "cannot change delivery type with open orders")
+        if new.preorder_capacity < int(row.preorder_reserved or 0):
+            raise HTTPException(409, "preorder capacity cannot be below committed units")
     _validate_product_publish_state(_product_validation_snapshot(row, patch))
     names = patch.pop("names", None)
     descriptions = patch.pop("descriptions", None)
     if names:
-        row.names = {**(row.names or {}), **names}
+        row.names = {k: v for k, v in {**(row.names or {}), **names}.items() if v is not None and str(v).strip()}
     if descriptions:
-        row.descriptions = {**(row.descriptions or {}), **descriptions}
+        row.descriptions = {k: v for k, v in {**(row.descriptions or {}), **descriptions}.items() if v is not None and str(v).strip()}
     explicit_slug = patch.pop("slug", None)
     if explicit_slug is not None:
         patch["slug"] = await allocate_product_slug(
@@ -474,12 +630,17 @@ async def product_update(req: ProductUpdateIn, db=Depends(get_db)):
     for key, value in patch.items():
         if key in {"name", "price_cents", "currency", "category_id",
                    "description", "image_url", "weight_g", "stock",
+                   "hs_code", "country_of_origin",
                    "safety_stock", "zone_id", "option_names", "active",
                    "slug",
                    "payment_provider", "waffo_product_id",
                    "compare_at_price_cents", "tags", "product_kind",
-                   "compliance_required", "battery", "certifications"}:
+                   "compliance_required", "battery", "certifications", "sale_policy"}:
             setattr(row, key, value)
+    from MAPstore.services.sale_policy import policy
+    cfg = policy(row.sale_policy)
+    if (cfg.regulated_category != "none" or cfg.shipping_flags) and not row.sale_review:
+        row.sale_review = {"status": "pending"}
     await db.flush()
     await _record_operation(db, req.tenant_id, req.operation_id, "erp-update", row.id)
     await db.commit()
@@ -506,7 +667,7 @@ async def product_delete(product_id: str, tenant_id: str,
             ProductImportRef.source == "erp-create",
             ProductImportRef.external_id == operation_id))
     row = await db.scalar(select(Product).where(
-        Product.id == product_id, Product.tenant_id == tenant_id))
+        Product.id == product_id, Product.tenant_id == tenant_id).with_for_update())
     if row is None:
         if operation_ref is not None and operation_ref.product_id == product_id:
             await db.delete(operation_ref)
@@ -515,6 +676,7 @@ async def product_delete(product_id: str, tenant_id: str,
     if operation_id and (
             operation_ref is None or operation_ref.product_id != product_id):
         raise HTTPException(409, "catalog compensation operation mismatch")
+    await _guard_product_delete(db, row)
     await db.execute(delete(ProductVariant).where(
         ProductVariant.product_id == product_id,
         ProductVariant.tenant_id == tenant_id))
@@ -566,7 +728,7 @@ async def product_batch(req: ProductBatchIn, db=Depends(get_db)):
         return {"updated": 0, "failed": [], "products": [],
                 "deduplicated": True}
     rows = (await db.scalars(select(Product).where(
-        Product.tenant_id == req.tenant_id, Product.id.in_(req.ids)))).all()
+        Product.tenant_id == req.tenant_id, Product.id.in_(req.ids)).order_by(Product.id).with_for_update())).all()
     found = {row.id for row in rows}
     if found != set(req.ids):
         raise HTTPException(400, "product not found")
@@ -584,6 +746,7 @@ async def product_batch(req: ProductBatchIn, db=Depends(get_db)):
         elif req.action == "deactivate":
             row.active = False
         elif req.action == "delete":
+            await _guard_product_delete(db, row)
             await db.execute(delete(ProductVariant).where(
                 ProductVariant.tenant_id == req.tenant_id,
                 ProductVariant.product_id == row.id))
@@ -653,10 +816,12 @@ async def product_import(req: ProductImportIn, db=Depends(get_db)):
     products = []
     # Validate the complete batch before doing any writes.  A malformed
     # provider must not result in a partially imported catalog.
-    for raw in req.rows:
-        if "payment_provider" in raw:
-            raw["payment_provider"] = _validate_payment_provider(
-                raw["payment_provider"])
+    for index, raw in enumerate(req.rows):
+        normalized = _normalize_trade_facts(dict(raw))
+        if "payment_provider" in normalized:
+            normalized["payment_provider"] = _validate_payment_provider(
+                normalized["payment_provider"])
+        req.rows[index] = normalized
     for raw in req.rows:
         values = dict(raw)
         external_id = str(values.pop("external_id", "") or values.get("id", ""))
@@ -671,9 +836,10 @@ async def product_import(req: ProductImportIn, db=Depends(get_db)):
                 ProductImportRef.external_id == external_id))
         allowed = {"name", "description", "image_url", "names", "descriptions",
                    "price_cents", "currency", "stock", "safety_stock", "weight_g",
+                   "hs_code", "country_of_origin",
                    "category_id", "option_names", "active", "slug", "tags",
                    "compare_at_price_cents", "product_kind", "payment_provider",
-                   "compliance_required", "battery", "certifications"}
+                   "compliance_required", "battery", "certifications", "sale_policy"}
         if ref:
             row = await db.scalar(select(Product).where(
                 Product.tenant_id == req.tenant_id, Product.id == ref.product_id))
@@ -708,6 +874,179 @@ async def product_import(req: ProductImportIn, db=Depends(get_db)):
     await db.commit()
     return {"created": created, "updated": updated, "skipped": skipped,
             "products": products}
+
+
+@router.post("/products/import/preview", dependencies=[Depends(verify_internal)])
+async def product_import_preview(req: ProductImportPreviewIn, db=Depends(get_db)):
+    """Return Catalog reference state without touching product rows.
+
+    ERP must not query ``ProductImportRef`` directly: this owner RPC is the
+    narrow, tenant-scoped read boundary used by the import preview workflow.
+    """
+    from MAPstore.backend.domain.catalog_models import Product
+    from MAPstore.backend.domain.d6_data_transfer import ProductImportRef
+
+    ids = list(dict.fromkeys(str(value).strip() for value in req.external_ids
+                             if str(value).strip()))
+    refs = (await db.scalars(select(ProductImportRef).where(
+        ProductImportRef.tenant_id == req.tenant_id,
+        ProductImportRef.source == req.source,
+        ProductImportRef.external_id.in_(ids)))).all()
+    refs_by_id = {ref.external_id: ref for ref in refs}
+    products = (await db.scalars(select(Product).where(
+        Product.tenant_id == req.tenant_id,
+        Product.id.in_([ref.product_id for ref in refs])))).all() if refs else []
+    products_by_id = {row.id: row for row in products}
+    rows = []
+    for external_id in ids:
+        ref = refs_by_id.get(external_id)
+        product = products_by_id.get(ref.product_id) if ref else None
+        if ref and product is None:
+            rows.append({"external_id": external_id, "status": "conflict",
+                         "reason": "source reference points to missing product"})
+        elif product is None:
+            rows.append({"external_id": external_id, "status": "created"})
+        else:
+            rows.append({"external_id": external_id, "status": "updated",
+                         "product_id": product.id, "active": bool(product.active)})
+    return {"rows": rows,
+            "created": sum(item["status"] == "created" for item in rows),
+            "updated": sum(item["status"] == "updated" for item in rows),
+            "conflicts": sum(item["status"] == "conflict" for item in rows)}
+
+
+@router.post("/products/import/drafts", dependencies=[Depends(verify_internal)])
+async def product_import_drafts(req: ProductDraftImportIn, db=Depends(get_db)):
+    """Create/update inactive drafts from a previously reviewed source.
+
+    Source inventory and reservation fields are intentionally ignored.  The
+    Catalog owner remains the only writer of sellable inventory and active
+    state; active existing products require an explicit update opt-in.
+    """
+    from MAPstore.backend.domain.catalog_models import Product, ProductVariant
+    from MAPstore.backend.domain.d6_data_transfer import ProductImportRef
+
+    allowed = {"name", "description", "image_url", "names", "descriptions",
+               "price_cents", "currency", "safety_stock", "weight_g",
+               "hs_code", "country_of_origin",
+               "category_id", "option_names", "slug", "tags",
+               "compare_at_price_cents", "product_kind", "payment_provider",
+               "compliance_required", "battery", "certifications", "sale_policy"}
+    created = updated = conflicts = 0
+    products = []
+    rows_result = []
+    normalized_rows = []
+    for raw in req.rows:
+        normalized = _normalize_trade_facts(dict(raw))
+        if "payment_provider" in normalized:
+            normalized["payment_provider"] = _validate_payment_provider(
+                normalized["payment_provider"])
+        normalized_rows.append(normalized)
+    for raw in normalized_rows:
+        values = dict(raw)
+        external_id = str(values.pop("external_id", "") or "").strip()
+        if not external_id:
+            rows_result.append({"status": "failed", "error": "external_id is required"})
+            continue
+        if not values.get("name"):
+            rows_result.append({"external_id": external_id, "status": "failed",
+                                "error": "name is required"})
+            continue
+        ref = await db.scalar(select(ProductImportRef).where(
+            ProductImportRef.tenant_id == req.tenant_id,
+            ProductImportRef.source == req.source,
+            ProductImportRef.external_id == external_id))
+        row = await db.scalar(select(Product).where(
+            Product.tenant_id == req.tenant_id,
+            Product.id == ref.product_id)) if ref else None
+        if ref and row is None:
+            rows_result.append({"external_id": external_id, "status": "conflict",
+                                "error": "source reference points to missing product"})
+            conflicts += 1
+            continue
+        variants = values.pop("variants", [])
+        if row is not None:
+            if row.active and not req.update_existing:
+                rows_result.append({"external_id": external_id, "status": "conflict",
+                                    "product_id": row.id,
+                                    "error": "existing active product requires update_existing"})
+                conflicts += 1
+                continue
+            await _tenant_category(db, req.tenant_id,
+                                   values.get("category_id", row.category_id) or "")
+            # ``active=false`` is an import-draft instruction, not permission
+            # to bypass validation when an existing active listing is opted in.
+            validation_values = dict(values)
+            validation_values.pop("active", None)
+            _validate_product_publish_state(
+                _product_validation_snapshot(row, validation_values))
+            names = values.pop("names", None)
+            descriptions = values.pop("descriptions", None)
+            if names:
+                row.names = {**(row.names or {}), **names}
+            if descriptions:
+                row.descriptions = {**(row.descriptions or {}), **descriptions}
+            for key in allowed - {"names", "descriptions", "slug"}:
+                if key in values:
+                    setattr(row, key, values[key])
+            updated += 1
+            operation = "updated"
+        else:
+            await _tenant_category(db, req.tenant_id, values.get("category_id", "") or "")
+            values["tenant_id"] = req.tenant_id
+            values["active"] = False
+            # Never carry source stock or reservations into Catalog.
+            values.pop("stock", None)
+            values.pop("reserved_stock", None)
+            values["slug"] = await _allocate_slug_for_import(
+                db, req.tenant_id, values.get("name", ""), values.get("slug"))
+            _validate_product_publish_state(values)
+            row = Product(**{k: v for k, v in values.items()
+                             if k in allowed | {"tenant_id", "active"}})
+            db.add(row)
+            await db.flush()
+            db.add(ProductImportRef(tenant_id=req.tenant_id, source=req.source,
+                                    external_id=external_id, product_id=row.id))
+            created += 1
+            operation = "created"
+        # SKU data is part of the canonical payload, but stock/active remain
+        # unavailable to the source.  Variant writes are owner-side only.
+        for index, raw_variant in enumerate(variants if isinstance(variants, list) else []):
+            if not isinstance(raw_variant, dict):
+                continue
+            sku = str(raw_variant.get("sku") or raw_variant.get("id") or
+                      f"{external_id}-{index + 1}").strip()
+            if not sku:
+                continue
+            existing_variant = await db.scalar(select(ProductVariant).where(
+                ProductVariant.tenant_id == req.tenant_id,
+                ProductVariant.product_id == row.id,
+                ProductVariant.sku == sku))
+            variant_values = {
+                "options": raw_variant.get("options") or {},
+                "price_cents": int(raw_variant.get("price_cents") or 0),
+                "safety_stock": int(raw_variant.get("safety_stock") or 5),
+                "image_url": str(raw_variant.get("image_url") or ""),
+                "active": False,
+            }
+            if existing_variant:
+                if req.update_existing:
+                    # Updating an existing listing must not silently unpublish
+                    # its SKU; only newly created variants are inactive drafts.
+                    for key, value in variant_values.items():
+                        if key == "active":
+                            continue
+                        setattr(existing_variant, key, value)
+            else:
+                db.add(ProductVariant(tenant_id=req.tenant_id, product_id=row.id,
+                                       sku=sku, **variant_values))
+        products.append(_product_dto(row))
+        rows_result.append({"external_id": external_id, "status": operation,
+                            "product_id": row.id})
+    await db.flush()
+    await db.commit()
+    return {"created": created, "updated": updated, "conflicts": conflicts,
+            "products": products, "rows": rows_result}
 
 
 @router.post("/products/payment-provider-repair",
@@ -847,7 +1186,7 @@ async def tenant_inventory(
                 "stock": int(variant.stock or 0),
                 "reserved_stock": int(variant.reserved_stock or 0),
                 "available_stock": max(
-                    int(variant.stock or 0) - int(variant.reserved_stock or 0), 0),
+                    int(variant.stock or 0), 0),
                 "safety_stock": int(variant.safety_stock or 0),
                 "active": bool(variant.active),
             })
@@ -862,7 +1201,7 @@ async def tenant_inventory(
             "name": row.name or "",
             "stock": stock,
             "reserved_stock": reserved,
-            "available_stock": max(stock - reserved, 0),
+            "available_stock": max(stock, 0),
             "safety_stock": int(row.safety_stock or 0),
             "active": bool(row.active),
             "variants": variants_by_product[row.id],
@@ -950,10 +1289,13 @@ async def products_search(tenant_id: str, query: str = "", db=Depends(get_db)):
 @router.post("/products-brief", dependencies=[Depends(verify_internal)])
 async def products_brief(req: IdsIn, db=Depends(get_db)):
     from sqlalchemy import select
-    from MAPstore.backend.domain.catalog_models import Product
+    from MAPstore.backend.domain.catalog_models import Product, ProductVariant
     rows = (await db.scalars(select(Product).where(
         Product.id.in_(req.product_ids)))).all()
-    return {"products": [product_snapshot(p) for p in rows]}
+    variant_products = set((await db.scalars(select(ProductVariant.product_id).join(Product,
+        (Product.id == ProductVariant.product_id) & (Product.tenant_id == ProductVariant.tenant_id))
+        .where(ProductVariant.product_id.in_(req.product_ids)).distinct())).all())
+    return {"products": [{**product_snapshot(p), "has_variants": bool(p.option_names) or p.id in variant_products} for p in rows]}
 
 
 @router.post("/bundle-lines", dependencies=[Depends(verify_internal)])
@@ -980,10 +1322,21 @@ async def bundle_lines(req: BundleLinesIn, db=Depends(get_db)):
         if child is None:
             raise HTTPException(409, f"bundle child unavailable: {item.child_id}")
         qty = item.qty * req.quantity
-        if (child.stock or 0) - (child.reserved_stock or 0) < qty:
+        if (child.stock or 0) < qty:
             raise HTTPException(409, f"bundle child out of stock: {child.name}")
         lines.append({"product_id": child.id, "qty": qty})
     return {"lines": lines}
+
+
+@router.get("/variants/{variant_id}", dependencies=[Depends(verify_internal)])
+async def variant_detail(variant_id: str, tenant_id: str = Query(..., min_length=1), db=Depends(get_db)):
+    from MAPstore.backend.domain.catalog_models import Product, ProductVariant
+    row = await db.scalar(select(ProductVariant).join(Product,
+        (Product.id == ProductVariant.product_id) & (Product.tenant_id == ProductVariant.tenant_id))
+        .where(ProductVariant.id == variant_id, ProductVariant.tenant_id == tenant_id))
+    if row is None:
+        raise HTTPException(404, "variant not found")
+    return {"variant": variant_snapshot(row)}
 
 
 @router.post("/variants-brief", dependencies=[Depends(verify_internal)])
@@ -1012,31 +1365,208 @@ async def variants_list(req: VariantsListIn, db=Depends(get_db)):
     return {"variants": [variant_snapshot(v) for v in rows]}
 
 
-async def _tenant_product(db, tenant_id: str, product_id: str):
+async def _tenant_product(db, tenant_id: str, product_id: str, *, lock=False):
     from MAPstore.backend.domain.catalog_models import Product
-    row = await db.scalar(select(Product).where(
-        Product.id == product_id, Product.tenant_id == tenant_id))
+    statement = select(Product).where(
+        Product.id == product_id, Product.tenant_id == tenant_id)
+    if lock:
+        if db.get_bind().dialect.name == "postgresql":
+            await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:tenant, 74193))"),
+                             {"tenant": tenant_id})
+        statement = statement.with_for_update()
+    row = await db.scalar(statement)
     if row is None:
         raise HTTPException(404, "product not found")
     return row
+
+
+async def _validated_variant_values(db, product, values: dict, *, exclude_id: str = "") -> dict:
+    """Single-row writes enforce the same identity rules as matrix creation."""
+    from MAPstore.backend.domain.catalog_models import ProductVariant
+    sku = str(values.get("sku") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", sku):
+        raise HTTPException(422, "invalid sku")
+    collision = await db.scalar(select(ProductVariant.id).where(
+        ProductVariant.tenant_id == product.tenant_id,
+        func.lower(ProductVariant.sku) == sku.lower(), ProductVariant.id != exclude_id))
+    if collision:
+        raise HTTPException(409, "variant sku already exists")
+    raw = values.get("options") or {}
+    if not isinstance(raw, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in raw.items()):
+        raise HTTPException(422, "variant options must map names to text values")
+    options = {k.strip(): v.strip() for k, v in raw.items()}
+    if len(options) != len(raw) or any(not k or not v for k, v in options.items()):
+        raise HTTPException(422, "variant option names and values cannot be empty")
+    rows = (await db.scalars(select(ProductVariant).where(
+        ProductVariant.tenant_id == product.tenant_id, ProductVariant.product_id == product.id))).all()
+    dimensions = list(product.option_names or [])
+    if not dimensions:
+        # Legacy products may have variants but no option_names. Infer only
+        # from their existing shape; never introduce a conflicting dimension.
+        dimensions = list((rows[0].options or {}).keys()) if rows else list(options)
+    if len(dimensions) > 5 or len({k.casefold() for k in dimensions}) != len(dimensions) or set(options) != set(dimensions):
+        raise HTTPException(422, "variant must define every product option dimension")
+    combination = tuple(options[k].casefold() for k in dimensions)
+    for row in rows:
+        if row.id != exclude_id and tuple(str((row.options or {}).get(k, "")).strip().casefold() for k in dimensions) == combination:
+            raise HTTPException(409, "variant option combination already exists")
+    if values.get("active", True) and not (values.get("price_cents") or product.price_cents):
+        raise HTTPException(422, "active variant requires a positive selling price")
+    if not product.option_names:
+        product.option_names = dimensions
+    return {**values, "sku": sku, "options": options}
 
 
 @router.post("/products/{product_id}/variants", dependencies=[Depends(verify_internal)])
 async def variant_create(product_id: str, req: VariantCreateIn,
                          db=Depends(get_db)):
     from MAPstore.backend.domain.catalog_models import ProductVariant
-    await _tenant_product(db, req.tenant_id, product_id)
-    exists = await db.scalar(select(ProductVariant).where(
-        ProductVariant.tenant_id == req.tenant_id,
-        ProductVariant.sku == req.sku))
-    if exists:
-        raise HTTPException(409, "variant sku already exists")
-    row = ProductVariant(product_id=product_id, tenant_id=req.tenant_id,
-                         **req.model_dump(exclude={"tenant_id"}))
+    product = await _tenant_product(db, req.tenant_id, product_id, lock=True)
+    values = await _validated_variant_values(db, product, req.model_dump(exclude={"tenant_id"}))
+    row = ProductVariant(product_id=product_id, tenant_id=req.tenant_id, **values)
     db.add(row)
     await db.flush()
     await db.commit()
+    await invalidate_prefix(f"cat:list:{req.tenant_id}|")
     return {"variant": variant_snapshot(row)}
+
+
+@router.post("/products/{product_id}/variant-schema", dependencies=[Depends(verify_internal)])
+async def variant_schema_update(product_id: str, req: VariantSchemaIn, db=Depends(get_db)):
+    """Atomic reclassification preserves identity/inventory; stale edits fail closed."""
+    from MAPstore.backend.domain.catalog_models import ProductVariant
+    product = await _tenant_product(db, req.tenant_id, product_id, lock=True)
+    rows = (await db.scalars(select(ProductVariant).where(
+        ProductVariant.tenant_id == req.tenant_id, ProductVariant.product_id == product_id
+    ).with_for_update())).all()
+    current = {row.id: row.options or {} for row in rows}
+    if list(product.option_names or []) != req.expected_option_names or current != req.expected_options:
+        raise HTTPException(409, "specifications changed; reload before editing")
+    if not rows or set(req.options) != set(current):
+        raise HTTPException(422, "map every existing SKU exactly once")
+    names = [name.strip() for name in req.option_names]
+    if any(not name or len(name) > 64 for name in names) or len(set(n.casefold() for n in names)) != len(names):
+        raise HTTPException(422, "invalid or duplicate option names")
+    normalized, combinations = {}, set()
+    for vid, options in req.options.items():
+        if set(options) != set(names):
+            raise HTTPException(422, "each SKU must define every dimension")
+        clean = {name: options[name].strip() for name in names}
+        if any(not value or len(value) > 128 for value in clean.values()):
+            raise HTTPException(422, "option values must contain 1-128 characters")
+        combination = tuple(clean[name].casefold() for name in names)
+        if combination in combinations:
+            raise HTTPException(409, "duplicate option combination")
+        combinations.add(combination); normalized[vid] = clean
+    if names == list(product.option_names or []) and normalized == current:
+        return {"ok": True, "updated": 0, "active": product.active}
+    # Reclassifying a sold/reserved SKU could change what fulfillment sees.
+    await _guard_product_delete(db, product)
+    product.option_names = names
+    product.active = False
+    if product.sale_review:
+        product.sale_review = {**product.sale_review, "status": "pending"}
+    for row in rows:
+        row.options = normalized[row.id]
+    await db.commit()
+    await invalidate_prefix(f"cat:list:{req.tenant_id}|")
+    return {"ok": True, "updated": len(rows), "active": False}
+
+
+@router.post("/products/{product_id}/variants/matrix",
+             dependencies=[Depends(verify_internal)])
+async def variant_matrix_create(product_id: str, req: VariantMatrixCreateIn,
+                                db=Depends(get_db)):
+    """Validate and create one complete SKU matrix in a single transaction.
+
+    Matrix creation used to be implemented as N independent HTTP writes.  A
+    collision or network failure therefore left a half-created matrix and an
+    already-mutated product master.  The Catalog owner now validates the whole
+    request before changing either the product dimensions or any variant.
+    """
+    from MAPstore.backend.domain.catalog_models import ProductVariant
+
+    product = await _tenant_product(db, req.tenant_id, product_id, lock=True)
+    dimensions = [name.strip() for name in req.option_names]
+    if any(not name for name in dimensions):
+        raise HTTPException(422, "option names cannot be empty")
+    if len({name.casefold() for name in dimensions}) != len(dimensions):
+        raise HTTPException(422, "option names must be unique")
+
+    request_skus: list[str] = []
+    request_combinations: set[tuple[str, ...]] = set()
+    normalized_rows: list[dict] = []
+    expected_keys = set(dimensions)
+    for index, item in enumerate(req.variants, start=1):
+        sku = item.sku.strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", sku):
+            raise HTTPException(
+                422, f"variant row {index} has an invalid sku")
+        if item.active and not (item.price_cents or product.price_cents):
+            raise HTTPException(422, f"variant row {index} needs a positive selling price")
+        options = {str(key).strip(): str(value).strip()
+                   for key, value in item.options.items()}
+        if set(options) != expected_keys or any(not options[name]
+                                                for name in dimensions):
+            raise HTTPException(
+                422, f"variant row {index} must define every option dimension")
+        combination = tuple(options[name].casefold() for name in dimensions)
+        if combination in request_combinations:
+            raise HTTPException(409, f"duplicate option combination at row {index}")
+        request_combinations.add(combination)
+        request_skus.append(sku)
+        normalized_rows.append({
+            **item.model_dump(), "sku": sku, "options": options,
+        })
+
+    folded_skus = [sku.casefold() for sku in request_skus]
+    if len(set(folded_skus)) != len(folded_skus):
+        raise HTTPException(409, "duplicate sku in matrix")
+
+    existing_rows = (await db.scalars(select(ProductVariant).where(
+        ProductVariant.tenant_id == req.tenant_id,
+        ProductVariant.product_id == product_id,
+    ))).all()
+    current_dimensions = list(product.option_names or [])
+    if existing_rows and current_dimensions != dimensions:
+        raise HTTPException(
+            409, "option dimensions cannot change while variants already exist")
+
+    existing_skus = set((await db.scalars(select(ProductVariant.sku).where(
+        ProductVariant.tenant_id == req.tenant_id,
+        func.lower(ProductVariant.sku).in_(folded_skus),
+    ))).all())
+    if existing_skus:
+        raise HTTPException(409, "variant sku already exists: " +
+                            ", ".join(sorted(existing_skus)))
+
+    existing_combinations = {
+        tuple(str((row.options or {}).get(name, "")).strip().casefold()
+              for name in dimensions)
+        for row in existing_rows
+    }
+    if request_combinations & existing_combinations:
+        raise HTTPException(409, "variant option combination already exists")
+
+    start_order = max((int(row.sort_order or 0) for row in existing_rows),
+                      default=-1) + 1
+    product.option_names = dimensions
+    created = []
+    for index, values in enumerate(normalized_rows):
+        row = ProductVariant(
+            tenant_id=req.tenant_id, product_id=product_id,
+            sort_order=start_order + index, **values)
+        db.add(row)
+        created.append(row)
+    try:
+        await db.flush()
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "variant sku already exists") from exc
+    await invalidate_prefix(f"cat:list:{req.tenant_id}|")
+    return {"created": len(created),
+            "variants": [variant_snapshot(row) for row in created]}
 
 
 @router.put("/products/{product_id}/variants/{variant_id}",
@@ -1044,23 +1574,33 @@ async def variant_create(product_id: str, req: VariantCreateIn,
 async def variant_update(product_id: str, variant_id: str, req: VariantUpdateIn,
                          db=Depends(get_db)):
     from MAPstore.backend.domain.catalog_models import ProductVariant
-    await _tenant_product(db, req.tenant_id, product_id)
+    product = await _tenant_product(db, req.tenant_id, product_id, lock=True)
     row = await db.scalar(select(ProductVariant).where(
         ProductVariant.id == variant_id, ProductVariant.product_id == product_id,
         ProductVariant.tenant_id == req.tenant_id))
     if row is None:
         raise HTTPException(404, "variant not found")
     values = req.model_dump(exclude_unset=True, exclude={"tenant_id"})
-    if values.get("sku") and values["sku"] != row.sku:
-        collision = await db.scalar(select(ProductVariant).where(
-            ProductVariant.tenant_id == req.tenant_id,
-            ProductVariant.sku == values["sku"], ProductVariant.id != row.id))
-        if collision:
-            raise HTTPException(409, "variant sku already exists")
+    if any(value is None for value in values.values()):
+        raise HTTPException(422, "variant fields cannot be null")
+    if "stock" in values and values["stock"] != row.stock:
+        raise HTTPException(409, "use inventory movements to adjust SKU stock")
+    values.pop("stock", None)
+    merged = {key: getattr(row, key) for key in VariantUpdateIn.model_fields if key != "tenant_id"}
+    merged.update(values)
+    checked = await _validated_variant_values(db, product, merged, exclude_id=row.id)
+    if checked["options"] != (row.options or {}) or checked["sku"] != row.sku:
+        await _guard_product_delete(db, product)
+        product.active = False
+    if product.sale_review and any(key in values for key in ("options", "sku", "image_url", "weight_g")):
+        product.sale_review = {**product.sale_review, "status": "pending"}
+        product.active = False
+    values.update(sku=checked["sku"], options=checked["options"])
     for key, value in values.items():
         setattr(row, key, value)
     await db.flush()
     await db.commit()
+    await invalidate_prefix(f"cat:list:{req.tenant_id}|")
     return {"variant": variant_snapshot(row)}
 
 
@@ -1070,13 +1610,13 @@ async def variant_delete(product_id: str, variant_id: str, tenant_id: str,
                          db=Depends(get_db)):
     from MAPstore.backend.domain.catalog_models import ProductVariant
     from app.infra.service_client import OrderClient
-    await _tenant_product(db, tenant_id, product_id)
+    await _tenant_product(db, tenant_id, product_id, lock=True)
     row = await db.scalar(select(ProductVariant).where(
         ProductVariant.id == variant_id, ProductVariant.product_id == product_id,
         ProductVariant.tenant_id == tenant_id))
     if row is None:
         raise HTTPException(404, "variant not found")
-    if await OrderClient().variant_has_open_orders(variant_id):
+    if row.reserved_stock > 0 or await OrderClient().variant_has_open_orders(variant_id):
         raise HTTPException(409, "cannot delete variant with open orders")
     await db.delete(row)
     await db.flush()
@@ -1186,7 +1726,9 @@ async def stock_adjust(req: StockAdjustIn, db=Depends(get_db)):
     lines = [line.model_dump() for line in req.lines]
     request_hash = _stock_adjustment_hash(
         tenant_id, lines, release=req.release,
-        fulfill_reserved=req.fulfill_reserved)
+        fulfill_reserved=req.fulfill_reserved, inventory_delta=req.inventory_delta)
+    legacy_hash = _stock_adjustment_hash(tenant_id, lines, release=req.release, fulfill_reserved=req.fulfill_reserved)
+    accepted_hashes = {request_hash, legacy_hash} if req.inventory_delta else {request_hash}
     try:
         if req.idempotency_key:
             existing = await db.scalar(select(StockAdjustmentIdempotency).where(
@@ -1194,7 +1736,7 @@ async def stock_adjust(req: StockAdjustIn, db=Depends(get_db)):
                 StockAdjustmentIdempotency.idempotency_key ==
                 req.idempotency_key))
             if existing:
-                if existing.request_hash != request_hash:
+                if existing.request_hash not in accepted_hashes:
                     raise HTTPException(
                         409, "idempotency key was already used for another stock adjustment")
                 return {"ok": True, "deduplicated": True}
@@ -1213,13 +1755,13 @@ async def stock_adjust(req: StockAdjustIn, db=Depends(get_db)):
                         StockAdjustmentIdempotency.tenant_id == tenant_id,
                         StockAdjustmentIdempotency.idempotency_key ==
                         req.idempotency_key))
-                if existing and existing.request_hash == request_hash:
+                if existing and existing.request_hash in accepted_hashes:
                     return {"ok": True, "deduplicated": True}
                 raise HTTPException(
                     409, "idempotency key was already used for another stock adjustment")
         ok = await _adjust_owned_stock(
             db, tenant_id, lines, release=req.release,
-            fulfill_reserved=req.fulfill_reserved)
+            fulfill_reserved=req.fulfill_reserved, inventory_delta=req.inventory_delta)
         if ok.get("ok"):
             await db.commit()
         else:
@@ -1273,3 +1815,14 @@ async def review_invites(req: ReviewInvitesIn, db=Depends(get_db)):
         written += 1
     await db.commit()
     return {"written": written}
+
+
+async def _guard_product_delete(db, product):
+    from MAPstore.backend.domain.catalog_models import ProductVariant
+    from app.infra.service_client import OrderClient
+    reserved = await db.scalar(select(ProductVariant.id).where(
+        ProductVariant.tenant_id == product.tenant_id,
+        ProductVariant.product_id == product.id,
+        ProductVariant.reserved_stock > 0).limit(1))
+    if product.preorder_reserved > 0 or product.reserved_stock > 0 or reserved or await OrderClient().product_has_open_orders(product.id):
+        raise HTTPException(409, "cannot delete product with reservations or open orders")

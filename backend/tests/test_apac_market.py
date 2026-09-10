@@ -229,6 +229,38 @@ async def test_apac_unavailable_payment_and_carrier_options_are_not_usable(
         db_session, tenant_id=TENANT, country="SG", available_only=True) == []
 
 
+async def test_apac_card_uses_order_authoritative_payment_route(
+        db_session, client, monkeypatch):
+    """A registered card is usable only when Order selects live Stripe."""
+    from MAPstore.backend.platform_services import payment
+
+    class StripeRoute:
+        provider = "stripe"
+
+        def available(self):
+            return True
+
+        def supported_methods(self, country):
+            assert country == "SG"
+            return ["card"]
+
+    async def selected(db, name="", *, country="", currency=""):
+        assert name == "" and country == "SG" and currency == "SGD"
+        return StripeRoute()
+
+    monkeypatch.setattr(payment, "get_payment_provider", selected)
+    saved = await apac.register_payment_method(
+        db_session, tenant_id=TENANT, code="card", display_name="Card",
+        kind="online", countries=["SG"], currencies=["SGD"],
+        config={"provider": "stripe"})
+    assert saved.available is True and saved.availability == "routable"
+
+    methods = await apac.list_payment_methods(
+        db_session, tenant_id=TENANT, country="SG", currency="SGD")
+    assert [(row.code, row.available, row.availability) for row in methods] == [
+        ("card", True, "routable")]
+
+
 async def test_apac_e4_rejects_credentials_and_invalid_tax_claims(db_session):
     with pytest.raises(ValueError, match="not allowed"):
         await apac.register_payment_method(

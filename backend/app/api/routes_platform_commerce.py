@@ -93,6 +93,7 @@ async def _record_payment_channel_audit(request: Request, auth: AuthContext,
 @router.api_route("/reviews/{review_id}/moderate", methods=["POST"])
 @router.api_route("/reviews/{review_id}", methods=["DELETE"])
 @router.api_route("/shop/blog", methods=["GET", "POST"])
+@router.api_route("/shop/blog/{post_id}/products", methods=["GET", "PUT"])
 @router.api_route("/shop/blog/{post_id}", methods=["PUT", "DELETE"])
 @router.api_route("/shop/newsletter", methods=["GET"])
 @router.api_route("/shop/referrals", methods=["GET"])
@@ -100,6 +101,8 @@ async def _record_payment_channel_audit(request: Request, auth: AuthContext,
 @router.api_route("/content/{content_id}", methods=["PUT", "DELETE"])
 async def catalog_admin_facade(request: Request, auth: AuthContext = padm,
                                db=Depends(get_db)):
+    if request.url.path.startswith("/v1/platform/products") and request.method != "GET":
+        raise HTTPException(403, "self-operated products require a dedicated store account")
     return await _catalog(request, db)
 
 
@@ -130,6 +133,11 @@ async def catalog_admin_facade(request: Request, auth: AuthContext = padm,
 @router.api_route("/shipments/{shipment_id}/tracking", methods=["GET"])
 async def order_admin_facade(request: Request, auth: AuthContext = padm,
                              db=Depends(get_db)):
+    path = request.url.path
+    if (path.startswith("/v1/platform/coupons") or
+            (request.method != "GET" and any(part in path for part in (
+                "/orders/", "/returns/", "/refund-requests/", "/shipments/")))):
+        raise HTTPException(403, "store operations require a dedicated store account")
     response = await _order(request, db)
     if request.url.path.startswith("/v1/platform/payment-channels"):
         # Authentication and actor identity are Platform-owned, so the
@@ -173,6 +181,9 @@ async def payout_provider_webhook_facade(request: Request):
 @router.api_route("/inventory", methods=["GET"])
 async def catalog_ops_facade(request: Request, auth: AuthContext = padm,
                              db=Depends(get_db)):
+    if (request.url.path.startswith("/v1/platform/purchase-orders") or
+            (request.url.path.startswith("/v1/platform/products/") and request.method != "GET")):
+        raise HTTPException(403, "store operations require a dedicated store account")
     return await _catalog(request, db)
 
 
@@ -188,7 +199,7 @@ async def erp_ops_facade(request: Request, auth: AuthContext = padm,
 # SellerShop belongs to PLATFORM (tenant onboarding), so these five operations
 # legitimately remain in the platform database.  Commerce balances/payouts are
 # deliberately not here; they are routed to Order above.
-def _shop_public(row: SellerShop) -> dict:
+def _shop_public(row: SellerShop, commerce_kind: str = "merchant") -> dict:
     return {
         "id": row.id, "tenant_id": row.tenant_id,
         "store_name": row.store_name, "store_slug": row.store_slug,
@@ -196,6 +207,7 @@ def _shop_public(row: SellerShop) -> dict:
         "status": row.status,
         "commission_rate_bps": row.commission_rate_bps,
         "contact_email": row.contact_email,
+        "commerce_kind": commerce_kind,
         "created_at": row.created_at.isoformat(),
         "updated_at": row.updated_at.isoformat(),
     }
@@ -214,6 +226,9 @@ async def admin_list_shops(status: str = "", keyword: str = "",
                            page: int = Query(1, ge=1),
                            page_size: int = Query(50, ge=1, le=200),
                            auth: AuthContext = padm, db=Depends(get_db)):
+    # Only this padm-protected cross-tenant read receives service context.
+    from app.infra.db import set_service_context
+    await set_service_context(db)
     stmt = select(SellerShop)
     if status:
         stmt = stmt.where(SellerShop.status == status)
@@ -226,8 +241,12 @@ async def admin_list_shops(status: str = "", keyword: str = "",
     rows = (await db.scalars(stmt.order_by(SellerShop.created_at.desc())
                              .offset((page - 1) * page_size)
                              .limit(page_size))).all()
+    kinds = dict((await db.execute(select(
+        Tenant.id, Tenant.commerce_kind).where(
+        Tenant.id.in_([row.tenant_id for row in rows])))).all()) if rows else {}
     return {"total": int(total or 0), "page": page, "page_size": page_size,
-            "shops": [_shop_public(row) for row in rows]}
+            "shops": [_shop_public(row, kinds.get(row.tenant_id, "merchant"))
+                      for row in rows]}
 
 
 @router.put("/shops/{tenant_id}")

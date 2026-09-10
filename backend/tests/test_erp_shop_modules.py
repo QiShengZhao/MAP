@@ -97,7 +97,12 @@ def _patch_waffo_checkout(monkeypatch):
     async def fake(self, product_id, currency, **kw):
         return {"checkoutUrl": "https://pay.example/c",
                 "sessionId": "sess-1", "expiresAt": "2026-08-05T00:00:00Z"}
+
+    async def fake_product(self, product_id):
+        return {"id": product_id, "status": "active"}
+
     monkeypatch.setattr(waffo.PancakeClient, "__init__", fake_init)
+    monkeypatch.setattr(waffo.PancakeClient, "get_onetime_product", fake_product)
     monkeypatch.setattr(waffo.PancakeClient, "create_checkout_session", fake)
 
 

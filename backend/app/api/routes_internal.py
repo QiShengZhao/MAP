@@ -163,3 +163,9 @@ async def sidecar_artifact(req: SidecarArtifactReq, db=Depends(get_db)):
             json.dumps({"seq": 0, "type": "artifact.created",
                         "payload": {"artifact_id": a.id, "name": a.name}}))
     return {"ok": True, "artifact_id": a.id}
+
+
+@router.get("/platform/erp-identity", dependencies=[Depends(verify_internal)])
+async def internal_erp_identity(user_id: str, tenant_id: str, enforce_scope: bool = True, db=Depends(get_db)):
+    from app.security.erp_identity import resolve_erp_identity
+    return await resolve_erp_identity(db, user_id, tenant_id, enforce_scope=enforce_scope)

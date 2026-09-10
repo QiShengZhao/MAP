@@ -49,7 +49,10 @@ async def ensure_follow_up_task(db, *, tenant_id: str, run_id: str,
         connection = await db.scalar(select(ErpChannelConnection).where(
             ErpChannelConnection.tenant_id == tenant_id,
             ErpChannelConnection.channel == provider,
-            ErpChannelConnection.status == "connected"))
+            # A supplier callback can be configured independently of a sales
+            # channel's catalog/order sync verification.  It is still sent
+            # only through a persisted, validated callback URL.
+            ErpChannelConnection.status.in_(("connected", "configured"))))
         if connection:
             status = "queued"
     task = ErpSupplierFollowUpTask(
@@ -82,7 +85,7 @@ async def send_follow_up(task, connection) -> dict:
 
 
 async def process_follow_up_tasks(db, *, limit: int = 50, sender=None) -> int:
-    """发送已连接供应商任务，失败按退避重试，成功只发送一次。"""
+    """发送已配置供应商回调任务，失败按退避重试，成功只发送一次。"""
     now = datetime.utcnow()
     tasks = (await db.scalars(select(ErpSupplierFollowUpTask).where(
         ErpSupplierFollowUpTask.status == "queued",
@@ -95,7 +98,7 @@ async def process_follow_up_tasks(db, *, limit: int = 50, sender=None) -> int:
         connection = await db.scalar(select(ErpChannelConnection).where(
             ErpChannelConnection.tenant_id == task.tenant_id,
             ErpChannelConnection.channel == task.provider,
-            ErpChannelConnection.status == "connected"))
+            ErpChannelConnection.status.in_(("connected", "configured"))))
         if not connection:
             task.status = "awaiting_connector"
             task.last_error = "supplier channel connection is not ready"

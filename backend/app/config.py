@@ -78,6 +78,10 @@ class Settings(BaseSettings):
         "http://localhost:5174", "http://127.0.0.1:5174",
     ]
     TRUSTED_HOSTS: list[str] = ["*"]
+    # Capability-token storefront previews may be embedded only by this
+    # explicit CSP ancestor allowlist.  Same-origin proxy deployments work
+    # without configuration; a separately hosted ERP editor must opt in.
+    STOREFRONT_PREVIEW_FRAME_ANCESTORS: list[str] = ["'self'"]
     # 双端运行时配置：前端 API 基址（空=同源）；桌面客户端/独立域名部署时指向 API 网关
     PUBLIC_API_BASE: str = ""
     # OAuth 社交登录（海外用户注册）：PUBLIC_BASE_URL 用于拼回调与前端跳转地址
@@ -290,14 +294,17 @@ class Settings(BaseSettings):
     TRACK17_API_KEY: str = ""
     TRACK17_API_BASE: str = "https://api.17track.net/track/v2.2"
     TRACK17_POLL_MINUTES: int = 30
-    # 跨境承运商下单凭据只注入 ERP。ERP 中的 carrier.config 只能保存
-    # 目的国/服务产品等非敏感路由字段，绝不能保存 app secret 或 API key。
+    LOGISTICS_POLL_MINUTES: int = 30
+    # 跨境承运商下单凭据注入 ERP；YunExpress 同一账户也注入 Order 供其
+    # owner-side 轨迹轮询。carrier.config 只能保存目的国/服务产品等非敏感
+    # 路由字段，绝不能保存 app secret 或 API key。
     FOURPX_APP_KEY: str = ""
     FOURPX_APP_SECRET: str = ""
     FOURPX_API_BASE: str = "https://open.au.4px.com/router/api/service"
-    YUNEXPRESS_CUSTOMER_CODE: str = ""
-    YUNEXPRESS_API_KEY: str = ""
-    YUNEXPRESS_API_BASE: str = ""
+    YUNEXPRESS_APP_ID: str = ""
+    YUNEXPRESS_APP_SECRET: str = ""
+    YUNEXPRESS_SOURCE_KEY: str = ""
+    YUNEXPRESS_API_BASE: str = "https://openapi-sbx.yunexpress.cn"
     ERP_SUPPLIER_WEBHOOK_SECRET: str = ""
 
     # 二期批次 A · N4：轨迹归档（L-E 数据管道）。默认开——这条管道的价值全在
@@ -551,7 +558,8 @@ class Settings(BaseSettings):
         return (init_settings, _CorsAllowlistEnvSource(settings_cls),
                 dotenv_settings, file_secret_settings)
 
-    @field_validator("JWT_KEYS", "CORS_ORIGINS", "TRUSTED_HOSTS", mode="before")
+    @field_validator("JWT_KEYS", "CORS_ORIGINS", "TRUSTED_HOSTS",
+                     "STOREFRONT_PREVIEW_FRAME_ANCESTORS", mode="before")
     @classmethod
     def _parse_json_list_or_dict(cls, v: Any):
         if isinstance(v, str):
@@ -572,6 +580,26 @@ class Settings(BaseSettings):
                         return values
                 return v
         return v
+
+    @field_validator("STOREFRONT_PREVIEW_FRAME_ANCESTORS")
+    @classmethod
+    def _validate_storefront_preview_frame_ancestors(cls, values: list[str]) -> list[str]:
+        """Accept only CSP-safe same-origin or absolute-origin ancestors."""
+        if not values:
+            raise ValueError("STOREFRONT_PREVIEW_FRAME_ANCESTORS must not be empty")
+        normalized: list[str] = []
+        for value in values:
+            source = value.strip()
+            if source == "'self'":
+                normalized.append(source)
+                continue
+            parsed = urlsplit(source)
+            if (parsed.scheme not in {"http", "https"} or not parsed.netloc
+                    or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+                raise ValueError(
+                    "STOREFRONT_PREVIEW_FRAME_ANCESTORS entries must be 'self' or an absolute origin")
+            normalized.append(f"{parsed.scheme}://{parsed.netloc}")
+        return list(dict.fromkeys(normalized))
 
     @model_validator(mode="after")
     def _production_hardening(self):

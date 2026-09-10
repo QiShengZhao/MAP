@@ -2,6 +2,9 @@
 
 覆盖：initialize / initialized 通知 / tools/list / tools/call 分发 /
 认证失败 / 未知工具 / 业务错误（采购单不存在）。
+
+MCP 是 Agent 平台进入电商域的唯一内部、认证边界；默认 ERP 不再把旧
+Agent/铺货审批动作发布为 MCP 工具。本文件因此只固定电商自主可读工具契约。
 工具内层查询逻辑（真实 DB/RLS）由 shop-erp 集成环境覆盖。
 """
 import pytest
@@ -95,9 +98,10 @@ async def test_tools_list(client, monkeypatch, auth_ctx):
     names = [t["name"] for t in tools]
     assert names == ["product.search", "inventory.get_available",
                      "replenishment.suggest", "supplier.list_offers",
-                     "purchase.list", "purchase.track",
-                     "channel.sync_1688", "distribution.plan",
-                     "distribution.approve"]
+                     "purchase.list", "purchase.track"]
+    # 供货导入只能走 ERP 自己的「拉取 → 冻结预览 → 显式 apply」流程；
+    # 旧 Agent/distribution 写动作不能通过 MCP 重新暴露为旁路。
+    assert {"channel.sync_1688", "distribution.plan", "distribution.approve"}.isdisjoint(names)
     for t in tools:
         assert t["inputSchema"]["type"] == "object"
 

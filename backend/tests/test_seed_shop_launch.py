@@ -33,7 +33,9 @@ def test_launch_has_cross_region_markets_with_conservative_pricing():
     us = set(seed.US_ZONE["countries"])
     global_countries = set(seed.GLOBAL_ZONE["countries"])
     assert global_countries == {
-        "CA", "GB", "DE", "JP", "SG", "AU", "BR", "ZA", "AE",
+        "CA", "GB", "CN", "TW", "HK", "DE", "FR", "ES", "PT", "IT",
+        "NL", "RU", "PL", "SE", "TR", "JP", "KR", "SG", "MY", "TH",
+        "VN", "ID", "IN", "AU", "BR", "ZA", "AE", "IL",
     }
     assert us.isdisjoint(global_countries)
     assert all(len(code) == 2 and code.isalpha() and code == code.upper()

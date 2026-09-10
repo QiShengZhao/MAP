@@ -31,7 +31,7 @@ def test_facade_has_every_legacy_commerce_url():
         "/products/{product_id}/variants", "/variants/{variant_id}",
         "/categories", "/categories/{category_id}", "/reviews",
         "/reviews/{review_id}", "/reviews/{review_id}/moderate",
-        "/shop/blog", "/shop/blog/{post_id}", "/shop/newsletter",
+        "/shop/blog", "/shop/blog/{post_id}", "/shop/blog/{post_id}/products", "/shop/newsletter",
         "/shop/referrals", "/orders", "/orders/export.csv",
         "/orders/{order_id}/ship", "/orders/{order_id}/refund",
         "/orders/erp-stock-outbox",
@@ -77,7 +77,7 @@ def test_facade_methods_are_implemented_by_the_declared_owner_services():
         "/products/{product_id}/variants", "/variants/{variant_id}",
         "/categories", "/categories/{category_id}", "/reviews",
         "/reviews/{review_id}", "/reviews/{review_id}/moderate",
-        "/shop/blog", "/shop/blog/{post_id}", "/shop/newsletter",
+        "/shop/blog", "/shop/blog/{post_id}", "/shop/blog/{post_id}/products", "/shop/newsletter",
         "/shop/referrals",
     }
     order_paths = _paths(facade) - catalog_paths - {

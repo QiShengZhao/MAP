@@ -64,6 +64,8 @@ def test_catalog_process_exposes_public_seo_router() -> None:
 
 @pytest.mark.parametrize(("setting_name", "path"), [
     ("CATALOG_SERVICE_URL", "/sitemap.xml"),
+    ("CATALOG_SERVICE_URL", "/v1/shop/marketplace/products"),
+    ("CATALOG_SERVICE_URL", "/v1/platform/storefront/pages"),
     ("ORDER_SERVICE_URL", "/v1/shop/orders"),
     ("SUPPORT_SERVICE_URL", "/v1/support/tickets"),
     ("ERP_SERVICE_URL", "/v1/erp/inventory"),
@@ -97,7 +99,7 @@ def test_gateway_preserves_catalog_response(monkeypatch) -> None:
     assert response.headers["location"] == "/product/vase"
 
 
-@pytest.mark.parametrize("path", ["/store", "/store/", "/store/assets/app.js",
+@pytest.mark.parametrize("path", ["/v1/shop/marketplace/products", "/store", "/store/", "/store/assets/app.js",
                                   "/store/product/blue-vase"])
 def test_storefront_html_assets_and_deep_links_stay_catalog_owned(
         monkeypatch, path: str) -> None:
@@ -208,6 +210,7 @@ def test_gateway_uses_longest_domain_ownership_and_hides_internal(monkeypatch) -
         ("/v1/shop/contact", "SUPPORT_SERVICE_URL", "support"),
         ("/v1/support/tickets", "SUPPORT_SERVICE_URL", "support"),
         ("/v1/erp/catalog/model/products/p-1", "CATALOG_SERVICE_URL", "catalog"),
+        ("/v1/platform/storefront/pages", "CATALOG_SERVICE_URL", "catalog"),
         ("/v1/erp/inventory", "ERP_SERVICE_URL", "erp"),
         ("/v1/merchant/products", "ERP_SERVICE_URL", "erp"),
     ]
@@ -234,6 +237,7 @@ def test_ingress_routes_public_storefront_to_catalog() -> None:
         assert routes["/v1/erp"] == "shop-erp"
         assert routes["/v1/merchant"] == "shop-erp"
         for prefix in ("/v1/erp/catalog/model", "/v1/erp/storefront",
+                       "/v1/platform/storefront",
                        "/v1/erp/ugc", "/v1/shop/catalog/model",
                        "/v1/shop/storefront", "/v1/shop/ugc"):
             assert routes[prefix] == "shop-catalog"

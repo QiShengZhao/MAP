@@ -247,15 +247,15 @@ jobs:
 
       - name: Apply manifests
         run: |
-          kubectl -n agent-platform delete job db-migrate --ignore-not-found
+          kubectl -n agent-platform delete job commerce-schema-release --ignore-not-found
           kubectl apply -f backend/deploy/k8s.yaml
           kubectl apply -f backend/deploy/k8s-shop.yaml
 
       - name: Wait for DB migrations
         run: |
           kubectl -n agent-platform wait --for=condition=complete \
-            job/db-migrate --timeout=300s || {
-              kubectl -n agent-platform logs job/db-migrate --tail=100
+            job/commerce-schema-release --timeout=300s || {
+              kubectl -n agent-platform logs job/commerce-schema-release --tail=100
               exit 1
             }
 
@@ -308,7 +308,7 @@ jobs:
           exit 1
 
       - name: Migrate database
-        run: docker compose --profile tools run --rm db-migrate
+        run: docker compose --profile platform-tools run --rm platform-db-migrate
 
       - name: Start API
         run: docker compose up -d api

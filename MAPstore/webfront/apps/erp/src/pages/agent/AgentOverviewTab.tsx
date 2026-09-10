@@ -2,14 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import { Spinner, useAuth } from "@map/shared";
 import { Card } from "../../components/ui";
 import { Link } from "react-router-dom";
-import { erpApi } from "../../api";
+import { agentApi } from "../../agentApi";
 import { Badge, statusTone } from "../../components/ui";
 
 export function AgentOverviewTab() {
   const { api } = useAuth();
-  const agent = useQuery({ queryKey: ["erp", "agent-runs", ""], queryFn: () => erpApi(api).agentRuns() });
-  const workflows = useQuery({ queryKey: ["erp", "agent-workflow-runs-overview"], queryFn: () => erpApi(api).agentWorkflowRuns({ limit: 50 }) });
-  const health = useQuery({ queryKey: ["erp", "ops-health"], queryFn: () => erpApi(api).opsHealth() });
+  const agent = useQuery({ queryKey: ["erp", "agent-runs", ""], queryFn: () => agentApi(api).agentRuns() });
+  const workflows = useQuery({ queryKey: ["erp", "agent-workflow-runs-overview"], queryFn: () => agentApi(api).agentWorkflowRuns({ limit: 50 }) });
+  const health = useQuery({ queryKey: ["erp", "ops-health"], queryFn: () => agentApi(api).opsHealth() });
 
   const runs = agent.data?.runs ?? [];
   const wfRuns = workflows.data ?? [];

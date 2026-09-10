@@ -1,11 +1,16 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, useEffect } from "react";
 import { shopApi, currentLang, wishlistStore } from "./client";
+import type { MarketplaceProductsParams } from "./types";
 import { session } from "./session";
 
 // ---------- 商品 / 分类 ----------
+export const useMarketplaceProducts = (params?: MarketplaceProductsParams, enabled = true) =>
+  useQuery({ queryKey: ["marketplace-products", currentLang(), params ?? {}],
+    queryFn: () => shopApi.getMarketplaceProducts(params), enabled, staleTime: 0, retry: false });
+
 export const useCategories = () =>
-  useQuery({ queryKey: ["categories", currentLang()], queryFn: shopApi.getCategories, staleTime: 5 * 60_000 });
+  useQuery({ queryKey: ["categories", currentLang()], queryFn: shopApi.getCategories, staleTime: 5 * 60_000, retry: false });
 
 export const useProducts = (params?: Record<string, any>, enabled = true) =>
   useQuery({
@@ -13,6 +18,7 @@ export const useProducts = (params?: Record<string, any>, enabled = true) =>
     queryFn: () => shopApi.getProducts(params),
     staleTime: 60_000,
     enabled,
+    retry: false,
   });
 
 export const useProduct = (idOrSlug?: string, shop?: string) =>
@@ -20,6 +26,7 @@ export const useProduct = (idOrSlug?: string, shop?: string) =>
     queryKey: ["product", idOrSlug, shop, currentLang()],
     queryFn: () => shopApi.getProduct(idOrSlug as string, shop),
     enabled: !!idOrSlug,
+    retry: false,
   });
 
 export const useReviews = (idOrSlug?: string, shop?: string) =>
@@ -27,6 +34,7 @@ export const useReviews = (idOrSlug?: string, shop?: string) =>
     queryKey: ["reviews", idOrSlug, shop],
     queryFn: () => shopApi.getReviews(idOrSlug as string, shop),
     enabled: !!idOrSlug,
+    retry: false,
   });
 
 export const useProductQa = (idOrSlug?: string, shop?: string) =>
@@ -34,6 +42,7 @@ export const useProductQa = (idOrSlug?: string, shop?: string) =>
     queryKey: ["product-qa", idOrSlug, shop, currentLang()],
     queryFn: () => shopApi.getProductQa(idOrSlug as string, shop),
     enabled: !!idOrSlug,
+    retry: false,
   });
 
 export const useAskProductQuestion = (idOrSlug?: string, shop?: string) => {
@@ -78,13 +87,14 @@ export const useCollection = (handle: string, params?: Record<string, any>) =>
     queryKey: ["collection", handle, currentLang(), params ?? {}],
     queryFn: () => shopApi.getCollection(handle, params),
     staleTime: 60_000,
+    retry: false,
   });
 
 export const useSaleProducts = (params?: Record<string, any>) =>
-  useQuery({ queryKey: ["sale", currentLang(), params ?? {}], queryFn: () => shopApi.getSaleProducts(params), staleTime: 60_000 });
+  useQuery({ queryKey: ["sale", currentLang(), params ?? {}], queryFn: () => shopApi.getSaleProducts(params), staleTime: 60_000, retry: false });
 
 export const useKits = (params?: Record<string, any>) =>
-  useQuery({ queryKey: ["kits", currentLang(), params ?? {}], queryFn: () => shopApi.getKits(params), staleTime: 60_000 });
+  useQuery({ queryKey: ["kits", currentLang(), params ?? {}], queryFn: () => shopApi.getKits(params), staleTime: 60_000, retry: false });
 
 // [后端待补] 全站评价流
 export const useAllReviews = (params?: Record<string, any>) =>
@@ -108,6 +118,16 @@ export const useContent = (type?: string) =>
     queryKey: ["content", type, currentLang()],
     queryFn: () => shopApi.getContent(type),
     staleTime: 60_000,
+    retry: false,
+  });
+
+/** 店铺装修主题只在服务端明确返回配置时应用；失败必须让调用方可见。 */
+export const useStorefrontTheme = () =>
+  useQuery({
+    queryKey: ["storefront-theme"],
+    queryFn: shopApi.getStorefrontTheme,
+    staleTime: 5 * 60_000,
+    retry: false,
   });
 
 export const useStorefrontPage = (slug?: string) =>

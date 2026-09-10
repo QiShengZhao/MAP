@@ -6,7 +6,10 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from MAPstore.backend.domain.fulfillment_saga_models import ErpFulfillmentSaga
+from MAPstore.backend.domain.fulfillment_saga_models import (
+    ErpFulfillmentSaga,
+    ErpYunExpressBookingReceipt,
+)
 from MAPstore.services.shop_erp import fulfillment_saga
 
 def test_movement_ref_contains_line_and_variant_identity():
@@ -44,7 +47,7 @@ async def test_order_rpc_retry_does_not_repeat_committed_stock(db_session,
             calls["order"] += 1
             if calls["order"] == 1:
                 raise OSError("order service timeout")
-            return {"ok": True}
+            return {"id": "shipment-saga-1"}
 
     monkeypatch.setattr(fulfillment_saga, "atomic_adjust_stock", fake_stock)
     monkeypatch.setattr(fulfillment_saga, "erp_order_client", FlakyOrderClient())
@@ -65,6 +68,7 @@ async def test_order_rpc_retry_does_not_repeat_committed_stock(db_session,
     assert row.status == "completed"
     assert row.stock_applied is True
     assert row.order_shipment_applied is True
+    assert row.order_shipment_id == "shipment-saga-1"
     assert calls == {"stock": 1, "order": 2}
 
 
@@ -81,6 +85,98 @@ async def test_enqueue_is_idempotent_for_same_operation(db_session):
     second = await fulfillment_saga.enqueue_fulfillment_saga(db_session, **kwargs)
     assert second.id == first.id
     assert (await db_session.scalars(select(ErpFulfillmentSaga))).all() == [first]
+
+
+@pytest.mark.asyncio
+async def test_booking_succeeded_intent_waits_for_explicit_handover(db_session):
+    """A label booking alone must not move inventory or mark an order shipped."""
+    saga = ErpFulfillmentSaga(
+        tenant_id="tenant-yun", batch_id="batch-yun", order_id="order-yun",
+        operation_key="fulfillment:batch-yun:order-yun",
+        warehouse_id="warehouse-yun", carrier="yunexpress",
+        tracking_no="YT-REAL-1", items=[], status="booking_succeeded")
+    db_session.add(saga)
+    await db_session.commit()
+
+    claimed = await fulfillment_saga._claim(
+        db_session, limit=10, now=datetime.utcnow())
+
+    assert claimed == []
+    await db_session.refresh(saga)
+    assert saga.status == "booking_succeeded"
+
+
+@pytest.mark.asyncio
+async def test_yunexpress_saga_uses_immutable_receipt_tracking_for_order_shipment(
+        db_session, monkeypatch):
+    """The Order RPC receives the receipt number, not a mutable UI value."""
+    saga = ErpFulfillmentSaga(
+        id="saga-receipt-dispatch", tenant_id="tenant-receipt-dispatch",
+        batch_id="batch-receipt-dispatch", order_id="order-receipt-dispatch",
+        operation_key="fulfillment:receipt-dispatch", warehouse_id="warehouse-1",
+        carrier="yunexpress", tracking_no="YT-RECEIPT-DISPATCH",
+        items=[{"order_item_id": "line-1", "product_id": "p-1",
+                "variant_id": "v-1", "qty": 1}],
+    )
+    receipt = ErpYunExpressBookingReceipt(
+        id="receipt-dispatch", tenant_id=saga.tenant_id, batch_id=saga.batch_id,
+        saga_id=saga.id, order_id=saga.order_id, provider="yunexpress",
+        service_code="YUN-TEST", customer_order_no="SHOP-DISPATCH",
+        destination_country="US", tracking_no=saga.tracking_no,
+        payload_sha256="d" * 64, status="accepted")
+    db_session.add_all([saga, receipt])
+    await db_session.commit()
+
+    stock_calls = []
+    shipment_payloads = []
+
+    async def stock(*args, **kwargs):
+        stock_calls.append((args, kwargs))
+        return 0
+
+    class OrderClient:
+        async def create_shipment(self, tenant_id, payload, db=None):
+            shipment_payloads.append((tenant_id, payload))
+            return {"id": "order-shipment-receipt-1"}
+
+    monkeypatch.setattr(fulfillment_saga, "atomic_adjust_stock", stock)
+    monkeypatch.setattr(fulfillment_saga, "erp_order_client", OrderClient())
+
+    assert await fulfillment_saga.process_fulfillment_saga(
+        db_session, saga.id) is True
+    await db_session.refresh(saga)
+    assert saga.order_shipment_applied is True
+    assert saga.order_shipment_id == "order-shipment-receipt-1"
+    assert shipment_payloads[0][1]["tracking_no"] == "YT-RECEIPT-DISPATCH"
+    assert len(stock_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_yunexpress_saga_refuses_mismatched_receipt_before_stock(
+        db_session, monkeypatch):
+    saga = ErpFulfillmentSaga(
+        id="saga-receipt-conflict", tenant_id="tenant-receipt-conflict",
+        batch_id="batch-receipt-conflict", order_id="order-receipt-conflict",
+        operation_key="fulfillment:receipt-conflict", warehouse_id="warehouse-1",
+        carrier="yunexpress", tracking_no="YT-UI-OVERRIDE",
+        items=[{"order_item_id": "line-1", "product_id": "p-1",
+                "variant_id": "v-1", "qty": 1}],
+    )
+    receipt = ErpYunExpressBookingReceipt(
+        id="receipt-conflict", tenant_id=saga.tenant_id, batch_id=saga.batch_id,
+        saga_id=saga.id, order_id=saga.order_id, provider="yunexpress",
+        service_code="YUN-TEST", customer_order_no="SHOP-CONFLICT",
+        destination_country="US", tracking_no="YT-PROVIDER-1",
+        payload_sha256="e" * 64, status="accepted")
+    db_session.add_all([saga, receipt])
+    await db_session.commit()
+
+    async def must_not_move_stock(*args, **kwargs):
+        raise AssertionError("receipt mismatch must stop before stock movement")
+
+    monkeypatch.setattr(fulfillment_saga, "atomic_adjust_stock", must_not_move_stock)
+    with pytest.raises(RuntimeError, match="booking receipt conflicts"):
+        await fulfillment_saga.process_fulfillment_saga(db_session, saga.id)
 
 
 @pytest.mark.asyncio

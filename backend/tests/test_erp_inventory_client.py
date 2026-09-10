@@ -303,6 +303,63 @@ async def test_checkout_saga_expires_orphan_stripe_and_releases_stock(
                      ("release", "checkout:checkout-saga-orphan:release")]
 
 
+async def test_paid_orphan_with_pending_refund_keeps_stock_reserved(
+        db_session, monkeypatch):
+    """Recovery cannot release inventory until Stripe proves refund succeeded."""
+    from MAPstore.backend.domain.order_models import CheckoutSaga
+    from MAPstore.services.shop_order import maintenance
+    from MAPstore.services.shop_order.refund_service import RefundNotSettledError
+
+    saga = CheckoutSaga(
+        checkout_key="checkout-saga-paid-pending", request_hash="h",
+        tenant_id="seller-1", order_no="SHOP-SAGA-PAID-PENDING",
+        stock_operation_key="checkout:checkout-saga-paid-pending",
+        stock_lines=[{"product_id": "p-1", "variant_id": "", "qty": 1,
+                      "idempotency_key": "reserve-key-paid-pending"}],
+        payment_provider="stripe", status="checkout_created",
+        provider_ref="cs_paid_pending", checkout_payload={})
+    db_session.add(saga)
+    await db_session.commit()
+    calls = []
+
+    class FakeProvider:
+        async def retrieve(self, provider_ref):
+            calls.append(("retrieve", provider_ref))
+            return {"payment_status": "paid", "payment_intent": "pi_pending"}
+
+        async def refund(self, payment_ref, **kwargs):
+            calls.append(("refund", payment_ref, kwargs["idempotency_key"]))
+            return {"id": "re_pending", "status": "pending"}
+
+        async def retrieve_refund(self, refund_ref):
+            calls.append(("retrieve_refund", refund_ref))
+            return {"id": refund_ref, "status": "pending"}
+
+    async def adjust(lines, *, release=False, idempotency_key="", **kwargs):
+        calls.append(("release" if release else "reserve", idempotency_key))
+        return {"ok": True}
+
+    async def fake_get_provider(*args, **kwargs):
+        return FakeProvider()
+
+    import MAPstore.backend.platform_services.payment as payment
+    monkeypatch.setattr(maintenance.catalog_client, "adjust_stock", adjust)
+    monkeypatch.setattr(payment, "get_payment_provider", fake_get_provider)
+
+    with pytest.raises(RefundNotSettledError, match="not settled"):
+        await maintenance._recover_checkout_saga(db_session, saga)
+    await db_session.rollback()
+    await db_session.refresh(saga)
+    assert saga.status == "checkout_created"
+    assert not any(call[0] == "release" for call in calls)
+    assert calls == [
+        ("reserve", "reserve-key-paid-pending"),
+        ("retrieve", "cs_paid_pending"),
+        ("refund", "pi_pending", f"map-orphan-refund:{saga.id}"),
+        ("retrieve_refund", "re_pending"),
+    ]
+
+
 async def test_erp_inventory_rpc_retry_does_not_double_decrement(
         db_session, monkeypatch):
     from sqlalchemy import func

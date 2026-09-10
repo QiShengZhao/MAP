@@ -1,0 +1,11 @@
+Sending build context to Docker daemon  1.675MB
+Step 1/3 : FROM sha256:8a2c82e2ed57a37dffa9f0d85b2d1b9c5bcbc8dd64f0caaf7bc8ee96c90f88a3
+ ---> 8a2c82e2ed57
+Step 2/3 : COPY erp/ /srv/backend/
+ ---> 2e12380f5d18
+Step 3/3 : RUN python -c "from pathlib import Path; [p.unlink() for d in ('/srv/backend/app','/srv/backend/MAPstore/runtime') for p in Path(d).rglob('._*') if p.is_file()]" && python -m compileall -q /srv/backend/app /srv/backend/MAPstore/runtime
+ ---> Running in da9078c35cd8
+Removing intermediate container da9078c35cd8
+ ---> 1e2f9c772ace
+Successfully built 1e2f9c772ace
+Successfully tagged map-erp:erp-accounts-20260909

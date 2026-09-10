@@ -186,7 +186,7 @@ async def bundle_lines_for_order(db, *, tenant_id: str, product_id: str,
         if child is None:
             raise BundleStockError(f"bundle child not found: {item.child_id}")
         need = item.qty * requested_qty
-        if (child.stock or 0) - (child.reserved_stock or 0) < need:
+        if (child.stock or 0) < need:
             raise BundleStockError(f"bundle child out of stock: {child.name}")
         lines.append({"product_id": child.id, "qty": need})
     return lines

@@ -7,7 +7,8 @@
 #   shop-catalog-db / shop-order-db / shop-support-db / shop-erp-db
 #   每个域使用独立 Postgres 实例；shop-*-env Secret 按服务隔离数据库凭据。
 #   禁止商城 Pod 使用 envFrom: platform-env（它包含平台及其他域凭据）。
-#   切库步骤见 backend/scripts/split_databases.py 模块注释。
+#   已有 Order/ERP 库的发布仅能运行 commerce-schema-release Job：它只读取
+#   两个 owner admin URL，绝不运行通用 init_db/Alembic 或 split_databases。
 #
 # ── 跨服务寻址 ───────────────────────────────────────────────────────
 #   PLATFORM_SERVICE_URL → api（用户概要/平台租户）
@@ -116,6 +117,12 @@ spec:
             - { name: STRIPE_SHOP_KEY, valueFrom: { secretKeyRef: { name: shop-order-env, key: STRIPE_SHOP_KEY } } }
             - { name: STRIPE_SHOP_WEBHOOK_SECRET, valueFrom: { secretKeyRef: { name: shop-order-env, key: STRIPE_SHOP_WEBHOOK_SECRET } } }
             - { name: SECRET_ENCRYPTION_KEYS, valueFrom: { secretKeyRef: { name: shop-order-env, key: SECRET_ENCRYPTION_KEYS } } }
+            - { name: TRACK17_API_KEY, valueFrom: { secretKeyRef: { name: shop-order-env, key: TRACK17_API_KEY } } }
+            - { name: LOGISTICS_POLL_MINUTES, value: "30" }
+            - { name: YUNEXPRESS_APP_ID, valueFrom: { secretKeyRef: { name: shop-order-env, key: YUNEXPRESS_APP_ID } } }
+            - { name: YUNEXPRESS_APP_SECRET, valueFrom: { secretKeyRef: { name: shop-order-env, key: YUNEXPRESS_APP_SECRET } } }
+            - { name: YUNEXPRESS_SOURCE_KEY, valueFrom: { secretKeyRef: { name: shop-order-env, key: YUNEXPRESS_SOURCE_KEY } } }
+            - { name: YUNEXPRESS_API_BASE, valueFrom: { secretKeyRef: { name: shop-order-env, key: YUNEXPRESS_API_BASE } } }
             # Transactional mail is required by shop-order readiness in
             # production. Keep credentials in the service-specific Secret;
             # never use envFrom or the platform Secret here.
@@ -217,14 +224,15 @@ spec:
     - type: Resource
       resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
 ---
-# 数据库迁移 Job 模板：每次发版对每个库各跑一次（argo/CI 里以不同
-# DATABASE_URL 覆盖多次 create）。也可直接用 split_databases.py migrate。
+# Commerce schema release Job: only ORDER/ERP migration-owner credentials are
+# mounted.  Never use platform-env here and never run init_db/Alembic head
+# against a commerce database; Agent/platform authority releases independently.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: db-migrate
+  name: commerce-schema-release
   namespace: agent-platform
-  labels: { app: db-migrate }
+  labels: { app: commerce-schema-release }
 spec:
   ttlSecondsAfterFinished: 3600
   backoffLimit: 2
@@ -232,11 +240,26 @@ spec:
     spec:
       restartPolicy: Never
       containers:
-        - name: migrate
-          image: ghcr.io/qishengzhao/map-shop-erp:latest
+        - name: commerce-schema-release
+          image: ghcr.io/qishengzhao/map-shop-order:latest
           workingDir: /srv/backend
-          command: ["python", "scripts/split_databases.py", "migrate"]
-          envFrom: [{ secretRef: { name: platform-env } }]
+          command: ["python", "scripts/commerce_schema_release.py", "apply-and-verify"]
+          env:
+            - { name: ENV, value: "production" }
+            - { name: SERVICE_ROLE, value: "commerce-schema-release" }
+            - { name: DATABASE_URL, value: "" }
+            - { name: DATABASE_ADMIN_URL, value: "" }
+            - { name: AGENT_CONTROL_DATABASE_URL, value: "" }
+            - { name: AGENT_CONTROL_DATABASE_ADMIN_URL, value: "" }
+            - { name: CATALOG_DATABASE_URL, value: "" }
+            - { name: CATALOG_DATABASE_ADMIN_URL, value: "" }
+            - { name: SUPPORT_DATABASE_URL, value: "" }
+            - { name: SUPPORT_DATABASE_ADMIN_URL, value: "" }
+            - { name: ORDER_DATABASE_URL, value: "" }
+            - { name: ERP_DATABASE_URL, value: "" }
+            - { name: DB_ALLOW_SHARED_FALLBACK, value: "false" }
+            - { name: ORDER_DATABASE_ADMIN_URL, valueFrom: { secretKeyRef: { name: commerce-schema-release-env, key: ORDER_DATABASE_ADMIN_URL } } }
+            - { name: ERP_DATABASE_ADMIN_URL, valueFrom: { secretKeyRef: { name: commerce-schema-release-env, key: ERP_DATABASE_ADMIN_URL } } }
 ---
 # 入口路由：/v1/shop 按路径前缀切到 catalog / order，/v1/support 到 support，
 # 其余（平台 API、SEO 页、静态门面）落到 api。/internal/* 无规则 = 不可达。
@@ -280,7 +303,11 @@ spec:
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           - { path: /v1/erp/storefront, pathType: Prefix,
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/platform/storefront, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           - { path: /v1/erp/ugc, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/marketplace, pathType: Prefix,
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           - { path: /v1/shop/categories, pathType: Prefix,
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
@@ -364,6 +391,15 @@ spec:
             - { name: SUPPORT_SERVICE_URL, value: "http://shop-support:8000" }
             - { name: PLATFORM_SERVICE_URL, value: "http://api:8000" }
             - { name: ERP_SUPPLIER_WEBHOOK_SECRET, valueFrom: { secretKeyRef: { name: shop-erp-env, key: ERP_SUPPLIER_WEBHOOK_SECRET } } }
+            - { name: TRACK17_API_KEY, valueFrom: { secretKeyRef: { name: shop-erp-env, key: TRACK17_API_KEY } } }
+            - { name: LOGISTICS_POLL_MINUTES, value: "30" }
+            - { name: FOURPX_APP_KEY, valueFrom: { secretKeyRef: { name: shop-erp-env, key: FOURPX_APP_KEY } } }
+            - { name: FOURPX_APP_SECRET, valueFrom: { secretKeyRef: { name: shop-erp-env, key: FOURPX_APP_SECRET } } }
+            - { name: FOURPX_API_BASE, valueFrom: { secretKeyRef: { name: shop-erp-env, key: FOURPX_API_BASE } } }
+            - { name: YUNEXPRESS_APP_ID, valueFrom: { secretKeyRef: { name: shop-erp-env, key: YUNEXPRESS_APP_ID } } }
+            - { name: YUNEXPRESS_APP_SECRET, valueFrom: { secretKeyRef: { name: shop-erp-env, key: YUNEXPRESS_APP_SECRET } } }
+            - { name: YUNEXPRESS_SOURCE_KEY, valueFrom: { secretKeyRef: { name: shop-erp-env, key: YUNEXPRESS_SOURCE_KEY } } }
+            - { name: YUNEXPRESS_API_BASE, valueFrom: { secretKeyRef: { name: shop-erp-env, key: YUNEXPRESS_API_BASE } } }
           ports: [{ containerPort: 8000 }]
           readinessProbe: { httpGet: { path: /readyz, port: 8000 }, periodSeconds: 10 }
 ---

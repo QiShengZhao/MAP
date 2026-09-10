@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useI18n } from "@/i18n";
 import { useSeo } from "@/seo/useSeo";
 import { pageUrl } from "@/seo/site";
 import { buildBreadcrumbLd, buildBlogPostingLd } from "@/seo/schema";
+import { BlogProductShelf } from "@/components/blog-product-shelf";
+import { CatalogControls, catalogParams } from "@/components/catalog-controls";
 import { cn } from "@/lib/cn";
 import { money } from "@/lib/format";
 import {
@@ -24,7 +26,7 @@ import {
   useCreateReferral,
   useKits,
   useProducts,
-  useSaleProducts,
+  useMarketplaceProducts,
   useSendContactMessage,
   useSession,
   useSubscribeNewsletter,
@@ -49,7 +51,7 @@ export function EmailPreferencesPage() {
     <Container className="py-16">
       <div className="mx-auto max-w-xl rounded-3xl border border-line bg-white p-8 shadow-soft">
         <p className="eyebrow">{t("emailPrefs.privacyControl")}</p>
-        <h1 className="mt-2 font-serif text-3xl text-ink">{t("emailPrefs.title")}</h1>
+        <h1 className="mt-2 font-sans text-3xl text-ink">{t("emailPrefs.title")}</h1>
         <p className="mt-3 text-sm leading-relaxed text-ink-dim">
           {t("emailPrefs.description")}
         </p>
@@ -78,7 +80,7 @@ export function EmailPreferencesPage() {
           />
           <div className="grid gap-2 sm:grid-cols-2">
             <button
-              className="btn border border-line bg-white text-ink hover:border-cobalt-300 disabled:opacity-60"
+              className="btn border border-line bg-white text-ink hover:border-action-300 disabled:opacity-60"
               disabled={pending || !email.trim()}
               type="button"
               onClick={() => {
@@ -93,9 +95,9 @@ export function EmailPreferencesPage() {
             </button>
           </div>
         </form>
-        {subscribe.isSuccess && <p className="mt-4 rounded-xl bg-jade/10 p-3 text-sm text-jade">{t("emailPrefs.enableSuccess")}</p>}
+        {subscribe.isSuccess && <p className="mt-4 rounded-xl bg-success/10 p-3 text-sm text-success">{t("emailPrefs.enableSuccess")}</p>}
         {subscribe.isError && <p className="mt-4 rounded-xl bg-coral/10 p-3 text-sm text-coral">{(subscribe.error as Error).message}</p>}
-        {unsubscribe.isSuccess && <p className="mt-4 rounded-xl bg-jade/10 p-3 text-sm text-jade">{t("emailPrefs.unsubscribeSuccess")}</p>}
+        {unsubscribe.isSuccess && <p className="mt-4 rounded-xl bg-success/10 p-3 text-sm text-success">{t("emailPrefs.unsubscribeSuccess")}</p>}
         {unsubscribe.isError && <p className="mt-4 rounded-xl bg-coral/10 p-3 text-sm text-coral">{(unsubscribe.error as Error).message}</p>}
         <p className="mt-5 text-xs text-ink-faint">{t("emailPrefs.nonEnumeration")}</p>
       </div>
@@ -127,7 +129,7 @@ export function AboutPage() {
       <div className="mt-10 grid grid-cols-2 gap-4 sm:grid-cols-4">
         {stats.map((s) => (
           <div key={s.l} className="card-surface p-6 text-center">
-            <div className="font-serif text-3xl text-cobalt-700">{s.n}</div>
+            <div className="font-sans text-3xl text-action-700">{s.n}</div>
             <div className="mt-1 text-xs text-ink-dim">{s.l}</div>
           </div>
         ))}
@@ -147,6 +149,7 @@ export function ContactPage() {
   return (
     <Container className="py-12">
       <SectionTitle eyebrow={t("contact.eyebrow")} title={t("contact.title")} sub={t("contact.sub")} center />
+      <div className="mb-8 text-center"><Link to="?support=platform" className="btn-primary">{t("support.platform")}</Link></div>
       <div className="mx-auto grid max-w-4xl gap-8 md:grid-cols-[1fr_1fr]">
         <form
           className="flex flex-col gap-3"
@@ -160,13 +163,13 @@ export function ContactPage() {
           <input className="input" required type="email" placeholder={t("account.email")} value={email} onChange={(e) => setEmail(e.target.value)} />
           <textarea className="input min-h-32" required placeholder={t("contact.placeholder")} value={message} onChange={(e) => setMessage(e.target.value)} />
           <button className="btn-primary" disabled={contact.isPending}>{t("contact.send")}</button>
-          {contact.isSuccess && <p className="text-sm text-jade">✓ {t("checkout.success")}</p>}
+          {contact.isSuccess && <p className="text-sm text-success">✓ {t("checkout.success")}</p>}
           {contact.isError && <p className="text-sm text-err">{(contact.error as Error).message}</p>}
         </form>
         <div className="card-surface flex flex-col gap-3 p-6 text-sm">
           <div>
             <p className="font-medium text-ink">{t("account.email")}</p>
-            <a className="link-cobalt" href="mailto:support@metaflowing.com">
+            <a className="link-action" href="mailto:support@metaflowing.com">
               support@metaflowing.com
             </a>
           </div>
@@ -210,7 +213,7 @@ export function FaqPage() {
               onClick={() => setOpen(i === open ? -1 : i)}
             >
               {f.q}
-              <span className="text-cobalt-600">{i === open ? "−" : "+"}</span>
+              <span className="text-action-600">{i === open ? "−" : "+"}</span>
             </button>
             {i === open && <p className="pb-4 text-sm text-ink-dim">{f.a}</p>}
           </div>
@@ -257,7 +260,7 @@ export function PolicyPage() {
       </div>
       <div className="mt-8 flex flex-wrap gap-2">
         {Object.entries(POLICIES).map(([k, v]) => (
-          <Link key={k} to={`/policy/${k}`} className={cn("chip", k === slug && "bg-cobalt-600 text-white border-cobalt-600")}>
+          <Link key={k} to={`/policy/${k}`} className={cn("chip", k === slug && "bg-action-600 text-white border-action-600")}>
             {t(v.titleKey)}
           </Link>
         ))}
@@ -287,7 +290,7 @@ export function CoveragePage() {
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {regions.map((x) => (
           <div key={x.r} className="card-surface p-5">
-            <p className="font-serif text-lg text-ink">{x.r}</p>
+            <p className="font-sans text-lg text-ink">{x.r}</p>
             <p className="mt-1 text-sm text-ink-dim">{x.c}</p>
           </div>
         ))}
@@ -382,7 +385,7 @@ export function ReferPage() {
           <button className="btn-ghost w-full disabled:opacity-60" disabled={refer.isPending} type="submit">
             {t("refer.invite")}
           </button>
-          {refer.isSuccess && <p className="text-sm text-jade">✓ {t("checkout.success")}</p>}
+          {refer.isSuccess && <p className="text-sm text-success">✓ {t("checkout.success")}</p>}
           {refer.isError && <p className="text-sm text-coral">{(refer.error as Error).message}</p>}
         </form>
       </div>
@@ -418,16 +421,18 @@ export function KitsPage() {
 export function SalePage() {
   const { t } = useI18n();
   useSeo({ title: t("sale.title"), description: t("sale.sub") });
-  const { data, isLoading } = useSaleProducts();
+  const [params] = useSearchParams();
+  const { data, isLoading, isError, refetch } = useMarketplaceProducts({ ...catalogParams(params), on_sale: true });
   return (
     <Container className="py-8">
       <Breadcrumbs items={[{ label: t("nav.shop"), to: "/shop" }, { label: t("sale.title") }]} />
       <SectionTitle title={t("sale.title")} sub={t("sale.sub")} />
+      <CatalogControls total={data?.total} category={false} currencies={data?.currencies || []} />
       {isLoading ? (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
           {Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-80" />)}
         </div>
-      ) : !data || data.items.length === 0 ? (
+      ) : isError ? (<div role="alert"><EmptyState title={t("common.loadError")} hint=""><button className="btn-outline mt-3" onClick={() => refetch()}>{t("common.retry")}</button></EmptyState></div>) : !data || data.items.length === 0 ? (
         <EmptyState title={t("sale.empty")} hint="Sale items appear here during promotions." />
       ) : (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
@@ -521,12 +526,12 @@ export function BlogPage() {
         <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {data.items.map((b) => (
             <Link key={b.id} to={`/journal/${b.slug}`} className="group card-surface overflow-hidden transition-all hover:-translate-y-1 hover:shadow-lift">
-              <div className="aspect-[16/10] bg-cobalt-50">
+              <div className="aspect-[16/10] bg-action-50">
                 <Img src={b.cover_url} alt={b.title} className="h-full w-full" />
               </div>
               <div className="p-5">
                 {b.tag && <span className="chip mb-2">{b.tag}</span>}
-                <h3 className="font-serif text-xl text-ink group-hover:text-cobalt-700">{b.title}</h3>
+                <h3 className="font-sans text-xl text-ink group-hover:text-action-700">{b.title}</h3>
                 {b.excerpt && <p className="mt-2 line-clamp-2 text-sm text-ink-dim">{b.excerpt}</p>}
                 {b.author && <p className="mt-3 text-xs text-ink-faint">{t("blog.publishedBy", { author: b.author })}</p>}
               </div>
@@ -579,12 +584,13 @@ export function BlogArticlePage() {
     <Container className="py-10">
       <Breadcrumbs items={[{ label: t("blog.title"), to: "/journal" }, { label: b.title }]} />
       <article className="mx-auto max-w-3xl">
-        <h1 className="font-serif text-4xl font-semibold text-ink">{b.title}</h1>
+        <h1 className="font-sans text-4xl font-semibold text-ink">{b.title}</h1>
         {b.author && <p className="mt-3 text-sm text-ink-faint">{t("blog.publishedBy", { author: b.author })}</p>}
         {b.cover_url && <Img src={b.cover_url} alt={b.title} className="my-6 aspect-[16/9] w-full rounded-2xl" />}
         <div className="mt-4 space-y-4 leading-relaxed text-ink-dim">
           {b.body ? <p>{b.body}</p> : b.excerpt ? <p>{b.excerpt}</p> : <p>{t("blog.empty")}</p>}
         </div>
+        <BlogProductShelf slug={b.slug} />
       </article>
     </Container>
   );
@@ -596,11 +602,11 @@ export function Newsletter({ compact }: { compact?: boolean }) {
   const sub = useSubscribeNewsletter();
   const [email, setEmail] = useState("");
   return (
-    <section className={cn("bg-cobalt-700 text-cobalt-50", compact ? "py-10" : "py-16")}>
+    <section className={cn("bg-action-700 text-action-50", compact ? "py-10" : "py-16")}>
       <Container className="text-center">
-        <p className="eyebrow !text-cobalt-200">{t("home.newsletterTitle")}</p>
-        <h2 className="mt-2 font-serif text-3xl text-white">{t("home.newsletterTitle")}</h2>
-        <p className="mx-auto mt-2 max-w-xl text-cobalt-100">{t("home.newsletterSub")}</p>
+        <p className="eyebrow !text-action-200">{t("home.newsletterTitle")}</p>
+        <h2 className="mt-2 font-sans text-3xl text-white">{t("home.newsletterTitle")}</h2>
+        <p className="mx-auto mt-2 max-w-xl text-action-100">{t("home.newsletterSub")}</p>
         <form
           className="mx-auto mt-6 flex max-w-md gap-2"
           onSubmit={(e) => {
@@ -616,12 +622,12 @@ export function Newsletter({ compact }: { compact?: boolean }) {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
           />
-          <button className="btn bg-white text-cobalt-700 hover:bg-cobalt-50" type="submit">
+          <button className="btn bg-white text-action-700 hover:bg-action-50" type="submit">
             →
           </button>
         </form>
         {sub.isSuccess && <p className="mt-3 text-sm text-white">✓ {t("newsletter.success")}</p>}
-        {sub.isError && <p className="mt-3 text-sm text-cobalt-100">{(sub.error as Error).message}</p>}
+        {sub.isError && <p className="mt-3 text-sm text-action-100">{(sub.error as Error).message}</p>}
       </Container>
     </section>
   );
@@ -633,8 +639,8 @@ export function NotFoundPage() {
   useSeo({ title: `404 · ${t("common.notFound")}`, noindex: true });
   return (
     <Container className="py-24 text-center">
-      <p className="font-serif text-7xl text-cobalt-200">404</p>
-      <h1 className="mt-4 font-serif text-3xl text-ink">{t("common.empty")}</h1>
+      <p className="font-sans text-7xl text-action-200">404</p>
+      <h1 className="mt-4 font-sans text-3xl text-ink">{t("common.empty")}</h1>
       <Link to="/" className="btn-primary mt-6">
         {t("common.backToHome")}
       </Link>

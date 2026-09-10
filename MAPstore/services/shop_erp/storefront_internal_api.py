@@ -6,19 +6,27 @@ service, alongside the tables and their transaction.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 
 from app.config import settings
-from app.infra.db import get_db_for
+from app.infra.db import get_db_for, set_service_context
 from app.infra.db_bindings import ERP
 from MAPstore.backend.domain.c5_storefront_models import ErpWebsitePageVariant
 from MAPstore.backend.domain.erp_models import ErpWebsitePage, ErpWebsiteSite
+from MAPstore.services.shop_erp import storefront_publishing
 router = APIRouter(prefix="/internal/erp/storefront", tags=["internal-erp-storefront"])
-get_db = get_db_for(ERP)
+_raw_get_db = get_db_for(ERP)
+
+
+async def get_db():
+    """Internal storefront calls are service-authorized ERP operations under RLS."""
+    async for db in _raw_get_db():
+        await set_service_context(db)
+        yield db
 
 
 def verify_internal(x_internal_token: str = Header(...)) -> None:
@@ -57,8 +65,10 @@ def _parse_time(value: str | None, field: str) -> datetime | None:
     if not value:
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(
-            tzinfo=None)
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is not None:
+            return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed
     except ValueError as exc:
         raise HTTPException(422, f"{field} must be ISO datetime") from exc
 
@@ -89,6 +99,55 @@ class VariantUpsertIn(BaseModel):
     ends_at: str | None = None
 
 
+class StorefrontDraftIn(BaseModel):
+    base_revision: int = Field(ge=0)
+    schema_version: int = Field(1, ge=1)
+    template: str = Field("product_grid", min_length=1, max_length=64)
+    modules: list = Field(default_factory=list)
+
+
+class StorefrontPublishIn(BaseModel):
+    draft_revision: int = Field(ge=1)
+    expected_published_revision: int = Field(ge=0)
+
+
+class StorefrontRestoreIn(BaseModel):
+    release_revision: int = Field(ge=1)
+    expected_published_revision: int = Field(ge=0)
+
+
+class StorefrontScheduleIn(BaseModel):
+    release_revision: int | None = Field(None, ge=1)
+    draft_revision: int | None = Field(None, ge=1)
+    expected_published_revision: int = Field(ge=0)
+    publish_at: str = Field(min_length=1, max_length=64)
+    restore_at: str | None = Field(None, max_length=64)
+    restore_release_revision: int | None = Field(None, ge=1)
+
+
+class StorefrontPreviewIn(BaseModel):
+    draft_revision: int = Field(ge=1)
+    ttl_seconds: int = Field(3600, ge=60, le=86_400)
+
+
+class StorefrontSiteIn(BaseModel):
+    code: str = Field(min_length=1, max_length=32)
+    name: str = Field(min_length=1, max_length=128)
+
+
+class StorefrontPageIn(BaseModel):
+    site_id: str = Field(min_length=1, max_length=36)
+    slug: str = Field(min_length=1, max_length=32)
+    title: str = Field(min_length=1, max_length=255)
+    template: str = Field("product_grid", min_length=1, max_length=64)
+
+
+def _storefront_context(value: str) -> str:
+    if value not in {"merchant", "self_operated", "platform"}:
+        raise HTTPException(422, "invalid storefront context")
+    return value
+
+
 @router.get("/site", dependencies=[Depends(verify_internal)])
 async def storefront_site(tenant_id: str = Query(..., min_length=1),
                           site_code: str = "", db=Depends(get_db)):
@@ -112,7 +171,54 @@ async def storefront_page(tenant_id: str = Query(..., min_length=1),
         ErpWebsitePage.site_id == site_id,
         ErpWebsitePage.slug == slug,
         ErpWebsitePage.status == "published"))
-    return {"page": _page_dto(page) if page else None}
+    if page is None:
+        return {"page": None}
+    payload = _page_dto(page)
+    if page.storefront_published_revision:
+        release = await db.scalar(select(storefront_publishing.ErpStorefrontPageRelease).where(
+            storefront_publishing.ErpStorefrontPageRelease.tenant_id == tenant_id,
+            storefront_publishing.ErpStorefrontPageRelease.page_id == page.id,
+            storefront_publishing.ErpStorefrontPageRelease.release_revision == page.storefront_published_revision))
+        payload["published_release"] = (storefront_publishing.release_dto(release)
+                                         if release else None)
+    return {"page": payload}
+
+
+@router.get("/pages", dependencies=[Depends(verify_internal)])
+async def storefront_pages(tenant_id: str = Query(..., min_length=1),
+                           site_id: str = Query("", max_length=36),
+                           db=Depends(get_db)):
+    stmt = select(ErpWebsitePage).where(ErpWebsitePage.tenant_id == tenant_id)
+    if site_id:
+        stmt = stmt.where(ErpWebsitePage.site_id == site_id)
+    rows = (await db.scalars(stmt.order_by(ErpWebsitePage.sort_order,
+                                            ErpWebsitePage.slug))).all()
+    return {"pages": [{"id": row.id, "site_id": row.site_id, "slug": row.slug,
+                        "title": row.title, "status": row.status,
+                        "draft_revision": row.storefront_draft_revision,
+                        "published_revision": row.storefront_published_revision}
+                       for row in rows]}
+
+
+@router.post("/sites", dependencies=[Depends(verify_internal)])
+async def storefront_create_site(req: StorefrontSiteIn,
+                                 tenant_id: str = Query(..., min_length=1),
+                                 db=Depends(get_db)):
+    result = await storefront_publishing.create_site(
+        db, tenant_id=tenant_id, code=req.code, name=req.name)
+    await db.commit()
+    return {"site": result}
+
+
+@router.post("/pages", dependencies=[Depends(verify_internal)])
+async def storefront_create_page(req: StorefrontPageIn,
+                                 tenant_id: str = Query(..., min_length=1),
+                                 db=Depends(get_db)):
+    result = await storefront_publishing.create_page(
+        db, tenant_id=tenant_id, site_id=req.site_id, slug=req.slug, title=req.title,
+        template=req.template)
+    await db.commit()
+    return {"page": result}
 
 
 @router.get("/variants", dependencies=[Depends(verify_internal)])
@@ -162,3 +268,202 @@ async def upsert_storefront_variant(page_id: str, variant_id: str,
     variant.ends_at = _parse_time(req.ends_at, "ends_at")
     await db.commit()
     return {"ok": True, **_variant_dto(variant)}
+
+
+@router.get("/pages/{page_id}/workspace", dependencies=[Depends(verify_internal)])
+async def storefront_workspace(page_id: str, tenant_id: str = Query(..., min_length=1),
+                               context: str = Query(...), db=Depends(get_db)):
+    return await storefront_publishing.workspace(
+        db, tenant_id=tenant_id, page_id=page_id,
+        context=_storefront_context(context))
+
+
+@router.put("/pages/{page_id}/draft", dependencies=[Depends(verify_internal)])
+async def storefront_draft(page_id: str, req: StorefrontDraftIn,
+                           tenant_id: str = Query(..., min_length=1),
+                           context: str = Query(...), actor_id: str = Query(..., min_length=1),
+                           db=Depends(get_db)):
+    result = await storefront_publishing.save_draft(
+        db, tenant_id=tenant_id, page_id=page_id, base_revision=req.base_revision,
+        schema_version=req.schema_version, template=req.template, modules=req.modules,
+        context=_storefront_context(context), actor_id=actor_id)
+    await db.commit()
+    return {"draft": result}
+
+
+@router.post("/pages/{page_id}/publish", dependencies=[Depends(verify_internal)])
+async def storefront_publish(page_id: str, req: StorefrontPublishIn,
+                              tenant_id: str = Query(..., min_length=1),
+                              context: str = Query(...), actor_id: str = Query(..., min_length=1),
+                              db=Depends(get_db)):
+    result = await storefront_publishing.publish_draft(
+        db, tenant_id=tenant_id, page_id=page_id, draft_revision=req.draft_revision,
+        expected_published_revision=req.expected_published_revision,
+        context=_storefront_context(context), actor_id=actor_id)
+    await db.commit()
+    return result
+
+
+@router.get("/pages/{page_id}/releases", dependencies=[Depends(verify_internal)])
+async def storefront_releases(page_id: str, tenant_id: str = Query(..., min_length=1),
+                               offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100),
+                               db=Depends(get_db)):
+    return await storefront_publishing.list_releases(
+        db, tenant_id=tenant_id, page_id=page_id, offset=offset, limit=limit)
+
+
+@router.post("/pages/{page_id}/restore", dependencies=[Depends(verify_internal)])
+async def storefront_restore(page_id: str, req: StorefrontRestoreIn,
+                              tenant_id: str = Query(..., min_length=1),
+                              actor_id: str = Query(..., min_length=1), db=Depends(get_db)):
+    result = await storefront_publishing.restore_release(
+        db, tenant_id=tenant_id, page_id=page_id, release_revision=req.release_revision,
+        expected_published_revision=req.expected_published_revision, actor_id=actor_id)
+    await db.commit()
+    return result
+
+
+@router.post("/pages/{page_id}/schedule", dependencies=[Depends(verify_internal)])
+async def storefront_schedule(page_id: str, req: StorefrontScheduleIn,
+                               tenant_id: str = Query(..., min_length=1),
+                               context: str = Query("merchant"),
+                               actor_id: str = Query(..., min_length=1), db=Depends(get_db)):
+    if (req.release_revision is None) == (req.draft_revision is None):
+        raise HTTPException(422, "provide exactly one of release_revision or draft_revision")
+    publish_at = _parse_time(req.publish_at, "publish_at")
+    result = await storefront_publishing.schedule_release(
+        db, tenant_id=tenant_id, page_id=page_id, release_revision=req.release_revision,
+        draft_revision=req.draft_revision,
+        expected_published_revision=req.expected_published_revision,
+        publish_at=publish_at, actor_id=actor_id, context=_storefront_context(context),
+        restore_at=_parse_time(req.restore_at, "restore_at"),
+        restore_release_revision=req.restore_release_revision)
+    await db.commit()
+    return result
+
+
+@router.post("/pages/{page_id}/preview", dependencies=[Depends(verify_internal)])
+async def storefront_preview(page_id: str, req: StorefrontPreviewIn,
+                              tenant_id: str = Query(..., min_length=1),
+                              context: str = Query(...), actor_id: str = Query(..., min_length=1),
+                              db=Depends(get_db)):
+    result = await storefront_publishing.create_preview(
+        db, tenant_id=tenant_id, page_id=page_id, draft_revision=req.draft_revision,
+        context=_storefront_context(context), actor_id=actor_id,
+        ttl_seconds=req.ttl_seconds)
+    await db.commit()
+    return result
+
+
+@router.delete("/pages/{page_id}/previews/{preview_id}", dependencies=[Depends(verify_internal)])
+async def storefront_revoke_preview(page_id: str, preview_id: str,
+                                    tenant_id: str = Query(..., min_length=1),
+                                    db=Depends(get_db)):
+    await storefront_publishing.revoke_preview(
+        db, tenant_id=tenant_id, page_id=page_id, preview_id=preview_id)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.get("/preview", dependencies=[Depends(verify_internal)])
+async def storefront_preview_snapshot(token: str = Query(..., min_length=20),
+                                      db=Depends(get_db)):
+    return await storefront_publishing.resolve_preview(db, token=token)
+
+
+@router.get("/product-images", dependencies=[Depends(verify_internal)])
+async def storefront_product_images(tenant_id: str = Query(..., min_length=1, max_length=36),
+                                    product_id: str = Query(..., min_length=1, max_length=36),
+                                    db=Depends(get_db)):
+    """Catalog already checks public product access; return only this owner's images."""
+    from MAPstore.backend.domain.erp_models import ErpProductImage
+    rows = (await db.scalars(select(ErpProductImage).where(
+        ErpProductImage.tenant_id == tenant_id, ErpProductImage.product_id == product_id)
+        .order_by(ErpProductImage.is_primary.desc(), ErpProductImage.sort_order,
+                  ErpProductImage.id))).all()
+    return {"images": [{"url": row.url, "alt": ""} for row in rows]}
+
+
+class DeliveryFileIn(BaseModel):
+    tenant_id: str = Field(min_length=1, max_length=36)
+    key: str = Field(min_length=1, max_length=512)
+
+
+@router.post('/delivery-file', dependencies=[Depends(verify_internal)])
+async def private_delivery_file(req: DeliveryFileIn):
+    import base64
+    from app.infra.object_storage import object_storage
+    if not req.key.startswith(f'deliverables/{req.tenant_id}/') or '..' in req.key:
+        raise HTTPException(404, 'file not found')
+    try:
+        content = await object_storage.get(req.key)
+    except Exception:
+        raise HTTPException(503, 'delivery storage unavailable') from None
+    return {'content': base64.b64encode(content).decode('ascii')}
+
+
+class SaleReadinessIn(BaseModel):
+    tenant_id: str = Field(min_length=1, max_length=36)
+    country: str = Field(min_length=2, max_length=2)
+    lines: list[dict] = Field(max_length=100)
+
+
+@router.post('/sale-readiness', dependencies=[Depends(verify_internal)])
+async def sale_readiness(req: SaleReadinessIn, db=Depends(get_db)):
+    from datetime import timedelta
+    from sqlalchemy import func
+    from app.infra.service_client import catalog_client
+    from MAPstore.services.sale_policy import validate_sale_policy
+    from MAPstore.backend.domain.erp_models import ErpCarrier
+    from MAPstore.backend.domain.d3_inventory_integrity import ErpInventoryLot
+    from MAPstore.services.shop_erp.carrier_routing import carrier_readiness
+    from MAPstore.services.shop_erp.inventory_integrity import is_sellable_now
+    flags, available = set(), {}
+    for line in req.lines:
+        pid, vid = str(line.get('product_id') or ''), str(line.get('variant_id') or '')
+        product = await catalog_client.product(tenant_id=req.tenant_id, product_id=pid, db=db)
+        if not product:
+            raise HTTPException(404, 'product not found')
+        cfg = validate_sale_policy(product, country=req.country)
+        flags.update(cfg.shipping_flags)
+        if not await is_sellable_now(db, tenant_id=req.tenant_id, product_id=pid, variant_id=vid):
+            raise HTTPException(409, 'merchant sale window is closed')
+        if cfg.lot_tracking and cfg.kind != "preorder":
+            cutoff = datetime.utcnow() + timedelta(days=cfg.minimum_shelf_life_days)
+            qty = await db.scalar(select(func.coalesce(func.sum(ErpInventoryLot.qty - ErpInventoryLot.locked_qty), 0)).where(
+                ErpInventoryLot.tenant_id == req.tenant_id, ErpInventoryLot.product_id == pid,
+                ErpInventoryLot.variant_id == vid, ErpInventoryLot.warehouse_id != "", ErpInventoryLot.expires_at > cutoff))
+            if int(qty) < int(line.get('qty') or 0):
+                raise HTTPException(409, 'insufficient unexpired batch inventory')
+            available[f'{pid}:{vid}'] = int(qty)
+    if flags:
+        carriers = (await db.scalars(select(ErpCarrier).where(ErpCarrier.tenant_id == req.tenant_id))).all()
+        if not any(carrier_readiness(c, req.country, shipping_flags=flags).eligible for c in carriers):
+            raise HTTPException(422, 'no approved carrier for these goods and destination')
+    return {'ok': True, 'lot_available': available}
+
+
+@router.get('/lot-availability', dependencies=[Depends(verify_internal)])
+async def lot_availability(tenant_id: str, product_id: str, variant_id: str = '',
+                           shelf_days: int = Query(0, ge=0, le=3650), db=Depends(get_db)):
+    from datetime import timedelta
+    from sqlalchemy import func
+    from MAPstore.backend.domain.d3_inventory_integrity import ErpInventoryLot
+    cutoff = datetime.utcnow() + timedelta(days=shelf_days)
+    count = await db.scalar(select(func.coalesce(func.sum(ErpInventoryLot.qty - ErpInventoryLot.locked_qty), 0)).where(
+        ErpInventoryLot.tenant_id == tenant_id, ErpInventoryLot.product_id == product_id,
+        ErpInventoryLot.variant_id == variant_id, ErpInventoryLot.warehouse_id != "", ErpInventoryLot.expires_at > cutoff))
+    return {'available': max(0, int(count or 0))}
+
+
+@router.post('/verify-document', dependencies=[Depends(verify_internal)])
+async def verify_document(req: DeliveryFileIn):
+    import hashlib
+    from app.infra.object_storage import object_storage
+    if not req.key.startswith(f'certificates/{req.tenant_id}/') or '..' in req.key:
+        raise HTTPException(404, 'document not found')
+    try:
+        content = await object_storage.get(req.key)
+    except Exception:
+        raise HTTPException(503, 'document storage unavailable') from None
+    return {'sha256': hashlib.sha256(content).hexdigest(), 'bytes': len(content)}

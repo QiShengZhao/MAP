@@ -5,6 +5,7 @@ from sqlalchemy import select
 from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
 from MAPstore.backend.domain.catalog_models import Product, ProductVariant
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, ShippingZone
+from MAPstore.backend.domain.order_models import CheckoutSaga
 
 pytestmark = pytest.mark.asyncio
 
@@ -174,13 +175,29 @@ async def test_sold_out_variants_make_product_out_of_stock(client, db_session):
 # ---------- 下单校验 ----------
 async def test_order_requires_variant_when_product_has_them(client, db_session,
                                                             monkeypatch):
-    _, product, _ = await _setup(db_session)
+    _, product, variants = await _setup(db_session)
     _patch_stripe(monkeypatch)
     _, h = await _register(client, "v1@x.com", "v1")
-    r = await client.post("/v1/shop/orders", headers=h,
+    checkout_key = "variant-required-retry"
+    r = await client.post("/v1/shop/orders",
+                          headers={**h, "Idempotency-Key": checkout_key},
                           json={"product_id": product.id, "qty": 1,
                                 "address": ADDR})
     assert r.status_code == 400 and "variant required" in r.text
+    # Client validation errors must not reserve the key or leave a recoverable
+    # looking saga that prevents the buyer from correcting the same checkout.
+    assert await db_session.scalar(select(CheckoutSaga).where(
+        CheckoutSaga.checkout_key == checkout_key)) is None
+
+    retry = await client.post(
+        "/v1/shop/orders",
+        headers={**h, "Idempotency-Key": checkout_key},
+        json={"product_id": product.id, "variant_id": variants[0].id,
+              "qty": 1, "address": ADDR})
+    assert retry.status_code == 200, retry.text
+    saga = await db_session.scalar(select(CheckoutSaga).where(
+        CheckoutSaga.checkout_key == checkout_key))
+    assert saga is not None and saga.status == "committed"
 
 
 async def test_order_rejects_variant_for_plain_product(client, db_session,
@@ -369,7 +386,10 @@ async def test_variant_admin_crud(client, db_session):
     r = await client.put(f"/v1/platform/variants/{vid}", headers=h,
                          json={"sku": "NEW-1", "options": {"Size": "L"},
                                "stock": 2, "active": False})
-    assert r.status_code == 200 and r.json()["stock"] == 2
+    assert r.status_code == 409  # inventory changes require an audited movement
+    r = await client.put(f"/v1/platform/variants/{vid}", headers=h,
+                         json={"sku": "NEW-1", "options": {"Size": "L"}, "active": False})
+    assert r.status_code == 200 and r.json()["stock"] == 7
 
     rows = (await client.get(f"/v1/platform/products/{product.id}/variants",
                              headers=h)).json()["variants"]

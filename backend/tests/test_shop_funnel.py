@@ -244,11 +244,19 @@ async def test_session_row_is_unique_per_session(client, db_session):
 
 
 def test_shop_js_emits_funnel_track_calls():
-    src = (Path(__file__).resolve().parents[2]
-           / "MAPstore/webfront/apps/shopfront/src/api/track.ts").read_text(
-               encoding="utf-8")
+    root = Path(__file__).resolve().parents[2]
+    src = (root / "MAPstore/webfront/apps/shopfront/src/api/track.ts").read_text(
+        encoding="utf-8")
+    analytics = (root / "MAPstore/webfront/apps/shopfront/src/lib/analytics.ts").read_text(
+        encoding="utf-8")
     assert "export function trackFunnel(" in src
     for ev in ("product_view", "add_to_cart", "begin_checkout",
                "payment_redirect"):
         assert ev in src, f"shop.js 未埋点 {ev}"
-    assert "/v1/shop/track" in src
+    assert "export type FunnelEvent =" in src
+    assert "sendLegacyShopEvent(event" in src
+    assert "export function sendLegacyShopEvent(" in analytics
+    assert 'fetch("/v1/shop/track"' in analytics
+    assert 'if (event === "search" || event === "search_click" || event === "return_reason") return;' in analytics
+    assert 'export function consentForAnalyticsEvent(_event: string): AnalyticsConsent {' in analytics
+    assert 'return "unknown";' in analytics

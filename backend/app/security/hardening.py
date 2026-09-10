@@ -48,11 +48,35 @@ SECURITY_HEADERS = {
 }
 
 
+def _storefront_preview_frame_csp() -> str:
+    """Allow only configured editor origins to embed a capability-token frame."""
+    ancestors = " ".join(settings.STOREFRONT_PREVIEW_FRAME_ANCESTORS)
+    return _csp().replace("frame-ancestors 'none'", f"frame-ancestors {ancestors}")
+
+
+def _is_storefront_preview_frame(request: Request, response: Response) -> bool:
+    """Limit relaxed embedding headers to a successfully rendered preview shell."""
+    prefix = "/v1/shop/storefront/previews/"
+    return (response.status_code == 200
+            and response.headers.get("content-type", "").startswith("text/html")
+            and request.url.path.startswith(prefix)
+            and request.url.path.endswith("/frame"))
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
         resp = await call_next(request)
-        for k, v in SECURITY_HEADERS.items():
+        headers = SECURITY_HEADERS.copy()
+        if _is_storefront_preview_frame(request, resp):
+            # X-Frame-Options cannot represent a multi-origin allowlist.  CSP
+            # frame-ancestors is authoritative in supported browsers.
+            headers.pop("X-Frame-Options")
+            headers["Content-Security-Policy"] = _storefront_preview_frame_csp()
+        for k, v in headers.items():
             resp.headers.setdefault(k, v)
+        if _is_storefront_preview_frame(request, resp):
+            if "X-Frame-Options" in resp.headers:
+                del resp.headers["X-Frame-Options"]
         if settings.ENV == "production":
             resp.headers.setdefault(
                 "Strict-Transport-Security",

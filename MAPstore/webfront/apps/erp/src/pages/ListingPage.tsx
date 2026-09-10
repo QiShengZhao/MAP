@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button, useAuth } from "@map/shared";
+import { ApiClientError, Button } from "@map/shared";
+import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type ErpProduct, type TaskRow } from "../api";
 import { Badge, Card, Field, PageHeader, Pagination, Table, fmtTime, selectCls, statusTone, useToast } from "../components/ui";
 
@@ -68,8 +69,8 @@ export function ListingPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="刊登上货" desc="AI 批量生成多语种 Listing 标题与卖点（每语种独立生成）" />
-      <Card title="新建刊登任务" desc="勾选语种，Agent 逐语种生成；不可用时自动回退商品名">
+      <PageHeader title="刊登上货" desc="由电商服务端处理多语种 Listing 与渠道上架；内容增强为可选能力" />
+      <Card title="新建刊登任务" desc="勾选语种后由服务端逐语种处理；未配置内容增强时沿用商品原始字段，不标记为智能生成成功">
         <div className="flex flex-wrap items-end gap-3">
           <Field label="商品 *" className="mb-0 min-w-[240px]">
             <select className={selectCls} value={productId} onChange={(e) => setProductId(e.target.value)}>
@@ -86,7 +87,7 @@ export function ListingPage() {
           </Field>
           <Field label="动作" className="mb-0">
             <select className={selectCls} value={action} onChange={(e) => setAction(e.target.value)}>
-              <option value="publish">上架（AI 文案）</option>
+              <option value="publish">上架</option>
               <option value="update">更新</option>
               <option value="unpublish">下架</option>
             </select>
@@ -99,7 +100,7 @@ export function ListingPage() {
                 {batchMode && <span className="h-2 w-2 rounded-full bg-accent" />}
               </span>
               <input type="radio" className="sr-only" checked={batchMode} onChange={toggleBatch} />
-              <span className="font-medium">多语言 Listing 批量生成(Agent)</span>
+              <span className="font-medium">多语言 Listing 批量处理</span>
               {batchMode && <span className="text-xs opacity-70">· 全部 {LANGS.length} 语种</span>}
             </label>
             <div className={`flex flex-wrap gap-1.5 ${batchMode ? "opacity-50" : ""}`}>
@@ -121,7 +122,7 @@ export function ListingPage() {
         {preview && (
           <div className="mt-4 rounded-lg bg-accent/10 p-4">
             <div className="mb-2 flex items-center gap-1.5">
-              <span className="text-xs text-dim">🤖 AI 生成预览</span>
+              <span className="text-xs text-dim">服务端返回预览</span>
               {Object.keys(preview.texts).map((l) => (
                 <button key={l} onClick={() => setPreview({ ...preview, active: l })}
                   className={`rounded-full px-2 py-0.5 text-[11px] ${preview.active === l ? "bg-accent text-white" : "bg-surface text-dim"}`}>

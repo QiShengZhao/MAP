@@ -1,0 +1,12 @@
+{
+  "routes_platform.py": {
+    "before_sha256": "8824c379feac7ebd629959e9cc03f582023f03bed99e80db0d5c84e89a96780d",
+    "after_sha256": "a33ce0a59fe2af7777d96339dca4daeef50db9ad5ceead761b259d57025b710c",
+    "symbol": "overview"
+  },
+  "routes_platform_commerce.py": {
+    "before_sha256": "4863b0a601bcb8c990a2f774a01034643d625993fd2e3af1e037b6075ba8a7aa",
+    "after_sha256": "c53c629fcb48fabf095e631bf8e820605bcdf9eca67de37e7521dec562400d7d",
+    "symbol": "admin_list_shops"
+  }
+}

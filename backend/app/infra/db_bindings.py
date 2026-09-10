@@ -23,6 +23,10 @@ LOGICAL_DBS: tuple[str, ...] = (
 # 归属划分依据：谁写这张表，谁就拥有它。读多写少的表跟随写方，
 # 读方通过 RPC + 本地冗余快照拿数据（见 app/infra/service_client.py）。
 TABLE_DB: dict[str, str] = {
+    "marketplace_products": CATALOG,
+    "marketplace_offers": CATALOG,
+    "marketplace_offer_audits": CATALOG,
+    "shop_blog_product_links": CATALOG,
     # ---------------- platform ----------------
     "tenants": PLATFORM,
     "users": PLATFORM,
@@ -235,6 +239,10 @@ TABLE_DB: dict[str, str] = {
     "product_relations": CATALOG,
     # C5 店铺装修：CMS 页面 A/B 版本
     "erp_website_page_variants": ERP,
+    "erp_storefront_page_drafts": ERP,
+    "erp_storefront_page_releases": ERP,
+    "erp_storefront_previews": ERP,
+    "erp_storefront_publication_schedules": ERP,
     # C6 评价 UGC：商品 Q&A 与评价邀请幂等表
     "product_questions": CATALOG,
     "product_answers": CATALOG,
@@ -269,6 +277,7 @@ TABLE_DB: dict[str, str] = {
     "erp_presale_windows": ERP,
     "erp_backorders": ERP,
     "erp_inventory_lots": ERP,
+    "erp_lot_allocations": ERP,
     # 批次 D · D6 数据迁入迁出与站点绑定
     # D6 job state is owned by the ERP data-transfer service.  ProductImportRef
     # is the one exception: Catalog owns the idempotency authority because it
@@ -310,6 +319,7 @@ TABLE_DB: dict[str, str] = {
     "erp_supplier_offer_prices": ERP,
     "erp_purchase_orders": ERP,
     "erp_purchase_items": ERP,
+    "erp_trade_documents": ERP,
     "erp_purchase_reconciliations": ERP,
     "erp_purchase_shipments": ERP,
     "erp_purchase_returns": ERP,
@@ -354,6 +364,8 @@ TABLE_DB: dict[str, str] = {
     # ---------------- order ----------------
     "orders": ORDER,
     "order_items": ORDER,
+    "shop_subscriptions": ORDER,
+    "shop_subscription_invoices": ORDER,
     # 批次 D · 订单操作审计（拆单/合单/改址/改品/补发）
     "order_operations": ORDER,
     "shipments": ORDER,
@@ -369,6 +381,9 @@ TABLE_DB: dict[str, str] = {
     "shop_search_queries": ORDER,
     "buyer_addresses": ORDER,
     "refund_requests": ORDER,
+    # Provider-confirmed refund evidence must commit atomically with Order
+    # counters, settlement reversal, and state transitions.
+    "payment_refund_receipts": ORDER,
     "return_requests": ORDER,
     # 行级质检记录（B7-1）：与 return_requests 同库——收货与质检是一个事务
     "return_request_items": ORDER,
@@ -397,8 +412,13 @@ TABLE_DB: dict[str, str] = {
     "erp_fulfillment_items": ERP,
     "erp_fulfillment_rules": ERP,
     "erp_fulfillment_sagas": ERP,
+    # Provider-issued label receipts are ERP-owned evidence.  Order keeps the
+    # shopper-facing Shipment record; ERP only retains its returned ID on the
+    # coordinating saga and never cross-queries the Order database.
+    "erp_yunexpress_booking_receipts": ERP,
 
     # ---------------- support ----------------
+    "support_read_states": SUPPORT,
     "support_tickets": SUPPORT,
     "support_messages": SUPPORT,
     "support_reply_templates": SUPPORT,

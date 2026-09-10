@@ -35,6 +35,9 @@ async def atomic_stock_swap(db, tenant_id: str, release_lines: list[dict],
         separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
     if not release or not deduct:
         return {"ok": False, "reason": "stock swap requires both sides"}
+    await db.execute(select(Product.id).where(Product.tenant_id == tenant_id,
+        Product.id.in_(sorted({line["product_id"] for line in release + deduct})))
+        .order_by(Product.id).with_for_update())
     existing = await db.scalar(select(StockAdjustmentIdempotency).where(
         StockAdjustmentIdempotency.tenant_id == tenant_id,
         StockAdjustmentIdempotency.idempotency_key == idempotency_key))
@@ -71,7 +74,7 @@ async def atomic_stock_swap(db, tenant_id: str, release_lines: list[dict],
                                 (reserved >= qty, reserved - qty), else_=0))
                     else:
                         stmt = stmt.where(model.stock >= qty).values(
-                            stock=model.stock - qty)
+                            stock=model.stock - qty, reserved_stock=model.reserved_stock + qty)
                     if (await db.execute(stmt)).rowcount != 1:
                         raise _Unavailable
 

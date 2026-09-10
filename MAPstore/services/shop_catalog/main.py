@@ -19,8 +19,9 @@ from app.infra.ai_crawler import AICrawlerMiddleware
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_catalog import api as catalog_api
+from MAPstore.services.shop_catalog import content_products_api
 from MAPstore.services.shop_catalog import seo as catalog_seo
-from MAPstore.services.shop_catalog import product_model_api, storefront_api, ugc_api
+from MAPstore.services.shop_catalog import product_model_api, storefront_api, ugc_api, offers_api
 
 
 @asynccontextmanager
@@ -66,10 +67,13 @@ app.add_middleware(
 )
 
 app.include_router(catalog_api.router)
+app.include_router(content_products_api.public_router)
 app.include_router(catalog_seo.router)
+app.include_router(offers_api.router)
 app.include_router(product_model_api.erp_router)
 app.include_router(product_model_api.public_router)
 app.include_router(storefront_api.erp_router)
+app.include_router(storefront_api.platform_router)
 app.include_router(storefront_api.public_router)
 app.include_router(ugc_api.erp_router)
 app.include_router(ugc_api.public_router)
@@ -78,6 +82,11 @@ app.include_router(ugc_api.public_router)
 from MAPstore.services.shop_catalog import internal_api as catalog_internal  # noqa: E402
 app.include_router(catalog_internal.router)
 from MAPstore.services.shop_catalog import platform_admin_api  # noqa: E402
+app.include_router(content_products_api.admin_router)
+from MAPstore.services.shop_catalog import content_products_api
+
+app.include_router(content_products_api.public_router)
+app.include_router(content_products_api.admin_router)
 app.include_router(platform_admin_api.router)
 
 

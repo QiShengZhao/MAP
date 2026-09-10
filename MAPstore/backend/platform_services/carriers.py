@@ -19,6 +19,71 @@ class RegistrationResult:
     tracking_number: str | None = None
 
 
+class YunExpressTrackingAdapter:
+    """Real YunExpress tracking adapter used by the Order-owned poller.
+
+    YunExpress does not require a separate tracking subscription step for the
+    provider-issued waybill, so ``register`` only records the same real number
+    as registered.  Each provider query is isolated to one waybill: a failure
+    for one buyer shipment cannot suppress updates for the rest of a batch.
+    """
+
+    BATCH_LIMIT = 1
+
+    @property
+    def enabled(self) -> bool:
+        from app.config import settings
+        from MAPstore.backend.platform_services.yunexpress_client import (
+            yunexpress_setting,
+        )
+
+        return bool(yunexpress_setting(settings, "YUNEXPRESS_APP_ID").strip()
+                    and yunexpress_setting(
+                        settings, "YUNEXPRESS_APP_SECRET").strip()
+                    and yunexpress_setting(
+                        settings, "YUNEXPRESS_SOURCE_KEY").strip())
+
+    async def register(self, tracking_no: str) -> RegistrationResult:
+        number = str(tracking_no or "").strip()
+        if not number:
+            return RegistrationResult()
+        return RegistrationResult(registered=True, tracking_number=number)
+
+    async def get_track_info(self, numbers: list[str]) -> dict[str, TrackInfo]:
+        if not self.enabled:
+            return {}
+        from app.config import settings
+        from MAPstore.backend.platform_services.yunexpress_client import (
+            YunExpressClient,
+        )
+
+        client = YunExpressClient.from_settings(settings)
+        try:
+            result: dict[str, TrackInfo] = {}
+            for raw in numbers:
+                number = str(raw or "").strip()
+                if not number:
+                    continue
+                payload = await client.track(number)
+                events = list(payload.get("events") or [])
+                status = next((str(event.get("status") or "")
+                               for event in reversed(events)
+                               if isinstance(event, dict)
+                               and event.get("status")), "")
+                result[number] = TrackInfo(status=status, events=[
+                    {
+                        "status": str(event.get("status") or ""),
+                        "occurred_at": str(event.get("occurred_at") or ""),
+                        "location": str(event.get("location") or ""),
+                        "description": str(event.get("description") or ""),
+                    }
+                    for event in events if isinstance(event, dict)
+                ])
+            return result
+        finally:
+            await client.close()
+
+
 @runtime_checkable
 class CarrierAdapter(Protocol):
     """承运商适配器的最小异步接口，不包含数据库操作。"""
@@ -102,4 +167,6 @@ def get_carrier_adapter(carrier: str | None) -> CarrierAdapter | None:
         from MAPstore.backend.platform_services.tracking17 import Track17Adapter
 
         return Track17Adapter()
+    if key in {"yunexpress", "yuntu"}:
+        return YunExpressTrackingAdapter()
     return None

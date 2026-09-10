@@ -25,7 +25,7 @@ export function EditorialSplit({
   return (
     <section className="py-14">
       <div className="mx-auto grid max-w-[1200px] items-center gap-8 px-4 md:grid-cols-2">
-        <div className={cn("relative aspect-[4/5] overflow-hidden rounded-3xl bg-cobalt-50", reverse && "md:order-2")}>
+        <div className={cn("relative aspect-[4/5] overflow-hidden rounded-3xl bg-action-50", reverse && "md:order-2")}>
           {video ? (
             <video
               className="h-full w-full object-cover"
@@ -44,8 +44,8 @@ export function EditorialSplit({
           )}
         </div>
         <div className={cn(reverse && "md:order-1")}>
-          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-cobalt-500">{eyebrow}</p>
-          <h2 className="mt-3 font-serif text-3xl font-semibold text-ink sm:text-4xl">{title}</h2>
+          <p className="text-xs font-semibold uppercase tracking-[0.22em] text-action-500">{eyebrow}</p>
+          <h2 className="mt-3 font-sans text-3xl font-semibold text-ink sm:text-4xl">{title}</h2>
           <p className="mt-4 max-w-md leading-relaxed text-ink-dim">{body}</p>
           <Link to={to} className="btn-primary mt-6 inline-flex">
             {cta}

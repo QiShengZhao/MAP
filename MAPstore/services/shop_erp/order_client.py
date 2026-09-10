@@ -50,9 +50,13 @@ class ErpOrderClient(ServiceClient):
         """Fetch one bounded, tenant-owned page from Order.
 
         The page envelope is kept separate from ``tenant_orders`` so existing
-        ERP callers that consume a list remain source-compatible while the
-        Merchant API can expose total/has-more metadata without fetching an
-        unbounded prefix and slicing it locally.
+        ERP callers that consume a list remain source-compatible while list
+        and export views can expose total/has-more metadata without fetching
+        an unbounded prefix and slicing it locally.  Use the ERP-specific
+        Order owner RPC: unlike the narrow merchant projection it includes
+        the user identity needed to resolve an authenticated buyer email at
+        the Platform boundary, while still never exposing payment internals
+        from this client to a browser.
         """
         params = {"tenant_id": tenant_id, "limit": limit}
         if offset:
@@ -63,7 +67,7 @@ class ErpOrderClient(ServiceClient):
             params["until"] = self._time(until)
         if status:
             params["status"] = status
-        return await self._call("GET", "/internal/orders/merchant-orders",
+        return await self._call("GET", "/internal/orders/tenant-orders",
                                 params=params)
     async def list_orders(self, tenant_id: str, **kwargs) -> list[dict]:
         return await self.tenant_orders(tenant_id, **kwargs)
@@ -127,6 +131,18 @@ class ErpOrderClient(ServiceClient):
             params["cod"] = cod
         return (await self._call("GET", "/internal/orders/payment-methods",
                                  params=params)).get("methods", [])
+
+    async def payment_method_availability(self, tenant_id: str, *, country: str,
+                                          currency: str, cod: bool | None = None,
+                                          db=None) -> list[dict]:
+        """Ask the Order authority for destination-scoped checkout eligibility."""
+        params = {"tenant_id": tenant_id, "country": country,
+                  "currency": currency}
+        if cod is not None:
+            params["cod"] = cod
+        return (await self._call(
+            "GET", "/internal/orders/payment-methods/availability",
+            params=params)).get("methods", [])
     async def upsert_tax_rule(self, tenant_id: str, payload: dict, *,
                               db=None) -> dict:
         params = {"tenant_id": tenant_id}
@@ -308,8 +324,20 @@ class ErpOrderClient(ServiceClient):
         return await self._call(
             "POST", f"/internal/orders/refund-requests/{request_id}/decision",
             params=params, json=body)
+
+    async def approve_refund(self, request_id: str, tenant_id: str,
+                             *, actor_id: str = "", db=None) -> dict:
+        """Execute a provider-confirmed approval inside the Order authority."""
+        params = {"tenant_id": tenant_id}
+        return await self._call(
+            "POST", f"/internal/orders/refund-requests/{request_id}/approve",
+            params=params, json={"actor_id": actor_id})
+
     async def refund(self, request_id: str, tenant_id: str, status: str = "approved",
                      *, actor_id: str = "", refund_id: str = "", db=None) -> dict:
+        if status == "approved":
+            return await self.approve_refund(
+                request_id, tenant_id, actor_id=actor_id, db=db)
         return await self.decide_refund(request_id, tenant_id, status,
                                         actor_id=actor_id, refund_id=refund_id,
                                         db=db)

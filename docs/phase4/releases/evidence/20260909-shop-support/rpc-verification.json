@@ -1,0 +1,5 @@
+{
+  "support_readiness": 200,
+  "support_catalog_authenticated_rpc": "passed",
+  "production_writes": 0
+}

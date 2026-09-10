@@ -315,10 +315,17 @@ def _variant_weight(product, variant) -> int:
 
 
 def _variant_public(product, v) -> dict:
+    from MAPstore.services.sale_policy import policy
+    cfg = policy(getattr(product, "sale_policy", None))
+    stock = v.stock
+    if cfg.kind in {"digital", "subscription"}:
+        stock = None
+    elif cfg.kind == "preorder":
+        stock = max(0, cfg.preorder_capacity - int(getattr(product, "preorder_reserved", 0) or 0))
     return {"id": v.id, "sku": v.sku, "options": v.options or {},
             "label": _variant_label(v),
             "price_cents": _variant_price(product, v),
-            "stock": v.stock, "in_stock": v.stock > 0,
+            "stock": stock, "in_stock": stock is None or stock > 0,
             "weight_g": _variant_weight(product, v),
             "image_url": v.image_url or product.image_url}
 
@@ -344,7 +351,7 @@ async def _resolve_variant(db, product, variant_id: str | None):
     有规格的商品必须指定 variant_id（否则无法确定扣哪个 SKU 的库存），
     无规格商品不允许传 variant_id（避免脏数据混入订单）。
     """
-    has_variants = bool((await _load_variants(db, [product.id])).get(product.id))
+    has_variants = bool(getattr(product, "has_variants", False) or (await _load_variants(db, [product.id])).get(product.id))
     vid = (variant_id or "").strip()
     if not has_variants:
         if vid:
@@ -595,7 +602,8 @@ async def _display_tax(db, product: Product, country: str | None,
 
 async def resolve_product_pricing(db, product: object, variants: list | None = None,
                                   *, country: str | None = None,
-                                  zone_id: str | None = None) -> dict:
+                                  zone_id: str | None = None,
+                                  zone_price_reader=None) -> dict:
     """返回展示价：zone 本地标价优先，否则按汇率从主档折算。
 
     B4-1 起额外产出税的展示口径（``net_cents`` / ``gross_cents`` /
@@ -614,8 +622,11 @@ async def resolve_product_pricing(db, product: object, variants: list | None = N
     scale = 1.0
 
     if zone:
-        override = await catalog_client.zone_price(
-            product.id, zone.id, db=db)
+        # Catalog callers read their own price table on the bound session;
+        # other owners continue to use the authenticated Catalog RPC.
+        override = (await zone_price_reader(db, product, zone)
+                    if zone_price_reader is not None
+                    else await catalog_client.zone_price(product.id, zone.id, db=db))
         if override and override.price_cents > 0:
             display_min = override.price_cents
             currency = (override.currency or getattr(zone, "currency", None)

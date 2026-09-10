@@ -122,7 +122,8 @@ def _parse_time(value: str, field: str) -> datetime | None:
         raise HTTPException(422, f"{field} must be ISO datetime") from exc
 
 
-def _order_snapshot(order: Order, items: list[OrderItem] | None = None) -> dict:
+def _order_snapshot(order: Order, items: list[OrderItem] | None = None,
+                    shipments: list[dict] | None = None) -> dict:
     return {
         "id": order.id,
         "tenant_id": order.tenant_id,
@@ -150,6 +151,10 @@ def _order_snapshot(order: Order, items: list[OrderItem] | None = None) -> dict:
         "created_at": _iso(order.created_at),
         "updated_at": _iso(order.updated_at),
         **({"items": [_item_snapshot(i) for i in items]} if items is not None else {}),
+        # An explicit empty list is significant to ERP: it distinguishes a
+        # paid order that still needs fulfilment from a legacy DTO which did
+        # not expose shipment facts at all.
+        **({"shipments": shipments} if shipments is not None else {}),
     }
 
 
@@ -174,6 +179,8 @@ def _item_snapshot(item: OrderItem) -> dict:
         "discount_cents": int(item.discount_cents or 0),
         "tax_cents": int(item.tax_cents or 0),
         "bundle_components": list(item.bundle_components or []),
+        "sale_snapshot": {k: v for k, v in (item.sale_snapshot or {}).items() if k not in {"digital_key", "digital_sha256"}},
+        "customization": item.customization or {},
     }
 
 
@@ -198,6 +205,29 @@ def _shipment_snapshot(shipment: Shipment, items: list[ShipmentItem] | None = No
             "qty": int(i.qty or 0),
         } for i in items]} if items is not None else {}),
     }
+
+
+async def _shipments_by_order(db, order_ids: list[str]) -> dict[str, list[dict]]:
+    """Read shipment DTOs in one ORDER-owned query for a bounded order page.
+
+    Callers pass IDs already selected through ``_tenant_order_filter``.  The
+    lookup never accepts arbitrary shipment IDs from ERP, and avoids an N+1
+    query that would make the ERP order list incomplete or prohibitively slow
+    once a merchant has more than a few orders.
+    """
+    result = {order_id: [] for order_id in order_ids}
+    if not order_ids:
+        return result
+    rows = (await db.scalars(select(Shipment).where(
+        Shipment.order_id.in_(order_ids)).order_by(
+            Shipment.shipped_at, Shipment.id))).all()
+    for shipment in rows:
+        # The set preinitialisation is also a narrow defence if a future query
+        # joins shipment records differently: only the selected order IDs are
+        # ever returned to the RPC caller.
+        if shipment.order_id in result:
+            result[shipment.order_id].append(_shipment_snapshot(shipment))
+    return result
 
 
 def _refund_snapshot(row: RefundRequest, *, order_no: str = "") -> dict:
@@ -247,6 +277,18 @@ class RefundDecisionIn(BaseModel):
     status: str = Field(pattern="^(approved|rejected|cancelled)$")
     actor_id: str = Field(default="", max_length=36)
     refund_id: str = Field(default="", max_length=64)
+
+
+class RefundApprovalIn(BaseModel):
+    """ERP operator identity for an Order-owned refund execution.
+
+    Approval is deliberately a different RPC from ``decision``.  Changing a
+    request to ``approved`` without first receiving a terminal success from
+    the payment provider is a money-state lie: the back office would say the
+    buyer has been refunded when no funds have moved.
+    """
+
+    actor_id: str = Field(default="", max_length=36)
 
 
 class OrderRefundIn(BaseModel):
@@ -463,7 +505,8 @@ async def payment_confirm(req: PaymentConfirmIn, db=Depends(get_db)):
 async def payment_refund(req: PaymentRefundIn, db=Depends(get_db)):
     if req.tenant_id:
         exists = await db.scalar(select(Order.id).where(
-            Order.waffo_order_id == req.payment_ref,
+            or_(Order.payment_ref == req.payment_ref,
+                Order.waffo_order_id == req.payment_ref),
             _tenant_order_filter(req.tenant_id)))
         if not exists:
             return {"order_no": ""}
@@ -1253,7 +1296,9 @@ async def tenant_orders(
         select(func.count()).select_from(stmt.subquery())) or 0)
     rows = (await db.scalars(stmt.order_by(Order.updated_at.desc(), Order.id)
                              .offset(offset).limit(limit))).all()
-    return {"orders": [_order_snapshot(row) for row in rows],
+    shipments = await _shipments_by_order(db, [row.id for row in rows])
+    return {"orders": [_order_snapshot(
+        row, shipments=shipments.get(row.id, [])) for row in rows],
             "offset": offset, "limit": limit, "total": total,
             "has_more": offset + len(rows) < total}
 
@@ -1265,7 +1310,19 @@ async def order_detail(order_id: str,
     items = (await db.scalars(select(OrderItem).where(
         OrderItem.order_id == order.id, OrderItem.tenant_id == order.tenant_id)
         .order_by(OrderItem.id))).all()
-    return _order_snapshot(order, list(items))
+    shipments = await _shipments_by_order(db, [order.id])
+    result = _order_snapshot(order, list(items), shipments.get(order.id, []))
+    if any((item.sale_snapshot or {}).get("kind") == "subscription" for item in items):
+        from MAPstore.backend.domain.commerce_order_models import ShopSubscription, ShopSubscriptionInvoice
+        from MAPstore.services.shop_order.subscriptions import subscription_public
+        sub = await db.scalar(select(ShopSubscription).where(ShopSubscription.order_id == order.id))
+        if sub:
+            invoices = (await db.scalars(select(ShopSubscriptionInvoice).where(
+                ShopSubscriptionInvoice.order_id == order.id).order_by(ShopSubscriptionInvoice.created_at.desc()).limit(50))).all()
+            result['subscription'] = {**subscription_public(sub), 'updated_at': _iso(sub.updated_at),
+                'invoices': [{'id': i.id, 'amount_paid': i.amount_paid, 'refunded_cents': i.refunded_cents,
+                    'currency': i.currency, 'status': i.status} for i in invoices]}
+    return result
 
 
 @router.get("/stats", dependencies=[Depends(verify_internal)])
@@ -1359,6 +1416,40 @@ async def analytics_overview(source: str = Query(..., max_length=32),
                              for p, c in top_product_rows if p],
             "top_searches": [{"query": q, "cnt": int(c or 0)}
                              for q, c in top_query_rows if q]}
+
+
+@router.get("/analytics/signals", dependencies=[Depends(verify_internal)])
+async def analytics_signals(
+        tenant_id: str = Query(..., min_length=1, max_length=36),
+        env: str = Query("prod", min_length=1, max_length=8),
+        event: str = Query("", max_length=32),
+        since: str = "", limit: int = Query(100, ge=1, le=1000), db=Depends(get_db)):
+    """Read-only CommerceSignal explanation for ERP/Data API consumers.
+
+    ORDER remains the sole durable authority.  The tenant and environment
+    predicates are mandatory; no inventory, price, margin, or fulfilment facts
+    are calculated or joined into a signal response here.
+    """
+    where = [AnalyticsEvent.tenant_id == tenant_id,
+             AnalyticsEvent.env == env,
+             AnalyticsEvent.source == "shopfront"]
+    if event:
+        where.append(AnalyticsEvent.event == event)
+    if since:
+        where.append(AnalyticsEvent.occurred_at >= _parse_time(since, "since"))
+    rows = (await db.scalars(select(AnalyticsEvent).where(*where)
+                             .order_by(AnalyticsEvent.occurred_at.desc())
+                             .limit(limit))).all()
+    return {"tenant_id": tenant_id, "env": env, "schema_version": 1,
+            "signals": [{
+                "id": row.id, "event": row.event,
+                "event_version": int(row.event_version or 1),
+                "actor_scope": row.actor_scope or "anonymous",
+                "session_id": row.session_id or "", "locale": row.locale or "",
+                "context": row.context or {}, "payload": row.meta or {},
+                "occurred_at": _iso(row.occurred_at), "consent": row.consent,
+                "source": row.source, "source_version": row.source_version,
+            } for row in rows]}
 
 
 @router.get("/sales", dependencies=[Depends(verify_internal)])
@@ -1579,6 +1670,8 @@ async def create_shipment(req: ShipmentCreateIn,
     by_id = {item.id: item for item in order_items}
     if len(by_id) != len(item_ids):
         raise HTTPException(404, "order item not found")
+    if any((item.sale_snapshot or {}).get("kind") in {"digital", "subscription"} for item in order_items):
+        raise HTTPException(409, "nonphysical order items cannot enter a shipment")
     shipment = Shipment(tenant_id=order.tenant_id, order_id=order.id,
                         warehouse_id=req.warehouse_id, carrier=req.carrier,
                         tracking_no=tracking_no, status=req.status)
@@ -1718,6 +1811,19 @@ async def refund_request_detail(request_id: str,
 async def decide_refund(request_id: str, req: RefundDecisionIn,
                         tenant_id: str = Query(..., min_length=1, max_length=36),
                         db=Depends(get_db)):
+    """Resolve non-money refund decisions only.
+
+    ``approved`` used to be accepted here and only changed the request row.
+    That made the ERP approval screen report a completed refund without an
+    actual provider refund.  All approvals must now use the dedicated
+    ``/approve`` RPC below, which is owned by Order and proves Stripe/Waffo
+    success before the local approval state is committed.
+    """
+    if req.status == "approved":
+        raise HTTPException(
+            409,
+            "use the refund approval endpoint to execute the payment refund",
+        )
     row = await db.scalar(select(RefundRequest).join(
         Order, Order.id == RefundRequest.order_id).where(
             RefundRequest.id == request_id, _tenant_order_filter(tenant_id))
@@ -1735,6 +1841,71 @@ async def decide_refund(request_id: str, req: RefundDecisionIn,
         row.refund_id = req.refund_id
     await db.commit()
     return _refund_snapshot(row)
+
+
+async def approve_refund_request(request_id: str, req: RefundApprovalIn,
+                                 tenant_id: str, *, db) -> dict:
+    """Execute and record a buyer-requested refund in the Order authority.
+
+    The provider call, order money state, settlement reversal, inventory
+    re-stock, and refund-request approval share this Order-owned transaction.
+    If a provider refund succeeds immediately before the database commit
+    fails, ``execute_order_refund`` reuses its stable provider idempotency key
+    on retry; a duplicate chargeback is therefore not created.
+    """
+    pair = (await db.execute(select(RefundRequest, Order).join(
+        Order, Order.id == RefundRequest.order_id).where(
+            RefundRequest.id == request_id,
+            _tenant_order_filter(tenant_id)).with_for_update())).one_or_none()
+    if not pair:
+        raise HTTPException(404, "refund request not found")
+    row, order = pair
+    if row.status != "pending":
+        # An acknowledged approval is safely retryable.  A legacy row marked
+        # approved without a provider id is intentionally fail-closed instead
+        # of being presented as a completed refund.
+        if row.status == "approved" and row.refund_id:
+            return {"ok": True, "status": row.status,
+                    "refund_id": row.refund_id}
+        if row.status == "approved":
+            raise HTTPException(
+                409,
+                "approved refund request lacks a payment refund; manual remediation required",
+            )
+        raise HTTPException(409, f"refund request is already {row.status}")
+
+    from MAPstore.services.shop_order.refund_service import execute_order_refund
+    from MAPstore.backend.platform_services.payment import PaymentError
+    try:
+        refund, _ = await execute_order_refund(
+            db, order, int(row.amount_cents or 0))
+    except PaymentError as exc:
+        raise HTTPException(502, f"refund failed: {exc}") from exc
+
+    # ``execute_order_refund`` only returns after a terminal successful
+    # provider result.  Never write an approval or provider id before it.
+    row.refund_id = str(refund.get("id") or "")
+    if not row.refund_id:
+        raise HTTPException(502, "payment provider did not return a refund id")
+    row.status = "approved"
+    row.reviewed_by = req.actor_id
+    row.reviewed_at = datetime.utcnow()
+    await db.commit()
+
+    # Mail is non-critical and self-contained; it cannot turn a successful
+    # financial operation into an error response.
+    from MAPstore.backend.platform_services.shop_mail import notify_refund_result
+    await notify_refund_result(db, order, True)
+    return {"ok": True, "status": row.status, "refund_id": row.refund_id}
+
+
+@router.post("/refund-requests/{request_id}/approve", dependencies=[Depends(verify_internal)])
+async def approve_refund(request_id: str, req: RefundApprovalIn,
+                         tenant_id: str = Query(..., min_length=1, max_length=36),
+                         db=Depends(get_db)):
+    """Authenticated ERP RPC for the only valid refund approval path."""
+    return await approve_refund_request(
+        request_id, req, tenant_id, db=db)
 
 
 @router.post("/{order_id}/refund", dependencies=[Depends(verify_internal)])
@@ -1936,6 +2107,37 @@ def _payment_method_snapshot(row) -> dict:
     }
 
 
+def _payment_method_route_status(row, acquirer, *, country: str,
+                                 currency: str) -> tuple[bool, str]:
+    """Resolve one ERP registry row through Order's live payment route.
+
+    The registry is a declaration, while ``PaymentChannel`` and its decrypted
+    provider credentials are Order-owned.  Keep this decision here so ERP
+    never guesses whether a local method is actually selectable at checkout.
+    """
+    if bool(row.cod) or row.code == "cod":
+        return False, "cod_settlement_not_implemented"
+    config = row.config if isinstance(row.config, dict) else {}
+    provider = str(config.get("provider") or "").strip().lower()
+    declared_method = str(config.get("provider_method") or row.code).strip().lower()
+    if not provider:
+        return False, "provider_not_bound"
+    # The public checkout contract uses the registry code itself; aliases
+    # would make ERP look healthy while checkout omits the row.
+    if declared_method != row.code:
+        return False, "provider_method_alias_unsupported"
+    if not country or not currency:
+        return False, "route_scope_required"
+    if (acquirer is None or not bool(acquirer.available())
+            or getattr(acquirer, "provider", "stub") == "stub"):
+        return False, "no_online_acquirer"
+    if provider != getattr(acquirer, "provider", ""):
+        return False, "provider_not_selected"
+    if row.code not in set(acquirer.supported_methods(country)):
+        return False, "provider_method_unsupported"
+    return True, "routable"
+
+
 def _tax_rule_snapshot(row) -> dict:
     return {
         "id": row.id, "tenant_id": row.tenant_id,
@@ -1996,6 +2198,57 @@ async def list_payment_methods_internal(
         if cod is not None and bool(row.cod) is not cod:
             continue
         out.append(_payment_method_snapshot(row))
+    return {"methods": out}
+
+
+@router.get("/payment-methods/availability", dependencies=[Depends(verify_internal)])
+async def list_payment_method_availability_internal(
+        tenant_id: str = Query(..., min_length=1, max_length=36),
+        country: str = Query(..., min_length=2, max_length=2),
+        currency: str = Query(..., min_length=3, max_length=3),
+        cod: bool | None = None,
+        db=Depends(get_db)):
+    """Return only Order-authoritative, destination-scoped method verdicts.
+
+    This deliberately does not disclose decrypted channel configuration.  A
+    route is available only when the exact acquirer selected for the supplied
+    country/currency supports the stored registry code.
+    """
+    from MAPstore.backend.domain.e4_apac import PaymentMethod
+    from MAPstore.backend.platform_services.payment import get_payment_provider
+
+    tenant_id = _require_scoped_tenant(tenant_id)
+    country = country.strip().upper()
+    currency = currency.strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}", country):
+        raise HTTPException(422, "country must use ISO-3166 alpha-2")
+    if not re.fullmatch(r"[A-Z]{3}", currency):
+        raise HTTPException(422, "currency must use ISO-4217 alpha-3")
+    rows = (await db.scalars(select(PaymentMethod).where(
+        PaymentMethod.tenant_id == tenant_id,
+        PaymentMethod.enabled.is_(True)))).all()
+    try:
+        acquirer = await get_payment_provider(
+            db, country=country, currency=currency)
+    except Exception:  # provider detail is intentionally not exposed to ERP
+        log.warning("payment route lookup failed tenant=%s country=%s",
+                    tenant_id, country, exc_info=True)
+        acquirer = None
+    out = []
+    for row in rows:
+        if row.countries and country not in row.countries:
+            continue
+        if row.currencies and currency not in row.currencies:
+            continue
+        if cod is not None and bool(row.cod) is not cod:
+            continue
+        available, availability = _payment_method_route_status(
+            row, acquirer, country=country, currency=currency)
+        out.append({**_payment_method_snapshot(row), "available": available,
+                    "availability": availability,
+                    "selected_provider": (
+                        getattr(acquirer, "provider", "") if acquirer else ""),
+                    "route_country": country, "route_currency": currency})
     return {"methods": out}
 
 

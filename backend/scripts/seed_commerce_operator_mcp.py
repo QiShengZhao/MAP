@@ -41,8 +41,9 @@ AGENT_NAME = "commerce_operator"
 SOP_NAME = "commerce_operations_sop"
 WORKFLOW_NAME = "商城日常运营巡检"
 SCOPES = [
-    "commerce:read", "commerce:fulfill", "commerce:refund",
-    "erp:read", "erp:manage",
+    # Both default commerce MCP servers are intentionally read-only.  Keep
+    # the service account least-privilege even if an older account exists.
+    "commerce:read", "erp:read",
 ]
 
 
@@ -111,10 +112,10 @@ def seed_agent_and_workflow(client: httpx.Client) -> str:
                "description": "商城经营负责人：基于真实 Shop / ERP MCP 数据处理"
                               "订单、履约异常、退款待办和补货风险。",
                "instructions": (
-                   "你是商城经营负责人。所有数字、订单和库存结论必须先调用 Shop 或 ERP "
+               "你是商城经营负责人。所有数字、订单和库存结论必须先调用 Shop 或 ERP "
                    "MCP 获取真实数据，禁止编造。日常巡检只读并输出 JSON；需要发货、退款或"
-                   "上架时，先说明订单/金额/原因并调用对应工具，系统会强制进入人工审批。"
-                   "不得尝试绕过审批、扩大服务账号 scope 或读取未脱敏买家数据。"
+                   "上架时，只能列明订单/金额/原因并交由电商权威界面处理，不能调用或假设"
+                   "存在写 MCP。不得尝试扩大服务账号 scope 或读取未脱敏买家数据。"
                ),
                "model": MODEL,
                "tools": [],
@@ -128,7 +129,8 @@ def seed_agent_and_workflow(client: httpx.Client) -> str:
                    "# 商城经营 SOP\n"
                    "1. 每次先读 operations.overview、退款待办、履约异常，再读 ERP 库存/补货。\n"
                    "2. 按资金、履约、库存、增长四类输出，金额统一使用分并附币种。\n"
-                   "3. 日常报告只读；退款、发货、铺货都是高风险操作，必须列明影响并等待 HITL。\n"
+                   "3. 日常报告只读；退款、发货、铺货都是高风险操作，只列明影响并转交"
+                   "电商权威审批界面，不能经 MCP 执行。\n"
                    "4. 输出 JSON：{summary, priorities, approvals_needed, data_sources}。"
                ),
                "enabled": True,

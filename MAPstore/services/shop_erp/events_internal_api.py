@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 
 from app.config import settings
@@ -68,7 +68,23 @@ class DecisionSettledPayload(BaseModel):
     playbook_id: str = Field(max_length=128)
     observed_signal: str = Field(max_length=128)
     confounded_reason: str = Field(max_length=64)
+    # 4F outcome/Metric Registry explanation fields. Defaults preserve the
+    # frozen payloads emitted before correlation metadata existed.
+    correlation_version: int = Field(default=0, ge=0, le=1)
+    metric_name: str = Field(default="", max_length=64)
+    metric_version: int = Field(default=0, ge=0)
+    source_signal_id: str = Field(default="", max_length=36)
     settled_at: datetime
+
+    @model_validator(mode="after")
+    def validate_correlation_shape(self):
+        if self.correlation_version == 0 and (
+                self.metric_name or self.metric_version or self.source_signal_id):
+            raise ValueError("correlation fields require correlation_version=1")
+        if self.correlation_version == 1 and (
+                not self.metric_name or self.metric_version < 1):
+            raise ValueError("versioned correlation requires metric identity")
+        return self
 
 
 class DecisionSettledIn(BaseModel):

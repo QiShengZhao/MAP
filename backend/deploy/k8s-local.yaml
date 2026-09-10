@@ -393,7 +393,11 @@ spec:
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           - { path: /v1/erp/storefront, pathType: Prefix,
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/platform/storefront, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           - { path: /v1/erp/ugc, pathType: Prefix,
+              backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
+          - { path: /v1/shop/marketplace, pathType: Prefix,
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }
           - { path: /v1/shop/categories, pathType: Prefix,
               backend: { service: { name: shop-catalog, port: { number: 8000 } } } }

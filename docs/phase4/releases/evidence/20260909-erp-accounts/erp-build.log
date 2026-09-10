@@ -1,0 +1,43 @@
+
+> @map/mapstore-webfront@1.0.0 build:erp
+> npm run build --workspace @map/erp
+
+
+> @map/erp@1.0.0 build
+> tsc --noEmit && vite build
+
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vite.config.ts:15:35). Use `import.meta.dirname` instead
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+vite v8.2.2 building client environment for production...
+transforming...
+✓ 149 modules transformed.
+rendering chunks...
+computing gzip size...
+../../../static/erp/index.html                                0.87 kB │ gzip:  0.44 kB
+../../../static/erp/assets/CustomerPage-CsU-PJWH.css         16.57 kB │ gzip:  4.02 kB
+../../../static/erp/assets/index-CkcdDUyD.css                35.14 kB │ gzip:  7.95 kB
+../../../static/erp/assets/rolldown-runtime-CbXtAM7H.js       0.58 kB │ gzip:  0.36 kB
+../../../static/erp/assets/QueryError-BOAxN_ns.js             1.96 kB │ gzip:  0.72 kB
+../../../static/erp/assets/WorkspaceTabs-sv8f4evp.js          3.48 kB │ gzip:  1.69 kB
+../../../static/erp/assets/ExceptionCenterPage-8lppzoFl.js    5.25 kB │ gzip:  2.49 kB
+../../../static/erp/assets/InsightsPage-C5xwaR0N.js           8.56 kB │ gzip:  3.22 kB
+../../../static/erp/assets/SettingsPage-DxVKHRvx.js           9.29 kB │ gzip:  3.60 kB
+../../../static/erp/assets/LoginPage-BymoYvCa.js              9.80 kB │ gzip:  3.15 kB
+../../../static/erp/assets/FulfillmentPdaPage-DbrLyiJK.js    10.45 kB │ gzip:  3.82 kB
+../../../static/erp/assets/commerceAuth-CjN-Ph8h.js          10.79 kB │ gzip:  4.64 kB
+../../../static/erp/assets/DashboardPage-Bfc9lpzi.js         11.51 kB │ gzip:  4.12 kB
+../../../static/erp/assets/OrderCenterPage-BvDihsK_.js       15.79 kB │ gzip:  5.06 kB
+../../../static/erp/assets/api-DOdiL7MK.js                   19.23 kB │ gzip:  4.26 kB
+../../../static/erp/assets/ToolsPage-Dm8n5a-F.js             23.37 kB │ gzip:  7.93 kB
+../../../static/erp/assets/SourcingPage-D7RHPKI-.js          27.42 kB │ gzip:  7.45 kB
+../../../static/erp/assets/StorePage-BExyU-EA.js             34.38 kB │ gzip:  9.54 kB
+../../../static/erp/assets/query-vendor-Y9U-yd6j.js          36.67 kB │ gzip: 11.45 kB
+../../../static/erp/assets/index-CNFoqxoO.js                 41.49 kB │ gzip: 13.28 kB
+../../../static/erp/assets/LogisticsPage-0G4smlp6.js         57.34 kB │ gzip: 16.18 kB
+../../../static/erp/assets/MarketingPage-t--cjiCZ.js         70.25 kB │ gzip: 17.57 kB
+../../../static/erp/assets/CustomerPage-elnoMCuW.js         107.89 kB │ gzip: 26.70 kB
+../../../static/erp/assets/StockPage-CArC1011.js            118.16 kB │ gzip: 29.01 kB
+../../../static/erp/assets/react-vendor-CysdukSe.js         172.10 kB │ gzip: 56.97 kB
+
+✓ built in 558ms

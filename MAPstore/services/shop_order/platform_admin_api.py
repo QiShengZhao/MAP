@@ -553,10 +553,10 @@ async def order_admin_dispatch(path: str, request: Request,
     """
     from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, RefundRequest, ReturnRequest, ShippingZone, TaxRule, PaymentChannel, ShopCoupon, Shipment, TrackingEvent, SellerLedgerEntry, SellerPayout
     from MAPstore.services.shop_order.erp_internal_api import (
-        CouponIn, OrderRefundIn, PaymentMethodUpsertIn, ShipmentCreateIn,
+        CouponIn, OrderRefundIn, PaymentMethodUpsertIn, RefundApprovalIn, ShipmentCreateIn,
         ShipmentLineIn, TaxRuleUpsertIn, coupon_usages, create_coupon,
         delete_coupon, list_coupons, list_payouts, refund_order,
-        apply_payout_webhook, settle_payout, settlement_ledger,
+        approve_refund_request, apply_payout_webhook, settle_payout, settlement_ledger,
         settlement_summary, tenant_orders,
         update_coupon, upsert_payment_method_internal)
     tid = _admin_tenant(request)
@@ -680,15 +680,14 @@ async def order_admin_dispatch(path: str, request: Request,
             order = await db.get(Order, rr.order_id)
             approved = parts[2] == "approve"
             if approved:
-                from MAPstore.services.shop_order.refund_service import execute_order_refund
-                from MAPstore.backend.platform_services.payment import PaymentError
-                try:
-                    refund, _ = await execute_order_refund(
-                        db, order, int(rr.amount_cents or 0))
-                except PaymentError as exc:
-                    raise HTTPException(502, f"refund failed: {exc}") from exc
-                rr.refund_id = refund.get("id", "")
-                rr.status = "approved"
+                # Reuse the same Order-owned money workflow that powers ERP.
+                # The helper re-locks the row; releasing this first read avoids
+                # a false assurance from a legacy local-only approval path.
+                owner_tenant_id = order.seller_tenant_id or order.tenant_id
+                return await approve_refund_request(
+                    parts[1], RefundApprovalIn(actor_id=request.headers.get(
+                        "x-platform-admin-id", "platform-admin")),
+                    owner_tenant_id, db=db)
             else:
                 rr.status = "rejected"
             rr.reviewed_by = request.headers.get(

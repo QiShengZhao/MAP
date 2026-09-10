@@ -201,7 +201,9 @@ async def test_revoke_platform_admin_immediately_removes_padm_from_shop_runtime(
     assert (await client.get("/v1/platform/users", headers=target_h)).status_code == 403
 
     shop_context = await get_shop_auth(
-        Request({"type": "http", "headers": [], "state": {}}),
+        Request({"type": "http", "method": "GET", "scheme": "http",
+                 "server": ("test", 80), "path": "/", "query_string": b"",
+                 "headers": [], "state": {}}),
         HTTPAuthorizationCredentials(scheme="Bearer", credentials=target_token),
     )
     assert shop_context.is_platform_admin is False
@@ -257,3 +259,42 @@ async def test_reject_shop_keeps_record(client, db_session):
     r = await client.post("/v1/erp/shop-apply", headers=h, json={
         "store_name": "Reject Store 2", "store_slug": "reject-store"})
     assert r.status_code == 200 and r.json()["status"] == "apply"
+
+async def test_platform_overview_elevates_rls_after_admin_guard(client, db_session, monkeypatch):
+    """Tenant authentication context must not scope an authorized global read."""
+    from app.infra import db as db_module
+    h = await _make_platform_admin(client, db_session)
+    original = db_module.set_service_context
+    calls = []
+    async def record(db):
+        calls.append(db)
+        await original(db)
+    monkeypatch.setattr(db_module, "set_service_context", record)
+    response = await client.get("/v1/platform/overview?by_tenant=1", headers=h)
+    assert response.status_code == 200
+    assert calls, "platform read must leave the membership-only RLS scope"
+    calls.clear()
+    _, _, member = await _register(client, "screen-member@x.com", "screen-member")
+    calls.clear()
+    response = await client.get("/v1/platform/overview", headers=member)
+    assert response.status_code == 403
+    assert not calls, "non-admin request must never elevate RLS"
+
+
+async def test_platform_shop_list_elevates_rls_after_admin_guard(client, db_session, monkeypatch):
+    from app.infra import db as db_module
+    h = await _make_platform_admin(client, db_session)
+    original = db_module.set_service_context
+    calls = []
+    async def record(db):
+        calls.append(db)
+        await original(db)
+    monkeypatch.setattr(db_module, "set_service_context", record)
+    response = await client.get("/v1/platform/shops", headers=h)
+    assert response.status_code == 200
+    assert calls
+    _, _, member = await _register(client, "screen-shop-member@x.com", "screen-shop-member")
+    calls.clear()
+    response = await client.get("/v1/platform/shops", headers=member)
+    assert response.status_code == 403
+    assert not calls

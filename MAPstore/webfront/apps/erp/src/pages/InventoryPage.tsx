@@ -1,6 +1,8 @@
 import { useState } from "react";
+import { useInventoryCommand } from "../lib/inventory-command";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button, useAuth } from "@map/shared";
+import { ApiClientError, Button } from "@map/shared";
+import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type ErpInventoryRow, type ErpWarehouse } from "../api";
 import { Badge, Card, Empty, Field, Loading, Modal, PageHeader, Pagination, Table, fmtTime, inputCls, selectCls, useToast } from "../components/ui";
 
@@ -8,6 +10,8 @@ export function InventoryPage() {
   const { api } = useAuth();
   const qc = useQueryClient();
   const toast = useToast();
+  const movementCommand = useInventoryCommand();
+  const transferCommand = useInventoryCommand();
   const [mv, setMv] = useState({ product_id: "", variant_id: "", qty: 1, type: "in", reason: "" });
   const [transfer, setTransfer] = useState({ product_id: "", variant_id: "", qty: 1, from: "", to: "", reason: "" });
   const [transferOpen, setTransferOpen] = useState(false);
@@ -38,7 +42,7 @@ export function InventoryPage() {
   });
   const productItems = productsQ.data?.pages.flatMap((p) => p.items) ?? [];
   const { data: whs } = useQuery({ queryKey: ["erp", "warehouses"], queryFn: () => erpApi(api).warehouses() });
-  const { data: low } = useQuery({
+  const { data: low, isLoading: lowLoading, isError: lowError } = useQuery({
     queryKey: ["erp", "lowstock"], queryFn: () => erpApi(api).lowStock(),
     refetchInterval: 15_000, refetchIntervalInBackground: false,
   });
@@ -49,13 +53,18 @@ export function InventoryPage() {
   });
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["erp"] });
+  const mvProduct = useQuery({queryKey: ["erp", "product", mv.product_id], queryFn: () => erpApi(api).product(mv.product_id), enabled: !!mv.product_id});
+  const transferProduct = useQuery({queryKey: ["erp", "product", transfer.product_id], queryFn: () => erpApi(api).product(transfer.product_id), enabled: !!transfer.product_id});
+  const snapshot = useQuery({queryKey: ["erp", "inventory-snapshot", mv.product_id, mv.variant_id],
+    queryFn: () => erpApi(api).inventorySnapshot({product_id: mv.product_id, variant_id: mv.variant_id || undefined}),
+    enabled: !!mv.product_id && !!mvProduct.data && (!mvProduct.data.variants.length || !!mv.variant_id), retry: false, refetchOnWindowFocus: false});
   const doMv = useMutation({
-    mutationFn: (b: Record<string, unknown>) => erpApi(api).movement(b),
-    onSuccess: () => { invalidate(); toast.ok("库存已变更"); },
+    mutationFn: (b: Record<string, unknown>) => movementCommand.run({...b, ...(mv.type === "adjust" ? {expected_qty: snapshot.data?.qty, expected_locked_qty: snapshot.data?.locked_qty} : {})}, erpApi(api).movement),
+    onSuccess: () => { invalidate(); setMv(old => ({...old, qty: 1, reason: ""})); toast.ok("库存已变更，商城同步处理中"); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "操作失败"),
   });
   const doTransfer = useMutation({
-    mutationFn: (b: Record<string, unknown>) => erpApi(api).transfer(b),
+    mutationFn: (b: Record<string, unknown>) => transferCommand.run(b, erpApi(api).transfer),
     onSuccess: () => { invalidate(); toast.ok("调拨完成"); setTransfer({ product_id: "", variant_id: "", qty: 1, from: "", to: "", reason: "" }); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "调拨失败"),
   });
@@ -88,9 +97,10 @@ export function InventoryPage() {
         } />
 
       <div className="grid gap-4 lg:grid-cols-3">
-        <Card title="出入库 / 调整" desc="in=入库 · out=出库 · adjust=盘点">
-          <Field label="商品 *"><select className={selectCls} value={mv.product_id}
-            onChange={(e) => setMv({ ...mv, product_id: e.target.value })}>
+        <Card title="出入库 / 调整" desc="出入库填写变动数量；盘点填写含订单占用的实存总数">
+          <fieldset disabled={doMv.isPending} className="min-w-0 space-y-3">
+          <Field label="商品 *"><select aria-label="商品 *" className={`${selectCls} w-full min-w-0 max-w-full`} value={mv.product_id}
+            onChange={(e) => setMv({ ...mv, product_id: e.target.value, variant_id: "" })}>
             <option value="">选择商品…</option>
             {productOptions.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
@@ -100,24 +110,30 @@ export function InventoryPage() {
             </button>
           )}
           </Field>
-          <Field label="规格 ID（无规格留空）"><input className={inputCls} value={mv.variant_id}
-            onChange={(e) => setMv({ ...mv, variant_id: e.target.value })} /></Field>
+          <Field label="SKU 规格"><select className={`${selectCls} w-full min-w-0 max-w-full`} value={mv.variant_id}
+            onChange={(e) => setMv({ ...mv, variant_id: e.target.value })}>
+            <option value="">{mvProduct.data?.variants.length ? "请选择 SKU" : "无规格商品"}</option>
+            {mvProduct.data?.variants.map(v => <option key={v.id} value={v.id}>{v.sku} · {Object.values(v.options).join(" / ")}</option>)}
+          </select></Field>
+          {(mvProduct.isError || snapshot.isError) && <p role="alert">商品或库存读取失败，请刷新重试</p>}
+          {snapshot.data && <p className="text-sm">实存 {snapshot.data.qty} · 占用 {snapshot.data.locked_qty} · 可用 {snapshot.data.available}</p>}
           <div className="grid grid-cols-2 gap-3">
             <Field label="类型"><select className={selectCls} value={mv.type}
               onChange={(e) => setMv({ ...mv, type: e.target.value })}>
               <option value="in">入库</option><option value="out">出库</option><option value="adjust">盘点调整</option>
             </select></Field>
-            <Field label="数量 *"><input type="number" min={1} className={inputCls} value={mv.qty}
+            <Field label={mv.type === "adjust" ? "盘点后实存总数 *" : "变动数量 *"}><input type="number" min={mv.type === "adjust" ? 0 : 1} className={inputCls} value={mv.qty}
               onChange={(e) => setMv({ ...mv, qty: Number(e.target.value) })} /></Field>
           </div>
           <Field label="原因"><input className={inputCls} value={mv.reason} placeholder="如 采购入库 / 客退"
             onChange={(e) => setMv({ ...mv, reason: e.target.value })} /></Field>
-          <Button className="w-full" disabled={!mv.product_id || mv.qty <= 0}
+          <Button className="w-full" disabled={doMv.isPending || !snapshot.data || !mvProduct.data || (!!mvProduct.data.variants.length && !mv.variant_id) || !Number.isSafeInteger(mv.qty) || mv.qty < (mv.type === "adjust" ? snapshot.data?.locked_qty ?? 0 : 1)}
             onClick={() => doMv.mutate(mv)}>执行</Button>
+          </fieldset>
         </Card>
 
         <Card title="库存预警" desc="按实际销售单元（SKU 优先）判断">
-          {lowProducts.length + lowVariants.length === 0 ? <Empty label="库存充足 🎉" /> : (
+          {lowLoading ? <Loading /> : lowError ? <p role="alert">库存预警加载失败，请刷新重试</p> : lowProducts.length + lowVariants.length === 0 ? <Empty label="暂无低库存预警" /> : (
             <div className="space-y-2">
               {lowProducts.map((p, i) => (
                 <div key={i} className="flex items-center justify-between rounded-lg bg-err/10 px-3 py-2 text-sm">
@@ -226,8 +242,8 @@ export function InventoryPage() {
       <Modal open={transferOpen}
         onClose={() => setTransferOpen(false)}
         title="库存调拨">
-        <Field label="商品 *"><select className={selectCls} value={transfer.product_id}
-          onChange={(e) => setTransfer({ ...transfer, product_id: e.target.value })}>
+        <Field label="商品 *"><select aria-label="调拨商品 *" className={`${selectCls} w-full min-w-0 max-w-full`} value={transfer.product_id}
+          onChange={(e) => setTransfer({ ...transfer, product_id: e.target.value, variant_id: "" })}>
           <option value="">选择商品…</option>
           {productOptions.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
@@ -237,8 +253,11 @@ export function InventoryPage() {
           </button>
         )}
         </Field>
-        <Field label="规格 ID（无规格留空）"><input className={inputCls} value={transfer.variant_id}
-          onChange={(e) => setTransfer({ ...transfer, variant_id: e.target.value })} /></Field>
+        <Field label="SKU 规格"><select className={`${selectCls} w-full min-w-0 max-w-full`} value={transfer.variant_id}
+          onChange={(e) => setTransfer({ ...transfer, variant_id: e.target.value })}>
+          <option value="">{transferProduct.data?.variants.length ? "请选择 SKU" : "无规格商品"}</option>
+          {transferProduct.data?.variants.map(v => <option key={v.id} value={v.id}>{v.sku} · {Object.values(v.options).join(" / ")}</option>)}
+        </select></Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="调出仓库 *"><select className={selectCls} value={transfer.from}
             onChange={(e) => setTransfer({ ...transfer, from: e.target.value })}>
@@ -257,7 +276,7 @@ export function InventoryPage() {
           onChange={(e) => setTransfer({ ...transfer, reason: e.target.value })} /></Field>
         <div className="mt-4 flex justify-end gap-2">
           <Button variant="ghost" onClick={() => setTransferOpen(false)}>取消</Button>
-          <Button disabled={!transfer.product_id || !transfer.from || !transfer.to || transfer.qty <= 0}
+          <Button disabled={doTransfer.isPending || !transferProduct.data || (!!transferProduct.data.variants.length && !transfer.variant_id) || !transfer.product_id || !transfer.from || !transfer.to || transfer.from === transfer.to || !Number.isSafeInteger(transfer.qty) || transfer.qty <= 0}
             onClick={() => doTransfer.mutate({ product_id: transfer.product_id, variant_id: transfer.variant_id, qty: transfer.qty, from_warehouse_id: transfer.from, to_warehouse_id: transfer.to, reason: transfer.reason })}>
             执行调拨
           </Button>

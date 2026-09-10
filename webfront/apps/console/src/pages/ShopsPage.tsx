@@ -19,20 +19,38 @@ const STATUS: Record<string, { l: string; cls: string }> = {
   rejected: { l: "已拒绝", cls: "bg-err/15 text-err" },
 };
 
+interface PlatformUser {
+  id: string;
+  email: string;
+  display_name: string;
+  is_platform_admin: boolean;
+  disabled: boolean;
+  tenants: Array<{ id: string; role: string; commerce_kind: "merchant" | "self_operated" }>;
+}
+
 export function ShopsPage() {
-  const { admin } = useAuth();
+  const { admin, api } = useAuth();
   const qc = useQueryClient();
   const [status, setStatus] = useState("");
   const [keyword, setKeyword] = useState("");
   const [err, setErr] = useState("");
   const [editing, setEditing] = useState<AdminShop | null>(null);
   const [rate, setRate] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [createForm, setCreateForm] = useState({ name: "", slug: "", operator_user_id: "" });
+  const [operatorsFor, setOperatorsFor] = useState<AdminShop | null>(null);
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["admin-shops", status, keyword],
     queryFn: () => admin.listAdminShops({ status: status || undefined, keyword: keyword || undefined, page_size: 200 }),
   });
   const shops = data?.shops ?? [];
+  const usersQuery = useQuery({
+    queryKey: ["platform-users"],
+    queryFn: () => api.get<PlatformUser[]>("/v1/platform/users"),
+    enabled: creating || !!operatorsFor,
+  });
+  const operatorCandidates = (usersQuery.data ?? []).filter(user => !user.is_platform_admin && !user.disabled);
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["admin-shops"] });
 
@@ -51,6 +69,22 @@ export function ShopsPage() {
     onSuccess: () => { setErr(""); setEditing(null); invalidate(); },
     onError: (e) => setErr(e instanceof ApiClientError ? e.message : "保存失败"),
   });
+  const createSelfStore = useMutation({
+    mutationFn: () => api.post("/v1/platform/self-operated-stores", createForm),
+    onSuccess: () => {
+      setErr(""); setCreating(false);
+      setCreateForm({ name: "", slug: "", operator_user_id: "" });
+      invalidate(); qc.invalidateQueries({ queryKey: ["platform-users"] });
+    },
+    onError: (e) => setErr(e instanceof ApiClientError ? e.message : "创建自营商城失败"),
+  });
+  const changeOperator = useMutation({
+    mutationFn: ({ userId, grant }: { userId: string; grant: boolean }) => grant
+      ? api.post(`/v1/platform/tenants/${operatorsFor!.tenant_id}/self-operated-members/${userId}`, { role: "owner" })
+      : api.del(`/v1/platform/tenants/${operatorsFor!.tenant_id}/self-operated-members/${userId}`),
+    onSuccess: () => { setErr(""); qc.invalidateQueries({ queryKey: ["platform-users"] }); },
+    onError: (e) => setErr(e instanceof ApiClientError ? e.message : "自营账号授权失败"),
+  });
 
   const openRate = (s: AdminShop) => {
     setEditing(s);
@@ -59,8 +93,8 @@ export function ShopsPage() {
 
   return (
     <div className="mx-auto max-w-5xl overflow-y-auto p-6">
-      <h2 className="mb-1 text-lg font-semibold">商家店铺</h2>
-      <p className="mb-4 text-sm text-dim">入驻审核 · 平台抽成 · 冻结解冻（Shopify 式多商家）</p>
+      <div className="mb-4 flex items-start justify-between gap-4"><div><h2 className="mb-1 text-lg font-semibold">商家与自营商城</h2>
+      <p className="text-sm text-dim">入驻审核、平台抽成、自营商城与经营账号授权</p></div><Button onClick={() => setCreating(true)}>新建自营商城</Button></div>
 
       {err && <p className="mb-3 text-sm text-err">{err}</p>}
 
@@ -100,6 +134,7 @@ export function ShopsPage() {
                 <th className="px-4 py-3 text-left">店铺</th>
                 <th className="px-4 py-3 text-left">租户</th>
                 <th className="px-4 py-3 text-left">状态</th>
+                <th className="px-4 py-3 text-left">经营类型</th>
                 <th className="px-4 py-3 text-left">抽成</th>
                 <th className="px-4 py-3 text-left">申请时间</th>
                 <th className="px-4 py-3 text-left">操作</th>
@@ -118,6 +153,7 @@ export function ShopsPage() {
                     <td className="px-4 py-3">
                       <span className={`rounded-full px-2 py-0.5 text-xs ${st.cls}`}>{st.l}</span>
                     </td>
+                    <td className="px-4 py-3"><span className={s.commerce_kind === "self_operated" ? "text-accent" : "text-dim"}>{s.commerce_kind === "self_operated" ? "平台自营" : "普通商户"}</span></td>
                     <td className="px-4 py-3">
                       <button className="text-accent underline-offset-2 hover:underline" onClick={() => openRate(s)}>
                         {(s.commission_rate_bps / 100).toFixed(2)}%
@@ -140,6 +176,7 @@ export function ShopsPage() {
                           <button className="text-ok hover:underline" onClick={() => resume.mutate(s)}>解冻</button>
                         )}
                         {s.store_slug === "platform" && <span className="text-xs text-dim">平台自营</span>}
+                        {s.commerce_kind === "self_operated" && <button className="text-accent hover:underline" onClick={() => setOperatorsFor(s)}>经营账号</button>}
                       </div>
                       </span>
                     </td>
@@ -148,6 +185,35 @@ export function ShopsPage() {
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {creating && (
+        <div className="fixed inset-0 z-30 bg-black/40" onClick={() => setCreating(false)}>
+          <div role="dialog" aria-modal="true" aria-labelledby="create-self-store-title" className="absolute inset-y-0 right-0 flex w-full max-w-md flex-col border-l border-border bg-panel shadow-2xl" onClick={(event) => event.stopPropagation()}>
+            <header className="flex items-center justify-between border-b border-border px-6 py-4"><div><h3 id="create-self-store-title" className="font-semibold">新建自营商城</h3><p className="mt-1 text-xs text-dim">创建独立商品、订单、库存与客服范围，并指定首位经营账号。</p></div><button aria-label="关闭" onClick={() => setCreating(false)}>×</button></header>
+            <div className="space-y-4 overflow-y-auto p-6">
+              <label className="block text-sm"><span className="mb-1 block text-dim">商城名称</span><input autoFocus className="w-full rounded-md border border-border bg-bg px-3 py-2" value={createForm.name} onChange={event => setCreateForm({ ...createForm, name: event.target.value })}/></label>
+              <label className="block text-sm"><span className="mb-1 block text-dim">商城标识</span><input className="w-full rounded-md border border-border bg-bg px-3 py-2 font-mono" placeholder="例如 map-outlet" value={createForm.slug} onChange={event => setCreateForm({ ...createForm, slug: event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "") })}/><span className="mt-1 block text-xs text-dim">创建后作为租户和店铺标识，不建议修改。</span></label>
+              <label className="block text-sm"><span className="mb-1 block text-dim">首位经营账号</span><select className="w-full rounded-md border border-border bg-bg px-3 py-2" value={createForm.operator_user_id} onChange={event => setCreateForm({ ...createForm, operator_user_id: event.target.value })}><option value="">请选择非平台管理员账号</option>{operatorCandidates.map(user => <option key={user.id} value={user.id}>{user.email || user.display_name || user.id}</option>)}</select></label>
+              {usersQuery.isError && <p className="text-sm text-err">账号列表加载失败，请关闭后重试。</p>}
+              <div className="flex justify-end gap-2 pt-2"><Button variant="ghost" onClick={() => setCreating(false)}>取消</Button><Button disabled={createSelfStore.isPending || createForm.name.trim().length < 2 || createForm.slug.length < 2 || !createForm.operator_user_id} onClick={() => createSelfStore.mutate()}>{createSelfStore.isPending ? "创建中…" : "创建商城"}</Button></div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {operatorsFor && (
+        <div className="fixed inset-0 z-30 bg-black/40" onClick={() => setOperatorsFor(null)}>
+          <div role="dialog" aria-modal="true" aria-labelledby="self-operators-title" className="absolute inset-y-0 right-0 flex w-full max-w-md flex-col border-l border-border bg-panel shadow-2xl" onClick={(event) => event.stopPropagation()}>
+            <header className="flex items-center justify-between border-b border-border px-6 py-4"><div><h3 id="self-operators-title" className="font-semibold">经营账号 · {operatorsFor.store_name}</h3><p className="mt-1 text-xs text-dim">授权后，该账号可在 ERP 中切换到这家自营商城。</p></div><button aria-label="关闭" onClick={() => setOperatorsFor(null)}>×</button></header>
+            <div className="min-h-0 flex-1 overflow-y-auto p-6">
+              {usersQuery.isLoading ? <div className="flex justify-center py-8"><Spinner/></div> : usersQuery.isError ? <QueryError error={usersQuery.error} onRetry={() => usersQuery.refetch()} label="账号列表加载失败"/> : <ul className="divide-y divide-border">{operatorCandidates.map(user => {
+                const member = user.tenants.find(tenant => tenant.id === operatorsFor.tenant_id);
+                return <li key={user.id} className="flex items-center justify-between gap-3 py-3"><div className="min-w-0"><p className="truncate text-sm font-medium">{user.email || user.display_name || user.id}</p><p className="mt-1 text-xs text-dim">{member ? `已授权 · ${member.role}` : "未授权"}</p></div><Button variant="ghost" disabled={changeOperator.isPending} onClick={() => changeOperator.mutate({ userId: user.id, grant: !member })}>{member ? "移除" : "授权"}</Button></li>;
+              })}{!operatorCandidates.length && <li className="py-6 text-center text-sm text-dim">没有可授权的经营账号</li>}</ul>}
+            </div>
+          </div>
         </div>
       )}
 

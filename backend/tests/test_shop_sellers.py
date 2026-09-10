@@ -7,7 +7,8 @@ import pytest
 from sqlalchemy import select
 
 from MAPstore.backend.domain import erp_models  # noqa: F401  注册 ERP 表（shop-apply 写 erp_audit_events）
-from app.domain.models import PLATFORM_TENANT_SLUG, SellerShop, Tenant
+from app.domain.models import (PLATFORM_TENANT_SLUG, SellerShop, Tenant,
+                               TenantMember, User)
 from MAPstore.backend.domain.c6_ugc_models import ProductQuestion
 from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.backend.domain.commerce_order_models import Order, ShippingZone
@@ -297,6 +298,32 @@ async def test_erp_shop_profile(client, db_session):
     body = r.json()
     assert body["frontend_visible"] is False
     assert body["hint"] == "入驻审核中"
+
+
+async def test_erp_platform_shop_profile_is_not_an_onboarding_application(
+        client, db_session):
+    """自营经营者看到平台默认店铺，不能被引导去申请商家入驻。"""
+    email = "self-operator@x.com"
+    reg, _ = await _register(client, email, "operator-home")
+    operator = await db_session.scalar(select(User).where(User.id == reg["user_id"]))
+    platform = await _platform_tenant(db_session)
+    db_session.add(TenantMember(tenant_id=platform.id, user_id=operator.id,
+                                role="owner"))
+    await _mk_shop_catalog(db_session, platform.id, [("Self operated item", 2000)])
+    token = (await client.post("/v1/auth/login", json={
+        "email": email, "password": "Str0ng!Passw0rd", "tenant_id": platform.id,
+    })).json()["access_token"]
+
+    response = await client.get("/v1/erp/shop-profile", headers={
+        "Authorization": f"Bearer {token}",
+    })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["is_platform_shop"] is True
+    assert body["shop"]["status"] == "active"
+    assert body["shop"]["store_slug"] == "platform"
+    assert body["frontend_visible"] is True
+    assert body["product_active"] == 1
 
 
 # ---------- 阶段 3：入驻审核（申请 → 审核 → 冻结/解冻） ----------

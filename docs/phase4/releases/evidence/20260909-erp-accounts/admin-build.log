@@ -1,0 +1,17 @@
+
+> map-frontend@1.0.0 build:console
+> npm run build --workspace @map/console
+
+
+> @map/console@1.0.0 build
+> tsc --noEmit && vite build
+
+vite v5.4.21 building for production...
+transforming...
+✓ 115 modules transformed.
+rendering chunks...
+computing gzip size...
+../../../backend/app/static/admin/index.html                   0.50 kB │ gzip:  0.35 kB
+../../../backend/app/static/admin/assets/index-BvR0fj5c.css   25.54 kB │ gzip:  5.71 kB
+../../../backend/app/static/admin/assets/index-B-E8ihGK.js   308.94 kB │ gzip: 96.24 kB
+✓ built in 755ms

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Button, useAuth } from "@map/shared";
+import { Button } from "@map/shared";
+import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type ApacSetupResult } from "../api";
 import { Card, PageHeader, inputCls, useToast } from "../components/ui";
 
@@ -65,7 +66,7 @@ export function ApacSetupPage() {
           <span>密钥字段：{schema.data?.secrets.join(", ") || "无"}</span>
         </div>
       </Card>
-      <Card title="声明式配置" desc="Agent 和前端都提交同一份 JSON；mode 由按钮覆盖。">
+      <Card title="声明式配置" desc="电商工作台通过统一服务端契约提交 JSON；mode 由预览或应用按钮覆盖。">
         <textarea
           className={`${inputCls} min-h-[420px] resize-y font-mono text-xs leading-5`}
           value={configText}

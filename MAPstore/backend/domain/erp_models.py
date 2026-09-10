@@ -534,8 +534,14 @@ class ErpAgentMemory(Base):
 class ErpPurchaseOrder(Base):
     """采购单：智能采购建议 → 生成采购单 → 收货入库联动库存。"""
     __tablename__ = "erp_purchase_orders"
-    __table_args__ = (Index("ix_erp_purchase_orders_tenant_status",
-                            "tenant_id", "status", "created_at"),)
+    __table_args__ = (
+        Index("ix_erp_purchase_orders_tenant_status",
+              "tenant_id", "status", "created_at"),
+        CheckConstraint(
+            "currency IS NULL OR "
+            "(length(currency) = 3 AND currency = upper(currency))",
+            name="ck_erp_purchase_orders_currency_alpha3"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     po_no: Mapped[str] = mapped_column(String(32), unique=True)   # PO- 前缀
@@ -546,6 +552,9 @@ class ErpPurchaseOrder(Base):
     # draft/issued/received/partial/cancelled
     expected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     total_cents: Mapped[int] = mapped_column(Integer, default=0)
+    # NULL 是「未提供」而不是 USD；外贸单据会据此 fail closed。
+    currency: Mapped[str | None] = mapped_column(String(3), nullable=True,
+                                                  default=None)
     note: Mapped[str] = mapped_column(Text, default="")
     issued_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime,
@@ -700,6 +709,44 @@ class ErpPurchaseItem(Base):
     returned_qty: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class ErpTradeDocument(Base):
+    """Versioned foreign-trade document snapshot.
+
+    Orders and carrier shipments remain Order-owned; purchase orders remain
+    ERP-owned.  This row is an immutable-at-generation presentation snapshot,
+    not a second mutable source of commerce or tracking facts.
+    """
+    __tablename__ = "erp_trade_documents"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key",
+                         name="uq_erp_trade_documents_tenant_idempotency"),
+        UniqueConstraint("tenant_id", "document_type", "source_type",
+                         "source_id", "version",
+                         name="uq_erp_trade_documents_source_version"),
+        Index("ix_erp_trade_documents_tenant_created",
+              "tenant_id", "created_at"),
+        Index("ix_erp_trade_documents_tenant_source",
+              "tenant_id", "source_type", "source_id"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    document_type: Mapped[str] = mapped_column(String(40), index=True)
+    source_type: Mapped[str] = mapped_column(String(24), index=True)
+    source_id: Mapped[str] = mapped_column(String(128), index=True)
+    document_no: Mapped[str] = mapped_column(String(64), index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(16), default="draft", index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    source_updated_at: Mapped[str] = mapped_column(String(64), default="")
+    snapshot_digest: Mapped[str] = mapped_column(String(64))
+    snapshot_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    rendered_html: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
 class ErpSupplierFollowUpTask(Base):
     """供应商跟进任务：连接未配置时停在 awaiting_connector。"""
     __tablename__ = "erp_supplier_follow_up_tasks"
@@ -735,7 +782,9 @@ class ErpFulfillmentBatch(Base):
     name: Mapped[str] = mapped_column(String(128), default="")
     carrier: Mapped[str] = mapped_column(String(64), default="")
     status: Mapped[str] = mapped_column(String(24), default="draft")
-    # draft/printed/processing/shipped/partial
+    # draft/printed/booked/booking_partial/booking_failed/processing/
+    # shipped/partial/cancelled.  The booking_* states are label-acquisition
+    # outcomes; ``partial`` remains reserved for a real partial handover.
     order_count: Mapped[int] = mapped_column(Integer, default=0)
     print_count: Mapped[int] = mapped_column(Integer, default=0)
     note: Mapped[str] = mapped_column(Text, default="")
@@ -755,7 +804,7 @@ class ErpFulfillmentItem(Base):
     order_id: Mapped[str] = mapped_column(String(36), index=True)
     order_no: Mapped[str] = mapped_column(String(32), default="")
     status: Mapped[str] = mapped_column(String(24), default="pending")
-    # pending/printed/shipping/shipped
+    # pending/printed/booked/booking_failed/shipping/shipped/cancelled
     tracking_no: Mapped[str] = mapped_column(String(128), default="")
     carrier: Mapped[str] = mapped_column(String(64), default="")  # 订单级承运商
     # 订单规则在建批次时把决定固化到行上；之后即便规则被编辑，已经打印的
@@ -879,6 +928,11 @@ class ErpWebsitePage(Base):
     seo_description: Mapped[str] = mapped_column(Text, default="")
     published_at: Mapped[datetime | None] = mapped_column(DateTime,
                                                            nullable=True)
+    # Separate editor and publication counters prevent a draft autosave from
+    # mutating a buyer-visible page.  Releases live in C5 storefront tables.
+    storefront_draft_revision: Mapped[int] = mapped_column(Integer, default=0)
+    storefront_published_revision: Mapped[int] = mapped_column(Integer, default=0)
+    storefront_release_counter: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)

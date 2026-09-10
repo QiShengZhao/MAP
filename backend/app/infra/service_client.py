@@ -171,7 +171,7 @@ class PlatformClient(ServiceClient):
         if t:
             return t.id
         db.add(Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
-                      plan="enterprise"))
+                      plan="enterprise", commerce_kind="self_operated"))
         try:
             await db.commit()
         except Exception:
@@ -200,6 +200,17 @@ class PlatformClient(ServiceClient):
                 "display_name": u.display_name or "",
                 "is_platform_admin": bool(u.is_platform_admin),
                 "exists": True}
+
+    async def erp_identity(self, user_id: str, tenant_id: str, db=None, *, enforce_scope: bool = True) -> dict:
+        if self.remote:
+            return await self._call("GET", "/internal/platform/erp-identity",
+                                    params={"user_id": user_id, "tenant_id": tenant_id, "enforce_scope": enforce_scope})
+        from app.security.erp_identity import resolve_erp_identity
+        if db is None:
+            from app.infra.db import SessionLocal
+            async with SessionLocal() as session:
+                return await resolve_erp_identity(session, user_id, tenant_id, enforce_scope=enforce_scope)
+        return await resolve_erp_identity(db, user_id, tenant_id, enforce_scope=enforce_scope)
 
     async def resolve_agent_account(self, account_id: str) -> dict:
         """Resolve an active AgentServiceAccount for a commerce MCP call.
@@ -540,6 +551,32 @@ class CatalogClient(ServiceClient):
                                 json={"tenant_id": tenant_id, "source": source,
                                       "rows": rows})
 
+    async def preview_product_import(self, *, tenant_id: str, source: str,
+                                     external_ids: list[str], db=None) -> dict:
+        """Ask Catalog for source-reference state without writing products."""
+        if not self.remote:
+            raise HTTPException(503, "catalog product RPC unavailable")
+        return await self._call(
+            "POST", "/internal/catalog/products/import/preview",
+            json={"tenant_id": tenant_id, "source": source,
+                  "external_ids": external_ids})
+
+    async def import_product_drafts(self, *, tenant_id: str, source: str,
+                                    rows: list[dict], update_existing: bool = False,
+                                    db=None) -> dict:
+        """Apply normalized rows as inactive Catalog-owned drafts.
+
+        This is deliberately a separate owner RPC from the historical import
+        endpoint: untrusted source inventory is stripped and existing active
+        products are never changed unless the caller explicitly opts in.
+        """
+        if not self.remote:
+            raise HTTPException(503, "catalog product RPC unavailable")
+        return await self._call(
+            "POST", "/internal/catalog/products/import/drafts",
+            json={"tenant_id": tenant_id, "source": source, "rows": rows,
+                  "update_existing": update_existing})
+
     async def tenant_products(self, tenant_id: str, *, limit: int = 200,
                               offset: int = 0,
                               include_inactive: bool = True,
@@ -643,6 +680,13 @@ class CatalogClient(ServiceClient):
         data = await variants_list(VariantsListIn(**payload), db)
         return data.get("variants", [])
 
+    async def variant(self, *, tenant_id: str, variant_id: str, db=None) -> dict:
+        if not self.remote:
+            raise HTTPException(503, "catalog RPC unavailable")
+        data = await self._call("GET", f"/internal/catalog/variants/{variant_id}",
+                                params={"tenant_id": tenant_id})
+        return data["variant"]
+
     async def create_variant(self, *, tenant_id: str, product_id: str,
                              payload: dict, db=None) -> dict:
         body = {**payload, "tenant_id": tenant_id}
@@ -654,6 +698,23 @@ class CatalogClient(ServiceClient):
             raise HTTPException(503, "catalog variant RPC unavailable")
         raise HTTPException(503, "service RPC unavailable")
         return await variant_create(product_id, VariantCreateIn(**body), db)
+
+    async def update_variant_schema(self, *, tenant_id: str, product_id: str, payload: dict) -> dict:
+        if self.remote:
+            return await self._call("POST", f"/internal/catalog/products/{product_id}/variant-schema",
+                                    json={**payload, "tenant_id": tenant_id})
+        raise HTTPException(503, "catalog variant RPC unavailable")
+
+    async def create_variant_matrix(self, *, tenant_id: str, product_id: str,
+                                    option_names: list[str], variants: list[dict],
+                                    db=None) -> dict:
+        body = {"tenant_id": tenant_id, "option_names": option_names,
+                "variants": variants}
+        if self.remote:
+            return await self._call(
+                "POST", f"/internal/catalog/products/{product_id}/variants/matrix",
+                json=body)
+        raise HTTPException(503, "catalog variant RPC unavailable")
 
     async def update_variant(self, *, tenant_id: str, product_id: str,
                              variant_id: str, payload: dict, db=None) -> dict:
@@ -726,6 +787,7 @@ class CatalogClient(ServiceClient):
                                "qty": abs(delta)}],
                    "release": delta > 0,
                    "fulfill_reserved": fulfill_reserved,
+                   "inventory_delta": not fulfill_reserved,
                    "idempotency_key": ref_id}
         if self.remote:
             return await self._call("POST", "/internal/catalog/stock/adjust",
@@ -875,6 +937,19 @@ class OrderClient(ServiceClient):
     """交易域（orders / order_items）。"""
 
     url_setting = "ORDER_SERVICE_URL"
+
+    async def product_has_open_orders(self, product_id: str) -> bool:
+        """Whether an ORDER-owned open order still references a SKU.
+
+        Catalog uses this as a deletion guard.  The check deliberately has no
+        ORM fallback: the order database is the authority for order lifetime,
+        and an unavailable Order service must prevent destructive deletion.
+        """
+        if not self.remote:
+            raise HTTPException(503, "order RPC unavailable")
+        data = await self._call(
+            "GET", f"/internal/orders/products/{product_id}/open-orders")
+        return bool(data.get("has_open_orders"))
 
     async def variant_has_open_orders(self, variant_id: str) -> bool:
         """Whether an ORDER-owned open order still references a SKU.
@@ -1147,6 +1222,8 @@ def product_snapshot(p) -> dict:
             "description": p.description, "image_url": p.image_url,
             "price_cents": p.price_cents, "currency": p.currency,
             "stock": p.stock, "weight_g": p.weight_g,
+            "hs_code": getattr(p, "hs_code", None),
+            "country_of_origin": getattr(p, "country_of_origin", None),
             "reserved_stock": getattr(p, "reserved_stock", 0) or 0,
             "safety_stock": getattr(p, "safety_stock", 0) or 0,
             "option_names": getattr(p, "option_names", None) or [],
@@ -1154,6 +1231,9 @@ def product_snapshot(p) -> dict:
             "zone_id": p.zone_id, "active": p.active,
             "payment_provider": getattr(p, "payment_provider", "waffo"),
             "product_kind": getattr(p, "product_kind", "simple"),
+            "sale_policy": getattr(p, "sale_policy", None) or {},
+            "sale_review": getattr(p, "sale_review", None) or {},
+            "preorder_reserved": getattr(p, "preorder_reserved", 0) or 0,
             "waffo_product_id": p.waffo_product_id,
             "names": getattr(p, "names", None) or {},
             "descriptions": getattr(p, "descriptions", None) or {},
@@ -1164,7 +1244,7 @@ def product_snapshot(p) -> dict:
 
 def variant_snapshot(v) -> dict:
     return {"id": v.id, "tenant_id": v.tenant_id,
-            "product_id": v.product_id, "sku": v.sku,
+            "product_id": v.product_id, "sku": v.sku, "barcode": getattr(v, "barcode", "") or "",
             "options": v.options or {}, "price_cents": v.price_cents,
             "stock": v.stock, "weight_g": v.weight_g,
             "reserved_stock": getattr(v, "reserved_stock", 0) or 0,
@@ -1176,6 +1256,8 @@ def variant_snapshot(v) -> dict:
 def order_brief_snapshot(o) -> dict:
     return {"id": o.id, "order_no": o.order_no, "tenant_id": o.tenant_id,
             "user_id": o.user_id or "",
+            "seller_tenant_id": o.seller_tenant_id or o.tenant_id,
+            "total_cents": o.total_cents, "currency": o.currency,
             "guest_email": getattr(o, "guest_email", "") or "",
             "status": o.status}
 

@@ -10,7 +10,8 @@
   RLS 租户隔离，管理员在「MCP 配置」页填写该 header 即可接入。
 - 无状态会话：忽略 mcp-session-id，每次请求独立校验。
 
-启动后挂载于：POST http://<host>:8040/mcp
+仅在 Compose 内网挂载于：POST http://shop-erp:8000/mcp。
+公网反向代理不发布 ``/mcp``；宿主机 8040 不是 ERP 端口。
 """
 import json
 import logging
@@ -89,48 +90,6 @@ TOOLS = [
                         "required": ["po_id"],
                         "properties": {"po_id": {"type": "string"}}},
     },
-    {
-        "name": "channel.sync_1688",
-        "description": "同步 1688 供货源：拉取 offer → AI 选品入库（创建待审批导入"
-                       "任务，商品 active=false）。安全：只产生 awaiting_approval 任务",
-        "inputSchema": {"type": "object", "properties": {
-            "limit": {"type": "integer", "description": "拉取 offer 上限，默认 20"},
-        }},
-    },
-    {
-        "name": "distribution.plan",
-        "description": "AI 铺货分发：选取商品 → AI 生成 listing → 产出待审批铺货"
-                       "计划（审批后才上架），返回 run_id",
-        "inputSchema": {"type": "object", "properties": {
-            "product_ids": {"type": "array", "items": {"type": "string"},
-                             "description": "指定商品；为空则按筛选条件选取"},
-            "channel": {"type": "string",
-                         "description": "目标渠道，默认 self（自有商城）"},
-            "langs": {"type": "array", "items": {"type": "string"},
-                       "description": "listing 语种，默认 [en]"},
-            "only_inactive": {"type": "boolean",
-                               "description": "仅未上架商品，默认 true"},
-            "from_source_channel": {"type": "string",
-                                     "description": "仅取某供货源导入的商品，如 1688"},
-        }},
-    },
-    {
-        "name": "distribution.approve",
-        "description": "审批通过铺货计划并执行上架（写操作，由编排 approval 节点"
-                       "人工门控后调用）",
-        "inputSchema": {"type": "object", "required": ["run_id"],
-                        "properties": {"run_id": {"type": "string"}}},
-        "annotations": {
-            "readOnlyHint": False,
-            "destructiveHint": False,
-            "idempotentHint": True,
-            "openWorldHint": False,
-        },
-        # The platform MCP client turns this into a workflow HITL gate before
-        # the tool can be invoked.  Keeping the declaration at the authority
-        # prevents an LLM prompt or workflow author from downgrading the risk.
-        "_meta": {"map": {"risk": "high", "requires_approval": True}},
-    },
 ]
 
 
@@ -170,8 +129,9 @@ def _require_scope(auth: AuthContext, tool_name: str) -> None:
     """Limit non-human MCP accounts to their explicit ERP capabilities."""
     if auth.is_admin:
         return
-    mutating = {"channel.sync_1688", "distribution.plan", "distribution.approve"}
-    required = "erp:manage" if tool_name in mutating else "erp:read"
+    # Every default ERP MCP tool is read-only.  Supplier import remains the
+    # authenticated ERP preview/apply workflow; it is not an Agent shortcut.
+    required = "erp:read"
     if required not in set(auth.scopes):
         raise RpcError(-32001, f"agent token lacks required scope: {required}",
                        http_status=403)
@@ -279,33 +239,6 @@ async def _handle_tool(auth: AuthContext, db, name: str, args: dict) -> dict:
             "cancelled_at": _iso(po.cancelled_at),
             "created_at": _iso(po.created_at),
         }
-
-    if name == "channel.sync_1688":
-        # 拉取 1688 offer → AI 选品入库（awaiting_approval，商品 active=false）
-        from MAPstore.services.shop_erp.connectors import get_connector
-        c = get_connector("1688")
-        res = await c.ingest_offers(
-            db=db, auth=auth, limit=min(int(args.get("limit") or 20), 50))
-        if not res.success:
-            raise RpcError(-32003, res.error or "1688 sync failed")
-        return res.data
-
-    if name == "distribution.plan":
-        # 复用 ERP 铺货分发：AI listing → awaiting_approval 计划
-        from MAPstore.services.shop_erp.api import DistributionRunIn, run_distribution
-        pids = args.get("product_ids") or []
-        body = DistributionRunIn(
-            product_ids=[str(x) for x in pids],
-            channel=str(args.get("channel") or "self"),
-            langs=list(args.get("langs") or ["en"]),
-            only_inactive=bool(args.get("only_inactive", True)),
-            from_source_channel=str(args.get("from_source_channel") or ""))
-        return await run_distribution(body, auth, db)
-
-    if name == "distribution.approve":
-        # 写操作：审批通过 → 上架。调用方（编排 approval 节点）已人工门控。
-        from MAPstore.services.shop_erp.api import approve_agent_run
-        return await approve_agent_run(str(args.get("run_id") or ""), auth, db)
 
     raise RpcError(-32602, f"unknown tool: {name}")
 

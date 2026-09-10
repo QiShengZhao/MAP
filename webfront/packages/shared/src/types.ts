@@ -6,6 +6,7 @@ export interface TenantRef {
   id: string;
   name: string;
   role: Role;
+  commerce_kind?: "merchant" | "self_operated";
 }
 
 // 实测：login 只返回 token 与 tenants；tenant_id/role/is_platform_admin 在 JWT 里（tid/role/padm）。
@@ -388,6 +389,7 @@ export interface AdminShop {
   status: "apply" | "approved" | "active" | "suspended" | "rejected";
   commission_rate_bps: number;
   contact_email: string;
+  commerce_kind: "merchant" | "self_operated";
   created_at: string;
   updated_at: string;
 }
@@ -522,6 +524,11 @@ export interface AdminBlogPost {
   published_at: string | null;
   created_at: string;
   updated_at: string;
+}
+export interface BlogProductReference {
+  product_id: string;
+  merchant_tenant_id: string;
+  variant_id: string;
 }
 export interface AdminContent {
   id: string;

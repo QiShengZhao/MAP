@@ -514,3 +514,9 @@ def test_shop_database_bootstrap_separates_admin_and_runtime_roles() -> None:
     assert "NOSUPERUSER" in sql
     assert "NOBYPASSRLS" in sql
     assert "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES" in sql
+
+
+def test_catalog_image_contains_marketplace_rls_dependency():
+    source = MICROSERVICE_DOCKERFILE.read_text()
+    catalog = source.split("FROM shop_runtime AS shop_catalog\n", 1)[1].split("FROM shop_runtime AS shop_order", 1)[0]
+    assert "COPY backend/app/infra/public_catalog.py /srv/backend/app/infra/public_catalog.py" in catalog

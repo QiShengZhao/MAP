@@ -1,48 +1,22 @@
-import { useSearchParams } from "react-router-dom";
-import { ShopOrdersPage } from "./ShopOrdersPage";
-import { AfterSalePage } from "./AfterSalePage";
-import { CouponsPage } from "./CouponsPage";
-import { WebsitePage } from "./WebsitePage";
+import { Navigate, useSearchParams } from "react-router-dom";
+import { WorkspaceTabs } from "../components/WorkspaceTabs";
+import { ShopProfilePage } from "./ShopProfilePage";
 import { ChannelsPage } from "./ChannelsPage";
 import { SettlementPage } from "./SettlementPage";
-
-const TABS = [
-  { key: "orders", label: "商城订单" },
-  { key: "after-sale", label: "售后审批" },
-  { key: "coupons", label: "优惠券" },
-  { key: "website", label: "网站管理" },
-  { key: "channels", label: "渠道与分发" },
-  { key: "settlement", label: "结算中心" },
-];
-
+import { CommerceContentPage } from "./CommerceContentPage";
+import { CommerceBlogPage } from "./CommerceBlogPage";
+import { StorefrontEditorPage } from "./StorefrontEditorPage";
 export function StorePage() {
-  const [params, setParams] = useSearchParams();
-  const active = params.get("tab") ?? "orders";
-
-  return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap gap-2">
-        {TABS.map((t) => (
-          <button
-            key={t.key}
-            onClick={() => setParams(t.key === "orders" ? {} : { tab: t.key })}
-            className={`rounded-full px-4 py-2 text-sm transition-colors ${
-              active === t.key
-                ? "bg-accent text-white"
-                : "border border-border text-dim hover:bg-surface hover:text-text"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
-
-      {active === "orders" && <ShopOrdersPage />}
-      {active === "after-sale" && <AfterSalePage />}
-      {active === "coupons" && <CouponsPage />}
-      {active === "website" && <WebsitePage />}
-      {active === "channels" && <ChannelsPage />}
-      {active === "settlement" && <SettlementPage />}
-    </div>
-  );
+  const [params] = useSearchParams();
+  const legacy: Record<string, string> = { orders: "/orders", "after-sale": "/orders?tab=after-sale", coupons: "/marketing?tab=coupons", website: "/store?tab=profile" };
+  const target = legacy[params.get("tab") ?? ""];
+  if (target) return <Navigate to={target} replace />;
+  return <WorkspaceTabs tabs={[
+    { key: "profile", label: "店铺资料与入驻", content: <ShopProfilePage /> },
+    { key: "channels", label: "销售渠道", content: <ChannelsPage /> },
+    { key: "settlement", label: "结算中心", content: <SettlementPage /> },
+    { key: "design", label: "店铺装修", content: <StorefrontEditorPage /> },
+    { key: "content", label: "商城公告与页面", platformOnly: true, content: <CommerceContentPage /> },
+    { key: "articles", label: "商城文章", platformOnly: true, content: <CommerceBlogPage /> },
+  ]} />;
 }

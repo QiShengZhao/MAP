@@ -1,12 +1,12 @@
-"""渠道连接器框架 + AI 铺货分发（人工审批闸）测试。
+"""渠道连接器与电商自主导入流程测试。
 
 覆盖：
 - get_connector 注册表：self→SelfConnector，1688→Ali1688SupplyConnector，未知→Stub
 - SelfConnector 双向打通：publish_product 上架+本地化、pull_orders 订单回流、sync_inventory 一致性
-- Ali1688SupplyConnector：fetch_offers 桩目录；ingest_offers → AI 选品入库（awaiting_approval）
+- Ali1688SupplyConnector：fetch_offers / pull_products 只拉取并归一化供货数据，不写 Catalog
 - /channels/connections/self/sync 真正分发（库存核对+订单回流）
-- /v1/erp/distribution/run 生成待审批分发任务；/agent/runs/{id}/approve 后商品上架
-- /channels/connections/1688/sync 供货源拉取 → AI 选品入库
+- /channels/connections/1688/sync 供货源拉取 → 冻结预览；仅显式 apply 才创建商城草稿
+- 默认 ERP 不发布旧 /v1/erp/distribution/run 及 Agent 审批旁路
 """
 import urllib.error
 
@@ -18,11 +18,11 @@ from MAPstore.backend.domain.commerce_order_models import Order
 from MAPstore.backend.domain import erp_models  # noqa: F401 注册 erp_* 表（含 erp_outbox_events）
 from MAPstore.services.shop_erp.connectors import (
     get_connector, channel_kind, SelfConnector, Ali1688SupplyConnector,
-    StubConnector, AmazonConnector, TemuConnector, TikTokConnector,
+    StubConnector, ManualWebhookConnector, AmazonConnector, TemuConnector,
+    TikTokConnector, connector_runtime_status,
     _sign_alibaba, _sign_temu, _sign_tiktok,
 )
 from MAPstore.services.shop_erp.source_adapters import get_source_adapter
-from MAPstore.services.shop_erp.agent_runtime import start_source_import
 from app.infra.service_client import CatalogClient
 
 pytestmark = pytest.mark.asyncio
@@ -47,9 +47,23 @@ async def test_get_connector_registry():
     assert isinstance(get_connector("1688"), Ali1688SupplyConnector)
     assert isinstance(get_connector("alibaba"), Ali1688SupplyConnector)
     assert isinstance(get_connector("unknown-x"), StubConnector)
+    assert isinstance(get_connector("manual"), ManualWebhookConnector)
     assert channel_kind("self") == "self"
     assert channel_kind("1688") == "supply"
     assert channel_kind("amazon") == "external"
+    assert channel_kind("manual") == "service"
+
+
+async def test_unknown_connector_has_explicit_unavailable_state():
+    connector = get_connector("not-a-provider")
+    result = await connector.health(db=None, auth=_Auth("t_unknown"))
+    state = connector_runtime_status("not-a-provider")
+    assert result.success is False
+    assert result.data["channel"] == "not-a-provider"
+    assert result.data["connector_state"] == "unavailable"
+    assert state["registered"] is False
+    assert state["availability"] == "unavailable"
+    assert state["sync_enabled"] is False
 
 
 async def test_self_connector_publish_and_pull(client, db_session):
@@ -57,7 +71,8 @@ async def test_self_connector_publish_and_pull(client, db_session):
     # ``db_session`` is only used to seed and verify owner rows.
     auth = _Auth("t_self")
     p = Product(tenant_id="t_self", name="Test SKU", price_cents=1990,
-                stock=10, category_id="c1", active=False)
+                stock=10, category_id="c1", active=False,
+                names={"ja": "テスト SKU"})
     db_session.add(p)
     await db_session.commit()
     await db_session.refresh(p)
@@ -68,7 +83,8 @@ async def test_self_connector_publish_and_pull(client, db_session):
     assert r.success and r.data["active"] is True
     await db_session.refresh(p)
     assert p.active is True
-    assert p.names.get("en") == "Test SKU"  # AI 关闭时回退商品名
+    assert p.names.get("en") == "Test SKU"
+    assert p.names.get("ja") == "テスト SKU"
 
     o = Order(tenant_id="t_self", user_id="u1", order_no="O-SYNC-1",
               status="paid", total_cents=1990)
@@ -82,11 +98,34 @@ async def test_self_connector_publish_and_pull(client, db_session):
     await db_session.commit()
     inv = await sc.sync_inventory(db=db_session, auth=auth)
     assert inv.data["checked"] == 1
-    assert inv.success and inv.data["synced"] >= 1
+    assert inv.success and inv.data["updated"] >= 1
+    listing = await db_session.scalar(select(erp_models.ErpChannelListing).where(
+        erp_models.ErpChannelListing.tenant_id == auth.tenant_id,
+        erp_models.ErpChannelListing.product_id == p.id,
+        erp_models.ErpChannelListing.channel == "self"))
+    snapshot = listing.metadata_json["inventory_snapshot"]
+    assert snapshot["source"] == "catalog"
+    assert snapshot["stock"] == 10 and snapshot["active"] is False
+    assert inv.data["source"] == "catalog_inventory_snapshot"
 
 
-async def test_1688_supply_connector_fetch_and_ingest(client, db_session):
-    # Source import persists product drafts through the Catalog owner RPC.
+async def test_self_connector_rejects_missing_catalog_translation(client, db_session):
+    auth = _Auth("t_self_translation")
+    p = Product(tenant_id=auth.tenant_id, name="Source title", price_cents=100,
+                stock=1, category_id="c1", active=False)
+    db_session.add(p)
+    await db_session.commit()
+
+    result = await SelfConnector().publish_product(
+        db=db_session, auth=auth, product_id=p.id, langs=["ja"])
+    assert result.success is False
+    assert result.error == "translation_unavailable:ja"
+    await db_session.refresh(p)
+    assert p.active is False
+
+
+async def test_1688_supply_connector_fetch_and_pull_products(client, db_session):
+    """供货连接器只能读取/归一化数据，不能借 Agent 直接写入商城。"""
     auth = _Auth("t_supply")
     c = Ali1688SupplyConnector(channel="1688")
     f = await c.fetch_offers(db=db_session, auth=auth, limit=20)
@@ -94,49 +133,25 @@ async def test_1688_supply_connector_fetch_and_ingest(client, db_session):
     offers = f.data["offers"]
     assert len(offers) == 12  # 确定性 stub 目录：12 个差异化品类
 
-    ing = await c.ingest_offers(db=db_session, auth=auth, limit=20)
-    assert ing.success
-    assert ing.data["count"] == 12
-    runs = (await db_session.scalars(select(erp_models.ErpAgentRun).where(
-        erp_models.ErpAgentRun.tenant_id == "t_supply",
-        erp_models.ErpAgentRun.agent_type == "source_import"))).all()
-    assert len(runs) == 12
-    assert all(r.status == "awaiting_approval" for r in runs)
+    pulled = await c.pull_products(db=db_session, auth=auth, limit=20)
+    assert pulled.success
+    assert pulled.data["count"] == 12
+    assert pulled.data["products"][0]["external_id"] == "1688-SKU-0001"
+    assert pulled.data["products"][0]["name"]
 
-
-async def test_source_import_catalog_draft_compensates_failed_erp_commit(
-        client, db_session, monkeypatch):
-    """A split Catalog commit is undone when the ERP transaction cannot commit.
-
-    The retry reuses the same stable operation identity and can create exactly
-    one fresh draft because compensation removes Catalog's operation record.
-    """
-    auth = _Auth("t_supply_compensate")
-    connector = Ali1688SupplyConnector(channel="1688")
-    payload = (await connector.fetch_offers(
-        db=db_session, auth=auth, limit=1)).data["offers"][0]
-
-    real_commit = db_session.commit
-    failed = False
-
-    async def fail_once():
-        nonlocal failed
-        if not failed:
-            failed = True
-            raise RuntimeError("forced ERP commit failure")
-        return await real_commit()
-
-    monkeypatch.setattr(db_session, "commit", fail_once)
-    with pytest.raises(RuntimeError, match="forced ERP commit failure"):
-        await start_source_import(db_session, auth, payload)
-
-    # The second attempt is not trapped behind a stale Catalog operation ref
-    # and produces one ERP-visible product/snapshot.
-    result = await start_source_import(db_session, auth, payload)
-    assert result["status"] == "awaiting_approval"
-    products = await CatalogClient().tenant_products(
-        auth.tenant_id, limit=20, db=db_session)
-    assert [row["id"] for row in products] == [result["product_id"]]
+    # 兼容的供货导入入口也只能生成冻结预览；它不能创建 Agent Run 或
+    # 直接调用 Catalog 写接口。
+    frozen = await c.ingest_offers(db=db_session, auth=auth, limit=20)
+    assert frozen.success
+    assert frozen.data["mode"] == "import_preview"
+    assert frozen.data["requires_apply"] is True
+    assert frozen.data["batch_id"] and frozen.data["preview_token"]
+    # ``pull_products`` is a read-only connector operation.  Catalog writes
+    # are permitted only after the ERP data-transfer preview is explicitly
+    # applied by an authenticated operator.
+    products = (await db_session.scalars(select(Product).where(
+        Product.tenant_id == auth.tenant_id))).all()
+    assert products == []
 
 
 async def test_catalog_draft_operation_id_is_owner_side_idempotent(
@@ -156,7 +171,7 @@ async def test_catalog_draft_operation_id_is_owner_side_idempotent(
     assert replay["operation"] == "created"
 
 
-async def test_self_sync_and_distribution_approval(client, db_session):
+async def test_self_sync_and_1688_preview_require_explicit_apply(client, db_session):
     reg, h = await _register(client, "chan@x.com", "chan-1")
     tid = reg["tenant_id"]
     p = Product(tenant_id=tid, name="Dist SKU", price_cents=2990, stock=5,
@@ -174,26 +189,75 @@ async def test_self_sync_and_distribution_approval(client, db_session):
     assert "inventory" in body["result"] and "orders" in body["result"]
     assert body["result"]["inventory"]["checked"] >= 1
 
-    # AI 分发：仅未上架 → 生成 1 件待审批任务（全自治 + 审批闸）
-    rd = await client.post("/v1/erp/distribution/run", headers=h,
-                           json={"channel": "self", "langs": ["en"],
-                                 "only_inactive": True})
-    assert rd.status_code == 200, rd.text
-    run_id = rd.json()["run_id"]
-    assert rd.json()["items"] == 1
+    # 供货源必须先保存连接配置；测试环境的 fixture 是显式 test mode，
+    # 不会让生产环境把未配置渠道误报为已接入。
+    configured = await client.put(
+        "/v1/erp/channels/connections/1688", headers=h,
+        json={"provider": "1688"})
+    assert configured.status_code == 200, configured.text
+    assert configured.json()["status"] == "configured"
 
-    # 人工审批 → 商品上架（打通自有 shop）
-    ra = await client.post(f"/v1/erp/agent/runs/{run_id}/approve", headers=h)
-    assert ra.status_code == 200, ra.text
-    await db_session.refresh(p)
-    assert p.active is True
-
-    # 供货源 1688 同步：拉取 → AI 选品入库（生成 awaiting_approval 任务）
+    # 供货源同步只产生不可变预览，不会在没有人工显式确认时写入 Catalog。
     r1688 = await client.post("/v1/erp/channels/connections/1688/sync",
                               headers=h)
     assert r1688.status_code == 200, r1688.text
-    assert r1688.json()["kind"] == "supply"
-    assert (r1688.json()["result"].get("count") or 0) >= 1
+    supply = r1688.json()
+    preview = supply["result"]
+    assert supply["ok"] is True
+    assert supply["kind"] == "supply"
+    assert preview["mode"] == "import_preview"
+    assert preview["requires_apply"] is True
+    assert preview["apply_endpoint"] == "/v1/erp/data-transfer/import/apply"
+    assert preview["batch_id"] and preview["preview_token"]
+    assert preview["input_digest"] and preview["created"] >= 1
+
+    before = await CatalogClient().tenant_products(tid, limit=50, db=db_session)
+    assert [row["id"] for row in before] == [p.id]
+
+    # 缺确认令牌必须拒绝，且仍不产生商城草稿。
+    rejected = await client.post("/v1/erp/data-transfer/import/apply", headers=h,
+                                 json={"batch_id": preview["batch_id"],
+                                       "input_digest": preview["input_digest"],
+                                       "operation_key": "channel-1688-apply"})
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["detail"] == "preview_token is required"
+    assert await CatalogClient().tenant_products(
+        tid, limit=50, db=db_session) == before
+
+    applied = await client.post("/v1/erp/data-transfer/import/apply", headers=h,
+                                json={"batch_id": preview["batch_id"],
+                                      "preview_token": preview["preview_token"],
+                                      "input_digest": preview["input_digest"],
+                                      "operation_key": "channel-1688-apply"})
+    assert applied.status_code == 200, applied.text
+    outcome = applied.json()
+    assert outcome["ok"] is True
+    assert outcome["status"] == "succeeded"
+    assert outcome["created"] >= 1
+
+    after = await CatalogClient().tenant_products(tid, limit=50, db=db_session)
+    assert len(after) == len(before) + outcome["created"]
+    imported = [row for row in after if row["id"] not in {p.id}]
+    assert imported and all(row["active"] is False for row in imported)
+
+    # 同一 apply key 的网络重试复用已落库结果，而不会重复创建商品。
+    replay = await client.post("/v1/erp/data-transfer/import/apply", headers=h,
+                               json={"batch_id": preview["batch_id"],
+                                     "preview_token": preview["preview_token"],
+                                     "input_digest": preview["input_digest"],
+                                     "operation_key": "channel-1688-apply"})
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["idempotent"] is True
+    assert await CatalogClient().tenant_products(
+        tid, limit=50, db=db_session) == after
+
+
+async def test_default_erp_does_not_mount_legacy_distribution_route(client):
+    """铺货与 Agent 审批不属于独立电商运行面，不能通过遗留路由旁路。"""
+    _, headers = await _register(client, "dist-isolated@x.com", "dist-isolated")
+    response = await client.post("/v1/erp/distribution/run", headers=headers,
+                                 json={"channel": "amazon", "langs": ["en"]})
+    assert response.status_code == 404
 
 
 async def test_self_sync_reports_order_owner_outage(client, monkeypatch):
@@ -208,9 +272,14 @@ async def test_self_sync_reports_order_owner_outage(client, monkeypatch):
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["ok"] is False
-    assert body["status"] == "error"
+    assert body["status"] == "unavailable"
     assert "orders" in body["result"]["errors"]
     assert body["result"]["orders"] == {}
+    rows = (await client.get("/v1/erp/channels/connections",
+                             headers=headers)).json()["connections"]
+    self_row = next(row for row in rows if row["channel"] == "self")
+    assert self_row["status"] == "unavailable"
+    assert self_row["sync_enabled"] is True  # owner outage can be retried
 
 
 async def test_unconfigured_and_unknown_syncs_fail_closed(client, monkeypatch):
@@ -227,14 +296,15 @@ async def test_unconfigured_and_unknown_syncs_fail_closed(client, monkeypatch):
         "/v1/erp/channels/connections/1688/sync", headers=headers)
     assert supply.status_code == 200, supply.text
     assert supply.json()["ok"] is False
-    assert supply.json()["status"] == "error"
+    assert supply.json()["status"] == "not_configured"
     assert supply.json()["result"]["error"]
 
     unknown = await client.post(
         "/v1/erp/channels/connections/not-a-provider/sync", headers=headers)
     assert unknown.status_code == 200, unknown.text
     assert unknown.json()["ok"] is False
-    assert unknown.json()["status"] == "error"
+    assert unknown.json()["status"] == "unavailable"
+    assert unknown.json()["result"]["connection"]["registered"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -495,8 +565,9 @@ async def test_temu_ambiguous_network_failure_blocks_duplicate_create(
     assert calls == 1
 
 
-async def test_distribution_to_amazon_end_to_end(client, db_session, monkeypatch):
-    """分发到外部平台（Amazon，已配置）→ 审批 → 经连接器真实刊登。"""
+async def test_external_channel_sync_reads_without_publishing(
+        client, db_session, monkeypatch):
+    """外部渠道同步只拉取订单/库存，不会把旧铺货审批隐式塞回 ERP。"""
     from app.config import settings
     monkeypatch.setattr(settings, "AMAZON_CLIENT_ID", "cid")
     monkeypatch.setattr(settings, "AMAZON_CLIENT_SECRET", "csec")
@@ -509,8 +580,8 @@ async def test_distribution_to_amazon_end_to_end(client, db_session, monkeypatch
         calls.append((url, json_body, headers))
         if "api.amazon.com/auth/o2/token" in url:
             return {"access_token": "FAKE"}
-        if "/listings/2021-08-01/items/" in url:
-            return {"sku": "REMOTE-SKU"}
+        if "/orders/v0/orders" in url:
+            return {"payload": {"Orders": []}}
         return {}
 
     monkeypatch.setattr(AmazonConnector, "_http_json", fake_http)
@@ -522,46 +593,87 @@ async def test_distribution_to_amazon_end_to_end(client, db_session, monkeypatch
     await db_session.commit()
     await db_session.refresh(p)
 
-    rd = await client.post("/v1/erp/distribution/run", headers=h,
-                           json={"channel": "amazon", "langs": ["en"],
-                                 "only_inactive": True})
-    assert rd.status_code == 200, rd.text
-    run_id = rd.json()["run_id"]
-    assert rd.json()["items"] == 1
+    configured = await client.put(
+        "/v1/erp/channels/connections/amazon", headers=h,
+        json={"provider": "amazon"})
+    assert configured.status_code == 200, configured.text
+    assert configured.json()["status"] == "configured"
 
-    ra = await client.post(f"/v1/erp/agent/runs/{run_id}/approve", headers=h)
-    assert ra.status_code == 200, ra.text
-    body = ra.json()
-    assert body["status"] == "completed"
-    assert body["output"]["published"] == [p.id]
-    # Amazon listing 请求确实发出（带 LWA token）
-    assert any("/listings/2021-08-01/items/" in u for u, _, _ in calls)
-    assert any(hd and hd.get("x-amz-access-token") == "FAKE" for _, _, hd in calls)
+    response = await client.post("/v1/erp/channels/connections/amazon/sync",
+                                 headers=h)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True
+    assert body["kind"] == "external"
+    assert body["result"]["orders"]["count"] == 0
+    assert body["result"]["inventory"]["count"] == 0
+    # 同步走了真实连接器的 LWA + 订单读取分支，但没有发生 listing 写调用。
+    assert any("api.amazon.com/auth/o2/token" in url for url, _, _ in calls)
+    assert any("/orders/v0/orders" in url for url, _, _ in calls)
+    assert not any("/listings/2021-08-01/items/" in url for url, _, _ in calls)
+    listing = await db_session.scalar(select(erp_models.ErpChannelListing).where(
+        erp_models.ErpChannelListing.tenant_id == tid,
+        erp_models.ErpChannelListing.product_id == p.id,
+        erp_models.ErpChannelListing.channel == "amazon"))
+    assert listing is None
 
 
-async def test_distribution_approval_surfaces_failures(client, db_session):
-    """分发审批：部分渠道发布失败 → run 标记 failed 且失败明细可见。"""
-    from MAPstore.backend.domain.catalog_models import Product
+async def test_external_channel_sync_surfaces_unconfigured_credentials(client):
+    """未配外部渠道凭据时，独立电商明确失败而不会创建审批/刊登任务。"""
+    _, headers = await _register(client, "dist-fail@x.com", "dist-fail")
+    response = await client.post("/v1/erp/channels/connections/amazon/sync",
+                                 headers=headers)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is False
+    assert body["kind"] == "external"
+    assert body["status"] == "not_configured"
+    assert "未配置凭据" in body["result"]["error"]
 
-    reg, h = await _register(client, "dist-fail@x.com", "dist-fail")
-    tid = reg["tenant_id"]
-    p = Product(tenant_id=tid, name="Fail SKU", price_cents=1990, stock=5,
-                category_id="c1", active=False)
-    db_session.add(p)
+
+async def test_channel_list_projects_stale_unknown_rows_as_unavailable(
+        client, db_session):
+    """A legacy arbitrary row cannot claim a live integration in the UI API."""
+    reg, headers = await _register(client, "chan-stale@x.com", "chan-stale")
+    db_session.add(erp_models.ErpChannelConnection(
+        tenant_id=reg["tenant_id"], channel="legacy-marketplace",
+        provider="webhook", status="connected",
+        capabilities={"catalog": True, "orders": True},
+        last_error=""))
     await db_session.commit()
 
-    # 分发到未配置凭据的外部渠道（amazon）——生成待审批任务
-    r = await client.post("/v1/erp/distribution/run", headers=h, json={
-        "channel": "amazon", "langs": ["en"], "only_inactive": True})
-    assert r.status_code == 200, r.text
-    run_id = r.json()["run_id"]
+    response = await client.get("/v1/erp/channels/connections", headers=headers)
+    assert response.status_code == 200, response.text
+    rows = {row["channel"]: row for row in response.json()["connections"]}
+    assert rows["legacy-marketplace"]["status"] == "unavailable"
+    assert rows["legacy-marketplace"]["registered"] is False
+    assert rows["legacy-marketplace"]["sync_enabled"] is False
+    assert rows["legacy-marketplace"]["capabilities"] == {}
+    assert rows["factory"]["status"] == "unavailable"
+    assert rows["amazon"]["status"] == "not_configured"
 
-    # 审批 → 发布失败（缺凭据）→ run 应为 failed 且含失败明细
-    r = await client.post(f"/v1/erp/agent/runs/{run_id}/approve", headers=h)
-    assert r.status_code == 200, r.text
-    run = r.json()
-    assert run["status"] == "failed", run
-    assert run.get("output", {}).get("failed"), run
-    assert run["output"]["failed"][0]["product_id"] == p.id
-    assert "未配置凭据" in run["output"]["failed"][0]["error"]
-    assert run.get("error"), run
+
+async def test_unknown_channel_configuration_is_rejected_and_manual_is_service_only(
+        client):
+    _, headers = await _register(client, "chan-manual@x.com", "chan-manual")
+    unknown = await client.put("/v1/erp/channels/connections/unknown-channel",
+                               headers=headers, json={"provider": "anything"})
+    assert unknown.status_code == 422
+
+    manual = await client.put("/v1/erp/channels/connections/manual",
+                              headers=headers, json={
+        "provider": "webhook",
+        "config": {"follow_up_url": "https://supplier.example/follow-up"},
+    })
+    assert manual.status_code == 200, manual.text
+    assert manual.json()["status"] == "configured"
+    connection = manual.json()["connection"]
+    assert connection["availability"] == "service_only"
+    assert connection["sync_enabled"] is False
+    assert connection["capabilities"] == {"supplier_follow_up": True}
+
+    denied = await client.post("/v1/erp/channels/connections/manual/sync",
+                               headers=headers)
+    assert denied.status_code == 200, denied.text
+    assert denied.json()["ok"] is False
+    assert denied.json()["status"] == "unavailable"

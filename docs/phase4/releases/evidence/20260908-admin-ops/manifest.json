@@ -1,0 +1,35 @@
+{
+  "status": "prepared-not-deployed",
+  "files": [
+    {
+      "path": "admin/assets/index-BFPsZUqQ.js",
+      "sha256": "ac93689b5da0f344bb6f45ccde29809deda68b310701a48af9dccc82cdc7b1a8",
+      "bytes": 302440
+    },
+    {
+      "path": "admin/assets/index-DEMxDk9_.css",
+      "sha256": "787f921171979808755843c0f21cad48b83f0b273bf6fb7106e02a7a66ecd560",
+      "bytes": 23953
+    },
+    {
+      "path": "admin/index.html",
+      "sha256": "cfff537afa41df3180b6dc3179c7a65f03e9411cf8e59683334c976533969297",
+      "bytes": 510
+    },
+    {
+      "path": "source/Layout.tsx",
+      "sha256": "9171f1d572010ec730b364aa13994fee90ed19f93a7b867e2ff1069c6848a53d",
+      "bytes": 5476
+    },
+    {
+      "path": "source/OpsCharts.tsx",
+      "sha256": "7688a84202ebe0330412ec970abdb7f31cf6a710d445ad37538db6cfe660c00a",
+      "bytes": 7426
+    },
+    {
+      "path": "source/OpsPage.tsx",
+      "sha256": "cfba6a0e758eefaa60d127bb9e8935efd781883edba85221719dd614bc977a24",
+      "bytes": 15656
+    }
+  ]
+}

@@ -168,7 +168,9 @@ def _patch_stripe(monkeypatch, refunds=None):
                           amount_cents=0, **kwargs):
         if refunds is not None:
             refunds.append(amount_cents)
-        return {"id": "re_rma"}
+        return {"id": "re_rma", "status": "succeeded",
+                "amount": amount_cents, "currency": "USD",
+                "payment_intent": pi}
     monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__", fake_init)
     monkeypatch.setattr(stripe_shop.StripeShopClient,
                         "create_checkout_session", fake_checkout)

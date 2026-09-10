@@ -86,6 +86,10 @@ class PaymentProvider:
         """
         return {"ok": False, "error": "provider not configured"}
 
+    async def retrieve_refund(self, refund_ref: str) -> dict:
+        """Read an existing refund so pending operations can converge safely."""
+        return {}
+
     def verify_webhook(self, payload: bytes, sig: str) -> dict:
         """校验 webhook 签名并解析事件；校验失败返回空 dict（falsy）。"""
         return {}

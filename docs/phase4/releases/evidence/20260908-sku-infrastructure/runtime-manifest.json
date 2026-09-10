@@ -1,0 +1,8 @@
+{
+  "/srv/backend/MAPstore/backend/domain/catalog_models.py": "ae74126964111210de119d8ee19457de5458dd8001a415fd9d4698feb9e32738",
+  "/srv/backend/MAPstore/services/shop_catalog/internal_api.py": "404b407c837091e9deb1913f70e5bee005513f71f0c34535e2005ef148c0f444",
+  "/srv/backend/MAPstore/services/shop_erp/api.py": "cf55b1068e4ac95c1e18d5276a8051ccf81ab2f289c29e163f807213418c4388",
+  "/srv/backend/app/infra/service_client.py": "7aed9fba9377ba2ff87c5419392674fd98d6a3f6f18578625edcd791a340df5c",
+  "/srv/backend/scripts/product_types_schema_release.py": "fbd3a3479a8add9a8debf44a2c04ae04abd81b10e4984fc6b95073d9080c39c9",
+  "/srv/backend/MAPstore/scripts/seed_luna_catalog_products.py": "d8463fbcde3e855e0d973e5c33c3d8b3577c7ffa74f55ae6051e177cd4ea0f50"
+}

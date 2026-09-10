@@ -21,7 +21,9 @@ export interface AuthContextValue {
   isAdmin: boolean;
   isPlatformAdmin: boolean;
   login: (email: string, password: string, tenantId?: string) => Promise<LoginResponse>;
-  register: (email: string, password: string, tenantName: string) => Promise<LoginResponse>;
+  loginWithCode: (email: string, code: string) => Promise<LoginResponse>;
+  sendEmailCode: (email: string) => Promise<{ sent: boolean; expires_in: number }>;
+  register: (email: string, password: string, tenantName: string, code: string) => Promise<LoginResponse>;
   switchTenant: (tenantId: string) => Promise<void>;
   logout: () => Promise<void>;
 }
@@ -80,14 +82,20 @@ export function AuthProvider({ children, storageKey, baseUrl }: AuthProviderProp
       admin: adminApi(api),
       isAdmin: session?.role === "owner" || session?.role === "admin",
       isPlatformAdmin: !!session?.isPlatformAdmin,
+      sendEmailCode: (email) => u.sendEmailCode(email),
       login: async (email, password, tenantId) => {
         const r = await u.login(email, password, tenantId);
         store.set(sessionFromLogin(r, email));
         return r;
       },
-      register: async (email, password, tenantName) => {
+      loginWithCode: async (email, code) => {
+        const r = await u.loginWithCode(email, code);
+        store.set(sessionFromLogin(r, email));
+        return r;
+      },
+      register: async (email, password, tenantName, code) => {
         // 注册不返回 token，注册成功后立即登录。
-        await u.register(email, password, tenantName);
+        await u.register(email, password, tenantName, code);
         const r = await u.login(email, password);
         store.set(sessionFromLogin(r, email));
         return r;

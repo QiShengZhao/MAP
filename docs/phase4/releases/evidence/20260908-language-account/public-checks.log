@@ -1,0 +1,2 @@
+PASS: all 22 public locales, 16 products each, unchanged prices/stock/SKUs, Chinese search.
+{"publicLocaleChecks":22,"productsPerLocale":16,"search":"Chinese keyboard exact match","commerceValues":"unchanged","account":"desktop/mobile/password toggle/register fields","cartLanguages":["zh-CN","en","ja"],"cartPricesQuantities":"unchanged","pageErrors":[]}

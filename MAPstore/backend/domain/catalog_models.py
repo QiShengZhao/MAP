@@ -2,7 +2,7 @@ from datetime import datetime
 
 from sqlalchemy import (String, ForeignKey, JSON, Index, Integer, Boolean,
                         DateTime, UniqueConstraint, Text, BigInteger, Float,
-                        LargeBinary)
+                        LargeBinary, CheckConstraint)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infra.db_base import Base, now, uid
@@ -15,6 +15,13 @@ class Product(Base):
         # SQLite 无此列；查询见 MAPstore.services.shop_catalog.search）
         Index("ix_products_tenant_name", "tenant_id", "name"),
         UniqueConstraint("tenant_id", "slug", name="uq_products_tenant_slug"),
+        CheckConstraint(
+            "hs_code IS NULL OR (length(hs_code) BETWEEN 6 AND 10)",
+            name="ck_products_hs_code_length"),
+        CheckConstraint(
+            "country_of_origin IS NULL OR "
+            "(length(country_of_origin) = 2 AND country_of_origin = upper(country_of_origin))",
+            name="ck_products_country_of_origin_alpha2"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
@@ -33,6 +40,12 @@ class Product(Base):
     reserved_stock: Mapped[int] = mapped_column(Integer, default=0)
     safety_stock: Mapped[int] = mapped_column(Integer, default=5)
     weight_g: Mapped[int] = mapped_column(Integer, default=0)
+    # 外贸单据权威商品事实。NULL 表示商家尚未提供，绝不以默认值猜测。
+    # HS 基础编码为 6 位，各国扩展最长 10 位；写边界仅接受 ASCII 数字。
+    hs_code: Mapped[str | None] = mapped_column(String(10), nullable=True,
+                                                 default=None)
+    country_of_origin: Mapped[str | None] = mapped_column(
+        String(2), nullable=True, default=None)
     # 规格维度名及顺序，如 ["Size", "Color"]；为空即无规格商品
     option_names: Mapped[list] = mapped_column(JSON, default=list)
     category_id: Mapped[str] = mapped_column(String(36), default="", index=True)
@@ -51,6 +64,9 @@ class Product(Base):
     tags: Mapped[list] = mapped_column(JSON, default=list)
     # 商品类型：simple（普通）/ bundle（捆绑，子件在 product_bundle_items）
     product_kind: Mapped[str] = mapped_column(String(16), default="simple")
+    sale_policy: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    sale_review: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    preorder_reserved: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
 class ProductZonePrice(Base):
@@ -127,6 +143,7 @@ class ProductVariant(Base):
     product_id: Mapped[str] = mapped_column(ForeignKey("products.id"),
                                             index=True)
     sku: Mapped[str] = mapped_column(String(64))
+    barcode: Mapped[str] = mapped_column(String(64), default="", server_default="", nullable=False)
     # 规格组合，如 {"Size": "M", "Color": "Black"}
     options: Mapped[dict] = mapped_column(JSON, default=dict)
     price_cents: Mapped[int] = mapped_column(Integer, default=0)  # 0=随主档
@@ -372,4 +389,69 @@ class ShopSearchSynonym(Base):
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     term: Mapped[str] = mapped_column(String(128))
     aliases: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class MarketplaceProduct(Base):
+    """Platform-curated identity for one exact model/specification, not an offer."""
+    __tablename__ = 'marketplace_products'
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    title: Mapped[str] = mapped_column(String(255))
+    brand: Mapped[str] = mapped_column(String(128), default='')
+    model: Mapped[str] = mapped_column(String(128), default='')
+    specification: Mapped[str] = mapped_column(Text)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[str] = mapped_column(String(36))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class MarketplaceOffer(Base):
+    """Approved exact seller SKU association. Commercial facts stay in Product."""
+    __tablename__ = 'marketplace_offers'
+    __table_args__ = (
+        UniqueConstraint('seller_tenant_id', 'product_id', 'variant_id',
+                         name='uq_marketplace_offer_seller_sku'),
+        CheckConstraint("condition IN ('new','used','refurbished')", name='ck_marketplace_offer_condition'),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)  # platform curator
+    catalog_product_id: Mapped[str] = mapped_column(String(36), index=True)
+    seller_tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
+    variant_id: Mapped[str] = mapped_column(String(36), default='')
+    condition: Mapped[str] = mapped_column(String(16), default='new')
+    identity_hash: Mapped[str] = mapped_column(String(64))
+    # Immutable approval events retain the actual review snapshot.  The live
+    # Product remains the commercial authority and is intentionally not copied.
+    source_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    reviewed_by: Mapped[str] = mapped_column(String(36))
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class MarketplaceOfferAudit(Base):
+    """Append-only curator decisions for an exact seller SKU association."""
+    __tablename__ = "marketplace_offer_audits"
+    __table_args__ = (
+        Index("ix_marketplace_offer_audits_offer_created", "offer_id", "created_at"),
+        CheckConstraint(
+            "action IN ('approved','reapproved','reassigned','revoked')",
+            name="ck_marketplace_offer_audit_action",
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    offer_id: Mapped[str] = mapped_column(String(36), index=True)
+    action: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str] = mapped_column(Text, default="")
+    catalog_product_id: Mapped[str] = mapped_column(String(36), index=True)
+    previous_catalog_product_id: Mapped[str] = mapped_column(String(36), default="")
+    seller_tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    product_id: Mapped[str] = mapped_column(String(36), index=True)
+    variant_id: Mapped[str] = mapped_column(String(36), default="")
+    condition: Mapped[str] = mapped_column(String(16))
+    identity_hash: Mapped[str] = mapped_column(String(64))
+    source_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    reviewed_by: Mapped[str] = mapped_column(String(36))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

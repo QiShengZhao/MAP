@@ -204,7 +204,9 @@ def _patch_refund(monkeypatch, refund_id):
 
     async def fake_refund(self, pi, reason="requested_by_customer",
                           amount_cents=0, **kwargs):
-        return {"id": refund_id}
+        return {"id": refund_id, "status": "succeeded",
+                "amount": amount_cents, "currency": "USD",
+                "payment_intent": pi}
     monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
                         fake_refund)
 

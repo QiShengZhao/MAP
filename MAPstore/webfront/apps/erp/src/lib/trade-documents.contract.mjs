@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
+const page = read("pages/TradeDocumentsPage.tsx");
+const api = read("api.ts");
+const sharedClient = fs.readFileSync(path.resolve(root, "../../../../../webfront/packages/shared/src/api/client.ts"), "utf8");
+const app = read("App.tsx");
+const nav = read("navigation.tsx");
+const expected = ["commercial_invoice", "packing_list", "proforma_invoice", "purchase_contract", "sales_contract", "customs_declaration", "certificate_of_origin", "shipping_instruction", "shipping_document"];
+
+for (const type of expected) assert(page.includes(`value: "${type}"`), `missing document type ${type}`);
+assert(page.includes("待外部签发") && page.includes("外部权威机构签发"), "external issuance boundary must be visible");
+assert(api.includes("ready: boolean; missing_fields: string[]"), "preview contract must expose fail-closed readiness and missing fields");
+assert(page.includes("disabled={!preview.ready || createMutation.isPending}"), "incomplete previews must disable document creation");
+assert(page.includes('role="alert"') && page.includes("missingFieldLabel(field)"), "missing source facts must be visible with operator-friendly labels");
+assert(page.includes("系统不会猜测或代填贸易数据"), "workbench must disclose the no-fabrication boundary");
+assert(page.includes('label="来源 ID"') && page.includes("maxLength={36}"), "source accepts owner ID only");
+assert(api.includes("idempotency_key: string") && api.includes("createTradeDocument") && !api.includes("{ ...body, idempotency_key: crypto.randomUUID() }"), "caller must own the stable create idempotency key");
+assert(page.includes("useRef(crypto.randomUUID())") && page.includes("idempotencyKey.current"), "one logical submission must retain its idempotency key");
+assert(page.includes("resetSubmission()") && page.includes("onError:"), "submission key resets on input changes or success, not on failure");
+assert(api.includes("await api.blob(") && !api.includes("await fetch(api.url(`/v1/erp/trade-documents"), "download must use the authenticated shared Blob client");
+assert(sharedClient.includes("async blob(") && sharedClient.includes("await this.response(path, opts)"), "shared client must expose authenticated Blob requests");
+assert(sharedClient.includes("if (res.status === 401") && sharedClient.includes("res = await this.raw(path, opts)"), "raw and Blob responses must refresh and replay an expired session");
+assert(sharedClient.includes("await this.throwResponseError(res)") && sharedClient.includes("proxyHtml ? undefined"), "binary request errors must use the shared redacted parser");
+assert(!page.includes("tradeDocumentDownloadUrl") && page.includes('const format = print ? "html" : "pdf"'), "print must request the authenticated HTML rendering");
+assert(page.includes("printWindow.print()") && page.includes("URL.createObjectURL"), "print must load the HTML Blob and invoke the browser print flow");
+assert(app.includes('path="/trade-documents"') && nav.includes('route: "/trade-documents"'), "trade document route must be navigable");
+assert(!nav.includes('label: "亚太市场配置"') && !nav.includes('label: "亚太支付"'), "legacy APAC navigation must be removed");
+assert(app.includes('path="/apac-setup"') && app.includes('to="/store?tab=channels"'), "legacy APAC setup must redirect");
+assert(app.includes('path="/apac-payments"') && app.includes('to="/store?tab=settlement"'), "legacy APAC payments must redirect");
+console.log("trade documents frontend contract verified");

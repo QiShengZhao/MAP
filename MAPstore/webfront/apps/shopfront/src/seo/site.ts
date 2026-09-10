@@ -5,7 +5,7 @@ import { BASE_PATH } from "@/lib/base";
 //   VITE_OG_IMAGE=https://your-domain.com/store/og.png
 export const SITE = {
   name: "MAP Shop",
-  title: "MAP Shop · 青花瓷跨境商城",
+  title: "MAP Shop · 跨境综合商城",
   description:
     "MAP Shop 跨境商城 —— 支持 22 种语言；可配送目的地、真实运费与时效以结账报价为准，关税、税费及报关费可能由承运商在交付时收取。",
   // 对外正式域名（部署时通过 VITE_SITE_URL 覆盖）

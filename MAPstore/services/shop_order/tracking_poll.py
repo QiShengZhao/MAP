@@ -288,7 +288,10 @@ async def tracking_poll_loop() -> None:
     Keeping this loop in Order lets the independently deployed commerce stack
     update tracking without requiring the platform/Agent scheduler process.
     """
-    interval = max(settings.TRACK17_POLL_MINUTES, 5) * 60
+    configured_interval = getattr(
+        settings, "LOGISTICS_POLL_MINUTES",
+        getattr(settings, "TRACK17_POLL_MINUTES", 30))
+    interval = max(int(configured_interval), 5) * 60
     while True:
         try:
             await poll_shop_tracking()

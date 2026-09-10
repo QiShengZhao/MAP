@@ -49,8 +49,9 @@ def test_auto_booking_never_uses_half_configured_api_channel(monkeypatch):
 def test_auto_booking_requires_service_code_even_with_credentials(monkeypatch):
     from app.config import settings
 
-    monkeypatch.setattr(settings, "YUNEXPRESS_CUSTOMER_CODE", "customer")
-    monkeypatch.setattr(settings, "YUNEXPRESS_API_KEY", "api-key")
+    monkeypatch.setattr(settings, "YUNEXPRESS_APP_ID", "app-id")
+    monkeypatch.setattr(settings, "YUNEXPRESS_APP_SECRET", "app-secret")
+    monkeypatch.setattr(settings, "YUNEXPRESS_SOURCE_KEY", "source-key")
     carrier = _carrier("yun", api_type="yuntu",
                        config='{"auto_book":true,"countries":["US"]}')
 
@@ -58,3 +59,32 @@ def test_auto_booking_requires_service_code_even_with_credentials(monkeypatch):
     assert readiness.api_type == "yunexpress"
     assert readiness.eligible is False
     assert readiness.reason == "service_code_required"
+
+
+def test_4px_is_never_auto_ready_without_implemented_booking_client(
+        monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "FOURPX_APP_KEY", "configured-key")
+    monkeypatch.setattr(settings, "FOURPX_APP_SECRET", "configured-secret")
+    carrier = _carrier(
+        "4px", api_type="4px",
+        config='{"auto_book":true,"countries":["US"],"service_code":"4PX"}')
+
+    readiness = carrier_readiness(carrier, "US")
+    assert readiness.booking_mode == "api"
+    assert readiness.booking_ready is False
+    assert readiness.eligible is False
+    assert readiness.reason == "booking_client_unavailable"
+
+
+def test_sensitive_goods_require_explicit_carrier_scope():
+    ordinary=_carrier('ordinary',config='{"countries":["US"]}')
+    battery=_carrier('battery',config='{"countries":["US"],"accepted_goods":["battery"]}')
+    assert not carrier_readiness(ordinary,'US',shipping_flags={'battery'}).eligible
+    assert carrier_readiness(battery,'US',shipping_flags={'battery'}).eligible
+    assert not carrier_readiness(battery,'US',shipping_flags={'battery','liquid'}).eligible
+    assert not carrier_readiness(battery,'CA',shipping_flags={'battery'}).eligible
+    from MAPstore.services.shop_erp.carrier_routing import goods_profile
+    assert not goods_profile({}, {'battery'})
+    assert goods_profile({'goods_profiles':{'battery':{'sensitive_type':'test-sensitive','dangerous_goods_type':'test-danger'}}},{'battery'}) == {'sensitive_type':'test-sensitive','dangerous_goods_type':'test-danger'}

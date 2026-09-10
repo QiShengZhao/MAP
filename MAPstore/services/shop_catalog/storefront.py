@@ -87,7 +87,7 @@ def select_variant(variants: list, *, session_id: str, page_id: str):
 
 
 async def landing_page(client, *, tenant_id: str, slug: str,
-                       session_id: str, site_code: str = "") -> dict | None:
+                       session_id: str, site_code: str = "", country: str = "") -> dict | None:
     site = await resolve_site(client, tenant_id=tenant_id, site_code=site_code)
     if site is None:
         return None
@@ -97,12 +97,16 @@ async def landing_page(client, *, tenant_id: str, slug: str,
     if page is None:
         return None
     page_id = str(_get(page, "id", ""))
-    variants = await _published_variants(client, tenant_id=tenant_id,
-                                         page_id=page_id)
-    variant = select_variant(variants, session_id=session_id, page_id=page_id)
-    modules = normalize_modules(
+    release = _get(page, "published_release")
+    variants = [] if release else await _published_variants(
+        client, tenant_id=tenant_id, page_id=page_id)
+    variant = None if release else select_variant(variants, session_id=session_id,
+                                                  page_id=page_id)
+    modules = (_get(release, "modules", []) if release else normalize_modules(
         _get(variant, "modules", []) if variant is not None
-        else _get(page, "content", ""))
+        else _get(page, "content", "")))
+    requested_country = country.upper()
+    modules = [module for module in modules if _module_visible(module, requested_country)]
     title = _get(page, "title", "")
     return {
         "page_id": page_id,
@@ -111,9 +115,25 @@ async def landing_page(client, *, tenant_id: str, slug: str,
         "seo_title": _get(page, "seo_title", "") or title,
         "seo_description": _get(page, "seo_description", "") or "",
         "modules": modules,
-        "variant_id": _get(variant, "variant_id", "") if variant else "",
+        "variant_id": (str(_get(release, "release_revision", "")) if release
+                       else _get(variant, "variant_id", "") if variant else ""),
+        "schema_version": _get(release, "schema_version", 0) if release else 0,
+        "template": _get(release, "template", "") if release else "",
         "theme": theme_tokens(site),
     }
+
+
+async def preview_page(client, *, token: str) -> dict:
+    """Read a snapshot-only preview through the same ERP ownership boundary."""
+    return await client.storefront_preview(token=token)
+
+
+def _module_visible(module: object, country: str) -> bool:
+    visibility = _get(module, "visibility", {}) or {}
+    if not _get(visibility, "enabled", True):
+        return False
+    countries = _get(visibility, "countries", []) or []
+    return not countries or country in countries
 
 
 async def upsert_page_variant(client, *, tenant_id: str, page_id: str,

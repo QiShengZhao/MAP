@@ -2,9 +2,20 @@ import { useState } from "react";
 import { ApiClientError, Button, useAuth } from "@map/shared";
 
 export function LoginPage() {
-  const { login } = useAuth();
+  const { login, loginWithCode, sendEmailCode } = useAuth();
   const [email, setEmail] = useState("");
   const [pwd, setPwd] = useState("");
+  const [method, setMethod] = useState<"password" | "code">("code");
+  const [code, setCode] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sentTo, setSentTo] = useState("");
+  async function sendCode() {
+    if (!email.trim() || sending) return;
+    setSending(true); setErr("");
+    try { await sendEmailCode(email.trim()); setSentTo(email.trim()); }
+    catch (e) { setErr(e instanceof ApiClientError ? e.message : "验证码发送失败，请重试"); }
+    finally { setSending(false); }
+  }
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -12,7 +23,8 @@ export function LoginPage() {
     setErr("");
     setBusy(true);
     try {
-      await login(email.trim(), pwd);
+      if (method === "code") await loginWithCode(email.trim(), code.trim());
+      else await login(email.trim(), pwd);
     } catch (e) {
       setErr(e instanceof ApiClientError ? e.message : "操作失败，请重试");
     } finally {
@@ -64,7 +76,11 @@ export function LoginPage() {
               className="w-full rounded-md border border-border bg-panel px-3 py-2 outline-none focus:border-accent"
             />
           </label>
-          <label className="mb-3 block">
+          <div className="mb-4 flex gap-3" role="group" aria-label="登录方式">
+            <button type="button" aria-pressed={method === "code"} onClick={() => { setMethod("code"); setErr(""); }} className={method === "code" ? "text-accent" : "text-dim"}>邮箱验证码</button>
+            <button type="button" aria-pressed={method === "password"} onClick={() => { setMethod("password"); setErr(""); }} className={method === "password" ? "text-accent" : "text-dim"}>密码登录</button>
+          </div>
+          {method === "password" ? <label className="mb-3 block">
             <span className="mb-1 block text-xs text-dim">密码</span>
             <input
               type="password"
@@ -76,7 +92,8 @@ export function LoginPage() {
               className="w-full rounded-md border border-border bg-panel px-3 py-2 outline-none focus:border-accent"
             />
           </label>
-          {err && <p className="mb-3 text-sm text-err">{err}</p>}
+          : <div className="mb-3"><label htmlFor="admin-login-code" className="mb-1 block text-xs text-dim">邮箱验证码</label><div className="flex gap-2"><input id="admin-login-code" value={code} onChange={e => setCode(e.target.value)} onKeyDown={e => e.key === "Enter" && !busy && submit()} inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6 位验证码" className="min-w-0 flex-1 rounded-md border border-border bg-panel px-3 py-2"/><Button disabled={sending || !email.trim()} onClick={() => void sendCode()}>{sending ? "发送中…" : "获取验证码"}</Button></div>{sentTo === email.trim() && sentTo && <p role="status" className="mt-2 text-xs text-dim">验证码已发送，请检查邮箱。</p>}</div>}
+          {err && <p role="alert" className="mb-3 text-sm text-err">{err}</p>}
 
           <Button onClick={submit} disabled={busy} className="w-full justify-center py-2">
             {busy ? "处理中…" : "登录"}

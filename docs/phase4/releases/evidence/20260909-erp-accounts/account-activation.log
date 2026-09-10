@@ -1,0 +1,12 @@
+time="2026-09-09T00:57:15Z" level=warning msg="Found orphan containers ([map-db-migrate-release]) for this project. If you removed or renamed this service in your compose file, you can run this command with the --remove-orphans flag to clean it up."
+{"phase": "activated", "self_email": "3422878391@qq.com", "management_email": "zhaoqisheng2021@outlook.com"}
+Exception ignored in: <function AbstractConnection.__del__ at 0x7fed07cbde40>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/site-packages/redis/asyncio/connection.py", line 218, in __del__
+  File "/usr/local/lib/python3.12/site-packages/redis/asyncio/connection.py", line 225, in _close
+  File "/usr/local/lib/python3.12/asyncio/streams.py", line 358, in close
+  File "/usr/local/lib/python3.12/asyncio/selector_events.py", line 1213, in close
+  File "/usr/local/lib/python3.12/asyncio/selector_events.py", line 875, in close
+  File "/usr/local/lib/python3.12/asyncio/base_events.py", line 799, in call_soon
+  File "/usr/local/lib/python3.12/asyncio/base_events.py", line 545, in _check_closed
+RuntimeError: Event loop is closed
