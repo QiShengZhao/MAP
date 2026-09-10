@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from html import escape
 from pathlib import Path
 
 from fastapi import APIRouter, Request
@@ -14,6 +15,7 @@ from app.i18n.site_texts import DEFAULT_LANG, LANGUAGES, TEXTS, resolve_lang
 router = APIRouter(tags=["site"])
 _STATIC = Path(__file__).resolve().parent.parent / "static"
 _JSONLD_HOOK = "<!--SEO_JSON_LD-->"
+_SEO_HEAD_HOOK = "<!--SEO_HEAD-->"
 
 
 def _jsonld(value: dict) -> str:
@@ -39,18 +41,37 @@ async def site_entry(request: Request):
         for code, name in LANGUAGES.items())
     html = html.replace("{{lang_menu}}", menu)
     base = settings.PUBLIC_BASE_URL.rstrip("/")
+    canonical = f"{base}/site/"
+    seo_head = "\n".join((
+        f'<link rel="canonical" href="{escape(canonical, quote=True)}">',
+        f'<meta property="og:type" content="website">',
+        f'<meta property="og:site_name" content="MAP">',
+        f'<meta property="og:title" content="{escape(TEXTS["title"][lang], quote=True)}">',
+        f'<meta property="og:description" content="{escape(TEXTS["meta_desc"][lang], quote=True)}">',
+        f'<meta property="og:url" content="{escape(canonical, quote=True)}">',
+        f'<meta name="twitter:card" content="summary">',
+        f'<meta name="twitter:title" content="{escape(TEXTS["title"][lang], quote=True)}">',
+        f'<meta name="twitter:description" content="{escape(TEXTS["meta_desc"][lang], quote=True)}">',
+    ))
+    html = html.replace(_SEO_HEAD_HOOK, seo_head)
     hreflang = "\n".join(
-        [f'<link rel="alternate" hreflang="{code}" href="{base}/site/?lang={code}">'
-         for code in LANGUAGES]
+        [
+            f'<link rel="alternate" hreflang="{code}" href="{base}/site/?lang={code}">'
+            for code in LANGUAGES
+        ]
         + [f'<link rel="alternate" hreflang="x-default" href="{base}/site/">'])
     html = html.replace("<!--HREFLANG-->", hreflang)
     ld = _jsonld({
         "@context": "https://schema.org", "@type": "Organization",
-        "name": "MAP", "url": f"{base}/site/",
+        "name": "MAP", "url": canonical,
+    }) + _jsonld({
+        "@context": "https://schema.org", "@type": "SoftwareApplication",
+        "name": "MAP Agent", "applicationCategory": "BusinessApplication",
+        "operatingSystem": "macOS, Windows, Linux", "url": canonical,
     }) + _jsonld({
         "@context": "https://schema.org", "@type": "BreadcrumbList",
         "itemListElement": [{"@type": "ListItem", "position": 1,
-                             "name": "Home", "item": f"{base}/site/"}],
+                             "name": "Home", "item": canonical}],
     })
     if _JSONLD_HOOK in html:
         html = html.replace(_JSONLD_HOOK, ld)

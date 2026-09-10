@@ -97,3 +97,274 @@ async def test_stripe_errors_are_translated_to_payment_error(monkeypatch):
         await instantiate_provider("stripe").create_checkout(
             order_no="SHOP-TEST-2", currency="EUR", items=_ITEMS,
             success_url="https://example.test/ok")
+
+
+@pytest.mark.asyncio
+async def test_stripe_provider_forwards_checkout_idempotency_key(monkeypatch):
+    """The order attempt key must survive the provider abstraction."""
+    from MAPstore.backend.platform_services import stripe_shop
+
+    captured = {}
+
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__",
+                        lambda self: None)
+
+    async def create(self, *args, **kwargs):
+        captured.update(kwargs)
+        return {"id": "cs_idempotent", "url": "https://checkout.test/c"}
+
+    monkeypatch.setattr(stripe_shop.StripeShopClient,
+                        "create_checkout_session", create)
+    result = await instantiate_provider("stripe").create_checkout(
+        order_no="SHOP-TEST-3", currency="EUR", items=_ITEMS,
+        success_url="https://example.test/ok", idempotency_key="checkout-123")
+
+    assert result.ok and captured["idempotency_key"] == "checkout-123"
+
+
+@pytest.mark.asyncio
+async def test_stripe_client_sends_http_idempotency_header(monkeypatch):
+    """A crash before local commit must replay the same Stripe HTTP request."""
+    from MAPstore.backend.platform_services import stripe_shop
+
+    captured = {}
+
+    class Response:
+        status_code = 200
+        text = ""
+
+        @staticmethod
+        def json():
+            return {"id": "cs_http", "url": "https://checkout.test/c"}
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, **kwargs):
+            captured["url"] = url
+            captured.update(kwargs)
+            return Response()
+
+    monkeypatch.setattr(stripe_shop.httpx, "AsyncClient",
+                        lambda **kwargs: Client())
+    client = stripe_shop.StripeShopClient(api_key="sk_test", base_url="https://stripe.test")
+    result = await client.create_checkout_session(
+        "SHOP-TEST-4", "USD", [{"name": "Kit", "unit_amount": 1999,
+                                   "quantity": 1}], 0,
+        success_url="https://example.test/orders",
+        idempotency_key="checkout-456")
+
+    assert result["id"] == "cs_http"
+    assert captured["headers"] == {
+        "Stripe-Version": stripe_shop.STRIPE_API_VERSION,
+        "Idempotency-Key": "checkout-456",
+    }
+
+
+@pytest.mark.asyncio
+async def test_stripe_checkout_does_not_truncate_or_accept_unsupported_countries(
+        monkeypatch):
+    from MAPstore.backend.platform_services import stripe_shop
+
+    captured = {}
+
+    class Response:
+        status_code = 200
+        text = ""
+
+        @staticmethod
+        def json():
+            return {"id": "cs_countries", "url": "https://checkout.test/c"}
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, **kwargs):
+            captured.update(kwargs)
+            return Response()
+
+    monkeypatch.setattr(stripe_shop.httpx, "AsyncClient",
+                        lambda **kwargs: Client())
+    client = stripe_shop.StripeShopClient(api_key="sk_test",
+                                          base_url="https://stripe.test")
+    supported = ["US", "CA", "GB", "DE", "JP", "SG", "AU", "BR", "ZA", "AE"]
+    await client.create_checkout_session(
+        "SHOP-COUNTRIES", "USD",
+        [{"name": "Kit", "unit_amount": 1999, "quantity": 1}], 0,
+        allowed_countries=supported, success_url="https://checkout.test/ok")
+    assert [captured["data"][
+        f"shipping_address_collection[allowed_countries][{idx}]"]
+            for idx in range(len(supported))] == supported
+
+    with pytest.raises(stripe_shop.StripeShopError,
+                       match="does not support shipping country"):
+        await client.create_checkout_session(
+            "SHOP-BLOCKED", "USD",
+            [{"name": "Kit", "unit_amount": 1999, "quantity": 1}], 0,
+            allowed_countries=["IR"], success_url="https://checkout.test/ok")
+
+
+@pytest.mark.asyncio
+async def test_stripe_client_sends_refund_idempotency_header(monkeypatch):
+    """A refund retry must replay the same Stripe operation."""
+    from MAPstore.backend.platform_services import stripe_shop
+
+    captured = {}
+
+    class Response:
+        status_code = 200
+        text = ""
+
+        @staticmethod
+        def json():
+            return {"id": "re_http"}
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, **kwargs):
+            captured["url"] = url
+            captured.update(kwargs)
+            return Response()
+
+    monkeypatch.setattr(stripe_shop.httpx, "AsyncClient",
+                        lambda **kwargs: Client())
+    client = stripe_shop.StripeShopClient(api_key="sk_test",
+                                          base_url="https://stripe.test")
+    result = await client.create_refund(
+        "pi_refund", amount_cents=500,
+        idempotency_key="map-refund-position-1")
+
+    assert result["id"] == "re_http"
+    assert captured["headers"] == {
+        "Stripe-Version": stripe_shop.STRIPE_API_VERSION,
+        "Idempotency-Key": "map-refund-position-1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_stripe_provider_forwards_refund_idempotency_key(monkeypatch):
+    from MAPstore.backend.platform_services import stripe_shop
+
+    captured = {}
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__",
+                        lambda self: None)
+
+    async def create_refund(self, *args, **kwargs):
+        captured.update(kwargs)
+        return {"id": "re_provider"}
+
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
+                        create_refund)
+    result = await instantiate_provider("stripe").refund(
+        "pi_refund", amount_cents=500,
+        idempotency_key="map-refund-position-1")
+
+    assert result["id"] == "re_provider"
+    assert captured == {
+        "amount_cents": 500,
+        "idempotency_key": "map-refund-position-1",
+    }
+
+
+def test_refund_idempotency_key_is_stable_per_cumulative_position():
+    from types import SimpleNamespace
+
+    from MAPstore.services.shop_order.refund_service import (
+        refund_idempotency_key,
+    )
+
+    order = SimpleNamespace(id="order-123", order_no="SHOP-123")
+    first = refund_idempotency_key(order, 500)
+    retry = refund_idempotency_key(order, 500)
+    next_position = refund_idempotency_key(order, 1000)
+
+    assert first == retry
+    assert first != next_position
+
+
+@pytest.mark.asyncio
+async def test_stripe_checkout_pins_api_contract_and_reserved_metadata(monkeypatch):
+    from MAPstore.backend.platform_services import stripe_shop
+
+    captured = {}
+
+    class Response:
+        status_code = 200
+        text = ""
+
+        @staticmethod
+        def json():
+            return {"id": "cs_contract", "url": "https://checkout.test/c"}
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, **kwargs):
+            captured.update(kwargs)
+            return Response()
+
+    monkeypatch.setattr(stripe_shop.httpx, "AsyncClient",
+                        lambda **kwargs: Client())
+    client = stripe_shop.StripeShopClient(api_key="sk_test",
+                                          base_url="https://stripe.test")
+    await client.create_checkout_session(
+        "SHOP-42", "USD",
+        [{"name": "Kit", "unit_amount": 1999, "quantity": 1}],
+        0, success_url="https://checkout.test/ok",
+        metadata={"order_no": "SHOP-ATTACK", "kind": "shop"},
+        idempotency_key="checkout-stable")
+
+    assert captured["data"]["integration_identifier"].startswith("map-shop-")
+    assert len(captured["data"]["integration_identifier"].rsplit("-", 1)[-1]) == 8
+    assert captured["data"]["metadata[order_no]"] == "SHOP-42"
+    assert captured["data"]["metadata[kind]"] == "shop"
+
+    # A retry must reproduce the same integration identifier, otherwise Stripe
+    # treats the same Idempotency-Key as a parameter mismatch.
+    first = captured["data"]["integration_identifier"]
+    await client.create_checkout_session(
+        "SHOP-42", "USD",
+        [{"name": "Kit", "unit_amount": 1999, "quantity": 1}],
+        0, success_url="https://checkout.test/ok",
+        idempotency_key="checkout-stable")
+    assert captured["data"]["integration_identifier"] == first
+
+
+def test_stripe_webhook_accepts_rotated_v1_signatures_and_rejects_duplicate_t():
+    import hashlib
+    import hmac
+    import time
+
+    from MAPstore.backend.platform_services.stripe_shop import (
+        verify_webhook_signature,
+    )
+
+    payload = b'{"type":"checkout.session.completed"}'
+    old_secret = "whsec_old_test"
+    new_secret = "whsec_new_test"
+    timestamp = str(int(time.time()))
+    valid = hmac.new(new_secret.encode(), f"{timestamp}.".encode() + payload,
+                     hashlib.sha256).hexdigest()
+    assert verify_webhook_signature(
+        payload, f"t={timestamp},v1=old-signature,v1={valid}",
+        f"{old_secret},{new_secret}")
+    assert not verify_webhook_signature(
+        payload, f"t={timestamp},t={timestamp},v1={valid}",
+        f"{old_secret},{new_secret}")

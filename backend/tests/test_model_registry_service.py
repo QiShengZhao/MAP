@@ -43,7 +43,7 @@ def _deployment(**overrides):
     payload = dict(
         id="deployment-1", model_version_id="version-1", tenant_id="tenant-1",
         env="sim", version=1, name="local-v1", status="registered",
-        metadata_json={"provider_type": "external"})
+        routing_weight=1.0, metadata_json={"provider_type": "external"})
     payload.update(overrides)
     return ModelDeployment(**payload)
 
@@ -89,6 +89,17 @@ def test_deployment_service_requires_routable_version_before_serving():
     with pytest.raises(ModelAdmissionError, match="routable"):
         service.advance("serving")
     assert deployment.status == "shadow"
+
+
+def test_serving_deployment_requires_positive_runtime_weight():
+    version = ModelAdmissionService().admit(
+        _version(), eval_suite=_suite(), benchmarks=[_benchmark()])
+    deployment = _deployment(routing_weight=0)
+    service = ModelDeploymentService(deployment, version)
+    service.advance("evaluated")
+    service.advance("shadow")
+    with pytest.raises(ModelAdmissionError, match="routing_weight"):
+        service.advance("serving")
 
 
 def test_external_and_self_hosted_deployments_share_state_machine_with_canary():

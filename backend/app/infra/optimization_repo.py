@@ -19,6 +19,9 @@ gate 批文摘要）落 ``apply_audit`` JSON——批文摘要只记判定要素
 """
 from __future__ import annotations
 
+import hashlib
+import json
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,7 +39,22 @@ def _serialize_search_space(job: OptimizationJob) -> dict:
     }
 
 
-def _serialize_audit(record: AppliedRecord) -> dict:
+def candidate_evidence_digest(*, change_type: str, rsi_level: str,
+                              target: str, params: dict,
+                              payload: dict) -> str:
+    """Canonical digest binding mutable candidate fields to apply evidence."""
+    body = json.dumps({
+        "change_type": change_type,
+        "rsi_level": rsi_level,
+        "target": target,
+        "params": params,
+        "payload": payload,
+    }, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(body).hexdigest()
+
+
+def _serialize_audit(record: AppliedRecord, *, candidate) -> dict:
     gate = record.gate_report
     return {
         "gate": {
@@ -49,12 +67,26 @@ def _serialize_audit(record: AppliedRecord) -> dict:
         },
         "human_confirmation": (record.confirmation.to_dict()
                                if record.confirmation is not None else None),
+        "candidate_digest": candidate_evidence_digest(
+            change_type=candidate.descriptor.change_type.value,
+            rsi_level=candidate.descriptor.rsi_level.value,
+            target=candidate.descriptor.target,
+            params=dict(candidate.params),
+            payload=dict(candidate.payload),
+        ),
     }
 
 
 async def persist_job(session: AsyncSession, job: OptimizationJob, *,
-                      tenant_id: str = "") -> OptimizationJobRecord:
-    """把 Job 当前状态整体落库（job 行 + 全部 candidate 行），提交事务。"""
+                      tenant_id: str = "", commit: bool = True
+                      ) -> OptimizationJobRecord:
+    """把 Job 当前状态整体落库（job 行 + 全部 candidate 行）。
+
+    ``commit=False`` is reserved for an outer PLATFORM transaction that must
+    persist the gate evidence and its serving-side mutation atomically.
+    Existing standalone callers retain the historical commit-on-success
+    behavior.
+    """
     row = await session.get(OptimizationJobRecord, job.job_id)
     if row is None:
         row = OptimizationJobRecord(id=job.job_id, tenant_id=tenant_id)
@@ -105,12 +137,16 @@ async def persist_job(session: AsyncSession, job: OptimizationJob, *,
                                            if conf is not None else "")
             cand_row.human_confirmed_role = (conf.actor_role
                                              if conf is not None else "")
-            cand_row.apply_audit = _serialize_audit(applied_record)
+            cand_row.apply_audit = _serialize_audit(
+                applied_record, candidate=candidate)
         else:
             cand_row.human_confirmed_by = ""
             cand_row.human_confirmed_at = ""
             cand_row.human_confirmed_role = ""
             cand_row.apply_audit = None
 
-    await session.commit()
+    if commit:
+        await session.commit()
+    else:
+        await session.flush()
     return row

@@ -1,0 +1,341 @@
+@import "../../../../../../webfront/packages/shared/tokens.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --theme-primary: #1f54d1;
+  --theme-radius: .5rem;
+  --shop-canvas: #f5f6f8;
+  --shop-ink: #111827;
+  --shop-action: #1f54d1;
+  --shop-night: #102654;
+  --shop-line: #e2e5ea;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-surface text-ink font-sans antialiased;
+  text-rendering: optimizeLegibility;
+
+}
+
+::selection {
+  @apply bg-action-100 text-action-800;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  @apply bg-action-100 rounded-full;
+}
+::-webkit-scrollbar-thumb:hover {
+  @apply bg-action-200;
+}
+
+@layer components {
+  .shop-container {
+    @apply mx-auto w-full max-w-[1536px] px-4 sm:px-6 lg:px-8;
+  }
+  .card-surface {
+    @apply bg-white border border-line rounded-2xl shadow-card;
+    border-radius: var(--theme-radius);
+  }
+  .eyebrow {
+    @apply text-[11px] font-semibold uppercase tracking-[0.22em] text-action-600;
+  }
+  .link-action {
+    @apply text-action-700 hover:text-action-900 underline-offset-4 hover:underline;
+  }
+  .btn {
+    @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-medium transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+  .btn-primary {
+    @apply btn bg-action-600 text-white hover:bg-action-700 shadow-card hover:shadow-lift;
+  }
+  .btn-ghost {
+    @apply btn border border-action-200 text-action-700 hover:bg-action-50;
+  }
+  .btn-outline {
+    @apply btn border border-ink/20 text-ink hover:border-action-400 hover:text-action-700;
+  }
+  .input {
+    @apply w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm text-ink placeholder:text-ink-faint outline-none focus:border-action-400 focus:ring-2 focus:ring-action-100;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full border border-action-100 bg-action-50 px-3 py-1 text-xs font-medium text-action-700;
+  }
+}
+
+.surface-divider { height: 1px; background: var(--shop-line); }
+
+/* ── 无障碍(a11y)：统一的键盘焦点环 ──
+   鼠标点击不触发，键盘 Tab 时显示清晰主色描边，便于视觉/运动障碍用户定位 */
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #fbf9f3, 0 0 0 4px #2e5c9e;
+  border-radius: 0.5rem;
+}
+
+/* 平滑滚动 + 锚点避开 sticky header */
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 5rem;
+}
+
+/* 按钮触感：按下时轻微收缩，强化操作反馈 */
+.btn {
+  @apply active:scale-[0.98];
+}
+
+/* 区块上下留白统一（首屏更舒展） */
+.section-pad {
+  @apply py-14 sm:py-16;
+}
+
+/* 卡片悬停时统一上浮 + 提亮（用于未自定义 hover 的 card-surface） */
+.card-surface-hover {
+  @apply transition-all duration-300 hover:-translate-y-1 hover:shadow-lift;
+}
+
+/* ── 滚动揭示动画（Reveal 组件）── */
+.reveal {
+  opacity: 0;
+  transform: translateY(28px);
+  transition: opacity 0.8s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+.reveal-scale {
+  transform: scale(0.96);
+}
+.reveal-left {
+  transform: translateX(-28px);
+}
+.reveal-right {
+  transform: translateX(28px);
+}
+.reveal.reveal-in {
+  opacity: 1;
+  transform: none;
+}
+
+/* ── 视频背景降级：商城流动的主色渐变（视频源不可用时）── */
+.video-fallback {
+  background: linear-gradient(120deg, #14346b, #234b8c, #2e5c9e, #8fb0dc, #2e5c9e, #234b8c, #14346b);
+  background-size: 300% 300%;
+  animation: surfaceFlow 14s ease-in-out infinite;
+}
+@keyframes surfaceFlow {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+/* ── 跑马灯（Marquee 组件）── */
+.marquee-track {
+  animation: marquee 30s linear infinite;
+  will-change: transform;
+}
+.marquee-track:hover {
+  animation-play-state: paused;
+}
+@keyframes marquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+/* ── 顶部滚动进度条 ── */
+.scroll-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 3px;
+  z-index: 60;
+  background: linear-gradient(90deg, #2e5c9e, #8fb0dc, #14346b);
+  box-shadow: 0 0 8px rgba(46, 92, 158, 0.5);
+  transition: width 0.12s linear, opacity 0.3s ease;
+  will-change: width;
+}
+
+/* ── Header 滚动抬升（加阴影、加深背景）── */
+.header-elevated {
+  box-shadow: 0 8px 30px rgba(20, 52, 107, 0.12);
+  background-color: rgba(255, 255, 255, 0.98);
+  border-color: rgba(226, 230, 236, 0.9);
+}
+
+/* ── 主按钮悬停流光（光带横扫）── */
+.btn-primary {
+  position: relative;
+  overflow: hidden;
+}
+.btn-primary::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -120%;
+  width: 60%;
+  height: 100%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+  transform: skewX(-18deg);
+  transition: left 0.6s ease;
+  pointer-events: none;
+}
+.btn-primary:hover::after {
+  left: 130%;
+}
+
+/* ── 导航链接下划线生长 ── */
+.nav-link {
+  position: relative;
+}
+.nav-link::after {
+  content: "";
+  position: absolute;
+  left: 0.85rem;
+  right: 0.85rem;
+  bottom: 0.3rem;
+  height: 2px;
+  border-radius: 2px;
+  background: #234b8c;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.nav-link:hover::after,
+.nav-link.active::after {
+  transform: scaleX(1);
+}
+
+/* ── 购物车角标跳动（加购反馈）── */
+@keyframes cartBump {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.35); }
+  70% { transform: scale(0.9); }
+  100% { transform: scale(1); }
+}
+.cart-bump {
+  animation: cartBump 0.5s cubic-bezier(0.36, 1.5, 0.5, 1);
+}
+
+/* ── 网格级联揭示（Reveal stagger）── */
+.reveal-group .reveal-stagger-item {
+  opacity: 0;
+  transform: translateY(22px);
+  transition: opacity 0.7s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+.reveal-group.reveal-in .reveal-stagger-item {
+  opacity: 1;
+  transform: none;
+}
+
+/* ── Hero 载入级联 ── */
+@keyframes heroUp {
+  from { opacity: 0; transform: translateY(24px); }
+  to { opacity: 1; transform: none; }
+}
+.hero-enter {
+  opacity: 0;
+  animation: heroUp 0.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* 尊重「减少动态效果」偏好 */
+@media (prefers-reduced-motion: reduce) {
+  .reveal { opacity: 1 !important; transform: none !important; transition: none !important; }
+  .reveal-group .reveal-stagger-item { opacity: 1 !important; transform: none !important; transition: none !important; }
+  .video-fallback { animation: none; }
+  .marquee-track { animation: none; }
+  .scroll-progress { transition: none; }
+  .btn-primary::after { display: none; }
+  .nav-link::after { display: none; }
+  .hero-enter { opacity: 1 !important; animation: none !important; }
+  .cart-bump { animation: none; }
+  html { scroll-behavior: auto; }
+}
+
+/* General retail: compact navigation and product-led discovery. */
+.marketplace-intro { position:relative; isolation:isolate; overflow:hidden; min-height:200px; margin-bottom:20px; border:1px solid #e8e1d6; border-radius:12px; background:#f3eee6; }
+.marketplace-intro-art { position:absolute; inset:0; z-index:-1; width:100%; height:100%; object-fit:cover; object-position:center 55%; }
+.marketplace-intro-copy { position:relative; width:min(55%,680px); padding:24px 28px; }
+.marketplace-wordmark { color:var(--shop-night); font-size:15px; font-weight:800; letter-spacing:.12em; }
+.marketplace-wordmark span { font-weight:500; letter-spacing:.02em; }
+.marketplace-intro h1 { margin-top:10px; color:var(--shop-night); font-size:clamp(24px,2.5vw,36px); line-height:1.2; letter-spacing:-.035em; font-weight:750; text-wrap:balance; }
+.marketplace-intro-actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px 20px; margin-top:20px; }
+.marketplace-intro .btn-primary { border-radius:8px; }
+.marketplace-coverage-link { display:inline-flex; align-items:center; gap:8px; min-height:44px; color:var(--shop-night); font-size:13px; font-weight:600; }
+.marketplace-coverage-link:hover { text-decoration:underline; text-underline-offset:4px; }
+.marketplace-discovery-links { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-bottom:16px; }
+.marketplace-discovery-links a { display:flex; align-items:center; gap:12px; min-height:62px; padding:12px 16px; border:1px solid var(--shop-line); border-radius:8px; background:#fff; color:var(--shop-night); font-size:14px; font-weight:650; transition:border-color .15s,background .15s; }
+.marketplace-discovery-links a:hover { border-color:#a7bde9; background:#f5f8ff; }
+.marketplace-link-index { color:#6d7a91; font-size:11px; letter-spacing:.05em; font-variant-numeric:tabular-nums; }
+.marketplace-link-arrow { margin-inline-start:auto; color:var(--shop-action); font-size:19px; }
+.marketplace-product-card { min-width:0; box-shadow:none; }
+.marketplace-product-card h3 { font-size:14px; line-height:1.55; }
+.marketplace-product-card .chip { max-width:100%; font-size:10px; }
+.marketplace-product-card:hover { border-color:#b9c9e6; }
+@media (max-width:639px) { .marketplace-product-card > div:last-child { padding:12px; } }
+[dir="rtl"] .marketplace-intro-art { transform:scaleX(-1); }
+@media (max-width:639px) {
+  .marketplace-intro { min-height:188px; }
+  .marketplace-intro-art { object-position:62% center; opacity:.5; }
+  .marketplace-intro-copy { width:100%; padding:20px; background:linear-gradient(90deg,#f3eee6 0%,#f3eee6e8 46%,#f3eee680 100%); }
+  [dir="rtl"] .marketplace-intro-copy { background:linear-gradient(270deg,#f3eee6 0%,#f3eee6e8 46%,#f3eee680 100%); }
+  .marketplace-intro h1 { max-width:90%; font-size:25px; }
+  .marketplace-discovery-links { gap:6px; }
+  .marketplace-discovery-links a { min-height:58px; gap:6px; padding:10px; font-size:12px; }
+  .marketplace-link-index { display:none; }
+}
+.marketplace-discovery { display:grid; grid-template-columns:minmax(0,1fr); gap:20px; }
+.marketplace-departments { min-width:0; background:white; border:1px solid var(--shop-line); border-radius:8px; padding:12px; align-self:start; }
+.marketplace-shelf { min-width:0; margin-bottom:24px; padding:20px; background:white; border:1px solid var(--shop-line); border-radius:8px; }
+.marketplace-products { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.nav-link { display:inline-flex; align-items:center; min-height:44px; padding:8px 12px; border-radius:6px; font-size:14px; white-space:nowrap; }
+.nav-link:hover { background:#f1f3f5; color:#183fa5; }
+:where(a,button,select,input):focus-visible { outline:3px solid #3268e8; outline-offset:3px; }
+@media (min-width:640px) { .marketplace-products { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media (min-width:1024px) { .marketplace-discovery { grid-template-columns:224px minmax(0,1fr); } .marketplace-products { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+@media (min-width:1440px) { .marketplace-products { grid-template-columns:repeat(6,minmax(0,1fr)); } .marketplace-discovery .marketplace-products { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+@media (max-width:639px) { .marketplace-shelf { padding:12px; } }
+
+/* Account entry: clear form hierarchy and useful buyer destinations. */
+.account-shell { display: grid; grid-template-columns: 1fr 1fr; overflow: hidden; border: 1px solid var(--shop-line); border-radius: 24px; background: white; box-shadow: 0 20px 65px rgb(16 38 84 / 6%); }
+.account-story { display: flex; flex-direction: column; padding: 44px; color: white; background: linear-gradient(145deg, #142e62, #1a48a8); }
+.account-brand-icon { display: inline-flex; padding: 10px; border: 1px solid #ffffff38; border-radius: 12px; }
+.account-story-copy { margin: 64px 0 36px; }
+.account-story-copy h1 { max-width: 420px; font-size: clamp(30px, 3.1vw, 46px); line-height: 1.2; font-weight: 650; letter-spacing: -.035em; text-wrap: balance; }
+.account-story-copy p { margin-top: 22px; color: #d5e3ff; font-size: 15px; line-height: 1.9; max-width: 380px; }
+.account-story-links { display: grid; gap: 12px; }
+.account-story-links a { display: flex; align-items: center; gap: 14px; padding: 16px; border: 1px solid #ffffff24; border-radius: 14px; transition: background .15s; }
+.account-story-links a:hover { background: #ffffff10; }
+.account-form-panel { padding: 44px 48px; min-width: 0; }
+.account-tabs { display: flex; gap: 5px; padding: 5px; border-radius: 12px; background: #f1f4f9; }
+.account-tabs button { flex: 1; padding: 10px 8px; color: #59677e; font-size: 14px; border-radius: 8px; }
+.account-tabs .is-active { background: white; color: #1745ac; box-shadow: 0 1px 5px #10265416; font-weight: 600; }
+.account-form-panel .input { min-height: 48px; border-radius: 10px; }
+.account-form-panel .btn-primary { min-height: 48px; border-radius: 10px; }
+.account-home { padding: 32px; border: 1px solid var(--shop-line); border-radius: 20px; background: white; }
+.account-avatar { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 16px; background: #eff4ff; color: #1f54d1; }
+.account-shortcut { display: flex; gap: 12px; align-items: center; padding: 22px 18px; border: 1px solid var(--shop-line); border-radius: 14px; font-size: 14px; }
+.account-shortcut:hover { background: #f5f8ff; border-color: #a9c2f7; }
+@media (max-width: 767px) {
+  .account-shell { grid-template-columns: 1fr; border-radius: 18px; }
+  .account-story { padding: 24px; }
+  .account-story-copy { margin: 25px 0 0; }
+  .account-story-copy h1 { font-size: 30px; }
+  .account-story-copy p { margin-top: 12px; font-size: 14px; }
+  .account-story-links, .account-story > p { display: none; }
+  .account-form-panel { padding: 28px 24px; }
+  .account-home { padding: 24px; }
+}

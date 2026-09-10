@@ -104,14 +104,25 @@ class DatasetPublishedObjectInventory(Base):
         # unable to express the exact physical scope.
         UniqueConstraint("dataset_version_id", name="uq_dataset_published_object_inventory_version"),
         CheckConstraint("version >= 1", name="ck_dataset_published_object_inventory_version"),
+        # SQLite exposes ``instr`` while PostgreSQL exposes ``strpos``.  The
+        # two conditional DDL constraints retain the same invariant in both
+        # test and production schemas.
+        CheckConstraint("length(trim(bucket)) > 0 AND instr(bucket, '://') = 0 "
+                        "AND instr(bucket, '@') = 0 AND instr(bucket, '/') = 0",
+                        name="ck_dataset_published_object_inventory_bucket").ddl_if(dialect="sqlite"),
         CheckConstraint("length(trim(bucket)) > 0 AND strpos(bucket, '://') = 0 "
                         "AND strpos(bucket, '@') = 0 AND strpos(bucket, '/') = 0",
-                        name="ck_dataset_published_object_inventory_bucket"),
+                        name="ck_dataset_published_object_inventory_bucket").ddl_if(dialect="postgresql"),
+        CheckConstraint("length(trim(object_key)) > 0 AND substr(object_key, 1, 1) != '/' "
+                        "AND substr(object_key, -1, 1) != '/' AND instr(object_key, '://') = 0 "
+                        "AND instr(object_key, '@') = 0 AND instr(object_key, '\\') = 0 "
+                        "AND instr(object_key, '..') = 0",
+                        name="ck_dataset_published_object_inventory_key").ddl_if(dialect="sqlite"),
         CheckConstraint("length(trim(object_key)) > 0 AND substr(object_key, 1, 1) != '/' "
                         "AND substr(object_key, -1, 1) != '/' AND strpos(object_key, '://') = 0 "
                         "AND strpos(object_key, '@') = 0 AND strpos(object_key, '\\') = 0 "
                         "AND strpos(object_key, '..') = 0",
-                        name="ck_dataset_published_object_inventory_key"),
+                        name="ck_dataset_published_object_inventory_key").ddl_if(dialect="postgresql"),
         CheckConstraint("length(content_sha256) = 64",
                         name="ck_dataset_published_object_inventory_sha256"),
         Index("ix_dataset_published_object_inventory_scope", "tenant_id", "env", "dataset_id"),

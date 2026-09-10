@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { ApiClientError, Button, useAuth } from "@map/shared";
+import { ApiClientError, Button } from "@map/shared";
+import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type ShopOrder } from "../api";
-import { Badge, Card, Modal, PageHeader, Table, fmtMoney, fmtTime, inputCls, selectCls, statusTone, useToast } from "../components/ui";
+import { Badge, Card, Modal, PageHeader, Pagination, Table, fmtMoney, fmtTime, inputCls, selectCls, statusTone, useToast } from "../components/ui";
 
 const orderStatus = (s: string) => ({
   pending_payment: "待付款", paid: "待发货", partially_shipped: "部分发货",
@@ -18,13 +19,18 @@ export function ShopOrdersPage() {
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
   const [submittedSearch, setSubmittedSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const pageSize = 50;
   const [detailId, setDetailId] = useState<string | null>(null);
   const [trackingId, setTrackingId] = useState<string | null>(null);
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ["erp", "shop-orders", status, submittedSearch],
+    queryKey: ["erp", "shop-orders", status, submittedSearch, page, pageSize],
     queryFn: () => erpApi(api).shopOrders({
       status: status || undefined, q: submittedSearch || undefined,
+      page, page_size: pageSize,
     }),
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
   });
   const { data: detail } = useQuery({
     queryKey: ["erp", "shop-order", detailId],
@@ -46,11 +52,12 @@ export function ShopOrdersPage() {
 
   async function exportOrders() {
     try {
-      const token = api.accessToken();
-      const response = await fetch(api.url("/v1/erp/shop/orders/export.csv"), {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      const response = await api.response("/v1/erp/shop/orders/export.csv", {
+        query: {
+          status: status || undefined,
+          q: submittedSearch || undefined,
+        },
       });
-      if (!response.ok) throw new Error("导出失败");
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -61,22 +68,23 @@ export function ShopOrdersPage() {
   }
 
   const orders = data?.orders ?? [];
+  const total = data?.total ?? data?.pagination.total ?? 0;
   return (
     <div className="space-y-4">
       <PageHeader title="商城订单" desc="订单查询、发货、物流和退款处理"
-        actions={<Button variant="ghost" onClick={exportOrders}>导出 CSV</Button>} />
+        actions={<Button variant="ghost" onClick={exportOrders}>导出当前筛选 CSV</Button>} />
       <Card bodyClass="p-4">
         <div className="flex flex-wrap items-center gap-3">
-          <select className={selectCls} value={status} onChange={(e) => setStatus(e.target.value)}>
+          <select className={selectCls} value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
             <option value="">全部状态</option>
             {Object.entries({ pending_payment: "待付款", paid: "待发货", partially_shipped: "部分发货", shipped: "运输中", delivered: "已完成", cancelled: "已取消", partially_refunded: "部分退款", refunded: "已退款" }).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
           <input className={`${inputCls} max-w-xs`} value={search} placeholder="订单号 / 买家邮箱"
             onChange={(e) => setSearch(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") setSubmittedSearch(search.trim()); }} />
-          <Button variant="ghost" onClick={() => setSubmittedSearch(search.trim())}>搜索</Button>
+            onKeyDown={(e) => { if (e.key === "Enter") { setSubmittedSearch(search.trim()); setPage(1); } }} />
+          <Button variant="ghost" onClick={() => { setSubmittedSearch(search.trim()); setPage(1); }}>搜索</Button>
           <Button variant="ghost" onClick={() => refetch()}>刷新</Button>
-          <span className="ml-auto text-xs text-dim">共 {orders.length} 条</span>
+          <span className="ml-auto text-xs text-dim">共 {total} 条 · 第 {page} 页</span>
         </div>
       </Card>
       <Table<ShopOrder>
@@ -104,6 +112,7 @@ export function ShopOrdersPage() {
         ]}
         rows={orders}
       />
+      <Pagination page={page} pageSize={pageSize} total={total} onPage={setPage} />
       <Modal open={!!detailId} onClose={() => setDetailId(null)} title={`订单详情 · ${detail?.order.order_no ?? ""}`} width="max-w-2xl">
         {detail?.order && <OrderDetail order={detail.order} />}
       </Modal>
@@ -123,7 +132,8 @@ function OrderDetail({ order }: { order: ShopOrder }) {
       <div><p className="text-xs text-dim">下单时间</p><p className="mt-1">{fmtTime(order.created_at)}</p></div>
       <div><p className="text-xs text-dim">实付</p><p className="mt-1 font-semibold">{fmtMoney(order.total_cents, order.currency)}</p></div>
     </div>
-    <div className="rounded-lg bg-surface p-3">{order.items.map((item) => <div key={item.id} className="flex justify-between border-b border-border py-2 last:border-0"><span>{item.product_name}{item.variant_label ? ` · ${item.variant_label}` : ""} ×{item.qty}</span><span>{fmtMoney(item.unit_price_cents, order.currency)}</span></div>)}</div>
+    <div className="rounded-lg bg-surface p-3">{order.items.map((item) => <div key={item.id} className="flex justify-between border-b border-border py-2 last:border-0"><span>{item.product_name}{item.variant_label ? ` · ${item.variant_label}` : ""} ×{item.qty}{Object.entries(item.customization || {}).map(([key,value])=><span key={key} className="block text-sm text-muted">{item.sale_snapshot?.custom_fields?.find(f=>f.key===key)?.label || key}：{value}</span>)}{item.sale_snapshot?.production_days && <span className="block text-sm">制作承诺：{item.sale_snapshot.production_days} 天</span>}{item.sale_snapshot?.dispatch_by && <span className="block text-sm">最迟发货：{new Date(item.sale_snapshot.dispatch_by).toLocaleString()}</span>}</span><span>{fmtMoney(item.unit_price_cents, order.currency)}</span></div>)}</div>
+    {order.subscription && <div className="rounded-lg border border-border p-3"><h4>订阅账单</h4><p>{order.subscription.status} · 当前周期截止 {new Date(order.subscription.period_end*1000).toLocaleString()} · {order.subscription.cancel_at_period_end?'到期停止续费':'自动续费'}</p><p className="text-xs text-dim">最近同步：{order.subscription.updated_at}</p>{order.subscription.invoices.map(i=><p key={i.id}>{i.id} · {fmtMoney(i.amount_paid,i.currency)} · 已退 {fmtMoney(i.refunded_cents,i.currency)} · {i.status}</p>)}</div>}
     <div className="grid gap-1 text-dim"><span>收件人：{address.name || "—"} {address.phone || ""}</span><span>地址：{[address.line1, address.line2, address.city, address.state, address.zip, address.country].filter(Boolean).join(", ") || "—"}</span></div>
     {(order.shipments ?? []).map(s => <div key={s.id} className="rounded-lg bg-surface p-3">物流：{s.carrier || "—"} · {s.tracking_no || "—"} · {s.status}</div>)}
   </div>;

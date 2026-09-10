@@ -6,6 +6,7 @@ export interface TenantRef {
   id: string;
   name: string;
   role: Role;
+  commerce_kind?: "merchant" | "self_operated";
 }
 
 // 实测：login 只返回 token 与 tenants；tenant_id/role/is_platform_admin 在 JWT 里（tid/role/padm）。
@@ -238,6 +239,24 @@ export interface RsiPacingQuota {
   };
 }
 
+export interface ModelRoutePolicy {
+  id: string;
+  tenant_id: string;
+  env: string;
+  target: string;
+  version: number;
+  status: "active" | "superseded";
+  operation: "apply" | "rollback";
+  weights: Record<string, number>;
+  source_job_id: string;
+  source_candidate_key: string;
+  previous_policy_id?: string | null;
+  lineage: Record<string, unknown>;
+  created_by: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
 // ── 编排（Workflow）/ MCP ──
 export type WorkflowNodeType =
   | "agent" | "tool" | "condition" | "loop" | "join" | "approval"
@@ -370,6 +389,7 @@ export interface AdminShop {
   status: "apply" | "approved" | "active" | "suspended" | "rejected";
   commission_rate_bps: number;
   contact_email: string;
+  commerce_kind: "merchant" | "self_operated";
   created_at: string;
   updated_at: string;
 }
@@ -423,7 +443,14 @@ export interface AdminProduct {
   price_cents: number;
   currency: string;
   stock: number;
+  spu_stock: number;
   safety_stock: number;
+  spu_safety_stock: number;
+  stock_source: "spu" | "sku";
+  low_stock: boolean;
+  variant_count: number;
+  active_variant_count: number;
+  variant_stock: number;
   weight_g: number;
   option_names: string[];
   category_id: string;
@@ -497,6 +524,11 @@ export interface AdminBlogPost {
   published_at: string | null;
   created_at: string;
   updated_at: string;
+}
+export interface BlogProductReference {
+  product_id: string;
+  merchant_tenant_id: string;
+  variant_id: string;
 }
 export interface AdminContent {
   id: string;

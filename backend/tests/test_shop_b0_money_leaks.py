@@ -9,12 +9,42 @@ from sqlalchemy import select
 
 from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
 from MAPstore.backend.domain.catalog_models import Product
-from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, ShippingZone
+from MAPstore.backend.domain.commerce_order_models import (
+    Order,
+    OrderItem,
+    PaymentRefundReceipt,
+    ShippingZone,
+)
 
 pytestmark = pytest.mark.asyncio
 
 ADDR = {"name": "John", "phone": "123", "country": "US", "state": "CA",
         "city": "LA", "line1": "1 Main St", "zip": "90001"}
+
+
+@pytest.fixture(autouse=True)
+def _isolated_commerce_service_clients(monkeypatch):
+    """Keep this regression file in its explicit, in-process test topology.
+
+    A developer's root ``.env`` may contain production service URLs.  Letting
+    those values leak into these direct owner-function tests makes the Order
+    code attempt a real Catalog RPC (or hit the production fail-closed local
+    shim), so the result depends on process environment rather than the
+    regression under test.  The Catalog owner implementation remains the
+    authority here; only the transport is replaced with its local owner-side
+    transaction helper.  Production settings and service behavior are
+    untouched.
+    """
+    from app.config import settings
+    from app.infra import service_client
+    from MAPstore.services.shop_catalog.internal_api import _adjust_owned_stock
+
+    for name in (
+            "PLATFORM_SERVICE_URL", "CATALOG_SERVICE_URL",
+            "ORDER_SERVICE_URL", "SUPPORT_SERVICE_URL", "ERP_SERVICE_URL"):
+        monkeypatch.setattr(settings, name, "")
+    monkeypatch.setattr(service_client, "adjust_stock_local",
+                        _adjust_owned_stock)
 
 
 # ---------------------------------------------------------------- B0-5
@@ -94,6 +124,72 @@ async def _seeded_order(db, *, status="paid", total=2000, subtotal=1500,
     return order, product
 
 
+async def test_b0_settlement_failure_does_not_abort_payment_confirmation(
+        db_session, monkeypatch):
+    """A broken settlement table must not strand a paid Stripe order.
+
+    PostgreSQL marks the current transaction aborted after a ProgrammingError.
+    The settlement side effect is deliberately best-effort, but that guarantee
+    only holds when it is wrapped in a SAVEPOINT and rolled back independently.
+    """
+    from sqlalchemy.exc import ProgrammingError
+
+    from MAPstore.backend.platform_services import shop_settlement
+    from MAPstore.services.shop_order import api as order_api
+
+    order, _ = await _seeded_order(db_session, status="pending_payment")
+    failure = ProgrammingError(
+        "relation seller_shops does not exist", {},
+        RuntimeError("missing settlement table"))
+
+    async def broken_accrual(db, paid_order):
+        raise failure
+
+    monkeypatch.setattr(shop_settlement, "accrue_order_paid", broken_accrual)
+
+    assert await order_api.confirm_shop_order(
+        db_session, order.order_no, "pi_settlement_failure")
+    # This commit is the regression assertion: without the nested rollback,
+    # PostgreSQL raises InFailedSQLTransactionError here.
+    await db_session.commit()
+    await db_session.refresh(order)
+    assert order.status == "paid"
+    assert order.payment_ref == "pi_settlement_failure"
+
+
+async def test_stripe_confirmation_rejects_amount_or_currency_mismatch(
+        db_session):
+    """A signed Checkout event cannot pay a different persisted order."""
+    from MAPstore.services.shop_order import api as order_api
+
+    order, _ = await _seeded_order(db_session, status="pending_payment",
+                                   total=2000)
+    assert not await order_api.confirm_shop_order(
+        db_session, order.order_no, "pi_wrong_amount", amount_cents=1999,
+        currency="USD")
+    assert not await order_api.confirm_shop_order(
+        db_session, order.order_no, "pi_wrong_currency", amount_cents=2000,
+        currency="EUR")
+    assert not await order_api.confirm_shop_order(
+        db_session, order.order_no, "", amount_cents=2000,
+        currency="USD")
+    await db_session.refresh(order)
+    assert order.status == "pending_payment"
+
+
+async def test_legacy_confirmation_without_webhook_facts_remains_compatible(
+        db_session):
+    """Existing three-argument Waffo/scheduler callers still confirm orders."""
+    from MAPstore.services.shop_order import api as order_api
+
+    order, _ = await _seeded_order(db_session, status="pending_payment",
+                                   total=2000)
+    assert await order_api.confirm_shop_order(
+        db_session, order.order_no, "waffo_legacy")
+    await db_session.refresh(order)
+    assert order.status == "paid"
+
+
 # ---------------------------------------------------------------- B0-2
 async def test_b0_2_stripe_partial_refund_is_recorded_not_marked_full(
         db_session):
@@ -157,6 +253,53 @@ async def test_b0_2_does_not_double_reverse_what_admin_recorded(db_session):
     assert order.status == "shipped"
 
 
+async def test_b0_2_stripe_refund_reconcile_records_refundable_tax(
+        db_session):
+    """Stripe-side refunds must leave the same tax-credit trail as admin refunds.
+
+    A dashboard/API refund reaches the order through ``charge.refunded`` rather
+    than the admin executor.  Omitting ``refunded_tax_cents`` there means the
+    buyer gets the money back but the platform still reports the original
+    collected tax to its filing/reconciliation job.
+    """
+    from MAPstore.services.shop_order.api import reconcile_stripe_refund
+
+    order, _ = await _seeded_order(db_session, status="shipped", total=2200)
+    order.tax_cents = 200
+    order.tax_rate_bps = 1000
+    await db_session.commit()
+
+    await reconcile_stripe_refund(db_session, "pi_b0",
+                                  amount_refunded=1100, amount_total=2200)
+    await db_session.commit()
+    await db_session.refresh(order)
+    assert order.refunded_cents == 1100
+    assert order.refunded_tax_cents == 100
+
+    await reconcile_stripe_refund(db_session, "pi_b0",
+                                  amount_refunded=2200, amount_total=2200)
+    await db_session.commit()
+    await db_session.refresh(order)
+    assert order.refunded_cents == 2200
+    assert order.refunded_tax_cents == 200
+
+
+async def test_b0_2_stripe_refund_reconcile_rejects_amount_mismatch(
+        db_session):
+    """A provider amount mismatch must not mutate order money state."""
+    from MAPstore.services.shop_order.api import reconcile_stripe_refund
+
+    order, _ = await _seeded_order(db_session, status="shipped", total=2000)
+    with pytest.raises(RuntimeError, match="does not match order total"):
+        await reconcile_stripe_refund(db_session, "pi_b0",
+                                      amount_refunded=1000,
+                                      amount_total=1999)
+    await db_session.rollback()
+    await db_session.refresh(order)
+    assert order.refunded_cents == 0
+    assert order.status == "shipped"
+
+
 # ---------------------------------------------------------------- B0-3
 async def test_b0_3_failed_auto_refund_does_not_claim_refunded(db_session,
                                                                monkeypatch):
@@ -190,13 +333,123 @@ async def test_b0_3_failed_auto_refund_does_not_claim_refunded(db_session,
     monkeypatch.setattr(shop_mail, "notify_refund_stuck", _alert)
 
     assert await order_api.confirm_shop_order(db_session, order.order_no,
-                                              "pi_b0") is True
+                                              "pi_b0") is False
     await db_session.commit()
     await db_session.refresh(order)
 
     assert order.status == "cancelled", "退款失败却把订单标成了 refunded"
     assert order.refunded_cents == 0
     assert alerted.get("order_no") == order.order_no, "钱卡住了却没有告警"
+
+
+async def test_b0_3_pending_auto_refund_is_not_acked_or_booked(db_session,
+                                                               monkeypatch):
+    """A created-but-pending Stripe refund keeps payment reconciliation open."""
+    from MAPstore.backend.platform_services import payment as pay_mod
+    from MAPstore.backend.platform_services import shop_mail
+    from MAPstore.services.shop_order import api as order_api
+
+    order, product = await _seeded_order(db_session, status="cancelled",
+                                         total=2000)
+    product.stock = 0
+    await db_session.commit()
+
+    class _Pending:
+        async def refund(self, *args, **kwargs):
+            return {"id": "re_pending", "status": "pending"}
+
+        async def retrieve_refund(self, refund_id):
+            return {"id": refund_id, "status": "pending"}
+
+    async def _fake_pending(db, name="", **kwargs):
+        return _Pending()
+
+    monkeypatch.setattr(pay_mod, "get_payment_provider", _fake_pending)
+    alerts = []
+
+    async def _alert(o, err):
+        alerts.append((o.order_no, err))
+
+    monkeypatch.setattr(shop_mail, "notify_refund_stuck", _alert)
+
+    assert await order_api.confirm_shop_order(
+        db_session, order.order_no, "pi_pending") is False
+    await db_session.refresh(order)
+    assert order.status == "cancelled"
+    assert int(order.refunded_cents or 0) == 0
+    assert order.payment_ref == "pi_pending"
+    assert alerts and alerts[0][0] == order.order_no
+
+
+async def test_payment_confirmation_reconciles_when_cancel_wins_first(
+        db_session, monkeypatch):
+    """A cancel-winning CAS must be reloaded, not blindly ACKed as paid."""
+    from MAPstore.services.shop_order import api as order_api
+    from MAPstore.services.shop_order import order_statemachine as osm
+
+    order, product = await _seeded_order(db_session, status="pending_payment")
+    real_transition = osm.transition
+    injected_cancel = False
+
+    async def cancel_first(db, row, to_status, **kwargs):
+        nonlocal injected_cancel
+        if to_status == osm.PAID and not injected_cancel:
+            injected_cancel = True
+            await real_transition(db, row, osm.CANCELLED,
+                                  reason="deterministic cancel winner")
+            # Mirror the buyer-cancel endpoint's side effect before the
+            # payment callback observes the committed cancellation.
+            await order_api._restock_order(db, row)
+            await db.commit()
+            raise osm.StaleOrderTransition(row.order_no, osm.PENDING_PAYMENT)
+        return await real_transition(db, row, to_status, **kwargs)
+
+    monkeypatch.setattr(osm, "transition", cancel_first)
+    found = await order_api.confirm_shop_order(
+        db_session, order.order_no, "pi_cancel_race",
+        amount_cents=order.total_cents, currency=order.currency)
+
+    assert found is True
+    await db_session.refresh(order)
+    await db_session.refresh(product)
+    assert order.status == "paid"
+    assert order.payment_ref == "pi_cancel_race"
+    assert product.stock == 3
+
+
+async def test_buyer_cancel_does_not_restock_when_payment_wins_first(
+        db_session, monkeypatch):
+    """The losing cancel request returns 409 and preserves the paid inventory."""
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+    from MAPstore.services.shop_order import api as order_api
+    from MAPstore.services.shop_order import order_statemachine as osm
+
+    order, product = await _seeded_order(db_session, status="pending_payment")
+    real_transition = osm.transition
+
+    async def payment_first(db, row, to_status, **kwargs):
+        if to_status == osm.CANCELLED:
+            await real_transition(
+                db, row, osm.PAID, reason="deterministic payment winner",
+                extra={"payment_ref": "pi_webhook_winner",
+                       "waffo_order_id": "pi_webhook_winner",
+                       "payment_provider": "stripe"})
+            await db.commit()
+            raise osm.StaleOrderTransition(row.order_no, osm.PENDING_PAYMENT)
+        return await real_transition(db, row, to_status, **kwargs)
+
+    monkeypatch.setattr(osm, "transition", payment_first)
+    with pytest.raises(HTTPException) as exc:
+        await order_api.cancel_order(
+            order.id, auth=SimpleNamespace(user_id=order.user_id), db=db_session)
+    assert exc.value.status_code == 409
+    await db_session.refresh(order)
+    await db_session.refresh(product)
+    assert order.status == "paid"
+    assert order.payment_ref == "pi_webhook_winner"
+    assert product.stock == 3
 
 
 async def test_b0_3_successful_auto_refund_records_amount(db_session,
@@ -212,7 +465,9 @@ async def test_b0_3_successful_auto_refund_records_amount(db_session,
 
     class _Ok:
         async def refund(self, *a, **kw):
-            return {"id": "re_ok"}
+            return {"id": "re_ok", "status": "succeeded",
+                    "amount": 2000, "currency": "USD",
+                    "payment_intent": "pi_b0"}
 
     async def _fake_ok(db, name="", **kw):
         return _Ok()
@@ -225,6 +480,12 @@ async def test_b0_3_successful_auto_refund_records_amount(db_session,
 
     assert order.status == "refunded"
     assert order.refunded_cents == 2000, "已退金额为 0 会导致管理端可以再退一次"
+    receipt = await db_session.scalar(select(PaymentRefundReceipt).where(
+        PaymentRefundReceipt.order_id == order.id))
+    assert receipt is not None
+    assert (receipt.provider_refund_id, receipt.amount_cents,
+            receipt.payment_ref, receipt.source) == (
+                "re_ok", 2000, "pi_b0", "order_execution")
 
 
 # ---------------------------------------------------------------- B0-4

@@ -64,6 +64,8 @@ def test_catalog_process_exposes_public_seo_router() -> None:
 
 @pytest.mark.parametrize(("setting_name", "path"), [
     ("CATALOG_SERVICE_URL", "/sitemap.xml"),
+    ("CATALOG_SERVICE_URL", "/v1/shop/marketplace/products"),
+    ("CATALOG_SERVICE_URL", "/v1/platform/storefront/pages"),
     ("ORDER_SERVICE_URL", "/v1/shop/orders"),
     ("SUPPORT_SERVICE_URL", "/v1/support/tickets"),
     ("ERP_SERVICE_URL", "/v1/erp/inventory"),
@@ -95,6 +97,26 @@ def test_gateway_preserves_catalog_response(monkeypatch) -> None:
     assert response.status_code == 301
     assert response.content == b"moved"
     assert response.headers["location"] == "/product/vase"
+
+
+@pytest.mark.parametrize("path", ["/v1/shop/marketplace/products", "/store", "/store/", "/store/assets/app.js",
+                                  "/store/product/blue-vase"])
+def test_storefront_html_assets_and_deep_links_stay_catalog_owned(
+        monkeypatch, path: str) -> None:
+    """Platform must not bypass Catalog's redirect and SEO injection."""
+    calls = []
+
+    async def fake_request(request, setting_name, service_name):
+        calls.append((request.url.path, setting_name, service_name))
+        return httpx.Response(200, content=b"catalog-owned")
+
+    monkeypatch.setattr(routes_store_gateway, "_service_request", fake_request)
+    app = FastAPI()
+    app.include_router(routes_store_gateway.router)
+    response = TestClient(app).get(path)
+    assert response.status_code == 200
+    assert response.content == b"catalog-owned"
+    assert calls == [(path, "CATALOG_SERVICE_URL", "catalog")]
 
 
 def test_gateway_forwards_method_body_auth_and_response_headers(monkeypatch) -> None:
@@ -188,6 +210,7 @@ def test_gateway_uses_longest_domain_ownership_and_hides_internal(monkeypatch) -
         ("/v1/shop/contact", "SUPPORT_SERVICE_URL", "support"),
         ("/v1/support/tickets", "SUPPORT_SERVICE_URL", "support"),
         ("/v1/erp/catalog/model/products/p-1", "CATALOG_SERVICE_URL", "catalog"),
+        ("/v1/platform/storefront/pages", "CATALOG_SERVICE_URL", "catalog"),
         ("/v1/erp/inventory", "ERP_SERVICE_URL", "erp"),
         ("/v1/merchant/products", "ERP_SERVICE_URL", "erp"),
     ]
@@ -214,6 +237,7 @@ def test_ingress_routes_public_storefront_to_catalog() -> None:
         assert routes["/v1/erp"] == "shop-erp"
         assert routes["/v1/merchant"] == "shop-erp"
         for prefix in ("/v1/erp/catalog/model", "/v1/erp/storefront",
+                       "/v1/platform/storefront",
                        "/v1/erp/ugc", "/v1/shop/catalog/model",
                        "/v1/shop/storefront", "/v1/shop/ugc"):
             assert routes[prefix] == "shop-catalog"

@@ -1,5 +1,8 @@
 """C5 店铺装修 HTTP 薄封装。"""
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
@@ -7,7 +10,8 @@ from app.infra.db import get_db_for
 from app.infra.db_bindings import CATALOG
 from app.infra.erp_storefront_client import erp_storefront_client
 from MAPstore.services.shop_catalog.storefront import (
-    default_site, landing_page, theme_tokens, upsert_page_variant)
+    DEFAULT_THEME, _module_visible, default_site, landing_page, preview_page,
+    theme_tokens, upsert_page_variant)
 from MAPstore.services.shop_common import resolve_shop_id
 
 
@@ -18,6 +22,8 @@ public_router = APIRouter(prefix="/v1/shop/storefront",
                           tags=["shop-storefront"])
 erp_router = APIRouter(prefix="/v1/erp/storefront",
                        tags=["shop-erp-storefront"])
+platform_router = APIRouter(prefix="/v1/platform/storefront",
+                            tags=["shop-platform-storefront"])
 
 
 class PageVariantIn(BaseModel):
@@ -30,15 +36,149 @@ class PageVariantIn(BaseModel):
     ends_at: str | None = None
 
 
+class DraftIn(BaseModel):
+    base_revision: int = Field(ge=0)
+    schema_version: int = Field(1, ge=1)
+    template: str = Field("product_grid", min_length=1, max_length=64)
+    modules: list = Field(default_factory=list)
+
+
+class PublishIn(BaseModel):
+    draft_revision: int = Field(ge=1)
+    expected_published_revision: int = Field(ge=0)
+
+
+class RestoreIn(BaseModel):
+    release_revision: int = Field(ge=1)
+    expected_published_revision: int = Field(ge=0)
+
+
+class ScheduleIn(BaseModel):
+    release_revision: int | None = Field(None, ge=1)
+    draft_revision: int | None = Field(None, ge=1)
+    expected_published_revision: int = Field(ge=0)
+    publish_at: str = Field(min_length=1, max_length=64)
+    restore_at: str | None = Field(None, max_length=64)
+    restore_release_revision: int | None = Field(None, ge=1)
+
+
+class PreviewIn(BaseModel):
+    draft_revision: int = Field(ge=1)
+    ttl_seconds: int = Field(3600, ge=60, le=86_400)
+
+
+class StorefrontSiteIn(BaseModel):
+    code: str = Field(min_length=1, max_length=32)
+    name: str = Field(min_length=1, max_length=128)
+
+
+class StorefrontPageIn(BaseModel):
+    site_id: str = Field(min_length=1, max_length=36)
+    slug: str = Field(min_length=1, max_length=32)
+    title: str = Field(min_length=1, max_length=255)
+    template: str = Field("product_grid", min_length=1, max_length=64)
+
+
+def _payload(value: BaseModel) -> dict:
+    return value.model_dump() if hasattr(value, "model_dump") else value.dict()
+
+
+async def _platform_editor(auth: AuthContext = Depends(get_auth)) -> AuthContext:
+    """Platform managers can edit only the canonical platform storefront."""
+    if not auth.is_platform_admin:
+        raise HTTPException(403, "platform storefront manager required")
+    from app.infra.service_client import platform_client
+    platform_tenant = await platform_client.platform_tenant_id(None)
+    if auth.tenant_id != platform_tenant:
+        raise HTTPException(403, "platform managers cannot operate merchant storefronts")
+    return auth
+
+
+async def _workspace(page_id: str, auth: AuthContext, context: str) -> dict:
+    return await erp_storefront_client.storefront_workspace(
+        tenant_id=auth.tenant_id, page_id=page_id, context=context)
+
+
+async def _save_draft(page_id: str, req: DraftIn, auth: AuthContext, context: str) -> dict:
+    return await erp_storefront_client.save_storefront_draft(
+        tenant_id=auth.tenant_id, page_id=page_id, context=context,
+        actor_id=auth.user_id, payload=_payload(req))
+
+
+async def _publish(page_id: str, req: PublishIn, auth: AuthContext, context: str) -> dict:
+    workspace = await _workspace(page_id, auth, context)
+    await _validate_collection_bindings(auth, workspace["draft"].get("modules", []))
+    return await erp_storefront_client.publish_storefront_draft(
+        tenant_id=auth.tenant_id, page_id=page_id, context=context,
+        actor_id=auth.user_id, payload=_payload(req))
+
+
+async def _releases(page_id: str, auth: AuthContext, offset: int = 0, limit: int = 50) -> dict:
+    return await erp_storefront_client.storefront_releases(
+        tenant_id=auth.tenant_id, page_id=page_id, offset=offset, limit=limit)
+
+
+async def _restore(page_id: str, req: RestoreIn, auth: AuthContext) -> dict:
+    return await erp_storefront_client.restore_storefront_release(
+        tenant_id=auth.tenant_id, page_id=page_id, actor_id=auth.user_id,
+        payload=_payload(req))
+
+
+async def _schedule(page_id: str, req: ScheduleIn, auth: AuthContext, context: str) -> dict:
+    if (req.release_revision is None) == (req.draft_revision is None):
+        raise HTTPException(422, "provide exactly one of release_revision or draft_revision")
+    if req.draft_revision is not None:
+        workspace = await _workspace(page_id, auth, context)
+        await _validate_collection_bindings(auth, workspace["draft"].get("modules", []))
+    return await erp_storefront_client.schedule_storefront_release(
+        tenant_id=auth.tenant_id, page_id=page_id, context=context, actor_id=auth.user_id,
+        payload=_payload(req))
+
+
+async def _preview(page_id: str, req: PreviewIn, auth: AuthContext, context: str) -> dict:
+    result = await erp_storefront_client.create_storefront_preview(
+        tenant_id=auth.tenant_id, page_id=page_id, context=context,
+        actor_id=auth.user_id, payload=_payload(req))
+    token = result["token"]
+    return {**result, "data_url": f"/v1/shop/storefront/previews/{token}",
+            "frame_url": f"/v1/shop/storefront/previews/{token}/frame"}
+
+
+async def _validate_collection_bindings(auth: AuthContext, modules: list) -> None:
+    category_ids = {str(module.get("config", {}).get("category_id") or "")
+                    for module in modules if module.get("type") == "collection"}
+    category_ids.discard("")
+    if not category_ids:
+        return
+    from app.infra.service_client import catalog_client
+    categories = await catalog_client.categories(auth.tenant_id)
+    known = {str(category.get("id") or "") for category in categories}
+    unknown = sorted(category_ids - known)
+    if unknown:
+        raise HTTPException(422, "collection category is missing or outside this storefront tenant")
+
+
+async def _create_site(req: StorefrontSiteIn, auth: AuthContext) -> dict:
+    return await erp_storefront_client.create_storefront_site(
+        tenant_id=auth.tenant_id, payload=_payload(req))
+
+
+async def _create_page(req: StorefrontPageIn, auth: AuthContext) -> dict:
+    return await erp_storefront_client.create_storefront_page(
+        tenant_id=auth.tenant_id, payload=_payload(req))
+
+
 @public_router.get("/pages/{slug}")
 async def storefront_page(slug: str,
                           shop: str | None = Query(None),
                           site: str | None = Query(None),
+                          country: str = Query("", min_length=0, max_length=2),
                           session_id: str = Query("", max_length=64),
                           db=Depends(get_db_catalog)):
     tenant_id = await resolve_shop_id(db, shop)
     page = await landing_page(erp_storefront_client, tenant_id=tenant_id, slug=slug,
-                              session_id=session_id, site_code=site or "")
+                              session_id=session_id, site_code=site or "",
+                              country=country)
     if page is None:
         raise HTTPException(404, "page not found")
     return page
@@ -53,8 +193,47 @@ async def storefront_theme(shop: str | None = Query(None),
     resolved = await resolve_site(erp_storefront_client, tenant_id=tenant_id,
                                   site_code=site or "")
     if resolved is None:
-        raise HTTPException(404, "site not found")
+        if site:
+            raise HTTPException(404, "site not found")
+        return {"theme": DEFAULT_THEME, "site": None}
     return {"theme": theme_tokens(resolved)}
+
+
+@public_router.get("/previews/{token}")
+async def storefront_preview(token: str, country: str = Query("", min_length=0, max_length=2),
+                             db=Depends(get_db_catalog)):
+    snapshot = await preview_page(erp_storefront_client, token=token)
+    site = await default_site(erp_storefront_client, tenant_id=snapshot["tenant_id"])
+    from app.infra.service_client import platform_client
+    shop = await platform_client.seller_shop_by_tenant(snapshot["tenant_id"])
+    if shop.get("exists") and shop.get("tenant_id") != snapshot["tenant_id"]:
+        raise HTTPException(502, "storefront shop binding tenant mismatch")
+    shop_slug = (shop.get("store_slug", "")
+                 if shop.get("exists") and shop.get("status") == "active" else "")
+    modules = [module for module in snapshot.get("modules", [])
+               if _module_visible(module, country.upper())]
+    return {**snapshot, "modules": modules, "theme": theme_tokens(site),
+            "shop_slug": shop_slug}
+
+
+@public_router.get("/previews/{token}/frame", include_in_schema=False)
+async def storefront_preview_frame(token: str):
+    """Serve the real shop SPA as a no-store iframe shell for one preview token."""
+    # Resolve before reading assets so expired/revoked tokens never obtain a frame.
+    await preview_page(erp_storefront_client, token=token)
+    from MAPstore.services.shop_catalog.seo import _store_static_target
+    target = _store_static_target("index.html")
+    if not target.is_file():
+        raise HTTPException(503, "storefront preview assets unavailable")
+    bootstrap = "<script>window.__MAP_STOREFRONT_PREVIEW__=" + json.dumps({
+        "token": token,
+        "dataUrl": f"/v1/shop/storefront/previews/{token}",
+    }) + ";</script>"
+    html = target.read_text(encoding="utf-8")
+    if "</head>" not in html:
+        raise HTTPException(503, "storefront preview shell is invalid")
+    return HTMLResponse(html.replace("</head>", bootstrap + "</head>", 1),
+                        headers={"Cache-Control": "no-store, private"})
 
 
 @erp_router.put("/pages/{page_id}/variants/{variant_id}")
@@ -89,3 +268,143 @@ async def erp_default_site(auth: AuthContext = Depends(get_auth),
     site = await default_site(erp_storefront_client, tenant_id=auth.tenant_id)
     return {"site": {"id": site["id"], "name": site["name"], "code": site["code"]}
             if site else None}
+
+
+# Merchant and self-operated sessions arrive through the current ERP identity
+# gate in get_auth. A platform_manager is rejected before these routes execute.
+@erp_router.get("/pages/{page_id}/workspace")
+async def erp_storefront_workspace(page_id: str, auth: AuthContext = Depends(_admin)):
+    return await _workspace(page_id, auth, "merchant")
+
+
+@erp_router.post("/sites")
+async def erp_storefront_create_site(req: StorefrontSiteIn, auth: AuthContext = Depends(_admin)):
+    return await _create_site(req, auth)
+
+
+@erp_router.post("/pages")
+async def erp_storefront_create_page(req: StorefrontPageIn, auth: AuthContext = Depends(_admin)):
+    return await _create_page(req, auth)
+
+
+async def _pages(auth: AuthContext) -> dict:
+    site = await default_site(erp_storefront_client, tenant_id=auth.tenant_id)
+    return {"site": {"id": site["id"], "name": site["name"], "code": site["code"]}
+            if site else None,
+            "pages": await erp_storefront_client.storefront_pages(
+                tenant_id=auth.tenant_id, site_id=site["id"] if site else "")}
+
+
+@erp_router.get("/pages")
+async def erp_storefront_pages(auth: AuthContext = Depends(_admin)):
+    return await _pages(auth)
+
+
+@erp_router.put("/pages/{page_id}/draft")
+async def erp_storefront_draft(page_id: str, req: DraftIn,
+                                auth: AuthContext = Depends(_admin)):
+    return await _save_draft(page_id, req, auth, "merchant")
+
+
+@erp_router.post("/pages/{page_id}/publish")
+async def erp_storefront_publish(page_id: str, req: PublishIn,
+                                  auth: AuthContext = Depends(_admin)):
+    return await _publish(page_id, req, auth, "merchant")
+
+
+@erp_router.get("/pages/{page_id}/releases")
+async def erp_storefront_releases(page_id: str, offset: int = Query(0, ge=0),
+                                  limit: int = Query(50, ge=1, le=100),
+                                  auth: AuthContext = Depends(_admin)):
+    return await _releases(page_id, auth, offset, limit)
+
+
+@erp_router.post("/pages/{page_id}/restore")
+async def erp_storefront_restore(page_id: str, req: RestoreIn,
+                                  auth: AuthContext = Depends(_admin)):
+    return await _restore(page_id, req, auth)
+
+
+@erp_router.post("/pages/{page_id}/schedule")
+async def erp_storefront_schedule(page_id: str, req: ScheduleIn,
+                                   auth: AuthContext = Depends(_admin)):
+    return await _schedule(page_id, req, auth, "merchant")
+
+
+@erp_router.post("/pages/{page_id}/preview")
+async def erp_storefront_preview(page_id: str, req: PreviewIn,
+                                  auth: AuthContext = Depends(_admin)):
+    return await _preview(page_id, req, auth, "merchant")
+
+
+@erp_router.delete("/pages/{page_id}/previews/{preview_id}")
+async def erp_storefront_preview_revoke(page_id: str, preview_id: str,
+                                         auth: AuthContext = Depends(_admin)):
+    return await erp_storefront_client.revoke_storefront_preview(
+        tenant_id=auth.tenant_id, page_id=page_id, preview_id=preview_id)
+
+
+@platform_router.get("/pages/{page_id}/workspace")
+async def platform_storefront_workspace(page_id: str, auth: AuthContext = Depends(_platform_editor)):
+    return await _workspace(page_id, auth, "platform")
+
+
+@platform_router.post("/sites")
+async def platform_storefront_create_site(req: StorefrontSiteIn,
+                                           auth: AuthContext = Depends(_platform_editor)):
+    return await _create_site(req, auth)
+
+
+@platform_router.post("/pages")
+async def platform_storefront_create_page(req: StorefrontPageIn,
+                                           auth: AuthContext = Depends(_platform_editor)):
+    return await _create_page(req, auth)
+
+
+@platform_router.get("/pages")
+async def platform_storefront_pages(auth: AuthContext = Depends(_platform_editor)):
+    return await _pages(auth)
+
+
+@platform_router.put("/pages/{page_id}/draft")
+async def platform_storefront_draft(page_id: str, req: DraftIn,
+                                     auth: AuthContext = Depends(_platform_editor)):
+    return await _save_draft(page_id, req, auth, "platform")
+
+
+@platform_router.post("/pages/{page_id}/publish")
+async def platform_storefront_publish(page_id: str, req: PublishIn,
+                                       auth: AuthContext = Depends(_platform_editor)):
+    return await _publish(page_id, req, auth, "platform")
+
+
+@platform_router.get("/pages/{page_id}/releases")
+async def platform_storefront_releases(page_id: str, offset: int = Query(0, ge=0),
+                                       limit: int = Query(50, ge=1, le=100),
+                                       auth: AuthContext = Depends(_platform_editor)):
+    return await _releases(page_id, auth, offset, limit)
+
+
+@platform_router.post("/pages/{page_id}/restore")
+async def platform_storefront_restore(page_id: str, req: RestoreIn,
+                                       auth: AuthContext = Depends(_platform_editor)):
+    return await _restore(page_id, req, auth)
+
+
+@platform_router.post("/pages/{page_id}/schedule")
+async def platform_storefront_schedule(page_id: str, req: ScheduleIn,
+                                        auth: AuthContext = Depends(_platform_editor)):
+    return await _schedule(page_id, req, auth, "platform")
+
+
+@platform_router.post("/pages/{page_id}/preview")
+async def platform_storefront_preview(page_id: str, req: PreviewIn,
+                                       auth: AuthContext = Depends(_platform_editor)):
+    return await _preview(page_id, req, auth, "platform")
+
+
+@platform_router.delete("/pages/{page_id}/previews/{preview_id}")
+async def platform_storefront_preview_revoke(page_id: str, preview_id: str,
+                                              auth: AuthContext = Depends(_platform_editor)):
+    return await erp_storefront_client.revoke_storefront_preview(
+        tenant_id=auth.tenant_id, page_id=page_id, preview_id=preview_id)

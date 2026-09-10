@@ -1,6 +1,7 @@
 """ERP Agent 运行时：计划、工具动作、审批和结果均可追踪。"""
 import hashlib
 import json
+import logging
 import time
 from datetime import datetime
 
@@ -19,6 +20,8 @@ from MAPstore.services.shop_erp import erp_ai
 from MAPstore.services.shop_erp.events import enqueue_event
 from MAPstore.services.shop_erp.source_adapters import get_source_adapter
 
+log = logging.getLogger("shop.erp.agent_runtime")
+
 
 def _now() -> datetime:
     return datetime.utcnow()
@@ -28,6 +31,43 @@ def _hash_payload(payload: dict) -> str:
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True,
                      separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _source_product_operation_id(tenant_id: str, channel: str,
+                                 external_id: str) -> str:
+    """Stable Catalog create identity for one tenant-owned supplier product."""
+    digest = _hash_payload({"tenant_id": tenant_id, "channel": channel,
+                            "external_product_id": external_id})
+    return f"source-product:{digest}"
+
+
+async def _compensate_product_draft(db, auth, landing: dict) -> None:
+    """Undo only a draft actually created by this failed ERP attempt.
+
+    Catalog writes commit independently in split mode.  Deduplicated retries
+    must never delete the original draft, and a product already referenced by
+    a committed ERP snapshot has crossed the saga boundary and is likewise
+    preserved.  Compensation is conditional on Catalog's exact operation id.
+    """
+    if not landing.get("created_by_attempt"):
+        return
+    product = landing.get("product")
+    product_id = getattr(product, "id", "") if product else ""
+    operation_id = str(landing.get("operation_id") or "")
+    if not product_id or not operation_id:
+        return
+    try:
+        referenced = await db.scalar(select(ErpSourceSnapshot.id).where(
+            ErpSourceSnapshot.tenant_id == auth.tenant_id,
+            ErpSourceSnapshot.product_id == product_id).limit(1))
+        if referenced:
+            return
+        await CatalogClient().delete_product(
+            tenant_id=auth.tenant_id, product_id=product_id,
+            operation_id=operation_id, db=db)
+    except Exception:  # noqa: BLE001 - retain the original ERP failure
+        log.exception("catalog draft compensation failed product=%s operation=%s",
+                      product_id, operation_id)
 
 
 def _action(db, auth, run_id: str, name: str, *, status: str,
@@ -96,7 +136,8 @@ def _checks(normalized: dict) -> dict:
 
 
 async def persist_product_draft(db, auth, *, payload: dict, normalized: dict,
-                                channel: str, external_id: str) -> dict:
+                                channel: str, external_id: str,
+                                operation_id: str = "") -> dict:
     """「product 落地」段（三期 3C6-1 从 ``start_source_import`` 中段原样
     提炼，语句逐字节搬运、顺序不变、不加不减）：按 previous_snapshot 判定
     created/updated/proposed_update 三态、Product/ProductVariant upsert、
@@ -114,13 +155,13 @@ async def persist_product_draft(db, auth, *, payload: dict, normalized: dict,
     「提炼 + 原调用点委托」——``start_source_import`` 改为调用本函数（同一
     函数对象，不是第二份实现），统一注册表 handler 委托的也是本函数。
 
-    事务语义不变：本函数只 ``flush`` 不 ``commit``，所有写入都留在调用方
-    的当前事务里；``db``/``auth`` 由调用方注入（``start_source_import``
-    传自己的，统一注册表侧按 ``ErpSession`` 约定注入），本函数不现造。
+    ERP 写入只 ``flush`` 不 ``commit``，都留在调用方当前事务；Catalog 草稿
+    通过 owner RPC 独立提交，并由稳定 ``operation_id`` + 条件补偿覆盖 ERP
+    回滚窗口。``db``/``auth`` 由调用方注入（``start_source_import`` 传自己的，
+    统一注册表侧按 ``ErpSession`` 约定注入），本函数不现造。
 
-    返回 ``{"product", "operation", "offer_ids", "changed_offers"}``——
-    正是原先这段代码留给 ``start_source_import`` 后续语句消费的四个局部
-    变量。
+    返回原有四个业务值及 ``operation_id``/``deduplicated``/
+    ``created_by_attempt`` 三个 saga 元数据；调用方据此只补偿本次新建。
     """
     previous_snapshot = await db.scalar(select(ErpSourceSnapshot).where(
         ErpSourceSnapshot.tenant_id == auth.tenant_id,
@@ -128,18 +169,36 @@ async def persist_product_draft(db, auth, *, payload: dict, normalized: dict,
         ErpSourceSnapshot.external_product_id == external_id)
         .order_by(ErpSourceSnapshot.captured_at.desc()))
     previous_product_id = previous_snapshot.product_id if previous_snapshot else ""
+    operation_id = operation_id or _source_product_operation_id(
+        auth.tenant_id, channel, external_id)
     catalog = CatalogClient()
     product_data = await catalog.upsert_product_draft(
         tenant_id=auth.tenant_id, payload=normalized,
         previous_product_id=previous_product_id,
-        proposed_update=bool(previous_product_id), db=db)
+        proposed_update=bool(previous_product_id),
+        operation_id=operation_id, db=db)
     product = ns(product_data.get("product") or product_data)
     if product is None or not getattr(product, "id", ""):
         raise ValueError("catalog returned an invalid product snapshot")
     operation = str(product_data.get("operation") or "created")
-    extra = await db.scalar(select(ErpProductExtra).where(
+    deduplicated = bool(product_data.get("deduplicated"))
+    compensation_landing = {
+        "product": product,
+        "operation_id": operation_id,
+        "created_by_attempt": (operation == "created" and not deduplicated),
+    }
+
+    async def _erp_landing_step(awaitable):
+        try:
+            return await awaitable
+        except Exception:
+            await db.rollback()
+            await _compensate_product_draft(db, auth, compensation_landing)
+            raise
+
+    extra = await _erp_landing_step(db.scalar(select(ErpProductExtra).where(
         ErpProductExtra.tenant_id == auth.tenant_id,
-        ErpProductExtra.product_id == product.id))
+        ErpProductExtra.product_id == product.id)))
     if extra is None:
         extra = ErpProductExtra(tenant_id=auth.tenant_id,
                                 product_id=product.id)
@@ -158,12 +217,12 @@ async def persist_product_draft(db, auth, *, payload: dict, normalized: dict,
         external_sku = str(variant.get("external_sku") or
                            variant.get("sku") or "")
         offer_id = str(payload.get("offer_id") or external_id)
-        offer = await db.scalar(select(ErpSupplierOffer).where(
+        offer = await _erp_landing_step(db.scalar(select(ErpSupplierOffer).where(
             ErpSupplierOffer.tenant_id == auth.tenant_id,
             ErpSupplierOffer.source_channel == channel,
             ErpSupplierOffer.external_product_id == external_id,
             ErpSupplierOffer.offer_id == offer_id,
-            ErpSupplierOffer.external_sku == external_sku))
+            ErpSupplierOffer.external_sku == external_sku)))
         cost = int(variant.get("supplier_cost_cents") or
                    normalized["supplier_cost_cents"] or
                    variant.get("price_cents") or 0)
@@ -195,13 +254,14 @@ async def persist_product_draft(db, auth, *, payload: dict, normalized: dict,
         offer.quality_score = normalized["quality_score"]
         offer.source_url = str(payload.get("source_url") or "")
         offer.payload = payload
-        await db.flush()
+        await _erp_landing_step(db.flush())
         price_hash = _hash_payload({"cost": cost,
                                     "currency": normalized["currency"]})
-        last_price = await db.scalar(select(ErpSupplierOfferPrice).where(
+        last_price = await _erp_landing_step(db.scalar(select(
+            ErpSupplierOfferPrice).where(
             ErpSupplierOfferPrice.tenant_id == auth.tenant_id,
             ErpSupplierOfferPrice.offer_id == offer.id)
-            .order_by(ErpSupplierOfferPrice.captured_at.desc()))
+            .order_by(ErpSupplierOfferPrice.captured_at.desc())))
         if not last_price or last_price.source_hash != price_hash:
             db.add(ErpSupplierOfferPrice(
                 tenant_id=auth.tenant_id, offer_id=offer.id,
@@ -218,7 +278,10 @@ async def persist_product_draft(db, auth, *, payload: dict, normalized: dict,
                 "new_landed_cost_cents": offer.landed_cost_cents,
                 "currency": offer.currency})
     return {"product": product, "operation": operation,
-            "offer_ids": offer_ids, "changed_offers": changed_offers}
+            "offer_ids": offer_ids, "changed_offers": changed_offers,
+            "operation_id": operation_id, "deduplicated": deduplicated,
+            "created_by_attempt": (operation == "created" and
+                                   not deduplicated)}
 
 
 async def start_source_import(db, auth, payload: dict,
@@ -285,9 +348,20 @@ async def start_source_import(db, auth, payload: dict,
     # 「product 落地」段已提炼为 persist_product_draft（三期 3C6-1）——
     # 这里调用的是同一个函数对象，statement 级逐字节搬运，不是第二份实现；
     # 统一注册表 commerce.product.create_draft 的 handler 委托的也是它。
+    draft_operation_id = _source_product_operation_id(
+        auth.tenant_id, channel, external_id)
     landing = await persist_product_draft(
         db, auth, payload=payload, normalized=normalized,
-        channel=channel, external_id=external_id)
+        channel=channel, external_id=external_id,
+        operation_id=draft_operation_id)
+
+    async def _erp_saga_step(awaitable):
+        try:
+            return await awaitable
+        except Exception:
+            await db.rollback()
+            await _compensate_product_draft(db, auth, landing)
+            raise
     product = landing["product"]
     operation = landing["operation"]
     offer_ids = landing["offer_ids"]
@@ -299,7 +373,7 @@ async def start_source_import(db, auth, payload: dict,
     publish_action = _action(
         db, auth, run.id, "listing.publish", status="proposed",
         input_json={"product_id": product.id, "channel": "self"})
-    await db.flush()
+    await _erp_saga_step(db.flush())
     db.add(ErpAgentApproval(
         tenant_id=auth.tenant_id, run_id=run.id, action_id=publish_action.id,
         status="pending", requested_by=auth.user_id))
@@ -312,7 +386,7 @@ async def start_source_import(db, auth, payload: dict,
         snapshot_hash=snapshot_hash, payload=payload,
         status="normalized", product_id=product.id)
     db.add(snapshot)
-    await db.flush()
+    await _erp_saga_step(db.flush())
     run.status = "awaiting_approval"
     planner_meta = ((model_plan or {}).get("_meta", {})
                     if isinstance(model_plan, dict) else {})
@@ -340,19 +414,19 @@ async def start_source_import(db, auth, payload: dict,
     record_audit(db, auth, action=f"agent.source_import.{operation}",
                  entity_type="agent_run", entity_id=run.id,
                  after=run.output_json)
-    await enqueue_event(
+    await _erp_saga_step(enqueue_event(
         db, tenant_id=auth.tenant_id, event_type="agent.source_import.created",
         idempotency_key=f"agent-run:{run.id}:created",
         aggregate_type="agent_run", aggregate_id=run.id,
-        payload=run.output_json)
+        payload=run.output_json))
     for changed in changed_offers:
-        await enqueue_event(
+        await _erp_saga_step(enqueue_event(
             db, tenant_id=auth.tenant_id,
             event_type="supplier.offer.changed",
             idempotency_key=f"supplier-offer:{changed['offer_id']}:snapshot:{snapshot.id}",
             aggregate_type="supplier_offer", aggregate_id=changed["offer_id"],
-            payload=changed)
-    await db.commit()
+            payload=changed))
+    await _erp_saga_step(db.commit())
     return {"run_id": run.id, "status": run.status, **run.output_json}
 
 
@@ -363,7 +437,8 @@ async def apply_source_update(db, auth, run: ErpAgentRun) -> dict:
     normalized = _normalize(run.input_json or {}, channel)
     result = await CatalogClient().upsert_product_draft(
         tenant_id=auth.tenant_id, payload=normalized,
-        previous_product_id=product_id, proposed_update=False, db=db)
+        previous_product_id=product_id, proposed_update=False,
+        operation_id=f"source-update:{run.id}", db=db)
     product = ns(result.get("product") or result)
     if product is None or not getattr(product, "id", ""):
         raise ValueError("catalog returned an invalid product snapshot")

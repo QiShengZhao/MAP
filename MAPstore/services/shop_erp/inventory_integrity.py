@@ -1,10 +1,10 @@
 """批次 D · D3 库存完整性：预售、缺货登记、批次效期 FIFO。"""
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import select, update, text
 
 from MAPstore.backend.domain.d3_inventory_integrity import (
-    ErpBackorder, ErpInventoryLot, ErpPresaleWindow)
+    ErpBackorder, ErpInventoryLot, ErpPresaleWindow, ErpLotAllocation)
 from MAPstore.services.shop_erp.events import enqueue_event
 from MAPstore.services.shop_erp.stock_ops import InsufficientStockError
 
@@ -76,18 +76,33 @@ async def register_backorder(db, *, tenant_id: str, product_id: str,
 
 async def allocate_lot_fifo(db, *, tenant_id: str, product_id: str,
                             variant_id: str, qty: int,
-                            ref_id: str = "") -> list[dict]:
+                            ref_id: str = "", minimum_shelf_life_days: int = 0, warehouse_id: str = "") -> list[dict]:
     """按最早到期优先分配批次，返回 [{lot_id, qty}]。"""
     if qty <= 0:
         raise ValueError("allocate qty must be positive")
+    if not ref_id or len(ref_id) > 128:
+        raise ValueError("lot allocation requires a stable reference up to 128 characters")
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 74194))"),
+            {"key": f"{tenant_id}:{product_id}:{variant_id}"})
+    existing = await db.scalar(select(ErpLotAllocation).where(
+        ErpLotAllocation.tenant_id == tenant_id, ErpLotAllocation.ref_id == ref_id).with_for_update())
+    if existing:
+        if (existing.product_id, existing.variant_id, existing.warehouse_id, existing.qty) != (product_id, variant_id, warehouse_id, qty):
+            raise ValueError("lot allocation reference reused with different data")
+        return list(existing.rows)
     lots = (await db.scalars(select(ErpInventoryLot).where(
         ErpInventoryLot.tenant_id == tenant_id,
         ErpInventoryLot.product_id == product_id,
         ErpInventoryLot.variant_id == variant_id,
-        ErpInventoryLot.qty - ErpInventoryLot.locked_qty > 0)
+        ErpInventoryLot.warehouse_id == warehouse_id,
+        ErpInventoryLot.qty - ErpInventoryLot.locked_qty > 0,
+        ErpInventoryLot.expires_at > _now() + timedelta(days=minimum_shelf_life_days))
         .order_by(ErpInventoryLot.expires_at.is_(None),
                   ErpInventoryLot.expires_at,
-                  ErpInventoryLot.received_at))).all()
+                  ErpInventoryLot.received_at).with_for_update())).all()
+    if sum(lot.qty - lot.locked_qty for lot in lots) < qty:
+        raise InsufficientStockError(f"insufficient unexpired lot stock: {product_id}/{variant_id}")
     remaining = qty
     allocated: list[dict] = []
     for lot in lots:
@@ -107,6 +122,8 @@ async def allocate_lot_fifo(db, *, tenant_id: str, product_id: str,
     if remaining:
         raise InsufficientStockError(
             f"insufficient lot stock: {product_id}/{variant_id}")
+    db.add(ErpLotAllocation(tenant_id=tenant_id, ref_id=ref_id, product_id=product_id,
+        variant_id=variant_id, warehouse_id=warehouse_id, qty=qty, rows=allocated))
     for item in allocated:
         await enqueue_event(
             db, tenant_id=tenant_id, event_type="inventory.lot.allocated",
@@ -116,3 +133,26 @@ async def allocate_lot_fifo(db, *, tenant_id: str, product_id: str,
                      "variant_id": variant_id, "lot_id": item["lot_id"],
                      "qty": item["qty"], "ref_id": ref_id})
     return allocated
+
+
+async def finish_lot_allocation(db, *, tenant_id, ref_id, consume=False):
+    row = await db.scalar(select(ErpLotAllocation).where(ErpLotAllocation.tenant_id == tenant_id,
+        ErpLotAllocation.ref_id == ref_id).with_for_update())
+    if not row:
+        raise ValueError('lot allocation not found')
+    target = 'consumed' if consume else 'released'
+    if row.state == target:
+        return
+    if row.state != 'allocated':
+        raise ValueError('lot allocation is already finalized')
+    for part in row.rows:
+        values = {'locked_qty': ErpInventoryLot.locked_qty - part['qty']}
+        if consume:
+            values['qty'] = ErpInventoryLot.qty - part['qty']
+        changed = await db.execute(update(ErpInventoryLot).where(ErpInventoryLot.id == part['lot_id'],
+            ErpInventoryLot.tenant_id == tenant_id, ErpInventoryLot.locked_qty >= part['qty'],
+            ErpInventoryLot.qty >= part['qty']).values(**values))
+        if changed.rowcount != 1:
+            raise InsufficientStockError('lot allocation balance mismatch')
+    row.state = target
+    await db.flush()

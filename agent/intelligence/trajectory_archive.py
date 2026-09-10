@@ -428,8 +428,8 @@ async def _decision_context(run: Run) -> tuple[str, dict]:
     同一次查询、同一个 decision 行，不为了少一个字段就多打一次库
     （调用方 ``archive_run`` 的既有约束）。
 
-    ``agent_decisions`` 属 CATALOG 逻辑库；平台归档器不持有 Catalog 凭据，
-    只通过 tenant/run-scoped 内部 RPC 取得 DTO。
+    ``agent_decisions`` 属 PLATFORM 逻辑库；归档器仍通过 tenant/run-scoped
+    内部 DTO 边界读取，避免让归档逻辑直接依赖决策 ORM。
 
     一个 run 理论上可能关联 0 或多个 AgentDecision（当前生产唯一写入方是
     人工驳回端点，通常 0 个）；取最新一条。查不到 / 查询失败（包括分库

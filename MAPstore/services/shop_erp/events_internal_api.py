@@ -1,8 +1,11 @@
 """Tenant-scoped internal RPC for the ERP-owned event outbox."""
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 
 from app.config import settings
@@ -10,7 +13,7 @@ from app.infra.db import get_db_for
 from app.infra.db_bindings import ERP
 from MAPstore.backend.domain.erp_models import ErpAuditEvent
 from MAPstore.services.shop_erp.events import (
-    dead_letter_events, enqueue_price_changed, replay_event,
+    dead_letter_events, enqueue_event, enqueue_price_changed, replay_event,
 )
 
 
@@ -35,6 +38,62 @@ class PriceChangedIn(BaseModel):
 
 class ReplayIn(BaseModel):
     tenant_id: str = Field(min_length=1, max_length=36)
+
+
+class AuditWriteIn(BaseModel):
+    """Trusted Platform-to-ERP audit DTO; it deliberately contains no ORM row."""
+    tenant_id: str = Field(min_length=1, max_length=36)
+    actor_id: str = Field(default="", max_length=36)
+    actor_kind: str = Field(default="user", max_length=16)
+    action: str = Field(min_length=1, max_length=64)
+    entity_type: str = Field(default="", max_length=64)
+    entity_id: str = Field(default="", max_length=64)
+    before: dict = Field(default_factory=dict)
+    after: dict = Field(default_factory=dict)
+    metadata: dict = Field(default_factory=dict)
+
+
+class DecisionSettledPayload(BaseModel):
+    """Exact frozen H2 event contract plus the documented debug fields."""
+    model_config = ConfigDict(extra="forbid")
+    decision_id: str = Field(min_length=1, max_length=36)
+    window: str = Field(min_length=1, max_length=16)
+    verdict: Literal["hit", "miss", "inconclusive", "confounded"]
+    observed_delta: float | None
+    baseline_value: float | None
+    feeds_rsi: bool
+    env: Literal["sim", "prod"]
+    tenant_id: str = Field(min_length=1, max_length=36)
+    domain: str = Field(max_length=32)
+    playbook_id: str = Field(max_length=128)
+    observed_signal: str = Field(max_length=128)
+    confounded_reason: str = Field(max_length=64)
+    # 4F outcome/Metric Registry explanation fields. Defaults preserve the
+    # frozen payloads emitted before correlation metadata existed.
+    correlation_version: int = Field(default=0, ge=0, le=1)
+    metric_name: str = Field(default="", max_length=64)
+    metric_version: int = Field(default=0, ge=0)
+    source_signal_id: str = Field(default="", max_length=36)
+    settled_at: datetime
+
+    @model_validator(mode="after")
+    def validate_correlation_shape(self):
+        if self.correlation_version == 0 and (
+                self.metric_name or self.metric_version or self.source_signal_id):
+            raise ValueError("correlation fields require correlation_version=1")
+        if self.correlation_version == 1 and (
+                not self.metric_name or self.metric_version < 1):
+            raise ValueError("versioned correlation requires metric identity")
+        return self
+
+
+class DecisionSettledIn(BaseModel):
+    """Frozen Agent outcome DTO accepted by the ERP event authority."""
+    model_config = ConfigDict(extra="forbid")
+    tenant_id: str = Field(min_length=1, max_length=36)
+    decision_id: str = Field(min_length=1, max_length=36)
+    idempotency_key: str = Field(min_length=1, max_length=255)
+    payload: DecisionSettledPayload
 
 
 def _event_dto(event) -> dict:
@@ -77,6 +136,24 @@ async def list_audit(tenant_id: str = "", actor_kind: str = "",
     } for row in rows]}
 
 
+@router.post("/audit", dependencies=[Depends(verify_internal)])
+async def write_audit(req: AuditWriteIn, db=Depends(get_db_erp)):
+    """Write a Platform-originated audit record in the ERP authority.
+
+    This keeps the Platform process DTO-only: it never imports ERP ORM models
+    or writes through a Platform-bound session.
+    """
+    row = ErpAuditEvent(
+        tenant_id=req.tenant_id, actor_id=req.actor_id,
+        actor_kind=req.actor_kind, action=req.action,
+        entity_type=req.entity_type, entity_id=req.entity_id,
+        before_json=req.before, after_json=req.after,
+        metadata_json=req.metadata)
+    db.add(row)
+    await db.commit()
+    return {"id": row.id}
+
+
 @router.get("/dead", dependencies=[Depends(verify_internal)])
 async def list_dead(tenant_id: str = Query(..., min_length=1),
                     limit: int = Query(100, ge=1, le=500),
@@ -103,3 +180,28 @@ async def price_changed(req: PriceChangedIn, db=Depends(get_db_erp)):
         new_cents=req.new_cents, currency=req.currency, source=req.source)
     await db.commit()
     return {"enqueued": req.old_cents != req.new_cents}
+
+
+@router.post("/decision-settled", dependencies=[Depends(verify_internal)])
+async def decision_settled(req: DecisionSettledIn, db=Depends(get_db_erp)):
+    """Idempotently materialize a Platform outcome in the ERP outbox.
+
+    Scope fields are checked twice (request envelope and frozen payload) so a
+    malformed trusted-service call cannot publish one tenant's fact under
+    another tenant or aggregate.
+    """
+    payload = req.payload.model_dump(mode="json")
+    if payload.get("tenant_id") != req.tenant_id:
+        raise HTTPException(422, "payload tenant_id does not match envelope")
+    if payload.get("decision_id") != req.decision_id:
+        raise HTTPException(422, "payload decision_id does not match envelope")
+    expected_key = f"decision.settled:{req.decision_id}:{payload.get('window', '')}"
+    if req.idempotency_key != expected_key:
+        raise HTTPException(422, "invalid decision.settled idempotency key")
+    event = await enqueue_event(
+        db, tenant_id=req.tenant_id, event_type="decision.settled",
+        idempotency_key=req.idempotency_key,
+        aggregate_type="agent_decision", aggregate_id=req.decision_id,
+        payload=payload)
+    await db.commit()
+    return {"enqueued": True, "event_id": event.id if event else ""}

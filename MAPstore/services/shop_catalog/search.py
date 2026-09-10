@@ -92,6 +92,21 @@ def _like_clause(terms: list[str]):
     return or_(*parts)
 
 
+def _localized_clause(terms: list[str], lang: str | None):
+    """Match selected-language text without widening seller/stock/price filters."""
+    from MAPstore.services.shop_common import normalize_locale
+    locale = normalize_locale(lang or "en")
+    canonical = {"zh-cn": "zh-CN", "zh-tw": "zh-TW"}.get(locale, locale)
+    keys = list(dict.fromkeys([canonical, locale, locale.split("-")[0], "en"]))
+    parts = []
+    for term in terms:
+        escaped = term.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        for key in keys:
+            for field in (Product.names, Product.descriptions):
+                parts.append(func.lower(field[key].as_string()).like(f"%{escaped}%", escape="\\"))
+    return or_(*parts)
+
+
 def _tsvector_clause(terms: list[str]):
     parts = []
     for term in terms:
@@ -218,7 +233,9 @@ async def _suggest(db, stmt, query: str, dialect: str) -> list:
 
 async def apply_search(db, stmt, q: str | None,
                        sort: str | None = None,
-                       tenant_id: str | None = None) -> SearchOutcome:
+                       tenant_id: str | None = None,
+                       include_facets: bool = True,
+                       lang: str | None = None) -> SearchOutcome:
     """Filter ``stmt`` by q. Zero primary hits → suggestions, total stays 0."""
     pairs = await load_synonym_pairs(db, tenant_id) if tenant_id else []
     terms = expand_query(q or "", pairs)
@@ -229,14 +246,14 @@ async def apply_search(db, stmt, q: str | None,
         total = await _count(db, stmt)
         return SearchOutcome(
             stmt=stmt, total=total, fallback=False,
-            facets=await compute_facets(db, stmt),
+            facets=await compute_facets(db, stmt) if include_facets else _empty_facets(),
             relevance_order=None,
         )
 
     if dialect == "postgresql":
-        primary = stmt.where(_tsvector_clause(terms))
+        primary = stmt.where(or_(_tsvector_clause(terms), _localized_clause(terms, lang)))
     else:
-        primary = stmt.where(_like_clause(terms))
+        primary = stmt.where(or_(_like_clause(terms), _localized_clause(terms, lang)))
     total = await _count(db, primary)
 
     if total == 0 and dialect == "postgresql":
@@ -251,12 +268,12 @@ async def apply_search(db, stmt, q: str | None,
             stmt=primary, total=0, fallback=True,
             suggestion_rows=suggestions,
             did_you_mean=suggestions[0].name if suggestions else None,
-            facets=await compute_facets(db, primary),
+            facets=await compute_facets(db, primary) if include_facets else _empty_facets(),
             relevance_order=None,
         )
 
     return SearchOutcome(
         stmt=primary, total=total, fallback=False,
-        facets=await compute_facets(db, primary),
+        facets=await compute_facets(db, primary) if include_facets else _empty_facets(),
         relevance_order=_relevance_order(dialect, terms) if want_relevance else None,
     )

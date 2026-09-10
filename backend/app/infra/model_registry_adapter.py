@@ -9,13 +9,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import select
 
 from app.config import settings
-from app.domain.model_registry_models import Model, ModelProvider, ModelVersion
+from app.domain.model_registry_models import (
+    Model,
+    ModelDeployment,
+    ModelProvider,
+    ModelRoutePolicy,
+    ModelVersion,
+)
 
 
 class ModelRegistryImportError(ValueError):
@@ -24,6 +31,10 @@ class ModelRegistryImportError(ValueError):
 
 class ModelNotAdmittedError(RuntimeError):
     """A migrated Registry model exists but has no qualified version."""
+
+
+class ModelRoutePolicyUnavailable(RuntimeError):
+    """The enabled route-policy authority could not provide a safe answer."""
 
 
 def _json_object(raw: str, label: str, default: Any) -> Any:
@@ -358,17 +369,61 @@ class RegistryModelResolver:
             ))).scalar_one_or_none()
             if row is None:
                 return None
-            version = (await session.execute(select(ModelVersion).where(
-                ModelVersion.model_id == row.id,
-                ModelVersion.tenant_id == tid,
-                ModelVersion.env == target_env,
-                ModelVersion.is_routable.is_(True),
-                ModelVersion.status != "retired",
-            ).order_by(ModelVersion.version.desc()).limit(1))).scalar_one_or_none()
-            if version is None:
+            serving = (await session.execute(
+                select(ModelVersion, ModelDeployment)
+                .join(
+                    ModelDeployment,
+                    (ModelDeployment.model_version_id == ModelVersion.id)
+                    & (ModelDeployment.tenant_id == ModelVersion.tenant_id)
+                    & (ModelDeployment.env == ModelVersion.env),
+                )
+                .where(
+                    ModelVersion.model_id == row.id,
+                    ModelVersion.tenant_id == tid,
+                    ModelVersion.env == target_env,
+                    ModelVersion.is_routable.is_(True),
+                    ModelVersion.status != "retired",
+                    ModelDeployment.status == "serving",
+                    ModelDeployment.routing_weight > 0,
+                )
+                .order_by(ModelDeployment.version, ModelDeployment.id)
+            )).all()
+            if not serving:
                 raise ModelNotAdmittedError(
-                    f"model {model!r} exists in Registry but has no admitted version")
-            return version.model_ref
+                    f"model {model!r} exists in Registry but has no serving deployment")
+            total = sum(deployment.routing_weight
+                        for _version, deployment in serving)
+            point = random.random() * total
+            cumulative = 0.0
+            for version, deployment in serving:
+                cumulative += deployment.routing_weight
+                if point < cumulative:
+                    return version.model_ref
+            return serving[-1][0].model_ref
+
+    async def resolve_route_policy(
+        self, target: str, *, tenant_id: str | None = None,
+        env: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Return the single active provider-weight policy for a route."""
+        tid, target_env = tenant_id or self.tenant_id, env or self.env
+        if not tid.strip() or not target_env.strip() or not target.strip():
+            raise ModelRoutePolicyUnavailable(
+                "route policy resolution requires tenant_id, env and target")
+        async with self.session_factory() as session:
+            row = (await session.execute(select(ModelRoutePolicy).where(
+                ModelRoutePolicy.tenant_id == tid,
+                ModelRoutePolicy.env == target_env,
+                ModelRoutePolicy.target == target,
+                ModelRoutePolicy.status == "active",
+            ))).scalar_one_or_none()
+            if row is None:
+                return None
+            return {
+                "policy_id": row.id,
+                "version": row.version,
+                "weights": dict(row.weights),
+            }
 
 
 # Descriptive aliases for integrations that prefer service/adapter vocabulary.

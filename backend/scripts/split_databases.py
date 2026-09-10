@@ -33,26 +33,30 @@ BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 sys.path.insert(0, str(BACKEND.parent))
 
-from sqlalchemy import inspect, select, text  # noqa: E402
-from sqlalchemy.schema import CreateIndex, CreateTable  # noqa: E402
+from sqlalchemy import (CheckConstraint, bindparam, inspect, select,
+                        text)  # noqa: E402
+from sqlalchemy.schema import AddConstraint, CreateIndex, CreateTable  # noqa: E402
 from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
 
 from app.infra.db_base import Base  # noqa: E402
-from app.infra.db import RLS_SQL  # noqa: E402
+from app.infra.owned_schema import (apply_owner_scoped_rls,
+                                    owner_scoped_rls_issues)  # noqa: E402
 from app.domain import (annotation_models, d5_roles, eval_models, guard_models,
                         lineage_models, preference_models, reward_models,
                         rsi_models, version_models)  # noqa: F401,E402
 from app.infra.db_bindings import (LOGICAL_DBS, PLATFORM, TABLE_DB,  # noqa: E402
                                    tables_of)
-from app.infra.db_bindings import ERP  # noqa: E402
+from app.infra.db_bindings import CATALOG, ERP  # noqa: E402
 
 # Import domain modules so Base.metadata contains every registered shop table.
-from MAPstore.backend.domain import (catalog_models, commerce_order_models,
+from MAPstore.backend.domain import (catalog_models, content_product_models, commerce_order_models,
                                      support_models, erp_models, c4_product_model,
                                      c5_storefront_models, c6_ugc_models,
                                      d3_inventory_integrity, d4_openapi_models,
                                      d6_data_transfer, e1_notifications,
                                      e2_customers, e3_b2b, e4_apac,
+                                     fulfillment_saga_models,
+                                     marketing_models,
                                      order_event_models,
                                      order_models)  # noqa: F401,E402
 from agent.domain import models as agent_models  # noqa: F401,E402
@@ -153,22 +157,99 @@ async def _bootstrap(url: str, db_name: str) -> None:
                         lambda c: {x["name"] for x in inspect(c).get_columns(name)})
                     for column in table.columns:
                         if column.name not in columns:
-                            # Additive evolution is deliberately idempotent;
-                            # destructive changes remain explicit migrations.
-                            ddl = column.type.compile(dialect=conn.dialect)
-                            nullable = "" if column.nullable else " NOT NULL"
-                            await conn.execute(text(
-                                f'ALTER TABLE "{name}" ADD COLUMN IF NOT EXISTS '
-                                f'"{column.name}" {ddl}{nullable}'))
+                            await _add_missing_column(conn, table, column)
                 known_indexes = await conn.run_sync(
                     lambda c: {i["name"] for i in inspect(c).get_indexes(name)})
                 for index in table.indexes:
                     if index.name and index.name not in known_indexes:
                         await conn.execute(CreateIndex(index, if_not_exists=True))
-            await _apply_rls(conn)
+                # ``CREATE TABLE IF NOT EXISTS`` cannot evolve constraints on
+                # an already-owned vertical database.  Add named CHECKs
+                # explicitly so model/Alembic safety invariants (for example
+                # non-negative shipping SLA values and min <= max) are also
+                # present in the real Order database.  Other constraint kinds
+                # remain explicit migrations because adding a UNIQUE/FK can
+                # require a data-cleanup decision.
+                if conn.dialect.name != "sqlite":
+                    known_checks = await conn.run_sync(lambda c: {
+                        item.get("name") for item in
+                        inspect(c).get_check_constraints(name)
+                    })
+                    for constraint in table.constraints:
+                        if (isinstance(constraint, CheckConstraint)
+                                and constraint.name
+                                and constraint.name not in known_checks):
+                            await conn.execute(AddConstraint(constraint))
+                            known_checks.add(constraint.name)
+            if db_name == CATALOG:
+                from app.infra.catalog_search_schema import apply_upgrade
+                await conn.run_sync(apply_upgrade)
+                from app.infra.public_catalog import apply_upgrade as public_upgrade
+                await conn.run_sync(public_upgrade)
+            await _apply_rls(conn, db_name)
             await _grant_runtime(conn, db_name)
     finally:
         await engine.dispose()
+
+
+def _column_default(column):
+    """Resolve a model default once for an existing-row backfill.
+
+    SQLAlchemy wraps callable defaults so they accept an optional execution
+    context.  Calling with ``None`` matches its normal Python-side behavior
+    for context-free defaults such as ``dict`` and ``now``.  Primary-key or
+    unique backfills remain fail-closed at the database constraint boundary;
+    the whole domain bootstrap runs in one transaction.
+    """
+    default = column.default
+    if default is None:
+        return None, False
+    value = default.arg
+    if callable(value):
+        value = value(None)
+    return value, True
+
+
+async def _add_missing_column(conn, table, column) -> None:
+    """Add one model column without breaking populated PostgreSQL tables.
+
+    Adding ``NOT NULL`` directly is valid only for an empty table.  Production
+    split databases already contain orders and ERP rows, so a new required
+    column must be added nullable, backfilled from its model default, and only
+    then constrained.  The caller's transaction makes all three statements
+    atomic and rolls them back together on any constraint/default failure.
+    """
+    table_name = table.name
+    column_name = column.name
+    ddl = column.type.compile(dialect=conn.dialect)
+    await conn.execute(text(
+        f'ALTER TABLE "{table_name}" ADD COLUMN IF NOT EXISTS '
+        f'"{column_name}" {ddl}'))
+    if column.nullable:
+        return
+
+    value, has_default = _column_default(column)
+    if has_default:
+        # Use the mapped Column rather than an untyped text() bind.  asyncpg
+        # otherwise infers JSON/JSONB defaults such as ``{}`` as strings and
+        # rejects the Python dict before PostgreSQL can cast it.
+        await conn.execute(
+            table.update()
+            .where(column.is_(None))
+            .values({column_name: value}))
+    else:
+        null_rows = int(await conn.scalar(text(
+            f'SELECT COUNT(*) FROM "{table_name}" '
+            f'WHERE "{column_name}" IS NULL')) or 0)
+        if null_rows:
+            raise RuntimeError(
+                f'{table_name}.{column_name} is required but has no model '
+                f'default for {null_rows} existing rows')
+
+    if conn.dialect.name == "postgresql":
+        await conn.execute(text(
+            f'ALTER TABLE "{table_name}" ALTER COLUMN '
+            f'"{column_name}" SET NOT NULL'))
 
 
 async def _count(conn, table: str) -> int:
@@ -188,10 +269,28 @@ async def _set_service_context(conn) -> None:
         await conn.execute(text("SET LOCAL app.is_service = 'true'"))
 
 
-async def _apply_rls(conn) -> None:
-    """Apply the tenant policy to tenant-bearing tables in this target DB."""
-    if getattr(getattr(conn, "dialect", None), "name", None) == "postgresql":
-        await conn.execute(text(RLS_SQL))
+def _tenant_owned_tables(db_name: str) -> tuple[str, ...]:
+    """Return only this owner's metadata tables that carry ``tenant_id``.
+
+    ``RLS_SQL`` is intentionally global for platform migrations.  A vertical
+    database can retain legacy foreign tables during a phased cutover, so a
+    split bootstrap must never use that discover-all helper: it would rewrite
+    policies outside the requested owner.  The registry and loaded metadata
+    are both required here; a missing model is a release error rather than an
+    excuse to widen DDL scope.
+    """
+    missing = [name for name in tables_of(db_name)
+               if name not in Base.metadata.tables]
+    if missing:
+        raise RuntimeError(
+            f"{db_name} tables missing from model metadata: {sorted(missing)}")
+    return tuple(name for name in tables_of(db_name)
+                 if "tenant_id" in Base.metadata.tables[name].c)
+
+
+async def _apply_rls(conn, db_name: str) -> None:
+    """Apply tenant RLS to exactly the requested logical owner's tables."""
+    await apply_owner_scoped_rls(conn, _tenant_owned_tables(db_name))
 
 
 _RUNTIME_ROLE = {
@@ -203,18 +302,46 @@ _RUNTIME_ROLE = {
 
 
 async def _grant_runtime(conn, db_name: str) -> None:
-    """Grant the service account least-privilege access after bootstrap."""
+    """Grant the runtime role access to this owner's objects only.
+
+    A vertical database can contain legacy foreign tables during a controlled
+    transition.  ``GRANT ... ON ALL TABLES IN SCHEMA public`` would hand the
+    commerce runtime access to those tables just because a bootstrap ran.  New
+    grants are therefore enumerated from the same owner registry used for
+    DDL; no schema-wide default privilege is installed here.
+    """
     if conn.dialect.name != "postgresql":
         return
     role = _RUNTIME_ROLE[db_name]
-    for statement in (
-        f'GRANT USAGE ON SCHEMA public TO "{role}"',
-        f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "{role}"',
-        f'GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO "{role}"',
-        f'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "{role}"',
-        f'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO "{role}"',
-    ):
-        await conn.execute(text(statement))
+    await conn.execute(text(f'GRANT USAGE ON SCHEMA public TO "{role}"'))
+    for name in tables_of(db_name):
+        await conn.execute(text(
+            f'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "{name}" '
+            f'TO "{role}"'))
+
+    # SQLAlchemy UUID/string primary keys need no sequence grant today, but
+    # support a future serial/identity owner column without broadening access
+    # to every sequence in ``public``.
+    sequence_names = text("""
+        SELECT seq.relname
+        FROM pg_class seq
+        JOIN pg_namespace ns ON ns.oid = seq.relnamespace
+        JOIN pg_depend dep ON dep.objid = seq.oid
+        JOIN pg_class owner_table ON owner_table.oid = dep.refobjid
+        JOIN pg_namespace owner_ns ON owner_ns.oid = owner_table.relnamespace
+        WHERE seq.relkind = 'S'
+          AND ns.nspname = 'public'
+          AND owner_ns.nspname = 'public'
+          AND owner_table.relname IN :table_names
+          AND dep.deptype IN ('a', 'i')
+    """).bindparams(bindparam("table_names", expanding=True))
+    result = await conn.execute(sequence_names, {
+        "table_names": list(tables_of(db_name)),
+    })
+    for (name,) in result:
+        await conn.execute(text(
+            f'GRANT USAGE, SELECT, UPDATE ON SEQUENCE "{name}" '
+            f'TO "{role}"'))
 
 
 async def _has_table(conn, table: str) -> bool:
@@ -400,40 +527,39 @@ async def _schema_verify(url: str, db_name: str) -> tuple[set[str], set[str], di
         await engine.dispose()
 
 
-async def _rls_issues(url: str) -> list[str]:
+async def _rls_issues(url: str, db_name: str) -> list[str]:
     """List tenant-bearing PostgreSQL tables without enforced isolation."""
     engine = create_async_engine(url)
     try:
         async with engine.connect() as conn:
-            return await _rls_issues_conn(conn)
+            return await _rls_issues_conn(conn, db_name)
     finally:
         await engine.dispose()
 
 
-async def _rls_issues_conn(conn) -> list[str]:
-    if conn.dialect.name != "postgresql":
+async def _rls_issues_conn(conn, db_name: str) -> list[str]:
+    """Inspect only tenant tables owned by ``db_name``.
+
+    Do not use an unrestricted information-schema scan here.  Verification
+    must not classify an unrelated legacy Agent/platform table as a commerce
+    release mutation target, and the release path must leave that policy
+    untouched.
+    """
+    return await owner_scoped_rls_issues(conn, _tenant_owned_tables(db_name))
+
+
+async def _search_issues(url: str, db_name: str) -> list[str]:
+    if db_name != CATALOG:
         return []
-    result = await conn.execute(text("""
-                SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
-                       EXISTS (
-                         SELECT 1 FROM pg_policies p
-                         WHERE p.schemaname = n.nspname
-                           AND p.tablename = c.relname
-                           AND p.policyname = 'tenant_isolation'
-                       ) AS has_policy
-                FROM pg_class c
-                JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema()
-                  AND c.relkind = 'r'
-                  AND EXISTS (
-                    SELECT 1 FROM information_schema.columns col
-                    WHERE col.table_schema = n.nspname
-                      AND col.table_name = c.relname
-                      AND col.column_name = 'tenant_id'
-                  )
-            """))
-    return [row[0] for row in result
-            if not row[1] or not row[2] or not row[3]]
+    from app.infra.catalog_search_schema import search_schema_issues
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as conn:
+            from app.infra.public_catalog import schema_issues as public_issues
+            return (await conn.run_sync(search_schema_issues)
+                    + await conn.run_sync(public_issues))
+    finally:
+        await engine.dispose()
 
 
 async def _schema_prune(url: str, db_name: str) -> None:
@@ -471,7 +597,7 @@ async def _schema_prune(url: str, db_name: str) -> None:
                     f"counts={counts_after}")
             # RLS is part of the physical schema contract, not an optional
             # post-cutover hardening step.
-            issues = await _rls_issues_conn(conn)
+            issues = await _rls_issues_conn(conn, db_name)
             if issues:
                 raise RuntimeError(
                     f"{db_name} tenant tables lack ENABLE+FORCE/policy: "
@@ -490,7 +616,10 @@ async def _schema_command(*, prune: bool) -> int:
     for db_name, url in targets.items():
         if prune:
             try:
-                await _schema_prune(url, db_name)
+                # Reconciliation can issue DROP TABLE and therefore must use
+                # the explicitly scoped migration owner.  Runtime roles stay
+                # DML-only and are intentionally unable to perform this DDL.
+                await _schema_prune(_admin_url(db_name), db_name)
             except Exception as exc:  # noqa: BLE001
                 print(f"!! {db_name} schema-prune 失败: {exc}", file=sys.stderr)
                 code = 1
@@ -498,11 +627,12 @@ async def _schema_command(*, prune: bool) -> int:
             print(f"[OK] {db_name} schema exact; empty foreign tables removed")
             continue
         missing, extra, counts = await _schema_verify(url, db_name)
-        rls_issues = await _rls_issues(url)
-        if missing or extra or rls_issues:
+        rls_issues = await _rls_issues(url, db_name)
+        search_issues = await _search_issues(url, db_name)
+        if missing or extra or rls_issues or search_issues:
             print(f"!! {db_name} schema mismatch: missing={sorted(missing)} "
                   f"extra={sorted(extra)} extra_rows={counts} "
-                  f"rls_issues={sorted(rls_issues)}")
+                  f"rls_issues={sorted(rls_issues)} search_issues={search_issues}")
             code = 1
         else:
             print(f"[OK] {db_name} schema exact ({len(tables_of(db_name))} tables)")

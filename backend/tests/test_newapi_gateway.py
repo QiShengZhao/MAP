@@ -35,7 +35,7 @@ async def test_router_empty_allowlist_does_not_block(monkeypatch):
     async def fake_allow(tid):
         return []
 
-    async def fake_candidates(model, messages):
+    async def fake_candidates(model, messages, **_kwargs):
         called["hit"] = True
         return []
 

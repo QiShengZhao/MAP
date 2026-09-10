@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiClientError, Button, useAuth } from "@map/shared";
 import { Card } from "../../components/ui";
-import { erpApi, type SourceSnapshot, type SupplierOffer } from "../../api";
+import type { SourceSnapshot, SupplierOffer } from "../../api";
+import { agentApi } from "../../agentApi";
 import { Badge, Field, Table, fmtMoney, inputCls, statusTone, useToast } from "../../components/ui";
 
 export function AgentSourceTab() {
@@ -17,14 +18,14 @@ export function AgentSourceTab() {
   const [snapshotId, setSnapshotId] = useState<string | null>(null);
   const [offerId, setOfferId] = useState<string | null>(null);
 
-  const adapters = useQuery({ queryKey: ["erp", "agent-source-adapters"], queryFn: () => erpApi(api).agentSourceAdapters() });
-  const offers = useQuery({ queryKey: ["erp", "agent-offers"], queryFn: () => erpApi(api).sourceOffers() });
-  const snapshots = useQuery({ queryKey: ["erp", "agent-snapshots"], queryFn: () => erpApi(api).sourceSnapshots() });
-  const diff = useQuery({ queryKey: ["erp", "agent-snapshot-diff", snapshotId], queryFn: () => erpApi(api).sourceSnapshotDiff(snapshotId!), enabled: !!snapshotId });
-  const priceHistory = useQuery({ queryKey: ["erp", "agent-offer-history", offerId], queryFn: () => erpApi(api).sourceOfferPriceHistory(offerId!), enabled: !!offerId });
+  const adapters = useQuery({ queryKey: ["erp", "agent-source-adapters"], queryFn: () => agentApi(api).agentSourceAdapters() });
+  const offers = useQuery({ queryKey: ["erp", "agent-offers"], queryFn: () => agentApi(api).sourceOffers() });
+  const snapshots = useQuery({ queryKey: ["erp", "agent-snapshots"], queryFn: () => agentApi(api).sourceSnapshots() });
+  const diff = useQuery({ queryKey: ["erp", "agent-snapshot-diff", snapshotId], queryFn: () => agentApi(api).sourceSnapshotDiff(snapshotId!), enabled: !!snapshotId });
+  const priceHistory = useQuery({ queryKey: ["erp", "agent-offer-history", offerId], queryFn: () => agentApi(api).sourceOfferPriceHistory(offerId!), enabled: !!offerId });
 
   const importProduct = useMutation({
-    mutationFn: () => erpApi(api).agentSourceImportQueue({
+    mutationFn: () => agentApi(api).agentSourceImportQueue({
       ...form,
       price_cents: Number(form.price_cents),
       supplier_cost_cents: Number(form.supplier_cost_cents),

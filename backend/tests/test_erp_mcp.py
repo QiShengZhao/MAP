@@ -2,6 +2,9 @@
 
 覆盖：initialize / initialized 通知 / tools/list / tools/call 分发 /
 认证失败 / 未知工具 / 业务错误（采购单不存在）。
+
+MCP 是 Agent 平台进入电商域的唯一内部、认证边界；默认 ERP 不再把旧
+Agent/铺货审批动作发布为 MCP 工具。本文件因此只固定电商自主可读工具契约。
 工具内层查询逻辑（真实 DB/RLS）由 shop-erp 集成环境覆盖。
 """
 import pytest
@@ -23,6 +26,9 @@ class _ScalarsResult:
 class FakeDb:
     """最小 DB 桩：scalars 返回空、scalar 返回 None（查询类工具的空库行为）。"""
 
+    # set_tenant_context is a no-op for a non-PostgreSQL test session.
+    bind = None
+
     async def scalars(self, stmt):
         return _ScalarsResult([])
 
@@ -37,6 +43,14 @@ def client(monkeypatch):
     fake_db = FakeDb()
     # mcp_server 绑定 CATALOG 逻辑库（get_db_erp），须覆盖该依赖而非默认 get_db
     app.dependency_overrides[mcp_mod.get_db_erp] = lambda: fake_db
+    # MCP protocol tests isolate JSON-RPC framing from Catalog transport.  The
+    # production handler is intentionally RPC-only after service separation;
+    # return an empty authoritative snapshot here instead of reopening a
+    # cross-database ORM fallback through FakeDb.
+    async def empty_product_search(_self, _tenant_id, *, query="", db=None):
+        return {}
+    monkeypatch.setattr(
+        mcp_mod.CatalogClient, "products_search", empty_product_search)
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
 
 
@@ -84,9 +98,10 @@ async def test_tools_list(client, monkeypatch, auth_ctx):
     names = [t["name"] for t in tools]
     assert names == ["product.search", "inventory.get_available",
                      "replenishment.suggest", "supplier.list_offers",
-                     "purchase.list", "purchase.track",
-                     "channel.sync_1688", "distribution.plan",
-                     "distribution.approve"]
+                     "purchase.list", "purchase.track"]
+    # 供货导入只能走 ERP 自己的「拉取 → 冻结预览 → 显式 apply」流程；
+    # 旧 Agent/distribution 写动作不能通过 MCP 重新暴露为旁路。
+    assert {"channel.sync_1688", "distribution.plan", "distribution.approve"}.isdisjoint(names)
     for t in tools:
         assert t["inputSchema"]["type"] == "object"
 

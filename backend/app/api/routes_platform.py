@@ -4,21 +4,26 @@
 （查看/禁用/启用/授予平台管理员）、跨租户运行审计、跨租户风控事件。"""
 import json
 import logging
+import re
 from datetime import datetime
 
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from sqlalchemy import select, func
 
 from app.api.deps import AuthContext, require_platform_admin
 from app.config import settings
 from app.domain.models import (BillingAccount, RiskIncident, Run, RunStatus,
-                               PLATFORM_TENANT_SLUG, Tenant,
-                               TenantMember,
+                               PLATFORM_TENANT_SLUG, SellerShop, Tenant,
+                               TenantMember, TenantPolicy,
                                UsageRecord, User)
-from app.infra.db import get_db
+from app.infra.db import get_db, set_service_context
 from app.infra.redis_client import get_redis
+from app.security.access_denial import (allow_platform_admin, allow_user,
+                                        deny_platform_admin, deny_user,
+                                        is_platform_admin_denied,
+                                        is_user_denied)
 from app.platform_services.billing import BillingService
 from app.analytics.data_api import data_api, shape_endpoint_response
 from app.infra.erp_events_client import erp_events_client
@@ -26,6 +31,36 @@ from app.infra.erp_events_client import erp_events_client
 log = logging.getLogger("api.platform")
 router = APIRouter(prefix="/v1/platform", tags=["platform"])
 padm = Depends(require_platform_admin)
+
+
+# Keep the platform-database counters in one round trip.  This endpoint is
+# commonly used during the admin page cold start and the production Platform
+# database may be several regions away from the API.  Independent scalar
+# queries turn that latency into six sequential network waits; scalar
+# subqueries preserve each counter's original semantics without creating a
+# cross-join.
+async def _platform_counters(db) -> dict[str, int]:
+    row = (await db.execute(select(
+        select(func.count()).select_from(Tenant).scalar_subquery().label(
+            "tenants"),
+        select(func.count()).select_from(User).scalar_subquery().label(
+            "users"),
+        select(func.count()).select_from(User).where(
+            User.disabled_at.is_not(None)).scalar_subquery().label(
+                "disabled_users"),
+        select(func.count()).select_from(Run).where(
+            Run.status.in_([RunStatus.running, RunStatus.queued,
+                            RunStatus.awaiting_approval])).scalar_subquery().label(
+                                "active_runs"),
+        select(func.count()).select_from(Run).scalar_subquery().label(
+            "total_runs"),
+        select(func.coalesce(func.sum(UsageRecord.quantity), 0)).where(
+            UsageRecord.kind == "tokens").scalar_subquery().label(
+                "total_tokens"),
+    ))).one()._mapping
+    return {key: int(row[key] or 0) for key in (
+        "tenants", "users", "disabled_users", "active_runs", "total_runs",
+        "total_tokens")}
 
 
 
@@ -37,16 +72,13 @@ async def _overview_legacy(tenant_id: str = "", by_tenant: int = 0,
     from app.infra.commerce_admin_client import (
         catalog_admin_client, order_admin_client)
 
-    tenants = await db.scalar(select(func.count()).select_from(Tenant))
-    users = await db.scalar(select(func.count()).select_from(User))
-    disabled = await db.scalar(select(func.count()).select_from(User).where(
-        User.disabled_at.is_not(None)))
-    active_runs = await db.scalar(select(func.count()).select_from(Run).where(
-        Run.status.in_([RunStatus.running, RunStatus.queued,
-                        RunStatus.awaiting_approval])))
-    total_runs = await db.scalar(select(func.count()).select_from(Run))
-    tokens = await db.scalar(select(func.coalesce(
-        func.sum(UsageRecord.quantity), 0)).where(UsageRecord.kind == "tokens"))
+    counters = await _platform_counters(db)
+    tenants = counters["tenants"]
+    users = counters["users"]
+    disabled = counters["disabled_users"]
+    active_runs = counters["active_runs"]
+    total_runs = counters["total_runs"]
+    tokens = counters["total_tokens"]
     redis = await get_redis()
     paused_tenants = 0
     async for _ in redis.scan_iter("risk:paused:*", count=200):
@@ -76,15 +108,17 @@ async def _overview_legacy(tenant_id: str = "", by_tenant: int = 0,
     if by_tenant:
         order_tenants = order.get("by_tenant", {})
         stock_tenants = catalog.get("by_tenant", {})
-        tenant_rows = (await db.scalars(select(Tenant))).all()
+        tenant_rows = (await db.execute(select(Tenant, SellerShop).join(
+            SellerShop, SellerShop.tenant_id == Tenant.id))).all()
         shop["by_tenant"] = [{
-            "tenant_id": row.id, "tenant_name": row.name, "slug": row.slug,
-            "gmv_cents": int(order_tenants.get(row.id, {}).get("gmv_cents", 0)),
-            "orders": int(order_tenants.get(row.id, {}).get("orders", 0)),
-            "low_stock": int(stock_tenants.get(row.id, 0)),
+            "tenant_id": tenant.id, "tenant_name": tenant.name,
+            "slug": shop_row.store_slug, "shop_status": shop_row.status,
+            "gmv_cents": int(order_tenants.get(tenant.id, {}).get("gmv_cents", 0)),
+            "orders": int(order_tenants.get(tenant.id, {}).get("orders", 0)),
+            "low_stock": int(stock_tenants.get(tenant.id, 0)),
             "store_status": ("active" if int(
-                order_tenants.get(row.id, {}).get("orders", 0)) else "greenfield"),
-        } for row in tenant_rows]
+                order_tenants.get(tenant.id, {}).get("orders", 0)) else "greenfield"),
+        } for tenant, shop_row in tenant_rows]
     visible_active = int(active_runs or 0) + int(automation.get("active_runs", 0))
     visible_total = int(total_runs or 0) + int(automation.get("total_runs", 0))
     return {"tenants": tenants, "users": users, "disabled_users": disabled,
@@ -104,6 +138,10 @@ async def overview(tenant_id: str = "", by_tenant: int = 0,
     the authenticated platform tenant as its mandatory security context; the
     requested drill-down remains an internal dimension, never a predicate.
     """
+    # Authentication has already validated padm. The platform read must not
+    # inherit the administrator's membership tenant as its RLS data scope.
+    from app.infra.db import set_service_context
+    await set_service_context(db)
     if getattr(settings, "ANALYTICS_DATA_API_ENABLED", True):
         try:
             result = await data_api.query_async(
@@ -138,6 +176,7 @@ async def list_tenants(limit: int = 100, auth: AuthContext = padm,
         billing = await db.get(BillingAccount, t.id)
         raw = await r.get(f"risk:paused:{t.id}")
         out.append({"id": t.id, "name": t.name, "slug": t.slug,
+                    "commerce_kind": t.commerce_kind,
                     "plan": billing.plan if billing else t.plan,
                     "billing_status": billing.status if billing else "none",
                     "members": members, "runs": runs,
@@ -146,6 +185,176 @@ async def list_tenants(limit: int = 100, auth: AuthContext = padm,
                     "pause_info": json.loads(raw) if raw else None,
                     "created_at": t.created_at.isoformat()})
     return out
+
+
+class CommerceKindReq(BaseModel):
+    """Platform-only ownership switch; public tenant creation cannot set it."""
+    commerce_kind: str
+
+    @field_validator("commerce_kind")
+    @classmethod
+    def valid_kind(cls, value: str) -> str:
+        value = value.strip().lower()
+        if value not in {"merchant", "self_operated"}:
+            raise ValueError("commerce_kind must be merchant or self_operated")
+        return value
+
+
+class SelfOperatedMemberReq(BaseModel):
+    role: str = "owner"
+
+    @field_validator("role")
+    @classmethod
+    def valid_role(cls, value: str) -> str:
+        value = value.strip().lower()
+        if value not in {"owner", "admin", "member"}:
+            raise ValueError("invalid tenant member role")
+        return value
+
+
+class CreateSelfOperatedStoreReq(SelfOperatedMemberReq):
+    name: str
+    slug: str
+    operator_user_id: str
+
+    @field_validator("name")
+    @classmethod
+    def valid_name(cls, value: str) -> str:
+        value = value.strip()
+        if not 2 <= len(value) <= 128:
+            raise ValueError("name must be 2-128 characters")
+        return value
+
+    @field_validator("slug")
+    @classmethod
+    def valid_slug(cls, value: str) -> str:
+        value = value.strip().lower()
+        if not 2 <= len(value) <= 64 or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", value):
+            raise ValueError("slug must contain lowercase letters, digits and hyphens")
+        return value
+
+    @field_validator("operator_user_id")
+    @classmethod
+    def valid_operator(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("operator_user_id is required")
+        return value
+
+
+@router.post("/self-operated-stores", status_code=201)
+async def create_self_operated_store(req: CreateSelfOperatedStoreReq,
+                                     auth: AuthContext = padm,
+                                     db=Depends(get_db)):
+    """Atomically create a self store and grant its initial operator."""
+    # 平台管理员在这里写入新租户、成员、策略和店铺门面。不能沿用管理员
+    # 自己所属租户的 RLS 上下文，否则生产 PostgreSQL 会拒绝新租户的行。
+    await set_service_context(db)
+    operator = await db.get(User, req.operator_user_id)
+    if not operator:
+        raise HTTPException(404, "operator user not found")
+    if operator.disabled_at is not None:
+        raise HTTPException(409, "disabled accounts cannot operate stores")
+    if operator.is_platform_admin:
+        raise HTTPException(409, "platform management accounts cannot operate stores")
+    if req.slug == PLATFORM_TENANT_SLUG:
+        raise HTTPException(409, "reserved platform tenant slug")
+    if await db.scalar(select(Tenant).where(Tenant.slug == req.slug)):
+        raise HTTPException(409, "tenant slug already taken")
+    if await db.scalar(select(SellerShop).where(SellerShop.store_slug == req.slug)):
+        raise HTTPException(409, "store slug already taken")
+    tenant = Tenant(name=req.name, slug=req.slug, plan="enterprise",
+                    commerce_kind="self_operated")
+    db.add(tenant)
+    await db.flush()
+    db.add_all([
+        TenantMember(tenant_id=tenant.id, user_id=operator.id, role=req.role),
+        TenantPolicy(tenant_id=tenant.id,
+                     approval_required_tools=["deploy_to_production"]),
+        SellerShop(tenant_id=tenant.id, store_name=req.name,
+                   store_slug=req.slug, status="active",
+                   commission_rate_bps=0),
+    ])
+    await db.commit()
+    return {"tenant_id": tenant.id, "name": tenant.name, "slug": tenant.slug,
+            "commerce_kind": tenant.commerce_kind,
+            "operator_user_id": operator.id, "role": req.role}
+
+
+@router.put("/tenants/{tenant_id}/commerce-kind")
+async def set_commerce_kind(tenant_id: str, req: CommerceKindReq,
+                            auth: AuthContext = padm, db=Depends(get_db)):
+    """Authoritative platform entry point for classifying a commerce tenant."""
+    tenant = await db.get(Tenant, tenant_id)
+    if not tenant:
+        raise HTTPException(404, "tenant not found")
+    if tenant.slug == PLATFORM_TENANT_SLUG and req.commerce_kind != "self_operated":
+        raise HTTPException(400, "canonical platform tenant must be self_operated")
+    if req.commerce_kind == "self_operated" and not await db.scalar(
+            select(SellerShop.id).where(SellerShop.tenant_id == tenant_id)):
+        raise HTTPException(409, "tenant has no commerce shop")
+    if tenant.commerce_kind == "self_operated" and req.commerce_kind != "self_operated":
+        member_count = await db.scalar(select(func.count()).select_from(TenantMember).where(
+            TenantMember.tenant_id == tenant_id))
+        if member_count:
+            raise HTTPException(409, "revoke tenant memberships before changing commerce kind")
+    tenant.commerce_kind = req.commerce_kind
+    await db.commit()
+    return {"ok": True, "tenant_id": tenant.id,
+            "commerce_kind": tenant.commerce_kind}
+
+
+async def _grant_self_member(tenant_id: str, user_id: str, role: str, db) -> dict:
+    tenant = await db.get(Tenant, tenant_id)
+    user = await db.get(User, user_id)
+    if not tenant or not user:
+        raise HTTPException(404, "tenant or user not found")
+    if tenant.commerce_kind != "self_operated":
+        raise HTTPException(409, "tenant is not self_operated")
+    if user.is_platform_admin:
+        raise HTTPException(409, "platform management accounts cannot operate stores")
+    if user.disabled_at is not None:
+        raise HTTPException(409, "disabled accounts cannot operate stores")
+    memberships = (await db.execute(select(TenantMember, Tenant).join(
+        Tenant, Tenant.id == TenantMember.tenant_id).where(
+            TenantMember.user_id == user_id))).all()
+    # Existing merchant memberships remain usable for buyer/API contexts but
+    # are never included in the self-operated ERP projection.
+    member = next((m for m, _t in memberships if m.tenant_id == tenant_id), None)
+    if member:
+        member.role = role
+    else:
+        member = TenantMember(tenant_id=tenant_id, user_id=user_id, role=role)
+        db.add(member)
+    await db.commit()
+    return {"ok": True, "tenant_id": tenant_id, "user_id": user_id,
+            "role": role, "commerce_kind": "self_operated"}
+
+
+@router.post("/tenants/{tenant_id}/self-operated-members/{user_id}")
+async def grant_self_operated_member(tenant_id: str, user_id: str,
+                                     req: SelfOperatedMemberReq | None = None,
+                                     auth: AuthContext = padm, db=Depends(get_db)):
+    return await _grant_self_member(tenant_id, user_id,
+                                    (req.role if req else "owner"), db)
+
+
+@router.delete("/tenants/{tenant_id}/self-operated-members/{user_id}")
+async def revoke_self_operated_member(tenant_id: str, user_id: str,
+                                      auth: AuthContext = padm, db=Depends(get_db)):
+    tenant = await db.get(Tenant, tenant_id)
+    if not tenant:
+        raise HTTPException(404, "tenant not found")
+    if tenant.commerce_kind != "self_operated":
+        raise HTTPException(409, "tenant is not self_operated")
+    member = await db.scalar(select(TenantMember).where(
+        TenantMember.tenant_id == tenant_id, TenantMember.user_id == user_id))
+    if not member:
+        raise HTTPException(404, "self-operated membership not found")
+    await db.delete(member)
+    await db.commit()
+    return {"ok": True, "tenant_id": tenant_id, "user_id": user_id,
+            "revoked": True}
 
 
 class PlanReq(BaseModel):
@@ -219,17 +428,22 @@ async def list_users(limit: int = 200, auth: AuthContext = padm,
     for u in users:
         ms = (await db.scalars(select(TenantMember).where(
             TenantMember.user_id == u.id))).all()
-        names = {}
+        tenant_meta = {}
         for m in ms:
             tn = await db.get(Tenant, m.tenant_id)
-            names[m.tenant_id] = tn.name if tn else m.tenant_id
+            tenant_meta[m.tenant_id] = {
+                "name": tn.name if tn else m.tenant_id,
+                "commerce_kind": tn.commerce_kind if tn else "merchant",
+            }
         out.append({"id": u.id, "email": u.email or "", "phone": u.phone or "",
                     "display_name": u.display_name,
                     "is_platform_admin": u.is_platform_admin,
                     "disabled": u.disabled_at is not None,
                     "disabled_at": u.disabled_at.isoformat() if u.disabled_at else None,
                     "tenants": [{"id": m.tenant_id, "role": m.role,
-                                 "name": names.get(m.tenant_id, "")} for m in ms],
+                                 **tenant_meta.get(m.tenant_id, {
+                                     "name": "", "commerce_kind": "merchant",
+                                 })} for m in ms],
                     "created_at": u.created_at.isoformat()})
     return out
 
@@ -243,7 +457,20 @@ async def disable_user(user_id: str, auth: AuthContext = padm,
     if u.id == auth.user_id:
         raise HTTPException(400, "cannot disable yourself")
     u.disabled_at = datetime.utcnow()
-    await db.commit()
+    # Fail closed across the two stores: never commit a disabled user without
+    # first making every independently deployed JWT verifier reject it.
+    redis = await get_redis()
+    already_denied = await is_user_denied(redis, u.id)
+    if not already_denied:
+        await deny_user(redis, u.id)
+    try:
+        await db.commit()
+    except Exception:
+        # The DB change did not become durable, so restore the prior marker
+        # state.  A cleanup failure remains fail-closed and is surfaced.
+        if not already_denied:
+            await allow_user(redis, u.id)
+        raise
     return {"ok": True}
 
 
@@ -255,6 +482,7 @@ async def enable_user(user_id: str, auth: AuthContext = padm,
         raise HTTPException(404, "user not found")
     u.disabled_at = None
     await db.commit()
+    await allow_user(await get_redis(), u.id)
     return {"ok": True}
 
 
@@ -271,7 +499,23 @@ async def set_platform_admin(user_id: str, req: PlatformAdminReq,
     if u.id == auth.user_id and not req.grant:
         raise HTTPException(400, "cannot revoke yourself")
     u.is_platform_admin = req.grant
-    await db.commit()
+    redis = await get_redis()
+    if req.grant:
+        # Do not make a JWT privileged until the source-of-truth grant commits.
+        await db.commit()
+        await allow_platform_admin(redis, u.id)
+    else:
+        # Revocation is fail-closed for every service that trusts the existing
+        # padm JWT claim, then the DB transition is committed.
+        already_denied = await is_platform_admin_denied(redis, u.id)
+        if not already_denied:
+            await deny_platform_admin(redis, u.id)
+        try:
+            await db.commit()
+        except Exception:
+            if not already_denied:
+                await allow_platform_admin(redis, u.id)
+            raise
     return {"ok": True}
 
 

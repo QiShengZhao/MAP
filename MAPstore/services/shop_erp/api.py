@@ -1,25 +1,21 @@
-"""shop-erp 微服务 —— 一站式跨境电商运营服务（对标店小秘，Agent 化）。
+"""shop-erp commerce API (products, inventory, fulfillment and trade docs).
 
-九大模块，全部商户租户级（JWT + RLS 按 tenant_id 隔离）：
-  1. 产品管理   /v1/erp/products*        （+ 图片聚合 / SKU 规格 / MinIO 图片上传）
-  2. 库存管理   /v1/erp/warehouses · /inventory*
-  3. 供应商     /v1/erp/suppliers*
-  4. 智能采购   /v1/erp/purchase/*        （Agent 补货建议，失败降级规则）
-  5. 数据采集   /v1/erp/collection/*      （Agent 解析商品字段，失败降级）
-  6. 数据搬家   /v1/erp/migration/*
-  7. 刊登上货   /v1/erp/listing/*         （Agent 生成 listing 文案，失败降级）
-  8. 打单发货   /v1/erp/fulfillment/*
-  9. 数据统计   /v1/erp/stats/*           （Agent 自然语言问数，失败降级）
+九大商户运营模块均按 JWT + RLS 的 ``tenant_id`` 隔离：产品、库存、供应商、
+采购、采集、跨平台导入、刊登、履约与统计。电商服务拥有这些业务事实；独立
+Agent 平台只能经认证的内部 MCP 读取受控事实；电商写入仍由其权威 API
+或界面执行，不把资金、履约或目录变更委托给 MCP。
 
 设计要点：
-- Agent 化：智能点经 MAPstore/services/shop_erp/erp_ai.py 调 LLM 网关，带灰度开关
-  ERP_AI_ENABLED，任何失败降级规则/默认值，AI 不是单点故障。
+- 可选的 LLM 文案/分析增强经 ``erp_ai.py`` 调用，受 ``ERP_AI_ENABLED`` 控制，
+  失败时回退规则/默认值，绝不是交易或履约的单点故障，也不是 Agent Runtime。
 - 订单（orders）属买家租户：打单发货用 service 会话（session_factory，
   is_service=true）跨租户读取，并按「商品归属本商户店铺」过滤，不破坏 RLS。
 - ERP 出入库同步 Product / ProductVariant.stock（总可售 = 各仓 qty 之和）。
 - 图片走 MinIO（object_storage），URL 为 /v1/erp/images/ 读取端点回源，
   无需公开对象存储域名，稳定可控；未来配 CDN 可平滑切换。
 """
+from __future__ import annotations
+from MAPstore.services.shop_erp.carrier_routing import order_shipping_flags
 import csv
 import hashlib
 import hmac
@@ -30,14 +26,17 @@ import math
 import re
 import time
 import uuid as _uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
+import httpx
 from fastapi import (APIRouter, Depends, Header, HTTPException, Query, Request,
                      UploadFile)
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import Integer, String, cast, delete, func, or_, select, update
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from sqlalchemy import String, and_, cast, delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from MAPstore.services.product_edit_version import edit_version
 
 from app.analytics import service as analytics_service
 from app.analytics.data_api import (data_api as analytics_data_api,
@@ -45,7 +44,6 @@ from app.analytics.data_api import (data_api as analytics_data_api,
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from app.config import settings
 from MAPstore.backend.domain.erp_models import (
-    ErpAgentAction, ErpAgentApproval, ErpAgentMemory, ErpAgentRun,
     ErpCollectionTask,
     ErpFulfillmentBatch, ErpFulfillmentItem, ErpCarrier,
     ErpChannelListing, ErpInventory, ErpListingTask, ErpMigrationTask,
@@ -54,13 +52,27 @@ from MAPstore.backend.domain.erp_models import (
     ErpPurchaseReturn,
     ErpPurchaseShipment,
     ErpReplenishmentPlan,
-    ErpSourceSnapshot,
-    ErpSupplierFollowUpTask, ErpSupplierOffer, ErpSupplierOfferPrice,
+    ErpSupplierFollowUpTask, ErpSupplierOffer,
     ErpSupplierWebhookEvent,
     ErpProductImage, ErpPurchaseItem, ErpPurchaseOrder, ErpStockMovement,
     ErpSupplier, ErpWarehouse, ErpWebsiteI18n, ErpWebsitePage,
     ErpWebsiteSeo, ErpWebsiteSite, ErpChannelStore,
-    CrmContact, CrmInteraction, CrmTask,
+    CrmAccount, CrmContact, CrmDeal, CrmDealStageHistory, CrmInteraction, CrmTask,
+    CrmPipeline, CrmPipelineStage,
+    CrmPropertyDefinition, CrmSavedView,
+)
+from MAPstore.backend.domain.e2_customers import (
+    CustomerPointsLedger, CustomerProfile, CustomerStoreCredit,
+    CustomerSubscription,
+)
+from MAPstore.backend.domain.e3_b2b import B2bQuoteRequest
+from MAPstore.backend.domain.fulfillment_saga_models import (
+    ErpFulfillmentSaga,
+    ErpYunExpressBookingReceipt,
+)
+from MAPstore.backend.domain.marketing_models import (
+    FlowEnrollment, MarketingConsent, MarketingConsentHistory,
+    MarketingDelivery, MarketingEvent,
 )
 from app.infra.db import get_db_for, session_for
 from app.infra.db_bindings import ERP
@@ -71,15 +83,26 @@ from app.infra.service_client import catalog_client, ns, platform_client
 from app.infra.simple_cache import invalidate_prefix
 from MAPstore.services.shop_common import platform_tenant_id
 from MAPstore.contracts import order as order_contract
-from MAPstore.services.shop_erp import erp_ai
 from MAPstore.services.shop_erp import erp_pure as pure
 from MAPstore.services.shop_erp.audit import record_audit
-from MAPstore.services.shop_erp.agent_runtime import (
-    _action, apply_source_update, start_source_import)
 from MAPstore.services.shop_erp.events import enqueue_event, enqueue_price_changed
 from MAPstore.services.shop_erp.stock_ops import InsufficientStockError, atomic_adjust_stock
-from MAPstore.services.shop_erp.source_adapters import list_source_adapters
-from MAPstore.services.shop_erp.connectors import get_connector, channel_kind
+from MAPstore.services.shop_erp.fulfillment_saga import (
+    dispatch_pending_fulfillment_sagas, enqueue_fulfillment_saga)
+from MAPstore.services.shop_erp.carrier_refs import resolve_carrier_code
+from MAPstore.services.shop_erp.fulfillment_rules import (
+    active_fulfillment_rules, first_matching_rule)
+from MAPstore.services.shop_erp.carrier_routing import (
+    _api_type, carrier_readiness, destination_country, select_carrier)
+from MAPstore.services.shop_erp.yunexpress_integration import (
+    cancel_yunexpress_waybill, yunexpress_shipment_status)
+from MAPstore.services.shop_erp.purchase_lead_time import derive_expected_at
+from MAPstore.services.shop_erp.warehouse_routing import (
+    route_fulfillment_package)
+from MAPstore.backend.platform_services.tracking17 import (
+    TRACK17_CARRIER_CATALOG_URL, fetch_track17_carrier_catalog)
+from MAPstore.services.shop_erp.connectors import (
+    channel_kind, connector_channels, connector_runtime_status, get_connector)
 
 log = logging.getLogger("api.shop.erp")
 router = APIRouter(prefix="/v1/erp", tags=["shop-erp"])
@@ -87,14 +110,166 @@ get_db_erp = get_db_for(ERP)
 _erp_operator = require_role("owner", "admin", "operator", "manager")
 _erp_admin = require_role("owner", "admin")
 _SUPPLIER_CHANNELS = {"1688", "alibaba", "factory", "wholesaler"}
+_MAX_SUPPLIER_PRODUCT_FILTER_IDS = 10_000
+
+_CHANNEL_DISPLAY_NAMES = {
+    "self": "自有商城",
+    "1688": "1688",
+    "alibaba": "Alibaba.com",
+    "factory": "工厂直连",
+    "wholesaler": "批发商直连",
+    "amazon": "Amazon",
+    "shopify": "Shopify",
+    "temu": "Temu",
+    "tiktok": "TikTok Shop",
+    "manual": "供应商跟进回调",
+}
+
+
+def _connection_capabilities(channel: str, status: str,
+                             config: dict | None = None) -> dict[str, bool]:
+    """Expose only capabilities that the service can actually perform.
+
+    Tenant-supplied ``capabilities`` used to be echoed back verbatim, which
+    made a row with arbitrary JSON look like a live sales-channel integration.
+    The connector implementation and a verified sync now own this projection.
+    """
+    kind = channel_kind(channel)
+    follow_up_ready = bool(
+        status in {"configured", "connected"} and
+        (config or {}).get("follow_up_url"))
+    if channel == "self":
+        return {"catalog": True, "inventory": True,
+                "orders": True, "fulfillment": True}
+    if kind == "service":
+        return {"supplier_follow_up": follow_up_ready}
+    if status != "connected":
+        return ({"supplier_follow_up": True}
+                if channel in _SUPPLIER_CHANNELS and follow_up_ready else {})
+    if kind == "supply":
+        return {"catalog_import": True,
+                **({"supplier_follow_up": True} if follow_up_ready else {})}
+    if kind == "external":
+        return {"catalog": True, "inventory": True, "orders": True}
+    return {}
+
+
+def _channel_connection_view(row: ErpChannelConnection | None, channel: str) -> dict:
+    """Build an operator-facing, fail-closed channel state.
+
+    Runtime credentials being present do not make a tenant connection live.
+    ``connected`` is emitted only after a successful sync; missing credentials
+    and unknown/stubbed channels stay visibly ``not_configured`` or
+    ``unavailable`` even if an older DB row says otherwise.
+    """
+    channel = (channel or "").strip().lower()
+    runtime = connector_runtime_status(channel)
+    kind = str(runtime["kind"])
+    saved_status = str(getattr(row, "status", "") or "")
+    config = dict(getattr(row, "config_json", {}) or {})
+    saved_provider = str(getattr(row, "provider", "") or "")
+    saved_error = str(getattr(row, "last_error", "") or "")
+
+    if channel == "self":
+        status = "connected" if saved_status != "unavailable" else "unavailable"
+        reason = (saved_error or runtime["reason"] if status == "unavailable"
+                  else runtime["reason"])
+    elif kind == "service":
+        if row is None or not config.get("follow_up_url"):
+            status = "not_configured"
+            reason = "未配置供应商跟进回调地址；该服务不支持商城同步"
+        else:
+            # A callback may be saved, but no marketplace synchronization has
+            # been attempted or implied by that configuration.
+            status = "configured"
+            reason = runtime["reason"]
+    elif runtime["availability"] != "ready":
+        status = str(runtime["availability"])
+        reason = str(runtime["reason"])
+    elif row is None or not saved_provider:
+        status = "not_configured"
+        reason = "尚未为当前商户配置此渠道连接"
+    elif saved_status == "connected":
+        status = "connected"
+        reason = "最近一次同步已成功完成"
+    elif saved_status in {"error", "unavailable"}:
+        status = "unavailable"
+        reason = saved_error or "最近一次同步未能完成，请检查渠道凭据和远端服务"
+    else:
+        status = "configured"
+        reason = "配置已保存，尚未完成一次成功同步验证"
+
+    # A registered connector with runtime-ready credentials may retry an
+    # unavailable remote after a failed attempt.  Unknown channels, missing
+    # credentials and service-only callbacks stay non-syncable.  Without this
+    # distinction an honest failure would accidentally become a permanent UI
+    # dead end until somebody edits the database row by hand.
+    can_retry_unavailable = bool(
+        status == "unavailable" and row is not None and saved_provider)
+    sync_enabled = bool(runtime["sync_enabled"] and
+                        (status in {"configured", "connected"} or
+                         can_retry_unavailable))
+    return {
+        "channel": channel,
+        "provider": saved_provider or str(runtime["provider"]),
+        "display_name": (str(getattr(row, "display_name", "") or "") or
+                         _CHANNEL_DISPLAY_NAMES.get(channel, channel)),
+        "status": status,
+        "availability": str(runtime["availability"]),
+        "sync_enabled": sync_enabled,
+        "registered": bool(runtime["registered"]),
+        "kind": kind,
+        "status_reason": reason,
+        "capabilities": _connection_capabilities(channel, status, config),
+        "last_sync_at": (
+            row.last_sync_at.isoformat() if row is not None and row.last_sync_at
+            else None),
+        # Keep legacy clients functional while ensuring the displayed error is
+        # equally explicit for a missing/unsupported connector.
+        "last_error": "" if status == "connected" else (saved_error or reason),
+    }
 
 _IMAGE_MIME = {"image/png": ".png", "image/jpeg": ".jpg",
                "image/webp": ".webp", "image/gif": ".gif"}
 _IMAGE_MAX = 2 * 1024 * 1024
 
 
+class _OptionalCommerceAI:
+    """Lazy adapter for non-critical commerce LLM enhancements.
+
+    Core commerce routes remain importable and ready when the optional LLM
+    module is absent.  This adapter never loads the Agent Runtime.
+    """
+
+    def __getattr__(self, name):
+        try:
+            from MAPstore.services.shop_erp import erp_ai
+        except (ImportError, ModuleNotFoundError):
+            if name == "ai_enabled":
+                return lambda: False
+
+            async def _disabled(*args, **kwargs):
+                return None
+            return _disabled
+        return getattr(erp_ai, name)
+
+
+erp_ai = _OptionalCommerceAI()
+
+
 def _now():
     return datetime.utcnow()
+
+
+def _crm_audit_value(value):
+    """Keep audit JSON serializable while retaining useful before/after data."""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, list):
+        return [_crm_audit_value(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _crm_audit_value(item) for key, item in value.items()}
+    return value
 
 
 def _payment_due_at(terms: str) -> datetime | None:
@@ -314,19 +489,18 @@ async def list_channel_connections(auth: AuthContext = Depends(get_auth),
     rows = (await db.scalars(select(ErpChannelConnection).where(
         ErpChannelConnection.tenant_id == auth.tenant_id)
         .order_by(ErpChannelConnection.channel))).all()
-    known = {r.channel for r in rows}
-    out = [{
-        "channel": r.channel, "provider": r.provider,
-        "display_name": r.display_name, "status": r.status,
-        "capabilities": r.capabilities, "last_sync_at": (
-            r.last_sync_at.isoformat() if r.last_sync_at else None),
-        "last_error": r.last_error} for r in rows]
-    if "self" not in known:
-        out.insert(0, {"channel": "self", "provider": "shared_database",
-                       "display_name": "自有商店", "status": "connected",
-                       "capabilities": {"catalog": True, "inventory": True,
-                                         "orders": True, "fulfillment": True},
-                       "last_sync_at": None, "last_error": ""})
+    by_channel = {str(row.channel).strip().lower(): row for row in rows}
+    # Show every registered ecommerce connector even before it has a tenant
+    # record.  Operators can see "未配置" rather than assuming an absent row
+    # represents a working default.  Retain legacy/unknown rows too, where
+    # they are surfaced as "不可用" by the same projection.
+    channels = ["self", *(
+        channel for channel in connector_channels()
+        if channel != "self")]
+    channels.extend(sorted(channel for channel in by_channel
+                           if channel not in set(channels)))
+    out = [_channel_connection_view(by_channel.get(channel), channel)
+           for channel in channels]
     return {"connections": out}
 
 
@@ -337,26 +511,49 @@ async def upsert_channel_connection(channel: str, body: ChannelConnectionIn,
     channel = channel.strip().lower()
     if not channel or channel == "self":
         raise HTTPException(400, "self channel is managed by the platform")
+    runtime = connector_runtime_status(channel)
+    if not runtime["registered"]:
+        raise HTTPException(422, f"{channel} 渠道未注册连接器，无法配置或同步")
+    if runtime["availability"] == "unavailable":
+        raise HTTPException(422, str(runtime["reason"]))
     row = await db.scalar(select(ErpChannelConnection).where(
         ErpChannelConnection.tenant_id == auth.tenant_id,
         ErpChannelConnection.channel == channel))
     if row is None:
         row = ErpChannelConnection(tenant_id=auth.tenant_id, channel=channel)
         db.add(row)
-    row.provider = body.provider.strip()
+    requested_provider = body.provider.strip()
+    # The channel chooses its implementation.  Do not let an arbitrary UI
+    # string claim an Amazon/1688/etc. connector was installed.
+    row.provider = str(runtime["provider"]) if requested_provider else ""
     row.display_name = body.display_name.strip() or channel
     # 密钥必须进入专用 secret manager，不接受普通 ERP JSON 持久化。
     row.config_json = {k: v for k, v in body.config.items()
                        if k not in {"token", "secret", "access_token",
                      "client_secret"}}
-    row.status = "connected" if row.provider else "not_configured"
-    row.last_error = "" if row.provider else "provider is required"
-    capabilities = dict(body.capabilities)
-    if channel in _SUPPLIER_CHANNELS:
-        capabilities["supplier_follow_up"] = bool(
-            row.status == "connected" and row.config_json.get("follow_up_url"))
-    row.capabilities = capabilities
-    if row.status == "connected":
+    if channel_kind(channel) == "service":
+        # Manual callbacks are intentionally service-only.  They retain their
+        # real supplier-follow-up purpose without being presented as a live
+        # catalog/order/inventory integration.
+        row.provider = str(runtime["provider"])
+        row.status = ("configured" if row.config_json.get("follow_up_url")
+                      else "not_configured")
+        row.last_error = ("" if row.status == "configured" else
+                          "follow_up_url is required for manual callback")
+    elif not row.provider:
+        row.status = "not_configured"
+        row.last_error = "provider is required"
+    elif runtime["availability"] != "ready":
+        row.status = "not_configured"
+        row.last_error = str(runtime["reason"])
+    else:
+        # Saving fields is not a proof that the remote provider accepted them.
+        # A later successful sync is the only transition to ``connected``.
+        row.status = "configured"
+        row.last_error = ""
+    row.capabilities = _connection_capabilities(
+        channel, row.status, row.config_json)
+    if row.capabilities.get("supplier_follow_up"):
         waiting = (await db.scalars(select(ErpSupplierFollowUpTask).where(
             ErpSupplierFollowUpTask.tenant_id == auth.tenant_id,
             ErpSupplierFollowUpTask.provider == channel,
@@ -369,7 +566,8 @@ async def upsert_channel_connection(channel: str, body: ChannelConnectionIn,
                  entity_type="channel", entity_id=channel,
                  after={"provider": row.provider, "status": row.status})
     await db.commit()
-    return {"ok": True, "channel": channel, "status": row.status}
+    return {"ok": True, "channel": channel, "status": row.status,
+            "connection": _channel_connection_view(row, channel)}
 
 
 @router.post("/channels/connections/{channel}/sync")
@@ -379,12 +577,55 @@ async def request_channel_sync(channel: str,
     """触发某渠道同步：按渠道类别分发给对应连接器执行（不再是空事件）。
 
     - self：双向打通——库存一致性核对 + 商城订单回流
-    - 供货源（1688/alibaba/factory/wholesaler）：拉取 offer → AI 选品入库
-    - 其他/未配置：桩 no-op
+    - 供货源（1688/alibaba/factory/wholesaler）：拉取商品并创建不可变导入预览；
+      仅经显式 apply 才写入自营商城，不能借 Agent 旁路落库
+    - 其他/未配置：fail closed，不伪报已连接
     """
     channel = channel.strip().lower()
+    row = await db.scalar(select(ErpChannelConnection).where(
+        ErpChannelConnection.tenant_id == auth.tenant_id,
+        ErpChannelConnection.channel == channel))
+    # Persist self-owner failures too.  The synthesized self row used to
+    # return "connected" immediately after an owner RPC failed, which hid the
+    # error on the next dashboard refresh.  A later retry can recover it.
+    if row is None and channel == "self":
+        runtime = connector_runtime_status(channel)
+        row = ErpChannelConnection(
+            tenant_id=auth.tenant_id, channel=channel,
+            provider=str(runtime["provider"]),
+            display_name=_CHANNEL_DISPLAY_NAMES["self"],
+            status="configured")
+        db.add(row)
+    connection = _channel_connection_view(row, channel)
+    kind = str(connection["kind"])
+    if not connection["sync_enabled"]:
+        # Do not call a StubConnector, send a request with incomplete
+        # credentials, or pretend a manual supplier callback is a sales
+        # channel.  The response is a successful *handling* of a denied sync,
+        # but never a successful synchronization.
+        status = (connection["status"] if connection["status"] in {
+            "not_configured", "unavailable"} else "unavailable")
+        last_error = str(connection["status_reason"])[:200]
+        result = {"error": last_error, "connection": connection}
+        if row is not None:
+            if kind != "service":
+                row.status = status
+                row.last_error = last_error
+                row.capabilities = _connection_capabilities(
+                    channel, status, row.config_json)
+            # A prohibited marketplace sync must not invalidate a separately
+            # configured supplier follow-up callback.  Keep its service state
+            # while returning ``unavailable`` for this requested action.
+            row.last_sync_at = _now()
+        record_audit(db, auth, action="channel.sync.denied",
+                     entity_type="channel", entity_id=channel,
+                     after={"status": status, "kind": kind,
+                            "reason": last_error})
+        await db.commit()
+        return {"ok": False, "channel": channel, "status": status,
+                "kind": kind, "result": result}
+
     connector = get_connector(channel)
-    kind = channel_kind(channel)
     result: dict = {}
     last_error = ""
     try:
@@ -392,679 +633,134 @@ async def request_channel_sync(channel: str,
             inv = await connector.sync_inventory(db=db, auth=auth)
             orders = await connector.pull_orders(db=db, auth=auth)
             result = {"inventory": inv.data, "orders": orders.data}
-            status = "connected"
+            failures = {
+                name: item.error or f"{name} owner RPC failed"
+                for name, item in (("inventory", inv), ("orders", orders))
+                if not item.success
+            }
+            if failures:
+                result["errors"] = failures
+                last_error = "; ".join(
+                    f"{name}: {error}" for name, error in failures.items())[:200]
+                status = "unavailable"
+            else:
+                status = "connected"
         elif kind == "supply":
-            ing = await connector.ingest_offers(db=db, auth=auth)
-            result = ing.data
+            # The ecommerce-owned data-transfer workflow is the only path
+            # from a supplier feed into Catalog: provider pull -> immutable
+            # preview -> explicit, idempotent apply.  It avoids the legacy
+            # Agent Run side channel and leaves a human-review checkpoint for
+            # pricing, compliance and existing active products.
+            from MAPstore.services.shop_erp.data_transfer import (
+                preview_import_products)
+
+            preview = await preview_import_products(
+                db, tenant_id=auth.tenant_id, shop_id=auth.tenant_id,
+                source=channel, rows=None, auth=auth,
+                operation_key=(
+                    f"channel-preview:{auth.tenant_id}:{channel}:"
+                    f"{_uuid.uuid4().hex}"),
+            )
+            result = {
+                "mode": "import_preview",
+                "requires_apply": True,
+                "apply_endpoint": "/v1/erp/data-transfer/import/apply",
+                **preview,
+            }
             status = "connected"
         elif kind == "external":
             orders = await connector.pull_orders(db=db, auth=auth)
             inv = await connector.sync_inventory(db=db, auth=auth)
             result = {"orders": orders.data, "inventory": inv.data}
-            status = "connected" if (orders.success and inv.success) else "error"
+            failures = [item.error for item in (orders, inv)
+                        if not item.success and item.error]
+            status = "connected" if not failures else "unavailable"
+            last_error = "; ".join(failures)[:200]
+            if failures:
+                result["errors"] = failures
         else:
             stub = await connector.health(db=db, auth=auth)
             result = stub.data
-            status = "connected"
+            status = "connected" if stub.success else "unavailable"
+            last_error = "" if stub.success else (stub.error or
+                                                   "channel is not configured")[:200]
+            if last_error:
+                result["error"] = last_error
     except Exception as ex:  # 连接器异常不阻断接口，记录到连接行
         log.warning("channel %s sync failed: %s", channel, ex)
         last_error = str(ex)[:200]
-        status = "error"
+        status = "unavailable"
         result = {"error": last_error}
-    row = await db.scalar(select(ErpChannelConnection).where(
-        ErpChannelConnection.tenant_id == auth.tenant_id,
-        ErpChannelConnection.channel == channel))
     if row is not None:
         row.status = status
         row.last_sync_at = _now()
         row.last_error = last_error
-        row.capabilities = dict(row.capabilities or {})
+        row.capabilities = _connection_capabilities(
+            channel, status, row.config_json)
+    # ``preview_token`` is intentionally returned once to the authenticated
+    # caller so it can confirm the frozen import, but is never persisted in
+    # audit or outbox payloads.
+    audit_result = dict(result)
+    audit_result.pop("preview_token", None)
     record_audit(db, auth, action="channel.sync.requested",
                  entity_type="channel", entity_id=channel,
-                 after={"status": status, "kind": kind, "result": result})
+                 after={"status": status, "kind": kind,
+                        "result": audit_result})
     await enqueue_event(
         db, tenant_id=auth.tenant_id, event_type="channel.sync.requested",
         idempotency_key=f"channel-sync:{auth.tenant_id}:{channel}:{_now().isoformat()}",
         aggregate_type="channel", aggregate_id=channel,
         payload={"channel": channel, "kind": kind, "status": status})
     await db.commit()
-    return {"ok": True, "channel": channel, "status": status, "kind": kind,
+    return {"ok": status == "connected", "channel": channel,
+            "status": status, "kind": kind,
             "result": result}
 
 
-class SourceImportIn(BaseModel):
-    source_channel: str
-    external_product_id: str
-    offer_id: str = ""
-    seller_id: str = ""
-    source_url: str = ""
-    title: str = ""
-    description: str = ""
-    currency: str = "USD"
-    price_cents: int = Field(default=0, ge=0)
-    supplier_cost_cents: int = Field(default=0, ge=0)
-    shipping_cost_cents: int = Field(default=0, ge=0)
-    tax_cost_cents: int = Field(default=0, ge=0)
-    fx_rate_to_usd: float = Field(default=1, gt=0)
-    quality_score: float = Field(default=0, ge=0, le=5)
-    moq: int = Field(default=1, ge=1)
-    lead_time_days: int = Field(default=0, ge=0)
-    available_qty: int = Field(default=0, ge=0)
-    category_id: str = ""
-    images: list[str] = Field(default_factory=list)
-    certifications: list[dict] = Field(default_factory=list)
-    battery: bool = False
-    variants: list[dict] = Field(default_factory=list)
-    idempotency_key: str = ""
+def _canonical_hs_code(value: object) -> str | None:
+    if value is None or not str(value).strip():
+        return None
+    hs_code = re.sub(r"[.\-\s]", "", str(value).strip())
+    if not re.fullmatch(r"[0-9]{6,10}", hs_code):
+        raise ValueError("HS 编码须为 6 至 10 位数字")
+    return hs_code
 
 
-def _agent_run_public(run: ErpAgentRun) -> dict:
-    return {"id": run.id, "agent_type": run.agent_type,
-            "status": run.status, "intent": run.intent,
-            "plan": run.plan_json, "output": run.output_json,
-            "error": run.error, "created_at": run.created_at.isoformat(),
-            "duration_ms": run.duration_ms, "planner_used": run.planner_used,
-            "fallback_used": run.fallback_used,
-            "planner_meta": run.planner_meta,
-            "started_at": run.started_at.isoformat() if run.started_at else None,
-            "completed_at": (run.completed_at.isoformat()
-                             if run.completed_at else None)}
+def _canonical_origin_country(value: object) -> str | None:
+    if value is None or not str(value).strip():
+        return None
+    country = str(value).strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}", country):
+        raise ValueError("原产国须为 ISO 3166-1 alpha-2 二字码")
+    return country
 
 
-@router.post("/agent/source-import")
-async def agent_source_import(body: SourceImportIn,
-                              auth: AuthContext = Depends(_erp_operator),
-                              db=Depends(get_db_erp)):
-    """导入供应源商品并生成待审批的自有 Shop 草稿。"""
+def _canonical_currency(value: object) -> str | None:
+    if value is None or not str(value).strip():
+        return None
+    currency = str(value).strip().upper()
+    if not re.fullmatch(r"[A-Z]{3}", currency):
+        raise ValueError("币种须为 3 位 ISO 4217 字母代码")
+    return currency
+
+
+def _required_offer_currency(value: object) -> str:
+    """Fail closed when a selected supplier offer lacks a usable currency."""
     try:
-        return await start_source_import(db, auth, body.model_dump())
+        currency = _canonical_currency(value)
     except ValueError as exc:
-        raise HTTPException(422, str(exc))
-
-
-@router.post("/agent/source-import/queue")
-async def queue_agent_source_import(body: SourceImportIn,
-                                    auth: AuthContext = Depends(_erp_operator),
-                                    db=Depends(get_db_erp)):
-    """异步排队导入；模型执行由 Outbox worker 完成。"""
-    key = body.idempotency_key or (
-        f"queued-source-import:{body.source_channel}:"
-        f"{body.external_product_id}")
-    existing = await db.scalar(select(ErpAgentRun).where(
-        ErpAgentRun.tenant_id == auth.tenant_id,
-        ErpAgentRun.idempotency_key == key))
-    if existing:
-        return {"run_id": existing.id, "status": existing.status}
-    run = ErpAgentRun(
-        tenant_id=auth.tenant_id, agent_type="source_import",
-        status="queued", intent="Import and prepare a supplier product",
-        idempotency_key=key, requested_by=auth.user_id,
-        input_json=body.model_dump(), created_at=_now())
-    db.add(run)
-    await db.flush()
-    await enqueue_event(
-        db, tenant_id=auth.tenant_id,
-        event_type="agent.source_import.requested",
-        idempotency_key=f"agent-source-request:{run.id}",
-        aggregate_type="agent_run", aggregate_id=run.id,
-        payload={"run_id": run.id, **body.model_dump()})
-    record_audit(db, auth, action="agent.source_import.queued",
-                 entity_type="agent_run", entity_id=run.id,
-                 after={"status": run.status})
-    await db.commit()
-    return {"run_id": run.id, "status": run.status}
-
-
-@router.get("/agent/source-adapters")
-async def agent_source_adapters(auth: AuthContext = Depends(get_auth)):
-    return {"adapters": list_source_adapters()}
-
-
-@router.get("/agent/source-offers")
-async def list_agent_source_offers(source_channel: str | None = Query(None),
-                                   product_id: str | None = Query(None),
-                                   auth: AuthContext = Depends(get_auth),
-                                   db=Depends(get_db_erp)):
-    q = select(ErpSupplierOffer).where(
-        ErpSupplierOffer.tenant_id == auth.tenant_id,
-        ErpSupplierOffer.status == "active")
-    if source_channel:
-        q = q.where(ErpSupplierOffer.source_channel == source_channel)
-    if product_id:
-        q = q.where(ErpSupplierOffer.product_id == product_id)
-    rows = (await db.scalars(q.order_by(ErpSupplierOffer.unit_cost_cents,
-                                        ErpSupplierOffer.last_seen_at.desc())
-                             .limit(200))).all()
-    return {"offers": [{
-        "id": o.id, "source_channel": o.source_channel,
-        "seller_id": o.seller_id, "external_product_id": o.external_product_id,
-        "offer_id": o.offer_id, "external_sku": o.external_sku,
-        "product_id": o.product_id, "variant_id": o.variant_id,
-        "title": o.title, "unit_cost_cents": o.unit_cost_cents,
-        "shipping_cost_cents": o.shipping_cost_cents,
-        "tax_cost_cents": o.tax_cost_cents,
-        "landed_cost_cents": o.landed_cost_cents,
-        "fx_rate_to_usd": o.fx_rate_to_usd,
-        "currency": o.currency, "moq": o.moq,
-        "lead_time_days": o.lead_time_days,
-        "available_qty": o.available_qty, "quality_score": o.quality_score,
-        "source_url": o.source_url,
-        "last_seen_at": o.last_seen_at.isoformat()} for o in rows]}
-
-
-@router.get("/agent/source-offers/{offer_id}/price-history")
-async def source_offer_price_history(offer_id: str,
-                                     auth: AuthContext = Depends(get_auth),
-                                     db=Depends(get_db_erp)):
-    offer = await db.scalar(select(ErpSupplierOffer).where(
-        ErpSupplierOffer.tenant_id == auth.tenant_id,
-        ErpSupplierOffer.id == offer_id))
-    if not offer:
-        raise HTTPException(404, "supplier offer not found")
-    rows = (await db.scalars(select(ErpSupplierOfferPrice).where(
-        ErpSupplierOfferPrice.tenant_id == auth.tenant_id,
-        ErpSupplierOfferPrice.offer_id == offer_id)
-        .order_by(ErpSupplierOfferPrice.captured_at.desc()).limit(100))).all()
-    return {"offer_id": offer_id, "history": [{
-        "unit_cost_cents": p.unit_cost_cents, "currency": p.currency,
-        "source_hash": p.source_hash,
-        "captured_at": p.captured_at.isoformat()} for p in rows]}
-
-
-@router.get("/agent/source-snapshots")
-async def list_agent_source_snapshots(source_channel: str | None = Query(None),
-                                      auth: AuthContext = Depends(get_auth),
-                                      db=Depends(get_db_erp)):
-    q = select(ErpSourceSnapshot).where(
-        ErpSourceSnapshot.tenant_id == auth.tenant_id)
-    if source_channel:
-        q = q.where(ErpSourceSnapshot.source_channel == source_channel)
-    rows = (await db.scalars(q.order_by(ErpSourceSnapshot.captured_at.desc())
-                             .limit(200))).all()
-    return {"snapshots": [{
-        "id": s.id, "source_channel": s.source_channel,
-        "external_product_id": s.external_product_id,
-        "offer_id": s.offer_id, "seller_id": s.seller_id,
-        "source_url": s.source_url, "status": s.status,
-        "product_id": s.product_id, "snapshot_hash": s.snapshot_hash,
-        "captured_at": s.captured_at.isoformat()} for s in rows]}
-
-
-@router.get("/agent/source-snapshots/{snapshot_id}/diff")
-async def source_snapshot_diff(snapshot_id: str,
-                               auth: AuthContext = Depends(get_auth),
-                               db=Depends(get_db_erp)):
-    current = await db.scalar(select(ErpSourceSnapshot).where(
-        ErpSourceSnapshot.tenant_id == auth.tenant_id,
-        ErpSourceSnapshot.id == snapshot_id))
-    if not current:
-        raise HTTPException(404, "source snapshot not found")
-    previous = await db.scalar(select(ErpSourceSnapshot).where(
-        ErpSourceSnapshot.tenant_id == auth.tenant_id,
-        ErpSourceSnapshot.source_channel == current.source_channel,
-        ErpSourceSnapshot.external_product_id == current.external_product_id,
-        ErpSourceSnapshot.id != current.id)
-        .order_by(ErpSourceSnapshot.captured_at.desc()))
-    if not previous:
-        return {"snapshot_id": current.id, "previous_id": None, "changes": {}}
-    keys = ("title", "description", "price_cents", "supplier_cost_cents",
-            "moq", "lead_time_days", "available_qty", "variants", "images")
-    changes = {}
-    for key in keys:
-        before = previous.payload.get(key)
-        after = current.payload.get(key)
-        if before != after:
-            changes[key] = {"before": before, "after": after}
-    return {"snapshot_id": current.id, "previous_id": previous.id,
-            "changes": changes}
-
-
-@router.get("/agent/runs")
-async def list_agent_runs(status: str | None = Query(None),
-                          page: int = Query(1, ge=1),
-                          page_size: int = Query(50, ge=1, le=200),
-                          auth: AuthContext = Depends(get_auth),
-                          db=Depends(get_db_erp)):
-    q = select(ErpAgentRun).where(ErpAgentRun.tenant_id == auth.tenant_id)
-    if status:
-        q = q.where(ErpAgentRun.status == status)
-    total = await db.scalar(select(func.count()).select_from(q.subquery()))
-    rows = (await db.scalars(q.order_by(ErpAgentRun.created_at.desc())
-                             .offset((page - 1) * page_size)
-                             .limit(page_size))).all()
-    return {"total": total, "page": page, "page_size": page_size,
-            "runs": [_agent_run_public(r) for r in rows]}
-
-
-@router.get("/agent/memories")
-async def list_agent_memories(agent_type: str = "source_import",
-                              scope_key: str | None = Query(None),
-                              auth: AuthContext = Depends(_erp_admin),
-                              db=Depends(get_db_erp)):
-    q = select(ErpAgentMemory).where(
-        ErpAgentMemory.tenant_id == auth.tenant_id,
-        ErpAgentMemory.agent_type == agent_type)
-    if scope_key:
-        q = q.where(ErpAgentMemory.scope_key == scope_key)
-    rows = (await db.scalars(q.order_by(ErpAgentMemory.created_at.desc())
-                             .limit(200))).all()
-    return {"memories": [{
-        "id": m.id, "agent_type": m.agent_type,
-        "scope_key": m.scope_key, "memory_type": m.memory_type,
-        "importance": m.importance, "content": m.content_json,
-        "created_at": m.created_at.isoformat()} for m in rows]}
-
-
-async def _agent_metrics_legacy(auth: AuthContext = Depends(_erp_admin),
-                                db=Depends(get_db_erp)):
-    rows = (await db.execute(select(
-        ErpAgentRun.agent_type, ErpAgentRun.status, func.count(),
-        func.avg(ErpAgentRun.duration_ms),
-        func.sum(func.cast(ErpAgentRun.fallback_used, Integer)),
-    ).where(ErpAgentRun.tenant_id == auth.tenant_id)
-        .group_by(ErpAgentRun.agent_type, ErpAgentRun.status))).all()
-    return {"metrics": [{
-        "agent_type": typ, "status": status, "runs": int(count),
-        "avg_duration_ms": round(float(avg or 0), 2),
-        "fallback_runs": int(fallback or 0),
-    } for typ, status, count, avg, fallback in rows]}
-
-
-@router.get("/agent/metrics")
-async def agent_metrics(auth: AuthContext = Depends(_erp_admin),
-                        db=Depends(get_db_erp)):
-    return await _run_endpoint_data_api(
-        "agent_metrics", auth, db, _agent_metrics_legacy,
-        dimensions=("tenant", "env", "agent_type", "status"),
-        shaper=lambda value: shape_endpoint_response("agent_metrics", value))
-
-
-@router.get("/agent/runs/{run_id}")
-async def agent_run_detail(run_id: str,
-                           auth: AuthContext = Depends(get_auth),
-                           db=Depends(get_db_erp)):
-    run = await db.scalar(select(ErpAgentRun).where(
-        ErpAgentRun.tenant_id == auth.tenant_id, ErpAgentRun.id == run_id))
-    if not run:
-        raise HTTPException(404, "agent run not found")
-    actions = (await db.scalars(select(ErpAgentAction).where(
-        ErpAgentAction.tenant_id == auth.tenant_id,
-        ErpAgentAction.run_id == run_id)
-        .order_by(ErpAgentAction.created_at))).all()
-    approvals = (await db.scalars(select(ErpAgentApproval).where(
-        ErpAgentApproval.tenant_id == auth.tenant_id,
-        ErpAgentApproval.run_id == run_id))).all()
-    return {"run": _agent_run_public(run), "actions": [{
-        "id": a.id, "tool": a.tool_name, "risk": a.risk_level,
-        "status": a.status, "requires_approval": a.requires_approval,
-        "input": a.input_json, "output": a.output_json, "error": a.error,
-    } for a in actions], "approvals": [{
-        "id": a.id, "action_id": a.action_id, "status": a.status,
-        "requested_by": a.requested_by, "reviewed_by": a.reviewed_by,
-        "reason": a.reason,
-    } for a in approvals]}
-
-
-@router.post("/agent/runs/{run_id}/approve")
-async def approve_agent_run(run_id: str,
-                            auth: AuthContext = Depends(_erp_admin),
-                            db=Depends(get_db_erp)):
-    run = await db.scalar(select(ErpAgentRun).where(
-        ErpAgentRun.tenant_id == auth.tenant_id, ErpAgentRun.id == run_id))
-    if not run or run.status != "awaiting_approval":
-        raise HTTPException(409, "agent run is not awaiting approval")
-    approval = await db.scalar(select(ErpAgentApproval).where(
-        ErpAgentApproval.tenant_id == auth.tenant_id,
-        ErpAgentApproval.run_id == run_id,
-        ErpAgentApproval.status == "pending"))
-    if not approval:
-        raise HTTPException(409, "approval is not pending")
-    action = await db.get(ErpAgentAction, approval.action_id)
-    if not action:
-        raise HTTPException(422, "agent action not found")
-    if action.tool_name == "fulfillment.recover":
-        recover_result = pure.build_fulfillment_recover_result(run.output_json)
-        approval.status = "approved"
-        approval.reviewed_by = auth.user_id
-        approval.reviewed_at = _now()
-        action.status = "succeeded"
-        action.output_json = recover_result["action_output"]
-        action.completed_at = _now()
-        run.status = "completed"
-        run.completed_at = _now()
-        run.output_json = recover_result["run_output"]
-        record_audit(db, auth, action="agent.fulfillment.recovery.approved",
-                     entity_type="agent_run", entity_id=run.id,
-                     after=run.output_json)
-        await db.commit()
-        return _agent_run_public(run)
-    if action.tool_name == "purchase.follow_up":
-        po_id = str((action.input_json or {}).get("po_id", ""))
-        approval.status = "approved"
-        approval.reviewed_by = auth.user_id
-        approval.reviewed_at = _now()
-        action.status = "succeeded"
-        action.output_json = {"follow_up": True}
-        action.completed_at = _now()
-        run.status = "completed"
-        run.completed_at = _now()
-        run.output_json = {**(run.output_json or {}),
-                           "approved_for_follow_up": True}
-        follow_up_payload = {"run_id": run.id, "po_id": po_id}
-        if po_id:
-            po = await db.scalar(select(ErpPurchaseOrder).where(
-                ErpPurchaseOrder.tenant_id == auth.tenant_id,
-                ErpPurchaseOrder.id == po_id))
-            if po:
-                po.note = (f"{po.note}\n[agent] supplier follow-up approved"
-                           ).strip()
-                follow_up_payload.update({"po_no": po.po_no,
-                                          "supplier_id": po.supplier_id})
-        await enqueue_event(
-            db, tenant_id=auth.tenant_id,
-            event_type="purchase.delivery_follow_up.requested",
-            idempotency_key=f"purchase-follow-up:{run.id}",
-            aggregate_type="purchase_order", aggregate_id=po_id,
-            payload=follow_up_payload)
-        from MAPstore.services.shop_erp.supplier_follow_up import ensure_follow_up_task
-        await ensure_follow_up_task(
-            db, tenant_id=auth.tenant_id, run_id=run.id,
-            purchase_order_id=po_id,
-            supplier_id=follow_up_payload.get("supplier_id", ""),
-            request_json=follow_up_payload)
-        record_audit(db, auth, action="agent.purchase.follow_up.approved",
-                     entity_type="agent_run", entity_id=run.id,
-                     after={"po_id": po_id})
-        await db.commit()
-        return _agent_run_public(run)
-    if run.agent_type == "distribution":
-        # 批量审批：逐个 listing.publish 动作上架到目标渠道
-        approval.status = "approved"
-        approval.reviewed_by = auth.user_id
-        approval.reviewed_at = _now()
-        action.status = "succeeded"
-        action.completed_at = _now()
-        items = (run.plan_json or {}).get("items", [])
-        published: list[str] = []
-        failed: list[dict] = []
-        for it in items:
-            pid = str(it.get("product_id") or "")
-            ch = str(it.get("channel") or "self")
-            if not pid:
-                continue
-            try:
-                if ch == "self":
-                    await _create_listing_task(
-                        ListingCreate(product_id=pid, action="publish"), auth, db)
-                else:
-                    conn = get_connector(ch)
-                    res = await conn.publish_product(
-                        db=db, auth=auth, product_id=pid, channel=ch)
-                    if not res.success:
-                        raise RuntimeError(res.error or "publish failed")
-                published.append(pid)
-            except Exception as ex:  # noqa: BLE001 —— 单件失败记入明细，不中断整体
-                log.warning("distribute publish %s -> %s failed: %s", pid, ch, ex)
-                failed.append({"product_id": pid, "channel": ch,
-                               "error": str(ex)[:500]})
-        run.status = "failed" if failed else "completed"
-        run.completed_at = _now()
-        run.output_json = {**(run.output_json or {}),
-                           "published": published, "failed": failed}
-        run.error = ("; ".join(
-            f"{f['product_id'][:8]}@{f['channel']}: {f['error']}"
-            for f in failed))[:2000] if failed else ""
-        record_audit(db, auth, action="agent.distribution.approved",
-                     entity_type="agent_run", entity_id=run.id,
-                     after={"published": published, "failed": failed})
-        await db.commit()
-        return _agent_run_public(run)
-    product_id = (run.output_json or {}).get("product_id", "")
-    if not product_id:
-        product_id = (action.input_json or {}).get("product_id", "")
-    if not product_id:
-        raise HTTPException(422, "agent plan is incomplete")
-    approval.status = "approved"
-    approval.reviewed_by = auth.user_id
-    approval.reviewed_at = _now()
-    action.status = "approved"
-    run.status = "executing"
-    if action.tool_name == "purchase.create_draft":
-        stock = int((run.output_json or {}).get("available_stock", 0))
-        safety = int((run.output_json or {}).get("safety_stock", 0))
-        qty = pure.calc_replenishment_qty(stock, safety)
-        variant_id = str((run.output_json or {}).get("variant_id", ""))
-        offer, score, supplier_reason = await _best_supplier_offer(
-            db, auth.tenant_id, product_id, variant_id)
-        plan = ErpReplenishmentPlan(
-            tenant_id=auth.tenant_id, product_id=product_id,
-            variant_id=variant_id, status="draft",
-            recommended_qty=qty, available_stock=stock,
-            reorder_point=safety, supplier_offer_id=offer.id if offer else "",
-            supplier_score=score, supplier_reason=supplier_reason,
-            reason="自动库存事件触发的补货计划")
-        db.add(plan)
-        await db.flush()
-        action.status = "succeeded"
-        action.output_json = {"plan_id": plan.id, "recommended_qty": qty}
-        action.completed_at = _now()
-        run.status = "completed"
-        run.completed_at = _now()
-        run.output_json = {**(run.output_json or {}),
-                           "plan_id": plan.id, "recommended_qty": qty}
-        record_audit(db, auth, action="agent.replenishment.approved",
-                     entity_type="agent_run", entity_id=run.id,
-                     after={"plan_id": plan.id, "recommended_qty": qty})
-        await db.commit()
-        return _agent_run_public(run)
-    if str((run.output_json or {}).get("operation", "")) == "proposed_update":
-        try:
-            await apply_source_update(db, auth, run)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc))
-    await db.commit()
-    try:
-        listing_action = ("update" if str((run.output_json or {}).get(
-            "operation", "")) == "proposed_update" else "publish")
-        result = await _create_listing_task(
-            ListingCreate(product_id=product_id, action=listing_action),
-            auth, db)
-    except Exception as exc:  # noqa: BLE001
-        run = await db.scalar(select(ErpAgentRun).where(
-            ErpAgentRun.tenant_id == auth.tenant_id,
-            ErpAgentRun.id == run_id))
-        if run:
-            run.status = "failed"
-            run.error = str(exc)[:2000]
-            await db.commit()
-        raise
-    run = await db.scalar(select(ErpAgentRun).where(
-        ErpAgentRun.tenant_id == auth.tenant_id, ErpAgentRun.id == run_id))
-    action = await db.get(ErpAgentAction, approval.action_id)
-    run.status = "completed"
-    run.completed_at = _now()
-    run.output_json = {**(run.output_json or {}), "listing": result}
-    action.status = "succeeded"
-    action.output_json = result
-    action.completed_at = _now()
-    record_audit(db, auth, action="agent.run.approved",
-                 entity_type="agent_run", entity_id=run.id,
-                 after={"product_id": product_id, "status": run.status})
-    await db.commit()
-    return _agent_run_public(run)
-
-
-async def _capture_rejection_eval_case(tenant_id: str, decision_id: str,
-                                       reason: str, snapshot: dict) -> None:
-    """把驳回样本写进平台域的 ``eval_cases``（二期批次 A · N3）。
-
-    **必须另开平台会话**：``eval_cases`` 绑 PLATFORM，而本端点跑在 ERP 的
-    ``get_db_erp``（CATALOG）会话上；用后者写，分库那天这行就落进没有这张表
-    的库。同族的 ``usage_records`` 也是这么改的（erp_ai._record_token_usage）。
-
-    **调用时机在 ERP 事务提交之后**：``decision_id`` 指向 agent_decisions，
-    先有决策才谈得上引用它；反过来先写样本、ERP 再回滚，就留下一条指向不存在
-    决策的孤儿样本，而这类脏数据要等到批次 F 训练时才会暴露。
-
-    代价是丢样本的可能：决策已提交、样本写失败时不回滚、也不让请求变红——
-    驳回动作本身已经生效，报错会让管理员重试并撞上 409。改记 error 级日志，
-    让它可被告警发现，而不是把一次成功的审批变成失败。
-    """
-    from app.infra.db import session_for
-    from agent.intelligence.eval_registry.capture import capture_rejection_case
-    try:
-        async with session_for(ERP) as pdb:
-            # 3B0-2 委托切换：双写旧 eval_cases（字段级不变）+ 新
-            # eval_registry_cases，弃用封口在 3B 出口（plan §3.3）。
-            await capture_rejection_case(
-                pdb, tenant_id=tenant_id, decision_id=decision_id,
-                reason=reason, snapshot=snapshot)
-            await pdb.commit()
-    except Exception:  # noqa: BLE001 —— 样本捕获失败不改变审批结论
-        log.exception("rejection eval case capture failed decision=%s",
-                      decision_id)
-
-
-@router.post("/agent/runs/{run_id}/reject")
-async def reject_agent_run(run_id: str, reason: str = "",
-                           auth: AuthContext = Depends(_erp_admin),
-                           db=Depends(get_db_erp)):
-    run = await db.scalar(select(ErpAgentRun).where(
-        ErpAgentRun.tenant_id == auth.tenant_id, ErpAgentRun.id == run_id))
-    if not run or run.status != "awaiting_approval":
-        raise HTTPException(409, "agent run is not awaiting approval")
-    approval = await db.scalar(select(ErpAgentApproval).where(
-        ErpAgentApproval.tenant_id == auth.tenant_id,
-        ErpAgentApproval.run_id == run_id,
-        ErpAgentApproval.status == "pending"))
-    if approval:
-        approval.status = "rejected"
-        approval.reviewed_by = auth.user_id
-        approval.reason = reason[:2000]
-        approval.reviewed_at = _now()
-    run.status = "rejected"
-    run.error = reason[:2000]
-    record_audit(db, auth, action="agent.run.rejected",
-                 entity_type="agent_run", entity_id=run.id,
-                 after={"reason": reason[:2000]})
-    # 二期批次 A · N3：驳回样本自动捕获。人工驳回是最高质量的负样本
-    # （docs/phase2/batch0-plan.md §3），批次 F 的 Eval Harness 落地前先不丢。
-    from app.infra.service_client import agent_client
-    decision = await agent_client.record_decision({
-        "tenant_id": auth.tenant_id, "agent_type": run.agent_type,
-        "domain": "commerce", "source": "erp_dispatch", "run_id": run.id,
-        # 现有 ERP agent 早于 Playbook 引擎（批次 F），没有真实剧本版本可记。
-        # 用 legacy: 前缀显式标记来源，等引擎上线后能一眼分出「引擎前的样本」，
-        # 而不是留空让将来分不清是缺数据还是真的没有剧本。
-        "playbook_id": f"legacy:{run.agent_type}",
-        "attribution_method": "holdout",
-        "hypothesis": run.intent, "action": run.agent_type,
-        "status": "rejected", "rejected_reason": reason[:2000],
-        "decided_by": auth.user_id,
-        "snapshot_json": {"input": run.input_json, "plan": run.plan_json,
-                      "output": run.output_json},
-        "decided_at": _now()})
-    # input_snapshot 必须自包含（反序列化后不得触发外部读取，
-    # docs/phase2/batch0-plan.md §3.2）：这里的键对应 signals/memory_hits/
-    # objective/available_tools/playbook/clock，但批次 A 还没有真实的信号
-    # 快照/记忆检索/剧本引擎，如实留空，把当下唯一拿得到的上下文
-    # （ERP run 的 input/plan/output）存进 legacy 键，不假装有批次 F 才有的数据。
-    snapshot = {
-        "signals": {}, "memory_hits": [], "objective": {},
-        "available_tools": [], "playbook": {"id": f"legacy:{run.agent_type}",
-                                            "version": 0},
-        "clock": _now().isoformat(),
-        "legacy_erp_context": {"input": run.input_json,
-                               "plan": run.plan_json,
-                               "output": run.output_json},
-    }
-    decision_id = decision["id"]
-    await db.commit()
-    await _capture_rejection_eval_case(auth.tenant_id, decision_id,
-                                       reason[:2000], snapshot)
-    return _agent_run_public(run)
-
-
-# ============================================================
-# 渠道分发（AI 生成 listing → 人工审批闸 → 铺货）
-# ============================================================
-class DistributionRunIn(BaseModel):
-    product_ids: list[str] = Field(default_factory=list)
-    channel: str = "self"
-    langs: list[str] = Field(default_factory=lambda: ["en"])
-    only_inactive: bool = True          # 默认只铺未上架商品
-    from_source_channel: str = ""       # 仅取某供货源导入的商品
-
-
-@router.post("/distribution/run")
-async def run_distribution(body: DistributionRunIn,
-                            auth: AuthContext = Depends(_erp_operator),
-                            db=Depends(get_db_erp)):
-    """AI 铺货分发（全自治 + 人工审批闸）。
-
-    选取源（指定/未上架/供货源导入的商品）→ 逐件 AI 生成 listing 文案 →
-    产出待发布计划（status=awaiting_approval，每个商品一个 listing.publish 审批动作）。
-    人工审批后由现有 /agent/runs/{id}/approve 处理 → 上架到目标渠道
-    （self 即自有商城；其他渠道由对应连接器执行）。
-    """
-    tid = auth.tenant_id
-    channel = body.channel.strip().lower() or "self"
-    connector = get_connector(channel)
-    prods = await catalog_client.tenant_products(tid, limit=500, db=db)
-    if body.product_ids:
-        wanted = set(body.product_ids)
-        prods = [p for p in prods if p["id"] in wanted]
-    if body.only_inactive:
-        prods = [p for p in prods if not p.get("active")]
-    if body.from_source_channel:
-        allowed = set((await db.scalars(select(ErpProductExtra.product_id).where(
-            ErpProductExtra.tenant_id == tid,
-            ErpProductExtra.source_channel == body.from_source_channel))).all())
-        prods = [p for p in prods if p["id"] in allowed]
-    if not prods:
-        return {"run_id": None, "status": "empty", "items": 0,
-                "message": "no products matched for distribution"}
-    run = ErpAgentRun(
-        tenant_id=tid, agent_type="distribution", status="awaiting_approval",
-        intent="AI 生成 listing 并铺货到渠道（需人工审批）",
-        requested_by=auth.user_id, input_json=body.model_dump(),
-        created_at=_now())
-    db.add(run)
-    await db.flush()
-    items: list[dict] = []
-    categories = {c["id"]: c for c in await catalog_client.categories(tid, db=db)}
-    for p in prods:
-        cat_name = ""
-        if p.get("category_id"):
-            cat_name = categories.get(p["category_id"], {}).get("name", "")
-        ai = await erp_ai.generate_listing_text(
-            tid, db, p.get("name", ""), cat_name,
-            {"price": p.get("price_cents", 0), "stock": p.get("stock", 0)},
-            lang=(body.langs[0] if body.langs else "en"))
-        title = (ai.get("title") if ai and ai.get("title") else p.get("name", ""))
-        items.append({"product_id": p["id"], "title": title, "channel": channel})
-        action = ErpAgentAction(
-            tenant_id=tid, run_id=run.id, tool_name="listing.publish",
-            risk_level="medium", status="proposed", requires_approval=True,
-            idempotency_key=f"{run.id}:listing.publish:{p['id']}",
-            input_json={"product_id": p["id"], "channel": channel},
-            started_at=_now(), completed_at=_now())
-        db.add(action)
-        await db.flush()
-        db.add(ErpAgentApproval(
-            tenant_id=tid, run_id=run.id, action_id=action.id,
-            status="pending", requested_by=auth.user_id))
-    run.plan_json = {"items": items, "channel": channel, "langs": body.langs}
-    run.output_json = {"items": len(items), "channel": channel}
-    record_audit(db, auth, action="distribution.run.created",
-                 entity_type="agent_run", entity_id=run.id,
-                 after=run.plan_json)
-    await db.commit()
-    return {"run_id": run.id, "status": run.status, "items": len(items),
-            "channel": channel}
+        raise HTTPException(409, "supplier offer currency is invalid") from exc
+    if not currency:
+        raise HTTPException(409, "supplier offer currency is required")
+    return currency
 
 
 class ProductCreate(BaseModel):
+    sale_policy: dict = Field(default_factory=dict)
+    certifications: list[dict] = Field(default_factory=list)
+    compliance_required: bool = False
+    battery: bool = False
+    payment_provider: Literal["stripe", "waffo"] = "stripe"
     operation_id: str = Field(default="", max_length=128)
     name: str = Field(min_length=1, max_length=255)
     price_cents: int = Field(default=0, ge=0)
@@ -1076,6 +772,8 @@ class ProductCreate(BaseModel):
     descriptions: dict = Field(default_factory=dict)
     option_names: list[str] = Field(default_factory=list)  # 规格维度 ["Size","Color"]
     weight_g: int = Field(default=0, ge=0)
+    hs_code: str | None = None
+    country_of_origin: str | None = None
     stock: int = Field(default=0, ge=0)
     safety_stock: int = Field(default=5, ge=0)
     # ERP 扩展
@@ -1084,6 +782,11 @@ class ProductCreate(BaseModel):
     supplier_id: str = ""
     active: bool = True            # False 为草稿（不校验上架条件）
     slug: str | None = None
+
+    _normalize_hs_code = field_validator("hs_code", mode="before")(
+        _canonical_hs_code)
+    _normalize_origin_country = field_validator(
+        "country_of_origin", mode="before")(_canonical_origin_country)
 
 
 def _validate_listing_ready(*, name: str, price_cents: int,
@@ -1201,6 +904,49 @@ def _replenishment(stock: int, safety: int, sales_30d: int) -> str:
     return "low"
 
 
+def _stock_projection(product: dict, variants: list[dict]) -> dict:
+    """Return the sellable-unit stock view without mutating the SPU master.
+
+    Active SKUs are authoritative when present.  The raw SPU quantity is kept
+    separately so callers can explain the source instead of presenting two
+    contradictory stock numbers.
+    """
+    active_variants = [v for v in variants if bool(v.get("active"))]
+    if variants:
+        return {
+            "stock": sum(int(v.get("stock", 0)) for v in active_variants),
+            "reserved_stock": sum(int(v.get("reserved_stock", 0))
+                                  for v in active_variants),
+            "safety_stock": sum(int(v.get("safety_stock", 0))
+                                for v in active_variants),
+            "low_stock": any(int(v.get("stock", 0)) <=
+                             int(v.get("safety_stock", 0))
+                             for v in active_variants),
+            "stock_source": "sku",
+            "active_variants": active_variants,
+        }
+    stock = int(product.get("stock", 0))
+    safety = int(product.get("safety_stock", 0))
+    return {"stock": stock,
+            "reserved_stock": int(product.get("reserved_stock", 0)),
+            "safety_stock": safety, "low_stock": stock <= safety,
+            "stock_source": "spu", "active_variants": []}
+
+
+def _projected_replenishment(projection: dict, sales_30d: int) -> str:
+    variants = projection["active_variants"]
+    if variants:
+        levels = [_replenishment(int(v.get("stock", 0)),
+                                 int(v.get("safety_stock", 0)), 0)
+                  for v in variants]
+        if "high" in levels:
+            return "high"
+        if "mid" in levels:
+            return "mid"
+    return _replenishment(projection["stock"], projection["safety_stock"],
+                          sales_30d)
+
+
 @router.get("/products")
 async def list_products(keyword: str | None = Query(None),
                         category_id: str | None = Query(None),
@@ -1212,11 +958,26 @@ async def list_products(keyword: str | None = Query(None),
                         auth: AuthContext = Depends(get_auth),
                         db=Depends(get_db_erp)):
     tid = auth.tenant_id
+    supplier_product_ids: list[str] | None = None
+    if supplier_id:
+        supplier_product_ids = list((await db.scalars(select(ErpProductExtra.product_id).where(
+            ErpProductExtra.tenant_id == tid,
+            ErpProductExtra.supplier_id == supplier_id,
+        ).limit(_MAX_SUPPLIER_PRODUCT_FILTER_IDS + 1))).all())
+        if len(supplier_product_ids) > _MAX_SUPPLIER_PRODUCT_FILTER_IDS:
+            raise HTTPException(422, "supplier product filter exceeds 10000 items; refine the query")
     result = await catalog_client.list_products(
         tenant_id=tid, keyword=keyword or "", category_id=category_id or "",
-        active=active, page=page, page_size=page_size, db=db)
+        active=active, product_ids=supplier_product_ids,
+        low_stock_only=low_stock_only, page=page, page_size=page_size, db=db)
     rows = result.get("products", [])
     ids = [p["id"] for p in rows]
+    variant_rows = (await catalog_client.variants(
+        tenant_id=tid, product_ids=ids, include_inactive=True, db=db)
+        if ids else [])
+    variants_by_product: dict[str, list[dict]] = {}
+    for variant in variant_rows:
+        variants_by_product.setdefault(str(variant.get("product_id", "")), []).append(variant)
     extras = {e.product_id: e for e in
               (await db.scalars(select(ErpProductExtra).where(
                   ErpProductExtra.tenant_id == tid,
@@ -1228,31 +989,53 @@ async def list_products(keyword: str | None = Query(None),
     out = []
     for p in rows:
         e = extras.get(p["id"])
-        if supplier_id and (not e or e.supplier_id != supplier_id):
-            continue
-        if low_stock_only and p.get("stock", 0) > p.get("safety_stock", 0):
-            continue
+        product_variants = variants_by_product.get(p["id"], [])
+        projection = _stock_projection(p, product_variants)
+        active_variants = projection["active_variants"]
+        sales_30d = metrics.get(p["id"], {}).get("sales_30d", 0)
         out.append({
             "id": p["id"], "name": p["name"], "category_id": p.get("category_id", ""),
             "price_cents": p["price_cents"], "currency": p["currency"],
-            "stock": p.get("stock", 0), "reserved_stock": p.get("reserved_stock", 0),
-            "safety_stock": p.get("safety_stock", 0),
+            "stock": projection["stock"],
+            "reserved_stock": projection["reserved_stock"],
+            "safety_stock": projection["safety_stock"],
+            "spu_stock": int(p.get("stock", 0)),
+            "stock_source": projection["stock_source"],
+            "low_stock": projection["low_stock"],
             "active": p["active"], "image_url": p.get("image_url", ""),
             "weight_g": p.get("weight_g", 0), "description": p.get("description", ""),
+            "hs_code": p.get("hs_code"),
+            "country_of_origin": p.get("country_of_origin"),
             "barcode": e.barcode if e else "",
             "purchase_price_cents": e.purchase_price_cents if e else 0,
             "supplier_name": suppliers.get(e.supplier_id, "") if e else "",
             "source_channel": e.source_channel if e else "self",
-            "sales_30d": metrics.get(p["id"], {}).get("sales_30d", 0),
+            "sales_30d": sales_30d,
             "in_transit": metrics.get(p["id"], {}).get("in_transit", 0),
             "listing_status": metrics.get(p["id"], {}).get("listing_status", "not_listed"),
-            "replenishment": _replenishment(p.get("stock", 0), p.get("safety_stock", 0),
-                                            metrics.get(p["id"], {}).get("sales_30d", 0)),
+            "variant_count": len(product_variants),
+            "active_variant_count": len(active_variants),
+            "in_stock_variant_count": sum(v.get("stock", 0) > 0 for v in active_variants),
+            "min_price_cents": min((v.get("price_cents") or p.get("price_cents", 0) for v in active_variants), default=p.get("price_cents", 0)),
+            "max_price_cents": max((v.get("price_cents") or p.get("price_cents", 0) for v in active_variants), default=p.get("price_cents", 0)),
+            "variant_stock": projection["stock"],
+            "storefront_ready": bool(
+                p.get("active") and p.get("name") and p.get("category_id")
+                and p.get("price_cents", 0) > 0
+                and ((active_variants and projection["stock"] > 0)
+                     if product_variants else projection["stock"] > 0)),
+            "replenishment": _projected_replenishment(projection, sales_30d),
         })
     return {"total": result.get("total", len(out)), "page": page, "items": out}
 
 
 class ProductUpdate(BaseModel):
+    expected_version: str | None = None
+    sale_policy: dict | None = None
+    certifications: list[dict] | None = None
+    compliance_required: bool | None = None
+    battery: bool | None = None
+    payment_provider: Literal["stripe", "waffo"] | None = None
     operation_id: str = Field(default="", max_length=128)
     name: str | None = None
     price_cents: int | None = Field(default=None, ge=0)
@@ -1260,12 +1043,20 @@ class ProductUpdate(BaseModel):
     category_id: str | None = None
     description: str | None = None
     weight_g: int | None = Field(default=None, ge=0)
+    hs_code: str | None = None
+    country_of_origin: str | None = None
     stock: int | None = Field(default=None, ge=0)
     safety_stock: int | None = Field(default=None, ge=0)
     active: bool | None = None
     names: dict | None = None            # 多语言 {locale: 名}（合并写）
     descriptions: dict | None = None     # 多语言 {locale: 描述}（合并写）
     slug: str | None = None
+    option_names: list[str] | None = None
+
+    _normalize_hs_code = field_validator("hs_code", mode="before")(
+        _canonical_hs_code)
+    _normalize_origin_country = field_validator(
+        "country_of_origin", mode="before")(_canonical_origin_country)
 
 
 @router.put("/products/{product_id}")
@@ -1364,7 +1155,8 @@ def _csv_int(v, default: int = 0) -> int:
 
 _PRODUCT_CSV_COLUMNS = [
     "id", "name", "category_id", "price_cents", "currency", "stock",
-    "reserved_stock", "safety_stock", "weight_g", "active", "barcode",
+    "reserved_stock", "safety_stock", "weight_g", "hs_code",
+    "country_of_origin", "active", "barcode",
     "purchase_price_cents", "supplier_name", "source_channel",
     "sales_30d", "in_transit", "listing_status",
 ]
@@ -1381,13 +1173,21 @@ async def export_products(keyword: str | None = Query(None),
     """导出商品 CSV（text/csv）。沿用列表筛选条件。"""
     tid = auth.tenant_id
     rows = await catalog_client.tenant_products(tid, limit=500, db=db)
+    product_ids = [p["id"] for p in rows]
+    variant_rows = (await catalog_client.variants(
+        tenant_id=tid, product_ids=product_ids, include_inactive=True, db=db)
+        if product_ids else [])
+    variants_by_product: dict[str, list[dict]] = {}
+    for variant in variant_rows:
+        variants_by_product.setdefault(str(variant.get("product_id", "")), []).append(variant)
+    projections = {p["id"]: _stock_projection(
+        p, variants_by_product.get(p["id"], [])) for p in rows}
     needle = (keyword or "").casefold()
     rows = [p for p in rows
             if (not needle or needle in str(p.get("name", "")).casefold())
             and (not category_id or p.get("category_id") == category_id)
             and (active is None or bool(p.get("active")) is active)
-            and (not low_stock_only or int(p.get("stock", 0))
-                 <= int(p.get("safety_stock", 0)))]
+            and (not low_stock_only or projections[p["id"]]["low_stock"])]
     extras = {e.product_id: e for e in (await db.scalars(select(ErpProductExtra).where(
         ErpProductExtra.tenant_id == tid,
         ErpProductExtra.product_id.in_([p["id"] for p in rows])))).all()}
@@ -1403,11 +1203,13 @@ async def export_products(keyword: str | None = Query(None),
     for p in rows:
         e = extras.get(p["id"])
         m = metrics.get(p["id"], {})
+        projection = projections[p["id"]]
         w.writerow([
             p["id"], p.get("name", ""), p.get("category_id", ""),
             p.get("price_cents", 0), p.get("currency", "USD"),
-            p.get("stock", 0), p.get("reserved_stock", 0),
-            p.get("safety_stock", 0), p.get("weight_g", 0),
+            projection["stock"], projection["reserved_stock"],
+            projection["safety_stock"], p.get("weight_g", 0),
+            p.get("hs_code") or "", p.get("country_of_origin") or "",
             int(bool(p.get("active"))),
             e.barcode if e else "", e.purchase_price_cents if e else 0,
             suppliers.get(e.supplier_id, "") if e else "",
@@ -1442,6 +1244,8 @@ async def import_products(file: UploadFile,
         cat = (r.get("category_id") or "").strip()
         safety = _csv_int(r.get("safety_stock"), 5)
         weight = _csv_int(r.get("weight_g"), 0)
+        hs_code = (r.get("hs_code") or "").strip()
+        country_of_origin = (r.get("country_of_origin") or "").strip()
         barcode = (r.get("barcode") or "").strip()
         pp = _csv_int(r.get("purchase_price_cents"), 0)
         sname = (r.get("supplier_name") or "").strip()
@@ -1460,7 +1264,9 @@ async def import_products(file: UploadFile,
         catalog_rows.append({"external_id": pid, "name": name,
                              "price_cents": price, "currency": currency,
                              "category_id": cat, "safety_stock": safety,
-                             "weight_g": weight, "active": active})
+                             "weight_g": weight, "hs_code": hs_code,
+                             "country_of_origin": country_of_origin,
+                             "active": active})
         extra_rows.append({"barcode": barcode, "purchase_price_cents": pp,
                            "supplier_id": sid})
     result = ({"created": 0, "updated": 0, "products": []}
@@ -1498,18 +1304,37 @@ async def get_product(product_id: str, auth: AuthContext = Depends(get_auth),
         ErpProductImage.product_id == product_id)
         .order_by(ErpProductImage.is_primary.desc(),
                   ErpProductImage.sort_order))).all()
+    projection = _stock_projection(p, variants)
+    image_payload = [{"id": i.id, "url": i.url, "sort_order": i.sort_order,
+                      "is_primary": i.is_primary, "source": "erp"}
+                     for i in images]
+    if not image_payload and p.get("image_url"):
+        image_payload.append({"id": f"catalog:{product_id}",
+                              "url": p["image_url"], "sort_order": 0,
+                              "is_primary": True, "source": "catalog"})
     listings = (await db.scalars(select(ErpChannelListing).where(
         ErpChannelListing.tenant_id == tid,
         ErpChannelListing.product_id == product_id)
         .order_by(ErpChannelListing.channel))).all()
     return {"product": {
+        "edit_version": edit_version(p),
+        "default_safety_stock": p.get("safety_stock", 0),
         "id": p["id"], "name": p.get("name", ""),
+        "payment_provider": p.get("payment_provider", "waffo"),
+        "sale_policy": p.get("sale_policy") or {},
+        "sale_review": p.get("sale_review") or {},
+        "certifications": p.get("certifications") or [],
         "description": p.get("description", ""),
         "names": p.get("names", {}), "descriptions": p.get("descriptions", {}),
         "price_cents": p.get("price_cents", 0),
-         "currency": p.get("currency", "USD"), "stock": p.get("stock", 0),
-         "reserved_stock": p.get("reserved_stock", 0),
-         "safety_stock": p.get("safety_stock", 0), "weight_g": p.get("weight_g", 0),
+         "currency": p.get("currency", "USD"), "stock": projection["stock"],
+         "reserved_stock": projection["reserved_stock"],
+         "safety_stock": projection["safety_stock"],
+         "spu_stock": int(p.get("stock", 0)),
+         "stock_source": projection["stock_source"],
+         "weight_g": p.get("weight_g", 0),
+        "hs_code": p.get("hs_code"),
+        "country_of_origin": p.get("country_of_origin"),
         "category_id": p.get("category_id", ""), "active": p.get("active", False),
         "image_url": p.get("image_url", ""),
         "compliance_required": p.get("compliance_required", False),
@@ -1523,15 +1348,13 @@ async def get_product(product_id: str, auth: AuthContext = Depends(get_auth),
         "source_channel": e.source_channel if e else "self",
         "source_url": e.source_url if e else "",
     }, "variants": [{
-        "id": v["id"], "sku": v.get("sku", ""), "options": v.get("options", {}),
+        "id": v["id"], "sku": v.get("sku", ""), "barcode": v.get("barcode", ""), "options": v.get("options", {}),
         "price_cents": v.get("price_cents", 0), "stock": v.get("stock", 0),
          "reserved_stock": v.get("reserved_stock", 0),
          "safety_stock": v.get("safety_stock", 0), "weight_g": v.get("weight_g", 0),
         "image_url": v.get("image_url", ""), "active": v.get("active", False)}
         for v in variants],
-         "images": [{
-             "id": i.id, "url": i.url, "sort_order": i.sort_order,
-             "is_primary": i.is_primary} for i in images],
+         "images": image_payload,
          "channels": [{
              "channel": x.channel, "status": x.status,
              "external_id": x.external_id,
@@ -1571,13 +1394,56 @@ async def update_product_extra(product_id: str, body: ProductExtraUpdate,
 
 # ---------- SKU（规格）管理 ----------
 class VariantCreate(BaseModel):
-    sku: str = Field(min_length=1, max_length=128)
+    barcode: str = Field("", max_length=64)
+    sku: str = Field(min_length=1, max_length=64)
     options: dict = Field(default_factory=dict)   # {"Size": "M", "Color": "Black"}
     price_cents: int = Field(default=0, ge=0)        # 0 = 随主档
     stock: int = Field(default=0, ge=0)
     safety_stock: int = Field(default=5, ge=0)
     weight_g: int = Field(default=0, ge=0)           # 0 = 随主档
     image_url: str = ""
+    active: bool = True
+
+
+class VariantUpdate(BaseModel):
+    barcode: str | None = Field(None, max_length=64)
+    sku: str | None = Field(None, min_length=1, max_length=64)
+    options: dict | None = None
+    price_cents: int | None = Field(None, ge=0)
+    stock: int | None = Field(None, ge=0)
+    safety_stock: int | None = Field(None, ge=0)
+    weight_g: int | None = Field(None, ge=0)
+    image_url: str | None = None
+    active: bool | None = None
+
+
+class VariantMatrixRow(VariantCreate):
+    options: dict[str, str]
+    price_cents: int = Field(0, ge=0, le=2147483647, strict=True)
+    stock: int = Field(0, ge=0, le=2147483647, strict=True)
+    safety_stock: int = Field(5, ge=0, le=2147483647, strict=True)
+    weight_g: int = Field(0, ge=0, le=2147483647, strict=True)
+    image_url: str = Field("", max_length=512)
+
+
+class VariantSchemaUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+    option_names: list[str] = Field(max_length=5)
+    expected_option_names: list[str]
+    expected_options: dict[str, dict[str, str]]
+    options: dict[str, dict[str, str]]
+
+
+@router.post("/products/{product_id}/variant-schema")
+async def update_variant_schema(product_id: str, body: VariantSchemaUpdate,
+                                auth: AuthContext = Depends(_erp_operator)):
+    return await catalog_client.update_variant_schema(tenant_id=auth.tenant_id,
+        product_id=product_id, payload=body.model_dump())
+
+
+class VariantMatrixCreate(BaseModel):
+    option_names: list[str] = Field(min_length=1, max_length=5)
+    variants: list[VariantMatrixRow] = Field(min_length=1, max_length=100)
 
 
 async def _product_or_404(db, tid: str, product_id: str) -> dict:
@@ -1598,15 +1464,27 @@ async def create_variant(product_id: str, body: VariantCreate,
     return {"ok": True, "id": result["variant"]["id"]}
 
 
+@router.post("/products/{product_id}/variants/matrix")
+async def create_variant_matrix(product_id: str, body: VariantMatrixCreate,
+                                auth: AuthContext = Depends(_erp_operator),
+                                db=Depends(get_db_erp)):
+    result = await catalog_client.create_variant_matrix(
+        tenant_id=auth.tenant_id, product_id=product_id,
+        option_names=body.option_names,
+        variants=[row.model_dump() for row in body.variants], db=db)
+    return {"ok": True, "created": result["created"],
+            "variants": result.get("variants", [])}
+
+
 @router.put("/products/{product_id}/variants/{variant_id}")
 async def update_variant(product_id: str, variant_id: str,
-                         body: VariantCreate,
+                         body: VariantUpdate,
                          auth: AuthContext = Depends(_erp_operator),
                          db=Depends(get_db_erp)):
     tid = auth.tenant_id
     await catalog_client.update_variant(
         tenant_id=tid, product_id=product_id, variant_id=variant_id,
-        payload=body.model_dump(), db=db)
+        payload=body.model_dump(exclude_unset=True), db=db)
     return {"ok": True}
 
 
@@ -1621,6 +1499,21 @@ async def delete_variant(product_id: str, variant_id: str,
 
 
 # ---------- 图片管理（MinIO + 商品图册） ----------
+@router.post("/products/{product_id}/images/adopt")
+async def adopt_catalog_image(product_id: str, auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    """Explicitly bring the existing Catalog cover into the managed gallery."""
+    p = await _product_or_404(db, auth.tenant_id, product_id)
+    url = p.get("image_url")
+    if not url:
+        raise HTTPException(422, "商品没有主图")
+    old = await db.scalar(select(ErpProductImage).where(ErpProductImage.tenant_id == auth.tenant_id,
+        ErpProductImage.product_id == product_id, ErpProductImage.url == url))
+    if not old:
+        db.add(ErpProductImage(tenant_id=auth.tenant_id, product_id=product_id, image_key="", url=url, sort_order=0, is_primary=True))
+        await db.commit()
+    return {"ok": True}
+
+
 async def _put_image(file: UploadFile) -> tuple[str, str]:
     """校验并上传到 MinIO，返回 (key, url)。"""
     data = await file.read()
@@ -1655,7 +1548,7 @@ async def upload_product_image(product_id: str, file: UploadFile,
                           sort_order=int(cnt or 0),
                           is_primary=(cnt == 0))
     db.add(img)
-    if not p.get("image_url"):
+    if cnt == 0:
         await catalog_client.update_product(
             tenant_id=tid, product_id=product_id,
             patch={"image_url": url}, db=db)
@@ -1693,6 +1586,9 @@ async def delete_product_image(product_id: str, image_id: str,
         ErpProductImage.id == image_id))
     if not img:
         raise HTTPException(404, "image not found")
+    variants = await catalog_client.variants(tenant_id=tid, product_ids=[product_id], include_inactive=True, db=db)
+    if any(v.get("image_url") == img.url for v in variants):
+        raise HTTPException(409, "图片正被 SKU 使用，请先替换对应 SKU 图片再删除")
     key, was_primary = img.image_key, img.is_primary
     await db.delete(img)
     if was_primary:
@@ -1767,21 +1663,17 @@ async def reorder_product_images(product_id: str, body: ReorderIn,
 
 @router.post("/variants/{variant_id}/image")
 async def upload_variant_image(variant_id: str, file: UploadFile,
+                               draft: bool = Query(False),
                                auth: AuthContext = Depends(_erp_operator),
                                db=Depends(get_db_erp)):
     """规格（SKU）图上传：更新 variant.image_url。"""
     tid = auth.tenant_id
-    products = await catalog_client.tenant_products(tid, limit=500, db=db)
-    variants = await catalog_client.variants(
-        tenant_id=tid, product_ids=[p["id"] for p in products],
-        include_inactive=True, db=db) if products else []
-    v = next((row for row in variants if row["id"] == variant_id), None)
-    if not v:
-        raise HTTPException(404, "variant not found")
+    v = await catalog_client.variant(tenant_id=tid, variant_id=variant_id, db=db)
     key, url = await _put_image(file)
-    await catalog_client.update_variant(
-        tenant_id=tid, product_id=v["product_id"], variant_id=variant_id,
-        payload={"image_url": url}, db=db)
+    if not draft:
+        await catalog_client.update_variant(
+            tenant_id=tid, product_id=v["product_id"], variant_id=variant_id,
+            payload={"image_url": url}, db=db)
     return {"ok": True, "url": url}
 
 
@@ -1892,38 +1784,76 @@ async def list_inventory(product_id: str | None = Query(None),
     warehouses = {w.id: w for w in
                   (await db.scalars(select(ErpWarehouse).where(
                       ErpWarehouse.tenant_id == tid))).all()}
-    products = await catalog_client.products_brief(
-        [r.product_id for r in rows], db=db)
-    needle = (keyword or "").casefold()
-    if needle:
-        rows = [r for r in rows if needle in getattr(
-            products.get(r.product_id), "name", "").casefold()]
-    if low_stock_only:
-        rows = [r for r in rows if (r.qty - r.locked_qty) <= int(getattr(
-            products.get(r.product_id), "safety_stock", 0))]
-    total = len(rows)
-    rows = rows[(page - 1) * page_size:page * page_size]
+    catalog_products = await catalog_client.tenant_products(tid, limit=500, db=db)
+    if product_id:
+        catalog_products = [p for p in catalog_products if p["id"] == product_id]
+    product_map = {p["id"]: p for p in catalog_products}
+    product_ids = list(product_map)
+    variants = (await catalog_client.variants(
+        tenant_id=tid, product_ids=product_ids, include_inactive=False, db=db)
+        if product_ids else [])
+    variant_map = {v["id"]: v for v in variants}
+    variants_by_product: dict[str, list[dict]] = {}
+    for variant in variants:
+        variants_by_product.setdefault(variant["product_id"], []).append(variant)
+    allocated = {(r.product_id, r.variant_id or "") for r in rows}
     out = []
     for r in rows:
-        p = products.get(r.product_id)
+        p = product_map.get(r.product_id, {})
+        variant = variant_map.get(r.variant_id) if r.variant_id else None
+        safety = int((variant or p).get("safety_stock", 0))
         out.append({
             "id": r.id, "product_id": r.product_id,
-            "product_name": p.name if p else "",
-            "variant_id": r.variant_id,
+            "product_name": p.get("name", ""),
+            "variant_id": r.variant_id, "sku": (variant or {}).get("sku", ""),
             "warehouse": warehouses.get(r.warehouse_id).name
             if r.warehouse_id in warehouses else "",
             "qty": r.qty, "locked_qty": r.locked_qty,
-            "safety_stock": p.safety_stock if p else 0,
+            "available": r.qty - r.locked_qty, "safety_stock": safety,
+            "source": "warehouse",
         })
+    # Catalog imports and seeded products predate a warehouse allocation.  Show
+    # them explicitly as unallocated instead of reporting an empty ERP ledger
+    # or silently assigning stock to an arbitrary warehouse.
+    if not warehouse_id:
+        for p in catalog_products:
+            units = variants_by_product.get(p["id"]) or [{**p, "id": "", "sku": ""}]
+            for unit in units:
+                variant_id = unit["id"] if variants_by_product.get(p["id"]) else ""
+                if (p["id"], variant_id) in allocated:
+                    continue
+                available = int(unit.get("stock", 0))
+                locked = int(unit.get("reserved_stock", 0))
+                out.append({
+                    "id": f"catalog-unallocated:{variant_id or p['id']}",
+                    "product_id": p["id"], "product_name": p.get("name", ""),
+                    "variant_id": variant_id, "sku": unit.get("sku", ""),
+                    "warehouse": "未分仓（商城库存）", "qty": available + locked,
+                    "locked_qty": locked, "available": available,
+                    "safety_stock": int(unit.get("safety_stock", 0)),
+                    "source": "catalog_unallocated",
+                })
+    needle = (keyword or "").casefold()
+    if needle:
+        out = [r for r in out if needle in r["product_name"].casefold()
+               or needle in r["sku"].casefold()]
+    if low_stock_only:
+        out = [r for r in out if r["available"] <= r["safety_stock"]]
+    total = len(out)
+    unallocated_count = sum(1 for r in out if r["source"] == "catalog_unallocated")
+    out = out[(page - 1) * page_size:page * page_size]
     return {"total": total, "page": page, "page_size": page_size,
-            "items": out}
+            "unallocated_count": unallocated_count, "items": out}
 
 
 class MovementIn(BaseModel):
+    operation_id: str = Field(default="", max_length=128)
+    expected_qty: int | None = Field(default=None, ge=0)
+    expected_locked_qty: int | None = Field(default=None, ge=0)
     warehouse_id: str | None = None
     product_id: str
     variant_id: str = ""
-    qty: int = Field(gt=0)
+    qty: int = Field(ge=0)
     type: Literal["in", "out", "adjust"] = "in"
     reason: str = ""
 
@@ -1933,24 +1863,54 @@ async def stock_movement(body: MovementIn,
                          auth: AuthContext = Depends(_erp_operator),
                          db=Depends(get_db_erp)):
     tid = auth.tenant_id
+    from .product_integrity import command_receipt, inventory_snapshot
+    receipt, replay = await command_receipt(db, auth, "inventory.movement", body)
+    if replay:
+        return receipt.after_json
     wid = body.warehouse_id or await _default_warehouse(db, tid)
     await _require_active_warehouse(db, tid, wid)
+    snapshot = await inventory_snapshot(db, tid, wid, body.product_id, body.variant_id, lock=True)
+    if body.type != "adjust" and body.qty <= 0:
+        raise HTTPException(422, "出入库数量必须大于零")
     delta = body.qty if body.type in ("in",) else -body.qty
+    if body.type == "adjust":
+        if not body.operation_id or body.expected_qty is None or body.expected_locked_qty is None:
+            raise HTTPException(422, "盘点需先读取库存快照并提供操作号")
+        if (body.expected_qty, body.expected_locked_qty) != (snapshot["qty"], snapshot["locked_qty"]):
+            raise HTTPException(409, "库存或占用已变化，请刷新后重新盘点")
+        if body.qty < snapshot["locked_qty"]:
+            raise HTTPException(409, "实盘库存不能低于订单占用库存")
+        delta = body.qty - snapshot["qty"]
     try:
         await atomic_adjust_stock(db, tid, wid, body.product_id,
                                   body.variant_id, delta, body.type,
-                                  body.reason, by=auth.user_id)
+                                  body.reason, ref_id=body.operation_id, by=auth.user_id)
     except InsufficientStockError as e:
         raise HTTPException(409, str(e))
-    record_audit(db, auth, action="inventory.movement",
-                 entity_type="product", entity_id=body.product_id,
-                 after={"warehouse_id": wid, "variant_id": body.variant_id,
-                        "delta": delta, "type": body.type})
+    if receipt is None:
+        record_audit(db, auth, action="inventory.movement",
+                     entity_type="product", entity_id=body.product_id,
+                     after={"warehouse_id": wid, "variant_id": body.variant_id,
+                            "delta": delta, "type": body.type})
+    response = {"ok": True, "warehouse_id": wid, "qty": snapshot["qty"] + delta, "delta": delta}
+    if receipt is not None:
+        receipt.before_json = snapshot
+        receipt.after_json = response
     await db.commit()
-    return {"ok": True, "warehouse_id": wid}
+    return response
+
+
+@router.get("/inventory/snapshot")
+async def get_inventory_snapshot(product_id: str, variant_id: str = "", warehouse_id: str | None = None,
+                                 auth: AuthContext = Depends(get_auth), db=Depends(get_db_erp)):
+    from .product_integrity import inventory_snapshot
+    wid = warehouse_id or await _default_warehouse(db, auth.tenant_id)
+    await _require_active_warehouse(db, auth.tenant_id, wid)
+    return await inventory_snapshot(db, auth.tenant_id, wid, product_id, variant_id)
 
 
 class TransferIn(BaseModel):
+    operation_id: str = Field(default="", max_length=128)
     product_id: str
     variant_id: str = ""
     qty: int = Field(gt=0)
@@ -1964,10 +1924,15 @@ async def stock_transfer(body: TransferIn,
                          auth: AuthContext = Depends(_erp_operator),
                          db=Depends(get_db_erp)):
     tid = auth.tenant_id
+    from .product_integrity import command_receipt, inventory_snapshot
+    receipt, replay = await command_receipt(db, auth, "inventory.transfer", body)
+    if replay:
+        return receipt.after_json
     if body.from_warehouse_id == body.to_warehouse_id:
         raise HTTPException(400, "same warehouse")
     await _require_active_warehouse(db, tid, body.from_warehouse_id)
     await _require_active_warehouse(db, tid, body.to_warehouse_id)
+    await inventory_snapshot(db, tid, body.from_warehouse_id, body.product_id, body.variant_id, lock=True)
     from MAPstore.backend.domain.erp_models import ErpInventory
     avail = await db.scalar(select(ErpInventory.qty - ErpInventory.locked_qty).where(
         ErpInventory.tenant_id == tid,
@@ -1981,23 +1946,41 @@ async def stock_transfer(body: TransferIn,
     # 固定先扣源仓、后增目标仓：若先入库会抬高主档 stock，
     # 源仓首建时误读到被抬高后的数量，超卖被静默放行。
     # （并发交叉调拨的死锁由 PG 死锁检测回滚一方，可安全重试。）
+    product = await _product_or_404(db, tid, body.product_id)
+    from MAPstore.services.sale_policy import policy
+    if policy(product.get('sale_policy')).lot_tracking:
+        from MAPstore.services.shop_erp.inventory_integrity import allocate_lot_fifo, finish_lot_allocation
+        from MAPstore.backend.domain.d3_inventory_integrity import ErpInventoryLot
+        reference = f'lot-transfer:{_uuid.uuid4().hex}'
+        parts = await allocate_lot_fifo(db, tenant_id=tid, product_id=body.product_id,
+            variant_id=body.variant_id, qty=body.qty, warehouse_id=body.from_warehouse_id, ref_id=reference)
+        for part in parts:
+            source = await db.get(ErpInventoryLot, part['lot_id'])
+            db.add(ErpInventoryLot(tenant_id=tid, product_id=body.product_id, variant_id=body.variant_id,
+                warehouse_id=body.to_warehouse_id, lot_no=f'{source.lot_no[:35]}:{_uuid.uuid4().hex[:20]}',
+                source_lot_no=source.source_lot_no or source.lot_no, qty=part['qty'], received_qty=part['qty'],
+                expires_at=source.expires_at))
+        await finish_lot_allocation(db, tenant_id=tid, ref_id=reference, consume=True)
     try:
         await atomic_adjust_stock(db, tid, body.from_warehouse_id,
                                   body.product_id, body.variant_id,
                                   -body.qty, "transfer", body.reason,
-                                  by=auth.user_id,
+                                  by=auth.user_id, ref_id=body.operation_id,
                                   to_warehouse_id=body.to_warehouse_id)
         await atomic_adjust_stock(db, tid, body.to_warehouse_id,
                                   body.product_id, body.variant_id,
                                   body.qty, "transfer", body.reason,
-                                  by=auth.user_id)
+                                  by=auth.user_id, ref_id=body.operation_id)
     except InsufficientStockError as e:
         raise HTTPException(409, str(e))
-    record_audit(db, auth, action="inventory.transfer",
-                 entity_type="product", entity_id=body.product_id,
-                 after={"from_warehouse_id": body.from_warehouse_id,
-                        "to_warehouse_id": body.to_warehouse_id,
-                        "variant_id": body.variant_id, "qty": body.qty})
+    if receipt is None:
+        record_audit(db, auth, action="inventory.transfer",
+                     entity_type="product", entity_id=body.product_id,
+                     after={"from_warehouse_id": body.from_warehouse_id,
+                            "to_warehouse_id": body.to_warehouse_id,
+                            "variant_id": body.variant_id, "qty": body.qty})
+    if receipt is not None:
+        receipt.after_json = {"ok": True}
     await db.commit()
     return {"ok": True}
 
@@ -2267,22 +2250,8 @@ async def purchase_suggestions(auth: AuthContext = Depends(get_auth),
 @router.post("/purchase/plans/generate")
 async def generate_replenishment_plans(auth: AuthContext = Depends(_erp_operator),
                                        db=Depends(get_db_erp)):
-    """把实时补货建议固化为可审批计划，不直接创建采购单。"""
+    """把实时补货建议固化为电商自有计划，不直接创建采购单。"""
     data = await purchase_suggestions(auth, db)
-    agent_run = ErpAgentRun(
-        tenant_id=auth.tenant_id, agent_type="replenishment_planner",
-        status="running", intent="Generate replenishment plans from demand and supplier offers",
-        idempotency_key=f"replenishment-agent:{auth.tenant_id}:{_now().date().isoformat()}",
-        requested_by=auth.user_id, input_json={"window_days": data["window_days"]},
-        started_at=_now())
-    db.add(agent_run)
-    await db.flush()
-    _action(db, auth, agent_run.id, "inventory.get_available",
-            status="succeeded", input_json={},
-            output_json={"suggestion_count": len(data["suggestions"])})
-    _action(db, auth, agent_run.id, "replenishment.generate_plan",
-            status="succeeded", input_json={"window_days": data["window_days"]},
-            output_json={"suggestion_count": len(data["suggestions"])})
     created = 0
     for item in data["suggestions"]:
         plan = await db.scalar(select(ErpReplenishmentPlan).where(
@@ -2318,18 +2287,10 @@ async def generate_replenishment_plans(auth: AuthContext = Depends(_erp_operator
         db, tenant_id=auth.tenant_id, event_type="replenishment.generated",
         idempotency_key=f"replenishment:{auth.tenant_id}:{_now().date().isoformat()}",
         aggregate_type="replenishment_plan", payload={"created": created})
-    agent_run.status = "completed"
-    agent_run.completed_at = _now()
-    agent_run.output_json = {"created": created,
-                             "suggestions": len(data["suggestions"]),
-                             "agent_note": data.get("agent_note", "")}
-    record_audit(db, auth, action="agent.replenishment.completed",
-                 entity_type="agent_run", entity_id=agent_run.id,
-                 after=agent_run.output_json)
     await db.commit()
     return {"ok": True, "created": created,
             "suggestions": len(data["suggestions"]),
-            "run_id": agent_run.id}
+            "run_id": None}
 
 
 @router.get("/purchase/plans")
@@ -2432,10 +2393,11 @@ async def order_replenishment_plan(plan_id: str, body: ReplenishmentOrderIn,
     supplier_id = body.supplier_id or (
         offer.supplier_id if offer and offer.supplier_id else
         offer.seller_id if offer else "")
+    currency = (_required_offer_currency(offer.currency) if offer else None)
     po = ErpPurchaseOrder(tenant_id=auth.tenant_id, po_no=_po_no(_now()),
                           supplier_id=supplier_id,
                           supplier_offer_id=offer.id if offer else "",
-                          total_cents=unit * qty)
+                          total_cents=unit * qty, currency=currency)
     db.add(po)
     await db.flush()
     db.add(ErpPurchaseItem(tenant_id=auth.tenant_id,
@@ -2471,14 +2433,21 @@ class PurchaseOrderCreate(BaseModel):
     supplier_offer_id: str = ""
     expected_at: datetime | None = None
     note: str = ""
+    currency: str | None = None
     items: list[PurchaseItemCreate] = Field(default_factory=list)
+
+    _normalize_currency = field_validator("currency", mode="before")(
+        _canonical_currency)
 
 
 class PurchaseReconcileIn(BaseModel):
     invoice_no: str = Field(min_length=1, max_length=128)
     invoice_amount_cents: int = Field(ge=0)
-    currency: str = Field(default="USD", min_length=3, max_length=8)
+    currency: str | None = None
     note: str = ""
+
+    _normalize_currency = field_validator("currency", mode="before")(
+        _canonical_currency)
 
 
 class PurchaseReconcileApproveIn(BaseModel):
@@ -2527,6 +2496,7 @@ async def list_purchase_orders(status: str | None = Query(None),
             o.supplier_id, ""), "status": o.status,
         "supplier_status": o.supplier_status,
         "total_cents": o.total_cents,
+        "currency": o.currency,
         "issued_at": o.issued_at.isoformat() if o.issued_at else None,
         "expected_at": o.expected_at.isoformat() if o.expected_at else None,
         "created_at": o.created_at.isoformat()} for o in rows]}
@@ -2568,6 +2538,7 @@ async def purchase_order_detail(po_id: str,
         "id": po.id, "po_no": po.po_no, "supplier_id": po.supplier_id,
         "supplier_name": supplier.name if supplier else "",
         "status": po.status, "total_cents": po.total_cents,
+        "currency": po.currency,
         "supplier_status": po.supplier_status,
         "supplier_offer_id": po.supplier_offer_id,
         "issued_at": po.issued_at.isoformat() if po.issued_at else None,
@@ -2796,6 +2767,12 @@ async def reconcile_purchase_invoice(po_id: str, body: PurchaseReconcileIn,
         ErpPurchaseOrder.id == po_id))
     if not po:
         raise HTTPException(404, "purchase order not found")
+    currency = body.currency or po.currency
+    if not currency:
+        raise HTTPException(422, "purchase order currency is required")
+    if po.currency and body.currency and po.currency != body.currency:
+        raise HTTPException(
+            409, "invoice currency must match purchase order currency")
     existing = await db.scalar(select(ErpPurchaseReconciliation).where(
         ErpPurchaseReconciliation.tenant_id == auth.tenant_id,
         ErpPurchaseReconciliation.invoice_no == body.invoice_no))
@@ -2808,7 +2785,7 @@ async def reconcile_purchase_invoice(po_id: str, body: PurchaseReconcileIn,
     status = "matched" if variance == 0 else "variance"
     row = ErpPurchaseReconciliation(
         tenant_id=auth.tenant_id, purchase_order_id=po.id,
-        invoice_no=body.invoice_no, currency=body.currency.upper(),
+        invoice_no=body.invoice_no, currency=currency,
         order_amount_cents=po.total_cents,
         invoice_amount_cents=body.invoice_amount_cents,
         variance_cents=variance, status=status, note=body.note,
@@ -2830,6 +2807,7 @@ async def reconcile_purchase_invoice(po_id: str, body: PurchaseReconcileIn,
                  "variance_cents": variance})
     await db.commit()
     return {"id": row.id, "status": row.status,
+            "currency": row.currency,
             "variance_cents": row.variance_cents,
             "order_amount_cents": row.order_amount_cents,
             "invoice_amount_cents": row.invoice_amount_cents,
@@ -2962,6 +2940,7 @@ async def create_purchase_order(body: PurchaseOrderCreate,
                     variants[item.variant_id].get("product_id") != item.product_id):
                 raise HTTPException(400, "variant does not belong to product")
     offer_id = ""
+    po_currency = body.currency
     if body.supplier_offer_id:
         offer = await db.scalar(select(ErpSupplierOffer).where(
             ErpSupplierOffer.tenant_id == tid,
@@ -2970,6 +2949,11 @@ async def create_purchase_order(body: PurchaseOrderCreate,
         if not offer:
             raise HTTPException(404, "supplier offer not found")
         offer_id = offer.id
+        offer_currency = _required_offer_currency(offer.currency)
+        if po_currency and offer_currency and po_currency != offer_currency:
+            raise HTTPException(
+                409, "purchase order currency must match supplier offer currency")
+        po_currency = po_currency or offer_currency
         if not body.supplier_id and offer.supplier_id:
             body.supplier_id = offer.supplier_id
     total = 0
@@ -2983,7 +2967,7 @@ async def create_purchase_order(body: PurchaseOrderCreate,
                           supplier_id=body.supplier_id,
                           supplier_offer_id=offer_id,
                           expected_at=body.expected_at, note=body.note,
-                          total_cents=total)
+                          total_cents=total, currency=po_currency)
     db.add(po)
     await db.flush()
     for it in body.items:
@@ -2998,9 +2982,10 @@ async def create_purchase_order(body: PurchaseOrderCreate,
     record_audit(db, auth, action="purchase_order.created",
                  entity_type="purchase_order", entity_id=po.id,
                  after={"po_no": po.po_no, "item_count": len(body.items),
-                        "total_cents": total})
+                        "total_cents": total, "currency": po.currency})
     await db.commit()
-    return {"ok": True, "po_no": po.po_no, "id": po.id}
+    return {"ok": True, "po_no": po.po_no, "id": po.id,
+            "currency": po.currency}
 
 
 class ReceiveItemIn(BaseModel):
@@ -3298,16 +3283,6 @@ async def retry_supplier_follow_up(task_id: str,
     return {"id": task.id, "status": task.status, "attempts": task.attempts}
 
 
-@router.post("/purchase/patrol")
-async def run_purchase_patrol(auth: AuthContext = Depends(_erp_operator),
-                              db=Depends(get_db_erp)):
-    """手动触发本租户采购到货逾期巡逻，逾期采购单升级为 Agent 跟进任务。"""
-    from MAPstore.services.shop_erp.purchase_patrol import patrol_tenant_overdue
-    n = await patrol_tenant_overdue(db, auth.tenant_id)
-    await db.commit()
-    return {"ok": True, "escalated": n}
-
-
 @router.post("/purchase/orders/{po_id}/issue")
 async def issue_purchase_order(po_id: str,
                                auth: AuthContext = Depends(_erp_operator),
@@ -3346,7 +3321,6 @@ async def confirm_purchase_order(po_id: str,
     if po.status != "issued":
         raise HTTPException(409, "only issued purchase orders can be confirmed")
     if not po.expected_at:
-        from MAPstore.services.shop_erp.purchase_patrol import derive_expected_at
         po.expected_at = await derive_expected_at(db, po)
     po.supplier_status = "confirmed"
     po.confirmed_at = _now()
@@ -3837,6 +3811,7 @@ def _batch_lines_conflict(open_line_ids: set, requested: list) -> bool:
 
 
 class BatchCreate(BaseModel):
+    sandbox: bool = False              # 显式测试建单，默认生产列表仍排除测试订单
     order_ids: list[str] = []          # 整批默认承运商时使用的订单列表
     carrier: str = ""                  # 整批默认承运商 id（items 未提供时生效）
     items: list[dict] = []             # 订单级承运商：[{order_id, carrier(id)}]
@@ -3853,10 +3828,12 @@ async def create_fulfillment_batch(body: BatchCreate,
         # lines 可选：[{order_item_id, qty}]。省略＝整单，与既有行为一致。
         items_in = [{"order_id": it.get("order_id"),
                      "carrier": (it.get("carrier") or ""),
+                     "warehouse_id": "", "routing_rule_id": "",
                      "lines": list(it.get("lines") or [])}
                     for it in body.items]
     else:
-        items_in = [{"order_id": oid, "carrier": body.carrier, "lines": []}
+        items_in = [{"order_id": oid, "carrier": body.carrier,
+                     "warehouse_id": "", "routing_rule_id": "", "lines": []}
                     for oid in body.order_ids]
     items_in = [it for it in items_in if it["order_id"]]
     if not items_in:
@@ -3867,13 +3844,30 @@ async def create_fulfillment_batch(body: BatchCreate,
     async with session_for(ERP) as s:
         orders = await _merchant_orders(s, auth.tenant_id)
         valid = {o["id"]: o for o in orders if o["id"] in order_ids_in}
+        if body.sandbox:
+            from MAPstore.services.shop_erp.sandbox_fulfillment import require_sandbox_booking
+            valid = {}
+            for item in items_in:
+                detail = await erp_order_client.order_detail(
+                    item["order_id"], auth.tenant_id, db=s)
+                carrier = await s.scalar(select(ErpCarrier).where(
+                    ErpCarrier.tenant_id == auth.tenant_id,
+                    ErpCarrier.id == item["carrier"]))
+                require_sandbox_booking(detail, carrier)
+                if detail.get("status") in order_contract.SHIPPABLE_STATUSES:
+                    valid[item["order_id"]] = detail
         missing = [i for i in order_ids_in if i not in valid]
         if missing:
             raise HTTPException(400, f"orders not shippable: {missing}")
         existing = (await s.scalars(select(ErpFulfillmentItem).where(
             ErpFulfillmentItem.tenant_id == auth.tenant_id,
             ErpFulfillmentItem.order_id.in_(order_ids_in),
-            ErpFulfillmentItem.status.in_(["pending", "printed"])))).all()
+            # A YunExpress ``booking_failed`` row can represent an uncertain
+            # remote create.  It remains owned by this batch until recovery or
+            # cancellation; opening a second batch would risk a duplicate
+            # provider order for the same customer delivery.
+            ErpFulfillmentItem.status.in_([
+                "pending", "printed", "booked", "booking_failed", "shipping"])))).all()
         open_lines: dict[str, set] = {}
         for row in existing:
             open_lines.setdefault(row.order_id, set()).add(
@@ -3882,6 +3876,68 @@ async def create_fulfillment_batch(body: BatchCreate,
             if _batch_lines_conflict(open_lines.get(it["order_id"], set()),
                                      it["lines"]):
                 raise HTTPException(409, "order already in a batch")
+        # 物流/分仓规则只在建批次时求值并把结果固化到批次行。人工传入的
+        # carrier 优先；规则仍可补 warehouse。规则之后被编辑不会改变已打印
+        # 批次，符合仓库作业的可追溯性要求。
+        rules = await active_fulfillment_rules(s, auth.tenant_id)
+        rule_assignments: list[dict] = []
+        if rules:
+            for it in items_in:
+                detail = await erp_order_client.order_detail(
+                    it["order_id"], auth.tenant_id, db=s)
+                matched = first_matching_rule(detail, rules)
+                if matched is None:
+                    continue
+                selected_carrier = None
+                carrier_selection = None
+                if matched.carrier_id:
+                    candidate_ids = [matched.carrier_id,
+                                     *(matched.fallback_carrier_ids or [])]
+                    candidate_rows = (await s.scalars(select(ErpCarrier).where(
+                        ErpCarrier.tenant_id == auth.tenant_id,
+                        ErpCarrier.id.in_(candidate_ids)))).all()
+                    carrier_selection = select_carrier(
+                        candidate_rows, primary_id=matched.carrier_id,
+                        fallback_ids=matched.fallback_carrier_ids or [],
+                        country=destination_country(detail), shipping_flags=order_shipping_flags(detail))
+                    selected_carrier = carrier_selection.selected
+                    if selected_carrier is None:
+                        destination = destination_country(detail) or "unknown"
+                        raise HTTPException(
+                            409, f"fulfillment rule {matched.name} has no "
+                                 f"eligible carrier for destination {destination}")
+                if matched.warehouse_id:
+                    warehouse_exists = await s.scalar(select(ErpWarehouse.id).where(
+                        ErpWarehouse.tenant_id == auth.tenant_id,
+                        ErpWarehouse.id == matched.warehouse_id,
+                        ErpWarehouse.active.is_(True)))
+                    if warehouse_exists is None:
+                        raise HTTPException(
+                            409, f"fulfillment rule {matched.name} references "
+                                 "an inactive warehouse")
+                applied_carrier = ""
+                if not it["carrier"] and selected_carrier is not None:
+                    it["carrier"] = selected_carrier.id
+                    applied_carrier = selected_carrier.id
+                if matched.warehouse_id:
+                    it["warehouse_id"] = matched.warehouse_id
+                if applied_carrier or matched.warehouse_id:
+                    it["routing_rule_id"] = matched.id
+                    rule_assignments.append({
+                        "order_id": it["order_id"], "rule_id": matched.id,
+                        "carrier_id": applied_carrier,
+                        "fallback_used": bool(carrier_selection
+                                              and carrier_selection.fallback_used),
+                        "carrier_attempts": (
+                            carrier_selection.as_dict()["attempts"]
+                            if carrier_selection is not None else []),
+                        "warehouse_id": matched.warehouse_id or "",
+                    })
+        from MAPstore.services.shop_erp.sale_fulfillment import validate_fulfillment_goods
+        for it in items_in:
+            detail = await erp_order_client.order_detail(it["order_id"], auth.tenant_id, db=s)
+            await validate_fulfillment_goods(s, auth.tenant_id, detail, it["carrier"],
+                {line.get("order_item_id") for line in it["lines"]} or None)
         # 批次级承运商：全同则取该值，否则标记混合（__mixed__）
         carriers_seen = {it["carrier"] for it in items_in}
         batch_carrier = carriers_seen.pop() if len(carriers_seen) == 1 else "__mixed__"
@@ -3904,11 +3960,14 @@ async def create_fulfillment_batch(body: BatchCreate,
                     tenant_id=auth.tenant_id, batch_id=batch.id,
                     order_id=oid, order_no=valid[oid]["order_no"],
                     carrier=it["carrier"],
+                    routing_rule_id=it["routing_rule_id"],
+                    warehouse_id=it["warehouse_id"],
                     order_item_id=spec["order_item_id"], qty=spec["qty"]))
         record_audit(s, auth, action="fulfillment_batch.created",
                      entity_type="fulfillment_batch", entity_id=batch.id,
                      after={"order_count": len(order_ids_in),
-                            "mixed_carrier": batch_carrier == "__mixed__"})
+                            "mixed_carrier": batch_carrier == "__mixed__",
+                            "rule_assignments": rule_assignments})
         await s.commit()
         batch_id = batch.id
     return {"ok": True, "id": batch_id, "order_count": len(order_ids_in)}
@@ -3922,7 +3981,7 @@ class CarrierCreate(BaseModel):
     code: str = ""
     name: str
     type: str = "express"          # express/line/rail/sea/air
-    api_type: str = "manual"       # manual/4px/yuntu/sf/...
+    api_type: str = "manual"       # manual/17track/4px/yuntu/sf/...
     tracking_url: str = ""
     is_active: bool = True
     sort_order: int = 0
@@ -3940,6 +3999,40 @@ class CarrierUpdate(BaseModel):
     config: str | None = None
 
 
+class Track17CarrierSyncIn(BaseModel):
+    provider_codes: list[int] = Field(min_length=1, max_length=50)
+
+    @field_validator("provider_codes")
+    @classmethod
+    def _valid_provider_codes(cls, value: list[int]) -> list[int]:
+        if any(code <= 0 for code in value):
+            raise ValueError("provider_codes must be positive")
+        return list(dict.fromkeys(value))
+
+
+def _track17_provider_code(carrier: ErpCarrier) -> int | None:
+    prefix = "17track:"
+    if carrier.code.lower().startswith(prefix):
+        value = carrier.code[len(prefix):]
+        if value.isdigit() and int(value) > 0:
+            return int(value)
+    try:
+        config = json.loads(carrier.config or "{}")
+        value = int(config.get("provider_code"))
+        return value if value > 0 else None
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+
+
+async def _track17_catalog_or_503() -> list[dict]:
+    try:
+        return await fetch_track17_carrier_catalog()
+    except (httpx.HTTPError, ValueError) as exc:
+        log.warning("17TRACK carrier catalog unavailable: %s", exc)
+        raise HTTPException(
+            503, "17TRACK carrier catalog is temporarily unavailable") from exc
+
+
 @router.get("/carriers")
 async def list_carriers(auth: AuthContext = Depends(get_auth),
                         db=Depends(get_db_erp)):
@@ -3951,7 +4044,115 @@ async def list_carriers(auth: AuthContext = Depends(get_auth),
         "id": c.id, "code": c.code, "name": c.name, "type": c.type,
         "api_type": c.api_type, "tracking_url": c.tracking_url,
         "is_active": c.is_active, "sort_order": c.sort_order,
-        "config": c.config} for c in rows]}
+        "config": c.config,
+        "provider_code": _track17_provider_code(c)} for c in rows]}
+
+
+@router.get("/carriers/availability")
+async def carrier_availability(
+        country: str = Query("", max_length=2),
+        auth: AuthContext = Depends(get_auth),
+        db=Depends(get_db_erp)):
+    """Expose a secret-free operational view used by route configuration.
+
+    A carrier with ``auto_book`` is eligible only when its service product and
+    process-scoped credentials are configured. Manual/17TRACK records remain
+    visible but cannot be mistaken for an API label-purchase connection.
+    """
+    destination = country.strip().upper()
+    if destination and (len(destination) != 2 or not destination.isalpha()):
+        raise HTTPException(422, "country must be ISO-3166 alpha-2")
+    rows = (await db.scalars(select(ErpCarrier).where(
+        ErpCarrier.tenant_id == auth.tenant_id).order_by(
+            ErpCarrier.sort_order, ErpCarrier.created_at, ErpCarrier.id))).all()
+    return {"country": destination,
+            "carriers": [carrier_readiness(row, destination).as_dict()
+                         for row in rows]}
+
+
+@router.get("/carriers/17track/catalog")
+async def track17_carrier_catalog(
+        q: str = Query("", max_length=80),
+        country: str = Query("", max_length=2),
+        limit: int = Query(100, ge=1, le=200),
+        _auth: AuthContext = Depends(get_auth)):
+    rows = await _track17_catalog_or_503()
+    needle = q.strip().casefold()
+    country_iso = country.strip().upper()
+    filtered = [row for row in rows
+                if (not needle or needle in row["name"].casefold()
+                    or needle in row["name_en"].casefold()
+                    or needle in str(row["provider_code"]))
+                and (not country_iso
+                     or row["country_iso"] == country_iso)]
+    return {"source": TRACK17_CARRIER_CATALOG_URL,
+            "total": len(filtered), "carriers": filtered[:limit]}
+
+
+@router.post("/carriers/17track/sync")
+async def sync_track17_carriers(
+        body: Track17CarrierSyncIn,
+        auth: AuthContext = Depends(_erp_operator),
+        db=Depends(get_db_erp)):
+    catalog = {row["provider_code"]: row
+               for row in await _track17_catalog_or_503()}
+    selected = [catalog[code] for code in body.provider_codes
+                if code in catalog]
+    missing = [code for code in body.provider_codes if code not in catalog]
+    codes = [f"17track:{row['provider_code']}" for row in selected]
+    existing = {row.code: row for row in (await db.scalars(
+        select(ErpCarrier).where(
+            ErpCarrier.tenant_id == auth.tenant_id,
+            ErpCarrier.code.in_(codes)))).all()} if codes else {}
+    max_sort = int(await db.scalar(select(func.max(ErpCarrier.sort_order)).where(
+        ErpCarrier.tenant_id == auth.tenant_id)) or 0)
+    created = 0
+    updated = 0
+    tracking_url = "https://t.17track.net/zh-cn#nums={tracking}"
+    for index, item in enumerate(selected, start=1):
+        code = f"17track:{item['provider_code']}"
+        config = json.dumps({
+            "source": "17track_catalog",
+            "provider_code": item["provider_code"],
+            "name_en": item["name_en"],
+            "country_iso": item["country_iso"],
+            "homepage": item["homepage"],
+        }, ensure_ascii=False, sort_keys=True)
+        carrier = existing.get(code)
+        if carrier is None:
+            carrier = ErpCarrier(
+                tenant_id=auth.tenant_id, code=code, name=item["name"],
+                type="express", api_type="17track",
+                tracking_url=tracking_url, is_active=True,
+                sort_order=max_sort + index, config=config)
+            db.add(carrier)
+            created += 1
+        else:
+            carrier.name = item["name"]
+            carrier.api_type = "17track"
+            carrier.tracking_url = tracking_url
+            carrier.config = config
+            carrier.updated_at = _now()
+            updated += 1
+    record_audit(
+        db, auth, action="carrier.track17_synced",
+        entity_type="carrier_catalog", entity_id="17track",
+        after={"created": created, "updated": updated,
+               "missing": missing, "selected": len(body.provider_codes)})
+    await db.commit()
+    return {"ok": True, "created": created, "updated": updated,
+            "missing": missing, "total": created + updated}
+
+
+@router.get("/logistics/shipments")
+async def logistics_shipments(
+        status: str = Query("", max_length=32),
+        q: str = Query("", max_length=128),
+        limit: int = Query(200, ge=1, le=500),
+        auth: AuthContext = Depends(get_auth)):
+    """Tenant-scoped shipment monitor backed exclusively by Order RPC."""
+    return await erp_order_client.list_shipments(
+        auth.tenant_id, status=status.strip(), q=q.strip(), limit=limit)
 
 
 @router.post("/carriers")
@@ -4025,7 +4226,8 @@ async def delete_carrier(carrier_id: str,
     used = await db.scalar(select(ErpFulfillmentItem).where(
         ErpFulfillmentItem.tenant_id == auth.tenant_id,
         ErpFulfillmentItem.carrier == c.id,
-        ErpFulfillmentItem.status.in_(["pending", "printed"])).limit(1))
+        ErpFulfillmentItem.status.in_([
+            "pending", "printed", "booked", "booking_failed", "shipping"])).limit(1))
     if used:
         raise HTTPException(409, "carrier in use by pending batches")
     await db.delete(c)
@@ -4033,6 +4235,51 @@ async def delete_carrier(carrier_id: str,
                  entity_type="carrier", entity_id=carrier_id, after={})
     await db.commit()
     return {"ok": True}
+
+
+def _fulfillment_booking_summary(
+        items: list[ErpFulfillmentItem]) -> dict[str, int | str]:
+    """Expose booking evidence by order without leaking provider payloads.
+
+    ``booking_partial`` is a label-acquisition state, distinct from the
+    shipment saga's ``partial``.  Aggregating by order avoids overstating a
+    line-split order as multiple successful carrier bookings.
+    """
+    states: dict[str, list[str]] = {}
+    for item in items:
+        state = "pending"
+        if item.status == "booking_failed":
+            state = "failed"
+        elif item.status == "booked":
+            state = ("succeeded" if str(item.tracking_no or "").strip()
+                     else "failed")
+        elif str(item.tracking_no or "").strip():
+            # Preserve legacy/manual tracking display for batches created
+            # before explicit YunExpress booking states existed.
+            state = "succeeded"
+        states.setdefault(str(item.order_id or ""), []).append(state)
+
+    order_states: list[str] = []
+    for line_states in states.values():
+        if "failed" in line_states:
+            order_states.append("failed")
+        elif line_states and all(v == "succeeded" for v in line_states):
+            order_states.append("succeeded")
+        else:
+            order_states.append("pending")
+    booked = sum(v == "succeeded" for v in order_states)
+    failed = sum(v == "failed" for v in order_states)
+    pending = max(0, len(order_states) - booked - failed)
+    if booked and (failed or pending):
+        status = "partial"
+    elif booked:
+        status = "succeeded"
+    elif failed:
+        status = "failed"
+    else:
+        status = "pending"
+    return {"booking_status": status, "booked": booked,
+            "failed": failed, "pending": pending}
 
 
 @router.get("/fulfillment/batches")
@@ -4043,13 +4290,32 @@ async def list_fulfillment_batches(auth: AuthContext = Depends(get_auth),
         .order_by(ErpFulfillmentBatch.created_at.desc()).limit(100))).all()
     carriers = {c.id: c.name for c in (await db.scalars(select(ErpCarrier).where(
         ErpCarrier.tenant_id == auth.tenant_id))).all()}
-    return {"batches": [{
-        "id": b.id, "name": b.name, "carrier": b.carrier,
-        "carrier_name": ("多家" if b.carrier == "__mixed__"
-                         else carriers.get(b.carrier, b.carrier or "—")),
-        "status": b.status,
-        "order_count": b.order_count, "print_count": b.print_count,
-        "created_at": b.created_at.isoformat()} for b in rows]}
+    batch_items = (await db.scalars(select(ErpFulfillmentItem).where(
+        ErpFulfillmentItem.tenant_id == auth.tenant_id,
+        ErpFulfillmentItem.batch_id.in_([b.id for b in rows])))).all() if rows else []
+    items_by_batch: dict[str, list] = {}
+    for item in batch_items:
+        items_by_batch.setdefault(item.batch_id, []).append(item)
+
+    batches = []
+    for batch in rows:
+        summary = _fulfillment_booking_summary(items_by_batch.get(batch.id, []))
+        batches.append({
+            "id": batch.id, "name": batch.name, "carrier": batch.carrier,
+            "carrier_name": ("多家" if batch.carrier == "__mixed__"
+                             else carriers.get(batch.carrier,
+                                               batch.carrier or "—")),
+            "status": batch.status,
+            "booking_status": summary["booking_status"],
+            "booked_count": summary["booked"],
+            "booking_failed_count": summary["failed"],
+            "booking_pending_count": summary["pending"],
+            "label_ready": False,
+            "tracking_status": "",
+            "order_count": batch.order_count, "print_count": batch.print_count,
+            "created_at": batch.created_at.isoformat(),
+        })
+    return {"batches": batches}
 
 
 @router.get("/fulfillment/batches/{batch_id}")
@@ -4059,14 +4325,18 @@ async def fulfillment_batch_detail(batch_id: str,
     tid = auth.tenant_id
     b = await db.scalar(select(ErpFulfillmentBatch).where(
         ErpFulfillmentBatch.tenant_id == tid,
-        ErpFulfillmentBatch.id == batch_id))
+        ErpFulfillmentBatch.id == batch_id).with_for_update())
     if not b:
         raise HTTPException(404, "batch not found")
     items = (await db.scalars(select(ErpFulfillmentItem).where(
         ErpFulfillmentItem.tenant_id == tid,
         ErpFulfillmentItem.batch_id == batch_id))).all()
-    carriers = {c.id: c.name for c in (await db.scalars(select(ErpCarrier).where(
-        ErpCarrier.tenant_id == tid))).all()}
+    booking_summary = _fulfillment_booking_summary(items)
+    carrier_rows = (await db.scalars(select(ErpCarrier).where(
+        ErpCarrier.tenant_id == tid))).all()
+    carriers = {c.id: c.name for c in carrier_rows}
+    carrier_types = {key: _api_type(c) for c in carrier_rows
+                     for key in (c.id, c.code)}
     async with session_for(ERP) as s:
         order_details = {
             i.order_id: await erp_order_client.order_detail(
@@ -4083,11 +4353,30 @@ async def fulfillment_batch_detail(batch_id: str,
     detail = []
     for i in items:
         o = orders.get(i.order_id) or {}
+        provider_status = {
+            "booking_status": (
+                "failed" if i.status == "booking_failed"
+                else "failed" if i.status == "booked"
+                and not str(i.tracking_no or "").strip()
+                else "succeeded" if str(i.tracking_no or "").strip()
+                else "pending"),
+            "label_url": None, "label_ready": False,
+            "tracking_status": "", "tracking_events": [],
+        }
+        if i.tracking_no and carrier_types.get(i.carrier) == "yunexpress":
+            try:
+                provider_status = await yunexpress_shipment_status(
+                    i.tracking_no)
+            except Exception:  # noqa: BLE001 - status enrichment is optional
+                log.warning("YunExpress status enrichment failed", exc_info=True)
         detail.append({
             "order_id": i.order_id, "order_no": i.order_no,
             "status": i.status, "tracking_no": i.tracking_no,
             "carrier": i.carrier,
             "carrier_name": carriers.get(i.carrier, i.carrier or "—"),
+            "routing_rule_id": i.routing_rule_id or "",
+            "warehouse_id": i.warehouse_id or "",
+            **provider_status,
             "address": o.get("address", {}),
             "items": order_items.get(i.order_id, []),
             "total_cents": o.get("total_cents", 0),
@@ -4096,7 +4385,11 @@ async def fulfillment_batch_detail(batch_id: str,
                       "carrier_name": ("多家" if b.carrier == "__mixed__"
                                        else carriers.get(b.carrier, b.carrier or "—")),
                       "status": b.status, "order_count": b.order_count,
-                      "print_count": b.print_count},
+                      "print_count": b.print_count,
+                      "booking_status": booking_summary["booking_status"],
+                      "booked_count": booking_summary["booked"],
+                      "booking_failed_count": booking_summary["failed"],
+                      "booking_pending_count": booking_summary["pending"]},
             "orders": detail}
 
 
@@ -4104,26 +4397,112 @@ async def fulfillment_batch_detail(batch_id: str,
 async def cancel_fulfillment_batch(batch_id: str,
                                     auth: AuthContext = Depends(_erp_operator),
                                    db=Depends(get_db_erp)):
-    """取消未发货批次：删除批次与行项，订单回到可打单池。"""
+    """Cancel a batch without discarding uncertain remote carrier state.
+
+    A YunExpress booking intent is committed before provider I/O.  Even when
+    its local tracking number is still empty, the remote create may have
+    succeeded just before a crash.  Such intents are cancelled remotely using
+    their stable Order number and retained as audit/recovery rows.
+    """
     tid = auth.tenant_id
     b = await db.scalar(select(ErpFulfillmentBatch).where(
         ErpFulfillmentBatch.tenant_id == tid,
-        ErpFulfillmentBatch.id == batch_id))
+        ErpFulfillmentBatch.id == batch_id).with_for_update())
     if not b:
         raise HTTPException(404, "batch not found")
+    if b.status == "cancelled":
+        return {"ok": True, "status": "cancelled", "idempotent": True}
     if b.status == "shipped":
         raise HTTPException(400, "已发货批次不可取消")
     items = (await db.scalars(select(ErpFulfillmentItem).where(
         ErpFulfillmentItem.tenant_id == tid,
         ErpFulfillmentItem.batch_id == batch_id))).all()
+    # Once any local Order shipment has been queued or confirmed, the carrier
+    # label is no longer merely a booking.  Do not call a remote cancellation
+    # afterward: that would leave a shopper-facing shipment whose waybill was
+    # silently voided.  Partial batches have exactly this mixed state.
+    if (b.status in {"processing", "partial"}
+            or any(i.status in {"shipping", "shipped"} for i in items)):
+        raise HTTPException(409, "发货处理中或已部分发货，不能取消批次")
+    sagas = (await db.scalars(select(ErpFulfillmentSaga).where(
+        ErpFulfillmentSaga.tenant_id == tid,
+        ErpFulfillmentSaga.batch_id == batch_id).with_for_update())).all()
+
+    carrier_rows = (await db.scalars(select(ErpCarrier).where(
+        ErpCarrier.tenant_id == tid))).all()
+    carrier_by_ref = {ref: carrier for carrier in carrier_rows
+                      for ref in (str(carrier.id), str(carrier.code)) if ref}
+    item_carrier = {row.order_id: str(row.carrier or "") for row in items}
+    remote_risk_statuses = {
+        "booking", "booking_failed", "booking_succeeded", "cancel_pending",
+        "cancel_failed",
+    }
+    cancelled_remote = 0
+    for saga in sagas:
+        if saga.status == "cancelled":
+            continue
+        remote_risk = bool(saga.tracking_no) or saga.status in remote_risk_statuses
+        if not remote_risk:
+            saga.status = "cancelled"
+            saga.locked_at = None
+            saga.last_error = ""
+            continue
+        carrier_ref = str(saga.carrier or item_carrier.get(saga.order_id) or "")
+        carrier_row = carrier_by_ref.get(carrier_ref)
+        api_type = (_api_type(carrier_row) if carrier_row is not None
+                    else carrier_ref.strip().lower())
+        if api_type not in {"yunexpress", "yuntu"}:
+            saga.status = "cancel_review"
+            saga.locked_at = None
+            saga.last_error = "remote cancellation requires operator confirmation"
+            b.status = "cancel_review"
+            b.updated_at = _now()
+            await db.commit()
+            raise HTTPException(
+                409, "carrier cancellation is not automated; remote state was retained")
+
+        detail = await erp_order_client.order_detail(
+            saga.order_id, tid, db=db)
+        customer_order_number = str(
+            detail.get("order_no") or saga.order_id or "").strip()
+        saga.status = "cancel_pending"
+        saga.locked_at = None
+        saga.last_error = ""
+        b.status = "cancel_pending"
+        b.updated_at = _now()
+        await db.commit()
+        try:
+            await cancel_yunexpress_waybill(
+                customer_order_number, reason="ERP fulfillment batch cancelled")
+        except Exception as exc:  # noqa: BLE001 - provider detail stays private
+            saga.status = "cancel_failed"
+            saga.last_error = "YunExpress cancellation was not confirmed"
+            b.status = "cancel_failed"
+            b.updated_at = _now()
+            await db.commit()
+            raise HTTPException(
+                503, "YunExpress cancellation unavailable; batch state retained") from exc
+        saga.status = "cancelled"
+        saga.last_error = ""
+        await db.commit()
+        cancelled_remote += 1
+
+    # Retain rows for audit/recovery, but remove them from the open-batch
+    # conflict set so the paid Order can be selected into a new batch.
     for i in items:
-        await db.delete(i)
-    await db.delete(b)
+        i.status = "cancelled"
+        i.shipped_at = None
+    b.status = "cancelled"
+    b.updated_at = _now()
     record_audit(db, auth, action="fulfillment_batch.cancelled",
                  entity_type="fulfillment_batch", entity_id=batch_id,
-                 after={"order_count": len(items)})
+                 after={"order_count": len(items),
+                        "remote_cancelled": cancelled_remote,
+                        "retained_sagas": len(sagas)})
     await db.commit()
-    return {"ok": True}
+    return {"ok": True, "status": "cancelled",
+            "remote_cancelled": cancelled_remote,
+            "retained_sagas": len(sagas)}
 
 
 class ShipLineIn(BaseModel):
@@ -4192,22 +4571,36 @@ def _shipping_plan(lines: list, parcel: ShipParcelIn) -> list[tuple]:
 async def ship_batch(batch_id: str, body: ShipIn,
                      auth: AuthContext = Depends(_erp_operator),
                      db=Depends(get_db_erp)):
-    """发货批次：订单事实通过 Order RPC，ERP 只保留批次与库存镜像。"""
+    """Queue a durable cross-database shipment saga.
+
+    The intent is committed in ERP before any Order RPC.  A best-effort worker
+    tick keeps the historical synchronous UX when both services are healthy;
+    retries always resume from the committed saga markers.
+    """
     tid = auth.tenant_id
     batch = await db.scalar(select(ErpFulfillmentBatch).where(
         ErpFulfillmentBatch.tenant_id == tid,
         ErpFulfillmentBatch.id == batch_id))
     if not batch:
         raise HTTPException(404, "batch not found")
+    # A partly booked YunExpress batch has at least one real, still-cancellable
+    # label and at least one unresolved provider write.  Do not turn only the
+    # successful subset into a shopper-facing shipment: retry/recover every
+    # booking or cancel the batch first.
+    if batch.status in {"booking_partial", "booking_failed"}:
+        raise HTTPException(
+            409, "YunExpress booking requires recovery or cancellation before handover")
     items = (await db.scalars(select(ErpFulfillmentItem).where(
         ErpFulfillmentItem.tenant_id == tid,
         ErpFulfillmentItem.batch_id == batch_id,
-        ErpFulfillmentItem.status.in_(["pending", "printed"]))
+        ErpFulfillmentItem.status.in_(["pending", "printed", "booked", "shipping"]))
         .with_for_update())).all()
     if not items:
+        if batch.status == "shipped":
+            return {"ok": True, "status": "shipped", "shipped": batch.order_count,
+                    "queued": 0, "skipped": []}
         raise HTTPException(400, "no pending items")
     now = _now()
-    wid = await _default_warehouse(db, tid)
     skipped: list[str] = []
     by_order: dict[str, list] = {}
     for item in items:
@@ -4215,6 +4608,8 @@ async def ship_batch(batch_id: str, body: ShipIn,
 
     for order_id, fitems in by_order.items():
         detail = await erp_order_client.order_detail(order_id, tid, db=db)
+        if detail.get("is_test"):
+            raise HTTPException(409, "sandbox orders cannot trigger physical stock handover")
         parcel = body.tracking.get(order_id) or ShipParcelIn()
         requested = list(parcel.items)
         if not requested:
@@ -4231,77 +4626,157 @@ async def ship_batch(batch_id: str, body: ShipIn,
                            - int(line.get("cancelled_qty", 0))),
                 )
                 for line in detail.get("items", [])
-                if int(line.get("qty", 0))
+                if (line.get("sale_snapshot") or {}).get("kind") not in {"digital", "subscription"}
+                and int(line.get("qty", 0))
                 > int(line.get("shipped_qty", 0)) + int(line.get("cancelled_qty", 0))
             ]
         requested = [line for line in requested if line.qty > 0]
         if not requested:
             skipped.append(detail.get("order_no", order_id))
             continue
-        carrier = (fitems[0].carrier or parcel.carrier or batch.carrier)
-        tracking_no = parcel.tracking_no or f"{batch_id}:{order_id}"
-        adjusted: list[tuple[str, str, int]] = []
-        try:
-            # Reserve the ERP mirror first. If the order RPC fails, compensate
-            # each successful movement before surfacing the failure.
-            for line in requested:
-                snap = next((x for x in detail.get("items", [])
-                             if x.get("id") == line.order_item_id), None)
-                if not snap:
-                    raise HTTPException(404, "order item not found")
-                await atomic_adjust_stock(
-                    db, tid, wid, snap.get("product_id", ""),
-                    snap.get("variant_id", ""), -line.qty,
-                    "fulfill_out", "打单发货",
-                    ref_id=f"{batch_id}:{order_id}:{line.order_item_id}",
-                    by=auth.user_id)
-                adjusted.append((snap.get("product_id", ""),
-                                 snap.get("variant_id", ""), line.qty))
-            await erp_order_client.create_shipment(
-                tid, {"order_id": order_id, "carrier": carrier,
-                      "tracking_no": tracking_no, "items": [
-                          {"order_item_id": line.order_item_id,
-                           "qty": line.qty}
-                          for line in requested]},
-                db=db)
-        except InsufficientStockError as exc:
-            # A stock rejection is an expected domain conflict, not an ASGI
-            # exception. Roll back the shipment unit of work, persist an ERP
-            # failure event for operators, then return a stable 409.
-            await db.rollback()
-            await enqueue_event(
-                db, tenant_id=tid, event_type="fulfillment.failed",
-                idempotency_key=f"fulfillment-failed:{batch_id}:{order_id}",
-                aggregate_type="fulfillment_batch", aggregate_id=batch_id,
-                payload={"batch_id": batch_id, "order_id": order_id,
-                         "reason": str(exc)})
-            await db.commit()
-            raise HTTPException(409, str(exc)) from exc
-        except Exception:
-            for product_id, variant_id, qty in reversed(adjusted):
-                try:
-                    await atomic_adjust_stock(
-                        db, tid, wid, product_id, variant_id, qty,
-                        "fulfill_compensate", "订单 RPC 失败",
-                        ref_id=f"{batch_id}:{order_id}:{product_id}",
-                        by=auth.user_id)
-                except Exception:
-                    log.exception("shipment compensation failed batch=%s order=%s",
-                                  batch_id, order_id)
-            raise
+        carrier = await resolve_carrier_code(
+            db, tid, fitems[0].carrier or parcel.carrier or batch.carrier)
+        from MAPstore.services.shop_erp.sale_fulfillment import validate_fulfillment_goods
+        await validate_fulfillment_goods(db, tid, detail, fitems[0].carrier or parcel.carrier or batch.carrier,
+            {line.order_item_id for line in requested})
+        tracking_no = parcel.tracking_no.strip()
+        booked_items = [item for item in fitems if item.status == "booked"]
+        # Receipt evidence is authoritative even if a carrier master record
+        # was later deleted or edited.  Looking it up before branching on the
+        # current carrier mapping prevents a booked YunExpress label from
+        # falling back to a mutable manual-tracking path.
+        booked_receipt = None
+        if booked_items:
+            booked_receipt = await db.scalar(select(
+                ErpYunExpressBookingReceipt).where(
+                    ErpYunExpressBookingReceipt.tenant_id == tid,
+                    ErpYunExpressBookingReceipt.batch_id == batch_id,
+                    ErpYunExpressBookingReceipt.order_id == order_id,
+                ).with_for_update())
+        if (booked_receipt is not None
+                and booked_receipt.provider == "yunexpress"):
+            # A YunExpress label has already been accepted by the provider.
+            # The operator may omit the tracking field on explicit handover,
+            # but may never replace the immutable provider-issued number with
+            # a body value.  This protects both the Order shipment and the
+            # receipt-to-shipment evidence chain.
+            if carrier != "yunexpress":
+                raise HTTPException(
+                    409, "YunExpress booking evidence conflicts with carrier mapping")
+            if len(booked_items) != len(fitems):
+                raise HTTPException(
+                    409, "mixed booked and unbooked YunExpress items require batch reconciliation")
+            expected_numbers = {
+                str(item.tracking_no or "").strip() for item in booked_items
+            }
+            if len(expected_numbers) != 1 or not next(iter(expected_numbers)):
+                raise HTTPException(
+                    409, "booked YunExpress items have inconsistent tracking evidence")
+            expected_tracking = next(iter(expected_numbers))
+            if booked_receipt.tracking_no != expected_tracking:
+                raise HTTPException(
+                    409, "booked YunExpress items lack immutable booking evidence")
+            receipt_saga = await db.scalar(select(ErpFulfillmentSaga).where(
+                ErpFulfillmentSaga.tenant_id == tid,
+                ErpFulfillmentSaga.id == booked_receipt.saga_id,
+                ErpFulfillmentSaga.batch_id == batch_id,
+                ErpFulfillmentSaga.order_id == order_id,
+            ).with_for_update())
+            if (receipt_saga is None
+                    or receipt_saga.tracking_no != expected_tracking):
+                raise HTTPException(
+                    409, "YunExpress booking evidence conflicts with fulfillment saga")
+            if tracking_no and tracking_no != expected_tracking:
+                raise HTTPException(
+                    409, "booked YunExpress tracking number cannot be replaced")
+            tracking_no = expected_tracking
+        elif booked_items and carrier == "yunexpress":
+            # A current YunExpress mapping without receipt evidence is also a
+            # safety stop.  This catches legacy/manual edits rather than
+            # allowing a caller-supplied tracking number to become an
+            # apparently provider-confirmed shipment.
+            raise HTTPException(
+                409, "booked YunExpress items lack immutable booking evidence")
+        saga_items = []
+        for line in requested:
+            snap = next((x for x in detail.get("items", [])
+                         if x.get("id") == line.order_item_id), None)
+            if not snap:
+                raise HTTPException(404, "order item not found")
+            remaining = (int(snap.get("qty", 0))
+                         - int(snap.get("shipped_qty", 0))
+                         - int(snap.get("cancelled_qty", 0)))
+            if line.qty > max(0, remaining):
+                raise HTTPException(
+                    409, f"shipment quantity exceeds remaining quantity for "
+                    f"{line.order_item_id}")
+            saga_items.append({
+                "order_item_id": line.order_item_id,
+                "product_id": str(snap.get("product_id") or ""),
+                "variant_id": str(snap.get("variant_id") or ""),
+                "qty": line.qty,
+            })
+        # Never synthesize a tracking number from internal IDs. That value was
+        # previously sent to 17TRACK as if it were a carrier-issued number,
+        # creating permanent bogus registrations. All storefront fulfillment
+        # now requires the real carrier tracking number; manual carriers can
+        # still use their own free-form number.
+        if not tracking_no:
+            raise HTTPException(422, "tracking_no is required")
+        rule_warehouses = {str(item.warehouse_id or "") for item in fitems
+                           if item.warehouse_id}
+        if len(rule_warehouses) > 1:
+            raise HTTPException(409, "batch has conflicting warehouse assignments")
+        required_warehouse_id = next(iter(rule_warehouses), "")
+        address = detail.get("address") or {}
+        destination_region = str(
+            address.get("country") or address.get("country_code")
+            or address.get("countryCode") or "").strip().upper()
+        # Preserve the greenfield onboarding contract: a merchant with Catalog
+        # stock but no ERP warehouse yet gets one neutral default warehouse.
+        # Once warehouses exist, the package router below selects by region,
+        # priority and actual available stock instead of always using default.
+        await _default_warehouse(db, tid)
+        wid = await route_fulfillment_package(
+            db, tenant_id=tid, items=saga_items,
+            destination_region=destination_region,
+            required_warehouse_id=required_warehouse_id,
+            idempotency_key=f"fulfillment-route:{batch_id}:{order_id}")
+        if not wid:
+            if required_warehouse_id:
+                raise HTTPException(
+                    409, "rule-selected warehouse is inactive or lacks stock")
+            raise HTTPException(
+                409, "no active warehouse can fulfill the complete package")
         for item in fitems:
-            item.status = "shipped"
+            item.warehouse_id = wid
+        operation_key = f"fulfillment:{batch_id}:{order_id}"
+        try:
+            await enqueue_fulfillment_saga(
+                db, tenant_id=tid, batch_id=batch_id, order_id=order_id,
+                operation_key=operation_key, warehouse_id=wid,
+                carrier=carrier, tracking_no=tracking_no, items=saga_items)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        for item in fitems:
+            item.status = "shipping"
             item.tracking_no = tracking_no
-            item.shipped_at = now
+            item.shipped_at = None
 
-    batch.status = "shipped" if all(x.status == "shipped" for x in items) else "partial"
+    batch.status = "processing"
     batch.updated_at = now
-    record_audit(db, auth, action="fulfillment_batch.shipped",
+    record_audit(db, auth, action="fulfillment_batch.shipment_queued",
                  entity_type="fulfillment_batch", entity_id=batch_id,
                  after={"status": batch.status, "skipped": skipped})
     await db.commit()
+    # Advance immediately when possible.  The durable row remains the source
+    # of truth if either this call or the downstream RPC is unavailable.
+    await dispatch_pending_fulfillment_sagas(db=db)
+    await db.refresh(batch)
+    shipped = len([x for x in items if x.status == "shipped"])
     return {"ok": True, "status": batch.status,
-            "shipped": len(items) - len(skipped), "skipped": skipped}
+            "shipped": shipped, "queued": len(by_order) - len(skipped),
+            "skipped": skipped}
 # ============================================================
 # 9. 数据统计（Agent 问数，失败降级）
 # ============================================================
@@ -4373,10 +4848,24 @@ async def ops_health(auth: AuthContext = Depends(get_auth), db=Depends(get_db_er
             ErpOutboxEvent).where(ErpOutboxEvent.tenant_id == tid,
                                   ErpOutboxEvent.status.in_(
                                       ["pending", "processing"]))),
-        "pending_approvals": await db.scalar(
-            select(func.count()).select_from(ErpAgentApproval).where(
-                ErpAgentApproval.tenant_id == tid,
-                ErpAgentApproval.status == "pending")),
+        "fulfillment_sagas_failed": await db.scalar(
+            select(func.count()).select_from(ErpFulfillmentSaga).where(
+                ErpFulfillmentSaga.tenant_id == tid,
+                ErpFulfillmentSaga.status == "failed")),
+        "fulfillment_sagas_dead": await db.scalar(
+            select(func.count()).select_from(ErpFulfillmentSaga).where(
+                ErpFulfillmentSaga.tenant_id == tid,
+                ErpFulfillmentSaga.status.in_(["dead", "rejected"]))),
+        "fulfillment_sagas_pending": await db.scalar(
+            select(func.count()).select_from(ErpFulfillmentSaga).where(
+                ErpFulfillmentSaga.tenant_id == tid,
+                ErpFulfillmentSaga.status.in_([
+                    "pending", "processing", "stock_applied"]))),
+        # Agent approvals belong to the optional MCP consumer and are not
+        # queried by the commerce health/readiness surface.  Keeping this
+        # field at zero preserves the dashboard DTO without opening the Agent
+        # tables from the ERP database.
+        "pending_approvals": 0,
         "overdue_purchase_orders": await db.scalar(
             select(func.count()).select_from(ErpPurchaseOrder).where(
                 ErpPurchaseOrder.tenant_id == tid,
@@ -4401,11 +4890,13 @@ async def ops_health(auth: AuthContext = Depends(get_auth), db=Depends(get_db_er
     checks = {key: int(value or 0) for key, value in checks.items()}
     critical = (checks["outbox_failed"] or
                 checks["outbox_dead"] or
+                checks["fulfillment_sagas_failed"] or
+                checks["fulfillment_sagas_dead"] or
                 checks["overdue_purchase_orders"] or
                 checks["follow_ups_awaiting_connector"] or
                 checks["follow_ups_failed"])
-    warning = checks["outbox_pending"] or checks["pending_approvals"] or checks[
-        "shipments_unpolled"]
+    warning = (checks["outbox_pending"] or checks["fulfillment_sagas_pending"] or
+               checks["pending_approvals"] or checks["shipments_unpolled"])
     status = "critical" if critical else "warn" if warning else "green"
     return {"tenant_id": tid, "status": status, "checks": checks,
             "generated_at": now.isoformat()}
@@ -4764,10 +5255,20 @@ async def _analytics_overview_buyer_agg(db, ptid: str,
                        "failed, falling back to PG direct query",
                        exc_info=True)
     buyer = await erp_order_client.analytics_overview(
-        ptid, source="shopfront", since=since, limit=1000, db=db)
-    # The Order service owns the event table and returns the normalized
-    # aggregation DTO.  Keep this adapter deliberately lossless so the shared
-    # response shaper has one contract for local and split deployments.
+        ptid, source="shopfront", since=since, limit=1000,
+        platform_scope=True, db=db)
+    # Order returns a generic event aggregation DTO.  The Data API contract
+    # exposes the checkout funnel as a named field, so normalize the RPC
+    # response at this boundary instead of making the shared response shaper
+    # depend on which backend happened to serve the request.
+    buyer = dict(buyer or {})
+    funnel_names = {"product_view", "add_to_cart", "begin_checkout",
+                    "payment_success", "payment_fail"}
+    buyer.setdefault(
+        "funnel",
+        [row for row in buyer.get("events", [])
+         if row.get("event") in funnel_names],
+    )
     return buyer
 
 
@@ -4887,6 +5388,7 @@ async def _shop_order_public(order: dict, buyer=None) -> dict:
         "total_cents": order.get("total_cents", 0),
         "currency": order.get("currency", "USD"),
         "address": order.get("address", {}),
+        "subscription": order.get("subscription"),
         "items": [{
             "id": item.get("id", ""),
             "product_id": item.get("product_id", ""),
@@ -4896,6 +5398,8 @@ async def _shop_order_public(order: dict, buyer=None) -> dict:
             "variant_label": item.get("variant_label", ""),
             "unit_price_cents": item.get("unit_price_cents", 0),
             "qty": item.get("qty", 0),
+            "sale_snapshot": item.get("sale_snapshot") or {},
+            "customization": item.get("customization") or {},
         } for item in items],
         "shipments": [{
             "id": shipment.get("id", ""),
@@ -4907,70 +5411,325 @@ async def _shop_order_public(order: dict, buyer=None) -> dict:
         "paid_at": order.get("paid_at"),
         "created_at": order.get("created_at"),
     }
-@router.get("/shop/orders")
-async def list_shop_orders(status: str = "", q: str = "",
-                           auth: AuthContext = Depends(get_auth)):
-    """当前租户店铺的全状态订单，不按买家租户泄露数据。"""
-    keyword = q.strip()
-    async with session_for(ERP) as db:
-        orders = await erp_order_client.tenant_orders(
-            auth.tenant_id, status=status, limit=200, db=db)
-        result = []
-        for order in orders:
-            detail = await erp_order_client.order_detail(
-                order["id"], auth.tenant_id, db=db)
-            buyer = await platform_client.user_brief(
-                detail.get("user_id", ""), db=db)
-            result.append(await _shop_order_public(detail, ns(buyer)))
-        if keyword:
-            result = [row for row in result if keyword.lower() in (
-                str(row.get("order_no", "")) + " " +
-                str(row.get("guest_email", "")) + " " +
-                str(row.get("buyer_email", ""))).lower()]
-        return {"orders": result}
 
 
-@router.get("/shop/orders/export.csv")
-async def export_shop_orders(auth: AuthContext = Depends(get_auth)):
-    import csv
+# ``tenant_orders_page`` is an Order-owner RPC: its ``total`` is calculated
+# before its SQL ``OFFSET/LIMIT`` and therefore remains the only source of
+# truth for the workbench page metadata.  Do not replace this with a larger
+# local prefix followed by Python slicing; that was the former 200-row data
+# loss bug in this view.
+_SHOP_ORDER_PAGE_MAX = 10_000
+_SHOP_ORDER_PAGE_SIZE_MAX = 100
+_SHOP_ORDER_EXPORT_MAX_ROWS = 500
+_SHOP_ORDER_SEARCH_MAX_SCAN = 1_000
+_SHOP_ORDER_SCAN_PAGE_SIZE = 100
 
-    async with session_for(ERP) as db:
-        orders = await erp_order_client.tenant_orders(
-            auth.tenant_id, limit=10_000, db=db)
-        details = [await erp_order_client.order_detail(
-            order["id"], auth.tenant_id, db=db) for order in orders]
-        users = {detail.get("user_id", ""): ns(await platform_client.user_brief(
-            detail.get("user_id", ""), db=db)) for detail in details
-                 if detail.get("user_id")}
+
+def _shop_order_page_envelope(data, *, offset: int, limit: int) -> tuple[list[dict], int, bool]:
+    """Validate one exact, Order-owned page before ERP serializes it.
+
+    A missing total or an echoed offset/limit mismatch is not a harmless
+    compatibility issue: returning an apparent final page would hide orders.
+    Fail closed instead so the operator can retry after the owner service is
+    healthy again.
+    """
+    if not isinstance(data, dict):
+        raise HTTPException(503, "Order pagination response is invalid")
+    rows = data.get("orders")
+    total = data.get("total")
+    declared_offset = data.get("offset")
+    declared_limit = data.get("limit")
+    if (not isinstance(rows, list)
+            or not isinstance(total, int) or isinstance(total, bool)
+            or total < 0
+            or declared_offset != offset or declared_limit != limit
+            or len(rows) > limit
+            or any(not isinstance(row, dict) or not str(row.get("id") or "")
+                   for row in rows)):
+        raise HTTPException(503, "Order pagination response is incomplete")
+    has_more = data.get("has_more")
+    if not isinstance(has_more, bool):
+        raise HTTPException(503, "Order pagination response is incomplete")
+    return rows, total, has_more
+
+
+async def _shop_order_source_page(db, tenant_id: str, *, status: str,
+                                  limit: int, offset: int) -> tuple[list[dict], int, bool]:
+    data = await erp_order_client.tenant_orders_page(
+        tenant_id, status=status, limit=limit, offset=offset, db=db)
+    return _shop_order_page_envelope(data, offset=offset, limit=limit)
+
+
+async def _collect_shop_order_source_rows(db, tenant_id: str, *, status: str,
+                                          max_rows: int) -> list[dict]:
+    """Read a complete bounded Order set, detecting a moving source set.
+
+    CSV must never return the first N rows when the owner reports more.  A
+    direct in-process transaction is not available across the ERP/Order
+    boundary, so compare the owner ``total``, offsets and identities on every
+    page and make the caller retry if the set moves during collection.
+    """
+    offset = 0
+    expected_total: int | None = None
+    rows: list[dict] = []
+    seen_ids: set[str] = set()
+    while True:
+        batch, total, has_more = await _shop_order_source_page(
+            db, tenant_id, status=status, limit=_SHOP_ORDER_SCAN_PAGE_SIZE,
+            offset=offset)
+        if expected_total is None:
+            expected_total = total
+            if expected_total > max_rows:
+                raise HTTPException(
+                    422,
+                    f"orders export/search exceeds the synchronous {max_rows}-row limit; refine filters or use explicit export pages",
+                )
+        elif total != expected_total:
+            raise HTTPException(409, "orders changed while collecting; retry")
+
+        expected_has_more = offset + len(batch) < expected_total
+        if has_more != expected_has_more:
+            raise HTTPException(409, "orders changed while collecting; retry")
+        if expected_has_more and not batch:
+            raise HTTPException(409, "orders changed while collecting; retry")
+        for row in batch:
+            order_id = str(row["id"])
+            if order_id in seen_ids:
+                raise HTTPException(409, "orders changed while collecting; retry")
+            seen_ids.add(order_id)
+        rows.extend(batch)
+        if not expected_has_more:
+            break
+        offset += len(batch)
+
+    if expected_total is None or len(rows) != expected_total:
+        raise HTTPException(409, "orders changed while collecting; retry")
+    return rows
+
+
+async def _shop_order_buyer(db, user_id: str, cache: dict[str, dict]) -> dict:
+    """Resolve one buyer once through the Platform authority."""
+    if not user_id:
+        return {}
+    if user_id not in cache:
+        buyer = await platform_client.user_brief(user_id, db=db)
+        if not isinstance(buyer, dict):
+            raise HTTPException(503, "Platform buyer response is invalid")
+        cache[user_id] = buyer
+    return cache[user_id]
+
+
+async def _shop_order_public_rows(db, tenant_id: str, source_rows: list[dict], *,
+                                  buyer_cache: dict[str, dict] | None = None,
+                                  require_unchanged: bool = False) -> list[dict]:
+    """Hydrate only the current page through the Order detail RPC.
+
+    List pages deliberately do not query the Order database from ERP.  Export
+    and exhaustive keyword search additionally compare ``updated_at`` to the
+    source page, so a CSV is either complete or rejected instead of mixing
+    pre- and post-update order facts.
+    """
+    buyers = buyer_cache if buyer_cache is not None else {}
+    output: list[dict] = []
+    for source in source_rows:
+        order_id = str(source["id"])
+        detail = await erp_order_client.order_detail(order_id, tenant_id, db=db)
+        if not isinstance(detail, dict) or str(detail.get("id") or "") != order_id:
+            raise HTTPException(503, "Order detail response is invalid")
+        if require_unchanged:
+            source_updated = source.get("updated_at")
+            detail_updated = detail.get("updated_at")
+            if not source_updated or not detail_updated or source_updated != detail_updated:
+                raise HTTPException(409, "orders changed while collecting; retry")
+        buyer = await _shop_order_buyer(db, str(detail.get("user_id") or ""), buyers)
+        output.append(await _shop_order_public(detail, ns(buyer)))
+    return output
+
+
+async def _shop_order_keyword_source_rows(db, tenant_id: str, *, status: str,
+                                          keyword: str) -> tuple[list[dict], dict[str, dict]]:
+    """Return an exact, bounded keyword result set before local pagination.
+
+    Registered buyer emails belong to Platform rather than Order, so this
+    cannot be expressed as an Order SQL predicate.  We scan the complete
+    owner-owned set only up to a conservative bound and reject broader scans
+    rather than claim a partial email-search result.
+    """
+    source_rows = await _collect_shop_order_source_rows(
+        db, tenant_id, status=status, max_rows=_SHOP_ORDER_SEARCH_MAX_SCAN)
+    needle = keyword.casefold()
+    buyer_cache: dict[str, dict] = {}
+    matched: list[dict] = []
+    for source in source_rows:
+        buyer = await _shop_order_buyer(
+            db, str(source.get("user_id") or ""), buyer_cache)
+        haystack = " ".join((
+            str(source.get("order_no") or ""),
+            str(source.get("guest_email") or ""),
+            str(buyer.get("email") or ""),
+        )).casefold()
+        if needle in haystack:
+            matched.append(source)
+    return matched, buyer_cache
+
+
+def _shop_order_page_meta(*, page: int, page_size: int, total: int,
+                          row_count: int) -> dict:
+    offset = (page - 1) * page_size
+    return {
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "has_more": offset + row_count < total,
+    }
+
+
+def _shop_order_csv_safe(value) -> str:
+    """Keep supplier/buyer/product text from becoming an Excel formula."""
+    text = "" if value is None else str(value)
+    return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
+
+
+def _shop_orders_csv(rows: list[dict]) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["订单号", "状态", "币种", "小计(元)", "运费(元)",
                      "折扣(元)", "总额(元)", "下单时间", "支付时间",
                      "商品清单", "买家邮箱", "收件人", "电话", "国家",
                      "详细地址"])
-    for order in details:
-        address = order.get("address", {})
-        items = order.get("items", [])
+    for order in rows:
+        address = order.get("address") or {}
+        address = address if isinstance(address, dict) else {}
+        items = order.get("items") or []
+        items = items if isinstance(items, list) else []
+        product_list = " | ".join(
+            f"{item.get('product_name', '')} x{item.get('qty', 0)}"
+            for item in items if isinstance(item, dict))
         writer.writerow([
-            order.get("order_no", ""), order.get("status", ""), order.get("currency", "USD"),
-            f"{order.get('subtotal_cents', 0) / 100:.2f}",
-            f"{order.get('shipping_fee_cents', 0) / 100:.2f}",
-            f"{order.get('discount_cents', 0) / 100:.2f}",
-            f"{order.get('total_cents', 0) / 100:.2f}",
-            order.get("created_at", ""), order.get("paid_at") or "",
-            " | ".join(f"{item.get('product_name', '')} x{item.get('qty', 0)}"
-                       for item in items),
-            (users.get(order.get("user_id", "")).email if users.get(order.get("user_id", ""))
-            else "") or order.get("guest_email", ""),
-            address.get("name", ""), address.get("phone", ""),
-            address.get("country", ""),
-            ", ".join(x for x in [address.get("line1"), address.get("line2"),
-                                   address.get("city"), address.get("state"),
-                                   address.get("zip")] if x),
+            _shop_order_csv_safe(order.get("order_no", "")),
+            _shop_order_csv_safe(order.get("status", "")),
+            _shop_order_csv_safe(order.get("currency", "USD")),
+            f"{int(order.get('subtotal_cents', 0) or 0) / 100:.2f}",
+            f"{int(order.get('shipping_fee_cents', 0) or 0) / 100:.2f}",
+            f"{int(order.get('discount_cents', 0) or 0) / 100:.2f}",
+            f"{int(order.get('total_cents', 0) or 0) / 100:.2f}",
+            _shop_order_csv_safe(order.get("created_at", "")),
+            _shop_order_csv_safe(order.get("paid_at") or ""),
+            _shop_order_csv_safe(product_list),
+            _shop_order_csv_safe(order.get("buyer_email", "")),
+            _shop_order_csv_safe(address.get("name", "")),
+            _shop_order_csv_safe(address.get("phone", "")),
+            _shop_order_csv_safe(address.get("country", "")),
+            _shop_order_csv_safe(", ".join(
+                str(value) for value in [address.get("line1"), address.get("line2"),
+                                          address.get("city"), address.get("state"),
+                                          address.get("zip")] if value)),
         ])
-    return Response(content="\ufeff" + buf.getvalue(), media_type="text/csv",
-                    headers={"Content-Disposition":
-                             "attachment; filename=orders_export.csv"})
+    return "\ufeff" + buf.getvalue()
+
+
+@router.get("/shop/orders")
+async def list_shop_orders(
+        status: str = Query("", max_length=32),
+        q: str = Query("", max_length=128),
+        page: int = Query(1, ge=1, le=_SHOP_ORDER_PAGE_MAX),
+        page_size: int = Query(50, ge=1, le=_SHOP_ORDER_PAGE_SIZE_MAX),
+        auth: AuthContext = Depends(get_auth)):
+    """Return one stable, tenant-owned workbench order page.
+
+    ``q`` supports order number plus guest/registered buyer email.  Because
+    the latter crosses the Platform identity boundary, it is exhaustive only
+    within the explicit 1,000-row synchronous scan limit; broader searches
+    fail rather than pretending the current page is complete.
+    """
+    keyword = q.strip()
+    offset = (page - 1) * page_size
+    async with session_for(ERP) as db:
+        if keyword:
+            source_rows, buyer_cache = await _shop_order_keyword_source_rows(
+                db, auth.tenant_id, status=status, keyword=keyword)
+            total = len(source_rows)
+            page_rows = source_rows[offset:offset + page_size]
+            result = await _shop_order_public_rows(
+                db, auth.tenant_id, page_rows, buyer_cache=buyer_cache,
+                require_unchanged=True)
+        else:
+            page_rows, total, _ = await _shop_order_source_page(
+                db, auth.tenant_id, status=status, limit=page_size,
+                offset=offset)
+            result = await _shop_order_public_rows(
+                db, auth.tenant_id, page_rows)
+        pagination = _shop_order_page_meta(
+            page=page, page_size=page_size, total=total,
+            row_count=len(result))
+        return {"orders": result, "pagination": pagination, **pagination,
+                "limit": page_size, "offset": offset}
+
+
+@router.get("/shop/orders/export.csv")
+async def export_shop_orders(
+        status: str = Query("", max_length=32),
+        q: str = Query("", max_length=128),
+        page: int = Query(0, ge=0, le=_SHOP_ORDER_PAGE_MAX),
+        page_size: int = Query(_SHOP_ORDER_EXPORT_MAX_ROWS, ge=1,
+                               le=_SHOP_ORDER_EXPORT_MAX_ROWS),
+        auth: AuthContext = Depends(get_auth)):
+    """Export a complete safe-size CSV, or one explicitly labeled CSV page.
+
+    ``page=0`` (the compatibility default) means a complete export and is
+    rejected before any CSV bytes are returned when it would exceed 500 rows.
+    ``page>=1`` intentionally exports only that numbered page and advertises
+    the total/continuation in response headers; callers can page through all
+    records without any hidden truncation.
+    """
+    keyword = q.strip()
+    offset = (page - 1) * page_size if page else 0
+    if page and offset > 1_000_000:
+        raise HTTPException(422, "export page offset is too large")
+    async with session_for(ERP) as db:
+        if keyword:
+            source_rows, buyer_cache = await _shop_order_keyword_source_rows(
+                db, auth.tenant_id, status=status, keyword=keyword)
+            total = len(source_rows)
+            if page == 0:
+                if total > _SHOP_ORDER_EXPORT_MAX_ROWS:
+                    raise HTTPException(
+                        422,
+                        f"orders export exceeds the synchronous {_SHOP_ORDER_EXPORT_MAX_ROWS}-row limit; refine filters or use explicit page/page_size export",
+                    )
+                selected = source_rows
+            else:
+                selected = source_rows[offset:offset + page_size]
+            rows = await _shop_order_public_rows(
+                db, auth.tenant_id, selected, buyer_cache=buyer_cache,
+                require_unchanged=True)
+        elif page == 0:
+            source_rows = await _collect_shop_order_source_rows(
+                db, auth.tenant_id, status=status,
+                max_rows=_SHOP_ORDER_EXPORT_MAX_ROWS)
+            total = len(source_rows)
+            rows = await _shop_order_public_rows(
+                db, auth.tenant_id, source_rows, require_unchanged=True)
+        else:
+            selected, total, _ = await _shop_order_source_page(
+                db, auth.tenant_id, status=status, limit=page_size,
+                offset=offset)
+            rows = await _shop_order_public_rows(
+                db, auth.tenant_id, selected, require_unchanged=True)
+
+    has_more = page > 0 and offset + len(rows) < total
+    filename = (f"orders_export_page_{page}.csv" if page
+                else "orders_export.csv")
+    return Response(
+        content=_shop_orders_csv(rows), media_type="text/csv",
+        headers={
+            "Content-Disposition": f"attachment; filename={filename}",
+            "X-Export-Complete": "true" if page == 0 else "false",
+            "X-Export-Page": str(page),
+            "X-Export-Page-Size": str(len(rows) if page == 0 else page_size),
+            "X-Export-Total": str(total),
+            "X-Export-Has-More": "true" if has_more else "false",
+        })
 
 
 @router.get("/shop/orders/{order_id}")
@@ -5067,8 +5826,11 @@ async def approve_shop_refund(request_id: str,
         rr = await _shop_refund_for_tenant(db, auth.tenant_id, request_id)
         if not rr:
             raise HTTPException(404, "refund request not found")
-        return await erp_order_client.decide_refund(
-            request_id, auth.tenant_id, "approved", actor_id=auth.user_id, db=db)
+        # Order owns the payment provider and validates terminal refund
+        # success before it marks the request approved.  ERP must never turn
+        # an operator click into a local-only "approved" status.
+        return await erp_order_client.approve_refund(
+            request_id, auth.tenant_id, actor_id=auth.user_id, db=db)
 
 
 @router.post("/shop/refund-requests/{request_id}/reject")
@@ -6210,14 +6972,21 @@ async def erp_shop_profile(auth: AuthContext = Depends(get_auth),
 
     - 无店铺行 → 返回 shop=None，前端提示入驻申请
     - 店铺非 active → 商品前台不可见（即使 active=True）
+    - 平台自营租户 → 使用平台默认店铺，不进入商家入驻流程
     """
     tid = auth.tenant_id
-    shop = await platform_client.seller_shop_by_tenant(tid, db=db)
+    is_platform_shop = tid == await platform_tenant_id(db)
+    # 自营店是平台默认门面。它由 Platform 服务惰性创建，不能因为尚未
+    # 创建 SellerShop 行而被错误展示成“未入驻商家”。
+    shop = (await platform_client.ensure_platform_shop(db=db)
+            if is_platform_shop
+            else await platform_client.seller_shop_by_tenant(tid, db=db))
     product_stats = await catalog_client.product_stats(tenant_id=tid, db=db)
     n_total = product_stats.get("products", {}).get("total", 0)
     n_active = product_stats.get("products", {}).get("active", 0)
     if not shop.get("exists"):
-        return {"shop": None, "product_total": int(n_total),
+        return {"shop": None, "is_platform_shop": False,
+                "product_total": int(n_total),
                 "product_active": int(n_active),
                 "frontend_visible": False,
                 "storefront_url": "",
@@ -6230,14 +6999,16 @@ async def erp_shop_profile(auth: AuthContext = Depends(get_auth),
                  "description": shop["description"], "status": shop["status"],
                  "commission_rate_bps": shop["commission_rate_bps"],
                  "store_names": shop.get("store_names", {})},
+        "is_platform_shop": is_platform_shop,
         "product_total": int(n_total), "product_active": int(n_active),
         "frontend_visible": bool(active and n_active > 0),
         "storefront_url": f"{base}/shop/{shop['store_slug']}" if active else "",
-        "hint": ("营业中" if active else
+        "hint": ("自营店营业中" if is_platform_shop and active else
+                 ("营业中" if active else
                  ("审核通过，等待激活" if shop["status"] == "approved" else
                   ("入驻审核中" if shop["status"] == "apply" else
                    ("入驻被拒绝，可重新申请" if shop["status"] == "rejected"
-                    else "店铺已冻结")))),
+                    else "店铺已冻结"))))),
     }
 
 
@@ -6301,6 +7072,7 @@ def _payout_public(p: dict) -> dict:
 
 class PayoutRequestIn(BaseModel):
     amount_cents: int = Field(..., gt=0)
+    currency: str = Field("", pattern=r"^(|[A-Za-z]{3})$")
     method: str = Field("bank", max_length=32)
     account_info: str = Field("", max_length=512)
     note: str = Field("", max_length=255)
@@ -6447,11 +7219,13 @@ async def erp_request_payout(body: PayoutRequestIn,
         raise HTTPException(400, "shop must be active to request payout")
     data = await erp_order_client.request_payout(
         auth.tenant_id, {"amount_cents": body.amount_cents,
+                         "currency": body.currency.upper(),
                          "method": body.method, "account_info": body.account_info,
                          "note": body.note}, db=db)
     record_audit(db, auth, action="settlement.payout.request",
                  entity_type="seller_payout", entity_id=data.get("payout", {}).get("id", ""),
-                 after={"amount_cents": body.amount_cents})
+                 after={"amount_cents": body.amount_cents,
+                        "currency": body.currency.upper()})
     await db.commit()
     return {"ok": True, "payout": _payout_public(data.get("payout", {}))}
 
@@ -6460,34 +7234,321 @@ async def erp_request_payout(body: PayoutRequestIn,
 # 14. CRM（跨境 B2B 客户管理 + Agent 智能）
 # ============================================================
 class CrmContactIn(BaseModel):
-    name: str = ""
-    company: str = ""
-    email: str = ""
-    phone: str = ""
-    country: str = ""
-    language: str = "en"
-    timezone: str = "UTC"
-    currency: str = "USD"
-    tags: list[str] = []
-    segment: str = ""
-    status: str = "lead"
-    note: str = ""
+    name: str = Field(default="", max_length=128)
+    company: str = Field(default="", max_length=160)
+    email: str = Field(default="", max_length=255)
+    phone: str = Field(default="", max_length=64)
+    country: str = Field(default="", max_length=64)
+    language: str = Field(default="en", max_length=16)
+    timezone: str = Field(default="UTC", max_length=48)
+    currency: str = Field(default="USD", max_length=8)
+    tags: list[str] = Field(default_factory=list)
+    segment: str = Field(default="", max_length=48)
+    status: str = Field(default="lead", max_length=24)
+    account_id: str = Field(default="", max_length=36)
+    lead_source: str = Field(default="", max_length=48)
+    owner_id: str = Field(default="", max_length=36)
+    lifecycle_stage: Literal["lead", "marketing_qualified", "sales_qualified", "customer", "evangelist"] = "lead"
+    custom_fields: dict = Field(default_factory=dict)
+    note: str = Field(default="", max_length=10000)
 
+    @field_validator("currency")
+    @classmethod
+    def valid_currency(cls, v):
+        v = v.upper().strip()
+        if not re.fullmatch(r"[A-Z]{3}", v):
+            raise ValueError("currency must be a 3-letter ISO code")
+        return v
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v):
+        value = (v or "").strip().lower()
+        if value and ("@" not in value or len(value) > 255):
+            raise ValueError("email must be valid")
+        return value
+
+
+class CrmContactMergeIn(BaseModel):
+    secondary_id: str = Field(min_length=1, max_length=36)
+
+
+CRM_DEAL_STAGES = ("qualification", "discovery", "proposal", "negotiation", "closed_won", "closed_lost")
+CRM_DEAL_REASONS = ("", "price", "timing", "competition", "no_budget", "not_fit", "other")
+CRM_DEAL_STAGE_DEFAULTS = {
+    "qualification": {"probability_bps": 1000, "forecast_category": "pipeline"},
+    "discovery": {"probability_bps": 2500, "forecast_category": "pipeline"},
+    "proposal": {"probability_bps": 5000, "forecast_category": "best_case"},
+    "negotiation": {"probability_bps": 7500, "forecast_category": "commit"},
+}
+CRM_PIPELINE_DEFAULT_NAME = "Sales pipeline"
+CRM_PIPELINE_DEFAULT_STAGES = (
+    {"key": "qualification", "name": "Qualification", "sort_order": 10,
+     "probability_bps": 1000, "forecast_category": "pipeline", "closed_state": "open"},
+    {"key": "discovery", "name": "Discovery", "sort_order": 20,
+     "probability_bps": 2500, "forecast_category": "pipeline", "closed_state": "open"},
+    {"key": "proposal", "name": "Proposal", "sort_order": 30,
+     "probability_bps": 5000, "forecast_category": "best_case", "closed_state": "open"},
+    {"key": "negotiation", "name": "Negotiation", "sort_order": 40,
+     "probability_bps": 7500, "forecast_category": "commit", "closed_state": "open"},
+    {"key": "closed_won", "name": "Closed won", "sort_order": 50,
+     "probability_bps": 10000, "forecast_category": "closed", "closed_state": "won"},
+    {"key": "closed_lost", "name": "Closed lost", "sort_order": 60,
+     "probability_bps": 0, "forecast_category": "omitted", "closed_state": "lost"},
+)
+
+class CrmAccountIn(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    domain: str = Field(default="", max_length=255)
+    industry: str = Field(default="", max_length=96)
+    country: str = Field(default="", max_length=64)
+    owner_id: str = Field(default="", max_length=36)
+    note: str = Field(default="", max_length=10000)
+
+
+class CrmPipelineIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    is_default: bool = False
+    sort_order: int = Field(default=0, ge=0, le=2_147_483_647)
+
+    @field_validator("name")
+    @classmethod
+    def valid_name(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("pipeline name is required")
+        return value
+
+
+class CrmPipelineStageIn(BaseModel):
+    key: str = Field(min_length=1, max_length=32)
+    name: str = Field(min_length=1, max_length=128)
+    sort_order: int = Field(default=0, ge=0, le=2_147_483_647)
+    probability_bps: int = Field(default=0, ge=0, le=10000)
+    forecast_category: Literal["pipeline", "best_case", "commit", "closed", "omitted"] = "pipeline"
+    is_closed: bool = False
+    closed_state: Literal["open", "won", "lost"] = "open"
+
+    @field_validator("key")
+    @classmethod
+    def valid_key(cls, value):
+        value = value.strip().lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", value):
+            raise ValueError("stage key must contain only lowercase letters, numbers, _ or -")
+        return value
+
+    @field_validator("name")
+    @classmethod
+    def valid_name(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("stage name is required")
+        return value
+
+    @model_validator(mode="after")
+    def validate_closed_state(self):
+        if self.is_closed != (self.closed_state != "open"):
+            raise ValueError("is_closed must match closed_state")
+        if self.closed_state == "won" and (self.probability_bps != 10000 or self.forecast_category != "closed"):
+            raise ValueError("won stage requires probability 10000 and closed forecast")
+        if self.closed_state == "lost" and (self.probability_bps != 0 or self.forecast_category != "omitted"):
+            raise ValueError("lost stage requires probability 0 and omitted forecast")
+        return self
+
+class CrmDealIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    account_id: str = Field(default="", max_length=36)
+    contact_id: str = Field(default="", max_length=36)
+    pipeline_id: str | None = Field(default=None, max_length=36)
+    stage: str | None = Field(default=None, max_length=32)
+    amount_cents: int = Field(default=0, ge=0, le=2_147_483_647)
+    probability_bps: int | None = Field(default=None, ge=0, le=10000)
+    forecast_category: Literal["pipeline", "best_case", "commit", "closed", "omitted"] | None = None
+    currency: str = "USD"
+    expected_close_at: str | None = None
+    outcome_reason: str = Field(default="", max_length=255)
+    owner_id: str = Field(default="", max_length=36)
+    note: str = Field(default="", max_length=10000)
+
+    @field_validator("currency")
+    @classmethod
+    def deal_currency(cls, v):
+        v = v.upper().strip()
+        if not re.fullmatch(r"[A-Z]{3}", v):
+            raise ValueError("currency must be a 3-letter ISO code")
+        return v
+
+    @field_validator("outcome_reason")
+    @classmethod
+    def deal_reason(cls, v):
+        if v not in CRM_DEAL_REASONS:
+            raise ValueError("invalid outcome reason")
+        return v
+
+    @field_validator("expected_close_at")
+    @classmethod
+    def valid_close_date(cls, v):
+        if v:
+            try: datetime.fromisoformat(v)
+            except ValueError: raise ValueError("expected_close_at must be ISO datetime")
+        return v
 
 class CrmInteractionIn(BaseModel):
-    contact_id: str
-    channel: str = "note"
-    direction: str = "out"
-    summary: str = ""
-    sentiment: str = ""
+    contact_id: str = Field(min_length=1, max_length=36)
+    channel: str = Field(default="note", max_length=24)
+    direction: str = Field(default="out", max_length=16)
+    summary: str = Field(default="", max_length=10000)
+    sentiment: str = Field(default="", max_length=16)
+    occurred_at: str | None = Field(default=None, max_length=64)
+    source: str = Field(default="", max_length=32)
+    external_id: str | None = Field(default=None, max_length=128)
+
+    @field_validator("external_id")
+    @classmethod
+    def normalize_external_id(cls, value):
+        value = value.strip() if value else None
+        return value or None
+
+
+class CrmInteractionCorrectionIn(BaseModel):
+    summary: str = Field(default="", max_length=10000)
+    channel: str = Field(default="note", max_length=24)
+    direction: str = Field(default="out", max_length=16)
+    sentiment: str = Field(default="", max_length=16)
+    occurred_at: str | None = Field(default=None, max_length=64)
+    source: str = Field(default="", max_length=32)
+    external_id: str | None = Field(default=None, max_length=128)
+
+    @field_validator("external_id")
+    @classmethod
+    def normalize_external_id(cls, value):
+        value = value.strip() if value else None
+        return value or None
 
 
 class CrmTaskIn(BaseModel):
-    contact_id: str
-    task_type: str = "follow_up"
-    priority: str = "normal"
-    due_at: str | None = None
-    note: str = ""
+    contact_id: str = Field(min_length=1, max_length=36)
+    task_type: str = Field(default="follow_up", max_length=32)
+    priority: Literal["high", "normal", "low"] = "normal"
+    due_at: str | None = Field(default=None, max_length=64)
+    note: str = Field(default="", max_length=4000)
+
+
+class CrmTaskUpdate(BaseModel):
+    """运营台编辑任务时允许的字段白名单。"""
+    contact_id: str | None = Field(default=None, min_length=1, max_length=36)
+    task_type: str | None = Field(default=None, max_length=32)
+    priority: Literal["high", "normal", "low"] | None = None
+    due_at: str | None = Field(default=None, max_length=64)
+    done: bool | None = None
+    note: str | None = Field(default=None, max_length=4000)
+
+    @model_validator(mode="after")
+    def reject_null_required_fields(self):
+        for field in ("contact_id", "task_type", "priority", "done", "note"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+
+class CrmTaskBulkUpdate(BaseModel):
+    task_ids: list[str] = Field(min_length=1, max_length=100)
+    done: bool
+
+    @model_validator(mode="after")
+    def valid_ids(self):
+        if len(set(self.task_ids)) != len(self.task_ids):
+            raise ValueError("task_ids must be unique")
+        if any(len(task_id) > 36 for task_id in self.task_ids):
+            raise ValueError("task_id is too long")
+        return self
+
+
+class CrmContactBulkUpdate(BaseModel):
+    """联系人批量运营更新；只暴露经过校验的 CRM 字段。"""
+    contact_ids: list[str] = Field(min_length=1, max_length=100)
+    owner_id: str | None = Field(default=None, max_length=36)
+    lifecycle_stage: Literal["lead", "marketing_qualified", "sales_qualified", "customer", "evangelist"] | None = None
+    tags: list[str] | None = Field(default=None, max_length=50)
+    tag_operation: Literal["add", "remove", "replace"] = "add"
+    custom_fields: dict | None = None
+
+    @model_validator(mode="after")
+    def require_update(self):
+        if (self.owner_id is None and self.lifecycle_stage is None
+                and self.tags is None and self.custom_fields is None):
+            raise ValueError("at least one update field is required")
+        if len(set(self.contact_ids)) != len(self.contact_ids):
+            raise ValueError("contact_ids must be unique")
+        if any(len(contact_id) > 36 for contact_id in self.contact_ids):
+            raise ValueError("contact_id is too long")
+        if any(len(tag) > 64 for tag in (self.tags or [])):
+            raise ValueError("tag is too long")
+        return self
+
+
+CRM_PROPERTY_TYPES = ("text", "number", "date", "boolean", "select")
+CRM_PROPERTY_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+CRM_PROPERTY_RESERVED_KEYS = {
+    "id", "name", "company", "email", "phone", "status", "tags",
+    "segment", "owner_id", "lifecycle_stage", "custom_fields",
+}
+
+
+class CrmPropertyDefinitionIn(BaseModel):
+    key: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=128)
+    type: Literal["text", "number", "date", "boolean", "select"] = "text"
+    options: list[str] = Field(default_factory=list, max_length=100)
+    required: bool = False
+    status: Literal["active", "archived"] = "active"
+    sort: int = Field(default=0, ge=0, le=100000)
+
+    @field_validator("key")
+    @classmethod
+    def valid_property_key(cls, value):
+        value = value.strip().lower()
+        if not CRM_PROPERTY_KEY_RE.fullmatch(value) or value in CRM_PROPERTY_RESERVED_KEYS:
+            raise ValueError("key must be lowercase snake_case and not a reserved field")
+        return value
+
+    @field_validator("options")
+    @classmethod
+    def valid_options(cls, value):
+        cleaned = list(dict.fromkeys(item.strip() for item in value if item.strip()))
+        if any(len(item) > 128 for item in cleaned):
+            raise ValueError("property option is too long")
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_select_options(self):
+        if self.type == "select" and not self.options:
+            raise ValueError("select property requires options")
+        if self.type != "select" and self.options:
+            raise ValueError("options are only supported for select properties")
+        return self
+
+
+class CrmSavedViewIn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    filters: dict = Field(default_factory=dict)
+    columns: list[str] = Field(default_factory=list, max_length=100)
+    sort: list[dict] = Field(default_factory=list, max_length=10)
+    status: Literal["active", "archived"] = "active"
+
+
+_CRM_IMPORT_MAX_ROWS = 5_000
+_CRM_IMPORT_MAX_BYTES = 5 * 1024 * 1024
+_CRM_IMPORT_ERROR_LIMIT = 50
+_CRM_IMPORT_COLUMNS = {
+    "name", "company", "email", "phone", "country", "language", "timezone",
+    "currency", "tags", "custom_fields", "segment", "status", "account_id", "lead_source",
+    "owner_id", "lifecycle_stage", "note",
+    # Read-only columns emitted by the export endpoint are accepted for a
+    # round-trip and intentionally ignored by CrmContactIn.
+    "id", "order_count", "lifetime_value_cents", "last_order_at",
+    "created_at", "updated_at",
+}
 
 
 class CrmEnrichIn(BaseModel):
@@ -6499,16 +7560,919 @@ class CrmDraftIn(BaseModel):
     lang: str = ""
 
 
+def _account_public(a: CrmAccount) -> dict:
+    return {"id": a.id, "name": a.name, "domain": a.domain, "industry": a.industry,
+            "country": a.country, "owner_id": a.owner_id, "note": a.note,
+            "archived_at": a.archived_at.isoformat() if a.archived_at else None,
+            "created_at": a.created_at.isoformat(), "updated_at": a.updated_at.isoformat()}
+
+
+def _deal_public(d: CrmDeal) -> dict:
+    return {"id": d.id, "name": d.name, "account_id": d.account_id, "contact_id": d.contact_id,
+            "pipeline_id": d.pipeline_id, "stage": d.stage, "amount_cents": d.amount_cents, "currency": d.currency,
+            "probability_bps": d.probability_bps, "forecast_category": d.forecast_category,
+            "expected_close_at": d.expected_close_at.isoformat() if d.expected_close_at else None,
+            "outcome_reason": d.outcome_reason, "owner_id": d.owner_id, "note": d.note,
+            "archived_at": d.archived_at.isoformat() if d.archived_at else None,
+            "created_at": d.created_at.isoformat(), "updated_at": d.updated_at.isoformat()}
+
+
+def _crm_stage_public(stage: CrmPipelineStage) -> dict:
+    return {"id": stage.id, "pipeline_id": stage.pipeline_id, "key": stage.key,
+            "name": stage.name, "sort_order": stage.sort_order,
+            "probability_bps": stage.probability_bps,
+            "forecast_category": stage.forecast_category,
+            "is_closed": stage.is_closed, "closed_state": stage.closed_state,
+            "archived_at": stage.archived_at.isoformat() if stage.archived_at else None,
+            "created_at": stage.created_at.isoformat(),
+            "updated_at": stage.updated_at.isoformat()}
+
+
+def _crm_pipeline_public(pipeline: CrmPipeline, stages: list[CrmPipelineStage] | None = None) -> dict:
+    return {"id": pipeline.id, "name": pipeline.name, "is_default": pipeline.is_default,
+            "sort_order": pipeline.sort_order,
+            "archived_at": pipeline.archived_at.isoformat() if pipeline.archived_at else None,
+            "created_at": pipeline.created_at.isoformat(),
+            "updated_at": pipeline.updated_at.isoformat(),
+            "stages": [_crm_stage_public(stage) for stage in (stages or [])]}
+
+
+async def _crm_default_pipeline(db, tid: str) -> CrmPipeline:
+    """Return (and lazily create) the tenant's default pipeline."""
+    pipeline = await db.scalar(select(CrmPipeline).where(
+        CrmPipeline.tenant_id == tid, CrmPipeline.is_default.is_(True),
+        CrmPipeline.archived_at.is_(None)).order_by(CrmPipeline.sort_order.asc(),
+                                                     CrmPipeline.id.asc()))
+    if not pipeline:
+        pipeline = await db.scalar(select(CrmPipeline).where(
+            CrmPipeline.tenant_id == tid, CrmPipeline.archived_at.is_(None)).order_by(
+                CrmPipeline.sort_order.asc(), CrmPipeline.id.asc()))
+    if pipeline:
+        pipeline.is_default = True
+        pipeline.updated_at = _now()
+    else:
+        candidate = CrmPipeline(
+            tenant_id=tid, name=CRM_PIPELINE_DEFAULT_NAME,
+            is_default=True, sort_order=0)
+        try:
+            async with db.begin_nested():
+                db.add(candidate)
+                await db.flush()
+            pipeline = candidate
+        except IntegrityError:
+            # The partial unique index is the authority when two first-use
+            # requests race for one tenant. The winner is safe to reuse.
+            pipeline = await db.scalar(select(CrmPipeline).where(
+                CrmPipeline.tenant_id == tid,
+                CrmPipeline.is_default.is_(True),
+                CrmPipeline.archived_at.is_(None)).order_by(
+                    CrmPipeline.sort_order.asc(), CrmPipeline.id.asc()))
+            if not pipeline:
+                raise HTTPException(409, "default pipeline creation conflict")
+    stage_exists = await db.scalar(select(CrmPipelineStage.id).where(
+        CrmPipelineStage.tenant_id == tid, CrmPipelineStage.pipeline_id == pipeline.id,
+        CrmPipelineStage.archived_at.is_(None)).limit(1))
+    if not stage_exists:
+        try:
+            async with db.begin_nested():
+                for spec in CRM_PIPELINE_DEFAULT_STAGES:
+                    db.add(CrmPipelineStage(
+                        tenant_id=tid, pipeline_id=pipeline.id,
+                        is_closed=spec["closed_state"] != "open", **spec))
+                await db.flush()
+        except IntegrityError:
+            # Another request completed the same deterministic default stage
+            # set. Anything short of that remains a real conflict.
+            stage_exists = await db.scalar(select(CrmPipelineStage.id).where(
+                CrmPipelineStage.tenant_id == tid,
+                CrmPipelineStage.pipeline_id == pipeline.id,
+                CrmPipelineStage.archived_at.is_(None)).limit(1))
+            if not stage_exists:
+                raise HTTPException(409, "default pipeline stage conflict")
+    await db.flush()
+    return pipeline
+
+
+async def _crm_pipeline(db, tid: str, pipeline_id: str, *, allow_archived: bool = False) -> CrmPipeline:
+    pipeline = await db.scalar(select(CrmPipeline).where(
+        CrmPipeline.id == pipeline_id, CrmPipeline.tenant_id == tid))
+    if not pipeline:
+        raise HTTPException(400, "pipeline not found")
+    if pipeline.archived_at is not None and not allow_archived:
+        raise HTTPException(409, "pipeline is archived")
+    return pipeline
+
+
+async def _crm_pipeline_stage(db, tid: str, pipeline_id: str, key: str,
+                              *, allow_archived: bool = False) -> CrmPipelineStage:
+    stage = await db.scalar(select(CrmPipelineStage).where(
+        CrmPipelineStage.tenant_id == tid, CrmPipelineStage.pipeline_id == pipeline_id,
+        CrmPipelineStage.key == key))
+    if not stage:
+        raise HTTPException(422, "stage is not valid for this pipeline")
+    if stage.archived_at is not None and not allow_archived:
+        raise HTTPException(409, "stage is archived")
+    return stage
+
+
+async def _crm_account(db, tid: str, account_id: str, *, allow_archived: bool = False):
+    if not account_id:
+        return None
+    row = await db.scalar(select(CrmAccount).where(CrmAccount.id == account_id,
+                                                   CrmAccount.tenant_id == tid))
+    if not row:
+        raise HTTPException(400, "account not found")
+    if row.archived_at is not None and not allow_archived:
+        raise HTTPException(409, "account is archived")
+    return row
+
+
+async def _crm_contact(db, tid: str, contact_id: str, *, allow_archived: bool = False):
+    if not contact_id:
+        return None
+    row = await db.scalar(select(CrmContact).where(CrmContact.id == contact_id,
+                                                   CrmContact.tenant_id == tid)
+                          .with_for_update())
+    if not row:
+        raise HTTPException(400, "contact not found")
+    if row.merged_into_id:
+        raise HTTPException(409, "contact has been merged")
+    if row.archived_at is not None and not allow_archived:
+        raise HTTPException(409, "contact is archived")
+    return row
+
+
+def _crm_require_active(row, label: str):
+    if getattr(row, "merged_into_id", None):
+        raise HTTPException(409, f"{label} has been merged")
+    if row.archived_at is not None:
+        raise HTTPException(409, f"{label} is archived")
+    return row
+
+
+@router.get("/crm/accounts")
+async def crm_list_accounts(search: str = "", include_archived: bool = False,
+                            page: int = Query(1, ge=1),
+                            page_size: int = Query(50, ge=1, le=200),
+                            auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    stmt = select(CrmAccount).where(CrmAccount.tenant_id == auth.tenant_id)
+    if not include_archived:
+        stmt = stmt.where(CrmAccount.archived_at.is_(None))
+    if search:
+        stmt = stmt.where(CrmAccount.name.ilike(f"%{search}%"))
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(stmt.order_by(CrmAccount.name.asc(), CrmAccount.id.asc())
+                             .offset((page - 1) * page_size).limit(page_size))).all()
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "accounts": [_account_public(a) for a in rows]}
+
+
+@router.post("/crm/accounts")
+async def crm_create_account(body: CrmAccountIn, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    exists = await db.scalar(select(CrmAccount).where(CrmAccount.tenant_id == auth.tenant_id, CrmAccount.name == body.name))
+    if exists:
+        raise HTTPException(409, "account already exists")
+    a = CrmAccount(tenant_id=auth.tenant_id, **body.model_dump())
+    db.add(a); await db.flush()
+    record_audit(db, auth, action="crm.account.create", entity_type="crm_account",
+                 entity_id=a.id, after={"name": a.name})
+    await db.commit(); await db.refresh(a)
+    return {"ok": True, "account": _account_public(a)}
+
+
+@router.post("/crm/accounts/{account_id}/archive")
+async def crm_archive_account(account_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    a = await db.scalar(select(CrmAccount).where(CrmAccount.id == account_id, CrmAccount.tenant_id == auth.tenant_id))
+    if not a: raise HTTPException(404, "account not found")
+    active_contact = await db.scalar(select(CrmContact.id).where(
+        CrmContact.tenant_id == auth.tenant_id, CrmContact.account_id == account_id,
+        CrmContact.archived_at.is_(None)).limit(1))
+    active_deal = await db.scalar(select(CrmDeal.id).where(
+        CrmDeal.tenant_id == auth.tenant_id, CrmDeal.account_id == account_id,
+        CrmDeal.archived_at.is_(None)).limit(1))
+    if active_contact or active_deal:
+        raise HTTPException(409, "account has active contacts or deals; migrate or archive them first")
+    if a.archived_at is None:
+        a.archived_at = _now(); a.updated_at = _now()
+    record_audit(db, auth, action="crm.account.archive", entity_type="crm_account",
+                 entity_id=a.id, after={"archived_at": a.archived_at.isoformat()})
+    await db.commit(); await db.refresh(a)
+    return {"ok": True, "account": _account_public(a)}
+
+
+@router.post("/crm/accounts/{account_id}/restore")
+async def crm_restore_account(account_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    a = await db.scalar(select(CrmAccount).where(CrmAccount.id == account_id, CrmAccount.tenant_id == auth.tenant_id))
+    if not a: raise HTTPException(404, "account not found")
+    a.archived_at = None; a.updated_at = _now()
+    record_audit(db, auth, action="crm.account.restore", entity_type="crm_account",
+                 entity_id=a.id, after={"archived_at": None})
+    await db.commit(); await db.refresh(a)
+    return {"ok": True, "account": _account_public(a)}
+
+@router.get("/crm/accounts/{account_id}")
+async def crm_get_account(account_id: str,
+                           contacts_page: int = Query(1, ge=1),
+                           contacts_page_size: int = Query(50, ge=1, le=200),
+                           deals_page: int = Query(1, ge=1),
+                           deals_page_size: int = Query(50, ge=1, le=200),
+                           auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    a = await db.scalar(select(CrmAccount).where(CrmAccount.id == account_id, CrmAccount.tenant_id == auth.tenant_id))
+    if not a: raise HTTPException(404, "account not found")
+    # Detail remains backward compatible while allowing independently paged
+    # related collections through query parameters.
+    contacts = select(CrmContact).where(CrmContact.tenant_id == auth.tenant_id,
+                                        CrmContact.account_id == account_id,
+                                        CrmContact.archived_at.is_(None))
+    deals = select(CrmDeal).where(CrmDeal.tenant_id == auth.tenant_id,
+                                  CrmDeal.account_id == account_id,
+                                  CrmDeal.archived_at.is_(None))
+    contacts_total = await db.scalar(select(func.count()).select_from(contacts.subquery()))
+    deals_total = await db.scalar(select(func.count()).select_from(deals.subquery()))
+    contact_rows = (await db.scalars(contacts.order_by(CrmContact.name.asc(), CrmContact.id.asc())
+                                     .offset((contacts_page - 1) * contacts_page_size).limit(contacts_page_size))).all()
+    deal_rows = (await db.scalars(deals.order_by(CrmDeal.updated_at.desc(), CrmDeal.id.asc())
+                                  .offset((deals_page - 1) * deals_page_size).limit(deals_page_size))).all()
+    return {"account": _account_public(a), "contacts": [_contact_public(c) for c in contact_rows],
+            "contacts_total": int(contacts_total or 0), "contacts_page": contacts_page,
+            "contacts_page_size": contacts_page_size, "deals": [_deal_public(d) for d in deal_rows],
+            "deals_total": int(deals_total or 0), "deals_page": deals_page,
+            "deals_page_size": deals_page_size}
+
+
+@router.put("/crm/accounts/{account_id}")
+async def crm_update_account(account_id: str, body: CrmAccountIn, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    a = await db.scalar(select(CrmAccount).where(CrmAccount.id == account_id, CrmAccount.tenant_id == auth.tenant_id))
+    if not a: raise HTTPException(404, "account not found")
+    _crm_require_active(a, "account")
+    duplicate = await db.scalar(select(CrmAccount.id).where(
+        CrmAccount.tenant_id == auth.tenant_id,
+        CrmAccount.name == body.name, CrmAccount.id != account_id))
+    if duplicate: raise HTTPException(409, "account already exists")
+    before = {k: _crm_audit_value(getattr(a, k)) for k in body.model_fields}
+    for k, v in body.model_dump().items(): setattr(a, k, v)
+    a.updated_at = _now()
+    record_audit(db, auth, action="crm.account.update", entity_type="crm_account",
+                 entity_id=a.id, before=before, after={k: _crm_audit_value(getattr(a, k)) for k in body.model_fields})
+    await db.commit(); await db.refresh(a)
+    return {"ok": True, "account": _account_public(a)}
+
+
+@router.get("/crm/pipelines")
+async def crm_list_pipelines(include_archived: bool = False,
+                             page: int = Query(1, ge=1),
+                             page_size: int = Query(50, ge=1, le=200),
+                             auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    await _crm_default_pipeline(db, auth.tenant_id)
+    stmt = select(CrmPipeline).where(CrmPipeline.tenant_id == auth.tenant_id)
+    if not include_archived:
+        stmt = stmt.where(CrmPipeline.archived_at.is_(None))
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    pipelines = (await db.scalars(stmt.order_by(CrmPipeline.sort_order.asc(),
+                                                  CrmPipeline.name.asc(),
+                                                  CrmPipeline.id.asc())
+                                  .offset((page - 1) * page_size).limit(page_size))).all()
+    result = []
+    for pipeline in pipelines:
+        stages = (await db.scalars(select(CrmPipelineStage).where(
+            CrmPipelineStage.tenant_id == auth.tenant_id,
+            CrmPipelineStage.pipeline_id == pipeline.id,
+            *( [] if include_archived else [CrmPipelineStage.archived_at.is_(None)] )
+        ).order_by(CrmPipelineStage.sort_order.asc(), CrmPipelineStage.key.asc(),
+                   CrmPipelineStage.id.asc()))).all()
+        result.append(_crm_pipeline_public(pipeline, stages))
+    await db.commit()
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "pipelines": result}
+
+
+@router.post("/crm/pipelines")
+async def crm_create_pipeline(body: CrmPipelineIn,
+                              auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    duplicate = await db.scalar(select(CrmPipeline.id).where(
+        CrmPipeline.tenant_id == auth.tenant_id, CrmPipeline.name == body.name,
+        CrmPipeline.archived_at.is_(None)))
+    if duplicate:
+        raise HTTPException(409, "pipeline already exists")
+    if body.is_default:
+        await db.execute(update(CrmPipeline).where(
+            CrmPipeline.tenant_id == auth.tenant_id).values(is_default=False))
+    pipeline = CrmPipeline(tenant_id=auth.tenant_id, **body.model_dump())
+    db.add(pipeline)
+    try:
+        await db.flush()
+        for spec in CRM_PIPELINE_DEFAULT_STAGES:
+            db.add(CrmPipelineStage(
+                tenant_id=auth.tenant_id, pipeline_id=pipeline.id,
+                is_closed=spec["closed_state"] != "open", **spec))
+        await db.flush()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "pipeline name or default conflicts") from exc
+    record_audit(db, auth, action="crm.pipeline.create", entity_type="crm_pipeline",
+                 entity_id=pipeline.id, after={"name": pipeline.name})
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "pipeline creation conflicts") from exc
+    await db.refresh(pipeline)
+    return {"ok": True, "pipeline": _crm_pipeline_public(pipeline)}
+
+
+@router.put("/crm/pipelines/{pipeline_id}")
+async def crm_update_pipeline(pipeline_id: str, body: CrmPipelineIn,
+                              auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    pipeline = await _crm_pipeline(db, auth.tenant_id, pipeline_id)
+    duplicate = await db.scalar(select(CrmPipeline.id).where(
+        CrmPipeline.tenant_id == auth.tenant_id, CrmPipeline.name == body.name,
+        CrmPipeline.id != pipeline_id, CrmPipeline.archived_at.is_(None)))
+    if duplicate:
+        raise HTTPException(409, "pipeline already exists")
+    before = {"name": pipeline.name, "is_default": pipeline.is_default,
+              "sort_order": pipeline.sort_order}
+    if body.is_default:
+        await db.execute(update(CrmPipeline).where(
+            CrmPipeline.tenant_id == auth.tenant_id,
+            CrmPipeline.id != pipeline_id).values(is_default=False))
+    elif pipeline.is_default:
+        # A tenant must always retain an active default pipeline.
+        body = body.model_copy(update={"is_default": True})
+    for key, value in body.model_dump().items():
+        setattr(pipeline, key, value)
+    pipeline.updated_at = _now()
+    record_audit(db, auth, action="crm.pipeline.update", entity_type="crm_pipeline",
+                 entity_id=pipeline.id,
+                 before=before,
+                 after={"name": pipeline.name, "is_default": pipeline.is_default,
+                        "sort_order": pipeline.sort_order})
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "pipeline update conflicts") from exc
+    await db.refresh(pipeline)
+    return {"ok": True, "pipeline": _crm_pipeline_public(pipeline)}
+
+
+@router.delete("/crm/pipelines/{pipeline_id}")
+async def crm_delete_pipeline(pipeline_id: str,
+                              auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    pipeline = await _crm_pipeline(db, auth.tenant_id, pipeline_id)
+    if pipeline.is_default:
+        raise HTTPException(409, "default pipeline cannot be deleted")
+    linked = await db.scalar(select(CrmDeal.id).where(
+        CrmDeal.tenant_id == auth.tenant_id, CrmDeal.pipeline_id == pipeline_id).limit(1))
+    if linked:
+        raise HTTPException(409, "pipeline has associated deals")
+    historical = await db.scalar(select(CrmDealStageHistory.id).where(
+        CrmDealStageHistory.tenant_id == auth.tenant_id,
+        or_(CrmDealStageHistory.from_pipeline_id == pipeline_id,
+            CrmDealStageHistory.to_pipeline_id == pipeline_id,
+            CrmDealStageHistory.pipeline_id == pipeline_id)).limit(1))
+    if historical:
+        raise HTTPException(409, "pipeline is referenced by deal history")
+    await db.execute(delete(CrmPipelineStage).where(
+        CrmPipelineStage.tenant_id == auth.tenant_id,
+        CrmPipelineStage.pipeline_id == pipeline_id))
+    await db.delete(pipeline)
+    record_audit(db, auth, action="crm.pipeline.delete", entity_type="crm_pipeline",
+                 entity_id=pipeline_id, after={"deleted": True})
+    await db.commit()
+    return {"ok": True, "deleted_id": pipeline_id}
+
+
+@router.get("/crm/pipelines/{pipeline_id}/stages")
+async def crm_list_pipeline_stages(pipeline_id: str, include_archived: bool = False,
+                                   page: int = Query(1, ge=1),
+                                   page_size: int = Query(200, ge=1, le=200),
+                                   auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    await _crm_pipeline(db, auth.tenant_id, pipeline_id, allow_archived=include_archived)
+    stmt = select(CrmPipelineStage).where(
+        CrmPipelineStage.tenant_id == auth.tenant_id,
+        CrmPipelineStage.pipeline_id == pipeline_id)
+    if not include_archived:
+        stmt = stmt.where(CrmPipelineStage.archived_at.is_(None))
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(stmt.order_by(CrmPipelineStage.sort_order.asc(),
+                                            CrmPipelineStage.key.asc(),
+                                            CrmPipelineStage.id.asc())
+                             .offset((page - 1) * page_size).limit(page_size))).all()
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "stages": [_crm_stage_public(row) for row in rows]}
+
+
+@router.post("/crm/pipelines/{pipeline_id}/stages")
+async def crm_create_pipeline_stage(pipeline_id: str, body: CrmPipelineStageIn,
+                                    auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    await _crm_pipeline(db, auth.tenant_id, pipeline_id)
+    duplicate = await db.scalar(select(CrmPipelineStage.id).where(
+        CrmPipelineStage.tenant_id == auth.tenant_id,
+        CrmPipelineStage.pipeline_id == pipeline_id,
+        CrmPipelineStage.key == body.key))
+    if duplicate:
+        raise HTTPException(409, "stage already exists in pipeline")
+    stage = CrmPipelineStage(tenant_id=auth.tenant_id, pipeline_id=pipeline_id,
+                             **body.model_dump())
+    db.add(stage)
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "stage conflicts with the pipeline") from exc
+    record_audit(db, auth, action="crm.pipeline_stage.create",
+                 entity_type="crm_pipeline_stage", entity_id=stage.id,
+                 after={"pipeline_id": pipeline_id, "key": stage.key,
+                        "name": stage.name})
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "stage creation conflicts") from exc
+    await db.refresh(stage)
+    return {"ok": True, "stage": _crm_stage_public(stage)}
+
+
+@router.put("/crm/pipelines/{pipeline_id}/stages/{stage_id}")
+async def crm_update_pipeline_stage(pipeline_id: str, stage_id: str,
+                                    body: CrmPipelineStageIn,
+                                    auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    await _crm_pipeline(db, auth.tenant_id, pipeline_id)
+    stage = await db.scalar(select(CrmPipelineStage).where(
+        CrmPipelineStage.id == stage_id, CrmPipelineStage.tenant_id == auth.tenant_id,
+        CrmPipelineStage.pipeline_id == pipeline_id))
+    if not stage:
+        raise HTTPException(404, "stage not found")
+    before = {"pipeline_id": stage.pipeline_id, "key": stage.key,
+              "name": stage.name, "sort_order": stage.sort_order,
+              "probability_bps": stage.probability_bps,
+              "forecast_category": stage.forecast_category,
+              "is_closed": stage.is_closed, "closed_state": stage.closed_state}
+    linked = await db.scalar(select(CrmDeal.id).where(
+        CrmDeal.tenant_id == auth.tenant_id, CrmDeal.pipeline_id == pipeline_id,
+        CrmDeal.stage == stage.key).limit(1))
+    if linked and (body.key != stage.key
+                   or body.closed_state != stage.closed_state):
+        raise HTTPException(
+            409, "cannot change the key or closed state of a stage with associated deals")
+    duplicate = await db.scalar(select(CrmPipelineStage.id).where(
+        CrmPipelineStage.tenant_id == auth.tenant_id,
+        CrmPipelineStage.pipeline_id == pipeline_id,
+        CrmPipelineStage.key == body.key, CrmPipelineStage.id != stage_id))
+    if duplicate:
+        raise HTTPException(409, "stage already exists in pipeline")
+    for key, value in body.model_dump().items():
+        setattr(stage, key, value)
+    stage.updated_at = _now()
+    record_audit(db, auth, action="crm.pipeline_stage.update",
+                 entity_type="crm_pipeline_stage", entity_id=stage.id,
+                 before=before,
+                 after={"pipeline_id": pipeline_id, "key": stage.key,
+                        "name": stage.name, "sort_order": stage.sort_order,
+                        "probability_bps": stage.probability_bps})
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409, "stage update conflicts") from exc
+    await db.refresh(stage)
+    return {"ok": True, "stage": _crm_stage_public(stage)}
+
+
+@router.delete("/crm/pipelines/{pipeline_id}/stages/{stage_id}")
+async def crm_delete_pipeline_stage(pipeline_id: str, stage_id: str,
+                                    auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    await _crm_pipeline(db, auth.tenant_id, pipeline_id)
+    stage = await db.scalar(select(CrmPipelineStage).where(
+        CrmPipelineStage.id == stage_id, CrmPipelineStage.tenant_id == auth.tenant_id,
+        CrmPipelineStage.pipeline_id == pipeline_id))
+    if not stage:
+        raise HTTPException(404, "stage not found")
+    linked = await db.scalar(select(CrmDeal.id).where(
+        CrmDeal.tenant_id == auth.tenant_id, CrmDeal.pipeline_id == pipeline_id,
+        CrmDeal.stage == stage.key).limit(1))
+    if linked:
+        raise HTTPException(409, "stage has associated deals")
+    historical = await db.scalar(select(CrmDealStageHistory.id).where(
+        CrmDealStageHistory.tenant_id == auth.tenant_id,
+        or_(and_(CrmDealStageHistory.from_pipeline_id == pipeline_id,
+                 CrmDealStageHistory.from_stage == stage.key),
+            and_(CrmDealStageHistory.to_pipeline_id == pipeline_id,
+                 CrmDealStageHistory.to_stage == stage.key),
+            and_(CrmDealStageHistory.pipeline_id == pipeline_id,
+                 CrmDealStageHistory.to_stage == stage.key))).limit(1))
+    if historical:
+        raise HTTPException(409, "stage is referenced by deal history")
+    record_audit(db, auth, action="crm.pipeline_stage.delete",
+                 entity_type="crm_pipeline_stage", entity_id=stage.id,
+                 after={"pipeline_id": pipeline_id, "key": stage.key,
+                        "deleted": True})
+    await db.delete(stage); await db.commit()
+    return {"ok": True, "deleted_id": stage_id}
+
+
+@router.get("/crm/deals")
+async def crm_list_deals(stage: str = "", owner_id: str = "", account_id: str = "", include_archived: bool = False,
+                         pipeline_id: str = "",
+                         page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+                         auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    stmt = select(CrmDeal).where(CrmDeal.tenant_id == auth.tenant_id)
+    if not include_archived:
+        stmt = stmt.where(CrmDeal.archived_at.is_(None))
+    if pipeline_id:
+        await _crm_pipeline(db, auth.tenant_id, pipeline_id,
+                             allow_archived=include_archived)
+        stmt = stmt.where(CrmDeal.pipeline_id == pipeline_id)
+    if stage:
+        if pipeline_id:
+            await _crm_pipeline_stage(db, auth.tenant_id, pipeline_id, stage,
+                                      allow_archived=include_archived)
+        stmt = stmt.where(CrmDeal.stage == stage)
+    if owner_id: stmt = stmt.where(CrmDeal.owner_id == owner_id)
+    if account_id: stmt = stmt.where(CrmDeal.account_id == account_id)
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(stmt.order_by(CrmDeal.updated_at.desc(), CrmDeal.id.asc())
+                             .offset((page - 1) * page_size).limit(page_size))).all()
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "deals": [_deal_public(d) for d in rows]}
+
+
+@router.post("/crm/deals")
+async def crm_create_deal(body: CrmDealIn, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    await _crm_account(db, auth.tenant_id, body.account_id); await _crm_contact(db, auth.tenant_id, body.contact_id)
+    pipeline = (await _crm_pipeline(db, auth.tenant_id, body.pipeline_id)
+                if body.pipeline_id else await _crm_default_pipeline(db, auth.tenant_id))
+    stage_key = body.stage
+    if not stage_key:
+        first_stage = (await db.scalars(select(CrmPipelineStage).where(
+            CrmPipelineStage.tenant_id == auth.tenant_id,
+            CrmPipelineStage.pipeline_id == pipeline.id,
+            CrmPipelineStage.archived_at.is_(None),
+            CrmPipelineStage.closed_state == "open").order_by(
+                CrmPipelineStage.sort_order.asc(), CrmPipelineStage.key.asc(),
+                CrmPipelineStage.id.asc()).limit(1))).first()
+        if not first_stage:
+            raise HTTPException(409, "pipeline has no active open stage")
+        stage_key = first_stage.key
+    stage = await _crm_pipeline_stage(db, auth.tenant_id, pipeline.id, stage_key)
+    if stage.closed_state == "won":
+        probability_bps, forecast_category = 10000, "closed"
+    elif stage.closed_state == "lost":
+        if not body.outcome_reason:
+            raise HTTPException(422, "lost stages require outcome reason")
+        probability_bps, forecast_category = 0, "omitted"
+    else:
+        probability_bps = (body.probability_bps if body.probability_bps is not None
+                           else stage.probability_bps)
+        forecast_category = (body.forecast_category if body.forecast_category is not None
+                             else stage.forecast_category)
+    values = body.model_dump(); due = values.pop("expected_close_at")
+    values["pipeline_id"] = pipeline.id
+    values["stage"] = stage.key
+    values["probability_bps"] = probability_bps
+    values["forecast_category"] = forecast_category
+    values["expected_close_at"] = datetime.fromisoformat(due) if due else None
+    d = CrmDeal(tenant_id=auth.tenant_id, **values); db.add(d); await db.flush()
+    db.add(CrmDealStageHistory(
+        tenant_id=auth.tenant_id, deal_id=d.id, pipeline_id=d.pipeline_id,
+        from_pipeline_id="", to_pipeline_id=d.pipeline_id,
+        to_stage=d.stage, changed_by=auth.user_id or ""))
+    record_audit(db, auth, action="crm.deal.create", entity_type="crm_deal",
+                 entity_id=d.id, after={"name": d.name, "pipeline_id": d.pipeline_id,
+                                        "stage": d.stage})
+    await db.commit(); await db.refresh(d)
+    return {"ok": True, "deal": _deal_public(d)}
+
+
+@router.put("/crm/deals/{deal_id}")
+async def crm_update_deal(deal_id: str, body: CrmDealIn, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    d = await db.scalar(select(CrmDeal).where(CrmDeal.id == deal_id, CrmDeal.tenant_id == auth.tenant_id))
+    if not d: raise HTTPException(404, "deal not found")
+    _crm_require_active(d, "deal")
+    old = d.stage
+    old_pipeline_id = d.pipeline_id
+    old_pipeline = await _crm_pipeline(db, auth.tenant_id, d.pipeline_id or "") if d.pipeline_id else await _crm_default_pipeline(db, auth.tenant_id)
+    old_stage = await _crm_pipeline_stage(db, auth.tenant_id, old_pipeline.id, old,
+                                          allow_archived=True)
+    pipeline = (await _crm_pipeline(db, auth.tenant_id, body.pipeline_id)
+                if body.pipeline_id else old_pipeline)
+    stage_key = body.stage if body.stage is not None else old
+    stage = await _crm_pipeline_stage(db, auth.tenant_id, pipeline.id, stage_key)
+    if old_stage.closed_state != "open" and (pipeline.id != old_pipeline.id or stage.key != old):
+        raise HTTPException(409, "closed deals must be reopened before changing stage")
+    if stage.closed_state == "won":
+        probability_bps, forecast_category = 10000, "closed"
+    elif stage.closed_state == "lost":
+        same_closed_stage = (pipeline.id == old_pipeline.id
+                             and stage.key == old
+                             and old_stage.closed_state == "lost")
+        outcome_reason = body.outcome_reason or (
+            d.outcome_reason if same_closed_stage else "")
+        if not outcome_reason:
+            raise HTTPException(422, "lost stages require outcome reason")
+        probability_bps, forecast_category = 0, "omitted"
+    else:
+        probability_bps = (body.probability_bps if body.probability_bps is not None
+                           else stage.probability_bps)
+        forecast_category = (body.forecast_category if body.forecast_category is not None
+                             else stage.forecast_category)
+    await _crm_account(db, auth.tenant_id, body.account_id); await _crm_contact(db, auth.tenant_id, body.contact_id)
+    before = {"name": d.name, "pipeline_id": d.pipeline_id, "stage": d.stage, "amount_cents": d.amount_cents,
+              "probability_bps": d.probability_bps,
+              "expected_close_at": d.expected_close_at.isoformat() if d.expected_close_at else None}
+    values = body.model_dump(); due = values.pop("expected_close_at")
+    values["pipeline_id"] = pipeline.id
+    values["stage"] = stage.key
+    values["probability_bps"] = probability_bps
+    values["forecast_category"] = forecast_category
+    if stage.closed_state == "lost":
+        values["outcome_reason"] = outcome_reason
+    values["expected_close_at"] = datetime.fromisoformat(due) if due else None
+    for k, v in values.items(): setattr(d, k, v)
+    if old != d.stage or old_pipeline_id != d.pipeline_id:
+        db.add(CrmDealStageHistory(
+            tenant_id=auth.tenant_id, deal_id=d.id,
+            pipeline_id=d.pipeline_id,
+            from_pipeline_id=old_pipeline_id or old_pipeline.id,
+            to_pipeline_id=d.pipeline_id,
+            from_stage=old, to_stage=d.stage,
+            changed_by=auth.user_id or ""))
+    d.updated_at = _now()
+    record_audit(db, auth, action="crm.deal.update", entity_type="crm_deal",
+                 entity_id=d.id, before=before,
+                 after={"name": d.name, "pipeline_id": d.pipeline_id, "stage": d.stage, "amount_cents": d.amount_cents,
+                        "probability_bps": d.probability_bps,
+                        "expected_close_at": d.expected_close_at.isoformat() if d.expected_close_at else None})
+    await db.commit(); await db.refresh(d)
+    return {"ok": True, "deal": _deal_public(d)}
+
+
+@router.post("/crm/deals/{deal_id}/archive")
+async def crm_archive_deal(deal_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    d = await db.scalar(select(CrmDeal).where(CrmDeal.id == deal_id, CrmDeal.tenant_id == auth.tenant_id))
+    if not d: raise HTTPException(404, "deal not found")
+    d.archived_at = d.archived_at or _now(); d.updated_at = _now()
+    record_audit(db, auth, action="crm.deal.archive", entity_type="crm_deal", entity_id=d.id,
+                 after={"archived_at": d.archived_at.isoformat()})
+    await db.commit(); await db.refresh(d)
+    return {"ok": True, "deal": _deal_public(d)}
+
+
+@router.post("/crm/deals/{deal_id}/restore")
+async def crm_restore_deal(deal_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    d = await db.scalar(select(CrmDeal).where(CrmDeal.id == deal_id, CrmDeal.tenant_id == auth.tenant_id))
+    if not d: raise HTTPException(404, "deal not found")
+    pipeline = (await _crm_pipeline(db, auth.tenant_id, d.pipeline_id)
+                if d.pipeline_id else await _crm_default_pipeline(db, auth.tenant_id))
+    await _crm_pipeline_stage(db, auth.tenant_id, pipeline.id, d.stage)
+    if not d.pipeline_id:
+        d.pipeline_id = pipeline.id
+    d.archived_at = None; d.updated_at = _now()
+    record_audit(db, auth, action="crm.deal.restore", entity_type="crm_deal", entity_id=d.id,
+                 after={"archived_at": None})
+    await db.commit(); await db.refresh(d)
+    return {"ok": True, "deal": _deal_public(d)}
+
+
+class CrmDealReopenIn(BaseModel):
+    stage: str | None = Field(default=None, max_length=32)
+
+
+@router.post("/crm/deals/{deal_id}/reopen")
+async def crm_reopen_deal(deal_id: str, body: CrmDealReopenIn = CrmDealReopenIn(), auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    d = await db.scalar(select(CrmDeal).where(CrmDeal.id == deal_id, CrmDeal.tenant_id == auth.tenant_id))
+    if not d: raise HTTPException(404, "deal not found")
+    _crm_require_active(d, "deal")
+    pipeline = (await _crm_pipeline(db, auth.tenant_id, d.pipeline_id)
+                if d.pipeline_id else await _crm_default_pipeline(db, auth.tenant_id))
+    current = await _crm_pipeline_stage(db, auth.tenant_id, pipeline.id, d.stage,
+                                        allow_archived=True)
+    if current.closed_state == "open":
+        raise HTTPException(409, "only closed deals can be reopened")
+    if not d.pipeline_id:
+        d.pipeline_id = pipeline.id
+    target_key = body.stage
+    if not target_key:
+        target = (await db.scalars(select(CrmPipelineStage).where(
+            CrmPipelineStage.tenant_id == auth.tenant_id,
+            CrmPipelineStage.pipeline_id == pipeline.id,
+            CrmPipelineStage.archived_at.is_(None),
+            CrmPipelineStage.closed_state == "open").order_by(
+                CrmPipelineStage.sort_order.asc(), CrmPipelineStage.key.asc(),
+                CrmPipelineStage.id.asc()).limit(1))).first()
+        if not target:
+            raise HTTPException(409, "pipeline has no open stage")
+    else:
+        target = await _crm_pipeline_stage(db, auth.tenant_id, pipeline.id, target_key)
+    if target.closed_state != "open":
+        raise HTTPException(422, "reopen target must be an open stage")
+    before = {"pipeline_id": d.pipeline_id, "stage": d.stage,
+              "probability_bps": d.probability_bps,
+              "forecast_category": d.forecast_category}
+    d.stage = target.key; d.probability_bps = target.probability_bps
+    d.forecast_category = target.forecast_category; d.outcome_reason = ""; d.updated_at = _now()
+    db.add(CrmDealStageHistory(tenant_id=auth.tenant_id, deal_id=d.id,
+                               pipeline_id=d.pipeline_id,
+                               from_pipeline_id=d.pipeline_id,
+                               to_pipeline_id=d.pipeline_id,
+                               from_stage=before["stage"], to_stage=d.stage,
+                               changed_by=auth.user_id or ""))
+    record_audit(db, auth, action="crm.deal.reopen", entity_type="crm_deal", entity_id=d.id,
+                 before=before, after={"pipeline_id": d.pipeline_id,
+                                       "stage": d.stage, "probability_bps": d.probability_bps,
+                                       "forecast_category": d.forecast_category})
+    await db.commit(); await db.refresh(d)
+    return {"ok": True, "deal": _deal_public(d)}
+
+
+@router.get("/crm/pipeline")
+async def crm_pipeline(include_archived: bool = False, pipeline_id: str = "",
+                       auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    if pipeline_id:
+        await _crm_pipeline(db, auth.tenant_id, pipeline_id,
+                             allow_archived=include_archived)
+    else:
+        await _crm_default_pipeline(db, auth.tenant_id)
+    filters = [CrmDeal.tenant_id == auth.tenant_id]
+    if not include_archived:
+        filters.append(CrmDeal.archived_at.is_(None))
+    if pipeline_id:
+        filters.append(CrmDeal.pipeline_id == pipeline_id)
+    weighted = func.coalesce(func.sum(CrmDeal.amount_cents * CrmDeal.probability_bps), 0)
+    stage_rows = (await db.execute(select(
+        CrmDeal.pipeline_id, CrmDeal.stage, CrmDeal.currency, func.count(),
+        func.coalesce(func.sum(CrmDeal.amount_cents), 0), weighted
+    ).where(*filters).group_by(CrmDeal.pipeline_id, CrmDeal.stage,
+                               CrmDeal.currency))).all()
+    forecast_rows = (await db.execute(select(
+        CrmDeal.forecast_category, CrmDeal.currency, func.count(),
+        func.coalesce(func.sum(CrmDeal.amount_cents), 0), weighted
+    ).where(*filters).group_by(
+        CrmDeal.forecast_category, CrmDeal.currency))).all()
+    currencies = sorted({str(row[2] or "UNKNOWN") for row in stage_rows}
+                        | {str(row[1] or "UNKNOWN") for row in forecast_rows})
+    pipeline_stmt = select(CrmPipeline).where(CrmPipeline.tenant_id == auth.tenant_id)
+    if pipeline_id:
+        pipeline_stmt = pipeline_stmt.where(CrmPipeline.id == pipeline_id)
+    elif not include_archived:
+        pipeline_stmt = pipeline_stmt.where(CrmPipeline.archived_at.is_(None))
+    pipeline_rows = (await db.scalars(pipeline_stmt.order_by(
+        CrmPipeline.sort_order.asc(), CrmPipeline.name.asc(), CrmPipeline.id.asc()))).all()
+    stage_stmt = select(CrmPipelineStage).where(
+        CrmPipelineStage.tenant_id == auth.tenant_id)
+    if pipeline_id:
+        stage_stmt = stage_stmt.where(CrmPipelineStage.pipeline_id == pipeline_id)
+    if not include_archived:
+        stage_stmt = stage_stmt.where(CrmPipelineStage.archived_at.is_(None))
+    definition_rows = (await db.scalars(stage_stmt.order_by(
+        CrmPipelineStage.pipeline_id.asc(), CrmPipelineStage.sort_order.asc(),
+        CrmPipelineStage.key.asc(), CrmPipelineStage.id.asc()))).all()
+    stage_keys = []
+    for stage in definition_rows:
+        if stage.key not in stage_keys:
+            stage_keys.append(stage.key)
+    # Preserve a visible bucket for a legacy stage even if its definition was
+    # archived or an old database contained an unexpected value.
+    for _, stage, *_ in stage_rows:
+        if stage not in stage_keys:
+            stage_keys.append(stage)
+    pipeline_by_currency = {
+        currency: {stage: {"count": 0, "amount_cents": 0,
+                           "weighted_amount_cents": 0}
+                   for stage in stage_keys}
+        for currency in currencies
+    }
+    pipeline_by_pipeline = {
+        row.id: {"pipeline": _crm_pipeline_public(
+            row, [stage for stage in definition_rows if stage.pipeline_id == row.id]),
+                 "by_currency": {}}
+        for row in pipeline_rows
+    }
+    forecast_categories = ("pipeline", "best_case", "commit", "closed", "omitted")
+    forecast_by_currency = {
+        currency: {category: {"count": 0, "amount_cents": 0,
+                              "weighted_amount_cents": 0}
+                   for category in forecast_categories}
+        for currency in currencies
+    }
+    for row_pipeline_id, stage, currency, count, amount, weighted_numerator in stage_rows:
+        currency = str(currency or "UNKNOWN")
+        if currency in pipeline_by_currency:
+            bucket = pipeline_by_currency[currency][stage]
+            bucket["count"] += int(count)
+            bucket["amount_cents"] += int(amount or 0)
+            bucket["weighted_amount_cents"] += int(weighted_numerator or 0) // 10000
+            row_bucket = {
+                "count": int(count), "amount_cents": int(amount or 0),
+                "weighted_amount_cents": int(weighted_numerator or 0) // 10000}
+            if row_pipeline_id in pipeline_by_pipeline:
+                by_currency = pipeline_by_pipeline[row_pipeline_id]["by_currency"]
+                by_currency.setdefault(currency, {key: {"count": 0, "amount_cents": 0,
+                                                         "weighted_amount_cents": 0}
+                                                   for key in stage_keys})
+                by_currency[currency][stage] = row_bucket
+    for category, currency, count, amount, weighted_numerator in forecast_rows:
+        currency = str(currency or "UNKNOWN")
+        if currency in forecast_by_currency and category in forecast_categories:
+            forecast_by_currency[currency][category] = {
+                "count": int(count), "amount_cents": int(amount or 0),
+                "weighted_amount_cents": int(weighted_numerator or 0) // 10000}
+    # Keep the original fields for existing clients. Amounts are only populated
+    # when there is one currency; a mixed-currency response must not invent a
+    # meaningless total. New clients should use the currency-keyed fields.
+    legacy_currency = currencies[0] if len(currencies) == 1 else None
+    stats = {}
+    for stage in stage_keys:
+        bucket = (pipeline_by_currency[legacy_currency][stage]
+                  if legacy_currency else None)
+        stats[stage] = {
+            "count": sum(pipeline_by_currency[currency][stage]["count"]
+                         for currency in currencies),
+            "amount_cents": bucket["amount_cents"] if bucket else 0,
+            "weighted_amount_cents": (bucket["weighted_amount_cents"]
+                                       if bucket else 0),
+            "currency": legacy_currency,
+        }
+    forecast = {}
+    for category in forecast_categories:
+        bucket = (forecast_by_currency[legacy_currency][category]
+                  if legacy_currency else None)
+        forecast[category] = {
+            "count": sum(forecast_by_currency[currency][category]["count"]
+                         for currency in currencies),
+            "amount_cents": bucket["amount_cents"] if bucket else 0,
+            "weighted_amount_cents": (bucket["weighted_amount_cents"]
+                                       if bucket else 0),
+            "currency": legacy_currency,
+        }
+    won_pairs = [(stage.pipeline_id, stage.key) for stage in definition_rows
+                 if stage.closed_state == "won"]
+    lost_pairs = [(stage.pipeline_id, stage.key) for stage in definition_rows
+                  if stage.closed_state == "lost"]
+    won_filter = (or_(*(and_(CrmDeal.pipeline_id == pair_pipeline,
+                             CrmDeal.stage == pair_stage)
+                        for pair_pipeline, pair_stage in won_pairs))
+                  if won_pairs else CrmDeal.stage == "closed_won")
+    lost_filter = (or_(*(and_(CrmDeal.pipeline_id == pair_pipeline,
+                              CrmDeal.stage == pair_stage)
+                         for pair_pipeline, pair_stage in lost_pairs))
+                   if lost_pairs else CrmDeal.stage == "closed_lost")
+    total, won, lost = (await db.execute(select(func.count(),
+                                                 func.count().filter(won_filter),
+                                                 func.count().filter(lost_filter))
+                                          .where(*filters))).one()
+    selected_pipeline = pipeline_id or next((row.id for row in pipeline_rows if row.is_default),
+                                            pipeline_rows[0].id if pipeline_rows else "")
+    selected_stages = [stage.key for stage in definition_rows
+                       if stage.pipeline_id == selected_pipeline]
+    return {"pipeline_id": selected_pipeline, "stages": selected_stages or stage_keys,
+            "pipelines": [pipeline_by_pipeline[row.id]["pipeline"]
+                          for row in pipeline_rows if row.id in pipeline_by_pipeline],
+            "pipeline_by_pipeline": pipeline_by_pipeline,
+            "pipeline": stats, "forecast": forecast,
+            "currencies": currencies, "pipeline_by_currency": pipeline_by_currency,
+            "forecast_by_currency": forecast_by_currency,
+            "metrics": {"total_deals": total, "won_deals": won, "lost_deals": lost,
+                        "win_rate": round(won / (won + lost), 4) if won + lost else 0}}
+
+
+@router.get("/crm/deals/{deal_id}/history")
+async def crm_deal_history(deal_id: str, auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    d = await db.scalar(select(CrmDeal).where(CrmDeal.id == deal_id, CrmDeal.tenant_id == auth.tenant_id))
+    if not d: raise HTTPException(404, "deal not found")
+    rows = (await db.scalars(select(CrmDealStageHistory).where(CrmDealStageHistory.deal_id == deal_id, CrmDealStageHistory.tenant_id == auth.tenant_id).order_by(CrmDealStageHistory.created_at))).all()
+    return {"history": [{"id": h.id, "pipeline_id": h.pipeline_id,
+                          "from_pipeline_id": h.from_pipeline_id,
+                          "to_pipeline_id": h.to_pipeline_id,
+                          "from_stage": h.from_stage, "to_stage": h.to_stage,
+                          "changed_by": h.changed_by,
+                          "created_at": h.created_at.isoformat()} for h in rows]}
+
+
+@router.post("/crm/sync-orders")
+async def crm_sync_orders(auth: AuthContext = Depends(_erp_operator),
+                          db=Depends(get_db_erp)):
+    """Idempotently refresh the operational CRM projection from Order RPCs."""
+    from MAPstore.services.shop_erp.customer_sync import sync_storefront_customers
+    return {"ok": True, **await sync_storefront_customers(db, auth.tenant_id)}
+
+
 def _contact_public(c: CrmContact) -> dict:
     return {
         "id": c.id, "name": c.name, "company": c.company, "email": c.email,
-        "phone": c.phone, "country": c.country, "language": c.language,
+        "phone": c.phone, "account_id": c.account_id, "lead_source": c.lead_source,
+        "owner_id": c.owner_id, "lifecycle_stage": c.lifecycle_stage,
+        "custom_fields": c.custom_fields or {},
+        "country": c.country, "language": c.language,
         "timezone": c.timezone, "currency": c.currency, "tags": c.tags or [],
         "segment": c.segment, "lifetime_value_cents": c.lifetime_value_cents,
         "order_count": c.order_count,
         "last_order_at": c.last_order_at.isoformat() if c.last_order_at else None,
         "health_score": c.health_score, "ai_summary": c.ai_summary,
         "status": c.status, "note": c.note,
+        "archived_at": c.archived_at.isoformat() if c.archived_at else None,
+        "merged_into_id": c.merged_into_id,
+        "merged_at": c.merged_at.isoformat() if c.merged_at else None,
         "created_at": c.created_at.isoformat(),
         "updated_at": c.updated_at.isoformat(),
     }
@@ -6519,6 +8483,9 @@ def _interaction_public(i: CrmInteraction) -> dict:
         "id": i.id, "contact_id": i.contact_id, "channel": i.channel,
         "direction": i.direction, "summary": i.summary,
         "sentiment": i.sentiment, "agent_drafted": i.agent_drafted,
+        "occurred_at": i.occurred_at.isoformat(), "source": i.source,
+        "external_id": i.external_id, "voided_at": i.voided_at.isoformat() if i.voided_at else None,
+        "correction_of_id": i.correction_of_id,
         "created_at": i.created_at.isoformat(),
     }
 
@@ -6529,17 +8496,88 @@ def _task_public(t: CrmTask) -> dict:
         "priority": t.priority,
         "due_at": t.due_at.isoformat() if t.due_at else None,
         "done": t.done, "note": t.note,
+        "archived_at": t.archived_at.isoformat() if t.archived_at else None,
         "created_at": t.created_at.isoformat(),
     }
 
 
-@router.get("/crm/contacts")
-async def crm_list_contacts(
-    search: str = "", tag: str = "", status: str = "", segment: str = "",
-    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
-    auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
-    """联系人列表（搜索 / 标签 / 状态 / 分群过滤）。"""
-    stmt = select(CrmContact).where(CrmContact.tenant_id == auth.tenant_id)
+def _parse_crm_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    # Date-only input is useful in the operations UI and means the start of
+    # that day in the tenant's (currently naive UTC) CRM timestamp convention.
+    try:
+        return datetime.fromisoformat(value if "T" in value else value + "T00:00:00")
+    except ValueError as exc:
+        raise HTTPException(422, "due_at must be an ISO datetime") from exc
+
+
+def _crm_interaction_datetime_key(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        try:
+            value = _parse_crm_datetime(value)
+        except HTTPException:
+            return value.strip()
+    if isinstance(value, datetime):
+        if value.tzinfo is not None and value.utcoffset() is not None:
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value.isoformat(timespec="microseconds")
+    return str(value).strip()
+
+
+def _crm_interaction_text_key(value) -> str:
+    return str(value or "").strip()
+
+
+def _crm_interaction_enum_key(value) -> str:
+    return _crm_interaction_text_key(value).casefold()
+
+
+def _crm_interaction_matches(existing: CrmInteraction, *, contact_id: str,
+                             channel: str, direction: str, summary: str,
+                             occurred_at, source: str,
+                             correction_of_id: str | None) -> bool:
+    return (
+        _crm_interaction_text_key(existing.contact_id)
+        == _crm_interaction_text_key(contact_id)
+        and _crm_interaction_enum_key(existing.channel)
+        == _crm_interaction_enum_key(channel)
+        and _crm_interaction_enum_key(existing.direction)
+        == _crm_interaction_enum_key(direction)
+        and _crm_interaction_text_key(existing.summary)
+        == _crm_interaction_text_key(summary)
+        and _crm_interaction_datetime_key(existing.occurred_at)
+        == _crm_interaction_datetime_key(occurred_at)
+        and _crm_interaction_enum_key(existing.source)
+        == _crm_interaction_enum_key(source)
+        and _crm_interaction_text_key(existing.correction_of_id)
+        == _crm_interaction_text_key(correction_of_id)
+    )
+
+
+def _crm_csv_safe(value) -> str:
+    """Prevent spreadsheet formula execution when opening exported CSVs."""
+    text = "" if value is None else str(value)
+    if text.startswith(("=", "+", "-", "@")):
+        return "'" + text
+    return text
+
+
+def _crm_csv_unescape(value: str) -> str:
+    """Undo our export guard for a safe import/export round trip."""
+    if value.startswith("'") and len(value) > 1 and value[1] in "=+-@":
+        return value[1:]
+    return value
+
+
+def _crm_contacts_stmt(tenant_id: str, *, search: str = "", tag: str = "",
+                       status: str = "", segment: str = "",
+                       include_archived: bool = False):
+    stmt = select(CrmContact).where(CrmContact.tenant_id == tenant_id)
+    if not include_archived:
+        stmt = stmt.where(CrmContact.archived_at.is_(None))
     if status:
         stmt = stmt.where(CrmContact.status == status)
     if segment:
@@ -6551,26 +8589,1209 @@ async def crm_list_contacts(
         stmt = stmt.where((CrmContact.name.ilike(like))
                           | (CrmContact.company.ilike(like))
                           | (CrmContact.email.ilike(like)))
-    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
-    rows = (await db.scalars(
-        stmt.order_by(CrmContact.updated_at.desc())
-        .offset((page - 1) * page_size).limit(page_size))).all()
+    return stmt
+
+
+CRM_CONTACT_SORT_FIELDS = {
+    "name": CrmContact.name, "company": CrmContact.company,
+    "email": CrmContact.email, "phone": CrmContact.phone,
+    "country": CrmContact.country, "status": CrmContact.status,
+    "lifecycle_stage": CrmContact.lifecycle_stage, "owner_id": CrmContact.owner_id,
+    "segment": CrmContact.segment, "health_score": CrmContact.health_score,
+    "lifetime_value_cents": CrmContact.lifetime_value_cents,
+    "order_count": CrmContact.order_count, "last_order_at": CrmContact.last_order_at,
+    "created_at": CrmContact.created_at, "updated_at": CrmContact.updated_at,
+}
+
+
+def _crm_property_public(row: CrmPropertyDefinition) -> dict:
+    return {"id": row.id, "key": row.key, "name": row.name,
+            "type": row.type, "options": list(row.options or []),
+            "required": row.required, "status": row.status, "sort": row.sort,
+            "created_at": row.created_at.isoformat(),
+            "updated_at": row.updated_at.isoformat()}
+
+
+def _crm_saved_view_public(row: CrmSavedView) -> dict:
+    return {"id": row.id, "name": row.name, "filters": row.filters or {},
+            "columns": row.columns or [], "sort": row.sort or [],
+            "status": row.status, "created_at": row.created_at.isoformat(),
+            "updated_at": row.updated_at.isoformat()}
+
+
+async def _crm_active_properties(db, tenant_id: str) -> dict[str, CrmPropertyDefinition]:
+    rows = (await db.scalars(select(CrmPropertyDefinition).where(
+        CrmPropertyDefinition.tenant_id == tenant_id,
+        CrmPropertyDefinition.status == "active").order_by(
+            CrmPropertyDefinition.sort, CrmPropertyDefinition.created_at))).all()
+    return {row.key: row for row in rows}
+
+
+def _custom_value_error(definition: CrmPropertyDefinition, value) -> str | None:
+    kind = definition.type
+    if kind == "text":
+        if not isinstance(value, str):
+            return "must be text"
+        if len(value) > 10000:
+            return "text exceeds 10000 characters"
+    elif kind == "number":
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(float(value)):
+            return "must be a finite number"
+    elif kind == "date":
+        if not isinstance(value, str):
+            return "must be an ISO date"
+        try:
+            datetime.fromisoformat(value)
+        except ValueError:
+            return "must be an ISO date"
+    elif kind == "boolean":
+        if not isinstance(value, bool):
+            return "must be boolean"
+    elif kind == "select":
+        if not isinstance(value, str) or value not in (definition.options or []):
+            return "must be one of the defined options"
+    return None
+
+
+async def _validate_custom_fields(db, tenant_id: str, incoming: dict,
+                                  existing: dict | None = None) -> dict:
+    if not isinstance(incoming, dict):
+        raise HTTPException(422, "custom_fields must be an object")
+    properties = await _crm_active_properties(db, tenant_id)
+    unknown = sorted(set(incoming) - set(properties))
+    if unknown:
+        raise HTTPException(422, f"unknown custom fields: {', '.join(unknown)}")
+    merged = dict(existing or {})
+    merged.update(incoming)
+    for key, definition in properties.items():
+        if definition.required and (key not in merged or merged[key] is None
+                                    or merged[key] == ""):
+            raise HTTPException(422, f"custom field {key} is required")
+        if key in merged and merged[key] is not None:
+            error = _custom_value_error(definition, merged[key])
+            if error:
+                raise HTTPException(422, f"custom field {key} {error}")
+    return merged
+
+
+async def _validate_custom_filter(db, tenant_id: str, value) -> dict:
+    if not isinstance(value, dict) or len(value) > 20:
+        raise HTTPException(422, "custom_fields filter must be an object with at most 20 keys")
+    properties = await _crm_active_properties(db, tenant_id)
+    normalized = {}
+    for key, condition in value.items():
+        if key not in properties:
+            raise HTTPException(422, f"unknown custom field filter: {key}")
+        if isinstance(condition, dict):
+            if set(condition) - {"op", "value"} or "op" not in condition:
+                raise HTTPException(422, "custom field filter supports only op and value")
+            op_name = condition["op"]
+            operand = condition.get("value")
+        else:
+            op_name, operand = "eq", condition
+        if op_name not in {"eq", "neq", "contains", "in", "gt", "gte", "lt", "lte"}:
+            raise HTTPException(422, "unsupported custom field filter operator")
+        if op_name == "in":
+            if not isinstance(operand, list) or len(operand) > 50:
+                raise HTTPException(422, "in filter requires at most 50 values")
+            values = operand
+        else:
+            values = [operand]
+        for item in values:
+            error = _custom_value_error(properties[key], item)
+            if error:
+                raise HTTPException(422, f"custom field filter {key} {error}")
+        if op_name == "contains" and properties[key].type != "text":
+            raise HTTPException(422, "contains is only supported for text fields")
+        normalized[key] = {"op": op_name, "value": operand}
+    return normalized
+
+
+def _crm_custom_accessor(definition: CrmPropertyDefinition, key: str):
+    """Build a typed JSON accessor without interpolating SQL text."""
+    try:
+        item = CrmContact.custom_fields[key]
+        if definition.type == "number":
+            return item.as_float()
+        if definition.type == "boolean":
+            return item.as_boolean()
+        # Dates stay ISO strings so lexical ordering matches chronological order.
+        return item.as_string()
+    except (AttributeError, NotImplementedError) as exc:
+        raise HTTPException(422, "custom field operation is not supported by this database") from exc
+
+
+async def _crm_custom_filter_expressions(db, tenant_id: str, filters: dict):
+    properties = await _crm_active_properties(db, tenant_id)
+    expressions = []
+    for key, condition in filters.items():
+        definition = properties.get(key)
+        if definition is None:
+            raise HTTPException(422, f"unknown custom field filter: {key}")
+        expr = _crm_custom_accessor(definition, key)
+        op_name = condition["op"]
+        operand = condition["value"]
+        try:
+            if op_name == "eq":
+                expressions.append(expr == operand)
+            elif op_name == "neq":
+                expressions.append(expr.is_not(None).self_group() & (expr != operand))
+            elif op_name == "contains":
+                expressions.append(expr.contains(operand, autoescape=True))
+            elif op_name == "in":
+                expressions.append(expr.in_(operand))
+            elif op_name == "gt":
+                expressions.append(expr > operand)
+            elif op_name == "gte":
+                expressions.append(expr >= operand)
+            elif op_name == "lt":
+                expressions.append(expr < operand)
+            elif op_name == "lte":
+                expressions.append(expr <= operand)
+            else:
+                raise HTTPException(422, "unsupported custom field filter operator")
+        except (AttributeError, NotImplementedError, TypeError, ValueError) as exc:
+            raise HTTPException(422, "custom field operation is not supported by this database") from exc
+    return expressions, properties
+
+
+def _custom_filter_matches(fields: dict, filters: dict) -> bool:
+    for key, condition in filters.items():
+        if key not in fields:
+            return False
+        actual = fields[key]
+        op_name, operand = condition["op"], condition["value"]
+        if op_name == "eq" and actual != operand:
+            return False
+        if op_name == "neq" and actual == operand:
+            return False
+        if op_name == "contains" and operand not in actual:
+            return False
+        if op_name == "in" and actual not in operand:
+            return False
+        if op_name in {"gt", "gte", "lt", "lte"}:
+            if op_name == "gt" and not actual > operand:
+                return False
+            if op_name == "gte" and not actual >= operand:
+                return False
+            if op_name == "lt" and not actual < operand:
+                return False
+            if op_name == "lte" and not actual <= operand:
+                return False
+    return True
+
+
+async def _validate_saved_view_filters(db, tenant_id: str, filters: dict) -> dict:
+    if not isinstance(filters, dict) or len(filters) > 20:
+        raise HTTPException(422, "filters must be an object with at most 20 keys")
+    allowed = {"search", "tag", "status", "segment", "custom_fields"}
+    unknown = set(filters) - allowed
+    if unknown:
+        raise HTTPException(422, f"unsupported view filters: {', '.join(sorted(unknown))}")
+    normalized = dict(filters)
+    if "custom_fields" in normalized:
+        normalized["custom_fields"] = await _validate_custom_filter(
+            db, tenant_id, normalized["custom_fields"])
+    return normalized
+
+
+async def _crm_property_references(db, tenant_id: str, key: str) -> list[CrmContact]:
+    contacts = (await db.scalars(select(CrmContact).where(
+        CrmContact.tenant_id == tenant_id))).all()
+    return [contact for contact in contacts
+            if key in (contact.custom_fields or {})]
+
+
+CRM_CONTACT_VIEW_COLUMNS = {
+    "name", "company", "email", "phone", "country", "status",
+    "lifecycle_stage", "owner_id", "tags", "segment", "health_score",
+    "lifetime_value_cents", "order_count", "last_order_at",
+}
+
+
+async def _validate_saved_view_layout(db, tenant_id: str, columns: list[str],
+                                     sort: list[dict]) -> tuple[list[str], list[dict]]:
+    properties = await _crm_active_properties(db, tenant_id)
+    allowed_columns = CRM_CONTACT_VIEW_COLUMNS | set(properties)
+    normalized_columns = list(dict.fromkeys(columns))
+    if any(column not in allowed_columns for column in normalized_columns):
+        raise HTTPException(422, "saved view contains an unsupported column")
+    normalized_sort = []
+    for item in sort:
+        if not isinstance(item, dict) or set(item) != {"field", "direction"}:
+            raise HTTPException(422, "sort entries must contain only field and direction")
+        if item["field"] not in allowed_columns:
+            raise HTTPException(422, "saved view contains an unsupported sort field")
+        if item["direction"] not in {"asc", "desc"}:
+            raise HTTPException(422, "sort direction must be asc or desc")
+        normalized_sort.append({"field": item["field"],
+                                "direction": item["direction"]})
+    return normalized_columns, normalized_sort
+
+
+async def _crm_view_references_property(db, tenant_id: str, key: str) -> bool:
+    views = (await db.scalars(select(CrmSavedView).where(
+        CrmSavedView.tenant_id == tenant_id))).all()
+    for view in views:
+        filters = view.filters or {}
+        custom = filters.get("custom_fields", {}) if isinstance(filters, dict) else {}
+        if isinstance(custom, dict) and key in custom:
+            return True
+        if key in (view.columns or []):
+            return True
+        if any(isinstance(item, dict) and item.get("field") == key
+               for item in (view.sort or [])):
+            return True
+    return False
+
+
+@router.get("/crm/properties")
+async def crm_list_properties(
+    status: str = Query("active", pattern="^(active|archived|all)$"),
+    auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    stmt = select(CrmPropertyDefinition).where(
+        CrmPropertyDefinition.tenant_id == auth.tenant_id)
+    if status != "all":
+        stmt = stmt.where(CrmPropertyDefinition.status == status)
+    rows = (await db.scalars(stmt.order_by(
+        CrmPropertyDefinition.sort, CrmPropertyDefinition.created_at))).all()
+    return {"properties": [_crm_property_public(row) for row in rows]}
+
+
+@router.post("/crm/properties")
+async def crm_create_property(body: CrmPropertyDefinitionIn,
+                              auth: AuthContext = Depends(_erp_admin),
+                              db=Depends(get_db_erp)):
+    exists = await db.scalar(select(CrmPropertyDefinition.id).where(
+        CrmPropertyDefinition.tenant_id == auth.tenant_id,
+        CrmPropertyDefinition.key == body.key))
+    if exists:
+        raise HTTPException(409, "property key already exists")
+    row = CrmPropertyDefinition(tenant_id=auth.tenant_id,
+                                **body.model_dump())
+    db.add(row)
+    await db.flush()
+    record_audit(db, auth, action="crm.property.create",
+                 entity_type="crm_property", entity_id=row.id,
+                 after={"key": row.key, "type": row.type})
+    await db.commit()
+    await db.refresh(row)
+    return {"ok": True, "property": _crm_property_public(row)}
+
+
+@router.put("/crm/properties/{property_id}")
+async def crm_update_property(property_id: str, body: CrmPropertyDefinitionIn,
+                              auth: AuthContext = Depends(_erp_admin),
+                              db=Depends(get_db_erp)):
+    row = await db.scalar(select(CrmPropertyDefinition).where(
+        CrmPropertyDefinition.id == property_id,
+        CrmPropertyDefinition.tenant_id == auth.tenant_id))
+    if not row:
+        raise HTTPException(404, "property not found")
+    duplicate = await db.scalar(select(CrmPropertyDefinition.id).where(
+        CrmPropertyDefinition.tenant_id == auth.tenant_id,
+        CrmPropertyDefinition.key == body.key,
+        CrmPropertyDefinition.id != property_id))
+    if duplicate:
+        raise HTTPException(409, "property key already exists")
+    references = await _crm_property_references(db, auth.tenant_id, row.key)
+    view_reference = await _crm_view_references_property(
+        db, auth.tenant_id, row.key)
+    values = body.model_dump()
+    if (references or view_reference) and any(values[field] != getattr(row, field)
+                          for field in ("key", "type", "options", "required")):
+        raise HTTPException(409, "property is referenced by contacts or views; archive it or edit only name/sort/status")
+    for field, value in values.items():
+        setattr(row, field, value)
+    row.updated_at = _now()
+    record_audit(db, auth, action="crm.property.update",
+                 entity_type="crm_property", entity_id=row.id,
+                 after={"key": row.key, "type": row.type, "status": row.status})
+    await db.commit()
+    await db.refresh(row)
+    return {"ok": True, "property": _crm_property_public(row)}
+
+
+@router.delete("/crm/properties/{property_id}")
+async def crm_delete_property(property_id: str,
+                              auth: AuthContext = Depends(_erp_admin),
+                              db=Depends(get_db_erp)):
+    row = await db.scalar(select(CrmPropertyDefinition).where(
+        CrmPropertyDefinition.id == property_id,
+        CrmPropertyDefinition.tenant_id == auth.tenant_id))
+    if not row:
+        raise HTTPException(404, "property not found")
+    if (await _crm_property_references(db, auth.tenant_id, row.key)
+            or await _crm_view_references_property(db, auth.tenant_id, row.key)):
+        raise HTTPException(409, "property is referenced by contacts or views; archive it instead")
+    await db.delete(row)
+    record_audit(db, auth, action="crm.property.delete",
+                 entity_type="crm_property", entity_id=property_id,
+                 after={"key": row.key})
+    await db.commit()
+    return {"ok": True, "deleted": property_id}
+
+
+@router.get("/crm/views")
+async def crm_list_saved_views(
+    status: str = Query("active", pattern="^(active|archived|all)$"),
+    auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    stmt = select(CrmSavedView).where(CrmSavedView.tenant_id == auth.tenant_id)
+    if status != "all":
+        stmt = stmt.where(CrmSavedView.status == status)
+    rows = (await db.scalars(stmt.order_by(CrmSavedView.name))).all()
+    return {"views": [_crm_saved_view_public(row) for row in rows]}
+
+
+@router.post("/crm/views")
+async def crm_create_saved_view(body: CrmSavedViewIn,
+                                auth: AuthContext = Depends(_erp_admin),
+                                db=Depends(get_db_erp)):
+    filters = await _validate_saved_view_filters(db, auth.tenant_id,
+                                                 body.filters)
+    columns, sort = await _validate_saved_view_layout(
+        db, auth.tenant_id, body.columns, body.sort)
+    exists = await db.scalar(select(CrmSavedView.id).where(
+        CrmSavedView.tenant_id == auth.tenant_id,
+        CrmSavedView.name == body.name))
+    if exists:
+        raise HTTPException(409, "view name already exists")
+    row = CrmSavedView(tenant_id=auth.tenant_id,
+                       **{**body.model_dump(), "filters": filters,
+                          "columns": columns, "sort": sort})
+    db.add(row)
+    await db.flush()
+    record_audit(db, auth, action="crm.view.create",
+                 entity_type="crm_saved_view", entity_id=row.id,
+                 after={"name": row.name})
+    await db.commit()
+    await db.refresh(row)
+    return {"ok": True, "view": _crm_saved_view_public(row)}
+
+
+@router.put("/crm/views/{view_id}")
+async def crm_update_saved_view(view_id: str, body: CrmSavedViewIn,
+                                auth: AuthContext = Depends(_erp_admin),
+                                db=Depends(get_db_erp)):
+    row = await db.scalar(select(CrmSavedView).where(
+        CrmSavedView.id == view_id, CrmSavedView.tenant_id == auth.tenant_id))
+    if not row:
+        raise HTTPException(404, "view not found")
+    duplicate = await db.scalar(select(CrmSavedView.id).where(
+        CrmSavedView.tenant_id == auth.tenant_id,
+        CrmSavedView.name == body.name, CrmSavedView.id != view_id))
+    if duplicate:
+        raise HTTPException(409, "view name already exists")
+    filters = await _validate_saved_view_filters(db, auth.tenant_id,
+                                                 body.filters)
+    columns, sort = await _validate_saved_view_layout(
+        db, auth.tenant_id, body.columns, body.sort)
+    for field, value in body.model_dump().items():
+        if field == "filters":
+            value = filters
+        elif field == "columns":
+            value = columns
+        elif field == "sort":
+            value = sort
+        setattr(row, field, value)
+    row.updated_at = _now()
+    record_audit(db, auth, action="crm.view.update",
+                 entity_type="crm_saved_view", entity_id=row.id,
+                 after={"name": row.name})
+    await db.commit()
+    await db.refresh(row)
+    return {"ok": True, "view": _crm_saved_view_public(row)}
+
+
+@router.delete("/crm/views/{view_id}")
+async def crm_delete_saved_view(view_id: str,
+                                auth: AuthContext = Depends(_erp_admin),
+                                db=Depends(get_db_erp)):
+    row = await db.scalar(select(CrmSavedView).where(
+        CrmSavedView.id == view_id, CrmSavedView.tenant_id == auth.tenant_id))
+    if not row:
+        raise HTTPException(404, "view not found")
+    await db.delete(row)
+    record_audit(db, auth, action="crm.view.delete",
+                 entity_type="crm_saved_view", entity_id=view_id,
+                 after={"name": row.name})
+    await db.commit()
+    return {"ok": True, "deleted": view_id}
+
+
+@router.get("/crm/contacts")
+async def crm_list_contacts(
+    search: str = "", tag: str = "", status: str = "", segment: str = "",
+    custom_fields: str = Query(""),
+    include_archived: bool = False,
+    sort_field: str = Query("updated_at"),
+    sort_direction: str = Query("desc"),
+    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+    auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    """联系人列表（搜索 / 标签 / 状态 / 分群过滤）。"""
+    stmt = _crm_contacts_stmt(auth.tenant_id, search=search, tag=tag,
+                              status=status, segment=segment,
+                              include_archived=include_archived)
+    if sort_direction not in {"asc", "desc"}:
+        raise HTTPException(422, "sort_direction must be asc or desc")
+    custom_filter = {}
+    if custom_fields:
+        try:
+            custom_filter = json.loads(custom_fields)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(422, "custom_fields filter must be valid JSON") from exc
+        custom_filter = await _validate_custom_filter(db, auth.tenant_id,
+                                                      custom_filter)
+    try:
+        filter_expressions, properties = await _crm_custom_filter_expressions(
+            db, auth.tenant_id, custom_filter)
+        stmt = stmt.where(*filter_expressions)
+        if sort_field in CRM_CONTACT_SORT_FIELDS:
+            sort_expr = CRM_CONTACT_SORT_FIELDS[sort_field]
+        else:
+            definition = properties.get(sort_field)
+            if definition is None:
+                raise HTTPException(422, "unsupported contact sort field")
+            sort_expr = _crm_custom_accessor(definition, sort_field)
+        ordering = (sort_expr.desc().nullslast() if sort_direction == "desc"
+                    else sort_expr.asc().nullslast())
+        total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+        rows = (await db.scalars(stmt.order_by(ordering, CrmContact.id.asc())
+                                 .offset((page - 1) * page_size).limit(page_size))).all()
+    except HTTPException:
+        raise
+    except (SQLAlchemyError, TypeError, ValueError) as exc:
+        raise HTTPException(422, "custom field filter or sort is not supported by this database") from exc
     return {"total": int(total or 0), "page": page, "page_size": page_size,
             "contacts": [_contact_public(c) for c in rows]}
 
 
+@router.get("/crm/contacts/export")
+async def crm_export_contacts(
+    search: str = "", tag: str = "", status: str = "", segment: str = "",
+    custom_fields: str = Query(""),
+    include_archived: bool = False,
+    auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    """导出当前联系人筛选结果；服务端限制单次最多 10,000 行。"""
+    stmt = _crm_contacts_stmt(auth.tenant_id, search=search, tag=tag,
+                              status=status, segment=segment,
+                              include_archived=include_archived)
+    custom_filter = {}
+    if custom_fields:
+        try:
+            custom_filter = await _validate_custom_filter(
+                db, auth.tenant_id, json.loads(custom_fields))
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(422, "custom_fields filter must be valid JSON") from exc
+    try:
+        filter_expressions, _ = await _crm_custom_filter_expressions(
+            db, auth.tenant_id, custom_filter)
+        stmt = stmt.where(*filter_expressions)
+        rows = (await db.scalars(stmt.order_by(
+            CrmContact.updated_at.desc(), CrmContact.id.asc()).limit(10_000))).all()
+    except HTTPException:
+        raise
+    except (SQLAlchemyError, TypeError, ValueError) as exc:
+        raise HTTPException(422, "custom field filter is not supported by this database") from exc
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["id", "name", "company", "email", "phone", "country",
+                     "status", "lifecycle_stage", "owner_id", "tags",
+                     "custom_fields", "segment", "order_count", "lifetime_value_cents",
+                     "last_order_at", "created_at", "updated_at"])
+    for c in rows:
+        writer.writerow([_crm_csv_safe(value) for value in (
+            c.id, c.name, c.company, c.email, c.phone, c.country, c.status,
+            c.lifecycle_stage, c.owner_id,
+            json.dumps(c.tags or [], ensure_ascii=False),
+            json.dumps(c.custom_fields or {}, ensure_ascii=False, separators=(",", ":")),
+            c.segment,
+            c.order_count, c.lifetime_value_cents,
+            c.last_order_at.isoformat() if c.last_order_at else "",
+            c.created_at.isoformat(), c.updated_at.isoformat())])
+    content = "\ufeff" + output.getvalue()
+    return Response(content=content, media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition":
+                             'attachment; filename="crm_contacts.csv"'})
+
+
+@router.post("/crm/contacts/import")
+async def crm_import_contacts(file: UploadFile,
+                               dry_run: bool = Query(True),
+                               auth: AuthContext = Depends(_erp_admin),
+                               db=Depends(get_db_erp)):
+    """Validate or idempotently upsert CRM contacts from a UTF-8 CSV.
+
+    Preview and apply intentionally accept the same file, so an apply always
+    revalidates the exact bytes the operator reviewed.  Existing contacts are
+    matched only inside the authenticated tenant by normalized email.
+    """
+    raw = await file.read(_CRM_IMPORT_MAX_BYTES + 1)
+    if len(raw) > _CRM_IMPORT_MAX_BYTES:
+        raise HTTPException(413, "CSV file exceeds 5 MiB limit")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(422, "CSV must be UTF-8") from exc
+    reader = csv.DictReader(io.StringIO(text, newline=""), strict=True)
+    raw_headers = reader.fieldnames or []
+    if any(not isinstance(header, str) for header in raw_headers):
+        raise HTTPException(422, "CSV header is required")
+    headers = [header.strip().lower() for header in raw_headers]
+    if not headers or any(not header for header in headers):
+        raise HTTPException(422, "CSV header is required")
+    if len(set(headers)) != len(headers):
+        raise HTTPException(422, "CSV contains duplicate headers")
+    unsupported = sorted(set(headers) - _CRM_IMPORT_COLUMNS)
+    if unsupported:
+        raise HTTPException(422, f"unsupported CSV columns: {', '.join(unsupported)}")
+
+    field_max = {
+        "name": 128, "company": 160, "email": 255, "phone": 64,
+        "country": 64, "language": 16, "timezone": 48, "currency": 8,
+        "segment": 48, "status": 24, "account_id": 36,
+        "lead_source": 48, "owner_id": 36, "lifecycle_stage": 32,
+    }
+    errors: list[dict] = []
+    error_count = 0
+    candidates: list[tuple[int, CrmContactIn]] = []
+    seen_emails: set[str] = set()
+
+    def add_error(row_number: int, messages: list[str] | str):
+        nonlocal error_count
+        error_count += 1
+        if len(errors) < _CRM_IMPORT_ERROR_LIMIT:
+            errors.append({"row": row_number,
+                           "errors": [messages] if isinstance(messages, str)
+                           else messages})
+
+    try:
+        for row_number, source in enumerate(reader, start=2):
+            if row_number - 1 > _CRM_IMPORT_MAX_ROWS:
+                raise HTTPException(422, "CSV exceeds 5,000 data rows")
+            # DictReader keeps original header spelling; map it to the stable
+            # lower-case import contract and ignore no declared fields.
+            row = {headers[index]: _crm_csv_unescape(
+                       (source.get(raw_headers[index]) or "").strip())
+                   for index in range(len(headers))}
+            row_errors: list[str] = []
+            if not row.get("email"):
+                row_errors.append("email is required")
+            for field, max_len in field_max.items():
+                if len(row.get(field, "")) > max_len:
+                    row_errors.append(f"{field} exceeds {max_len} characters")
+            if "tags" in row and row.get("tags", ""):
+                tags_value = row["tags"]
+                if tags_value.startswith("["):
+                    try:
+                        parsed_tags = json.loads(tags_value)
+                        if not isinstance(parsed_tags, list) or any(
+                                not isinstance(tag, str) for tag in parsed_tags):
+                            raise ValueError
+                        row["tags"] = [tag.strip() for tag in parsed_tags
+                                        if tag.strip()]
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        row_errors.append("tags must be a comma-separated list or JSON string array")
+                else:
+                    row["tags"] = [tag.strip() for tag in
+                                    re.split(r"[,，]", tags_value) if tag.strip()]
+                if len(row.get("tags", [])) > 50:
+                    row_errors.append("tags cannot contain more than 50 items")
+            elif "tags" in row:
+                row["tags"] = []
+            if "custom_fields" in row and row.get("custom_fields", ""):
+                try:
+                    parsed_fields = json.loads(row["custom_fields"])
+                    if not isinstance(parsed_fields, dict):
+                        raise ValueError
+                    row["custom_fields"] = parsed_fields
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    row_errors.append("custom_fields must be a JSON object")
+            elif "custom_fields" in row:
+                row["custom_fields"] = {}
+            if row_errors:
+                add_error(row_number, row_errors)
+                continue
+            try:
+                model = CrmContactIn.model_validate(row)
+            except ValidationError as exc:
+                add_error(row_number, [str(item.get("msg", "invalid value"))
+                                       for item in exc.errors()])
+                continue
+            email = model.email
+            if email in seen_emails:
+                add_error(row_number, "duplicate email in CSV")
+                continue
+            seen_emails.add(email)
+            candidates.append((row_number, model))
+    except csv.Error as exc:
+        raise HTTPException(422, f"invalid CSV: {exc}") from exc
+
+    # Resolve tenant-owned accounts and existing contacts in two bounded
+    # queries instead of issuing up to two database round trips per CSV row.
+    requested_accounts = {model.account_id for _, model in candidates
+                          if model.account_id}
+    owned_accounts: set[str] = set()
+    requested_account_list = list(requested_accounts)
+    for offset in range(0, len(requested_account_list), 500):
+        owned_accounts.update((await db.scalars(select(CrmAccount.id).where(
+            CrmAccount.tenant_id == auth.tenant_id,
+            CrmAccount.id.in_(requested_account_list[offset:offset + 500])
+        ))).all())
+    account_valid: list[tuple[int, CrmContactIn]] = []
+    for row_number, model in candidates:
+        if model.account_id and model.account_id not in owned_accounts:
+            add_error(row_number, "account_id not found in tenant")
+        else:
+            account_valid.append((row_number, model))
+    emails = [model.email for _, model in account_valid]
+    existing_rows: list[CrmContact] = []
+    for offset in range(0, len(emails), 500):
+        existing_stmt = select(CrmContact).where(
+            CrmContact.tenant_id == auth.tenant_id,
+            CrmContact.merged_into_id.is_(None),
+            func.lower(CrmContact.email).in_(emails[offset:offset + 500])
+        )
+        if not dry_run:
+            existing_stmt = existing_stmt.with_for_update()
+        existing_rows.extend((await db.scalars(existing_stmt)).all())
+    existing_by_email = {(contact.email or "").strip().lower(): contact
+                         for contact in existing_rows}
+    valid: list[tuple[int, CrmContactIn, CrmContact | None]] = []
+    for row_number, model in account_valid:
+        existing = existing_by_email.get(model.email)
+        try:
+            await _validate_custom_fields(
+                db, auth.tenant_id,
+                model.model_dump(exclude_unset=True).get("custom_fields", {}),
+                existing=existing.custom_fields if existing else None)
+        except HTTPException as exc:
+            add_error(row_number, str(exc.detail))
+            continue
+        valid.append((row_number, model, existing))
+
+    creates = sum(1 for _, _, existing in valid if existing is None)
+    updates = len(valid) - creates
+    if not dry_run:
+        for row_number, model, existing in valid:
+            if existing is None:
+                contact = CrmContact(id=str(_uuid.uuid4()),
+                                     tenant_id=auth.tenant_id,
+                                     **model.model_dump())
+                db.add(contact)
+                record_audit(db, auth, action="crm.contact.import.create",
+                             entity_type="crm_contact", entity_id=contact.id,
+                             after={"email": contact.email,
+                                    "source_row": row_number})
+            else:
+                values = model.model_dump(exclude_unset=True)
+                values["custom_fields"] = await _validate_custom_fields(
+                    db, auth.tenant_id, values.get("custom_fields", {}),
+                    existing=existing.custom_fields or {})
+                for field, value in values.items():
+                    setattr(existing, field, value)
+                record_audit(db, auth, action="crm.contact.import.update",
+                             entity_type="crm_contact", entity_id=existing.id,
+                             after={"email": existing.email,
+                                    "source_row": row_number})
+        await db.commit()
+    return {"ok": True, "dry_run": dry_run, "total_rows": len(valid) + error_count,
+            "valid_rows": len(valid), "invalid_rows": error_count,
+            "created": creates if not dry_run else 0,
+            "updated": updates if not dry_run else 0,
+            "would_create": creates, "would_update": updates,
+            "errors": errors, "errors_truncated": error_count > len(errors)}
+
+
+@router.patch("/crm/contacts/bulk")
+async def crm_bulk_update_contacts(body: CrmContactBulkUpdate,
+                                   auth: AuthContext = Depends(_erp_admin),
+                                   db=Depends(get_db_erp)):
+    """批量更新联系人运营字段，严格按租户和数量边界执行。"""
+    rows = (await db.scalars(select(CrmContact).where(
+        CrmContact.tenant_id == auth.tenant_id,
+        CrmContact.id.in_(body.contact_ids)).with_for_update())).all()
+    if len(rows) != len(body.contact_ids):
+        raise HTTPException(404, "one or more contacts not found")
+    updates = body.model_dump(exclude_unset=True,
+                              exclude={"contact_ids", "tag_operation"})
+    for c in rows:
+        _crm_require_active(c, "contact")
+        before = {field: (list(getattr(c, field) or []) if field == "tags"
+                          else getattr(c, field)) for field in updates}
+        for field, value in updates.items():
+            if field == "tags":
+                incoming = list(dict.fromkeys(value or []))
+                existing = list(dict.fromkeys(c.tags or []))
+                if body.tag_operation == "replace":
+                    value = incoming
+                elif body.tag_operation == "remove":
+                    value = [tag for tag in existing if tag not in set(incoming)]
+                else:  # add is intentionally the safe backward-compatible default
+                    value = list(dict.fromkeys(existing + incoming))
+                if len(value) > 50:
+                    raise HTTPException(422, "resulting tags exceed 50 items")
+            if field == "custom_fields":
+                value = await _validate_custom_fields(
+                    db, auth.tenant_id, value or {}, existing=c.custom_fields or {})
+            setattr(c, field, value)
+        c.updated_at = _now()
+        record_audit(
+            db, auth, action="crm.contact.bulk_update",
+            entity_type="crm_contact", entity_id=c.id, before=before,
+            after={field: (list(getattr(c, field) or []) if field == "tags"
+                           else getattr(c, field)) for field in updates},
+            metadata={"tag_operation": body.tag_operation})
+    await db.commit()
+    return {"ok": True, "updated": len(rows),
+            "contact_ids": [c.id for c in rows]}
+
+
 @router.post("/crm/contacts")
 async def crm_create_contact(body: CrmContactIn,
-                              auth: AuthContext = Depends(_erp_operator),
+                              auth: AuthContext = Depends(_erp_admin),
                               db=Depends(get_db_erp)):
+    await _crm_account(db, auth.tenant_id, body.account_id)
+    await _validate_custom_fields(db, auth.tenant_id, body.custom_fields)
+    if body.email and await db.scalar(select(CrmContact.id).where(
+            CrmContact.tenant_id == auth.tenant_id,
+            CrmContact.merged_into_id.is_(None),
+            func.lower(CrmContact.email) == body.email)):
+        raise HTTPException(409, "contact email already exists")
     c = CrmContact(tenant_id=auth.tenant_id, **body.model_dump())
     db.add(c)
-    await db.commit()
-    await db.refresh(c)
+    await db.flush()
     record_audit(db, auth, action="crm.contact.create",
                  entity_type="crm_contact", entity_id=c.id,
                  after={"name": c.name})
+    await db.commit()
+    await db.refresh(c)
     return {"ok": True, "contact": _contact_public(c)}
+
+
+@router.post("/crm/contacts/{contact_id}/archive")
+async def crm_archive_contact(contact_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    c = await db.scalar(select(CrmContact).where(
+        CrmContact.id == contact_id,
+        CrmContact.tenant_id == auth.tenant_id).with_for_update())
+    if not c: raise HTTPException(404, "contact not found")
+    _crm_require_active(c, "contact")
+    c.archived_at = c.archived_at or _now(); c.updated_at = _now()
+    record_audit(db, auth, action="crm.contact.archive", entity_type="crm_contact", entity_id=c.id,
+                 after={"archived_at": c.archived_at.isoformat()})
+    await db.commit(); await db.refresh(c)
+    return {"ok": True, "contact": _contact_public(c)}
+
+
+@router.post("/crm/contacts/{contact_id}/restore")
+async def crm_restore_contact(contact_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    c = await db.scalar(select(CrmContact).where(
+        CrmContact.id == contact_id,
+        CrmContact.tenant_id == auth.tenant_id).with_for_update())
+    if not c: raise HTTPException(404, "contact not found")
+    if c.merged_into_id:
+        raise HTTPException(409, "merged contact cannot be restored")
+    if c.account_id:
+        await _crm_account(db, auth.tenant_id, c.account_id)
+    c.archived_at = None; c.updated_at = _now()
+    record_audit(db, auth, action="crm.contact.restore", entity_type="crm_contact", entity_id=c.id,
+                 after={"archived_at": None})
+    await db.commit(); await db.refresh(c)
+    return {"ok": True, "contact": _contact_public(c)}
+
+
+@router.post("/crm/contacts/{contact_id}/merge")
+async def crm_merge_contact(contact_id: str, body: CrmContactMergeIn,
+                            auth: AuthContext = Depends(_erp_admin),
+                            db=Depends(get_db_erp)):
+    """Merge a duplicate contact into the path contact atomically.
+
+    The path contact is the surviving primary record.  The secondary record is
+    retained as immutable lineage, while operational associations are moved to
+    the primary.  Consent is deliberately resolved fail-closed: a channel is
+    subscribed only when both records explicitly say subscribed.
+    """
+    if contact_id == body.secondary_id:
+        raise HTTPException(422, "primary and secondary contacts must differ")
+
+    # Stable lock ordering avoids two opposite-direction merge requests
+    # deadlocking.  Tenant filtering also prevents contact existence leakage.
+    contact_ids = sorted((contact_id, body.secondary_id))
+    contacts = (await db.scalars(select(CrmContact).where(
+        CrmContact.tenant_id == auth.tenant_id,
+        CrmContact.id.in_(contact_ids),
+    ).order_by(CrmContact.id.asc()).with_for_update())).all()
+    by_id = {contact.id: contact for contact in contacts}
+    primary = by_id.get(contact_id)
+    secondary = by_id.get(body.secondary_id)
+    if primary is None or secondary is None:
+        raise HTTPException(404, "one or more contacts not found")
+    _crm_require_active(primary, "primary contact")
+    _crm_require_active(secondary, "secondary contact")
+
+    async def reject_merge(reason: str, details: dict) -> None:
+        """Persist a rejected merge decision before returning 409."""
+        record_audit(
+            db, auth, action="crm.contact.merge_rejected",
+            entity_type="crm_contact", entity_id=primary.id,
+            before={"primary_id": primary.id, "secondary_id": secondary.id},
+            after={"status": "rejected", "reason": reason, **details})
+        await db.commit()
+        raise HTTPException(409, reason)
+
+    # E2 profiles are weakly linked by contact_id, while ledgers and
+    # subscriptions point at profile_id.  Lock profiles after the contacts
+    # (the same order used by membership_b2b writes) so a merge cannot race a
+    # balance mutation.  The primary profile survives; all secondary-owned
+    # append-only rows are reassigned before the duplicate profile is removed.
+    tenant_id = auth.tenant_id
+    profiles = (await db.scalars(select(CustomerProfile).where(
+        CustomerProfile.tenant_id == tenant_id,
+        CustomerProfile.contact_id.in_((primary.id, secondary.id)),
+    ).order_by(CustomerProfile.id.asc()).with_for_update())).all()
+    profile_by_contact = {profile.contact_id: profile for profile in profiles}
+    primary_profile = profile_by_contact.get(primary.id)
+    secondary_profile = profile_by_contact.get(secondary.id)
+    membership_summary = {
+        "primary_profile_id": primary_profile.id if primary_profile else None,
+        "secondary_profile_id": secondary_profile.id
+        if secondary_profile else None,
+        "profiles_reassigned": 0,
+        "profiles_retired": 0,
+        "points_ledger_redirected": 0,
+        "store_credit_ledger_redirected": 0,
+        "subscriptions_redirected": 0,
+        "points_balance_before": 0,
+        "points_balance_after": 0,
+        "store_credit_cents_before": 0,
+        "store_credit_cents_after": 0,
+    }
+
+    if primary_profile is not None and secondary_profile is not None:
+        if (primary_profile.user_id and secondary_profile.user_id
+                and primary_profile.user_id != secondary_profile.user_id):
+            await reject_merge(
+                "customer profiles have conflicting user_id values",
+                {"conflict": "user_id"})
+        primary_preferences = dict(primary_profile.preferences or {})
+        secondary_preferences = dict(secondary_profile.preferences or {})
+        preference_conflicts = sorted(
+            key for key in set(primary_preferences) & set(secondary_preferences)
+            if primary_preferences[key] != secondary_preferences[key])
+        if preference_conflicts:
+            await reject_merge(
+                "customer profiles have conflicting preferences",
+                {"conflict": "preferences", "keys": preference_conflicts})
+
+        tier_rank = {"bronze": 0, "silver": 1, "gold": 2, "platinum": 3}
+        if (primary_profile.tier not in tier_rank
+                or secondary_profile.tier not in tier_rank):
+            await reject_merge(
+                "customer profiles have an unknown tier",
+                {"conflict": "tier"})
+
+        # A non-empty ledger is authoritative for its profile cache.  Legacy
+        # profiles with no ledger rows are treated as opening balances; they
+        # are still conserved rather than silently discarded.
+        for label, model, amount_field, cache_field in (
+            ("points", CustomerPointsLedger, "delta", "points_balance"),
+            ("store_credit", CustomerStoreCredit, "amount_cents",
+             "store_credit_cents"),
+        ):
+            for profile in (primary_profile, secondary_profile):
+                count, total = (await db.execute(select(
+                    func.count(model.id),
+                    func.coalesce(func.sum(getattr(model, amount_field)), 0),
+                ).where(
+                    model.tenant_id == tenant_id,
+                    model.profile_id == profile.id,
+                ))).one()
+                if count and int(total or 0) != int(
+                        getattr(profile, cache_field) or 0):
+                    await reject_merge(
+                        f"{label} profile balance is not ledger-consistent",
+                        {"conflict": f"{label}_balance",
+                         "profile_id": profile.id,
+                         "cached": int(getattr(profile, cache_field) or 0),
+                         "ledger": int(total or 0)})
+
+        membership_summary["points_balance_before"] = (
+            int(primary_profile.points_balance or 0)
+            + int(secondary_profile.points_balance or 0))
+        membership_summary["store_credit_cents_before"] = (
+            int(primary_profile.store_credit_cents or 0)
+            + int(secondary_profile.store_credit_cents or 0))
+        primary_profile.points_balance = membership_summary[
+            "points_balance_before"]
+        primary_profile.store_credit_cents = membership_summary[
+            "store_credit_cents_before"]
+        primary_profile.user_id = primary_profile.user_id or secondary_profile.user_id
+        primary_profile.tier = max(
+            (primary_profile.tier, secondary_profile.tier),
+            key=lambda value: tier_rank[value])
+        primary_profile.preferences = {
+            **secondary_preferences, **primary_preferences}
+
+        points_result = await db.execute(update(CustomerPointsLedger).where(
+            CustomerPointsLedger.tenant_id == tenant_id,
+            CustomerPointsLedger.profile_id == secondary_profile.id,
+        ).values(profile_id=primary_profile.id))
+        credit_result = await db.execute(update(CustomerStoreCredit).where(
+            CustomerStoreCredit.tenant_id == tenant_id,
+            CustomerStoreCredit.profile_id == secondary_profile.id,
+        ).values(profile_id=primary_profile.id))
+        subscriptions_result = await db.execute(update(CustomerSubscription).where(
+            CustomerSubscription.tenant_id == tenant_id,
+            CustomerSubscription.profile_id == secondary_profile.id,
+        ).values(profile_id=primary_profile.id))
+        membership_summary["points_ledger_redirected"] = int(
+            points_result.rowcount or 0)
+        membership_summary["store_credit_ledger_redirected"] = int(
+            credit_result.rowcount or 0)
+        membership_summary["subscriptions_redirected"] = int(
+            subscriptions_result.rowcount or 0)
+        await db.delete(secondary_profile)
+        membership_summary["profiles_retired"] = 1
+    elif secondary_profile is not None:
+        # If the primary had no profile, retain the secondary profile's
+        # identity and move its weak contact reference.  This preserves every
+        # balance, ledger row, preference, and subscription without creating a
+        # synthetic profile.
+        secondary_profile.contact_id = primary.id
+        primary_profile = secondary_profile
+        membership_summary["primary_profile_id"] = primary_profile.id
+        membership_summary["profiles_reassigned"] = 1
+
+    if primary_profile is not None and not membership_summary[
+            "points_balance_before"]:
+        membership_summary["points_balance_before"] = int(
+            primary_profile.points_balance or 0)
+    if primary_profile is not None and not membership_summary[
+            "store_credit_cents_before"]:
+        membership_summary["store_credit_cents_before"] = int(
+            primary_profile.store_credit_cents or 0)
+
+    if primary_profile is not None:
+        membership_summary["points_balance_after"] = int(
+            primary_profile.points_balance or 0)
+        membership_summary["store_credit_cents_after"] = int(
+            primary_profile.store_credit_cents or 0)
+        active_subscription = await db.scalar(select(CustomerSubscription.id).where(
+            CustomerSubscription.tenant_id == tenant_id,
+            CustomerSubscription.profile_id == primary_profile.id,
+            CustomerSubscription.status == "active",
+        ).limit(1))
+        primary_profile.subscribed = active_subscription is not None
+        primary_profile.updated_at = _now()
+
+    # Preserve explicit primary choices while filling only genuinely empty
+    # profile fields from the duplicate.  Collection and commerce snapshots
+    # use deterministic, non-additive rules so merge cannot double-count.
+    fill_empty_fields = (
+        "name", "company", "account_id", "email", "phone", "country",
+        "language", "timezone", "currency", "segment", "status",
+        "lead_source", "owner_id", "lifecycle_stage", "note", "ai_summary",
+    )
+    for field in fill_empty_fields:
+        if not getattr(primary, field) and getattr(secondary, field):
+            setattr(primary, field, getattr(secondary, field))
+    merged_tags = list(dict.fromkeys(
+        list(primary.tags or []) + list(secondary.tags or [])))
+    if len(merged_tags) > 50:
+        raise HTTPException(
+            422, "merged contact tags would exceed 50; remove tags first")
+    primary.tags = merged_tags
+    secondary_custom_fields = dict(secondary.custom_fields or {})
+    secondary_custom_fields.update(primary.custom_fields or {})
+    primary.custom_fields = await _validate_custom_fields(
+        db, auth.tenant_id, secondary_custom_fields)
+    primary.order_count = max(int(primary.order_count or 0),
+                              int(secondary.order_count or 0))
+    primary.lifetime_value_cents = max(
+        int(primary.lifetime_value_cents or 0),
+        int(secondary.lifetime_value_cents or 0))
+    primary.last_order_at = max(
+        (value for value in (primary.last_order_at, secondary.last_order_at)
+         if value is not None), default=None)
+
+    merged_at = _now()
+    tenant_id = auth.tenant_id
+    redirected: dict[str, int] = {}
+
+    # Completed/history rows keep their original content and idempotency keys;
+    # only the operational contact reference moves to the surviving record.
+    for label, model in (
+        ("interactions", CrmInteraction),
+        ("tasks", CrmTask),
+        ("deals", CrmDeal),
+        ("marketing_events", MarketingEvent),
+    ):
+        result = await db.execute(update(model).where(
+            model.tenant_id == tenant_id,
+            model.contact_id == secondary.id,
+        ).values(contact_id=primary.id))
+        redirected[label] = int(result.rowcount or 0)
+
+    quote_result = await db.execute(update(B2bQuoteRequest).where(
+        B2bQuoteRequest.tenant_id == tenant_id,
+        B2bQuoteRequest.contact_id == secondary.id,
+    ).values(contact_id=primary.id))
+    redirected["b2b_quotes"] = int(quote_result.rowcount or 0)
+    redirected["customer_profiles"] = int(
+        membership_summary["profiles_reassigned"]
+        + membership_summary["profiles_retired"])
+    redirected["customer_points_ledgers"] = membership_summary[
+        "points_ledger_redirected"]
+    redirected["customer_store_credits"] = membership_summary[
+        "store_credit_ledger_redirected"]
+    redirected["customer_subscriptions"] = membership_summary[
+        "subscriptions_redirected"]
+
+    primary_health_score = int(
+        primary.health_score if primary.health_score is not None else 100)
+    secondary_health_score = int(
+        secondary.health_score if secondary.health_score is not None else 100)
+    primary.health_score = min(primary_health_score, secondary_health_score)
+
+    # A queued plan for the duplicate must never execute after identity merge.
+    # Sent/delivered history remains historical and is merely linked to the
+    # primary; planned/no-send dry-run/queued/pending states are superseded.
+    pending_delivery_states = ("planned", "dry_run", "queued", "pending")
+    superseded_deliveries = await db.execute(update(MarketingDelivery).where(
+        MarketingDelivery.tenant_id == tenant_id,
+        MarketingDelivery.contact_id == secondary.id,
+        MarketingDelivery.status.in_(pending_delivery_states),
+    ).values(status="superseded"))
+    redirected_deliveries = await db.execute(update(MarketingDelivery).where(
+        MarketingDelivery.tenant_id == tenant_id,
+        MarketingDelivery.contact_id == secondary.id,
+    ).values(contact_id=primary.id))
+    redirected["marketing_deliveries"] = int(
+        redirected_deliveries.rowcount or 0)
+
+    # Preserve intentional re-entry history owned by one contact.  A live
+    # enrollment is cancelled when the merged identity already has a live
+    # enrollment for the same flow, preventing double execution.
+    enrollments = (await db.scalars(select(FlowEnrollment).where(
+        FlowEnrollment.tenant_id == tenant_id,
+        FlowEnrollment.contact_id.in_((primary.id, secondary.id)),
+    ).order_by(FlowEnrollment.created_at.asc(), FlowEnrollment.id.asc())
+      .with_for_update())).all()
+    live_states = {"active", "paused"}
+    primary_live_flows = {
+        enrollment.flow_id for enrollment in enrollments
+        if enrollment.contact_id == primary.id
+        and enrollment.status in live_states
+    }
+    cancelled_enrollments = 0
+    redirected_enrollments = 0
+    for enrollment in enrollments:
+        if enrollment.contact_id != secondary.id:
+            continue
+        if (enrollment.status in live_states
+                and enrollment.flow_id in primary_live_flows):
+            enrollment.status = "cancelled"
+            enrollment.last_error = (
+                f"contact merged into {primary.id}; primary already has a "
+                f"live enrollment for flow {enrollment.flow_id}")
+            cancelled_enrollments += 1
+        elif enrollment.status in live_states:
+            # The first surviving live enrollment from the secondary now owns
+            # this flow slot; later live rows for the same flow are conflicts.
+            primary_live_flows.add(enrollment.flow_id)
+        enrollment.contact_id = primary.id
+        enrollment.updated_at = merged_at
+        redirected_enrollments += 1
+    redirected["flow_enrollments"] = redirected_enrollments
+
+    # Move the append-only consent history to the surviving identity, then
+    # append one explicit merge decision per channel.  Missing consent on
+    # either duplicate is treated as unsubscribed; unknown legacy values are
+    # treated as suppressed rather than silently granting permission.
+    history_result = await db.execute(update(MarketingConsentHistory).where(
+        MarketingConsentHistory.tenant_id == tenant_id,
+        MarketingConsentHistory.contact_id == secondary.id,
+    ).values(contact_id=primary.id))
+    redirected["consent_history"] = int(history_result.rowcount or 0)
+    consents = (await db.scalars(select(MarketingConsent).where(
+        MarketingConsent.tenant_id == tenant_id,
+        MarketingConsent.contact_id.in_((primary.id, secondary.id)),
+    ).order_by(MarketingConsent.channel.asc(), MarketingConsent.id.asc())
+      .with_for_update())).all()
+    consent_by_contact = {
+        primary.id: {},
+        secondary.id: {},
+    }
+    for consent in consents:
+        consent_by_contact[consent.contact_id][consent.channel] = consent
+    channels = sorted(set(consent_by_contact[primary.id])
+                      | set(consent_by_contact[secondary.id]))
+    consent_resolution: dict[str, str] = {}
+    consent_rank = {"subscribed": 0, "unsubscribed": 1, "suppressed": 2}
+
+    def conservative_status(value: str | None) -> str:
+        return value if value in consent_rank else "suppressed"
+
+    for channel in channels:
+        primary_consent = consent_by_contact[primary.id].get(channel)
+        secondary_consent = consent_by_contact[secondary.id].get(channel)
+        primary_status = (conservative_status(primary_consent.status)
+                          if primary_consent else "unsubscribed")
+        secondary_status = (conservative_status(secondary_consent.status)
+                            if secondary_consent else "unsubscribed")
+        resolved_status = max(
+            (primary_status, secondary_status),
+            key=lambda status: consent_rank[status])
+        current = primary_consent or secondary_consent
+        if primary_consent is not None and secondary_consent is not None:
+            await db.delete(secondary_consent)
+        elif secondary_consent is not None:
+            secondary_consent.contact_id = primary.id
+        current.status = resolved_status
+        current.source = "crm_contact_merge"
+        current.changed_at = merged_at
+        db.add(MarketingConsentHistory(
+            tenant_id=tenant_id, contact_id=primary.id, channel=channel,
+            status=resolved_status, source="crm_contact_merge",
+            changed_at=merged_at))
+        consent_resolution[channel] = resolved_status
+
+    secondary.merged_into_id = primary.id
+    secondary.merged_at = merged_at
+    secondary.archived_at = merged_at
+    secondary.updated_at = merged_at
+    primary.updated_at = merged_at
+
+    merge_summary = {
+        "primary_id": primary.id,
+        "secondary_id": secondary.id,
+        "redirected": redirected,
+        "membership": membership_summary,
+        "health_score": {
+            "primary_before": primary_health_score,
+            "secondary_before": secondary_health_score,
+            "resolved": primary.health_score,
+            "rule": "minimum",
+        },
+        "superseded_deliveries": int(superseded_deliveries.rowcount or 0),
+        "cancelled_enrollments": cancelled_enrollments,
+        "consent": consent_resolution,
+    }
+    record_audit(
+        db, auth, action="crm.contact.merge", entity_type="crm_contact",
+        entity_id=primary.id,
+        before={"primary_id": primary.id, "secondary_id": secondary.id},
+        after=merge_summary)
+    await db.commit()
+    await db.refresh(primary)
+    await db.refresh(secondary)
+    return {
+        "ok": True,
+        **merge_summary,
+        "primary": _contact_public(primary),
+        "merged_contact": _contact_public(secondary),
+    }
 
 
 @router.get("/crm/contacts/{contact_id}")
@@ -6578,7 +9799,9 @@ async def crm_get_contact(contact_id: str,
                           auth: AuthContext = Depends(_erp_operator),
                           db=Depends(get_db_erp)):
     c = await db.scalar(select(CrmContact).where(
-        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+        CrmContact.id == contact_id,
+        CrmContact.tenant_id == auth.tenant_id,
+        CrmContact.archived_at.is_(None)))
     if not c:
         raise HTTPException(404, "contact not found")
     return {"contact": _contact_public(c)}
@@ -6586,15 +9809,34 @@ async def crm_get_contact(contact_id: str,
 
 @router.put("/crm/contacts/{contact_id}")
 async def crm_update_contact(contact_id: str, body: CrmContactIn,
-                             auth: AuthContext = Depends(_erp_operator),
+                             auth: AuthContext = Depends(_erp_admin),
                              db=Depends(get_db_erp)):
     c = await db.scalar(select(CrmContact).where(
-        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+        CrmContact.id == contact_id,
+        CrmContact.tenant_id == auth.tenant_id).with_for_update())
     if not c:
         raise HTTPException(404, "contact not found")
-    for k, v in body.model_dump(exclude_unset=True).items():
+    _crm_require_active(c, "contact")
+    await _crm_account(db, auth.tenant_id, body.account_id)
+    if body.email and await db.scalar(select(CrmContact.id).where(
+            CrmContact.tenant_id == auth.tenant_id,
+            CrmContact.merged_into_id.is_(None),
+            func.lower(CrmContact.email) == body.email,
+            CrmContact.id != contact_id)):
+        raise HTTPException(409, "contact email already exists")
+    values = body.model_dump(exclude_unset=True)
+    values["custom_fields"] = await _validate_custom_fields(
+        db, auth.tenant_id, values.get("custom_fields", {}),
+        existing=c.custom_fields or {})
+    before = {field: _crm_audit_value(list(getattr(c, field) or []) if field == "tags"
+                      else getattr(c, field)) for field in values}
+    for k, v in values.items():
         setattr(c, k, v)
     c.updated_at = _now()
+    record_audit(db, auth, action="crm.contact.update", entity_type="crm_contact",
+                 entity_id=c.id, before=before,
+                 after={field: _crm_audit_value(list(getattr(c, field) or []) if field == "tags"
+                                else getattr(c, field)) for field in values})
     await db.commit()
     await db.refresh(c)
     return {"ok": True, "contact": _contact_public(c)}
@@ -6602,20 +9844,19 @@ async def crm_update_contact(contact_id: str, body: CrmContactIn,
 
 @router.delete("/crm/contacts/{contact_id}")
 async def crm_delete_contact(contact_id: str,
-                             auth: AuthContext = Depends(_erp_operator),
+                             auth: AuthContext = Depends(_erp_admin),
                              db=Depends(get_db_erp)):
     c = await db.scalar(select(CrmContact).where(
-        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+        CrmContact.id == contact_id,
+        CrmContact.tenant_id == auth.tenant_id).with_for_update())
     if not c:
         raise HTTPException(404, "contact not found")
-    await db.execute(delete(CrmInteraction).where(
-        CrmInteraction.contact_id == contact_id,
-        CrmInteraction.tenant_id == auth.tenant_id))
-    await db.execute(delete(CrmTask).where(
-        CrmTask.contact_id == contact_id, CrmTask.tenant_id == auth.tenant_id))
-    await db.delete(c)
-    await db.commit()
-    return {"ok": True}
+    _crm_require_active(c, "contact")
+    c.archived_at = c.archived_at or _now(); c.updated_at = _now()
+    record_audit(db, auth, action="crm.contact.archive", entity_type="crm_contact", entity_id=c.id,
+                 after={"archived_at": c.archived_at.isoformat(), "via": "delete"})
+    await db.commit(); await db.refresh(c)
+    return {"ok": True, "contact": _contact_public(c)}
 
 
 @router.post("/crm/contacts/{contact_id}/enrich")
@@ -6624,12 +9865,23 @@ async def crm_enrich_contact(contact_id: str, body: CrmEnrichIn,
                              db=Depends(get_db_erp)):
     """Agent 富集：标签 / 分群 / 健康分 / 摘要（网关不可用降级保留原值）。"""
     c = await db.scalar(select(CrmContact).where(
-        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+        CrmContact.id == contact_id,
+        CrmContact.tenant_id == auth.tenant_id))
     if not c:
         raise HTTPException(404, "contact not found")
+    _crm_require_active(c, "contact")
+    before = {"tags": list(c.tags or []), "segment": c.segment,
+              "health_score": c.health_score, "ai_summary": c.ai_summary}
     out = await erp_ai.crm_enrich_contact(
         auth.tenant_id, db, _contact_public(c), body.orders_summary)
     if out:
+        c = await db.scalar(select(CrmContact).where(
+            CrmContact.id == contact_id,
+            CrmContact.tenant_id == auth.tenant_id).with_for_update()
+            .execution_options(populate_existing=True))
+        if not c:
+            raise HTTPException(404, "contact not found")
+        _crm_require_active(c, "contact")
         if out.get("tags"):
             c.tags = out["tags"]
         if out.get("segment"):
@@ -6641,6 +9893,10 @@ async def crm_enrich_contact(contact_id: str, body: CrmEnrichIn,
         if out.get("next_action"):
             c.note = (c.note + "\n" if c.note else "") + "AI下一步: " + out["next_action"]
         c.updated_at = _now()
+        record_audit(db, auth, action="crm.contact.enrich", entity_type="crm_contact",
+                     entity_id=c.id, before=before,
+                     after={"tags": c.tags, "segment": c.segment,
+                                            "health_score": c.health_score})
         await db.commit()
         await db.refresh(c)
     return {"ok": True, "contact": _contact_public(c),
@@ -6653,16 +9909,30 @@ async def crm_draft_followup(contact_id: str, body: CrmDraftIn,
                              db=Depends(get_db_erp)):
     """Agent 多语言跟进草稿（写入互动时间线，标记 agent_drafted）。"""
     c = await db.scalar(select(CrmContact).where(
-        CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
+        CrmContact.id == contact_id,
+        CrmContact.tenant_id == auth.tenant_id))
     if not c:
         raise HTTPException(404, "contact not found")
+    _crm_require_active(c, "contact")
     lang = body.lang or c.language or "en"
     text = await erp_ai.crm_draft_followup(
         auth.tenant_id, db, _contact_public(c), body.context, lang)
     if text:
-        db.add(CrmInteraction(tenant_id=auth.tenant_id, contact_id=c.id,
-                              channel="email", direction="out",
-                              summary=text[:1000], agent_drafted=True))
+        c = await db.scalar(select(CrmContact).where(
+            CrmContact.id == contact_id,
+            CrmContact.tenant_id == auth.tenant_id).with_for_update()
+            .execution_options(populate_existing=True))
+        if not c:
+            raise HTTPException(404, "contact not found")
+        _crm_require_active(c, "contact")
+        interaction = CrmInteraction(tenant_id=auth.tenant_id, contact_id=c.id,
+                                      channel="email", direction="out",
+                                      summary=text[:1000], agent_drafted=True,
+                                      source="ai", occurred_at=_now())
+        db.add(interaction); await db.flush()
+        record_audit(db, auth, action="crm.interaction.create",
+                     entity_type="crm_interaction", entity_id=interaction.id,
+                     after={"contact_id": c.id, "source": "ai", "agent_drafted": True})
         await db.commit()
     return {"ok": True, "message": text, "ai_enabled": erp_ai.ai_enabled()}
 
@@ -6676,6 +9946,7 @@ async def crm_next_best_action(contact_id: str,
         CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
     if not c:
         raise HTTPException(404, "contact not found")
+    _crm_require_active(c, "contact")
     rows = (await db.scalars(select(CrmInteraction).where(
         CrmInteraction.contact_id == contact_id,
         CrmInteraction.tenant_id == auth.tenant_id)
@@ -6688,122 +9959,366 @@ async def crm_next_best_action(contact_id: str,
 
 @router.post("/crm/interactions")
 async def crm_create_interaction(body: CrmInteractionIn,
-                                 auth: AuthContext = Depends(_erp_operator),
+                                 auth: AuthContext = Depends(_erp_admin),
                                  db=Depends(get_db_erp)):
-    c = await db.scalar(select(CrmContact).where(
-        CrmContact.id == body.contact_id,
-        CrmContact.tenant_id == auth.tenant_id))
-    if not c:
-        raise HTTPException(404, "contact not found")
-    i = CrmInteraction(tenant_id=auth.tenant_id, **body.model_dump())
+    values = body.model_dump()
+    requested_occurred_at = _parse_crm_datetime(values.get("occurred_at"))
+    if body.external_id:
+        existing = await db.scalar(select(CrmInteraction).where(
+            CrmInteraction.tenant_id == auth.tenant_id,
+            CrmInteraction.external_id == body.external_id))
+        if existing:
+            if not _crm_interaction_matches(
+                    existing, contact_id=body.contact_id,
+                    channel=body.channel, direction=body.direction,
+                    summary=body.summary,
+                    occurred_at=requested_occurred_at or existing.occurred_at,
+                    source=body.source, correction_of_id=None):
+                raise HTTPException(409, "external_id is already used by a different interaction")
+            return {"ok": True, "idempotent": True, "interaction": _interaction_public(existing)}
+    # Idempotent replays above may read a historical interaction, but a new
+    # write must never attach to an archived contact.
+    await _crm_contact(db, auth.tenant_id, body.contact_id)
+    occurred_at = requested_occurred_at or _now()
+    values.pop("occurred_at")
+    values["occurred_at"] = occurred_at
+    i = CrmInteraction(tenant_id=auth.tenant_id, **values)
     db.add(i)
-    await db.commit()
-    await db.refresh(i)
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        if not body.external_id:
+            raise
+        await db.rollback()
+        winner = await db.scalar(select(CrmInteraction).where(
+            CrmInteraction.tenant_id == auth.tenant_id,
+            CrmInteraction.external_id == body.external_id))
+        if not winner:
+            raise exc
+        if not _crm_interaction_matches(
+                winner, contact_id=body.contact_id, channel=body.channel,
+                direction=body.direction, summary=body.summary,
+                occurred_at=requested_occurred_at or winner.occurred_at,
+                source=body.source, correction_of_id=None):
+            raise HTTPException(409, "external_id is already used by a different interaction")
+        return {"ok": True, "idempotent": True, "interaction": _interaction_public(winner)}
     record_audit(db, auth, action="crm.interaction.create",
                  entity_type="crm_interaction", entity_id=i.id,
-                 after={"channel": i.channel})
+                 after={"contact_id": i.contact_id, "occurred_at": occurred_at.isoformat(),
+                        "external_id": i.external_id})
+    await db.commit()
+    await db.refresh(i)
     return {"ok": True, "interaction": _interaction_public(i)}
 
 
 @router.get("/crm/contacts/{contact_id}/timeline")
 async def crm_timeline(contact_id: str,
+                       page: int = Query(1, ge=1),
+                       page_size: int = Query(50, ge=1, le=200),
+                       include_voided: bool = True,
                        auth: AuthContext = Depends(_erp_operator),
                        db=Depends(get_db_erp)):
     c = await db.scalar(select(CrmContact).where(
         CrmContact.id == contact_id, CrmContact.tenant_id == auth.tenant_id))
     if not c:
         raise HTTPException(404, "contact not found")
-    rows = (await db.scalars(select(CrmInteraction).where(
+    stmt = select(CrmInteraction).where(
         CrmInteraction.contact_id == contact_id,
         CrmInteraction.tenant_id == auth.tenant_id)
-        .order_by(CrmInteraction.created_at.desc()).limit(100))).all()
-    return {"interactions": [_interaction_public(i) for i in rows]}
+    if not include_voided:
+        stmt = stmt.where(CrmInteraction.voided_at.is_(None))
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await db.scalars(stmt.order_by(
+        CrmInteraction.occurred_at.desc(), CrmInteraction.created_at.desc(),
+        CrmInteraction.id.desc()).offset((page - 1) * page_size).limit(page_size))).all()
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "interactions": [_interaction_public(i) for i in rows]}
+
+
+@router.post("/crm/interactions/{interaction_id}/void")
+async def crm_void_interaction(interaction_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    original = await db.scalar(select(CrmInteraction).where(
+        CrmInteraction.id == interaction_id,
+        CrmInteraction.tenant_id == auth.tenant_id))
+    if not original: raise HTTPException(404, "interaction not found")
+    if original.voided_at is None:
+        original.voided_at = _now()
+        record_audit(db, auth, action="crm.interaction.void",
+                     entity_type="crm_interaction", entity_id=original.id,
+                     before={"voided_at": None},
+                     after={"voided_at": original.voided_at.isoformat()})
+        await db.commit(); await db.refresh(original)
+    return {"ok": True, "interaction": _interaction_public(original)}
+
+
+@router.post("/crm/interactions/{interaction_id}/correction")
+async def crm_correct_interaction(interaction_id: str, body: CrmInteractionCorrectionIn,
+                                  auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    original = await db.scalar(select(CrmInteraction).where(
+        CrmInteraction.id == interaction_id,
+        CrmInteraction.tenant_id == auth.tenant_id))
+    if not original: raise HTTPException(404, "interaction not found")
+    values = body.model_dump()
+    requested_occurred_at = _parse_crm_datetime(values.get("occurred_at"))
+    if body.external_id:
+        existing = await db.scalar(select(CrmInteraction).where(
+            CrmInteraction.tenant_id == auth.tenant_id,
+            CrmInteraction.external_id == body.external_id))
+        if existing:
+            if not _crm_interaction_matches(
+                    existing, contact_id=original.contact_id,
+                    channel=body.channel, direction=body.direction,
+                    summary=body.summary,
+                    occurred_at=requested_occurred_at or existing.occurred_at,
+                    source=body.source, correction_of_id=original.id):
+                raise HTTPException(409, "external_id is already used by a different interaction")
+            return {"ok": True, "idempotent": True, "interaction": _interaction_public(existing)}
+    await _crm_contact(db, auth.tenant_id, original.contact_id)
+    occurred_at = requested_occurred_at or original.occurred_at
+    values.pop("occurred_at")
+    values["occurred_at"] = occurred_at
+    corrected = CrmInteraction(tenant_id=auth.tenant_id, contact_id=original.contact_id,
+                               correction_of_id=original.id, **values)
+    db.add(corrected)
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        if not body.external_id:
+            raise
+        await db.rollback()
+        winner = await db.scalar(select(CrmInteraction).where(
+            CrmInteraction.tenant_id == auth.tenant_id,
+            CrmInteraction.external_id == body.external_id))
+        if not winner:
+            raise exc
+        if not _crm_interaction_matches(
+                winner, contact_id=original.contact_id, channel=body.channel,
+                direction=body.direction, summary=body.summary,
+                occurred_at=requested_occurred_at or winner.occurred_at,
+                source=body.source, correction_of_id=original.id):
+            raise HTTPException(409, "external_id is already used by a different interaction")
+        return {"ok": True, "idempotent": True, "interaction": _interaction_public(winner)}
+    record_audit(db, auth, action="crm.interaction.correction",
+                 entity_type="crm_interaction", entity_id=corrected.id,
+                 after={"correction_of_id": original.id,
+                        "occurred_at": occurred_at.isoformat()})
+    await db.commit(); await db.refresh(corrected)
+    return {"ok": True, "interaction": _interaction_public(corrected)}
 
 
 @router.get("/crm/tasks")
-async def crm_list_tasks(status: str = "", contact_id: str = "",
+async def crm_list_tasks(status: str = "", priority: str = "",
+                         overdue: bool = False, contact_id: str = "",
+                         include_archived: bool = False,
+                         page: int = Query(1, ge=1),
+                         page_size: int = Query(100, ge=1, le=500),
                          auth: AuthContext = Depends(_erp_operator),
                          db=Depends(get_db_erp)):
+    if status not in {"", "open", "done"}:
+        raise HTTPException(422, "invalid task status")
+    if priority not in {"", "high", "normal", "low"}:
+        raise HTTPException(422, "invalid task priority")
     stmt = select(CrmTask).where(CrmTask.tenant_id == auth.tenant_id)
+    if not include_archived:
+        stmt = stmt.where(CrmTask.archived_at.is_(None))
     if status == "open":
         stmt = stmt.where(CrmTask.done.is_(False))
     elif status == "done":
         stmt = stmt.where(CrmTask.done.is_(True))
+    if priority:
+        stmt = stmt.where(CrmTask.priority == priority)
+    if overdue:
+        stmt = stmt.where(CrmTask.done.is_(False), CrmTask.due_at < _now())
     if contact_id:
         stmt = stmt.where(CrmTask.contact_id == contact_id)
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
     rows = (await db.scalars(stmt.order_by(
-        CrmTask.due_at.asc().nullslast(), CrmTask.created_at.desc()))).all()
-    return {"tasks": [_task_public(t) for t in rows]}
+        CrmTask.done.asc(), CrmTask.due_at.asc().nullslast(),
+        CrmTask.created_at.desc()).offset((page - 1) * page_size)
+        .limit(page_size))).all()
+    contact_ids = {t.contact_id for t in rows if t.contact_id}
+    contacts = (await db.scalars(select(CrmContact).where(
+        CrmContact.tenant_id == auth.tenant_id,
+        CrmContact.id.in_(contact_ids)))).all() if contact_ids else []
+    names = {c.id: {"name": c.name, "email": c.email} for c in contacts}
+    return {"total": int(total or 0), "page": page, "page_size": page_size,
+            "tasks": [{**_task_public(t),
+                        "contact_name": names.get(t.contact_id, {}).get("name", ""),
+                        "contact_email": names.get(t.contact_id, {}).get("email", ""),
+                        "overdue": bool(not t.done and t.due_at and t.due_at < _now())}
+                       for t in rows]}
 
 
 @router.post("/crm/tasks")
 async def crm_create_task(body: CrmTaskIn,
-                          auth: AuthContext = Depends(_erp_operator),
+                          auth: AuthContext = Depends(_erp_admin),
                           db=Depends(get_db_erp)):
-    c = await db.scalar(select(CrmContact).where(
-        CrmContact.id == body.contact_id,
-        CrmContact.tenant_id == auth.tenant_id))
-    if not c:
-        raise HTTPException(404, "contact not found")
-    due = None
-    if body.due_at:
-        due = datetime.fromisoformat(body.due_at) if "T" in body.due_at \
-            else datetime.fromisoformat(body.due_at + "T00:00:00")
+    c = await _crm_contact(db, auth.tenant_id, body.contact_id)
+    due = _parse_crm_datetime(body.due_at)
     t = CrmTask(tenant_id=auth.tenant_id, contact_id=body.contact_id,
                 task_type=body.task_type, priority=body.priority,
                 due_at=due, note=body.note)
     db.add(t)
+    await db.flush()
+    record_audit(db, auth, action="crm.task.create", entity_type="crm_task",
+                 entity_id=t.id, after={"contact_id": t.contact_id, "done": t.done})
     await db.commit()
     await db.refresh(t)
     return {"ok": True, "task": _task_public(t)}
 
 
+@router.patch("/crm/tasks/bulk")
+async def crm_bulk_update_tasks(body: CrmTaskBulkUpdate,
+                                auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    rows = (await db.scalars(select(CrmTask).where(
+        CrmTask.tenant_id == auth.tenant_id,
+        CrmTask.id.in_(body.task_ids)))).all()
+    if len(rows) != len(body.task_ids):
+        raise HTTPException(404, "one or more tasks not found")
+    for task in rows:
+        _crm_require_active(task, "task")
+        before = {"done": task.done}
+        task.done = body.done
+        record_audit(db, auth, action="crm.task.complete" if body.done else "crm.task.reopen",
+                     entity_type="crm_task", entity_id=task.id, before=before,
+                     after={"done": task.done})
+    await db.commit()
+    return {"ok": True, "updated": len(rows), "task_ids": body.task_ids, "done": body.done}
+
+
 @router.patch("/crm/tasks/{task_id}")
-async def crm_update_task(task_id: str, body: dict,
-                          auth: AuthContext = Depends(_erp_operator),
+async def crm_update_task(task_id: str, body: CrmTaskUpdate,
+                          auth: AuthContext = Depends(_erp_admin),
                           db=Depends(get_db_erp)):
     t = await db.scalar(select(CrmTask).where(
         CrmTask.id == task_id, CrmTask.tenant_id == auth.tenant_id))
     if not t:
         raise HTTPException(404, "task not found")
-    if "done" in body:
-        t.done = bool(body["done"])
-    if "note" in body:
-        t.note = body["note"]
-    if "priority" in body:
-        t.priority = body["priority"]
+    _crm_require_active(t, "task")
+    values = body.model_dump(exclude_unset=True)
+    if "contact_id" in values:
+        if not values["contact_id"]:
+            raise HTTPException(422, "contact_id cannot be empty")
+        await _crm_contact(db, auth.tenant_id, values["contact_id"])
+    if "due_at" in values:
+        values["due_at"] = _parse_crm_datetime(values["due_at"])
+    before = {field: _crm_audit_value(getattr(t, field)) for field in values}
+    for field, value in values.items():
+        setattr(t, field, value)
+    record_audit(db, auth, action="crm.task.update", entity_type="crm_task",
+                 entity_id=t.id, before=before,
+                 after={field: _crm_audit_value(getattr(t, field)) for field in values})
     await db.commit()
     await db.refresh(t)
-    return {"ok": True, "task": _task_public(t)}
+    contact = await db.scalar(select(CrmContact).where(
+        CrmContact.tenant_id == auth.tenant_id, CrmContact.id == t.contact_id))
+    return {"ok": True, "task": {**_task_public(t),
+                                   "contact_name": contact.name if contact else "",
+                                   "contact_email": contact.email if contact else "",
+                                   "overdue": bool(not t.done and t.due_at and t.due_at < _now())}}
+
+
+@router.post("/crm/tasks/{task_id}/archive")
+async def crm_archive_task(task_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    task = await db.scalar(select(CrmTask).where(CrmTask.id == task_id, CrmTask.tenant_id == auth.tenant_id))
+    if not task: raise HTTPException(404, "task not found")
+    task.archived_at = task.archived_at or _now()
+    record_audit(db, auth, action="crm.task.archive", entity_type="crm_task", entity_id=task.id,
+                 after={"archived_at": task.archived_at.isoformat()})
+    await db.commit(); await db.refresh(task)
+    return {"ok": True, "task": _task_public(task)}
+
+
+@router.post("/crm/tasks/{task_id}/restore")
+async def crm_restore_task(task_id: str, auth: AuthContext = Depends(_erp_admin), db=Depends(get_db_erp)):
+    task = await db.scalar(select(CrmTask).where(CrmTask.id == task_id, CrmTask.tenant_id == auth.tenant_id))
+    if not task: raise HTTPException(404, "task not found")
+    task.archived_at = None
+    record_audit(db, auth, action="crm.task.restore", entity_type="crm_task", entity_id=task.id,
+                 after={"archived_at": None})
+    await db.commit(); await db.refresh(task)
+    return {"ok": True, "task": _task_public(task)}
 
 
 async def _crm_overview_legacy(auth: AuthContext = Depends(_erp_operator),
                                db=Depends(get_db_erp)):
-    """CRM 总览：联系人总数 / 流失风险数 / 未完成任务 / 分状态分布。"""
+    """CRM 运营总览：联系人、任务、活动和销售预测指标。"""
     tid = auth.tenant_id
     total = await db.scalar(select(func.count()).select_from(
-        select(CrmContact).where(CrmContact.tenant_id == tid).subquery()))
+        select(CrmContact).where(CrmContact.tenant_id == tid,
+                                  CrmContact.archived_at.is_(None)).subquery()))
     at_risk = await db.scalar(select(func.count()).select_from(
         select(CrmContact).where(CrmContact.tenant_id == tid,
+                                 CrmContact.archived_at.is_(None),
                                  CrmContact.health_score < 50).subquery()))
     by_status = (await db.execute(select(CrmContact.status, func.count())
-                   .where(CrmContact.tenant_id == tid)
+                   .where(CrmContact.tenant_id == tid,
+                          CrmContact.archived_at.is_(None))
                    .group_by(CrmContact.status))).all()
     open_tasks = await db.scalar(select(func.count()).select_from(
         select(CrmTask).where(CrmTask.tenant_id == tid,
+                              CrmTask.archived_at.is_(None),
                               CrmTask.done.is_(False)).subquery()))
+    overdue_tasks = await db.scalar(select(func.count()).select_from(
+        select(CrmTask).where(CrmTask.tenant_id == tid,
+                              CrmTask.archived_at.is_(None),
+                              CrmTask.done.is_(False),
+                              CrmTask.due_at < _now()).subquery()))
+    recent_rows = (await db.scalars(select(CrmInteraction).where(
+        CrmInteraction.tenant_id == tid, CrmInteraction.voided_at.is_(None))
+        .order_by(CrmInteraction.occurred_at.desc(), CrmInteraction.created_at.desc(),
+                  CrmInteraction.id.desc()).limit(10))).all()
+    recent_contact_ids = {i.contact_id for i in recent_rows if i.contact_id}
+    recent_contacts = (await db.scalars(select(CrmContact).where(
+        CrmContact.tenant_id == tid, CrmContact.archived_at.is_(None),
+        CrmContact.id.in_(recent_contact_ids)))).all() if recent_contact_ids else []
+    contact_names = {c.id: c.name or c.email for c in recent_contacts}
+    recent_activities = [{**_interaction_public(i),
+                          "contact_name": contact_names.get(i.contact_id, "")}
+                         for i in recent_rows]
+    currency_rows = (await db.execute(select(
+        CrmDeal.currency,
+        func.coalesce(func.sum(CrmDeal.amount_cents), 0),
+        func.coalesce(func.sum(CrmDeal.amount_cents * CrmDeal.probability_bps), 0),
+    ).join(CrmPipelineStage, and_(
+        CrmPipelineStage.tenant_id == CrmDeal.tenant_id,
+        CrmPipelineStage.pipeline_id == CrmDeal.pipeline_id,
+        CrmPipelineStage.key == CrmDeal.stage,
+    )).where(
+        CrmDeal.tenant_id == tid, CrmDeal.archived_at.is_(None),
+        CrmPipelineStage.closed_state == "open",
+        CrmPipelineStage.archived_at.is_(None),
+    ).group_by(CrmDeal.currency))).all()
+    pipeline_by_currency = {
+        str(currency or "UNKNOWN"): {
+            "open_pipeline_cents": int(amount or 0),
+            "weighted_forecast_cents": int(weighted or 0) // 10000,
+        }
+        for currency, amount, weighted in currency_rows
+    }
+    currencies = sorted(pipeline_by_currency)
+    # Preserve scalar fields only for the unambiguous single-currency case.
+    legacy = pipeline_by_currency[currencies[0]] if len(currencies) == 1 else None
+    open_pipeline_cents = legacy["open_pipeline_cents"] if legacy else 0
+    weighted_forecast_cents = legacy["weighted_forecast_cents"] if legacy else 0
     return {"total_contacts": int(total or 0), "at_risk": int(at_risk or 0),
             "open_tasks": int(open_tasks or 0),
+            "overdue_tasks": int(overdue_tasks or 0),
+            "open_pipeline_cents": open_pipeline_cents,
+            "weighted_forecast_cents": weighted_forecast_cents,
+            "currencies": currencies,
+            "pipeline_by_currency": pipeline_by_currency,
+            "recent_activities": recent_activities,
             "by_status": {s: int(n) for s, n in by_status}}
 
 
 @router.get("/crm/overview")
 async def crm_overview(auth: AuthContext = Depends(_erp_operator),
                        db=Depends(get_db_erp)):
-    return await _run_endpoint_data_api(
-        "crm_overview", auth, db, _crm_overview_legacy,
-        dimensions=("tenant", "env"),
-        shaper=lambda value: shape_endpoint_response("crm_overview", value))
+    # The current ADS CRM contract only contains the original four fields;
+    # operational dashboard fields (overdue tasks, activities and forecast)
+    # must come from the tenant-scoped OLTP projection until ADS is extended.
+    return await _crm_overview_legacy(auth, db)
 
 
 # ============================================================
@@ -6849,3 +10364,62 @@ async def delete_shop_search_synonym(synonym_id: str,
                                      auth: AuthContext = Depends(_erp_admin)):
     return await catalog_client.delete_synonym(
         tenant_id=auth.tenant_id, synonym_id=synonym_id)
+
+
+@router.post('/products/{product_id}/delivery-file')
+async def upload_delivery_file(product_id: str, file: UploadFile,
+                               auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    import hashlib
+    import re
+    from MAPstore.services.sale_policy import policy
+    product = await _product_or_404(db, auth.tenant_id, product_id)
+    cfg = policy(product.get('sale_policy'))
+    if cfg.kind not in {'digital', 'subscription'}:
+        raise HTTPException(422, 'delivery files require a digital or subscription product')
+    data = await file.read(10 * 1024 * 1024 + 1)
+    if not data or len(data) > 10 * 1024 * 1024:
+        raise HTTPException(413, 'delivery file must be between 1 byte and 10 MB')
+    name = re.sub(r'[^\w. -]', '_', file.filename or 'download')[:180]
+    key = f'deliverables/{auth.tenant_id}/{_uuid.uuid4().hex}'
+    await object_storage.put(key, data, 'application/octet-stream')
+    cfg.digital_key, cfg.digital_name, cfg.digital_sha256 = key, name, hashlib.sha256(data).hexdigest()
+    # Immutable keys retain purchased versions when the merchant replaces a file.
+    await catalog_client.update_product(tenant_id=auth.tenant_id, product_id=product_id,
+        patch={'sale_policy': cfg.model_dump(mode='json')}, db=db)
+    return {'ok': True, 'name': name, 'bytes': len(data), 'sale_policy': cfg.model_dump(mode='json')}
+
+
+@router.post('/products/{product_id}/compliance-files')
+async def upload_compliance_file(product_id: str, file: UploadFile,
+                                 auth: AuthContext = Depends(_erp_operator), db=Depends(get_db_erp)):
+    import hashlib
+    import re
+    await _product_or_404(db, auth.tenant_id, product_id)
+    content = await file.read(10 * 1024 * 1024 + 1)
+    if not content or len(content) > 10 * 1024 * 1024:
+        raise HTTPException(413, 'document must be between 1 byte and 10 MB')
+    key = f'certificates/{auth.tenant_id}/{_uuid.uuid4().hex}'
+    name = re.sub(r'[^\w. -]', '_', file.filename or 'document')[:180]
+    await object_storage.put(key, content, 'application/octet-stream')
+    return {'document_key': key, 'document_sha256': hashlib.sha256(content).hexdigest(), 'document_name': name}
+
+
+@router.get('/products/{product_id}/compliance-files/{document_id}')
+async def download_compliance_file(product_id: str, document_id: str, tenant_id: str = '',
+                                   auth: AuthContext = Depends(get_auth), db=Depends(get_db_erp)):
+    import hashlib
+    from urllib.parse import quote
+    tid = tenant_id or auth.tenant_id
+    if tid != auth.tenant_id and not auth.is_platform_admin:
+        raise HTTPException(404, 'product not found')
+    product = await _product_or_404(db, tid, product_id)
+    key = f'certificates/{tid}/{document_id}'
+    cert = next((c for c in product.get('certifications', []) if c.get('document_key') == key), None)
+    if not cert:
+        raise HTTPException(404, 'document not found')
+    content = await object_storage.get(key)
+    if hashlib.sha256(content).hexdigest() != cert.get('document_sha256'):
+        raise HTTPException(503, 'document integrity check failed')
+    return Response(content, media_type='application/octet-stream', headers={
+        'Content-Disposition': "attachment; filename*=UTF-8''" + quote(cert.get('document_name') or 'document'),
+        'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})

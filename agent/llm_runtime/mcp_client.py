@@ -20,10 +20,39 @@ _HEADERS = {
     "Content-Type": "application/json",
     "Accept": "application/json, text/event-stream",
 }
+# This configuration marker identifies a revocable AgentServiceAccount.  It is
+# deliberately *not* forwarded as an HTTP header: the runtime turns it into a
+# fresh, short-lived signed assertion for each MCP connection.
+_AGENT_ACCOUNT_HEADER = "X-MAP-MCP-Agent-ID"
 
 
 class McpError(RuntimeError):
     pass
+
+
+async def _runtime_headers(db, tenant_id: str, server) -> dict:
+    """Build outgoing MCP headers without persisting a reusable agent secret.
+
+    Ordinary configured headers retain their generic MCP behavior.  A server
+    with ``X-MAP-MCP-Agent-ID`` instead receives a signed assertion generated
+    from the still-active, tenant-owned service account at invocation time.
+    """
+    headers = dict(server.headers or {})
+    account_id = str(headers.pop(_AGENT_ACCOUNT_HEADER, "") or "").strip()
+    if not account_id:
+        return headers
+    from app.domain.d5_roles import AgentServiceAccount
+    from app.security.jwt_keys import issue_mcp_agent
+    account = await db.scalar(select(AgentServiceAccount).where(
+        AgentServiceAccount.id == account_id,
+        AgentServiceAccount.tenant_id == tenant_id,
+        AgentServiceAccount.active.is_(True)))
+    if account is None:
+        raise McpError("configured MCP service account is unavailable")
+    headers["Authorization"] = "Bearer " + issue_mcp_agent(
+        account.id, account.tenant_id, account.role,
+        [str(scope) for scope in (account.scopes or [])])
+    return headers
 
 
 class McpClient:
@@ -127,7 +156,11 @@ def _parse_sse_message(body: bytes) -> dict:
 
 
 async def load_tools(db, tenant_id: str) -> dict:
-    """加载租户全部启用 MCP server 的工具，返回 {mcp.<server>.<tool>: schema}。
+    """加载租户全部启用 MCP server 的工具及其不可降级的风险元数据。
+
+    返回值是 ``{mcp.<server>.<tool>: {schema, requires_approval, risk}}``。
+    ``schema`` 才会发送给模型；审批元数据仅留在执行器侧，不能由提示词或
+    工作流 JSON 覆盖。
 
     单个 server 故障不影响其他 server（记录日志后跳过）。
     """
@@ -138,7 +171,9 @@ async def load_tools(db, tenant_id: str) -> dict:
     out = {}
     for server in servers:
         try:
-            client = McpClient(server.url, headers=server.headers,
+            client = McpClient(server.url,
+                               headers=await _runtime_headers(
+                                   db, tenant_id, server),
                                timeout=server.timeout_seconds)
             await client.initialize()
             for tool in await client.list_tools():
@@ -146,19 +181,37 @@ async def load_tools(db, tenant_id: str) -> dict:
                 if not name:
                     continue
                 full = f"mcp.{server.name}.{name}"
+                map_meta = (tool.get("_meta") or {}).get("map") or {}
                 out[full] = {
-                    "type": "function",
-                    "function": {
-                        "name": full,
-                        "description": tool.get("description", ""),
-                        "parameters": tool.get("inputSchema") or {
-                            "type": "object", "properties": {}},
+                    "schema": {
+                        "type": "function",
+                        "function": {
+                            "name": full,
+                            "description": tool.get("description", ""),
+                            "parameters": tool.get("inputSchema") or {
+                                "type": "object", "properties": {}},
+                        },
                     },
+                    "requires_approval": bool(
+                        map_meta.get("requires_approval", False)),
+                    "risk": str(map_meta.get("risk") or "low"),
                 }
         except Exception:  # noqa: BLE001
             log.exception("load MCP tools failed: %s (%s)",
                           server.name, server.url)
     return out
+
+
+def schemas(tools: dict | None) -> list[dict]:
+    """Extract OpenAI-compatible schemas without leaking private metadata."""
+    return [item["schema"] for item in (tools or {}).values()
+            if isinstance(item, dict) and isinstance(item.get("schema"), dict)]
+
+
+def requires_approval(tools: dict | None, full_name: str) -> bool:
+    """Whether the MCP authority marked a tool as requiring human approval."""
+    item = (tools or {}).get(full_name) or {}
+    return bool(isinstance(item, dict) and item.get("requires_approval"))
 
 
 async def call_tool(db, tenant_id: str, full_name: str, args: dict) -> str:
@@ -174,7 +227,8 @@ async def call_tool(db, tenant_id: str, full_name: str, args: dict) -> str:
         McpServerDef.enabled == True))  # noqa: E712
     if not server:
         raise McpError(f"MCP server not found: {server_name}")
-    client = McpClient(server.url, headers=server.headers,
+    client = McpClient(server.url,
+                       headers=await _runtime_headers(db, tenant_id, server),
                        timeout=server.timeout_seconds)
     await client.initialize()
     return await client.call_tool(tool_name, args)

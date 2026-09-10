@@ -7,7 +7,7 @@
 函数——这套判定本身有没有跟真实世界脱钩，Eval 自己回答不了这个问题
 （不存在"用 A 来验证 A 自己有没有骗人"这种事）。本模块把 suite 近窗口的
 eval 分数（``eval_registry_runs``，PLATFORM 库）与同期真实 prod 决策的
-结算结果（``DecisionOutcome.verdict``，CATALOG 库，经 H2 冻结事件
+结算结果（``DecisionOutcome.verdict``，PLATFORM 库，经 H2 冻结事件
 ``decision.settled`` 产出——见 ``agent.intelligence.outcome.settler`` 模块
 docstring「H2 冻结物」一节）放在一起比,给出一个"Eval 说好的时候,prod
 是不是真的好"的诚实信号。背离超阈 → 告警 + 冻结该 suite 的 gate 资格
@@ -18,18 +18,10 @@ docstring「H2 冻结物」一节）放在一起比,给出一个"Eval 说好的�
 
 ## 跨库读（P 线内部读合法）
 
-``eval_registry_*`` 六张表随 PLATFORM，``agent_decisions``/
-``decision_outcomes`` 随 CATALOG（``app.infra.db_bindings``）——两者判定
-所需的数据分别活在两个逻辑库。batch3B-plan.md §4 TASK 3B2-1 明确「P 线
-内部读合法」：本模块直接 ``db_mod.session_for(CATALOG)`` 开一个独立会话
-读 ``AgentDecision``/``DecisionOutcome``（与 ``outcome.settler`` 自己持有
-CATALOG 会话、``scheduling.guard_metrics_job._load_persisted_targets``
-自己开 PLATFORM 会话同一先例），不经 ``app/infra/service_client.py`` 的
-RPC/快照通路——那条通路是给**服务边界**（``MAPstore/services/*.py``）之间的跨库
-访问准备的（``test_db_boundaries.py`` 的 AST 扫描只覆盖
-``MAPstore/services/`` 目录），本模块属于 ``agent/intelligence/``（平台内部治理
-代码，不是任何一个业务 service），不落在那条边界检查范围内，直连是
-明确授权的合法路径。
+``eval_registry_*``、``agent_decisions`` 与 ``decision_outcomes`` 都随
+PLATFORM（``app.infra.db_bindings``）。Agent 的内部决策写 API 也使用平台
+会话；背离判定必须读取同一个权威库，不能沿用早期 ERP 直写阶段的 Catalog
+位置，否则会把已存在的生产决策误判为结构性不存在。
 
 ## 判据：简单透明的差值比较（主判据）+ 相关性（辅助诊断）
 
@@ -134,7 +126,7 @@ from app.domain.eval_models import EvalRegistryRun, EvalRegistrySuite
 from agent.domain.models import AgentDecision, DecisionOutcome
 from map_platform import db as db_mod
 from app.infra import eval_registry_repo as repo
-from map_platform.db_bindings import CATALOG
+from map_platform.db_bindings import PLATFORM
 from map_platform.redis_client import redis_client
 
 log = logging.getLogger("eval-divergence")
@@ -288,8 +280,8 @@ async def detect_divergence(
 
     ``platform_session`` 是调用方已持有的 PLATFORM 会话（查
     ``eval_registry_suites``/``eval_registry_runs``）；本函数内部另开一个
-    独立的 CATALOG 会话读 ``agent_decisions``/``decision_outcomes``（见
-    模块 docstring「跨库读」）,用完即关,不长期持有。
+    独立的 PLATFORM 会话读 ``agent_decisions``/``decision_outcomes``，
+    用完即关，不长期持有。
     """
     now = now or datetime.utcnow()
     window_start = now - timedelta(days=window_days)
@@ -338,8 +330,8 @@ async def detect_divergence(
     eval_pass_rate = (statistics.fmean(eval_pass_values)
                       if eval_pass_values else None)
 
-    # --- prod 侧：结构性存在性 + 窗口内已结算样本（跨库读，见模块 docstring）---
-    async with db_mod.session_for(CATALOG) as cdb:
+    # --- prod 侧：结构性存在性 + 窗口内已结算样本 ---
+    async with db_mod.session_for(PLATFORM) as cdb:
         has_any_decision = await cdb.scalar(
             select(AgentDecision.id).where(
                 AgentDecision.tenant_id == tenant_id,

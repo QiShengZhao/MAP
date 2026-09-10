@@ -7,7 +7,9 @@ import pytest
 from sqlalchemy import select
 
 from MAPstore.backend.domain import erp_models  # noqa: F401  注册 ERP 表（shop-apply 写 erp_audit_events）
-from app.domain.models import PLATFORM_TENANT_SLUG, SellerShop, Tenant
+from app.domain.models import (PLATFORM_TENANT_SLUG, SellerShop, Tenant,
+                               TenantMember, User)
+from MAPstore.backend.domain.c6_ugc_models import ProductQuestion
 from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.backend.domain.commerce_order_models import Order, ShippingZone
 
@@ -152,6 +154,44 @@ async def test_seller_shop_detail_and_order(client, db_session, monkeypatch):
     assert r.status_code == 200, r.text
 
 
+async def test_seller_context_covers_quote_payment_and_question(
+        client, db_session, monkeypatch):
+    """Every buyer-facing operation must resolve the same seller shop."""
+    _patch_stripe(monkeypatch)
+    reg, buyer_headers = await _register(client, "buyer-seller@x.com", "buyer-seller")
+    buyer_tenant = reg["tenant_id"]
+    seller_reg, _ = await _register(client, "seller-context@x.com", "seller-context")
+    seller_tid = seller_reg["tenant_id"]
+    await _mk_shop_catalog(db_session, seller_tid, [("Seller Context Item", 2000)])
+    db_session.add(SellerShop(tenant_id=seller_tid, store_name="Context Shop",
+                              store_slug="context-shop", status="active"))
+    await db_session.commit()
+    product = await db_session.scalar(select(Product).where(Product.tenant_id == seller_tid))
+
+    quote = await client.get("/v1/shop/quote", params={
+        "country": "US", "items": f"{product.id}:1", "shop": "context-shop"})
+    assert quote.status_code == 200 and quote.json()["subtotal_cents"] == 2000
+    methods = await client.get("/v1/shop/payment-methods", params={
+        "country": "US", "currency": "USD", "shop": "context-shop"})
+    assert methods.status_code == 200
+    reviews = await client.get(
+        f"/v1/shop/products/{product.id}/reviews",
+        params={"shop": "context-shop"})
+    assert reviews.status_code == 200
+    qa = await client.get(f"/v1/shop/ugc/products/{product.id}/qa",
+                          params={"shop": "context-shop"})
+    assert qa.status_code == 200
+
+    question = await client.post("/v1/shop/ugc/questions", headers=buyer_headers,
+                                 json={"product_id": product.id,
+                                       "shop": "context-shop",
+                                       "question": "Does this ship this week?"})
+    assert question.status_code == 200, question.text
+    row = await db_session.get(ProductQuestion, question.json()["id"])
+    assert row.tenant_id == seller_tid and row.user_id != seller_tid
+    assert row.user_id and buyer_tenant != seller_tid
+
+
 async def test_inactive_shop_not_visible(client, db_session):
     """申请中/冻结的店铺不可见也不可购。"""
     reg, _h = await _register(client, "seller3@x.com", "seller-3")
@@ -258,6 +298,32 @@ async def test_erp_shop_profile(client, db_session):
     body = r.json()
     assert body["frontend_visible"] is False
     assert body["hint"] == "入驻审核中"
+
+
+async def test_erp_platform_shop_profile_is_not_an_onboarding_application(
+        client, db_session):
+    """自营经营者看到平台默认店铺，不能被引导去申请商家入驻。"""
+    email = "self-operator@x.com"
+    reg, _ = await _register(client, email, "operator-home")
+    operator = await db_session.scalar(select(User).where(User.id == reg["user_id"]))
+    platform = await _platform_tenant(db_session)
+    db_session.add(TenantMember(tenant_id=platform.id, user_id=operator.id,
+                                role="owner"))
+    await _mk_shop_catalog(db_session, platform.id, [("Self operated item", 2000)])
+    token = (await client.post("/v1/auth/login", json={
+        "email": email, "password": "Str0ng!Passw0rd", "tenant_id": platform.id,
+    })).json()["access_token"]
+
+    response = await client.get("/v1/erp/shop-profile", headers={
+        "Authorization": f"Bearer {token}",
+    })
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["is_platform_shop"] is True
+    assert body["shop"]["status"] == "active"
+    assert body["shop"]["store_slug"] == "platform"
+    assert body["frontend_visible"] is True
+    assert body["product_active"] == 1
 
 
 # ---------- 阶段 3：入驻审核（申请 → 审核 → 冻结/解冻） ----------

@@ -8,19 +8,9 @@
     "devUrl": "http://localhost:8000/desktop/"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "MAP 工作台",
-        "width": 1280,
-        "height": 800,
-        "minWidth": 960,
-        "minHeight": 600,
-        "userAgent": "MAP-Desktop/0.1"
-      }
-    ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' data: blob:; worker-src 'self' blob:; navigate-to 'self'",
+      "capabilities": ["remote-desktop"]
     }
   },
   "bundle": {

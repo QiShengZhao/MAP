@@ -1,9 +1,10 @@
-"""shop-erp 微服务 —— 一站式跨境电商运营服务（对标店小秘，Agent 化）。
+"""shop-erp 微服务 —— 一站式跨境电商运营服务（对标店小秘）。
 
 独立 FastAPI 应用，对外提供 /v1/erp/* 商户运营能力（产品/库存/采购/采集/
 搬家/刊登/打单/统计）。ERP 只连接自己的物理库；商品与订单事实通过内部 RPC
 访问 Catalog / Order，跨库库存写通过事务 outbox 重试。
-Agent 智能点统一经 NewAPI 网关（NEWAPI_BASE_URL）调用，灰度开关 ERP_AI_ENABLED。
+可选的文案/分析 LLM 增强由 ``ERP_AI_ENABLED`` 控制，失败只回退规则，
+不属于 Agent 平台依赖。独立 Agent 与电商之间只经已认证的内部 MCP 通信。
 
 启动：uvicorn MAPstore.services.shop_erp.main:app --port 8040
 """
@@ -15,10 +16,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import settings
+from app.infra.db_bindings import ERP
+from app.infra.readiness import check_readiness
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_erp import api as erp_api
-from MAPstore.services.shop_erp import workflow_api as erp_workflow_api
+# MCP is the sole optional Agent↔commerce boundary.  It is deliberately kept
+# as a narrow adapter; the commerce app never imports the Agent/Workflow
+# service or its routers.
 from MAPstore.services.shop_erp import mcp_server as erp_mcp
 from MAPstore.services.shop_erp import promo_rules_api
 from MAPstore.services.shop_erp import openapi as erp_openapi
@@ -32,13 +37,23 @@ from MAPstore.services.shop_erp import notifications_internal_api
 from MAPstore.services.shop_erp import data_transfer_api
 from MAPstore.services.shop_erp import storefront_internal_api
 from MAPstore.services.shop_erp import apac_market_api
+from MAPstore.services.shop_erp import membership_b2b_api
+from MAPstore.services.shop_erp import reports_api
+from MAPstore.services.shop_erp import marketing_api
+from MAPstore.services.shop_erp import customer_internal_api
+from MAPstore.services.shop_erp import fulfillment_rules_api
+from MAPstore.services.shop_erp import yunexpress_api
+from MAPstore.services.shop_erp import trade_documents_api
 from MAPstore.services.shop_erp.events import outbox_loop
-from MAPstore.services.shop_erp.purchase_patrol import patrol_loop
+from MAPstore.services.shop_erp.customer_sync import customer_sync_loop
 from MAPstore.services.shop_erp.supplier_follow_up import follow_up_loop
 from MAPstore.services.shop_erp.purchase_tracking import purchase_tracking_loop
 from MAPstore.services.shop_erp.stock_sync import stock_sync_loop
 from MAPstore.services.shop_erp.apac_market import notification_dispatch_loop
 from MAPstore.services.shop_erp.domain_events_shadow import domain_events_shadow_loop
+from MAPstore.services.shop_erp.fulfillment_saga import fulfillment_saga_loop
+from MAPstore.services.shop_erp.marketing_service import marketing_tick_loop
+from MAPstore.services.shop_erp.storefront_publishing import storefront_publication_loop
 
 
 @asynccontextmanager
@@ -48,7 +63,6 @@ async def lifespan(app: FastAPI):
     from app.infra.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "shop-erp", port=8040)
     worker = asyncio.create_task(outbox_loop())
-    patrol = asyncio.create_task(patrol_loop())
     follow_up = asyncio.create_task(follow_up_loop())
     tracking = asyncio.create_task(purchase_tracking_loop())
     stock_sync = asyncio.create_task(stock_sync_loop())
@@ -56,21 +70,30 @@ async def lifespan(app: FastAPI):
     webhook_worker = asyncio.create_task(
         erp_webhooks.webhook_dispatch_loop())
     shadow_worker = asyncio.create_task(domain_events_shadow_loop())
+    customer_worker = asyncio.create_task(customer_sync_loop())
+    fulfillment_worker = asyncio.create_task(fulfillment_saga_loop())
+    marketing_worker = asyncio.create_task(marketing_tick_loop())
+    storefront_publication_worker = asyncio.create_task(storefront_publication_loop())
     try:
         yield
     finally:
         worker.cancel()
-        patrol.cancel()
         follow_up.cancel()
         tracking.cancel()
         stock_sync.cancel()
         notifications.cancel()
         webhook_worker.cancel()
         shadow_worker.cancel()
-        await asyncio.gather(worker, patrol, follow_up, tracking, stock_sync,
+        customer_worker.cancel()
+        fulfillment_worker.cancel()
+        marketing_worker.cancel()
+        storefront_publication_worker.cancel()
+        await asyncio.gather(worker, follow_up, tracking, stock_sync,
                              notifications,
                              webhook_worker,
                              shadow_worker,
+                             customer_worker, fulfillment_worker,
+                             marketing_worker, storefront_publication_worker,
                              return_exceptions=True)
         deregister_app(nacos_handle)
 
@@ -79,9 +102,13 @@ app = FastAPI(title="MAP Shop ERP Service", version="1.0.0",
               lifespan=lifespan)
 
 app.add_middleware(SecurityHeadersMiddleware)
-app.add_middleware(BodySizeLimitMiddleware)
+from MAPstore.services.shop_erp.upload_limit import DeliveryBodyLimitMiddleware
+app.add_middleware(DeliveryBodyLimitMiddleware)
 if settings.ENV == "production":
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.TRUSTED_HOSTS)
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=[*settings.TRUSTED_HOSTS, "shop-erp"],
+    )
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -91,8 +118,7 @@ app.add_middleware(
 )
 
 app.include_router(erp_api.router)
-app.include_router(erp_workflow_api.router)
-app.include_router(erp_mcp.router)  # MCP：编排 agent 调用 ERP 业务工具
+app.include_router(erp_mcp.router)  # optional MCP adapter; no Agent dependency
 app.include_router(promo_rules_api.router)
 app.include_router(erp_openapi.router)
 app.include_router(erp_webhooks.router)
@@ -103,16 +129,33 @@ app.include_router(events_internal_api.router)
 app.include_router(notifications_internal_api.router)
 app.include_router(data_transfer_api.router)
 app.include_router(storefront_internal_api.router)
+# Strict E2/E3 replacement routes are mounted before the legacy APAC facade;
+# E1 notification and E4 APAC routes remain provided by apac_market_api.
+app.include_router(membership_b2b_api.customers_router)
+app.include_router(membership_b2b_api.b2b_router)
+app.include_router(customer_internal_api.router)
 app.include_router(apac_market_api.notifications_router)
-app.include_router(apac_market_api.customers_router)
-app.include_router(apac_market_api.b2b_router)
+# E2 membership and E3 B2B are served by the strict routers above; keeping the
+# legacy routers mounted here would publish duplicate paths and ambiguous
+# OpenAPI operations.  Their E1/E4 siblings remain mounted below.
 app.include_router(apac_market_api.payments_router)
 app.include_router(apac_market_api.tax_router)
 app.include_router(apac_market_api.carriers_router)
 app.include_router(apac_market_api.setup_router)
 app.include_router(order_operations_api.router)
+app.include_router(reports_api.router)
+app.include_router(marketing_api.router)
+app.include_router(marketing_api.internal_router)
+app.include_router(fulfillment_rules_api.router)
+app.include_router(yunexpress_api.router)
+app.include_router(trade_documents_api.router)
 
 
 @app.get("/healthz")
 async def healthz():
     return {"ok": True}
+
+
+@app.get("/readyz")
+async def readyz():
+    return await check_readiness(ERP)

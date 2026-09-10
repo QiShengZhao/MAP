@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button, useAuth } from "@map/shared";
+import { ApiClientError, Button } from "@map/shared";
+import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type POrder, type PurchaseReconciliation, type PurchaseSuggestion, type ReplenishmentPlan, type SupplierFollowUpTask, type SupplierPerformance } from "../api";
 import { Badge, Card, Modal, PageHeader, Pagination, Table, fmtMoney, fmtTime, statusTone, useToast } from "../components/ui";
 import { trackEvent } from "../lib/analytics";
@@ -9,11 +10,18 @@ const isOverdue = (o: POrder) =>
   ["issued", "partial"].includes(o.status) &&
   !!o.expected_at && new Date(o.expected_at).getTime() < Date.now();
 
+const ISO_CURRENCY_RE = /^[A-Z]{3}$/;
+
+/** Preserve unknown legacy currency as unknown instead of presenting USD. */
+const fmtPurchaseMoney = (cents: number, currency: string | null | undefined) =>
+  currency ? fmtMoney(cents, currency) : `币种未设置 · ${(cents / 100).toFixed(2)}`;
+
 export function PurchasePage() {
   const { api } = useAuth();
   const qc = useQueryClient();
   const toast = useToast();
   const [poItems, setPoItems] = useState<Record<string, number>>({});
+  const [poCurrency, setPoCurrency] = useState("");
   const [receiveQty, setReceiveQty] = useState<Record<string, number>>({});
   const [receiveQuality, setReceiveQuality] = useState<Record<string, "accepted" | "rejected">>({});
   const [receiveLot, setReceiveLot] = useState<Record<string, string>>({});
@@ -41,16 +49,17 @@ export function PurchasePage() {
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["erp"] });
   const createPO = useMutation({
-    mutationFn: (items: Record<string, number>) =>
+    mutationFn: (input: { items: Record<string, number>; currency: string }) =>
       erpApi(api).createPurchaseOrder({
-        items: Object.entries(items)
+        currency: input.currency,
+        items: Object.entries(input.items)
           .filter(([, qty]) => (qty || 0) > 0)
           .map(([key, qty]) => {
             const [product_id, variant_id = ""] = key.split("#");
             return { product_id, variant_id, qty };
           }),
       }),
-    onSuccess: () => { invalidate(); toast.ok("采购单已创建"); setPoItems({}); trackEvent(api, "purchase"); },
+    onSuccess: () => { invalidate(); toast.ok("采购单已创建"); setPoItems({}); setPoCurrency(""); trackEvent(api, "purchase"); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "创建失败"),
   });
   const receive = useMutation({
@@ -75,9 +84,11 @@ export function PurchasePage() {
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "取消失败"),
   });
   const reconcile = useMutation({
-    mutationFn: (input: { poId: string; invoiceNo: string; amount: number }) =>
+    mutationFn: (input: { poId: string; invoiceNo: string; amount: number; currency: string | null }) =>
       erpApi(api).reconcilePurchase(input.poId, {
-        invoice_no: input.invoiceNo, invoice_amount_cents: input.amount, currency: "USD",
+        invoice_no: input.invoiceNo,
+        invoice_amount_cents: input.amount,
+        ...(input.currency ? { currency: input.currency } : {}),
       }),
     onSuccess: (r) => { invalidate(); setInvoiceNo(""); setInvoiceAmount(""); toast.ok(r.status === "matched" ? "发票已匹配" : `发票存在差异（${r.variance_cents} 分）`); },
     onError: (e) => toast.err(e instanceof ApiClientError ? e.message : "对账失败"),
@@ -142,8 +153,7 @@ export function PurchasePage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="智能采购" desc="AI 补货建议 → 采购单 → 收货入库联动库存"
-        actions={sug?.agent_note ? <span className="text-xs text-dim">🤖 建议由 Agent 生成</span> : undefined} />
+      <PageHeader title="采购管理" desc="服务端再订货规则 → 采购单 → 收货入库联动库存" />
 
       <Card title="供应商绩效" desc="基于实际收货记录评估交付稳定性">
         <Table<SupplierPerformance>
@@ -182,9 +192,9 @@ export function PurchasePage() {
           cols={[
             { key: "invoice", label: "发票号", render: (row) => row.invoice_no },
             { key: "po", label: "采购单", render: (row) => row.purchase_order_id.slice(0, 8) },
-            { key: "amount", label: "订单 / 发票", render: (row) => `${fmtMoney(row.order_amount_cents)} / ${fmtMoney(row.invoice_amount_cents)}` },
+            { key: "amount", label: "订单 / 发票", render: (row) => `${fmtMoney(row.order_amount_cents, row.currency)} / ${fmtMoney(row.invoice_amount_cents, row.currency)}` },
             { key: "status", label: "状态", render: (row) => <Badge tone={row.status === "matched" ? "accent" : "err"}>{row.status}</Badge> },
-            { key: "variance", label: "差异", render: (row) => row.variance_cents ? fmtMoney(row.variance_cents) : "—" },
+            { key: "variance", label: "差异", render: (row) => row.variance_cents ? fmtMoney(row.variance_cents, row.currency) : "—" },
             { key: "due", label: "到期日", render: (row) => row.due_at ? fmtTime(row.due_at) : "—" },
             { key: "op", label: "操作", render: (row) => <div className="flex gap-2">
               {row.status === "matched" && row.purchase_order_status === "received" && <Button variant="ghost" onClick={() => approveReconciliation.mutate({ id: row.id })}>审批</Button>}
@@ -201,7 +211,7 @@ export function PurchasePage() {
       <Card title="补货建议" desc="近 30 日销量 + 库存 + 安全库存"
         actions={<div className="flex gap-2"><Button variant="ghost" onClick={() => qc.invalidateQueries({ queryKey: ["erp", "suggestions"] })}>刷新</Button><Button variant="ghost" onClick={() => generatePlans.mutate()}>固化为计划</Button></div>}>
         {sug?.agent_note && (
-          <p className="mb-4 rounded-lg bg-accent/10 px-4 py-2.5 text-xs text-accent">🤖 {sug.agent_note}</p>
+          <p className="mb-4 rounded-lg bg-accent/10 px-4 py-2.5 text-xs text-accent">规则说明：{sug.agent_note}</p>
         )}
         <Table<PurchaseSuggestion>
           rowKey={(s) => keyOf(s)}
@@ -225,9 +235,24 @@ export function PurchasePage() {
           empty="库存充足，暂无补货建议"
         />
         {pickTotal > 0 && (
-          <div className="mt-3 flex items-center justify-end gap-3">
+          <div className="mt-3 flex flex-wrap items-center justify-end gap-3">
             <span className="text-sm text-dim">已选 {pickTotal} 件</span>
-            <Button onClick={() => createPO.mutate(poItems)}>生成采购单</Button>
+            <label className="flex items-center gap-2 text-sm text-dim">
+              采购币种
+              <input
+                className="w-24 rounded-md border border-border bg-surface px-2 py-1 text-sm uppercase"
+                maxLength={3}
+                placeholder="如 EUR"
+                value={poCurrency}
+                onChange={(e) => setPoCurrency(e.target.value.toUpperCase().replace(/[^A-Z]/g, ""))}
+                aria-label="采购币种 ISO 4217 三位代码"
+              />
+            </label>
+            {!ISO_CURRENCY_RE.test(poCurrency) && <span className="text-xs text-err">请输入 ISO 4217 三位币种代码</span>}
+            <Button
+              disabled={!ISO_CURRENCY_RE.test(poCurrency) || createPO.isPending}
+              onClick={() => createPO.mutate({ items: poItems, currency: poCurrency })}
+            >生成采购单</Button>
           </div>
         )}
       </Card>
@@ -256,7 +281,7 @@ export function PurchasePage() {
           cols={[
             { key: "po_no", label: "单号", render: (o) => <span className="font-medium">{o.po_no}</span> },
             { key: "supplier", label: "供应商", render: (o) => o.supplier_name || "—" },
-            { key: "total", label: "金额", render: (o) => fmtMoney(o.total_cents) },
+            { key: "total", label: "金额", render: (o) => fmtPurchaseMoney(o.total_cents, o.currency) },
              { key: "status", label: "状态", render: (o) => <div><Badge tone={statusTone(o.status)}>{o.status}</Badge><span className="ml-1 text-xs text-dim">{o.supplier_status}</span>{isOverdue(o) && <span className="ml-1"><Badge tone="err">逾期</Badge></span>}</div> },
             { key: "expected", label: "预计到货", render: (o) => o.expected_at ? fmtTime(o.expected_at) : "—" },
             { key: "created", label: "创建时间", render: (o) => fmtTime(o.created_at) },
@@ -289,7 +314,7 @@ export function PurchasePage() {
               </div>
               <div className="rounded-lg bg-surface p-3 text-center">
                 <p className="text-xs text-dim">金额</p>
-                <p className="mt-1 text-sm font-medium">{fmtMoney(detail.order.total_cents)}</p>
+                <p className="mt-1 text-sm font-medium">{fmtPurchaseMoney(detail.order.total_cents, detail.order.currency)}</p>
               </div>
               <div className="rounded-lg bg-surface p-3 text-center">
                 <p className="text-xs text-dim">状态</p>
@@ -336,7 +361,7 @@ export function PurchasePage() {
                    <tr key={i.id} className="border-b border-border last:border-0">
                     <td className="px-2 py-2">{i.product_name || i.product_id.slice(0, 8)}</td>
                     <td className="px-2 py-2">{i.qty}</td>
-                    <td className="px-2 py-2">{fmtMoney(i.unit_price_cents)}</td>
+                    <td className="px-2 py-2">{fmtPurchaseMoney(i.unit_price_cents, detail.order.currency)}</td>
                      <td className="px-2 py-2">
                        <Badge tone={i.received_qty >= i.qty ? "accent" : "warn"}>{i.received_qty}/{i.qty}</Badge><span className="ml-1 text-xs text-dim">合格 {i.accepted_qty} · 拒收 {i.rejected_qty} · 退 {i.returned_qty}</span>
                        {i.received_qty < i.qty && (
@@ -405,11 +430,12 @@ export function PurchasePage() {
                 <input className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-sm"
                   placeholder="发票号" value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} />
                 <input className="w-32 rounded-md border border-border bg-background px-2 py-1 text-sm"
-                  type="number" min={0} placeholder="金额（分）" value={invoiceAmount}
+                  type="number" min={0} placeholder={`金额（${detail.order.currency ?? "币种未设置"} 分）`} value={invoiceAmount}
                   onChange={(e) => setInvoiceAmount(e.target.value)} />
-                <Button variant="ghost" disabled={!invoiceNo || invoiceAmount === ""}
-                  onClick={() => reconcile.mutate({ poId: detail.order.id, invoiceNo, amount: Number(invoiceAmount) })}>对账</Button>
+                <Button variant="ghost" disabled={!invoiceNo || invoiceAmount === "" || !detail.order.currency}
+                  onClick={() => reconcile.mutate({ poId: detail.order.id, invoiceNo, amount: Number(invoiceAmount), currency: detail.order.currency })}>对账</Button>
               </div>
+              {!detail.order.currency && <p className="mt-2 text-xs text-err">存量采购单未设置币种，不能进行金额对账。</p>}
             </div>
           </>
         )}

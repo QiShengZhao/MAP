@@ -46,7 +46,7 @@ class _Resolver(SampleContentResolver):
         return self.payloads[sample.sample_id]
 
 
-def test_publication_request_migration_is_the_single_head_and_platform_owned():
+def test_publication_request_migration_is_reachable_and_platform_owned():
     from pathlib import Path
 
     from alembic.config import Config
@@ -56,7 +56,12 @@ def test_publication_request_migration_is_the_single_head_and_platform_owned():
     backend = Path(__file__).resolve().parents[1]
     config = Config(str(backend / "alembic.ini"))
     config.set_main_option("script_location", str(backend / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["0152"]
+    scripts = ScriptDirectory.from_config(config)
+    heads = scripts.get_heads()
+    assert len(heads) == 1
+    lineage = {revision.revision for revision in
+               scripts.iterate_revisions(heads[0], "base")}
+    assert "0152" in lineage
     assert TABLE_DB["dataset_publication_requests"] == PLATFORM
 
 

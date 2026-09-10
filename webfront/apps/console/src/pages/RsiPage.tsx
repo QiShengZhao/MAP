@@ -1,8 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, EmptyState, Spinner, useAuth } from "@map/shared";
 
 export function RsiPage() {
   const { admin } = useAuth();
+  const qc = useQueryClient();
   const jobsQ = useQuery({ queryKey: ["rsi-jobs"], queryFn: () => admin.rsiJobs({ limit: 200 }) });
   const deploymentsQ = useQuery({
     queryKey: ["rsi-deployments"],
@@ -12,11 +13,25 @@ export function RsiPage() {
     queryKey: ["rsi-pacing", "prod"],
     queryFn: () => admin.rsiPacing({ env: "prod" }),
   });
+  const routePoliciesQ = useQuery({
+    queryKey: ["rsi-model-route-policies"],
+    queryFn: () => admin.rsiModelRoutePolicies({ limit: 200 }),
+  });
+  const rollback = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason: string }) =>
+      admin.rsiRollbackModelRoutePolicy(id, {
+        idempotency_key: crypto.randomUUID(),
+        reason,
+      }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["rsi-model-route-policies"] }),
+  });
   const jobs = jobsQ.data?.jobs ?? [];
   const deployments = deploymentsQ.data?.deployments ?? [];
   const candidates = jobs.flatMap((job) => job.candidates);
   const applied = candidates.filter((candidate) => candidate.applied).length;
   const failed = candidates.filter((candidate) => candidate.status === "failed").length;
+  const routePolicies = routePoliciesQ.data?.policies ?? [];
+  const activeRoutes = routePolicies.filter((policy) => policy.status === "active");
 
   return (
     <div className="mx-auto max-w-7xl overflow-y-auto p-6">
@@ -32,6 +47,7 @@ export function RsiPage() {
         <Kpi label="候选总数" value={candidates.length} />
         <Kpi label="已应用" value={applied} />
         <Kpi label="失败候选" value={failed} tone={failed ? "text-err" : undefined} />
+        <Kpi label="生效模型路由" value={activeRoutes.length} />
       </div>
 
       <Card className="mb-4">
@@ -101,6 +117,58 @@ export function RsiPage() {
           ) : <EmptyState title="暂无部署记录" hint="部署成功并写入 RSI history 后会显示在这里。" />}
         </Card>
       </div>
+
+      <Card className="mt-4 overflow-hidden p-0">
+        <div className="border-b border-border px-4 py-3">
+          <div className="font-medium">模型路由策略</div>
+          <div className="mt-1 text-xs text-dim">
+            权重只来自已批准并留有人工审计的 OptimizationJob；回滚会追加版本，不改写历史。
+          </div>
+        </div>
+        {routePoliciesQ.isLoading ? <div className="p-6"><Spinner /></div> : routePolicies.length ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead><tr>
+                <th className="px-4 py-3 text-left">目标 / 环境</th>
+                <th className="px-4 py-3 text-left">版本</th>
+                <th className="px-4 py-3 text-left">Provider 权重</th>
+                <th className="px-4 py-3 text-left">来源</th>
+                <th className="px-4 py-3 text-left">操作</th>
+              </tr></thead>
+              <tbody>{routePolicies.map((policy) => (
+                <tr key={policy.id} className="border-t border-border">
+                  <td className="px-4 py-3">
+                    <div className="font-medium">{policy.target}</div>
+                    <div className="text-xs text-dim">{policy.env} · {policy.status}</div>
+                  </td>
+                  <td className="px-4 py-3 tnum">v{policy.version} · {policy.operation}</td>
+                  <td className="px-4 py-3 text-dim">
+                    {Object.entries(policy.weights)
+                      .map(([provider, weight]) => `${provider} ${(weight * 100).toFixed(1)}%`)
+                      .join(" · ")}
+                  </td>
+                  <td className="px-4 py-3 text-xs text-dim">
+                    {policy.source_job_id || "rollback"}<br />{formatDate(policy.created_at)}
+                  </td>
+                  <td className="px-4 py-3">
+                    {policy.status === "active" && policy.previous_policy_id ? (
+                      <button
+                        className="text-err hover:underline disabled:opacity-50"
+                        disabled={rollback.isPending}
+                        onClick={() => {
+                          const reason = window.prompt("请输入回滚原因（将追加新版本）：");
+                          if (reason?.trim()) rollback.mutate({ id: policy.id, reason: reason.trim() });
+                        }}
+                      >回滚上一版</button>
+                    ) : <span className="text-dim">—</span>}
+                  </td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        ) : <EmptyState title="暂无模型路由策略" hint="已审计的 MODEL candidate 落地后会在这里显示。" />}
+        {rollback.isError && <div className="border-t border-border px-4 py-3 text-sm text-err">回滚失败，请刷新后核对 active 版本。</div>}
+      </Card>
     </div>
   );
 }

@@ -14,10 +14,12 @@ const chunkLoaders: Record<string, Thunk> = {
   shop: () => shop().then((m) => ({ default: m.ShopPage })),
   category: () => shop().then((m) => ({ default: m.CategoryPage })),
   product: () => shop().then((m) => ({ default: m.ProductPage })),
+  compare: () => shop().then((m) => ({ default: m.ComparePage })),
   cart: () => shop().then((m) => ({ default: m.CartPage })),
   checkout: () => shop().then((m) => ({ default: m.CheckoutPage })),
   search: () => shop().then((m) => ({ default: m.SearchPage })),
   account: () => shop().then((m) => ({ default: m.AccountPage })),
+  "orders-detail": () => shop().then((m) => ({ default: m.OrderDetailPage })),
   about: () => content().then((m) => ({ default: m.AboutPage })),
   contact: () => content().then((m) => ({ default: m.ContactPage })),
   faq: () => content().then((m) => ({ default: m.FaqPage })),
@@ -43,6 +45,7 @@ function keyFor(path: string): string | null {
   if (seg === "") return null; // 首页为同步加载，无需预取
   if (seg === "c") return "category";
   if (seg === "product") return "product";
+  if (seg === "orders" && stripped.split("/").filter(Boolean).length > 1) return "orders-detail";
   if (seg === "journal") return stripped.includes("/journal/") ? "journal-article" : "journal";
   return chunkLoaders[seg] ? seg : null;
 }

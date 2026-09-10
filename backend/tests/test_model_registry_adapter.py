@@ -10,8 +10,14 @@ from sqlalchemy import select
 from agent.intelligence.model_registry.service import (
     BenchmarkEvidence,
     ModelAdmissionService,
+    ModelDeploymentService,
 )
-from app.domain.model_registry_models import Model, ModelProvider, ModelVersion
+from app.domain.model_registry_models import (
+    Model,
+    ModelDeployment,
+    ModelProvider,
+    ModelVersion,
+)
 from app.infra.model_registry_adapter import (
     ModelNotAdmittedError,
     RegistryModelResolver,
@@ -174,13 +180,36 @@ async def test_registry_resolver_requires_admitted_version_then_resolves(db_sess
             metric_name="accuracy", passed=True, score=1.0, threshold=0.9,
             evidence={"run": "smoke-c"}, tenant_id="tenant-c", env="sim")],
     )
+    deployment = ModelDeployment(
+        model_version_id=version.id, tenant_id="tenant-c", env="sim",
+        version=1, name="default-v1", status="registered",
+        routing_weight=1.0)
+    db_session.add(deployment)
+    await db_session.flush()
+    deployment_service = ModelDeploymentService(deployment, version)
+    deployment_service.advance("evaluated")
+    deployment_service.advance("shadow")
+    deployment_service.advance("serving")
     await db_session.commit()
     assert await resolver.resolve("default") == "fast"
 
-    db_session.add(ModelVersion(
+    version_v2 = ModelVersion(
         model_id=version.model_id, tenant_id="tenant-c", env="sim", version=2,
         model_ref="fast-v2", status="evaluated", is_routable=True,
-        lineage={"source": "admission-c"}))
+        lineage={"source": "admission-c"})
+    db_session.add(version_v2)
+    await db_session.flush()
+    deployment_v2 = ModelDeployment(
+        model_version_id=version_v2.id, tenant_id="tenant-c", env="sim",
+        version=2, name="default-v2", status="registered",
+        routing_weight=1.0)
+    db_session.add(deployment_v2)
+    await db_session.flush()
+    deployment_v2_service = ModelDeploymentService(deployment_v2, version_v2)
+    deployment_v2_service.advance("evaluated")
+    deployment_v2_service.advance("shadow")
+    deployment_v2_service.advance("serving")
+    deployment_service.advance("retired")
     await db_session.commit()
     assert await resolver.resolve("default") == "fast-v2"
 

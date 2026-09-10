@@ -3,11 +3,14 @@
 
 这批接口是 React 商城前台（/store/）的数据来源，缺一个页面就空一块。
 """
+from contextlib import asynccontextmanager
+
 import pytest
 from sqlalchemy import select
 
 from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
-from MAPstore.backend.domain.catalog_models import Product, ProductReview, ShopBlogPost, ShopNewsletterSubscriber, ShopReferral, ShopWishlistItem
+from MAPstore.backend.domain.catalog_models import Product, ProductReview, ProductVariant, ShopBlogPost, ShopNewsletterSubscriber, ShopReferral, ShopWishlistItem
+from MAPstore.backend.domain.content_product_models import ShopBlogProductLink
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, ShippingZone
 from MAPstore.backend.domain.support_models import SupportTicket
 
@@ -228,6 +231,105 @@ async def test_blog_tag_filter(client, db_session):
     await db_session.commit()
     r = await client.get("/v1/shop/blog", params={"tag": "travel"})
     assert [p["slug"] for p in r.json()["posts"]] == ["b"]
+
+
+async def test_blog_product_links_validate_exact_sku_and_reflect_live_stock(
+        client, db_session, monkeypatch):
+    """Content stores only identity refs; every read recomputes current facts."""
+    pt = await _platform_tenant(db_session)
+    product = Product(tenant_id=pt.id, name="Guide kettle", price_cents=5000,
+                      stock=0, active=True)
+    db_session.add(product)
+    await db_session.flush()
+    sku = ProductVariant(tenant_id=pt.id, product_id=product.id, sku="KETTLE-RED",
+                         price_cents=5200, stock=2, active=True)
+    other_sku = ProductVariant(tenant_id=pt.id, product_id=product.id,
+                               sku="KETTLE-BLUE", price_cents=4900,
+                               stock=5, active=True)
+    post = ShopBlogPost(tenant_id=pt.id, slug="kettle-guide", title="Kettle guide",
+                        status="published")
+    db_session.add_all([sku, other_sku, post])
+    await db_session.commit()
+
+    from MAPstore.services.shop_catalog import content_products_api as content_api
+    async def active_sellers(_db):
+        return [{"tenant_id": pt.id, "store_slug": "approved-kettles",
+                 "store_name": "Approved Kettles", "status": "active"}]
+    monkeypatch.setattr(content_api.platform_client, "list_active_seller_shops", active_sellers)
+
+    from httpx import ASGITransport, AsyncClient
+    from MAPstore.services.shop_catalog.main import app as catalog_app
+    async def owner_db():
+        yield db_session
+    catalog_app.dependency_overrides[content_api.get_db] = owner_db
+    headers = {"X-Internal-Token": "internal-secret", "X-Platform-Tenant-ID": pt.id}
+    try:
+        async with AsyncClient(transport=ASGITransport(app=catalog_app), base_url="http://catalog") as catalog:
+            saved = await catalog.put(f"/internal/platform-admin/shop/blog/{post.id}/products",
+                                      headers=headers, json={"refs": [{
+                                          "merchant_tenant_id": pt.id,
+                                          "product_id": product.id,
+                                          "variant_id": sku.id,
+                                      }]})
+            assert saved.status_code == 200, saved.text
+            # Replacing the exact same set must not trip the table's unique
+            # constraint after old rows are removed.
+            repeated = await catalog.put(
+                f"/internal/platform-admin/shop/blog/{post.id}/products",
+                headers=headers, json={"refs": [{
+                    "merchant_tenant_id": pt.id,
+                    "product_id": product.id,
+                    "variant_id": sku.id,
+                }]})
+            assert repeated.status_code == 200, repeated.text
+            rejected = await catalog.put(f"/internal/platform-admin/shop/blog/{post.id}/products",
+                                         headers=headers, json={"refs": [{
+                                             "merchant_tenant_id": "wrong-merchant",
+                                             "product_id": product.id,
+                                             "variant_id": sku.id,
+                                         }]})
+            assert rejected.status_code == 422
+
+            scope_depth = 0
+            original_pricing = content_api.resolve_product_pricing
+
+            @asynccontextmanager
+            async def scoped(*_args, **_kwargs):
+                nonlocal scope_depth
+                scope_depth += 1
+                try:
+                    yield
+                finally:
+                    scope_depth -= 1
+
+            async def pricing_while_scoped(*args, **kwargs):
+                assert scope_depth > 0
+                return await original_pricing(*args, **kwargs)
+
+            monkeypatch.setattr(content_api, "public_catalog_scope", scoped)
+            monkeypatch.setattr(content_api, "resolve_product_pricing", pricing_while_scoped)
+            response = await catalog.get("/v1/shop/blog/kettle-guide/products")
+            assert response.status_code == 200
+            item = response.json()["products"][0]
+            assert item["availability"] == "available"
+            assert item["seller"]["store_slug"] == "approved-kettles"
+            assert item["selected_variant"]["sku"] == "KETTLE-RED"
+            assert item["price_cents"] == 5200
+            assert item["stock"] == 2
+
+            sku.stock = 0
+            await db_session.commit()
+            response = await catalog.get("/v1/shop/blog/kettle-guide/products")
+            item = response.json()["products"][0]
+            assert item["availability"] == "out_of_stock"
+            assert item["price_cents"] == 5200
+            assert item["stock"] == 0
+    finally:
+        catalog_app.dependency_overrides.pop(content_api.get_db, None)
+
+    linked = list((await db_session.scalars(select(ShopBlogProductLink).where(
+        ShopBlogProductLink.post_id == post.id))).all())
+    assert [(link.product_id, link.variant_id) for link in linked] == [(product.id, sku.id)]
 
 
 # ==========================================================================

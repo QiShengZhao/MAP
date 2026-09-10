@@ -5,12 +5,18 @@ import { CONSOLE_NAVIGATION } from "../navigation";
 
 const NAV = CONSOLE_NAVIGATION.map((n) => ({
   to: n.route,
-  key: n.label,
+  label: n.label,
+  group: n.group,
   icon: n.icon ?? "•",
   end: n.end ?? n.route === "/",
 }));
 
-const TITLES: Record<string, string> = Object.fromEntries(NAV.map((n) => [n.to, n.key]));
+const TITLES: Record<string, string> = Object.fromEntries(NAV.map((n) => [n.to, n.label]));
+const GROUP_LABELS = {
+  platform: "平台治理",
+  commerce: "电商监管",
+  operations: "系统运维",
+} as const;
 
 export function Layout() {
   const { session, isPlatformAdmin, logout } = useAuth();
@@ -27,11 +33,10 @@ export function Layout() {
     });
   };
 
-  const titleKey = TITLES[pathname] ?? "console_title";
-  const tenant = session?.tenants.find((x) => x.id === session.tenantId);
+  const title = TITLES[pathname] ?? t("console_title");
 
   return (
-    <div className="flex h-full">
+    <div className="flex h-full min-w-[1024px]">
       {/* 左侧极窄边栏：220px 文字模式 ↔ 56px 图标模式 */}
       <aside
         className={`flex shrink-0 flex-col border-r border-border bg-panel transition-[width] duration-200 ${
@@ -49,26 +54,35 @@ export function Layout() {
             </div>
           )}
         </div>
-        <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto px-2 py-2">
-          {NAV.map((n) => (
-            <NavLink
-              key={n.to}
-              to={n.to}
-              end={n.end}
-              title={collapsed ? t(n.key) : undefined}
-              className={({ isActive }) =>
-                `flex items-center gap-2.5 rounded-md px-2.5 py-[7px] text-[13px] transition-colors ${
-                  collapsed ? "justify-center" : ""
-                } ${
-                  isActive
-                    ? "bg-accent/10 font-medium text-accent"
-                    : "text-dim hover:bg-surface hover:text-text"
-                }`
-              }
-            >
-              <span className="text-base leading-none">{n.icon}</span>
-              {!collapsed && <span className="truncate">{t(n.key)}</span>}
-            </NavLink>
+        <nav className="flex flex-1 flex-col gap-3 overflow-y-auto px-2 py-3" aria-label="平台管理导航">
+          {(Object.keys(GROUP_LABELS) as Array<keyof typeof GROUP_LABELS>).map((group) => (
+            <div key={group} className="flex flex-col gap-0.5">
+              {!collapsed && (
+                <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[.12em] text-dim">
+                  {GROUP_LABELS[group]}
+                </p>
+              )}
+              {NAV.filter((n) => n.group === group).map((n) => (
+                <NavLink
+                  key={n.to}
+                  to={n.to}
+                  end={n.end}
+                  title={collapsed ? n.label : undefined}
+                  className={({ isActive }) =>
+                    `flex items-center gap-2.5 rounded-md px-2.5 py-[7px] text-[13px] transition-colors ${
+                      collapsed ? "justify-center" : ""
+                    } ${
+                      isActive
+                        ? "bg-accent/10 font-medium text-accent"
+                        : "text-dim hover:bg-surface hover:text-text"
+                    }`
+                  }
+                >
+                  <span className="text-base leading-none">{n.icon}</span>
+                  {!collapsed && <span className="truncate">{n.label}</span>}
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
         {!collapsed && (
@@ -80,7 +94,7 @@ export function Layout() {
 
       {/* 主内容区：固定毛玻璃顶栏 + 独立滚动 */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center gap-3 border-b border-border/70 bg-white/70 px-4 backdrop-blur-[40px]">
+        <header className={`${pathname === "/screen" ? "hidden" : "flex"} sticky top-0 z-30 h-12 shrink-0 items-center gap-3 border-b border-border/70 bg-white/70 px-4 backdrop-blur-[40px]`}>
           <button
             onClick={toggle}
             title={collapsed ? "展开侧边栏" : "收起侧边栏"}
@@ -95,7 +109,7 @@ export function Layout() {
               />
             </svg>
           </button>
-          <b className="truncate text-[15px] font-semibold">{t(titleKey)}</b>
+          <b className="truncate text-[15px] font-semibold">{title}</b>
           {isPlatformAdmin && (
             <span className="rounded-full border border-purple/40 px-2 py-0.5 text-[11px] text-purple">
               平台管理员
@@ -108,7 +122,6 @@ export function Layout() {
           >
             {t("language")}
           </button>
-          {tenant && <span className="hidden text-sm text-text sm:block">{tenant.name}</span>}
           <span className="hidden text-sm text-dim md:block">{session?.userEmail}</span>
           <button
             onClick={logout}
@@ -118,7 +131,7 @@ export function Layout() {
             {t("logout")}
           </button>
         </header>
-        <main className="min-h-0 flex-1 overflow-hidden">
+        <main className="min-h-0 flex-1 overflow-y-auto">
           <Outlet />
         </main>
       </div>

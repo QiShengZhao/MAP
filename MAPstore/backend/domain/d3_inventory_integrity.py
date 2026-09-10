@@ -1,7 +1,7 @@
 """二期批次 D · D3 库存完整性：预售 / 缺货登记 / 批次效期。"""
 from datetime import datetime
 
-from sqlalchemy import (Boolean, DateTime, Integer, String, Text,
+from sqlalchemy import (Boolean, DateTime, Integer, String, Text, JSON,
                         UniqueConstraint)
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -55,10 +55,28 @@ class ErpInventoryLot(Base):
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     product_id: Mapped[str] = mapped_column(String(36), index=True)
     variant_id: Mapped[str] = mapped_column(String(36), default="")
+    warehouse_id: Mapped[str] = mapped_column(String(36), default="", server_default="")
+    received_qty: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    source_lot_no: Mapped[str] = mapped_column(String(64), default="", server_default="")
     lot_no: Mapped[str] = mapped_column(String(64))
     qty: Mapped[int] = mapped_column(Integer, default=0)
     locked_qty: Mapped[int] = mapped_column(Integer, default=0)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime,
                                                         nullable=True)
     received_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class ErpLotAllocation(Base):
+    __tablename__ = 'erp_lot_allocations'
+    __table_args__ = (UniqueConstraint('tenant_id', 'ref_id', name='uq_erp_lot_allocation_ref'),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    ref_id: Mapped[str] = mapped_column(String(128))
+    product_id: Mapped[str] = mapped_column(String(36))
+    variant_id: Mapped[str] = mapped_column(String(36), default='')
+    warehouse_id: Mapped[str] = mapped_column(String(36), default='')
+    qty: Mapped[int] = mapped_column(Integer)
+    state: Mapped[str] = mapped_column(String(16), default='allocated')
+    rows: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

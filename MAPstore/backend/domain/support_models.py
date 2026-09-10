@@ -19,9 +19,14 @@ class SupportTicket(Base):
         Index("ix_support_tickets_order", "order_id"),
         Index("ix_support_tickets_sla_due", "sla_due_at"),
         Index("ix_support_tickets_assignee", "assignee_id"),
+        Index("ix_support_tickets_seller_status", "seller_tenant_id", "status"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    seller_tenant_id: Mapped[str] = mapped_column(String(36), default="", server_default="", nullable=False)
+    order_no: Mapped[str] = mapped_column(String(64), default="", server_default="", nullable=False)
+    customer_name: Mapped[str] = mapped_column(String(128), default="", server_default="", nullable=False)
+    buyer_context: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
     # 访客工单没有账号，凭订单令牌访问，因此可空
     user_id: Mapped[str | None] = mapped_column(String(36), index=True,
                                                 nullable=True)
@@ -54,11 +59,13 @@ class SupportMessage(Base):
     __tablename__ = "support_messages"
     __table_args__ = (
         Index("ix_support_messages_ticket_created", "ticket_id", "created_at"),
+        UniqueConstraint("ticket_id", "client_message_id", name="uq_support_message_client"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     ticket_id: Mapped[str] = mapped_column(String(36), index=True)
-    # customer | agent —— 谁说的话决定前端气泡方向，也决定要不要发通知
+    client_message_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # customer | agent | note (internal-only) —— 谁说的话决定前端气泡方向，也决定要不要发通知
     author_kind: Mapped[str] = mapped_column(String(16), default="customer")
     user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     author_name: Mapped[str] = mapped_column(String(128), default="")
@@ -79,3 +86,13 @@ class SupportReplyTemplate(Base):
     body: Mapped[str] = mapped_column(Text, default="")
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class SupportReadState(Base):
+    """Per-operator read cursor; never presented as a buyer read receipt."""
+    __tablename__ = "support_read_states"
+    tenant_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    ticket_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    read_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    message_id: Mapped[str] = mapped_column(String(36), nullable=False)

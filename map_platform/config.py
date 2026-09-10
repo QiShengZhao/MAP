@@ -1,15 +1,36 @@
 import json
 import logging
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import field_validator, model_validator
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
+from pydantic_settings.sources import EnvSettingsSource
 
 log = logging.getLogger("config")
 
 
+class _CorsAllowlistEnvSource(EnvSettingsSource):
+    """Leave CORS allowlists for the Settings validator to decode.
+
+    Pydantic Settings otherwise JSON-decodes list fields before field
+    validators run.  Compose can emit an explicit bracketed allowlist without
+    JSON quotes, so only this field needs to reach the validator unchanged.
+    """
+
+    def decode_complex_value(self, field_name, field, value):
+        if field_name == "CORS_ORIGINS":
+            return value
+        return super().decode_complex_value(field_name, field, value)
+
+
 class Settings(BaseSettings):
     ENV: str = "dev"                       # dev | test | staging | production
+    # Split services share this Settings model but must not receive unrelated
+    # platform/Agent secrets merely to enable production hardening.  Compose
+    # and Kubernetes set an explicit role for every commerce microservice;
+    # the empty default preserves the full platform validation contract.
+    SERVICE_ROLE: str = ""
 
     # ---- Nacos（配置中心 + 注册中心）----
     NACOS_ENABLED: bool = False            # 开关：置 true 才连 Nacos
@@ -57,6 +78,10 @@ class Settings(BaseSettings):
         "http://localhost:5174", "http://127.0.0.1:5174",
     ]
     TRUSTED_HOSTS: list[str] = ["*"]
+    # Capability-token storefront previews may be embedded only by this
+    # explicit CSP ancestor allowlist.  Same-origin proxy deployments work
+    # without configuration; a separately hosted ERP editor must opt in.
+    STOREFRONT_PREVIEW_FRAME_ANCESTORS: list[str] = ["'self'"]
     # 双端运行时配置：前端 API 基址（空=同源）；桌面客户端/独立域名部署时指向 API 网关
     PUBLIC_API_BASE: str = ""
     # OAuth 社交登录（海外用户注册）：PUBLIC_BASE_URL 用于拼回调与前端跳转地址
@@ -77,6 +102,13 @@ class Settings(BaseSettings):
     SMTP_USER: str = ""
     SMTP_PASSWORD: str = ""
     SMTP_FROM: str = ""                       # 空则用 SMTP_USER
+    # Notification adapters read provider credentials either from these
+    # explicitly scoped settings or from an encrypted NotificationProvider
+    # secret reference; raw message payloads never carry access tokens.
+    LINE_CHANNEL_ACCESS_TOKEN: str = ""
+    WHATSAPP_ACCESS_TOKEN: str = ""
+    WHATSAPP_PHONE_NUMBER_ID: str = ""
+    WHATSAPP_API_VERSION: str = "v20.0"
     EMAIL_CODE_TTL_SECONDS: int = 600
     REQUIRE_EMAIL_CODE: bool = True           # 注册必须邮箱验证码（测试环境可关）
     # 短信验证码：unisms（合一短信，国内主用）/ twilio（海外备选）
@@ -91,6 +123,9 @@ class Settings(BaseSettings):
     RATE_LIMIT_DEFAULT: str = "120/minute"
     RATE_LIMIT_AUTH: str = "10/minute"
     SECURE_COOKIES: bool = False
+    # Webhook subscriptions remain HTTPS-only unless a test/development
+    # process explicitly opts into local HTTP endpoints.
+    WEBHOOK_ALLOW_LOCAL_HTTP: bool = False
 
     # 模型
     OPENAI_API_KEY: str = ""
@@ -103,6 +138,10 @@ class Settings(BaseSettings):
     MODEL_REGISTRY_ENABLED: bool = False
     MODEL_REGISTRY_TENANT_ID: str = ""
     MODEL_REGISTRY_ENV: str = ""
+    # Opt-in governed provider weights.  When enabled, policy-authority
+    # failures are fail-closed rather than silently bypassing an approved
+    # rollout.  Routes without an active policy retain baseline ordering.
+    MODEL_ROUTE_POLICY_ENABLED: bool = False
 
     # ---- ERP 智能运营（Agent 化）----
     # 灰度开关：false 时全部 agent 调用点降级为规则/默认值，核心业务不受影响
@@ -130,12 +169,6 @@ class Settings(BaseSettings):
     # operators or injected strategies may opt into an explicit budget.
     CONTEXT_MAX_TOKENS: int = 0
 
-    # Agent 控制面环境（sim | prod）。控制面查询用——Runner 按 application_id
-    # 从控制面发现应用能力时，用此值过滤 capability/binding/connector。
-    # 与 ENV（部署环境 dev/staging/production）不同：MAP_AGENT_ENV 是控制面
-    # 的逻辑环境标识，与应用注册时的 env 字段对应。
-    MAP_AGENT_ENV: str = "sim"
-
     # New-API 模型网关：大模型接入 + 按令牌计费，管理端 iframe 嵌入后台
     NEWAPI_BASE_URL: str = ""               # 容器内地址，如 http://new-api:3000
     NEWAPI_PUBLIC_URL: str = ""             # 公网地址（管理端 iframe 嵌入），如 https://newapi.metaflowing.com
@@ -153,7 +186,9 @@ class Settings(BaseSettings):
     PAYOUT_MAX_RETRIES: int = 2             # 打款瞬时失败重试次数（指数退避）
     PAYOUT_RETRY_BACKOFF: float = 0.5       # 重试退避基数（秒）
     STRIPE_SECRET_KEY: str = ""
+    PAYOUT_STRIPE_WEBHOOK_SECRET: str = ""  # Stripe Connect payout endpoint secret
     WISE_API_TOKEN: str = ""
+    PAYOUT_WISE_WEBHOOK_SECRET: str = ""  # Wise callback HMAC secret
     PAYPAL_CLIENT_ID: str = ""
     PAYPAL_SECRET: str = ""
 
@@ -259,6 +294,17 @@ class Settings(BaseSettings):
     TRACK17_API_KEY: str = ""
     TRACK17_API_BASE: str = "https://api.17track.net/track/v2.2"
     TRACK17_POLL_MINUTES: int = 30
+    LOGISTICS_POLL_MINUTES: int = 30
+    # 跨境承运商下单凭据注入 ERP；YunExpress 同一账户也注入 Order 供其
+    # owner-side 轨迹轮询。carrier.config 只能保存目的国/服务产品等非敏感
+    # 路由字段，绝不能保存 app secret 或 API key。
+    FOURPX_APP_KEY: str = ""
+    FOURPX_APP_SECRET: str = ""
+    FOURPX_API_BASE: str = "https://open.au.4px.com/router/api/service"
+    YUNEXPRESS_APP_ID: str = ""
+    YUNEXPRESS_APP_SECRET: str = ""
+    YUNEXPRESS_SOURCE_KEY: str = ""
+    YUNEXPRESS_API_BASE: str = "https://openapi-sbx.yunexpress.cn"
     ERP_SUPPLIER_WEBHOOK_SECRET: str = ""
 
     # 二期批次 A · N4：轨迹归档（L-E 数据管道）。默认开——这条管道的价值全在
@@ -268,8 +314,11 @@ class Settings(BaseSettings):
 
     # 跨境商城 Stripe 收款（Waffo 税类白名单不含实体商品，实体商品走 Stripe）
     STRIPE_SHOP_KEY: str = ""                 # sk_test_ / sk_live_
-    STRIPE_SHOP_WEBHOOK_SECRET: str = ""      # whsec_（商城专用 webhook 端点）
+    STRIPE_SHOP_WEBHOOK_SECRET: str = ""      # whsec_；轮换窗口可逗号分隔新旧值
     SHOP_LOW_STOCK_THRESHOLD: int = 5         # 库存穿越该阈值时邮件预警
+    # 未支付结算在此时间后进入营销弃购事件；只触发 consent-aware dry-run Flow。
+    SHOP_ABANDONED_CHECKOUT_MINUTES: int = 60
+    SHOP_ABANDONED_CHECKOUT_POLL_SECONDS: int = 300
     STRIPE_PRICE_BASE_MONTH: str = ""
     STRIPE_PRICE_BASE_YEAR: str = ""
     STRIPE_PRICE_SEAT_MONTH: str = ""
@@ -499,41 +548,118 @@ class Settings(BaseSettings):
     # 构造 Judge"这个更早的服务层决策是两层不同的默认方向,互不覆盖。
     EVAL_LLM_JUDGE_SUITES: str = "[]"
 
-    @field_validator("JWT_KEYS", "CORS_ORIGINS", "TRUSTED_HOSTS", mode="before")
+    @classmethod
+    def settings_customise_sources(
+            cls, settings_cls, init_settings: PydanticBaseSettingsSource,
+            env_settings: PydanticBaseSettingsSource,
+            dotenv_settings: PydanticBaseSettingsSource,
+            file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (init_settings, _CorsAllowlistEnvSource(settings_cls),
+                dotenv_settings, file_secret_settings)
+
+    @field_validator("JWT_KEYS", "CORS_ORIGINS", "TRUSTED_HOSTS",
+                     "STOREFRONT_PREVIEW_FRAME_ANCESTORS", mode="before")
     @classmethod
     def _parse_json_list_or_dict(cls, v: Any):
         if isinstance(v, str):
             try:
                 return json.loads(v)
             except json.JSONDecodeError:
+                # Docker Compose interpolation can deserialize a JSON-looking
+                # list into ``[https://a,https://b]`` before placing it in a
+                # container environment.  It is still an explicit allow-list,
+                # just no longer valid JSON.  Recover only that narrow shape;
+                # all other malformed settings retain Pydantic's normal
+                # fail-closed validation behavior.
+                raw = v.strip()
+                if raw.startswith("[") and raw.endswith("]"):
+                    values = [item.strip().strip("'\"")
+                              for item in raw[1:-1].split(",")]
+                    if values and all(values):
+                        return values
                 return v
         return v
+
+    @field_validator("STOREFRONT_PREVIEW_FRAME_ANCESTORS")
+    @classmethod
+    def _validate_storefront_preview_frame_ancestors(cls, values: list[str]) -> list[str]:
+        """Accept only CSP-safe same-origin or absolute-origin ancestors."""
+        if not values:
+            raise ValueError("STOREFRONT_PREVIEW_FRAME_ANCESTORS must not be empty")
+        normalized: list[str] = []
+        for value in values:
+            source = value.strip()
+            if source == "'self'":
+                normalized.append(source)
+                continue
+            parsed = urlsplit(source)
+            if (parsed.scheme not in {"http", "https"} or not parsed.netloc
+                    or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+                raise ValueError(
+                    "STOREFRONT_PREVIEW_FRAME_ANCESTORS entries must be 'self' or an absolute origin")
+            normalized.append(f"{parsed.scheme}://{parsed.netloc}")
+        return list(dict.fromkeys(normalized))
 
     @model_validator(mode="after")
     def _production_hardening(self):
         if self.ENV != "production":
             return self
+        role = (self.SERVICE_ROLE or "").strip().lower()
+        shop_role = role in {
+            "shop-catalog", "shop-order", "shop-support", "shop-erp",
+        }
         problems = []
-        if self.JWT_SECRET in ("dev-secret", "dev-only-secret") or len(self.JWT_SECRET) < 32:
+        if (self.JWT_SECRET in ("dev-secret", "dev-only-secret",
+                               "dev-only-secret-change-in-production")
+                or len(self.JWT_SECRET) < 32):
             problems.append("JWT_SECRET must be >=32 bytes and non-default")
         if "*" in self.CORS_ORIGINS:
             problems.append("CORS_ORIGINS must not contain '*'")
         if "*" in self.TRUSTED_HOSTS:
             problems.append("TRUSTED_HOSTS must be explicit")
-        if self.KAFKA_SECURITY_PROTOCOL == "PLAINTEXT":
-            problems.append("Kafka must use SASL_SSL in production")
-        if self.SANDBOX_BACKEND not in ("k8s", "docker"):
-            problems.append("SANDBOX_BACKEND must be 'k8s' or 'docker' in production")
-        if self.SANDBOX_BACKEND == "docker" and self.SANDBOX_DOCKER_ALLOW_NET:
-            problems.append("SANDBOX_DOCKER_ALLOW_NET must be false in production")
+        # Commerce services neither run Agent sandboxes nor consume Kafka.
+        # Requiring those unrelated secrets/options previously encouraged
+        # operators to leave the shop containers in ENV=dev.  Platform and
+        # Agent processes retain the original full production contract.
+        if not shop_role:
+            if self.KAFKA_SECURITY_PROTOCOL == "PLAINTEXT":
+                problems.append("Kafka must use SASL_SSL in production")
+            if self.SANDBOX_BACKEND not in ("k8s", "docker"):
+                problems.append("SANDBOX_BACKEND must be 'k8s' or 'docker' in production")
+            if self.SANDBOX_BACKEND == "docker" and self.SANDBOX_DOCKER_ALLOW_NET:
+                problems.append("SANDBOX_DOCKER_ALLOW_NET must be false in production")
         if not self.INTERNAL_TOKEN or len(self.INTERNAL_TOKEN) < 32:
             problems.append("INTERNAL_TOKEN required (>=32 bytes)")
         if not self.SECURE_COOKIES:
             problems.append("SECURE_COOKIES must be true")
-        if len(self.RISK_WEBHOOK_SECRET) < 32:
+        if not shop_role and len(self.RISK_WEBHOOK_SECRET) < 32:
             problems.append("RISK_WEBHOOK_SECRET must be >=32 bytes in production")
-        if len(self.ERP_SUPPLIER_WEBHOOK_SECRET) < 32:
-            problems.append("ERP_SUPPLIER_WEBHOOK_SECRET must be >=32 bytes in production")
+        if role in {"", "api", "platform", "shop-erp"}:
+            if len(self.ERP_SUPPLIER_WEBHOOK_SECRET) < 32:
+                problems.append("ERP_SUPPLIER_WEBHOOK_SECRET must be >=32 bytes in production")
+        if role in {"", "api", "platform", "shop-order"}:
+            shop_url = self.SHOP_PUBLIC_URL.strip().rstrip("/")
+            parsed_shop_url = urlsplit(shop_url) if shop_url else None
+            if not shop_url:
+                problems.append("SHOP_PUBLIC_URL is required for production checkout redirects")
+            elif (parsed_shop_url.scheme != "https" or not parsed_shop_url.netloc):
+                problems.append("SHOP_PUBLIC_URL must be an absolute HTTPS URL")
+            elif (parsed_shop_url.hostname or "").lower() in {
+                    "localhost", "127.0.0.1", "::1"}:
+                problems.append("SHOP_PUBLIC_URL must not point to localhost")
+        if role == "shop-order" and not self.SECRET_ENCRYPTION_KEYS.strip():
+            problems.append(
+                "SECRET_ENCRYPTION_KEYS is required for production payment-channel custody")
+        if role == "shop-order":
+            webhook_secrets = [item.strip() for item in
+                               self.STRIPE_SHOP_WEBHOOK_SECRET.split(",")
+                               if item.strip()]
+            if (not webhook_secrets or any(
+                    not item.startswith("whsec_") or len(item) < 16
+                    for item in webhook_secrets)):
+                problems.append(
+                    "STRIPE_SHOP_WEBHOOK_SECRET requires one or more valid whsec_ values")
         if problems:
             raise RuntimeError("PRODUCTION CONFIG REFUSED:\n- " + "\n- ".join(problems))
         return self

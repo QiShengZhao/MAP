@@ -7,6 +7,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./tokens.css": "./tokens.css",
     "./tailwind-preset": "./tailwind-preset.cjs",
     "./tailwind-preset-porcelain": "./tailwind-preset-porcelain.cjs"
   },

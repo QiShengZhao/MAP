@@ -15,7 +15,11 @@ from agent.intelligence.continuous.training_adapters import (
     DatasetRegistryTrainingAdapters,
 )
 from agent.intelligence.dataset.factory import RawSample
-from agent.intelligence.dataset.parquet import GovernedParquetPublisher, SampleContentResolver
+from agent.intelligence.dataset.parquet import (
+    GovernedParquetPublisher,
+    ParquetAuthorizationReceipt,
+    SampleContentResolver,
+)
 from agent.intelligence.dataset.publication import (
     DatasetBuildPublicationReceipt, DatasetBuildPublicationService,
 )
@@ -31,9 +35,14 @@ TENANT = "tenant-3g1"
 class _PublicationStore:
     def __init__(self):
         self.puts = []
+        self.objects = {}
 
     async def put(self, key, body, *, mime, bucket):
         self.puts.append((bucket, key, body, mime))
+        self.objects[(bucket, key)] = body
+
+    async def get(self, key, *, bucket):
+        return self.objects[(bucket, key)]
 
 
 class _PublicationResolver(SampleContentResolver):
@@ -43,9 +52,20 @@ class _PublicationResolver(SampleContentResolver):
 
 def _publication_authority(session):
     store = _PublicationStore()
+
+    def authorize(request):
+        return ParquetAuthorizationReceipt(
+            request_id=request.request_id, tenant_id=request.tenant_id,
+            env=request.env, dataset_id=request.dataset_id,
+            version=request.version, actor_id=request.actor_id,
+            object_key=request.object_key, row_count=request.row_count,
+            content_hash=request.content_hash, operation=request.operation,
+            allowed=True, authority="continuous-training-test",
+            authority_version="v1", authorized_at=BASE.isoformat())
+
     publisher = GovernedParquetPublisher(
         session, storage=store, bucket="map-datasets", bucket_ensurer=lambda _bucket: None,
-        authorizer=lambda _request: True, content_resolver=_PublicationResolver())
+        authorizer=authorize, content_resolver=_PublicationResolver())
     return DatasetBuildPublicationService(session, publisher=publisher, clock=lambda: BASE), store
 
 

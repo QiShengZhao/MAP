@@ -30,7 +30,7 @@ type RevealProps = {
 
 /**
  * Scroll-reveal wrapper. Fades/slides content in once it enters the viewport.
- * Adds `reveal-in` to toggle CSS; see porcelain.css for the transitions.
+ * Adds `reveal-in` to toggle CSS; see marketplace.css for the transitions.
  */
 export function Reveal({ children, className, variant = "up", delay = 0, id, stagger }: RevealProps) {
   const ref = useRef<HTMLDivElement>(null);

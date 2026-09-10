@@ -28,8 +28,12 @@ get_db_erp = get_db_for(ERP)
 _erp_admin = require_role("owner", "admin")
 
 KEY_PREFIX = "map_live_"
-_SCOPES = frozenset({"product.read", "order.read", "order.write",
-                     "inventory.read", "customer.read", "webhook.manage"})
+# This is deliberately an allow-list of *implemented* public capabilities.
+# In particular, order.write is not safe to advertise until one idempotent
+# contract spans order creation, inventory reservation, and payment; and
+# customer.read belongs to the CRM API, which is not part of this surface.
+_SCOPES = frozenset({"product.read", "order.read", "inventory.read",
+                     "webhook.manage"})
 
 
 class ApiKeyIn(BaseModel):
@@ -51,13 +55,27 @@ def new_api_key_plain() -> str:
     return KEY_PREFIX + secrets.token_urlsafe(32)
 
 
+def _effective_scopes(scopes) -> list[str]:
+    """Return only scopes that are currently implemented.
+
+    Keys created by older releases may still carry scopes which have since
+    been withdrawn.  Filtering at every read and authentication boundary is
+    fail-closed for those stored rows without silently granting a capability
+    just because it was present in historical JSON.
+    """
+    values = scopes if isinstance(scopes, (list, tuple, set, frozenset)) else []
+    return [scope for scope in dict.fromkeys(str(value).strip()
+                                              for value in values)
+            if scope in _SCOPES]
+
+
 def _public(row: MerchantApiKey) -> dict:
     return {
         "id": row.id,
         "name": row.name,
         "key_prefix": row.key_prefix,
         "secret_masked": row.secret_masked,
-        "scopes": row.scopes,
+        "scopes": _effective_scopes(row.scopes),
         "enabled": row.enabled,
         "last_used_at": row.last_used_at.isoformat() if row.last_used_at
         else None,
@@ -99,7 +117,8 @@ async def get_merchant_context(request: Request,
         request, tenant_id=row.tenant_id, key_id=row.id)
     row.last_used_at = datetime.utcnow()
     await db.commit()
-    return MerchantContext(row.tenant_id, row.id, frozenset(row.scopes or []))
+    return MerchantContext(row.tenant_id, row.id,
+                           frozenset(_effective_scopes(row.scopes)))
 
 
 def require_merchant_scope(scope: str):
@@ -121,6 +140,10 @@ async def verify_merchant_api_key(db, *, tenant_id: str,
         MerchantApiKey.enabled.is_(True)))
     if row is not None:
         row.last_used_at = datetime.utcnow()
+        # Keep callers that inspect the returned row fail-closed too.  The
+        # assignment is in-memory and harmless if the caller does not commit;
+        # an eventual commit also cleans withdrawn legacy scopes from storage.
+        row.scopes = _effective_scopes(row.scopes)
     return row
 
 

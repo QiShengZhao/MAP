@@ -8,6 +8,8 @@ const API_TARGET = process.env.VITE_API_TARGET ?? "http://localhost:8000";
 export default defineConfig({
   plugins: [react()],
   resolve: {
+    // Shared source lives in a second workspace; hooks must use the app React instance.
+    dedupe: ["react", "react-dom"],
     // MAPstore owns these applications; shared UI remains a deliberate source dependency.
     alias: {
       "@map/shared": path.resolve(__dirname, "../../../../webfront/packages/shared/src"),
@@ -18,6 +20,8 @@ export default defineConfig({
   server: {
     port: 5175,
     proxy: {
+      // Draft preview frames reuse Shop's compiled assets without proxying ERP routes.
+      "/store/assets/": { target: API_TARGET, changeOrigin: true },
       "/v1": { target: API_TARGET, changeOrigin: true, ws: true },
       "/internal": { target: API_TARGET, changeOrigin: true },
       "/healthz": { target: API_TARGET, changeOrigin: true },
@@ -28,5 +32,19 @@ export default defineConfig({
     outDir: path.resolve(__dirname, "../../../static/erp"),
     emptyOutDir: true,
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalizedId = id.split("\\").join("/");
+          if (normalizedId.includes("/node_modules/@tanstack/react-query/")) {
+            return "query-vendor";
+          }
+          if (/\/node_modules\/(?:react|react-dom|react-router|react-router-dom|scheduler)\//.test(normalizedId)) {
+            return "react-vendor";
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

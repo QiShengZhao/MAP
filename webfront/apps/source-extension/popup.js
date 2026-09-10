@@ -34,14 +34,47 @@ async function enqueue(body) {
   return queue.length;
 }
 
+function apiPermission(api) {
+  let parsed;
+  try { parsed = new URL(api); }
+  catch (_) { throw new Error("ERP API 地址无效"); }
+  if (parsed.username || parsed.password) throw new Error("ERP API 地址不得包含账号或密码");
+  const localHttp = parsed.protocol === "http:" && ["localhost", "127.0.0.1"].includes(parsed.hostname);
+  if (parsed.protocol !== "https:" && !localHttp) {
+    throw new Error("ERP API 必须使用 HTTPS（仅本机开发可用 HTTP）");
+  }
+  return `${parsed.origin}/*`;
+}
+
+async function ensureApiPermission(api, request = false) {
+  const origin = apiPermission(api);
+  const spec = {origins: [origin]};
+  if (await chrome.permissions.contains(spec)) return;
+  if (!request || !(await chrome.permissions.request(spec))) {
+    throw new Error(`未授权访问 ERP 源站：${new URL(api).origin}`);
+  }
+}
+
+async function connectionSettings() {
+  const [local, session] = await Promise.all([
+    chrome.storage.local.get(["api"]),
+    chrome.storage.session.get(["token"]),
+  ]);
+  return {api: local.api || "", token: session.token || ""};
+}
+
 async function sendBody(body) {
-  const saved = await chrome.storage.local.get(["api", "token"]);
+  const saved = await connectionSettings();
   const api = (saved.api || "").replace(/\/$/, "");
   if (!api || !saved.token) throw new Error("API 或 Token 未配置");
+  await ensureApiPermission(api);
   const response = await fetch(`${api}/v1/erp/agent/source-import`, {
     method: "POST",
     headers: {"Authorization": `Bearer ${saved.token}`, "Content-Type": "application/json"},
-    body: JSON.stringify(body)
+    body: JSON.stringify(body),
+    credentials: "omit",
+    redirect: "error",
+    referrerPolicy: "no-referrer"
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
@@ -82,7 +115,7 @@ async function extract() {
 }
 
 async function loadSettings() {
-  const saved = await chrome.storage.local.get(["api", "token"]);
+  const saved = await connectionSettings();
   $("api").value = saved.api || "http://localhost:8040";
   $("token").value = saved.token || "";
   await extract();
@@ -97,7 +130,16 @@ $("import").addEventListener("click", async () => {
     setStatus("请填写 API、Token、商品 ID 和标题", true);
     return;
   }
-  await chrome.storage.local.set({api, token});
+  try {
+    await ensureApiPermission(api, true);
+  } catch (e) {
+    setStatus(String(e), true);
+    return;
+  }
+  await Promise.all([
+    chrome.storage.local.set({api}),
+    chrome.storage.session.set({token}),
+  ]);
   setStatus("提交中…");
   try {
     const data = await sendBody(body);

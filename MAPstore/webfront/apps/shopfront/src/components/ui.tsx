@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, type ReactNode } from "react";
+import { productShop } from "@/lib/product-seller";
 import { SmartLink } from "@/router/SmartLink";
 import { cn } from "@/lib/cn";
 import { money, discountPct } from "@/lib/format";
@@ -8,6 +9,8 @@ import { useCart } from "@/state/cart";
 import { useUI } from "@/state/ui";
 import { usePrefersReducedMotion } from "./experience/Reveal";
 import type { Category, Product } from "@/api/types";
+import { StatusPanel } from "@map/shared";
+import { ShoppingCart, Star } from "lucide-react";
 
 export function Container({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={cn("shop-container", className)}>{children}</div>;
@@ -32,7 +35,7 @@ export function SectionTitle({
         <div className="flex w-full items-end justify-between gap-4">
           <div className={cn(center && "mx-auto text-center")}>
             {eyebrow && <div className="eyebrow mb-2">{eyebrow}</div>}
-            <h2 className="font-serif text-3xl font-semibold text-ink sm:text-4xl">{title}</h2>
+            <h2 className="font-sans text-3xl font-semibold text-ink sm:text-4xl">{title}</h2>
             {sub && <p className="mt-2 max-w-2xl text-ink-dim">{sub}</p>}
           </div>
           <div className="shrink-0">{action}</div>
@@ -40,7 +43,7 @@ export function SectionTitle({
       ) : (
         <>
           {eyebrow && <div className="eyebrow mb-2">{eyebrow}</div>}
-          <h2 className="font-serif text-3xl font-semibold text-ink sm:text-4xl">{title}</h2>
+          <h2 className="font-sans text-3xl font-semibold text-ink sm:text-4xl">{title}</h2>
           {sub && <p className="mt-2 max-w-2xl text-ink-dim">{sub}</p>}
         </>
       )}
@@ -49,7 +52,7 @@ export function SectionTitle({
 }
 
 // 统一图片组件：预留宽高比防止布局抖动(CLS)，默认懒加载 + 异步解码，
-// 首屏 LCP 图可传 priority 提升为 fetchpriority=high；加载中骨架、加载失败优雅降级为青花瓷占位。
+// 首屏 LCP 图可传 priority 提升为 fetchpriority=high；加载中骨架、加载失败优雅降级为商城占位。
 export function Img({
   src,
   alt,
@@ -65,29 +68,31 @@ export function Img({
 }) {
   const [loaded, setLoaded] = useState(false);
   const [errored, setErrored] = useState(false);
+  useEffect(() => { setLoaded(false); setErrored(false); }, [src]);
 
   if (!src || errored) {
     return (
-      <div className={cn("flex items-center justify-center bg-gradient-to-br from-cobalt-50 to-cobalt-100", className)}>
-        <span className="font-serif text-4xl text-cobalt-300">{alt.slice(0, 1) || "青"}</span>
+      <div role="img" aria-label={alt} style={ratio ? { aspectRatio: ratio } : undefined} className={cn("flex items-center justify-center bg-action-50", className)}>
+        <span className="font-sans text-4xl text-action-300">{alt.slice(0, 1) || "M"}</span>
       </div>
     );
   }
 
   return (
     <div
-      className={cn("relative overflow-hidden bg-cobalt-50", className)}
+      className={cn("relative overflow-hidden bg-action-50", className)}
       style={ratio ? { aspectRatio: ratio } : undefined}
     >
-      {!loaded && <div className="absolute inset-0 animate-pulse bg-cobalt-50" />}
+      {!loaded && <div className="absolute inset-0 animate-pulse bg-action-50" />}
       <img
         src={src}
         alt={alt}
         loading={priority ? "eager" : "lazy"}
+        fetchPriority={priority ? "high" : "auto"}
         decoding="async"
         onLoad={() => setLoaded(true)}
         onError={() => setErrored(true)}
-        className={cn("h-full w-full object-cover transition-opacity duration-500", loaded ? "opacity-100" : "opacity-0")}
+        className={cn("h-full w-full object-contain transition-opacity duration-500", loaded ? "opacity-100" : "opacity-0")}
       />
     </div>
   );
@@ -97,70 +102,67 @@ function ProductImage({ p, className }: { p: Product; className?: string }) {
   return <Img src={p.image_url} alt={p.name} className={cn("h-full w-full", className)} />;
 }
 
-export function ProductCard({ p, searchQuery }: { p: Product; searchQuery?: string }) {
+export function ProductCard({ p, searchQuery, shop }: { p: Product; searchQuery?: string; shop?: string }) {
   const { t } = useI18n();
   const { add } = useCart();
   const { openCart } = useUI();
   const off = discountPct(p.price_cents, p.compare_at_price_cents);
   const rating = p.rating?.average ?? 0;
+  shop = productShop(p, shop);
   const slug = p.slug || p.id;
+  const productUrl = `/product/${slug}${shop ? `?shop=${encodeURIComponent(shop)}` : ""}`;
   const lowStock = p.in_stock && p.stock != null && p.stock <= 10;
+  const trackProductClick = () => {
+    if (searchQuery) trackShopEvent("search_click", { query: searchQuery, product_id: p.id });
+  };
   return (
-    <SmartLink
-      to={`/product/${slug}`}
-      onClick={() => {
-        if (searchQuery) {
-          trackShopEvent("search_click", { query: searchQuery, product_id: p.id });
-        }
-      }}
-      className="group card-surface flex flex-col overflow-hidden transition-all duration-300 hover:-translate-y-1 hover:shadow-lift"
-    >
-      <div className="relative aspect-[4/5] overflow-hidden">
-        <ProductImage p={p} className="transition-transform duration-500 group-hover:scale-105" />
-        <div className="absolute left-3 top-3 flex flex-col gap-1.5">
-          {off && <span className="chip bg-cobalt-600 text-white border-cobalt-600">-{off}%</span>}
-          {lowStock && <span className="chip border-jade/20 bg-jade/10 text-jade">{t("common.lowStock", { n: p.stock })}</span>}
-          {p.badges?.map((b) => (
+    <article className="marketplace-product-card group card-surface flex flex-col overflow-hidden transition-all duration-300 hover:shadow-card">
+      <div className="relative aspect-square overflow-hidden">
+        <SmartLink to={productUrl} onClick={trackProductClick} className="block h-full w-full" aria-label={p.name}>
+          <ProductImage p={p} className="transition-transform duration-500 group-hover:scale-105" />
+        </SmartLink>
+        <div className="absolute start-3 top-3 flex flex-col gap-1.5">
+          {off && <span className="chip bg-action-600 text-white border-action-600">-{off}%</span>}
+          {lowStock && <span className="chip border-success/20 bg-success/10 text-success">{t("common.lowStock", { n: p.stock })}</span>}
+          {p.badges?.slice(0, 2).map((b) => (
             <span key={b} className="chip">
               {b}
             </span>
           ))}
           {!p.in_stock && <span className="chip bg-ink/80 text-white border-ink/80">{t("common.outOfStock")}</span>}
         </div>
-        {p.in_stock && (
+        {p.in_stock && !p.has_variants && !(p.variants?.length) && (
           <button
             type="button"
-            aria-label={t("product.addToCart")}
+            aria-label={t("product.addProductToCart", { name: p.name })}
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              add(p, 1);
+              add(p, 1, undefined, shop);
               openCart();
             }}
-            className="absolute bottom-3 right-3 z-10 flex h-10 w-10 items-center justify-center rounded-full bg-cobalt-600 text-white shadow-lift transition-all duration-300 hover:bg-cobalt-700 opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 focus-visible:opacity-100"
+            className="absolute bottom-3 end-3 z-10 flex h-11 w-11 translate-y-0 items-center justify-center rounded-full bg-action-600 text-white opacity-100 shadow-lift transition-all duration-300 hover:bg-action-700 sm:translate-y-2 sm:opacity-0 sm:group-hover:translate-y-0 sm:group-hover:opacity-100 sm:focus-visible:translate-y-0 sm:focus-visible:opacity-100"
           >
-            <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M6 6h15l-1.5 9h-12z" strokeLinejoin="round" />
-              <circle cx="9" cy="20" r="1.4" />
-              <circle cx="18" cy="20" r="1.4" />
-              <path d="M6 6L5 3H2" strokeLinecap="round" />
-            </svg>
+            <ShoppingCart className="h-5 w-5" aria-hidden="true" />
           </button>
         )}
       </div>
       <div className="flex flex-1 flex-col p-4">
-        {rating > 0 && (
-          <div className="mb-1 flex items-center gap-1 text-xs text-cobalt-600">
+        {rating > 0 && (p.rating?.count ?? 0) > 0 && (
+          <div className="mb-1 flex items-center gap-1 text-xs text-action-600">
             <RatingStars value={rating} />
             <span className="text-ink-faint">({p.rating?.count ?? 0})</span>
           </div>
         )}
-        <h3 className="line-clamp-2 font-medium text-ink group-hover:text-cobalt-700">{p.name}</h3>
+        <h3 className="line-clamp-2 font-medium text-ink group-hover:text-action-700">
+          <SmartLink to={productUrl} onClick={trackProductClick}>{p.name}</SmartLink>
+        </h3>
+        {p.seller && <SmartLink to={`/shop/${encodeURIComponent(p.seller.store_slug)}`} className="mt-2 text-xs text-ink-dim hover:text-action-700">{p.seller.store_name}</SmartLink>}
         <div className="mt-auto flex items-end justify-between pt-3">
           <PriceTag cents={p.price_cents} compare={p.compare_at_price_cents} currency={p.currency} from={p.price_from} taxMode={p.display_mode} taxRateBps={p.tax_rate_bps} taxCollected={p.tax_collected} />
         </div>
       </div>
-    </SmartLink>
+    </article>
   );
 }
 
@@ -185,13 +187,14 @@ export function PriceTag({
   /** false = 平台不代收（DDU），买家收货时另付承运商 */
   taxCollected?: boolean;
 }) {
+  const { t } = useI18n();
   const big = size === "lg" ? "text-2xl" : size === "sm" ? "text-sm" : "text-lg";
   return (
     <div className="flex flex-col gap-0.5">
       <div className="flex items-baseline gap-2">
-        {from && <span className="text-xs text-ink-faint">{from} </span>}
-        <span className={cn("font-semibold text-cobalt-700", big)}>{money(cents, currency)}</span>
-        {compare && compare > cents && <span className="text-sm text-ink-faint line-through">{money(compare, currency)}</span>}
+        {from && <span className="text-xs text-ink-faint">{t("common.from")} </span>}
+        <span className={cn("font-semibold text-action-700", big)}>{money(cents, currency)}</span>
+        {compare != null && compare > cents && <span className="text-sm text-ink-faint line-through">{money(compare, currency)}</span>}
       </div>
       <TaxNote mode={taxMode} rateBps={taxRateBps} collected={taxCollected} />
     </div>
@@ -230,16 +233,32 @@ function TaxNote({
 }
 
 export function RatingStars({ value }: { value: number }) {
+  const { t } = useI18n();
   const full = Math.round(value);
   return (
-    <span className="inline-flex" aria-label={`${value} / 5`}>
+    <span className="inline-flex" role="img" aria-label={t("product.ratingOutOfFive", { value })}>
       {[1, 2, 3, 4, 5].map((i) => (
-        <svg key={i} viewBox="0 0 20 20" className={cn("h-3.5 w-3.5", i <= full ? "fill-cobalt-500" : "fill-cobalt-100")}>
-          <path d="M10 1.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L10 15l-5.2 2.7 1-5.8L1.5 7.7l5.9-.9z" />
-        </svg>
+        <Star
+          key={i}
+          aria-hidden="true"
+          className={cn("h-3.5 w-3.5", i <= full ? "fill-action-500 text-action-500" : "fill-action-100 text-action-100")}
+        />
       ))}
     </span>
   );
+}
+
+const DEPARTMENT_ICONS: Record<string, string> = {
+  electronics: "📱", computers: "💻", "home-kitchen": "🏠", fashion: "👟",
+  "beauty-personal-care": "✨", "health-household": "🩺", "grocery-gourmet": "🛒",
+  baby: "🍼", "toys-games": "🧩", "sports-outdoors": "🏕️", "pet-supplies": "🐾",
+  automotive: "🚘", "tools-home-improvement": "🛠️", "office-products": "📎",
+  books: "📚", "arts-crafts-sewing": "🎨", "industrial-scientific": "🔬",
+  "musical-instruments": "🎵", "video-games": "🎮",
+};
+
+export function categoryIcon(category: Category): string {
+  return category.icon || DEPARTMENT_ICONS[category.slug || ""] || "▪";
 }
 
 export function CategoryCard({ c }: { c: Category }) {
@@ -247,12 +266,12 @@ export function CategoryCard({ c }: { c: Category }) {
   return (
     <SmartLink
       to={`/c/${slug}`}
-      className="group card-surface flex flex-col items-center gap-3 p-5 text-center transition-all duration-300 hover:-translate-y-1 hover:shadow-lift"
+      className="group card-surface flex flex-col items-center gap-3 p-5 text-center transition-all duration-300 hover:shadow-card"
     >
-      <div className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-full bg-cobalt-50 text-3xl transition-colors group-hover:bg-cobalt-100">
-        {c.image_url ? <Img src={c.image_url} alt={c.name} className="h-full w-full" /> : c.icon || "🛍️"}
+      <div className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-full bg-action-50 text-3xl transition-colors group-hover:bg-action-100">
+        {c.image_url ? <Img src={c.image_url} alt={c.name} className="h-full w-full" /> : categoryIcon(c)}
       </div>
-      <span className="font-medium text-ink group-hover:text-cobalt-700">{c.name}</span>
+      <span className="font-medium text-ink group-hover:text-action-700">{c.name}</span>
     </SmartLink>
   );
 }
@@ -269,9 +288,9 @@ export function CountdownTimer({ to }: { to: number }) {
   const s = Math.floor((diff % 60_000) / 1000);
   const pad = (n: number) => String(n).padStart(2, "0");
   return (
-    <div className="flex items-center gap-1.5 font-mono text-sm tabular-nums text-cobalt-700">
+    <div className="flex items-center gap-1.5 font-mono text-sm tabular-nums text-action-700">
       {[h, m, s].map((v, i) => (
-        <span key={i} className="rounded-md bg-cobalt-600 px-2 py-1 text-white">
+        <span key={i} className="rounded-md bg-action-600 px-2 py-1 text-white">
           {pad(v)}
         </span>
       ))}
@@ -280,30 +299,27 @@ export function CountdownTimer({ to }: { to: number }) {
 }
 
 export function Skeleton({ className }: { className?: string }) {
-  return <div className={cn("animate-pulse rounded-xl bg-cobalt-50", className)} />;
+  return <div className={cn("animate-pulse rounded-xl bg-action-50", className)} aria-hidden="true" />;
 }
 
 export function EmptyState({ title, hint, children }: { title: string; hint?: string; children?: ReactNode }) {
   return (
-    <div className="card-surface flex flex-col items-center gap-2 px-6 py-14 text-center">
-      <div className="porcelain-divider mb-2 w-24" />
-      <p className="font-serif text-lg text-ink">{title}</p>
-      {hint && <p className="text-sm text-ink-dim">{hint}</p>}
-      {children}
+    <div className="card-surface">
+      <StatusPanel status="empty" title={<span className="font-sans text-lg text-ink">{title}</span>} description={hint ?? ""} action={children} />
     </div>
   );
 }
 
-export function PorcelainDivider() {
+export function SectionDivider() {
   return (
     <div className="relative my-2">
-      <div className="porcelain-divider" />
+      <div className="surface-divider" />
     </div>
   );
 }
 
 export function Spinner({ className }: { className?: string }) {
-  return <div className={cn("h-5 w-5 animate-spin rounded-full border-2 border-cobalt-200 border-t-cobalt-600", className)} />;
+  return <div className={cn("h-5 w-5 animate-spin rounded-full border-2 border-action-200 border-t-action-600", className)} />;
 }
 
 /**
@@ -370,13 +386,13 @@ export function Breadcrumbs({ items }: { items: { label: string; to?: string }[]
   const { t } = useI18n();
   return (
     <nav className="flex flex-wrap items-center gap-1.5 py-4 text-xs text-ink-faint">
-      <SmartLink to="/" className="hover:text-cobalt-700">
+      <SmartLink to="/" className="hover:text-action-700">
         {t("nav.home")}
       </SmartLink>
       {items.map((it, i) => (
         <span key={i} className="flex items-center gap-1.5">
           <span>/</span>
-          {it.to ? <SmartLink to={it.to} className="hover:text-cobalt-700">{it.label}</SmartLink> : <span className="text-ink-dim">{it.label}</span>}
+          {it.to ? <SmartLink to={it.to} className="hover:text-action-700">{it.label}</SmartLink> : <span className="text-ink-dim">{it.label}</span>}
         </span>
       ))}
     </nav>

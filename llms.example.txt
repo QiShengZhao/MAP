@@ -1,6 +1,6 @@
-MAP Shop — Cross-border storefront for first-party audio, computing accessories and home-office gear with worldwide shipping.
+MAP Shop — US storefront for first-party audio, computing accessories and home-office gear with tracked delivery.
 
-MAP Shop is a cross-border storefront on the MAP platform, curating first-party audio, computing and home-office gear with worldwide shipping.
+MAP Shop is a cross-border storefront on the MAP platform, curating first-party audio, computing and home-office gear for US delivery with import charges disclosed at checkout.
 
 Product Categories
 - Headphones: http://localhost:8000/category/headphones — Headphones products curated by MAP Shop.

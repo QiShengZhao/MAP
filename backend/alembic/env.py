@@ -1,9 +1,21 @@
 """Alembic migration environment (sync driver; app runtime uses asyncpg)."""
 import os
+from pathlib import Path
+import sys
 from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
+
+# Alembic is invoked from both the repository root and ``backend/`` (CI and
+# the production runbook use the latter).  Register both import roots before
+# loading models so top-level ``MAPstore``/``agent`` packages and ``app`` are
+# available without relying on an ambient PYTHONPATH.
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+REPOSITORY_ROOT = BACKEND_ROOT.parent
+for import_root in (str(REPOSITORY_ROOT), str(BACKEND_ROOT)):
+    if import_root not in sys.path:
+        sys.path.insert(0, import_root)
 
 from app.config import settings
 from app.infra.db_base import Base
@@ -27,6 +39,7 @@ from MAPstore.backend.domain import (  # noqa: F401,E402
     e3_b2b,
     e4_apac,
     erp_models,
+    fulfillment_saga_models,
     order_event_models,
     order_models,
     support_models,
@@ -39,6 +52,7 @@ from app.domain import agent_control_models  # noqa: F401,E402
 from app.domain import deletion_ledger_models  # noqa: F401,E402
 from app.domain import dataset_deletion_governance_models  # noqa: F401,E402
 from app.domain import dataset_publication_request_models  # noqa: F401,E402
+from app.domain import billing_webhook_models  # noqa: F401,E402
 
 config = context.config
 
@@ -72,6 +86,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
+        transaction_per_migration=True,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -90,6 +105,11 @@ def run_migrations_online() -> None:
             connection=connection,
             target_metadata=target_metadata,
             compare_type=True,
+            # Several historical revisions reapply RLS across every
+            # tenant-owned table.  A single transaction for the whole chain
+            # retains all relation locks until head and exhausts PostgreSQL's
+            # default max_locks_per_transaction on an empty database.
+            transaction_per_migration=True,
         )
         with context.begin_transaction():
             context.run_migrations()

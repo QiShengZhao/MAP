@@ -29,16 +29,46 @@ class ErpOrderClient(ServiceClient):
         return value.isoformat() if isinstance(value, datetime) else (value or "")
 
     async def tenant_orders(self, tenant_id: str, *, since=None, until=None,
-                            status: str = "", limit: int = 50, db=None) -> list[dict]:
+                            status: str = "", limit: int = 50, offset: int = 0,
+                            db=None) -> list[dict]:
         params = {"tenant_id": tenant_id, "limit": limit}
+        if offset:
+            params["offset"] = offset
         if since:
             params["since"] = self._time(since)
         if until:
             params["until"] = self._time(until)
         if status:
             params["status"] = status
-        return (await self._call("GET", "/internal/orders/tenant-orders",
-                                 params=params)).get("orders", [])
+        data = await self._call("GET", "/internal/orders/tenant-orders",
+                                params=params)
+        return data.get("orders", [])
+
+    async def tenant_orders_page(self, tenant_id: str, *, since=None,
+                                 until=None, status: str = "", limit: int = 50,
+                                 offset: int = 0, db=None) -> dict:
+        """Fetch one bounded, tenant-owned page from Order.
+
+        The page envelope is kept separate from ``tenant_orders`` so existing
+        ERP callers that consume a list remain source-compatible while list
+        and export views can expose total/has-more metadata without fetching
+        an unbounded prefix and slicing it locally.  Use the ERP-specific
+        Order owner RPC: unlike the narrow merchant projection it includes
+        the user identity needed to resolve an authenticated buyer email at
+        the Platform boundary, while still never exposing payment internals
+        from this client to a browser.
+        """
+        params = {"tenant_id": tenant_id, "limit": limit}
+        if offset:
+            params["offset"] = offset
+        if since:
+            params["since"] = self._time(since)
+        if until:
+            params["until"] = self._time(until)
+        if status:
+            params["status"] = status
+        return await self._call("GET", "/internal/orders/tenant-orders",
+                                params=params)
     async def list_orders(self, tenant_id: str, **kwargs) -> list[dict]:
         return await self.tenant_orders(tenant_id, **kwargs)
 
@@ -65,6 +95,28 @@ class ErpOrderClient(ServiceClient):
     async def stats(self, tenant_id: str, **kwargs) -> dict:
         return await self.order_stats(tenant_id, **kwargs)
 
+    async def create_order_from_approved_quote(self, payload: dict, *,
+                                               db=None) -> dict:
+        """Create an unpaid B2B Order through the Order authority.
+
+        The payload is a value snapshot assembled by ERP.  In a split
+        deployment ``db`` is deliberately ignored; the Order service owns
+        validation, inventory reservation, and its idempotency receipt.
+        """
+        if not self.base_url:
+            raise HTTPException(503, "ORDER_SERVICE_URL is required")
+        return await self._call("POST", "/internal/orders/b2b/approved-quote",
+                                json=dict(payload))
+
+    async def create_order_from_subscription_invoice(self, payload: dict, *,
+                                                     db=None) -> dict:
+        """Create an unpaid subscription invoice through Order authority."""
+        if not self.base_url:
+            raise HTTPException(503, "ORDER_SERVICE_URL is required")
+        return await self._call(
+            "POST", "/internal/orders/subscriptions/invoice",
+            json=dict(payload))
+
     async def upsert_payment_method(self, tenant_id: str, payload: dict,
                                     *, db=None) -> dict:
         params = {"tenant_id": tenant_id}
@@ -74,9 +126,23 @@ class ErpOrderClient(ServiceClient):
                                    currency: str = "", cod: bool | None = None,
                                    db=None) -> list[dict]:
         params = {"tenant_id": tenant_id, "country": country,
-                  "currency": currency, "cod": cod}
+                  "currency": currency}
+        if cod is not None:
+            params["cod"] = cod
         return (await self._call("GET", "/internal/orders/payment-methods",
                                  params=params)).get("methods", [])
+
+    async def payment_method_availability(self, tenant_id: str, *, country: str,
+                                          currency: str, cod: bool | None = None,
+                                          db=None) -> list[dict]:
+        """Ask the Order authority for destination-scoped checkout eligibility."""
+        params = {"tenant_id": tenant_id, "country": country,
+                  "currency": currency}
+        if cod is not None:
+            params["cod"] = cod
+        return (await self._call(
+            "GET", "/internal/orders/payment-methods/availability",
+            params=params)).get("methods", [])
     async def upsert_tax_rule(self, tenant_id: str, payload: dict, *,
                               db=None) -> dict:
         params = {"tenant_id": tenant_id}
@@ -94,8 +160,11 @@ class ErpOrderClient(ServiceClient):
         return await self._call("POST", "/internal/orders/analytics/events",
                                 params=params, json=dict(payload))
     async def analytics_overview(self, tenant_id: str, *, source: str,
-                                 since=None, limit: int = 1000, db=None) -> dict:
-        params = {"tenant_id": tenant_id, "source": source, "limit": limit}
+                                 since=None, limit: int = 1000,
+                                 platform_scope: bool = False,
+                                 db=None) -> dict:
+        params = {"tenant_id": tenant_id, "source": source, "limit": limit,
+                  "platform_scope": platform_scope}
         if since:
             params["since"] = self._time(since)
         return await self._call("GET", "/internal/orders/analytics/overview",
@@ -118,12 +187,15 @@ class ErpOrderClient(ServiceClient):
         return await self._call("GET", "/internal/orders/sales-trend",
                                 params=params)
     async def list_shipments(self, tenant_id: str, *, order_id: str = "",
-                             status: str = "", limit: int = 100, db=None) -> dict:
+                             status: str = "", q: str = "",
+                             limit: int = 100, db=None) -> dict:
         params = {"tenant_id": tenant_id, "limit": limit}
         if order_id:
             params["order_id"] = order_id
         if status:
             params["status"] = status
+        if q:
+            params["q"] = q
         return await self._call("GET", "/internal/orders/shipments",
                                 params=params)
     async def shipment_detail(self, shipment_id: str, tenant_id: str,
@@ -178,16 +250,19 @@ class ErpOrderClient(ServiceClient):
     async def split_order(self, tenant_id: str, order_id: str,
                           order_item_id: str, qty: int, *, reason: str = "",
                           actor_id: str = "", actor_kind: str = "user",
-                          db=None) -> dict:
-        body = {"order_item_id": order_item_id, "qty": qty, "reason": reason}
+                          idempotency_key: str = "", db=None) -> dict:
+        body = {"order_item_id": order_item_id, "qty": qty, "reason": reason,
+                "idempotency_key": idempotency_key}
         params = {"tenant_id": tenant_id, "actor_id": actor_id,
                   "actor_kind": actor_kind or "user"}
         return await self._call("POST", f"/internal/orders/{order_id}/split",
                                 params=params, json=body)
     async def merge_orders(self, tenant_id: str, order_ids: list[str], *,
                            reason: str = "", actor_id: str = "",
-                           actor_kind: str = "user", db=None) -> dict:
-        body = {"order_ids": order_ids, "reason": reason}
+                           actor_kind: str = "user", idempotency_key: str = "",
+                           db=None) -> dict:
+        body = {"order_ids": order_ids, "reason": reason,
+                "idempotency_key": idempotency_key}
         params = {"tenant_id": tenant_id, "actor_id": actor_id,
                   "actor_kind": actor_kind or "user"}
         return await self._call("POST", "/internal/orders/merge",
@@ -204,10 +279,12 @@ class ErpOrderClient(ServiceClient):
     async def replace_item(self, tenant_id: str, order_id: str,
                            order_item_id: str, replacement_product_id: str,
                            *, reason: str = "", actor_id: str = "",
-                           actor_kind: str = "", db=None) -> dict:
+                           actor_kind: str = "", replacement_variant_id: str = "",
+                           idempotency_key: str = "", db=None) -> dict:
         body = {"order_item_id": order_item_id,
                 "replacement_product_id": replacement_product_id,
-                "reason": reason}
+                "replacement_variant_id": replacement_variant_id,
+                "reason": reason, "idempotency_key": idempotency_key}
         params = {"tenant_id": tenant_id, "actor_id": actor_id,
                   "actor_kind": actor_kind or "user"}
         return await self._call(
@@ -215,8 +292,10 @@ class ErpOrderClient(ServiceClient):
             params=params, json=body)
     async def reship(self, tenant_id: str, order_id: str,
                      order_item_id: str, qty: int = 1, *, reason: str = "",
-                     actor_id: str = "", actor_kind: str = "", db=None) -> dict:
-        body = {"order_item_id": order_item_id, "qty": qty, "reason": reason}
+                     actor_id: str = "", actor_kind: str = "",
+                     idempotency_key: str = "", db=None) -> dict:
+        body = {"order_item_id": order_item_id, "qty": qty, "reason": reason,
+                "idempotency_key": idempotency_key}
         params = {"tenant_id": tenant_id, "actor_id": actor_id,
                   "actor_kind": actor_kind or "user"}
         return await self._call("POST", f"/internal/orders/{order_id}/reship",
@@ -245,8 +324,20 @@ class ErpOrderClient(ServiceClient):
         return await self._call(
             "POST", f"/internal/orders/refund-requests/{request_id}/decision",
             params=params, json=body)
+
+    async def approve_refund(self, request_id: str, tenant_id: str,
+                             *, actor_id: str = "", db=None) -> dict:
+        """Execute a provider-confirmed approval inside the Order authority."""
+        params = {"tenant_id": tenant_id}
+        return await self._call(
+            "POST", f"/internal/orders/refund-requests/{request_id}/approve",
+            params=params, json={"actor_id": actor_id})
+
     async def refund(self, request_id: str, tenant_id: str, status: str = "approved",
                      *, actor_id: str = "", refund_id: str = "", db=None) -> dict:
+        if status == "approved":
+            return await self.approve_refund(
+                request_id, tenant_id, actor_id=actor_id, db=db)
         return await self.decide_refund(request_id, tenant_id, status,
                                         actor_id=actor_id, refund_id=refund_id,
                                         db=db)

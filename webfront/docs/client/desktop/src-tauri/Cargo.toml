@@ -12,6 +12,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# 2.11.1 fixes the Windows/Android remote-origin confusion in local-URL
+# classification (GHSA-7gmj-67g7-phm9).  Keep this as the minimum even though
+# this shell currently grants the remote page zero IPC permissions.
+tauri = { version = "2.11.1", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

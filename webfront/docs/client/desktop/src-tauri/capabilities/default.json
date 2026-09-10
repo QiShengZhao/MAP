@@ -1,9 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
-  "identifier": "default",
-  "description": "最小权限：不开放文件系统/Shell 等本地特权，全部能力来自服务端页面",
+  "identifier": "remote-desktop",
+  "description": "远程托管的桌面页面仅使用服务端 API，不授予 Tauri IPC 或任何本地系统特权",
   "windows": ["main"],
-  "permissions": [
-    "core:default"
-  ]
+  "local": false,
+  "remote": {
+    "urls": ["https://www.metaflowing.com/desktop/*"]
+  },
+  "permissions": []
 }

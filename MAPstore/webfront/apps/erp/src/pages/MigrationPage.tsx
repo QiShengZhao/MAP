@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button, useAuth } from "@map/shared";
+import { ApiClientError, Button } from "@map/shared";
+import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type CategoryRow, type ErpProduct, type TaskRow } from "../api";
 import { Badge, Card, Field, Modal, PageHeader, Pagination, Table, fmtTime, inputCls, statusTone, useToast } from "../components/ui";
 
@@ -38,8 +39,8 @@ export function MigrationPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="数据搬家" desc="把源商品复制到目标分类（复制品默认下架，需在刊登模块上架）"
-        actions={<Button disabled={picks.size === 0} onClick={() => setOpen(true)}>搬家已选 {picks.size} 个</Button>} />
+      <PageHeader title="复制本店商品" desc="将本店商品复制到目标分类，复制品默认下架；检查资料后在商品详情上架。外部 CSV 请从商品列表导入。"
+        actions={<Button disabled={picks.size === 0} onClick={() => setOpen(true)}>复制已选 {picks.size} 个</Button>} />
       <Card title="选择源商品" desc="勾选要复制的商品">
         <div className="grid max-h-96 gap-1 overflow-y-auto sm:grid-cols-2">
           {productItems.map((p: ErpProduct) => (

@@ -13,10 +13,13 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
-from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, Shipment, ShipmentItem
+from MAPstore.backend.domain.commerce_order_models import (Order, OrderItem,
+                                                           ReturnRequest,
+                                                           Shipment, ShipmentItem)
 
 pytestmark = pytest.mark.asyncio
 
@@ -119,7 +122,10 @@ async def test_backfill_covers_every_line_of_legacy_shipments(db_session):
                             carrier="ups", tracking_no="TRK-D"))
     await db_session.commit()
 
-    conn = await db_session.connection()
+    # db_session routes Order-owned ORM models to the Order database.  Run the
+    # raw migration SQL against that same owner binding, not the default
+    # Platform connection.
+    conn = await db_session.connection(bind_arguments={"mapper": Shipment})
     written = await conn.run_sync(
         lambda sync_conn: _migration().backfill_shipment_items(sync_conn))
     await db_session.commit()
@@ -137,7 +143,7 @@ async def test_backfill_agrees_with_0083_shipped_qty(db_session):
                             carrier="ups", tracking_no="TRK-E"))
     await db_session.commit()
 
-    conn = await db_session.connection()
+    conn = await db_session.connection(bind_arguments={"mapper": Shipment})
     await conn.run_sync(
         lambda sync_conn: _migration().backfill_shipment_items(sync_conn))
     await db_session.commit()
@@ -159,11 +165,11 @@ async def test_backfill_is_idempotent(db_session):
     await db_session.commit()
 
     mig = _migration()
-    conn = await db_session.connection()
+    conn = await db_session.connection(bind_arguments={"mapper": Shipment})
     first = await conn.run_sync(
         lambda sync_conn: mig.backfill_shipment_items(sync_conn))
     await db_session.commit()
-    conn = await db_session.connection()
+    conn = await db_session.connection(bind_arguments={"mapper": Shipment})
     second = await conn.run_sync(
         lambda sync_conn: mig.backfill_shipment_items(sync_conn))
     await db_session.commit()
@@ -177,7 +183,7 @@ async def test_backfill_is_idempotent(db_session):
 async def test_backfill_skips_orders_without_shipments(db_session):
     """未发货订单不该凭空长出运单明细。"""
     await _order_with_lines(db_session, "SI-006", qtys=(2,))
-    conn = await db_session.connection()
+    conn = await db_session.connection(bind_arguments={"mapper": Shipment})
     written = await conn.run_sync(
         lambda sync_conn: _migration().backfill_shipment_items(sync_conn))
     await db_session.commit()
@@ -269,6 +275,47 @@ async def test_confirm_receipt_marks_every_parcel(db_session):
         Shipment.order_id == order.id))).all()
     assert [s.status for s in rows] == ["delivered", "delivered"]
     assert all(s.delivered_at is not None for s in rows)
+
+
+async def test_confirm_receipt_keeps_after_sales_open_after_partial_refund(db_session):
+    """退款优先的聚合状态不能阻断已发出包裹的收货确认。"""
+    from MAPstore.services.shop_order.api import (ReturnRequestIn,
+                                                   confirm_receipt,
+                                                   create_return)
+    from types import SimpleNamespace
+
+    order = await _order_with_lines(db_session, "SI-007-PARTIAL")
+    order.status = "partially_refunded"
+    order.refunded_cents = 1000
+    pt = await _platform(db_session)
+    db_session.add(Shipment(tenant_id=pt.id, order_id=order.id,
+                            carrier="ups", tracking_no="TRK-G-PARTIAL",
+                            status="in_transit"))
+    await db_session.commit()
+
+    result = await confirm_receipt(order.id,
+                                   auth=SimpleNamespace(user_id=order.user_id),
+                                   db=db_session)
+
+    await db_session.refresh(order)
+    assert result == {"ok": True, "status": "delivered"}
+    assert order.status == "delivered"
+
+    rma = await create_return(
+        order.id, ReturnRequestIn(reason="partial refund follow-up"),
+        auth=SimpleNamespace(user_id=order.user_id, tenant_id=pt.id),
+        db=db_session)
+    assert rma["refund_amount_cents"] == order.total_cents - order.refunded_cents
+
+    persisted_rma = await db_session.get(ReturnRequest, rma["id"])
+    persisted_rma.status = "refunded"
+    await db_session.commit()
+    with pytest.raises(HTTPException) as exc:
+        await create_return(
+            order.id, ReturnRequestIn(reason="duplicate physical units"),
+            auth=SimpleNamespace(user_id=order.user_id, tenant_id=pt.id),
+            db=db_session)
+    assert getattr(exc.value, "status_code", None) == 409
 
 
 async def test_order_detail_exposes_every_shipment(db_session):

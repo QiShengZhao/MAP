@@ -11,7 +11,7 @@ import {
   type WorkflowDef,
   type WorkflowRun,
 } from "@map/shared";
-import { erpApi } from "../../api";
+import { agentApi } from "../../agentApi";
 
 const RUN_BADGE: Record<string, string> = {
   completed: "bg-ok/15 text-ok",
@@ -47,13 +47,13 @@ export function WorkflowsPage() {
 
   const { data, isLoading } = useQuery({
     queryKey: ["workflows"],
-    queryFn: () => erpApi(api).agentWorkflows(),
+    queryFn: () => agentApi(api).agentWorkflows(),
   });
 
   // 最近运行记录：按编排分组取最新一条，展示运行状态
   const recentRuns = useQuery({
     queryKey: ["workflow-runs-recent"],
-    queryFn: () => erpApi(api).agentWorkflowRuns({ limit: 200 }),
+    queryFn: () => agentApi(api).agentWorkflowRuns({ limit: 200 }),
   });
   const latestByWf = new Map<string, WorkflowRun>();
   for (const r of recentRuns.data ?? []) {
@@ -69,7 +69,7 @@ export function WorkflowsPage() {
 
   const create = useMutation({
     mutationFn: () =>
-      erpApi(api).createAgentWorkflow({ name: name.trim(), description: desc.trim(), nodes: [], edges: [], enabled: true }),
+      agentApi(api).createAgentWorkflow({ name: name.trim(), description: desc.trim(), nodes: [], edges: [], enabled: true }),
     onSuccess: (res) => {
       setErr("");
       setCreating(false);
@@ -84,7 +84,7 @@ export function WorkflowsPage() {
 
   const toggle = useMutation({
     mutationFn: (w: WorkflowDef) =>
-      erpApi(api).updateAgentWorkflow(w.id, { ...w, enabled: !w.enabled }),
+      agentApi(api).updateAgentWorkflow(w.id, { ...w, enabled: !w.enabled }),
     onSuccess: () => {
       setErr("");
       invalidate();
@@ -93,7 +93,7 @@ export function WorkflowsPage() {
   });
 
   const remove = useMutation({
-    mutationFn: (id: string) => erpApi(api).deleteAgentWorkflow(id),
+    mutationFn: (id: string) => agentApi(api).deleteAgentWorkflow(id),
     onSuccess: () => {
       setErr("");
       invalidate();
@@ -103,7 +103,7 @@ export function WorkflowsPage() {
 
   const trigger = useMutation({
     mutationFn: ({ id, payload }: { id: string; payload: Record<string, unknown> }) =>
-      erpApi(api).triggerAgentWorkflow(id, payload),
+      agentApi(api).triggerAgentWorkflow(id, payload),
     onSuccess: (res) => {
       setErr("");
       setTriggering(null);

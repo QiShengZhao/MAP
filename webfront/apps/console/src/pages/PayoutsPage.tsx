@@ -9,6 +9,7 @@ import {
   useAuth,
   type SellerPayoutRow,
 } from "@map/shared";
+import { QueryError } from "../components/QueryError";
 
 const money = (cents: number, currency = "USD") =>
   `${currency} ${(cents / 100).toFixed(2)}`;
@@ -29,7 +30,7 @@ export function PayoutsPage() {
   // 打款指令已提交但 webhook 未回写（payout 仍 requested）的提现单
   const [settlePending, setSettlePending] = useState<string | null>(null);
 
-  const { data, isLoading, refetch } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["admin-payouts", status],
     queryFn: () => admin.listPayouts({ status: status || undefined, page_size: 200 }),
   });
@@ -83,6 +84,8 @@ export function PayoutsPage() {
 
       {isLoading ? (
         <div className="flex justify-center py-10"><Spinner /></div>
+      ) : isError ? (
+        <QueryError error={error} onRetry={() => refetch()} label="提现数据加载失败" />
       ) : payouts.length === 0 ? (
         <EmptyState title="暂无提现申请" hint="商家提交提现后会出现在这里" />
       ) : (

@@ -28,12 +28,30 @@ def _score(item: MemoryItem, query: str) -> float:
 
 def _visible_predicates(*, workspace_id: str | None, session_id: str | None,
                         run_id: str | None, user_id: str | None):
-    return or_(
-        MemoryItem.scope == "workspace",
+    # Do not let a missing selector turn a scoped memory into tenant-global
+    # data.  In particular, ``workspace`` rows with a NULL workspace_id from
+    # older clients must remain invisible rather than leaking to every tenant
+    # member.  HTTP callers additionally validate each referenced authority.
+    clauses = [
         (MemoryItem.scope == "user") & (MemoryItem.user_id == user_id),
-        (MemoryItem.scope == "session") & (MemoryItem.session_id == session_id),
-        (MemoryItem.scope == "run") & (MemoryItem.run_id == run_id),
-    ), or_(MemoryItem.workspace_id == None, MemoryItem.workspace_id == workspace_id)
+    ]
+    if workspace_id:
+        clauses.append(
+            (MemoryItem.scope == "workspace")
+            & (MemoryItem.workspace_id == workspace_id))
+    if session_id:
+        session_clause = ((MemoryItem.scope == "session")
+                          & (MemoryItem.session_id == session_id))
+        if workspace_id:
+            session_clause &= MemoryItem.workspace_id == workspace_id
+        clauses.append(session_clause)
+    if run_id:
+        run_clause = ((MemoryItem.scope == "run")
+                      & (MemoryItem.run_id == run_id))
+        if workspace_id:
+            run_clause &= MemoryItem.workspace_id == workspace_id
+        clauses.append(run_clause)
+    return or_(*clauses)
 
 
 class MemoryService:
@@ -95,7 +113,7 @@ class MemoryService:
         scope: str | None = None,
         limit: int = 8,
     ) -> list[MemoryItem]:
-        visibility, workspace_visibility = _visible_predicates(
+        visibility = _visible_predicates(
             workspace_id=workspace_id, session_id=session_id,
             run_id=run_id, user_id=user_id)
         stmt = select(MemoryItem).where(
@@ -103,7 +121,6 @@ class MemoryService:
             MemoryItem.deleted_at == None,
             or_(MemoryItem.expires_at == None, MemoryItem.expires_at > datetime.utcnow()),
             visibility,
-            workspace_visibility,
         )
         if scope:
             stmt = stmt.where(MemoryItem.scope == scope)
@@ -126,7 +143,7 @@ class MemoryService:
         run_id: str | None = None,
         user_id: str | None = None,
     ) -> MemoryItem | None:
-        visibility, workspace_visibility = _visible_predicates(
+        visibility = _visible_predicates(
             workspace_id=workspace_id, session_id=session_id,
             run_id=run_id, user_id=user_id)
         return await db.scalar(select(MemoryItem).where(
@@ -134,7 +151,6 @@ class MemoryService:
             MemoryItem.tenant_id == tenant_id,
             MemoryItem.deleted_at == None,
             visibility,
-            workspace_visibility,
         ))
 
     @staticmethod

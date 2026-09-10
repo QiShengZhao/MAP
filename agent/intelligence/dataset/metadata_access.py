@@ -15,7 +15,10 @@ from typing import Any, Awaitable, Callable, Literal
 
 from .metadata import (
     DatasetMetadataDiff,
+    DatasetMetadataAuthorizationError,
+    DatasetMetadataExportError,
     DatasetMetadataExport,
+    DatasetMetadataScopeError,
     DatasetMetadataService,
     DatasetMetadataView,
 )
@@ -40,6 +43,11 @@ class DatasetMetadataAccessRequest:
     version: int | None = None
     from_version: int | None = None
     to_version: int | None = None
+    # HTTP callers bind an export approval reference to the authorization
+    # request.  It is intentionally not part of the result/audit scope
+    # comparison: existing non-HTTP callers predate this optional hint, and
+    # the receipt's own approval_ref remains the authority-owned value.
+    approval_ref: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +241,16 @@ class DatasetMetadataAccessService:
                 result = await self.metadata_service.export(
                     dataset_id=request.dataset_id, version=request.version,
                     tenant_id=request.tenant_id, env=request.env, actor_id=request.actor_id)
+        except DatasetMetadataScopeError:
+            # Preserve only the bounded class of the authority failure.  The
+            # HTTP adapter maps this to a 404 without returning dataset
+            # existence details or ORM/driver text.
+            raise DatasetMetadataAccessError("metadata scope not found") from None
+        except DatasetMetadataExportError:
+            raise DatasetMetadataAccessError("metadata export unavailable") from None
+        except DatasetMetadataAuthorizationError:
+            raise DatasetMetadataAccessError(
+                "metadata export authorization denied") from None
         except Exception:
             raise DatasetMetadataAccessError("metadata access unavailable") from None
         expected = {"read": DatasetMetadataView, "diff": DatasetMetadataDiff,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import re
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import Response
@@ -10,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
 from MAPstore.backend.domain.commerce_order_models import Order, RefundRequest, ShopFunnelEvent
+from MAPstore.backend.domain.order_models import OrderErpStockOutbox
 from app.infra.db import get_db_for
 from app.infra.db_bindings import ORDER
 from MAPstore.contracts import order as order_contract
@@ -17,6 +19,127 @@ from MAPstore.contracts import order as order_contract
 
 router = APIRouter(prefix="/internal/platform-admin", tags=["internal-platform-admin"])
 get_db = get_db_for(ORDER)
+
+_PAYMENT_PROVIDER_RE = re.compile(r"^[a-z][a-z0-9_]{1,15}$")
+
+
+def _channel_public(row: PaymentChannel) -> dict:
+    return {"id": row.id, "provider": row.provider,
+            "display_name": row.display_name, "enabled": row.enabled,
+            "countries": row.countries or [], "currencies": row.currencies or [],
+            "priority": row.priority, "capabilities": row.capabilities or {},
+            "secret_masked": row.secret_masked, "key_version": row.key_version,
+            "has_secret": bool(row.secret_ciphertext), "last_error": row.last_error,
+            "updated_at": row.updated_at.isoformat() if row.updated_at else ""}
+
+
+def _channel_codes(values: list, width: int) -> list[str]:
+    normalized: list[str] = []
+    for raw in values or []:
+        value = str(raw or "").strip().upper()
+        if not value:
+            continue
+        if len(value) != width:
+            raise HTTPException(400, f"expected ISO code of length {width}: {value!r}")
+        if value not in normalized:
+            normalized.append(value)
+    return normalized
+
+
+def _validate_channel_body(body: dict) -> str:
+    provider = str(body.get("provider", ""))
+    if not _PAYMENT_PROVIDER_RE.fullmatch(provider):
+        raise HTTPException(422, "invalid payment provider identifier")
+    priority = int(body.get("priority", 100))
+    if priority < 0 or priority > 10_000:
+        raise HTTPException(422, "priority must be between 0 and 10000")
+    return provider
+
+
+_SHIPPING_ZONE_INT_FIELDS = (
+    "base_fee_cents", "addl_item_fee_cents", "per_kg_fee_cents",
+    "free_weight_g", "free_shipping_threshold_cents",
+    "free_shipping_max_weight_g", "handling_business_days",
+    "transit_min_business_days", "transit_max_business_days",
+)
+
+
+def _shipping_zone_values(body: dict) -> dict:
+    """Normalize and validate the admin shipping-zone write contract."""
+    values = {k: body[k] for k in (
+        "name", "countries", "base_fee_cents", "addl_item_fee_cents",
+        "per_kg_fee_cents", "free_weight_g", "free_shipping_threshold_cents",
+        "free_shipping_max_weight_g", "handling_business_days",
+        "transit_min_business_days", "transit_max_business_days",
+        "currency", "warehouse") if k in body}
+    # ``processing_business_days`` is accepted as an integration alias while
+    # the persisted canonical field remains handling_business_days.
+    if "handling_business_days" not in values and "processing_business_days" in body:
+        values["handling_business_days"] = body["processing_business_days"]
+    if "name" in values:
+        values["name"] = str(values["name"] or "").strip()
+        if not values["name"] or len(values["name"]) > 128:
+            raise HTTPException(422, "shipping zone name must be 1-128 characters")
+    if "countries" in values:
+        if not isinstance(values["countries"], list):
+            raise HTTPException(422, "countries must be an array of ISO-2 codes")
+        values["countries"] = _channel_codes(values["countries"], 2)
+        if not values["countries"]:
+            raise HTTPException(422, "shipping zone must contain at least one country")
+    if "currency" in values:
+        currency = str(values["currency"] or "").strip().upper()
+        if len(currency) != 3 or not currency.isalpha():
+            raise HTTPException(422, "currency must be an ISO-4217 alpha-3 code")
+        values["currency"] = currency
+    if "warehouse" in values:
+        values["warehouse"] = str(values["warehouse"] or "").strip()
+        if len(values["warehouse"]) > 64:
+            raise HTTPException(422, "warehouse label must be at most 64 characters")
+    for key in _SHIPPING_ZONE_INT_FIELDS:
+        if key not in values:
+            continue
+        value = values[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise HTTPException(422, f"{key} must be a non-negative integer")
+    minimum = values.get("transit_min_business_days")
+    maximum = values.get("transit_max_business_days")
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise HTTPException(422, "transit_min_business_days cannot exceed transit_max_business_days")
+    return values
+
+
+def _shipping_zone_public(row) -> dict:
+    handling = int(row.handling_business_days or 0)
+    transit_min = int(row.transit_min_business_days or 0)
+    transit_max = int(row.transit_max_business_days or 0)
+    return {
+        "id": row.id, "name": row.name, "countries": row.countries or [],
+        "base_fee_cents": int(row.base_fee_cents or 0),
+        "addl_item_fee_cents": int(row.addl_item_fee_cents or 0),
+        "per_kg_fee_cents": int(getattr(row, "per_kg_fee_cents", 0) or 0),
+        "free_weight_g": int(getattr(row, "free_weight_g", 0) or 0),
+        "free_shipping_threshold_cents": int(getattr(row, "free_shipping_threshold_cents", 0) or 0),
+        "free_shipping_max_weight_g": int(getattr(row, "free_shipping_max_weight_g", 0) or 0),
+        "handling_business_days": handling,
+        "processing_business_days": handling,
+        "transit_min_business_days": transit_min,
+        "transit_max_business_days": transit_max,
+        "eta_min_business_days": handling + transit_min,
+        "eta_max_business_days": handling + transit_max,
+        "service_level": "tracked_standard",
+        "currency": row.currency, "warehouse": row.warehouse,
+    }
+
+
+def _store_channel_secret(row: PaymentChannel, secret: str) -> None:
+    from app.security.secret_box import ENVELOPE_VERSION, SecretBoxError, require_secret_box
+    try:
+        box = require_secret_box()
+    except SecretBoxError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    row.secret_ciphertext = box.encrypt(secret)
+    row.secret_masked = box.mask(secret)
+    row.key_version = ENVELOPE_VERSION
 
 
 def verify_internal(x_internal_token: str = Header(...)) -> None:
@@ -101,6 +224,144 @@ def _admin_tenant(request: Request) -> str:
         "x-platform-tenant-id", "")
 
 
+def _payout_webhook_signature(request: Request, provider: str) -> str:
+    """Read the provider signature without altering the request body."""
+    names = {
+        "stripe": "stripe-signature",
+        "wise": "x-signature-sha256",
+        "paypal": "paypal-transmission-sig",
+    }
+    return (request.headers.get(names.get(provider, ""), "")
+            or request.headers.get("x-webhook-signature", "")
+            or request.headers.get("signature", ""))
+
+
+def _normalize_payout_webhook(event: dict, provider: str) -> dict:
+    """Translate a verified provider event to the payout update contract."""
+    if not isinstance(event, dict):
+        return {}
+    # Explicit DTOs are retained for local/sandbox compatibility and for
+    # providers whose webhook payload is already normalized.
+    if event.get("external_ref"):
+        raw_status = str(event.get("status") or "").lower()
+        status = {"completed": "paid", "outgoing_payment_sent": "paid",
+                  "failed": "failed", "cancelled": "rejected",
+                  "canceled": "rejected", "rejected": "rejected"}.get(
+                      raw_status, raw_status)
+        return {"event_id": str(event.get("event_id") or event.get("id") or ""),
+                "external_ref": str(event.get("external_ref") or ""),
+                "status": status,
+                "note": str(event.get("note") or event.get("failure_message") or "")}
+    if provider == "stripe":
+        obj = ((event.get("data") or {}).get("object") or {})
+        event_type = str(event.get("type") or "").lower()
+        status = str(obj.get("status") or "").lower()
+        if event_type.endswith(".paid"):
+            status = "paid"
+        elif event_type.endswith(".failed"):
+            status = "failed"
+        elif event_type.endswith(".canceled") or event_type.endswith(".cancelled"):
+            status = "rejected"
+        return {"event_id": str(event.get("id") or ""),
+                "external_ref": str(obj.get("id") or ""),
+                "status": status,
+                "note": str(obj.get("failure_message") or obj.get("description") or "")}
+    if provider == "wise":
+        data = event.get("data") or {}
+        resource = data.get("resource") if isinstance(data, dict) else None
+        resource = resource if isinstance(resource, dict) else event
+        raw_status = str(resource.get("status") or event.get("status") or "").lower()
+        status = {"completed": "paid", "outgoing_payment_sent": "paid",
+                  "failed": "failed", "cancelled": "rejected",
+                  "canceled": "rejected", "rejected": "rejected"}.get(raw_status, raw_status)
+        return {"event_id": str(event.get("id") or ""),
+                "external_ref": str(resource.get("id") or resource.get("transfer_id") or ""),
+                "status": status,
+                "note": str(resource.get("failure_reason") or resource.get("error") or "")}
+    return {}
+
+
+def _stock_outbox_public(row: OrderErpStockOutbox) -> dict:
+    """Redacted operational DTO; replay never exposes request credentials."""
+    return {
+        "id": row.id,
+        "tenant_id": row.tenant_id,
+        "order_id": row.order_id,
+        "operation_key": row.operation_key,
+        "product_id": row.product_id,
+        "variant_id": row.variant_id,
+        "qty": int(row.qty or 0),
+        "mtype": row.mtype,
+        "reason": row.reason,
+        "status": row.status,
+        "attempts": int(row.attempts or 0),
+        "available_at": row.available_at.isoformat() if row.available_at else None,
+        "last_error": row.last_error or "",
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+async def _list_stock_outbox(request: Request, db, *, status: str = "",
+                             order_id: str = "", limit: int = 100,
+                             offset: int = 0) -> dict:
+    """List ORDER-owned ERP stock deliveries for platform operations.
+
+    An omitted tenant filter deliberately means all tenants: this route is
+    reachable through the platform-admin facade, whose JWT is the global
+    authorization boundary. Direct callers still need the internal token.
+    """
+    tenant_id = request.query_params.get("tenant_id", "").strip()
+    stmt = select(OrderErpStockOutbox)
+    count_stmt = select(func.count()).select_from(OrderErpStockOutbox)
+    filters = []
+    if tenant_id:
+        filters.append(OrderErpStockOutbox.tenant_id == tenant_id)
+    if status:
+        if status not in {"pending", "processing", "failed", "sent", "dead"}:
+            raise HTTPException(422, "invalid outbox status")
+        filters.append(OrderErpStockOutbox.status == status)
+    if order_id:
+        filters.append(OrderErpStockOutbox.order_id == order_id.strip())
+    if filters:
+        stmt = stmt.where(*filters)
+        count_stmt = count_stmt.where(*filters)
+    total = await db.scalar(count_stmt)
+    rows = (await db.scalars(stmt.order_by(OrderErpStockOutbox.updated_at.desc())
+                             .offset(offset).limit(limit))).all()
+    return {"total": int(total or 0), "limit": limit, "offset": offset,
+            "items": [_stock_outbox_public(row) for row in rows]}
+
+
+async def _replay_stock_outbox(outbox_id: str, db) -> dict:
+    """Requeue one dead/failed delivery under a row lock.
+
+    Resetting attempts is an explicit operator action that reopens the
+    terminal dead-letter gate. Sent rows are immutable and repeated replay
+    requests are harmless; processing rows are rejected to avoid racing a
+    live worker lease.
+    """
+    row = await db.scalar(select(OrderErpStockOutbox).where(
+        OrderErpStockOutbox.id == outbox_id).with_for_update())
+    if not row:
+        raise HTTPException(404, "ERP stock outbox row not found")
+    if row.status == "sent":
+        return {"ok": True, "replayed": False, "reason": "already_sent",
+                "item": _stock_outbox_public(row)}
+    if row.status == "processing":
+        raise HTTPException(409, "ERP stock outbox row is being processed")
+    previous = row.status
+    if previous not in {"pending", "failed", "dead"}:
+        raise HTTPException(409, f"cannot replay outbox row in {previous} state")
+    row.status = "pending"
+    row.attempts = 0
+    row.available_at = datetime.utcnow()
+    row.last_error = ""
+    await db.commit()
+    return {"ok": True, "replayed": previous != "pending",
+            "previous_status": previous, "item": _stock_outbox_public(row)}
+
+
 def _return_admin(row, order=None, buyer_email: str = "") -> dict:
     """Wire DTO for the platform RMA facade.
 
@@ -159,7 +420,7 @@ async def _restock_return(db, row, rows) -> int:
     """Restock only resellable received units through the Catalog boundary."""
     from MAPstore.backend.platform_services.shop_rma import RESELL
     from app.infra.service_client import catalog_client
-    from MAPstore.backend.domain.commerce_order_models import OrderItem
+    from MAPstore.backend.domain.commerce_order_models import Order, OrderItem
 
     lines: list[dict] = []
     for inspection in rows:
@@ -174,10 +435,20 @@ async def _restock_return(db, row, rows) -> int:
                           "variant_id": item.variant_id or "", "qty": qty})
     if not lines:
         return 0
+    order = await db.get(Order, row.order_id)
+    if order is None:
+        raise HTTPException(404, "order not found")
+    seller_tenant_id = order.seller_tenant_id or order.tenant_id
     result = await catalog_client.adjust_stock(
-        lines, release=True, idempotency_key=f"return:{row.id}:restock", db=db)
+        lines, tenant_id=seller_tenant_id, release=True,
+        idempotency_key=f"return:{row.id}:restock", db=db)
     if not result.get("ok"):
         raise HTTPException(409, "return inventory restock rejected")
+    from MAPstore.services.shop_order.erp_stock_outbox import enqueue_stock_adjustments
+    await enqueue_stock_adjustments(
+        db, tenant_id=seller_tenant_id, order_id=order.id, lines=lines,
+        rollback=True, reason="退货验收入库",
+        operation_key=f"return:{row.id}:restock")
     return sum(int(line["qty"]) for line in lines)
 
 
@@ -282,10 +553,11 @@ async def order_admin_dispatch(path: str, request: Request,
     """
     from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, RefundRequest, ReturnRequest, ShippingZone, TaxRule, PaymentChannel, ShopCoupon, Shipment, TrackingEvent, SellerLedgerEntry, SellerPayout
     from MAPstore.services.shop_order.erp_internal_api import (
-        CouponIn, OrderRefundIn, PaymentMethodUpsertIn, ShipmentCreateIn,
+        CouponIn, OrderRefundIn, PaymentMethodUpsertIn, RefundApprovalIn, ShipmentCreateIn,
         ShipmentLineIn, TaxRuleUpsertIn, coupon_usages, create_coupon,
         delete_coupon, list_coupons, list_payouts, refund_order,
-        settlement_ledger, settlement_summary, tenant_orders,
+        approve_refund_request, apply_payout_webhook, settle_payout, settlement_ledger,
+        settlement_summary, tenant_orders,
         update_coupon, upsert_payment_method_internal)
     tid = _admin_tenant(request)
     parts = [p for p in path.strip("/").split("/") if p]
@@ -295,9 +567,22 @@ async def order_admin_dispatch(path: str, request: Request,
 
     if parts[:1] == ["orders"]:
         if len(parts) == 1 and method == "GET":
+            try:
+                limit = int(request.query_params.get("limit", 200))
+                offset = int(request.query_params.get("offset", 0))
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    422, "limit and offset must be integers") from exc
+            if not 1 <= limit <= 500:
+                raise HTTPException(422, "limit must be between 1 and 500")
+            if not 0 <= offset <= 1_000_000:
+                raise HTTPException(
+                    422, "offset must be between 0 and 1000000")
             result = await tenant_orders(tenant_id=tid,
                 status=request.query_params.get("status", ""),
-                limit=min(int(request.query_params.get("limit", 200)), 500), db=db)
+                since=request.query_params.get("since", ""),
+                until=request.query_params.get("until", ""),
+                limit=limit, offset=offset, db=db)
             from app.infra.service_client import platform_client
             users: dict[str, dict] = {}
             for item in result["orders"]:
@@ -313,10 +598,26 @@ async def order_admin_dispatch(path: str, request: Request,
                     query in str(item.get("order_no") or "").lower() or
                     query in str(item.get("buyer_email") or "").lower()]
             return result
+        if len(parts) == 2 and parts[1] == "erp-stock-outbox" and method == "GET":
+            try:
+                limit = min(max(int(request.query_params.get("limit", 100)), 1), 500)
+                offset = max(int(request.query_params.get("offset", 0)), 0)
+            except ValueError as exc:
+                raise HTTPException(422, "limit and offset must be integers") from exc
+            return await _list_stock_outbox(
+                request, db, status=request.query_params.get("status", ""),
+                order_id=request.query_params.get("order_id", ""),
+                limit=limit, offset=offset)
+        if (len(parts) == 4 and parts[1] == "erp-stock-outbox"
+                and parts[3] == "replay" and method == "POST"):
+            return await _replay_stock_outbox(parts[2], db)
         if len(parts) == 2 and parts[1] == "export.csv" and method == "GET":
             import csv
             import io
-            result = await tenant_orders(tenant_id=tid, limit=5000, db=db)
+            # Direct endpoint calls do not receive FastAPI's parameter
+            # resolution, so every Query-backed argument must be concrete.
+            result = await tenant_orders(
+                tenant_id=tid, limit=5000, offset=0, db=db)
             buf = io.StringIO()
             writer = csv.writer(buf)
             writer.writerow(["订单号", "状态", "币种", "小计(元)", "运费(元)",
@@ -379,15 +680,14 @@ async def order_admin_dispatch(path: str, request: Request,
             order = await db.get(Order, rr.order_id)
             approved = parts[2] == "approve"
             if approved:
-                from MAPstore.services.shop_order.refund_service import execute_order_refund
-                from MAPstore.backend.platform_services.payment import PaymentError
-                try:
-                    refund, _ = await execute_order_refund(
-                        db, order, int(rr.amount_cents or 0))
-                except PaymentError as exc:
-                    raise HTTPException(502, f"refund failed: {exc}") from exc
-                rr.refund_id = refund.get("id", "")
-                rr.status = "approved"
+                # Reuse the same Order-owned money workflow that powers ERP.
+                # The helper re-locks the row; releasing this first read avoids
+                # a false assurance from a legacy local-only approval path.
+                owner_tenant_id = order.seller_tenant_id or order.tenant_id
+                return await approve_refund_request(
+                    parts[1], RefundApprovalIn(actor_id=request.headers.get(
+                        "x-platform-admin-id", "platform-admin")),
+                    owner_tenant_id, db=db)
             else:
                 rr.status = "rejected"
             rr.reviewed_by = request.headers.get(
@@ -508,13 +808,8 @@ async def order_admin_dispatch(path: str, request: Request,
         stmt = select(ShippingZone).where(ShippingZone.tenant_id == tid)
         if len(parts) == 1 and method == "GET":
             rows = (await db.scalars(stmt)).all()
-            return {"zones": [{"id": z.id, "name": z.name, "countries": z.countries or [],
-                               "base_fee_cents": z.base_fee_cents,
-                               "addl_item_fee_cents": z.addl_item_fee_cents,
-                               "currency": z.currency, "warehouse": z.warehouse} for z in rows]}
-        values = {k: body[k] for k in ("name", "countries", "base_fee_cents",
-                 "addl_item_fee_cents", "per_kg_fee_cents", "free_weight_g",
-                 "currency", "warehouse") if k in body}
+            return {"zones": [_shipping_zone_public(z) for z in rows]}
+        values = _shipping_zone_values(body)
         row = await db.scalar(select(ShippingZone).where(
             ShippingZone.id == (parts[1] if len(parts) == 2 else ""), ShippingZone.tenant_id == tid)) if len(parts) == 2 else None
         if method == "POST": row = ShippingZone(tenant_id=tid, **values); db.add(row)
@@ -527,33 +822,74 @@ async def order_admin_dispatch(path: str, request: Request,
                 raise HTTPException(409, "shipping zone is used by products")
             await db.delete(row)
         else:
+            minimum = int(values.get("transit_min_business_days",
+                                     row.transit_min_business_days or 0))
+            maximum = int(values.get("transit_max_business_days",
+                                     row.transit_max_business_days or 0))
+            if minimum > maximum:
+                raise HTTPException(422, "transit_min_business_days cannot exceed transit_max_business_days")
             for key, value in values.items(): setattr(row, key, value)
-        await db.commit(); return {"id": row.id, "ok": True}
+        await db.commit()
+        if method == "DELETE":
+            return {"id": row.id, "ok": True}
+        return {**_shipping_zone_public(row), "ok": True}
 
     if parts[:1] == ["payment-channels"]:
         if len(parts) == 1 and method == "GET":
-            rows = (await db.scalars(select(PaymentChannel))).all()
-            return {"channels": [{"id": r.id, "provider": r.provider, "display_name": r.display_name,
-                                  "enabled": r.enabled, "countries": r.countries or [],
-                                  "currencies": r.currencies or []} for r in rows]}
+            from app.security.secret_box import SecretBoxError, get_secret_box
+            rows = (await db.scalars(select(PaymentChannel).order_by(
+                PaymentChannel.priority, PaymentChannel.provider))).all()
+            try: configured = get_secret_box() is not None
+            except SecretBoxError: configured = False
+            return {"channels": [_channel_public(row) for row in rows],
+                    "secret_box_configured": configured}
         if len(parts) == 1 and method == "POST":
-            row = PaymentChannel(provider=body.get("provider", ""),
+            provider = _validate_channel_body(body)
+            if await db.scalar(select(PaymentChannel.id).where(PaymentChannel.provider == provider)):
+                raise HTTPException(409, "payment channel already exists")
+            row = PaymentChannel(provider=provider,
                                  display_name=body.get("display_name", ""),
                                  enabled=body.get("enabled", False),
-                                 countries=body.get("countries", []),
-                                 currencies=body.get("currencies", []),
+                                 countries=_channel_codes(body.get("countries", []), 2),
+                                 currencies=_channel_codes(body.get("currencies", []), 3),
                                  priority=body.get("priority", 100),
                                  capabilities=body.get("capabilities", {}))
-            db.add(row); await db.commit(); return {"id": row.id, "provider": row.provider}
+            if body.get("secret"): _store_channel_secret(row, str(body["secret"]))
+            db.add(row)
+            try: await db.commit()
+            except IntegrityError as exc:
+                await db.rollback()
+                raise HTTPException(409, "payment channel already exists") from exc
+            return _channel_public(row)
         if len(parts) == 2 and method in {"PUT", "DELETE"}:
             row = await db.scalar(select(PaymentChannel).where(
                 PaymentChannel.provider == parts[1]))
             if not row: raise HTTPException(404, "payment channel not found")
-            if method == "DELETE": await db.delete(row); await db.commit(); return {"ok": True}
-            for key in ("display_name", "enabled", "countries", "currencies", "priority", "capabilities"):
-                if key in body: setattr(row, key, body[key])
-            await db.commit(); return {"id": row.id, "provider": row.provider}
-        if len(parts) == 3 and parts[2] == "probe": return {"ok": True, "provider": parts[1]}
+            if method == "DELETE":
+                if row.enabled: raise HTTPException(409, "disable the channel before deleting it")
+                await db.delete(row); await db.commit(); return {"ok": True}
+            provider = _validate_channel_body(body)
+            if provider != parts[1]: raise HTTPException(400, "provider is immutable; create a new channel")
+            row.display_name = body.get("display_name", "")
+            row.enabled = bool(body.get("enabled", False))
+            row.countries = _channel_codes(body.get("countries", []), 2)
+            row.currencies = _channel_codes(body.get("currencies", []), 3)
+            row.priority = int(body.get("priority", 100))
+            row.capabilities = body.get("capabilities", {})
+            if body.get("clear_secret"): row.secret_ciphertext = row.secret_masked = row.key_version = ""
+            elif body.get("secret"): _store_channel_secret(row, str(body["secret"]))
+            await db.commit(); return _channel_public(row)
+        if len(parts) == 3 and parts[2] == "probe":
+            from MAPstore.backend.platform_services.payment import get_payment_provider
+            row = await db.scalar(select(PaymentChannel).where(PaymentChannel.provider == parts[1]))
+            if not row: raise HTTPException(404, "payment channel not found")
+            instance = await get_payment_provider(db, row.provider)
+            result = await instance.ping()
+            row.last_error = "" if result.get("ok") else str(result.get("error") or "probe failed")[:500]
+            await db.commit()
+            response = _channel_public(row)
+            response.update(ok=bool(result.get("ok")), error=row.last_error)
+            return response
 
     if parts[:1] == ["tax-rules"]:
         if len(parts) == 1 and method == "GET":
@@ -607,8 +943,122 @@ async def order_admin_dispatch(path: str, request: Request,
                     "recent": (await settlement_ledger(tenant_id=parts[1], limit=20, db=db)).get("entries", [])}
 
     if parts[:1] == ["payouts"]:
-        target = request.query_params.get("tenant_id") or tid
-        if len(parts) == 1 and method == "GET": return await list_payouts(tenant_id=target, limit=200, db=db)
-        if len(parts) == 2 and parts[1] == "webhook": return {"ok": True}
+        target = request.query_params.get("tenant_id", "").strip()
+        if len(parts) == 1 and method == "GET":
+            stmt = select(SellerPayout)
+            if target:
+                stmt = stmt.where(SellerPayout.tenant_id == target)
+            status = request.query_params.get("status", "").strip()
+            if status:
+                stmt = stmt.where(SellerPayout.status == status)
+            rows = (await db.scalars(
+                stmt.order_by(SellerPayout.created_at.desc()).limit(200)
+            )).all()
+            from app.infra.service_client import platform_client
+            shops: dict[str, dict] = {}
+            for tenant_id in dict.fromkeys(row.tenant_id for row in rows):
+                shops[tenant_id] = await platform_client.seller_shop_by_tenant(
+                    tenant_id)
+            return {"payouts": [{
+                "id": row.id, "tenant_id": row.tenant_id,
+                "store_name": shops.get(row.tenant_id, {}).get(
+                    "store_name", ""),
+                "amount_cents": int(row.amount_cents or 0),
+                "currency": row.currency, "status": row.status,
+                "method": row.method,
+                "seller_note": row.seller_note or "",
+                "admin_note": row.admin_note or "",
+                "external_ref": row.external_ref or "",
+                "created_at": row.created_at.isoformat(),
+                "settled_at": row.settled_at.isoformat()
+                if row.settled_at else None,
+            } for row in rows]}
+        if len(parts) == 2 and parts[1] == "webhook" and method == "POST":
+            # Provider webhooks are authenticated by their signature, not by a
+            # platform-admin JWT.  ``raw`` is the exact bytes received from
+            # the provider; parsing it before verification would invalidate
+            # Stripe's signed-body semantics.
+            provider = str(request.headers.get("x-payout-provider") or
+                           body.get("provider") or "").strip().lower()
+            if not provider:
+                # Real provider payloads do not carry our internal provider
+                # label. Infer it from the signature header first, then from
+                # the explicitly configured production channel.
+                if request.headers.get("stripe-signature"):
+                    provider = "stripe"
+                elif request.headers.get("x-signature-sha256"):
+                    provider = "wise"
+                elif request.headers.get("paypal-transmission-sig"):
+                    provider = "paypal"
+                else:
+                    provider = (settings.PAYOUT_PROVIDER or "").strip().lower()
+            if provider not in {"stripe", "wise", "paypal"}:
+                raise HTTPException(400, "unsupported payout webhook provider")
+            from MAPstore.backend.platform_services.payout_gateway import (
+                gateway_for_provider,
+            )
+            signature = _payout_webhook_signature(request, provider)
+            event = gateway_for_provider(provider).verify_webhook(raw, signature)
+            verified = event is not None
+            if event is None:
+                # Existing non-production sandbox fixtures submit the already
+                # normalized DTO without a provider signature.  This path is
+                # deliberately impossible in production; real provider
+                # payloads must pass the gateway verifier above.
+                if not (settings.ENV != "production" and settings.PAYOUT_SANDBOX
+                        and not signature and body.get("external_ref")
+                        and body.get("status")):
+                    raise HTTPException(400, "invalid payout webhook signature")
+                event = body
+            normalized = _normalize_payout_webhook(event, provider)
+            if verified and not normalized.get("event_id"):
+                raise HTTPException(422, "payout webhook has no event id")
+            external_ref = normalized.get("external_ref", "")
+            status = normalized.get("status", "")
+            if not external_ref:
+                raise HTTPException(422, "payout webhook has no external reference")
+            if status not in {"paid", "failed", "rejected"}:
+                # A validly signed, unrelated provider event is acknowledged
+                # explicitly, never as an empty downstream response.
+                return {"ok": True, "updated": False, "ignored": True,
+                        "reason": "unsupported payout event status"}
+            payout = await apply_payout_webhook(
+                db, external_ref, status, normalized.get("note", ""))
+            if payout is None:
+                # Unknown transfer ids are an integration error, not a success
+                # acknowledgement: the provider/operator must see it.
+                raise HTTPException(404, "payout not found for external reference")
+            await db.commit()
+            return {"ok": True, "updated": True, "payout": {
+                "id": payout.id, "tenant_id": payout.tenant_id,
+                "amount_cents": int(payout.amount_cents or 0),
+                "currency": payout.currency, "status": payout.status,
+                "external_ref": payout.external_ref or "",
+                "admin_note": payout.admin_note or "",
+            }}
+        if (len(parts) == 3 and parts[2] == "settle"
+                and method == "POST"):
+            payout = await db.scalar(select(SellerPayout).where(
+                SellerPayout.id == parts[1]).with_for_update())
+            if not payout:
+                raise HTTPException(404, "payout not found")
+            approve = body.get("approve")
+            if not isinstance(approve, bool):
+                raise HTTPException(422, "approve must be a boolean")
+            payout = await settle_payout(
+                db, payout, approve, str(body.get("admin_note") or ""))
+            await db.commit()
+            return {"ok": True, "payout": {
+                "id": payout.id, "tenant_id": payout.tenant_id,
+                "amount_cents": int(payout.amount_cents or 0),
+                "currency": payout.currency, "status": payout.status,
+                "method": payout.method,
+                "seller_note": payout.seller_note or "",
+                "admin_note": payout.admin_note or "",
+                "external_ref": payout.external_ref or "",
+                "created_at": payout.created_at.isoformat(),
+                "settled_at": payout.settled_at.isoformat()
+                if payout.settled_at else None,
+            }}
 
     raise HTTPException(404, "order admin route not found")

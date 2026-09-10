@@ -32,7 +32,8 @@ from MAPstore.backend.domain import (  # noqa: E402,F401
     c4_product_model, c5_storefront_models, c6_ugc_models, catalog_models,
     commerce_order_models, d3_inventory_integrity, d4_openapi_models,
     d6_data_transfer, e1_notifications, e2_customers, e3_b2b, e4_apac,
-    erp_models, order_event_models, order_models, support_models,
+    erp_models, fulfillment_saga_models, order_event_models, order_models,
+    support_models,
 )
 from agent.domain import models as agent_models  # noqa: E402,F401
 # Agent 版本表不在共享 ``app.domain`` 初始化时自动加载，以免
@@ -208,6 +209,12 @@ async def client(redis, db_engines, monkeypatch):
             yield s
 
     monkeypatch.setattr(db, "get_db", _get_db)
+    # ``storefront_internal_api`` captures an ERP-scoped dependency at module
+    # import time.  Binding the public factory alone leaves that cached
+    # dependency expecting a FastAPI Request, which breaks real Order -> ERP
+    # service-mesh calls before sale-readiness can execute.
+    from MAPstore.services.shop_erp import storefront_internal_api
+    monkeypatch.setattr(storefront_internal_api, "_raw_get_db", _get_db)
 
     # Route service-to-service httpx calls to the independently assembled ASGI
     # applications.  This is a transport boundary, not router inclusion: each
@@ -278,8 +285,9 @@ async def client(redis, db_engines, monkeypatch):
 
     from app.runtime import budget as budget_mod
     monkeypatch.setattr(budget_mod, "redis_client", redis)
-    # shop_id / platform_tenant_id 进程内缓存按测试隔离（每个测试独立库）
-    monkeypatch.setattr(shop_common_mod, "_shopid_cache", {})
+    # Cached values live in this fixture's isolated fake Redis; only the
+    # process-local single-flight locks need resetting between databases.
+    monkeypatch.setattr(shop_common_mod, "_shopid_locks", {})
 
     async with AsyncClient(transport=ASGITransport(app=main.app),
                            base_url="http://test") as c:

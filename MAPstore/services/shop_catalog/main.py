@@ -13,12 +13,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import settings
+from app.infra.db_bindings import CATALOG
+from app.infra.readiness import check_readiness
 from app.infra.ai_crawler import AICrawlerMiddleware
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_catalog import api as catalog_api
+from MAPstore.services.shop_catalog import content_products_api
 from MAPstore.services.shop_catalog import seo as catalog_seo
-from MAPstore.services.shop_catalog import product_model_api, storefront_api, ugc_api
+from MAPstore.services.shop_catalog import product_model_api, storefront_api, ugc_api, offers_api
 
 
 @asynccontextmanager
@@ -49,7 +52,12 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BodySizeLimitMiddleware)
 app.add_middleware(AICrawlerMiddleware)
 if settings.ENV == "production":
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.TRUSTED_HOSTS)
+    # Platform/peer RPCs arrive through Compose or Kubernetes service DNS.
+    # Those internal hosts are not necessarily part of the public allow-list.
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=[*settings.TRUSTED_HOSTS, "shop-catalog"],
+    )
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -59,10 +67,13 @@ app.add_middleware(
 )
 
 app.include_router(catalog_api.router)
+app.include_router(content_products_api.public_router)
 app.include_router(catalog_seo.router)
+app.include_router(offers_api.router)
 app.include_router(product_model_api.erp_router)
 app.include_router(product_model_api.public_router)
 app.include_router(storefront_api.erp_router)
+app.include_router(storefront_api.platform_router)
 app.include_router(storefront_api.public_router)
 app.include_router(ugc_api.erp_router)
 app.include_router(ugc_api.public_router)
@@ -71,9 +82,19 @@ app.include_router(ugc_api.public_router)
 from MAPstore.services.shop_catalog import internal_api as catalog_internal  # noqa: E402
 app.include_router(catalog_internal.router)
 from MAPstore.services.shop_catalog import platform_admin_api  # noqa: E402
+app.include_router(content_products_api.admin_router)
+from MAPstore.services.shop_catalog import content_products_api
+
+app.include_router(content_products_api.public_router)
+app.include_router(content_products_api.admin_router)
 app.include_router(platform_admin_api.router)
 
 
 @app.get("/healthz")
 async def healthz():
     return {"ok": True}
+
+
+@app.get("/readyz")
+async def readyz():
+    return await check_readiness(CATALOG)

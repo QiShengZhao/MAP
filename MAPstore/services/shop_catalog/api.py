@@ -9,17 +9,17 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import String, func, or_, select, update
+from sqlalchemy import String, func, or_, select, text, update
 
 from MAPstore.runtime.auth import AuthContext, get_auth
 from app.config import settings
 from MAPstore.backend.domain.catalog_models import Product, ProductReview, ProductVariant, ShopBlogPost, ShopCategory, ShopImage, ShopNewsletterSubscriber, ShopReferral, ShopWishlistItem
-from app.infra.db import get_db_for
+from app.infra.db import get_db_for, set_tenant_context
 from app.infra.db_bindings import CATALOG
 from app.infra.service_client import order_client, platform_client
 from app.infra.simple_cache import cached as _cached
 from MAPstore.services.shop_common import (
-    _load_products, _load_variants, _orders_page_url, _variant_label,
+    _load_products, _orders_page_url, _variant_label,
     _variant_price, _variant_public, _variant_weight, platform_tenant_id,
     resolve_shop_id, _resolve_variant, resolve_product_pricing,
 )
@@ -30,6 +30,16 @@ get_db = get_db_for(CATALOG)
 
 log = logging.getLogger("api.shop.catalog")
 router = APIRouter(prefix="/v1/shop", tags=["shop-catalog"])
+
+
+async def _catalog_zone_price(db, product, zone):
+    """Read Catalog-owned market pricing without requiring a self RPC URL."""
+    from MAPstore.backend.domain.catalog_models import ProductZonePrice
+    return await db.scalar(select(ProductZonePrice).join(
+        Product, Product.id == ProductZonePrice.product_id).where(
+        Product.tenant_id == product.tenant_id,
+        ProductZonePrice.product_id == product.id,
+        ProductZonePrice.zone_id == zone.id))
 
 # 只读热点数据 TTL：商品/分类/列表页由前台高频拉取，Neon 跨洋往返单次
 # 数百毫秒，进程内缓存可把 3~5s 的列表页降到毫秒级。商品变更后最多
@@ -65,6 +75,24 @@ async def allocate_product_slug(db, tenant_id: str, name: str, *,
 async def _cached_list(key: str, ttl: float, fn):
     """缓存包装：序列化为可缓存结果（列表需包一层避免与 None 混淆）。"""
     return await _cached(key, ttl, fn)
+
+
+async def _load_variants(db, product_ids: list[str]) -> dict[str, list[ProductVariant]]:
+    """Catalog owner-side variant read; never RPC back into this same service."""
+    if not product_ids:
+        return {}
+    rows = (await db.scalars(
+        select(ProductVariant).where(
+            ProductVariant.product_id.in_(product_ids),
+        ).order_by(ProductVariant.product_id, ProductVariant.sort_order,
+                   ProductVariant.sku)
+    )).all()
+    grouped: dict[str, list[ProductVariant]] = {}
+    for row in rows:
+        group = grouped.setdefault(row.product_id, [])
+        if row.active:
+            group.append(row)
+    return grouped
 
 
 # ---------- 浏览（免登录） ----------
@@ -178,15 +206,11 @@ async def list_products(category: str | None = Query(None),
         if wanted_tag:
             stmt = stmt.where(_tag_filter(wanted_tag))
 
-        outcome = await apply_search(db, stmt, q, sort, tenant_id=shop_id)
+        outcome = await apply_search(db, stmt, q, sort, tenant_id=shop_id, lang=_resolve_lang(request, lang))
 
         async def _public_list(rows):
             variants = await _load_variants(db, [p.id for p in rows])
             ratings = await _rating_summary(db, [p.id for p in rows])
-            if (sort or "").strip() == "rating":
-                rows = sorted(rows, key=lambda p: (
-                    -(ratings.get(p.id) or {}).get("average", 0),
-                    -(ratings.get(p.id) or {}).get("count", 0)))
             lng = _resolve_lang(request, lang)
             out = []
             for p in rows:
@@ -194,8 +218,9 @@ async def list_products(category: str | None = Query(None),
                 pricing = None
                 if country or zone_id:
                     pricing = await resolve_product_pricing(
-                        db, p, vs, country=country, zone_id=zone_id)
-                out.append(_product_public(p, vs, ratings.get(p.id), lng, pricing))
+                        db, p, vs, country=country, zone_id=zone_id,
+                        zone_price_reader=_catalog_zone_price)
+                out.append(_product_public(p, vs, ratings.get(p.id), lng, pricing, has_variants=p.id in variants))
             return out
 
         if outcome.fallback:
@@ -207,9 +232,28 @@ async def list_products(category: str | None = Query(None),
                 "did_you_mean": outcome.did_you_mean,
             }
 
-        # rating 排序要先拿到评分聚合，无法在 SQL 里一次排完（评价在另一张表且
-        # 只统计 published）——取当前页再按评分重排，避免为排序把全表拉进内存
+        # Rank the complete filtered catalog before pagination. Review aggregation
+        # stays inside the selected tenant and includes published reviews only.
+        ranked_stmt = outcome.stmt
+        rating_order = None
+        if (sort or "").strip() == "rating":
+            review_scores = select(
+                ProductReview.product_id,
+                func.avg(ProductReview.rating).label("average"),
+                func.count().label("count"),
+            ).where(
+                ProductReview.tenant_id == shop_id,
+                ProductReview.status == "published",
+            ).group_by(ProductReview.product_id).subquery()
+            ranked_stmt = ranked_stmt.outerjoin(
+                review_scores, review_scores.c.product_id == Product.id)
+            rating_order = (
+                func.coalesce(review_scores.c.average, 0).desc(),
+                func.coalesce(review_scores.c.count, 0).desc(),
+                Product.created_at.desc(),
+            )
         order = {
+            "rating": rating_order,
             "new": Product.created_at.desc(),
             "price_asc": Product.price_cents.asc(),
             "price_desc": Product.price_cents.desc(),
@@ -220,7 +264,7 @@ async def list_products(category: str | None = Query(None),
         # created_at 可能同毫秒打平（批量建品）；无副键时 OFFSET 分页顺序未定义，
         # 同一商品会跨页重复/丢失。id 仅保证稳定，不承诺打平时的先后语义
         order = (*order, Product.id.desc())
-        rows = (await db.scalars(outcome.stmt.order_by(*order)
+        rows = (await db.scalars(ranked_stmt.order_by(*order)
                                  .offset((page - 1) * page_size)
                                  .limit(page_size))).all()
         out = await _public_list(rows)
@@ -306,7 +350,9 @@ async def _rating_summary(db, product_ids: list[str]) -> dict:
         return {}
     rows = (await db.execute(
         select(ProductReview.product_id, func.avg(ProductReview.rating),
-               func.count()).where(
+               func.count()).join(Product,
+                   (ProductReview.product_id == Product.id) &
+                   (ProductReview.tenant_id == Product.tenant_id)).where(
             ProductReview.product_id.in_(product_ids),
             ProductReview.status == "published")
         .group_by(ProductReview.product_id))).all()
@@ -339,10 +385,24 @@ def _tax_view(pricing: dict | None, display_cents: int) -> dict:
 
 
 def _product_public(p: Product, variants: list, rating: dict | None = None,
-                   lang: str = "", pricing: dict | None = None) -> dict:
+                   lang: str = "", pricing: dict | None = None, *, has_variants: bool | None = None) -> dict:
     """商品公开视图；有规格时价格取最低价、库存取各 SKU 之和。
     lang 非空时名称/描述按 names/descriptions 本地化，缺失回落主档。"""
-    stock = sum(v.stock for v in variants) if variants else p.stock
+    has_variants = bool(getattr(p, "option_names", None)) or (bool(variants) if has_variants is None else has_variants)
+    stock = sum(v.stock for v in variants) if has_variants else p.stock
+    from MAPstore.services.sale_policy import policy, public_sale_policy
+    cfg = policy(getattr(p, "sale_policy", None))
+    sale = public_sale_policy(getattr(p, "sale_policy", None))
+    if cfg.kind in {"digital", "subscription"}:
+        stock = None  # digital availability is not invented warehouse stock
+    elif cfg.kind == "preorder":
+        stock = max(0, cfg.preorder_capacity - int(p.preorder_reserved or 0))
+    available = (not has_variants or bool(variants)) and (stock is None or stock > 0)
+    if cfg.kind == "preorder":
+        from datetime import datetime, timezone
+        current = datetime.now(timezone.utc)
+        available = available and bool(cfg.sale_starts_at and cfg.sale_ends_at and cfg.dispatch_by
+            and cfg.sale_starts_at <= current < cfg.sale_ends_at and current < cfg.dispatch_by)
     if pricing:
         return {
             **_tax_view(pricing, pricing["price_cents"]),
@@ -359,10 +419,12 @@ def _product_public(p: Product, variants: list, rating: dict | None = None,
             "zone_id": pricing.get("zone_id"),
             "zone_name": pricing.get("zone_name"),
             "warehouse": pricing.get("warehouse") or "",
-            "stock": stock, "in_stock": stock > 0,
+            "stock": stock, "in_stock": available,
             "weight_g": p.weight_g,
             "category_id": getattr(p, "category_id", "") or "",
             "option_names": getattr(p, "option_names", None) or [],
+            "has_variants": has_variants,
+        "sale_policy": sale, "inventory_mode": cfg.kind, "purchase_limit": 99,
         "compare_at_price_cents": getattr(p, "compare_at_price_cents", 0) or 0,
         "tags": getattr(p, "tags", None) or [],
             "variants": pricing.get("variants") or [
@@ -380,12 +442,14 @@ def _product_public(p: Product, variants: list, rating: dict | None = None,
         "image_url": p.image_url,
         "price_cents": min(prices),
         "price_from": bool(variants) and len(set(prices)) > 1,
-        "currency": p.currency, "stock": stock, "in_stock": stock > 0,
+        "currency": p.currency, "stock": stock, "in_stock": available,
         "pricing_source": "base",
         "zone_id": None,
         "weight_g": p.weight_g,
         "category_id": getattr(p, "category_id", "") or "",
         "option_names": getattr(p, "option_names", None) or [],
+            "has_variants": has_variants,
+        "sale_policy": sale, "inventory_mode": cfg.kind, "purchase_limit": 99,
         "compare_at_price_cents": getattr(p, "compare_at_price_cents", 0) or 0,
         "tags": getattr(p, "tags", None) or [],
         "variants": [_variant_public(p, v) for v in variants],
@@ -421,33 +485,62 @@ async def product_detail(product_id: str, lang: str | None = Query(None),
     product_id 可以是主键 id 或 slug（同一租户内解析）。"""
     shop_id = await resolve_shop_id(db, shop)
     p = await _resolve_public_product(db, shop_id, product_id)
-    variants = (await _load_variants(db, [p.id])).get(p.id, [])
+    variant_groups = await _load_variants(db, [p.id])
+    variants = variant_groups.get(p.id, [])
     rating = (await _rating_summary(db, [p.id])).get(p.id)
     pricing = await resolve_product_pricing(
-        db, p, variants, country=country, zone_id=zone_id)
+        db, p, variants, country=country, zone_id=zone_id,
+        zone_price_reader=_catalog_zone_price)
     from MAPstore.services.shop_catalog.product_model import get_product_model
     model = await get_product_model(db, tenant_id=shop_id, product_id=p.id)
     data = _product_public(p, variants, rating, _resolve_lang(request, lang),
-                           pricing)
+                           pricing, has_variants=p.id in variant_groups)
     data["model"] = model
+    from app.infra.erp_storefront_client import erp_storefront_client
+    images = await erp_storefront_client.product_images(tenant_id=shop_id, product_id=p.id)
+    # Catalog's primary image remains authoritative after a merchant switches it.
+    urls = list(dict.fromkeys([p.image_url, *(row["url"] for row in images)]))
+    data["images"] = [{"url": url, "alt": ""} for url in urls if url]
     return data
 
 
-# ---------- 商家店铺（Shopify 式多商家：买家逛店铺入口） ----------
+# ---------- Marketplace merchant discovery ----------
+def _public_shop(data: dict, lang: str = "") -> dict:
+    # Explicit buyer-facing projection; RPC commission/contact data stays private.
+    return {
+        "id": data.get("id", ""), "tenant_id": data.get("tenant_id", ""),
+        "store_slug": data.get("store_slug", ""),
+        "store_name": _localized(data.get("store_names"), lang, data.get("store_name", "")),
+        "store_logo": data.get("store_logo", ""),
+        "description": data.get("description", ""),
+        "product_count": data.get("product_count", 0),
+    }
+
+
 @router.get("/shops")
-async def list_shops(db=Depends(get_db)):
-    """店铺列表（免登录）：营业中的商家店铺，含在售商品数。"""
-    shops = await platform_client.list_active_seller_shops(db)
-    tids = [s["tenant_id"] for s in shops if s.get("tenant_id")]
-    counts: dict[str, int] = {}
-    if tids:
-        counts = dict((await db.execute(
-            select(Product.tenant_id, func.count()).where(
-                Product.tenant_id.in_(tids), Product.active.is_(True))
-            .group_by(Product.tenant_id))).all())
-    for s in shops:
-        s["product_count"] = int(counts.get(s["tenant_id"], 0))
-    return {"shops": shops}
+async def list_shops(q: str = Query("", max_length=128),
+                     page: int = Query(1, ge=1),
+                     page_size: int = Query(24, ge=1, le=48),
+                     lang: str | None = Query(None),
+                     request: Request = None, db=Depends(get_db)):
+    """Active merchant directory; paginate before tenant-scoped product counts."""
+    lng = _resolve_lang(request, lang)
+    rows = await platform_client.list_active_seller_shops(db)
+    needle = q.strip().casefold()
+    shops = [_public_shop(s, lng) for s in rows
+             if s.get("status") == "active" and s.get("tenant_id") and s.get("store_slug")]
+    if needle:
+        shops = [s for s in shops if needle in
+                 (s["store_name"] + " " + s["store_slug"]).casefold()]
+    shops.sort(key=lambda s: (s["store_name"].casefold(), s["store_slug"]))
+    total = len(shops)
+    selected = shops[(page - 1) * page_size:page * page_size]
+    for shop in selected:
+        await set_tenant_context(db, shop["tenant_id"])
+        shop["product_count"] = int(await db.scalar(
+            select(func.count()).select_from(Product).where(
+                Product.tenant_id == shop["tenant_id"], Product.active.is_(True))) or 0)
+    return {"shops": selected, "total": total, "page": page, "page_size": page_size}
 
 
 @router.get("/shops/{slug}")
@@ -460,13 +553,121 @@ async def shop_detail(slug: str, lang: str | None = Query(None),
     if not data.get("exists") or data.get("status") != "active":
         raise HTTPException(404, "shop not found")
     tid = data["tenant_id"]
+    await set_tenant_context(db, tid)
     data["product_count"] = int(await db.scalar(
         select(func.count()).select_from(Product).where(
             Product.tenant_id == tid, Product.active.is_(True))) or 0)
     lng = _resolve_lang(request, lang)
     data["store_name"] = _localized(data.get("store_names"), lng,
                                     data.get("store_name", ""))
-    return {"shop": data}
+    return {"shop": _public_shop(data, lng)}
+
+
+@router.get("/marketplace/products")
+async def marketplace_products(
+    q: str = Query("", max_length=128),
+    sort: str = Query("new", pattern="^(new|rating|price_asc|price_desc)$"),
+    currency: str = Query("USD", pattern="^[A-Z]{3}$"),
+    category: str | None = Query(None, max_length=128),
+    min_price_cents: int | None = Query(None, ge=0),
+    max_price_cents: int | None = Query(None, ge=0),
+    page: int = Query(1, ge=1), page_size: int = Query(24, ge=1, le=48),
+    on_sale: bool = Query(False),
+    in_stock: bool = Query(False),
+    min_rating: int | None = Query(None, ge=1, le=5),
+    lang: str | None = Query(None), request: Request = None, db=Depends(get_db),
+):
+    """Globally sorted public catalog of active sellers, within one currency.
+
+    Registry eligibility is resolved on every request. No cached product page
+    can keep a suspended merchant visible. The public RLS scope grants SELECT
+    on three Catalog tables only; it never grants service/write context.
+    """
+    from sqlalchemy import case
+    from app.infra.public_catalog import public_catalog_scope
+    rows = await platform_client.list_active_seller_shops(db)
+    sellers = {s["tenant_id"]: s for s in rows
+               if s.get("status") == "active" and s.get("tenant_id") and s.get("store_slug")}
+    empty = {"products": [], "total": 0, "page": page, "page_size": page_size,
+             "currency": currency, "currencies": [], "fallback": False, "suggestions": []}
+    if not sellers:
+        return empty
+    if (min_price_cents is not None and max_price_cents is not None
+            and min_price_cents > max_price_cents):
+        raise HTTPException(422, "min_price_cents must not exceed max_price_cents")
+    async with public_catalog_scope(db, sellers):
+        base = select(Product).where(Product.active.is_(True), Product.tenant_id.in_(sellers))
+        currencies = list((await db.scalars(select(Product.currency).where(
+            Product.active.is_(True), Product.tenant_id.in_(sellers)
+        ).distinct().order_by(Product.currency))).all())
+        stmt = base.where(Product.currency == currency)
+        # A card's displayed price is its lowest active exact SKU price.  Use
+        # that same expression for price filtering and sorting so totals and
+        # pages never disagree with the buyer-visible price.
+        variant_min = select(func.min(case(
+            (ProductVariant.price_cents > 0, ProductVariant.price_cents),
+            else_=Product.price_cents,
+        ))).where(ProductVariant.product_id == Product.id,
+                  ProductVariant.tenant_id == Product.tenant_id,
+                  ProductVariant.active.is_(True)).correlate(Product).scalar_subquery()
+        price = func.coalesce(variant_min, Product.price_cents)
+        if category:
+            stmt = stmt.where(Product.category_id == category)
+        if min_price_cents is not None:
+            stmt = stmt.where(price >= min_price_cents)
+        if max_price_cents is not None:
+            stmt = stmt.where(price <= max_price_cents)
+        if on_sale:
+            stmt = stmt.where(Product.compare_at_price_cents > Product.price_cents)
+        ratings = select(
+            ProductReview.product_id, ProductReview.tenant_id,
+            func.avg(ProductReview.rating).label("average"),
+            func.count().label("count"),
+        ).where(ProductReview.status == "published", ProductReview.tenant_id.in_(sellers)
+        ).group_by(ProductReview.product_id, ProductReview.tenant_id).subquery()
+        if in_stock:
+            any_variants = select(ProductVariant.id).where(
+                ProductVariant.product_id == Product.id,
+                ProductVariant.tenant_id == Product.tenant_id)
+            active_variants = any_variants.where(ProductVariant.active.is_(True))
+            # An SPU's stale stock must not override its active SKU inventory.
+            stmt = stmt.where(Product.sale_policy["kind"].as_string().in_(["digital", "subscription"])
+                              | ((Product.sale_policy["kind"].as_string() == "preorder") & (Product.sale_policy["preorder_capacity"].as_integer() > Product.preorder_reserved))
+                              | active_variants.where(ProductVariant.stock > 0).exists()
+                              | (~any_variants.exists() & (Product.stock > 0)))
+        if sort == "rating" or min_rating is not None:
+            stmt = stmt.outerjoin(ratings,
+                (ratings.c.product_id == Product.id) & (ratings.c.tenant_id == Product.tenant_id))
+        if min_rating is not None:
+            stmt = stmt.where(ratings.c.average >= min_rating)
+        # All hard filters precede search, count, fuzzy suggestions and pagination.
+        outcome = await apply_search(db, stmt, q, sort, tenant_id=None, include_facets=False, lang=_resolve_lang(request, lang))
+        ranked = outcome.stmt
+        # Match the public card's minimum effective active variant price.
+        order = {
+            'new': (Product.created_at.desc(),),
+            'rating': (func.coalesce(ratings.c.average, 0).desc(),
+                       func.coalesce(ratings.c.count, 0).desc(), Product.created_at.desc()),
+            'price_asc': (price.asc(),), 'price_desc': (price.desc(),),
+        }[sort]
+        products = list((await db.scalars(ranked.order_by(*order, Product.id.desc())
+                          .offset((page - 1) * page_size).limit(page_size))).all())
+        # Fuzzy suggestions must carry exactly the same seller identity as hits.
+        all_rows = products + list(outcome.suggestion_rows)
+        variants = await _load_variants(db, [p.id for p in all_rows])
+        summary = await _rating_summary(db, [p.id for p in all_rows])
+        lng = _resolve_lang(request, lang)
+        def public(p):
+            data = _product_public(p, variants.get(p.id, []), summary.get(p.id), lng, has_variants=p.id in variants)
+            seller = sellers[p.tenant_id]
+            data['seller'] = {'tenant_id': p.tenant_id, 'store_slug': seller['store_slug'],
+                              'store_name': _localized(seller.get('store_names'), lng,
+                                                       seller.get('store_name', ''))}
+            return data
+        return {**empty, 'products': [public(p) for p in products], 'total': outcome.total,
+                'currencies': currencies, 'fallback': outcome.fallback,
+                'suggestions': [public(p) for p in outcome.suggestion_rows],
+                'did_you_mean': outcome.did_you_mean}
 
 
 # ---------- 商品评价 ----------
@@ -496,6 +697,28 @@ def _review_public(r: ProductReview) -> dict:
             "variant_sku": r.variant_sku, "reply": r.reply,
             "photos": list(getattr(r, "photos", None) or []),
             "created_at": r.created_at.isoformat()}
+
+
+async def _buyer_reviews(db, user_id: str) -> list:
+    """Authenticated buyer's reviews can span seller-owned Catalog rows.
+
+    The caller supplies the verified JWT subject, never a request selector.
+    Elevation is transaction-local and surrounds this user-filtered SELECT only.
+    """
+    postgres = db.get_bind().dialect.name == "postgresql"
+    previous = ""
+    if postgres:
+        previous = await db.scalar(text(
+            "SELECT current_setting('app.is_service', true)")) or ""
+        await db.execute(text("SELECT set_config('app.is_service', 'true', true)"))
+    try:
+        return list((await db.scalars(select(ProductReview).where(
+            ProductReview.user_id == user_id)
+            .order_by(ProductReview.created_at.desc()))).all())
+    finally:
+        if postgres:
+            await db.execute(text("SELECT set_config('app.is_service', :value, true)"),
+                             {"value": previous})
 
 
 
@@ -537,8 +760,7 @@ async def list_reviewable_items(auth: AuthContext = Depends(get_auth),
     items = await order_client.delivered_items(auth.user_id, db=db)
     if not items:
         return {"items": []}
-    done = {r.order_item_id for r in (await db.scalars(select(ProductReview)
-            .where(ProductReview.user_id == auth.user_id))).all()}
+    done = {r.order_item_id for r in await _buyer_reviews(db, auth.user_id)}
     return {"items": [{
         "order_item_id": i["order_item_id"], "order_id": i["order_id"],
         "order_no": i["order_no"],
@@ -565,6 +787,14 @@ async def create_review(req: ReviewIn, auth: AuthContext = Depends(get_auth),
         raise HTTPException(404, "order item not found")
     if not item["delivered"]:
         raise HTTPException(409, "only delivered orders can be reviewed")
+    seller_id = item.get("seller_tenant_id")
+    if not seller_id:
+        raise HTTPException(503, "verified order seller unavailable")
+    await set_tenant_context(db, seller_id)
+    product = await db.scalar(select(Product).where(
+        Product.id == item["product_id"], Product.tenant_id == seller_id))
+    if not product:
+        raise HTTPException(404, "purchased product not found")
     dup = await db.scalar(select(ProductReview).where(
         ProductReview.order_item_id == req.order_item_id))
     if dup:
@@ -577,7 +807,7 @@ async def create_review(req: ReviewIn, auth: AuthContext = Depends(get_auth),
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     review = ProductReview(
-        tenant_id=auth.tenant_id, product_id=item["product_id"],
+        tenant_id=seller_id, product_id=item["product_id"],
         variant_sku=item["variant_sku"],
         user_id=auth.user_id, order_id=item["order_id"],
         order_item_id=req.order_item_id,
@@ -594,9 +824,7 @@ async def create_review(req: ReviewIn, auth: AuthContext = Depends(get_auth),
 
 @router.get("/my-reviews")
 async def my_reviews(auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
-    rows = (await db.scalars(select(ProductReview).where(
-        ProductReview.user_id == auth.user_id)
-        .order_by(ProductReview.created_at.desc()))).all()
+    rows = await _buyer_reviews(db, auth.user_id)
     return {"reviews": [{**_review_public(r), "status": r.status,
                          "product_id": r.product_id} for r in rows]}
 
@@ -656,7 +884,7 @@ async def collection_products(handle: str,
             -(ratings.get(p.id) or {}).get("count", 0)))
     lng = _resolve_lang(request, lang)
     return {"handle": key, "total": total, "products": [
-        _product_public(p, variants.get(p.id, []), ratings.get(p.id), lng)
+        _product_public(p, variants.get(p.id, []), ratings.get(p.id), lng, has_variants=p.id in variants)
         for p in rows]}
 
 
@@ -778,6 +1006,57 @@ async def subscribe_newsletter(req: NewsletterIn, db=Depends(get_db)):
         db.add(ShopNewsletterSubscriber(
             tenant_id=shop_id, email=email, lang=req.lang))
     await db.commit()
+    # Marketing consent is ERP-owned. Keep Catalog's acquisition record even
+    # if ERP is temporarily unavailable; the flow runner fails closed when its
+    # consent ledger is missing, so an outage can never turn into an unwanted
+    # send.
+    try:
+        from app.infra.erp_marketing_client import erp_marketing_client
+        await erp_marketing_client.record_email_consent(
+            tenant_id=shop_id, email=email, status="subscribed",
+            source="storefront_newsletter_form")
+        await erp_marketing_client.ingest_event({
+            "tenant_id": shop_id,
+            "event_type": "newsletter_subscribed",
+            "event_key": f"newsletter:{shop_id}:{email}",
+            "email": email,
+            "properties": {"lang": req.lang, "source": "storefront"},
+        })
+    except Exception:  # noqa: BLE001 - acquisition survives ERP outage
+        log.exception("newsletter consent sync unavailable tenant=%s",
+                      shop_id)
+    return {"ok": True}
+
+
+@router.post("/newsletter/unsubscribe")
+async def unsubscribe_newsletter(req: NewsletterIn, db=Depends(get_db)):
+    """Honor a one-click email opt-out even if the local list has no row.
+
+    Keeping a suppression row is intentional: deleting or ignoring an unknown
+    address could let a later import silently subscribe it again. ERP receives
+    the same authoritative state and appends the consent change to its audit
+    history. The response is non-enumerating.
+    """
+    shop_id = await resolve_shop_id(db, req.shop or None)
+    email = req.email.strip().lower()
+    row = await db.scalar(select(ShopNewsletterSubscriber).where(
+        ShopNewsletterSubscriber.tenant_id == shop_id,
+        ShopNewsletterSubscriber.email == email))
+    if row:
+        row.status = "unsubscribed"
+    else:
+        db.add(ShopNewsletterSubscriber(
+            tenant_id=shop_id, email=email, lang=req.lang,
+            status="unsubscribed", source="one_click_unsubscribe"))
+    await db.commit()
+    try:
+        from app.infra.erp_marketing_client import erp_marketing_client
+        await erp_marketing_client.record_email_consent(
+            tenant_id=shop_id, email=email, status="unsubscribed",
+            source="storefront_one_click_unsubscribe")
+    except Exception:  # noqa: BLE001 - local suppression remains fail-closed
+        log.exception("newsletter unsubscribe sync unavailable tenant=%s",
+                      shop_id)
     return {"ok": True}
 
 
@@ -811,6 +1090,18 @@ async def create_referral(req: ReferralIn, db=Depends(get_db)):
         db.add(ShopReferral(tenant_id=shop_id, email=email,
                             friend_email=friend, code=code))
         await db.commit()
+    try:
+        from app.infra.erp_marketing_client import erp_marketing_client
+        await erp_marketing_client.ingest_event({
+            "tenant_id": shop_id,
+            "event_type": "referral_created",
+            "event_key": f"referral:{shop_id}:{email}:{friend}",
+            "email": email,
+            "properties": {"friend_email": friend, "code": code},
+        })
+    except Exception:  # noqa: BLE001 - referral row is the source of truth
+        log.exception("referral marketing event unavailable tenant=%s",
+                      shop_id)
     return {"ok": True, "code": code}
 
 
@@ -846,7 +1137,7 @@ async def list_wishlist(shop: str | None = Query(None),
     ratings = await _rating_summary(db, [p.id for p in products])
     lng = _resolve_lang(request, lang)
     return {"product_ids": ids, "products": [
-        _product_public(p, variants.get(p.id, []), ratings.get(p.id), lng)
+        _product_public(p, variants.get(p.id, []), ratings.get(p.id), lng, has_variants=p.id in variants)
         for p in products]}
 
 
@@ -945,3 +1236,63 @@ async def list_content(type: str | None = Query(None),
         return {"items": out}
 
     return await _cached(key, _CACHE_TTL, _load)
+
+
+class SaleReviewIn(BaseModel):
+    tenant_id: str
+    approved: bool
+    note: str = Field(min_length=1, max_length=2000)
+
+
+@router.post('/catalog-admin/products/{product_id}/sale-review')
+async def review_product_sale(product_id: str, req: SaleReviewIn,
+                              auth: AuthContext = Depends(get_auth), db=Depends(get_db)):
+    if not auth.is_platform_admin:
+        raise HTTPException(403, 'platform reviewer required')
+    from datetime import datetime, timezone
+    from MAPstore.services.sale_policy import review_digest, validate_sale_policy
+    from MAPstore.services.shop_catalog.internal_api import _product_validation_snapshot
+    await set_tenant_context(db, req.tenant_id)
+    product = await db.scalar(select(Product).where(Product.id == product_id,
+        Product.tenant_id == req.tenant_id).with_for_update())
+    if product is None:
+        raise HTTPException(404, 'product not found')
+    snapshot = _product_validation_snapshot(product)
+    review = {'status': 'approved' if req.approved else 'rejected',
+              'digest': review_digest(snapshot), 'reviewer_id': auth.user_id,
+              'reviewed_at': datetime.now(timezone.utc).isoformat(), 'note': req.note}
+    if req.approved:
+        validate_sale_policy({**snapshot, 'sale_review': review}, publishing=True)
+        from app.infra.erp_storefront_client import erp_storefront_client
+        for cert in product.certifications or []:
+            if cert.get('document_key'):
+                verified = await erp_storefront_client.verify_document(tenant_id=product.tenant_id, key=cert['document_key'])
+                if verified['sha256'] != cert.get('document_sha256') or not verified['bytes']:
+                    raise HTTPException(422, 'supporting document integrity mismatch')
+    previous = product.sale_review or {}
+    history = list(previous.get("history") or [])
+    if previous.get("reviewed_at"):
+        history.append({k:v for k,v in previous.items() if k != "history"})
+    review["history"] = history[-100:]
+    product.sale_review = review
+    if not req.approved:
+        product.active = False
+    await db.commit()
+    return {'review': review}
+
+
+@router.get('/catalog-admin/sale-reviews')
+async def sale_review_queue(auth: AuthContext = Depends(get_auth), db=Depends(get_db),
+                           offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
+    if not auth.is_platform_admin:
+        raise HTTPException(403, 'platform reviewer required')
+    from app.infra.db import set_service_context
+    from MAPstore.services.sale_policy import public_sale_policy
+    await set_service_context(db)
+    rows = (await db.scalars(select(Product).where(
+        Product.sale_review['status'].as_string().in_(['pending', 'rejected', 'approved']))
+        .order_by(Product.created_at.desc(), Product.id).offset(offset).limit(limit + 1))).all()
+    return {'has_more': len(rows) > limit, 'items': [{
+        'id': p.id, 'tenant_id': p.tenant_id, 'name': p.name, 'active': p.active,
+        'sale_policy': public_sale_policy(p.sale_policy), 'review': p.sale_review,
+        'certifications': p.certifications or []} for p in rows[:limit]]}

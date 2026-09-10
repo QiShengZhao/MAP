@@ -504,11 +504,11 @@ async def test_listing_publish_degrades_when_budget_exceeded(client, monkeypatch
     assert body["listing"]["title"] == "测试商品"  # 预算熔断 → 降级 = 商品名
 
 
-# ---------- 单事务发货 ----------
+# ---------- durable 发货 saga ----------
 async def test_ship_rolls_back_on_failure(client, monkeypatch):
-    """发货途中超卖：整体回滚（409），库存/订单/批次均不变。"""
+    """库存失败在 saga 中可见且可重试，不依赖 HTTP 双库回滚。"""
     from app.infra import db as db_mod
-    from MAPstore.services.shop_erp import api as erp_api
+    from MAPstore.services.shop_erp import fulfillment_saga
     from MAPstore.services.shop_erp.stock_ops import InsufficientStockError
     reg, h = await _register(client, "rel6@x.com", "rel6")
     tid = reg["tenant_id"]
@@ -534,26 +534,31 @@ async def test_ship_rolls_back_on_failure(client, monkeypatch):
     async def _boom(*a, **kw):
         raise InsufficientStockError("insufficient stock")
 
-    monkeypatch.setattr(erp_api, "atomic_adjust_stock", _boom)
+    monkeypatch.setattr(fulfillment_saga, "atomic_adjust_stock", _boom)
     r = await client.post(f"/v1/erp/fulfillment/batches/{batch_id}/ship",
-                          headers=h, json={})
-    assert r.status_code == 409
+                          headers=h,
+                          json={"tracking": {
+                              oid: {"tracking_no": "TEST-REL-001"}}})
+    assert r.status_code == 200
+    assert r.json()["status"] == "processing"
 
     async with db_mod.SessionLocal() as s:
         p = await s.scalar(select(Product).where(Product.id == pid))
         assert p.stock == 10
         b = await s.scalar(select(ErpFulfillmentBatch).where(
             ErpFulfillmentBatch.id == batch_id))
-        assert b.status == "draft"
+        assert b.status == "processing"
         o = await s.get(Order, oid)
         assert o.status == "paid"
         ship = await s.scalar(select(Shipment).where(
             Shipment.order_id == oid))
         assert ship is None
-        failure_event = await s.scalar(select(ErpOutboxEvent).where(
-            ErpOutboxEvent.tenant_id == tid,
-            ErpOutboxEvent.event_type == "fulfillment.failed"))
-        assert failure_event.payload["batch_id"] == batch_id
+        from MAPstore.backend.domain.fulfillment_saga_models import ErpFulfillmentSaga
+        saga = await s.scalar(select(ErpFulfillmentSaga).where(
+            ErpFulfillmentSaga.tenant_id == tid,
+            ErpFulfillmentSaga.batch_id == batch_id))
+        assert saga.status == "failed"
+        assert "insufficient stock" in saga.last_error
 
 
 # ---------- 任务失败可见性 ----------

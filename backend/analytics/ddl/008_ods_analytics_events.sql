@@ -5,15 +5,9 @@
 -- AnalyticsEvent；ERP 商家 source=erp + 商城买家 source=shopfront 统一埋点
 -- 表）。批同步复用 3A2-3 管道（backend/analytics/ingest/pg_sync.py）。
 --
--- env 列口径：analytics_events **没有原生 env/is_test 列**（对照 003 文件
--- 顶部注释的三类既有口径——① orders/order_items 用 is_test 派生 sim/prod；
--- ② products/erp_inventory/customer_profiles 是主数据表，PG 侧本就没有
--- sim/prod 概念，固定写 prod；③ shop_funnel_events 原生带 env 列直接透
--- 传）。analytics_events 的行为形态其实更像③（事件流水，不是主数据），但
--- 它的表结构没有 env 字段、也没有可靠的关联路径能推出 is_test（多数事件
--- 如 page_view 压根不带 order_id，无法反查订单是否仿真单）——因此实际适
--- 用的是②的规则：批同步固定写 env='prod'。这不是遗漏，是"没有信号就不
--- 编造信号"，与 003 文件的既定口径简化保持同一原则，记入 ADR-02。
+-- 4F：CommerceSignal v1 envelope 的 env、actor_scope、locale/context、
+-- occurred_at、consent 与 source/version 从 ORDER authority 原样透传。
+-- ODS 只读复制，不重算库存、价格、利润或履约事实。
 --
 -- dt 提到 key 列段：与 003/004 两文件同一处理——Doris MoW Unique Key 表
 -- 的分区列必须是 key 列。
@@ -44,13 +38,22 @@ CREATE TABLE IF NOT EXISTS ods_analytics_events (
   id           VARCHAR(36)  NOT NULL,
   tenant_id    VARCHAR(36)  NOT NULL,
   dt           DATE         NOT NULL COMMENT '分区键：DATE(created_at)',
-  env          VARCHAR(8)   COMMENT '无原生 env/is_test 列，固定写 prod（见本文件头注释）',
+  env          VARCHAR(8),
   source       VARCHAR(16)  COMMENT 'erp=商家端埋点 / shopfront=买家端埋点',
   event        VARCHAR(32),
   actor        VARCHAR(128),
+  actor_scope  VARCHAR(24),
   session_id   VARCHAR(64),
+  locale       VARCHAR(16),
+  context      STRING       COMMENT '经过 allowlist 的上下文 JSON',
   path         VARCHAR(255),
   meta         STRING       COMMENT 'JSON 序列化为字符串，取字段用 get_json_string()',
+  occurred_at  DATETIME,
+  consent      VARCHAR(24),
+  source_version VARCHAR(32),
+  schema_version INT,
+  event_version INT,
+  idempotency_key VARCHAR(128),
   created_at   DATETIME,
   synced_at    DATETIME
 ) ENGINE=OLAP

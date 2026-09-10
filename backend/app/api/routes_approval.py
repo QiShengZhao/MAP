@@ -4,17 +4,26 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from app.infra.db import get_db
 from app.api.deps import get_auth, require_admin
-from app.domain.models import ApprovalRequest, ApprovalStatus
+from app.domain.models import (ApprovalRequest, ApprovalStatus, Run, Session,
+                               WorkspaceMember)
 from app.runtime.approval import ApprovalService
 
 router = APIRouter(prefix="/v1/approvals", tags=["approvals"])
 
 @router.get("")
 async def list_pending(auth=Depends(get_auth), db=Depends(get_db)):
-    rows = (await db.execute(select(ApprovalRequest).where(
+    q = select(ApprovalRequest).where(
         ApprovalRequest.tenant_id == auth.tenant_id,
         ApprovalRequest.status == ApprovalStatus.pending)
-        .order_by(ApprovalRequest.created_at))).scalars().all()
+    if not auth.is_admin:
+        q = (q.join(Run, Run.id == ApprovalRequest.run_id)
+             .join(Session, Session.id == Run.session_id)
+             .join(WorkspaceMember,
+                   WorkspaceMember.workspace_id == Session.workspace_id)
+             .where(WorkspaceMember.user_id == auth.user_id,
+                    WorkspaceMember.tenant_id == auth.tenant_id))
+    rows = (await db.execute(
+        q.order_by(ApprovalRequest.created_at))).scalars().all()
     return [{"id": a.id, "run_id": a.run_id, "tool": a.tool_name,
              "args": a.tool_args, "requested_by": a.requested_by,
              "created_at": a.created_at.isoformat()} for a in rows]

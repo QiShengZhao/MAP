@@ -11,8 +11,8 @@
 """
 from datetime import datetime
 
-from sqlalchemy import (Boolean, DateTime, Index, Integer, JSON, String, Text,
-                        UniqueConstraint, text)
+from sqlalchemy import (Boolean, CheckConstraint, DateTime, Index, Integer,
+                        JSON, String, Text, UniqueConstraint, text)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infra.db_base import Base, now, uid
@@ -534,8 +534,14 @@ class ErpAgentMemory(Base):
 class ErpPurchaseOrder(Base):
     """采购单：智能采购建议 → 生成采购单 → 收货入库联动库存。"""
     __tablename__ = "erp_purchase_orders"
-    __table_args__ = (Index("ix_erp_purchase_orders_tenant_status",
-                            "tenant_id", "status", "created_at"),)
+    __table_args__ = (
+        Index("ix_erp_purchase_orders_tenant_status",
+              "tenant_id", "status", "created_at"),
+        CheckConstraint(
+            "currency IS NULL OR "
+            "(length(currency) = 3 AND currency = upper(currency))",
+            name="ck_erp_purchase_orders_currency_alpha3"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     po_no: Mapped[str] = mapped_column(String(32), unique=True)   # PO- 前缀
@@ -546,6 +552,9 @@ class ErpPurchaseOrder(Base):
     # draft/issued/received/partial/cancelled
     expected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     total_cents: Mapped[int] = mapped_column(Integer, default=0)
+    # NULL 是「未提供」而不是 USD；外贸单据会据此 fail closed。
+    currency: Mapped[str | None] = mapped_column(String(3), nullable=True,
+                                                  default=None)
     note: Mapped[str] = mapped_column(Text, default="")
     issued_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime,
@@ -700,6 +709,44 @@ class ErpPurchaseItem(Base):
     returned_qty: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class ErpTradeDocument(Base):
+    """Versioned foreign-trade document snapshot.
+
+    Orders and carrier shipments remain Order-owned; purchase orders remain
+    ERP-owned.  This row is an immutable-at-generation presentation snapshot,
+    not a second mutable source of commerce or tracking facts.
+    """
+    __tablename__ = "erp_trade_documents"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key",
+                         name="uq_erp_trade_documents_tenant_idempotency"),
+        UniqueConstraint("tenant_id", "document_type", "source_type",
+                         "source_id", "version",
+                         name="uq_erp_trade_documents_source_version"),
+        Index("ix_erp_trade_documents_tenant_created",
+              "tenant_id", "created_at"),
+        Index("ix_erp_trade_documents_tenant_source",
+              "tenant_id", "source_type", "source_id"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    document_type: Mapped[str] = mapped_column(String(40), index=True)
+    source_type: Mapped[str] = mapped_column(String(24), index=True)
+    source_id: Mapped[str] = mapped_column(String(128), index=True)
+    document_no: Mapped[str] = mapped_column(String(64), index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(16), default="draft", index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    source_updated_at: Mapped[str] = mapped_column(String(64), default="")
+    snapshot_digest: Mapped[str] = mapped_column(String(64))
+    snapshot_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    rendered_html: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
 class ErpSupplierFollowUpTask(Base):
     """供应商跟进任务：连接未配置时停在 awaiting_connector。"""
     __tablename__ = "erp_supplier_follow_up_tasks"
@@ -735,7 +782,9 @@ class ErpFulfillmentBatch(Base):
     name: Mapped[str] = mapped_column(String(128), default="")
     carrier: Mapped[str] = mapped_column(String(64), default="")
     status: Mapped[str] = mapped_column(String(24), default="draft")
-    # draft/printed/shipped/partial
+    # draft/printed/booked/booking_partial/booking_failed/processing/
+    # shipped/partial/cancelled.  The booking_* states are label-acquisition
+    # outcomes; ``partial`` remains reserved for a real partial handover.
     order_count: Mapped[int] = mapped_column(Integer, default=0)
     print_count: Mapped[int] = mapped_column(Integer, default=0)
     note: Mapped[str] = mapped_column(Text, default="")
@@ -755,9 +804,16 @@ class ErpFulfillmentItem(Base):
     order_id: Mapped[str] = mapped_column(String(36), index=True)
     order_no: Mapped[str] = mapped_column(String(32), default="")
     status: Mapped[str] = mapped_column(String(24), default="pending")
-    # pending/printed/shipped
+    # pending/printed/booked/booking_failed/shipping/shipped/cancelled
     tracking_no: Mapped[str] = mapped_column(String(128), default="")
     carrier: Mapped[str] = mapped_column(String(64), default="")  # 订单级承运商
+    # 订单规则在建批次时把决定固化到行上；之后即便规则被编辑，已经打印的
+    # 批次也不会在发货瞬间换仓/换物流。空值表示该批次由人工指定或走动态
+    # 库存路由兜底。
+    routing_rule_id: Mapped[str] = mapped_column(String(36), default="",
+                                                  index=True)
+    warehouse_id: Mapped[str] = mapped_column(String(36), default="",
+                                               index=True)
     shipped_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # ---- 行级拣配（二期批次 B · B2-4）----
     # 空 order_item_id ＝整单——存量行与「不指定行」的批次都是这个形态，
@@ -766,6 +822,36 @@ class ErpFulfillmentItem(Base):
     # 拣货、发货调用不必再重述一遍——两处各说一套正是错发的来源。
     order_item_id: Mapped[str] = mapped_column(String(36), default="")
     qty: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ErpFulfillmentRule(Base):
+    """订单物流/分仓规则：优先级最小且首个命中的规则生效。
+
+    条件与动作都限制在可审计的白名单内；规则只在建履约批次时求值，命中结果
+    随 ``ErpFulfillmentItem`` 固化，避免规则更新改变已进入仓库作业的订单。主
+    承运商不可用时，会按 ``fallback_carrier_ids`` 的稳定顺序选择第一个可用通道。
+    """
+    __tablename__ = "erp_fulfillment_rules"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "name",
+                         name="uq_erp_fulfillment_rules_tenant_name"),
+        Index("ix_erp_fulfillment_rules_tenant_priority",
+              "tenant_id", "enabled", "priority", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    priority: Mapped[int] = mapped_column(Integer, default=100)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    conditions_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    carrier_id: Mapped[str] = mapped_column(String(36), default="")
+    # 主通道不可用时按给定顺序尝试。这里只存租户内 Carrier UUID，不存密钥
+    # 或承运商的 API 请求体；渠道可用性由 ERP 服务的受限环境变量判断。
+    fallback_carrier_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    warehouse_id: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
 
 
 class ErpCarrier(Base):
@@ -778,7 +864,7 @@ class ErpCarrier(Base):
     code: Mapped[str] = mapped_column(String(32), default="")  # 业务码（如 SF_INTL）
     name: Mapped[str] = mapped_column(String(128))
     type: Mapped[str] = mapped_column(String(24), default="express")  # express/line/rail/sea/air
-    api_type: Mapped[str] = mapped_column(String(32), default="manual")  # manual/4px/yuntu/sf...
+    api_type: Mapped[str] = mapped_column(String(32), default="manual")  # manual/17track/4px/yuntu/sf...
     tracking_url: Mapped[str] = mapped_column(Text, default="")  # 查询URL模板，{tracking} 占位
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
@@ -842,6 +928,11 @@ class ErpWebsitePage(Base):
     seo_description: Mapped[str] = mapped_column(Text, default="")
     published_at: Mapped[datetime | None] = mapped_column(DateTime,
                                                            nullable=True)
+    # Separate editor and publication counters prevent a draft autosave from
+    # mutating a buyer-visible page.  Releases live in C5 storefront tables.
+    storefront_draft_revision: Mapped[int] = mapped_column(Integer, default=0)
+    storefront_published_revision: Mapped[int] = mapped_column(Integer, default=0)
+    storefront_release_counter: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
@@ -927,13 +1018,151 @@ class ErpWebsiteSeo(Base):
 # ============================================================
 # CRM（跨境 B2B 客户管理 + Agent 智能）：联系人 / 互动 / 任务
 # ============================================================
+class CrmPipeline(Base):
+    """Tenant-owned deal pipeline; stages are ordered within a pipeline."""
+    __tablename__ = "crm_pipelines"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "name", name="uq_crm_pipelines_tenant_name"),
+        Index("ix_crm_pipelines_tenant_default", "tenant_id", "is_default"),
+        Index(
+            "uq_crm_pipelines_tenant_active_default", "tenant_id",
+            unique=True,
+            postgresql_where=text("is_default AND archived_at IS NULL"),
+            sqlite_where=text("is_default = 1 AND archived_at IS NULL"),
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class CrmPipelineStage(Base):
+    """Tenant-owned stage definition, scoped to one pipeline."""
+    __tablename__ = "crm_pipeline_stages"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "pipeline_id", "key",
+                         name="uq_crm_pipeline_stages_tenant_pipeline_key"),
+        CheckConstraint("probability_bps >= 0 AND probability_bps <= 10000",
+                        name="ck_crm_pipeline_stage_probability"),
+        CheckConstraint("closed_state IN ('open', 'won', 'lost')",
+                        name="ck_crm_pipeline_stage_closed_state"),
+        CheckConstraint(
+            "(closed_state = 'open' AND is_closed = false) OR "
+            "(closed_state <> 'open' AND is_closed = true)",
+            name="ck_crm_pipeline_stage_closed_consistency"),
+        CheckConstraint(
+            "closed_state <> 'won' OR "
+            "(probability_bps = 10000 AND forecast_category = 'closed')",
+            name="ck_crm_pipeline_stage_won_semantics"),
+        CheckConstraint(
+            "closed_state <> 'lost' OR "
+            "(probability_bps = 0 AND forecast_category = 'omitted')",
+            name="ck_crm_pipeline_stage_lost_semantics"),
+        Index("ix_crm_pipeline_stages_tenant_pipeline_order",
+              "tenant_id", "pipeline_id", "sort_order", "id"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    pipeline_id: Mapped[str] = mapped_column(String(36), index=True)
+    key: Mapped[str] = mapped_column(String(32), default="")
+    name: Mapped[str] = mapped_column(String(128), default="")
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    probability_bps: Mapped[int] = mapped_column(Integer, default=0)
+    forecast_category: Mapped[str] = mapped_column(String(16), default="pipeline")
+    is_closed: Mapped[bool] = mapped_column(Boolean, default=False)
+    closed_state: Mapped[str] = mapped_column(String(8), default="open")
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class CrmAccount(Base):
+    """企业账户（销售 Account），租户内唯一名称。"""
+    __tablename__ = "crm_accounts"
+    __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_crm_accounts_tenant_name"),
+                      Index("ix_crm_accounts_tenant_owner", "tenant_id", "owner_id"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(160), default="")
+    domain: Mapped[str] = mapped_column(String(255), default="")
+    industry: Mapped[str] = mapped_column(String(96), default="")
+    country: Mapped[str] = mapped_column(String(64), default="")
+    owner_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class CrmDeal(Base):
+    """销售商机；阶段变更由 API append-only 写入历史表。"""
+    __tablename__ = "crm_deals"
+    __table_args__ = (Index("ix_crm_deals_tenant_stage", "tenant_id", "stage"),
+                      Index("ix_crm_deals_tenant_pipeline_stage", "tenant_id", "pipeline_id", "stage"),
+                      Index("ix_crm_deals_tenant_owner", "tenant_id", "owner_id"))
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    account_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    contact_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    pipeline_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    stage: Mapped[str] = mapped_column(String(32), default="qualification", index=True)
+    amount_cents: Mapped[int] = mapped_column(Integer, default=0)
+    probability_bps: Mapped[int] = mapped_column(Integer, default=0)
+    forecast_category: Mapped[str] = mapped_column(String(16), default="pipeline")
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    expected_close_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
+    outcome_reason: Mapped[str] = mapped_column(String(255), default="")
+    owner_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class CrmDealStageHistory(Base):
+    """商机阶段历史，禁止更新/删除，供漏斗转化分析。"""
+    __tablename__ = "crm_deal_stage_history"
+    __table_args__ = (
+        Index("ix_crm_deal_stage_history_tenant_deal", "tenant_id", "deal_id"),
+        Index("ix_crm_deal_stage_history_tenant_pipeline", "tenant_id", "pipeline_id"),
+        Index("ix_crm_deal_stage_history_tenant_from_pipeline_stage",
+              "tenant_id", "from_pipeline_id", "from_stage"),
+        Index("ix_crm_deal_stage_history_tenant_to_pipeline_stage",
+              "tenant_id", "to_pipeline_id", "to_stage"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    deal_id: Mapped[str] = mapped_column(String(36), index=True)
+    # ``pipeline_id`` remains the destination-pipeline compatibility field.
+    # Explicit endpoints preserve cross-pipeline transitions without having
+    # to infer the origin from a stage key that may exist in many pipelines.
+    pipeline_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    from_pipeline_id: Mapped[str] = mapped_column(String(36), default="")
+    to_pipeline_id: Mapped[str] = mapped_column(String(36), default="")
+    from_stage: Mapped[str] = mapped_column(String(32), default="")
+    to_stage: Mapped[str] = mapped_column(String(32), default="")
+    changed_by: Mapped[str] = mapped_column(String(36), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+
+
 class CrmContact(Base):
     """客户档案：跨境 B2B 买家 / 采购人。跟随商家租户（卖家视角）。"""
     __tablename__ = "crm_contacts"
+    __table_args__ = (
+        Index("ix_crm_contacts_tenant_merged_into", "tenant_id",
+              "merged_into_id"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     name: Mapped[str] = mapped_column(String(128), default="")
     company: Mapped[str] = mapped_column(String(160), default="")
+    account_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     email: Mapped[str] = mapped_column(String(255), default="")
     phone: Mapped[str] = mapped_column(String(64), default="")
     # 跨境属性：国家 / 语言 / 时区 / 结算币种
@@ -952,10 +1181,56 @@ class CrmContact(Base):
     health_score: Mapped[int] = mapped_column(Integer, default=100)
     ai_summary: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(24), default="lead", index=True)
+    lead_source: Mapped[str] = mapped_column(String(48), default="")
+    owner_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    lifecycle_stage: Mapped[str] = mapped_column(String(32), default="lead", index=True)
+    custom_fields: Mapped[dict] = mapped_column(JSON, default=dict)
     note: Mapped[str] = mapped_column(Text, default="")
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    merged_into_id: Mapped[str | None] = mapped_column(String(36), nullable=True,
+                                                       index=False)
+    merged_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  onupdate=now)
+
+
+class CrmPropertyDefinition(Base):
+    """Tenant-owned definition for a typed custom contact property."""
+    __tablename__ = "crm_property_definitions"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "key", name="uq_crm_property_definitions_tenant_key"),
+        Index("ix_crm_property_definitions_tenant_status_sort", "tenant_id", "status", "sort"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    key: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    type: Mapped[str] = mapped_column(String(16), default="text")
+    options: Mapped[list] = mapped_column(JSON, default=list)
+    required: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(16), default="active", index=True)
+    sort: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class CrmSavedView(Base):
+    """Tenant-owned reusable CRM contact list view."""
+    __tablename__ = "crm_saved_views"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "name", name="uq_crm_saved_views_tenant_name"),
+        Index("ix_crm_saved_views_tenant_status", "tenant_id", "status"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    filters: Mapped[dict] = mapped_column(JSON, default=dict)
+    columns: Mapped[list] = mapped_column(JSON, default=list)
+    sort: Mapped[list] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(16), default="active", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
 
 
 class CrmInteraction(Base):
@@ -963,6 +1238,7 @@ class CrmInteraction(Base):
     __tablename__ = "crm_interactions"
     __table_args__ = (
         Index("ix_crm_interactions_tenant_contact", "tenant_id", "contact_id"),
+        UniqueConstraint("tenant_id", "external_id", name="uq_crm_interactions_tenant_external_id"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
@@ -972,6 +1248,11 @@ class CrmInteraction(Base):
     summary: Mapped[str] = mapped_column(Text, default="")
     sentiment: Mapped[str] = mapped_column(String(16), default="")
     agent_drafted: Mapped[bool] = mapped_column(default=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
+    source: Mapped[str] = mapped_column(String(32), default="")
+    external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    correction_of_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)
 
 
@@ -989,4 +1270,5 @@ class CrmTask(Base):
     due_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
     done: Mapped[bool] = mapped_column(default=False, index=True)
     note: Mapped[str] = mapped_column(Text, default="")
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now, index=True)

@@ -15,6 +15,24 @@ def _has(name: str) -> bool:
     return sa.inspect(op.get_bind()).has_table(name)
 
 
+def _object_inventory_checks() -> tuple[str, str]:
+    """Return SQLite/PostgreSQL-compatible substring checks.
+
+    ``instr`` is SQLite-only while PostgreSQL uses ``strpos``.  Migrations run
+    against both engines in local verification and VPS production.
+    """
+    contains = "strpos" if op.get_bind().dialect.name == "postgresql" else "instr"
+    return (
+        "length(trim(bucket)) > 0 AND "
+        f"{contains}(bucket, '://') = 0 AND {contains}(bucket, '@') = 0 "
+        f"AND {contains}(bucket, '/') = 0",
+        "length(trim(object_key)) > 0 AND substr(object_key, 1, 1) != '/' "
+        "AND substr(object_key, -1, 1) != '/' AND "
+        f"{contains}(object_key, '://') = 0 AND {contains}(object_key, '@') = 0 "
+        f"AND {contains}(object_key, '\\') = 0 AND {contains}(object_key, '..') = 0",
+    )
+
+
 def upgrade() -> None:
     if not _has("dataset_version_deletion_governance"):
         op.create_table(
@@ -53,6 +71,7 @@ def upgrade() -> None:
                         "dataset_version_deletion_governance", ["tenant_id", "env"])
 
     if not _has("dataset_published_object_inventory"):
+        bucket_check, key_check = _object_inventory_checks()
         op.create_table(
             "dataset_published_object_inventory",
             sa.Column("id", sa.String(36), primary_key=True),
@@ -71,13 +90,9 @@ def upgrade() -> None:
             sa.UniqueConstraint("dataset_version_id",
                                 name="uq_dataset_published_object_inventory_version"),
             sa.CheckConstraint("version >= 1", name="ck_dataset_published_object_inventory_version"),
-            sa.CheckConstraint("length(trim(bucket)) > 0 AND strpos(bucket, '://') = 0 "
-                               "AND strpos(bucket, '@') = 0 AND strpos(bucket, '/') = 0",
+            sa.CheckConstraint(bucket_check,
                                name="ck_dataset_published_object_inventory_bucket"),
-            sa.CheckConstraint("length(trim(object_key)) > 0 AND substr(object_key, 1, 1) != '/' "
-                               "AND substr(object_key, -1, 1) != '/' AND strpos(object_key, '://') = 0 "
-                               "AND strpos(object_key, '@') = 0 AND strpos(object_key, '\\') = 0 "
-                               "AND strpos(object_key, '..') = 0",
+            sa.CheckConstraint(key_check,
                                name="ck_dataset_published_object_inventory_key"),
             sa.CheckConstraint("length(content_sha256) = 64",
                                name="ck_dataset_published_object_inventory_sha256"),

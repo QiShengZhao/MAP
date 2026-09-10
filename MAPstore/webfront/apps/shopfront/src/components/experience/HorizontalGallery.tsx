@@ -26,15 +26,15 @@ export function HorizontalGallery({
       <div className="mx-auto max-w-[1500px] px-4">
         <div className="mb-6 flex items-end justify-between gap-4">
           <div>
-            {eyebrow && <p className="text-xs font-semibold uppercase tracking-[0.22em] text-cobalt-500">{eyebrow}</p>}
-            <h2 className="font-serif text-2xl font-semibold text-ink sm:text-3xl">{title}</h2>
+            {eyebrow && <p className="text-xs font-semibold uppercase tracking-[0.22em] text-action-500">{eyebrow}</p>}
+            <h2 className="font-sans text-2xl font-semibold text-ink sm:text-3xl">{title}</h2>
           </div>
           <div className="flex gap-2">
             <button
               type="button"
               aria-label={t("home.scrollLeft")}
               onClick={() => scrollBy(-1)}
-              className="hidden h-10 w-10 items-center justify-center rounded-full border border-line text-ink-dim transition-colors hover:border-cobalt-300 hover:text-cobalt-700 sm:flex"
+              className="hidden h-10 w-10 items-center justify-center rounded-full border border-line text-ink-dim transition-colors hover:border-action-300 hover:text-action-700 sm:flex"
             >
               ←
             </button>
@@ -42,7 +42,7 @@ export function HorizontalGallery({
               type="button"
               aria-label={t("home.scrollRight")}
               onClick={() => scrollBy(1)}
-              className="hidden h-10 w-10 items-center justify-center rounded-full border border-line text-ink-dim transition-colors hover:border-cobalt-300 hover:text-cobalt-700 sm:flex"
+              className="hidden h-10 w-10 items-center justify-center rounded-full border border-line text-ink-dim transition-colors hover:border-action-300 hover:text-action-700 sm:flex"
             >
               →
             </button>
@@ -63,7 +63,7 @@ export function HorizontalGallery({
         </div>
         {to && (
           <div className="mt-4">
-            <Link to={to} className="text-sm font-medium link-cobalt">
+            <Link to={to} className="text-sm font-medium link-action">
               {t("common.viewAll")} →
             </Link>
           </div>

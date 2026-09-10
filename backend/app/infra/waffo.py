@@ -91,9 +91,15 @@ class PancakeClient:
         # 与签名哈希保持一致：紧凑序列化
         body_str = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
         headers = self.sign_headers("POST", path, body_str)
-        async with httpx.AsyncClient(timeout=self.timeout) as cli:
-            resp = await cli.post(self.base_url + path,
-                                  headers=headers, content=body_str)
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as cli:
+                resp = await cli.post(self.base_url + path,
+                                      headers=headers, content=body_str)
+        except httpx.HTTPError as exc:
+            # Checkout callers handle WaffoError by compensating any already
+            # reserved stock.  Letting a transport exception escape would
+            # bypass that recovery branch and strand a pending checkout.
+            raise WaffoError(0, [{"message": "waffo transport unavailable"}]) from exc
         try:
             data = resp.json()
         except Exception:

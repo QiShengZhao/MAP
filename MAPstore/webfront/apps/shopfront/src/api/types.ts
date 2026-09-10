@@ -1,10 +1,21 @@
+export interface SalePolicy {
+  kind?: 'physical' | 'digital' | 'subscription' | 'custom' | 'preorder';
+  production_days?: number; interval?: string; interval_count?: number; dispatch_by?: string;
+  digital_name?: string;
+  custom_fields?: Array<{ key: string; label: string; kind: 'text' | 'choice'; required: boolean; max_length: number; choices: string[] }>;
+}
+
 // 与后端 /v1/shop/* 真实响应对齐（MAPstore storefront 字段契约）
 export interface ProductVariant {
   id: string;
   label?: string;
   sku?: string;
+  options?: Record<string, string>;
   price_cents: number;
   stock?: number;
+  in_stock?: boolean;
+  image_url?: string;
+  weight_g?: number;
 }
 
 export interface ProductRating {
@@ -13,6 +24,9 @@ export interface ProductRating {
 }
 
 export interface Product {
+  sale_policy?: SalePolicy;
+  purchase_limit?: number;
+  seller?: { tenant_id: string; store_slug: string; store_name: string };
   id: string;
   name: string;
   slug?: string;
@@ -28,6 +42,9 @@ export interface Product {
   category?: string;
   badges?: string[];
   variants?: ProductVariant[];
+  has_variants?: boolean;
+  /** 后台维护的规格维度顺序，例如 ["Color", "Size"]。 */
+  option_names?: string[];
   price_from?: boolean;
   /* 价税展示（B4）。后端总是给全这几个键，可选是为了兼容 mock 与旧缓存响应。
      price_cents 的语义没变：含税报价下它本就是含税价，不含税报价下是净价。
@@ -64,6 +81,8 @@ export interface Category {
   id: string;
   name: string;
   slug?: string;
+  /** 空字符串为一级部门；公开接口的 children 在客户端扁平化时补回父级。 */
+  parent_id?: string;
   icon?: string;
   image_url?: string;
   description?: string;
@@ -72,6 +91,8 @@ export interface Category {
 
 export interface Shop {
   id: string;
+  store_slug: string;
+  tenant_id?: string;
   /** 已按当前 UI 语种本地化的店名（后端按 ?lang= 返回） */
   store_name: string;
   store_logo?: string;
@@ -106,6 +127,9 @@ export interface ReviewableItem {
 }
 
 export interface CartItem {
+  customization?: Record<string, string>;
+  cart_revision?: string;
+  sale_policy?: SalePolicy;
   id: string;
   productId: string;
   name: string;
@@ -114,11 +138,119 @@ export interface CartItem {
   currency: string;
   qty: number;
   slug?: string;
+  variant_id?: string;
+  variant_sku?: string;
+  variant_label?: string;
+  /** Seller store slug. Empty means the first-party platform store. */
+  shop?: string;
+}
+
+export interface CheckoutResult {
+  order_id: string;
+  order_no: string;
+  total_cents: number;
+  checkout_url: string;
+  expires_at?: string | null;
+  guest_token?: string | null;
+}
+
+export interface OrderItemSummary {
+  id?: string;
+  sale_policy?: SalePolicy;
+  customization?: Record<string, string>;
+  product_name: string;
+  qty: number;
+  unit_price_cents: number;
+  variant_sku?: string;
+  variant_label?: string;
+}
+
+export interface OrderSummary {
+  id: string;
+  order_no: string;
+  status: string;
+  currency: string;
+  total_cents: number;
+  created_at: string;
+  /** Only present when the order API freshly verifies a resumable provider session. */
+  checkout_url?: string;
+  paid_at?: string | null;
+  items?: OrderItemSummary[];
+  refund_request?: string | null;
+  shipment_status?: string | null;
+}
+
+export interface ShipmentDetail {
+  id: string;
+  carrier: string;
+  tracking_no: string;
+  status: string;
+  shipped_at?: string | null;
+  delivered_at?: string | null;
+  items: Array<{ order_item_id: string; product_name: string; qty: number }>;
+  events: Array<{ occurred_at?: string | null; location: string; description: string }>;
+}
+
+export interface OrderDetail extends OrderSummary {
+  subtotal_cents?: number;
+  shipping_fee_cents?: number;
+  discount_cents?: number;
+  coupon_code?: string;
+  address?: Record<string, unknown>;
+  refunded_cents?: number;
+  tax_cents?: number;
+  duty_cents?: number;
+  incoterm?: string;
+  tax_collected_cents?: number;
+  shipments?: ShipmentDetail[];
+  shipment?: ShipmentDetail | null;
+}
+
+export interface ReturnRequest {
+  id: string;
+  rma_no: string;
+  order_id: string;
+  status: string;
+  reason: string;
+  items: Array<{ order_item_id: string; qty: number }>;
+  refund_amount_cents: number;
+  return_address?: Record<string, unknown>;
+  carrier?: string;
+  tracking_no?: string;
+  note?: string;
+  created_at: string;
+  approved_at?: string | null;
+  shipped_at?: string | null;
+  received_at?: string | null;
+  refunded_at?: string | null;
 }
 
 export interface ProductListResult {
+  currencies?: string[];
   items: Product[];
   total: number;
+  /** Search-service zero-result contract. These are real server suggestions,
+   * not client-generated recommendations. */
+  fallback?: boolean;
+  suggestions?: Product[];
+  did_you_mean?: string | null;
+  facets?: {
+    categories?: Array<{ id: string; count: number }>;
+    price_buckets?: Array<{ key: string; min_cents: number; max_cents?: number | null; count: number }>;
+    tags?: Array<{ tag: string; count: number }>;
+  };
+}
+
+/** Public marketplace catalogue filters. Price values are integer minor units and are inclusive. */
+export interface MarketplaceProductsParams {
+  page?: number | null;
+  page_size?: number | null;
+  limit?: number | null;
+  currency?: string | null;
+  min_price_cents?: number | null;
+  max_price_cents?: number | null;
+  /** Null means an omitted URL filter; req() removes it before the real request. */
+  [key: string]: string | number | boolean | null | undefined;
 }
 
 export interface BlogPost {

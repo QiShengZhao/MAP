@@ -10,7 +10,7 @@ import {
   type WorkflowEdge,
   type WorkflowNode,
 } from "@map/shared";
-import { erpApi } from "../../api";
+import { agentApi } from "../../agentApi";
 
 const NODE_W = 190;
 const NODE_H: Record<string, number> = {
@@ -96,7 +96,7 @@ export function WorkflowEditorPage() {
 
   const { data: wf, isLoading } = useQuery({
     queryKey: ["workflow", workflowId],
-    queryFn: () => erpApi(api).agentWorkflow(workflowId ?? ""),
+    queryFn: () => agentApi(api).agentWorkflow(workflowId ?? ""),
     enabled: !!workflowId,
   });
 
@@ -137,11 +137,11 @@ export function WorkflowEditorPage() {
   const skills = useQuery({ queryKey: ["skills"], queryFn: () => user.listSkills() });
   const mcpServers = useQuery({
     queryKey: ["mcp-servers"],
-    queryFn: () => erpApi(api).agentMcpServers(),
+    queryFn: () => agentApi(api).agentMcpServers(),
   });
   const workflows = useQuery({
     queryKey: ["workflows"],
-    queryFn: () => erpApi(api).agentWorkflows(),
+    queryFn: () => agentApi(api).agentWorkflows(),
   });
 
   function onErr(e: unknown) {
@@ -270,7 +270,7 @@ export function WorkflowEditorPage() {
 
   const save = useMutation({
     mutationFn: () =>
-      erpApi(api).updateAgentWorkflow(workflowId ?? "", {
+      agentApi(api).updateAgentWorkflow(workflowId ?? "", {
         ...draft(),
         description: wfDesc,
         enabled: wf?.enabled ?? true,
@@ -286,7 +286,7 @@ export function WorkflowEditorPage() {
   });
 
   const validate = useMutation({
-    mutationFn: () => erpApi(api).validateAgentWorkflow(workflowId ?? "", draft()),
+    mutationFn: () => agentApi(api).validateAgentWorkflow(workflowId ?? "", draft()),
     onSuccess: () => {
       // 校验通过不代表已保存，不置 saved
       setErr("");
@@ -297,7 +297,7 @@ export function WorkflowEditorPage() {
 
   const trigger = useMutation({
     mutationFn: (payload: Record<string, unknown>) =>
-      erpApi(api).triggerAgentWorkflow(workflowId ?? "", payload),
+      agentApi(api).triggerAgentWorkflow(workflowId ?? "", payload),
     onSuccess: (res) => {
       setErr("");
       navigate(`/agent/workflow-runs/${res.run_id}`);

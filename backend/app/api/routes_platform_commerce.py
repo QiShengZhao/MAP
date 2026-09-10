@@ -5,6 +5,9 @@ forwarded to the physical database owner and no commerce ORM is imported here.
 """
 from __future__ import annotations
 
+import json
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
@@ -15,11 +18,13 @@ from app.infra.commerce_admin_client import (
     catalog_admin_client, order_admin_client,
 )
 from app.infra.db import get_db
+from app.infra.erp_events_client import erp_events_client
 from app.infra.redis_client import get_redis
 
 
 router = APIRouter()
 padm = Depends(require_platform_admin)
+log = logging.getLogger("api.platform.commerce")
 
 
 async def _platform_tenant(db) -> str:
@@ -39,6 +44,38 @@ async def _order(request: Request, db) -> object:
         request, platform_tenant_id=await _platform_tenant(db))
 
 
+async def _record_payment_channel_audit(request: Request, auth: AuthContext,
+                                        response) -> None:
+    """Best-effort audit delivery after the Order-owned operation committed.
+
+    The channel mutation is authoritative once the Order response is received.
+    An ERP audit transport failure must be observable, but cannot turn that
+    completed mutation into an HTTP error that prompts an operator retry.
+    """
+    suffix = request.url.path.removeprefix(
+        "/v1/platform/payment-channels").strip("/")
+    provider = suffix.split("/", 1)[0] if suffix else ""
+    action = {"GET": "payment_channel.viewed",
+              "POST": "payment_channel.created",
+              "PUT": "payment_channel.updated",
+              "DELETE": "payment_channel.deleted"}[request.method]
+    if suffix.endswith("/probe"):
+        action = "payment_channel.probed"
+    try:
+        safe_body = json.loads(bytes(response.body)) if response.body else {}
+    except (TypeError, ValueError):
+        safe_body = {}
+    try:
+        await erp_events_client.record_audit(
+            tenant_id=auth.tenant_id, actor_id=auth.user_id,
+            actor_kind=auth.actor_kind, action=action,
+            entity_type="payment_channel", entity_id=provider,
+            after=safe_body,
+            metadata={"source": "platform_commerce_facade"})
+    except Exception:  # audit is post-commit observability, never user outcome
+        log.exception("payment-channel audit delivery failed after owner success")
+
+
 
 # Fixed routes are intentionally declared before parameter routes.  These are
 # the stable /v1/platform contracts; the owning services expose the matching
@@ -56,6 +93,7 @@ async def _order(request: Request, db) -> object:
 @router.api_route("/reviews/{review_id}/moderate", methods=["POST"])
 @router.api_route("/reviews/{review_id}", methods=["DELETE"])
 @router.api_route("/shop/blog", methods=["GET", "POST"])
+@router.api_route("/shop/blog/{post_id}/products", methods=["GET", "PUT"])
 @router.api_route("/shop/blog/{post_id}", methods=["PUT", "DELETE"])
 @router.api_route("/shop/newsletter", methods=["GET"])
 @router.api_route("/shop/referrals", methods=["GET"])
@@ -63,6 +101,8 @@ async def _order(request: Request, db) -> object:
 @router.api_route("/content/{content_id}", methods=["PUT", "DELETE"])
 async def catalog_admin_facade(request: Request, auth: AuthContext = padm,
                                db=Depends(get_db)):
+    if request.url.path.startswith("/v1/platform/products") and request.method != "GET":
+        raise HTTPException(403, "self-operated products require a dedicated store account")
     return await _catalog(request, db)
 
 
@@ -80,6 +120,8 @@ async def catalog_admin_facade(request: Request, auth: AuthContext = padm,
 @router.api_route("/payment-channels/{provider}/probe", methods=["POST"])
 @router.api_route("/orders/export.csv", methods=["GET"])
 @router.api_route("/orders", methods=["GET"])
+@router.api_route("/orders/erp-stock-outbox", methods=["GET"])
+@router.api_route("/orders/erp-stock-outbox/{outbox_id}/replay", methods=["POST"])
 @router.api_route("/orders/{order_id}/ship", methods=["POST"])
 @router.api_route("/orders/{order_id}/refund", methods=["POST"])
 @router.api_route("/refund-requests", methods=["GET"])
@@ -91,17 +133,39 @@ async def catalog_admin_facade(request: Request, auth: AuthContext = padm,
 @router.api_route("/shipments/{shipment_id}/tracking", methods=["GET"])
 async def order_admin_facade(request: Request, auth: AuthContext = padm,
                              db=Depends(get_db)):
-    return await _order(request, db)
+    path = request.url.path
+    if (path.startswith("/v1/platform/coupons") or
+            (request.method != "GET" and any(part in path for part in (
+                "/orders/", "/returns/", "/refund-requests/", "/shipments/")))):
+        raise HTTPException(403, "store operations require a dedicated store account")
+    response = await _order(request, db)
+    if request.url.path.startswith("/v1/platform/payment-channels"):
+        # Authentication and actor identity are Platform-owned, so the
+        # administrative audit belongs here while channel state remains
+        # exclusively Order-owned.  Only the already-redacted response is
+        # recorded; request bodies may contain a plaintext secret.
+        await _record_payment_channel_audit(request, auth, response)
+    return response
 
 
 @router.api_route("/shops/{tenant_id}/settlement", methods=["GET"])
 @router.api_route("/payouts", methods=["GET"])
 @router.api_route("/payouts/{payout_id}/settle", methods=["POST"])
-@router.api_route("/payouts/webhook", methods=["POST"])
 async def order_admin_settlement_facade(request: Request,
                                         auth: AuthContext = padm,
                                         db=Depends(get_db)):
     return await _order(request, db)
+
+
+@router.api_route("/payouts/webhook", methods=["POST"])
+async def payout_provider_webhook_facade(request: Request):
+    """Forward a provider webhook without platform-admin authentication.
+
+    The Order owner verifies the provider signature against the untouched body;
+    the platform only supplies the service-to-service token and preserves the
+    upstream response.  A webhook must never be forced through ``padm``.
+    """
+    return await order_admin_client.forward_provider_webhook(request)
 
 
 @router.api_route("/purchase-orders", methods=["GET", "POST"])
@@ -117,6 +181,9 @@ async def order_admin_settlement_facade(request: Request,
 @router.api_route("/inventory", methods=["GET"])
 async def catalog_ops_facade(request: Request, auth: AuthContext = padm,
                              db=Depends(get_db)):
+    if (request.url.path.startswith("/v1/platform/purchase-orders") or
+            (request.url.path.startswith("/v1/platform/products/") and request.method != "GET")):
+        raise HTTPException(403, "store operations require a dedicated store account")
     return await _catalog(request, db)
 
 
@@ -132,7 +199,7 @@ async def erp_ops_facade(request: Request, auth: AuthContext = padm,
 # SellerShop belongs to PLATFORM (tenant onboarding), so these five operations
 # legitimately remain in the platform database.  Commerce balances/payouts are
 # deliberately not here; they are routed to Order above.
-def _shop_public(row: SellerShop) -> dict:
+def _shop_public(row: SellerShop, commerce_kind: str = "merchant") -> dict:
     return {
         "id": row.id, "tenant_id": row.tenant_id,
         "store_name": row.store_name, "store_slug": row.store_slug,
@@ -140,6 +207,7 @@ def _shop_public(row: SellerShop) -> dict:
         "status": row.status,
         "commission_rate_bps": row.commission_rate_bps,
         "contact_email": row.contact_email,
+        "commerce_kind": commerce_kind,
         "created_at": row.created_at.isoformat(),
         "updated_at": row.updated_at.isoformat(),
     }
@@ -158,6 +226,9 @@ async def admin_list_shops(status: str = "", keyword: str = "",
                            page: int = Query(1, ge=1),
                            page_size: int = Query(50, ge=1, le=200),
                            auth: AuthContext = padm, db=Depends(get_db)):
+    # Only this padm-protected cross-tenant read receives service context.
+    from app.infra.db import set_service_context
+    await set_service_context(db)
     stmt = select(SellerShop)
     if status:
         stmt = stmt.where(SellerShop.status == status)
@@ -170,8 +241,12 @@ async def admin_list_shops(status: str = "", keyword: str = "",
     rows = (await db.scalars(stmt.order_by(SellerShop.created_at.desc())
                              .offset((page - 1) * page_size)
                              .limit(page_size))).all()
+    kinds = dict((await db.execute(select(
+        Tenant.id, Tenant.commerce_kind).where(
+        Tenant.id.in_([row.tenant_id for row in rows])))).all()) if rows else {}
     return {"total": int(total or 0), "page": page, "page_size": page_size,
-            "shops": [_shop_public(row) for row in rows]}
+            "shops": [_shop_public(row, kinds.get(row.tenant_id, "merchant"))
+                      for row in rows]}
 
 
 @router.put("/shops/{tenant_id}")
@@ -225,6 +300,8 @@ async def _set_shop_status(db, tenant_id: str, action: str) -> dict:
     # commerce service implementation.
     redis = await get_redis()
     await redis.delete("shop:tenant-ids")
+    from app.infra.simple_cache import invalidate_prefix
+    await invalidate_prefix("shopid:")
     return {"ok": True, "tenant_id": tenant_id, "status": shop.status}
 
 

@@ -15,13 +15,13 @@ export function AnnouncementBar() {
   );
   if (item.link_url && !item.link_url.startsWith("/")) {
     return (
-      <div className="bg-cobalt-700 px-4 py-1.5 text-center text-white">
+      <div className="bg-action-700 px-4 py-1.5 text-center text-white">
         <a href={item.link_url} className="hover:underline">{inner}</a>
       </div>
     );
   }
   return (
-    <div className="bg-cobalt-700 px-4 py-1.5 text-center text-white">
+    <div className="bg-action-700 px-4 py-1.5 text-center text-white">
       {item.link_url ? (
         <SmartLink to={item.link_url} className="hover:underline">{inner}</SmartLink>
       ) : inner}
@@ -41,7 +41,7 @@ export function BannerCarousel() {
           const tile = (
             <>
               <img src={b.image_url} alt={b.title || b.handle}
-                className="h-44 w-full rounded-2xl bg-cobalt-50 object-cover" loading="lazy" />
+                className="h-44 w-full rounded-2xl bg-action-50 object-cover" loading="lazy" />
               {b.title && <p className="mt-1 text-sm font-medium text-ink">{b.title}</p>}
             </>
           );
@@ -71,7 +71,7 @@ export function CmsPage() {
   if (storefront.data) {
     return (
       <Container className="py-12">
-        <h1 className="font-serif text-3xl text-ink">{storefront.data.title}</h1>
+        <h1 className="font-sans text-3xl text-ink">{storefront.data.title}</h1>
         <div className="mt-6 flex flex-col gap-8">
           {(storefront.data.modules ?? []).map((module: Record<string, any>, i: number) => (
             <StorefrontModule key={`${module.type}-${i}`} module={module} />
@@ -90,7 +90,7 @@ export function CmsPage() {
   }
   return (
     <Container className="py-12">
-      <h1 className="font-serif text-3xl text-ink">{page.title}</h1>
+      <h1 className="font-sans text-3xl text-ink">{page.title}</h1>
       <div className="mt-6 max-w-3xl space-y-4 leading-relaxed text-ink-dim">
         {paragraphs.map((p, i) => <p key={i}>{p}</p>)}
       </div>
@@ -102,13 +102,13 @@ function StorefrontModule({ module }: { module: Record<string, any> }) {
   switch (module.type) {
     case "hero":
       return (
-        <section className="overflow-hidden rounded-2xl bg-cobalt-50">
+        <section className="overflow-hidden rounded-2xl bg-action-50">
           {module.image_url && (
             <img src={module.image_url} alt={module.title || ""}
               className="h-56 w-full object-cover" />
           )}
           <div className="p-6">
-            {module.title && <h2 className="font-serif text-2xl text-ink">{module.title}</h2>}
+            {module.title && <h2 className="font-sans text-2xl text-ink">{module.title}</h2>}
             {module.body && <p className="mt-2 whitespace-pre-wrap text-ink-dim">{module.body}</p>}
           </div>
         </section>
@@ -131,7 +131,7 @@ function StorefrontModule({ module }: { module: Record<string, any> }) {
       return (
         <SmartLink to={`/shop?collection=${encodeURIComponent(module.handle || "")}`}
           className="card-surface block p-6 transition hover:-translate-y-0.5">
-          <h2 className="font-serif text-2xl text-ink">{module.title || module.handle || "Shop collection"}</h2>
+          <h2 className="font-sans text-2xl text-ink">{module.title || module.handle || "Shop collection"}</h2>
           {module.body && <p className="mt-2 text-ink-dim">{module.body}</p>}
         </SmartLink>
       );

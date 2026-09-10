@@ -4,11 +4,11 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, or_, and_
 
 from MAPstore.runtime.auth import AuthContext, get_auth
 from MAPstore.backend.domain.support_models import SupportMessage, SupportReplyTemplate, SupportTicket
-from app.infra.db import get_db_for
+from app.infra.db import get_db_for, set_service_context, set_tenant_context
 from app.infra.service_client import order_client, platform_client
 from app.infra.db_bindings import SUPPORT
 from MAPstore.services.shop_support import support_flow as flow
@@ -102,7 +102,7 @@ def _ticket_row(ticket: SupportTicket, order_no: str = "") -> dict:
         "sla_breached": bool(getattr(ticket, "sla_breached", False)),
         "assignee_id": getattr(ticket, "assignee_id", None) or None,
         "order_id": ticket.order_id,
-        "order_no": order_no,
+        "order_no": order_no or ticket.order_no,
         "message_count": ticket.message_count or 0,
         "is_guest": not ticket.user_id,
         "created_at": ticket.created_at.isoformat(),
@@ -124,10 +124,10 @@ def _message_json(msg: SupportMessage) -> dict:
 async def _load_messages(db, ticket_id: str, limit: int = 200) -> list[dict]:
     rows = (await db.scalars(
         select(SupportMessage)
-        .where(SupportMessage.ticket_id == ticket_id)
-        .order_by(SupportMessage.created_at.asc(), SupportMessage.id.asc())
+        .where(SupportMessage.ticket_id == ticket_id, SupportMessage.author_kind.notin_(("note", "event")))
+        .order_by(SupportMessage.created_at.desc(), SupportMessage.id.desc())
         .limit(limit))).all()
-    return [_message_json(m) for m in rows]
+    return [_message_json(m) for m in reversed(rows)]
 
 
 async def _ticket_detail(db, ticket: SupportTicket) -> dict:
@@ -141,16 +141,17 @@ async def _ticket_detail(db, ticket: SupportTicket) -> dict:
 
 
 async def _append(db, ticket: SupportTicket, body: str, *, by_agent: bool,
-                  user_id: str | None, author_name: str = "") -> None:
+                  user_id: str | None, author_name: str = "") -> SupportMessage:
     """追加一条消息：只 INSERT，不碰已有行，天然没有并发覆盖问题。"""
-    db.add(SupportMessage(
+    message = SupportMessage(
         tenant_id=ticket.tenant_id,
         ticket_id=ticket.id,
         author_kind="agent" if by_agent else "customer",
         user_id=user_id,
         author_name=author_name or "",
         body=body,
-    ))
+    )
+    db.add(message)
     ticket.message_count = (ticket.message_count or 0) + 1
     ticket.last_reply_at = _now()
     ticket.updated_at = _now()
@@ -162,6 +163,8 @@ async def _append(db, ticket: SupportTicket, body: str, *, by_agent: bool,
         ticket.first_reply_at = _now()
         if ticket.sla_due_at and ticket.first_reply_at <= ticket.sla_due_at:
             ticket.sla_breached = False
+
+    return message
 
 
 async def _notify_reply(db, ticket: SupportTicket, by_agent: bool,
@@ -197,7 +200,7 @@ def _is_agent(auth: AuthContext, ticket: SupportTicket | None = None) -> bool:
     """
     if auth.is_platform_admin:
         return True
-    if (ticket is not None and ticket.tenant_id == auth.tenant_id
+    if (ticket is not None and auth.tenant_id == (ticket.seller_tenant_id or ticket.tenant_id)
             and auth.is_admin):
         return ticket.user_id != auth.user_id
     return False
@@ -211,10 +214,12 @@ def _visible(q, auth: AuthContext):
     """
     if auth.is_platform_admin:
         return q
-    q = q.where(SupportTicket.tenant_id == auth.tenant_id)
-    if not auth.is_admin:
-        q = q.where(SupportTicket.user_id == auth.user_id)
-    return q
+    own = and_(SupportTicket.tenant_id == auth.tenant_id, SupportTicket.user_id == auth.user_id)
+    if auth.is_admin:
+        return q.where(or_(own, SupportTicket.seller_tenant_id == auth.tenant_id,
+                           and_(SupportTicket.seller_tenant_id == "", SupportTicket.tenant_id == auth.tenant_id)))
+    return q.where(own)
+
 
 
 def _order_by(sort: str):
@@ -236,9 +241,11 @@ def _order_by(sort: str):
     return (active_first.asc(), rank.desc(), *recent)
 
 
-async def _get_owned(db, ticket_id: str, auth: AuthContext) -> SupportTicket:
-    ticket = await db.scalar(_visible(
-        select(SupportTicket).where(SupportTicket.id == ticket_id), auth))
+async def _get_owned(db, ticket_id: str, auth: AuthContext, *, lock: bool = False) -> SupportTicket:
+    if auth.is_platform_admin:
+        await set_service_context(db)
+    statement = _visible(select(SupportTicket).where(SupportTicket.id == ticket_id), auth)
+    ticket = await db.scalar(statement.with_for_update() if lock else statement)
     # 无权访问一律 404，不用 403——403 会确认工单号确实存在
     if not ticket:
         raise HTTPException(404, "ticket not found")
@@ -255,6 +262,7 @@ async def _guest_ticket(db, order_no: str, token: str,
     order = await order_client.verify_guest_order(order_no, token, db=db)
     if not order:
         raise HTTPException(404, "order not found")
+    await set_service_context(db)  # order token was verified by its owner above
     q = select(SupportTicket).where(SupportTicket.order_id == order["id"],
                                     SupportTicket.user_id.is_(None))
     if ticket_id:
@@ -273,6 +281,7 @@ async def _guest_ticket(db, order_no: str, token: str,
 async def create_ticket(req: TicketIn, auth: AuthContext = Depends(get_auth),
                         db=Depends(get_db)):
     order_id = None
+    order = None
     if req.order_id:
         # 只能挂自己的订单，否则工单会泄露他人订单号（归属校验在 order 域）
         order = await order_client.order_brief_for_user(
@@ -288,11 +297,16 @@ async def create_ticket(req: TicketIn, auth: AuthContext = Depends(get_auth),
     if (live or 0) >= MAX_OPEN_PER_USER:
         raise HTTPException(429, "too many open tickets")
 
+    person = await platform_client.user_brief(auth.user_id, db=db)
     created = _now()
     ticket = SupportTicket(
         tenant_id=auth.tenant_id,
+        customer_name=(person.get("display_name") or "")[:128],
+        guest_email=person.get("email") or "",
         user_id=auth.user_id,
         order_id=order_id,
+        seller_tenant_id=(order or {}).get("seller_tenant_id", ""),
+        order_no=(order or {}).get("order_no", ""),
         subject=req.subject.strip(),
         priority=req.priority,
         timezone=_norm_timezone(req.timezone),
@@ -320,6 +334,8 @@ async def list_tickets(status: str | None = Query(None),
                        offset: int = Query(0, ge=0),
                        auth: AuthContext = Depends(get_auth),
                        db=Depends(get_db)):
+    if auth.is_platform_admin:
+        await set_service_context(db)
     q = _visible(select(SupportTicket), auth)
     if status:
         if status not in flow.ALL_STATUSES:
@@ -351,11 +367,13 @@ async def get_ticket(ticket_id: str, auth: AuthContext = Depends(get_auth),
 async def add_message(ticket_id: str, req: MessageIn,
                       auth: AuthContext = Depends(get_auth),
                       db=Depends(get_db)):
-    ticket = await _get_owned(db, ticket_id, auth)
+    ticket = await _get_owned(db, ticket_id, auth, lock=True)
     if ticket.status == flow.CLOSED:
         # 关单后要续聊得先显式重开，避免客户以为发出去了其实没人看
         raise HTTPException(409, "ticket is closed; reopen it first")
     by_agent = _is_agent(auth, ticket)
+    if by_agent and ticket.assignee_id not in (None, auth.user_id):
+        raise HTTPException(409, "ticket is being handled by another operator")
     name = ""
     if by_agent:
         name = (await platform_client.user_brief(
@@ -372,7 +390,7 @@ async def add_message(ticket_id: str, req: MessageIn,
 async def set_status(ticket_id: str, req: StatusIn,
                      auth: AuthContext = Depends(get_auth),
                      db=Depends(get_db)):
-    ticket = await _get_owned(db, ticket_id, auth)
+    ticket = await _get_owned(db, ticket_id, auth, lock=True)
     if req.status == ticket.status:
         return await _ticket_detail(db, ticket)
     if not flow.can_transition(ticket.status, req.status):
@@ -403,7 +421,7 @@ async def assign_ticket(ticket_id: str, req: AssignIn,
     """分派给具体客服，避免多客服撞单；租户管理员可认领本店工单。"""
     if not auth.is_platform_admin and not auth.is_admin:
         raise HTTPException(403, "support agent role required")
-    ticket = await _get_owned(db, ticket_id, auth)
+    ticket = await _get_owned(db, ticket_id, auth, lock=True)
     target_id = (req.assignee_id or "").strip() or auth.user_id
     if not auth.is_platform_admin and target_id != auth.user_id:
         raise HTTPException(403, "tenant admins can only assign themselves")
@@ -415,6 +433,8 @@ async def assign_ticket(ticket_id: str, req: AssignIn,
             raise HTTPException(400, "assignee must be a platform support agent")
     elif target_id != auth.user_id or not auth.is_admin:
         raise HTTPException(400, "assignee must be a tenant admin")
+    if ticket.assignee_id not in (None, target_id) and not auth.is_platform_admin:
+        raise HTTPException(409, "ticket is already assigned")
     ticket.assignee_id = assignee["id"]
     ticket.updated_at = _now()
     await db.commit()
@@ -521,6 +541,7 @@ async def create_guest_ticket(req: GuestTicketIn, db=Depends(get_db)):
     if not order:
         raise HTTPException(404, "order not found")
 
+    await set_service_context(db)  # authenticated guest order proof
     live = await db.scalar(select(func.count(SupportTicket.id)).where(
         SupportTicket.order_id == order["id"],
         SupportTicket.status.in_(flow.ACTIVE_STATUSES)))
@@ -533,6 +554,8 @@ async def create_guest_ticket(req: GuestTicketIn, db=Depends(get_db)):
         user_id=None,
         order_id=order["id"],
         guest_email=order["guest_email"],
+        seller_tenant_id=order.get("seller_tenant_id", ""),
+        order_no=order.get("order_no", ""),
         subject=req.subject.strip(),
         priority="normal",
         timezone=_norm_timezone(req.timezone),
@@ -609,6 +632,7 @@ async def create_contact_message(req: ContactIn, db=Depends(get_db)):
     「同一邮箱未关闭咨询数」上限；正文里带上留言人姓名，客服回信时能称呼。
     """
     tenant_id = await platform_client.platform_tenant_id(db)
+    await set_tenant_context(db, tenant_id)
     email = req.email.strip().lower()
 
     live = await db.scalar(select(func.count(SupportTicket.id)).where(
@@ -625,6 +649,8 @@ async def create_contact_message(req: ContactIn, db=Depends(get_db)):
         user_id=None,
         order_id=None,
         guest_email=email,
+        customer_name=req.name.strip(),
+        seller_tenant_id=tenant_id,
         subject=subject,
         priority="normal",
         timezone=_norm_timezone(req.timezone),

@@ -1,7 +1,7 @@
 """二期批次 E · E2 客户与会员：主档 / 积分 / 储值 / 订阅。"""
 from datetime import datetime
 
-from sqlalchemy import (Boolean, DateTime, Integer, JSON, String,
+from sqlalchemy import (Boolean, DateTime, Index, Integer, JSON, String, Text,
                         UniqueConstraint)
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -100,4 +100,37 @@ class CustomerSubscription(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                  index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
-                                                 onupdate=now)
+                                                  onupdate=now)
+
+
+class SubscriptionBillingReceipt(Base):
+    """ERP-owned durable receipt for one subscription billing period.
+
+    ``billing_period_key`` is immutable and unique per subscription, while
+    ``idempotency_key`` binds the caller's retry token to the same payload.
+    The receipt is committed before the Order RPC and only becomes completed
+    after Order acknowledges an unpaid invoice order.
+    """
+    __tablename__ = "subscription_billing_receipts"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "subscription_id", "billing_period_key",
+                         name="uq_subscription_billing_period"),
+        UniqueConstraint("tenant_id", "idempotency_key",
+                         name="uq_subscription_billing_tenant_key"),
+        Index("ix_subscription_billing_status_updated", "status", "updated_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    subscription_id: Mapped[str] = mapped_column(String(36), index=True)
+    billing_period_key: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    request_hash: Mapped[str] = mapped_column(String(64), default="")
+    order_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(24), default="started")
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                  onupdate=now)

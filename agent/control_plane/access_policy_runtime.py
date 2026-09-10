@@ -355,6 +355,15 @@ class AccessPolicyRuntimeChecker:
             receipts = tuple(AccessPolicyReceipt.from_view(item) for item in loaded)
             if len({receipt.policy_id for receipt in receipts}) != len(receipts):
                 return None
+            # A persisted binding may pin one policy identity.  Do not allow
+            # an unrelated allow policy for the same application to authorize
+            # a connector test after that binding's policy is revoked.
+            binding_policy_id = getattr(request.context, "policy_id", None)
+            if binding_policy_id is not None:
+                receipts = tuple(receipt for receipt in receipts
+                                 if receipt.policy_id == binding_policy_id)
+                if not receipts:
+                    return None
             return receipts if receipts else None
         except Exception:
             # Deliberately do not expose loader/receipt text: runtime maps this

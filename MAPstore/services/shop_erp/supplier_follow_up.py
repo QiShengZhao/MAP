@@ -2,6 +2,8 @@
 import asyncio
 from datetime import datetime, timedelta
 import logging
+import re
+from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy import select
@@ -11,8 +13,20 @@ from MAPstore.backend.domain.erp_models import (ErpChannelConnection, ErpSupplie
 from app.infra import db as db_mod
 from app.infra.db_bindings import ERP
 from MAPstore.services.shop_erp.events import enqueue_event
+from MAPstore.services.shop_erp.webhooks import (
+    _pinned_transport,
+    resolve_webhook_addresses,
+    validate_webhook_url,
+)
 
 log = logging.getLogger("shop_erp.supplier_follow_up")
+_SECRET_RE = re.compile(
+    r"(?i)((?:access[_-]?token|api[_-]?key|client[_-]?secret|password|secret|token)=)[^&\s,}]+"
+)
+
+
+def _safe_error(exc: Exception | str, max_length: int = 200) -> str:
+    return _SECRET_RE.sub(r"\1[REDACTED]", str(exc))[:max_length]
 
 
 async def ensure_follow_up_task(db, *, tenant_id: str, run_id: str,
@@ -35,7 +49,10 @@ async def ensure_follow_up_task(db, *, tenant_id: str, run_id: str,
         connection = await db.scalar(select(ErpChannelConnection).where(
             ErpChannelConnection.tenant_id == tenant_id,
             ErpChannelConnection.channel == provider,
-            ErpChannelConnection.status == "connected"))
+            # A supplier callback can be configured independently of a sales
+            # channel's catalog/order sync verification.  It is still sent
+            # only through a persisted, validated callback URL.
+            ErpChannelConnection.status.in_(("connected", "configured"))))
         if connection:
             status = "queued"
     task = ErpSupplierFollowUpTask(
@@ -52,7 +69,15 @@ async def send_follow_up(task, connection) -> dict:
     url = (connection.config_json or {}).get("follow_up_url")
     if not url:
         raise RuntimeError("supplier connection has no follow_up_url")
-    async with httpx.AsyncClient(timeout=10) as client:
+    # Follow-up endpoints are tenant-controlled and therefore an SSRF sink.
+    # Validate on every delivery, resolve all addresses, and reject redirects;
+    # the URL is never allowed to silently switch to a private target.
+    url = validate_webhook_url(url)
+    addresses = await resolve_webhook_addresses(url)
+    async with httpx.AsyncClient(
+            timeout=10, follow_redirects=False, trust_env=False,
+            transport=_pinned_transport(
+                addresses, allow_loopback=(urlsplit(url).scheme == "http"))) as client:
         response = await client.post(url, json=task.request_json)
         response.raise_for_status()
     return {"accepted": True, "provider": connection.channel,
@@ -60,7 +85,7 @@ async def send_follow_up(task, connection) -> dict:
 
 
 async def process_follow_up_tasks(db, *, limit: int = 50, sender=None) -> int:
-    """发送已连接供应商任务，失败按退避重试，成功只发送一次。"""
+    """发送已配置供应商回调任务，失败按退避重试，成功只发送一次。"""
     now = datetime.utcnow()
     tasks = (await db.scalars(select(ErpSupplierFollowUpTask).where(
         ErpSupplierFollowUpTask.status == "queued",
@@ -73,7 +98,7 @@ async def process_follow_up_tasks(db, *, limit: int = 50, sender=None) -> int:
         connection = await db.scalar(select(ErpChannelConnection).where(
             ErpChannelConnection.tenant_id == task.tenant_id,
             ErpChannelConnection.channel == task.provider,
-            ErpChannelConnection.status == "connected"))
+            ErpChannelConnection.status.in_(("connected", "configured"))))
         if not connection:
             task.status = "awaiting_connector"
             task.last_error = "supplier channel connection is not ready"
@@ -101,7 +126,7 @@ async def process_follow_up_tasks(db, *, limit: int = 50, sender=None) -> int:
                            else "queued")
             task.available_at = now + timedelta(
                 seconds=min(3600, 2 ** min(task.attempts, 10)))
-            task.last_error = str(exc)[:2000]
+            task.last_error = _safe_error(exc, 2000)
         processed += 1
     await db.commit()
     return processed

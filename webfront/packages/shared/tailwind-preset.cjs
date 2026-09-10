@@ -7,6 +7,18 @@ module.exports = {
   theme: {
     extend: {
       colors: {
+        map: {
+          canvas: "var(--map-color-canvas)",
+          surface: "var(--map-color-surface)",
+          muted: "var(--map-color-surface-muted)",
+          ink: "var(--map-color-ink)",
+          "ink-muted": "var(--map-color-ink-muted)",
+          "ink-faint": "var(--map-color-ink-faint)",
+          brand: "var(--map-color-brand)",
+          success: "var(--map-color-success)",
+          warning: "var(--map-color-warning)",
+          danger: "var(--map-color-danger)",
+        },
         bg: "#0f1117",
         panel: "#171a23",
         surface: "#1d2230", // hover / 选中态
@@ -26,6 +38,8 @@ module.exports = {
       },
       borderRadius: {
         DEFAULT: "8px",
+        control: "var(--map-radius-control)",
+        surface: "var(--map-radius-surface)",
       },
       keyframes: {
         blink: { "50%": { opacity: "0" } },

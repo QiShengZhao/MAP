@@ -1,99 +1,130 @@
-import { useEffect } from "react";
-import { Navigate, Route, Routes, useLocation } from "react-router-dom";
-import { useAuth } from "@map/shared";
+import { lazy, Suspense, useEffect } from "react";
+import { Link, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
+import { useCommerceAuth as useAuth } from "./commerceAuth";
 import { trackPageView } from "./lib/analytics";
+import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { Layout } from "./components/Layout";
-import { LoginPage } from "./pages/LoginPage";
-import { DashboardPage } from "./pages/DashboardPage";
-import { SourcingPage } from "./pages/SourcingPage";
-import { StockPage } from "./pages/StockPage";
-import { LogisticsPage } from "./pages/LogisticsPage";
-import { CustomerPage } from "./pages/CustomerPage";
-import { StatsPage } from "./pages/StatsPage";
-import { AgentPage } from "./pages/AgentPage";
-import { WorkflowEditorPage } from "./pages/agent/WorkflowEditorPage";
-import { WorkflowRunsPage } from "./pages/agent/WorkflowRunsPage";
-import { StorePage } from "./pages/StorePage";
-import { ApacSetupPage } from "./pages/ApacSetupPage";
-import { MerchantApiPage } from "./pages/MerchantApiPage";
-import { OrderOperationsPage } from "./pages/OrderOperationsPage";
-import { WarehouseRoutingPage } from "./pages/WarehouseRoutingPage";
-import { InventoryIntegrityPage } from "./pages/InventoryIntegrityPage";
-import { DataTransferPage } from "./pages/DataTransferPage";
-import { NotificationsPage } from "./pages/NotificationsPage";
-import { MemberPage } from "./pages/MemberPage";
-import { B2bPage } from "./pages/B2bPage";
-import { ApacPaymentsPage } from "./pages/ApacPaymentsPage";
-import { DataCatalogPage } from "./pages/DataCatalogPage";
-import { ReportsPage } from "./pages/ReportsPage";
+import { LegacyWorkspaceRedirect } from "./components/LegacyWorkspaceRedirect";
+import { canAccessErpPermission, canAccessErpRoute, ERP_LEGACY_ROUTE_COMPAT } from "./navigation";
+
+// Keep the shell, session guard, and redirect rules in the entry chunk. Each
+// operational screen is independently fetched only after its route matches.
+const SettingsPage = lazy(() => import("./pages/SettingsPage").then(({ SettingsPage }) => ({ default: SettingsPage })));
+const LoginPage = lazy(() => import("./pages/LoginPage").then(({ LoginPage }) => ({ default: LoginPage })));
+const OperationsScreen = lazy(() => import("./pages/OperationsScreen").then(m => ({ default: m.OperationsScreen })));
+const DashboardPage = lazy(() => import("./pages/DashboardPage").then(({ DashboardPage }) => ({ default: DashboardPage })));
+const SourcingPage = lazy(() => import("./pages/SourcingPage").then(({ SourcingPage }) => ({ default: SourcingPage })));
+const StockPage = lazy(() => import("./pages/StockPage").then(({ StockPage }) => ({ default: StockPage })));
+const LogisticsPage = lazy(() => import("./pages/LogisticsPage").then(({ LogisticsPage }) => ({ default: LogisticsPage })));
+const CustomerPage = lazy(() => import("./pages/CustomerPage").then(({ CustomerPage }) => ({ default: CustomerPage })));
+const StorePage = lazy(() => import("./pages/StorePage").then(({ StorePage }) => ({ default: StorePage })));
+const StorefrontEditorPage = lazy(() => import("./pages/StorefrontEditorPage").then(({ StorefrontEditorPage }) => ({ default: StorefrontEditorPage })));
+const ExceptionCenterPage = lazy(() => import("./pages/ExceptionCenterPage").then(({ ExceptionCenterPage }) => ({ default: ExceptionCenterPage })));
+const FulfillmentPdaPage = lazy(() => import("./pages/FulfillmentPdaPage").then(({ FulfillmentPdaPage }) => ({ default: FulfillmentPdaPage })));
+const MarketingPage = lazy(() => import("./pages/MarketingPage").then(({ MarketingPage }) => ({ default: MarketingPage })));
+
+
+const OrderCenterPage = lazy(() => import("./pages/OrderCenterPage").then(m => ({ default: m.OrderCenterPage })));
+
+const InsightsPage = lazy(() => import("./pages/InsightsPage").then(m => ({ default: m.InsightsPage })));
+const ToolsPage = lazy(() => import("./pages/ToolsPage").then(m => ({ default: m.ToolsPage })));
+
+function WorkspaceRoute() {
+  const { session } = useAuth();
+  const { pathname } = useLocation();
+  const canOpenOwnStorefrontEditor = pathname === "/store/design" && (session?.accountType === "merchant" || session?.accountType === "self_operated");
+  return session && (canOpenOwnStorefrontEditor || canAccessErpRoute(pathname, session.role, session.isPlatformAdmin)) ? <Outlet /> : <Navigate to="/" replace />;
+}
+
+function PageLoadingFallback() {
+  return (
+    <div aria-busy="true" aria-live="polite" className="flex min-h-48 items-center justify-center text-sm text-dim" role="status">
+      正在加载页面…
+    </div>
+  );
+}
+
+function DeferredOutlet() {
+  const location = useLocation();
+  return (
+    <PageErrorBoundary key={location.pathname + location.search}>
+    <Suspense fallback={<PageLoadingFallback />}>
+      <Outlet />
+    </Suspense>
+    </PageErrorBoundary>
+  );
+}
 
 function usePageTracking() {
-  const { api } = useAuth();
+  const { api, session, isPlatformAdmin } = useAuth();
   const location = useLocation();
   useEffect(() => {
-    trackPageView(api);
-  }, [api, location.pathname]);
+    if (session && !isPlatformAdmin) trackPageView(api);
+  }, [api, session?.tenantId, isPlatformAdmin, location.pathname]);
+}
+
+function RoleRoute({ permission }: { permission: string }) {
+  const { session } = useAuth();
+  return session && canAccessErpPermission(permission, session.role, session.isPlatformAdmin)
+    ? <Outlet />
+    : <Navigate to="/" replace />;
+}
+
+function ErpHome() {
+  const { isPlatformAdmin } = useAuth();
+  if (!isPlatformAdmin) return <DashboardPage />;
+  return <div className="space-y-6 p-6"><h1 className="text-2xl font-semibold">平台管理工作台</h1><p className="text-dim">审核商家商品、维护公共内容、查看全平台订单并处理平台客服。店铺经营请使用独立的自营或商户账号。</p><div className="grid gap-4 sm:grid-cols-2">{[
+    ["商品审核", "/stock?tab=review"], ["公共分类", "/stock?tab=categories"],
+    ["全平台订单", "/orders?tab=platform"], ["平台客服", "/customers?tab=support"],
+    ["公共内容", "/store?tab=content"],
+  ].map(([label, to]) => <Link key={to} to={to} className="rounded-xl border border-border bg-panel p-5 hover:border-accent">{label} →</Link>)}</div></div>;
 }
 
 export function App() {
   const { session } = useAuth();
   usePageTracking();
+  const location = useLocation();
+  const returnTo = location.state?.returnTo;
+  const loginDestination = typeof returnTo === "string" && returnTo.startsWith("/") && !returnTo.startsWith("//") && !returnTo.startsWith("/login") ? returnTo : "/";
 
   if (!session) {
     return (
-      <Routes>
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
-      </Routes>
+      <Suspense fallback={<PageLoadingFallback />}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="*" element={<Navigate to="/login" state={{ returnTo: location.pathname + location.search + location.hash }} replace />} />
+        </Routes>
+      </Suspense>
     );
   }
 
   return (
     <Routes>
-      <Route path="/login" element={<Navigate to="/" replace />} />
+      <Route path="/login" element={<Navigate to={loginDestination} replace />} />
       <Route element={<Layout />}>
-        <Route path="/" element={<DashboardPage />} />
-        <Route path="/sourcing" element={<SourcingPage />} />
-        <Route path="/suppliers" element={<Navigate to="/sourcing?tab=suppliers" replace />} />
-        <Route path="/purchase" element={<Navigate to="/sourcing?tab=purchase" replace />} />
-        <Route path="/collection" element={<Navigate to="/sourcing?tab=collection" replace />} />
-        <Route path="/migration" element={<Navigate to="/sourcing?tab=migration" replace />} />
-        <Route path="/listing" element={<Navigate to="/sourcing?tab=listing" replace />} />
-        <Route path="/stock" element={<StockPage />} />
-        <Route path="/products" element={<Navigate to="/stock?tab=products" replace />} />
-        <Route path="/inventory" element={<Navigate to="/stock?tab=inventory" replace />} />
-        <Route path="/logistics" element={<LogisticsPage />} />
-        <Route path="/carriers" element={<Navigate to="/logistics?tab=carriers" replace />} />
-        <Route path="/fulfillment" element={<Navigate to="/logistics?tab=fulfillment" replace />} />
-        <Route path="/customers" element={<CustomerPage />} />
-        <Route path="/crm" element={<Navigate to="/customers?tab=crm" replace />} />
-        <Route path="/support" element={<Navigate to="/customers?tab=support" replace />} />
-        <Route path="/stats" element={<StatsPage />} />
-        <Route path="/reports" element={<ReportsPage />} />
-        <Route path="/data-catalog" element={<DataCatalogPage />} />
-        <Route path="/agent" element={<AgentPage />} />
-        <Route path="/agent/workflows" element={<Navigate to="/agent?tab=workflows" replace />} />
-        <Route path="/agent/workflows/:workflowId/edit" element={<WorkflowEditorPage />} />
-        <Route path="/agent/workflow-runs" element={<Navigate to="/agent?tab=runs" replace />} />
-        <Route path="/agent/workflow-runs/:runId" element={<WorkflowRunsPage />} />
-        <Route path="/store" element={<StorePage />} />
-        <Route path="/apac-setup" element={<ApacSetupPage />} />
-        <Route path="/apac-payments" element={<ApacPaymentsPage />} />
-        <Route path="/integrations" element={<MerchantApiPage />} />
-        <Route path="/order-operations" element={<OrderOperationsPage />} />
-        <Route path="/warehouse-routing" element={<WarehouseRoutingPage />} />
-        <Route path="/inventory-integrity" element={<InventoryIntegrityPage />} />
-        <Route path="/data-transfer" element={<DataTransferPage />} />
-        <Route path="/notifications" element={<NotificationsPage />} />
-        <Route path="/members" element={<MemberPage />} />
-        <Route path="/b2b" element={<B2bPage />} />
-        <Route path="/shop-orders" element={<Navigate to="/store?tab=orders" replace />} />
-        <Route path="/after-sale" element={<Navigate to="/store?tab=after-sale" replace />} />
-        <Route path="/coupons" element={<Navigate to="/store?tab=coupons" replace />} />
-        <Route path="/website" element={<Navigate to="/store?tab=website" replace />} />
-        <Route path="/settlement" element={<Navigate to="/store?tab=settlement" replace />} />
-        <Route path="/channels" element={<Navigate to="/store?tab=channels" replace />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route element={<DeferredOutlet />}>
+          {Object.keys(ERP_LEGACY_ROUTE_COMPAT).map(path => <Route key={path} path={path} element={<LegacyWorkspaceRedirect />} />)}
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route element={<WorkspaceRoute />}>
+            <Route path="/" element={<ErpHome />} />
+            <Route path="/exceptions" element={<ExceptionCenterPage />} />
+            <Route path="/stock" element={<StockPage />} />
+            <Route path="/sourcing" element={<SourcingPage />} />
+            <Route path="/orders" element={<OrderCenterPage />} />
+            <Route path="/logistics" element={<LogisticsPage />} />
+            <Route path="/customers" element={<CustomerPage />} />
+            <Route path="/marketing" element={<MarketingPage />} />
+            <Route path="/store" element={<StorePage />} />
+            <Route path="/store/design" element={<StorefrontEditorPage />} />
+            <Route path="/stats" element={<InsightsPage />} />
+            <Route path="/screen" element={<OperationsScreen />} />
+            <Route path="/tools" element={<ToolsPage />} />
+          </Route>
+          <Route element={<RoleRoute permission="erp.fulfillment" />}>
+            <Route path="/fulfillment-pda" element={<FulfillmentPdaPage />} />
+          </Route>
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
       </Route>
     </Routes>
   );

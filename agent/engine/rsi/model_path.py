@@ -34,12 +34,11 @@ MODEL 不在 ``levels.REQUIRES_HUMAN_REVIEW`` 里（只有 L-C 及以上强制�
 （含 eval 未过 / 扰动门未过）是正当结局，走返回值 ``applied=False``，
 不是程序错误。
 
-**本模块不接线**：不改真实模型路由表（``app.runtime.model_router`` 的
-``ProviderConfig``/权重/``model_map``），只回答「这次模型选路配置改动
-允不允许上」。把 ``ModelRouteApplyResult.applied=True`` 落成路由表里的
-一次真实切换是后续接线里程碑的事，不在本模块允许改动的文件范围内——
-本模块只借用「模型路由是一份可以被切换的配置」这个概念，不 import
-``app.runtime`` 下任何东西。
+**本模块自身不接基础设施**：它不 import ``app.runtime``，仍只回答一次
+模型 id 切换是否过闸。provider 权重的真实 serving 接线由同层的
+``model_router_optimizer`` 产出/批准 OptimizationJob，再由外层
+``app.infra.model_route_rollout`` 原子写入版本化 authority，最终由
+``app.runtime.model_router`` 读取；引擎与基础设施的依赖方向因此保持不变。
 
 引擎层、域无关：AST 扫描禁领域字面量，本文件不 import ``app.packs`` 或
 ``app.runtime`` 下任何东西。
@@ -67,8 +66,8 @@ from agent.engine.rsi.pacing import (DeploymentRecord, PacingContext,
 class ModelRouteChange:
     """一次待上线的模型选路配置改动。
 
-    ``target`` 是这次改动挂靠的路由配置标识（如某个 decider 的
-    ``"commerce.cart_recovery.decider.model"``）——``change_gate.
+    ``target`` 是这次改动挂靠的路由配置标识（例如
+    ``"domain.entity.decider.model"``）——``change_gate.
     ChangeDescriptor.target`` 要求非空标识，本模块域无关，不解释它的
     领域含义。``old_model_id``/``new_model_id`` 必须不同，否则没有改动
     可言——构造期即拒，不允许一次「改了等于没改」的提案流入门禁。
@@ -133,14 +132,9 @@ async def apply_model_route_change(
 
     ``registry``/``policy``（TASK 3B2-3b）：透传给 ``gate_change``，供硬项
     事实的注册表推导使用；缺省 ``None`` 时退回 ``engine.eval.facts`` 的
-    过渡期默认值。**本参数目前没有任何领域调用点会传非 ``None`` 值**——
-    与本模块其余三个姊妹通路不同，全仓至今没有任何 domain pack 真的构造
-    过一次 MODEL 改动去调用 ``apply_model_route_change``（模块 docstring
-    「缺口是什么」一节：闸有，路没有，仅测试直接调用）。TODO(3C)：等第一
-    个真实 MODEL 改动调用点出现（大概率是某个 domain 的模型路由配置
-    pack），从那个调用点仿照本模块其余三条窄通路在各自 domain pack 侧
-    的接法，接一份真实注册表进来；在那之前这里维持 no_registry 是诚实的
-    现状描述，不是遗漏。
+    过渡期默认值。此函数仍是 model-id change 的纯引擎窄通路；当前真实
+    provider-weight rollout 使用 ``model_router_optimizer`` → 外层
+    ``model_route_rollout``，不会从这里反向 import PLATFORM/runtime。
     """
     # 0. 部署限速——四条窄通路共用同一道闸，模型选路改动不享受豁免
     assert_pacing_allows(playbook, pacing)

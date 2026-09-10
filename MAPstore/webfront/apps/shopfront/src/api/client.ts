@@ -1,21 +1,13 @@
-import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop, ContentItem, ProductQuestion } from "./types";
+import type { Category, Product, ProductListResult, Review, BlogPost, BlogListResult, Shop, ContentItem, ProductQuestion, CheckoutResult, OrderSummary, OrderDetail, ReturnRequest, MarketplaceProductsParams } from "./types";
 import { session } from "./session";
 import { analyticsSessionId } from "@/lib/analytics";
-import {
-  mockCategories,
-  mockProducts,
-  mockProduct,
-  mockReviews,
-  mockCollection,
-  mockSaleProducts,
-  mockKits,
-  mockAllReviews,
-  mockBlogPosts,
-  mockBlogPost,
-} from "./mock";
 
 export class ShopApiError extends Error {
   status?: number;
+}
+
+export interface StorefrontThemeResponse {
+  theme: Partial<Record<"primary" | "font" | "radius", string>> | null;
 }
 
 /**
@@ -42,14 +34,28 @@ export const mockState = {
   },
 };
 
-/** 开发模式下后端不可用时回落本地 mock；生产环境原样抛出 */
-async function withMock<T>(real: Promise<T>, mock: () => T): Promise<T> {
+/**
+ * Demo can cover a disconnected local backend, but must never rewrite a real
+ * server decision. `fetch` only rejects with TypeError when no HTTP response
+ * was available (for example DNS, connection refused, or CORS); every HTTP
+ * status, including 5xx, is represented by ShopApiError and stays visible.
+ */
+function isDemoTransportFailure(error: unknown): boolean {
+  return error instanceof TypeError;
+}
+
+/** 开发演示仅在无 HTTP 响应的传输失败时回落本地 fixtures；其余错误原样抛出。 */
+async function withMock<T>(real: Promise<T>, mock: (fixtures: typeof import("./mock")) => T): Promise<T> {
   if (!USE_MOCK) return real;
   try {
     return await real;
-  } catch {
+  } catch (error) {
+    if (!isDemoTransportFailure(error)) throw error;
+    // Vite statically removes this entire branch for production builds, so the
+    // mock module and its catalog data are not emitted into production chunks.
+    const fixtures = await import("./mock");
     mockState.set(true);
-    return mock();
+    return mock(fixtures);
   }
 }
 
@@ -82,11 +88,11 @@ export function currentLang(): string {
   }
 }
 
-async function req<T>(
+export async function req<T>(
   path: string,
-  opts: { method?: string; query?: Record<string, any>; body?: unknown; auth?: boolean } = {},
+  opts: { method?: string; query?: Record<string, any>; body?: unknown; auth?: boolean; idempotencyKey?: string } = {},
 ): Promise<T> {
-  const { method = "GET", query, body, auth } = opts;
+  const { method = "GET", query, body, auth, idempotencyKey } = opts;
   const l = currentLang();
   const fullQuery = { ...(query ?? {}), lang: l || undefined };
   let url = path;
@@ -101,6 +107,7 @@ async function req<T>(
   const headers: Record<string, string> = {};
   if (body) headers["Content-Type"] = "application/json";
   if (l) headers["Accept-Language"] = l;
+  if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   // 只在需要鉴权的接口带令牌：公开接口带上无效令牌会被后端判为「凭据无效」
   // 直接 401，比不带更糟
   if (auth && session.token) headers.Authorization = `Bearer ${session.token}`;
@@ -129,14 +136,15 @@ async function req<T>(
 /** 后端分类是带 children 的两级树；前台导航与分类页查找都用扁平列表 */
 function flattenCategories(r: any): Category[] {
   const out: Category[] = [];
-  const walk = (nodes: any[]) => {
+  const walk = (nodes: any[], parentId = "") => {
     for (const n of nodes || []) {
       out.push({
         id: n.id, name: n.name, slug: n.slug,
+        parent_id: parentId,
         description: n.description || "",
         product_count: n.product_count ?? 0,
       });
-      if (Array.isArray(n.children) && n.children.length) walk(n.children);
+      if (Array.isArray(n.children) && n.children.length) walk(n.children, n.id);
     }
   };
   walk(pick<any>(r, "categories"));
@@ -158,7 +166,37 @@ function toReview(r: any): Review {
 
 function toProductList(r: any): ProductListResult {
   const items = pick<Product>(r, "products");
-  return { items, total: total(r, items) };
+  return {
+    items,
+    total: total(r, items),
+    fallback: r?.fallback === true,
+    suggestions: pick<Product>(r, "suggestions"),
+    did_you_mean: typeof r?.did_you_mean === "string" ? r.did_you_mean : null,
+    facets: r?.facets,
+    currencies: r?.currencies,
+  };
+}
+
+/** Public storefront theme contract: only 200 with `theme: null` means base design. */
+function toStorefrontThemeResponse(response: unknown): StorefrontThemeResponse {
+  if (!response || typeof response !== "object" || Array.isArray(response)) {
+    throw new ShopApiError("Invalid storefront theme response");
+  }
+  const payload = response as Record<string, unknown>;
+  if (!("theme" in payload)) throw new ShopApiError("Invalid storefront theme response");
+  const value = payload.theme;
+  if (value === null) return { theme: null };
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new ShopApiError("Invalid storefront theme response");
+  }
+  const source = value as Record<string, unknown>;
+  const theme: NonNullable<StorefrontThemeResponse["theme"]> = {};
+  for (const key of ["primary", "font", "radius"] as const) {
+    if (source[key] === undefined) continue;
+    if (typeof source[key] !== "string") throw new ShopApiError("Invalid storefront theme response");
+    theme[key] = source[key];
+  }
+  return { theme };
 }
 
 /**
@@ -166,46 +204,91 @@ function toProductList(r: any): ProductListResult {
  * 响应形状在这一层归一化，页面组件只面对 types.ts 里的类型。
  */
 export const shopApi = {
+  subscriptionAction: (id: string, action: string, guest_token = ''): Promise<any> => req(`/v1/shop/orders/${encodeURIComponent(id)}/subscription${action ? '/' + action : ''}`, {method:'POST', body:{guest_token}, auth:true}),
+  downloadOrderFile: async (orderId: string, itemId: string, guest_token: string, name: string) => {
+    const response = await fetch(`/v1/shop/orders/${encodeURIComponent(orderId)}/items/${encodeURIComponent(itemId)}/download`, {
+      method:'POST', headers:{'Content-Type':'application/json', ...(session.token ? {Authorization:`Bearer ${session.token}`} : {})}, body:JSON.stringify({guest_token})});
+    if (!response.ok) throw new Error((await response.json()).detail || 'Download unavailable');
+    const url = URL.createObjectURL(await response.blob());
+    const anchor = document.createElement('a'); anchor.href=url; anchor.download=name; document.body.appendChild(anchor); anchor.click(); anchor.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  },
+  getProductOffers: (id:string, shop:string, variant_id?:string, page=1):Promise<any> => req(`/v1/shop/marketplace/product-offers/${encodeURIComponent(id)}`, {query:{shop,variant_id,page}}),
+  getCatalogSource: (shop:string,product_id:string,variant_id:string):Promise<any> => req("/v1/shop/marketplace/admin/source",{query:{shop,product_id,variant_id},auth:true}),
+  getCatalogAdmin: ():Promise<any> => req('/v1/shop/marketplace/admin/products',{auth:true}),
+  getCatalogOffers: (page=1, active?:boolean):Promise<any> => req('/v1/shop/marketplace/admin/offers',{query:{page,page_size:25,active},auth:true}),
+  getCatalogOfferHistory: (id:string, page=1):Promise<any> => req(`/v1/shop/marketplace/admin/offers/${encodeURIComponent(id)}/history`,{query:{page,page_size:25},auth:true}),
+  createCatalogMaster: (body:Record<string,unknown>) => req('/v1/shop/marketplace/admin/products',{method:'POST',body,auth:true}),
+  approveCatalogOffer: (body:Record<string,unknown>) => req('/v1/shop/marketplace/admin/offers',{method:'POST',body,auth:true}),
+  revokeCatalogOffer: (id:string, reason:string) => req(`/v1/shop/marketplace/admin/offers/${encodeURIComponent(id)}/revoke`,{method:'POST',body:{reason},auth:true}),
+  validateCatalogOffers: (offer_ids:string[]):Promise<any> => req('/v1/shop/marketplace/admin/offers/validate',{method:'POST',body:{offer_ids},auth:true}),
   // ---------- 商品 ----------
   getCategories: (): Promise<Category[]> =>
-    withMock(req<any>("/v1/shop/categories").then(flattenCategories), () => mockCategories),
+    withMock(req<any>("/v1/shop/categories").then(flattenCategories), (mock) => mock.mockCategories),
 
-  /** C5 店铺装修主题 token：落到 CSS 变量，后台无站点时静默回落默认值 */
-  getStorefrontTheme: () =>
-    req<any>("/v1/shop/storefront/theme").catch(() => null),
+  /**
+   * C5 店铺装修主题 token。无主题配置由成功响应的 `theme: null` 表示；
+   * 网络、权限或服务错误必须拒绝，调用方据此明确标示基础主题回退。
+   */
+  getStorefrontTheme: (): Promise<StorefrontThemeResponse> =>
+    req<unknown>("/v1/shop/storefront/theme").then(toStorefrontThemeResponse),
 
   // ---------- 商家店铺 ----------
+  getShops: (params?: Record<string, unknown>): Promise<{ shops: Shop[]; total: number; page: number; page_size: number }> =>
+    req("/v1/shop/shops", { query: params }),
   /** 店铺详情（免登录）：店名按当前语种本地化（后端 ?lang=），含在售商品数 */
   getShop: (slug: string): Promise<Shop> =>
     req<any>(`/v1/shop/shops/${encodeURIComponent(slug)}`).then((r) => ({
       id: r?.shop?.id ?? "",
+      store_slug: r?.shop?.store_slug ?? slug,
+      tenant_id: r?.shop?.tenant_id,
       store_name: r?.shop?.store_name ?? "",
       store_logo: r?.shop?.store_logo ?? "",
       description: r?.shop?.description ?? "",
       product_count: r?.shop?.product_count ?? 0,
     })),
 
+  getMarketplaceProducts: (params?: MarketplaceProductsParams): Promise<ProductListResult> =>
+    req<any>("/v1/shop/marketplace/products", { query: { ...params, page_size: params?.limit ?? params?.page_size ?? 24, currency: params?.currency || "USD" } }).then(toProductList),
+
   getProducts: (params?: Record<string, any>): Promise<ProductListResult> =>
     withMock(req<any>("/v1/shop/products", { query: params }).then(toProductList),
-             () => mockProducts(params)),
+             (mock) => mock.mockProducts(params)),
 
-  getProduct: (idOrSlug: string) =>
-    withMock(req<Product>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}`),
-             () => mockProduct(idOrSlug)),
+  getProduct: (idOrSlug: string, shop?: string) =>
+    withMock(req<Product>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}`, {
+      query: shop ? { shop } : undefined,
+    }),
+             (mock) => mock.mockProduct(idOrSlug)),
 
-  getShippingQuote: (country: string, items: string) =>
-    req<{ currency: string; subtotal_cents: number; shipping_fee_cents: number; total_cents: number; tax: { payable_cents: number; tax_cents: number } }>(
-      "/v1/shop/quote", { query: { country, items } }),
+  // Checkout verification must fail closed even in an explicitly enabled demo session.
+  getCartProduct: (id: string, shop?: string) =>
+    req<Product>(`/v1/shop/products/${encodeURIComponent(id)}`, { query: shop ? { shop } : undefined }),
 
-  getPaymentMethods: (country: string, currency: string) =>
+  getShippingQuote: (country: string, items: string, shop?: string) =>
+    req<{ currency: string; subtotal_cents: number; shipping_fee_cents: number; total_cents: number;
+      zone: string; service_level: string; eta_min_business_days: number;
+      eta_max_business_days: number; zone_details?: { free_shipping_threshold_cents: number;
+        free_shipping_max_weight_g: number }; tax: { payable_cents: number; tax_cents: number;
+          duty_cents: number; due_on_delivery_cents: number; collected: boolean;
+          incoterm: "DDP" | "DDU" } }>(
+      "/v1/shop/quote", { query: { country, items, shop } }),
+
+  getShippingZones: () =>
+    req<{ zones: Array<{ name: string; countries: string[] }> }>("/v1/shop/zones"),
+
+  getPaymentMethods: (country: string, currency: string, shop?: string,
+                      items?: string) =>
     req<{ methods: Array<{ code: string; display_name: string; kind: string; cod: boolean }> }>(
-      "/v1/shop/payment-methods", { query: { country, currency } }),
+      "/v1/shop/payment-methods", { query: { country, currency, shop, items } }),
 
-  getReviews: (idOrSlug: string): Promise<Review[]> =>
+  getReviews: (idOrSlug: string, shop?: string): Promise<Review[]> =>
     withMock(
-      req<any>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}/reviews`)
+      req<any>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}/reviews`, {
+        query: shop ? { shop } : undefined,
+      })
         .then((r) => pick<any>(r, "reviews").map(toReview)),
-      () => mockReviews(idOrSlug),
+      (mock) => mock.mockReviews(idOrSlug),
     ),
 
   getProductQa: (idOrSlug: string, shop?: string): Promise<{ questions: ProductQuestion[] }> =>
@@ -213,7 +296,7 @@ export const shopApi = {
       `/v1/shop/ugc/products/${encodeURIComponent(idOrSlug)}/qa`,
       { query: shop ? { shop } : undefined }),
 
-  askProductQuestion: (payload: { product_id: string; question: string }) =>
+  askProductQuestion: (payload: { product_id: string; question: string; shop?: string }) =>
     req<{ id: string; status: string }>("/v1/shop/ugc/questions", {
       method: "POST", body: payload, auth: true,
     }),
@@ -237,23 +320,23 @@ export const shopApi = {
     withMock(
       req<any>(`/v1/shop/collections/${encodeURIComponent(handle)}`, { query: params })
         .then(toProductList),
-      () => mockCollection(handle, params),
+      (mock) => mock.mockCollection(handle, params),
     ),
 
   getSaleProducts: (params?: Record<string, any>): Promise<ProductListResult> =>
     withMock(req<any>("/v1/shop/collections/sale", { query: params }).then(toProductList),
-             () => mockSaleProducts(params)),
+             (mock) => mock.mockSaleProducts(params)),
 
   getKits: (params?: Record<string, any>): Promise<ProductListResult> =>
     withMock(req<any>("/v1/shop/collections/kits", { query: params }).then(toProductList),
-             () => mockKits(params)),
+             (mock) => mock.mockKits(params)),
 
   // ---------- 晒单 / 内容 ----------
   getAllReviews: (params?: Record<string, any>): Promise<Review[]> =>
     withMock(
       req<any>("/v1/shop/reviews", { query: params })
         .then((r) => pick<any>(r, "reviews").map(toReview)),
-      () => mockAllReviews(params),
+      (mock) => mock.mockAllReviews(params),
     ),
 
   getBlogPosts: (params?: Record<string, any>): Promise<BlogListResult> =>
@@ -262,12 +345,12 @@ export const shopApi = {
         const items = pick<BlogPost>(r, "posts");
         return { items, total: total(r, items) };
       }),
-      () => mockBlogPosts(params),
+      (mock) => mock.mockBlogPosts(params),
     ),
 
   getBlogPost: (slug: string) =>
     withMock(req<BlogPost>(`/v1/shop/blog/${encodeURIComponent(slug)}`),
-             () => mockBlogPost(slug)),
+             (mock) => mock.mockBlogPost(slug)),
 
   // ---------- 平台内容（banner / 公告 / CMS 页） ----------
   /** 免登录只读：items[]，每项含 id/handle/content_type/title/body/image_url/link_url */
@@ -277,6 +360,9 @@ export const shopApi = {
   // ---------- 营销互动 ----------
   subscribeNewsletter: (payload: { email: string; lang?: string }) =>
     req<{ ok: boolean }>("/v1/shop/newsletter/subscribe", { method: "POST", body: payload }),
+
+  unsubscribeNewsletter: (payload: { email: string; lang?: string }) =>
+    req<{ ok: boolean }>("/v1/shop/newsletter/unsubscribe", { method: "POST", body: payload }),
 
   createReferral: (payload: { email: string; friend_email: string }) =>
     req<{ ok: boolean; code?: string }>("/v1/shop/referrals", { method: "POST", body: payload }),
@@ -300,8 +386,49 @@ export const shopApi = {
                          { method: "DELETE", auth: true }),
 
   // ---------- 下单 ----------
-  createOrder: (payload: unknown) =>
-    req<any>("/v1/shop/orders", { method: "POST", body: payload, auth: true }),
+  createOrder: (payload: unknown, idempotencyKey: string): Promise<CheckoutResult> =>
+    req<CheckoutResult>("/v1/shop/orders", {
+      method: "POST", body: payload, auth: true, idempotencyKey,
+    }),
+
+  getOrders: (): Promise<{ orders: OrderSummary[] }> =>
+    req<{ orders: OrderSummary[] }>("/v1/shop/orders", { auth: true }),
+
+  getOrder: (orderId: string): Promise<OrderDetail> =>
+    req<OrderDetail>(`/v1/shop/orders/${encodeURIComponent(orderId)}`, { auth: true }),
+
+  payOrder: (orderId: string): Promise<{ order_no: string; checkout_url: string; paid?: boolean }> =>
+    req<{ order_no: string; checkout_url: string; paid?: boolean }>(
+      `/v1/shop/orders/${encodeURIComponent(orderId)}/pay`, { method: "POST", auth: true }),
+
+  cancelOrder: (orderId: string): Promise<{ ok: boolean; status: string }> =>
+    req<{ ok: boolean; status: string }>(
+      `/v1/shop/orders/${encodeURIComponent(orderId)}/cancel`, { method: "POST", auth: true }),
+
+  requestRefund: (orderId: string, payload: { reason: string; amount_cents?: number }): Promise<{ ok: boolean; refund_request_id: string; status: string; amount_cents: number; partial: boolean }> =>
+    req<{ ok: boolean; refund_request_id: string; status: string; amount_cents: number; partial: boolean }>(
+      `/v1/shop/orders/${encodeURIComponent(orderId)}/refund-request`, { method: "POST", body: payload, auth: true }),
+
+  cancelRefund: (orderId: string): Promise<{ ok: boolean; status: string }> =>
+    req<{ ok: boolean; status: string }>(
+      `/v1/shop/orders/${encodeURIComponent(orderId)}/refund-request/cancel`, { method: "POST", auth: true }),
+
+  confirmReceipt: (orderId: string): Promise<{ ok: boolean; status: string }> =>
+    req<{ ok: boolean; status: string }>(
+      `/v1/shop/orders/${encodeURIComponent(orderId)}/confirm-receipt`, { method: "POST", auth: true }),
+
+  createReturn: (orderId: string, payload: { reason: string; items?: Array<{ order_item_id: string; qty: number }> }): Promise<ReturnRequest> =>
+    req<ReturnRequest>(`/v1/shop/orders/${encodeURIComponent(orderId)}/returns`, {
+      method: "POST", body: payload, auth: true,
+    }),
+
+  getReturns: (): Promise<{ returns: ReturnRequest[] }> =>
+    req<{ returns: ReturnRequest[] }>("/v1/shop/returns", { auth: true }),
+
+  lookupGuestOrder: (order_no: string, token: string): Promise<OrderDetail> =>
+    req<OrderDetail>("/v1/shop/guest/orders/lookup", {
+      method: "POST", body: { order_no, token },
+    }),
 
   // ---------- 账户 ----------
   login: async (payload: { email: string; password: string }) => {
@@ -309,13 +436,11 @@ export const shopApi = {
     if (r?.access_token) session.set(r.access_token, payload.email);
     return r;
   },
-  register: async (payload: { email: string; password: string; tenant_name?: string }) => {
-    const r = await req<any>("/v1/auth/register", { method: "POST", body: payload });
-    if (r?.access_token) session.set(r.access_token, payload.email);
-    return r;
-  },
-  requestLoginCode: (email: string) =>
-    req<any>("/v1/auth/request-code", { method: "POST", body: { email } }),
+  // 注册只创建账号和租户，不签发会话；页面必须在成功后明确转回登录。
+  register: (payload: { email: string; password: string; tenant_name?: string; code: string }) =>
+    req<{ user_id: string; tenant_id: string }>("/v1/auth/register", { method: "POST", body: payload }),
+  requestEmailCode: (email: string) =>
+    req<{ sent: boolean; expires_in: number }>("/v1/auth/email-code", { method: "POST", body: { email } }),
   logout: () => session.clear(),
 };
 

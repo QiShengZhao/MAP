@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useAuth } from "@map/shared";
+import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi } from "../api";
 import { Badge, Card, Empty, ErrorBox, Loading, PageHeader, Table } from "../components/ui";
 
@@ -55,4 +55,3 @@ export function DataCatalogPage() {
     </div>
   );
 }
-

@@ -1,19 +1,21 @@
 import base64
+import hashlib
 import json
 import logging
 import time
-from collections import OrderedDict
 from datetime import datetime, timedelta
 
 import stripe
 from fastapi import APIRouter, Depends, Request, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from app.config import settings
 from app.infra import db as db_mod
 from app.infra.db import get_db
 from app.infra.service_client import order_client
 from app.api.deps import get_auth, require_admin
+from app.domain.billing_webhook_models import BillingWebhookReceipt
 from app.domain.models import User, BillingAccount
 from app.platform_services.billing import BillingService
 
@@ -60,9 +62,6 @@ def _waffo_verify(payload: bytes, signature_header: str) -> bool:
         return False
 
 
-# 事件幂等去重（delivery id）：内存 LRU，处理本身幂等，重启重复投递无副作用
-_SEEN_EVENTS: "OrderedDict[str, None]" = OrderedDict()
-
 # 商品 → 平台套餐：专业版→pro，团队版→enterprise 配额档
 WAFFO_EVENTS = [
     "order.completed", "subscription.activated",
@@ -80,13 +79,18 @@ def _waffo_plan_for(product_name: str, product_id: str) -> str:
     return "enterprise" if "team" in name else "pro"
 
 
+def _waffo_tenant_id(event: dict) -> str:
+    data = event.get("data") or {}
+    metadata = data.get("metadata") or {}
+    return data.get("orderMerchantExternalId") or metadata.get("tenant_id") or ""
+
+
 async def _handle_waffo_event(db, event: dict) -> None:
     etype = event.get("eventType", "")
     data = event.get("data") or {}
     order_id = data.get("orderId", "")
     # 租户定位：下单时写入的 orderMerchantExternalId / metadata.tenant_id
-    tenant_id = (data.get("orderMerchantExternalId")
-                 or (data.get("metadata") or {}).get("tenant_id") or "")
+    tenant_id = _waffo_tenant_id(event)
     log.info("waffo webhook: type=%s order=%s tenant=%s amount=%s %s",
              etype, order_id, tenant_id, data.get("amount"),
              data.get("currency"))
@@ -135,27 +139,70 @@ async def waffo_webhook(request: Request):
     sig_header = request.headers.get("x-waffo-signature", "")
     if not _waffo_verify(payload, sig_header):
         return Response("Invalid signature", status_code=401)
-    import json as _json
     try:
-        event = _json.loads(payload) if payload else {}
+        event = json.loads(payload) if payload else {}
     except Exception:
         log.exception("waffo webhook payload parse failed")
-        return Response("OK", status_code=200)  # 报文损坏不重试
+        return Response("Invalid payload", status_code=400)
+    if not isinstance(event, dict):
+        return Response("Invalid payload", status_code=400)
+    data = event.get("data") or {}
+    if not isinstance(data, dict):
+        return Response("Invalid event data", status_code=400)
+    metadata = data.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        return Response("Invalid event metadata", status_code=400)
     delivery_id = event.get("id", "")
-    if delivery_id:
-        if delivery_id in _SEEN_EVENTS:
-            return Response("OK", status_code=200)
-        _SEEN_EVENTS[delivery_id] = None
-        while len(_SEEN_EVENTS) > 2000:
-            _SEEN_EVENTS.popitem(last=False)
+    event_type = event.get("eventType", "")
+    if (not isinstance(delivery_id, str) or not delivery_id.strip()
+            or len(delivery_id) > 128):
+        return Response("Missing or invalid delivery id", status_code=400)
+    if (not isinstance(event_type, str) or not event_type.strip()
+            or len(event_type) > 64):
+        return Response("Missing or invalid event type", status_code=400)
+    tenant_id = _waffo_tenant_id(event)
+    if not isinstance(tenant_id, str) or len(tenant_id) > 36:
+        return Response("Invalid tenant reference", status_code=400)
+    receipt_tenant_id = tenant_id or "_unassigned"
+    digest = hashlib.sha256(payload).hexdigest()
     try:
         async with db_mod.session_factory() as db:
+            db.add(BillingWebhookReceipt(
+                provider="waffo",
+                event_id=delivery_id,
+                tenant_id=receipt_tenant_id,
+                event_type=event_type,
+                payload_digest=digest,
+            ))
+            try:
+                # The unique key is the concurrency boundary.  Keeping this
+                # flush and the BillingAccount mutation in one transaction
+                # makes a committed receipt proof of completed processing.
+                await db.flush()
+            except IntegrityError:
+                await db.rollback()
+                existing = await db.get(
+                    BillingWebhookReceipt,
+                    {"provider": "waffo", "event_id": delivery_id},
+                )
+                if existing is None:
+                    raise RuntimeError(
+                        "waffo receipt conflict without a durable winner")
+                if (existing.payload_digest != digest
+                        or existing.event_type != event_type
+                        or existing.tenant_id != receipt_tenant_id):
+                    log.error(
+                        "waffo delivery id reused with conflicting payload: %s",
+                        delivery_id,
+                    )
+                    return Response("Conflicting delivery id", status_code=409)
+                return Response("OK", status_code=200)
             await _handle_waffo_event(db, event)
             await db.commit()
     except Exception:
         log.exception("waffo webhook event handling failed")
-        # 返回 500 触发平台重试（验签已过，重投会被去重跳过，需先移除标记）
-        _SEEN_EVENTS.pop(delivery_id, None)
+        # Session close rolls back both the receipt and BillingAccount changes,
+        # so the provider may safely retry the same delivery id.
         return Response("Processing failed", status_code=500)
     return Response("OK", status_code=200)
 

@@ -7,23 +7,34 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "verify:data-transfer": "node src/lib/data-transfer.contract.mjs",
+    "verify:trade-documents": "node src/lib/trade-documents.contract.mjs",
+    "verify:product-trade-fields": "node src/lib/product-trade-fields.contract.mjs",
+    "verify:sku-matrix": "node src/lib/sku-matrix.contract.mjs",
+    "verify:purchase-currency": "node src/lib/purchase-currency.contract.mjs",
+    "verify:registration": "node src/lib/registration.contract.mjs",
+    "verify:ecommerce-boundary": "node src/lib/ecommerce-boundary.contract.mjs",
+    "verify:phase4g": "node ../../scripts/verify-phase4g.mjs",
+    "verify:consolidation": "node ../../scripts/verify-erp-consolidation.cjs",
+    "verify:storefront-editor": "node src/lib/storefront-editor.contract.mjs",
+    "verify:storefront-api": "node src/lib/storefront-api.contract.mjs"
   },
   "dependencies": {
     "@map/shared": "file:../../../../webfront/packages/shared",
     "@tanstack/react-query": "^5.59.16",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.28.0"
+    "react-router-dom": "^7.18.2"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
-    "@vitejs/plugin-react": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
     "autoprefixer": "^10.4.20",
     "postcss": "^8.4.47",
     "tailwindcss": "^3.4.14",
-    "vite": "^5.4.10"
+    "vite": "^8.2.2"
   }
 }

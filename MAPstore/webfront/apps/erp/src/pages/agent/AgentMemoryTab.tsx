@@ -2,11 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@map/shared";
 import { Card } from "../../components/ui";
 import { Link } from "react-router-dom";
-import { erpApi, type AgentMemory } from "../../api";
+import type { AgentMemory } from "../../api";
+import { agentApi } from "../../agentApi";
 
 export function AgentMemoryTab() {
   const { api } = useAuth();
-  const memories = useQuery({ queryKey: ["erp", "agent-memories"], queryFn: () => erpApi(api).agentMemories() });
+  const memories = useQuery({ queryKey: ["erp", "agent-memories"], queryFn: () => agentApi(api).agentMemories() });
 
   return (
     <div className="space-y-4">

@@ -18,11 +18,14 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-# 注册 ERP 表到 Base.metadata（conftest 的 create_all 才能建出 erp_* 表，
-# decision.settled 落进 erp_outbox_events）
+# 注册 ERP 表到 Base.metadata；真实 Commerce resolver 测试仍需要消费
+# ERP-published events，但 outcome 的投递意图现在属于 PLATFORM。
 from MAPstore.backend.domain import erp_models  # noqa: F401
 from MAPstore.backend.domain.erp_models import ErpOutboxEvent
-from agent.domain.models import AgentDecision, AgentTrajectory, DecisionOutcome
+from agent.domain.models import (
+    AgentDecision, AgentTrajectory, DecisionOutcome,
+    DecisionOutcomeEventOutbox,
+)
 from agent.engine.contracts import NoiseModel, SignalSpec
 from agent.intelligence.outcome import settler as settler_mod
 from agent.intelligence.outcome.resolvers import (CommerceOutcomeResolver,
@@ -30,6 +33,9 @@ from agent.intelligence.outcome.resolvers import (CommerceOutcomeResolver,
 from agent.intelligence.outcome.settler import (ExogenousShock, OutcomeSettler,
                                               WINDOW_PRIMARY,
                                               register_exogenous_shock)
+from MAPstore.services.shop_erp.events_internal_api import (
+    DecisionSettledIn, decision_settled,
+)
 
 
 # ---------------------------------------------------------------- fixtures
@@ -110,11 +116,12 @@ async def _outcome_for(factory, decision_id: str) -> DecisionOutcome | None:
             DecisionOutcome.decision_id == decision_id))
 
 
-async def _outbox_for(factory, decision_id: str) -> ErpOutboxEvent | None:
+async def _outbox_for(
+        factory, decision_id: str) -> DecisionOutcomeEventOutbox | None:
     async with factory() as s:
-        return await s.scalar(select(ErpOutboxEvent).where(
-            ErpOutboxEvent.event_type == "decision.settled",
-            ErpOutboxEvent.aggregate_id == decision_id))
+        return await s.scalar(select(DecisionOutcomeEventOutbox).where(
+            DecisionOutcomeEventOutbox.event_type == "decision.settled",
+            DecisionOutcomeEventOutbox.aggregate_id == decision_id))
 
 
 # ---------------------------------------------------------------- 到期 / 未到期
@@ -176,9 +183,11 @@ async def test_reentrant_is_idempotent(db):
 
     outbox_rows_count = 0
     async with db() as s:
-        outbox_rows_count = len((await s.scalars(select(ErpOutboxEvent).where(
-            ErpOutboxEvent.aggregate_id == did,
-            ErpOutboxEvent.event_type == "decision.settled"))).all())
+        outbox_rows_count = len((await s.scalars(
+            select(DecisionOutcomeEventOutbox).where(
+                DecisionOutcomeEventOutbox.aggregate_id == did,
+                DecisionOutcomeEventOutbox.event_type
+                == "decision.settled"))).all())
     assert outbox_rows_count == 1, "重入不应重复发 decision.settled 事件"
 
 
@@ -528,9 +537,97 @@ async def test_settled_event_not_emitted_when_not_due(db):
     await settler.run_once()
 
     async with db() as s:
-        count = len((await s.scalars(select(ErpOutboxEvent).where(
-            ErpOutboxEvent.event_type == "decision.settled"))).all())
+        count = len((await s.scalars(
+            select(DecisionOutcomeEventOutbox).where(
+                DecisionOutcomeEventOutbox.event_type
+                == "decision.settled"))).all())
     assert count == 0
+
+
+class _RecordingEventClient:
+    def __init__(self, failures: int = 0):
+        self.failures = failures
+        self.calls: list[dict] = []
+
+    async def enqueue_decision_settled(self, **payload):
+        self.calls.append(payload)
+        if self.failures:
+            self.failures -= 1
+            raise RuntimeError("simulated ERP transport failure")
+        return True
+
+
+@pytest.mark.asyncio
+async def test_outcome_event_relay_marks_rpc_delivery_sent(db):
+    did = await _mk_decision(db, baseline=1000.0,
+                             expected_direction="down")
+    client = _RecordingEventClient()
+    settler = OutcomeSettler(
+        resolvers={"commerce": FakeResolver(value=700.0)},
+        event_client=client)
+    await settler.run_once()
+
+    delivered = await settler.deliver_pending_events(
+        now=datetime.utcnow() + timedelta(seconds=1))
+    assert delivered == 1
+    assert len(client.calls) == 1
+    assert client.calls[0]["decision_id"] == did
+    row = await _outbox_for(db, did)
+    assert row.status == "sent"
+    assert row.attempts == 1
+    assert row.sent_at is not None
+
+
+@pytest.mark.asyncio
+async def test_outcome_event_relay_retries_without_duplicate_platform_row(db):
+    did = await _mk_decision(db, baseline=1000.0,
+                             expected_direction="down")
+    client = _RecordingEventClient(failures=1)
+    settler = OutcomeSettler(
+        resolvers={"commerce": FakeResolver(value=700.0)},
+        event_client=client)
+    await settler.run_once()
+
+    first_now = datetime.utcnow() + timedelta(seconds=1)
+    assert await settler.deliver_pending_events(now=first_now) == 0
+    failed = await _outbox_for(db, did)
+    assert failed.status == "failed"
+    assert failed.attempts == 1
+    assert "simulated ERP" in failed.last_error
+
+    assert await settler.deliver_pending_events(
+        now=first_now + timedelta(seconds=2)) == 1
+    sent = await _outbox_for(db, did)
+    assert sent.status == "sent"
+    assert sent.attempts == 2
+    async with db() as s:
+        rows = (await s.scalars(select(DecisionOutcomeEventOutbox).where(
+            DecisionOutcomeEventOutbox.decision_id == did))).all()
+    assert len(rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_erp_receiver_materializes_retried_relay_once(db):
+    did = await _mk_decision(db, tenant_id="t-rpc", baseline=1000.0,
+                             expected_direction="down")
+    settler = OutcomeSettler(
+        resolvers={"commerce": FakeResolver(value=700.0)})
+    await settler.run_once()
+    relay = await _outbox_for(db, did)
+    req = DecisionSettledIn(
+        tenant_id="t-rpc", decision_id=did,
+        idempotency_key=relay.idempotency_key, payload=relay.payload)
+
+    # Simulate an ambiguous first response: the Platform retries the same DTO.
+    async with db() as s:
+        await decision_settled(req, db=s)
+        await decision_settled(req, db=s)
+    async with db() as s:
+        events = (await s.scalars(select(ErpOutboxEvent).where(
+            ErpOutboxEvent.tenant_id == "t-rpc",
+            ErpOutboxEvent.idempotency_key == relay.idempotency_key))).all()
+    assert len(events) == 1
+    assert events[0].payload["decision_id"] == did
 
 
 # ---------------------------------------------------------------- flag 开关

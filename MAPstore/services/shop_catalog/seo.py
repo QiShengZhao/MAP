@@ -14,6 +14,7 @@ llms.txt 同理：仅输出数据库中真实存在的分类/商品/指南/内�
 """
 import html as html_mod
 import json
+import mimetypes
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -61,7 +62,7 @@ from app.infra.social_crawler import detect_social_crawler
 _STORE_OG_TITLE = "MAP Shop · 青花瓷跨境商城"
 _STORE_OG_DESC = (
     "MAP cross-border store: first-party physical goods, "
-    "worldwide shipping, live tracking and secure payment."
+    "US shipping, live tracking, and import charges disclosed at checkout."
 )
 
 
@@ -331,8 +332,8 @@ def _key_specs(p: Product, cat_name: str, variants: list,
 # 店铺级真实政策 FAQ（商品页与指南页共用）
 _FAQ = [
     ("How long does shipping take?",
-     "We ship worldwide and provide live tracking from dispatch to doorstep. "
-     "Delivery time depends on the shipping zone at checkout."),
+     "We currently ship to United States addresses with live tracking. "
+     "Availability and delivery time are shown by the shipping quote at checkout."),
     ("Which payment methods do you accept?",
      "We accept secure online payments with major credit and debit cards "
      "through our payment provider at checkout."),
@@ -340,14 +341,14 @@ _FAQ = [
      "Yes. You can request a return through the order page; our RMA process "
      "handles refunds and exchanges once the item is received back."),
     ("Are import duties and taxes included?",
-     "Where available, prepaid taxes are included in the quote at checkout. "
-     "Otherwise customs duties are calculated by your local authority."),
+     "Our launch default is DDU/DAP: import duties, taxes, and brokerage are not "
+     "collected at checkout and may be collected by the carrier on delivery."),
     ("How do I track my order?",
      "Use the order lookup on the store (order number + email) or the live "
      "tracking link sent to your email after dispatch."),
     ("Do you ship internationally?",
-     "Yes, we ship to most countries worldwide. Shipping is quoted by zone "
-     "at checkout before payment."),
+     "We currently ship to United States addresses. Shipping availability and "
+     "the quote are confirmed at checkout before payment."),
     ("How do I contact support?",
      "Email us at support@metaflowing.com and our team will reply within "
      "one business day."),
@@ -482,14 +483,14 @@ async def llms_txt(db=Depends(get_db)):
 
     out = []
     # 第一部分：站名 + 一句话简介
-    out.append(f"{STORE_NAME} — Cross-border storefront for first-party audio, "
-               f"computing accessories and home-office gear with worldwide shipping.")
+    out.append(f"{STORE_NAME} — US storefront for first-party audio, computing "
+               f"accessories and home-office gear with tracked delivery.")
     out.append("")
     # 第二部分：品牌介绍（纯文本，100-150 字）
     out.append(
-        f"{STORE_NAME} is a cross-border storefront on the MAP platform, "
-        f"curating first-party audio, computing and home-office gear with "
-        f"worldwide shipping.")
+        f"{STORE_NAME} offers first-party audio, computing and home-office "
+        f"goods for US delivery, with tracking and import charges disclosed "
+        f"at checkout.")
     out.append("")
     # 第三部分：核心产品分类（名称 + 链接 + 一句话说明）
     out.append("Product Categories")
@@ -569,7 +570,7 @@ async def product_seo_page(product_id: str, shop: str | None = None,
     base = _base_url()
     page_url = f"{base}/product/{quote(dest)}" + (f"?shop={quote(shop)}" if shop else "")
     name = _local_name(p, lang)
-    desc = _local_desc(p, lang) or f"{name} — first-party cross-border product with worldwide shipping."
+    desc = _local_desc(p, lang) or f"{name} — first-party cross-border product with US shipping and import charges disclosed at checkout."
     title = _clip(name, _TITLE_MAX - len(" | MAP Shop") - 1) + " | MAP Shop"
     if len(title) > _TITLE_MAX:
         title = _clip(name, _TITLE_MAX)
@@ -913,7 +914,7 @@ async def products_seo_page(db=Depends(get_db)):
 <head>
 <meta charset="utf-8">
 <title>All Products | MAP Shop</title>
-<meta name="description" content="Browse all products at MAP Shop: first-party cross-border goods with worldwide shipping.">
+<meta name="description" content="Browse all products at MAP Shop: first-party cross-border goods with US shipping and import charges disclosed at checkout.">
 <link rel="canonical" href="{base}/products">
 <meta name="robots" content="index,follow">
 {ld}
@@ -987,7 +988,7 @@ async def category_seo_page(slug: str, lang: str | None = Query(None),
     ])
     title = _clip(cat_name, _TITLE_MAX - len(" | MAP Shop") - 1) + " | MAP Shop"
     desc = _clip(f"{cat_name} products at MAP Shop: first-party cross-border "
-                 f"goods with worldwide shipping.", _DESC_MAX)
+                 f"goods with US shipping and import charges disclosed at checkout.", _DESC_MAX)
     hreflang_html = _hreflang_html(base, cat_url, False)
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -1208,7 +1209,7 @@ async def _store_home_ssr(db) -> HTMLResponse:
 <header><a href="/store/">MAP Shop</a> · <a href="/products">All Products</a></header>
 <div class="hero">
   <h1>Cross-Border Store</h1>
-  <p>First-party goods · Worldwide shipping · Live tracking · Secure payment</p>
+  <p>First-party goods · US shipping · Live tracking · Import charges disclosed</p>
   <p><a href="/products">Browse Products →</a></p>
 </div>
 <main>
@@ -1244,6 +1245,27 @@ def _inject_home(path: str, org_name: str) -> HTMLResponse:
     return HTMLResponse(html)
 
 
+def _store_static_target(rest: str = "") -> Path:
+    """Resolve a storefront request using the same traversal-safe SPA rule."""
+    root = (_MAPSTORE_STATIC / "store").resolve()
+    target = (root / rest).resolve()
+    if rest and target.is_relative_to(root) and target.is_file():
+        return target
+    return root / "index.html"
+
+
+def _store_head_response(rest: str = "") -> Response:
+    """Return static metadata only; HEAD must not render SEO or touch the DB."""
+    target = _store_static_target(rest)
+    if not target.is_file():
+        return Response(status_code=404)
+    media_type, _ = mimetypes.guess_type(target.name)
+    headers = {"Content-Length": str(target.stat().st_size)}
+    if media_type:
+        headers["Content-Type"] = media_type
+    return Response(status_code=200, headers=headers)
+
+
 @router.get("/store/", response_class=HTMLResponse, include_in_schema=False)
 async def store_seo_inject(request: Request, db=Depends(get_db)):
     # AI 爬虫 / 搜索引擎：返回完整 SSR HTML（可索引商品内容）
@@ -1252,16 +1274,27 @@ async def store_seo_inject(request: Request, db=Depends(get_db)):
     return _inject_home("store", STORE_NAME)
 
 
+@router.head("/store/", include_in_schema=False)
+async def store_head():
+    return _store_head_response()
+
+
 @router.get("/store", include_in_schema=False)
 async def store_redirect():
+    return RedirectResponse("/store/", status_code=307)
+
+
+@router.head("/store", include_in_schema=False)
+async def store_head_redirect():
     return RedirectResponse("/store/", status_code=307)
 
 
 @router.get("/store/{rest:path}", include_in_schema=False)
 async def store_spa(rest: str):
     """Catalog owns storefront assets and BrowserRouter deep-link fallback."""
-    root = (_MAPSTORE_STATIC / "store").resolve()
-    target = (root / rest).resolve()
-    if rest and target.is_relative_to(root) and target.is_file():
-        return FileResponse(target)
-    return FileResponse(root / "index.html")
+    return FileResponse(_store_static_target(rest))
+
+
+@router.head("/store/{rest:path}", include_in_schema=False)
+async def store_spa_head(rest: str):
+    return _store_head_response(rest)

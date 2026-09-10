@@ -7,24 +7,34 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview --port 5180",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "verify:phase4g": "node ../../scripts/verify-phase4g.mjs",
+    "verify:registration": "node src/lib/registration.contract.mjs",
+    "verify:production-assets": "node src/lib/production-assets.contract.mjs",
+    "verify:purchase-path-ui": "node src/lib/purchase-path-ui.contract.mjs",
+    "verify:payment-availability": "node src/lib/payment-availability.contract.mjs",
+    "verify:product-seller": "node --experimental-strip-types src/lib/product-seller.contract.mjs",
+    "verify:shopping": "node --experimental-strip-types src/lib/shopping.contract.mjs",
+    "verify:cart-groups": "node --experimental-strip-types src/lib/cart-groups.contract.mjs && node --experimental-strip-types src/lib/pending-checkout.contract.mjs",
+    "verify:cart-review": "node --experimental-strip-types src/lib/cart-review.contract.mjs"
   },
   "dependencies": {
     "@map/shared": "file:../../../../webfront/packages/shared",
     "@tanstack/react-query": "^5.59.16",
+    "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.28.0"
+    "react-router-dom": "^7.18.2"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
-    "@vitejs/plugin-react": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
     "autoprefixer": "^10.4.20",
     "postcss": "^8.4.47",
     "tailwindcss": "^3.4.14",
     "typescript": "^5.6.3",
-    "vite": "^5.4.10"
+    "vite": "^8.2.2"
   }
 }

@@ -9,55 +9,54 @@
 from __future__ import annotations
 
 import os
-import re
+import ast
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _DEFAULT_VERSIONS = os.path.normpath(os.path.join(_HERE, "..", "alembic", "versions"))
 
-_REV_RE = re.compile(r'revision\s*:\s*str\s*=\s*["\']([^"\']+)["\']')
-# down_revision 可能跨多行（merge 元组的 `(` 换行），故取 down_revision 到
-# branch_labels 之间的整段文本再抽取所有引号 id，兼容单值与元组。
-#
-# 必须要求紧跟的 `:`（真正的类型标注赋值语句 ``down_revision: Union[...] =
-# ...``），不能只匹配 ``down_revision`` 这个词——迁移文件的模块 docstring
-# 里经常会用 "down_revision=0110（……）" 这样的**行首**散文说明迁移号由来
-# （如 0117/0137 两个文件），`\b` 版本的正则会在 docstring 里提前命中这行，
-# 把从这里到下一个 "branch_labels" 之间的一大段文本（包括真正的赋值语句）
-# 整段吞掉，`_QUOTED.findall` 再从这段被污染的文本里瞎抽引号包裹的子串，
-# 产出的 down_revision 集合完全不对，进而让 `_heads` 把本该被消费掉的
-# revision（如 0110）误判成 head。真实赋值语句在这仓库里无一例外都写成
-# ``down_revision:``（有冒号）,散文提示写的是 ``down_revision=``（无冒号）
-# ——用这一个字符的差异精确排除掉散文误命中,不用去改任何迁移文件的措辞。
-_DOWN_RE = re.compile(r'^down_revision\s*:.*?(?=branch_labels)', re.S | re.M)
-_QUOTED = re.compile(r'["\']([^"\']+)["\']')
+def _assignments(source: str) -> dict:
+    """Read literal module assignments without executing a migration or its imports."""
+    values = {}
+    for node in ast.parse(source).body:
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+        for target in targets:
+            if isinstance(target, ast.Name) and target.id in {"revision", "down_revision"}:
+                values[target.id] = ast.literal_eval(node.value)
+    return values
 
 
-def _parse_down(text: str) -> list[str]:
-    m = _DOWN_RE.search(text)
-    if not m:
+def _parse_down(source: str) -> list[str]:
+    values = _assignments(source)
+    if "down_revision" not in values:
+        raise ValueError("missing down_revision assignment")
+    value = values["down_revision"]
+    if value is None:
         return []
-    seg = m.group(0)
-    if "None" in seg.split("=")[-1] and '"' not in seg:
-        return []
-    return _QUOTED.findall(seg)
+    if isinstance(value, str) and value:
+        return [value]
+    if isinstance(value, (tuple, list)) and value and all(isinstance(v, str) and v for v in value):
+        return list(value)
+    raise ValueError("invalid down_revision literal")
 
 
 def _scan(versions_dir: str):
     revs: dict[str, list[str]] = {}
     downs: dict[str, list[str]] = {}
-    files = sorted(f for f in os.listdir(versions_dir) if f.endswith(".py"))
+    files = sorted(f for f in os.listdir(versions_dir) if f.endswith(".py") and f != "__init__.py")
     for fn in files:
         path = os.path.join(versions_dir, fn)
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
-        rm = _REV_RE.search(text)
-        if not rm:
-            print(f"[skip] 无法解析 revision: {fn}")
-            continue
-        rev = rm.group(1)
+        try:
+            rev = _assignments(text).get("revision")
+            if not isinstance(rev, str) or not rev:
+                raise ValueError("missing or invalid revision assignment")
+            parents = _parse_down(text)
+        except (ValueError, SyntaxError, TypeError) as exc:
+            raise ValueError(f"{fn}: {exc}") from exc
         revs.setdefault(rev, []).append(fn)
-        downs[rev] = _parse_down(text)
+        downs[rev] = parents
     return revs, downs
 
 
@@ -73,7 +72,11 @@ def main() -> int:
     if not os.path.isdir(versions_dir):
         print(f"[error] 目录不存在: {versions_dir}")
         return 1
-    revs, downs = _scan(versions_dir)
+    try:
+        revs, downs = _scan(versions_dir)
+    except (ValueError, OSError) as exc:
+        print(f"[FAIL] 迁移无法解析: {exc}")
+        return 1
 
     problems = 0
     dups = {r: fs for r, fs in revs.items() if len(fs) > 1}

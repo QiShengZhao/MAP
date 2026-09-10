@@ -1,3 +1,5 @@
+@import "../../../../../webfront/packages/shared/tokens.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -15,6 +17,20 @@ body {
     "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (max-width: 767px) {
+  body { overflow: hidden; }
+  .row-actions { opacity: 1; pointer-events: auto; }
+  thead th, tbody td { min-width: 7.5rem; }
 }
 
 /* 数字等宽对齐（KPI 卡片 / 表格数值列） */
@@ -91,3 +107,10 @@ textarea:focus {
     animation: blink 1s infinite;
   }
 }
+
+/* ERP is a desktop workspace. Navigation and tables remain keyboard reachable. */
+.erp-shell :is(button, a, select, input, textarea):focus-visible {
+  outline: 2px solid #007aff;
+  outline-offset: 3px;
+}
+.erp-shell ::-webkit-scrollbar { width: 8px; height: 8px; }

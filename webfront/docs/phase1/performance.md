@@ -1,4 +1,4 @@
-# 前端性能与体验深度优化（MAP Shop · 青花瓷 React 前台）
+# 前端性能与体验深度优化（MAP Shop · 综合商城 React 前台）
 
 > 适用范围：仅前端（`webfront/apps/shopfront/`），后端缺口仍按 `docs/phase1/backend-api-gaps.md` 后续补齐。
 > 本轮聚焦 **Core Web Vitals / 加载性能 / 交互体验**，与 `docs/phase1/seo.md`（可发现性）互补。
@@ -14,7 +14,7 @@
 - 新增 `src/components/ui.tsx → <Img>`：
   - `ratio` 预留宽高比（`aspect-ratio`），图片未到达前就占位，**彻底消除累计布局偏移（CLS）**。
   - 默认 `loading="lazy"` + `decoding="async"`；首屏关键图可传 `priority` 设为 `eager`。
-  - 加载中显示骨架脉冲，加载失败优雅降级为「青花瓷」首字占位图。
+  - 加载中显示骨架脉冲，加载失败优雅降级为「综合商城」首字占位图。
 - 已替换全部 `<img>` 用点：`ProductCard` / `CategoryCard` / 商品详情主图与缩略图 / 购物车 / 博客列表封面 / 博客文章封面。
 
 ### 3. 字体非阻塞加载（消除渲染阻塞）

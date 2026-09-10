@@ -278,7 +278,7 @@ async def validate_workflow(workflow_id: str,
 
 @router.post("/{workflow_id}/runs", status_code=202)
 async def trigger_workflow(workflow_id: str, req: WorkflowTriggerReq,
-                           auth=Depends(get_auth), db=Depends(get_db)):
+                           auth=Depends(require_admin), db=Depends(get_db)):
     """手动 / API 触发编排（入队异步执行）。"""
     wf = await _get_owned(db, WorkflowDef, workflow_id, auth.tenant_id)
     if not wf.enabled:
@@ -357,7 +357,7 @@ async def get_workflow_run(run_id: str, auth=Depends(get_auth),
 
 
 @runs_router.post("/{run_id}/cancel")
-async def cancel_workflow_run(run_id: str, auth=Depends(get_auth),
+async def cancel_workflow_run(run_id: str, auth=Depends(require_admin),
                               db=Depends(get_db)):
     run = await db.scalar(select(WorkflowRun).where(
         WorkflowRun.id == run_id,

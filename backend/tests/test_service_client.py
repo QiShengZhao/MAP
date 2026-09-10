@@ -1,4 +1,4 @@
-"""service_client 双态验证：本地直查与 HTTP RPC 两条通道必须给出同样的答案。
+"""service_client 严格 HTTP RPC 契约验证。
 
 远端路径不打桩业务逻辑：把 httpx 出口接到聚合 app 的 ASGITransport 上，
 请求真实经过 /internal/* 端点（含 X-Internal-Token 鉴权、Pydantic 校验、
@@ -6,7 +6,10 @@
 """
 import httpx
 import pytest
+from pathlib import Path
 from sqlalchemy import select
+from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.schema import CreateTable
 
 from app.config import settings
 from app.domain.models import Tenant, User
@@ -14,6 +17,49 @@ from MAPstore.backend.domain.catalog_models import Product, ProductVariant
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem
 from app.infra.service_client import (CatalogClient, OrderClient,
                                       PlatformClient)
+
+
+def test_stock_idempotency_schema_compiles_for_sqlite_and_postgresql():
+    from MAPstore.backend.domain.catalog_models import StockAdjustmentIdempotency
+
+    for dialect in (sqlite.dialect(), postgresql.dialect()):
+        ddl = str(CreateTable(StockAdjustmentIdempotency.__table__).compile(
+            dialect=dialect))
+        assert "stock_adjustment_idempotencies" in ddl
+        assert "idempotency_key" in ddl and "request_hash" in ddl
+        assert "uq_stock_adjustment_idempotency_tenant_key" in ddl
+
+
+def test_0156_stock_idempotency_migration_runs_on_sqlite(tmp_path, monkeypatch):
+    """The Catalog migration is independently runnable on SQLite CI."""
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, inspect
+
+    db_path = tmp_path / "catalog-stock-idempotency.db"
+    backend_root = Path(__file__).resolve().parents[1]
+    cfg = Config(str(backend_root / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend_root / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path.as_posix()}")
+    monkeypatch.setenv("DATABASE_URL",
+                       f"sqlite+aiosqlite:///{db_path.as_posix()}")
+
+    # Stamp the preceding revision so this focused test exercises only the
+    # new migration rather than unrelated historical SQLite limitations.
+    command.stamp(cfg, "0155")
+    command.upgrade(cfg, "0156")
+    engine = create_engine(f"sqlite:///{db_path.as_posix()}")
+    try:
+        insp = inspect(engine)
+        assert insp.has_table("stock_adjustment_idempotencies")
+        names = {index["name"] for index in insp.get_indexes(
+            "stock_adjustment_idempotencies")}
+        assert {
+            "ix_stock_adjustment_idempotencies_tenant_id",
+            "ix_stock_adjustment_idempotencies_created_at",
+        } <= names
+    finally:
+        engine.dispose()
 
 
 @pytest.fixture
@@ -80,16 +126,12 @@ async def _seed(db):
             "order": o, "item": it}
 
 
-@pytest.mark.parametrize("mode", ["local", "remote"])
-async def test_both_transports_agree(mode, client, db_session, request,
-                                     monkeypatch):
-    if mode == "remote":
-        request.getfixturevalue("rpc_via_main_app")
+async def test_remote_transports_agree(client, db_session,
+                                       rpc_via_main_app):
     seed = await _seed(db_session)
     platform, catalog, order = (PlatformClient(), CatalogClient(),
                                 OrderClient())
-    assert (platform.remote and catalog.remote and order.remote) \
-        == (mode == "remote")
+    assert platform.remote and catalog.remote and order.remote
 
     user = await platform.user_brief(seed["user"].id, db=db_session)
     assert user["email"] == "buyer@svc.test"
@@ -150,35 +192,39 @@ async def test_remote_catalog_synonym_rpc_is_tenant_scoped(client, db_session,
     assert await catalog.list_synonyms(seed["tenant"].id) == []
 
 
-async def test_stock_adjust_is_atomic_and_reversible(client, db_session):
+async def test_stock_adjust_is_atomic_and_reversible(client, db_session,
+                                                       rpc_via_main_app):
     seed = await _seed(db_session)
     catalog = CatalogClient()
     pid, vid = seed["product"].id, seed["variant"].id
+    tenant_id = seed["tenant"].id
 
     # 整批扣减：主档 2 + 规格 1
     ok = await catalog.adjust_stock(
         [{"product_id": pid, "variant_id": "", "qty": 2},
-         {"product_id": pid, "variant_id": vid, "qty": 1}], db=db_session)
+         {"product_id": pid, "variant_id": vid, "qty": 1}],
+        tenant_id=tenant_id, db=db_session)
     assert ok
-    await db_session.commit()
+    db_session.expire_all()
     assert (await db_session.get(Product, pid)).stock == 5
     assert (await db_session.get(ProductVariant, vid)).stock == 2
 
     # 任一行不足 → 整批失败，已扣的行随回滚还原
     ok = await catalog.adjust_stock(
         [{"product_id": pid, "variant_id": "", "qty": 1},
-         {"product_id": pid, "variant_id": vid, "qty": 99}], db=db_session)
+         {"product_id": pid, "variant_id": vid, "qty": 99}],
+        tenant_id=tenant_id, db=db_session)
     assert not ok
-    await db_session.rollback()
+    db_session.expire_all()
     assert (await db_session.get(Product, pid)).stock == 5
 
     # 回补（取消/退款补偿路径）
     ok = await catalog.adjust_stock(
         [{"product_id": pid, "variant_id": "", "qty": 2},
          {"product_id": pid, "variant_id": vid, "qty": 1}],
-        release=True, db=db_session)
+        tenant_id=tenant_id, release=True, db=db_session)
     assert ok
-    await db_session.commit()
+    db_session.expire_all()
     assert (await db_session.get(Product, pid)).stock == 7
     assert (await db_session.get(ProductVariant, vid)).stock == 3
 
@@ -190,9 +236,69 @@ async def test_remote_stock_adjust_idempotency(client, db_session,
     pid = seed["product"].id
     line = [{"product_id": pid, "variant_id": "", "qty": 2}]
 
-    assert await catalog.adjust_stock(line, idempotency_key="pay-1")
+    assert await catalog.adjust_stock(
+        line, tenant_id=seed["tenant"].id, idempotency_key="pay-1")
     # 同一幂等键重放：返回成功但不重复扣减
-    assert await catalog.adjust_stock(line, idempotency_key="pay-1")
+    assert await catalog.adjust_stock(
+        line, tenant_id=seed["tenant"].id, idempotency_key="pay-1")
     # 远端在自己的会话里提交，刷新本地身份映射后再断言
     db_session.expire_all()
     assert (await db_session.get(Product, pid)).stock == 5
+
+
+async def test_stock_adjust_commit_failure_does_not_consume_key(
+        client, db_session, monkeypatch):
+    """The DB receipt rolls back with stock and can be retried."""
+    seed = await _seed(db_session)
+    from MAPstore.backend.domain.catalog_models import (
+        StockAdjustmentIdempotency)
+    from MAPstore.services.shop_catalog.internal_api import (
+        StockAdjustIn, stock_adjust)
+
+    req = StockAdjustIn(
+        tenant_id=seed["tenant"].id,
+        lines=[{"product_id": seed["product"].id, "qty": 2}],
+        idempotency_key="commit-failure-retry")
+    real_commit = db_session.commit
+    failed = True
+
+    async def fail_once():
+        nonlocal failed
+        if failed:
+            failed = False
+            raise RuntimeError("simulated catalog commit failure")
+        await real_commit()
+
+    monkeypatch.setattr(db_session, "commit", fail_once)
+    with pytest.raises(RuntimeError, match="simulated catalog commit failure"):
+        await stock_adjust(req, db_session)
+    await db_session.refresh(seed["product"])
+    assert seed["product"].stock == 7
+    assert await db_session.scalar(select(StockAdjustmentIdempotency).where(
+        StockAdjustmentIdempotency.idempotency_key == req.idempotency_key
+    )) is None
+
+    result = await stock_adjust(req, db_session)
+    assert result == {"ok": True}
+    await db_session.refresh(seed["product"])
+    assert seed["product"].stock == 5
+    replay = await stock_adjust(req, db_session)
+    assert replay == {"ok": True, "deduplicated": True}
+    await db_session.refresh(seed["product"])
+    assert seed["product"].stock == 5
+
+
+async def test_stock_adjust_rejects_cross_tenant_product(client, db_session):
+    seed = await _seed(db_session)
+    from fastapi import HTTPException
+    from MAPstore.services.shop_catalog.internal_api import (
+        StockAdjustIn, stock_adjust)
+
+    with pytest.raises(HTTPException) as exc:
+        await stock_adjust(StockAdjustIn(
+            tenant_id="another-tenant",
+            lines=[{"product_id": seed["product"].id, "qty": 1}],
+            idempotency_key="cross-tenant"), db_session)
+    assert exc.value.status_code == 404
+    await db_session.refresh(seed["product"])
+    assert seed["product"].stock == 7

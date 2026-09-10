@@ -7,7 +7,7 @@ from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, Ship
 from MAPstore.services.shop_erp.stock_ops import InsufficientStockError
 from MAPstore.services.shop_erp.warehouse_routing import (
     assign_shipment_warehouses, lock_inventory, release_inventory,
-    route_order_items)
+    route_fulfillment_package, route_order_items)
 
 pytestmark = pytest.mark.asyncio
 
@@ -93,6 +93,19 @@ async def test_region_match_preferred(db_session):
         db_session, tenant_id=TENANT, destination_region="EU",
         items=[{"product_id": "p1", "variant_id": "", "qty": 1}])
     assert routes == [eu.id]
+
+
+async def test_package_route_aggregates_repeated_sku_lines(db_session):
+    """Two individually valid lines cannot over-allocate one warehouse together."""
+    wh = await _warehouse(db_session)
+    await _stock(db_session, wh, qty=5)
+    route = await route_fulfillment_package(
+        db_session, tenant_id=TENANT,
+        items=[
+            {"product_id": "p1", "variant_id": "", "qty": 3},
+            {"product_id": "p1", "variant_id": "", "qty": 3},
+        ])
+    assert route == ""
 
 
 async def test_lock_release_and_insufficient(db_session):

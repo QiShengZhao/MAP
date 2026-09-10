@@ -1,4 +1,4 @@
-import asyncio, inspect, json, logging, random, time
+import asyncio, inspect, json, logging, math, random, time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from map_platform.config import settings
@@ -173,7 +173,9 @@ class ModelRouter:
     def __init__(self, registry=None):
         # ``registry`` is injected by the governed rollout wiring.  Keeping it
         # optional preserves the legacy JSON-only behavior for every caller.
-        if registry is None and getattr(settings, "MODEL_REGISTRY_ENABLED", False):
+        if registry is None and (
+                getattr(settings, "MODEL_REGISTRY_ENABLED", False)
+                or getattr(settings, "MODEL_ROUTE_POLICY_ENABLED", False)):
             try:
                 # Import lazily so the default JSON-only startup path does not
                 # construct a database dependency or alter existing boot order.
@@ -288,27 +290,103 @@ class ModelRouter:
                         extra={"model": model, "source": "MODEL_PROVIDERS_JSON"})
             return fallback
 
-    async def _candidates(self, model, messages):
+    async def _resolve_route_policy(self, target, *, tenant_id=None, env=None):
+        """Read governed provider weights; an enabled broken authority fails closed."""
+        if not getattr(settings, "MODEL_ROUTE_POLICY_ENABLED", False):
+            return None
+        from app.infra.model_registry_adapter import ModelRoutePolicyUnavailable
+
+        if self.registry is None:
+            raise ModelRoutePolicyUnavailable(
+                "model route policy authority is enabled but unavailable")
+        try:
+            resolved = self.registry.resolve_route_policy(
+                target,
+                tenant_id=tenant_id or getattr(
+                    settings, "MODEL_REGISTRY_TENANT_ID", ""),
+                env=env or getattr(settings, "MODEL_REGISTRY_ENV", ""),
+            )
+            if inspect.isawaitable(resolved):
+                resolved = await resolved
+        except ModelRoutePolicyUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001 - explicit fail-closed boundary
+            log.error("model route policy resolution failed",
+                      exc_info=True, extra={"target": target})
+            raise ModelRoutePolicyUnavailable(
+                f"model route policy resolution failed for {target!r}") from exc
+        if resolved is None:
+            return None
+        if not isinstance(resolved, Mapping) or not isinstance(
+                resolved.get("weights"), Mapping):
+            raise ModelRoutePolicyUnavailable(
+                f"model route policy for {target!r} is malformed")
+        weights = {}
+        for name, raw_weight in resolved["weights"].items():
+            try:
+                weight = float(raw_weight)
+            except (TypeError, ValueError) as exc:
+                raise ModelRoutePolicyUnavailable(
+                    f"model route policy weight for {name!r} is invalid") from exc
+            if not math.isfinite(weight) or weight < 0:
+                raise ModelRoutePolicyUnavailable(
+                    f"model route policy weight for {name!r} is negative")
+            weights[str(name)] = weight
+        if not weights or sum(weights.values()) <= 0:
+            raise ModelRoutePolicyUnavailable(
+                f"model route policy for {target!r} has no positive weights")
+        return {**resolved, "weights": weights}
+
+    async def _candidates(self, model, messages, *, route_target=None,
+                          tenant_id=None, env=None):
         ok = [a for a in self.adapters
               if a.supports(model) and a.breaker.allow()]
         if not ok:
             return []
         if settings.ROUTE_STRATEGY != "cost":
-            return sorted(ok, key=lambda a: a.cfg.priority)
-        est_p, est_c = self.estimate_tokens(messages)
-        scored = []
-        for a in ok:
-            scored.append((await self.effective_score(a, model, est_p, est_c), a))
-        scored.sort(key=lambda x: x[0])
-        result = [a for _, a in scored]
-        # ε-greedy 探索
-        if len(result) > 1 and random.random() < settings.ROUTE_EXPLORATION_RATE:
+            result = sorted(ok, key=lambda a: a.cfg.priority)
+        else:
+            est_p, est_c = self.estimate_tokens(messages)
+            scored = []
+            for a in ok:
+                scored.append((await self.effective_score(
+                    a, model, est_p, est_c), a))
+            scored.sort(key=lambda x: x[0])
+            result = [a for _, a in scored]
+            # ε-greedy 探索 only applies when no governed policy overrides the
+            # primary route below.
+        policy = await self._resolve_route_policy(
+            route_target or model, tenant_id=tenant_id, env=env)
+        if policy is not None:
+            weighted = [(adapter, policy["weights"].get(adapter.cfg.name, 0.0))
+                        for adapter in result]
+            total = sum(weight for _adapter, weight in weighted if weight > 0)
+            if total <= 0:
+                raise AllProvidersFailed(
+                    f"active route policy {policy.get('policy_id', '')!r} has no "
+                    f"eligible provider for model {model!r}")
+            point = random.random() * total
+            cumulative = 0.0
+            primary = weighted[-1][0]
+            for adapter, weight in weighted:
+                if weight <= 0:
+                    continue
+                cumulative += weight
+                primary = adapter
+                if point < cumulative:
+                    break
+            result = [primary, *(adapter for adapter in result
+                                  if adapter is not primary)]
+        elif (settings.ROUTE_STRATEGY == "cost" and len(result) > 1
+              and random.random() < settings.ROUTE_EXPLORATION_RATE):
             i = random.randint(1, len(result) - 1)
             result[0], result[i] = result[i], result[0]
         return result
 
     async def chat(self, model, messages, tools, on_delta=None,
-                   on_provider=None, tenant_id=None, tenant_token=None) -> ModelResult:
+                   on_provider=None, tenant_id=None, tenant_token=None,
+                   route_target=None, env=None) -> ModelResult:
+        requested_model = model
         model = await self._resolve_model(model, tenant_id=tenant_id)
         if tenant_id:
             # 租户模型白名单兜底（管理端策略；配置为空时不限制）
@@ -317,7 +395,9 @@ class ModelRouter:
             if allowed and model not in allowed:
                 raise AllProvidersFailed(
                     f"model {model} not in tenant allowlist")
-        candidates = await self._candidates(model, messages)
+        candidates = await self._candidates(
+            model, messages, route_target=route_target or requested_model,
+            tenant_id=tenant_id, env=env)
         if not candidates:
             candidates = [a for a in self.adapters if a.supports(model)]
         if not candidates:

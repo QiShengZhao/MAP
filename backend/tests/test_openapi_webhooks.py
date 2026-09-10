@@ -1,4 +1,6 @@
 """批次 D · D4 开放 API Key 与 Webhook 投递。"""
+from datetime import datetime, timedelta
+
 import httpx
 import pytest
 from fastapi import HTTPException
@@ -14,8 +16,9 @@ from MAPstore.services.shop_erp.openapi import (
     KEY_PREFIX, _hash_key, _mask, _validate_scopes, check_merchant_rate,
     new_api_key_plain, verify_merchant_api_key)
 from MAPstore.services.shop_erp.webhooks import (
-    MAX_ATTEMPTS, create_subscription, deliver_webhook, sign_payload,
-    verify_signature)
+    MAX_ATTEMPTS, WebhookSSRFError, _canonical_json, _delivery_event_id,
+    create_subscription, deliver_webhook, resolve_webhook_addresses,
+    sign_payload, validate_webhook_url, verify_signature)
 
 pytestmark = pytest.mark.asyncio
 
@@ -108,23 +111,119 @@ def test_signature_roundtrip_and_reject():
     assert not verify_signature("", body, sig)
 
 
+def test_webhook_url_requires_https_and_rejects_ambiguous_urls(monkeypatch):
+    for url in (
+            "http://example.com/hook", "ftp://example.com/hook",
+            "https://user:pass@example.com/hook",
+            "https://example.com/hook#fragment", "javascript:alert(1)"):
+        with pytest.raises(ValueError):
+            validate_webhook_url(url)
+
+    monkeypatch.setattr("MAPstore.services.shop_erp.webhooks.settings.ENV",
+                        "test")
+    monkeypatch.setattr(
+        "MAPstore.services.shop_erp.webhooks.settings.WEBHOOK_ALLOW_LOCAL_HTTP",
+        True)
+    assert validate_webhook_url("http://localhost:8000/hook") \
+        == "http://localhost:8000/hook"
+
+
+async def test_dns_resolution_rejects_mixed_public_and_private_answers(
+        monkeypatch):
+    def fake_getaddrinfo(*_args, **_kwargs):
+        return [
+            (2, 1, 6, "", ("93.184.216.34", 443)),
+            (2, 1, 6, "", ("169.254.169.254", 443)),
+        ]
+
+    monkeypatch.setattr("MAPstore.services.shop_erp.webhooks.socket.getaddrinfo",
+                        fake_getaddrinfo)
+    with pytest.raises(WebhookSSRFError):
+        await resolve_webhook_addresses("https://example.com/hook")
+
+
+async def test_delivery_blocks_private_dns_before_http_call(db_session,
+                                                              monkeypatch):
+    sub = await create_subscription(
+        db_session, tenant_id=TENANT, url="https://example.com/hook",
+        events=["order.paid"])
+    calls = []
+
+    async def resolve_private(_url):
+        raise WebhookSSRFError("private")
+
+    monkeypatch.setattr(
+        "MAPstore.services.shop_erp.webhooks.resolve_webhook_addresses",
+        resolve_private)
+
+    def handler(_request):
+        calls.append(True)
+        return httpx.Response(200)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        status = await deliver_webhook(
+            db_session, subscription=sub, event_type="order.paid",
+            event_id="ssrf-1", payload={"ok": True}, client=c)
+    assert status == "dead"
+    assert calls == []
+    row = await db_session.scalar(select(WebhookDelivery).where(
+        WebhookDelivery.event_id == "ssrf-1"))
+    assert "SSRF blocked" in row.last_error
+
+
+async def test_signature_is_over_actual_canonical_body(db_session, monkeypatch):
+    sub = await create_subscription(
+        db_session, tenant_id=TENANT, url="https://example.com/hook",
+        events=["order.paid"])
+    monkeypatch.setattr(
+        "MAPstore.services.shop_erp.webhooks._decrypt_secret",
+        lambda _sub: "webhook-secret")
+
+    async def resolve_public(_url):
+        return ("93.184.216.34",)
+
+    monkeypatch.setattr(
+        "MAPstore.services.shop_erp.webhooks.resolve_webhook_addresses",
+        resolve_public)
+    seen = {}
+
+    def handler(request):
+        seen["body"] = request.content
+        seen["signature"] = request.headers["X-Map-Signature"]
+        return httpx.Response(204)
+
+    payload = {"z": "中文", "a": 1}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        status = await deliver_webhook(
+            db_session, subscription=sub, event_type="order.paid",
+            event_id="sig-1", payload=payload, client=c)
+    assert status == "success"
+    assert seen["body"] == _canonical_json(payload)
+    assert verify_signature("webhook-secret", seen["body"],
+                            seen["signature"])
+
+
 async def test_create_subscription_refuses_plaintext_secret_without_master_key(
         db_session, monkeypatch):
     from app import config
     monkeypatch.setattr(config.settings, "SECRET_ENCRYPTION_KEYS", "")
     sub = await create_subscription(db_session, tenant_id=TENANT,
-                                    url="http://example.com/hook",
+                                    url="https://example.com/hook",
                                     events=["order.paid"])
     assert sub.secret_ciphertext == ""
     with pytest.raises(SecretBoxError):
         await create_subscription(db_session, tenant_id=TENANT,
-                                  url="http://example.com/hook2",
+                                    url="https://example.com/hook2",
                                   events=["order.paid"], secret="plain")
 
 
-async def test_deliver_webhook_success_then_idempotent(db_session):
+async def test_deliver_webhook_success_then_idempotent(db_session, monkeypatch):
+    import MAPstore.services.shop_erp.webhooks as webhooks
+    async def _public_target(_url):
+        return ("93.184.216.34",)
+    monkeypatch.setattr(webhooks, "resolve_webhook_addresses", _public_target)
     sub = await create_subscription(db_session, tenant_id=TENANT,
-                                    url="http://example.com/hook",
+                                    url="https://example.com/hook",
                                     events=["order.paid"])
     calls = []
 
@@ -151,9 +250,13 @@ async def test_deliver_webhook_success_then_idempotent(db_session):
     assert row.attempts == 1
 
 
-async def test_deliver_webhook_retries_then_dead(db_session):
+async def test_deliver_webhook_retries_then_dead(db_session, monkeypatch):
+    import MAPstore.services.shop_erp.webhooks as webhooks
+    async def _public_target(_url):
+        return ("93.184.216.34",)
+    monkeypatch.setattr(webhooks, "resolve_webhook_addresses", _public_target)
     sub = await create_subscription(db_session, tenant_id=TENANT,
-                                    url="http://example.com/hook",
+                                    url="https://example.com/hook",
                                     events=["order.paid"])
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(
@@ -198,6 +301,25 @@ async def test_merchant_business_api_enforces_key_and_scope(
     assert missing.status_code == 401
 
 
+async def test_merchant_product_detail_cannot_cross_tenants(
+        client, db_session):
+    plain = new_api_key_plain()
+    foreign = Product(tenant_id="tenant-d4-foreign", name="Foreign product",
+                      price_cents=1000, stock=3, active=True)
+    db_session.add_all([
+        MerchantApiKey(tenant_id=TENANT, name="merchant-tenant-guard",
+                       key_hash=_hash_key(plain), key_prefix=plain[:8],
+                       secret_masked=_mask(plain), scopes=["product.read"]),
+        foreign,
+    ])
+    await db_session.commit()
+
+    response = await client.get(
+        f"/v1/merchant/products/{foreign.id}",
+        headers={"Authorization": f"Bearer {plain}"})
+    assert response.status_code == 404
+
+
 async def test_webhook_dispatcher_delivers_matching_published_outbox(
         db_session, monkeypatch):
     sub = await create_subscription(
@@ -224,4 +346,69 @@ async def test_webhook_dispatcher_delivers_matching_published_outbox(
     delivered = await webhooks.dispatch_outbox_webhooks(db_session)
 
     assert delivered == 2
-    assert calls == [f"{event.id}:{sub.id}", f"{event.id}:{second_sub.id}"]
+    assert calls == [_delivery_event_id(event.id, sub.id),
+                     _delivery_event_id(event.id, second_sub.id)]
+
+
+async def test_dispatch_skips_old_successes_and_reaches_new_event_over_limit(
+        db_session, monkeypatch):
+    sub = await create_subscription(
+        db_session, tenant_id=TENANT, url="https://example.com/hook",
+        events=["order.paid"])
+    old_events = []
+    for i in range(105):
+        event = ErpOutboxEvent(
+            tenant_id=TENANT, event_type="order.paid", aggregate_type="order",
+            aggregate_id=f"old-{i}", idempotency_key=f"old-{i}",
+            payload={"n": i}, status="published")
+        db_session.add(event)
+        old_events.append(event)
+    await db_session.flush()
+    for event in old_events:
+        db_session.add(WebhookDelivery(
+            tenant_id=TENANT, subscription_id=sub.id, event_type="order.paid",
+            event_id=_delivery_event_id(event.id, sub.id), status="success",
+            attempts=1, payload=event.payload))
+    newest = ErpOutboxEvent(
+        tenant_id=TENANT, event_type="order.paid", aggregate_type="order",
+        aggregate_id="new", idempotency_key="new", payload={"n": 999},
+        status="published")
+    db_session.add(newest)
+    await db_session.commit()
+
+    calls = []
+
+    async def fake_deliver(db, **kwargs):
+        calls.append(kwargs["event_id"])
+        return "success"
+
+    import MAPstore.services.shop_erp.webhooks as webhooks
+    monkeypatch.setattr(webhooks, "deliver_webhook", fake_deliver)
+    assert await webhooks.dispatch_outbox_webhooks(db_session, limit=1) == 1
+    assert calls == [_delivery_event_id(newest.id, sub.id)]
+
+
+async def test_dispatch_retries_only_due_delivery(db_session, monkeypatch):
+    sub = await create_subscription(
+        db_session, tenant_id=TENANT, url="https://example.com/hook",
+        events=["order.paid"])
+    due = WebhookDelivery(
+        tenant_id=TENANT, subscription_id=sub.id, event_type="order.paid",
+        event_id="due-1", status="failed", attempts=1,
+        next_retry_at=datetime.utcnow() - timedelta(seconds=1), payload={"x": 1})
+    future = WebhookDelivery(
+        tenant_id=TENANT, subscription_id=sub.id, event_type="order.paid",
+        event_id="future-1", status="failed", attempts=1,
+        next_retry_at=datetime.utcnow() + timedelta(hours=1), payload={"x": 2})
+    db_session.add_all([due, future])
+    await db_session.commit()
+    calls = []
+
+    async def fake_deliver(db, **kwargs):
+        calls.append(kwargs["event_id"])
+        return "success"
+
+    import MAPstore.services.shop_erp.webhooks as webhooks
+    monkeypatch.setattr(webhooks, "deliver_webhook", fake_deliver)
+    assert await webhooks.dispatch_outbox_webhooks(db_session, limit=10) == 1
+    assert calls == ["due-1"]

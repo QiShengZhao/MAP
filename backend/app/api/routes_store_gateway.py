@@ -8,18 +8,16 @@ intentionally absent.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 
 from app.config import settings
 
 
 router = APIRouter(tags=["store-gateway"])
 log = logging.getLogger("api.store.gateway")
-_STORE_STATIC_ROOT = Path(__file__).resolve().parents[3] / "MAPstore" / "static" / "store"
 _TIMEOUT = httpx.Timeout(8.0, connect=2.0)
 _HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate",
                "proxy-authorization", "te", "trailer", "transfer-encoding",
@@ -32,12 +30,12 @@ _METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 # Catalog owns the read/catalog/UGC surface.  Everything else under
 # /v1/shop belongs to Order, except the contact form owned by Support.
 _CATALOG_SHOP_PREFIXES = (
-    "/v1/shop/categories", "/v1/shop/products", "/v1/shop/shops",
+    "/v1/shop/marketplace", "/v1/shop/categories", "/v1/shop/products", "/v1/shop/shops",
     "/v1/shop/reviews", "/v1/shop/my-reviews", "/v1/shop/reviewable",
     "/v1/shop/collections", "/v1/shop/blog", "/v1/shop/newsletter",
     "/v1/shop/referrals", "/v1/shop/wishlist", "/v1/shop/images",
     "/v1/shop/content", "/v1/shop/storefront", "/v1/shop/catalog/model",
-    "/v1/shop/ugc",
+    "/v1/shop/ugc", "/v1/shop/catalog-admin",
 )
 _CATALOG_ERP_PREFIXES = ("/v1/erp/catalog/model", "/v1/erp/storefront",
                          "/v1/erp/ugc")
@@ -85,18 +83,13 @@ async def _proxy(request: Request, setting_name: str,
 @router.get("/shop/{slug}", include_in_schema=False)
 @router.get("/category/{slug}", include_in_schema=False)
 @router.get("/guides/{category_slug}", include_in_schema=False)
-@router.get("/store", include_in_schema=False)
-@router.get("/store/", include_in_schema=False)
-@router.get("/store/{rest:path}", include_in_schema=False)
+@router.api_route("/store", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/store/", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/store/{rest:path}", methods=["GET", "HEAD"],
+                  include_in_schema=False)
 async def catalog_public_gateway(request: Request, product_id: str = "",
                                  slug: str = "", category_slug: str = "",
                                  rest: str = "") -> Response:
-    if request.url.path == "/store" or request.url.path.startswith("/store/"):
-        relative = request.url.path.removeprefix("/store/")
-        candidate = (_STORE_STATIC_ROOT / relative).resolve()
-        if relative and candidate.is_relative_to(_STORE_STATIC_ROOT) and candidate.is_file():
-            return FileResponse(candidate)
-        return FileResponse(_STORE_STATIC_ROOT / "index.html")
     del product_id, slug, category_slug, rest
     return await _proxy(request, "CATALOG_SERVICE_URL", "catalog")
 
@@ -139,3 +132,12 @@ async def erp_gateway(request: Request, rest: str = "") -> Response:
 async def merchant_gateway(request: Request, rest: str = "") -> Response:
     del rest
     return await _proxy(request, "ERP_SERVICE_URL", "erp")
+
+
+@router.api_route("/v1/platform/storefront", methods=_METHODS, include_in_schema=False)
+@router.api_route("/v1/platform/storefront/{rest:path}", methods=_METHODS,
+                  include_in_schema=False)
+async def platform_storefront_gateway(request: Request, rest: str = "") -> Response:
+    """Keep platform storefront authorization in its Catalog-owned API."""
+    del rest
+    return await _proxy(request, "CATALOG_SERVICE_URL", "catalog")

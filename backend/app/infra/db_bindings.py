@@ -1,4 +1,4 @@
-"""Compatibility re-export — implementation moved to platform.db_bindings."""
+"""Compatibility re-export — implementation moved to map_platform.db_bindings."""
 from map_platform.db_bindings import *  # noqa: F401, F403
 from map_platform.db_bindings import (  # noqa: F401
     PLATFORM, AGENT_CONTROL, CATALOG, ORDER, SUPPORT, ERP,

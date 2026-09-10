@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from app.config import settings
 from app.infra import service_client
+from MAPstore.backend.domain.commerce_order_models import Order, Shipment
 from MAPstore.services.shop_erp.order_client import ErpOrderClient
 
 
@@ -33,6 +34,39 @@ async def test_remote_client_sends_auth_and_stable_query(monkeypatch):
     assert seen["url"] == "http://order-svc/internal/orders/tenant-orders?tenant_id=seller-1&limit=7&status=paid"
 
 
+async def test_remote_page_client_uses_order_erp_page_contract(monkeypatch):
+    """Workbench pagination must use the richer, real Order ERP RPC.
+
+    The old ``merchant-orders`` projection omits ``user_id`` and encouraged
+    ERP to fetch a prefix then filter it locally.  This contract locks the
+    page client to the Order-owned total/offset envelope instead.
+    """
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json={
+            "orders": [{"id": "o-201", "user_id": "buyer-1"}],
+            "offset": 200, "limit": 100, "total": 301,
+            "has_more": True,
+        })
+
+    real = httpx.AsyncClient
+
+    def factory(**kwargs):
+        return real(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(service_client.httpx, "AsyncClient", factory)
+    monkeypatch.setattr(settings, "ORDER_SERVICE_URL", "http://order-svc")
+    result = await ErpOrderClient().tenant_orders_page(
+        "seller-1", status="paid", limit=100, offset=200)
+
+    assert result["total"] == 301
+    assert result["orders"][0]["user_id"] == "buyer-1"
+    assert seen["url"] == (
+        "http://order-svc/internal/orders/tenant-orders?tenant_id=seller-1&limit=100&offset=200&status=paid")
+
+
 async def test_remote_client_maps_upstream_failures(monkeypatch):
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(502, json={"detail": "order down"})
@@ -56,6 +90,35 @@ async def test_missing_order_service_url_fails_closed(monkeypatch):
             "seller-1", status="paid", limit=3, db="ignored-session")
     assert exc.value.status_code == 503
     assert exc.value.detail == "ORDER_SERVICE_URL is required"
+
+
+async def test_order_owner_returns_all_shipment_facts_to_erp(db_session):
+    """The workbench list/detail needs real parcels, not a UI-only field."""
+    from MAPstore.services.shop_order.erp_internal_api import (
+        order_detail, tenant_orders)
+
+    order = Order(tenant_id="buyer-1", seller_tenant_id="seller-1",
+                  user_id="buyer-1",
+                  order_no="SHOP-ERP-PARCELS", status="shipped",
+                  total_cents=1200, currency="USD")
+    db_session.add(order)
+    await db_session.flush()
+    db_session.add_all([
+        Shipment(tenant_id="buyer-1", order_id=order.id, carrier="yunexpress",
+                 tracking_no="YT-ERP-1", status="shipped"),
+        Shipment(tenant_id="buyer-1", order_id=order.id, carrier="yunexpress",
+                 tracking_no="YT-ERP-2", status="delivered"),
+    ])
+    await db_session.commit()
+
+    detail = await order_detail(order.id, tenant_id="seller-1", db=db_session)
+    assert {row["tracking_no"] for row in detail["shipments"]} == {
+        "YT-ERP-1", "YT-ERP-2"}
+    page = await tenant_orders(tenant_id="seller-1", limit=50, offset=0,
+                               db=db_session)
+    listed = next(row for row in page["orders"] if row["id"] == order.id)
+    assert {row["tracking_no"] for row in listed["shipments"]} == {
+        "YT-ERP-1", "YT-ERP-2"}
 
 
 async def test_remote_order_operations_use_order_rpc_boundary(monkeypatch):
@@ -101,12 +164,44 @@ async def test_remote_order_operations_use_order_rpc_boundary(monkeypatch):
     ]
 
 
+async def test_remote_refund_approval_uses_order_money_authority(monkeypatch):
+    """ERP may approve refunds only through Order's provider-aware RPC."""
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["path"] = request.url.path
+        seen["params"] = dict(request.url.params)
+        seen["body"] = request.read().decode()
+        return httpx.Response(200, json={"ok": True, "status": "approved",
+                                         "refund_id": "re_1"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        service_client.httpx, "AsyncClient",
+        lambda **kwargs: real(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(settings, "ORDER_SERVICE_URL", "http://order-svc")
+
+    result = await ErpOrderClient().approve_refund(
+        "request-1", "seller-1", actor_id="erp-admin")
+
+    assert result["refund_id"] == "re_1"
+    assert seen["method"] == "POST"
+    assert seen["path"] == "/internal/orders/refund-requests/request-1/approve"
+    assert seen["params"] == {"tenant_id": "seller-1"}
+    assert seen["body"].replace(" ", "") == '{"actor_id":"erp-admin"}'
+
+
 async def test_remote_apac_configuration_uses_order_dtos(monkeypatch):
     seen = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append((request.method, request.url.path,
                      dict(request.url.params), request.read().decode()))
+        if request.url.path.endswith("payment-methods/availability"):
+            return httpx.Response(200, json={"methods": [{
+                "code": "card", "available": True,
+                "availability": "routable"}]})
         if request.url.path.endswith("payment-methods"):
             return httpx.Response(200, json={"methods": [{"code": "paynow"}]})
         return httpx.Response(200, json={"rules": [{"country": "SG",
@@ -123,6 +218,9 @@ async def test_remote_apac_configuration_uses_order_dtos(monkeypatch):
     await client.upsert_payment_method("tenant-1", {"code": "paynow"})
     assert await client.list_payment_methods("tenant-1", country="SG") == [
         {"code": "paynow"}]
+    assert await client.payment_method_availability(
+        "tenant-1", country="SG", currency="SGD") == [{
+            "code": "card", "available": True, "availability": "routable"}]
     await client.upsert_tax_rule("tenant-1", {
         "country": "SG", "regime": "sg_gst", "rate_bps": 900})
     assert await client.list_tax_rules("tenant-1", country="SG") == [{
@@ -131,7 +229,10 @@ async def test_remote_apac_configuration_uses_order_dtos(monkeypatch):
         ("PUT", "/internal/orders/payment-methods", {"tenant_id": "tenant-1"}),
         ("GET", "/internal/orders/payment-methods", {
             "tenant_id": "tenant-1", "country": "SG", "currency": "",
-            "cod": ""}),
+        }),
+        ("GET", "/internal/orders/payment-methods/availability", {
+            "tenant_id": "tenant-1", "country": "SG", "currency": "SGD",
+        }),
         ("PUT", "/internal/orders/tax-rules", {"tenant_id": "tenant-1"}),
         ("GET", "/internal/orders/tax-rules", {
             "tenant_id": "tenant-1", "country": "SG", "regime": ""}),
@@ -208,6 +309,7 @@ def test_erp_apac_payment_tax_use_order_client_not_order_orm():
     "/internal/orders/settlement/summary",
     "/internal/orders/payouts",
     "/internal/orders/payment-methods",
+    "/internal/orders/payment-methods/availability",
     "/internal/orders/tax-rules",
 ])
 async def test_static_erp_order_routes_are_reached_by_asgi(client, path):

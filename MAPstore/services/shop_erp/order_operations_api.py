@@ -19,11 +19,13 @@ class SplitIn(BaseModel):
     order_item_id: str
     qty: int = Field(gt=0)
     reason: str = Field(default="", max_length=2000)
+    idempotency_key: str = Field(default="", max_length=128)
 
 
 class MergeIn(BaseModel):
     order_ids: list[str] = Field(min_length=2)
     reason: str = Field(default="", max_length=2000)
+    idempotency_key: str = Field(default="", max_length=128)
 
 
 class AddressIn(BaseModel):
@@ -34,13 +36,16 @@ class AddressIn(BaseModel):
 class ReplaceItemIn(BaseModel):
     order_item_id: str
     replacement_product_id: str
+    replacement_variant_id: str = ""
     reason: str = Field(default="", max_length=2000)
+    idempotency_key: str = Field(default="", max_length=128)
 
 
 class ReshipIn(BaseModel):
     order_item_id: str
     qty: int = Field(default=1, gt=0)
     reason: str = Field(default="", max_length=2000)
+    idempotency_key: str = Field(default="", max_length=128)
 
 
 def _err(exc: Exception) -> HTTPException:
@@ -67,7 +72,8 @@ async def split_order(order_id: str, req: SplitIn,
         await _run(erp_order_client.split_order, tenant_id=auth.tenant_id,
                    order_id=order_id, order_item_id=req.order_item_id,
                    qty=req.qty, reason=req.reason, actor_id=auth.user_id,
-                   actor_kind=auth.actor_kind)).get("child_order_id", "")}
+                   actor_kind=auth.actor_kind,
+                   idempotency_key=req.idempotency_key)).get("child_order_id", "")}
 
 
 @router.post("/merge")
@@ -75,7 +81,8 @@ async def merge_orders_api(req: MergeIn,
                            auth: AuthContext = Depends(_erp_operator)):
     main = await _run(erp_order_client.merge_orders, tenant_id=auth.tenant_id,
                       order_ids=req.order_ids, reason=req.reason,
-                      actor_id=auth.user_id, actor_kind=auth.actor_kind)
+                      actor_id=auth.user_id, actor_kind=auth.actor_kind,
+                      idempotency_key=req.idempotency_key)
     return {"ok": True, "order_id": main.get("order_id", "")}
 
 
@@ -96,8 +103,10 @@ async def replace_item(order_id: str, order_item_id: str,
     item = await _run(erp_order_client.replace_item, tenant_id=auth.tenant_id,
                       order_id=order_id, order_item_id=order_item_id,
                       replacement_product_id=req.replacement_product_id,
+                      replacement_variant_id=req.replacement_variant_id,
                       reason=req.reason, actor_id=auth.user_id,
-                      actor_kind=auth.actor_kind)
+                      actor_kind=auth.actor_kind,
+                      idempotency_key=req.idempotency_key)
     return {"ok": True, "order_item_id": item.get("order_item_id", "")}
 
 
@@ -107,5 +116,6 @@ async def reship(order_id: str, req: ReshipIn,
     child = await _run(erp_order_client.reship, tenant_id=auth.tenant_id,
                        order_id=order_id, order_item_id=req.order_item_id,
                        qty=req.qty, reason=req.reason,
-                       actor_id=auth.user_id, actor_kind=auth.actor_kind)
+                       actor_id=auth.user_id, actor_kind=auth.actor_kind,
+                       idempotency_key=req.idempotency_key)
     return {"ok": True, "child_order_id": child.get("child_order_id", "")}

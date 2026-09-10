@@ -12,10 +12,14 @@ import hashlib
 import inspect
 import json
 import math
+import re
+import socket
+import ssl
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
+from urllib.parse import parse_qsl, urlsplit
 
 from .contracts import (
     AgentBindingContract,
@@ -85,6 +89,24 @@ class ReplayError(ControlPlaneRuntimeError):
     code = "replay_failed"
 
 
+class UnsupportedConnectorError(ControlPlaneRuntimeError):
+    """The connector protocol has no safe test implementation."""
+
+    code = "unsupported_connector"
+
+
+class ConnectorEndpointError(TransportRuntimeError):
+    """Endpoint policy, DNS, redirect, or response-size gate rejected a call."""
+
+    code = "unsafe_endpoint"
+
+
+class ProviderResponseError(TransportRuntimeError):
+    """The configured provider returned a non-success response."""
+
+    code = "provider_failure"
+
+
 class SecretResolver(Protocol):
     def resolve(self, secret_ref: str) -> str | Awaitable[str]: ...
 
@@ -98,11 +120,318 @@ class ConnectorTransport(Protocol):
                         timeout_ms: int) -> Any: ...
 
 
+def _network_address_is_private(value: str) -> bool:
+    """Return whether an address must never be contacted by a probe."""
+    import ipaddress
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return bool(
+        address.is_private or address.is_loopback or address.is_link_local
+        or address.is_reserved or address.is_multicast or address.is_unspecified
+    )
+
+
+class HTTPSConnectorTransport:
+    """Small, bounded HTTPS transport for read-only connector probes.
+
+    This is intentionally not a general connector implementation.  A
+    deployment must configure either exact registered endpoint strings or an
+    exact host allowlist.  DNS is resolved and every returned address is
+    checked before the request; redirects are disabled and response bodies
+    are streamed with a hard cap.  A custom ``client_factory``/``dns_resolver``
+    is provided so production can inject a pinned resolver/egress transport
+    and tests never need to contact a real provider.
+    """
+
+    _PROBE_PROTOCOLS = frozenset({"http_api", "data_api", "mcp"})
+
+    def __init__(
+        self, *, allowed_hosts: Sequence[str] = (),
+        allowed_endpoints: Sequence[str] = (),
+        max_timeout_ms: int = 10_000, max_body_bytes: int = 64 * 1024,
+        dns_resolver: Callable[..., Any] | None = None,
+        client_factory: Callable[..., Any] | None = None,
+    ) -> None:
+        self.allowed_hosts = frozenset(
+            item.strip().lower().rstrip(".") for item in allowed_hosts
+            if isinstance(item, str) and item.strip())
+        self.allowed_endpoints = frozenset(
+            item.strip() for item in allowed_endpoints
+            if isinstance(item, str) and item.strip())
+        if not self.allowed_hosts and not self.allowed_endpoints:
+            raise ValueError("an exact endpoint or host allowlist is required")
+        if (isinstance(max_timeout_ms, bool) or not isinstance(max_timeout_ms, int)
+                or max_timeout_ms < 1 or max_timeout_ms > 60_000):
+            raise ValueError("max_timeout_ms must be between 1 and 60000")
+        if (isinstance(max_body_bytes, bool) or not isinstance(max_body_bytes, int)
+                or max_body_bytes < 1 or max_body_bytes > 1_048_576):
+            raise ValueError("max_body_bytes must be between 1 and 1048576")
+        self.max_timeout_ms = max_timeout_ms
+        self.max_body_bytes = max_body_bytes
+        self.dns_resolver = dns_resolver or socket.getaddrinfo
+        self.client_factory = client_factory
+
+    @staticmethod
+    def _endpoint_identity(endpoint: str) -> tuple[str, str, int | None, str]:
+        try:
+            parsed = urlsplit(endpoint)
+        except ValueError as exc:
+            raise ConnectorEndpointError("connector endpoint is not safe for HTTPS probe") from exc
+        hostname = (parsed.hostname or "").lower().rstrip(".")
+        sensitive_query_markers = (
+            "token", "password", "secret", "credential", "authorization",
+            "bearer", "signature", "apikey", "accesskey", "privatekey",
+            "clientsecret", "cookie", "auth",
+        )
+        if (parsed.scheme != "https" or parsed.username is not None
+                or parsed.password is not None or not hostname
+                or parsed.fragment or any(
+                    any(marker in "".join(ch for ch in key.lower()
+                                          if ch.isalnum())
+                        for marker in sensitive_query_markers)
+                    or re.search(
+                        r"(?i)\b(?:bearer|token|password|secret|api[_-]?key|"
+                        r"credential|authorization)\s*[:= ]\s*\S+", value)
+                    for key, value in parse_qsl(
+                        parsed.query, keep_blank_values=True))):
+            raise ConnectorEndpointError("connector endpoint is not safe for HTTPS probe")
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise ConnectorEndpointError("connector endpoint is not safe for HTTPS probe") from exc
+        return parsed.scheme, hostname, port, parsed.geturl()
+
+    def _check_endpoint(self, connector: ConnectorContract) -> tuple[str, str, int | None, str, str]:
+        if connector.protocol not in self._PROBE_PROTOCOLS:
+            raise UnsupportedConnectorError(
+                f"connector protocol {connector.protocol!r} has no safe test")
+        endpoint = connector.endpoint or ""
+        scheme, hostname, port, canonical = self._endpoint_identity(endpoint)
+        if endpoint.strip() not in self.allowed_endpoints and hostname not in self.allowed_hosts:
+            raise ConnectorEndpointError("connector endpoint is not allowlisted")
+        if (hostname in {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
+                or hostname.endswith((".local", ".internal", ".intranet", ".lan", ".corp"))
+                or _network_address_is_private(hostname)):
+            raise ConnectorEndpointError("connector endpoint resolves to a private target")
+        try:
+            try:
+                records = self.dns_resolver(
+                    hostname, port or 443, type=socket.SOCK_STREAM)
+            except TypeError:
+                # Keep the resolver injection seam friendly to minimal test
+                # doubles while the production default remains getaddrinfo.
+                records = self.dns_resolver(hostname, port or 443)
+            # ``getaddrinfo`` returns (family, type, proto, canonname, sockaddr).
+            addresses = []
+            for item in records:
+                if isinstance(item, str):
+                    addresses.append(item)
+                elif isinstance(item, (tuple, list)) and len(item) >= 5:
+                    sockaddr = item[4]
+                    if isinstance(sockaddr, (tuple, list)) and sockaddr:
+                        addresses.append(sockaddr[0])
+        except Exception as exc:
+            raise ConnectorEndpointError("connector endpoint DNS resolution failed") from exc
+        if not addresses:
+            raise ConnectorEndpointError("connector endpoint resolves to no address")
+        try:
+            import ipaddress
+            parsed_addresses = [ipaddress.ip_address(address) for address in addresses]
+        except ValueError as exc:
+            raise ConnectorEndpointError("connector endpoint DNS result is invalid") from exc
+        if any(
+                address.is_private or address.is_loopback
+                or address.is_link_local or address.is_reserved
+                or address.is_multicast or address.is_unspecified
+                for address in parsed_addresses):
+            raise ConnectorEndpointError("connector endpoint resolves to a private target")
+        return scheme, hostname, port, canonical, addresses[0]
+
+    async def _read_bounded(self, response: Any) -> int:
+        total = 0
+        iterator = getattr(response, "aiter_bytes", None)
+        if callable(iterator):
+            async for chunk in iterator():
+                total += len(chunk)
+                if total > self.max_body_bytes:
+                    raise ConnectorEndpointError("connector response body is too large")
+            return total
+        body = getattr(response, "content", b"") or b""
+        total = len(body)
+        if total > self.max_body_bytes:
+            raise ConnectorEndpointError("connector response body is too large")
+        return total
+
+    async def _pinned_request(
+        self, *, hostname: str, address: str, port: int | None,
+        endpoint: str, secret: str, timeout_seconds: float,
+    ) -> Mapping[str, Any]:
+        """Issue a minimal HTTP/1.1 GET to the already-checked IP.
+
+        TLS still receives the registered hostname as SNI, so certificate
+        validation remains meaningful while the socket destination cannot be
+        changed by a second DNS lookup.  This path is the safe default; an
+        injected client is only for deployments with an equivalent pinned
+        egress implementation (and isolated tests).
+        """
+        parsed = urlsplit(endpoint)
+        target = parsed.path or "/"
+        if parsed.query:
+            target += "?" + parsed.query
+        context = ssl.create_default_context()
+        writer = None
+        try:
+            open_socket = asyncio.open_connection(
+                address, port or 443, ssl=context, server_hostname=hostname)
+            reader, writer = await asyncio.wait_for(open_socket, timeout_seconds)
+            request = (
+                f"GET {target} HTTP/1.1\r\n"
+                f"Host: {('[' + hostname + ']' if ':' in hostname else hostname)}"
+                f"{':' + str(port) if port and port != 443 else ''}\r\n"
+                f"Authorization: Bearer {secret}\r\n"
+                "Connection: close\r\n\r\n"
+            ).encode("ascii")
+            writer.write(request)
+            await asyncio.wait_for(writer.drain(), timeout_seconds)
+            status_line = await asyncio.wait_for(reader.readline(), timeout_seconds)
+            if len(status_line) > 4096:
+                raise ConnectorEndpointError("connector response status is too large")
+            try:
+                status_code = int(status_line.split(None, 2)[1])
+            except (IndexError, ValueError) as exc:
+                raise ProviderResponseError("connector provider returned an invalid response") from exc
+            # Consume bounded headers before inspecting the body.  Redirects
+            # and non-success responses are rejected without reading provider
+            # payload data.
+            header_bytes = 0
+            while True:
+                line = await asyncio.wait_for(reader.readline(), timeout_seconds)
+                header_bytes += len(line)
+                if header_bytes > 16 * 1024:
+                    raise ConnectorEndpointError("connector response headers are too large")
+                if line in {b"\r\n", b"\n", b""}:
+                    break
+            if 300 <= status_code < 400:
+                raise ConnectorEndpointError("connector redirects are forbidden")
+            if status_code < 200 or status_code >= 300:
+                raise ProviderResponseError(
+                    f"connector provider returned HTTP {status_code}")
+            total = 0
+            while total <= self.max_body_bytes:
+                chunk = await asyncio.wait_for(
+                    reader.read(min(8192, self.max_body_bytes + 1 - total)),
+                    timeout_seconds)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > self.max_body_bytes:
+                    raise ConnectorEndpointError("connector response body is too large")
+            return {"status_code": status_code, "body_bytes": total}
+        except ConnectorEndpointError:
+            raise
+        except ProviderResponseError:
+            raise
+        except asyncio.TimeoutError as exc:
+            raise ConnectorTimeoutError("connector probe timed out", cause=exc) from exc
+        except (ConnectionError, OSError, ssl.SSLError) as exc:
+            raise NetworkTransportError("connector provider unavailable", cause=exc) from exc
+        finally:
+            if writer is not None:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+
+    async def connection_test(self, *, connector: ConnectorContract, secret: str,
+                              timeout_ms: int) -> Mapping[str, Any]:
+        bounded_timeout_ms = min(timeout_ms, self.max_timeout_ms)
+        if bounded_timeout_ms < 1:
+            raise ConnectorTimeoutError("connector probe timeout is invalid")
+        timeout_seconds = bounded_timeout_ms / 1000
+        deadline = asyncio.get_running_loop().time() + timeout_seconds
+        try:
+            _scheme, hostname, port, endpoint, address = await asyncio.wait_for(
+                asyncio.to_thread(self._check_endpoint, connector), timeout_seconds)
+        except asyncio.TimeoutError as exc:
+            raise ConnectorTimeoutError("connector probe timed out", cause=exc) from exc
+        if not isinstance(secret, str) or not secret.strip():
+            raise SecretResolutionError("connector secret is unavailable")
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise ConnectorTimeoutError("connector probe timed out")
+        if self.client_factory is None:
+            try:
+                # ``_pinned_request`` also bounds each socket operation, while
+                # this outer deadline prevents a slow peer from consuming a
+                # fresh timeout for every header or body chunk.
+                return await asyncio.wait_for(self._pinned_request(
+                    hostname=hostname, address=address, port=port,
+                    endpoint=endpoint, secret=secret,
+                    timeout_seconds=remaining), remaining)
+            except asyncio.TimeoutError as exc:
+                raise ConnectorTimeoutError(
+                    "connector probe timed out", cause=exc) from exc
+        # An injected client is an advanced deployment seam.  It must provide
+        # equivalent pinned egress semantics; the safe default above uses the
+        # checked IP directly and never performs a second hostname lookup.
+        factory = self.client_factory
+        client = factory(timeout=remaining, follow_redirects=False)
+        headers = {"Authorization": f"Bearer {secret}"}
+        try:
+            async with asyncio.timeout(remaining):
+                async with client:
+                    stream = getattr(client, "stream", None)
+                    if not callable(stream):
+                        raise ConnectorEndpointError("HTTPS transport does not support bounded streaming")
+                    async with stream(
+                        "GET", endpoint, headers=headers,
+                        timeout=remaining, follow_redirects=False,
+                    ) as response:
+                        status_code = int(getattr(response, "status_code", 0))
+                        if 300 <= status_code < 400:
+                            raise ConnectorEndpointError("connector redirects are forbidden")
+                        if status_code < 200 or status_code >= 300:
+                            # Do not read or include the provider response body.
+                            raise ProviderResponseError(
+                                f"connector provider returned HTTP {status_code}")
+                        body_bytes = await self._read_bounded(response)
+                        return {"status_code": status_code, "body_bytes": body_bytes}
+        except ConnectorEndpointError:
+            raise
+        except ProviderResponseError:
+            raise
+        except asyncio.TimeoutError as exc:
+            raise ConnectorTimeoutError("connector probe timed out", cause=exc) from exc
+        except (ConnectionError, TimeoutError) as exc:
+            raise NetworkTransportError("connector provider unavailable", cause=exc) from exc
+        except ControlPlaneRuntimeError:
+            raise
+        except Exception as exc:
+            # httpx exceptions (and injected client errors) never cross the
+            # boundary; their text may contain URLs or provider data.
+            raise NetworkTransportError("connector provider unavailable", cause=exc) from exc
+
+    async def request(self, *, connector: ConnectorContract, secret: str,
+                      operation: str, payload: Mapping[str, Any], timeout_ms: int,
+                      idempotency_key: str | None = None) -> Any:
+        # Health/test is the only operation supported by this transport.  A
+        # generic invoke must not accidentally turn this GET probe into an API
+        # client with arbitrary payload forwarding.
+        if operation != "__connection_test__" or payload:
+            raise UnsupportedConnectorError("HTTPS transport only supports connection tests")
+        return await self.connection_test(
+            connector=connector, secret=secret, timeout_ms=timeout_ms)
+
+
 _CONNECTOR_TEST_ERROR_CODES = frozenset({
     "runtime_error", "binding_resolution_failed", "authorization_denied",
     "secret_resolution_failed", "transport_failed", "network_unavailable",
     "timeout", "retry_exhausted", "circuit_open", "idempotency_required",
     "dead_letter_not_found", "replay_failed",
+    "unsupported_connector", "unsafe_endpoint", "provider_failure",
 })
 
 
@@ -180,6 +509,7 @@ class BindingContext:
     application_version: str
     resolved_data_source_id: str
     resolved_connector_id: str
+    policy_id: str | None = None
     policy_allowed: bool = True
 
     def __post_init__(self) -> None:
@@ -187,6 +517,9 @@ class BindingContext:
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} is required")
+        if self.policy_id is not None and (
+                not isinstance(self.policy_id, str) or not self.policy_id.strip()):
+            raise ValueError("policy_id must be non-empty when supplied")
 
 
 @dataclass(frozen=True)
@@ -638,12 +971,22 @@ class ConnectorRuntime:
         context = await self._resolve_binding(
             binding, tenant_id=tenant_id, env=env,
             capability=capability, connector=connector)
+        requested_scopes = (operation_scope,) if isinstance(operation_scope, str) else tuple(operation_scope)
+        if not requested_scopes:
+            raise AuthorizationRuntimeError("operation scope is required")
         capability, binding_contract, connector = await self._authorize(
-            context, tenant_id=tenant_id, env=env, operation_scope=operation_scope,
-            operation="__connection_test__", approval_ref=approval_ref,
+            context, tenant_id=tenant_id, env=env,
+            # ``__connection_test__`` is the transport operation, while the
+            # policy resource is the declared connector operation scope.  The
+            # runtime still records/transports the stable internal operation
+            # name below; authorization must match the explicit policy scope.
+            operation=requested_scopes[0], operation_scope=requested_scopes,
+            approval_ref=approval_ref,
             idempotency_key=None, application_version=application_version,
             payload={})
         del capability, binding_contract
+        circuit_key = self._circuit_key(context.capability, connector)
+        self._check_circuit(circuit_key)
         secret = await self._resolve_secret(connector.secret_ref or "")
         method = getattr(self.transport, "connection_test", None)
         if callable(method):
@@ -653,15 +996,23 @@ class ConnectorRuntime:
                 result = await asyncio.wait_for(
                     _maybe_await(result), connector.timeout_ms / 1000)
             except asyncio.TimeoutError as exc:
+                self._record_failure(circuit_key)
                 raise ConnectorTimeoutError("connection test timed out", cause=exc) from exc
             except ControlPlaneRuntimeError:
+                self._record_failure(circuit_key)
                 raise
             except Exception as exc:
+                self._record_failure(circuit_key)
                 raise TransportRuntimeError("connection test failed", cause=exc) from exc
         else:
-            result = await self._request_once(
-                connector, secret, operation="__connection_test__", payload={},
-                idempotency_key=None)
+            try:
+                result = await self._request_once(
+                    connector, secret, operation="__connection_test__", payload={},
+                    idempotency_key=None)
+            except ControlPlaneRuntimeError:
+                self._record_failure(circuit_key)
+                raise
+        self._record_success(circuit_key)
         return TransportResult(result, 1, "__connection_test__")
 
     async def test_connection(self, **kwargs: Any) -> TransportResult:
@@ -746,13 +1097,149 @@ class ConnectorRuntime:
         return await self.invoke(**kwargs)
 
 
+class RegistryConnectorTestAuthority:
+    """Registry-backed, read-only connector test/health authority.
+
+    The API supplies only an exact tenant/environment/application scope.  The
+    registry resolves the active connector and its one matching binding, then
+    ``ConnectorRuntime`` re-authorizes through the injected AccessPolicy
+    checker before asking the injected secret resolver or transport to run.
+    A successful or failed provider execution gets a durable, secret-free
+    control-plane audit receipt.  No local fixture or fallback transport is
+    ever selected.
+    """
+
+    def __init__(
+        self, *, registry: Any, runtime: ConnectorRuntime | None = None,
+        transport: ConnectorTransport | None = None,
+        secret_resolver: SecretResolver | Callable[[str], Any] | None = None,
+        policy_checker: Callable[..., Any] | None = None,
+        commit_audit: bool = True,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        binding_resolver = None if registry is None else getattr(
+            registry, "resolve_connector_test_binding", None)
+        if not callable(binding_resolver) and registry is not None:
+            binding_resolver = getattr(registry, "resolve_runtime_binding", None)
+        if registry is None or not callable(binding_resolver):
+            raise ValueError("registry binding resolution is required")
+        if not callable(getattr(registry, "record_connector_test", None)):
+            raise ValueError("registry audit receipt writer is required")
+        if runtime is None:
+            if transport is None or secret_resolver is None or not callable(policy_checker):
+                raise ValueError(
+                    "runtime or transport, secret_resolver, and policy_checker are required")
+            runtime = ConnectorRuntime(
+                transport=transport, secret_resolver=secret_resolver,
+                policy_checker=policy_checker)
+        if not isinstance(commit_audit, bool):
+            raise ValueError("commit_audit must be boolean")
+        self.registry = registry
+        self.binding_resolver = binding_resolver
+        self.runtime = runtime
+        self.commit_audit = commit_audit
+        self.clock = clock
+
+    async def _audit(
+        self, *, connector_id: str, tenant_id: str, env: str,
+        application_id: str, application_version: str, binding_id: str,
+        operation_scope: Sequence[str], status: str, attempts: int,
+        latency_ms: float | None, error_code: str | None,
+        actor_id: str, idempotency_key: str | None,
+    ) -> None:
+        # The registry is the only object allowed to materialize durable audit
+        # rows.  Its implementation strips credential-shaped fields and stores
+        # only ``secret_ref_present`` metadata.
+        await _maybe_await(self.registry.record_connector_test(
+            connector_id=connector_id, tenant_id=tenant_id, env=env,
+            application_id=application_id, application_version=application_version,
+            binding_id=binding_id, operation_scope=tuple(operation_scope),
+            status=status, attempts=attempts, latency_ms=latency_ms,
+            error_code=error_code, actor_id=actor_id,
+            idempotency_key=idempotency_key or ""))
+        if self.commit_audit:
+            session = getattr(self.registry, "session", None)
+            commit = getattr(session, "commit", None)
+            if callable(commit):
+                await _maybe_await(commit())
+
+    async def test_connector(
+        self, *, connector_id: str, tenant_id: str, env: str,
+        application_id: str, application_version: str,
+        operation_scope: Sequence[str], idempotency_key: str | None,
+        actor_id: str,
+    ) -> ConnectorTestView:
+        started = self.clock()
+        context = await _maybe_await(self.binding_resolver(
+            connector_id, tenant_id=tenant_id, env=env,
+            application_id=application_id, application_version=application_version,
+            operation_scope=tuple(operation_scope)))
+        binding_id = context.binding.binding_id
+        attempts = 1
+        try:
+            result = await self.runtime.connection_test(
+                binding=context, tenant_id=tenant_id, env=env,
+                operation_scope=tuple(operation_scope),
+                application_version=application_version,
+                approval_ref=context.binding.approval_ref,
+            )
+            attempts = max(1, result.attempts)
+        except ControlPlaneRuntimeError as exc:
+            attempts = max(1, int(exc.attempts or 1))
+            elapsed = max(0.0, (self.clock() - started) * 1000)
+            await self._audit(
+                connector_id=connector_id, tenant_id=tenant_id, env=env,
+                application_id=application_id, application_version=application_version,
+                binding_id=binding_id, operation_scope=operation_scope,
+                status="unhealthy", attempts=attempts, latency_ms=elapsed,
+                error_code=exc.code, actor_id=actor_id,
+                idempotency_key=idempotency_key)
+            raise
+        except Exception as exc:
+            # A custom runtime/transport implementation is still required to
+            # fail through the stable runtime taxonomy. Normalize accidental
+            # provider exceptions before they reach the API; their text may
+            # contain response data or credentials.
+            normalized = TransportRuntimeError(
+                "connector test provider failed", cause=exc, attempts=attempts)
+            elapsed = max(0.0, (self.clock() - started) * 1000)
+            await self._audit(
+                connector_id=connector_id, tenant_id=tenant_id, env=env,
+                application_id=application_id, application_version=application_version,
+                binding_id=binding_id, operation_scope=operation_scope,
+                status="unhealthy", attempts=attempts, latency_ms=elapsed,
+                error_code=normalized.code, actor_id=actor_id,
+                idempotency_key=idempotency_key)
+            raise normalized from exc
+        elapsed = max(0.0, (self.clock() - started) * 1000)
+        await self._audit(
+            connector_id=connector_id, tenant_id=tenant_id, env=env,
+            application_id=application_id, application_version=application_version,
+            binding_id=binding_id, operation_scope=operation_scope,
+            status="healthy", attempts=attempts, latency_ms=elapsed,
+            error_code=None, actor_id=actor_id, idempotency_key=idempotency_key)
+        # ``result.payload`` is deliberately ignored.  The transport may have
+        # returned provider data, but the public result is operational metadata.
+        return ConnectorTestView(
+            status="healthy", connector_id=connector_id,
+            tenant_id=tenant_id, env=env, application_id=application_id,
+            application_version=application_version, attempts=attempts,
+            latency_ms=elapsed)
+
+    async def health_connector(self, **kwargs: Any) -> ConnectorTestView:
+        """Health is the same bounded read-only probe with a distinct API seam."""
+        return await self.test_connector(**kwargs)
+
+
 __all__ = [
     "AuthorizationRuntimeError", "BindingContext", "BindingResolutionError",
     "CircuitOpenError", "ConnectorRuntime", "ConnectorTimeoutError",
     "ConnectorTestAuthority", "ConnectorTestView", "ConnectorTransport",
+    "ConnectorEndpointError", "HTTPSConnectorTransport",
     "ControlPlaneRuntimeError", "DeadLetterNotFoundError",
     "DeadLetterRecord", "IdempotencyError", "ReplayError", "RetryExhaustedError",
-    "NetworkTransportError", "RuntimeAuthorizationRequest",
+    "NetworkTransportError", "ProviderResponseError", "RegistryConnectorTestAuthority",
+    "RuntimeAuthorizationRequest", "UnsupportedConnectorError",
     "SecretResolutionError", "SecretResolver",
     "TransportResult", "TransportRuntimeError",
 ]

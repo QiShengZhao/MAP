@@ -18,11 +18,13 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from types import SimpleNamespace
 
 import httpx
 from fastapi import HTTPException
+from fastapi.encoders import jsonable_encoder
 
 from app.config import settings
 from app.infra.db_bindings import CATALOG, ORDER, SUPPORT
@@ -31,6 +33,15 @@ log = logging.getLogger("infra.service_client")
 
 
 _TIMEOUT = httpx.Timeout(5.0, connect=2.0)
+# Platform currently lives on a remote Neon region while the commerce services
+# run in HK. A cold TLS/database wake-up is routinely ~6s, so the generic 5s
+# budget turns a healthy authoritative read into a false 503. Keep ordinary
+# service RPCs tight, but give cross-region identity/shop reads and the outer
+# Stripe webhook hop explicit end-to-end budgets.
+_PLATFORM_TIMEOUT = httpx.Timeout(10.0, connect=2.0)
+_CATALOG_TIMEOUT = httpx.Timeout(15.0, connect=2.0)
+_STRIPE_WEBHOOK_TIMEOUT = httpx.Timeout(15.0, connect=2.0)
+_READ_RETRY_DELAY = 0.2
 
 
 class StockAdjustResult(dict):
@@ -48,6 +59,7 @@ class ServiceClient:
 
     #: settings 里的 URL 字段名，如 "CATALOG_SERVICE_URL"
     url_setting: str = ""
+    request_timeout: httpx.Timeout = _TIMEOUT
 
     def __init__(self, force_local: bool = False):
         self._force_local = force_local
@@ -67,14 +79,41 @@ class ServiceClient:
         「假装成功」比拒绝服务危险得多。
         """
         url = f"{self.base_url}{path}"
-        try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-                r = await client.request(
-                    method, url,
-                    headers={"X-Internal-Token": settings.INTERNAL_TOKEN}, **kw)
-        except httpx.HTTPError as exc:
-            log.error("service rpc failed: %s %s (%s)", method, url, exc)
-            raise HTTPException(503, "upstream service unavailable")
+        headers = {"X-Internal-Token": settings.INTERNAL_TOKEN}
+        headers.update(kw.pop("headers", {}) or {})
+        # Internal DTOs may contain datetimes/UUIDs copied from authoritative
+        # ORM snapshots.  Normalize them at the single transport boundary so
+        # every RPC emits valid JSON instead of failing inside httpx before the
+        # request reaches the owning service.
+        if "json" in kw:
+            kw["json"] = jsonable_encoder(kw["json"])
+        # One bounded retry is reserved for safe reads.  Cross-region platform
+        # identity resolution can hit a transient database/TLS cold start; a
+        # second GET is safe, while retrying stock/payment writes here would be
+        # money-unsafe unless that endpoint supplies its own idempotency key.
+        attempts = 2 if method.upper() in {"GET", "HEAD"} else 1
+        r = None
+        for attempt in range(attempts):
+            try:
+                async with httpx.AsyncClient(timeout=self.request_timeout) as client:
+                    r = await client.request(
+                        method, url,
+                        headers=headers, **kw)
+            except httpx.HTTPError as exc:
+                if attempt + 1 < attempts:
+                    log.warning("service rpc transient failure, retrying: %s %s (%s)",
+                                method, url, exc)
+                    await asyncio.sleep(_READ_RETRY_DELAY)
+                    continue
+                log.error("service rpc failed: %s %s (%s)", method, url, exc)
+                raise HTTPException(503, "upstream service unavailable")
+            if r.status_code >= 500 and attempt + 1 < attempts:
+                log.warning("service rpc transient 5xx, retrying: %s %s -> %s",
+                            method, url, r.status_code)
+                await asyncio.sleep(_READ_RETRY_DELAY)
+                continue
+            break
+        assert r is not None
         if r.status_code >= 500:
             log.error("service rpc 5xx: %s %s -> %s", method, url, r.status_code)
             raise HTTPException(503, "upstream service error")
@@ -107,6 +146,7 @@ class PlatformClient(ServiceClient):
     """平台域（users / tenants）。远端 = 主 API 进程。"""
 
     url_setting = "PLATFORM_SERVICE_URL"
+    request_timeout = _PLATFORM_TIMEOUT
 
     async def record_usage(self, payload: dict, db=None) -> bool:
         """Record platform-owned usage through its RPC boundary."""
@@ -131,7 +171,7 @@ class PlatformClient(ServiceClient):
         if t:
             return t.id
         db.add(Tenant(name="平台自营", slug=PLATFORM_TENANT_SLUG,
-                      plan="enterprise"))
+                      plan="enterprise", commerce_kind="self_operated"))
         try:
             await db.commit()
         except Exception:
@@ -160,6 +200,32 @@ class PlatformClient(ServiceClient):
                 "display_name": u.display_name or "",
                 "is_platform_admin": bool(u.is_platform_admin),
                 "exists": True}
+
+    async def erp_identity(self, user_id: str, tenant_id: str, db=None, *, enforce_scope: bool = True) -> dict:
+        if self.remote:
+            return await self._call("GET", "/internal/platform/erp-identity",
+                                    params={"user_id": user_id, "tenant_id": tenant_id, "enforce_scope": enforce_scope})
+        from app.security.erp_identity import resolve_erp_identity
+        if db is None:
+            from app.infra.db import SessionLocal
+            async with SessionLocal() as session:
+                return await resolve_erp_identity(session, user_id, tenant_id, enforce_scope=enforce_scope)
+        return await resolve_erp_identity(db, user_id, tenant_id, enforce_scope=enforce_scope)
+
+    async def resolve_agent_account(self, account_id: str) -> dict:
+        """Resolve an active AgentServiceAccount for a commerce MCP call.
+
+        This is intentionally remote-only in split service deployments: a
+        commerce database must never import or query the platform identity
+        table directly.
+        """
+        if not account_id:
+            raise HTTPException(401, "missing agent account id")
+        if not self.remote:
+            raise HTTPException(503, "platform agent authentication unavailable")
+        return await self._call(
+            "POST", "/internal/agent/resolve",
+            headers={"X-Agent-Account-Id": account_id}, json={})
 
     # ---------- 商家店铺（SellerShop，platform 域门面） ----------
     async def seller_shop_by_slug(self, slug: str, db=None) -> dict:
@@ -207,6 +273,40 @@ class PlatformClient(ServiceClient):
                 "status": s.status,
                 "commission_rate_bps": s.commission_rate_bps}
 
+    async def ensure_platform_shop(self, db=None) -> dict:
+        """Return the canonical platform storefront, creating it once.
+
+        Catalog and Order call the Platform-owned RPC; only the Platform
+        process is allowed to mutate ``seller_shops``.  The unique tenant and
+        slug constraints make concurrent first visits idempotent.
+        """
+        if self.remote:
+            return await self._call(
+                "POST", "/internal/platform/shops/ensure-platform")
+        from sqlalchemy import select
+        from sqlalchemy.exc import IntegrityError
+        from app.domain.models import SellerShop
+
+        tenant_id = await self.platform_tenant_id(db)
+        existing = await db.scalar(select(SellerShop).where(
+            SellerShop.tenant_id == tenant_id))
+        if existing is None:
+            db.add(SellerShop(
+                tenant_id=tenant_id,
+                store_name="平台自营",
+                store_slug="platform",
+                status="active",
+                commission_rate_bps=0,
+            ))
+            try:
+                await db.flush()
+            except IntegrityError:
+                await db.rollback()
+        result = await self.seller_shop_by_tenant(tenant_id, db)
+        if not result.get("exists"):
+            raise HTTPException(503, "platform shop not ready")
+        return result
+
     async def apply_seller_shop(self, *, tenant_id: str, store_name: str,
                                 store_slug: str, store_logo: str = "",
                                 description: str = "", contact_email: str = "",
@@ -220,9 +320,18 @@ class PlatformClient(ServiceClient):
             return await self._call("POST", "/internal/platform/shops/apply",
                                     json=payload)
         from sqlalchemy import select
+        from sqlalchemy.exc import IntegrityError
         from app.domain.models import SellerShop
         shop = await db.scalar(select(SellerShop).where(
             SellerShop.tenant_id == tenant_id))
+        if shop is not None and shop.status in ("active", "approved"):
+            raise HTTPException(409, f"shop already {shop.status}")
+        duplicate = await db.scalar(select(SellerShop.id).where(
+            SellerShop.store_slug == store_slug,
+            SellerShop.tenant_id != tenant_id,
+        ))
+        if duplicate:
+            raise HTTPException(409, "store_slug already taken")
         if shop is None:
             shop = SellerShop(**payload)
             shop.status = "apply"
@@ -233,7 +342,11 @@ class PlatformClient(ServiceClient):
                 setattr(shop, key, payload[key])
             shop.names = payload["names"]
             shop.status = "apply"
-        await db.flush()
+        try:
+            await db.flush()
+        except IntegrityError as exc:
+            await db.rollback()
+            raise HTTPException(409, "store_slug already taken") from exc
         return {"ok": True, "shop_id": shop.id, "status": shop.status,
                 "store_slug": shop.store_slug}
 
@@ -275,6 +388,11 @@ class AgentClient(ServiceClient):
 
 class CatalogClient(ServiceClient):
     """商品域（products / variants）。"""
+
+    # Public Catalog reads may fan out to the cross-region Platform authority
+    # on a cold cache.  The API gateway must outlive that bounded downstream
+    # call instead of returning 503 while Catalog completes successfully.
+    request_timeout = _CATALOG_TIMEOUT
 
     url_setting = "CATALOG_SERVICE_URL"
 
@@ -351,6 +469,8 @@ class CatalogClient(ServiceClient):
 
     async def list_products(self, *, tenant_id: str, keyword: str = "",
                             category_id: str = "", active: bool | None = None,
+                            product_ids: list[str] | None = None,
+                            low_stock_only: bool = False,
                             page: int = 1, page_size: int = 20, db=None) -> dict:
         if not self.remote and db is None:
             raise HTTPException(503, "catalog product RPC unavailable")
@@ -358,10 +478,13 @@ class CatalogClient(ServiceClient):
             raise HTTPException(503, "service RPC unavailable")
             return await product_list(ProductListIn(tenant_id=tenant_id, keyword=keyword,
                                                     category_id=category_id, active=active,
+                                                    product_ids=product_ids,
+                                                    low_stock_only=low_stock_only,
                                                     page=page, page_size=page_size), db)
         return await self._call("POST", "/internal/catalog/products/list", json={
             "tenant_id": tenant_id, "keyword": keyword, "category_id": category_id,
-            "active": active, "page": page, "page_size": page_size})
+            "active": active, "product_ids": product_ids,
+            "low_stock_only": low_stock_only, "page": page, "page_size": page_size})
 
     async def update_product(self, *, tenant_id: str, product_id: str,
                              patch: dict, operation_id: str = "", db=None) -> dict:
@@ -395,6 +518,7 @@ class CatalogClient(ServiceClient):
     async def upsert_product_draft(self, *, tenant_id: str, payload: dict,
                                    previous_product_id: str = "",
                                    proposed_update: bool = False,
+                                   operation_id: str = "",
                                    db=None) -> dict:
         """Create/update an ERP product draft through the catalog boundary.
 
@@ -404,7 +528,8 @@ class CatalogClient(ServiceClient):
         """
         body = {"tenant_id": tenant_id, "payload": payload,
                 "previous_product_id": previous_product_id,
-                "proposed_update": proposed_update}
+                "proposed_update": proposed_update,
+                "operation_id": operation_id}
         if not self.remote:
             if db is not None:
                 raise HTTPException(503, "service RPC unavailable")
@@ -426,17 +551,101 @@ class CatalogClient(ServiceClient):
                                 json={"tenant_id": tenant_id, "source": source,
                                       "rows": rows})
 
+    async def preview_product_import(self, *, tenant_id: str, source: str,
+                                     external_ids: list[str], db=None) -> dict:
+        """Ask Catalog for source-reference state without writing products."""
+        if not self.remote:
+            raise HTTPException(503, "catalog product RPC unavailable")
+        return await self._call(
+            "POST", "/internal/catalog/products/import/preview",
+            json={"tenant_id": tenant_id, "source": source,
+                  "external_ids": external_ids})
+
+    async def import_product_drafts(self, *, tenant_id: str, source: str,
+                                    rows: list[dict], update_existing: bool = False,
+                                    db=None) -> dict:
+        """Apply normalized rows as inactive Catalog-owned drafts.
+
+        This is deliberately a separate owner RPC from the historical import
+        endpoint: untrusted source inventory is stripped and existing active
+        products are never changed unless the caller explicitly opts in.
+        """
+        if not self.remote:
+            raise HTTPException(503, "catalog product RPC unavailable")
+        return await self._call(
+            "POST", "/internal/catalog/products/import/drafts",
+            json={"tenant_id": tenant_id, "source": source, "rows": rows,
+                  "update_existing": update_existing})
+
     async def tenant_products(self, tenant_id: str, *, limit: int = 200,
+                              offset: int = 0,
+                              include_inactive: bool = True,
                               db=None) -> list[dict]:
         if not self.remote:
             if db is None:
                 raise HTTPException(503, "catalog products RPC unavailable")
             raise HTTPException(503, "service RPC unavailable")
-            data = await tenant_products(tenant_id=tenant_id, limit=limit, db=db)
+            data = await tenant_products(tenant_id=tenant_id, limit=limit,
+                                         offset=offset,
+                                         include_inactive=include_inactive,
+                                         db=db)
             return data.get("products", [])
+        params = {"tenant_id": tenant_id, "limit": limit,
+                  "include_inactive": include_inactive}
+        if offset:
+            params["offset"] = offset
         data = await self._call("GET", "/internal/catalog/products",
-                                params={"tenant_id": tenant_id, "limit": limit})
+                                params=params)
         return data.get("products", [])
+
+    async def tenant_products_page(self, tenant_id: str, *, limit: int = 200,
+                                   offset: int = 0,
+                                   include_inactive: bool = True,
+                                   db=None) -> dict:
+        """Return Catalog product page metadata without unbounded slicing."""
+        if self.remote:
+            return await self._call(
+                "GET", "/internal/catalog/products",
+                params={"tenant_id": tenant_id, "limit": limit,
+                        "offset": offset,
+                        "include_inactive": include_inactive})
+        raise HTTPException(503, "catalog products RPC unavailable")
+
+    async def inventory_page(self, tenant_id: str, *, page: int = 1,
+                             page_size: int = 100,
+                             include_inactive: bool = False,
+                             db=None) -> dict:
+        """Read one bounded inventory page from Catalog's authority.
+
+        Inventory is Catalog-owned (the Product/ProductVariant stock columns),
+        so ERP never queries those ORM models through its own session.  The
+        ``db`` argument is intentionally ignored in split deployments and the
+        remote RPC is the only production path.
+        """
+        if self.remote:
+            return await self._call(
+                "GET", "/internal/catalog/inventory",
+                params={"tenant_id": tenant_id, "page": page,
+                        "page_size": page_size,
+                        "include_inactive": include_inactive})
+        raise HTTPException(503, "catalog inventory RPC unavailable")
+
+    async def tenant_inventory(self, tenant_id: str, *, page: int = 1,
+                               page_size: int = 100,
+                               include_inactive: bool = False,
+                               db=None) -> dict:
+        """Compatibility alias for callers that name reads by tenant."""
+        return await self.inventory_page(
+            tenant_id, page=page, page_size=page_size,
+            include_inactive=include_inactive, db=db)
+
+    async def list_inventory(self, tenant_id: str, *, page: int = 1,
+                             page_size: int = 100,
+                             include_inactive: bool = False,
+                             db=None) -> dict:
+        return await self.inventory_page(
+            tenant_id, page=page, page_size=page_size,
+            include_inactive=include_inactive, db=db)
 
     async def product(self, *, tenant_id: str, product_id: str,
                       db=None) -> dict | None:
@@ -448,13 +657,14 @@ class CatalogClient(ServiceClient):
         return vars(row)
 
     async def delete_product(self, *, tenant_id: str, product_id: str,
-                             db=None) -> dict:
+                             operation_id: str = "", db=None) -> dict:
         """Compensate a product created by an aborted cross-service saga."""
         if not self.remote:
             raise HTTPException(503, "catalog RPC unavailable")
         return await self._call(
             "DELETE", f"/internal/catalog/products/{product_id}",
-            params={"tenant_id": tenant_id})
+            params={"tenant_id": tenant_id,
+                    "operation_id": operation_id})
 
     async def variants(self, *, tenant_id: str, product_ids: list[str],
                        include_inactive: bool = True, db=None) -> list[dict]:
@@ -470,6 +680,13 @@ class CatalogClient(ServiceClient):
         data = await variants_list(VariantsListIn(**payload), db)
         return data.get("variants", [])
 
+    async def variant(self, *, tenant_id: str, variant_id: str, db=None) -> dict:
+        if not self.remote:
+            raise HTTPException(503, "catalog RPC unavailable")
+        data = await self._call("GET", f"/internal/catalog/variants/{variant_id}",
+                                params={"tenant_id": tenant_id})
+        return data["variant"]
+
     async def create_variant(self, *, tenant_id: str, product_id: str,
                              payload: dict, db=None) -> dict:
         body = {**payload, "tenant_id": tenant_id}
@@ -481,6 +698,23 @@ class CatalogClient(ServiceClient):
             raise HTTPException(503, "catalog variant RPC unavailable")
         raise HTTPException(503, "service RPC unavailable")
         return await variant_create(product_id, VariantCreateIn(**body), db)
+
+    async def update_variant_schema(self, *, tenant_id: str, product_id: str, payload: dict) -> dict:
+        if self.remote:
+            return await self._call("POST", f"/internal/catalog/products/{product_id}/variant-schema",
+                                    json={**payload, "tenant_id": tenant_id})
+        raise HTTPException(503, "catalog variant RPC unavailable")
+
+    async def create_variant_matrix(self, *, tenant_id: str, product_id: str,
+                                    option_names: list[str], variants: list[dict],
+                                    db=None) -> dict:
+        body = {"tenant_id": tenant_id, "option_names": option_names,
+                "variants": variants}
+        if self.remote:
+            return await self._call(
+                "POST", f"/internal/catalog/products/{product_id}/variants/matrix",
+                json=body)
+        raise HTTPException(503, "catalog variant RPC unavailable")
 
     async def update_variant(self, *, tenant_id: str, product_id: str,
                              variant_id: str, payload: dict, db=None) -> dict:
@@ -547,11 +781,13 @@ class CatalogClient(ServiceClient):
         """
         if delta == 0:
             return {"ok": True, "deduplicated": True}
-        payload = {"lines": [{"product_id": product_id,
+        payload = {"tenant_id": tenant_id,
+                   "lines": [{"product_id": product_id,
                                "variant_id": variant_id,
                                "qty": abs(delta)}],
                    "release": delta > 0,
                    "fulfill_reserved": fulfill_reserved,
+                   "inventory_delta": not fulfill_reserved,
                    "idempotency_key": ref_id}
         if self.remote:
             return await self._call("POST", "/internal/catalog/stock/adjust",
@@ -559,7 +795,7 @@ class CatalogClient(ServiceClient):
         if db is None:
             raise HTTPException(503, "catalog stock RPC unavailable")
         return await adjust_stock_local(
-            db, payload["lines"], release=payload["release"],
+            db, tenant_id, payload["lines"], release=payload["release"],
             fulfill_reserved=fulfill_reserved)
 
     async def products_brief(self, product_ids: list[str], db=None
@@ -629,7 +865,8 @@ class CatalogClient(ServiceClient):
             return data.get("lines", [])
         raise HTTPException(503, "catalog RPC unavailable")
 
-    async def adjust_stock(self, lines: list[dict], *, release: bool = False,
+    async def adjust_stock(self, lines: list[dict], *, tenant_id: str,
+                           release: bool = False,
                            idempotency_key: str = "", db=None) -> StockAdjustResult:
         """扣减（或回补）库存，整批原子成功/失败；False = 库存不足。
 
@@ -639,23 +876,52 @@ class CatalogClient(ServiceClient):
         分库模式在 catalog 侧独立提交，幂等键防支付回调重放重复扣减，
         调用方失败时必须以 release=True 补偿。
         """
-        payload = {"lines": lines, "release": release,
+        payload = {"tenant_id": tenant_id, "lines": lines, "release": release,
                    "idempotency_key": idempotency_key}
         if self.remote:
             data = await self._call("POST", "/internal/catalog/stock/adjust",
                                     json=payload)
             return StockAdjustResult(data)
         if db is not None:
-            return StockAdjustResult(await adjust_stock_local(db, lines, release=release))
+            return StockAdjustResult(await adjust_stock_local(
+                db, tenant_id, lines, release=release))
         from app.infra.db import session_maker
         from app.infra.db_bindings import CATALOG
         async with session_maker(CATALOG)() as local_db:
-            result = await adjust_stock_local(local_db, lines, release=release)
+            result = await adjust_stock_local(
+                local_db, tenant_id, lines, release=release)
             if result.get("ok"):
                 await local_db.commit()
             else:
                 await local_db.rollback()
             return StockAdjustResult(result)
+
+    async def swap_stock(self, *, tenant_id: str,
+                         release_lines: list[dict],
+                         deduct_lines: list[dict],
+                         idempotency_key: str,
+                         db=None) -> StockAdjustResult:
+        """Atomically release one reservation and reserve its replacement.
+
+        A replacement cannot safely be implemented as ``release`` followed by
+        ``adjust``: a crash (or a concurrent checkout) between those calls can
+        leave stock in the wrong state.  Catalog owns this small two-sided
+        transaction and commits both sides under one durable idempotency
+        receipt.  This client deliberately exposes only the authenticated
+        Catalog RPC; without a Catalog service URL it fails closed.
+        """
+        if not idempotency_key:
+            raise HTTPException(422, "stock swap idempotency key is required")
+        payload = {"tenant_id": tenant_id,
+                   "release_lines": release_lines,
+                   "deduct_lines": deduct_lines,
+                   "idempotency_key": idempotency_key}
+        if self.remote:
+            return StockAdjustResult(await self._call(
+                "POST", "/internal/catalog/stock/swap", json=payload))
+        if db is None:
+            raise HTTPException(503, "catalog stock RPC unavailable")
+        raise HTTPException(503, "catalog stock RPC unavailable")
 
     async def enqueue_review_invites(self, order: dict, items: list[dict],
                                      db=None) -> int:
@@ -671,6 +937,19 @@ class OrderClient(ServiceClient):
     """交易域（orders / order_items）。"""
 
     url_setting = "ORDER_SERVICE_URL"
+
+    async def product_has_open_orders(self, product_id: str) -> bool:
+        """Whether an ORDER-owned open order still references a SKU.
+
+        Catalog uses this as a deletion guard.  The check deliberately has no
+        ORM fallback: the order database is the authority for order lifetime,
+        and an unavailable Order service must prevent destructive deletion.
+        """
+        if not self.remote:
+            raise HTTPException(503, "order RPC unavailable")
+        data = await self._call(
+            "GET", f"/internal/orders/products/{product_id}/open-orders")
+        return bool(data.get("has_open_orders"))
 
     async def variant_has_open_orders(self, variant_id: str) -> bool:
         """Whether an ORDER-owned open order still references a SKU.
@@ -705,7 +984,8 @@ class OrderClient(ServiceClient):
         if not self.remote:
             raise HTTPException(503, "order RPC unavailable")
         try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            async with httpx.AsyncClient(
+                    timeout=_STRIPE_WEBHOOK_TIMEOUT) as client:
                 response = await client.post(
                     f"{self.base_url}/internal/orders/payment/stripe-webhook",
                     content=payload,
@@ -865,6 +1145,29 @@ class OrderClient(ServiceClient):
             return data["order_nos"]
         raise HTTPException(503, "order RPC unavailable")
 
+    async def market_zone(self, *, tenant_id: str, product_zone_id: str = "",
+                          country: str = "", zone_id: str = "",
+                          db=None):
+        """Resolve the Order-owned shipping zone used for storefront pricing."""
+        if not self.remote:
+            raise HTTPException(503, "order RPC unavailable")
+        data = await self._call("GET", "/internal/orders/market-zone", params={
+            "tenant_id": tenant_id,
+            "product_zone_id": product_zone_id,
+            "country": country,
+            "zone_id": zone_id,
+        })
+        return ns(data.get("zone"))
+
+    async def tax_rule(self, *, tenant_id: str, country: str = "", db=None):
+        """Return the exact-or-fallback active Order-owned tax rule DTO."""
+        if not self.remote:
+            raise HTTPException(503, "order RPC unavailable")
+        data = await self._call("GET", "/internal/orders/tax-rule", params={
+            "tenant_id": tenant_id, "country": country,
+        })
+        return ns(data.get("rule"))
+
     async def order_brief(self, order_id: str, db=None) -> dict | None:
         """{id, order_no, tenant_id, user_id, guest_email, status}。"""
         if not order_id:
@@ -919,6 +1222,8 @@ def product_snapshot(p) -> dict:
             "description": p.description, "image_url": p.image_url,
             "price_cents": p.price_cents, "currency": p.currency,
             "stock": p.stock, "weight_g": p.weight_g,
+            "hs_code": getattr(p, "hs_code", None),
+            "country_of_origin": getattr(p, "country_of_origin", None),
             "reserved_stock": getattr(p, "reserved_stock", 0) or 0,
             "safety_stock": getattr(p, "safety_stock", 0) or 0,
             "option_names": getattr(p, "option_names", None) or [],
@@ -926,6 +1231,9 @@ def product_snapshot(p) -> dict:
             "zone_id": p.zone_id, "active": p.active,
             "payment_provider": getattr(p, "payment_provider", "waffo"),
             "product_kind": getattr(p, "product_kind", "simple"),
+            "sale_policy": getattr(p, "sale_policy", None) or {},
+            "sale_review": getattr(p, "sale_review", None) or {},
+            "preorder_reserved": getattr(p, "preorder_reserved", 0) or 0,
             "waffo_product_id": p.waffo_product_id,
             "names": getattr(p, "names", None) or {},
             "descriptions": getattr(p, "descriptions", None) or {},
@@ -935,7 +1243,8 @@ def product_snapshot(p) -> dict:
 
 
 def variant_snapshot(v) -> dict:
-    return {"id": v.id, "product_id": v.product_id, "sku": v.sku,
+    return {"id": v.id, "tenant_id": v.tenant_id,
+            "product_id": v.product_id, "sku": v.sku, "barcode": getattr(v, "barcode", "") or "",
             "options": v.options or {}, "price_cents": v.price_cents,
             "stock": v.stock, "weight_g": v.weight_g,
             "reserved_stock": getattr(v, "reserved_stock", 0) or 0,
@@ -947,6 +1256,8 @@ def variant_snapshot(v) -> dict:
 def order_brief_snapshot(o) -> dict:
     return {"id": o.id, "order_no": o.order_no, "tenant_id": o.tenant_id,
             "user_id": o.user_id or "",
+            "seller_tenant_id": o.seller_tenant_id or o.tenant_id,
+            "total_cents": o.total_cents, "currency": o.currency,
             "guest_email": getattr(o, "guest_email", "") or "",
             "status": o.status}
 
@@ -971,8 +1282,8 @@ def promo_rule_snapshot(rule) -> dict:
             "created_at": rule.created_at.isoformat()}
 
 
-async def adjust_stock_local(db, lines: list[dict], *, release: bool,
-                             fulfill_reserved: bool = False) -> bool:
+async def adjust_stock_local(db, tenant_id: str, lines: list[dict], *, release: bool,
+                             fulfill_reserved: bool = False) -> dict:
     """整批库存增减（单库路径 / catalog /internal 端点共用）。
 
     扣减用 `stock >= qty` 条件更新：任何一行不满足即整批失败（不 commit，

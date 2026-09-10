@@ -10,7 +10,7 @@ import {
   type WorkflowNodeRun,
   type WorkflowRun,
 } from "@map/shared";
-import { erpApi } from "../../api";
+import { agentApi } from "../../agentApi";
 
 const STATUS_STYLE: Record<string, string> = {
   queued: "border border-border text-dim",
@@ -46,7 +46,7 @@ export function WorkflowRunsPage() {
   const { data, isLoading } = useQuery({
     queryKey: ["workflow-runs", params.get("workflow_id") ?? ""],
     queryFn: () =>
-      erpApi(api).agentWorkflowRuns({
+      agentApi(api).agentWorkflowRuns({
         workflow_id: params.get("workflow_id") ?? undefined,
         limit: 50,
       }),
@@ -61,7 +61,7 @@ export function WorkflowRunsPage() {
   }
 
   const openDetail = useMutation({
-    mutationFn: (runId: string) => erpApi(api).agentWorkflowRun(runId),
+    mutationFn: (runId: string) => agentApi(api).agentWorkflowRun(runId),
     onSuccess: (run) => {
       setErr("");
       setDetail(run);
@@ -76,7 +76,7 @@ export function WorkflowRunsPage() {
   }, [runId]);
 
   const cancel = useMutation({
-    mutationFn: (runId: string) => erpApi(api).cancelAgentWorkflowRun(runId),
+    mutationFn: (runId: string) => agentApi(api).cancelAgentWorkflowRun(runId),
     onSuccess: () => {
       setErr("");
       invalidate();
@@ -85,7 +85,7 @@ export function WorkflowRunsPage() {
   });
 
   const resume = useMutation({
-    mutationFn: (runId: string) => erpApi(api).resumeAgentWorkflowRun(runId),
+    mutationFn: (runId: string) => agentApi(api).resumeAgentWorkflowRun(runId),
     onSuccess: () => {
       setErr("");
       invalidate();
@@ -236,7 +236,7 @@ function RunDetail({
   );
 
   const cancel = useMutation({
-    mutationFn: (runId: string) => erpApi(api).cancelAgentWorkflowRun(runId),
+    mutationFn: (runId: string) => agentApi(api).cancelAgentWorkflowRun(runId),
     onSuccess: () => {
       setErr("");
       onClose();

@@ -2,7 +2,7 @@
 
 > 范围：仅前端（`webfront/apps/shopfront/`），未动后端。在前两轮（SEO、性能）基础上，聚焦**看得见的精致度、购买转化率与无障碍**。
 
-## 1. 视觉系统精修 — `src/styles/porcelain.css`
+## 1. 视觉系统精修 — `src/styles/marketplace.css`
 - **全局焦点环（a11y）**：`a/button/input/...:focus-visible` 统一钴蓝描边，键盘 Tab 可见、鼠标点击不触发，覆盖全站。
 - **平滑滚动 + header 偏移**：`scroll-behavior: smooth` 与 `scroll-padding-top: 5rem`，锚点不被 sticky header 遮挡。
 - **按钮触感**：`.btn` 增加 `active:scale-[0.98]`，点击有物理反馈。

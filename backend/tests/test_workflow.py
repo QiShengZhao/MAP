@@ -557,6 +557,40 @@ async def test_api_workflow_trigger_and_runs(client, db_session, monkeypatch,
     assert r2.status_code == 422
 
 
+async def test_api_workflow_member_cannot_trigger_or_cancel(client, db_session,
+                                                            monkeypatch, redis):
+    from app.api import routes_workflow as rwf_mod
+    monkeypatch.setattr(rwf_mod, "redis_client", redis)
+
+    async def _no_enqueue(*a, **kw):
+        return True
+    monkeypatch.setattr("app.scheduling.queue.RunQueue.enqueue", _no_enqueue)
+    admin_headers = await _admin_auth(client, db_session, "wf-member@x.com")
+    wid = (await client.post("/v1/workflows", headers=admin_headers, json={
+        "name": "admin-only-run",
+        "nodes": [{"id": "n1", "type": "condition", "expression": "1 > 0"}],
+        "edges": []})).json()["id"]
+    run_id = (await client.post(f"/v1/workflows/{wid}/runs", headers=admin_headers,
+                                json={"payload": {}})).json()["run_id"]
+
+    admin_user = await db_session.scalar(select(User).where(
+        User.email == "wf-member@x.com"))
+    member = await db_session.scalar(select(TenantMember).where(
+        TenantMember.user_id == admin_user.id))
+    member.role = "member"
+    await db_session.commit()
+    credentials = {"email": "wf-member@x.com", "password": "Str0ng!Passw0rd"}
+    token = (await client.post("/v1/auth/login", json=credentials)).json()["access_token"]
+    member_headers = {"Authorization": f"Bearer {token}"}
+
+    trigger = await client.post(f"/v1/workflows/{wid}/runs", headers=member_headers,
+                                json={"payload": {"order_id": "o-1"}})
+    assert trigger.status_code == 403
+    cancel = await client.post(f"/v1/workflow-runs/{run_id}/cancel",
+                               headers=member_headers)
+    assert cancel.status_code == 403
+
+
 async def test_api_mcp_servers_crud(client, db_session):
     h = await _admin_auth(client, db_session, "mcp@x.com")
     r = await client.post("/v1/mcp-servers", headers=h, json={

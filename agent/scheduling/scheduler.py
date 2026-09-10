@@ -191,18 +191,6 @@ async def cancel_unpaid_shop_orders() -> int:
 
 
 
-async def shop_tracking_loop():
-    interval = max(settings.TRACK17_POLL_MINUTES, 5) * 60
-    while True:
-        try:
-            await order_client.poll_tracking()
-        except Exception:
-            log.exception("shop tracking poll error")
-        await asyncio.sleep(interval)
-
-
-
-
 async def resume_scanner_loop():
     """每 30s：paused 且租户/Run 未再被暂停 → 重新入队。"""
     while True:
@@ -253,7 +241,6 @@ registry.register(registry.Job("recover_unqueued_runs", _recover_unqueued_and_lo
 
 registry.register(registry.Job("resume_scanner_loop", resume_scanner_loop, kind="background"))
 registry.register(registry.Job("stale_paused_scanner_loop", stale_paused_scanner_loop, kind="background"))
-registry.register(registry.Job("shop_tracking_loop", shop_tracking_loop, kind="background"))
 
 
 async def main():

@@ -5,30 +5,38 @@
 支持单商品直购与购物车多商品合并下单（多行仅限 Stripe 渠道实体商品）。"""
 from __future__ import annotations
 import hashlib
+import json
 import logging
 import random
 import secrets
 import time
 from datetime import datetime
+from urllib.parse import urlsplit
 
-from fastapi import (APIRouter, Depends, HTTPException, Query, Request,
+from fastapi import (APIRouter, Depends, Header, HTTPException, Query, Request,
                      Response)
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 
 from MAPstore.runtime.auth import AuthContext, get_auth, get_auth_optional
 from app.config import settings
+from MAPstore.backend.platform_services import shop_mail
 from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, BuyerAddress, Order, OrderItem, RefundRequest, ShippingZone, Shipment, ShipmentItem, ReturnRequest, ShopCoupon, ShopFunnelEvent, ShopSession, TaxRule, TrackingEvent
 from MAPstore.backend.domain.e4_apac import PaymentMethod
-from app.infra.db import get_db_for
+from app.infra.db import get_db_for, session_for, set_tenant_context
 from app.infra.db_bindings import ORDER
 from app.infra.object_storage import object_storage
 from app.infra.service_client import catalog_client, platform_client
 from app.security.hardening import rate_limit
 from MAPstore.services.shop_common import ensure_platform_shop, resolve_shop_id
 from MAPstore.services.shop_order import order_statemachine as osm
+from MAPstore.services.shop_order.commerce_signal import (
+    CommerceSignalError, build_commerce_signal,
+)
 from MAPstore.services.shop_order.promo_engine import PromoLine, apply_promos
 from MAPstore.backend.domain.order_event_models import OrderDomainEvent
+from MAPstore.backend.domain.order_models import CheckoutSaga
 
 # 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表
 get_db = get_db_for(ORDER)
@@ -57,14 +65,15 @@ ADDRESS_FIELDS = ("name", "phone", "country", "state", "city", "line1", "zip")
 # 转化漏斗事件白名单：前端只能上报这些，避免任意字符串污染 overview
 FUNNEL_EVENTS = frozenset({
     "product_view", "add_to_cart", "begin_checkout",
-    "payment_redirect", "payment_success", "payment_fail",
+    "payment_redirect", "payment_fail",
 })
 
 # 统一埋点白名单：漏斗事件 + 买家前台额外行为（旧漏斗表只写前者）
 # search_click：搜索结果点击，回填 shop_search_queries.clicked_product_id（C0）
 ANALYTICS_EVENTS = frozenset({
     "page_view", "search", "search_click", "product_view", "add_to_cart",
-    "begin_checkout", "payment_redirect", "payment_success", "payment_fail",
+    "begin_checkout", "payment_redirect", "payment_fail", "compare",
+    "return_reason",
 })
 
 
@@ -84,6 +93,11 @@ class FunnelTrackIn(BaseModel):
     country: str = Field(default="", max_length=2)
     placement: str = Field(default="", max_length=64)
     variant_id: str = Field(default="", max_length=64)
+    # 4F opt-in controls.  Envelope actor/version/time values are server-owned;
+    # legacy clients may omit consent and keyed replay, preserving their API.
+    consent: str | None = Field(default=None, max_length=24)
+    idempotency_key: str = Field(default="", max_length=128)
+    context: dict = Field(default_factory=dict)
 
 
 # 边缘代理注入的国家头，按可信度排序。这些由 CDN/平台在入口写入，前端改不了。
@@ -125,7 +139,8 @@ def _client_device(request: Request, claimed: str) -> str:
 
 def _client_locale(request: Request) -> str:
     """Accept-Language 的首选语言标签，如 ``de-DE``。20 语种商城要按语言看漏斗。"""
-    raw = (request.headers.get("accept-language") or "").split(",")[0]
+    headers = getattr(request, "headers", {})
+    raw = (headers.get("accept-language") or "").split(",")[0]
     tag = raw.split(";")[0].strip()
     return tag[:16] if all(c.isalnum() or c == "-" for c in tag) else ""
 
@@ -171,6 +186,30 @@ async def _touch_shop_session(db, tenant_id: str, session_id: str,
                    tenant_id, session_id, exc_info=True)
 
 
+async def _commit_signal(db, signal) -> bool:
+    """Commit once, resolving the keyed insert race at the authority.
+
+    Returns ``False`` for an identical replay.  A reused key with another
+    fingerprint is a client conflict; unkeyed legacy events retain their
+    historical commit behavior.
+    """
+    try:
+        await db.commit()
+        return True
+    except IntegrityError:
+        if not signal.idempotency_key:
+            raise
+        await db.rollback()
+        existing = await db.scalar(select(AnalyticsEvent).where(
+            AnalyticsEvent.tenant_id == signal.tenant_id,
+            AnalyticsEvent.idempotency_key == signal.idempotency_key))
+        if existing is not None and existing.signal_fingerprint == signal.fingerprint:
+            return False
+        if existing is not None:
+            raise HTTPException(409, "idempotency key reused with different signal")
+        raise
+
+
 @router.post("/track", status_code=204)
 async def track_funnel(req: FunnelTrackIn, request: Request,
                        db=Depends(get_db)):
@@ -181,39 +220,88 @@ async def track_funnel(req: FunnelTrackIn, request: Request,
     await rate_limit(request, "120/minute", "funnel")
     if req.event not in ANALYTICS_EVENTS:
         raise HTTPException(400, f"unknown event: {req.event}")
+    if req.consent == "denied":
+        # Consent denial is a deliberate no-op.  Returning the established
+        # 204 keeps telemetry fire-and-forget and guarantees no durable write.
+        return Response(status_code=204)
     meta = req.meta if isinstance(req.meta, dict) else {}
     if len(meta) > 20:
         raise HTTPException(400, "meta too large")
     ptid = await platform_tenant_id(db)
+    # Public storefront sessions enter the Order DB with an empty RLS tenant.
+    # The platform tenant is resolved over RPC, so bind that returned authority
+    # before inserting analytics/session rows or PostgreSQL will reject them.
+    await set_tenant_context(db, ptid)
     session_id = (req.session_id or "")[:64]
-    analytics_meta = dict(meta)
+    # Existing fire-and-forget clients predate the 4F envelope.  Keep their
+    # established behavior under an explicit legacy marker; only callers that
+    # opt into the v1 envelope are subject to its consent/version contract.
+    legacy = (req.consent is None and not req.idempotency_key and not req.context)
+    effective_consent = "not_required" if legacy else (req.consent or "unknown")
+    signal_meta = dict(meta)
     if req.product_id:
-        analytics_meta["product_id"] = req.product_id
+        # The top-level Pydantic field is the authoritative validated value;
+        # a same-named meta key must not be allowed to shadow it.
+        signal_meta["product_id"] = req.product_id
     if req.order_id:
-        analytics_meta["order_id"] = req.order_id
+        signal_meta["order_id"] = req.order_id
+    try:
+        signal = build_commerce_signal(
+            tenant_id=ptid, env=getattr(settings, "ENV", "prod"),
+            # Public buyers cannot self-assert an authenticated scope.
+            event=req.event, actor_scope="anonymous",
+            session_id=session_id, meta=signal_meta, consent=effective_consent,
+            locale=_client_locale(request),
+            context=req.context,
+            # Client timestamps/versions are claims, never trusted facts.  The
+            # ORDER service stamps receive time and owns the v1 version.
+            occurred_at=None,
+            source_version="legacy:v1" if legacy else "shopfront:track-v1",
+            schema_version=1, event_version=1,
+            idempotency_key=req.idempotency_key,
+        )
+    except CommerceSignalError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if signal.idempotency_key:
+        existing = await db.scalar(select(AnalyticsEvent).where(
+            AnalyticsEvent.tenant_id == ptid,
+            AnalyticsEvent.idempotency_key == signal.idempotency_key))
+        if existing is not None:
+            if existing.signal_fingerprint != signal.fingerprint:
+                raise HTTPException(409, "idempotency key reused with different signal")
+            return Response(status_code=204)
+    analytics_meta = dict(signal.payload)
     db.add(AnalyticsEvent(
         tenant_id=ptid,
         source="shopfront",
         event=req.event,
         actor="",
+        actor_scope=signal.actor_scope,
         session_id=session_id,
         path=(req.path or "")[:255],
         meta=analytics_meta,
+        env=signal.env, locale=signal.locale, context=signal.context,
+        occurred_at=signal.occurred_at, consent=signal.consent,
+        source_version=signal.source_version,
+        schema_version=signal.schema_version, event_version=signal.event_version,
+        idempotency_key=signal.idempotency_key or None,
+        signal_fingerprint=signal.fingerprint,
     ))
     # C0：搜索词独立落表。analytics_events 继续双写（看板不破），
     # 新表才是需求信号。空 query 的 search 不落表，见 search_queries.py。
     if req.event == "search":
         from MAPstore.services.shop_order.search_queries import record_search
         await record_search(db, tenant_id=ptid, session_id=session_id,
-                            meta=meta)
+                            meta=signal.payload)
     elif req.event == "search_click":
         from MAPstore.services.shop_order.search_queries import record_search_click
         await record_search_click(
             db, tenant_id=ptid, session_id=session_id,
-            product_id=req.product_id, meta=meta)
+            product_id=req.product_id, meta=signal.payload)
     # 保留旧漏斗表，overview 的 shop.funnel 仍从 shop_funnel_events 聚合
     if req.event not in FUNNEL_EVENTS:
-        await db.commit()
+        if not await _commit_signal(db, signal):
+            return Response(status_code=204)
         return Response(status_code=204)
     # 归因兜底放在提前返回之后：非漏斗事件不写 shop_funnel_events，也就用不上
     # 这两个推断值，白算一次 UA 解析没有意义。
@@ -226,7 +314,7 @@ async def track_funnel(req: FunnelTrackIn, request: Request,
         product_id=(req.product_id or "")[:36],
         order_id=(req.order_id or "")[:36],
         path=(req.path or "")[:255],
-        meta=meta,
+        meta=signal.payload,
         utm_source=req.utm_source, utm_medium=req.utm_medium,
         utm_campaign=req.utm_campaign, referrer=req.referrer,
         device=device, country=country,
@@ -234,7 +322,8 @@ async def track_funnel(req: FunnelTrackIn, request: Request,
     ))
     await _touch_shop_session(db, ptid, session_id, req, country, device,
                               _client_locale(request))
-    await db.commit()
+    if not await _commit_signal(db, signal):
+        return Response(status_code=204)
     return Response(status_code=204)
 
 
@@ -243,19 +332,50 @@ async def platform_tenant_id(db) -> str:
     return await platform_client.platform_tenant_id(db)
 
 
-def _quote_fee(zone: ShippingZone, qty: int, weight_g: int = 0) -> int:
+def _quote_fee(zone: ShippingZone, qty: int, weight_g: int = 0,
+               subtotal_cents: int | None = None) -> int:
     """运费公式：首件 base + (件数-1) × 加件费 + 超出免重部分的计重费。
 
     计重段仅在分区配置了 per_kg_fee_cents 时启用；不足 1kg 按比例进位到分，
     使一个杯子与一台显示器不再收同样的跨境运费。
     """
-    fee = zone.base_fee_cents + max(qty - 1, 0) * zone.addl_item_fee_cents
+    threshold = int(getattr(zone, "free_shipping_threshold_cents", 0) or 0)
+    max_free_weight = int(getattr(zone, "free_shipping_max_weight_g", 0) or 0)
+    if (threshold > 0 and subtotal_cents is not None and
+            subtotal_cents >= threshold and
+            (max_free_weight <= 0 or (weight_g or 0) <= max_free_weight)):
+        return 0
+    fee = int(zone.base_fee_cents or 0) + max(qty - 1, 0) * int(
+        zone.addl_item_fee_cents or 0)
     rate = getattr(zone, "per_kg_fee_cents", 0) or 0
     if rate > 0:
         billable = max(0, (weight_g or 0) - (getattr(zone, "free_weight_g", 0) or 0))
         if billable > 0:
             fee += -(-billable * rate // 1000)  # 向上取整到分
     return fee
+
+
+def _zone_public(zone: ShippingZone) -> dict:
+    handling = int(getattr(zone, "handling_business_days", 0) or 0)
+    transit_min = int(getattr(zone, "transit_min_business_days", 0) or 0)
+    transit_max = int(getattr(zone, "transit_max_business_days", 0) or 0)
+    return {
+        "name": zone.name, "countries": zone.countries or [],
+        "base_fee_cents": int(zone.base_fee_cents or 0),
+        "addl_item_fee_cents": int(zone.addl_item_fee_cents or 0),
+        "per_kg_fee_cents": int(getattr(zone, "per_kg_fee_cents", 0) or 0),
+        "free_weight_g": int(getattr(zone, "free_weight_g", 0) or 0),
+        "free_shipping_threshold_cents": int(getattr(zone, "free_shipping_threshold_cents", 0) or 0),
+        "free_shipping_max_weight_g": int(getattr(zone, "free_shipping_max_weight_g", 0) or 0),
+        "handling_business_days": handling,
+        "processing_business_days": handling,
+        "transit_min_business_days": transit_min,
+        "transit_max_business_days": transit_max,
+        "eta_min_business_days": handling + transit_min,
+        "eta_max_business_days": handling + transit_max,
+        "service_level": "tracked_standard",
+        "currency": zone.currency,
+    }
 
 
 def _total_weight(lines) -> int:
@@ -275,12 +395,46 @@ def _total_weight(lines) -> int:
     return total
 
 
-def _orders_page_url() -> str:
-    """支付成功回跳地址：配置了独立站门面则回子域，否则回客户端订单页。"""
+def _storefront_route_url(route: str) -> str:
+    """Return a public Shopfront route, refusing localhost in production.
+
+    ``SHOP_PUBLIC_URL`` is the public origin (or an origin already mounted at
+    ``/store``).  The old fallback used ``BILLING_PUBLIC_URL`` and the
+    platform desktop hash route, which sent production buyers to
+    ``http://localhost:8000/desktop/#/orders``.
+    """
     base = settings.SHOP_PUBLIC_URL.strip().rstrip("/")
-    if base:
-        return f"{base}/#/orders"
-    return f"{settings.BILLING_PUBLIC_URL}/desktop/#/orders"
+    if not base:
+        if settings.ENV == "production":
+            raise RuntimeError(
+                "SHOP_PUBLIC_URL is required for production checkout redirects")
+        return f"{settings.BILLING_PUBLIC_URL.rstrip('/')}/desktop/#/orders"
+
+    parsed = urlsplit(base)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise RuntimeError("SHOP_PUBLIC_URL must be an absolute http(s) URL")
+    if settings.ENV == "production":
+        if parsed.scheme != "https":
+            raise RuntimeError("SHOP_PUBLIC_URL must use HTTPS in production")
+        if host in {"localhost", "127.0.0.1", "::1"}:
+            raise RuntimeError(
+                "SHOP_PUBLIC_URL must not point to localhost in production")
+
+    mount = parsed.path.rstrip("/")
+    if mount.endswith("/store"):
+        return f"{base}/{route}"
+    return f"{base}/store/{route}"
+
+
+def _orders_page_url() -> str:
+    """Payment success URL for the Shopfront BrowserRouter orders route."""
+    return _storefront_route_url("orders")
+
+
+def _checkout_return_urls() -> tuple[str, str]:
+    """Return success/cancel URLs before any checkout side effects occur."""
+    return _orders_page_url(), _storefront_route_url("cart")
 
 
 def _match_zone(zones: list, product: Product, cc: str) -> ShippingZone | None:
@@ -322,10 +476,10 @@ async def _resolve_zone_for_products(db, products: list, country: str
     return zone
 
 
-# 税规解析下单侧与展示侧共用一份（B4-1）。原实现在这里，展示侧当时全文不查
-# TaxRule——「结算按什么税算」和「页面上写什么价」由两段互不相识的代码决定。
-# 别再复制回来：这一批已经因为同一个模式踩过两次（B3-6、B5）。
-from MAPstore.services.shop_common import resolve_tax_rule as _resolve_tax_rule  # noqa: E402
+# 下单运行在 Order 权威服务内，必须使用共享模块中的 owner-local 解析器；
+# Catalog 展示侧继续调用公开的 resolve_tax_rule RPC 包装。两侧共享选择规则，
+# 但不能让 Order 在生产环境反向调用自己的 OrderClient。
+from MAPstore.services.shop_common import _resolve_tax_rule  # noqa: E402
 
 
 def _warn_inclusive_price_tax_gap(country: str, tax, subtotal: int) -> None:
@@ -450,7 +604,7 @@ async def _resolve_variant(db, product, variant_id: str | None):
     有规格的商品必须指定 variant_id（否则无法确定扣哪个 SKU 的库存），
     无规格商品不允许传 variant_id（避免脏数据混入订单）。
     """
-    has_variants = bool((await _load_variants(db, [product.id])).get(product.id))
+    has_variants = bool(getattr(product, "has_variants", False) or (await _load_variants(db, [product.id])).get(product.id))
     vid = (variant_id or "").strip()
     if not has_variants:
         if vid:
@@ -660,19 +814,7 @@ async def shipping_quote(country: str = Query(...),
     """
     lines: list[tuple[str, str, int]] = []
     if items:
-        for part in items.split(","):
-            part = part.strip()
-            if not part:
-                continue
-            ident, _, q = part.partition(":")
-            pid, _, vid = ident.partition("~")
-            try:
-                n = int(q) if q else 1
-            except ValueError:
-                raise HTTPException(422, "invalid items format")
-            if not pid or not 1 <= n <= 99:
-                raise HTTPException(422, "invalid items format")
-            lines.append((pid, vid, n))
+        lines = _parse_cart_item_specs(items)
     elif product_id:
         lines = [(product_id, (variant_id or "").strip(), qty)]
     if not lines:
@@ -689,21 +831,29 @@ async def shipping_quote(country: str = Query(...),
         if not product or not product.active or product.tenant_id != shop_id:
             raise HTTPException(404, f"product not found: {pid}")
         quoted.append((product, await _resolve_variant(db, product, vid), n))
+    from MAPstore.services.sale_policy import validate_sale_policy
+    policies = {p.id: validate_sale_policy(vars(p), country=country) for p, _, _ in quoted}
+    physical = [(p, v, n) for p, v, n in quoted if policies[p.id].kind not in {"digital", "subscription"}]
     products = [p for p, _, _ in quoted]
-    zone = await _resolve_zone_for_products(db, products, country)
-    if not zone:
+    zone = await _resolve_zone_for_products(db, [p for p, _, _ in physical], country) if physical else None
+    if physical and not zone:
         raise HTTPException(422, "shipping not available for this region")
-    total_qty = sum(n for _, _, n in quoted)
-    weight_g = _total_weight(quoted)
-    fee = _quote_fee(zone, total_qty, weight_g)
+    total_qty = sum(n for _, _, n in physical)
+    weight_g = _total_weight(physical)
     subtotal = sum(_variant_price(p, v) * n for p, v, n in quoted)
+    fee = _quote_fee(zone, total_qty, weight_g, subtotal) if physical else 0
     from MAPstore.backend.platform_services.shop_tax import compute_tax
     rule = await _resolve_tax_rule(db, products[0].tenant_id, country)
     tax = compute_tax(rule, subtotal, fee)
+    zone_view = _zone_public(zone) if zone else {"service_level": "digital", "eta_min_business_days": 0, "eta_max_business_days": 0}
     return {"currency": products[0].currency,
             "shipping_fee_cents": fee, "subtotal_cents": subtotal,
             "total_cents": subtotal + fee + tax.payable_cents,
-            "zone": zone.name, "total_weight_g": weight_g,
+            "zone": zone.name if zone else "digital", "zone_details": zone_view,
+            "service_level": zone_view["service_level"],
+            "eta_min_business_days": zone_view["eta_min_business_days"],
+            "eta_max_business_days": zone_view["eta_max_business_days"],
+            "total_weight_g": weight_g,
             "tax": tax.as_dict()}
 
 
@@ -713,19 +863,121 @@ async def list_shipping_zones(db=Depends(get_db)):
     ptid = await platform_tenant_id(db)
     rows = (await db.scalars(select(ShippingZone).where(
         ShippingZone.tenant_id == ptid))).all()
-    return {"zones": [{"name": z.name, "countries": z.countries,
-                       "base_fee_cents": z.base_fee_cents,
-                       "addl_item_fee_cents": z.addl_item_fee_cents}
-                      for z in rows]}
+    return {"zones": [_zone_public(z) for z in rows]}
+
+
+def _parse_cart_item_specs(items: str) -> list[tuple[str, str, int]]:
+    """Parse the public cart representation used by quote and payment lookup.
+
+    Keeping the parser shared means the payment-method verdict sees the same
+    product/variant line shape as the shipping quote.  It is deliberately
+    read-only: malformed public input receives a 422, never a guessed method.
+    """
+    lines: list[tuple[str, str, int]] = []
+    for part in items.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        ident, _, q = part.partition(":")
+        pid, _, vid = ident.partition("~")
+        try:
+            qty = int(q) if q else 1
+        except ValueError:
+            raise HTTPException(422, "invalid items format") from None
+        if not pid or not 1 <= qty <= 99:
+            raise HTTPException(422, "invalid items format")
+        lines.append((pid, vid, qty))
+    return lines
+
+
+async def _waffo_checkout_client_if_ready(product: Product):
+    """Read-only Waffo readiness probe for a concrete digital SKU.
+
+    Waffo has no PaymentChannel adapter, so its configuration and remote
+    product must be checked explicitly.  This function performs no mutation;
+    returning ``None`` is intentionally indistinguishable to public callers
+    from any other unavailable payment route.
+    """
+    product_ref = (getattr(product, "waffo_product_id", "") or "").strip()
+    if not product_ref:
+        return None
+    try:
+        from app.infra.waffo import PancakeClient
+
+        client = PancakeClient()
+        remote = await client.get_onetime_product(product_ref)
+    except Exception:  # configuration, signature or remote read failed
+        log.warning("waffo checkout preflight unavailable", exc_info=True)
+        return None
+    return client if isinstance(remote, dict) and remote else None
 
 
 @router.get("/payment-methods")
 async def list_payment_methods(country: str = "", currency: str = "",
                                cod: bool | None = Query(None),
                                shop: str | None = Query(None),
+                               items: str = Query("", max_length=8192),
                                db=Depends(get_db)):
-    """买家结算前读取商家已配置的亚太支付方式。"""
+    """买家结算前读取真实可收款的支付方式。
+
+    ``PaymentMethod`` is an ERP registry declaration, not a gateway.  Only
+    methods that the Order-owned acquirer explicitly supports are returned;
+    this prevents an operator-entered PayNow/COD row from being presented as
+    a checkout option before a real provider and settlement path exist.
+    """
     tenant_id = await resolve_shop_id(db, shop)
+    # Legacy callers can query provider capabilities without cart context.
+    # Checkout always sends its cart lines, which lets this endpoint keep a
+    # product-bound Waffo flow from being represented as a Stripe card flow.
+    if items:
+        cart_lines = _parse_cart_item_specs(items)
+        if not cart_lines:
+            raise HTTPException(422, "product_id or items required")
+        product_ids = list(dict.fromkeys(pid for pid, _, _ in cart_lines))
+        products = await _load_products(db, product_ids)
+        if len(products) != len(product_ids):
+            raise HTTPException(404, "product not found")
+        cart_products = [products[pid] for pid in product_ids]
+        if any(not product.active or product.tenant_id != tenant_id
+               for product in cart_products):
+            raise HTTPException(404, "product not found")
+        providers = {
+            (getattr(product, "payment_provider", "waffo") or "waffo")
+            .strip().lower()
+            for product in cart_products
+        }
+        cart_currencies = {str(product.currency or "").strip().upper()
+                           for product in cart_products}
+        if (len(providers) != 1 or len(cart_currencies) != 1
+                or currency.strip().upper() not in cart_currencies):
+            return {"methods": []}
+        provider = next(iter(providers))
+        if provider == "waffo":
+            # Waffo checkout is one digital line only; create_order rejects
+            # multi-line Waffo orders for the same reason.  Do not show a
+            # generic Stripe method when the actual route cannot accept it.
+            if len(cart_lines) != 1:
+                return {"methods": []}
+            client = await _waffo_checkout_client_if_ready(cart_products[0])
+            if client is None:
+                return {"methods": []}
+            return {"methods": [{
+                "code": "waffo", "display_name": "Secure checkout",
+                "kind": "online", "countries": [country.upper()] if country else [],
+                "currencies": [currency.upper()] if currency else [],
+                "cod": False, "provider": "waffo",
+            }]}
+        if provider != "stripe":
+            return {"methods": []}
+    # Online checkout routing is owned by PaymentChannel.  The E4 registry is
+    # projected only when this same authority is configured and supports the
+    # exact method code, so a registry row can never fabricate availability.
+    from MAPstore.backend.platform_services.payment import get_payment_provider
+    acquirer = await get_payment_provider(
+        db, country=country, currency=currency)
+    acquirer_available = bool(acquirer.available()) and acquirer.provider != "stub"
+    supported_methods = (set(acquirer.supported_methods(country))
+                         if acquirer_available else set())
     rows = (await db.scalars(select(PaymentMethod).where(
         PaymentMethod.tenant_id == tenant_id,
         PaymentMethod.enabled.is_(True)))).all()
@@ -737,9 +989,29 @@ async def list_payment_methods(country: str = "", currency: str = "",
             continue
         if cod is not None and row.cod is not cod:
             continue
+        row_config = row.config if isinstance(row.config, dict) else {}
+        configured_provider = str(row_config.get("provider") or "").strip().lower()
+        if (not acquirer_available or configured_provider != acquirer.provider
+                or row.code not in supported_methods or row.cod):
+            continue
         out.append({"code": row.code, "display_name": row.display_name,
                     "kind": row.kind, "countries": row.countries,
-                    "currencies": row.currencies, "cod": row.cod})
+                    "currencies": row.currencies, "cod": row.cod,
+                    "provider": configured_provider})
+    if acquirer_available:
+        labels = {"card": "Credit or debit card"}
+        for method in acquirer.supported_methods(country):
+            if any(item["code"] == method and not item["cod"] for item in out):
+                continue
+            out.append({
+                "code": method,
+                "display_name": labels.get(method, method.replace("_", " ").title()),
+                "kind": "online",
+                "countries": [country.upper()] if country else [],
+                "currencies": [currency.upper()] if currency else [],
+                "cod": False,
+                "provider": acquirer.provider,
+            })
     return {"methods": out}
 
 
@@ -756,23 +1028,130 @@ class AddressIn(BaseModel):
 
 
 class OrderLineIn(BaseModel):
+    customization: dict[str, str] = Field(default_factory=dict)
     product_id: str
     variant_id: str | None = None
     qty: int = Field(1, ge=1, le=99)
 
 
 class CreateOrderIn(BaseModel):
+    customization: dict[str, str] = Field(default_factory=dict)
     # 单商品直购（product_id+qty）与购物车（items）二选一
     product_id: str | None = None
     variant_id: str | None = None
     qty: int = Field(1, ge=1, le=99)
-    items: list[OrderLineIn] | None = None
+    items: list[OrderLineIn] | None = Field(default=None, max_length=50)
     address: AddressIn
     coupon_code: str | None = None
     # 店铺（slug 或卖家租户 id）：缺省平台默认店铺；单店结算，商品须同店
     shop: str | None = None
     # 访客下单必填：订单凭此邮箱送达与查询（已登录时忽略）
     guest_email: str | None = Field(None, max_length=255)
+    # Anonymous acquisition session. Stored on the order so the authoritative
+    # payment callback can close the attribution loop.
+    session_id: str = Field(default="", max_length=64)
+
+
+def _checkout_request_hash(req: CreateOrderIn) -> str:
+    """Stable body fingerprint used to reject a key reused for another cart."""
+    body = json.dumps(req.model_dump(mode="json"), sort_keys=True,
+                      separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _checkout_response(order: Order, guest_token: str | None = None) -> dict:
+    """The durable order-create response, safe to return for a same-key retry.
+
+    Guest lookup tokens are intentionally not persisted in plaintext.  A retry
+    after a lost response can resume the hosted checkout, while the storefront
+    persists the one-time token immediately after the original success.
+    """
+    return {
+        "order_id": order.id,
+        "order_no": order.order_no,
+        "total_cents": order.total_cents,
+        "checkout_url": order.checkout_url,
+        "expires_at": order.checkout_expires_at or None,
+        "guest_token": guest_token,
+    }
+
+
+async def _idempotent_checkout_replay(db, key: str, request_hash: str) -> dict | None:
+    existing = await db.scalar(select(Order).where(
+        Order.checkout_idempotency_key == key))
+    if not existing:
+        return None
+    if not secrets.compare_digest(existing.checkout_request_hash or "", request_hash):
+        raise HTTPException(409, "idempotency key was already used for another checkout")
+    return _checkout_response(existing)
+
+
+async def _release_checkout_stock(db, lines: list[dict], operation_key: str,
+                                  tenant_id: str) -> None:
+    """Best-effort compensation for a checkout that fails after reservation."""
+    if not lines:
+        return
+    try:
+        await catalog_client.adjust_stock(
+            lines, tenant_id=tenant_id, release=True,
+            idempotency_key=f"{operation_key}:release", db=db)
+    except Exception:  # a retryable outbox/operations alert must surface this
+        log.exception("failed to compensate checkout stock operation=%s", operation_key)
+
+
+async def _start_checkout_saga(*, checkout_key: str, request_hash: str,
+                               tenant_id: str, order_no: str) -> str:
+    """Commit a checkout intent before any remote side effect occurs."""
+    async with session_for(ORDER) as saga_db:
+        existing = await saga_db.scalar(select(CheckoutSaga).where(
+            CheckoutSaga.checkout_key == checkout_key))
+        if existing:
+            if not secrets.compare_digest(existing.request_hash or "", request_hash):
+                raise HTTPException(409, "checkout key was already used for another checkout")
+            if existing.status == "committed":
+                # The normal Order replay path should have returned first. A
+                # committed saga without its Order is an integrity incident,
+                # not permission to create another payment.
+                raise HTTPException(503, "checkout saga committed without order")
+            if existing.status in {"compensated", "manual_review"}:
+                raise HTTPException(409, "checkout attempt requires a new idempotency key")
+            raise HTTPException(409, "checkout attempt is already in progress")
+        saga = CheckoutSaga(checkout_key=checkout_key,
+                            request_hash=request_hash,
+                            tenant_id=tenant_id, order_no=order_no,
+                            status="started")
+        saga_db.add(saga)
+        try:
+            await saga_db.commit()
+        except IntegrityError:
+            await saga_db.rollback()
+            raise HTTPException(409, "checkout attempt is already in progress")
+        return saga.id
+
+
+async def _update_checkout_saga(saga_id: str, **values) -> None:
+    """Persist one monotonic checkout-saga checkpoint in its own transaction."""
+    async with session_for(ORDER) as saga_db:
+        saga = await saga_db.scalar(select(CheckoutSaga).where(
+            CheckoutSaga.id == saga_id).with_for_update())
+        if not saga:
+            raise RuntimeError("checkout saga disappeared")
+        for key, value in values.items():
+            setattr(saga, key, value)
+        await saga_db.commit()
+
+
+def _stock_line_idempotency_key(checkout_key: str, product_id: str,
+                                variant_id: str = "") -> str:
+    """Keep the cross-service stock key deterministic and within its contract.
+
+    Product and variant UUIDs can make the readable composite exceed Catalog's
+    128-character boundary.  Hashing the complete identity preserves stable
+    replay semantics without truncating two different checkout lines to the
+    same key.
+    """
+    identity = f"{checkout_key}:{product_id}:{variant_id}"
+    return f"checkout-stock:{hashlib.sha256(identity.encode()).hexdigest()}"
 
 
 def _is_test_order(guest_email: str) -> bool:
@@ -782,10 +1161,28 @@ def _is_test_order(guest_email: str) -> bool:
 
 @router.post("/orders")
 async def create_order(req: CreateOrderIn,
+                       idempotency_key: str | None = Header(
+                           None, alias="Idempotency-Key"),
                        auth: AuthContext | None = Depends(get_auth_optional),
                        db=Depends(get_db)):
     """下单：已登录归属其租户；未登录走访客流程，凭邮箱 + 查询令牌访问订单。
     shop 指定目标店铺（缺省平台默认店铺），商品须属于该店铺（单店结算）。"""
+    # Resolve and validate public return URLs before reserving stock or writing
+    # an order. Production must never discover a bad redirect after side
+    # effects have started.
+    success_url, cancel_url = _checkout_return_urls()
+    # The browser must send this key for each user intent.  Preserve a
+    # compatibility fallback for older API clients, but only callers that send
+    # a key receive replay protection across retries.
+    supplied_key = (idempotency_key or "").strip()
+    if supplied_key and len(supplied_key) > 64:
+        raise HTTPException(422, "Idempotency-Key must be at most 64 characters")
+    checkout_key = supplied_key or f"legacy:{secrets.token_hex(24)}"
+    request_hash = _checkout_request_hash(req)
+    replay = await _idempotent_checkout_replay(db, checkout_key, request_hash)
+    if replay is not None:
+        return replay
+
     shop_id = await resolve_shop_id(db, req.shop)
     guest_email, guest_token = "", ""
     if auth is None:
@@ -797,25 +1194,33 @@ async def create_order(req: CreateOrderIn,
     owner_user = auth.user_id if auth else ""
     # 归一化订单行：同「商品+规格」合并，数量封顶 99
     raw = ([OrderLineIn(product_id=req.product_id, variant_id=req.variant_id,
-                        qty=req.qty)]
+                        qty=req.qty, customization=req.customization)]
            if req.product_id else (req.items or []))
-    merged: dict[tuple[str, str], int] = {}
+    merged: dict[tuple[str, str, str], int] = {}
+    custom_by_key = {}
     for ln in raw:
-        key = (ln.product_id, (ln.variant_id or "").strip())
+        key = (ln.product_id, (ln.variant_id or "").strip(), json.dumps(ln.customization, sort_keys=True))
+        custom_by_key[key] = ln.customization
         merged[key] = min(merged.get(key, 0) + ln.qty, 99)
     if not merged:
         raise HTTPException(422, "empty order items")
 
-    loaded = await _load_products(db, [pid for pid, _ in merged])
+    loaded = await _load_products(db, [pid for pid, _, _ in merged])
     # lines: [(商品, 规格或 None, 数量)]
     lines: list[tuple[Product, object, int]] = []
-    for (pid, vid), n in merged.items():
+    from MAPstore.services.sale_policy import validate_sale_policy, customization_snapshot
+    policies = {}
+    custom_snapshots = []
+    for (pid, vid, custom_key), n in merged.items():
         product = loaded.get(pid)
         if not product or not product.active or product.tenant_id != shop_id:
             raise HTTPException(404, f"product not found: {pid}")
         provider = getattr(product, "payment_provider", "waffo") or "waffo"
         if provider == "waffo" and not product.waffo_product_id:
             raise HTTPException(400, "product payment not configured")
+        cfg = validate_sale_policy(vars(product), country=req.address.country)
+        policies[pid] = cfg
+        custom_snapshots.append(customization_snapshot(custom_by_key[(pid, vid, custom_key)], cfg))
         variant = await _resolve_variant(db, product, vid)
         lines.append((product, variant, n))
     if len(lines) > 1 and any(
@@ -826,19 +1231,71 @@ async def create_order(req: CreateOrderIn,
     if len({p.currency for p, _, _ in lines}) > 1:
         raise HTTPException(400, "cannot mix products with different currencies")
 
+    physical_lines = [(p, v, n) for p, v, n in lines if policies[p.id].kind not in {"digital", "subscription"}]
+    subscription = any(c.kind == "subscription" for c in policies.values())
+    if subscription and (len(lines) != 1 or req.coupon_code):
+        raise HTTPException(422, "subscriptions require a separate checkout without one-time coupons")
+    if physical_lines:
+        from app.infra.erp_storefront_client import erp_storefront_client
+        await erp_storefront_client.sale_readiness(tenant_id=shop_id, country=req.address.country,
+            lines=[{"product_id": p.id, "variant_id": getattr(v, "id", ""), "qty": n}
+                   for p, v, n in physical_lines])
     zone = await _resolve_zone_for_products(
-        db, [p for p, _, _ in lines], req.address.country)
-    if not zone:
+        db, [p for p, _, _ in physical_lines], req.address.country) if physical_lines else None
+    if physical_lines and not zone:
         raise HTTPException(422, "shipping not available for this region")
+
+    # Resolve the real acquirer before creating a saga or reserving inventory.
+    # A delivery zone alone is not permission to create an unpaid order: when
+    # the exact country/currency has no usable online acquirer, returning a
+    # hosted-payment error after stock was reserved leaves avoidable recovery
+    # work and can temporarily make sellable stock disappear.  Keep the
+    # provider object for the later checkout call so the preflight and actual
+    # payment creation use the same selected route.
+    provider = getattr(lines[0][0], "payment_provider", "waffo") or "waffo"
+    currency = lines[0][0].currency
+    acquirer = None
+    waffo_client = None
+    if provider == "waffo":
+        # The digital-product gateway is not a PaymentChannel adapter.  Check
+        # its local credentials and the concrete remote product before the
+        # durable saga/stock boundary, then reuse that exact client below.
+        waffo_client = await _waffo_checkout_client_if_ready(lines[0][0])
+        if waffo_client is None:
+            raise HTTPException(
+                502, "no payment channel available for this region")
+    else:
+        from MAPstore.backend.platform_services.payment import get_payment_provider
+
+        try:
+            acquirer = await get_payment_provider(
+                db, country=req.address.country, currency=currency)
+            supported_methods = {
+                method.strip() for method in acquirer.supported_methods(
+                    req.address.country.upper())
+                if isinstance(method, str) and method.strip()
+            }
+        except Exception:  # provider configuration/readback is unavailable
+            log.warning("payment preflight failed country=%s currency=%s",
+                        req.address.country, currency, exc_info=True)
+            raise HTTPException(
+                502, "no payment channel available for this region") from None
+        if (not acquirer.available() or acquirer.provider == "stub"
+                or not supported_methods):
+            raise HTTPException(
+                502, "no payment channel available for this region")
+
+    if subscription and (acquirer is None or acquirer.provider != "stripe"):
+        raise HTTPException(422, "subscription requires an available Stripe Billing route")
 
     # 逐行原子扣库存（防超卖）：有规格扣 SKU 库存，无规格扣商品库存；
     # 任一行不足则回补已扣部分
     low_stock_hits: list[tuple[str, int, int]] = []
-    stock_operation_key = f"checkout:{secrets.token_hex(16)}"
+    stock_operation_key = f"checkout:{checkout_key}"
     adjusted_lines: list[dict] = []
     stock_plan: list[tuple[object, object, int]] = []
     bundle_components_by_parent: dict[str, list[dict]] = {}
-    for product, variant, n in lines:
+    for product, variant, n in physical_lines:
         if variant is None and getattr(product, "product_kind", "simple") == "bundle":
             try:
                 child_lines = await catalog_client.bundle_lines(
@@ -849,6 +1306,10 @@ async def create_order(req: CreateOrderIn,
                 db, [line["product_id"] for line in child_lines])
             if len(child_products) != len(child_lines):
                 raise HTTPException(409, "bundle child product unavailable")
+            for child in child_products.values():
+                child_cfg = validate_sale_policy(vars(child), country=req.address.country)
+                if child_cfg.kind != "physical" or child_cfg.regulated_category != "none" or child_cfg.shipping_flags or child_cfg.lot_tracking:
+                    raise HTTPException(422, "products with special delivery requirements must be purchased as individual lines")
             bundle_components_by_parent[product.id] = [
                 {"product_id": line["product_id"], "qty": line["qty"] // n}
                 for line in child_lines]
@@ -858,6 +1319,54 @@ async def create_order(req: CreateOrderIn,
         else:
             stock_plan.append((product, variant, n))
 
+    aggregated_stock = {}
+    for product, variant, n in stock_plan:
+        key = (product.id, getattr(variant, "id", ""))
+        prior = aggregated_stock.get(key)
+        aggregated_stock[key] = (product, variant, n + (prior[2] if prior else 0))
+    stock_plan = list(aggregated_stock.values())
+
+    # All customer-input and catalog/fulfillment preflight checks must finish
+    # before a durable checkout intent is created.  Invalid requests must not
+    # consume an idempotency key or leave an empty saga that blocks a corrected
+    # retry.  Bundle expansion above is read-only; stock reservation starts
+    # only after the saga below has committed its full recovery payload.
+    # Reserve the key before any stock mutation or payment call.  The unique
+    # index serializes concurrent double-clicks: the loser rolls back, reads
+    # the committed winner, and returns its original response.  Deriving the
+    # business order reference from the key makes a crash retry refer to the
+    # same hosted-payment object.
+    order_no = f"SHOP-{hashlib.sha256(checkout_key.encode()).hexdigest()[:20].upper()}"
+    saga_id = await _start_checkout_saga(
+        checkout_key=checkout_key, request_hash=request_hash,
+        tenant_id=owner_tenant, order_no=order_no)
+    order = Order(
+        tenant_id=owner_tenant, user_id=owner_user, seller_tenant_id=shop_id,
+        is_test=_is_test_order(guest_email), guest_email=guest_email,
+        guest_token_hash=_hash_token(guest_token), order_no=order_no,
+        checkout_idempotency_key=checkout_key,
+        checkout_request_hash=request_hash,
+        marketing_session_id=(req.session_id or "")[:64],
+    )
+    # Keep the Order transaction pristine until the durable saga has recorded
+    # the complete reservation intent and the hosted checkout outcome.  This
+    # matters in SQLite deployments (and avoids holding a write lock in any
+    # split deployment): saga checkpoints are committed independently before
+    # remote side effects, while a failed checkout leaves no draft Order.
+    saga_stock_lines = [{
+        "product_id": product.id,
+        "variant_id": variant.id if variant is not None else "",
+        "qty": n,
+        "idempotency_key": _stock_line_idempotency_key(
+            checkout_key, product.id, getattr(variant, "id", "")),
+    } for product, variant, n in stock_plan]
+    # Persist the complete intended reservation before the first Catalog call.
+    # Recovery replays each idempotent reservation before releasing it, so a
+    # crash between a remote commit and a saga checkpoint cannot over-release.
+    await _update_checkout_saga(
+        saga_id, status="reserving", stock_operation_key=stock_operation_key,
+        stock_lines=saga_stock_lines, payment_provider=provider)
+
     for product, variant, n in stock_plan:
         before = variant.stock if variant is not None else product.stock
         threshold = getattr(variant if variant is not None else product,
@@ -865,13 +1374,13 @@ async def create_order(req: CreateOrderIn,
         ok = await catalog_client.adjust_stock(
             [{"product_id": product.id,
               "variant_id": variant.id if variant is not None else "", "qty": n}],
-            idempotency_key=f"{stock_operation_key}:{product.id}:{getattr(variant, 'id', '')}",
+            tenant_id=shop_id,
+            idempotency_key=_stock_line_idempotency_key(
+                checkout_key, product.id, getattr(variant, "id", "")),
             db=db)
         if not ok.get("ok"):
-            if adjusted_lines:
-                await catalog_client.adjust_stock(
-                    adjusted_lines, release=True,
-                    idempotency_key=f"{stock_operation_key}:release", db=db)
+            await _release_checkout_stock(
+                db, adjusted_lines, stock_operation_key, shop_id)
             label = product.name + (f" ({_variant_label(variant)})"
                                     if variant is not None else "")
             raise HTTPException(409, f"out of stock: {label}")
@@ -885,12 +1394,25 @@ async def create_order(req: CreateOrderIn,
 
     total_qty = sum(n for _, _, n in lines)
     subtotal = sum(_variant_price(p, v) * n for p, v, n in lines)
-    fee = _quote_fee(zone, total_qty, _total_weight(lines))
-    provider = getattr(lines[0][0], "payment_provider", "waffo") or "waffo"
+    total_weight_g = _total_weight(lines)
+    fee = _quote_fee(zone, sum(n for _, _, n in physical_lines), _total_weight(physical_lines), subtotal) if physical_lines else 0
+    await _update_checkout_saga(saga_id, status="inventory_reserved")
     # 促销：自动规则先算，优惠券后算；折扣快照进订单。优惠券仍仅限实体商品。
     discount = 0
     coupon_code_used = ""
     promo = None
+    member_tier = ""
+    if auth:
+        # Member pricing is an ERP-owned fact. Never accept it from the
+        # browser; an unavailable ERP simply withholds the discount and is
+        # surfaced in logs without taking the entire checkout down.
+        try:
+            from app.infra.erp_customer_client import erp_customer_client
+            member_tier = await erp_customer_client.member_tier(
+                tenant_id=shop_id, user_id=auth.user_id)
+        except Exception:  # noqa: BLE001 - safe pricing fallback, no grant
+            log.warning("member tier lookup unavailable tenant=%s user=%s",
+                        shop_id, auth.user_id, exc_info=True)
     if provider == "waffo" and req.coupon_code:
         raise HTTPException(
             400, "coupons currently support physical products only")
@@ -899,12 +1421,17 @@ async def create_order(req: CreateOrderIn,
         lines=[PromoLine(product_id=p.id, qty=n,
                          unit_price_cents=_variant_price(p, v))
                for p, v, n in lines],
-        coupon_code=(req.coupon_code or "") if provider != "waffo" else "")
+        coupon_code=(req.coupon_code or "") if provider != "waffo" else "",
+        member_tier=member_tier)
     if promo.reason:
+        await _release_checkout_stock(
+            db, adjusted_lines, stock_operation_key, shop_id)
         raise HTTPException(400, promo.reason)
     if promo.coupon_discount_cents > subtotal:
+        await _release_checkout_stock(
+            db, adjusted_lines, stock_operation_key, shop_id)
         raise HTTPException(400, "coupon discount exceeds order subtotal")
-    discount = max(0, min(promo.total_discount_cents, subtotal))
+    discount = 0 if subscription else max(0, min(promo.total_discount_cents, subtotal))
     if req.coupon_code and promo.coupon_discount_cents > 0:
         coupon_code_used = req.coupon_code.strip().upper()
     # 税费：按目的国税规计算并快照进订单（DDP 计入应付，DDU 仅记录预估）
@@ -915,37 +1442,148 @@ async def create_order(req: CreateOrderIn,
     _warn_inclusive_price_tax_gap(req.address.country, tax, subtotal)
     total = subtotal + fee - discount + tax.payable_cents
     if total < 50:
+        await _release_checkout_stock(
+            db, adjusted_lines, stock_operation_key, shop_id)
         raise HTTPException(
             400, "order total too small after discount, adjust items/coupon")
-    currency = lines[0][0].currency
     # 汇率快照（B5-1）：此后 FxRate 怎么改都不影响这笔订单的折算结论。
     # 不锁的话，运营改一次汇率就会改写历史订单的账。
     from MAPstore.services.shop_common import lock_order_fx
     fx_rate, base_usd = await lock_order_fx(db, currency, total)
-    order_no = f"SHOP-{int(time.time() * 1000)}-{random.randint(100, 999)}"
-    order = Order(tenant_id=owner_tenant, user_id=owner_user,
-                  seller_tenant_id=shop_id,   # 卖家归属：分账与商家订单视图
-                  is_test=_is_test_order(guest_email),
-                  guest_email=guest_email,
-                  guest_token_hash=_hash_token(guest_token),
-                  order_no=order_no, currency=currency,
-                  subtotal_cents=subtotal, shipping_fee_cents=fee,
-                  total_cents=total, discount_cents=discount,
-                  coupon_code=coupon_code_used,
-                  tax_cents=tax.tax_cents, duty_cents=tax.duty_cents,
-                  tax_rate_bps=tax.rate_bps, incoterm=tax.incoterm,
-                  fx_rate_to_usd=fx_rate, base_amount_usd_cents=base_usd,
-                  address=req.address.model_dump())
-    db.add(order)
-    await db.flush()
-    # 行级分摊落库（B3-1）。折扣取的是**向买家收款时用的同一份**分摊结果，
+    order.currency = currency
+    order.subtotal_cents = subtotal
+    order.shipping_fee_cents = fee
+    order.total_cents = total
+    order.discount_cents = discount
+    order.coupon_code = coupon_code_used
+    order.tax_cents = tax.tax_cents
+    order.duty_cents = tax.duty_cents
+    order.tax_rate_bps = tax.rate_bps
+    order.incoterm = tax.incoterm
+    order.fx_rate_to_usd = fx_rate
+    order.base_amount_usd_cents = base_usd
+    order.address = req.address.model_dump()
+    # 行级分摊（B3-1）。折扣取的是**向买家收款时用的同一份**分摊结果，
     # 不是事后按比例重算——余数全甩最后一行，重算对不上实收金额。
     alloc_rows = [(product.name, _variant_price(product, variant), n)
                   for product, variant, n in lines]
-    line_discounts = (promo.line_discount_cents if promo is not None
+    line_discounts = (promo.line_discount_cents if promo is not None and not subscription
                       else allocate_discount(alloc_rows, discount))
     line_taxes = allocate_tax(alloc_rows, line_discounts,
                               _goods_share_of_tax(tax, subtotal, discount, fee))
+    # 收银台：waffo 是数字商品专用分支（显式白名单）；其余一律走
+    # PaymentProvider 选路，不再把 "stripe" 写死在下单路径里。
+    user = await platform_client.user_brief(
+        auth.user_id, db=db) if auth else None
+    buyer_email = (user["email"] if user else None) or (guest_email or None)
+    if provider != "waffo":
+        from MAPstore.backend.platform_services.payment import PaymentError
+        assert acquirer is not None  # preflight above selects physical checkout
+        stripe_items = _stripe_items_with_discount(
+            [(p.name + (f" — {_variant_label(v)}" if v is not None else ""),
+              _variant_price(p, v), n) for p, v, n in lines], discount)
+        payment_metadata = {"tenant_id": owner_tenant, "kind": "shop"}
+        if subscription:
+            cfg = policies[lines[0][0].id]
+            payment_metadata.update(sale_kind="subscription", interval=cfg.interval,
+                                    interval_count=str(cfg.interval_count))
+        stripe_payload = {
+            "items": stripe_items, "currency": currency,
+            "shipping_fee_cents": int(fee), "tax_cents": int(tax.payable_cents),
+            "allowed_countries": [req.address.country.upper()] if physical_lines else [],
+            "customer_email": buyer_email or "", "success_url": success_url,
+            "cancel_url": cancel_url,
+            "country": req.address.country,
+            "metadata": payment_metadata,
+            "idempotency_key": f"shop:{checkout_key}",
+        }
+        await _update_checkout_saga(
+            saga_id, status="checkout_pending", checkout_payload=stripe_payload)
+        try:
+            checkout = await acquirer.create_checkout(
+                order_no=order_no, currency=currency,
+                items=stripe_items,
+                shipping_fee_cents=fee,
+                tax_cents=tax.payable_cents,
+                allowed_countries=[req.address.country.upper()] if physical_lines else [],
+                customer_email=buyer_email,
+                success_url=success_url,
+                cancel_url=cancel_url,
+                country=req.address.country,
+                metadata=payment_metadata,
+                idempotency_key=f"shop:{checkout_key}")
+        except PaymentError as e:
+            await _release_checkout_stock(
+                db, adjusted_lines, stock_operation_key, shop_id)
+            await db.rollback()
+            raise HTTPException(502, f"checkout unavailable: {e}")
+        if not checkout.ok:
+            await _release_checkout_stock(
+                db, adjusted_lines, stock_operation_key, shop_id)
+            await db.rollback()
+            raise HTTPException(502,
+                                f"checkout unavailable: {checkout.error}")
+        order.stripe_session_id = checkout.provider_ref
+        order.payment_provider = acquirer.provider
+        checkout_url, expires_at = checkout.checkout_url, None
+        await _update_checkout_saga(
+            saga_id, status="checkout_created", provider_ref=checkout.provider_ref,
+            checkout_url=checkout.checkout_url or "")
+    else:
+        # Waffo 收银台：priceSnapshot 按订单实付总额动态定价（含运费）
+        product = lines[0][0]
+        from app.infra.waffo import WaffoError
+        assert waffo_client is not None  # verified before Saga/stock boundary
+        try:
+            waffo_payload = {
+                "product_id": product.waffo_product_id, "currency": currency,
+                "customer_email": buyer_email or "", "success_url": success_url,
+                "external_order_id": f"shop:{checkout_key}",
+                "expires_in_seconds": 1800,
+                "price_snapshot": {"amount": f"{total / 100:.2f}",
+                                   "taxCategory": "digital_goods"},
+            }
+            await _update_checkout_saga(
+                saga_id, status="checkout_pending", checkout_payload=waffo_payload)
+            session = await waffo_client.create_checkout_session(
+                product.waffo_product_id, currency,
+                buyer_email=buyer_email,
+                success_url=success_url,
+                metadata={"tenant_id": owner_tenant, "order_no": order_no,
+                          "kind": "shop"},
+                # Waffo's merchant external id is its idempotency primitive.
+                # It must be based on the browser checkout key rather than an
+                # uncommitted local row id or a timestamp-derived order number.
+                external_order_id=f"shop:{checkout_key}",
+                expires_in_seconds=1800,
+                price_snapshot={"amount": f"{total / 100:.2f}",
+                                "taxCategory": "digital_goods"})
+        except WaffoError as e:
+            await _release_checkout_stock(
+                db, adjusted_lines, stock_operation_key, shop_id)
+            await db.rollback()
+            raise HTTPException(502, f"checkout unavailable: {e}")
+        order.waffo_session_id = session.get("sessionId", "")
+        order.payment_provider = "waffo"     # B6-2
+        checkout_url = session.get("checkoutUrl")
+        expires_at = session.get("expiresAt")
+        await _update_checkout_saga(
+            saga_id, status="checkout_created",
+            provider_ref=session.get("sessionId", ""),
+            checkout_url=checkout_url or "")
+
+    # Only now materialize the Order and its ERP outbox in one final local
+    # transaction.  If the process dies before this commit, the independent
+    # saga still has enough data to replay/compensate Catalog and Stripe.
+    db.add(order)
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        replay = await _idempotent_checkout_replay(db, checkout_key, request_hash)
+        if replay is not None:
+            return replay
+        raise HTTPException(409, "checkout attempt is in progress, please retry")
     for idx, (product, variant, n) in enumerate(lines):
         db.add(OrderItem(
             tenant_id=owner_tenant, order_id=order.id,
@@ -955,81 +1593,28 @@ async def create_order(req: CreateOrderIn,
             variant_id=variant.id if variant is not None else "",
             variant_sku=variant.sku if variant is not None else "",
             variant_label=_variant_label(variant) if variant is not None else "",
+            sale_snapshot=policies[product.id].model_dump(mode="json"),
+            customization=custom_snapshots[idx],
             bundle_components=bundle_components_by_parent.get(product.id, [])))
 
     # Record the cross-service ERP handoff in the same ORDER transaction.  The
     # order service never invokes ERP while this transaction is open; the
     # dedicated outbox worker delivers the committed DTO later.
     from MAPstore.services.shop_order.erp_stock_outbox import enqueue_stock_adjustments
-    await enqueue_stock_adjustments(
-        db, tenant_id=shop_id, order_id=order.id,
-        lines=[{"product_id": p.id,
-                 "variant_id": v.id if v is not None else "", "qty": q}
-               for p, v, q in stock_plan],
-        rollback=False, reason="商城订单", operation_key="checkout")
-
-    # 收银台：waffo 是数字商品专用分支（显式白名单）；其余一律走
-    # PaymentProvider 选路，不再把 "stripe" 写死在下单路径里。
-    user = await platform_client.user_brief(
-        auth.user_id, db=db) if auth else None
-    buyer_email = (user["email"] if user else None) or (guest_email or None)
-    success_url = _orders_page_url()
-    if provider != "waffo":
-        from MAPstore.backend.platform_services.payment import (PaymentError,
-                                                    get_payment_provider)
-        acquirer = await get_payment_provider(
-            db, country=req.address.country, currency=currency)
-        if not acquirer.available() or acquirer.provider == "stub":
-            await db.rollback()
-            raise HTTPException(
-                502, "no payment channel available for this region")
-        stripe_items = _stripe_items_with_discount(
-            [(p.name + (f" — {_variant_label(v)}" if v is not None else ""),
-              _variant_price(p, v), n) for p, v, n in lines], discount)
-        try:
-            checkout = await acquirer.create_checkout(
-                order_no=order_no, currency=currency,
-                items=stripe_items,
-                shipping_fee_cents=fee,
-                tax_cents=tax.payable_cents,
-                allowed_countries=[c.upper() for c in (zone.countries or [])],
-                customer_email=buyer_email,
-                success_url=success_url,
-                country=req.address.country,
-                metadata={"tenant_id": owner_tenant, "kind": "shop"})
-        except PaymentError as e:
-            await db.rollback()
-            raise HTTPException(502, f"checkout unavailable: {e}")
-        if not checkout.ok:
-            await db.rollback()
-            raise HTTPException(502,
-                                f"checkout unavailable: {checkout.error}")
-        order.stripe_session_id = checkout.provider_ref
-        order.payment_provider = acquirer.provider
-        checkout_url, expires_at = checkout.checkout_url, None
-    else:
-        # Waffo 收银台：priceSnapshot 按订单实付总额动态定价（含运费）
-        product = lines[0][0]
-        from app.infra.waffo import PancakeClient, WaffoError
-        try:
-            client = PancakeClient()
-            session = await client.create_checkout_session(
-                product.waffo_product_id, currency,
-                buyer_email=buyer_email,
-                success_url=success_url,
-                metadata={"tenant_id": owner_tenant, "order_no": order_no,
-                          "kind": "shop"},
-                external_order_id=order_no,
-                expires_in_seconds=1800,
-                price_snapshot={"amount": f"{total / 100:.2f}",
-                                "taxCategory": "digital_goods"})
-        except WaffoError as e:
-            await db.rollback()
-            raise HTTPException(502, f"checkout unavailable: {e}")
-        order.waffo_session_id = session.get("sessionId", "")
-        order.payment_provider = "waffo"     # B6-2
-        checkout_url = session.get("checkoutUrl")
-        expires_at = session.get("expiresAt")
+    try:
+        await enqueue_stock_adjustments(
+            db, tenant_id=shop_id, order_id=order.id,
+            lines=[{"product_id": p.id,
+                     "variant_id": v.id if v is not None else "", "qty": q}
+                   for p, v, q in stock_plan],
+            rollback=False, reason="商城订单", operation_key="checkout")
+    except Exception:
+        await _release_checkout_stock(
+            db, adjusted_lines, stock_operation_key, shop_id)
+        await db.rollback()
+        raise
+    order.checkout_url = checkout_url or ""
+    order.checkout_expires_at = str(expires_at or "")
     _queue_order_event(
         db, tenant_id=owner_tenant, event_type="order.created",
         idempotency_key=f"order:{order.id}:created",
@@ -1039,25 +1624,28 @@ async def create_order(req: CreateOrderIn,
                  "total_cents": order.total_cents,
                  "item_count": len(lines)})
     await db.commit()
+    try:
+        await _update_checkout_saga(
+            saga_id, status="committed", order_id=order.id,
+            provider_ref=(order.stripe_session_id or order.waffo_session_id or ""),
+            checkout_url=order.checkout_url or "")
+    except Exception:  # durable saga remains visible for reconciliation
+        log.exception("checkout saga checkpoint failed after order commit=%s",
+                      order.order_no)
 
     # 通知类（失败仅日志，不影响下单结果）
-    from MAPstore.backend.platform_services.shop_mail import (notify_low_stock,
-                                                 notify_placed)
-    await notify_placed(db, order,
-                        [OrderItem(product_name=p.name, qty=n,
-                                   unit_price_cents=_variant_price(p, v),
-                                   variant_label=(_variant_label(v)
-                                                  if v is not None else ""))
-                         for p, v, n in lines])
+    await shop_mail.notify_placed(
+        db, order,
+        [OrderItem(product_name=p.name, qty=n,
+                   unit_price_cents=_variant_price(p, v),
+                   variant_label=(_variant_label(v)
+                                  if v is not None else ""))
+         for p, v, n in lines])
     for name, stock, threshold in low_stock_hits:
-        await notify_low_stock(name, stock, threshold)
+        await shop_mail.notify_low_stock(name, stock, threshold)
 
-    return {"order_id": order.id, "order_no": order_no,
-            "total_cents": total,
-            "checkout_url": checkout_url,
-            "expires_at": expires_at,
-            # 访客令牌只在此返回一次；库里只存哈希，丢失需凭邮箱找回
-            "guest_token": guest_token or None}
+    # 访客令牌只在此首个成功响应里返回一次；库里只存哈希。
+    return _checkout_response(order, guest_token or None)
 
 
 # ---------- 我的订单 ----------
@@ -1069,6 +1657,8 @@ def _stock_target(item) -> tuple[object, str]:
 
 def _item_stock_rows(item, quantity: int) -> list[tuple[str, str, int]]:
     """展开订单行的库存快照；普通行保持原 product/variant 目标。"""
+    if (getattr(item, "sale_snapshot", None) or {}).get("kind") in {"digital", "subscription"}:
+        return []
     components = getattr(item, "bundle_components", None) or []
     if components:
         return [(str(row["product_id"]), "", int(row["qty"]) * quantity)
@@ -1106,10 +1696,19 @@ async def _restock_order(db, order) -> int:
     rows = [(it, back) for it, back in rows if back > 0]
     stock_rows = [row for it, back in rows
                   for row in _item_stock_rows(it, back)]
-    await catalog_client.adjust_stock(
+    if not stock_rows:
+        return 0
+    result = await catalog_client.adjust_stock(
         [{"product_id": pid, "variant_id": vid, "qty": back}
          for pid, vid, back in stock_rows], release=True,
+        tenant_id=order.seller_tenant_id or order.tenant_id,
         idempotency_key=f"order:{order.id}:restock", db=db)
+    if not result.get("ok"):
+        # Catalog is the stock authority. Never persist the order-side ERP
+        # compensation intent when the authoritative release was rejected;
+        # otherwise ERP would report stock that the storefront cannot sell.
+        # Raising leaves the cancellation/refund transaction retryable.
+        raise HTTPException(503, "catalog stock compensation rejected")
     from MAPstore.services.shop_order.erp_stock_outbox import enqueue_stock_adjustments
     await enqueue_stock_adjustments(
         db, tenant_id=order.seller_tenant_id or order.tenant_id,
@@ -1125,9 +1724,12 @@ async def _rededuct_stock(db, order) -> bool:
     items = (await db.scalars(select(OrderItem).where(
         OrderItem.order_id == order.id))).all()
     stock_rows = [row for it in items for row in _item_stock_rows(it, it.qty)]
+    if not stock_rows:
+        return True
     ok = await catalog_client.adjust_stock(
         [{"product_id": pid, "variant_id": vid, "qty": qty}
          for pid, vid, qty in stock_rows],
+        tenant_id=order.seller_tenant_id or order.tenant_id,
         idempotency_key=f"order:{order.id}:rededuct", db=db)
     if not ok.get("ok"):
         return False
@@ -1143,15 +1745,20 @@ async def _rededuct_stock(db, order) -> bool:
 
 async def _notify_paid(db, order) -> None:
     from MAPstore.backend.platform_services.shop_mail import notify_paid
-    items = (await db.scalars(select(OrderItem).where(
-        OrderItem.order_id == order.id))).all()
-    await notify_paid(db, order, items)
+    try:
+        items = (await db.scalars(select(OrderItem).where(
+            OrderItem.order_id == order.id))).all()
+        await notify_paid(db, order, items)
+    except Exception:  # noqa: BLE001 - payment confirmation is authoritative
+        log.warning("paid notification failed order=%s", order.order_no,
+                    exc_info=True)
 
 
 @router.post("/orders/{order_id}/pay")
 async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
                     db=Depends(get_db)):
     """继续支付：复用仍有效的 Stripe 会话，失效则重建。"""
+    success_url, cancel_url = _checkout_return_urls()
     order = await db.get(Order, order_id)
     if not order or order.user_id != auth.user_id:
         raise HTTPException(404, "order not found")
@@ -1166,11 +1773,19 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
         session = await acquirer.retrieve(
             order.stripe_session_id)
     except PaymentError:
-        session = {}
+        raise HTTPException(502, "payment status unavailable; please retry") from None
     if session.get("payment_status") == "paid":
         # Stripe 已收款但 webhook 未落地 → 直接对账确认
-        await confirm_shop_order(db, order.order_no,
-                                 session.get("payment_intent") or "")
+        if session.get('mode') == 'subscription':
+            from MAPstore.services.shop_order.subscriptions import reconcile_subscription_checkout
+            confirmed = await reconcile_subscription_checkout(db, session)
+        else:
+            confirmed = await confirm_shop_order(
+                db, order.order_no, session.get("payment_intent") or "",
+                amount_cents=session.get("amount_total"), currency=session.get("currency"))
+        if not confirmed:
+            raise HTTPException(
+                502, "paid session could not be reconciled; support has been notified")
         await db.commit()
         return {"order_no": order.order_no, "checkout_url": "", "paid": True}
     if session.get("status") == "open" and session.get("url"):
@@ -1182,17 +1797,22 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
     if not items:
         raise HTTPException(409, "order items mismatch")
     loaded = await _load_products(db, [it.product_id for it in items])
+    physical_items = [it for it in items if (it.sale_snapshot or {}).get("kind") not in {"digital", "subscription"}]
     zone = await _resolve_zone_for_products(
-        db, [loaded[it.product_id] for it in items if it.product_id in loaded],
-        (order.address or {}).get("country", ""))
-    if not zone:
+        db, [loaded[it.product_id] for it in physical_items if it.product_id in loaded],
+        (order.address or {}).get("country", "")) if physical_items else None
+    if physical_items and not zone:
         raise HTTPException(422, "shipping zone no longer available")
     user = await platform_client.user_brief(auth.user_id, db=db)
     stripe_items = _stripe_items_with_discount(
         [(it.product_name + (f" — {it.variant_label}"
                              if getattr(it, 'variant_label', '') else ''),
           it.unit_price_cents, it.qty) for it in items],
-        order.discount_cents if order.coupon_code else 0)
+        order.discount_cents)
+    payment_metadata = {"tenant_id": order.tenant_id, "kind": "shop"}
+    cfg = items[0].sale_snapshot or {}
+    if cfg.get('kind') == 'subscription':
+        payment_metadata.update(sale_kind='subscription', interval=cfg['interval'], interval_count=str(cfg['interval_count']))
     try:
         new_checkout = await acquirer.create_checkout(
             order_no=order.order_no, currency=order.currency,
@@ -1200,10 +1820,14 @@ async def pay_order(order_id: str, auth: AuthContext = Depends(get_auth),
             shipping_fee_cents=order.shipping_fee_cents,
             # 沿用下单时的税费快照，重建会话不能少收
             tax_cents=_order_collected_tax(order),
-            allowed_countries=[c.upper() for c in (zone.countries or [])],
+            allowed_countries=[str((order.address or {}).get("country") or "").upper()] if physical_items else [],
             customer_email=user["email"] or None,
-            success_url=_orders_page_url(),
-            metadata={"tenant_id": order.tenant_id, "kind": "shop"})
+            success_url=success_url,
+            cancel_url=cancel_url,
+            metadata=payment_metadata,
+            # A deliberate resume is a new checkout session, but retrying the
+            # same resume request must not create two sessions.
+            idempotency_key=(f"shop:resume:{order.id}:{order.stripe_session_id}")[:128])
     except PaymentError as e:
         raise HTTPException(502, f"checkout unavailable: {e}")
     if not new_checkout.ok:
@@ -1240,7 +1864,12 @@ async def cancel_order(order_id: str, auth: AuthContext = Depends(get_auth),
 
 def _order_item_public(i) -> dict:
     """订单行公开视图；规格取下单时的快照，不回查当前 SKU。"""
-    return {"product_name": i.product_name,
+    from MAPstore.services.sale_policy import public_sale_policy
+    return {"id": i.id, "sale_policy": public_sale_policy(getattr(i, "sale_snapshot", None)),
+            "customization": getattr(i, "customization", None) or {},
+            "product_name": i.product_name,
+            "product_id": i.product_id,
+            "variant_id": getattr(i, "variant_id", "") or "",
             "unit_price_cents": i.unit_price_cents, "qty": i.qty,
             "variant_sku": getattr(i, "variant_sku", "") or "",
             "variant_label": getattr(i, "variant_label", "") or ""}
@@ -1392,8 +2021,10 @@ async def request_refund(order_id: str, req: RefundRequestIn,
         raise HTTPException(
             409, f"order not refundable in status '{order.status}'")
     amount = req.amount_cents or 0
-    if amount and amount > order.total_cents:
-        raise HTTPException(400, "refund amount exceeds order total")
+    remaining = max(0, int(order.total_cents or 0)
+                    - int(getattr(order, "refunded_cents", 0) or 0))
+    if amount and amount > remaining:
+        raise HTTPException(400, "refund amount exceeds remaining refundable balance")
     existing = await db.scalar(select(RefundRequest).where(
         RefundRequest.order_id == order.id,
         RefundRequest.status == "pending"))
@@ -1407,8 +2038,8 @@ async def request_refund(order_id: str, req: RefundRequestIn,
     from MAPstore.backend.platform_services.shop_mail import notify_refund_request
     await notify_refund_request(db, order, req.reason)
     return {"ok": True, "refund_request_id": rr.id, "status": "pending",
-            "amount_cents": amount or order.total_cents,
-            "partial": bool(amount and amount < order.total_cents)}
+            "amount_cents": amount or remaining,
+            "partial": bool(amount and amount < remaining)}
 
 
 @router.post("/orders/{order_id}/refund-request/cancel")
@@ -1437,9 +2068,13 @@ async def confirm_receipt(order_id: str,
     order = await db.get(Order, order_id)
     if not order or order.user_id != auth.user_id:
         raise HTTPException(404, "order not found")
-    if order.status != "shipped":
+    if order.status not in {"shipped", osm.PARTIALLY_REFUNDED}:
         raise HTTPException(
             409, f"order not confirmable in status '{order.status}'")
+    shipments = (await db.scalars(select(Shipment).where(
+        Shipment.order_id == order.id))).all()
+    if not shipments:
+        raise HTTPException(409, "order has no shipment to confirm")
     try:
         await osm.transition(db, order, osm.DELIVERED,
                              reason="buyer confirmed receipt")
@@ -1449,8 +2084,6 @@ async def confirm_receipt(order_id: str,
     # scalar()，多运单下只会标到任取的一条，其余永远停在 in_transit——轨迹
     # 轮询还会继续查它们，页面上也显示成「还在路上」。
     now = datetime.utcnow()
-    shipments = (await db.scalars(select(Shipment).where(
-        Shipment.order_id == order.id))).all()
     for shipment in shipments:
         if shipment.status != "delivered":
             shipment.status = "delivered"
@@ -1556,7 +2189,7 @@ class ReturnShipIn(BaseModel):
 
 
 # 已发货 / 已妥投的订单才谈得上退货（未发货直接走退款即可）
-RETURNABLE_STATUSES = ("shipped", "delivered")
+RETURNABLE_STATUSES = ("shipped", "delivered", osm.PARTIALLY_REFUNDED)
 
 
 def _return_public(r: ReturnRequest) -> dict:
@@ -1586,14 +2219,19 @@ async def create_return(order_id: str, req: ReturnRequestIn,
                         auth: AuthContext = Depends(get_auth),
                         db=Depends(get_db)):
     """买家发起退货申请；可整单退，也可指定行与数量部分退。"""
-    from MAPstore.backend.platform_services.shop_rma import (build_return_items,
-                                                is_terminal,
+    from MAPstore.backend.platform_services.shop_rma import (REFUNDED as RMA_REFUNDED,
+                                                build_return_items, is_terminal,
                                                 refundable_tax_cents,
                                                 suggested_refund_cents)
     order = await _owned_order(db, order_id, auth)
     if order.status not in RETURNABLE_STATUSES:
         raise HTTPException(
             409, f"order not returnable in status '{order.status}'")
+    if order.status == osm.PARTIALLY_REFUNDED:
+        shipped = await db.scalar(select(Shipment.id).where(
+            Shipment.order_id == order.id).limit(1))
+        if not shipped:
+            raise HTTPException(409, "order has no shipped goods eligible for return")
     existing = (await db.scalars(select(ReturnRequest).where(
         ReturnRequest.order_id == order.id))).all()
     if any(not is_terminal(r.status) for r in existing):
@@ -1606,6 +2244,25 @@ async def create_return(order_id: str, req: ReturnRequestIn,
             order_items, [i.model_dump() for i in (req.items or [])])
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+    # A completed RMA consumes the returned quantity on each original order
+    # line.  Order status alone cannot carry this information: a partial
+    # refund intentionally remains eligible for the *other* shipped units.
+    # Without this ledger check a buyer could complete one RMA and open a
+    # second one for the same physical units after the first became terminal.
+    returned_qty_by_item: dict[str, int] = {}
+    for previous in existing:
+        if previous.status != RMA_REFUNDED:
+            continue
+        for line in previous.items or []:
+            item_id = str(line.get("order_item_id") or "")
+            returned_qty_by_item[item_id] = returned_qty_by_item.get(item_id, 0) + int(
+                line.get("qty") or 0)
+    ordered_qty_by_item = {item.id: int(item.qty or 0) for item in order_items}
+    for line in items:
+        item_id = line["order_item_id"]
+        if int(line["qty"] or 0) + returned_qty_by_item.get(item_id, 0) > ordered_qty_by_item.get(item_id, 0):
+            raise HTTPException(409, "return qty exceeds remaining eligible quantity")
 
     rma = ReturnRequest(
         tenant_id=auth.tenant_id, user_id=auth.user_id, order_id=order.id,
@@ -1623,7 +2280,8 @@ async def create_return(order_id: str, req: ReturnRequestIn,
                 line_alloc_total=sum(int(i.discount_cents or 0)
                                      for i in order_items))
             + refundable_tax_cents(items),
-            order.total_cents))
+            max(0, int(order.total_cents or 0)
+                - int(getattr(order, "refunded_cents", 0) or 0))))
     db.add(rma)
     await db.commit()
     return _return_public(rma)
@@ -1762,7 +2420,12 @@ async def delete_address(address_id: str,
 # ---------- webhook 分流入口（routes_billing 调用） ----------
 async def reconcile_stripe_refund(db, payment_intent: str,
                                    amount_refunded: int = 0,
-                                   amount_total: int = 0) -> str:
+                                   amount_total: int = 0, *,
+                                   provider_refund_id: str = "",
+                                   refund_amount_cents: int | None = None,
+                                   currency: str = "",
+                                   verified_webhook_event_id: str = "",
+                                   webhook_verified_at: datetime | None = None) -> str:
     """Stripe 侧退款对账：按 payment_intent 反查订单，按实退金额记账。
 
     与管理端退款（``_execute_order_refund``）走同一套记账口径：累计
@@ -1775,24 +2438,101 @@ async def reconcile_stripe_refund(db, payment_intent: str,
     返回命中订单号，未命中返回空串。"""
     if not payment_intent:
         return ""
-    order = await db.scalar(select(Order).where(
-        Order.waffo_order_id == payment_intent))
+    # Different Stripe refund events can be delivered concurrently (for
+    # example, two partial refunds).  Serialize the cumulative amount,
+    # settlement reversal and stock compensation on the ORDER row.  Without
+    # this lock both handlers can observe the same ``refunded_cents`` and
+    # enqueue duplicate ledger/outbox side effects.
+    order = await db.scalar(select(Order).where(or_(
+        Order.payment_ref == payment_intent,
+        Order.waffo_order_id == payment_intent,
+    )).with_for_update())
     if not order:
         return ""
-    if order.status not in osm.REFUNDABLE_STATUSES:
-        return order.order_no
 
     # amount_refunded 是 Stripe 对该 charge 的**累计**已退额而非本次增量，
     # 所以增量 = 累计 - 已记账；重复投递时增量为 0，天然幂等。管理端先退、
     # webhook 后到的情况也因此不会重复冲账。
-    total = int(amount_total or order.total_cents or 0)
+    order_total = int(order.total_cents or 0)
+    reported_total = int(amount_total or 0)
+    reported_refunded = int(amount_refunded or 0)
+    # A signed webhook is still not permission to mutate money state with an
+    # internally inconsistent charge.  Stripe's ``amount`` is the original
+    # charge total and ``amount_refunded`` is cumulative, so both must fit the
+    # persisted order before we accept the event.  Keep zero total compatible
+    # with legacy internal reconciliation callers that did not have the
+    # provider fact available.
+    if reported_refunded < 0 or (reported_total and
+                                 reported_total != order_total):
+        raise RuntimeError("Stripe refund amount does not match order total")
+    if reported_refunded > order_total:
+        raise RuntimeError("Stripe cumulative refund exceeds order total")
+    total = reported_total or order_total
     already = int(order.refunded_cents or 0)
-    cumulative = max(already, int(amount_refunded or 0))
+    cumulative = max(already, reported_refunded)
     delta = cumulative - already
+
+    # A signed Stripe delivery is evidence of one provider refund, not merely
+    # a cumulative charge counter.  Persist/link the individual receipt before
+    # local money state advances; legacy internal reconciliation has no signed
+    # event ID or provider refund ID and therefore cannot claim this proof.
+    signed_receipt = any((provider_refund_id, verified_webhook_event_id,
+                          currency, refund_amount_cents is not None))
+    if signed_receipt:
+        if (not provider_refund_id or not verified_webhook_event_id
+                or not isinstance(webhook_verified_at, datetime)
+                or isinstance(refund_amount_cents, bool)
+                or not isinstance(refund_amount_cents, int)
+                or refund_amount_cents <= 0
+                or not isinstance(currency, str)
+                or currency.upper() != (order.currency or "").upper()):
+            raise RuntimeError("signed Stripe refund evidence is incomplete")
+        # A charge-refunded delivery carries a concrete refund amount.  If the
+        # cumulative charge counter skips over another operation, do not turn
+        # one provider refund id into a fabricated larger local receipt.
+        if delta > 0 and refund_amount_cents != delta:
+            raise RuntimeError("Stripe refund amount cannot reconcile cumulative total")
+        from MAPstore.services.shop_order.refund_service import (
+            RefundEvidenceError, RefundReceiptCollisionError,
+            persist_verified_webhook_refund_receipt,
+            verified_refund_evidence, webhook_refund_idempotency_key,
+        )
+        try:
+            evidence = verified_refund_evidence(
+                {
+                    "id": provider_refund_id,
+                    "status": "succeeded",
+                    "amount": refund_amount_cents,
+                    "currency": currency,
+                    "payment_intent": payment_intent,
+                },
+                provider="stripe", order=order, payment_ref=payment_intent,
+                amount_cents=refund_amount_cents,
+                cumulative_refunded_cents=reported_refunded,
+                idempotency_key=webhook_refund_idempotency_key(
+                    "stripe", verified_webhook_event_id),
+                source="provider_webhook",
+                verified_webhook_event_id=verified_webhook_event_id,
+                webhook_verified_at=webhook_verified_at,
+            )
+            await persist_verified_webhook_refund_receipt(db, evidence)
+        except (RefundEvidenceError, RefundReceiptCollisionError) as exc:
+            raise RuntimeError("Stripe refund receipt conflicts with order") from exc
+
+    if order.status not in osm.REFUNDABLE_STATUSES:
+        # A locally initiated receipt can still gain its signed-delivery link
+        # after the order became refunded.  Never mutate counters from a
+        # non-refundable state; a missing/contradictory receipt above fails.
+        return order.order_no
     if delta <= 0:
         return order.order_no
 
     order.refunded_cents = cumulative
+    from MAPstore.backend.platform_services.shop_tax import creditable_tax_cents
+    tax_room = max(0, int(order.tax_cents or 0)
+                   - int(order.refunded_tax_cents or 0))
+    order.refunded_tax_cents = int(order.refunded_tax_cents or 0) + min(
+        tax_room, creditable_tax_cents(order, delta))
     await refund_settlement(db, order, delta,
                             event_key=str(order.refunded_cents))
 
@@ -1854,15 +2594,128 @@ async def _bump_coupon_usage(db, order) -> None:
     if not order.coupon_code:
         return
     await db.execute(update(ShopCoupon).where(
+        ShopCoupon.tenant_id == order.seller_tenant_id,
         ShopCoupon.code == order.coupon_code)
         .values(used_count=ShopCoupon.used_count + 1))
 
 
+async def _record_authoritative_conversion(db, order) -> dict:
+    """Close the acquisition loop from the server-side paid transition.
+
+    Browser ``payment_success`` events are forgeable and frequently lost on a
+    redirect. The order's captured session is therefore joined to its original
+    attribution only after the payment provider has moved the order to paid.
+    This helper is idempotent and best-effort: analytics can never roll back a
+    valid payment transition.
+    """
+    session_id = (getattr(order, "marketing_session_id", "") or "")[:64]
+    if not session_id or order.status != "paid":
+        return {}
+    try:
+        async with db.begin_nested():
+            attribution_tenant = await platform_tenant_id(db)
+            session = await db.scalar(select(ShopSession).where(
+                ShopSession.tenant_id == attribution_tenant,
+                ShopSession.session_id == session_id))
+            attribution = {
+                "utm_source": session.last_utm_source if session else "",
+                "utm_medium": session.last_utm_medium if session else "",
+                "utm_campaign": session.last_utm_campaign if session else "",
+            }
+            recent = (await db.scalars(
+                select(AnalyticsEvent).where(
+                    AnalyticsEvent.tenant_id == attribution_tenant,
+                    AnalyticsEvent.source == "shopfront",
+                    AnalyticsEvent.event == "payment_success",
+                    AnalyticsEvent.session_id == session_id)
+                .order_by(AnalyticsEvent.created_at.desc()).limit(50)
+            )).all()
+            if any(str((event.meta or {}).get("order_id") or "") == order.id
+                   for event in recent):
+                return attribution
+            if session:
+                if order.user_id:
+                    session.user_id = order.user_id
+                session.converted_order_id = order.id
+                session.last_seen_at = datetime.utcnow()
+            meta = {
+                "order_id": order.id,
+                "order_no": order.order_no,
+                "revenue_cents": int(order.total_cents or 0),
+                "currency": order.currency,
+                "source": "server_payment",
+            }
+            db.add(AnalyticsEvent(
+                tenant_id=attribution_tenant, source="shopfront",
+                event="payment_success", actor=order.user_id or "",
+                session_id=session_id, path="/checkout/success", meta=meta))
+            db.add(ShopFunnelEvent(
+                tenant_id=attribution_tenant, event="payment_success",
+                session_id=session_id, order_id=order.id,
+                path="/checkout/success", meta=meta,
+                utm_source=(session.last_utm_source if session else ""),
+                utm_medium=(session.last_utm_medium if session else ""),
+                utm_campaign=(session.last_utm_campaign if session else ""),
+                referrer=(session.referrer if session else ""),
+                device=(session.device if session else ""),
+                country=(session.country if session else "")))
+            return attribution
+    except Exception:  # noqa: BLE001 - conversion telemetry is non-financial
+        log.exception("failed to record paid conversion order=%s",
+                      order.order_no)
+        return {}
+
+
+async def _publish_paid_marketing_event(db, order, attribution: dict) -> None:
+    """Best-effort ERP event; the ORDER outbox remains the durable paid fact."""
+    try:
+        from app.infra.erp_marketing_client import erp_marketing_client
+        address = order.address or {}
+        email = order.guest_email or ""
+        if not email and order.checkout_idempotency_key:
+            # Registered checkouts must not be reclassified as guest orders.
+            # The saga already holds the immutable email sent to the payment
+            # provider, so reuse that snapshot for the eventual ERP event.
+            payload = await db.scalar(select(CheckoutSaga.checkout_payload).where(
+                CheckoutSaga.checkout_key == order.checkout_idempotency_key))
+            email = str((payload or {}).get("customer_email") or "").strip().lower()
+        await erp_marketing_client.ingest_event({
+            "tenant_id": order.seller_tenant_id,
+            "event_type": "payment_success",
+            "event_key": f"order:{order.id}:payment_success",
+            "customer_id": order.user_id or "",
+            "session_id": order.marketing_session_id or "",
+            "order_id": order.id,
+            "email": email,
+            "name": str(address.get("name") or ""),
+            "properties": {
+                "order_no": order.order_no,
+                "revenue_cents": int(order.total_cents or 0),
+                "currency": order.currency,
+                "country": str(address.get("country") or ""),
+                "utm_source": str(attribution.get("utm_source") or ""),
+                "utm_medium": str(attribution.get("utm_medium") or ""),
+                "utm_campaign": str(attribution.get("utm_campaign") or ""),
+            },
+        })
+    except Exception:  # noqa: BLE001 - ERP outage cannot undo captured money
+        log.exception("paid marketing event unavailable order=%s",
+                      order.order_no)
+
+
 async def _accrue_settlement(db, order) -> None:
-    """支付确认同事务内计提商家分账；分账异常绝不影响支付落库。"""
+    """支付确认同事务内计提商家分账；分账异常绝不影响支付落库。
+
+    Settlement is best-effort for payment confirmation, so it must be isolated
+    behind a SAVEPOINT. A missing/invalid settlement table can put a PostgreSQL
+    transaction into aborted state; catching that exception without rolling
+    back the nested transaction would make the following paid notification and
+    the outer order commit fail as well.
+    """
     try:
         from MAPstore.backend.platform_services.shop_settlement import accrue_order_paid
-        await accrue_order_paid(db, order)
+        async with db.begin_nested():
+            await accrue_order_paid(db, order)
     except Exception:
         log.exception("settlement accrual failed order=%s", order.order_no)
 
@@ -1876,24 +2729,59 @@ async def refund_settlement(db, order, refunded_cents: int,
     RMA 退货退的是纯商品价，不传会被当成整单按比例切一刀，导致少冲回
     （见 accrue_order_refund 的说明）。
     """
-    try:
-        from MAPstore.backend.platform_services.shop_settlement import accrue_order_refund
-        await accrue_order_refund(db, order, refunded_cents, event_key,
-                                  goods_cents=goods_cents)
-    except Exception:
-        log.exception("settlement refund failed order=%s", order.order_no)
+    # Money may already have left Stripe when this runs.  Swallowing a ledger
+    # failure would commit ``refunded_cents`` while leaving the seller balance
+    # untouched; a repeated cumulative webhook then has delta=0 and can never
+    # repair the ledger.  Propagate the error so the local transaction rolls
+    # back and Stripe/admin idempotent retry can finish the reversal.
+    from MAPstore.backend.platform_services.shop_settlement import accrue_order_refund
+    await accrue_order_refund(db, order, refunded_cents, event_key,
+                              goods_cents=goods_cents)
 
 
-async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
+async def confirm_shop_order(db, order_no: str, pay_order_id: str, *,
+                             amount_cents: int | None = None,
+                             currency: str | None = None) -> bool:
     """SHOP- 前缀订单支付确认（Waffo / Stripe 共用）。返回 True 表示命中。
+
+    Stripe webhook callers must provide the provider-reported amount and
+    currency.  They are compared to the order's persisted total/currency
+    before any paid or revival transition; a mismatch fails closed.  The
+    values remain optional for non-webhook callers (legacy Waffo callbacks,
+    scheduler reconciliation, and existing internal callers).
 
     资损兜底：订单已被超时取消但买家仍完成支付时，尝试复活（重新扣库存），
     库存不足则自动全额退款。本函数自行提交事务；复活意图在 ORDER 事务内写入
     可靠 ERP stock outbox。
     """
+    # A paid order without an acquirer reference cannot be refunded or
+    # reconciled.  Webhook normalisation already requires a PaymentIntent, but
+    # maintenance/manual reconciliation callers must fail closed as well.
+    if not (pay_order_id or "").strip():
+        log.warning("rejecting payment confirmation without reference order=%s",
+                    order_no)
+        return False
     order = await db.scalar(select(Order).where(Order.order_no == order_no))
     if not order:
         return False
+    # Presence of either provider fact opts into strict webhook validation.
+    # Do not coerce the amount: a malformed provider payload must never become
+    # a valid payment through Python's int/string equality quirks.
+    if amount_cents is not None or currency is not None:
+        expected_amount = int(order.total_cents or 0)
+        expected_currency = (order.currency or "").upper()
+        received_currency = (currency or "").upper()
+        if (isinstance(amount_cents, bool)
+                or not isinstance(amount_cents, int)
+                or amount_cents != expected_amount
+                or not received_currency
+                or received_currency != expected_currency):
+            log.warning(
+                "rejecting payment confirmation with mismatched facts "
+                "order=%s expected=%s %s received=%s %s",
+                order_no, expected_amount, expected_currency,
+                amount_cents, currency)
+            return False
     revived = False
     if order.status == "pending_payment":
         try:
@@ -1909,12 +2797,18 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
                            "stripe" if pay_order_id.startswith("pi_")
                            else "waffo")})
         except osm.StaleOrderTransition:
-            # 并发方（另一次 webhook 投递 / 超时取消任务）已经改走了状态。
-            # 重试也只会重复竞争，如实返回「订单存在」即可——真正的支付确认
-            # 由赢的那一方完成，重复计提由 _accrue_settlement 的幂等键兜住。
-            log.warning("confirm raced on order %s, another actor won",
+            # The winner is not necessarily another payment callback: buyer or
+            # timeout cancellation can win this exact CAS.  A blind ``True``
+            # would ACK Stripe while leaving a paid order cancelled and its
+            # stock released.  Roll back the stale identity-map snapshot and
+            # reconcile once more from the committed state; a cancelled order
+            # then enters the re-deduct-or-refund branch below.
+            await db.rollback()
+            log.warning("confirm raced on order %s, reloading for reconciliation",
                         order_no)
-            return True
+            return await confirm_shop_order(
+                db, order_no, pay_order_id,
+                amount_cents=amount_cents, currency=currency)
         await _bump_coupon_usage(db, order)
         _queue_order_event(
             db, tenant_id=order.tenant_id, event_type="order.paid",
@@ -1965,11 +2859,15 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
             # 再退一次就是重复退款（_execute_order_refund 按它算可退余额）。
             log.warning("shop order paid but out of stock, auto-refund: %s",
                         order_no)
-            from MAPstore.backend.platform_services.payment import get_payment_provider
             try:
-                acquirer = await get_payment_provider(
-                    db, order.payment_provider or "stripe")
-                await acquirer.refund(pay_order_id)
+                # Reuse the only ORDER refund authority.  Besides validating
+                # the provider's money facts, it writes the durable refund
+                # receipt in the same transaction as counters, settlement,
+                # and the cancelled -> refunded state transition.
+                from MAPstore.services.shop_order.refund_service import (
+                    execute_order_refund,
+                )
+                await execute_order_refund(db, order, restock=False)
             except Exception as e:  # noqa: BLE001
                 log.exception("auto refund failed order=%s pi=%s",
                               order_no, pay_order_id)
@@ -1981,12 +2879,15 @@ async def confirm_shop_order(db, order_no: str, pay_order_id: str) -> bool:
                 except Exception:  # noqa: BLE001 —— 告警失败不改变资金结论
                     log.exception("refund stuck alert failed order=%s",
                                   order_no)
-            else:
-                await osm.transition(
-                    db, order, osm.REFUNDED,
-                    reason="auto-refund: out of stock after late payment",
-                    extra={"refunded_cents": int(order.total_cents or 0)})
+                # A matched order is not the same as a reconciled payment.  Let
+                # the webhook endpoint return 500 and release its event claim,
+                # so Stripe retries instead of ACKing paid+cancelled divergence.
+                await db.commit()
+                return False
+    attribution = await _record_authoritative_conversion(db, order)
     await db.commit()
+    if order.status == "paid":
+        await _publish_paid_marketing_event(db, order, attribution)
     return True
 
 
@@ -2118,12 +3019,16 @@ async def _ai_tool_quote(db, args: dict, lang: str) -> dict:
     hit = next((z for z in zones if country in (z.countries or [])), None)
     fee = 0
     if hit:
-        fee = _quote_fee(hit, qty, (p.weight_g or 0))
+        fee = _quote_fee(hit, qty, (p.weight_g or 0),
+                         int(p.price_cents or 0) * qty)
     return {
         "product_name": _localized(getattr(p, "names", None), lang, p.name),
         "country": country,
         "qty": qty,
         "shipping_fee_cents": fee,
+        "service_level": "tracked_standard",
+        "eta_min_business_days": int(getattr(hit, "handling_business_days", 0) or 0) + int(getattr(hit, "transit_min_business_days", 0) or 0) if hit else 0,
+        "eta_max_business_days": int(getattr(hit, "handling_business_days", 0) or 0) + int(getattr(hit, "transit_max_business_days", 0) or 0) if hit else 0,
         "currency": p.currency,
     }
 
@@ -2239,3 +3144,107 @@ async def ai_chat(req: AiChatIn, request: Request,
             "products": out["products"],
             "lang": lng,
             "ts": datetime.utcnow().isoformat()}
+
+
+class DeliveryAccessIn(BaseModel):
+    guest_token: str = Field(default='', max_length=128)
+
+
+async def _delivery_owner(db, order_id, auth, guest_token):
+    order = await db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, 'order not found')
+    if auth and order.user_id and order.user_id == auth.user_id:
+        return order
+    if not order.user_id and guest_token:
+        return await _guest_order(db, order.order_no, guest_token)
+    raise HTTPException(404, 'order not found')
+
+
+@router.post('/orders/{order_id}/items/{item_id}/download')
+async def download_order_file(order_id: str, item_id: str, req: DeliveryAccessIn,
+                             auth: AuthContext | None = Depends(get_auth_optional), db=Depends(get_db)):
+    import base64
+    from urllib.parse import quote
+    from app.infra.erp_storefront_client import erp_storefront_client
+    order = await _delivery_owner(db, order_id, auth, req.guest_token)
+    item = await db.scalar(select(OrderItem).where(OrderItem.id == item_id, OrderItem.order_id == order.id))
+    cfg = (item.sale_snapshot or {}) if item else {}
+    if not item or cfg.get('kind') not in {'digital', 'subscription'}:
+        raise HTTPException(404, 'delivery not found')
+    if order.status not in osm.PAID_STATUSES or order.refunded_cents or item.refunded_qty:
+        raise HTTPException(403, 'paid, non-refunded access required')
+    if cfg.get('kind') == 'subscription':
+        from MAPstore.services.shop_order.subscriptions import require_subscription_access
+        from MAPstore.backend.domain.commerce_order_models import ShopSubscription
+        from MAPstore.services.shop_order.subscriptions import sync_subscription
+        subscription = await db.scalar(select(ShopSubscription).where(ShopSubscription.order_id == order.id))
+        if subscription:
+            await sync_subscription(db, order, subscription.provider_ref)
+            await db.commit()
+        await require_subscription_access(db, order.id)
+    key = cfg.get('digital_key') or ''
+    if not key:
+        raise HTTPException(404, 'no downloadable content attached')
+    result = await erp_storefront_client.delivery_file(tenant_id=order.seller_tenant_id or order.tenant_id, key=key)
+    data = base64.b64decode(result['content'], validate=True)
+    if hashlib.sha256(data).hexdigest() != cfg.get('digital_sha256'):
+        raise HTTPException(503, 'delivery integrity check failed')
+    return Response(data, media_type='application/octet-stream', headers={
+        'Content-Disposition': "attachment; filename*=UTF-8''" + quote(cfg.get('digital_name') or 'download'),
+        'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+
+
+@router.post('/orders/{order_id}/subscription')
+async def subscription_details(order_id: str, req: DeliveryAccessIn,
+                               auth: AuthContext | None = Depends(get_auth_optional), db=Depends(get_db)):
+    from MAPstore.backend.domain.commerce_order_models import ShopSubscription, ShopSubscriptionInvoice
+    from MAPstore.services.shop_order.subscriptions import sync_subscription, subscription_public
+    order = await _delivery_owner(db, order_id, auth, req.guest_token)
+    row = await db.scalar(select(ShopSubscription).where(ShopSubscription.order_id == order.id))
+    if not row:
+        raise HTTPException(404, 'subscription pending payment confirmation')
+    row = await sync_subscription(db, order, row.provider_ref)
+    invoices = (await db.scalars(select(ShopSubscriptionInvoice).where(ShopSubscriptionInvoice.order_id == order.id)
+        .order_by(ShopSubscriptionInvoice.created_at.desc()).limit(50))).all()
+    result = {**subscription_public(row), 'invoices': [{'id': i.id, 'status': i.status,
+        'amount_paid': i.amount_paid, 'currency': i.currency, 'url': i.hosted_invoice_url} for i in invoices]}
+    await db.commit()
+    return result
+
+
+@router.post('/orders/{order_id}/subscription/cancel')
+async def cancel_subscription(order_id: str, req: DeliveryAccessIn,
+                              auth: AuthContext | None = Depends(get_auth_optional), db=Depends(get_db)):
+    from MAPstore.backend.domain.commerce_order_models import ShopSubscription
+    from MAPstore.services.shop_order.subscriptions import sync_subscription, subscription_public
+    from MAPstore.backend.platform_services.stripe_shop import StripeShopClient
+    order = await _delivery_owner(db, order_id, auth, req.guest_token)
+    row = await db.scalar(select(ShopSubscription).where(ShopSubscription.order_id == order.id))
+    if not row:
+        raise HTTPException(404, 'subscription not found')
+    if row.status != 'canceled':
+        await StripeShopClient().billing_request('POST', 'subscriptions', row.provider_ref,
+            data={'cancel_at_period_end': 'true'}, idempotency_key=f'cancel-subscription:{order.id}')
+    row = await sync_subscription(db, order, row.provider_ref)
+    await db.commit()
+    return subscription_public(row)
+
+
+@router.post('/orders/{order_id}/subscription/portal')
+async def subscription_portal(order_id: str, req: DeliveryAccessIn,
+                              auth: AuthContext | None = Depends(get_auth_optional), db=Depends(get_db)):
+    from MAPstore.backend.domain.commerce_order_models import ShopSubscription
+    from MAPstore.backend.platform_services.stripe_shop import StripeShopClient
+    order = await _delivery_owner(db, order_id, auth, req.guest_token)
+    row = await db.scalar(select(ShopSubscription).where(ShopSubscription.order_id == order.id))
+    if not row:
+        raise HTTPException(404, 'subscription not found')
+    success, _ = _checkout_return_urls()
+    import os
+    configuration = os.getenv('STRIPE_SHOP_PORTAL_CONFIGURATION', '')
+    if not configuration.startswith('bpc_'):
+        raise HTTPException(503, 'subscription billing portal is not configured')
+    portal = await StripeShopClient().billing_request('POST', 'billing_portal/sessions',
+        data={'customer': row.customer_ref, 'configuration': configuration, 'return_url': success.split('?')[0]})
+    return {'url': portal['url']}

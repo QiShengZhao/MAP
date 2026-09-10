@@ -94,7 +94,7 @@ async def _record_token_usage(tenant_id: str, model: str, result) -> None:
     不落库失败不抛：计量是旁路，绝不能反过来打断已经成功的业务调用。
     """
     from app.infra.db import session_for
-    from app.infra.db_bindings import ERP
+    from app.infra.db_bindings import PLATFORM
     from app.infra.service_client import platform_client
 
     usage = getattr(result, "usage", None) or {}
@@ -104,7 +104,7 @@ async def _record_token_usage(tenant_id: str, model: str, result) -> None:
     if total <= 0:
         return
     try:
-        async with session_for(ERP) as pdb:
+        async with session_for(PLATFORM) as pdb:
             await platform_client.record_usage({
                 "tenant_id": tenant_id, "workspace_id": "", "run_id": "",
                 "kind": "tokens",

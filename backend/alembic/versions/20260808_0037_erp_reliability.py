@@ -11,7 +11,7 @@ Create Date: 2026-08-08
 from typing import Sequence, Union
 
 from alembic import op
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 revision: str = "0037"
 down_revision: Union[str, None] = "0036"
@@ -33,15 +33,27 @@ def upgrade() -> None:
           AND (a.created_at < b.created_at
                OR (a.created_at = b.created_at AND a.id < b.id))
     """))
-    op.create_index("ix_erp_collection_tasks_tenant_url",
-                    "erp_collection_tasks", ["tenant_id", "source_url"],
-                    unique=True,
-                    postgresql_where=text(
-                        "source_url != '' AND status IN "
-                        "('pending', 'processing', 'succeeded')"))
+    index_name = "ix_erp_collection_tasks_tenant_url"
+    existing = {item["name"] for item in inspect(bind).get_indexes(
+        "erp_collection_tasks")}
+    # Revision 0001 bootstraps current metadata for a brand-new database, so
+    # the model-owned partial index can already exist before this historical
+    # revision is replayed.  Existing production databases still need the
+    # migration when the index is absent; keep both paths fail-safe.
+    if index_name not in existing:
+        op.create_index(index_name,
+                        "erp_collection_tasks", ["tenant_id", "source_url"],
+                        unique=True,
+                        postgresql_where=text(
+                            "source_url != '' AND status IN "
+                            "('pending', 'processing', 'succeeded')"))
 
 
 def downgrade() -> None:
-    if op.get_bind().dialect.name == "postgresql":
-        op.drop_index("ix_erp_collection_tasks_tenant_url",
-                      table_name="erp_collection_tasks")
+    bind = op.get_bind()
+    if bind.dialect.name == "postgresql":
+        index_name = "ix_erp_collection_tasks_tenant_url"
+        existing = {item["name"] for item in inspect(bind).get_indexes(
+            "erp_collection_tasks")}
+        if index_name in existing:
+            op.drop_index(index_name, table_name="erp_collection_tasks")

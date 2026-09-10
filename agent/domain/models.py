@@ -102,8 +102,59 @@ class DecisionOutcome(Base):
     # 默认开会让未结算/存疑的样本悄悄进训练集。
     feeds_rsi: Mapped[bool] = mapped_column(Boolean, default=False)
     actual_cost_cents: Mapped[int] = mapped_column(Integer, default=0)
+    # 4F outcome correlation contract. Version 0/empty values preserve
+    # legacy outcomes; only an exact Registry metric is written by settler.
+    correlation_version: Mapped[int] = mapped_column(Integer, default=0)
+    metric_name: Mapped[str] = mapped_column(String(64), default="")
+    metric_version: Mapped[int] = mapped_column(Integer, default=0)
+    # Optional exact ORDER AnalyticsEvent id. Empty means no signal was
+    # durably linked; never infer it from a user, session, or timestamp.
+    source_signal_id: Mapped[str] = mapped_column(String(36), default="")
     notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class DecisionOutcomeEventOutbox(Base):
+    """Platform-owned reliable handoff of settled outcomes to ERP events.
+
+    ``DecisionOutcome`` and this row are committed in the same PLATFORM
+    transaction.  A retrying worker then sends the frozen event DTO to the ERP
+    authority, whose own idempotent outbox publishes it.  Keeping this relay
+    row on PLATFORM avoids writing an ERP ORM model through the wrong database
+    session while also preventing the outcome/event split-brain that a plain
+    post-commit RPC would create.
+    """
+    __tablename__ = "decision_outcome_event_outbox"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key",
+                         name="uq_decision_outcome_event_outbox_key"),
+        Index("ix_decision_outcome_event_outbox_due",
+              "status", "available_at", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    decision_id: Mapped[str] = mapped_column(String(36), index=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    event_type: Mapped[str] = mapped_column(String(64),
+                                            default="decision.settled")
+    aggregate_type: Mapped[str] = mapped_column(String(64),
+                                                default="agent_decision")
+    aggregate_id: Mapped[str] = mapped_column(String(64), default="")
+    idempotency_key: Mapped[str] = mapped_column(String(255))
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="pending",
+                                        index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=12)
+    available_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                 onupdate=now)
+
+
 class AgentTrajectory(Base):
     """决策执行轨迹，按可蒸馏格式存（L-E 数据管道；批次 A 只建管道不训练）。
 

@@ -8,6 +8,10 @@ services:
     # and port explicit here while the host-side analytics tools continue to
     # use their 127.0.0.1:9030 defaults.
     environment:
+      # The Agent control-plane authority is intentionally explicit.  This
+      # deployment keeps it on the platform Postgres cluster, but disabling
+      # shared fallback must not make Agent/MCP workflows silently unavailable.
+      AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
       CATALOG_DATABASE_URL: ""
       ORDER_DATABASE_URL: ""
       SUPPORT_DATABASE_URL: ""
@@ -23,12 +27,19 @@ services:
       DORIS_HOST: doris-fe
       DORIS_QUERY_PORT: "9030"
       DORIS_DATABASE: map_analytics
+      ANALYTICS_DATA_API_ENABLED: ${ANALYTICS_DATA_API_ENABLED:-true}
+      ANALYTICS_PG_FALLBACK_ENABLED: ${ANALYTICS_PG_FALLBACK_ENABLED:-false}
     ports: ["127.0.0.1:8000:8000"]
     depends_on: [postgres, redis, minio]
-    volumes: ["newapidata:/newapi-data:ro"]
+    volumes:
+      - "newapidata:/newapi-data:ro"
+      # ERP is a separately built X-app.  Mount its reviewed static bundle
+      # read-only so an ERP frontend release can recreate only `api` without
+      # rebuilding or restarting the independent Agent service.
+      - "./MAPstore/static/erp:/srv/MAPstore/static/erp:ro"
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -40,6 +51,11 @@ services:
     # .env carries shared runtime settings; these explicit values override
     # any shared DB URLs so each service can only use its own database.
     environment:
+      ENV: ${ENV:-dev}
+      SERVICE_ROLE: shop-catalog
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:8000","http://127.0.0.1:8000"]}'
+      TRUSTED_HOSTS: '${TRUSTED_HOSTS:-["localhost","127.0.0.1","shop.metaflowing.com"]}'
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
       DATABASE_URL: postgresql+asyncpg://catalog_runtime:catalog_runtime@shop-catalog-db:5432/shop_catalog
       CATALOG_DATABASE_URL: postgresql+asyncpg://catalog_runtime:catalog_runtime@shop-catalog-db:5432/shop_catalog
       DB_ALLOW_SHARED_FALLBACK: "false"
@@ -47,6 +63,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
       JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
       PLATFORM_SERVICE_URL: http://api:8000
+      ORDER_SERVICE_URL: http://shop-order:8000
       ERP_SERVICE_URL: http://shop-erp:8000
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
     depends_on:
@@ -55,7 +72,7 @@ services:
       nacos: { condition: service_started }
     command: uvicorn MAPstore.services.shop_catalog.main:app --host 0.0.0.0 --port 8000
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -64,6 +81,11 @@ services:
     image: map-shop-order:local
     restart: unless-stopped
     environment:
+      ENV: ${ENV:-dev}
+      SERVICE_ROLE: shop-order
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:8000","http://127.0.0.1:8000"]}'
+      TRUSTED_HOSTS: '${TRUSTED_HOSTS:-["localhost","127.0.0.1","shop.metaflowing.com"]}'
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
       DATABASE_URL: postgresql+asyncpg://order_runtime:order_runtime@shop-order-db:5432/shop_order
       ORDER_DATABASE_URL: postgresql+asyncpg://order_runtime:order_runtime@shop-order-db:5432/shop_order
       DB_ALLOW_SHARED_FALLBACK: "false"
@@ -74,13 +96,47 @@ services:
       CATALOG_SERVICE_URL: http://shop-catalog:8000
       ERP_SERVICE_URL: http://shop-erp:8000
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
+      # SHOP_BASE_URL is the release-gate probe target.  Checkout return URLs
+      # are application settings and must be passed to Order explicitly.
+      SHOP_PUBLIC_URL: ${SHOP_PUBLIC_URL:-}
+      BILLING_PUBLIC_URL: ${BILLING_PUBLIC_URL:-}
+      # Server-authored abandoned-checkout events feed the ERP marketing Flow
+      # runner; both knobs are safe operational tuning values, not secrets.
+      SHOP_ABANDONED_CHECKOUT_MINUTES: ${SHOP_ABANDONED_CHECKOUT_MINUTES:-60}
+      SHOP_ABANDONED_CHECKOUT_POLL_SECONDS: ${SHOP_ABANDONED_CHECKOUT_POLL_SECONDS:-300}
+      # Private checkout credentials are intentionally scoped to shop-order;
+      # production supplies them via an external --env-file/secret manager.
+      STRIPE_SHOP_KEY: ${STRIPE_SHOP_KEY:-}
+      STRIPE_SHOP_WEBHOOK_SECRET: ${STRIPE_SHOP_WEBHOOK_SECRET:-}
+      # Required in production so the Admin payment-channel source of truth
+      # can encrypt, rotate and probe provider credentials without exposing
+      # them to sibling services.
+      SECRET_ENCRYPTION_KEYS: ${SECRET_ENCRYPTION_KEYS:-}
+      TRACK17_API_KEY: ${TRACK17_API_KEY:-}
+      LOGISTICS_POLL_MINUTES: ${LOGISTICS_POLL_MINUTES:-30}
+      # Order owns shipment status and tracking-event persistence.  Give its
+      # poller the same YunExpress account as ERP booking without exposing it
+      # to Catalog, Support or the browser.
+      YUNEXPRESS_APP_ID: ${YUNEXPRESS_APP_ID:-}
+      YUNEXPRESS_APP_SECRET: ${YUNEXPRESS_APP_SECRET:-}
+      YUNEXPRESS_SOURCE_KEY: ${YUNEXPRESS_SOURCE_KEY:-}
+      YUNEXPRESS_API_BASE: ${YUNEXPRESS_API_BASE:-https://openapi-sbx.yunexpress.cn}
+      # Transactional buyer/admin notifications are owned by shop-order and
+      # are part of production readiness; sibling services never receive the
+      # SMTP credential set.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:-}
     depends_on:
       shop-order-db: { condition: service_healthy }
       redis: { condition: service_healthy }
       nacos: { condition: service_started }
     command: uvicorn MAPstore.services.shop_order.main:app --host 0.0.0.0 --port 8000
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -89,36 +145,13 @@ services:
     image: map-shop-support:local
     restart: unless-stopped
     environment:
+      ENV: ${ENV:-dev}
+      SERVICE_ROLE: shop-support
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:8000","http://127.0.0.1:8000"]}'
+      TRUSTED_HOSTS: '${TRUSTED_HOSTS:-["localhost","127.0.0.1","shop.metaflowing.com"]}'
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
       DATABASE_URL: postgresql+asyncpg://support_runtime:support_runtime@shop-support-db:5432/shop_support
       SUPPORT_DATABASE_URL: postgresql+asyncpg://support_runtime:support_runtime@shop-support-db:5432/shop_support
-      DB_ALLOW_SHARED_FALLBACK: "false"
-      REDIS_URL: redis://redis:6379/0
-      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
-      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
-      PLATFORM_SERVICE_URL: http://api:8000
-      ORDER_SERVICE_URL: http://shop-order:8000
-      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
-    depends_on:
-      shop-support-db: { condition: service_healthy }
-      redis: { condition: service_healthy }
-      nacos: { condition: service_started }
-    command: uvicorn MAPstore.services.shop_support.main:app --host 0.0.0.0 --port 8000
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-  # shop-erp：一站式跨境电商运营服务（对标店小秘，Agent 化智能点走 LLM 网关）
-  shop-erp:
-    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, target: shop_erp, args: { SERVICE: shop_erp } }
-    image: map-shop-erp:local
-    restart: unless-stopped
-    # The ERP service runs inside the compose network; localhost would point
-    # back to the service container and make the Registry-backed Data API miss
-    # Doris.  Host-side analytics tools keep their 127.0.0.1:9030 defaults.
-    environment:
-      DATABASE_URL: postgresql+asyncpg://erp_runtime:erp_runtime@shop-erp-db:5432/shop_erp
-      ERP_DATABASE_URL: postgresql+asyncpg://erp_runtime:erp_runtime@shop-erp-db:5432/shop_erp
       DB_ALLOW_SHARED_FALLBACK: "false"
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
@@ -127,18 +160,71 @@ services:
       CATALOG_SERVICE_URL: http://shop-catalog:8000
       ORDER_SERVICE_URL: http://shop-order:8000
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
-      AGENT_SERVICE_URL: http://agent:8000
+    depends_on:
+      shop-support-db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      nacos: { condition: service_started }
+    command: uvicorn MAPstore.services.shop_support.main:app --host 0.0.0.0 --port 8000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+  # shop-erp：一站式跨境电商运营服务。独立 Agent 仅经内网 MCP 读取受控事实；
+  # 该服务不注入 Agent 控制面连接，也不依赖 Agent/Worker/Workflow 启动。
+  shop-erp:
+    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, target: shop_erp, args: { SERVICE: shop_erp } }
+    image: map-shop-erp:local
+    restart: unless-stopped
+    # The ERP service runs inside the compose network; localhost would point
+    # back to the service container and make the Registry-backed Data API miss
+    # Doris.  Host-side analytics tools keep their 127.0.0.1:9030 defaults.
+    environment:
+      ENV: ${ENV:-dev}
+      SERVICE_ROLE: shop-erp
+      CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:8000","http://127.0.0.1:8000"]}'
+      TRUSTED_HOSTS: '${TRUSTED_HOSTS:-["localhost","127.0.0.1","shop.metaflowing.com"]}'
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
+      DATABASE_URL: postgresql+asyncpg://erp_runtime:erp_runtime@shop-erp-db:5432/shop_erp
+      ERP_DATABASE_URL: postgresql+asyncpg://erp_runtime:erp_runtime@shop-erp-db:5432/shop_erp
+      DB_ALLOW_SHARED_FALLBACK: "false"
+      # Product uploads must reach the object store over the Compose network.
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is required for product images}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY is required for product images}
+      S3_BUCKET: ${S3_BUCKET:-agent-artifacts}
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-in-production}
+      JWT_ACTIVE_KID: ${JWT_ACTIVE_KID:-default}
+      PLATFORM_SERVICE_URL: http://api:8000
+      CATALOG_SERVICE_URL: http://shop-catalog:8000
+      ORDER_SERVICE_URL: http://shop-order:8000
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-internal-secret}
+      ERP_SUPPLIER_WEBHOOK_SECRET: ${ERP_SUPPLIER_WEBHOOK_SECRET:-}
+      TRACK17_API_KEY: ${TRACK17_API_KEY:-}
+      LOGISTICS_POLL_MINUTES: ${LOGISTICS_POLL_MINUTES:-30}
+      # Carrier booking credentials live in the deployment secret file, never
+      # in carrier master-data JSON or frontend. YunExpress is also injected
+      # into Order above for owner-side tracking persistence.
+      FOURPX_APP_KEY: ${FOURPX_APP_KEY:-}
+      FOURPX_APP_SECRET: ${FOURPX_APP_SECRET:-}
+      FOURPX_API_BASE: ${FOURPX_API_BASE:-https://open.au.4px.com/router/api/service}
+      YUNEXPRESS_APP_ID: ${YUNEXPRESS_APP_ID:-}
+      YUNEXPRESS_APP_SECRET: ${YUNEXPRESS_APP_SECRET:-}
+      YUNEXPRESS_SOURCE_KEY: ${YUNEXPRESS_SOURCE_KEY:-}
+      YUNEXPRESS_API_BASE: ${YUNEXPRESS_API_BASE:-https://openapi-sbx.yunexpress.cn}
       DORIS_HOST: doris-fe
       DORIS_QUERY_PORT: "9030"
       DORIS_DATABASE: map_analytics
+      ANALYTICS_DATA_API_ENABLED: ${ANALYTICS_DATA_API_ENABLED:-true}
+      ANALYTICS_PG_FALLBACK_ENABLED: ${ANALYTICS_PG_FALLBACK_ENABLED:-false}
     depends_on:
       shop-erp-db: { condition: service_healthy }
       redis: { condition: service_healthy }
       nacos: { condition: service_started }
-      agent: { condition: service_started }
     command: uvicorn MAPstore.services.shop_erp.main:app --host 0.0.0.0 --port 8000
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -146,6 +232,8 @@ services:
     build: { context: ., dockerfile: agent/Dockerfile }
     restart: unless-stopped
     env_file: .env
+    environment:
+      AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
     depends_on: [postgres, redis, nacos]
     command: uvicorn agent.main:app --host 0.0.0.0 --port 8000
     healthcheck:
@@ -157,10 +245,25 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
+    environment:
+      AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
     depends_on: [postgres, redis, minio, nacos]
     volumes: ["newapidata:/newapi-data:ro"]
     command: python -m agent.execution.worker
     deploy: { replicas: 3 }
+    healthcheck:
+      # The worker has no HTTP server.  Verify its PID and the Redis Streams
+      # consumer group it actually serves; a fixed-success or `ps` probe would
+      # only prove that a container exists, not that the task framework is
+      # reachable.  RunQueue.ensure_group() creates this group at startup.
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import os,redis; os.kill(1, 0); r=redis.from_url(os.environ.get('REDIS_URL','redis://redis:6379/0')); groups=r.xinfo_groups('agent:run:queue'); group=next((g for g in groups if (g.get(b'name') or g.get('name')) in (b'workers','workers')), None); assert group is not None; consumers=r.xinfo_consumers('agent:run:queue','workers'); assert any(((c.get(b'name') or c.get('name') or b'').decode() if isinstance(c.get(b'name') or c.get('name'), bytes) else str(c.get(b'name') or c.get('name') or '')).startswith('worker-') and int(c.get(b'idle') or c.get('idle') or 10**9) < 30000 for c in consumers)"
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
   scheduler:
     build: .
     restart: unless-stopped
@@ -168,6 +271,7 @@ services:
     # pg_sync 的宿主开发默认是 127.0.0.1:5433；容器内必须走
     # postgres:5432，否则调度器的同步 tick 会持续失败并拒绝心跳。
     environment:
+      AGENT_CONTROL_DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
       CATALOG_DATABASE_URL: ""
       ORDER_DATABASE_URL: ""
       SUPPORT_DATABASE_URL: ""
@@ -190,15 +294,51 @@ services:
       timeout: 10s
       retries: 3
       start_period: 40s
-  db-migrate:
+  # Platform/Agent authority migration only.  It is intentionally named and
+  # profiled separately from the commerce release runner below: do not point
+  # `scripts/init_db.py` / `alembic upgrade head` at an ORDER or ERP database.
+  platform-db-migrate:
     build: .
-    environment:
-      DATABASE_URL: postgresql+asyncpg://agent_admin:agent_admin@postgres:5432/agent_platform
+    # Use exactly the same production connection as api.  A hard-coded local
+    # postgres URL can report a successful migration while the live API keeps
+    # serving an older schema.
+    env_file: .env
     depends_on:
       postgres:
         condition: service_healthy
     command: python scripts/init_db.py
-    profiles: [tools]
+    profiles: [platform-tools]
+  # ORDER + ERP release gate.  This image has no Agent process and receives
+  # only two migration-owner URLs; the runner rejects DATABASE_URL, shared
+  # fallback and every Platform/Agent/Catalog/Support credential.  It uses
+  # owner-scoped SQLAlchemy bootstrap + RLS verification, never global Alembic.
+  commerce-schema-release:
+    build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, target: shop_order, args: { SERVICE: shop_order } }
+    image: map-commerce-schema-release:local
+    profiles: [commerce-release]
+    environment:
+      ENV: ${ENV:-dev}
+      SERVICE_ROLE: commerce-schema-release
+      DATABASE_URL: ""
+      DATABASE_ADMIN_URL: ""
+      AGENT_CONTROL_DATABASE_URL: ""
+      AGENT_CONTROL_DATABASE_ADMIN_URL: ""
+      CATALOG_DATABASE_URL: ""
+      CATALOG_DATABASE_ADMIN_URL: ""
+      SUPPORT_DATABASE_URL: ""
+      SUPPORT_DATABASE_ADMIN_URL: ""
+      ORDER_DATABASE_URL: ""
+      ERP_DATABASE_URL: ""
+      # Admin URLs are supplied only to this one-shot profile by the external
+      # release secret source.  Empty/missing values fail in the runner before
+      # any DDL; values are never logged.
+      ORDER_DATABASE_ADMIN_URL: ${ORDER_DATABASE_ADMIN_URL:-}
+      ERP_DATABASE_ADMIN_URL: ${ERP_DATABASE_ADMIN_URL:-}
+      DB_ALLOW_SHARED_FALLBACK: "false"
+    depends_on:
+      shop-order-db: { condition: service_healthy }
+      shop-erp-db: { condition: service_healthy }
+    command: ["python", "scripts/commerce_schema_release.py", "apply-and-verify"]
   nacos-init:
     build: .
     env_file: .env

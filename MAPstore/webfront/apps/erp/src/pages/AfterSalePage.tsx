@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button, useAuth } from "@map/shared";
+import { ApiClientError, Button } from "@map/shared";
+import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type ShopRefundRequest } from "../api";
 import { Badge, Card, PageHeader, Table, fmtMoney, fmtTime, statusTone, useToast } from "../components/ui";
 
@@ -14,12 +15,14 @@ export function AfterSalePage() {
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["erp", "shop-refunds", status],
     queryFn: () => erpApi(api).shopRefundRequests(status || undefined),
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
   });
   const error = (e: unknown, fallback: string) => toast.err(e instanceof ApiClientError ? e.message : fallback);
   const invalidate = () => qc.invalidateQueries({ queryKey: ["erp", "shop-refunds"] });
   const approve = useMutation({
     mutationFn: (id: string) => erpApi(api).approveShopRefund(id),
-    onSuccess: () => { invalidate(); toast.ok("退款已审批"); }, onError: (e) => error(e, "审批失败"),
+    onSuccess: () => { invalidate(); toast.ok("退款已完成"); }, onError: (e) => error(e, "退款未完成"),
   });
   const reject = useMutation({
     mutationFn: (id: string) => erpApi(api).rejectShopRefund(id),
@@ -40,7 +43,7 @@ export function AfterSalePage() {
       { key: "order_status", label: "订单", render: (r) => <Badge tone={statusTone(r.order_status)}>{r.order_status}</Badge> },
       { key: "status", label: "审批", render: (r) => <Badge tone={r.status === "approved" ? "accent" : r.status === "rejected" ? "err" : "warn"}>{labels[r.status] ?? r.status}</Badge> },
       { key: "created", label: "申请时间", render: (r) => fmtTime(r.created_at) },
-      { key: "op", label: "操作", render: (r) => r.status === "pending" ? <div className="flex gap-2"><Button onClick={() => { if (window.confirm(`确认通过 ${r.order_no} 的退款申请？`)) approve.mutate(r.id); }}>通过退款</Button><Button variant="danger" onClick={() => { if (window.confirm(`确认拒绝 ${r.order_no} 的退款申请？`)) reject.mutate(r.id); }}>拒绝</Button></div> : <span className="text-xs text-dim">{r.refund_id || "已处理"}</span> },
+      { key: "op", label: "操作", render: (r) => r.status === "pending" ? <div className="flex gap-2"><Button onClick={() => { if (window.confirm(`确认通过 ${r.order_no} 的退款申请？付款渠道确认成功后才会更新为已退款。`)) approve.mutate(r.id); }}>执行退款</Button><Button variant="danger" onClick={() => { if (window.confirm(`确认拒绝 ${r.order_no} 的退款申请？`)) reject.mutate(r.id); }}>拒绝</Button></div> : <span className="text-xs text-dim">{r.refund_id || (r.status === "approved" ? "需人工核对" : "已处理")}</span> },
     ]} />
   </div>;
 }

@@ -12,9 +12,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.config import settings
+from app.infra.db_bindings import SUPPORT
+from app.infra.readiness import check_readiness
 from app.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_support import api as support_api
+from MAPstore.services.shop_support import desk_api, buyer_api
 from MAPstore.services.shop_support import internal_api as support_internal
 
 
@@ -34,7 +37,10 @@ app = FastAPI(title="MAP Shop Support Service", version="1.0.0",
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BodySizeLimitMiddleware)
 if settings.ENV == "production":
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.TRUSTED_HOSTS)
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=[*settings.TRUSTED_HOSTS, "shop-support"],
+    )
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -43,6 +49,8 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "X-Tenant-Id", "Last-Event-ID", "X-Client"],
 )
 
+app.include_router(buyer_api.router)
+app.include_router(desk_api.router)
 app.include_router(support_api.router)
 app.include_router(support_api.shop_router)   # 前台联系表单 /v1/shop/contact
 app.include_router(support_internal.router)
@@ -51,3 +59,8 @@ app.include_router(support_internal.router)
 @app.get("/healthz")
 async def healthz():
     return {"ok": True}
+
+
+@app.get("/readyz")
+async def readyz():
+    return await check_readiness(SUPPORT)

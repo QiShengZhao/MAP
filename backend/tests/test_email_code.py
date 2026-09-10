@@ -1,4 +1,8 @@
 """邮箱验证码（注册强制校验 + 验证码登录）端点测试。"""
+import asyncio
+
+import pytest
+
 from app.config import settings
 from app.security.jwt_keys import verify
 
@@ -85,6 +89,67 @@ async def test_email_code_503_when_production_without_smtp(client, monkeypatch):
     monkeypatch.setattr(settings, "SMTP_HOST", "")
     r = await client.post("/v1/auth/email-code", json={"email": "u5@b.com"})
     assert r.status_code == 503
+
+
+async def test_mailer_async_timeout_is_bounded_and_stable(monkeypatch):
+    """Blocking SMTP may outlive its worker thread, but not the HTTP request."""
+    from app.security import mailer
+
+    monkeypatch.setattr(settings, "ENV", "production")
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.test")
+    monkeypatch.setattr(settings, "SMTP_PORT", 465)
+    monkeypatch.setattr(settings, "SMTP_FROM", "noreply@example.test")
+    monkeypatch.setattr(settings, "SMTP_USER", "")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "")
+
+    called = {}
+
+    async def fake_to_thread(func, *args):
+        called["func"] = func
+        called["args"] = args
+        await asyncio.Future()  # never completes; wait_for must own the bound
+
+    real_wait_for = asyncio.wait_for
+
+    async def fast_wait_for(awaitable, timeout):
+        called["timeout"] = timeout
+        return await real_wait_for(awaitable, timeout=0.01)
+
+    monkeypatch.setattr(mailer.asyncio, "to_thread", fake_to_thread)
+    monkeypatch.setattr(mailer.asyncio, "wait_for", fast_wait_for)
+
+    with pytest.raises(mailer.MailDeliveryError, match="SMTP delivery timed out"):
+        await mailer.send_email("buyer@example.test", "subject", "body")
+
+    assert called["func"] is mailer._send_sync
+    assert called["args"] == ("buyer@example.test", "subject", "body")
+    assert called["timeout"] == mailer.SMTP_REQUEST_TIMEOUT_SECONDS
+
+
+async def test_email_code_smtp_timeout_returns_stable_502_json(
+        client, monkeypatch):
+    """SMTP internals never escape as proxy HTML, stack text, or secrets."""
+    from app.api import routes_auth
+
+    monkeypatch.setattr(settings, "ENV", "production")
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.test")
+    monkeypatch.setattr(settings, "SMTP_PORT", 465)
+    monkeypatch.setattr(settings, "SMTP_FROM", "noreply@example.test")
+    monkeypatch.setattr(settings, "SMTP_USER", "mailer@example.test")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "must-not-leak")
+
+    async def timeout(*args, **kwargs):
+        raise TimeoutError("SMTP delivery timed out at smtp.example.test:465; must-not-leak")
+
+    monkeypatch.setattr(routes_auth, "send_email", timeout)
+    response = await client.post(
+        "/v1/auth/email-code", json={"email": "timeout@example.com"})
+
+    assert response.status_code == 502
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json() == {"detail": "failed to send verification code"}
+    assert "smtp.example.test" not in response.text
+    assert "must-not-leak" not in response.text
 
 
 async def test_phone_code_and_login_auto_register(client, redis):

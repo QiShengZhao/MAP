@@ -14,8 +14,19 @@ Use `ModelDeployment` as the deployment metadata authority. A deployment
 starts at `registered`; the guard permits only `evaluated`, then `shadow` or
 `canary`, then `serving`, and finally `retired`. `routing_weight` and
 `canary_percent` are bounded. The record stores tenant/environment,
-model-version reference, endpoint metadata, lineage, and timestamps; it does
-not execute serving itself.
+model-version reference, endpoint metadata, lineage, and timestamps. A version
+is eligible for Registry resolution only when it is admitted, has a `serving`
+deployment, and that deployment has positive `routing_weight`; evaluated-only
+versions never reach the Router.
+
+Provider-weight optimization uses the separate immutable
+`ModelRoutePolicy` authority because provider weights and model-version
+deployment weights have different meanings. A PLATFORM adapter requires an
+applied MODEL candidate, approved gate receipt and human-confirmation audit,
+then atomically persists the OptimizationJob and one active policy version.
+Rollback is compare-and-set against the active version and appends a new
+version rather than rewriting history. The Router reads this authority only
+behind `MODEL_ROUTE_POLICY_ENABLED`; an authority failure is fail-closed.
 
 The 3E5 distillation path calls injected Registry/Deployment and Gateway
 adapters only after quality and cost gates pass. A failed gate returns
@@ -32,10 +43,9 @@ adapters only after quality and cost gates pass. A failed gate returns
 
 ## Consequences
 
-Deployment transitions are reviewable and rollback has a terminal retired
-state. Serving transport, traffic assignment, and provider failover remain
-downstream adapters. A deployment record does not prove real traffic or a
-production shadow run.
+Deployment transitions and route-policy changes are reviewable, while
+provider failover remains in the runtime Router. These records and local
+runtime tests still do not prove real traffic or a production shadow run.
 
 ## Security / tenant / environment
 
@@ -61,5 +71,8 @@ idempotency.
 - `backend/tests/test_model_registry.py` covers deployment states;
   `backend/tests/test_distillation.py` covers success and no-shadow failure
   (`4 passed`).
+- `backend/app/infra/model_route_rollout.py` plus migration `0173` implement
+  gated provider-weight versions and rollback; `backend/tests/test_model_route_rollout.py`
+  covers authority and runtime failure-closed behavior.
 - Operational Evidence Pending: no real provider serving, production traffic,
   production shadow/canary, or rollback drill has been verified.

@@ -18,6 +18,7 @@ from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.backend.domain.commerce_order_models import Order, Shipment, ShippingZone, TrackingEvent, tracking_event_fingerprint
 
 pytestmark = pytest.mark.asyncio
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 async def test_carrier_adapter_selection_and_status_mapping():
@@ -28,6 +29,9 @@ async def test_carrier_adapter_selection_and_status_mapping():
     assert get_carrier_adapter("17TRACK") is not None
     assert get_carrier_adapter("track17") is not None
     assert get_carrier_adapter("17 track") is not None
+    mapped = get_carrier_adapter("17track:3011")
+    assert mapped is not None and mapped.carrier_code == 3011
+    assert get_carrier_adapter("17track:not-a-code") is None
     assert normalize_carrier_status("intransit") == "in_transit"
     assert normalize_carrier_status("Delivered") == "delivered"
     assert normalize_carrier_status("exception") == "exception"
@@ -165,6 +169,51 @@ async def test_track17_adapter_exposes_idempotent_registration(monkeypatch):
     assert await adapter.register("LN123") == RegistrationResult(registered=True)
 
 
+async def test_track17_mapped_carrier_code_is_sent_to_register_and_track(monkeypatch):
+    from MAPstore.backend.platform_services.carriers import RegistrationResult
+    from MAPstore.backend.platform_services.tracking17 import (
+        Track17Adapter, Track17Client)
+
+    client = Track17Client(api_key="test-key")
+    requests = []
+
+    async def fake_post(path, body):
+        requests.append((path, body))
+        if path == "/register":
+            return {"accepted": [{"number": "LN123", "carrier": 3011}]}
+        return {"accepted": [{
+            "number": "LN123", "carrier": 3011,
+            "track_info": {"latest_status": {"status": "Delivered"},
+                           "tracking": {"providers": []}},
+        }]}
+
+    monkeypatch.setattr(client, "_post", fake_post)
+    adapter = Track17Adapter(client, carrier_code=3011)
+    assert await adapter.register("LN123") == RegistrationResult(registered=True)
+    result = await adapter.get_track_info(["LN123"])
+    assert result["LN123"].status == "delivered"
+    assert requests == [
+        ("/register", [{"number": "LN123", "carrier": 3011}]),
+        ("/gettrackinfo", [{"number": "LN123", "carrier": 3011}]),
+    ]
+
+
+async def test_track17_carrier_catalog_normalization():
+    from MAPstore.backend.platform_services.tracking17 import (
+        parse_track17_carrier_catalog)
+
+    rows = parse_track17_carrier_catalog([
+        {"key": 3011, "_name": "China Post", "_name_zh-cn": "中国邮政",
+         "_country_iso": "cn", "_url": "https://example.test/track"},
+        {"key": "3011", "_name": "duplicate"},
+        {"key": "bad", "_name": "ignored"},
+    ])
+    assert rows == [{
+        "provider_code": 3011, "name": "中国邮政", "name_en": "China Post",
+        "country_iso": "CN", "homepage": "https://example.test/track",
+    }]
+
+
 async def _register(client, email, tenant_name):
     cred = {"email": email, "password": "Str0ng!Passw0rd"}
     await client.post("/v1/auth/register",
@@ -228,7 +277,12 @@ def _patch_checkout(monkeypatch):
     async def fake(self, product_id, currency, **kw):
         return {"checkoutUrl": "https://pay.example/c",
                 "sessionId": "sess-1", "expiresAt": "2026-08-05T00:00:00Z"}
+
+    async def fake_product(self, product_id):
+        return {"id": product_id, "status": "active"}
+
     monkeypatch.setattr(waffo.PancakeClient, "__init__", fake_init)
+    monkeypatch.setattr(waffo.PancakeClient, "get_onetime_product", fake_product)
     monkeypatch.setattr(waffo.PancakeClient, "create_checkout_session", fake)
 
 
@@ -263,7 +317,12 @@ async def test_product_zone_crud_and_quote(client, db_session):
     z = (await client.post("/v1/platform/shipping-zones", headers=h,
                            json={"name": "欧洲", "countries": ["DE", "FR"],
                                  "base_fee_cents": 800,
-                                 "addl_item_fee_cents": 200})).json()
+                                 "addl_item_fee_cents": 200,
+                                 "free_shipping_threshold_cents": 2000,
+                                 "free_shipping_max_weight_g": 2000,
+                                 "handling_business_days": 2,
+                                 "transit_min_business_days": 11,
+                                 "transit_max_business_days": 20})).json()
     p = (await client.post("/v1/platform/products", headers=h,
                            json={"name": "贴纸", "price_cents": 500, "stock": 10,
                                  "zone_id": z["id"], "category_id": "c1",
@@ -277,6 +336,26 @@ async def test_product_zone_crud_and_quote(client, db_session):
         f"/v1/shop/quote?product_id={p['id']}&country=DE&qty=3")).json()
     assert q["shipping_fee_cents"] == 800 + 200 * 2
     assert q["subtotal_cents"] == 1500
+    assert q["service_level"] == "tracked_standard"
+    assert (q["eta_min_business_days"], q["eta_max_business_days"]) == (13, 22)
+    assert q["zone_details"]["free_shipping_threshold_cents"] == 2000
+    free_q = (await client.get(
+        f"/v1/shop/quote?product_id={p['id']}&country=DE&qty=4")).json()
+    assert free_q["shipping_fee_cents"] == 0
+
+    listed = (await client.get("/v1/platform/shipping-zones", headers=h)).json()
+    listed_zone = next(item for item in listed["zones"] if item["id"] == z["id"])
+    assert listed_zone["eta_min_business_days"] == 13
+    assert listed_zone["free_shipping_max_weight_g"] == 2000
+
+    invalid = await client.put(
+        f"/v1/platform/shipping-zones/{z['id']}", headers=h,
+        json={"transit_min_business_days": 21, "transit_max_business_days": 20})
+    assert invalid.status_code == 422
+    empty_country_zone = await client.post(
+        "/v1/platform/shipping-zones", headers=h,
+        json={"name": "placeholder", "countries": []})
+    assert empty_country_zone.status_code == 422
 
     # 不支持的国家
     r = await client.get(f"/v1/shop/quote?product_id={p['id']}&country=BR&qty=1")
@@ -360,11 +439,14 @@ async def test_stripe_webhook_confirms_order(client, db_session, monkeypatch):
 
     secret = "whsec_test_secret"
     monkeypatch.setattr(settings, "STRIPE_SHOP_WEBHOOK_SECRET", secret)
-    payload = json.dumps({"type": "checkout.session.completed",
+    payload = json.dumps({"id": "evt_checkout_completed_1",
+                          "type": "checkout.session.completed",
                           "data": {"object": {
                               "mode": "payment", "id": "cs_test_1",
                               "payment_intent": "pi_1",
+                              "payment_status": "paid",
                               "amount_total": d["total_cents"],
+                              "currency": "usd",
                               "metadata": {"order_no": order_no}}}}).encode()
     # 验签失败拒绝
     r = await client.post("/v1/billing/stripe-shop-webhook", content=payload,
@@ -406,9 +488,7 @@ def _sig(key, payload: bytes) -> str:
 
 
 async def test_webhook_shop_branch_confirms_order(client, db_session, monkeypatch):
-    from app.api.routes_billing import _SEEN_EVENTS
     from app.config import settings
-    _SEEN_EVENTS.clear()
     zone, product = await _setup_shop(db_session)
     _patch_checkout(monkeypatch)
     _, h = await _register(client, "pay@x.com", "pay-t")
@@ -442,7 +522,6 @@ async def test_webhook_shop_branch_confirms_order(client, db_session, monkeypatc
                                "Content-Type": "application/json"})
     await db_session.refresh(order)
     assert order.status == "paid" and order.waffo_order_id == "ORD_w1"
-    _SEEN_EVENTS.clear()
 
 
 # ---------- 超时取消回补库存 ----------
@@ -787,7 +866,8 @@ async def test_stale_tracking_response_preserves_terminal_rows(db_session):
 
 
 def test_tracking_writeback_uses_row_locks():
-    source = Path("../MAPstore/services/shop_order/tracking_poll.py").read_text(encoding="utf-8")
+    source = (REPO_ROOT / "MAPstore/services/shop_order/tracking_poll.py").read_text(
+        encoding="utf-8")
     assert source.count(".with_for_update()") >= 2
 
 
@@ -957,7 +1037,7 @@ async def test_buyer_detail_serializes_historical_null_shipped_at():
 
 def test_shop_status_copy_and_empty_tracking_copy():
     """新前台由 MAPstore provider 提供文案，旧版静态商城不再参与渲染。"""
-    source = Path("../MAPstore/webfront/apps/shopfront/src/pages/shop.tsx")
+    source = REPO_ROOT / "MAPstore/webfront/apps/shopfront/src/pages/shop.tsx"
     text = source.read_text(encoding="utf-8")
     assert "useI18n" in text
     assert 't("product.shipping")' in text
@@ -1037,13 +1117,43 @@ async def test_resume_pay_reuse_and_rebuild(client, db_session, monkeypatch):
 
     # Stripe 已收款但 webhook 未落地 → 直接对账置 paid
     async def paid_session(self, sid):
-        return {"payment_status": "paid", "payment_intent": "pi_r1"}
+        return {"payment_status": "paid", "payment_intent": "pi_r1",
+                "amount_total": 2499, "currency": "usd"}
     monkeypatch.setattr(stripe_shop.StripeShopClient, "get_session",
                         paid_session)
     r = await client.post(f"/v1/shop/orders/{oid}/pay", headers=h)
     assert r.json()["paid"] is True
     await db_session.refresh(order)
     assert order.status == "paid" and order.waffo_order_id == "pi_r1"
+
+
+async def test_resume_pay_rejects_paid_session_money_mismatch(
+        client, db_session, monkeypatch):
+    """Provider lookup is not a weaker alternative to webhook verification."""
+    from MAPstore.backend.platform_services import stripe_shop
+
+    _zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, headers = await _register(client, "mismatch@x.com", "mismatch-t")
+    placed = (await client.post(
+        "/v1/shop/orders", headers=headers,
+        json={"product_id": product.id, "qty": 1, "address": ADDR})).json()
+    order = await db_session.scalar(select(Order).where(
+        Order.order_no == placed["order_no"]))
+
+    async def mismatched_session(self, sid):
+        return {"payment_status": "paid", "payment_intent": "pi_wrong",
+                "amount_total": order.total_cents - 1,
+                "currency": order.currency.lower()}
+
+    monkeypatch.setattr(stripe_shop.StripeShopClient, "get_session",
+                        mismatched_session)
+    response = await client.post(f"/v1/shop/orders/{order.id}/pay",
+                                 headers=headers)
+    assert response.status_code == 502
+    await db_session.refresh(order)
+    assert order.status == "pending_payment"
+    assert not order.payment_ref
 
 
 # ---------- webhook 复活（已取消订单又收到付款） ----------
@@ -1098,8 +1208,10 @@ async def test_webhook_revive_cancelled_order(client, db_session, monkeypatch):
         self.api_key = "sk_test_x"
 
     async def fake_refund(self, pi, **kw):
-        calls.append(pi)
-        return {"id": "re_1"}
+        calls.append((pi, kw.get("idempotency_key", "")))
+        return {"id": "re_1", "status": "succeeded",
+                "amount": order2.total_cents, "currency": order2.currency,
+                "payment_intent": pi}
     monkeypatch.setattr(stripe_shop.StripeShopClient, "__init__", fake_init)
     monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
                         fake_refund)
@@ -1112,7 +1224,9 @@ async def test_webhook_revive_cancelled_order(client, db_session, monkeypatch):
     assert response.status_code == 200, response.text
     assert response.json() == {"found": True}
     await db_session.refresh(order2)
-    assert order2.status == "refunded" and calls == ["pi_rev2"]
+    assert order2.status == "refunded"
+    assert calls[0][0] == "pi_rev2"
+    assert calls[0][1].startswith("map-refund-")
 
 
 # ---------- 超时取消预检（Stripe 已支付不取消） ----------
@@ -1147,7 +1261,8 @@ async def test_cancel_unpaid_precheck(client, db_session, monkeypatch):
     class FakeAcquirer:
         async def retrieve(self, sid):
             if sid == "cs_paid":
-                return {"payment_status": "paid", "payment_intent": "pi_pre"}
+                return {"payment_status": "paid", "payment_intent": "pi_pre",
+                        "amount_total": 2499, "currency": "usd"}
             raise payment.PaymentError("network down")
 
     async def fake_provider(db, provider):
@@ -1202,7 +1317,10 @@ async def test_admin_refund(client, db_session, monkeypatch):
 
     async def fake_refund(self, pi, **kw):
         calls.append(pi)
-        return {"id": "re_admin"}
+        refund_order = order if pi == "pi_ref1" else o2
+        return {"id": f"re_admin_{pi}", "status": "succeeded",
+                "amount": refund_order.total_cents,
+                "currency": refund_order.currency, "payment_intent": pi}
     monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
                         fake_refund)
     r = await client.post(f"/v1/platform/orders/{oid}/refund", headers=h)
@@ -1397,7 +1515,8 @@ async def test_webhook_charge_refunded_and_dispute(client, db_session,
     monkeypatch.setattr(shop_mail, "notify_dispute", fake_dispute)
 
     # charge.refunded → 订单 refunded + 未发货回补库存
-    payload = json.dumps({"type": "charge.refunded",
+    payload = json.dumps({"id": "evt_charge_refunded_1",
+                          "type": "charge.refunded",
                           "data": {"object": {"payment_intent": "pi_wf1",
                                               "amount": 2499,
                                               "amount_refunded": 2499}}}).encode()
@@ -1411,7 +1530,8 @@ async def test_webhook_charge_refunded_and_dispute(client, db_session,
     assert product.stock == stock_before + 1
 
     # charge.dispute.created → 告警通知（不改订单状态）
-    payload = json.dumps({"type": "charge.dispute.created",
+    payload = json.dumps({"id": "evt_charge_dispute_1",
+                          "type": "charge.dispute.created",
                           "data": {"object": {"id": "dp_1",
                                               "payment_intent": "pi_wf1",
                                               "reason": "fraudulent"}}}).encode()
@@ -1560,7 +1680,9 @@ async def test_refund_request_flow(client, db_session, monkeypatch):
     monkeypatch.setattr(shop_mail, "notify_refund_result", fake_result)
 
     async def fake_refund(self, pi, **kw):
-        return {"id": "re_rr"}
+        return {"id": "re_rr", "status": "succeeded",
+                "amount": order.total_cents, "currency": order.currency,
+                "payment_intent": pi}
     monkeypatch.setattr(stripe_shop.StripeShopClient, "create_refund",
                         fake_refund)
 
@@ -1629,6 +1751,29 @@ async def test_refund_request_flow(client, db_session, monkeypatch):
     r = await client.post(f"/v1/platform/refund-requests/{rrid2}/approve",
                           headers=h)
     assert r.status_code == 409
+
+
+async def test_refund_request_rejects_amount_above_remaining_balance(
+        client, db_session, monkeypatch):
+    """部分退款后，买家申请额只能覆盖尚未退款的余额。"""
+    _zone, product = await _setup_shop(db_session, payment_provider="stripe")
+    _patch_stripe(monkeypatch)
+    _, buyer = await _register(client, "remaining@x.com", "remaining-buyer")
+    created = await client.post("/v1/shop/orders", headers=buyer,
+                                json={"product_id": product.id, "qty": 1,
+                                      "address": ADDR})
+    assert created.status_code == 200, created.text
+    order = await db_session.get(Order, created.json()["order_id"])
+    order.status = "partially_refunded"
+    order.refunded_cents = order.total_cents - 1
+    await db_session.commit()
+
+    response = await client.post(
+        f"/v1/shop/orders/{order.id}/refund-request", headers=buyer,
+        json={"reason": "remaining balance", "amount_cents": 2})
+
+    assert response.status_code == 400
+    assert "remaining refundable balance" in response.json()["detail"]
 
 
 # ---------- 发货与确认收货 ----------

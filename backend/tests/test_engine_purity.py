@@ -129,6 +129,22 @@ class AllowlistEntry:
     reason: str
 
 
+@dataclass(frozen=True)
+class TokenCoincidenceAllowlist:
+    """Compact exact-line registration for one repeated safe identifier.
+
+    Every registered line must contain ``token`` and may contain the matched
+    domain literal only inside that token.  Moving a line therefore creates a
+    new unregistered hit, while adding a real domain word on a registered line
+    still fails the guard.
+    """
+    path: str
+    lines: frozenset[int]
+    literal: str
+    token: str
+    reason: str
+
+
 # ---------------------------------------------------------------------
 # 现状扫描结果（2026-08-17 审计，agent/engine 全量 28 处命中）。
 # 分类见文件头「断言 A 现状扫描方法论」。
@@ -244,17 +260,6 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         reason="`log_excerpt` 字段名中的 'erp' 是 'exc-erp-t' 的词内子串巧合，与领域词 ERP 系统无关。",
     ),
     AllowlistEntry(
-        path="rsi/model_path.py", line=71, literal=("commerce", "cart"),
-        kind="grandfathered_doc",
-        snippet='``"commerce.cart_recovery.decider.model"``）——``change_gate.',
-        reason=(
-            "``ModelRouteChange.target`` 字段文档举例说明这个标识符『长什么'"
-            "样』，字符串本身只是示例值，不参与本模块任何逻辑判断——模块"
-            "docstring 明确写『本模块域无关，不解释它的领域含义』。可考虑"
-            "换成完全抽象的占位符如 <domain>.<entity>.decider.model。"
-        ),
-    ),
-    AllowlistEntry(
         path="rsi/propose.py", line=54, literal=("erp",),
         kind="coincidence",
         snippet="underperform = summary.avg_actual_delta < summary.avg_expected_delta * 0.5",
@@ -350,8 +355,47 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
     ),
 )
 
+
+# ``fingerprint`` contains the character sequence ``erp`` but denotes a
+# cryptographic/content digest, never the ERP domain.  These two generic RSI
+# seams use that standard term repeatedly.  Register the exact audited lines
+# as one token-coincidence batch instead of duplicating an identical reason
+# across dozens of AllowlistEntry objects.
+TOKEN_COINCIDENCE_ALLOWLIST: tuple[TokenCoincidenceAllowlist, ...] = (
+    TokenCoincidenceAllowlist(
+        path="rsi/memory_rag_optimization_seam.py",
+        lines=frozenset({
+            122, 130, 151, 176, 247, 257, 314, 315, 324, 327, 343, 360,
+            370, 371, 381, 396, 405, 435, 439, 451, 455, 462, 466, 472,
+            524, 527, 549, 552, 562, 563, 564, 568, 572, 577, 623, 624,
+            641, 642, 645, 650, 655, 672, 673, 678, 688, 692, 693, 703,
+            719, 724,
+        }),
+        literal="erp", token="fingerprint",
+        reason=("`fingerprint` 是内容摘要术语，其中 `erp` 仅为词内字符序列，"
+                "与 ERP 业务域无关。"),
+    ),
+    TokenCoincidenceAllowlist(
+        path="rsi/workflow_experiment_adapter.py",
+        lines=frozenset({
+            151, 155, 160, 195, 214, 236, 245, 253, 279, 303, 327, 347,
+            378, 390, 399, 420, 422, 443, 478, 511, 516, 597, 610, 615,
+            620, 627, 628, 675, 679, 702, 703, 721, 725, 730, 742, 744,
+            749,
+        }),
+        literal="erp", token="fingerprint",
+        reason=("`fingerprint` 是内容摘要术语，其中 `erp` 仅为词内字符序列，"
+                "与 ERP 业务域无关。"),
+    ),
+)
+
 _ALLOWLIST_INDEX: dict[tuple[str, int], AllowlistEntry] = {
     (e.path, e.line): e for e in ALLOWLIST
+}
+_TOKEN_COINCIDENCE_INDEX: dict[tuple[str, int], TokenCoincidenceAllowlist] = {
+    (entry.path, line): entry
+    for entry in TOKEN_COINCIDENCE_ALLOWLIST
+    for line in entry.lines
 }
 
 
@@ -400,6 +444,14 @@ def test_no_unallowlisted_domain_literals_in_engine():
     unexpected: list[str] = []
     for rel, lineno, line, matched in _scan_for_domain_literals():
         entry = _ALLOWLIST_INDEX.get((rel, lineno))
+        token_entry = _TOKEN_COINCIDENCE_INDEX.get((rel, lineno))
+        if entry is None and token_entry is not None:
+            lowered = line.lower()
+            if (matched == (token_entry.literal,)
+                    and token_entry.token in lowered
+                    and token_entry.literal not in lowered.replace(
+                        token_entry.token, "")):
+                continue
         if entry is None:
             unexpected.append(
                 f"{rel}:{lineno}: {line.strip()!r} matches {matched} "
@@ -443,6 +495,23 @@ def test_allowlist_entries_match_current_source():
                 f"    expected: {entry.snippet!r}\n"
                 f"    actual:   {actual!r}"
             )
+    for entry in TOKEN_COINCIDENCE_ALLOWLIST:
+        full_path = ENGINE_ROOT / entry.path
+        if not full_path.is_file():
+            missing.append(f"{entry.path}: file no longer exists")
+            continue
+        lines = full_path.read_text(encoding="utf-8").splitlines()
+        for lineno in entry.lines:
+            if lineno > len(lines):
+                missing.append(
+                    f"{entry.path}:{lineno}: file now has only {len(lines)} lines")
+                continue
+            lowered = lines[lineno - 1].lower()
+            if (entry.token not in lowered
+                    or entry.literal in lowered.replace(entry.token, "")):
+                drifted.append(
+                    f"{entry.path}:{lineno}: token coincidence no longer exact"
+                )
     assert not (drifted or missing), (
         "allowlist 条目与当前源码不一致，需要重新审计并更新 "
         "backend/tests/test_engine_purity.py 的 ALLOWLIST：\n"

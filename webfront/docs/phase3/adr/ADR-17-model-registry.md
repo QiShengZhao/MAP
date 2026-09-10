@@ -57,7 +57,8 @@ preserve benchmark evidence and artifact references.
   closure; `:186-230` defines tenant-scoped ModelVersion; deployment guards are
   at `:360-429`.
 - `backend/app/infra/model_registry_adapter.py` implements JSON import and
-  drift detection without routing draft versions.
+  drift detection without routing draft, evaluated-only, or non-serving
+  versions; the resolver requires a positive-weight serving deployment.
 - `backend/tests/test_model_registry.py` covers eight entities, composite
   scope, credential rejection, status constraints, and persistence.
 - Verified Model Registry tests and migration `0146 → 0147`; `0148` is the

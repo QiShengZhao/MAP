@@ -228,7 +228,8 @@ async def apply_promos(db, *, tenant_id, lines, coupon_code="",
     自动规则先于优惠券：同一 ``stack_group`` 的规则可叠加；``exclusive=True``
     与任何其他自动规则互斥（priority 小者先，命中后即停）。自动折扣落在
     ``auto_discount_cents``，优惠券落在 ``coupon_discount_cents``；两者分摊到
-    行级 ``line_discount_cents``。
+    行级 ``line_discount_cents``。同一非空 ``stack_group`` 只允许优先级最高的
+    首个命中规则参与，空组规则可互相叠加。
     """
     lines = list(lines or [])
     rows = [(line.product_id, line.unit_price_cents, line.qty)
@@ -236,6 +237,7 @@ async def apply_promos(db, *, tenant_id, lines, coupon_code="",
     subtotal = _subtotal(lines)
     auto_total = 0
     applied_rules: list[str] = []
+    applied_groups: set[str] = set()
     exclusive_hit = False
     for rule in await load_active_rules(db, tenant_id):
         discount = evaluate_rule(rule, lines, member_tier=member_tier)
@@ -243,14 +245,22 @@ async def apply_promos(db, *, tenant_id, lines, coupon_code="",
             continue
         if exclusive_hit:
             continue
+        group = (getattr(rule, "stack_group", "") or "").strip()
+        if group and group in applied_groups:
+            continue
         if rule.exclusive:
-            # 互斥规则命中后，任何其他自动规则都不参与；按 priority 先到先得
+            # 互斥规则与任何其他自动规则不共存。若更高优先级规则已经命中，
+            # 当前较低优先级互斥规则跳过；若它最先命中，则立即封盘。
+            if applied_rules:
+                continue
             auto_total = discount
             applied_rules = [rule.id]
             exclusive_hit = True
             break
         auto_total += discount
         applied_rules.append(rule.id)
+        if group:
+            applied_groups.add(group)
 
     auto_total = max(0, min(auto_total, subtotal)) if subtotal else 0
 

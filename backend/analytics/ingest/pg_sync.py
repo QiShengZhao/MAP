@@ -138,6 +138,8 @@ _FACT_OUTCOMES_JOB = SyncJob(
           d.settle_at, d.settled_at, d.observed_signal, d.observed_delta,
           d.baseline_value, d.baseline_source, d.verdict,
           d.confounded_reason, d.feeds_rsi, d.actual_cost_cents,
+          d.correlation_version, d.metric_name, d.metric_version,
+          d.source_signal_id,
           d.created_at, d.settle_at::date AS dt, now() AS synced_at
         FROM decision_outcomes d
         LEFT JOIN agent_decisions ad ON ad.id = d.decision_id
@@ -147,7 +149,9 @@ _FACT_OUTCOMES_JOB = SyncJob(
              "playbook_id", "playbook_version", "settle_at", "settled_at",
              "observed_signal", "observed_delta", "baseline_value",
              "baseline_source", "verdict", "confounded_reason", "feeds_rsi",
-             "actual_cost_cents", "created_at", "dt", "synced_at"),
+             "actual_cost_cents", "correlation_version", "metric_name",
+             "metric_version", "source_signal_id", "created_at", "dt",
+             "synced_at"),
 )
 
 # --------------------------------------------------- fact_training_samples 3E1-3
@@ -269,13 +273,11 @@ _ODS_JOBS = [
                  "utm_campaign", "device", "country", "placement",
                  "variant_id", "created_at", "dt", "synced_at"),
     ),
-    # 3A6-4：3A 收尾清单第②项，补 ods_analytics_events（ERP source=erp +
-    # 商城买家 source=shopfront 统一埋点表，见 backend/app/domain/models.py
-    # AnalyticsEvent），供 MAPstore/services/shop_erp/api.py::analytics_overview 迁
-    # Doris。env 固定写 'prod'——该表没有原生 env/is_test 列也没有可靠的
-    # 关联路径能派生（多数事件如 page_view 不带 order_id），口径与
-    # products/erp_inventory/customer_profiles 同挡，详细论证见
-    # ddl/008_ods_analytics_events.sql 头注释。meta 是 PG 侧 JSON 列，
+    # 3A6-4/4F：ods_analytics_events（ERP source=erp + 商城买家
+    # source=shopfront 统一埋点表）供 analytics overview 与信号只读解释。
+    # 4F 的 env/occurred_at/version/consent/context 字段从 ORDER authority
+    # 原样透传；不在 ODS 重算库存、价格、利润或履约事实。meta/context 是
+    # PG 侧 JSON 列，
     # ``meta::text`` 转成字符串——同 dim_agent_version 的 content_snapshot
     # 处理（psycopg2 RealDictCursor 会把 JSON 列自动适配成 dict，不显式转
     # text 的话传给 Doris STRING 列会在 executemany 时序列化成 Python repr
@@ -283,15 +285,19 @@ _ODS_JOBS = [
     SyncJob(
         name="ods_analytics_events",
         pg_sql="""
-            SELECT id, tenant_id, 'prod' AS env, source, event, actor,
-                   session_id, path, meta::text AS meta, created_at,
-                   created_at::date AS dt, now() AS synced_at
+            SELECT id, tenant_id, env, source, event, actor, actor_scope,
+                   session_id, locale, context::text AS context, path,
+                   meta::text AS meta, occurred_at, consent, source_version,
+                   schema_version, event_version, idempotency_key,
+                   created_at, created_at::date AS dt, now() AS synced_at
             FROM analytics_events
         """,
         doris_table="ods_analytics_events",
         columns=("id", "tenant_id", "env", "source", "event", "actor",
-                 "session_id", "path", "meta", "created_at", "dt",
-                 "synced_at"),
+                 "actor_scope", "session_id", "locale", "context", "path",
+                 "meta", "occurred_at", "consent", "source_version",
+                 "schema_version", "event_version", "idempotency_key",
+                 "created_at", "dt", "synced_at"),
     ),
 ]
 
