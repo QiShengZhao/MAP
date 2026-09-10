@@ -4,7 +4,9 @@
 订单归属买家租户；买家只能看到自己的订单。
 支持单商品直购与购物车多商品合并下单（多行仅限 Stripe 渠道实体商品）。"""
 from __future__ import annotations
+import base64
 import hashlib
+import hmac
 import json
 import logging
 import random
@@ -16,15 +18,16 @@ from urllib.parse import urlsplit
 from fastapi import (APIRouter, Depends, Header, HTTPException, Query, Request,
                      Response)
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import case, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from MAPstore.runtime.auth import AuthContext, get_auth, get_auth_optional
 from app.config import settings
 from MAPstore.backend.platform_services import shop_mail
-from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, BuyerAddress, Order, OrderItem, RefundRequest, ShippingZone, Shipment, ShipmentItem, ReturnRequest, ShopCoupon, ShopFunnelEvent, ShopSession, TaxRule, TrackingEvent
+from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, BuyerAddress, Order, OrderItem, RefundRequest, ShippingZone, Shipment, ShipmentItem, ReturnRequest, ShopAnalyticsConsentReceipt, ShopCoupon, ShopFunnelEvent, ShopSession, TaxRule, TrackingEvent
 from MAPstore.backend.domain.e4_apac import PaymentMethod
-from app.infra.db import get_db_for, session_for, set_tenant_context
+from app.infra.db import (get_db_for, session_for, set_service_context,
+                          set_tenant_context)
 from app.infra.db_bindings import ORDER
 from app.infra.object_storage import object_storage
 from app.infra.service_client import catalog_client, platform_client
@@ -77,11 +80,20 @@ ANALYTICS_EVENTS = frozenset({
 })
 
 
+class CheckoutTrackItem(BaseModel):
+    product_id: str = Field(min_length=1, max_length=36)
+    variant_id: str = Field(default="", max_length=64)
+
+
 class FunnelTrackIn(BaseModel):
     event: str = Field(min_length=1, max_length=32)
     session_id: str = Field(default="", max_length=64)
     product_id: str = Field(default="", max_length=36)
+    product_ids: list[str] = Field(default_factory=list, max_length=50)
+    checkout_items: list[CheckoutTrackItem] = Field(default_factory=list,
+                                                    max_length=50)
     order_id: str = Field(default="", max_length=36)
+    analytics_redirect_token: str = Field(default="", max_length=1024)
     path: str = Field(default="", max_length=255)
     meta: dict = Field(default_factory=dict)
     # 二期批次 A · N1：归因字段（均可选，前端能拿到什么传什么）
@@ -93,11 +105,258 @@ class FunnelTrackIn(BaseModel):
     country: str = Field(default="", max_length=2)
     placement: str = Field(default="", max_length=64)
     variant_id: str = Field(default="", max_length=64)
-    # 4F opt-in controls.  Envelope actor/version/time values are server-owned;
-    # legacy clients may omit consent and keyed replay, preserving their API.
+    # Compatibility input only. The Order-owned receipt, never this client
+    # claim, decides whether optional browser events can persist.
     consent: str | None = Field(default=None, max_length=24)
     idempotency_key: str = Field(default="", max_length=128)
     context: dict = Field(default_factory=dict)
+
+
+class AnalyticsConsentIn(BaseModel):
+    consent: str = Field(pattern="^(granted|denied)$")
+
+
+ANALYTICS_CONSENT_COOKIE = "shop_analytics_consent"
+ANALYTICS_CONSENT_POLICY_VERSION = "shop-analytics-v1"
+MERCHANT_ATTRIBUTED_EVENT_VERSION = "shopfront:merchant-consent-v2"
+ANALYTICS_REDIRECT_PURPOSE = "payment_redirect"
+ANALYTICS_REDIRECT_TTL_SECONDS = 300
+
+
+def _analytics_consent_token(request: Request) -> str:
+    token = request.cookies.get(ANALYTICS_CONSENT_COOKIE, "")
+    return token if 32 <= len(token) <= 128 else ""
+
+
+def _analytics_consent_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _analytics_consent_response(status: str) -> dict:
+    return {"consent": status if status in {"granted", "denied"} else "unknown",
+            "policy_version": ANALYTICS_CONSENT_POLICY_VERSION}
+
+
+def _require_trusted_analytics_origin(request: Request) -> None:
+    """Accept only configured public origins, never the internal proxy host."""
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    parsed = urlsplit(origin)
+    allowed = {
+        value.strip().rstrip("/") for value in settings.CORS_ORIGINS
+        if value.strip() != "*" and urlsplit(value.strip()).scheme in {"http", "https"}
+        and urlsplit(value.strip()).netloc and urlsplit(value.strip()).path in {"", "/"}
+    }
+    if (not origin or parsed.scheme not in {"http", "https"}
+            or parsed.path not in {"", "/"} or parsed.query or parsed.fragment
+            or origin not in allowed):
+        raise HTTPException(403, "analytics consent write requires a trusted public origin")
+
+
+async def _analytics_consent_receipt(db, request: Request, *, lock: bool):
+    token = _analytics_consent_token(request)
+    if not token:
+        return None
+    stmt = select(ShopAnalyticsConsentReceipt).where(
+        ShopAnalyticsConsentReceipt.token_hash == _analytics_consent_hash(token))
+    if lock:
+        stmt = stmt.with_for_update()
+    return await db.scalar(stmt)
+
+
+def _redirect_tracking_idempotency_key(order: Order) -> str:
+    digest = hashlib.sha256(
+        (order.checkout_idempotency_key or order.id).encode("utf-8")).hexdigest()
+    return f"shopfront:payment_redirect:{digest[:32]}"
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(value: str) -> bytes:
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def _analytics_redirect_proof(order: Order) -> tuple[str, str]:
+    """Issue a short-lived capability for one analytics redirect event only."""
+    secret = str(getattr(settings, "JWT_SECRET", "") or "")
+    if not secret or not order.id or not order.seller_tenant_id or not order.checkout_url:
+        return "", ""
+    key = _redirect_tracking_idempotency_key(order)
+    claims = {
+        "v": 1, "purpose": ANALYTICS_REDIRECT_PURPOSE, "order_id": order.id,
+        "seller_tenant_id": order.seller_tenant_id, "idempotency_key": key,
+        "exp": int(time.time()) + ANALYTICS_REDIRECT_TTL_SECONDS,
+    }
+    encoded = _b64url(json.dumps(
+        claims, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    signature = hmac.new(secret.encode("utf-8"),
+                         b"shop-analytics-redirect-v1." + encoded.encode("ascii"),
+                         hashlib.sha256).digest()
+    return f"{encoded}.{_b64url(signature)}", key
+
+
+def _verified_analytics_redirect_claims(token: str) -> dict | None:
+    secret = str(getattr(settings, "JWT_SECRET", "") or "")
+    if not secret or not token or len(token) > 1024:
+        return None
+    try:
+        encoded, signature = token.split(".", 1)
+        expected = hmac.new(secret.encode("utf-8"),
+                            b"shop-analytics-redirect-v1." + encoded.encode("ascii"),
+                            hashlib.sha256).digest()
+        if not hmac.compare_digest(expected, _b64url_decode(signature)):
+            return None
+        claims = json.loads(_b64url_decode(encoded))
+    except (ValueError, UnicodeError, json.JSONDecodeError):
+        return None
+    if (not isinstance(claims, dict) or claims.get("v") != 1
+            or claims.get("purpose") != ANALYTICS_REDIRECT_PURPOSE
+            or not isinstance(claims.get("order_id"), str)
+            or not isinstance(claims.get("seller_tenant_id"), str)
+            or not isinstance(claims.get("idempotency_key"), str)):
+        return None
+    try:
+        expires_at = int(claims.get("exp", 0))
+    except (TypeError, ValueError):
+        return None
+    return claims if expires_at >= int(time.time()) else None
+
+
+def _canonical_checkout_items(req: FunnelTrackIn) -> list[dict[str, str]]:
+    """Normalize a begin_checkout product/variant set before it is signed."""
+    raw_items = [{"product_id": item.product_id, "variant_id": item.variant_id}
+                 for item in req.checkout_items]
+    if not raw_items:
+        raw_items = [{"product_id": product_id, "variant_id": ""}
+                     for product_id in req.product_ids]
+    items = {(str(item.get("product_id") or "").strip(),
+              str(item.get("variant_id") or "").strip()) for item in raw_items}
+    if (not items or len(items) > 50
+            or any(not product_id or len(product_id) > 36 or len(variant_id) > 64
+                   for product_id, variant_id in items)):
+        return []
+    supplied_products = {str(product_id or "").strip() for product_id in req.product_ids}
+    item_products = {product_id for product_id, _ in items}
+    if supplied_products and supplied_products != item_products:
+        return []
+    return [{"product_id": product_id, "variant_id": variant_id}
+            for product_id, variant_id in sorted(items)]
+
+
+async def _active_seller_for_products(db, product_ids: list[str], *,
+                                      checkout_items: list[dict[str, str]] | None = None) -> str:
+    ids = list(dict.fromkeys((product_id or "").strip() for product_id in product_ids))
+    if not ids or len(ids) > 50 or any(not product_id or len(product_id) > 36 for product_id in ids):
+        return ""
+    try:
+        products = await catalog_client.products_brief(ids, db=db)
+        if len(products) != len(ids):
+            return ""
+        if any(products.get(product_id) is None
+               or not bool(getattr(products.get(product_id), "active", False))
+               for product_id in ids):
+            return ""
+        seller_ids = {str(getattr(products[product_id], "tenant_id", "") or "")
+                      for product_id in ids}
+        if len(seller_ids) != 1 or not next(iter(seller_ids), ""):
+            return ""
+        if checkout_items and any(item["variant_id"] for item in checkout_items):
+            variants = await catalog_client.variants_brief(ids, db=db)
+            for item in checkout_items:
+                variant_id = item["variant_id"]
+                if not variant_id:
+                    continue
+                match = next((variant for variant in variants.get(item["product_id"], [])
+                              if getattr(variant, "id", "") == variant_id
+                              and bool(getattr(variant, "active", False))), None)
+                if match is None:
+                    return ""
+        seller_tenant_id = next(iter(seller_ids))
+        shop = await platform_client.seller_shop_by_tenant(seller_tenant_id, db=db)
+    except HTTPException as exc:
+        raise HTTPException(503, "merchant analytics attribution unavailable") from exc
+    except Exception as exc:  # noqa: BLE001 - malformed authority reply is fail-closed
+        raise HTTPException(503, "merchant analytics attribution unavailable") from exc
+    if (not isinstance(shop, dict) or not shop.get("exists")
+            or shop.get("tenant_id") != seller_tenant_id
+            or shop.get("status") != "active"):
+        return ""
+    return seller_tenant_id
+
+
+async def _seller_for_payment_redirect(db, req: FunnelTrackIn) -> str:
+    claims = _verified_analytics_redirect_claims(req.analytics_redirect_token)
+    if (claims is None or req.order_id != claims["order_id"]
+            or req.idempotency_key != claims["idempotency_key"]):
+        return ""
+    postgres = bool(db.bind and db.bind.dialect.name == "postgresql")
+    previous_service = ""
+    if postgres:
+        previous_service = str(await db.scalar(
+            text("SELECT current_setting('app.is_service', true)")) or "")
+    try:
+        if postgres:
+            await set_service_context(db)
+        order = await db.scalar(select(Order).where(Order.id == req.order_id))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(503, "merchant analytics order verification unavailable") from exc
+    finally:
+        if postgres:
+            await db.execute(text("SELECT set_config('app.is_service', :value, false)"),
+                             {"value": previous_service})
+    if (order is None or not order.checkout_url
+            or order.seller_tenant_id != claims["seller_tenant_id"]):
+        return ""
+    return order.seller_tenant_id
+
+
+async def _merchant_attribution_for_event(db, req: FunnelTrackIn) -> str | None:
+    """Resolve only browser event classes with a server authority."""
+    if req.event == "payment_redirect":
+        return await _seller_for_payment_redirect(db, req)
+    if req.event not in {"product_view", "add_to_cart", "begin_checkout"}:
+        return None
+    if req.event == "begin_checkout":
+        checkout_items = _canonical_checkout_items(req)
+        return await _active_seller_for_products(
+            db, [item["product_id"] for item in checkout_items],
+            checkout_items=checkout_items)
+    return await _active_seller_for_products(db, [req.product_id])
+
+
+def _set_analytics_consent_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        key=ANALYTICS_CONSENT_COOKIE, value=token, httponly=True,
+        secure=bool(settings.SECURE_COOKIES), samesite="strict", path="/")
+
+
+@router.get("/analytics-consent")
+async def get_analytics_consent(request: Request, db=Depends(get_db)):
+    receipt = await _analytics_consent_receipt(db, request, lock=False)
+    return _analytics_consent_response(receipt.status if receipt else "unknown")
+
+
+@router.post("/analytics-consent")
+async def set_analytics_consent(body: AnalyticsConsentIn, request: Request,
+                                response: Response, db=Depends(get_db)):
+    """Grant, refuse, or withdraw optional analytics under a fresh credential."""
+    _require_trusted_analytics_origin(request)
+    existing = await _analytics_consent_receipt(db, request, lock=True)
+    changed_at = datetime.utcnow()
+    if existing is not None:
+        # Rotation and withdrawal both permanently invalidate the old token.
+        existing.status = "denied"
+        existing.revoked_at = changed_at
+        existing.updated_at = changed_at
+    token = secrets.token_urlsafe(32)
+    db.add(ShopAnalyticsConsentReceipt(
+        token_hash=_analytics_consent_hash(token), status=body.consent,
+        policy_version=ANALYTICS_CONSENT_POLICY_VERSION,
+        revoked_at=changed_at if body.consent == "denied" else None))
+    await db.commit()
+    _set_analytics_consent_cookie(response, token)
+    return _analytics_consent_response(body.consent)
 
 
 # 边缘代理注入的国家头，按可信度排序。这些由 CDN/平台在入口写入，前端改不了。
@@ -220,9 +479,12 @@ async def track_funnel(req: FunnelTrackIn, request: Request,
     await rate_limit(request, "120/minute", "funnel")
     if req.event not in ANALYTICS_EVENTS:
         raise HTTPException(400, f"unknown event: {req.event}")
-    if req.consent == "denied":
-        # Consent denial is a deliberate no-op.  Returning the established
-        # 204 keeps telemetry fire-and-forget and guarantees no durable write.
+    # Hold this row until _commit_signal() commits. A concurrent withdrawal
+    # serializes before or after the event; it cannot authorize a later write.
+    receipt = await _analytics_consent_receipt(db, request, lock=True)
+    if receipt is None or receipt.status != "granted":
+        # Unknown/denied is a deliberate fail-closed no-op. A client claim of
+        # `consent: granted` cannot create or override a server receipt.
         return Response(status_code=204)
     meta = req.meta if isinstance(req.meta, dict) else {}
     if len(meta) > 20:
@@ -233,31 +495,44 @@ async def track_funnel(req: FunnelTrackIn, request: Request,
     # before inserting analytics/session rows or PostgreSQL will reject them.
     await set_tenant_context(db, ptid)
     session_id = (req.session_id or "")[:64]
-    # Existing fire-and-forget clients predate the 4F envelope.  Keep their
-    # established behavior under an explicit legacy marker; only callers that
-    # opt into the v1 envelope are subject to its consent/version contract.
-    legacy = (req.consent is None and not req.idempotency_key and not req.context)
-    effective_consent = "not_required" if legacy else (req.consent or "unknown")
     signal_meta = dict(meta)
+    # Seller attribution is server-only and must not survive under aliases.
+    for key in ("seller", "seller_tenant_id", "merchant_tenant_id"):
+        signal_meta.pop(key, None)
+    if req.event == "begin_checkout":
+        # This client-provided meta is overwritten only after Catalog has
+        # verified the canonical product/variant collection below.
+        signal_meta.pop("product_ids", None)
+        signal_meta.pop("checkout_items", None)
     if req.product_id:
         # The top-level Pydantic field is the authoritative validated value;
         # a same-named meta key must not be allowed to shadow it.
         signal_meta["product_id"] = req.product_id
     if req.order_id:
         signal_meta["order_id"] = req.order_id
+    seller_tenant_id = await _merchant_attribution_for_event(db, req)
+    if req.event in {"product_view", "add_to_cart", "begin_checkout", "payment_redirect"} and not seller_tenant_id:
+        return Response(status_code=204)
+    if req.event == "begin_checkout":
+        checkout_items = _canonical_checkout_items(req)
+        signal_meta["product_ids"] = [item["product_id"] for item in checkout_items]
+        signal_meta["checkout_items"] = checkout_items
+    source_version = (MERCHANT_ATTRIBUTED_EVENT_VERSION if seller_tenant_id
+                      else "shopfront:consent-v1")
+    event_version = 2 if seller_tenant_id else 1
     try:
         signal = build_commerce_signal(
             tenant_id=ptid, env=getattr(settings, "ENV", "prod"),
             # Public buyers cannot self-assert an authenticated scope.
             event=req.event, actor_scope="anonymous",
-            session_id=session_id, meta=signal_meta, consent=effective_consent,
+            session_id=session_id, meta=signal_meta, consent="granted",
             locale=_client_locale(request),
             context=req.context,
             # Client timestamps/versions are claims, never trusted facts.  The
             # ORDER service stamps receive time and owns the v1 version.
             occurred_at=None,
-            source_version="legacy:v1" if legacy else "shopfront:track-v1",
-            schema_version=1, event_version=1,
+            source_version=source_version,
+            schema_version=1, event_version=event_version,
             idempotency_key=req.idempotency_key,
         )
     except CommerceSignalError as exc:
@@ -273,6 +548,7 @@ async def track_funnel(req: FunnelTrackIn, request: Request,
     analytics_meta = dict(signal.payload)
     db.add(AnalyticsEvent(
         tenant_id=ptid,
+        seller_tenant_id=seller_tenant_id,
         source="shopfront",
         event=req.event,
         actor="",
@@ -1066,6 +1342,7 @@ def _checkout_response(order: Order, guest_token: str | None = None) -> dict:
     after a lost response can resume the hosted checkout, while the storefront
     persists the one-time token immediately after the original success.
     """
+    redirect_token, redirect_key = _analytics_redirect_proof(order)
     return {
         "order_id": order.id,
         "order_no": order.order_no,
@@ -1073,6 +1350,8 @@ def _checkout_response(order: Order, guest_token: str | None = None) -> dict:
         "checkout_url": order.checkout_url,
         "expires_at": order.checkout_expires_at or None,
         "guest_token": guest_token,
+        "analytics_redirect_token": redirect_token or None,
+        "analytics_redirect_idempotency_key": redirect_key or None,
     }
 
 

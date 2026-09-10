@@ -90,9 +90,9 @@ export function currentLang(): string {
 
 export async function req<T>(
   path: string,
-  opts: { method?: string; query?: Record<string, any>; body?: unknown; auth?: boolean; idempotencyKey?: string } = {},
+  opts: { method?: string; query?: Record<string, any>; body?: unknown; auth?: boolean; idempotencyKey?: string; signal?: AbortSignal } = {},
 ): Promise<T> {
-  const { method = "GET", query, body, auth, idempotencyKey } = opts;
+  const { method = "GET", query, body, auth, idempotencyKey, signal } = opts;
   const l = currentLang();
   const fullQuery = { ...(query ?? {}), lang: l || undefined };
   let url = path;
@@ -115,6 +115,7 @@ export async function req<T>(
     method,
     headers: Object.keys(headers).length ? headers : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal,
   });
   if (!res.ok) {
     if (res.status === 401 && auth) session.clear();   // 令牌过期即登出
@@ -226,6 +227,12 @@ export const shopApi = {
   getCategories: (): Promise<Category[]> =>
     withMock(req<any>("/v1/shop/categories").then(flattenCategories), (mock) => mock.mockCategories),
 
+  /** Storefront modules are published commerce content: never mask a transport
+   * failure with development fixtures, and always scope category lookup to the
+   * displayed merchant storefront. */
+  getStorefrontCategories: (shop: string): Promise<Category[]> =>
+    req<any>("/v1/shop/categories", { query: { shop } }).then(flattenCategories),
+
   /**
    * C5 店铺装修主题 token。无主题配置由成功响应的 `theme: null` 表示；
    * 网络、权限或服务错误必须拒绝，调用方据此明确标示基础主题回退。
@@ -255,6 +262,11 @@ export const shopApi = {
     withMock(req<any>("/v1/shop/products", { query: params }).then(toProductList),
              (mock) => mock.mockProducts(params)),
 
+  /** Published storefront collection data must fail visibly instead of using
+   * mock products when its real merchant catalog is unavailable. */
+  getStorefrontProducts: (params: Record<string, string | number | undefined>): Promise<ProductListResult> =>
+    req<any>("/v1/shop/products", { query: params }).then(toProductList),
+
   getProduct: (idOrSlug: string, shop?: string) =>
     withMock(req<Product>(`/v1/shop/products/${encodeURIComponent(idOrSlug)}`, {
       query: shop ? { shop } : undefined,
@@ -265,14 +277,14 @@ export const shopApi = {
   getCartProduct: (id: string, shop?: string) =>
     req<Product>(`/v1/shop/products/${encodeURIComponent(id)}`, { query: shop ? { shop } : undefined }),
 
-  getShippingQuote: (country: string, items: string, shop?: string) =>
+  getShippingQuote: (country: string, items: string, shop?: string, signal?: AbortSignal) =>
     req<{ currency: string; subtotal_cents: number; shipping_fee_cents: number; total_cents: number;
       zone: string; service_level: string; eta_min_business_days: number;
       eta_max_business_days: number; zone_details?: { free_shipping_threshold_cents: number;
         free_shipping_max_weight_g: number }; tax: { payable_cents: number; tax_cents: number;
           duty_cents: number; due_on_delivery_cents: number; collected: boolean;
           incoterm: "DDP" | "DDU" } }>(
-      "/v1/shop/quote", { query: { country, items, shop } }),
+      "/v1/shop/quote", { query: { country, items, shop }, signal }),
 
   getShippingZones: () =>
     req<{ zones: Array<{ name: string; countries: string[] }> }>("/v1/shop/zones"),

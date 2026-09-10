@@ -8,7 +8,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from "reac
 import { useI18n } from "@/i18n";
 import { marketsForLanguage, STOREFRONT_MARKETS } from "@/i18n/markets";
 import { useCart } from "@/state/cart";
-import { trackFunnel } from "@/api/track";
+import { shouldTrackCurrentProductView, trackFunnel } from "@/api/track";
 import { useUI } from "@/state/ui";
 import { useSeo } from "@/seo/useSeo";
 import { pageUrl } from "@/seo/site";
@@ -50,8 +50,11 @@ import { CatalogControls, catalogParams } from "@/components/catalog-controls";
 import { offerSelection } from "@/lib/offer-selection";
 import { variantForOptions, variantGallery } from "@/lib/variant-selection";
 import { ProductOffers } from "@/components/offers";
-import { DeliveryEstimate } from "@/components/shopping";
+import { CartDeliveryEstimate, DeliveryEstimate, DestinationPicker } from "@/components/shopping";
+import { useShippingQuote } from "@/api/shipping-quote";
+import { isShippingQuoteReady, shippingQuoteItems } from "@/lib/shipping-quote";
 import { shoppingStore, useShopping, normalizeSavedSearch } from "@/state/shopping";
+import { useAnalyticsConsent } from "@/state/analytics-consent";
 import { StickyBar } from "@/components/experience";
 import {
   ArrowRight, Eye, EyeOff, LockKeyhole, Mail, Package, ShieldCheck, UserRound,
@@ -229,6 +232,8 @@ export function ProductPage() {
   const { openCart } = useUI();
   const navigate = useNavigate();
   const { has, toggle: toggleWish } = useWishlist();
+  const { consent: analyticsConsent } = useAnalyticsConsent();
+  const lastTrackedProductId = useRef("");
   const [qty, setQty] = useState(1);
   const [customization, setCustomization] = useState<Record<string, string>>({});
   useEffect(() => setCustomization({}), [p?.id]);
@@ -283,13 +288,10 @@ export function ProductPage() {
   // 必须声明在下面的早退之前——hooks 不能条件调用。依赖 p?.id 而非 p，
   // 避免 react-query 后台重取返回新对象引用时重复上报同一次浏览。
   useEffect(() => {
-    if (p?.id) {
-      trackFunnel("product_view", {
-        product_id: p.id,
-        meta: { slug: p.slug, price_cents: p.price_cents },
-      });
-    }
-  }, [p?.id]);
+    if (!shouldTrackCurrentProductView(analyticsConsent, p?.id, lastTrackedProductId.current)) return;
+    lastTrackedProductId.current = p!.id;
+    trackFunnel("product_view", { product_id: p!.id });
+  }, [analyticsConsent, p?.id]);
 
   if (isLoading) {
     return (
@@ -825,6 +827,7 @@ export function CartPage() {
       ) : (
         <div className="mt-6 space-y-6">
           <p className="text-sm text-ink-dim">{t("cart.groupHint")}</p>
+          <DestinationPicker />
           <CartReviewPanel review={cartReview} />
           {groups.map(group => <section key={group.key} className="card-surface p-4">
           <h2 className="mb-4 text-lg font-semibold">{t("cart.groupLabel", { seller: group.shop || t("cart.platformStore"), currency: group.currency })}</h2>
@@ -855,6 +858,8 @@ export function CartPage() {
               <span className="text-xl font-semibold text-action-700">{money(group.subtotalCents, group.currency)}</span>
             </div>
 
+            <CartDeliveryEstimate items={group.items} shop={group.shop || undefined} currency={group.currency} />
+
             <button className="btn-primary mt-4 w-full" onClick={() => navigate(checkoutPath(group.shop, group.currency))}>{t("cart.checkoutGroup")}</button>
             <Link to="/shop" className="mt-3 block text-center text-sm link-action">{t("common.viewAll")}</Link>
           </div>
@@ -868,6 +873,7 @@ export function CartPage() {
 export function CheckoutPage() {
   const { t, lang } = useI18n();
   useSeo({ title: t("checkout.title"), noindex: true });
+  const { consent: analyticsConsent } = useAnalyticsConsent();
   const { items: allItems, groups, consume } = useCart();
   const [checkoutParams] = useSearchParams();
   const selectedGroup = checkoutGroup(groups, checkoutParams.get("group"));
@@ -881,6 +887,7 @@ export function CheckoutPage() {
   const currentRevision = useRef(checkoutRevision);
   currentRevision.current = checkoutRevision;
   const handledOrder = useRef("");
+  const beginCheckoutAction = useRef({ identity: "__uninitialized__", sent: false });
   const { isLoggedIn } = useSession();
   const pending = usePendingCheckout();
   const [done, setDone] = useState(false);
@@ -891,8 +898,18 @@ export function CheckoutPage() {
   const attemptKey = useRef("");
   const initializedFingerprint = useRef("");
   const [form, setForm] = useState(() => ({ ...EMPTY_CHECKOUT_FORM, country: shoppingStore.getSnapshot().country }));
+  const { country: destinationCountry } = useShopping();
   const set = (k: keyof typeof form) => (e: any) => setForm((f) => ({ ...f, [k]: e.target.value }));
-  const quoteItems = items.map((item) => `${item.productId}${item.variant_id ? `~${item.variant_id}` : ""}:${item.qty}`).join(",");
+  const setCountry = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const nextCountry = e.target.value.trim().toUpperCase();
+    shoppingStore.setCountry(nextCountry);
+    setForm((current) => ({ ...current, country: nextCountry }));
+  };
+  useEffect(() => {
+    setForm((current) => current.country === destinationCountry ? current : { ...current, country: destinationCountry });
+  }, [destinationCountry]);
+  const quoteLines = items.map((item) => ({ productId: item.productId, variantId: item.variant_id, quantity: item.qty }));
+  const quoteItems = shippingQuoteItems(quoteLines);
   const country = form.country.trim().toUpperCase();
   const paymentCurrency = currency.trim().toUpperCase();
   const zones = useQuery({
@@ -911,12 +928,14 @@ export function CheckoutPage() {
     (market) => serverCountries.has(market.code) && !availableMarkets.some((item) => item.code === market.code),
   );
   const checkoutMarkets = [...availableMarkets, ...remainingMarkets];
-  const quote = useQuery({
-    queryKey: ["checkout-quote", country, quoteItems, shop, currency, subtotalCents],
-    queryFn: () => shopApi.getShippingQuote(country, quoteItems, shop || undefined),
-    enabled: country.length === 2 && items.length > 0,
-    retry: false,
+  const quote = useShippingQuote({
+    country,
+    shop: shop || undefined,
+    lines: quoteLines,
+    revision: `${currency}:${subtotalCents}`,
+    enabled: items.length > 0,
   });
+  const quoteReady = isShippingQuoteReady(quote.isCurrent, quote.data?.currency, currency);
   const paymentMethods = useQuery({
     // The Order service owns payment routing. Do not infer a payment option
     // from a language, shipping zone, or a previously selected provider.
@@ -935,6 +954,18 @@ export function CheckoutPage() {
   );
   const hasAvailablePaymentMethod = paymentMethodsComplete
     && availablePaymentMethods.length > 0;
+  const checkoutActionIdentity = `${selectedGroup?.key ?? ""}|${checkoutParams.get("group") ?? ""}`;
+  if (beginCheckoutAction.current.identity !== checkoutActionIdentity) {
+    beginCheckoutAction.current = {
+      identity: checkoutActionIdentity,
+      sent: false,
+    };
+  }
+  const checkoutProductIds = Array.from(new Set(items.map((item) => item.productId))).slice(0, 50);
+  const checkoutItems = items.map((item) => ({
+    product_id: item.productId,
+    ...(item.variant_id ? { variant_id: item.variant_id } : {}),
+  })).slice(0, 50);
 
   const cartIntentItems: PendingCheckoutItem[] = items.map((item) => ({
     product_id: item.productId,
@@ -1001,6 +1032,7 @@ export function CheckoutPage() {
     if (!paymentConfirmed) return;
     handledOrder.current = pendingOrderNo;
     setOrder({
+      id: verifiedOrder.id,
       order_id: verifiedOrder.id,
       order_no: verifiedOrder.order_no,
       total_cents: verifiedOrder.total_cents,
@@ -1011,13 +1043,20 @@ export function CheckoutPage() {
     setDone(true);
   }, [consume, pending.items, paymentConfirmed, pendingOrderNo, verifiedOrder?.id, verifiedOrder?.status]);
 
-  // 挂载即上报，而不是挂在两处 navigate("/checkout") 上——直接粘链接进来的
-  // 访客同样要算进漏斗，否则 begin_checkout 会系统性少计。
+  // A checkout navigation is one buyer action. Wait for the current selected
+  // group to pass its real cart review and for cookie-backed consent; do not
+  // replay a former route or emit again on consent/rerender updates.
   useEffect(() => {
+    if (beginCheckoutAction.current.sent
+      || analyticsConsent !== "granted"
+      || !cartReviewReady
+      || checkoutProductIds.length === 0) return;
+    beginCheckoutAction.current.sent = true;
     trackFunnel("begin_checkout", {
-      meta: { item_count: items.length, subtotal_cents: subtotalCents, currency },
+      product_ids: checkoutProductIds,
+      checkoutItems,
     });
-  }, []);
+  }, [analyticsConsent, cartReviewReady, checkoutActionIdentity, checkoutRevision]);
 
   if (done) {
     return (
@@ -1043,14 +1082,14 @@ export function CheckoutPage() {
     if (submitting) return;
     pendingCheckoutStore.clear();
     attemptKey.current = "";
-    setForm(EMPTY_CHECKOUT_FORM);
+    setForm({ ...EMPTY_CHECKOUT_FORM, country: destinationCountry });
     setSubmitError("");
     setIdempotencyConflict(false);
   };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting || !quote.isSuccess || quote.isFetching || !quote.data || quote.data.currency !== currency || !selectedGroup || items.length > 50) return;
+    if (submitting || !quoteReady || !quote.data || !selectedGroup || items.length > 50) return;
     if (!cartReviewReady) { setSubmitError(t("cart.reviewBlocked")); return; }
     // Keep this guard in the submit path as well as on the disabled button:
     // pressing Enter, a stale DOM event, or a future UI change must never
@@ -1118,7 +1157,11 @@ export function CheckoutPage() {
       setOrder(created);
       pendingCheckoutStore.update(created.order_no);
       if (created?.checkout_url) {
-        trackFunnel("payment_redirect", { order_id: created?.order_no || "", meta });
+        trackFunnel("payment_redirect", {
+          order_id: created.id,
+          analyticsRedirectToken: created.analytics_redirect_token,
+          analyticsRedirectIdempotencyKey: created.analytics_redirect_idempotency_key,
+        });
         // Do not clear the cart before payment confirmation. Returning from a
         // hosted checkout will re-fetch order status and clear only on a
         // provider-confirmed paid state.
@@ -1142,7 +1185,7 @@ export function CheckoutPage() {
   };
 
   const validForm = Boolean(form.email.trim() && form.name.trim() && country.length === 2 && (allDigital || (form.city.trim() && form.address.trim())));
-  const canSubmit = validForm && quote.isSuccess && quote.data.currency === currency && !quote.isFetching
+  const canSubmit = validForm && quoteReady
     && hasAvailablePaymentMethod && cartReviewReady && !submitting && items.length <= 50 && !pendingOrderNo
     && (!pending.idempotency_key || pendingMatches);
   const pendingBanner = pendingOrderNo && !paymentConfirmed ? (
@@ -1194,7 +1237,7 @@ export function CheckoutPage() {
             <input className="input" required type="email" autoComplete="email" aria-label={t("account.email")} placeholder={t("account.email")} value={form.email} onChange={set("email")} />
             <input className="input" required autoComplete="name" aria-label={t("checkout.name")} placeholder={t("checkout.name")} value={form.name} onChange={set("name")} />
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <select className="input" required autoComplete="country" aria-label={t("checkout.country")} value={form.country} onChange={set("country")} disabled={zones.isLoading || zones.isError}>
+              <select className="input" required autoComplete="country" aria-label={t("checkout.country")} value={form.country} onChange={setCountry} disabled={zones.isLoading || zones.isError}>
                 <option value="">{zones.isLoading ? `${t("common.loading")}…` : t("checkout.country")}</option>
                 {checkoutMarkets.map((market) => <option key={market.code} value={market.code}>{market.name} ({market.code})</option>)}
               </select>
@@ -1215,7 +1258,7 @@ export function CheckoutPage() {
               <span className="text-ink-dim">{t("cart.subtotal")}</span>
               <span className="text-xl font-semibold text-action-700">{money(subtotalCents, currency)}</span>
             </div>
-            {quote.data && (
+            {quoteReady && quote.data && (
               <div className="mt-3 space-y-1 border-t border-line pt-3 text-sm text-ink-dim">
                 <div className="flex justify-between"><span>{t("policy.shipping")} · {quote.data.zone}</span><span>{money(quote.data.shipping_fee_cents, quote.data.currency)}</span></div>
                 <div className="flex justify-between"><span>{t("product.shipping")}</span><span>{quote.data.service_level || "Tracked standard"}</span></div>
@@ -1236,10 +1279,10 @@ export function CheckoutPage() {
                 <div className="flex justify-between font-medium text-ink"><span>{t("checkout.title")}</span><span>{money(quote.data.total_cents, quote.data.currency)}</span></div>
               </div>
             )}
-            {quote.isFetching && country.length === 2 && (
+            {!quote.isCurrent && !quote.isError && country.length === 2 && (
               <p className="mt-3 text-sm text-ink-dim" role="status" aria-live="polite">{t("checkout.quoteLoading")}</p>
             )}
-            {quote.isError && country.length === 2 && (
+            {(quote.isError || (quote.isCurrent && !quoteReady)) && country.length === 2 && (
               <div className="mt-3 rounded-xl border border-err/30 bg-err/10 p-3 text-sm text-err" role="alert">
                 <p>{t("checkout.quoteError")}</p>
                 <button type="button" className="btn-outline mt-2 border-err/40 px-3 py-1.5 text-xs text-err hover:border-err hover:text-err" onClick={() => quote.refetch()}>{t("common.retry")}</button>

@@ -76,6 +76,7 @@ docker compose config --quiet
   backend/tests/test_platform_commerce_contract.py \
   backend/tests/test_payment_channels.py \
   backend/tests/test_payment_routing.py \
+  backend/tests/test_shop_discovery_contract.py \
   backend/tests/test_shop_release_gate.py
 
 if [[ "${SKIP_WEBFRONT_BUILD:-0}" != "1" ]]; then
@@ -101,6 +102,8 @@ if ! "${CURL[@]}" "$base/readyz" >/dev/null; then
   fail "public readyz failed (dependencies or smtp_configuration release blocker)"
 fi
 store_html="$("${CURL[@]}" "$base/store/")"
+"$PYTHON_BIN" backend/scripts/verify_shop_discovery_contract.py \
+  --base-url "$base" --timeout "${SHOP_REQUEST_TIMEOUT_SECONDS:-30}"
 grep -q 'id="root"' <<<"$store_html" || \
   fail "shopfront did not return the application root"
 if grep -Eqi 'prepaid (tax|taxes|duty|duties)|预付税费|预付关税' \

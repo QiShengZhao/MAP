@@ -425,6 +425,30 @@ class ShopSession(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=now,
                                                     onupdate=now)
+
+
+class ShopAnalyticsConsentReceipt(Base):
+    """Order authority for optional anonymous storefront analytics.
+
+    Only a SHA-256 digest of a random browser credential is retained. The
+    receipt intentionally has no email, IP, user-agent, or buyer identity.
+    """
+    __tablename__ = "shop_analytics_consent_receipts"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_shop_analytics_consent_token_hash"),
+        Index("ix_shop_analytics_consent_status_updated", "status", "updated_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="denied", index=True)
+    policy_version: Mapped[str] = mapped_column(String(32),
+                                                 default="shop-analytics-v1")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now,
+                                                  onupdate=now)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class AnalyticsEvent(Base):
     """统一埋点事件：商城买家(source=shopfront) + ERP 商家(source=erp)。
 
@@ -436,11 +460,20 @@ class AnalyticsEvent(Base):
               "source", "event", "created_at"),
         Index("ix_analytics_events_tenant_created",
               "tenant_id", "created_at"),
+        # Buyer events are stored under the platform tenant for RLS. Seller
+        # funnel reads need attribution plus receive-time predicates together.
+        Index("ix_analytics_events_seller_funnel_window",
+              "seller_tenant_id", "env", "source", "event", "consent",
+              "occurred_at"),
         UniqueConstraint("tenant_id", "idempotency_key",
                          name="uq_analytics_events_tenant_idempotency"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True, default="")
+    # Nullable preserves pre-0198 platform-scoped events. Order fills this
+    # only after Catalog and Platform authority checks at write time.
+    seller_tenant_id: Mapped[str | None] = mapped_column(String(36), nullable=True,
+                                                         index=True)
     source: Mapped[str] = mapped_column(String(16), index=True)
     event: Mapped[str] = mapped_column(String(32), index=True)
     actor: Mapped[str] = mapped_column(String(128), default="")

@@ -13,6 +13,28 @@ export interface ModuleDefinition {
   schema?: Record<string, unknown>;
 }
 
+export interface ModuleConfigField {
+  key: string;
+  label: string;
+  help?: string;
+  kind: string;
+  control: "checkbox" | "number" | "textarea" | "text" | "url";
+  min?: number;
+  max?: number;
+  maxLength?: number;
+  placeholder?: string;
+}
+
+const KNOWN_FIELD_PRESENTATION: Record<string, Omit<ModuleConfigField, "key" | "kind">> = {
+  title: { label: "标题", help: "显示在模块标题位置，最多 500 个字符。", control: "text", maxLength: 500 },
+  subtitle: { label: "副标题", help: "显示在主标题下方的补充说明，最多 500 个字符。", control: "text", maxLength: 500 },
+  image_url: { label: "图片地址", help: "支持 http(s) 完整 URL，或以 / 开头的站内相对路径；不支持以 // 开头的路径。", control: "url", placeholder: "https://… 或 /assets/…" },
+  cta_url: { label: "按钮跳转地址", help: "支持 http(s) 完整 URL，或以 / 开头的站内相对路径；不支持以 // 开头的路径。", control: "url", placeholder: "https://… 或 /collections/…" },
+  text: { label: "正文", help: "仅支持纯文本和换行，不支持 HTML；最多 12,000 个字符。", control: "textarea", maxLength: 12_000 },
+  category_id: { label: "商品分类 ID", help: "指定集合展示的商品分类；必须是当前店铺租户中的已有分类，最多 36 个字符。", control: "text", maxLength: 36 },
+  limit: { label: "展示数量", help: "集合模块最多展示的商品数量，范围为 1 至 48。", control: "number", min: 1, max: 48 },
+};
+
 export function copyModule(module: StorefrontModule): StorefrontModule {
   return {
     ...module,
@@ -33,12 +55,24 @@ export function replaceModule(modules: StorefrontModule[], nextModule: Storefron
   return modules.map((module) => module.id === nextModule.id ? nextModule : module);
 }
 
-export function moduleConfigFields(schema?: Record<string, unknown>): Array<{ key: string; label: string; kind: string }> {
+export function moduleConfigFields(schema?: Record<string, unknown>): ModuleConfigField[] {
   const properties = schema?.properties;
   if (!properties || typeof properties !== "object" || Array.isArray(properties)) return [];
   return Object.entries(properties as Record<string, unknown>).flatMap(([key, value]) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return [];
     const field = value as Record<string, unknown>;
-    return [{ key, label: typeof field.title === "string" ? field.title : key, kind: typeof field.type === "string" ? field.type : "string" }];
+    const kind = typeof field.type === "string" ? field.type : "string";
+    const presentation = KNOWN_FIELD_PRESENTATION[key];
+    return [{
+      key,
+      label: presentation?.label ?? (typeof field.title === "string" ? field.title : key),
+      help: presentation?.help,
+      kind,
+      control: presentation?.control ?? (kind === "boolean" ? "checkbox" : kind === "number" ? "number" : "text"),
+      min: presentation?.min,
+      max: presentation?.max,
+      maxLength: presentation?.maxLength,
+      placeholder: presentation?.placeholder,
+    }];
   });
 }

@@ -36,6 +36,7 @@ from MAPstore.services.shop_erp import events_internal_api
 from MAPstore.services.shop_erp import notifications_internal_api
 from MAPstore.services.shop_erp import data_transfer_api
 from MAPstore.services.shop_erp import storefront_internal_api
+from MAPstore.services.shop_erp import opening_readiness_api
 from MAPstore.services.shop_erp import apac_market_api
 from MAPstore.services.shop_erp import membership_b2b_api
 from MAPstore.services.shop_erp import reports_api
@@ -129,6 +130,7 @@ app.include_router(events_internal_api.router)
 app.include_router(notifications_internal_api.router)
 app.include_router(data_transfer_api.router)
 app.include_router(storefront_internal_api.router)
+app.include_router(opening_readiness_api.router)
 # Strict E2/E3 replacement routes are mounted before the legacy APAC facade;
 # E1 notification and E4 APAC routes remain provided by apac_market_api.
 app.include_router(membership_b2b_api.customers_router)

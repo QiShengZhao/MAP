@@ -14,13 +14,11 @@ const ERP_EVENT_LABELS: Record<string, string> = {
   ticket: "客服工单",
 };
 
-const FUNNEL_LABELS: Record<string, string> = {
-  product_view: "商品浏览",
-  add_to_cart: "加购",
-  begin_checkout: "开始结算",
-  payment_success: "支付成功",
-  payment_fail: "支付失败",
-};
+function formatAmounts(rows: Array<{ currency: string; amount_cents: number }>) {
+  return rows.length
+    ? rows.map((row) => `${row.currency} ${(row.amount_cents / 100).toFixed(2)}`).join(" · ")
+    : "—";
+}
 
 export function StatsPage() {
   const { api } = useAuth();
@@ -28,9 +26,10 @@ export function StatsPage() {
   const [days, setDays] = useState(7);
   const { data } = useQuery({ queryKey: ["erp", "stats"], queryFn: () => erpApi(api).statsOverview() });
   const { data: analytics } = useQuery({ queryKey: ["erp", "analytics", days], queryFn: () => erpApi(api).analyticsOverview(days) });
+  const merchantFunnel = useQuery({ queryKey: ["erp", "merchant-funnel", days], queryFn: () => erpApi(api).merchantFunnel(days), retry: false, refetchOnWindowFocus: true });
+  const visibleFunnel = merchantFunnel.isSuccess && !merchantFunnel.isFetching ? merchantFunnel.data : undefined;
   const ask = useMutation({ mutationFn: (q: string) => erpApi(api).statsAsk(q) });
 
-  const funnel = analytics?.buyer.funnel ?? {};
   const erpEvents = analytics?.erp.events ?? {};
 
   return (
@@ -82,26 +81,33 @@ export function StatsPage() {
             </div>
           </div>
 
-          <div className="rounded-lg bg-surface p-4">
-            <h3 className="mb-3 text-sm font-semibold">买家端转化</h3>
-            <div className="grid grid-cols-2 gap-3">
-              <Stat label="买家 PV" value={analytics?.buyer.page_views ?? 0} />
-              <Stat label="搜索次数" value={analytics?.buyer.searches ?? 0} />
-            </div>
+          <div role="region" aria-label="商家经营漏斗" className="rounded-lg bg-surface p-4">
+            <div className="mb-1 flex items-center justify-between gap-3"><h3 className="text-sm font-semibold">商家经营漏斗</h3><Button type="button" disabled={merchantFunnel.isFetching} onClick={() => void merchantFunnel.refetch()}>{merchantFunnel.isError ? "重试" : "刷新"}</Button></div>
+            <p className="mb-3 text-xs text-dim">
+              {visibleFunnel
+                ? `UTC ${visibleFunnel.window.start} 至 ${visibleFunnel.window.end}（结束不含）`
+                : `最近 ${days} 天；${merchantFunnel.isError ? "读取失败" : "正在读取商家隔离的订单事实"}`}
+            </p>
+            {merchantFunnel.isError && <p role="alert" className="mb-3 text-sm text-err">经营漏斗加载失败；未显示任何缓存或推测数据。</p>}
             <div className="mt-3 space-y-2">
-              {Object.entries(FUNNEL_LABELS).map(([k, label]) => (
-                <div key={k} className="flex justify-between text-sm">
-                  <span className="text-dim">{label}</span>
-                  <span className="font-semibold">{funnel[k] ?? 0}</span>
+              {(visibleFunnel?.stages ?? []).map((stage) => (
+                <div key={stage.key} className="flex justify-between gap-3 text-sm">
+                  <span className="text-dim">{stage.label}</span>
+                  <span className={stage.status === "available" ? "font-semibold" : "text-xs text-dim"} title={stage.reason}>
+                    {stage.status === "available" ? stage.count : "当前不可归因"}
+                  </span>
                 </div>
               ))}
             </div>
-            {(analytics?.buyer.top_searches ?? []).length > 0 && (
-              <div className="mt-3">
-                <p className="mb-1 text-xs text-dim">热门搜索</p>
-                {analytics!.buyer.top_searches.map((s) => (
-                  <span key={s.query} className="mb-2 mr-2 inline-block rounded-full bg-accent/10 px-2 py-1 text-xs">
-                    {s.query} · {s.count}
+            {visibleFunnel && (
+              <div className="mt-4 space-y-2 border-t border-border pt-3 text-xs">
+                <p><span className="text-dim">GMV（支付确认）</span><span className="float-right font-medium">{formatAmounts(visibleFunnel.money.gmv_by_currency)}</span></p>
+                <p><span className="text-dim">退款（支付确认）</span><span className="float-right font-medium">{formatAmounts(visibleFunnel.money.refunds_by_currency)}</span></p>
+                <p className="text-dim">{visibleFunnel.money.currency_note}</p>
+                <p className="text-dim">来源：{visibleFunnel.attribution.basis}；空值显示为 unknown。</p>
+                {visibleFunnel.attribution.paid_orders_by_source.map((row) => (
+                  <span key={row.source} className="mb-1 mr-1 inline-block rounded-full bg-accent/10 px-2 py-1 text-xs">
+                    {row.source} · {row.count}
                   </span>
                 ))}
               </div>

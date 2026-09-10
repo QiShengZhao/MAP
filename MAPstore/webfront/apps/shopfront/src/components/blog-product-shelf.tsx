@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { money } from "@/lib/format";
 
@@ -25,26 +25,31 @@ function productUrl(product: RelatedProduct) {
   return `/product/${encodeURIComponent(product.slug)}?${params}`;
 }
 
-export function BlogProductShelf({ slug }: { slug: string }) {
-  const [products, setProducts] = useState<RelatedProduct[]>([]);
-  const [failed, setFailed] = useState(false);
+export function BlogProductShelf({ slug, shop }: { slug: string; shop?: string }) {
+  const query = useQuery({
+    // Never carry placeholder data between articles or merchant scopes.
+    queryKey: ["blog-product-shelf", shop ?? null, slug],
+    queryFn: async ({ signal }): Promise<RelatedProduct[]> => {
+      const params = shop ? `?${new URLSearchParams({ shop })}` : "";
+      const response = await fetch(`/v1/shop/blog/${encodeURIComponent(slug)}/products${params}`, { signal });
+      if (!response.ok) throw new Error("content products unavailable");
+      const payload = await response.json();
+      if (!Array.isArray(payload.products)) throw new Error("invalid content products response");
+      return payload.products;
+    },
+    retry: false,
+  });
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setFailed(false);
-    fetch(`/v1/shop/blog/${encodeURIComponent(slug)}/products`, { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error("content products unavailable");
-        const payload = await response.json();
-        setProducts(Array.isArray(payload.products) ? payload.products : []);
-      })
-      .catch((error: unknown) => {
-        if ((error as { name?: string }).name !== "AbortError") setFailed(true);
-      });
-    return () => controller.abort();
-  }, [slug]);
-
-  if (failed || products.length === 0) return null;
+  if (query.isFetching || query.isPending) return <aside className="mt-10 border-t border-line pt-6" aria-label="Products featured in this article">
+    <p role="status">Loading featured products… / 正在加载关联商品…</p>
+  </aside>;
+  if (query.isError) return <aside className="mt-10 border-t border-line pt-6" aria-label="Products featured in this article">
+    <div role="alert"><p>Featured products could not be loaded. / 关联商品加载失败，不能据此判断商品是否下架。</p>
+      <button className="btn-outline mt-3" onClick={() => void query.refetch()}>Retry / 重试</button>
+    </div>
+  </aside>;
+  const products = query.data;
+  if (products.length === 0) return null;
   return (
     <aside className="mt-10 border-t border-line pt-6" aria-label="Products featured in this article">
       <h2 className="font-sans text-2xl font-semibold text-ink">Featured products</h2>

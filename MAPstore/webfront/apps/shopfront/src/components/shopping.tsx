@@ -2,7 +2,9 @@ import { Link } from "react-router-dom";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useI18n } from "@/i18n";
 import { shopApi } from "@/api/client";
+import { useShippingQuote, type ShippingQuoteLine } from "@/api/shipping-quote";
 import { shoppingStore, useShopping } from "@/state/shopping";
+import type { CartItem } from "@/api/types";
 import { ProductCard, Skeleton } from "./ui";
 import { money } from "@/lib/format";
 
@@ -27,17 +29,35 @@ export function DestinationPicker() {
 export function DeliveryEstimate({ productId, variantId, quantity, shop, inStock }: { productId: string; variantId?: string; quantity: number; shop?: string; inStock: boolean }) {
   const { t } = useI18n();
   const { country } = useShopping();
-  const items = `${productId}${variantId ? `~${variantId}` : ""}:${quantity}`;
-  const quote = useQuery({ queryKey: ["product-delivery", country, items, shop], queryFn: () => shopApi.getShippingQuote(country, items, shop), enabled: !!country && inStock, retry: false, staleTime: 30_000 });
+  const quote = useShippingQuote({ country, shop, lines: [{ productId, variantId, quantity }], enabled: inStock });
   return <section className="my-4 rounded-lg border border-line bg-surface-50 p-4" aria-label={t("policy.shipping")}>
     <DestinationPicker />
-    {!country ? <p className="mt-2 text-sm text-ink-dim">{t("market.deliveryHint")}</p> : !inStock ? <p className="mt-2 text-sm">{t("common.outOfStock")}</p> : quote.isFetching ? <p className="mt-2 text-sm" role="status">{t("common.loading")}</p> : quote.isError ? <div className="mt-2 text-sm" role="alert"><p>{t("market.quoteError")}</p><button className="mt-2 underline" onClick={() => quote.refetch()}>{t("common.retry")}</button></div> : quote.data ? <div className="mt-3 space-y-2 text-sm" aria-live="polite">
+    {!country ? <p className="mt-2 text-sm text-ink-dim">{t("market.deliveryHint")}</p> : !inStock ? <p className="mt-2 text-sm">{t("common.outOfStock")}</p> : !quote.isCurrent && !quote.isError ? <p className="mt-2 text-sm" role="status">{t("common.loading")}</p> : quote.isError ? <div className="mt-2 text-sm" role="alert"><p>{t("market.quoteError")}</p><button className="mt-2 underline" onClick={() => quote.refetch()}>{t("common.retry")}</button></div> : quote.isCurrent && quote.data ? <div className="mt-3 space-y-2 text-sm" aria-live="polite">
       <div className="flex justify-between gap-3"><span>{t("policy.shipping")}</span><strong>{money(quote.data.shipping_fee_cents, quote.data.currency)}</strong></div>
       {quote.data.eta_min_business_days > 0 && quote.data.eta_max_business_days >= quote.data.eta_min_business_days && <p>{t("market.eta", { min: quote.data.eta_min_business_days, max: quote.data.eta_max_business_days })}</p>}
       <p className="text-xs text-ink-dim">{t("market.estimateOnly")}</p>
       {quote.data.tax?.collected === false && <p className="text-xs text-ink-dim">{t("price.taxOnDelivery")}</p>}
     </div> : null}
   </section>;
+}
+
+export function CartDeliveryEstimate({ items, shop, currency }: { items: CartItem[]; shop?: string; currency: string }) {
+  const { t } = useI18n();
+  const { country } = useShopping();
+  const lines: ShippingQuoteLine[] = items.map((item) => ({ productId: item.productId, variantId: item.variant_id, quantity: item.qty }));
+  const subtotal = items.reduce((total, item) => total + item.price_cents * item.qty, 0);
+  const quote = useShippingQuote({ country, shop, lines, revision: `${currency}:${subtotal}` });
+  const quoteData = quote.isCurrent && quote.data?.currency === currency ? quote.data : undefined;
+  return <div className="mt-4 border-t border-line pt-4 text-sm">
+    {!country ? <p className="text-ink-dim" role="status">{t("market.deliveryHint")}</p>
+      : !quote.isCurrent && !quote.isError ? <p className="text-ink-dim" role="status">{t("common.loading")}</p>
+        : quote.isError || !quoteData ? <div role="alert"><p className="text-err">{t("market.quoteError")}</p><button type="button" className="mt-2 underline" onClick={() => quote.refetch()}>{t("common.retry")}</button></div>
+          : <div className="space-y-1 text-ink-dim" aria-live="polite">
+            <div className="flex justify-between gap-3"><span>{t("policy.shipping")}</span><strong className="text-ink">{money(quoteData.shipping_fee_cents, quoteData.currency)}</strong></div>
+            {quoteData.tax?.collected === false && <p className="text-xs">{t("price.taxOnDelivery")}</p>}
+            <p className="text-xs">{t("market.estimateOnly")}</p>
+          </div>}
+  </div>;
 }
 
 export function RecentlyViewed() {

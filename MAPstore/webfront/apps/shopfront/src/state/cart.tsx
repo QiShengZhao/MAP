@@ -81,7 +81,6 @@ export function CartProvider({ children }: { children: ReactNode }) {
     trackFunnel("add_to_cart", {
       product_id: p.id,
       variant_id: variantId,
-      meta: { qty, price_cents: variant?.price_cents ?? p.price_cents, currency: p.currency },
     });
     setItems(prev => addCartItem(prev, {
       id: "", productId: p.id, name: p.name, slug: p.slug,

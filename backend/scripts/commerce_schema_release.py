@@ -356,8 +356,9 @@ async def _add_missing_column(conn, table, column) -> None:
     table_name = table.name
     column_name = column.name
     ddl = column.type.compile(dialect=conn.dialect)
+    if_missing = "" if conn.dialect.name == "sqlite" else "IF NOT EXISTS "
     await conn.execute(text(
-        f'ALTER TABLE "{table_name}" ADD COLUMN IF NOT EXISTS '
+        f'ALTER TABLE "{table_name}" ADD COLUMN {if_missing}'
         f'"{column_name}" {ddl}'))
     if column.nullable:
         return

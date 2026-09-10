@@ -107,6 +107,37 @@ class ErpStorefrontClient(ServiceClient):
         return await self._call("GET", f"/internal/erp/storefront/pages/{page_id}/releases",
                                 params={"tenant_id": tenant_id, "offset": offset, "limit": limit})
 
+    async def storefront_release_diff(self, *, tenant_id: str, page_id: str,
+                                      release_revision: int,
+                                      base_release_revision: int | None = None) -> dict:
+        self._require_remote()
+        params = {"tenant_id": tenant_id}
+        if base_release_revision is not None:
+            params["base_release_revision"] = base_release_revision
+        return await self._call(
+            "GET", f"/internal/erp/storefront/pages/{page_id}/releases/{release_revision}/diff",
+            params=params)
+
+    async def storefront_publication_log(self, *, tenant_id: str, page_id: str,
+                                         offset: int = 0, limit: int = 100) -> dict:
+        self._require_remote()
+        return await self._call("GET", f"/internal/erp/storefront/pages/{page_id}/publication-log",
+                                params={"tenant_id": tenant_id, "offset": offset, "limit": limit})
+
+    async def storefront_schedules(self, *, tenant_id: str, page_id: str,
+                                   offset: int = 0, limit: int = 50, status: str = "") -> dict:
+        self._require_remote()
+        return await self._call("GET", f"/internal/erp/storefront/pages/{page_id}/schedules",
+                                params={"tenant_id": tenant_id, "offset": offset,
+                                        "limit": limit, "status": status})
+
+    async def cancel_storefront_schedule(self, *, tenant_id: str, page_id: str,
+                                         schedule_id: str, actor_id: str) -> dict:
+        self._require_remote()
+        return await self._call(
+            "POST", f"/internal/erp/storefront/pages/{page_id}/schedules/{schedule_id}/cancel",
+            params={"tenant_id": tenant_id, "actor_id": actor_id})
+
     async def restore_storefront_release(self, *, tenant_id: str, page_id: str,
                                          actor_id: str, payload: dict) -> dict:
         self._require_remote()

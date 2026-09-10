@@ -2820,3 +2820,194 @@ Lovelace 退款安全验收：`test_refund_money_safety.py` 为 `29/29 passed`�
 Curie 的预览 frame 安全收紧：`backend/app/security/hardening.py` 仅对成功的 `200 text/html` 预览 frame 允许嵌入，错误响应或无效 token 继续为 `DENY`；`config.py` 新增严格 origin 校验的 `STOREFRONT_PREVIEW_FRAME_ANCESTORS`，默认 `self`，跨域必须显式进入 allowlist。发布历史同时兼容 `revision` 与 `release_revision`。最后运行 `test_storefront_theme.py` 和 `test_storefront_publishing.py` 得到 `13 passed`。本轮本地临时 PostgreSQL 已安全停止，只清理本轮临时目录，验收证据保留；以上仍非生产部署或生产浏览器验收声明。
 
 装修商品网格绑定已通过最终浏览器复验：`storefront_api.py` 原先从 Catalog DB 直接查询 PLATFORM-owned `SellerShop`，因此丢失 `shop_slug`。现通过 Platform RPC `seller_shop_by_tenant`，使用 token snapshot 的 `tenant_id`，只接受本租户 active 的 slug；tenant 不匹配返回 `502`，missing/pending 返回空结果，不作全局回退。最终 preview 的 `shop_slug=local-storefront`；iframe 实际 `GET /v1/shop/products?shop=local-storefront&limit=8&lang=zh-CN` 返回 `200`、`products: []`、`fallback: false`，没有他商家请求或 `no public shop binding`，且仅使用 Platform seed、没有 Catalog mirror。`test_storefront_theme.py` 为 `11 passed`，包括隔离库三组绑定行为；截图为 `/private/tmp/map-storefront-grid-bound.png`。ERP 与 shopfront 最终 typecheck、build 均通过。所有临时 harness、ERP dev 与临时 PostgreSQL 已停止/清理。本轮开发范围完成本地闭环，不代表 T00-T17 全部完成、生产上线或生产验收；后台隔离登录 analytics 因 SQLite 未建 `metric_specs` 有日志，这是验收环境限制，不属于已验证 storefront 路径，未被隐藏。
+
+### 2026-09-10 第二批：商城发现发布门槛
+
+`backend/scripts/shop_release_gate.sh` 在既有支付、物流和邮件配置门槛之外，强制执行 `backend/scripts/verify_shop_discovery_contract.py`，检查装修主题、统一商城目录和无效预览令牌的拒绝响应。检查器只发送无认证的 GET，不创建订单、不发起支付，不自动跟随重定向；空目录、显式 mock/fallback、缺失卖家身份、错误金额/币种或接口错误均不放行。
+
+可单独执行只读检查（必须显式给出目标 origin）：
+
+```sh
+python backend/scripts/verify_shop_discovery_contract.py \
+  --base-url http://127.0.0.1:8000 \
+  --output /tmp/shop-discovery-gate.json
+```
+
+证据只保存状态、统计和响应摘要，不保存接口原文或认证信息。合法未配置主题可通过主题协议检查，但不意味着店铺已发布；检查器整体通过也不代替真实库存、完整交易、生产迁移及部署验收。T17 本批 `backend/tests/test_shop_discovery_contract.py` 为 `22 passed`，完整 `backend/tests/test_shop_release_gate.py` 为 `15 passed`，覆盖目录、theme、无效预览令牌的只读 fail-closed 检查及既有 release gate 集成。
+
+### 2026-09-10 第二批：T08/T10 本地验收收口
+
+T08 装修撤销/重做由 Galileo 完成：历史行为单测 `6/6` 通过；Playwright 实际验证增删、复制、属性、隐藏、排序和模板的 undo/redo、保存进行中的 undo 后继续输入，以及 `409` 加载服务端版本后清空历史。历史操作不倒退服务端 revision。证据为 `/tmp/map-editor-history.png`、`/tmp/map-editor-history-evidence.json`。含 T08 和排期面板的 ERP `npm run typecheck && npm run build` 退出码为 `0`。
+
+T10 在既有发布链上增加 `GET {prefix}/pages/{pageId}/schedules` 和 `POST {prefix}/pages/{pageId}/schedules/{scheduleId}/cancel`；`prefix` 为 `/v1/erp/storefront` 或 `/v1/platform/storefront`，复用当前租户与身份权限。列表按 `status` 筛选，使用 `offset/limit` 分页（默认 50、最多 100），返回 `scheduled/executed/conflict/cancelled`、条件版本、关联恢复任务和审计说明。只有 `scheduled` 可取消；父任务与明确关联的待执行恢复任务同事务取消，已执行任务返回 `409`。主任务执行后仍可单独取消待执行恢复，取消不会回滚当前发布。旧无关联记录显示 `unlinked`，不按 revision 猜测关联。
+
+`0196`（down revision `0195`）只为 ERP-owned `erp_storefront_publication_schedules` 增加 nullable `parent_schedule_id/cancelled_by/cancelled_at` 和 parent 索引；沿用同表的 owner/RLS/runtime grant。取消人和取消时间持久化，worker 与取消采用页面优先锁序及条件状态检查。迁移重复升级和保留旧数据已测试；downgrade 明确拒绝删除关联与审计，应用回滚须保留新增列和历史。Schema runner 在 SQLite 下使用 `ADD COLUMN`，PostgreSQL 保持 `ADD COLUMN IF NOT EXISTS`，外层继续检查缺列。
+
+T10 后端分批验证了新排期测试 `11` 项、既有发布测试 `5` 项和 schema release `13` 项。新增覆盖真实 SQLite/ASGI 登录与租户授权、分页、父子取消事务回滚、独立会话取消/worker 竞争、真实墙钟到期发布与恢复、人工发布后的恢复冲突保护，以及旧 0193 表经 owner bootstrap 补列。最后修复 SQLite DDL 兼容后的旧表升级测试加完整 schema suite 共 `14 passed`。这批没有 PostgreSQL 并发实证，SQLite 结果不作为 PG RLS 或行锁证明。
+
+独立 `StorefrontSchedulesPanel.tsx` 已接入编辑器，支持刷新、状态筛选、分页、取消及审计显示。Galileo 的 Playwright 实测列表 `200`（`total=10`），取消历史单项恢复任务 `200`，响应含 `cancelled_by/cancelled_at`、`published_unchanged=true`；截图 `/private/tmp/map-history-schedules-panel.png`。浏览器未覆盖新父子连带取消与已执行 `409`，对应行为由后端真实数据库测试覆盖。
+
+本批 T08/T10/T17 为上述范围内的本地验收，未部署生产，也不代表完整 T00–T17 完成。T14 仍在正式路由挂载和售后真实契约修复中，暂不标记完成。详细范围、命令与证据见 `docs/shop-development-batch-02-20260910.md`。
+
+### 2026-09-10 T14 商家开店准备清单（本地验收范围）
+
+- ERP `GET /v1/erp/opening-readiness` 已正式挂载，经平台 gateway 访问；当前商家/自营租户只读聚合，不创建店铺、不计算完成率、不修改业务配置默认值。平台管理账号和无经营角色会话拒绝访问。
+- 店铺身份使用 Platform RPC，商品统计使用 Catalog RPC，未配置 Catalog 服务时明确 `error`，不使用本地 fallback。`exists:false` 店铺快照无需携带 tenant_id；仅存在的店铺强制校验租户匹配。ERP 自有承运配置、发布指针及销售规则复用现有实现；缺少目的地/SKU 输入为 `unknown`，来源读取异常为 `error`，实际已查询但缺配置为 `pending`。
+- “已发布售后政策”读取 ERP-owned `erp_website_sites`、`erp_website_pages` 和 `erp_storefront_page_releases`：仅当前已发布站点的 `returns` 页、有效发布指针和当前范围可见的非空富文本正文计为已核对。无政策、仅草稿、无有效正文为 `pending`；正文限定国家且未选择目的地为 `unknown`；读取故障为 `error`。
+- 店铺资料页新增政策配置入口，复用正式 `/v1/erp/storefront/sites`、`/pages` 及现有装修编辑器的草稿/发布 API。用户显式创建空白草稿并填写真实政策，不生成业务条款，不增加镜像或数据库表。政策配置操作与只读清单分开，写入仍由现有 owner/admin 门禁保护。
+- 边界：Shop `/policy/returns` 当前是前端 i18n 静态文案，不是租户政策数据库；Order-owned `return_requests.return_address` 是单笔 RMA 地址，不是商家默认退货地址。上述 CMS 发布检查不代表这两者已同步，不覆盖退货地址、SLA、法律审核、完整结账或生产上线；不将整项 T14 或 T00–T17 全部标为完成。
+- 正式入口回归：`PYTHONPATH=backend:. /tmp/map-shop-delivery-20260910-venv/bin/python -m pytest backend/tests/test_opening_readiness.py -q --no-cov -o addopts=''`：**6 passed**。测试经平台 gateway → 正式 ERP router → owner RPC，使用隔离 SQLite 分库，覆盖商家/自营、平台管理/成员拒绝、租户隔离、空店快照、缺失上游、统计契约异常、政策真实创建/保存/发布、国家范围和读取故障。未临时 append 路由。
+- ERP `npm run typecheck --workspace=@map/erp` 通过。`backend/tests/opening_readiness_playwright.cjs` 使用本地 ERP Vite → 平台 gateway → 正式服务挂载通过真实登录、指定范围读取、刷新失败隐藏旧事实、配置深链，以及政策创建/正文保存/发布 200/清单读回 ready。仅测试网络失败场景使用浏览器请求中断，无伪造 API 数据。截图：`/tmp/map-opening-readiness-mobile.png`、`/tmp/map-opening-policy-published.png`。
+- 本批临时 harness、ERP dev 服务已停止，临时 SQLite 数据库已清理；无生产写入。本批未新增 PostgreSQL 专项验收，不替代此前其他范围的本地 PostgreSQL 证据。
+- 验收环境限制：隔离浏览器 harness 登录后主页 analytics 请求记录了 SQLite `metric_specs` 缺表错误；该错误不属于所验清单/CMS 路径，未据此宣称整站无错误。清单与政策创建/保存/发布/读回请求由 Playwright 单独断言通过。
+- T14 最终政策改动后的补验收：在 `MAPstore/webfront` 运行 `npm run typecheck --workspace=@map/erp && npm run build --workspace=@map/erp`，两项均退出 0；仅生成本地 `MAPstore/static/erp/` 构建产物，无部署。最终文件、入口和分项证据见 `docs/shop-development-batch-02-20260910.md` 的 T14 章节。
+- T14 范围纠正：ERP 只有网页版，按桌面浏览器开发与验收。此前追加的手机导航、手机专用布局属于越界工作，其移动适配交付结论撤销；既有桌面业务能力和装修器中的买家商城移动预览保留。
+- 历史 390px ERP 截图和移动操作检查不作为受支持产品能力或本轮完成度依据；ERP 验收以桌面浏览器为准。商城买家端仍保留移动浏览器适配。范围回撤的实际文件与桌面验证结果另行记录，不代表已部署。
+
+### 2026-09-10 ERP 网页版边界回撤完成（本地）
+
+已精准撤去本轮误加的 ERP 手机导航、顶栏及手机专用布局，恢复 1024px 最小宽度的桌面网页外壳；修改涉及 `Layout.tsx`、`index.css`、`ShopProfilePage.tsx` 和 `backend/tests/opening_readiness_playwright.cjs`。保留撤销重做、发布排期、开店清单、政策配置等桌面业务功能，以及装修器内的买家商城移动预览。ERP typecheck、build 和 1440px 桌面 Playwright 均退出 0；浏览器覆盖清单及政策创建、保存、发布、读回。临时服务已停止、临时数据库已清理。本轮尚未提交、推送或部署；历史 ERP 手机验收不代表支持手机版。开发规则与带提示词规划已同步此边界。
+
+### 2026-09-10 第三批开发：店铺售后政策买家入口
+
+新增 `/shop/:slug/policy/returns`，从店铺页进入，使用真实 `/v1/shop/storefront/pages/returns?shop=...&country=...` 读取该商家不可变发布正文，按店铺、目的地和语言隔离查询缓存。仅展示有效发布版本中的可见 rich_text 正文，不回退到平台静态政策或旧 CMS 实验内容；未发布/不可见、加载失败分别提示，失败不显示缓存旧正文，正文按文本转义。保留 `/policy/*` 平台条款的独立含义，不宣称商家政策已获法律审核。ERP 仍只有桌面网页版。第三批其余开发并行进行，验证结果在执行记录中单独登记。
+
+第三批报价链路增量：详情、购物车和结账共用真实运费报价 hook；请求身份包含目的国、商家、准确 SKU、数量及价格复核版本，并传递取消信号。重报价期间不把旧金额当作当前报价，购物车按商家/币种组展示；结账国家同步到共享目的地，订单金额仍由服务端计算。报价身份契约测试及 Shopfront build 已通过，尚不将其称为真实浏览器乱序响应验收。
+
+第三批政策验收状态纠正：真实浏览器运行退出 1，发现新政策正文 helper 使用 `config.body`，而实际 ERP 快照返回 `config.text`，因此当前买家正文展示尚未验收通过；已向用户报告并请求修正。6 项 helper 测试不代表真实发布链路通过。店铺入口、跨店响应隔离、未发布 404 与网络错误/重试已通过，临时服务和数据库已清理。
+
+第三批报价最终类型检查未通过：`components/shopping.tsx:56` 新增报价展示有 3 个 `quote.data` 可能为 undefined 的类型错误。此前 Vite build 通过不替代类型检查；报价功能本批尚未完整验收。
+
+第三批 ERP 发布差异与日志已接入真实内部 RPC、商家/平台 API 和桌面装修器：从不可变快照计算模板及模块差异，日志展示发布、恢复、排期和取消等事实，人工操作者使用真实 ID，定时执行标为系统排程。无新增迁移。ERP API 合约、类型检查和构建通过；主线程用既有 Python 3.12 虚拟环境运行 `backend/tests/test_storefront_release_diff.py`，1 项测试通过。尚未完成新日志面板的真实浏览器验收，不宣称整个 T10 完成。
+
+第三批政策字段修复（2026-09-10）：已按真实 ERP 快照优先读取 `config.text`，兼容旧 `body`；显式空正文不会回退到旧正文。新增当前字段优先级及空值回归测试，真实浏览器复验进行中，原失败记录保留作为历史。
+
+第三批报价修正复验：`quote.data` 类型收窄已修复，Shopfront typecheck、报价生命周期 contract 和 build 均通过。生产 hook 复用中止响应丢弃函数，结账复用重报价/币种不匹配禁提交门禁；专属测试覆盖旧请求中止后完成、新请求返回和这些门禁。此为受控响应夹具的单元契约测试，不冒充真实浏览器或承运商 API 竞态验收。
+
+第三批政策真实浏览器复验通过：14 项全部通过、退出 0，覆盖 ERP 发布后两店准确正文与隔离、未发布、网络错误及重试显示实际正文，买家 390px 展示/整页宽度；ERP 始终按 1440px 桌面验收。23 项发布差异、排期、发布与开店清单相关后端回归均通过。政策字段失败已关闭；证据见 `docs/shop-development-batch-03-20260910.md`。均为本地隔离环境，不代表生产部署。
+
+第三批最终验收边界：两个已报告代码错误已修复；政策 14 项真实浏览器检查、8 项 helper 测试、23 项相关后端回归，以及 Shopfront 类型检查/报价契约/构建通过。ERP 新日志面板完整浏览器旅程仍未验收，最后一次本地 harness 未在有界等待内就绪；日志接口 200 不代替两版对比/操作者/恢复的 UI 断言。临时 ERP 服务已停止并清理，本批未提交、推送或部署。
+
+持续开发目标已启动：优先补第三批 ERP 日志真实浏览器旅程。验收脚本支持显式本地账号/Playwright 路径，等待真实保存响应后发布，并对照差异接口中的持久化操作者核验 UI；使用已经通过政策验收的隔离服务环境，不新增 ERP 手机要求。当前尚未记录此次日志验收通过。
+
+持续目标新增真实验收结果：ERP 两版发布及内容差异展示已通过浏览器断言；日志操作者断言失败，根因是发布后只刷新工作区/版本列表，未刷新首次读取为空的 publication-log 缓存。已报告并请求修复，不能将日志功能视为完整验收。报价新增 DOM 测试尚因 Node 24 navigator 夹具兼容问题未进入 hook，未冒充通过。
+
+持续目标 T09 集合绑定增量：装修 collection 先通过当前商家的真实分类接口验证 category_id，再将其映射为商品查询 category。类目缺失/不属于当前店铺时不再退回全店商品；数量限制 1..48，分类/商品请求失败与空目录分别显示。使用无 mock 回退的 storefront 专属 hooks，普通 grid 仍可展示全店商品。绑定契约、Shopfront 类型检查和生产构建通过；未做该集合新增行为的真实浏览器验收，不以构建通过替代 UI 证据。
+
+持续目标 T16 商家内容橱窗：新增 `/shop/:slug/journal` 及文章详情路由，从店铺进入真实已发布文章列表，支持服务端分页。列表、正文和关联商品请求均显式携带商家作用域；同名文章依商家隔离，不回退平台默认文章。文章正文按文本呈现，关联商品沿用准确卖家/SKU 链接。平台 `/journal` 路径保持不变；新能力的类型/行为及真实浏览器验收结果另行记录，不宣称整项 T16 完成。
+
+T16 内容橱窗本地验证：4 项路由/分页 helper 测试、Shopfront typecheck 和 build 均通过，构建生成独立 ShopJournalPage chunk；真实服务浏览器验证仍在执行，详见 `docs/shop-development-batch-04-20260910.md`。
+
+T16 真实浏览器验收：17 项通过、1 项失败。两店同名文章隔离、12+2 分页、准确商家/SKU 链接、draft 404、列表/详情断网重试通过；关联商品货架断网时静默消失，无错误提示和重试，该缺陷尚未修复，因此未宣称完整验收。临时服务及数据库已清理，证据见第四批记录。
+
+T09 集合真实浏览器首项断言未通过，后续场景未执行。失败分析发现脚本假定限量 1 时一定显示 Product One，而真实 API 默认为创建时间倒序及 ID 次序；请求虽携带准确 shop/category/limit 且返回 200，但未捕获正文，不能据此断言产品正确或错误。验收仍未通过，临时服务已清理。
+
+恢复持续目标后的日志修复：发布和恢复完成时同步失效当前页面 publication-log 查询，创建及取消排期也刷新同一页面的日志缓存；避免已发布成功却继续显示初次加载时的空日志。正在重跑真实桌面 ERP 旅程，结果另行记录。
+
+恢复目标后验收收口：ERP 发布日志缓存问题已修复，真实桌面 Playwright 10 项断言通过（两次发布、持久化差异、真实操作者、恢复日志和真实 API），ERP typecheck/build 通过。商家关联商品货架新增加载、错误、重试及请求隔离，商家内容真实浏览器 18 项全部通过，Shopfront typecheck 通过。相关临时服务/数据库均已清理；证据详见第三、四批记录，不代表生产部署或全部规划已完成。
+
+报价 DOM 生命周期补验通过：Node 24 测试夹具已修正，实际 React Query hook/DOM 探针下 12 项断言通过，覆盖目的国/SKU/数量变化、取消及旧响应晚到、重报价隐藏旧金额与禁提交、币种不匹配禁提交。使用受控异步报价夹具，不宣称真实承运商 API 或完整结账页浏览器验收。
+
+T09 集合真实验收已收口：修正测试对固定商品排序的假设后，真实响应与 DOM 一致，准确店铺/类目、limit=1、空/失效类目、第二商家和断网无旧商品均通过。继续对齐实际模块字段：主视觉渲染 image_url/subtitle/cta_url，富文本使用 text，网格尊重 columns；买家布局查询携带目的地/语言并对非 404 失败提供重试，不静默展示旧布局。图片仅使用已配置的真实资源，不伪造商品图片。新渲染增量正在验收。
+
+T08 属性编辑增量：已注册字段显示中文名和帮助说明，正文改用多行 textarea，字数与数量范围说明同步真实 schema，图片/跳转输入保留 http(s) 与站内相对路径支持；不改变提交 payload、自动保存、撤销重做或 ERP 桌面边界。字段元数据契约、6 项历史测试、ERP typecheck/build 通过。对应的已有浏览器脚本正同步 textarea 定位，不将字段契约冒充浏览器交互证据。
+
+模块真实浏览器已通过 25 项：已发布图片真正加载、subtitle/text、CTA 内部导航、US/CN 可见性和买家 1440px/390px 页面宽度，截图已查看。当前空商品环境未覆盖非空三列网格，已安排真实隔离商品补验，不把配置保存当作列布局通过。证据见第五批记录。
+
+T15 事件数据最小化增量：现有 legacy sender 不再发送网址查询串/片段或 referrer 凭据，meta 使用现有允许列表并排除自由搜索文本，归因扩展不能覆盖 event/session/path/meta。保留既有事件与服务端事实边界，不启用缺少同意来源的可选 v1 分析，不将此称为完整法律合规或完整 T15 交付。
+
+装修模块补验收口：31 项真实浏览器检查全部通过，包含真实 API 的 4 张隔离 TEST 商品卡、桌面 computed 三列/第四张换行、手机两列无溢出、US/CN 可见性、图片/CTA与独立空商家。临时服务和数据库已清理。T15 数据最小化 4 项载荷测试与 Shopfront typecheck 通过，不代表完整经营指标上线。
+
+T03/T08 生图素材接入：通过内置 imagegen 实际生成“匠心包装”装饰插画，保留 PNG 原稿并优化为 JPEG；与现有“环球探索”一起接入 ERP 主视觉素材选择。缩略图随 ERP bundle 提供，买家素材随 Shopfront 提供，不依赖 Codex 本机路径。点击只更新当前草稿，复用自动保存/撤销重做，不自动发布；明确标注 AI 插画、非商品实拍。来源、提示词和验收记录见素材台账。
+
+T17 本地前端回归统一入口：在 `MAPstore/webfront` 执行 `npm run verify:shop-development`，依次运行已交付的 10 组单元/契约检查、两应用类型检查与构建，失败即停止；要求 Node 22.6+。可显式使用 `-- --scope unit|typecheck|build --output /absolute/new-report.json`，报告保留所选范围、退出码和未执行项目，输出文件必须不存在。该入口明确不包含真实服务浏览器、后端回归或生产验收，不替代发布门禁。
+
+素材库真实验收通过 12 项：两张 ERP 缩略图、实际保存、撤销/重做/重载、无自动发布、手动发布及买家 1440px/390px 新图加载无溢出。临时服务和数据库已清理。经营漏斗新代码当前测试失败（erp_internal_api 缺少 platform_client 导入），已报告，未宣称交付完成。
+
+统一前端回归入口已实际执行：14/14 组通过（10 组单元/契约、两应用 typecheck 和 build），报告 `/tmp/map-shop-frontend-regression-20260910-b07.json`。这不覆盖后端，不能替代或掩盖当前经营漏斗接口缺导入的失败。
+
+T15 漏斗导入缺陷已修复，2 项原定向测试、前端契约和 ERP typecheck 通过。新增基于真实隔离 Order/退款回执模型的 UTC 半开窗口、币种、测试订单排除、商家作为其他店买家时的隔离和客户端伪支付事件不计 GMV 回归；这些是测试数据，不代表真实付款。真实浏览器经营面板仍在验收。
+
+T15 导入修复后的合并后端回归 6 项通过，覆盖 1/7/30/90 天 UTC 起含止不含、多币种、测试订单/跨店排除、退款确认窗口及客户端事件不参与 GMV。接口由认证租户限定；浏览/加购等旧平台事件缺少商家归属时返回 count:null，不伪装零或平台总数。完整商家流量漏斗仍未交付；真实浏览器面板验收进行中。
+
+T15 真实浏览器 13 项通过、1 项失败：商家隔离、多币种、订单/退款事实与窗口正确；断网刷新后仍显示旧金额，且与“未显示缓存”提示矛盾，尚未修复，不能宣称面板完整验收。证据和环境边界已记录在第七批文档。
+
+T15 漏斗失败状态修复：仅在当前请求成功且不处于刷新中时显示金额、阶段和来源；失败或刷新期间不继续展示旧缓存，并提供显式刷新/重试。该修复仅针对新增商家经营漏斗区，不宣称已修复统计页所有旧接口。真实浏览器复验进行中。
+
+统一前端回归新增商家漏斗 UI 契约组，默认共 15 组；真实漏斗浏览器与后端测试仍是独立证据。商家浏览/加购采集规则已向业务方征询，未确定前不启用可选分析，也不使用平台总量冒充商家数据。
+
+### 2026-09-10 商家漏斗复验与分析同意决策
+
+商家经营漏斗在刷新和请求失败时隐藏旧数据，并提供重试。隔离真实服务 Playwright 复验 16 项通过，涵盖商家隔离、多币种、失败态及重试恢复；本地统一前端回归 15/15 组通过。这些结果不代表生产环境验收。
+
+买家分析采用明确主动同意、可随时撤回的规则，不影响浏览、购物车和下单。正在实现服务端持久化同意凭据与 Shopfront 偏好入口；在端到端验收完成前，不将浏览/加购漏斗标记为已交付，也不使用平台总量替代商家数据。ERP 仍仅支持桌面浏览器。
+
+第八批进度补充：Shopfront 已写入分析偏好入口、服务端状态桥接和采集门控；新增真实服务验收 harness 与 Playwright 脚本。前端 consent 契约断言已通过，但 Node 环境创建 BroadcastChannel 导致测试进程不退出，后续检查尚未完成，已报告并等待修复确认。真实服务同意闭环尚未验收，不能视为可选分析已交付。
+
+分析同意凭据表 `shop_analytics_consent_receipts` 已登记为 Order 数据库归属，新增迁移 `0197` 依赖 `0196`。凭据迁移不支持删除数据式降级，以保留撤回记录；这不代表迁移已部署或端到端验收完成。
+
+分析同意初轮浏览器结果：当前 Shopfront 源码构建通过；默认不采集相关 3 项检查通过，同源授权 POST 返回 200。完整验收因脚本读取 Origin 的方式错误中止，需要改用 Playwright `request.allHeaders()` 后复验；该修正已向用户报告请求确认，不能据初轮结果宣称撤回和跨标签闭环通过。
+
+同意边界测试新增 `backend/tests/test_shop_analytics_consent_boundaries.py`，覆盖缺失/伪造 Origin、伪造转发头不授予同意、未知 Cookie 不允许 legacy 或客户端 consent 绕过，以及拒绝时 Secure/HttpOnly/SameSite 属性；测试结果以执行记录为准。
+
+用户已明确批准修复并继续验收：恢复 Node 浏览器环境守卫修正，以及 Origin 验收脚本修正和真实服务复验。此前新增的服务端同意与安全边界测试共 11 项通过；完整浏览器闭环仍以本轮实际结果为准。
+
+分析同意 Node 环境守卫已修复，consent/v1 契约、最小化 4 项、Shopfront 类型检查及构建均以退出码 0 完成。真实浏览器确认授权 Cookie 实际送达且 HttpOnly/SameSite=Strict；验收脚本的请求 Origin 与响应 Set-Cookie 均使用 Playwright allHeaders 读取，避免安全头被简化接口省略造成误报。完整闭环正在复验。
+
+完整浏览器复验仍未通过：同意 Cookie 和 receipt 相关前 6 项通过，但已同意买家整页导航的 page_view 在异步同意状态加载前被门控丢弃，状态确认后未重发，第 7 项失败。已报告并请求仅补记确认同意后的当前页面一次，不追溯历史；撤回及跨标签完整验收尚未完成。
+
+用户已批准修复同意状态异步加载导致的当前页浏览漏记：仅在服务端确认 granted 后记录当前页面一次，不补采同意前历史，不因重渲染重复计数。正在修复并准备重跑真实服务闭环。
+
+当前页同意加载修复后，真实隔离服务经 Vite → Platform gateway 的 Playwright 同意闭环 16/16 项通过，覆盖真实事件落库、跨标签撤回、旧凭据拒绝、跨源拒绝和失败关闭。新增商城手机浏览器专项 `backend/tests/shop_analytics_consent_mobile_playwright.cjs`，不扩展 ERP 手机支持；完整结果见第八批记录。
+
+第八批买家分析同意闭环已完成本地验收：桌面真实服务 Playwright 16/16、商城手机视口 7/7、后端同意与边界 11 项通过，相关前端契约、类型检查和构建通过。记录见 `docs/shop-development-batch-08-20260910.md`。这不表示生产上线或 T15 全部完成，商家浏览/加购数据归属与聚合仍需独立交付。
+
+### 第九批商家行为归属（开发中）
+
+继续实现 product_view/add_to_cart 从买家主动同意、真实商品行为到服务端商家归属及 ERP 聚合的闭环。客户端不具备商家归属权威；历史无归属事件不猜测回填，浏览器事件不参与 GMV/退款。实施、分工、验收标准见 `docs/shop-development-batch-09-20260910.md`，当前尚未验收。
+
+第九批前端已接入版本化商品浏览/加购事件、顶层商品与 SKU、独立动作幂等键，以及异步确认同意后的当前商品门控；相关前端契约、类型检查和构建通过。服务端归属及真实商家聚合仍在实施，不将前端通过标为整个 T15 完成。
+
+第九批后端实施后定向验收发现商家漏斗缺少 `set_tenant_context` 导入：1 项通过、7 项因 NameError 失败。已请求修复确认；商家归属统计与 PostgreSQL 隔离尚未验收通过，不可据已写代码标记完成。
+
+用户已批准补齐第九批缺失导入并继续验收。复验脚本预读发现 API 地址前缀、商品事件等待条件、撤回前打开偏好面板三处问题，已请求一并修正，尚未作为通过证据。
+
+新增 `test_merchant_attribution_migration.py`，在隔离 PostgreSQL 直接执行 0198 升级并检查重复执行、归属索引和历史未归属事件保持 NULL。测试不连接生产；结果见第九批执行记录。
+
+第九批缺失导入修复后，定向后端测试 9 项通过、无失败/跳过，包含真实 PostgreSQL 普通角色强制 RLS；额外 0198 迁移测试 1 项通过，确认历史未归属事件不回填。浏览器商家闭环仍待脚本修正及实际复验，未上线。
+
+用户已确认第九批三处验收脚本修复：行为 API 使用商城 origin 下的 /v1 路径、准确等待 product_view 而非 page_view、撤回前重开分析偏好面板。保留断言，恢复真实服务浏览器验收。
+
+第九批三处已批准脚本问题修复后，真实浏览器前 17 项通过：商品浏览/加购落库与商家计数、跨店隔离、伪造归属无效、幂等与无效商品排除均通过。第 18 项将缺失商品字段错误构造成 null，而接口 product_id 为默认空字符串的非空类型，完整脚本因此未通过；已请求区分缺失字段与非法类型后复验。撤回及 ERP 页面末尾验收尚未执行。
+
+用户已批准修正缺失字段用例：不提供 product_id 时验证 204 且无事件；另以独立用例验证 null 返回 422 且无事件。重新运行完整真实浏览器验收，不改变产品校验。
+
+真实商家行为验收按实际 UI 流程关闭加购后打开的购物车抽屉，再操作分析偏好；不使用 force 点击穿透模态遮罩。缺失字段与 null 两项边界已通过，完整脚本继续复验。
+
+第九批商家浏览/加购真实归属与 ERP 聚合闭环已本地验收：真实服务 Playwright 21/21 项通过，后端 9 项（含 PostgreSQL RLS）及迁移 1 项通过，前端契约/类型检查/构建通过。详见 `docs/shop-development-batch-09-20260910.md`。商家行为以服务端 Catalog/Platform 权威确认，不接受客户端归属覆盖，旧无归属事件不猜测回填。此结果不等于全部 T15 完成或生产上线。
+
+### 第十批结账行为归属（开发中）
+
+正在补齐 begin_checkout 的真实商品集合归属，以及 payment_redirect 的订单服务专用短期凭据校验。浏览器事件只用于行为计数，不作为付款/退款或 GMV 事实；实现及验收边界见 `docs/shop-development-batch-10-20260910.md`，当前尚未验收。
+
+第十批前端子任务已实现并通过相关契约、类型检查和构建：当前真实结账分组+同意就绪后发送开始结账；跳转行为使用实际 Order id 与专用短期令牌，缺凭据不采集、不阻断支付导航。后端与真实浏览器验证尚未完成。
+
+第十批后端非 RLS 定向 9 项通过；临时 PostgreSQL 恢复后，新阶段 RLS 专项 1 项通过。跳转凭据绑定订单、商家、用途和服务端幂等键，TTL 300 秒，前端正在补齐最终绑定键对接。真实浏览器及外部支付边界尚未完成验收，服务层测试不冒充真实下单或付款。
+
+第十批前端已完成后端专用凭据与绑定幂等键的最终对接，相关契约、类型检查、构建通过。仍等待真实服务浏览器证据，不能以此宣称已完成外部支付验收。
+
+第十批验收暂未通过：统一前端回归在报价 DOM 生命周期测试因 Node/JSDOM BroadcastChannel 残留句柄超时，仅 6/15 组完成；真实结账脚本跳到 /cart 后找不到原购物车抽屉的分组链接，止于首项。已请求修正 window 自身 BroadcastChannel 来源与脚本实际链接流程，未将超时视作通过。
+
+用户批准后已修复第十批两处验收问题：分析同步只使用浏览器 window.BroadcastChannel，避免 Node/JSDOM 句柄；真实结账验收直接点击已打开购物车抽屉中的分组链接。统一回归及真实服务检查重新执行中。
+
+统一前端回归修复后 15/15 组通过。真实 DOM 定位进一步确认抽屉“结算这一组”为 button 而非 a 链接；同一已授权脚本定位修正改为点击实际按钮，并从真实跳转 URL 校验 group，不猜测分组键。
+
+第十批本轮统一前端回归 15/15 组通过。开始结账真实浏览器前 7 项通过，但幂等校验尚未通过：同键变更合法商品集合仍返回 204，未按约定返回 409；已向用户请求修复商品/变体集合的幂等绑定，未放宽验收断言。
+
+用户已批准继续修复上述幂等问题。后端绑定准确商品/变体集合，真实服务验收分别检查同店合法变更返回 409、混店请求不采集；修复和复验进行中，尚不计为本批完成。ERP 验收仅覆盖桌面网页版。
+
+第十批幂等修复已落盘：经校验并规范化的 product_ids 与 checkout_items 商品/变体集合参与事件指纹；同键合法集合变化返回 409。后端定向 9 项通过，前端相关契约、类型检查及构建通过。真实服务 Playwright 前 9 项通过，包括合法商品集合冲突和订单凭据仅计一次；第 10 项脚本误用登录响应不存在的顶层 tenant_id，与事件 seller 比较后失败。数据库定向检查确认该事件归属、版本、同意字段符合预期，meta 不含 analytics_redirect_token 字段；这不代替整套隐私验收。等待修正脚本使用已认证漏斗返回的 tenant_id 后继续检查，当前本批仍未完成，未宣称真实支付提供方验收通过。
+
+用户确认后已修正第十批脚本：使用认证漏斗 afterRedirectA.tenant_id 校验事件归属，保留版本、同意及令牌不落库断言。正在重新签发隔离测试凭据并复验。
+
+商家 tenant_id 来源修正后的真实 Playwright 复验前 12 项通过，包括事件归属、令牌字段不落库、伪造和订单不匹配请求排除。第 13 项过期凭据检查失败：隔离过期 proof 与之前已成功记录的有效 proof 共用订单及幂等键，脚本却要求该键无事件行，属于用例前置条件冲突。尚未修改该新增问题；建议过期用例在有效 proof 首次提交前执行，保留 204、无事件行及漏斗计数不变全部断言。日志 `/tmp/map-merchant-checkout-tenant-fix.log`。后续撤回及 ERP 页面检查尚未完成。

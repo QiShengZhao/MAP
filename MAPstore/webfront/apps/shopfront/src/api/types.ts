@@ -146,12 +146,18 @@ export interface CartItem {
 }
 
 export interface CheckoutResult {
+  /** Canonical Order identifier from the Order service, never a display number. */
+  id: string;
   order_id: string;
   order_no: string;
   total_cents: number;
   checkout_url: string;
   expires_at?: string | null;
   guest_token?: string | null;
+  /** Opaque, short-lived capability signed by Hume for payment_redirect only. */
+  analytics_redirect_token?: string | null;
+  /** Server-issued idempotency key bound to that redirect capability. */
+  analytics_redirect_idempotency_key?: string | null;
 }
 
 export interface OrderItemSummary {

@@ -5,7 +5,8 @@
  * Unknown/denied events are dropped before fetch; telemetry never blocks order
  * creation or navigation.
  */
-import { analyticsDevice, legacyAttribution, sendLegacyShopEvent } from "@/lib/analytics";
+import { sendShopfrontSignal } from "@/lib/analytics";
+import type { AnalyticsConsent } from "@/state/analytics-consent";
 
 /** Backend operational funnel allowlist. Search/intent events use the separate
  * trackShopEvent entrypoint and remain blocked until a real consent authority. */
@@ -18,22 +19,33 @@ export type FunnelEvent =
 
 interface TrackExtra {
   product_id?: string;
+  product_ids?: string[];
   order_id?: string;
   variant_id?: string;
+  checkoutItems?: Array<{ product_id: string; variant_id?: string }>;
   placement?: string;
   meta?: Record<string, unknown>;
+  /** Kept out of meta/context and passed only to the versioned transport. */
+  analyticsRedirectToken?: string | null;
+  /** Hume-issued key; only payment_redirect may use it as its request key. */
+  analyticsRedirectIdempotencyKey?: string | null;
+}
+
+/** Product detail waits for consent, then records only the product currently on screen. */
+export function shouldTrackCurrentProductView(consent: AnalyticsConsent, productId: string | undefined, lastTrackedProductId: string) {
+  return consent === "granted" && Boolean(productId) && productId !== lastTrackedProductId;
 }
 
 export function trackFunnel(event: FunnelEvent, extra: TrackExtra = {}): void {
-  // Compatibility path only: until shopfront has a real consent authority,
-  // these established non-query funnel events remain legacy, unkeyed signals.
-  sendLegacyShopEvent(event, extra.meta || {}, {
-    product_id: extra.product_id || "",
-    order_id: extra.order_id || "",
-    variant_id: extra.variant_id || "",
-    placement: extra.placement || "",
-    device: analyticsDevice(),
-    path: window.location.pathname + (window.location.hash || ""),
-    ...legacyAttribution(),
+  sendShopfrontSignal(event, {
+    product_id: extra.product_id,
+    product_ids: extra.product_ids,
+    variant_id: extra.variant_id,
+    checkoutItems: extra.checkoutItems,
+    order_id: extra.order_id,
+    placement: extra.placement,
+    meta: extra.meta,
+    analyticsRedirectToken: extra.analyticsRedirectToken,
+    analyticsRedirectIdempotencyKey: extra.analyticsRedirectIdempotencyKey,
   });
 }

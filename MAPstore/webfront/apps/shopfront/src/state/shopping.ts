@@ -50,7 +50,7 @@ function save(next: ShoppingState) {
 export const shoppingStore = {
   getSnapshot: () => state,
   subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; },
-  setCountry(country: string) { save({ ...state, country }); },
+  setCountry(country: string) { save({ ...state, country: country.trim().toUpperCase() }); },
   view(item: RecentProduct) { save({ ...state, recent: [item, ...state.recent.filter(p => p.id !== item.id || (p.shop || "") !== (item.shop || ""))].slice(0, 12) }); },
   clearRecent() { save({ ...state, recent: [] }); },
   saveSearch(item: SavedSearch) { save({ ...state, searches: [item, ...state.searches.filter(s => s.search !== item.search)].slice(0, 12) }); },
