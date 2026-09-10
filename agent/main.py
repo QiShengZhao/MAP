@@ -12,11 +12,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.config import settings
+from map_platform.config import settings
 # 激活 AgentDef/WorkflowDef/Skill 的版本快照监听器。该副作用属于 Agent
 # 运行边界，不能放在共享 app.domain 初始化中，否则 X 应用会反向依赖 Agent。
 from app.domain import version_models as _version_models  # noqa: F401
-from app.observability.tracing import setup_tracing
+from map_platform.observability.tracing import setup_tracing
 from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from app.api import (
     routes_agent,
@@ -41,7 +41,7 @@ from agent import internal_api
 async def lifespan(app: FastAPI):
     setup_tracing("agent-service")
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
-    from app.infra.nacos_registry import deregister_app, register_app
+    from map_platform.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "agent", port=8030)
     from agent.intelligence.trajectory_archive import trajectory_archive_loop
     archive_worker = asyncio.create_task(trajectory_archive_loop())

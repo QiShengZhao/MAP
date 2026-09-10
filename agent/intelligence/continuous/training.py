@@ -485,7 +485,7 @@ return {1, ''}
                  *, key_prefix: str = "continuous-training:pacing:v1") -> None:
         if redis_client is None:
             try:
-                from app.infra import redis_client as infra_redis
+                from map_platform import redis_client as infra_redis
                 redis_client = infra_redis.redis_client
             except Exception as exc:  # pragma: no cover - import environment
                 raise PacingLedgerUnavailable("pacing authority unavailable") from exc

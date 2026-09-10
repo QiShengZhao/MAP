@@ -26,6 +26,7 @@ class AgentReq(BaseModel):
     as_tool: bool = False
     is_default: bool = False
     enabled: bool = True
+    application_id: str = ""
 
 @router.post("")
 async def create_agent(req: AgentReq, auth=Depends(require_admin), db=Depends(get_db)):

@@ -132,10 +132,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.eval_models import EvalRegistryRun, EvalRegistrySuite
 from agent.domain.models import AgentDecision, DecisionOutcome
-from app.infra import db as db_mod
+from map_platform import db as db_mod
 from app.infra import eval_registry_repo as repo
-from app.infra.db_bindings import CATALOG
-from app.infra.redis_client import redis_client
+from map_platform.db_bindings import CATALOG
+from map_platform.redis_client import redis_client
 
 log = logging.getLogger("eval-divergence")
 

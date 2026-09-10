@@ -56,10 +56,10 @@ import logging
 from sqlalchemy import select
 
 from app.domain.eval_models import EvalRegistrySuite
-from app.infra import db as db_mod
-from app.infra.db_bindings import PLATFORM
+from map_platform import db as db_mod
+from map_platform.db_bindings import PLATFORM
 from agent.intelligence.eval_registry import divergence as div
-from app.scheduling import registry
+from agent.scheduling import registry
 
 log = logging.getLogger("eval-divergence-timer")
 

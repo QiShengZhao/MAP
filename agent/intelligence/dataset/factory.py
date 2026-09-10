@@ -279,8 +279,8 @@ class LakeManifestStore:
         self.bucket = bucket
 
     async def put_manifest(self, key: str, body: bytes) -> None:
-        from app.infra import lake
-        from app.infra.object_storage import object_storage
+        from agent.data import lake
+        from map_platform.object_storage import object_storage
 
         bucket = self.bucket or lake.DATASETS_BUCKET
         await lake.ensure_buckets((bucket,))

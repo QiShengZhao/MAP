@@ -94,10 +94,10 @@ from enum import Enum
 from sqlalchemy import delete, func, select
 
 from app.domain.models import MemoryItem, Message, RunEvent, uid
-from app.eventbus.schemas import ENV_VALUES
-from app.infra import db as db_mod
-from app.infra import lake
-from app.infra.db_bindings import PLATFORM
+from agent.data.eventbus.schemas import ENV_VALUES
+from map_platform import db as db_mod
+from agent.data import lake
+from map_platform.db_bindings import PLATFORM
 from agent.intelligence.governance.retention import _DENYLIST_KEYWORDS
 
 log = logging.getLogger("governance.deletion")

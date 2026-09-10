@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Protocol
 
-from app.infra import lake
+from agent.data import lake
 
 
 RAW_BUCKET = lake.RAW_BUCKET

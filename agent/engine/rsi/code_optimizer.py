@@ -30,7 +30,7 @@ def ld_enabled_for(*, tenant_id: str, env: str) -> bool:
     globally enabled, only ``sim`` and an explicit tenant allowlist are
     eligible; an empty allowlist therefore keeps the lane closed.
     """
-    from app.config import settings
+    from map_platform.config import settings
     return bool(settings.RSI_LD_ENABLED and env == "sim"
                 and tenant_id
                 and tenant_id in set(settings.RSI_LD_TENANT_ALLOWLIST or ()))

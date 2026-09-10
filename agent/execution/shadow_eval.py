@@ -27,7 +27,7 @@ def _model_caller_from_router(tenant_id: str, tenant_token: str, model: str):
     否则记 0.0），不参与真实的终止判据——回放本身复用的是 ReActStrategy
     默认的三重终止条件。
     """
-    from app.runtime.model_router import ModelRouter
+    from agent.llm_runtime.model_router import ModelRouter
     router = ModelRouter.get()
 
     async def _call(messages, tools):

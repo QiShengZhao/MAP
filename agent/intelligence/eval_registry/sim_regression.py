@@ -93,7 +93,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from app.scheduling import registry
+from agent.scheduling import registry
 from scripts.sim_90day_run import DomainRunResult, run_all
 
 log = logging.getLogger("sim-regression")

@@ -219,7 +219,8 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 | **数据库账号** | 每个商城库的 migration/admin owner 与 runtime 登录分离；runtime 为 `NOSUPERUSER NOBYPASSRLS`，只持有本库表与 sequence 的数据面权限 |
 | **Agent 引擎** | 二期四引擎与三期智能闭环统一归属 `agent` 微服务：`agent/engine`、`agent/execution`、`agent/intelligence`；旧 `backend/app/{engine,execution,intelligence}` 命名空间已删除 |
 | **X 应用边界** | 电商唯一物理实现位于 `MAPstore/`：微服务、Commerce Pack、纯电商模型/适配器、ERP/Storefront 源码与构建产物；旧目录与兼容符号链接均已删除，消费者直接使用 `MAPstore.*` |
-| **镜像边界** | `agent/Dockerfile` 承载 Agent 实现；`MAPstore/services/Dockerfile.microservice` 使用 catalog/order/support/erp 四个显式 stage，每个镜像只复制本服务、本域模型、contracts 与最小 runtime，不复制完整 `backend/app` 或其他商城服务实现 |
+| **共享内核** | `map_platform/` 包抽取通用基础设施（config / db / redis / object_storage / nacos / tracing），`backend/app/` 保留 re-export 兼容层；`agent/` 内部已直接引用 `map_platform.*` / `agent.*`，仅 `app.domain.*` ORM 模型与 `app.infra` 治理仓库仍走 `app.*` 路径 |
+| **镜像边界** | `agent/Dockerfile` 承载 Agent 实现：仅复制 `map_platform/` + `agent/` + `backend/app/`（domain ORM + 治理仓库）+ `MAPstore/packs/`（Commerce Pack），不复制完整 `backend/` 或 `MAPstore/services/`；`MAPstore/services/Dockerfile.microservice` 使用 catalog/order/support/erp 四个显式 stage，每个镜像只复制本服务、本域模型、contracts 与最小 runtime |
 | **数据面** | 本机 compose：`doris-fe` + `doris-be` 单节点（[ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md)）；交易面 VPS 与分析数据面分离，商城不依赖 Doris 才能提供基础服务 |
 
 | 组件 | 职责 |
@@ -228,10 +229,10 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 | **shop-catalog / shop-order / shop-erp / shop-support** | 商品目录 · 交易履约 · 商家后台 · 客服工单 |
 | **agent** | Agent 能力面：agents / models / memories / skills，以及 Run / Workflow / Eval / Experiment / RSI API |
 | **worker** | Agent 服务的执行进程，从 `agent.execution.worker` 消费 Run 队列（compose replicas=3） |
-| **scheduler** | 卡住 Run 恢复、审批过期、paused Run 自动 requeue |
+| **scheduler** | 卡住 Run 恢复、审批过期、paused Run 自动 requeue（实现位于 `agent/scheduling/`，`app/scheduling/` 保留 re-export 兼容层） |
 | **event-relay / audit-writer / risk-consumer** | Kafka 事件分流、审计落库、风控评估 |
 | **Flink** | 1 分钟窗口 7 指标聚合 → `risk-metrics`（JSON）；`flink-submit` 自动提交；默认 checkpoint 写 MinIO（`s3://map-flink-checkpoints/`） |
-| **Doris** | 分析仓（事实 / ODS / DWD / MV）；routine load 消费 JSON topic；查询走 `app.analytics`（强制 tenant/env 谓词） |
+| **Doris** | 分析仓（事实 / ODS / DWD / MV）；routine load 消费 JSON topic；查询走 `agent.data.analytics`（强制 tenant/env 谓词；`app.analytics` 保留 re-export 兼容层） |
 | **sandbox-reaper** | 清理过期沙箱 |
 | **burn-monitor / billing-reporter** | 预算燃烧率、Stripe 用量上报 |
 | **nacos / new-api** | 配置与服务注册（可关）；LLM 网关 |
@@ -277,6 +278,31 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
+#### 控制面 → 执行层桥接（application_id 数据隔离）
+
+Agent 通过 **控制面（Configuration Center）** 与 X 应用建立联系，实现数据隔离与能力发现：
+
+```
+AgentDef.application_id → Run.application_id → Runner.resolve_tool_registry(application_id)
+    ↓
+控制面查询（AGENT_CONTROL 库）
+    ↓
+discover capabilities + bindings + connectors
+    ↓
+ConnectorRuntime.invoke() → HTTP 调用应用 API
+```
+
+| 桥接组件 | 文件 | 职责 |
+|---|---|---|
+| 数据穿透 | `models.py` · `routes_run.py` · `queue.py` · `worker.py` · `runner.py` | application_id 从 API → Run → Queue → Worker → Runner 全链路携带 |
+| 桥接入口 | `tool_registry_bridge.py` | `resolve_tool_registry(policy, application_id)` — async，application_id 非空时查控制面 |
+| 传输层 | `control_plane/transport.py` | HttpConnectorTransport · EnvSecretResolver · AllowAllPolicyChecker |
+| 合约适配 | `control_plane/adapter.py` | ORM 行 → Pydantic 合约 → ToolSpec + handler 工厂 |
+| 运行时工厂 | `control_plane/runtime_factory.py` | `build_application_registry_view()` — 加载应用能力，构建合并工具视图 |
+| 策略接线 | `control_plane/api.py` | `get_control_policy()` 从 DB 加载 active capabilities → ControlPlanePolicy |
+
+**向后兼容**：application_id 为空时，Runner 行为与桥接前完全一致（旧表 14 个平台工具）。
+
 ---
 
 ## ☁️ 免费云服务映射
@@ -311,11 +337,11 @@ ERP「数据统计」页的「运营分析」卡片按 7/30 天聚合商家使�
 |---|---|---|---|
 | ① | 用户发消息 | 控制台 / REST / WebSocket | `app/api/routes_run.py` |
 | ② | 鉴权与权限 | JWT(kid 轮换) → TenantMember → Workspace + RLS | `app/api/deps.py` |
-| ③ | 创建 Run 入队 | 事务落库 → Kafka/Redis（按 tenant 分区有序） | `app/scheduling/queue.py` |
+| ③ | 创建 Run 入队 | 事务落库 → Kafka/Redis（按 tenant 分区有序） | `agent/scheduling/queue.py` |
 | ④ | Worker 启 Runner | 消费组 + 分布式锁 + XAUTOCLAIM 故障接管 | `agent/execution/worker.py` |
-| ⑤ | 模型推理 | 成本评分选路 → 熔断 failover → 流式 delta | `app/runtime/model_router.py` |
-| ⑥ | ToolCall 守卫 | AST 危险命令 + SSRF + 租户策略 + 预算预占 | `app/runtime/guardrails.py` |
-| ⑦ | 审批/沙箱执行 | HITL 阻塞 + gVisor Pod exec（容器复用） | `app/runtime/sandbox.py` |
+| ⑤ | 模型推理 | 成本评分选路 → 熔断 failover → 流式 delta | `agent/llm_runtime/model_router.py` |
+| ⑥ | ToolCall 守卫 | AST 危险命令 + SSRF + 租户策略 + 预算预占；application_id 非空时从控制面发现应用能力 | `agent/llm_runtime/guardrails.py` · `agent/execution/tool_registry_bridge.py` |
+| ⑦ | 审批/沙箱执行 | HITL 阻塞 + gVisor Pod exec（容器复用） | `agent/llm_runtime/sandbox.py` |
 | ⑧ | 结果回填 | Message 落库 + 摘要/记忆写入 + Artifact + Usage + 事件广播 | `agent/execution/runner.py` |
 
 ---
@@ -487,6 +513,7 @@ queued ──► running ──► awaiting_approval ──► running
 - Docker & Docker Compose v2
 - Python 3.12+（本地开发可选）
 - 运行 Agent 需配置 **OPENAI_API_KEY**（或自定义 Provider）
+- 控制面桥接默认环境 `MAP_AGENT_ENV=sim`（sim | prod），与应用注册时的 env 对应
 
 ### 60 秒启动（本地 mock 沙箱，默认 Redis 事件总线）
 
@@ -556,7 +583,7 @@ DATABASE_URL=postgresql+asyncpg://agent_admin:agent_admin@localhost:5433/agent_p
 # 后端代码在 backend/ 下运行，根目录 agent 包通过 PYTHONPATH 注入
 PYTHONPATH=.. uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload   # 终端 1
 PYTHONPATH=.. python -m agent.execution.worker                          # 终端 2
-PYTHONPATH=.. python -m app.scheduling.scheduler                        # 终端 3
+PYTHONPATH=.. python -m agent.scheduling.scheduler                        # 终端 3
 ```
 
 ### 数据库迁移
@@ -565,7 +592,7 @@ PYTHONPATH=.. python -m app.scheduling.scheduler                        # 终端
 cd backend
 alembic current                    # 以目标数据库实际状态为准
 alembic heads                      # 当前仓库存在平台/偏好与电商 outbox 的并行 head
-alembic history                    # 0001 初始 schema → … → 0127–0130 电商/实验执行链
+alembic history                    # 0001 初始 schema → … → 0152 数据集发布 → 0153 application_id 桥接
 alembic revision --autogenerate -m "describe change"
 alembic upgrade head
 ```
@@ -641,7 +668,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │       ├── 20260819_0128_experiment_execution.py     #   Shadow / Report 落表
 │   │       ├── 20260819_0129_order_erp_stock_outbox.py   #   订单库存 outbox
 │   │       └── 20260819_0130_order_domain_events.py      #   订单领域事件
-│   ├── analytics/                     # 三期数据面（与 app/analytics 查询层分开）
+│   ├── analytics/                     # 三期数据面（与 agent.data.analytics 查询层分开）
 │   │   ├── ddl/                       #   000 库 → 007 冷热策略（维/事实/ODS/DWD/MV）
 │   │   ├── ingest/                    #   routine_load · pg_sync · domain_events_bridge
 │   │   ├── doris/ (fe.conf · be.conf)
@@ -656,15 +683,37 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   ├── requirements.txt · requirements-dev.txt · requirements-flink.txt
 │   └── alembic.ini · pytest.ini
 │
+├── map_platform/                  # 📦 共享平台内核（从 backend/app/infra 抽取的通用基础设施）
+│   ├── config.py                     # Settings 全局配置（Nacos 覆盖 + 生产硬化校验）
+│   ├── db.py · db_bindings.py        # 异步 SQLAlchemy 会话层 + 6 逻辑库归属注册表
+│   ├── db_base.py                    # DeclarativeBase + uid/now 工具
+│   ├── redis_client.py               # Redis 单例
+│   ├── object_storage.py             # S3/MinIO 对象存储
+│   ├── nacos_client.py · nacos_registry.py  # 配置中心 + 服务注册
+│   ├── simple_cache.py               # TTL 缓存（Redis 降级内存）
+│   └── observability/tracing.py      # OpenTelemetry OTLP
+│   # backend/app/ 保留 re-export 兼容层，现有 app.* 导入路径不变
+│   # agent/ 内部已直接引用 map_platform.* / agent.*（Phase 4 完成）
+│   # 仅 app.domain.* ORM 模型与 app.infra 治理仓库仍走 app.* 路径
+│
 ├── agent/                         # 🤖 智能体微服务（二期四引擎 + 三期智能闭环的唯一实现）
 │   ├── main.py                        # Agent API 入口（定义/记忆/技能/执行/工作流/Eval/Experiment/RSI）
 │   ├── __init__.py                    # 对外能力入口（AgentRegistry / ToolRegistry / MemoryService …）
-│   ├── Dockerfile · requirements.txt  # 独立 Agent 镜像；包含共享平台层与 Commerce Pack
-│   ├── runtime/ (agents.py · state.py · tools.py)
+│   ├── Dockerfile · requirements.txt  # 独立 Agent 镜像；仅复制 map_platform + agent + backend/app(ORM) + MAPstore/packs
+│   ├── runtime/ (agents.py · state.py · tools.py)  # Agent 执行运行时（状态机/工具上下文）
+│   ├── llm_runtime/                   # LLM/沙箱运行时（从 app/runtime/ 迁入；model_router · guardrails · sandbox · approval · budget · mcp_client）
+│   ├── platform_services/             # Agent 平台服务（从 app/platform_services/ 迁入；billing · usage · cost · newapi · policy · pipeline_health）
+│   ├── data/                          # 数据中台（从 app/ 迁入；lake · eventbus · analytics）
+│   │   ├── lake.py                       # 原始数据湖三桶分层
+│   │   ├── eventbus/ (bus · kafka · avro · dlq · archiver · consumers)  # 事件总线
+│   │   └── analytics/ (service · reports · data_api · data_quality · metrics/registry)  # 分析查询层
+│   ├── scheduling/                    # 调度注册器与定时任务（从 app/scheduling/ 迁入；registry · queue · lock · scheduler · guard_metrics_job）
+│   ├── packs/                         # Domain Pack 落地层（从 app/packs/ 迁入；platform/tools · assembly · seo）
 │   ├── memory/service.py              # 会话摘要 + 长期记忆
 │   ├── skills/ (catalog.py · importer.py)
 │   ├── engine/                        # 二期 Loop · Graph · Harness · RSI · Eval · Reward · Failure
-│   ├── execution/                     # Worker · Runner · 状态机 · Pause/Resume · Workflow
+│   ├── execution/                     # Worker · Runner · 状态机 · Pause/Resume · Workflow · tool_registry_bridge（控制面桥接入口）
+│   ├── control_plane/                 # 控制面：contracts · registry · policy · runtime · api · transport · adapter · runtime_factory
 │   └── intelligence/                  # 三期 Eval Registry · Outcome · Reward · Experiment · Governance
 │
 ├── MAPstore/                       # 🛒 首个垂直 X 应用：跨境电商（唯一物理实现目录）
@@ -800,7 +849,7 @@ GET  /v1/auth/oauth/{provider}/callback OAuth 回调
 <summary><b>对话与运行（Agent 引擎）</b></summary>
 
 ```http
-POST   /v1/messages                 发消息 → 创建 Run
+POST   /v1/messages                 发消息 → 创建 Run（可选 application_id → Runner 从控制面发现应用能力）
 GET    /v1/runs/{id}               Run 详情
 POST   /v1/runs/{id}/cancel        终止 Run
 GET    /v1/runs/{id}/events        Run 事件流
@@ -821,7 +870,7 @@ GET    /v1/approvals               待审批列表
 POST   /v1/approvals/{id}/decide   审批决定
 
 # 智能体与模型
-POST   /v1/agents                  创建智能体
+POST   /v1/agents                  创建智能体（可选 application_id → 关联控制面注册的应用）
 GET    /v1/agents                  智能体列表
 PUT    /v1/agents/{agent_id}       更新智能体
 GET    /v1/models                  模型列表（含路由策略）
@@ -1376,7 +1425,7 @@ pytest --cov=app --cov-report=html     # 覆盖率报告
 | 交易面 VPS Compose 分服务、不迁移整站 K8s（T-BIZ4） | 二期瓶颈是功能覆盖而非编排；K8s 清单保留作沙箱/重估 |
 | 交易面与数据面分离（ADR-01） | 云侧 VPS 扛不住 Doris；分析栈本机 compose，故障不伤交易 |
 | `risk-metrics` 走 JSON 而非 Avro | 生产者本就是 `SimpleStringSchema`；Doris 直连现 topic，无需桥接 |
-| 分析查询强制拼 tenant/env 谓词 | 杜绝调用方旁路过滤；查询层（`app.analytics`）与灌数层（`backend/analytics`）分家 |
+| 分析查询强制拼 tenant/env 谓词 | 杜绝调用方旁路过滤；查询层（`agent.data.analytics`）与灌数层（`backend/analytics`）分家 |
 | 席位用 Stripe 双订阅 | 绕开混合计费周期限制，proration 交给 Stripe |
 | RLS + 应用层双重租户过滤 | 业务代码漏写 tenant_id 时数据库兜底 |
 | Resume 走 `paused→queued` 重新入队 | 复用 Worker 锁/并发/接管，无第二条执行路径 |
@@ -1635,7 +1684,7 @@ ledger 与 strict completed receipt→ledger bridge 在 SQLite/注入 authority 
 coordinator、真实 RLS、跨租户回读或跨进程 worker/API retry 演练，不能把局部 seam
 或 completed receipt 当作四层删除已完成。
 
-**数据面部署（ADR-01）**：本机 Docker Compose 单节点 Doris FE+BE；交易面（VPS）与数据面分离，数据面故障不伤交易。查询只走 `app.analytics`（强制 tenant/env 谓词），X 应用不直连 Doris。
+**数据面部署（ADR-01）**：本机 Docker Compose 单节点 Doris FE+BE；交易面（VPS）与数据面分离，数据面故障不伤交易。查询只走 `agent.data.analytics`（强制 tenant/env 谓词），X 应用不直连 Doris。
 
 #### 三期 3D 实验平台（已交付）
 

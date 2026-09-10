@@ -23,8 +23,8 @@ import asyncio
 import json, shlex
 from dataclasses import dataclass
 from typing import Callable, Awaitable
-from app.runtime.sandbox import SandboxManager
-from app.platform_services.artifact_service import ArtifactService
+from agent.llm_runtime.sandbox import SandboxManager
+from agent.platform_services.artifact_service import ArtifactService
 from agent.memory.service import MemoryService
 # WorkflowDef/WorkflowEngine 故意不在模块顶层导入：agent.execution.workflow
 # 反向导入 agent.runtime.tools（ToolContext/ToolRegistry），顶层互相导入
@@ -41,6 +41,7 @@ class ToolContext:
     usage: object
     workspace_id: str = ""
     user_id: str = ""
+    application_id: str = ""
 
 class ToolDef:
     def __init__(self, name, schema, handler, high_risk=False):

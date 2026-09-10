@@ -1,10 +1,3 @@
-import redis.asyncio as redis
-from app.config import settings
-
-redis_client = redis.from_url(settings.REDIS_URL, decode_responses=True,
-                              max_connections=50)
-
-
-async def get_redis():
-    """兼容 eventbus 模块的异步获取接口。"""
-    return redis_client
+"""Compatibility re-export — implementation moved to platform.redis_client."""
+from map_platform.redis_client import *  # noqa: F401, F403
+from map_platform.redis_client import redis_client, get_redis  # noqa: F401

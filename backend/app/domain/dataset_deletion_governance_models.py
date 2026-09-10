@@ -104,13 +104,13 @@ class DatasetPublishedObjectInventory(Base):
         # unable to express the exact physical scope.
         UniqueConstraint("dataset_version_id", name="uq_dataset_published_object_inventory_version"),
         CheckConstraint("version >= 1", name="ck_dataset_published_object_inventory_version"),
-        CheckConstraint("length(trim(bucket)) > 0 AND instr(bucket, '://') = 0 "
-                        "AND instr(bucket, '@') = 0 AND instr(bucket, '/') = 0",
+        CheckConstraint("length(trim(bucket)) > 0 AND strpos(bucket, '://') = 0 "
+                        "AND strpos(bucket, '@') = 0 AND strpos(bucket, '/') = 0",
                         name="ck_dataset_published_object_inventory_bucket"),
         CheckConstraint("length(trim(object_key)) > 0 AND substr(object_key, 1, 1) != '/' "
-                        "AND substr(object_key, -1, 1) != '/' AND instr(object_key, '://') = 0 "
-                        "AND instr(object_key, '@') = 0 AND instr(object_key, '\\') = 0 "
-                        "AND instr(object_key, '..') = 0",
+                        "AND substr(object_key, -1, 1) != '/' AND strpos(object_key, '://') = 0 "
+                        "AND strpos(object_key, '@') = 0 AND strpos(object_key, '\\') = 0 "
+                        "AND strpos(object_key, '..') = 0",
                         name="ck_dataset_published_object_inventory_key"),
         CheckConstraint("length(content_sha256) = 64",
                         name="ck_dataset_published_object_inventory_sha256"),

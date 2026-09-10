@@ -75,12 +75,12 @@ class ObjectStorageSampleContentResolver(SampleContentResolver):
     def __init__(self, storage=None, *, allowed_buckets: set[str] | frozenset[str] | None = None,
                  prefix_factory: Callable[[str, str], str] | None = None) -> None:
         if storage is None:
-            from app.infra.object_storage import object_storage
+            from map_platform.object_storage import object_storage
             storage = object_storage
         if allowed_buckets is None:
             # Dataset source bytes belong to the Lake raw tier.  Never fall
             # back to the legacy ``agent-artifacts`` bucket for this path.
-            from app.infra import lake
+            from agent.data import lake
             allowed_buckets = {lake.RAW_BUCKET}
         if not allowed_buckets:
             raise ParquetScopeError("source bucket allowlist required")
@@ -276,15 +276,15 @@ class GovernedParquetPublisher:
             raise ParquetScopeError("sample content resolver required")
         self.session = session
         if storage is None:
-            from app.infra.object_storage import object_storage
+            from map_platform.object_storage import object_storage
             storage = object_storage
         if bucket is None:
-            from app.infra.lake import DATASETS_BUCKET
+            from agent.data.lake import DATASETS_BUCKET
             bucket = DATASETS_BUCKET
         if bucket != DATASET_PUBLISHED_BUCKET:
             raise ParquetScopeError("dataset destination bucket is invalid")
         if bucket_ensurer is None:
-            from app.infra import lake
+            from agent.data import lake
             bucket_ensurer = lambda name: lake.ensure_buckets((name,))
         self.storage = storage
         self.bucket = bucket

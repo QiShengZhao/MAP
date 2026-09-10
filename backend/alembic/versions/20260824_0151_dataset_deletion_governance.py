@@ -71,13 +71,13 @@ def upgrade() -> None:
             sa.UniqueConstraint("dataset_version_id",
                                 name="uq_dataset_published_object_inventory_version"),
             sa.CheckConstraint("version >= 1", name="ck_dataset_published_object_inventory_version"),
-            sa.CheckConstraint("length(trim(bucket)) > 0 AND instr(bucket, '://') = 0 "
-                               "AND instr(bucket, '@') = 0 AND instr(bucket, '/') = 0",
+            sa.CheckConstraint("length(trim(bucket)) > 0 AND strpos(bucket, '://') = 0 "
+                               "AND strpos(bucket, '@') = 0 AND strpos(bucket, '/') = 0",
                                name="ck_dataset_published_object_inventory_bucket"),
             sa.CheckConstraint("length(trim(object_key)) > 0 AND substr(object_key, 1, 1) != '/' "
-                               "AND substr(object_key, -1, 1) != '/' AND instr(object_key, '://') = 0 "
-                               "AND instr(object_key, '@') = 0 AND instr(object_key, '\\') = 0 "
-                               "AND instr(object_key, '..') = 0",
+                               "AND substr(object_key, -1, 1) != '/' AND strpos(object_key, '://') = 0 "
+                               "AND strpos(object_key, '@') = 0 AND strpos(object_key, '\\') = 0 "
+                               "AND strpos(object_key, '..') = 0",
                                name="ck_dataset_published_object_inventory_key"),
             sa.CheckConstraint("length(content_sha256) = 64",
                                name="ck_dataset_published_object_inventory_sha256"),

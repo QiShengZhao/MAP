@@ -20,7 +20,7 @@ from sqlalchemy import delete, select
 from agent.intelligence.dataset.deletion_eligibility import DatasetDeletionEligibilityRequest
 from agent.intelligence.dataset.deletion_governance import DatasetDeletionGovernanceAuthority
 from agent.intelligence.dataset.parquet import DATASET_PUBLISHED_BUCKET
-from app.infra.object_storage import object_storage
+from map_platform.object_storage import object_storage
 from app.domain.dataset_deletion_governance_models import (
     DatasetPublishedObjectInventory, DatasetVersionDeletionGovernance,
 )

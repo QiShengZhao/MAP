@@ -168,7 +168,7 @@ async def test_dispatch_reaches_same_function_and_wraps_errors_identically(
 
 # ---------------------------------------------------------- 双态入口本身
 
-def test_resolver_default_is_legacy_and_flag_switches(monkeypatch):
+async def test_resolver_default_is_legacy_and_flag_switches(monkeypatch):
     """``resolve_tool_registry``：默认（未设/假值）= 旧表视图——生产零行为
     变化的根据；显式真值 = 统一视图。这是「接线完成但不切换」的钉子。"""
     from agent.runtime.tools import ToolRegistry as LegacyRegistry
@@ -177,13 +177,13 @@ def test_resolver_default_is_legacy_and_flag_switches(monkeypatch):
     policy = _Policy()
 
     monkeypatch.delenv("MAP_TOOL_REGISTRY_UNIFIED", raising=False)
-    assert isinstance(bridge.resolve_tool_registry(policy), LegacyRegistry)
+    assert isinstance(await bridge.resolve_tool_registry(policy), LegacyRegistry)
 
     monkeypatch.setenv("MAP_TOOL_REGISTRY_UNIFIED", "0")
-    assert isinstance(bridge.resolve_tool_registry(policy), LegacyRegistry)
+    assert isinstance(await bridge.resolve_tool_registry(policy), LegacyRegistry)
 
     monkeypatch.setenv("MAP_TOOL_REGISTRY_UNIFIED", "1")
-    assert isinstance(bridge.resolve_tool_registry(policy),
+    assert isinstance(await bridge.resolve_tool_registry(policy),
                       bridge.UnifiedRegistryRuntimeView)
 
 

@@ -68,7 +68,7 @@ from datetime import datetime
 
 from sqlalchemy import select
 
-from app.config import settings
+from map_platform.config import settings
 from app.domain.models import Run, RunEvent, RunStatus
 from agent.domain.models import AgentTrajectory
 
@@ -109,7 +109,7 @@ _unified_registry_cache: tuple | None = None
 def _unified_registry() -> tuple:
     global _unified_registry_cache
     if _unified_registry_cache is None:
-        from app.packs.assembly import build_unified_registry, legacy_name_map
+        from agent.packs.assembly import build_unified_registry, legacy_name_map
         _unified_registry_cache = (build_unified_registry(), legacy_name_map())
     return _unified_registry_cache
 
@@ -283,8 +283,8 @@ async def _write_trajectory_parquet(run: Run, steps: list[dict], *,
     if not settings.TRAJECTORY_PARQUET_ENABLED:
         return
     try:
-        from app.infra import lake
-        from app.infra.object_storage import object_storage
+        from agent.data import lake
+        from map_platform.object_storage import object_storage
 
         key = trajectory_parquet_key(env, run.tenant_id, run.id, when)
         body = _steps_to_parquet_bytes(steps, tenant_id=run.tenant_id, env=env)
@@ -474,8 +474,8 @@ async def archive_run(db, run: Run, *, env: str = "prod") -> bool:
         body = "\n".join(json.dumps(s, ensure_ascii=False)
                          for s in steps).encode("utf-8")
         try:
-            from app.infra import lake
-            from app.infra.object_storage import object_storage
+            from agent.data import lake
+            from map_platform.object_storage import object_storage
             # 3A3 验收裁定（2026-08-17）：NDJSON 新写入随 Parquet 一并落
             # map-raw——batch3A-plan §5 的约定是「轨迹归档新写入切到 map-raw，
             # 旧对象不搬迁」。分界时间 = 本提交上线时刻；此前的 NDJSON 仍在
@@ -536,7 +536,7 @@ async def archive_finished_runs(db, *, limit: int = 100,
 async def trajectory_archive_loop() -> None:
     """Agent-owned background archival loop."""
     import asyncio
-    from app.infra import db as db_mod
+    from map_platform import db as db_mod
     if not settings.TRAJECTORY_ARCHIVE_ENABLED:
         return
     interval = max(settings.TRAJECTORY_ARCHIVE_MINUTES, 1) * 60

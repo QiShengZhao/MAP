@@ -4,7 +4,7 @@ from urllib.parse import urlparse
 import httpx
 import yaml
 
-from app.runtime.guardrails import GuardrailBlocked, check_url_resolved
+from agent.llm_runtime.guardrails import GuardrailBlocked, check_url_resolved
 
 MAX_SKILL_BYTES = 256 * 1024
 ALLOWED_CONTENT_TYPES = (

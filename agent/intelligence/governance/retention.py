@@ -88,9 +88,9 @@ from datetime import datetime, timedelta
 from sqlalchemy import delete, select
 
 from app.domain.models import RunEvent
-from app.infra import db as db_mod
-from app.infra.db_bindings import PLATFORM
-from app.scheduling import registry
+from map_platform import db as db_mod
+from map_platform.db_bindings import PLATFORM
+from agent.scheduling import registry
 
 log = logging.getLogger("governance.retention")
 
@@ -237,7 +237,7 @@ async def run_retention_sweep() -> list[SweepResult]:
     既有纪律)。单表失败不打断其它表（失败隔离,同
     eval_registry.divergence_job 的既有先例)。
     """
-    from app.config import settings
+    from map_platform.config import settings
     if not settings.RETENTION_SWEEPER_ENABLED:
         return []
     results: list[SweepResult] = []
@@ -255,7 +255,7 @@ async def retention_sweeper_loop() -> None:
     ``RETENTION_SWEEPER_INTERVAL_SEC`` 周期跑一轮 sweep。外层 try/except
     是双保险，同 ``guard_metrics_loop``/``outcome_settler_loop`` 既有写法。
     """
-    from app.config import settings
+    from map_platform.config import settings
     while True:
         try:
             await run_retention_sweep()

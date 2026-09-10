@@ -3,12 +3,12 @@ import logging
 import os
 import socket
 
-from app.config import settings
+from map_platform.config import settings
 from app.domain import version_models as _version_models  # noqa: F401
 from agent.execution.runner import RunOutcome, Runner
-from app.observability.tracing import setup_tracing
-from app.scheduling.lock import DistributedLock
-from app.scheduling.queue import RunQueue
+from map_platform.observability.tracing import setup_tracing
+from agent.scheduling.lock import DistributedLock
+from agent.scheduling.queue import RunQueue
 
 log = logging.getLogger("worker")
 CONCURRENCY = int(os.getenv("WORKER_CONCURRENCY", "4"))
@@ -31,7 +31,8 @@ async def handle(entry_id, task, sem):
             else:
                 outcome = await Runner(
                     task["tenant_id"], task["run_id"],
-                    task.get("workspace_id", "")).execute(
+                    task.get("workspace_id", ""),
+                    application_id=task.get("application_id", "")).execute(
                         resume=bool(task.get("resume")))
             handled = outcome in {
                 RunOutcome.COMPLETED, RunOutcome.FAILED,

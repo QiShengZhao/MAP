@@ -47,7 +47,7 @@ _production_registry = None
 def _unified_registry():
     global _production_registry
     if _production_registry is None:
-        from app.packs import assembly
+        from agent.packs import assembly
         _production_registry = assembly.build_production_registry()
     return _production_registry
 
@@ -71,7 +71,7 @@ class UnifiedRegistryRuntimeView:
     """
 
     def __init__(self, policy) -> None:
-        from app.packs.platform.tools import LEGACY_NAME_MAP
+        from agent.packs.platform.tools import LEGACY_NAME_MAP
 
         registry = _unified_registry()
         allowed = set(getattr(policy, "allowed_tools", None) or [])
@@ -120,13 +120,34 @@ class UnifiedRegistryRuntimeView:
             return json.dumps({"error": str(e)})
 
 
-def resolve_tool_registry(policy):
-    """Runner 工具解析的唯一查表入口（双态客户端）。
+async def resolve_tool_registry(policy, application_id="", env=None):
+    """Runner 工具解析的唯一查表入口（双态客户端 + 控制面桥接）。
 
-    默认返回旧注册表视图（生产现状，零行为变化）；只有显式设置
-    ``MAP_TOOL_REGISTRY_UNIFIED`` 为真值才切统一注册表视图。每次调用重读
-    环境变量——切换不需要重启判定逻辑，也让测试可以逐用例控制两态。
+    三条路径：
+
+    1. **application_id 非空** → 查控制面发现应用能力，返回
+       ``ApplicationRegistryView``（平台工具 + 应用工具合并视图）。
+       这是配置中心 → 执行层桥接的核心路径。
+    2. **默认（未设/假值 ``MAP_TOOL_REGISTRY_UNIFIED``）** → 旧注册表
+       ``ToolRegistry.for_tenant(policy)`` 视图——生产零行为变化。
+    3. **``MAP_TOOL_REGISTRY_UNIFIED=1``** → 统一注册表适配视图。
+
+    ``env`` 默认从 ``MAP_AGENT_ENV`` 环境变量读取（``"sim"``），仅在
+    application_id 非空时用于控制面查询。每次调用重读环境变量。
     """
+    if application_id:
+        from agent.control_plane.runtime_factory import (
+            build_application_registry_view,
+        )
+        resolved_env = env or os.getenv("MAP_AGENT_ENV", "sim").strip().lower()
+        if os.getenv(_ENV_FLAG, "").strip().lower() in _TRUTHY:
+            platform_view = UnifiedRegistryRuntimeView(policy)
+        else:
+            from agent.runtime.tools import ToolRegistry as LegacyRegistry
+            platform_view = LegacyRegistry.for_tenant(policy)
+        return await build_application_registry_view(
+            platform_view, policy, application_id, resolved_env)
+
     if os.getenv(_ENV_FLAG, "").strip().lower() in _TRUTHY:
         return UnifiedRegistryRuntimeView(policy)
     from agent.runtime.tools import ToolRegistry as LegacyRegistry

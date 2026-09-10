@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from sqlalchemy import func, select
 
-from app.config import settings
+from map_platform.config import settings
 from agent.engine.contracts import Snapshot
 from agent.engine.harness.context import (AssembledContext, ContextBudget,
                                         ContextMaterial, DefaultContextStrategy,
@@ -32,20 +32,20 @@ from agent.execution.run_context import (EffectSignal, EffectSignalLedger,
                                        RunExecutionContext, RunIdentity)
 from agent.engine.failure.contracts import VersionQuadruple
 from agent.execution.tool_registry_bridge import resolve_tool_registry
-from app.infra.db import tenant_session
-from app.infra.redis_client import redis_client
-from app.observability.tracing import tracer
-from app.platform_services.cost_timeseries import CostTimeseries
-from app.platform_services.policy import PolicyService
-from app.platform_services.usage import UsageMeter
-from app.platform_services.billing import BillingService
+from map_platform.db import tenant_session
+from map_platform.redis_client import redis_client
+from map_platform.observability.tracing import tracer
+from agent.platform_services.cost_timeseries import CostTimeseries
+from agent.platform_services.policy import PolicyService
+from agent.platform_services.usage import UsageMeter
+from agent.platform_services.billing import BillingService
 from agent.runtime.agents import AgentRegistry
-from app.runtime.approval import ApprovalService
-from app.runtime.budget import BudgetExceeded, BudgetGuard
-from app.runtime.guardrails import GuardrailBlocked, Guardrails
-from app.runtime.model_provider import ToolCall
-from app.runtime.model_router import ModelRouter
-from app.runtime.sandbox import SandboxManager
+from agent.llm_runtime.approval import ApprovalService
+from agent.llm_runtime.budget import BudgetExceeded, BudgetGuard
+from agent.llm_runtime.guardrails import GuardrailBlocked, Guardrails
+from agent.llm_runtime.model_provider import ToolCall
+from agent.llm_runtime.model_router import ModelRouter
+from agent.llm_runtime.sandbox import SandboxManager
 from agent.runtime.state import StateService, load_checkpoint, save_checkpoint, Checkpoint
 from agent.runtime.tools import ToolContext
 from agent.memory.service import MemoryService
@@ -259,12 +259,14 @@ class RunOutcome:
 
 class Runner:
     def __init__(self, tenant_id, run_id, workspace_id="", *,
+                 application_id: str = "",
                  discipline: SessionDiscipline | None = None,
                  context_strategy: ContextStrategy | None = None,
                  context_budget_tokens: int | None = None,
                  versions: VersionQuadruple | None = None,
                  effect_signals: EffectSignalLedger | None = None):
         self.tenant_id, self.run_id, self.workspace_id = tenant_id, run_id, workspace_id
+        self.application_id = application_id
         self.seq = 0
         self.pause_ctl: PauseController | None = None
         self._pending_approval = None
@@ -323,7 +325,7 @@ class Runner:
         "不动 Runner.emit 调用约定" 与 "populate 顶层列" 之间的取舍，
         如实记在这里，不是遗漏。
         """
-        from app.eventbus.bus import build_run_event, publish_run_event
+        from agent.data.eventbus.bus import build_run_event, publish_run_event
 
         self.seq += 1
         if settings.EVENT_BUS == "kafka":
@@ -398,7 +400,7 @@ class Runner:
                     # 的双态入口——默认返回旧表 ToolRegistry.for_tenant(policy)
                     # 视图（与改造前逐字节一致），MAP_TOOL_REGISTRY_UNIFIED
                     # 开启时返回统一注册表的适配视图。切换决策归审查侧。
-                    tools = resolve_tool_registry(policy)
+                    tools = await resolve_tool_registry(policy, self.application_id)
                     agents = await AgentRegistry.load(db, self.tenant_id)
 
                     if resume:
@@ -1199,7 +1201,8 @@ class Runner:
                 return json.dumps({"error": "rejected or expired by approver"})
         ctx = ToolContext(tenant_id=self.tenant_id, run_id=self.run_id,
                           session_id=run.session_id, db=db, emit=self.emit, usage=usage,
-                          workspace_id=self.workspace_id, user_id=run.user_id)
+                          workspace_id=self.workspace_id, user_id=run.user_id,
+                          application_id=self.application_id)
         with tracer.start_as_current_span(f"tool.{call.name}"):
             output = await tools.execute(ctx, call)
         self._tool_results[call.id] = output
@@ -1331,7 +1334,8 @@ class Runner:
         if to_run:
             ctx = ToolContext(tenant_id=self.tenant_id, run_id=self.run_id,
                               session_id=run.session_id, db=db, emit=self.emit, usage=usage,
-                              workspace_id=self.workspace_id, user_id=run.user_id)
+                              workspace_id=self.workspace_id, user_id=run.user_id,
+                              application_id=self.application_id)
 
             async def _run_one(call):
                 with tracer.start_as_current_span(f"tool.{call.name}"):

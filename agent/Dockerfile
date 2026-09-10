@@ -1,6 +1,14 @@
-# Agent 微服务独立镜像。Agent 实现只从 agent/ 进入镜像；平台鉴权、
-# 数据模型与基础设施继续复用 backend/app，MAPstore 仅作为 canonical
-# 业务依赖树提供给共享平台模块，不通过旧的 backend/app symlink 获取。
+# Agent 微服务独立镜像。
+#
+# 架构（迁移后）：
+#   - map_platform/  共享平台内核（config/db/redis/storage/nacos/tracing）
+#   - agent/         Agent 实现（runtime · engine · execution · control_plane ·
+#                    llm_runtime · platform_services · data · scheduling · packs ·
+#                    intelligence）
+#   - backend/app/   仅保留 domain ORM 模型 + infra 治理仓库（待后续迁移）
+#   - MAPstore/      Commerce Pack（assembly.py 引用，独立部署时可裁剪）
+#
+# PYTHONPATH=/srv/backend:/srv 使得 app.* / map_platform.* / agent.* 均可导入。
 FROM python:3.12-slim
 
 WORKDIR /srv
@@ -8,9 +16,13 @@ COPY backend/requirements.txt backend/requirements.txt
 COPY agent/requirements.txt agent/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt -r agent/requirements.txt
 
-COPY backend backend
+COPY map_platform map_platform
+COPY backend/app backend/app
+COPY backend/alembic backend/alembic
+COPY backend/alembic.ini backend/alembic.ini
 COPY agent agent
-COPY MAPstore MAPstore
+COPY MAPstore/__init__.py MAPstore/__init__.py
+COPY MAPstore/packs MAPstore/packs
 
 ENV PYTHONPATH=/srv/backend:/srv
 ENV PYTHONUNBUFFERED=1

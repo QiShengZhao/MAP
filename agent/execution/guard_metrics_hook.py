@@ -35,7 +35,7 @@ from typing import Mapping, Sequence
 
 from agent.engine.rsi.guard_metrics import (GuardMetric, GuardVerdict,
                                            evaluate_guard_metrics)
-from app.infra.redis_client import redis_client
+from map_platform.redis_client import redis_client
 
 log = logging.getLogger("guard-metrics-hook")
 

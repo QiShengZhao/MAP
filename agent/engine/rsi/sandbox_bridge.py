@@ -88,7 +88,7 @@ def _probe_backend():
     ``sandbox_local`` 的 ``import resource`` 直接炸掉）返回 ``None``，
     不是异常——调用方据此决定要不要降级到子进程隔离。"""
     try:
-        from app.runtime.sandbox_factory import get_sandbox_backend
+        from agent.llm_runtime.sandbox_factory import get_sandbox_backend
         return get_sandbox_backend()
     except Exception:
         return None

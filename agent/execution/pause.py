@@ -3,7 +3,7 @@ import asyncio
 import json
 import logging
 
-from app.infra.redis_client import get_redis
+from map_platform.redis_client import get_redis
 
 log = logging.getLogger("execution.pause")
 

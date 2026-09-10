@@ -101,16 +101,16 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.config import settings
+from map_platform.config import settings
 from app.domain import guard_models
 from app.domain.lineage_models import EdgeType
 from agent.domain.models import AgentDecision, AgentTrajectory, DecisionOutcome
-from app.infra import db as db_mod
-from app.infra.db_bindings import CATALOG, PLATFORM
+from map_platform import db as db_mod
+from map_platform.db_bindings import CATALOG, PLATFORM
 from agent.intelligence.lineage import record_edge
 from agent.intelligence.outcome.resolvers import (OutcomeResolver, ResolverError,
                                                 default_resolvers)
-from app.scheduling import registry
+from agent.scheduling import registry
 from MAPstore.services.shop_erp.events import enqueue_event
 
 log = logging.getLogger("outcome-settler")
@@ -513,7 +513,7 @@ async def run_outcome_settler_tick() -> SettleBatchResult | None:
             "outcome settler hit batch limit (%d candidates) — "
             "backlog likely growing faster than settle rate",
             result.candidates)
-    from app.platform_services.pipeline_health import beat
+    from agent.platform_services.pipeline_health import beat
     try:
         await beat("outcome_settler")
     except Exception:  # noqa: BLE001 —— 心跳失败不该打断结算本身

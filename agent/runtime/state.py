@@ -6,9 +6,9 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
+from map_platform.config import settings
 from app.domain.models import RunState
-from app.infra.object_storage import object_storage
+from map_platform.object_storage import object_storage
 
 log = logging.getLogger("runtime.state")
 

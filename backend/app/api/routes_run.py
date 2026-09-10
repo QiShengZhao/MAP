@@ -36,6 +36,7 @@ class CreateMessageReq(BaseModel):
     session_id: str | None = None
     content: str
     agent_config: dict = {}
+    application_id: str = ""
 
 @router.post("/messages")
 async def create_message(req: CreateMessageReq, auth=Depends(get_auth),
@@ -57,19 +58,22 @@ async def create_message(req: CreateMessageReq, auth=Depends(get_auth),
             raise HTTPException(404, "session not found")
     else:
         session = Session(tenant_id=auth.tenant_id, workspace_id=req.workspace_id,
-                          user_id=auth.user_id, title=req.content[:60])
+                          user_id=auth.user_id, title=req.content[:60],
+                          application_id=req.application_id)
         db.add(session)
         await db.flush()
 
     run = Run(tenant_id=auth.tenant_id, session_id=session.id,
-              user_id=auth.user_id, agent_config=req.agent_config)
+              user_id=auth.user_id, agent_config=req.agent_config,
+              application_id=req.application_id)
     db.add(run)
     await db.flush()
     msg = Message(tenant_id=auth.tenant_id, session_id=session.id,
                   run_id=run.id, role="user", content={"text": req.content})
     db.add(msg)
     await db.commit()
-    await RunQueue.enqueue(auth.tenant_id, run.id, req.workspace_id)
+    await RunQueue.enqueue(auth.tenant_id, run.id, req.workspace_id,
+                           application_id=req.application_id)
     return {"session_id": session.id, "message_id": msg.id, "run_id": run.id}
 
 @router.get("/runs/{run_id}")

@@ -126,6 +126,7 @@ class Session(Base):
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
     user_id: Mapped[str] = mapped_column(String(36))
+    application_id: Mapped[str] = mapped_column(String(128), default="", index=True)
     title: Mapped[str] = mapped_column(String(255), default="")
     status: Mapped[str] = mapped_column(String(32), default="active")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
@@ -152,6 +153,7 @@ class Run(Base):
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
     session_id: Mapped[str] = mapped_column(ForeignKey("sessions.id"), index=True)
     user_id: Mapped[str] = mapped_column(String(36))
+    application_id: Mapped[str] = mapped_column(String(128), default="", index=True)
     status: Mapped[RunStatus] = mapped_column(Enum(RunStatus), default=RunStatus.queued)
     status_reason: Mapped[str] = mapped_column(Text, default="")
     agent_config: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -288,9 +290,10 @@ class Skill(Base):
 # ---------- 多 Agent / 状态 / 沙箱会话 ----------
 class AgentDef(Base):
     __tablename__ = "agent_defs"
-    __table_args__ = (UniqueConstraint("tenant_id", "name"),)
+    __table_args__ = (UniqueConstraint("tenant_id", "application_id", "name"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant_id: Mapped[str] = mapped_column(String(36), index=True)
+    application_id: Mapped[str] = mapped_column(String(128), default="", index=True)
     name: Mapped[str] = mapped_column(String(64))
     description: Mapped[str] = mapped_column(Text, default="")
     instructions: Mapped[str] = mapped_column(Text, default="")

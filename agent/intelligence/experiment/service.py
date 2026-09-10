@@ -24,7 +24,7 @@ from app.domain.optimization_models import OptimizationCandidateRecord
 from agent.engine.rsi.guard_metrics import (GuardMetric, GuardVerdict,
                                             evaluate_guard_metrics)
 from app.infra import experiment_repo as repo
-from app.analytics.metrics.registry import registry as metric_registry
+from agent.data.analytics.metrics.registry import registry as metric_registry
 
 
 DEFAULT_UNIT_TYPE = "tenant_playbook"

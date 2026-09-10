@@ -32,8 +32,8 @@ from agent.control_plane.registry import (
 )
 from agent.control_plane.runtime import ConnectorTestAuthority, ConnectorTestView, TransportResult
 from app.api.deps import AuthContext, get_auth
-from app.infra.db import get_db_for
-from app.infra.db_bindings import AGENT_CONTROL
+from map_platform.db import get_db_for
+from map_platform.db_bindings import AGENT_CONTROL
 
 
 router = APIRouter(prefix="/v1/agent-control", tags=["agent-control-plane"])
@@ -187,9 +187,37 @@ def get_control_registry(db=Depends(get_db_for(AGENT_CONTROL))) -> ControlPlaneR
     return ControlPlaneRegistry(db)
 
 
-def get_control_policy() -> ControlPlanePolicy | None:
-    """Dependency seam; production must inject the policy authority."""
-    return None
+async def get_control_policy(
+    db=Depends(get_db_for(AGENT_CONTROL)),
+) -> ControlPlanePolicy | None:
+    """Load all active capabilities from the control plane and construct a
+    ``ControlPlanePolicy`` for authorization decisions.
+
+    Degrades to ``None`` (→ 501 at the call site) if the database is
+    unavailable or the control-plane tables do not exist yet, preserving
+    backward compatibility with deployments that have not migrated.
+    """
+    from sqlalchemy import select as _select
+    from app.domain.agent_control_models import Capability as _Cap
+    from agent.control_plane.adapter import capability_row_to_contract
+
+    try:
+        cap_rows = (await db.scalars(_select(_Cap).where(
+            _Cap.status == "active",
+        ))).all()
+    except Exception:
+        return None
+
+    caps = []
+    for row in cap_rows:
+        try:
+            caps.append(capability_row_to_contract(row))
+        except Exception:
+            continue
+
+    if not caps:
+        return None
+    return ControlPlanePolicy(caps)
 
 
 def get_approval_resolver() -> Callable[..., Any] | None:

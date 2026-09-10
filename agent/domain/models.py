@@ -4,7 +4,7 @@ from sqlalchemy import (String, JSON, Index, Integer, Boolean, DateTime,
                         UniqueConstraint, Text, Float)
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.infra.db_base import Base, now, uid
+from map_platform.db_base import Base, now, uid
 
 class AgentDecision(Base):
     """一次 agent 决策的假设/动作/预期效果/风险/回滚方案快照。

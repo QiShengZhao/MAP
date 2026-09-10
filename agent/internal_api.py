@@ -5,8 +5,8 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from agent.domain.models import AgentDecision
-from app.config import settings
-from app.infra.db import get_db
+from map_platform.config import settings
+from map_platform.db import get_db
 
 router = APIRouter(prefix="/internal/agent", tags=["agent-internal"])
 

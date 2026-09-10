@@ -22,7 +22,7 @@ from datetime import datetime
 
 from sqlalchemy import select
 
-from app.config import settings
+from map_platform.config import settings
 from app.domain.models import (ApprovalRequest, ApprovalStatus, RunEvent,
                                Skill, WorkflowDef, WorkflowNodeRun,
                                WorkflowRun)
@@ -33,20 +33,20 @@ from agent.execution.agent_loop_common import (PARALLEL_SAFE_TOOLS,
                                               inject_skill_instructions)
 from agent.execution.runner import Runner
 from agent.execution.session_discipline import SessionDiscipline
-from app.infra.db import tenant_session
-from app.infra.redis_client import redis_client
-from app.platform_services.billing import BillingService
-from app.platform_services.policy import PolicyService
-from app.platform_services.usage import UsageMeter
-from app.runtime.approval import ApprovalService
-from app.runtime.guardrails import GuardrailBlocked, Guardrails
-from app.runtime.mcp_client import McpError, call_tool as mcp_call_tool
-from app.runtime.mcp_client import load_tools as load_mcp_tools
-from app.runtime.model_provider import ToolCall
-from app.runtime.model_router import ModelRouter
+from map_platform.db import tenant_session
+from map_platform.redis_client import redis_client
+from agent.platform_services.billing import BillingService
+from agent.platform_services.policy import PolicyService
+from agent.platform_services.usage import UsageMeter
+from agent.llm_runtime.approval import ApprovalService
+from agent.llm_runtime.guardrails import GuardrailBlocked, Guardrails
+from agent.llm_runtime.mcp_client import McpError, call_tool as mcp_call_tool
+from agent.llm_runtime.mcp_client import load_tools as load_mcp_tools
+from agent.llm_runtime.model_provider import ToolCall
+from agent.llm_runtime.model_router import ModelRouter
 from agent.runtime.agents import AgentRegistry
 from agent.runtime.tools import ToolContext, ToolRegistry
-from app.scheduling.queue import RunQueue
+from agent.scheduling.queue import RunQueue
 
 log = logging.getLogger("workflow")
 
@@ -2117,7 +2117,7 @@ class WorkflowEngine:
         """双通道等待：redis 通知（ApprovalService.notify）或 DB 状态变更。
         超时返回 (False, 'timeout')。"""
         from app.domain.models import ApprovalStatus
-        from app.runtime.approval import ApprovalService
+        from agent.llm_runtime.approval import ApprovalService
         key = ApprovalService._key(
             self.tenant_id, self.run_id, approval.tool_call_id)
         deadline = time.monotonic() + max(1, timeout_sec)
@@ -2495,7 +2495,7 @@ class WorkflowEngine:
         """
         if settings.EVENT_BUS == "kafka":
             self.seq += 1
-            from app.eventbus.bus import build_run_event, publish_run_event
+            from agent.data.eventbus.bus import build_run_event, publish_run_event
             event = build_run_event(
                 run_id=self.run_id, tenant_id=self.tenant_id, seq=self.seq,
                 event_type=type_, payload=payload, env="prod")
