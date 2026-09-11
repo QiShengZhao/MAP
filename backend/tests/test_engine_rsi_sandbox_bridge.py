@@ -62,7 +62,7 @@ async def test_subprocess_fallback_uses_current_runner_interpreter(monkeypatch):
     the normal tests above exercise the local backend path.
     """
     monkeypatch.setattr(
-        "agent.engine.rsi.sandbox_bridge._probe_backend", lambda: None)
+        "thor.engine.rsi.sandbox_bridge._probe_backend", lambda: None)
     report = await run_pytest_in_sandbox(
         "alpha.thing.add",
         source_files={"candidate.py": _PASSING_SOURCE},

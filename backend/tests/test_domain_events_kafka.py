@@ -18,9 +18,9 @@ from contextlib import asynccontextmanager
 import fastavro
 import pytest
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.erp_models import ErpOutboxEvent
-from app.eventbus import avro_serde
+from thor.data.eventbus import avro_serde
 from MAPstore.services.shop_erp.domain_events_shadow import compare_domain_events_shadow
 from MAPstore.services.shop_erp import events as ev
 

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import User
+from thor.domain.models import User
 from MAPstore.backend.domain.support_models import SupportReplyTemplate, SupportTicket
 from MAPstore.services.shop_support import support_flow as flow
 
@@ -108,7 +108,7 @@ async def test_reply_templates_seeded_and_filterable(client, db_session):
 
 @pytest.mark.asyncio
 async def test_sla_breach_scanner_marks_overdue(client, db_session):
-    from app.scheduling.scheduler import scan_support_sla_breaches
+    from thor.scheduling.scheduler import scan_support_sla_breaches
 
     agent, _ = await _make_agent(client, db_session, "breach-agent@x.com")
     ticket = (await client.post("/v1/support/tickets", headers=agent, json={

@@ -3,7 +3,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.models import PLATFORM_TENANT_SLUG, Tenant, User
+from thor.domain.models import PLATFORM_TENANT_SLUG, Tenant, User
 from MAPstore.backend.domain.catalog_models import Product, ShopCategory
 
 pytestmark = pytest.mark.asyncio

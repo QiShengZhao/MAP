@@ -31,7 +31,7 @@ async def dispatch_report_subscriptions(db=None) -> int:
         if not rows:
             return 0
         try:
-            from app.infra.erp_notification_client import erp_notification_client
+            from thor.platform.infra.erp_notification_client import erp_notification_client
         except ImportError:
             log.warning("erp_notification_client unavailable; skipping report subscription dispatch")
             return 0

@@ -12,12 +12,12 @@ from datetime import datetime
 import pytest
 from sqlalchemy import func, select
 
-from app.domain.eval_models import (EvalRegistryCase, EvalRegistryResult,
+from thor.domain.eval_models import (EvalRegistryCase, EvalRegistryResult,
                                     EvalRegistryRun, EvalRegistrySuite,
                                     EvalRegistryThreshold, EvalRegistryError,
                                     ThresholdApprovalCredential,
                                     ThresholdApprovalError)
-from app.infra import eval_registry_repo as repo
+from thor.governance import eval_registry_repo as repo
 
 pytestmark = pytest.mark.asyncio
 

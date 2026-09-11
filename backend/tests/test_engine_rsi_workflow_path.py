@@ -247,8 +247,8 @@ async def test_apply_is_a_tripwire_even_with_an_approved_review():
 def test_module_does_not_import_the_execution_engine():
     src = Path("../agent/engine/rsi/workflow_path.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
-    banned = ("agent.execution", "app.packs", "app.runtime", "app.domain",
-              "agent.intelligence", "app.infra", "services")
+    banned = ("thor.execution", "thor.packs", "thor.runtime", "thor.domain",
+              "thor.intelligence", "thor.platform.infra", "services")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

@@ -218,7 +218,7 @@ async def test_sqlite_registry_loader_wires_registered_policy_and_observes_revok
 async def test_runtime_loader_readbacks_committed_revoke_from_another_registry_session(
         db_engines):
     """The injected runtime must not retain an ORM identity-map policy cache."""
-    from app.infra.db_bindings import AGENT_CONTROL
+    from thor_platform.db_bindings import AGENT_CONTROL
 
     factory = async_sessionmaker(db_engines[AGENT_CONTROL], expire_on_commit=False)
     policy = AccessPolicyContract(

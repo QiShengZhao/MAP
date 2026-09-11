@@ -22,7 +22,7 @@ SHOP_PAYMENT_TIMEOUT_MINUTES = 30
 
 async def scan_support_sla_breaches() -> int:
     """扫描首响超时的工单：未回复且已过 sla_due_at → sla_breached。"""
-    from app.infra.service_client import support_client
+    from thor.platform.infra.service_client import support_client
     now = datetime.utcnow()
     if support_client.remote:
         marked = await support_client.scan_sla_breaches(now=now.isoformat())
@@ -45,8 +45,8 @@ async def run_shop_ops_automations() -> int:
         kinds.append("fx")
     if not kinds:
         return 0
-    from app.infra.commerce_admin_client import catalog_admin_client
-    from app.infra.service_client import platform_client
+    from thor.platform.infra.commerce_admin_client import catalog_admin_client
+    from thor.platform.infra.service_client import platform_client
     ptid = await platform_client.platform_tenant_id(None)
     result = await catalog_admin_client.request_json(
         "POST", "/internal/platform-admin/automation/run",
@@ -58,7 +58,7 @@ async def run_shop_ops_automations() -> int:
 
 async def cancel_unpaid_shop_orders() -> int:
     """超时未支付的商城订单自动取消并回补库存。"""
-    from app.infra.service_client import order_client
+    from thor.platform.infra.service_client import order_client
     cutoff = datetime.utcnow() - timedelta(minutes=SHOP_PAYMENT_TIMEOUT_MINUTES)
     if order_client.remote:
         result = await order_client.cancel_unpaid(cutoff=cutoff.isoformat())
@@ -77,7 +77,7 @@ async def cancel_unpaid_shop_orders() -> int:
 def register_commerce_jobs(registry):
     """Register commerce jobs on the given registry. No-op if clients absent."""
     try:
-        from app.infra.service_client import order_client  # noqa: F401
+        from thor.platform.infra.service_client import order_client  # noqa: F401
     except ImportError:
         return
     registry.register(registry.Job(

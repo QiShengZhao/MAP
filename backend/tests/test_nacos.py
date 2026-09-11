@@ -17,7 +17,7 @@ def fake_nacos(monkeypatch):
     registered: list = []
     deregistered: list = []
 
-    from app.infra import nacos_client as nc_mod
+    from thor_platform import nacos_client as nc_mod
 
     class _Fake:
         def __init__(self, *a, **kw):
@@ -47,7 +47,7 @@ def fake_nacos(monkeypatch):
 
 
 def test_get_and_publish_config(fake_nacos):
-    from app.infra.nacos_client import NacosClient
+    from thor_platform.nacos_client import NacosClient
     nc = NacosClient(server="http://fake:8848")
     assert nc.publish_config("map-config", '{"ENV":"prod"}') is True
     assert nc.get_config_json("map-config") == {"ENV": "prod"}
@@ -55,7 +55,7 @@ def test_get_and_publish_config(fake_nacos):
 
 
 def test_register_and_deregister(fake_nacos):
-    from app.infra.nacos_client import NacosClient
+    from thor_platform.nacos_client import NacosClient
     nc = NacosClient(server="http://fake:8848")
     assert nc.register_service("shop-catalog", "10.0.0.5", 8010) is True
     assert fake_nacos["registered"] == [("shop-catalog", "10.0.0.5", 8010)]
@@ -66,7 +66,7 @@ def test_register_and_deregister(fake_nacos):
 
 def test_register_app_disabled_returns_none(fake_nacos, monkeypatch):
     """NACOS_ENABLED=false 时 register_app 返回 None，不注册。"""
-    from app.infra import nacos_registry
+    from thor_platform import nacos_registry
     monkeypatch.setattr(nacos_registry.settings, "NACOS_ENABLED", False)
     handle = nacos_registry.register_app(object(), "api", 8000)
     assert handle is None
@@ -76,14 +76,14 @@ def test_register_app_disabled_returns_none(fake_nacos, monkeypatch):
 def test_register_app_enabled(monkeypatch):
     """NACOS_ENABLED=true 时 register_app 注册并返回句柄。"""
     import importlib
-    from app.infra import nacos_registry
+    from thor_platform import nacos_registry
 
     monkeypatch.setattr(nacos_registry.settings, "NACOS_ENABLED", True)
     monkeypatch.setattr(nacos_registry.settings, "NACOS_SERVER", "http://fake:8848")
     monkeypatch.setattr(nacos_registry.settings, "NACOS_SERVICE_NAME", "")
     monkeypatch.setattr(nacos_registry.settings, "NACOS_IP", "10.1.2.3")
 
-    from app.infra import nacos_client as nc_mod
+    from thor_platform import nacos_client as nc_mod
     captured = []
     class _Fake:
         def __init__(self, *a, **kw):
@@ -105,7 +105,7 @@ def test_register_app_enabled(monkeypatch):
 
 def test_nacos_overrides_applied_only_known_keys(monkeypatch):
     """配置中心覆盖：只采纳 settings 已知字段，忽略未知键。"""
-    from app.infra import nacos_client as nc_mod
+    from thor_platform import nacos_client as nc_mod
 
     stored = {
         ("map-config", "DEFAULT_GROUP"): json.dumps({
@@ -125,7 +125,7 @@ def test_nacos_overrides_applied_only_known_keys(monkeypatch):
             pass
 
     monkeypatch.setattr(nc_mod, "NacosClient", _Fake)
-    import app.config as cfg_mod
+    import thor_platform.config as cfg_mod
     monkeypatch.setattr(cfg_mod.settings, "NACOS_ENABLED", True)
 
     overrides = cfg_mod.load_nacos_overrides()

@@ -1,4 +1,4 @@
-from app.domain.models import RunEvent
+from thor.domain.models import RunEvent
 from thor.execution.runner import Runner
 
 

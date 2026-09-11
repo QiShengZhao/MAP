@@ -22,16 +22,16 @@ from sqlalchemy import case, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from MAPstore.runtime.auth import AuthContext, get_auth, get_auth_optional
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.platform_services import shop_mail
 from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, BuyerAddress, Order, OrderItem, RefundRequest, ShippingZone, Shipment, ShipmentItem, ReturnRequest, ShopAnalyticsConsentReceipt, ShopCoupon, ShopFunnelEvent, ShopSession, TaxRule, TrackingEvent
 from MAPstore.backend.domain.e4_apac import PaymentMethod
-from app.infra.db import (get_db_for, session_for, set_service_context,
+from thor_platform.db import (get_db_for, session_for, set_service_context,
                           set_tenant_context)
-from app.infra.db_bindings import ORDER
-from app.infra.object_storage import object_storage
-from app.infra.service_client import catalog_client, platform_client
-from app.security.hardening import rate_limit
+from thor_platform.db_bindings import ORDER
+from thor_platform.object_storage import object_storage
+from thor.platform.infra.service_client import catalog_client, platform_client
+from thor.security.hardening import rate_limit
 from MAPstore.services.shop_common import ensure_platform_shop, resolve_shop_id
 from MAPstore.services.shop_order import order_statemachine as osm
 from MAPstore.services.shop_order.commerce_signal import (
@@ -49,7 +49,7 @@ def _queue_order_event(db, *, tenant_id: str, event_type: str,
                        idempotency_key: str, payload: dict,
                        aggregate_id: str, aggregate_type: str = "order") -> None:
     """Persist a domain event in the same ORDER transaction as its mutation."""
-    from app.infra.trace import get_trace_id
+    from thor.platform.infra.trace import get_trace_id
     db.add(OrderDomainEvent(
         tenant_id=tenant_id,
         event_type=event_type,
@@ -1178,7 +1178,7 @@ async def _waffo_checkout_client_if_ready(product: Product):
     if not product_ref:
         return None
     try:
-        from app.infra.waffo import PancakeClient
+        from thor.platform.infra.waffo import PancakeClient
 
         client = PancakeClient()
         remote = await client.get_onetime_product(product_ref)
@@ -1515,7 +1515,7 @@ async def create_order(req: CreateOrderIn,
     if subscription and (len(lines) != 1 or req.coupon_code):
         raise HTTPException(422, "subscriptions require a separate checkout without one-time coupons")
     if physical_lines:
-        from app.infra.erp_storefront_client import erp_storefront_client
+        from thor.platform.infra.erp_storefront_client import erp_storefront_client
         await erp_storefront_client.sale_readiness(tenant_id=shop_id, country=req.address.country,
             lines=[{"product_id": p.id, "variant_id": getattr(v, "id", ""), "qty": n}
                    for p, v, n in physical_lines])
@@ -1686,7 +1686,7 @@ async def create_order(req: CreateOrderIn,
         # browser; an unavailable ERP simply withholds the discount and is
         # surfaced in logs without taking the entire checkout down.
         try:
-            from app.infra.erp_customer_client import erp_customer_client
+            from thor.platform.infra.erp_customer_client import erp_customer_client
             member_tier = await erp_customer_client.member_tier(
                 tenant_id=shop_id, user_id=auth.user_id)
         except Exception:  # noqa: BLE001 - safe pricing fallback, no grant
@@ -1811,7 +1811,7 @@ async def create_order(req: CreateOrderIn,
     else:
         # Waffo 收银台：priceSnapshot 按订单实付总额动态定价（含运费）
         product = lines[0][0]
-        from app.infra.waffo import WaffoError
+        from thor.platform.infra.waffo import WaffoError
         assert waffo_client is not None  # verified before Saga/stock boundary
         try:
             waffo_payload = {
@@ -2948,7 +2948,7 @@ async def _record_authoritative_conversion(db, order) -> dict:
 async def _publish_paid_marketing_event(db, order, attribution: dict) -> None:
     """Best-effort ERP event; the ORDER outbox remains the durable paid fact."""
     try:
-        from app.infra.erp_marketing_client import erp_marketing_client
+        from thor.platform.infra.erp_marketing_client import erp_marketing_client
         address = order.address or {}
         email = order.guest_email or ""
         if not email and order.checkout_idempotency_key:
@@ -3344,11 +3344,11 @@ async def _ai_agent(messages: list[dict], lang: str, db) -> dict:
     import json as _json
     from uuid import uuid4
 
-    from app.platform_services.billing import BillingService
-    from app.platform_services.cost_timeseries import CostTimeseries
-    from app.platform_services.policy import PolicyService
-    from app.runtime.budget import BudgetExceeded, BudgetGuard
-    from app.runtime.model_router import ModelRouter
+    from thor.platform_services.billing import BillingService
+    from thor.platform_services.cost_timeseries import CostTimeseries
+    from thor.platform_services.policy import PolicyService
+    from thor.llm_runtime.budget import BudgetExceeded, BudgetGuard
+    from thor.llm_runtime.model_router import ModelRouter
 
     tenant_id = await platform_tenant_id(db)
     router = ModelRouter.get()
@@ -3445,7 +3445,7 @@ async def download_order_file(order_id: str, item_id: str, req: DeliveryAccessIn
                              auth: AuthContext | None = Depends(get_auth_optional), db=Depends(get_db)):
     import base64
     from urllib.parse import quote
-    from app.infra.erp_storefront_client import erp_storefront_client
+    from thor.platform.infra.erp_storefront_client import erp_storefront_client
     order = await _delivery_owner(db, order_id, auth, req.guest_token)
     item = await db.scalar(select(OrderItem).where(OrderItem.id == item_id, OrderItem.order_id == order.id))
     cfg = (item.sale_snapshot or {}) if item else {}

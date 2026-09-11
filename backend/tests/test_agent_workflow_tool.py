@@ -20,7 +20,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.domain.models import WorkflowDef, WorkflowRun
+from thor.domain.models import WorkflowDef, WorkflowRun
 
 TENANT_A = "wf-tool-tenant-a"
 TENANT_B = "wf-tool-tenant-b"
@@ -42,7 +42,7 @@ async def make_workflow(factory, tenant_id, name="wf", enabled=True):
 async def wf_tool_env(db_engine, redis, monkeypatch):
     """最小化 workflow 触发环境：只做 start()，不真的跑 worker。"""
     from thor.execution import workflow as wf_mod
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
 
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
 

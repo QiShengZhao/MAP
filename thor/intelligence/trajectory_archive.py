@@ -438,7 +438,7 @@ async def _decision_context(run: Run) -> tuple[str, dict]:
     处理同一纪律。
     """
     try:
-        from app.infra.catalog_decision_client import catalog_decision_client
+        from thor.platform.infra.catalog_decision_client import catalog_decision_client
         context = await catalog_decision_client.context_for_run(
             tenant_id=run.tenant_id, run_id=run.id)
         return (str(context.get("decision_id") or ""),

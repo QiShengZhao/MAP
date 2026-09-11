@@ -20,7 +20,7 @@ async def _tenant_workspace_user(client):
 
 
 async def test_memory_search_respects_scope_and_soft_delete(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from thor.memory.service import MemoryService
 
     tenant_id, workspace_id, user_id = await _tenant_workspace_user(client)
@@ -71,7 +71,7 @@ async def test_memory_search_respects_scope_and_soft_delete(client):
 
 
 async def test_session_summary_rolls_forward(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from thor.memory.service import MemoryService
 
     tenant_id, workspace_id, user_id = await _tenant_workspace_user(client)
@@ -94,7 +94,7 @@ async def test_session_summary_rolls_forward(client):
 
 
 async def test_expired_memories_are_hidden(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from thor.memory.service import MemoryService
 
     tenant_id, workspace_id, user_id = await _tenant_workspace_user(client)

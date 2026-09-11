@@ -114,7 +114,7 @@ from thor.domain.models import (
 from thor_platform import db as db_mod
 from thor_platform.db_bindings import PLATFORM
 try:
-    from app.infra.erp_events_client import erp_events_client
+    from thor.platform.infra.erp_events_client import erp_events_client
 except ImportError:
     erp_events_client = None
 from thor.intelligence.lineage import record_edge

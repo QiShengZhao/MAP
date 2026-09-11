@@ -11,7 +11,7 @@ from typing import Sequence, Union
 from alembic import op
 from sqlalchemy import text
 
-from app.infra.db import RLS_SQL
+from thor_platform.db import RLS_SQL
 
 revision: str = "0001"
 down_revision: Union[str, None] = None
@@ -22,7 +22,7 @@ _PG_ENUMS = ("runstatus", "approvalstatus")
 
 
 def upgrade() -> None:
-    from app.domain.models import Base
+    from thor.domain.models import Base
     # Keep the create_all bootstrap independent of application route imports.
     from MAPstore.backend.domain import (  # noqa: F401
         c4_product_model,
@@ -45,7 +45,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    from app.domain.models import Base
+    from thor.domain.models import Base
     from MAPstore.backend.domain import (  # noqa: F401
         c4_product_model,
         c5_storefront_models,

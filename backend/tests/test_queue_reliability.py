@@ -3,11 +3,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.domain.models import Run, RunStatus
+from thor.domain.models import Run, RunStatus
 from thor.execution import worker
-from app.scheduling import queue as queue_mod
-from app.scheduling import scheduler
-from app.scheduling.lock import DistributedLock
+from thor.scheduling import queue as queue_mod
+from thor.scheduling import scheduler
+from thor.scheduling.lock import DistributedLock
 
 
 async def test_enqueue_is_idempotent(redis, monkeypatch):
@@ -24,7 +24,7 @@ async def test_enqueue_is_idempotent(redis, monkeypatch):
 
 
 async def test_lock_extend_does_not_refresh_replaced_owner(redis, monkeypatch):
-    from app.scheduling import lock as lock_mod
+    from thor.scheduling import lock as lock_mod
 
     monkeypatch.setattr(lock_mod, "redis_client", redis)
     lock = DistributedLock("run-1", ttl=30)

@@ -6,8 +6,8 @@ from sqlalchemy import (Column, DateTime, Integer, JSON, MetaData, String, Table
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.infra import db_bindings as bind
-from scripts import split_databases as split
+from thor_platform import db_bindings as bind
+from thor.scripts import split_databases as split
 
 
 class _Dialect:

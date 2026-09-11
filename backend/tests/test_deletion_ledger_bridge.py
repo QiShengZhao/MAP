@@ -19,11 +19,9 @@ from thor.intelligence.governance.pg_deletion_authority import (
 from thor.intelligence.dataset.deletion_execution import (
     DatasetDeletionExecutionAuthority, DatasetDeletionExecutionRequest,
 )
-from app.domain.dataset_deletion_governance_models import (
-    DatasetPublishedObjectInventory, DatasetVersionDeletionGovernance,
-)
-from app.domain.dataset_models import Dataset, DatasetVersion
-from app.domain.deletion_ledger_models import DeletionLayerRecord, DeletionRequestRecord
+from thor.domain.dataset_deletion_governance_models import DatasetPublishedObjectInventory, DatasetVersionDeletionGovernance
+from thor.domain.dataset_models import Dataset, DatasetVersion
+from thor.domain.deletion_ledger_models import DeletionLayerRecord, DeletionRequestRecord
 
 
 NOW = datetime(2026, 8, 24, 12, tzinfo=timezone.utc)

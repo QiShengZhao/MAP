@@ -35,8 +35,8 @@ from thor.packs.platform import tools as platform_tools
 # absent, only platform tools are assembled and application tools come from the
 # control-plane connector runtime.
 try:
-    from MAPstore.packs.commerce import cart_recovery, pricing
-    from MAPstore.packs.commerce import erp_handlers, erp_tools
+    from thor.packs.commerce import cart_recovery, pricing
+    from thor.packs.commerce import erp_handlers, erp_tools
     _HAS_COMMERCE_PACK = True
 except ImportError:
     _HAS_COMMERCE_PACK = False

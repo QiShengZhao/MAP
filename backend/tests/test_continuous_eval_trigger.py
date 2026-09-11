@@ -20,9 +20,9 @@ from thor.intelligence.continuous.eval_trigger import (
     EvalTriggerError,
 )
 from thor.intelligence.continuous.eval_registry import ContinuousEvalRegistryAdapter
-from app.domain.eval_models import EvalRegistryCase, EvalRegistryResult, EvalRegistryRun
-from app.infra import eval_registry_repo as registry_repo
-from app.infra.db_bindings import PLATFORM
+from thor.domain.eval_models import EvalRegistryCase, EvalRegistryResult, EvalRegistryRun
+from thor.governance import eval_registry_repo as registry_repo
+from thor_platform.db_bindings import PLATFORM
 
 
 BASE = "2026-08-24T12:00:00+00:00"

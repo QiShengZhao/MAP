@@ -16,13 +16,8 @@ from thor.intelligence.continuous.training import (
 from thor.intelligence.continuous.training_job_adapter import (
     SQLAlchemyTrainingJobStageAdapter,
 )
-from app.domain.dataset_models import Dataset, DatasetVersion
-from app.domain.training_models import (
-    ApiFineTuneAdapter,
-    TrainingConfig,
-    TrainingJob,
-    TrainingRun,
-)
+from thor.domain.dataset_models import Dataset, DatasetVersion
+from thor.domain.training_models import ApiFineTuneAdapter, TrainingConfig, TrainingJob, TrainingRun
 from thor.intelligence.training.submission_service import TrainingSubmissionService
 
 

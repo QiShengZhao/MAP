@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.domain.metric_models import MetricSpec
+from thor.domain.metric_models import MetricSpec
 from thor.intelligence.experiment.analysis import (
     ABAnalyzer,
     GuardrailRule,
@@ -155,7 +155,7 @@ async def test_core_service_assignment_is_consumable_by_execution(db_session):
 @pytest.mark.asyncio
 async def test_shadow_and_registry_report_persist_and_aggregate(db_session):
     """3D2 physical sinks write/query the independent execution tables."""
-    from app.infra.experiment_execution_repo import (
+    from thor.governance.experiment_execution_repo import (
         list_reports, record_report, record_shadow, shadow_stats)
     from thor.intelligence.experiment.analysis import ABAnalyzer
     from thor.intelligence.experiment.shadow import ShadowRecord

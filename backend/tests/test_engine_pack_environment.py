@@ -11,7 +11,7 @@ def test_non_callable_environment_rejected():
 
 
 def test_environment_is_optional_for_tool_only_packs():
-    from app.packs.platform.tools import build_pack
+    from thor.packs.platform.tools import build_pack
     assert build_pack().environment is None
 
 

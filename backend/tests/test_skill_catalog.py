@@ -52,7 +52,7 @@ async def test_catalog_lists_official_skills(client):
 
 async def test_preview_and_install_catalog_skill(client, monkeypatch):
     from thor.skills.importer import ImportedSkill
-    from app.api import routes_skill
+    from thor.api import routes_skill
 
     headers = await _admin_headers(client)
 

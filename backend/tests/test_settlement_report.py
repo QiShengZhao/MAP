@@ -8,7 +8,7 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import SellerShop, Tenant
+from thor.domain.models import SellerShop, Tenant
 from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.backend.domain.commerce_order_models import SellerLedgerEntry
 from MAPstore.backend.domain import erp_models  # noqa: F401  注册 erp_* 表（含 erp_outbox_events）到 Base.metadata
@@ -65,7 +65,7 @@ async def _mk_shop_catalog(db, tid: str, products: list[tuple[str, int]]):
 
 
 async def _platform_admin(client, db, email="boss-rep@x.com"):
-    from app.domain.models import User
+    from thor.domain.models import User
 
     cred = {"email": email, "password": "Str0ng!Passw0rd"}
     await client.post("/v1/auth/register",

@@ -12,12 +12,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from thor.runtime.tools import ToolDef, ToolRegistry
-from app.domain.models import (AgentDef, Skill, TenantMember, User,
+from thor.domain.models import (AgentDef, Skill, TenantMember, User,
                                WorkflowDef, WorkflowNodeRun, WorkflowRun)
 from thor.execution.workflow import (WorkflowEngine, WorkflowGraph,
                                     WorkflowValidationError, eval_expression,
                                     render_template)
-from app.runtime.model_provider import ModelResult
+from thor.llm_runtime.model_provider import ModelResult
 
 TENANT = "wf-tenant-1"
 
@@ -79,12 +79,12 @@ class FakeRouter:
 @pytest.fixture
 async def wf_env(db_engine, redis, monkeypatch):
     from thor.execution import workflow as wf_mod
-    from app.infra import db as db_mod
-    from app.infra import redis_client as rc
-    from app.platform_services.billing import BillingService
-    from app.runtime import approval as approval_mod
-    from app.runtime import budget as budget_mod
-    from app.runtime.model_router import ModelRouter
+    from thor_platform import db as db_mod
+    from thor_platform import redis_client as rc
+    from thor.platform_services.billing import BillingService
+    from thor.llm_runtime import approval as approval_mod
+    from thor.llm_runtime import budget as budget_mod
+    from thor.llm_runtime.model_router import ModelRouter
 
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
 
@@ -514,12 +514,12 @@ async def test_api_workflow_complex_roundtrip(client, db_session):
 
 async def test_api_workflow_trigger_and_runs(client, db_session, monkeypatch,
                                              redis):
-    from app.api import routes_workflow as rwf_mod
+    from thor.api import routes_workflow as rwf_mod
     monkeypatch.setattr(rwf_mod, "redis_client", redis)
 
     async def _no_enqueue(*a, **kw):
         return True
-    monkeypatch.setattr("app.scheduling.queue.RunQueue.enqueue",
+    monkeypatch.setattr("thor.scheduling.queue.RunQueue.enqueue",
                         _no_enqueue)
     h = await _admin_auth(client, db_session, "wfr@x.com")
     wid = (await client.post("/v1/workflows", headers=h, json={
@@ -559,12 +559,12 @@ async def test_api_workflow_trigger_and_runs(client, db_session, monkeypatch,
 
 async def test_api_workflow_member_cannot_trigger_or_cancel(client, db_session,
                                                             monkeypatch, redis):
-    from app.api import routes_workflow as rwf_mod
+    from thor.api import routes_workflow as rwf_mod
     monkeypatch.setattr(rwf_mod, "redis_client", redis)
 
     async def _no_enqueue(*a, **kw):
         return True
-    monkeypatch.setattr("app.scheduling.queue.RunQueue.enqueue", _no_enqueue)
+    monkeypatch.setattr("thor.scheduling.queue.RunQueue.enqueue", _no_enqueue)
     admin_headers = await _admin_auth(client, db_session, "wf-member@x.com")
     wid = (await client.post("/v1/workflows", headers=admin_headers, json={
         "name": "admin-only-run",
@@ -824,7 +824,7 @@ async def test_engine_approval_approved(wf_env):
                 break
     assert run_id, "approval 节点未进入等待状态"
 
-    from app.runtime.approval import ApprovalService
+    from thor.llm_runtime.approval import ApprovalService
     await ApprovalService.notify(TENANT, run_id, "ap", True, "tester")
     outcome, run, nodes = await task
 
@@ -862,7 +862,7 @@ async def test_engine_approval_rejected(wf_env):
                 break
     assert run_id
 
-    from app.runtime.approval import ApprovalService
+    from thor.llm_runtime.approval import ApprovalService
     await ApprovalService.notify(TENANT, run_id, "ap", False, "boss")
     outcome, run, nodes = await task
 
@@ -1066,7 +1066,7 @@ async def test_engine_approval_timeout_reject(wf_env, monkeypatch):
     assert nodes["ap"].output["approved"] is False
     assert nodes["ap"].output["reason"] == "timeout"
     assert nodes["b1"].status == "completed"
-    from app.domain.models import ApprovalRequest, ApprovalStatus
+    from thor.domain.models import ApprovalRequest, ApprovalStatus
     async with env.factory() as db:
         req = (await db.execute(select(ApprovalRequest).where(
             ApprovalRequest.run_id == run.id))).scalars().first()

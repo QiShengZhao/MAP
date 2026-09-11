@@ -7,7 +7,7 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+from thor.domain.models import Tenant, PLATFORM_TENANT_SLUG
 from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.backend.domain.commerce_order_models import (
     Order,
@@ -35,8 +35,8 @@ def _isolated_commerce_service_clients(monkeypatch):
     transaction helper.  Production settings and service behavior are
     untouched.
     """
-    from app.config import settings
-    from app.infra import service_client
+    from thor_platform.config import settings
+    from thor.platform.infra import service_client
     from MAPstore.services.shop_catalog.internal_api import _adjust_owned_stock
 
     for name in (
@@ -497,7 +497,7 @@ _RATE = 1000                                # 抽成 10%
 
 async def _settled_seller_order(db, slug: str, *, discount=0, refunded=0):
     """建一条已计提分账的商家订单，返回 (Order, seller_tenant_id)。"""
-    from app.domain.models import SellerShop
+    from thor.domain.models import SellerShop
     from MAPstore.backend.platform_services.shop_settlement import accrue_order_paid
 
     seller = Tenant(name=f"商家 {slug}", slug=slug, plan="pro")
@@ -601,7 +601,7 @@ async def test_b0_4_commission_reversal_uses_accrued_rate_snapshot(db_session):
     """
     from sqlalchemy import select as _select
 
-    from app.domain.models import SellerShop
+    from thor.domain.models import SellerShop
     from MAPstore.backend.platform_services.shop_settlement import (accrue_order_refund,
                                                        seller_balance)
 

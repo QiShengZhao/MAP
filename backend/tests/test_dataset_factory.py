@@ -16,7 +16,7 @@ from thor.intelligence.dataset.factory import (
     assert_no_dataset_leakage,
 )
 from thor.intelligence.governance.consent import ConsentViolation
-from app.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
+from thor.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
 
 
 def _raw(**overrides) -> RawSample:

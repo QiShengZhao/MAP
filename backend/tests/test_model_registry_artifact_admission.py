@@ -18,7 +18,7 @@ from thor.intelligence.training.artifact_object_storage_authority import (
 from thor.intelligence.training.artifact_verification import (
     ArtifactObjectStoreVerificationService,
 )
-from app.domain.model_registry_models import Model, ModelArtifact, ModelDeployment, ModelVersion
+from thor.domain.model_registry_models import Model, ModelArtifact, ModelDeployment, ModelVersion
 
 
 PAYLOAD = b"registered-model-artifact-v1"

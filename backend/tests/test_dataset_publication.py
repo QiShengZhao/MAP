@@ -10,9 +10,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.domain.dataset_deletion_governance_models import DatasetPublishedObjectInventory
-from app.domain.dataset_publication_request_models import DatasetPublicationRequestRecord
-from app.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
+from thor.domain.dataset_deletion_governance_models import DatasetPublishedObjectInventory
+from thor.domain.dataset_publication_request_models import DatasetPublicationRequestRecord
+from thor.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
 from thor.intelligence.dataset.factory import DatasetFactory, RawSample
 from thor.intelligence.dataset.parquet import (
     GovernedParquetPublisher, ParquetAuthorizationReceipt, SampleContentResolver,
@@ -51,7 +51,7 @@ def test_publication_request_migration_is_reachable_and_platform_owned():
 
     from alembic.config import Config
     from alembic.script import ScriptDirectory
-    from app.infra.db_bindings import PLATFORM, TABLE_DB
+    from thor_platform.db_bindings import PLATFORM, TABLE_DB
 
     backend = Path(__file__).resolve().parents[1]
     config = Config(str(backend / "alembic.ini"))

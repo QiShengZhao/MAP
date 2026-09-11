@@ -26,13 +26,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 # decision.settled 落进 erp_outbox_events——与 test_outcome_settler.py
 # 同一先例）。
 from MAPstore.backend.domain import erp_models  # noqa: F401
-from app.domain import guard_models
+from thor.domain import guard_models
 from thor.domain.models import AgentDecision, DecisionOutcome
 from thor.engine.rsi.apply import ApplyResult
-from app.infra.redis_client import redis_client as real_redis_client
+from thor_platform.redis_client import redis_client as real_redis_client
 from MAPstore.packs.commerce import cart_recovery as cr
 from MAPstore.packs.commerce.rsi_round import apply_round, run_first_rsi_round
-from app.scheduling import guard_metrics_job as job
+from thor.scheduling import guard_metrics_job as job
 
 PLAYBOOK_V1 = cr.build_playbook(version=1)
 PLAYBOOK_V2 = cr.build_playbook(threshold=0.35, version=2)
@@ -69,7 +69,7 @@ async def db(db_engine, monkeypatch):
     session_for(PLATFORM) 在测试环境下都回落到同一个 sqlite 引擎（与
     ``test_outcome_settler.py``/既有 ``client`` fixture 的套路一致）。
     """
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     monkeypatch.setattr(db_mod, "SessionLocal", factory)
     return factory

@@ -27,7 +27,7 @@ from thor.intelligence.eval_registry import sim_regression  # noqa: F401
 # 3A7-1 业务域六表→ods_*），分钟级。analytics 包位于 backend/analytics/，
 # 独立 agent 部署时不可用（跳过注册）。
 try:
-    from analytics.ingest import pg_sync  # noqa: F401,E402
+    from thor.analytics.ingest import pg_sync  # noqa: F401,E402
 except ImportError:
     pass
 # P · 3A3-3 · 事件归档 job（run-events + domain-events → map-raw/events/，
@@ -36,7 +36,7 @@ from thor.data.eventbus import event_archiver  # noqa: F401
 # P · 3A2-6 · domain-events Avro→JSON 桥接常驻模式（独立消费组
 # domain-events-bridge）。flag 默认关。
 try:
-    from analytics.ingest import domain_events_bridge  # noqa: F401,E402
+    from thor.analytics.ingest import domain_events_bridge  # noqa: F401,E402
 except ImportError:
     pass
 # P · 3A6-2 · PG 明细表清理任务（ADR-21，retention）。flag 默认关，见
@@ -44,7 +44,7 @@ except ImportError:
 from thor.intelligence.governance import retention as retention_sweeper_job  # noqa: F401
 # P · 3A6-2 收尾项 · Doris routine load 存活监控。
 try:
-    from analytics.ingest import routine_load_monitor  # noqa: F401,E402
+    from thor.analytics.ingest import routine_load_monitor  # noqa: F401,E402
 except ImportError:
     pass
 # P · 3I4 · DQ 规则常态检查（规则/结果/告警均持久化）。

@@ -6,7 +6,7 @@ from fastapi import FastAPI
 
 from thor.control_plane import api as agent_control
 from thor.control_plane.runtime import ConnectorTestView
-from app.api.deps import AuthContext, get_auth
+from thor.api.deps import AuthContext, get_auth
 
 
 def _app(*, authority=None, auth=None):

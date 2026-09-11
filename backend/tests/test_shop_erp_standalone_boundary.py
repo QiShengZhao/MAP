@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.erp_models import ErpOutboxEvent
 from MAPstore.services.shop_erp import events as ev
 

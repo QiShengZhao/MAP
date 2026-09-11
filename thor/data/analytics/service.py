@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from analytics import doris_client
+from thor.analytics import doris_client
 
 # tenant_id/env 在本仓的取值范围本就很窄（UUID 风格 ID、"prod"/"sim"
 # 二选一），不需要造一个通用 SQL 转义函数——把输入面收紧到"只有这个字符
@@ -189,7 +189,7 @@ def raw_sql(*_args: Any, **_kwargs: Any) -> None:
     目的是让"我要不要在这里加个透传 SQL 的口子"这个念头在 grep 到
     ``raw_sql`` 时直接撞见一个 fail-loud 的答案，而不是无声地被绕过。"""
     raise RawSQLNotAllowed(
-        "app.analytics.service forbids passing through raw SQL (C-5 "
+        "thor.data.analytics.service forbids passing through raw SQL (C-5 "
         "lesson) — declare a new AnalyticsQuery constant instead")
 
 

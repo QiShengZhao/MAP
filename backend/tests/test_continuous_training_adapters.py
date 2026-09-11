@@ -23,7 +23,7 @@ from thor.intelligence.dataset.parquet import (
 from thor.intelligence.dataset.publication import (
     DatasetBuildPublicationReceipt, DatasetBuildPublicationService,
 )
-from app.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
+from thor.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
 from thor.intelligence.dataset.factory import DatasetRepository, DatasetFrozenError
 
 

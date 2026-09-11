@@ -5,5 +5,5 @@ import thor.engine.rsi.guard as canonical_guard
 
 
 def test_engine_namespace_is_canonical() -> None:
-    assert canonical_contracts.__name__ == "agent.engine.contracts"
-    assert canonical_guard.__name__ == "agent.engine.rsi.guard"
+    assert canonical_contracts.__name__ == "thor.engine.contracts"
+    assert canonical_guard.__name__ == "thor.engine.rsi.guard"

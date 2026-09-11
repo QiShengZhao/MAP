@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.domain.lineage_models import EdgeType
+from thor.domain.lineage_models import EdgeType
 from thor.intelligence.lineage import record_edge
 from thor.intelligence.training.lineage import (
     FullLineageError,

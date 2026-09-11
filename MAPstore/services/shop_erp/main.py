@@ -15,11 +15,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.config import settings
-from app.infra.db_bindings import ERP
-from app.infra.readiness import check_readiness
-from app.observability.tracing import setup_tracing
-from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from thor_platform.config import settings
+from thor_platform.db_bindings import ERP
+from thor.governance.readiness import check_readiness
+from thor_platform.observability.tracing import setup_tracing
+from thor.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_erp import api as erp_api
 # MCP is the sole optional Agent↔commerce boundary.  It is deliberately kept
 # as a narrow adapter; the commerce app never imports the Agent/Workflow
@@ -61,7 +61,7 @@ from MAPstore.services.shop_erp.storefront_publishing import storefront_publicat
 async def lifespan(app: FastAPI):
     setup_tracing("shop-erp")
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
-    from app.infra.nacos_registry import deregister_app, register_app
+    from thor_platform.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "shop-erp", port=8040)
     worker = asyncio.create_task(outbox_loop())
     follow_up = asyncio.create_task(follow_up_loop())

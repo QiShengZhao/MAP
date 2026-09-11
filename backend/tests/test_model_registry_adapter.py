@@ -12,20 +12,9 @@ from thor.intelligence.model_registry.service import (
     ModelAdmissionService,
     ModelDeploymentService,
 )
-from app.domain.model_registry_models import (
-    Model,
-    ModelDeployment,
-    ModelProvider,
-    ModelVersion,
-)
-from app.infra.model_registry_adapter import (
-    ModelNotAdmittedError,
-    RegistryModelResolver,
-    ModelRegistryImportError,
-    detect_registry_drift,
-    import_json_registry,
-)
-from app.runtime.model_router import ModelRouter
+from thor.domain.model_registry_models import Model, ModelDeployment, ModelProvider, ModelVersion
+from thor.governance.model_registry_adapter import ModelNotAdmittedError, RegistryModelResolver, ModelRegistryImportError, detect_registry_drift, import_json_registry
+from thor.llm_runtime.model_router import ModelRouter
 
 
 PROVIDERS = json.dumps([{
@@ -123,7 +112,7 @@ class _NotAdmittedRegistry:
 
 @pytest.mark.asyncio
 async def test_router_registry_gray_path_and_json_fallback(monkeypatch, caplog):
-    from app.config import settings
+    from thor_platform.config import settings
 
     router = ModelRouter.__new__(ModelRouter)
     router.aliases = {"default": "gpt-4o", "broken": "json-model"}
@@ -144,7 +133,7 @@ async def test_router_registry_gray_path_and_json_fallback(monkeypatch, caplog):
 @pytest.mark.asyncio
 async def test_router_refuses_json_fallback_for_registry_model_not_admitted(
         monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
 
     router = ModelRouter.__new__(ModelRouter)
     router.aliases = {"default": "gpt-4o"}
@@ -215,8 +204,8 @@ async def test_registry_resolver_requires_admitted_version_then_resolves(db_sess
 
 
 def test_router_lazily_wires_registry_when_gray_path_is_enabled(monkeypatch):
-    from app.config import settings
-    from app.infra.model_registry_adapter import RegistryModelResolver
+    from thor_platform.config import settings
+    from thor.governance.model_registry_adapter import RegistryModelResolver
 
     monkeypatch.setattr(settings, "MODEL_REGISTRY_ENABLED", True)
     router = ModelRouter()

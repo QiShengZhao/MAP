@@ -7,7 +7,7 @@ engine/graph/dag.py 已经验证过判定逻辑本身（逆序补偿、单点补
 """
 from sqlalchemy import select
 
-from app.domain.models import RunEvent, WorkflowDef
+from thor.domain.models import RunEvent, WorkflowDef
 from thor.execution.workflow import WorkflowGraph, WorkflowValidationError
 from thor.runtime.tools import ToolDef, ToolRegistry
 

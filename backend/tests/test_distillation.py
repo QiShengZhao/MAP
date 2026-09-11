@@ -15,8 +15,8 @@ from thor.intelligence.dataset.distillation import (
 )
 from thor.intelligence.dataset.factory import DatasetFactory, DatasetRepository, RawSample
 from thor.intelligence.training.submission_service import TrainingSubmissionService
-from app.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
-from app.domain.training_models import TrainingConfig, TrainingJob, TrainingRun
+from thor.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
+from thor.domain.training_models import TrainingConfig, TrainingJob, TrainingRun
 
 
 def _request(**overrides):

@@ -10,10 +10,10 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import case, select, update, func, or_
 from sqlalchemy.exc import IntegrityError
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
-from app.infra.db import get_db_for
-from app.infra.db_bindings import ERP
-from app.config import settings
-from app.infra.db_base import uid
+from thor_platform.db import get_db_for
+from thor_platform.db_bindings import ERP
+from thor_platform.config import settings
+from thor_platform.db_base import uid
 from MAPstore.backend.domain.marketing_models import MarketingSegment, MarketingTemplate, MarketingTemplateRevision, MarketingCampaign, MarketingFlow, FlowEnrollment, MarketingEvent, MarketingDelivery, MarketingConsent, MarketingConsentHistory, MarketingProviderFeedbackReceipt
 from MAPstore.backend.domain.erp_models import CrmContact, ErpAuditEvent
 from MAPstore.services.shop_erp.audit import record_audit

@@ -11,8 +11,8 @@ from thor.intelligence.training.reproducibility import (
     compare_metrics,
     compare_reproducibility,
 )
-from app.domain.dataset_models import Dataset, DatasetVersion
-from app.domain.training_models import TrainingConfig, TrainingJob, TrainingRun
+from thor.domain.dataset_models import Dataset, DatasetVersion
+from thor.domain.training_models import TrainingConfig, TrainingJob, TrainingRun
 
 
 def _spec(**overrides):

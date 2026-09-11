@@ -269,7 +269,7 @@ def test_engine_modules_do_not_import_packs(module_path):
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                assert not alias.name.startswith("app.packs"), alias.name
+                assert not alias.name.startswith("thor.packs"), alias.name
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
-            assert not module.startswith("app.packs"), module
+            assert not module.startswith("thor.packs"), module

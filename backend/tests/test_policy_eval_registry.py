@@ -10,14 +10,8 @@ from thor.intelligence.policy.eval_registry import (
     OPEEvalRegistryError,
 )
 from thor.intelligence.policy.ope import OPEError, OffPolicyEvaluator
-from app.domain.eval_models import (
-    EvalRegistryCase,
-    EvalRegistryEvaluator,
-    EvalRegistryResult,
-    EvalRegistryRun,
-    EvalRegistrySuite,
-)
-from app.infra import eval_registry_repo as repo
+from thor.domain.eval_models import EvalRegistryCase, EvalRegistryEvaluator, EvalRegistryResult, EvalRegistryRun, EvalRegistrySuite
+from thor.governance import eval_registry_repo as repo
 
 
 pytestmark = pytest.mark.asyncio

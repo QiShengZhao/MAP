@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from app.config import settings
+from thor_platform.config import settings
 
 from .base import CheckoutResult, PaymentError, PaymentProvider
 

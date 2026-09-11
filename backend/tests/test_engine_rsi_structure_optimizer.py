@@ -385,8 +385,8 @@ def test_engine_module_stays_domain_free():
     src = Path("../agent/engine/rsi/structure_optimizer.py").read_text(
         encoding="utf-8")
     tree = ast.parse(src)
-    banned = ("app.packs", "app.runtime", "app.domain", "agent.intelligence",
-              "app.infra", "agent.execution", "services")
+    banned = ("thor.packs", "thor.runtime", "thor.domain", "thor.intelligence",
+              "thor.platform.infra", "thor.execution", "services")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

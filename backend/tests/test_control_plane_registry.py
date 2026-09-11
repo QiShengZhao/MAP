@@ -13,9 +13,7 @@ from thor.control_plane.registry import (
     ControlPlaneRegistry, RegistryCompatibilityError, RegistryEndpointError,
     RegistryScopeError, RegistryValidationError,
 )
-from app.domain.agent_control_models import (
-    Application, Capability, Connector, DataSource,
-)
+from thor.domain.agent_control_models import Application, Capability, Connector, DataSource
 
 
 def _manifest(application_id: str, *, version: str = "1.0.0",

@@ -4,8 +4,8 @@
 """
 import logging
 
-from app.config import settings
-from app.security.mailer import send_email
+from thor_platform.config import settings
+from thor.security.mailer import send_email
 
 log = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ async def _buyer_email(db, order) -> str:
         # Login users belong to Platform; never query User through an ORDER
         # session. user_brief uses the Platform RPC when services are split and
         # only falls back to a local lookup in explicitly supported monoliths.
-        from app.infra.service_client import platform_client
+        from thor.platform.infra.service_client import platform_client
         brief = await platform_client.user_brief(user_id, db=db)
         return (brief.get("email", "") or "").strip()
     except Exception:  # noqa: BLE001 - email is non-critical to payment

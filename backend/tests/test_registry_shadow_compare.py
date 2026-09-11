@@ -55,8 +55,8 @@ def _unified_view(policy):
 def test_every_platform_tool_handler_is_the_same_function_object():
     """全平台名单逐一比对：统一注册表执行体 is 旧表 handler 本体。"""
     from thor.runtime.tools import ToolRegistry as LegacyRegistry
-    from app.packs import assembly
-    from app.packs.platform.tools import LEGACY_NAME_MAP
+    from thor.packs import assembly
+    from thor.packs.platform.tools import LEGACY_NAME_MAP
 
     registry = assembly.build_production_registry()
     legacy_names = set(LegacyRegistry._tools)  # noqa: SLF001

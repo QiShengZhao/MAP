@@ -2,7 +2,7 @@ import shlex
 
 import pytest
 
-from app.runtime.sandbox_local import LocalSandboxBackend
+from thor.llm_runtime.sandbox_local import LocalSandboxBackend
 
 
 @pytest.fixture

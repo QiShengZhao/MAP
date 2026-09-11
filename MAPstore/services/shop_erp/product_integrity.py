@@ -4,7 +4,7 @@ import uuid
 from fastapi import HTTPException
 from sqlalchemy import select, text
 
-from app.infra.service_client import catalog_client
+from thor.platform.infra.service_client import catalog_client
 from MAPstore.backend.domain.erp_models import ErpAuditEvent, ErpInventory
 
 

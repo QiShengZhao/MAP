@@ -14,10 +14,10 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import select
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.commerce_order_models import PaymentChannel
 from MAPstore.backend.platform_services.payment import get_payment_provider
-from app.security.secret_box import SecretBox
+from thor.security.secret_box import SecretBox
 
 pytestmark = pytest.mark.asyncio
 

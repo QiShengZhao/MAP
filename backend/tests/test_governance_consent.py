@@ -9,7 +9,7 @@ from datetime import datetime
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import TenantPolicy
+from thor.domain.models import TenantPolicy
 from thor.intelligence.governance.consent import (CONSENT_ABSENT,
                                                   CONSENT_NONE,
                                                   CONSENT_OWN_MODELS,

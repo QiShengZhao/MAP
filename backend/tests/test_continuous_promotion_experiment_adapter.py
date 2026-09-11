@@ -17,7 +17,7 @@ from thor.intelligence.experiment.service import (
     create_experiment,
     record_result,
 )
-from app.domain.optimization_models import OptimizationCandidateRecord
+from thor.domain.optimization_models import OptimizationCandidateRecord
 
 
 def _request(*, experiment_id, experiment_version, candidate_id, **overrides):

@@ -4,13 +4,11 @@ import hashlib
 import pytest
 from sqlalchemy import select
 
-from app.config import settings
-from app.api.deps import AuthContext
-from app.domain.d5_roles import (
-    AgentServiceAccount, ROLE_FINANCE, ROLE_OPERATIONS, ROLE_SUPPORT,
-    ROLE_WAREHOUSE, TENANT_ROLES)
+from thor_platform.config import settings
+from thor.api.deps import AuthContext
+from thor.domain.d5_roles import AgentServiceAccount, ROLE_FINANCE, ROLE_OPERATIONS, ROLE_SUPPORT, ROLE_WAREHOUSE, TENANT_ROLES
 from MAPstore.backend.domain.erp_models import ErpAuditEvent
-from app.domain.models import TenantMember, User
+from thor.domain.models import TenantMember, User
 from MAPstore.services.shop_erp.audit import record_audit
 
 pytestmark = pytest.mark.asyncio

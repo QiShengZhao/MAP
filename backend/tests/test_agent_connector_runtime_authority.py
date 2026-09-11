@@ -16,7 +16,7 @@ from thor.control_plane.runtime import (
     RegistryConnectorTestAuthority,
 )
 from thor.control_plane import api as agent_control
-from app.api.deps import AuthContext, get_auth
+from thor.api.deps import AuthContext, get_auth
 
 
 def _context() -> BindingContext:

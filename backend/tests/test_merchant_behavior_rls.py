@@ -13,8 +13,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.schema import CreateTable
 
-from app.config import settings
-from app.infra import service_client
+from thor_platform.config import settings
+from thor.platform.infra import service_client
 from MAPstore.backend.domain.commerce_order_models import (
     AnalyticsEvent, Order, PaymentRefundReceipt, ShopSession,
 )

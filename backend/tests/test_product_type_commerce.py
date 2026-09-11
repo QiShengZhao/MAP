@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from test_sku_commerce_flow import _merchant, _storage
 from test_shop_variants import _patch_stripe, ADDR
 from test_erp_api import _register
-from app.infra.service_client import catalog_client
+from thor.platform.infra.service_client import catalog_client
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem
 from MAPstore.services.sale_policy import policy, validate_sale_policy, review_digest
 
@@ -124,7 +124,7 @@ async def test_distinct_customizations_reserve_combined_stock(client, db_session
 
 
 async def test_lot_receipt_expiry_and_idempotent_consumption(client, db_session, monkeypatch):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     from test_erp_api import _catalog_projection
     from MAPstore.backend.domain.d3_inventory_integrity import ErpInventoryLot
     from MAPstore.services.shop_erp.stock_ops import atomic_adjust_stock, InsufficientStockError

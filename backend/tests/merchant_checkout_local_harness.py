@@ -31,16 +31,16 @@ from httpx import ASGITransport
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.config import settings
-from app.infra.db_base import Base
-from app.infra.db_bindings import CATALOG, LOGICAL_DBS, ORDER, PLATFORM, TABLE_DB
+from thor_platform.config import settings
+from thor_platform.db_base import Base
+from thor_platform.db_bindings import CATALOG, LOGICAL_DBS, ORDER, PLATFORM, TABLE_DB
 from MAPstore.backend.domain import (  # noqa: F401
     c4_product_model, c5_storefront_models, c6_ugc_models, catalog_models,
     commerce_order_models, d3_inventory_integrity, d4_openapi_models,
     d6_data_transfer, e1_notifications, e2_customers, e3_b2b, e4_apac,
     erp_models, fulfillment_saga_models, order_event_models, support_models,
 )
-from app.domain.models import SellerShop, Tenant, PLATFORM_TENANT_SLUG
+from thor.domain.models import SellerShop, Tenant, PLATFORM_TENANT_SLUG
 from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.backend.domain.commerce_order_models import Order
 
@@ -53,8 +53,8 @@ PASSWORD = "Str0ng!Passw0rd"
 async def main() -> None:
     settings.CORS_ORIGINS = ["http://127.0.0.1:5198"]
     settings.SECURE_COOKIES = False  # Disposable loopback-only browser fixture.
-    from app import main as platform_main
-    from app.infra import db, redis_client
+    from thor.platform import main as platform_main
+    from thor_platform import db, redis_client
     from MAPstore.services import shop_common as shop_common_mod
     from MAPstore.services.shop_catalog.main import app as catalog_app
     from MAPstore.services.shop_order.main import app as order_app

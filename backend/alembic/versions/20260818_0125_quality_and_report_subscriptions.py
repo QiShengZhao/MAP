@@ -7,8 +7,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy import inspect, text
 
-from app.analytics.data_quality import default_rules
-from app.infra.db import RLS_SQL
+from thor.data.analytics.data_quality import default_rules
+from thor_platform.db import RLS_SQL
 
 revision: str = "0125"
 down_revision: Union[str, None] = "0121"

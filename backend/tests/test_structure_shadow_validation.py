@@ -19,8 +19,8 @@ from sqlalchemy import func, select
 # 顶层显式导入——保证 Base.metadata 在 conftest.db_engine 的 create_all
 # 跑之前已收到 preference_pairs / playbook_versions 表定义（与
 # test_preference_pool.py 同一写法）。
-from app.domain.preference_models import PreferencePair  # noqa: F401
-from app.domain.version_models import PlaybookVersion  # noqa: F401
+from thor.domain.preference_models import PreferencePair  # noqa: F401
+from thor.domain.version_models import PlaybookVersion  # noqa: F401
 from thor.engine.contracts import (CandidateAction, ContractError, EvalCase,
                                   EvalSuite, Expr, ExpectedEffect, Playbook,
                                   Snapshot, Trigger)
@@ -327,7 +327,7 @@ def test_module_does_not_import_execution_or_packs():
     src = (Path(__file__).resolve().parents[2]
            / "agent/intelligence/structure_shadow.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
-    banned = ("agent.execution", "app.packs")
+    banned = ("thor.execution", "thor.packs")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

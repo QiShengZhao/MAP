@@ -3,8 +3,8 @@ import asyncio
 
 import pytest
 
-from app.config import settings
-from app.security.jwt_keys import verify
+from thor_platform.config import settings
+from thor.security.jwt_keys import verify
 
 PWD = "Abcdef123!x"
 
@@ -93,7 +93,7 @@ async def test_email_code_503_when_production_without_smtp(client, monkeypatch):
 
 async def test_mailer_async_timeout_is_bounded_and_stable(monkeypatch):
     """Blocking SMTP may outlive its worker thread, but not the HTTP request."""
-    from app.security import mailer
+    from thor.security import mailer
 
     monkeypatch.setattr(settings, "ENV", "production")
     monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.test")
@@ -129,7 +129,7 @@ async def test_mailer_async_timeout_is_bounded_and_stable(monkeypatch):
 async def test_email_code_smtp_timeout_returns_stable_502_json(
         client, monkeypatch):
     """SMTP internals never escape as proxy HTML, stack text, or secrets."""
-    from app.api import routes_auth
+    from thor.platform.api import routes_auth
 
     monkeypatch.setattr(settings, "ENV", "production")
     monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.test")

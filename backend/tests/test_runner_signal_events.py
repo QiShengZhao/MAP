@@ -31,10 +31,10 @@ from unittest.mock import AsyncMock
 from sqlalchemy import select
 
 from thor.runtime.tools import ToolDef, ToolRegistry as LegacyToolRegistry
-from app.domain.models import Run, RunEvent, RunStatus
+from thor.domain.models import Run, RunEvent, RunStatus
 from thor.execution import runner as runner_mod
 from thor.execution.runner import Runner, RunOutcome
-from app.runtime.model_provider import ModelResult, ToolCall
+from thor.llm_runtime.model_provider import ModelResult, ToolCall
 
 from tests.test_workflow import TENANT, make_workflow, run_workflow, wf_env  # noqa: F401
 
@@ -369,7 +369,7 @@ async def test_retrieval_result_skipped_when_output_is_not_a_list(db_session):
 
 async def test_runner_emit_passes_env_prod_to_build_run_event(
         db_session, monkeypatch):
-    import app.eventbus.bus as bus_mod
+    import thor.data.eventbus.bus as bus_mod
 
     captured = {}
 
@@ -394,7 +394,7 @@ async def test_runner_emit_passes_env_prod_to_build_run_event(
 
 async def test_workflow_emit_passes_env_prod_to_build_run_event(
         db_session, monkeypatch):
-    import app.eventbus.bus as bus_mod
+    import thor.data.eventbus.bus as bus_mod
     from thor.execution import workflow as workflow_mod
 
     captured = {}

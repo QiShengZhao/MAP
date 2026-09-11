@@ -2,8 +2,8 @@ import json
 import pytest
 from unittest.mock import AsyncMock
 
-from app.risk.engine import RiskEngine, CompiledRule
-from app.risk.expression import compile_expr
+from thor.risk.engine import RiskEngine, CompiledRule
+from thor.risk.expression import compile_expr
 
 CTX = {"tenant_id": "t1", "window_start": 0, "tool_call_rate": 100.0,
        "error_rate": 0.5, "cost_per_min": 9.0, "distinct_tools": 3.0,
@@ -20,7 +20,7 @@ def make_rule(action="flag", cooldown=60, expr="error_rate > 0.3", tenant=None, 
 @pytest.fixture
 async def engine(redis, monkeypatch):
     e = RiskEngine()
-    monkeypatch.setattr("app.risk.engine.get_redis", AsyncMock(return_value=redis))
+    monkeypatch.setattr("thor.risk.engine.get_redis", AsyncMock(return_value=redis))
     e._persist_incident = AsyncMock()
     e._emit_event = AsyncMock()
     yield e

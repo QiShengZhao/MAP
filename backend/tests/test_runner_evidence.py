@@ -16,12 +16,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.domain.models import Run, RunStatus
+from thor.domain.models import Run, RunStatus
 from thor.engine.harness.evidence import EvidenceRecord
 from thor.engine.loop import critic as loop_critic
 from thor.execution import runner as runner_mod
 from thor.execution.runner import Runner, RunOutcome
-from app.runtime.model_provider import ModelResult, ToolCall
+from thor.llm_runtime.model_provider import ModelResult, ToolCall
 
 
 class FakeUsage:

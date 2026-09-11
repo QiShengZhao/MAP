@@ -29,7 +29,7 @@ from thor.intelligence.governance.raw_lake_deletion import (
     RAW_BUCKET, RAW_LAKE_PREFIX_TEMPLATES, RawLakeDeletionReceipt,
     RawLakeDeletionRequest, RawLakePrefixReceipt,
 )
-from app.domain.deletion_ledger_models import DeletionLayerRecord, DeletionRequestRecord
+from thor.domain.deletion_ledger_models import DeletionLayerRecord, DeletionRequestRecord
 
 
 NOW = datetime(2026, 8, 24, 12, tzinfo=timezone.utc)

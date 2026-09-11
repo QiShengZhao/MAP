@@ -1,6 +1,6 @@
 """Account separation through real auth and split-domain HTTP routing."""
 from sqlalchemy import select
-from app.domain.models import Tenant, TenantMember, User, PLATFORM_TENANT_SLUG
+from thor.domain.models import Tenant, TenantMember, User, PLATFORM_TENANT_SLUG
 from test_support_desk import account
 
 
@@ -56,7 +56,7 @@ async def test_merchant_membership_revocation_is_live(client, db_session):
 
 async def test_removed_platform_flag_cannot_restore_management_scope(client, db_session, redis):
     uid, tid, headers = await account(client, db_session, 'erp-demoted', platform=True)
-    from app.security.access_denial import deny_platform_admin, allow_platform_admin
+    from thor.security.access_denial import deny_platform_admin, allow_platform_admin
     await deny_platform_admin(redis, uid)
     assert (await client.post('/v1/auth/erp-session', headers=headers, json={})).status_code == 403
     assert (await client.get('/v1/support/desk/tickets?scope=platform', headers=headers)).status_code == 403
@@ -84,7 +84,7 @@ async def test_store_products_remain_isolated(client, db_session):
 
 async def test_identity_outage_fails_closed(client, db_session, monkeypatch):
     from fastapi import HTTPException
-    from app.infra.service_client import platform_client
+    from thor.platform.infra.service_client import platform_client
     _, _, headers = await account(client, db_session, 'identity-outage')
     async def unavailable(*args, **kwargs):
         raise HTTPException(503, 'identity unavailable')

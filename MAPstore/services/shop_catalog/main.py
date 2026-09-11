@@ -12,12 +12,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.config import settings
-from app.infra.db_bindings import CATALOG
-from app.infra.readiness import check_readiness
-from app.infra.ai_crawler import AICrawlerMiddleware
-from app.observability.tracing import setup_tracing
-from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from thor_platform.config import settings
+from thor_platform.db_bindings import CATALOG
+from thor.governance.readiness import check_readiness
+from thor.platform.infra.ai_crawler import AICrawlerMiddleware
+from thor_platform.observability.tracing import setup_tracing
+from thor.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from MAPstore.services.shop_catalog import api as catalog_api
 from MAPstore.services.shop_catalog import content_products_api
 from MAPstore.services.shop_catalog import seo as catalog_seo
@@ -28,7 +28,7 @@ from MAPstore.services.shop_catalog import product_model_api, storefront_api, ug
 async def lifespan(app: FastAPI):
     setup_tracing("shop-catalog")
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
-    from app.infra.nacos_registry import deregister_app, register_app
+    from thor_platform.nacos_registry import deregister_app, register_app
     nacos_handle = register_app(app, "shop-catalog", port=8010)
     signal_worker = None
     if settings.EVENT_SIGNAL_FEED_ENABLED:

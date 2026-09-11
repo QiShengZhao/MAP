@@ -6,7 +6,7 @@ from datetime import datetime
 import pytest
 from sqlalchemy import select
 
-from app.domain.dataset_models import Dataset, DatasetVersion
+from thor.domain.dataset_models import Dataset, DatasetVersion
 from thor.intelligence.dataset.deletion_eligibility import (
     DatasetDeletionEligibilityRequest, DatasetDeletionEligibilityService,
 )

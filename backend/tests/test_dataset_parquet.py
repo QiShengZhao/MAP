@@ -23,8 +23,8 @@ from thor.intelligence.dataset.parquet import (
     ParquetSerializationError,
     ParquetStorageError,
 )
-from app.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
-from app.domain.dataset_deletion_governance_models import DatasetPublishedObjectInventory
+from thor.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
+from thor.domain.dataset_deletion_governance_models import DatasetPublishedObjectInventory
 
 
 class FakeObjectStore:
@@ -351,7 +351,7 @@ async def test_object_storage_content_resolver_reads_only_allowed_prefix():
 
 
 def test_object_storage_content_resolver_defaults_to_raw_lake_bucket():
-    from app.infra import lake
+    from thor.data import lake
     resolver = ObjectStorageSampleContentResolver(
         FakeObjectStore(), prefix_factory=lambda tenant, env: f"{tenant}/{env}/")
     assert resolver.allowed_buckets == {lake.RAW_BUCKET}

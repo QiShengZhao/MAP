@@ -38,7 +38,7 @@ async def test_guest_paid_mail_uses_order_snapshot_without_user_lookup(
 
 @pytest.mark.asyncio
 async def test_login_paid_mail_uses_platform_user_brief(monkeypatch):
-    from app.infra import service_client
+    from thor.platform.infra import service_client
     from MAPstore.backend.platform_services import shop_mail
 
     called = {}
@@ -65,7 +65,7 @@ async def test_login_paid_mail_uses_platform_user_brief(monkeypatch):
 @pytest.mark.asyncio
 async def test_platform_user_lookup_failure_does_not_raise_or_send(
         monkeypatch):
-    from app.infra import service_client
+    from thor.platform.infra import service_client
     from MAPstore.backend.platform_services import shop_mail
 
     async def unavailable(user_id, db=None):
@@ -86,8 +86,8 @@ async def test_platform_user_lookup_failure_does_not_raise_or_send(
 
 def test_production_smtp_configuration_is_secret_free_and_fail_closed(
         monkeypatch):
-    from app.config import settings
-    from app.security.mailer import smtp_configuration_status
+    from thor_platform.config import settings
+    from thor.security.mailer import smtp_configuration_status
 
     monkeypatch.setattr(settings, "ENV", "production")
     monkeypatch.setattr(settings, "SMTP_HOST", "")
@@ -104,8 +104,8 @@ def test_production_smtp_configuration_is_secret_free_and_fail_closed(
 
 def test_production_smtp_configuration_requires_sender_auth_pair(
         monkeypatch):
-    from app.config import settings
-    from app.security.mailer import smtp_configuration_status
+    from thor_platform.config import settings
+    from thor.security.mailer import smtp_configuration_status
 
     monkeypatch.setattr(settings, "ENV", "production")
     monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.test")
@@ -126,7 +126,7 @@ def test_production_smtp_configuration_requires_sender_auth_pair(
 async def test_shop_order_readyz_exposes_missing_smtp_as_release_blocker(
         client, monkeypatch):
     import httpx
-    from app.config import settings
+    from thor_platform.config import settings
     from MAPstore.services.shop_order.main import app as order_app
 
     monkeypatch.setattr(settings, "ENV", "production")

@@ -2,9 +2,9 @@
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from app.config import settings
-from app.infra.db import get_db_for
-from app.infra.db_bindings import SUPPORT
+from thor_platform.config import settings
+from thor_platform.db import get_db_for
+from thor_platform.db_bindings import SUPPORT
 
 router = APIRouter(prefix="/internal/support", tags=["internal-support"])
 get_db = get_db_for(SUPPORT)

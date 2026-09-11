@@ -17,7 +17,7 @@ CI：既守「domain pack 接入引擎代码改动 = 0 行」这句契约设计�
    commerce/seo/erp/shop/pricing/cart 六词中任一者且不在显式 allowlist
    （见下方 ``ALLOWLIST``）即判失败；另加
    ``test_engine_does_not_import_packs`` 静态断言引擎不反向 import
-   ``app.packs``（AST 级，比 grep 更抗花样写法）。
+   ``thor.packs``（AST 级，比 grep 更抗花样写法）。
 
 #2 ``observation_window`` / ``activation_lag`` / ``attribution`` **无默认值**
    —— Playbook 加载器缺字段即拒绝加载
@@ -249,7 +249,7 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         snippet="``MAPstore.packs.commerce.rsi_round``。",
         reason=(
             "上一行例子的模块路径延续，指向真实存在的"
-            " backend/app/packs/commerce/rsi_round.py，同 e2e.py:215 性质"
+            " thor/packs/commerce/rsi_round.py，同 e2e.py:215 性质"
             "（行号 211→212 变为 215→216，同上条理由）。"
         ),
     ),
@@ -349,7 +349,7 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
         snippet="domain pack 的事（见 ``MAPstore.packs.commerce.prompt_variants``），不在本",
         reason=(
             "模块 docstring 举例说明『变体文本怎么写』是 domain pack 的事，"
-            "引用真实存在的 backend/app/packs/commerce/prompt_variants.py"
+            "引用真实存在的 thor/packs/commerce/prompt_variants.py"
             "作为例证——同 e2e.py:211-212 性质，非引擎逻辑依赖。"
         ),
     ),
@@ -522,8 +522,8 @@ def test_allowlist_entries_match_current_source():
 def test_engine_does_not_import_packs():
     """不变量#1 的另一种拦法（任务书给的例子）：引擎不许倒着依赖 domain pack。
 
-    AST 级检查，比字符串 grep 更抗花样写法（``import app.packs``、
-    ``from app.packs import x``、``from MAPstore.packs.commerce import y`` 等
+    AST 级检查，比字符串 grep 更抗花样写法（``import thor.packs``、
+    ``from thor.packs import x``、``from MAPstore.packs.commerce import y`` 等
     变体都能抓到）。
     """
     offenders: list[str] = []
@@ -533,15 +533,15 @@ def test_engine_does_not_import_packs():
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    if alias.name == "app.packs" or alias.name.startswith("app.packs."):
+                    if alias.name == "thor.packs" or alias.name.startswith("thor.packs."):
                         offenders.append(f"{rel}: import {alias.name}")
             elif isinstance(node, ast.ImportFrom):
                 mod = node.module or ""
-                if mod == "app.packs" or mod.startswith("app.packs."):
+                if mod == "thor.packs" or mod.startswith("thor.packs."):
                     offenders.append(f"{rel}: from {mod} import ...")
     assert not offenders, (
         "agent/engine/ 反向依赖了 domain pack（不变量#1 的接线版本，"
-        "引擎绝不能 import app.packs 下任何东西）：\n" + "\n".join(offenders)
+        "引擎绝不能 import thor.packs 下任何东西）：\n" + "\n".join(offenders)
     )
 
 

@@ -31,7 +31,7 @@ def _sig_header(key, payload: bytes, ts_ms: int | None = None) -> str:
 
 
 async def test_waffo_webhook_valid_signature(client, monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     waffo_key, _, waffo_pub = _keypair()
     monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", waffo_pub)
 
@@ -45,7 +45,7 @@ async def test_waffo_webhook_valid_signature(client, monkeypatch):
 
 
 async def test_waffo_webhook_bad_signature(client, monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     _, _, waffo_pub = _keypair()
     monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", waffo_pub)
 
@@ -58,7 +58,7 @@ async def test_waffo_webhook_bad_signature(client, monkeypatch):
 
 
 async def test_waffo_webhook_missing_key(client, monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", "")
     r = await client.post("/v1/billing/waffo-webhook", content=b"{}",
                           headers={"X-Waffo-Signature": "t=1,v1=x"})
@@ -66,7 +66,7 @@ async def test_waffo_webhook_missing_key(client, monkeypatch):
 
 
 async def test_waffo_webhook_replay_rejected(client, monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     waffo_key, _, waffo_pub = _keypair()
     monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", waffo_pub)
 
@@ -81,10 +81,10 @@ async def test_waffo_webhook_replay_rejected(client, monkeypatch):
 async def test_waffo_subscription_lifecycle(client, monkeypatch):
     """subscription.activated 开通 pro；subscription.canceled 降回 free。"""
     from sqlalchemy import func, select
-    from app.config import settings
-    from app.infra import db as db_mod
-    from app.domain.billing_webhook_models import BillingWebhookReceipt
-    from app.domain.models import BillingAccount
+    from thor_platform.config import settings
+    from thor_platform import db as db_mod
+    from thor.domain.billing_webhook_models import BillingWebhookReceipt
+    from thor.domain.models import BillingAccount
 
     waffo_key, _, waffo_pub = _keypair()
     monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", waffo_pub)
@@ -150,10 +150,10 @@ async def test_waffo_subscription_lifecycle(client, monkeypatch):
 async def test_waffo_receipt_rolls_back_with_failed_billing_mutation(
         client, monkeypatch):
     from sqlalchemy import select
-    from app.api import routes_billing
-    from app.config import settings
-    from app.domain.billing_webhook_models import BillingWebhookReceipt
-    from app.infra import db as db_mod
+    from thor.platform.api import routes_billing
+    from thor_platform.config import settings
+    from thor.domain.billing_webhook_models import BillingWebhookReceipt
+    from thor_platform import db as db_mod
 
     waffo_key, _, waffo_pub = _keypair()
     monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", waffo_pub)
@@ -187,7 +187,7 @@ async def test_waffo_receipt_rolls_back_with_failed_billing_mutation(
 
 
 async def test_waffo_delivery_id_conflict_is_rejected(client, monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
 
     waffo_key, _, waffo_pub = _keypair()
     monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", waffo_pub)
@@ -211,7 +211,7 @@ async def test_waffo_delivery_id_conflict_is_rejected(client, monkeypatch):
 
 
 async def test_waffo_webhook_requires_delivery_id(client, monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
 
     waffo_key, _, waffo_pub = _keypair()
     monkeypatch.setattr(settings, "WAFFO_PUBLIC_KEY", waffo_pub)
@@ -226,8 +226,8 @@ async def test_waffo_webhook_requires_delivery_id(client, monkeypatch):
 
 async def test_billing_webhook_receipt_is_platform_owned_and_append_only(
         db_session):
-    from app.domain.billing_webhook_models import BillingWebhookReceipt
-    from app.infra.db_bindings import PLATFORM, TABLE_DB
+    from thor.domain.billing_webhook_models import BillingWebhookReceipt
+    from thor_platform.db_bindings import PLATFORM, TABLE_DB
 
     assert TABLE_DB["billing_webhook_receipts"] == PLATFORM
     receipt = BillingWebhookReceipt(
@@ -251,8 +251,8 @@ async def test_billing_webhook_receipt_is_platform_owned_and_append_only(
 
 async def test_pancake_client_sign_headers(monkeypatch):
     """客户端请求签名可被商户公钥按 canonical 格式验证。"""
-    from app.config import settings
-    from app.infra.waffo import PancakeClient
+    from thor_platform.config import settings
+    from thor.platform.infra.waffo import PancakeClient
 
     key, priv, _ = _keypair()
     monkeypatch.setattr(settings, "WAFFO_MERCHANT_ID", "MER_test")
@@ -277,8 +277,8 @@ async def test_pancake_client_sign_headers(monkeypatch):
 async def test_pancake_client_normalizes_transport_failure(monkeypatch):
     """Checkout recovery must receive WaffoError, never a raw httpx error."""
     import httpx
-    from app.config import settings
-    from app.infra import waffo
+    from thor_platform.config import settings
+    from thor.platform.infra import waffo
 
     _, private_key, _ = _keypair()
     monkeypatch.setattr(settings, "WAFFO_MERCHANT_ID", "MER_test")

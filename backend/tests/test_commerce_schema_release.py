@@ -8,8 +8,8 @@ import yaml
 from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.infra import db_bindings as bind
-from scripts import commerce_schema_release as release
+from thor_platform import db_bindings as bind
+from thor.scripts import commerce_schema_release as release
 
 
 @pytest.mark.asyncio
@@ -174,9 +174,10 @@ def test_release_runner_has_no_agent_or_global_migration_imports():
         if isinstance(node, ast.Import)
         for alias in node.names
     }
-    assert not any(name == "agent" or name.startswith("agent.")
+    assert not any(name.startswith(("thor.engine.", "thor.execution.",
+                                    "thor.intelligence."))
                    for name in imported)
-    assert not any(name == "app.domain" or name.startswith("app.domain.")
+    assert not any(name == "thor.domain" or name.startswith("thor.domain.")
                    for name in imported)
     assert "alembic" not in imported
 
@@ -202,7 +203,7 @@ def test_compose_exposes_only_the_commerce_owner_release_profile():
 
 
 def test_k8s_commerce_release_job_has_no_platform_or_agent_secret():
-    path = release.REPOSITORY / "backend/deploy/k8s-shop.yaml"
+    path = release.REPOSITORY / "thor/deploy/k8s-shop.yaml"
     documents = [item for item in yaml.safe_load_all(path.read_text(encoding="utf-8"))
                  if item]
     job = next(item for item in documents
@@ -227,7 +228,7 @@ def test_shop_order_release_image_contains_only_the_scoped_runner_dependencies()
     order_stage = dockerfile.split("FROM shop_runtime AS shop_order", 1)[1]
     assert "commerce_schema_release.py" in order_stage
     assert "receipt_storage_guards.py" in order_stage
-    assert "backend/app/infra/owned_schema.py" in dockerfile
+    assert "thor/platform/infra/owned_schema.py" in dockerfile
     assert "MAPstore/backend/__init__.py" in dockerfile
 
 

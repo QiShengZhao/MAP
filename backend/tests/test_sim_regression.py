@@ -162,7 +162,7 @@ def test_aggregate_regressed_wins_over_not_comparable():
 # ---------------------------------------------------------------- job 注册
 
 def test_sim_regression_job_registered_in_scheduler_registry():
-    from app.scheduling import registry
+    from thor.scheduling import registry
     import thor.intelligence.eval_registry.sim_regression  # noqa: F401
 
     assert "sim_regression_timer" in registry.background_job_names()

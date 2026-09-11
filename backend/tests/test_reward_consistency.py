@@ -33,14 +33,14 @@ from datetime import datetime
 
 import pytest
 
-from app.domain.reward_models import (DEFAULT_COMPOSITE_OBJECTIVE_EXPR,
+from thor.domain.reward_models import (DEFAULT_COMPOSITE_OBJECTIVE_EXPR,
                                       DEFAULT_COMPOSITE_TERMS,
                                       RewardApprovalCredential,
                                       RewardRegistryError,
                                       build_default_composite_template,
                                       reconstruct_expr_from_terms,
                                       validate_expr_terms_consistency)
-from app.infra import reward_repo as repo
+from thor.governance import reward_repo as repo
 from thor.intelligence.reward.compute import compute_reward
 
 pytestmark = pytest.mark.asyncio
@@ -149,7 +149,7 @@ async def test_same_version_persisted_twice_computes_identically(db_session):
         description=tpl.description, created_by=tpl.created_by)
 
     from sqlalchemy import select
-    from app.domain.reward_models import RewardSpec
+    from thor.domain.reward_models import RewardSpec
     persisted_id = persisted.id
     # 清空会话身份映射，逼 SQLAlchemy 真正重新实例化一行 ORM 对象——
     # 不清空的话 session.execute 会命中身份映射直接返回同一个 Python
@@ -286,7 +286,7 @@ async def test_apply_reward_update_rejects_expr_terms_mismatch(db_session):
             terms=[{"name": "correctness", "weight": 0.35, "sign": "+"}])
 
     from sqlalchemy import func, select
-    from app.domain.reward_models import RewardSpec
+    from thor.domain.reward_models import RewardSpec
     count = (await db_session.execute(
         select(func.count()).select_from(RewardSpec).where(
             RewardSpec.tenant_id == TENANT,

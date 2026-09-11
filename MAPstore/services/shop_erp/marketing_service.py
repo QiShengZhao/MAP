@@ -9,7 +9,7 @@ from MAPstore.backend.domain.marketing_models import (MarketingSegment, Marketin
     FlowEnrollment, MarketingDelivery, MarketingEvent, MarketingConsent,
     MarketingConsentHistory, MarketingProviderFeedbackReceipt)
 from MAPstore.backend.domain.erp_models import CrmContact, CrmTask, ErpAuditEvent
-from app.infra.db_base import uid
+from thor_platform.db_base import uid
 from MAPstore.services.shop_erp.apac_market import enqueue_notification
 
 log = logging.getLogger("shop_erp.marketing")
@@ -1628,8 +1628,8 @@ async def advance_campaigns(db, tenant_id, now=None):
 async def marketing_tick_loop(interval: float = 30.0) -> None:
     """Advance scheduled campaigns and execute due flow steps for all tenants."""
     import asyncio
-    from app.infra.db import session_for
-    from app.infra.db_bindings import ERP
+    from thor_platform.db import session_for
+    from thor_platform.db_bindings import ERP
 
     while True:
         try:

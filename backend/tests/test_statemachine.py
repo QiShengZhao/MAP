@@ -1,6 +1,6 @@
 import pytest
 
-from app.domain.models import Run, RunStatus
+from thor.domain.models import Run, RunStatus
 from thor.execution.run_statemachine import (ALLOWED, InvalidTransition,
                                             StaleTransition, transition,
                                             utcnow_naive)

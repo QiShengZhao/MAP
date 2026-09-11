@@ -2,7 +2,7 @@ import socket
 
 import pytest
 
-from app.runtime.guardrails import (GuardrailBlocked, check_command, check_url,
+from thor.llm_runtime.guardrails import (GuardrailBlocked, check_command, check_url,
                                     check_url_resolved, scan_secrets)
 
 
@@ -56,7 +56,7 @@ class TestSSRF:
                      ("10.10.0.12", 443))]
 
         monkeypatch.setattr(
-            "app.runtime.guardrails._getaddrinfo", fake_getaddrinfo)
+            "thor.runtime.guardrails._getaddrinfo", fake_getaddrinfo)
         with pytest.raises(GuardrailBlocked, match="resolved to private"):
             await check_url_resolved("https://safe-looking.example/data")
 
@@ -66,7 +66,7 @@ class TestSSRF:
                      ("93.184.216.34", 443))]
 
         monkeypatch.setattr(
-            "app.runtime.guardrails._getaddrinfo", fake_getaddrinfo)
+            "thor.runtime.guardrails._getaddrinfo", fake_getaddrinfo)
         await check_url_resolved("https://example.com/data")
 
 

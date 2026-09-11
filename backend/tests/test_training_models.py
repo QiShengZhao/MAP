@@ -7,26 +7,8 @@ import pytest
 from sqlalchemy import inspect as sa_inspect, select
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.training_models import (
-    ARTIFACT_STATUSES,
-    JOB_STATUSES,
-    TRAINING_TRIGGERS,
-    ApiFineTuneAdapter,
-    Checkpoint,
-    LocalLoRAAdapter,
-    LocalLoRACommandSpec,
-    TrainerAdapterError,
-    TrainingConfig,
-    TrainingDataset,
-    TrainingArtifact,
-    TrainingJob,
-    TrainingMetric,
-    TrainingRequest,
-    TrainingRun,
-    TrainingStateError,
-    TrainingSubmission,
-)
-from app.infra.db_bindings import PLATFORM, TABLE_DB
+from thor.domain.training_models import ARTIFACT_STATUSES, JOB_STATUSES, TRAINING_TRIGGERS, ApiFineTuneAdapter, Checkpoint, LocalLoRAAdapter, LocalLoRACommandSpec, TrainerAdapterError, TrainingConfig, TrainingDataset, TrainingArtifact, TrainingJob, TrainingMetric, TrainingRequest, TrainingRun, TrainingStateError, TrainingSubmission
+from thor_platform.db_bindings import PLATFORM, TABLE_DB
 
 
 def _job(**overrides):

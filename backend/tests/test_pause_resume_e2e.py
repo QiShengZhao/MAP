@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.domain.models import Run, RunStatus
+from thor.domain.models import Run, RunStatus
 from thor.execution.runner import Runner
-from app.scheduling import queue as queue_mod
+from thor.scheduling import queue as queue_mod
 
 
 @pytest.fixture
@@ -25,7 +25,7 @@ async def pause_resume_ctx(client, redis, monkeypatch):
 
 
 async def test_pause_checkpoint_and_restore_roundtrip(pause_resume_ctx, db_session):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
 
     reg, _, _, ws, _ = pause_resume_ctx
     run = Run(id="run-pause-1", tenant_id=reg["tenant_id"], session_id="s1",
@@ -67,7 +67,7 @@ async def test_pause_checkpoint_and_restore_roundtrip(pause_resume_ctx, db_sessi
 
 
 async def test_resume_api_requeues_paused_run(client, pause_resume_ctx, monkeypatch):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
 
     reg, _, h, ws, redis = pause_resume_ctx
     async with db_mod.tenant_session(reg["tenant_id"]) as db:

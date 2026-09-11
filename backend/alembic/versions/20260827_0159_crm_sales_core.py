@@ -3,7 +3,7 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy import inspect
-from app.infra.db import RLS_SQL
+from thor_platform.db import RLS_SQL
 
 revision: str = "0159"
 down_revision: Union[str, None] = "0158"

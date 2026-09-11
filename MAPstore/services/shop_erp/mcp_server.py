@@ -24,9 +24,9 @@ from MAPstore.runtime.auth import AuthContext, get_mcp_auth as get_auth
 from MAPstore.backend.domain.erp_models import (
     ErpPurchaseOrder, ErpSupplier, ErpSupplierOffer,
 )
-from app.infra.db import get_db_for, set_tenant_context
-from app.infra.db_bindings import ERP
-from app.infra.service_client import CatalogClient
+from thor_platform.db import get_db_for, set_tenant_context
+from thor_platform.db_bindings import ERP
+from thor.platform.infra.service_client import CatalogClient
 from MAPstore.services.shop_erp.stock_ops import query_available_inventory
 
 log = logging.getLogger("shop_erp.mcp")

@@ -14,11 +14,8 @@ from thor.intelligence.dataset.metadata_access import (
     DatasetMetadataAccessAuthorizationReceipt,
     DatasetMetadataAccessService,
 )
-from app.api.deps import AuthContext, get_auth
-from app.api.routes_dataset_metadata import (
-    get_dataset_metadata_access_service,
-    router,
-)
+from thor.api.deps import AuthContext, get_auth
+from thor.platform.api.routes_dataset_metadata import get_dataset_metadata_access_service, router
 
 
 TENANT = "tenant-http"

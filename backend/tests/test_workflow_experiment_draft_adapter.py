@@ -10,8 +10,8 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.domain.intelligence_models import Experiment, Variant
-from app.domain.optimization_models import (OptimizationCandidateRecord,
+from thor.domain.intelligence_models import Experiment, Variant
+from thor.domain.optimization_models import (OptimizationCandidateRecord,
                                             OptimizationJobRecord)
 from thor.engine.contracts import ContractError, EvalCase, EvalSuite, Expr, Snapshot
 from thor.engine.eval import scoring as scoring_registry
@@ -213,8 +213,8 @@ def test_adapter_has_no_execution_or_apply_import_path():
     source = Path("../agent/engine/rsi/workflow_experiment_adapter.py").read_text(
         encoding="utf-8")
     tree = ast.parse(source)
-    banned = ("agent.execution", "agent.intelligence.experiment.execution",
-              "agent.intelligence.experiment.rollout")
+    banned = ("thor.execution", "thor.intelligence.experiment.execution",
+              "thor.intelligence.experiment.rollout")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

@@ -22,11 +22,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.domain.models import Run, RunStatus
+from thor.domain.models import Run, RunStatus
 from thor.execution import runner as runner_mod
 from thor.execution.runner import Runner, RunOutcome
 from thor.engine.loop import termination as loop_termination
-from app.runtime.model_provider import ModelResult, ToolCall
+from thor.llm_runtime.model_provider import ModelResult, ToolCall
 
 
 class FakeUsage:

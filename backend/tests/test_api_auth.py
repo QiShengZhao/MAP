@@ -23,8 +23,8 @@ async def test_no_token_401(client):
 
 
 async def test_workspace_sessions_list(client):
-    from app.domain.models import Session
-    from app.infra import db as db_mod
+    from thor.domain.models import Session
+    from thor_platform import db as db_mod
 
     reg = (await client.post("/v1/auth/register", json={
         "email": "sessions2@x.com", "password": "Str0ng!Passw0rd",
@@ -48,8 +48,8 @@ async def test_workspace_sessions_list(client):
 
 
 async def test_run_stream_uses_tenant_context(client):
-    from app.domain.models import Run, RunEvent, Session
-    from app.infra import db as db_mod
+    from thor.domain.models import Run, RunEvent, Session
+    from thor_platform import db as db_mod
 
     reg = (await client.post("/v1/auth/register", json={
         "email": "stream@x.com", "password": "Str0ng!Passw0rd",

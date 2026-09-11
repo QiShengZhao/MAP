@@ -15,9 +15,9 @@
 FROM python:3.12-slim
 
 WORKDIR /srv
-COPY backend/requirements.txt backend/requirements.txt
+COPY thor/requirements-platform.txt thor/requirements-platform.txt
 COPY thor/requirements.txt thor/requirements.txt
-RUN pip install --no-cache-dir -r backend/requirements.txt -r thor/requirements.txt
+RUN pip install --no-cache-dir -r thor/requirements-platform.txt -r thor/requirements.txt
 
 COPY thor_platform thor_platform
 COPY thor thor

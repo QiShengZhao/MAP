@@ -19,9 +19,9 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from thor.runtime.tools import ToolDef, ToolRegistry
-from app.config import settings
-from app.domain.models import AgentDef, Skill, WorkflowDef
-from app.runtime.model_provider import ModelResult, ToolCall
+from thor_platform.config import settings
+from thor.domain.models import AgentDef, Skill, WorkflowDef
+from thor.llm_runtime.model_provider import ModelResult, ToolCall
 
 TENANT = "wf-unified-tenant-1"
 
@@ -81,12 +81,12 @@ class FakeRouter:
 @pytest.fixture
 async def wf_env(db_engine, redis, monkeypatch):
     from thor.execution import workflow as wf_mod
-    from app.infra import db as db_mod
-    from app.infra import redis_client as rc
-    from app.platform_services.billing import BillingService
-    from app.runtime import approval as approval_mod
-    from app.runtime import budget as budget_mod
-    from app.runtime.model_router import ModelRouter
+    from thor_platform import db as db_mod
+    from thor_platform import redis_client as rc
+    from thor.platform_services.billing import BillingService
+    from thor.llm_runtime import approval as approval_mod
+    from thor.llm_runtime import budget as budget_mod
+    from thor.llm_runtime.model_router import ModelRouter
 
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
 
@@ -129,7 +129,7 @@ async def wf_env(db_engine, redis, monkeypatch):
 async def run_workflow(env, wf, payload=None):
     from sqlalchemy import select
     from thor.execution.workflow import WorkflowEngine
-    from app.domain.models import WorkflowNodeRun, WorkflowRun
+    from thor.domain.models import WorkflowNodeRun, WorkflowRun
 
     async with env.factory() as db:
         run = await WorkflowEngine.start(
@@ -144,7 +144,7 @@ async def run_workflow(env, wf, payload=None):
 
 async def _events(env, run_id):
     from sqlalchemy import select
-    from app.domain.models import RunEvent
+    from thor.domain.models import RunEvent
     async with env.factory() as db:
         rows = (await db.execute(
             select(RunEvent).where(RunEvent.run_id == run_id)

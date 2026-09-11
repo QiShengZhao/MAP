@@ -10,8 +10,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
-from app.infra.db import get_db_for
-from app.infra.db_bindings import ERP
+from thor_platform.db import get_db_for
+from thor_platform.db_bindings import ERP
 from MAPstore.backend.domain.erp_models import ErpTradeDocument
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
 from MAPstore.services.shop_erp import trade_documents as service

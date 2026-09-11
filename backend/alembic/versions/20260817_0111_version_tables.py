@@ -26,7 +26,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy import inspect, text
 
-from app.infra.db import RLS_SQL
+from thor_platform.db import RLS_SQL
 
 revision: str = "0111"
 # 验收校准（2026-08-17，Fable）：3B 会话已先落 0117（down=0110）——本迁移重挂其后，

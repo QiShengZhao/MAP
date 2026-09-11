@@ -5,7 +5,7 @@ from sqlalchemy import (Boolean, DateTime, Index, Integer, JSON, String,
                         UniqueConstraint)
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.infra.db_base import Base, now, uid
+from thor_platform.db_base import Base, now, uid
 
 
 class ErpWebsitePageVariant(Base):

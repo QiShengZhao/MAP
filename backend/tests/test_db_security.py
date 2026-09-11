@@ -1,4 +1,4 @@
-from app.infra.db import RLS_SQL
+from thor_platform.db import RLS_SQL
 
 
 def test_rls_is_forced_and_denies_missing_tenant_context():

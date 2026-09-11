@@ -17,7 +17,7 @@ from thor.control_plane.registry import (
     RegistryScopeError,
     RegistryValidationError,
 )
-from app.domain.agent_control_models import AgentBinding, Connector, DataSource
+from thor.domain.agent_control_models import AgentBinding, Connector, DataSource
 
 
 def _cap(application_id="orders", name="orders.read", *, access="read",

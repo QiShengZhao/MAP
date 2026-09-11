@@ -15,8 +15,8 @@ from sqlalchemy import select
 from MAPstore.backend.domain.d6_data_transfer import (
     DataExportJob, DataImportBatch, ShopSiteBinding)
 from MAPstore.backend.domain.erp_models import CrmContact, ErpWebsiteSite
-from app.infra.service_client import CatalogClient
-from app.infra.object_storage import object_storage
+from thor.platform.infra.service_client import CatalogClient
+from thor_platform.object_storage import object_storage
 from MAPstore.services.shop_erp.order_client import ErpOrderClient
 
 

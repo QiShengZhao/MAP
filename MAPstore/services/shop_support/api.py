@@ -8,9 +8,9 @@ from sqlalchemy import case, func, select, or_, and_
 
 from MAPstore.runtime.auth import AuthContext, get_auth
 from MAPstore.backend.domain.support_models import SupportMessage, SupportReplyTemplate, SupportTicket
-from app.infra.db import get_db_for, set_service_context, set_tenant_context
-from app.infra.service_client import order_client, platform_client
-from app.infra.db_bindings import SUPPORT
+from thor_platform.db import get_db_for, set_service_context, set_tenant_context
+from thor.platform.infra.service_client import order_client, platform_client
+from thor_platform.db_bindings import SUPPORT
 from MAPstore.services.shop_support import support_flow as flow
 
 # 本服务只连自己的逻辑库；跨库数据一律走 RPC，不再直接 select 别人的表

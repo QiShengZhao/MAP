@@ -53,7 +53,7 @@ async def db(db_engine, monkeypatch):
     """把 db_mod.SessionLocal 指到测试引擎——session_for(CATALOG)/
     session_for(PLATFORM) 在测试环境下都回落到同一个 sqlite 引擎（与
     ``client`` fixture 的既有套路一致，见 conftest.py）。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     monkeypatch.setattr(db_mod, "SessionLocal", factory)
     return factory
@@ -634,7 +634,7 @@ async def test_erp_receiver_materializes_retried_relay_once(db):
 
 @pytest.mark.asyncio
 async def test_tick_is_noop_when_flag_disabled(db, monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     from thor.intelligence.outcome.settler import run_outcome_settler_tick
 
     monkeypatch.setattr(settings, "OUTCOME_SETTLER_ENABLED", False)
@@ -643,5 +643,5 @@ async def test_tick_is_noop_when_flag_disabled(db, monkeypatch):
 
 
 def test_job_registered_in_scheduler_registry():
-    from app.scheduling import registry
+    from thor.scheduling import registry
     assert "outcome_settler_timer" in registry.background_job_names()

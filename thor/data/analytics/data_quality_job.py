@@ -38,7 +38,7 @@ async def _notify(tenant_id: str, run_id: str, alerts: tuple[dict[str, Any], ...
     if not tenant_id or not alerts:
         return
     try:
-        from app.infra.erp_notification_client import erp_notification_client
+        from thor.platform.infra.erp_notification_client import erp_notification_client
     except ImportError:
         log.warning("erp_notification_client unavailable; skipping DQ alert dispatch")
         return

@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
+from thor.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
 from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.backend.domain.commerce_order_models import Order, Shipment, ShippingZone, TrackingEvent, tracking_event_fingerprint
 
@@ -91,7 +91,7 @@ async def test_tracking_event_fingerprint_includes_all_components():
 
 
 async def test_track17_adapter_compatibility_without_database(monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     from MAPstore.backend.platform_services.carriers import (
         CarrierAdapter, RegistrationResult, TrackInfo)
     from MAPstore.backend.platform_services.tracking17 import (
@@ -265,7 +265,7 @@ ADDR = {"name": "John", "phone": "123", "country": "US", "state": "CA",
 
 def _patch_checkout(monkeypatch):
     """拦截 Waffo 收银台：返回伪会话，避免真实外呼与未配置报错。"""
-    from app.infra import waffo
+    from thor.platform.infra import waffo
 
     def fake_init(self, merchant_id="", private_key_pem="", base_url="",
                   timeout=20.0):
@@ -428,7 +428,7 @@ def _stripe_sig(secret: str, payload: bytes) -> str:
 
 
 async def test_stripe_webhook_confirms_order(client, db_session, monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     zone, product = await _setup_shop(db_session, payment_provider="stripe")
     _patch_stripe(monkeypatch)
     _, h = await _register(client, "spay@x.com", "spay-t")
@@ -488,7 +488,7 @@ def _sig(key, payload: bytes) -> str:
 
 
 async def test_webhook_shop_branch_confirms_order(client, db_session, monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     zone, product = await _setup_shop(db_session)
     _patch_checkout(monkeypatch)
     _, h = await _register(client, "pay@x.com", "pay-t")
@@ -526,7 +526,7 @@ async def test_webhook_shop_branch_confirms_order(client, db_session, monkeypatc
 
 # ---------- 超时取消回补库存 ----------
 async def test_cancel_unpaid_restores_stock(client, db_session, monkeypatch):
-    from app.infra.service_client import StockAdjustResult, catalog_client
+    from thor.platform.infra.service_client import StockAdjustResult, catalog_client
     from MAPstore.services.shop_order.maintenance import cancel_unpaid
     zone, product = await _setup_shop(db_session)
     _patch_checkout(monkeypatch)
@@ -873,7 +873,7 @@ def test_tracking_writeback_uses_row_locks():
 
 async def test_tracking_poll_skips_bad_event_without_blocking_batch(
         client, db_session, monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     from MAPstore.services.shop_order import tracking_poll as scheduler
     from MAPstore.backend.platform_services.carriers import RegistrationResult, TrackInfo
 
@@ -1158,7 +1158,7 @@ async def test_resume_pay_rejects_paid_session_money_mismatch(
 
 # ---------- webhook 复活（已取消订单又收到付款） ----------
 async def test_webhook_revive_cancelled_order(client, db_session, monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     from MAPstore.backend.platform_services import stripe_shop
     zone, product = await _setup_shop(db_session, payment_provider="stripe")
     pt = await db_session.scalar(select(Tenant).where(
@@ -1484,7 +1484,7 @@ async def test_placed_mail_and_low_stock(client, db_session, monkeypatch):
 # ---------- Stripe 侧退款 / 争议对账 ----------
 async def test_webhook_charge_refunded_and_dispute(client, db_session,
                                                    monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     from MAPstore.backend.platform_services import shop_mail
     zone, product = await _setup_shop(db_session, payment_provider="stripe")
     pt = await db_session.scalar(select(Tenant).where(

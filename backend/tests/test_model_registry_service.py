@@ -11,7 +11,7 @@ from thor.intelligence.model_registry.service import (
     ModelDeploymentService,
     OpenAICompatibilityError,
 )
-from app.domain.model_registry_models import ModelDeployment, ModelVersion
+from thor.domain.model_registry_models import ModelDeployment, ModelVersion
 
 
 def _version(**overrides):

@@ -13,10 +13,8 @@ from thor.intelligence.dataset.deletion_execution import (
     DatasetObjectStorageAdapter,
 )
 from thor.intelligence.governance.deletion_ledger import DeletionRequest
-from app.domain.dataset_deletion_governance_models import (
-    DatasetPublishedObjectInventory, DatasetVersionDeletionGovernance,
-)
-from app.domain.dataset_models import Dataset, DatasetVersion, Sample
+from thor.domain.dataset_deletion_governance_models import DatasetPublishedObjectInventory, DatasetVersionDeletionGovernance
+from thor.domain.dataset_models import Dataset, DatasetVersion, Sample
 
 
 NOW = datetime(2026, 8, 25, 12, tzinfo=timezone.utc)

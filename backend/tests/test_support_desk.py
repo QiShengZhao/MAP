@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import TenantMember, User
+from thor.domain.models import TenantMember, User
 from MAPstore.backend.domain.support_models import SupportMessage, SupportReadState, SupportTicket
 
 

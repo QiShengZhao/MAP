@@ -4,7 +4,7 @@ from http.cookies import SimpleCookie
 import pytest
 from sqlalchemy import func, select
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.commerce_order_models import (
     AnalyticsEvent, ShopAnalyticsConsentReceipt,
 )

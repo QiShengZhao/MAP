@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from MAPstore.backend.domain import erp_models  # noqa: F401  注册 ERP 表（shop-apply 写 erp_audit_events）
-from app.domain.models import (PLATFORM_TENANT_SLUG, SellerShop, Tenant,
+from thor.domain.models import (PLATFORM_TENANT_SLUG, SellerShop, Tenant,
                                TenantMember, User)
 from MAPstore.backend.domain.c6_ugc_models import ProductQuestion
 from MAPstore.backend.domain.catalog_models import Product
@@ -329,7 +329,7 @@ async def test_erp_platform_shop_profile_is_not_an_onboarding_application(
 # ---------- 阶段 3：入驻审核（申请 → 审核 → 冻结/解冻） ----------
 async def _platform_admin(client, db, email="boss-shop@x.com"):
     """造平台管理员（padm 在签发时写入 JWT，改标志后须重登）。"""
-    from app.domain.models import User
+    from thor.domain.models import User
     cred = {"email": email, "password": "Str0ng!Passw0rd"}
     await client.post("/v1/auth/register",
                       json={**cred, "tenant_name": email.split("@")[0]})

@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.domain.models import Run, RunEvent, RunStatus, Session, Tenant
+from thor.domain.models import Run, RunEvent, RunStatus, Session, Tenant
 from thor.domain.models import AgentDecision, AgentTrajectory, DecisionOutcome
 from thor.intelligence.outcome import settler as settler_mod
 from thor.intelligence.outcome.resolvers import ResolvedSignal
@@ -33,7 +33,7 @@ from MAPstore.backend.domain import erp_models  # noqa: F401
 # 让"这个测试文件依赖哪些表"在文件顶部一眼可查，不依赖别的模块的导入顺序
 # 这种隐性耦合（模块级 import 的时机必须早于任何 db_engine fixture 跑
 # create_all，放进函数体内局部 import 就晚了，这正是本文件最初踩过的坑）。
-from app.domain import guard_models  # noqa: F401
+from thor.domain import guard_models  # noqa: F401
 
 # 重建脚本不是包的一部分（scripts/ 无 __init__），按路径加载——验收要求的是
 # 「脚本跑通」，测的就得是那个脚本本身，而不是另抄一份逻辑。
@@ -112,7 +112,7 @@ async def test_archive_writes_jsonl_and_row(db_session, monkeypatch):
     async def fake_put(key, data, mime="application/octet-stream", bucket=None):
         captured["key"], captured["data"], captured["mime"] = key, data, mime
 
-    from app.infra import object_storage as os_mod
+    from thor_platform import object_storage as os_mod
     monkeypatch.setattr(os_mod.object_storage, "put", fake_put)
 
     run = await _seed_run(db_session)
@@ -134,7 +134,7 @@ async def test_archive_writes_jsonl_and_row(db_session, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_archive_is_idempotent(db_session, monkeypatch):
-    from app.infra import object_storage as os_mod
+    from thor_platform import object_storage as os_mod
     monkeypatch.setattr(os_mod.object_storage, "put",
                         lambda *a, **kw: _noop())
 
@@ -150,7 +150,7 @@ async def test_s3_failure_still_persists_trajectory(db_session, monkeypatch):
     async def boom(*a, **kw):
         raise RuntimeError("s3 down")
 
-    from app.infra import object_storage as os_mod
+    from thor_platform import object_storage as os_mod
     monkeypatch.setattr(os_mod.object_storage, "put", boom)
 
     run = await _seed_run(db_session)
@@ -163,7 +163,7 @@ async def test_s3_failure_still_persists_trajectory(db_session, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_unfinished_runs_are_not_archived(db_session, monkeypatch):
-    from app.infra import object_storage as os_mod
+    from thor_platform import object_storage as os_mod
     monkeypatch.setattr(os_mod.object_storage, "put", lambda *a, **kw: _noop())
 
     await _seed_run(db_session, run_id="run-running-1",
@@ -180,7 +180,7 @@ async def test_rebuild_script_produces_training_samples(db_session,
     async def fake_put(key, data, mime="application/octet-stream", bucket=None):
         blob["data"] = data
 
-    from app.infra import object_storage as os_mod
+    from thor_platform import object_storage as os_mod
     monkeypatch.setattr(os_mod.object_storage, "put", fake_put)
 
     run = await _seed_run(db_session)
@@ -299,7 +299,7 @@ async def test_archive_run_wires_real_decision_signals_and_memory_ids(
     AgentDecision 属 CATALOG 逻辑库，``archive_run`` 通过 Catalog RPC 读取
     DTO；测试用 fake RPC 隔离传输，同时保留真实归档组装断言。
     """
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
 
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     monkeypatch.setattr(db_mod, "SessionLocal", factory)
@@ -307,7 +307,7 @@ async def test_archive_run_wires_real_decision_signals_and_memory_ids(
     async def fake_put(key, data, mime="application/octet-stream", bucket=None):
         return None
 
-    from app.infra import object_storage as os_mod
+    from thor_platform import object_storage as os_mod
     monkeypatch.setattr(os_mod.object_storage, "put", fake_put)
 
     tenant, run_id = "t-wire", "run-wire-1"
@@ -345,7 +345,7 @@ async def test_archive_run_wires_real_decision_signals_and_memory_ids(
             snapshot_json={"signals": {"margin_rate": 0.31}}))
         await cdb.commit()
 
-    from app.infra.catalog_decision_client import catalog_decision_client
+    from thor.platform.infra.catalog_decision_client import catalog_decision_client
     async def fake_context(**kwargs):
         assert kwargs == {"tenant_id": tenant, "run_id": run_id}
         return {"decision_id": decision_id,
@@ -387,7 +387,7 @@ async def test_archive_then_settle_backfills_the_same_trajectory_row(
        被回填成结算结果（证明 P2 写的 decision_id 真的被 P5 用上了，不是
        另外凭空对上的）。
     """
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
 
     settler_mod._reset_exogenous_shocks_for_tests()
 
@@ -397,7 +397,7 @@ async def test_archive_then_settle_backfills_the_same_trajectory_row(
     async def fake_put(key, data, mime="application/octet-stream", bucket=None):
         return None
 
-    from app.infra import object_storage as os_mod
+    from thor_platform import object_storage as os_mod
     monkeypatch.setattr(os_mod.object_storage, "put", fake_put)
 
     tenant, run_id, decision_id = "t-e2e", "run-e2e-1", "decision-e2e-1"
@@ -435,7 +435,7 @@ async def test_archive_then_settle_backfills_the_same_trajectory_row(
             snapshot_json={"signals": {"margin_rate": 0.20}}))
         await cdb.commit()
 
-    from app.infra.catalog_decision_client import catalog_decision_client
+    from thor.platform.infra.catalog_decision_client import catalog_decision_client
     async def fake_context(**kwargs):
         assert kwargs == {"tenant_id": tenant, "run_id": run_id}
         return {"decision_id": decision_id,

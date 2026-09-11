@@ -14,7 +14,7 @@ from datetime import datetime
 import pytest
 from sqlalchemy import func, select
 
-from app.domain.reward_models import (DEFAULT_COMPOSITE_OBJECTIVE_EXPR,
+from thor.domain.reward_models import (DEFAULT_COMPOSITE_OBJECTIVE_EXPR,
                                       DEFAULT_COMPOSITE_SPEC_KEY,
                                       DEFAULT_COMPOSITE_TERMS,
                                       RewardApprovalCredential,
@@ -26,7 +26,7 @@ from thor.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal,
                                   assert_rsi_may_apply)
 from thor.engine.rsi.levels import SelfImproveLevel
-from app.infra import reward_repo as repo
+from thor.governance import reward_repo as repo
 
 pytestmark = pytest.mark.asyncio
 

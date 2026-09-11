@@ -11,7 +11,7 @@ from thor.intelligence.dataset.metadata_access import (
     DatasetMetadataAccessRequest,
     DatasetMetadataAccessService,
 )
-from app.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
+from thor.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
 
 
 TENANT = "tenant-1"

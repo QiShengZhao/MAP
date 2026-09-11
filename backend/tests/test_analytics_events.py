@@ -2,7 +2,7 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+from thor.domain.models import Tenant, PLATFORM_TENANT_SLUG
 from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent
 
 

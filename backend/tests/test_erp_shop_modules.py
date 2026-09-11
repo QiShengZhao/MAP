@@ -17,7 +17,7 @@ async def _register(client, email: str, tenant: str):
 
 
 async def test_erp_shop_orders_are_tenant_scoped(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
 
     tenant_a, headers_a = await _register(client, "shop-a@example.com", "shop-a")
     tenant_b, _ = await _register(client, "shop-b@example.com", "shop-b")
@@ -65,7 +65,7 @@ async def test_erp_shop_coupon_mutations_require_tenant_admin(client):
 
 
 async def test_erp_shop_coupon_data_does_not_cross_tenants(client):
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
 
     tenant_a, headers_a = await _register(client, "coupon-a@example.com", "coupon-a")
     tenant_b, headers_b = await _register(client, "coupon-b@example.com", "coupon-b")
@@ -85,7 +85,7 @@ async def test_erp_shop_coupon_data_does_not_cross_tenants(client):
 
 def _patch_waffo_checkout(monkeypatch):
     """测试环境无 Waffo 凭据：打桩收银台会话（与 test_shop_round5 同法）。"""
-    from app.infra import waffo
+    from thor.platform.infra import waffo
 
     def fake_init(self, merchant_id="", private_key_pem="", base_url="",
                   timeout=20.0):
@@ -109,7 +109,7 @@ def _patch_waffo_checkout(monkeypatch):
 async def test_order_syncs_seller_erp_inventory(client, db_session, monkeypatch):
     """下单 → 卖家默认仓 erp_inventory 扣减 + order 流水；取消 → 回补。"""
     from MAPstore.backend.domain.erp_models import ErpInventory, ErpStockMovement, ErpWarehouse
-    from app.domain.models import Tenant, PLATFORM_TENANT_SLUG
+    from thor.domain.models import Tenant, PLATFORM_TENANT_SLUG
     from MAPstore.backend.domain.catalog_models import Product
     from MAPstore.backend.domain.commerce_order_models import Order, ShippingZone
     from sqlalchemy import select
@@ -164,7 +164,7 @@ async def test_order_syncs_seller_erp_inventory(client, db_session, monkeypatch)
     # 验证读走全新会话：客户端请求与 db_session 共享同一 SQLite 连接
     # （:memory: + StaticPool），交错会话读会拿到过期对象
     from MAPstore.backend.domain.erp_models import ErpOutboxEvent
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     async with db_mod.SessionLocal() as s:
         assert await dispatch_pending_stock_adjustments(db=s) == 1
     async with db_mod.SessionLocal() as s:

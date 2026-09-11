@@ -32,7 +32,7 @@ def _history():
 
 
 async def test_shadow_evaluate_run_completes_without_raising(monkeypatch):
-    import app.runtime.model_router as model_router_mod
+    import thor.llm_runtime.model_router as model_router_mod
     monkeypatch.setattr(model_router_mod.ModelRouter, "get",
                         staticmethod(lambda: _FakeRouter(_FakeChatResult())))
 
@@ -48,7 +48,7 @@ async def test_shadow_evaluate_run_swallows_router_failure(monkeypatch):
     caplog 在全量测试套件里对第三方 logger 的传播行为不稳定
     （可能被其他用例的全局 logging 配置影响），真正要保证的是
     "不抛异常"这条，直接靠函数正常返回来验证。"""
-    import app.runtime.model_router as model_router_mod
+    import thor.llm_runtime.model_router as model_router_mod
 
     class _BoomRouter:
         async def chat(self, *a, **k):
@@ -63,7 +63,7 @@ async def test_shadow_evaluate_run_swallows_router_failure(monkeypatch):
 
 
 async def test_shadow_evaluate_run_logs_comparison_summary(monkeypatch):
-    import app.runtime.model_router as model_router_mod
+    import thor.llm_runtime.model_router as model_router_mod
     logged = {}
 
     class _CapturingLogger:
@@ -76,7 +76,7 @@ async def test_shadow_evaluate_run_logs_comparison_summary(monkeypatch):
     monkeypatch.setattr(model_router_mod.ModelRouter, "get",
                         staticmethod(lambda: _FakeRouter(_FakeChatResult(
                             content="agreed", cost_usd=0.02))))
-    monkeypatch.setattr("agent.execution.shadow_eval.log", _CapturingLogger())
+    monkeypatch.setattr("thor.execution.shadow_eval.log", _CapturingLogger())
 
     await shadow_evaluate_run(
         tenant_id="t1", run_id="r1", history=_history(), tools=[],

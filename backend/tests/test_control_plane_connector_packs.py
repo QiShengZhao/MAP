@@ -93,7 +93,7 @@ def test_write_capabilities_cannot_route_to_read_only_sources():
 
 def test_pack_modules_do_not_import_execution_or_engine_boundaries():
     root = Path(__file__).resolve().parents[2] / "agent" / "control_plane" / "packs"
-    forbidden = ("agent.engine", "agent.execution", "app.runtime", "sqlalchemy", "httpx")
+    forbidden = ("thor.engine", "thor.execution", "thor.runtime", "sqlalchemy", "httpx")
     for path in root.glob("*.py"):
         source = path.read_text(encoding="utf-8")
         assert not any(token in source for token in forbidden), path

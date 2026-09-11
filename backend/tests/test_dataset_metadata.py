@@ -12,7 +12,7 @@ from thor.intelligence.dataset.metadata import (
     DatasetMetadataExportError, DatasetMetadataScopeError,
     DatasetMetadataService,
 )
-from app.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
+from thor.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
 
 
 def _dataset(**changes):

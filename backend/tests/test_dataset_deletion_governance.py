@@ -10,11 +10,9 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.dataset_deletion_governance_models import (
-    DatasetPublishedObjectInventory, DatasetVersionDeletionGovernance,
-)
-from app.domain.dataset_models import Dataset, DatasetVersion
-from app.infra.db_bindings import PLATFORM, TABLE_DB
+from thor.domain.dataset_deletion_governance_models import DatasetPublishedObjectInventory, DatasetVersionDeletionGovernance
+from thor.domain.dataset_models import Dataset, DatasetVersion
+from thor_platform.db_bindings import PLATFORM, TABLE_DB
 from thor.intelligence.dataset.deletion_eligibility import (
     DatasetDeletionEligibilityRequest, DatasetDeletionEligibilityService,
 )

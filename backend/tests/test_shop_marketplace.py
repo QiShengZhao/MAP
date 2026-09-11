@@ -1,7 +1,7 @@
 """Global discovery ordering, currency boundaries and seller provenance."""
 from datetime import datetime
 
-from app.domain.models import Tenant, SellerShop
+from thor.domain.models import Tenant, SellerShop
 from MAPstore.backend.domain.catalog_models import Product, ProductVariant, ProductReview
 
 

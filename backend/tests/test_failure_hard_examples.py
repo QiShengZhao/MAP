@@ -15,7 +15,7 @@ from datetime import datetime
 import pytest
 from sqlalchemy import func, select
 
-from app.domain.eval_models import EvalRegistryCase
+from thor.domain.eval_models import EvalRegistryCase
 from thor.engine.contracts import EvalCase
 from thor.engine.failure import adapters
 from thor.engine.failure.cluster import cluster_signals

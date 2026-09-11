@@ -18,9 +18,9 @@ import pytest
 # 必须先 import 这个模块——同 test_erp_api.py 顶部的同一理由）。
 from MAPstore.backend.domain import erp_models  # noqa: F401
 from thor.engine.registry import RegistryError
-from app.packs import assembly
+from thor.packs import assembly
 from MAPstore.packs.commerce import cart_recovery, erp_handlers, erp_tools, pricing
-from app.packs.platform import tools as platform_tools
+from thor.packs.platform import tools as platform_tools
 
 RISK_ORDER = ("low", "medium", "high", "critical")
 
@@ -247,7 +247,7 @@ async def test_erp_session_bound_handlers_delegate_to_legacy(client, db_session)
     """
     from sqlalchemy import select
 
-    from app.api.deps import AuthContext
+    from thor.api.deps import AuthContext
     from MAPstore.backend.domain.erp_models import ErpPurchaseOrder, ErpSupplierFollowUpTask
     from MAPstore.backend.domain.catalog_models import Product
     from MAPstore.services.shop_erp import erp_pure as pure
@@ -423,7 +423,7 @@ async def test_product_create_draft_handler_delegates_to_persist(
     """
     from sqlalchemy import select
 
-    from app.api.deps import AuthContext
+    from thor.api.deps import AuthContext
     from MAPstore.backend.domain.erp_models import ErpSupplierOffer
     from MAPstore.backend.domain.catalog_models import Product
     from MAPstore.services.shop_erp import agent_runtime as ar

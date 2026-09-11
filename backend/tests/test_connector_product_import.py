@@ -11,7 +11,7 @@ from MAPstore.services.shop_erp.connectors import (
     ConnectorHTTPError,
 )
 from MAPstore.services.shop_erp.source_adapters import get_source_adapter
-from app.config import settings
+from thor_platform.config import settings
 
 
 class _Auth:

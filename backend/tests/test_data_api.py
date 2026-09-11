@@ -10,20 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from app.analytics.data_api import (
-    DatabaseMetricRegistry,
-    DataAPI,
-    DataAPIError,
-    InMemoryMetricRegistry,
-    MetricDefinition,
-    MetricNotRegistered,
-    RateLimitExceeded,
-    TenantContextRequired,
-    shape_endpoint_response,
-)
-from app.analytics.service import AnalyticsQuery
-from app.analytics.metrics.registry import registry as metric_registry
-from app.infra.metric_repo import MetricApproval
+from thor.data.analytics.data_api import DatabaseMetricRegistry, DataAPI, DataAPIError, InMemoryMetricRegistry, MetricDefinition, MetricNotRegistered, RateLimitExceeded, TenantContextRequired, shape_endpoint_response
+from thor.data.analytics.service import AnalyticsQuery
+from thor.data.analytics.metrics.registry import registry as metric_registry
+from thor.governance.metric_repo import MetricApproval
 
 
 def _api(executor, *, rate_limit=60):
@@ -107,7 +97,7 @@ def test_query_definition_uses_controlled_service_entry(monkeypatch):
         seen.update(kwargs)
         return [{"dt": "2026-08-18"}]
 
-    monkeypatch.setattr("app.analytics.service.run_query", run_query)
+    monkeypatch.setattr("thor.data.analytics.service.run_query", run_query)
     rows = api.query("daily", tenant_id="tenant-a", env="prod", limit=9)
     assert rows == [{"dt": "2026-08-18"}]
     assert seen["query"] is query
@@ -135,7 +125,7 @@ def test_migrated_erp_stats_have_data_api_boundary_and_explicit_pg_switch():
     assert "analytics_data_api.query(" in source
     # The old 3A flag is compatibility-only; 3I has an explicit default-on
     # Data API switch and a separately controllable fallback.
-    from app.config import Settings, settings
+    from thor_platform.config import Settings, settings
     assert settings.ANALYTICS_DATA_API_ENABLED is True
     # Production/default contract remains fail-loud.  The shared endpoint
     # fixture explicitly opts into PG fallback because unit tests do not run
@@ -144,7 +134,7 @@ def test_migrated_erp_stats_have_data_api_boundary_and_explicit_pg_switch():
 
 
 def test_pg_fallback_is_opt_in(monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     from MAPstore.services.shop_erp import api as erp_api
     monkeypatch.setattr(settings, "ANALYTICS_PG_FALLBACK_ENABLED", False)
     assert erp_api._analytics_pg_fallback_enabled() is False
@@ -154,7 +144,7 @@ def test_pg_fallback_is_opt_in(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_endpoint_default_path_does_not_call_legacy_adapter(monkeypatch):
-    from app.api.deps import AuthContext
+    from thor.api.deps import AuthContext
     from MAPstore.services.shop_erp import api as erp_api
 
     auth = AuthContext(tenant_id="tenant-dws", user_id="u", role="owner")
@@ -179,7 +169,7 @@ async def test_endpoint_response_shaper_deep_equals_legacy_fixture(monkeypatch):
     when the ADS/DWS adapter is upgraded to emit structured rows.
     """
     from copy import deepcopy
-    from app.api.deps import AuthContext
+    from thor.api.deps import AuthContext
     from MAPstore.services.shop_erp import api as erp_api
 
     payload = {
@@ -285,7 +275,7 @@ async def test_database_registry_seed_resolves_through_data_api(db_session, monk
         seen["definition"] = query
         return [{"value": 12}]
 
-    monkeypatch.setattr("app.analytics.service.run_query", run_query)
+    monkeypatch.setattr("thor.data.analytics.service.run_query", run_query)
     rows = api.query("gmv", tenant_id="tenant-a", env="prod")
     assert rows == [{"value": 12}]
     assert seen["tenant_id"] == "tenant-a"
@@ -334,7 +324,7 @@ async def test_database_registry_version_pin_and_approved_default_bump(db_sessio
         calls.append(query.select_columns[0])
         return [{"value": len(calls)}]
 
-    monkeypatch.setattr("app.analytics.service.run_query", run_query)
+    monkeypatch.setattr("thor.data.analytics.service.run_query", run_query)
     api.query("gmv", tenant_id="t1", env="prod")
     api.query("gmv", tenant_id="t1", env="prod", version=1)
     assert len(calls) == 1  # same pinned version shares the cache

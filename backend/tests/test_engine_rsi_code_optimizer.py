@@ -19,8 +19,8 @@ from thor.engine.rsi.pacing import PacingContext, PacingPolicy
 from thor.engine.contracts import ApprovalRule, ToolSpec
 from MAPstore.packs.commerce import cart_recovery
 from MAPstore.packs.commerce.sandbox_bridge_round import _READINESS_TEST_SOURCE
-from app.infra.rsi_fact_source import AnalyticsFactToolCallSource
-from app.analytics.data_api import TenantContextRequired
+from thor.platform.infra.rsi_fact_source import AnalyticsFactToolCallSource
+from thor.data.analytics.data_api import TenantContextRequired
 from thor.engine.registry import ToolRegistry
 
 
@@ -126,7 +126,7 @@ async def test_fact_to_sandbox_gate_job_then_registry_registration(monkeypatch):
     # ``python3`` (without pytest) while this suite runs in .venv-test.  The
     # bridge's subprocess path is still a real isolated pytest execution and
     # keeps this contract test deterministic.
-    monkeypatch.setattr("agent.engine.rsi.sandbox_bridge._probe_backend",
+    monkeypatch.setattr("thor.engine.rsi.sandbox_bridge._probe_backend",
                         lambda: None)
     sandbox = await run_pytest_in_sandbox(
         "commerce.cart.recovery_readiness",

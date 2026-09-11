@@ -6,8 +6,8 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.domain.intelligence_models import Experiment
-from app.domain.optimization_models import OptimizationCandidateRecord, OptimizationJobRecord
+from thor.domain.intelligence_models import Experiment
+from thor.domain.optimization_models import OptimizationCandidateRecord, OptimizationJobRecord
 from thor.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
 from thor.engine.eval import scoring
 from thor.engine.eval.held_out import is_held_out
@@ -259,7 +259,7 @@ async def test_request_allowlist_env_and_idempotency_conflict_fail_closed(db_ses
     assert await db_session.scalar(select(func.count()).select_from(Experiment)) == 1
     # A fresh optimizer has no in-memory cache: it must replay against the
     # authority-owned candidate/draft instead of requiring caller pre-seeding.
-    from app.infra.db_bindings import PLATFORM
+    from thor_platform.db_bindings import PLATFORM
     factory = async_sessionmaker(db_engines[PLATFORM], expire_on_commit=False)
     async with factory() as second_session:
         durable_retry = await _optimizer(

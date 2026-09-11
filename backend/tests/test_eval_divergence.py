@@ -25,13 +25,13 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.domain.eval_models import (EvalRegistryCase,
+from thor.domain.eval_models import (EvalRegistryCase,
                                     EvalRegistryDivergenceReport,
                                     EvalRegistryThreshold,
                                     ThresholdApprovalCredential,
                                     ThresholdApprovalError)
 from thor.domain.models import AgentDecision, DecisionOutcome
-from app.infra import eval_registry_repo as repo
+from thor.governance import eval_registry_repo as repo
 from thor.intelligence.eval_registry import divergence as div
 
 # 本文件混有同步测试（``test_job_registered_in_scheduler_registry``）——
@@ -53,7 +53,7 @@ async def db(db_engine, monkeypatch):
     同一个 sqlite 引擎（同 ``test_outcome_settler.py`` 的 ``db`` fixture
     套路，见该文件）。返回值是 sessionmaker，调用方用
     ``async with db() as s:`` 逐次开会话。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     monkeypatch.setattr(db_mod, "SessionLocal", factory)
     return factory
@@ -64,7 +64,7 @@ def _redis_patch(monkeypatch):
     """默认把告警 publish 打到一个 no-op AsyncMock 上——大多数用例不关心
     告警本身，只有专门的告警测试会读取这个 mock 的调用记录（通过
     ``div.redis_client.publish`` 这同一个对象拿到）。"""
-    from app.infra.redis_client import redis_client as real_redis_client
+    from thor_platform.redis_client import redis_client as real_redis_client
     mock = AsyncMock(return_value=None)
     monkeypatch.setattr(real_redis_client, "publish", mock)
     return mock
@@ -432,7 +432,7 @@ async def test_unfreeze_still_requires_credential_after_divergence_freeze(
 # ---------------------------------------------------------------- 6. job 注册
 
 def test_job_registered_in_scheduler_registry():
-    from app.scheduling import registry
+    from thor.scheduling import registry
     import thor.intelligence.eval_registry.divergence_job  # noqa: F401
 
     assert "eval_divergence_report_timer" in registry.background_job_names()
@@ -441,7 +441,7 @@ def test_job_registered_in_scheduler_registry():
 # ================================================================== API 端点
 
 async def _make_admin(client, db_session, email="div-admin@x.com"):
-    from app.domain.models import User
+    from thor.domain.models import User
 
     cred = {"email": email, "password": "Str0ng!Passw0rd"}
     await client.post("/v1/auth/register",
@@ -531,7 +531,7 @@ async def test_divergence_endpoint_returns_latest_persisted_report(
     now = datetime(2026, 3, 1, 12, 0, 0)
     # 直接用 divergence 模块在同一 db_session 上生成一份 aligned 报告
     # （不经 HTTP——落库路径已由上面的单测覆盖，这里只验证端点读取正确）。
-    from app.domain.eval_models import EvalRegistrySuite
+    from thor.domain.eval_models import EvalRegistrySuite
     suite_row = await db_session.scalar(select(EvalRegistrySuite).where(
         EvalRegistrySuite.suite_key == "suite-api-report"))
     assert suite_row is not None

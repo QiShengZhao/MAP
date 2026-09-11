@@ -4,8 +4,8 @@ import struct
 import fastavro
 import pytest
 
-from app.eventbus.schemas import RUN_EVENT_V1, RUN_EVENT_V2
-from app.eventbus import avro_serde
+from thor.data.eventbus.schemas import RUN_EVENT_V1, RUN_EVENT_V2
+from thor.data.eventbus import avro_serde
 
 
 @pytest.fixture

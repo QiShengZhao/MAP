@@ -9,19 +9,19 @@ from sqlalchemy import engine_from_config, pool
 
 # Alembic is invoked from both the repository root and ``backend/`` (CI and
 # the production runbook use the latter).  Register both import roots before
-# loading models so top-level ``MAPstore``/``agent`` packages and ``app`` are
-# available without relying on an ambient PYTHONPATH.
+# loading models so top-level ``thor``/``thor_platform``/``MAPstore`` packages
+# are available without relying on an ambient PYTHONPATH.
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY_ROOT = BACKEND_ROOT.parent
 for import_root in (str(REPOSITORY_ROOT), str(BACKEND_ROOT)):
     if import_root not in sys.path:
         sys.path.insert(0, import_root)
 
-from app.config import settings
-from app.infra.db_base import Base
+from thor_platform.config import settings
+from thor_platform.db_base import Base
 
 # Import models module so all tables register on Base.metadata.
-import app.domain.models  # noqa: F401
+import thor.domain.models  # noqa: F401
 # Commerce models are owned by MAPstore; importing them here is required for
 # the initial create_all revision and for Alembic autogenerate to see their
 # tables without relying on route/service import order.
@@ -45,14 +45,14 @@ from MAPstore.backend.domain import (  # noqa: F401,E402
     support_models,
 )
 from thor.domain import models as agent_models  # noqa: F401,E402
-from app.domain import dataset_models  # noqa: F401,E402
-from app.domain import model_registry_models  # noqa: F401,E402
-from app.domain import training_models  # noqa: F401,E402
-from app.domain import agent_control_models  # noqa: F401,E402
-from app.domain import deletion_ledger_models  # noqa: F401,E402
-from app.domain import dataset_deletion_governance_models  # noqa: F401,E402
-from app.domain import dataset_publication_request_models  # noqa: F401,E402
-from app.domain import billing_webhook_models  # noqa: F401,E402
+from thor.domain import dataset_models  # noqa: F401,E402
+from thor.domain import model_registry_models  # noqa: F401,E402
+from thor.domain import training_models  # noqa: F401,E402
+from thor.domain import agent_control_models  # noqa: F401,E402
+from thor.domain import deletion_ledger_models  # noqa: F401,E402
+from thor.domain import dataset_deletion_governance_models  # noqa: F401,E402
+from thor.domain import dataset_publication_request_models  # noqa: F401,E402
+from thor.domain import billing_webhook_models  # noqa: F401,E402
 
 config = context.config
 

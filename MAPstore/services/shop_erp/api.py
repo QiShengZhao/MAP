@@ -38,11 +38,11 @@ from sqlalchemy import String, and_, cast, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from MAPstore.services.product_edit_version import edit_version
 
-from app.analytics import service as analytics_service
-from app.analytics.data_api import (data_api as analytics_data_api,
+from thor.data.analytics import service as analytics_service
+from thor.data.analytics.data_api import (data_api as analytics_data_api,
                                     shape_endpoint_response)
 from MAPstore.runtime.auth import AuthContext, get_auth, require_role
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.erp_models import (
     ErpCollectionTask,
     ErpFulfillmentBatch, ErpFulfillmentItem, ErpCarrier,
@@ -74,13 +74,13 @@ from MAPstore.backend.domain.marketing_models import (
     FlowEnrollment, MarketingConsent, MarketingConsentHistory,
     MarketingDelivery, MarketingEvent,
 )
-from app.infra.db import get_db_for, session_for
-from app.infra.db_bindings import ERP
+from thor_platform.db import get_db_for, session_for
+from thor_platform.db_bindings import ERP
 from MAPstore.services.shop_erp.order_client import erp_order_client
-from app.infra.object_storage import object_storage
-from app.infra.redis_client import redis_client
-from app.infra.service_client import catalog_client, ns, platform_client
-from app.infra.simple_cache import invalidate_prefix
+from thor_platform.object_storage import object_storage
+from thor_platform.redis_client import redis_client
+from thor.platform.infra.service_client import catalog_client, ns, platform_client
+from thor_platform.simple_cache import invalidate_prefix
 from MAPstore.services.shop_common import platform_tenant_id
 from MAPstore.contracts import order as order_contract
 from MAPstore.services.shop_erp import erp_pure as pure
@@ -7173,7 +7173,7 @@ async def _erp_settlement_report_legacy(
     - limit/offset: 按日分桶长区间分页（limit 上限 500）
     - 基础频控：单租户 60 次/分钟，防高频拉取
     """
-    from app.platform_services.ratelimit import allow
+    from thor.platform.platform_services.ratelimit import allow
     if not allow(f"income_report:{auth.tenant_id}", limit=60):
         from fastapi import HTTPException
         raise HTTPException(429, "请求过于频繁，请稍后再试")

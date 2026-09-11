@@ -4,9 +4,9 @@ from datetime import datetime, timedelta
 import httpx
 import pytest
 
-from app.config import settings
-from app.domain.models import PLATFORM_TENANT_SLUG, Tenant
-from app.infra import service_client
+from thor_platform.config import settings
+from thor.domain.models import PLATFORM_TENANT_SLUG, Tenant
+from thor.platform.infra import service_client
 from MAPstore.backend.domain.commerce_order_models import (
     AnalyticsEvent, Order, PaymentRefundReceipt, ShopSession,
 )

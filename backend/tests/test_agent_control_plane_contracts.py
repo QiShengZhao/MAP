@@ -279,9 +279,9 @@ def test_non_agent_applications_do_not_import_control_plane_orm_or_storage():
     the API surface is still being built.
     """
     repo_root = Path(__file__).resolve().parents[2]
-    for relative in ("backend/app/api", "MAPstore"):
+    for relative in ("thor/platform/api", "MAPstore"):
         source_root = repo_root / relative
         for path in source_root.rglob("*.py"):
             source = path.read_text(encoding="utf-8")
             assert "agent_control" not in source, path
-            assert "agent.control_plane" not in source, path
+            assert "thor.control_plane" not in source, path

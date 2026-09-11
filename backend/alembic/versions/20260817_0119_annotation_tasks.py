@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy import inspect, text
 
-from app.infra.db import RLS_SQL
+from thor_platform.db import RLS_SQL
 
 revision: str = "0119"
 down_revision: Union[str, None] = "0138"

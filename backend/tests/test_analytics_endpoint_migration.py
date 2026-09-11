@@ -39,13 +39,13 @@ if str(_BACKEND_DIR) not in sys.path:
 
 from sqlalchemy import select
 
-from app.analytics import service as analytics_service
-from app.config import settings
+from thor.data.analytics import service as analytics_service
+from thor_platform.config import settings
 # 注册 ERP 表到 Base.metadata（conftest 的 db_engine fixture 靠
 # Base.metadata.create_all 建表；stats_overview 会查 erp_product_extras/
 # erp_listing_tasks，不 import 这个模块 SQLite 建表阶段就漏掉这两张表）。
 from MAPstore.backend.domain import erp_models  # noqa: F401
-from app.domain.models import Tenant, User
+from thor.domain.models import Tenant, User
 from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, Order, OrderItem
 from MAPstore.services.shop_order import order_statemachine as osm
@@ -102,7 +102,7 @@ async def test_flag_off_stats_overview_matches_pre_migration_pg_path(client):
     """回归：ANALYTICS_VIA_DORIS_ENABLED 默认关时，stats/overview 走的还是
     纯 PG 直查（重构后的 _stats_overview_product_rows 只是把同一段查询挪进
     了一个函数，逻辑必须逐字节等价——数字必须跟迁移前一样对）。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     assert settings.ANALYTICS_VIA_DORIS_ENABLED is False
     reg, h = await _register(client, "mig-overview@x.com", "mig-overview")
     tid = reg["tenant_id"]
@@ -128,7 +128,7 @@ async def test_flag_off_stats_trend_no_longer_uses_session_factory_bypass(
     的哨兵，stats/trend 在 ANALYTICS_VIA_DORIS_ENABLED=False（默认）下必须
     还能正常返回——证明它真的不再打开那个服务级旁路会话了（原实现这里
     一定会踩中哨兵）。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
 
     # 先注册/造数据（/v1/auth/register 自己内部也用 session_factory()，
     # 哨兵要等这些都做完、只在调 stats/trend 这一步才生效，否则会在注册
@@ -174,7 +174,7 @@ async def test_doris_failure_falls_back_to_pg_not_empty(
     其它并行会话），改用 monkeypatch 让服务层查询函数抛异常，命中的正是
     api.py 里同一个 except 分支——对"降级逻辑本身"这件事是等价的模拟。
     """
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     import MAPstore.services.shop_erp.api as erp_api
 
     monkeypatch.setattr(settings, "ANALYTICS_VIA_DORIS_ENABLED", True)
@@ -221,7 +221,7 @@ async def test_tenant_isolation_survives_flag_toggle(client, monkeypatch):
     """flag 开、Doris 查询异常回落 PG 时，租户隔离必须仍然成立——租户 A
     看不到租户 B 的销量（这条在 SQLite 回落路径上验证；真实 Doris 路径的
     租户隔离在下面的 integration 用例里对真机断言）。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     import MAPstore.services.shop_erp.api as erp_api
 
     monkeypatch.setattr(settings, "ANALYTICS_VIA_DORIS_ENABLED", True)
@@ -271,7 +271,7 @@ async def test_flag_off_analytics_overview_matches_pre_migration_pg_path(client)
     筛 tenant_id（原实现如此，"平台商城全量"口径），所以随便挂在哪个
     tenant_id 下都会被算进去——这里就近挂在同一个商户租户下，不需要额外
     解析平台自营租户 id。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     assert settings.ANALYTICS_VIA_DORIS_ENABLED is False
     reg, h = await _register(client, "mig-ao-flagoff@x.com", "mig-ao-flagoff")
     tid = reg["tenant_id"]
@@ -324,7 +324,7 @@ async def test_flag_off_analytics_overview_no_longer_uses_session_for_bypass(
     =False（默认）下必须还能正常返回——证明它真的不再打开那个服务级旁路会
     话（原实现这里一定会踩中哨兵：原实现整个函数体都在
     ``async with session_for(ORDER) as s:`` 块里）。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     import MAPstore.services.shop_erp.api as erp_api
 
     reg, h = await _register(client, "mig-ao-c5@x.com", "mig-ao-c5")
@@ -353,7 +353,7 @@ async def test_analytics_overview_doris_failure_falls_back_to_pg_not_empty(
     ``_analytics_overview_erp_agg``/``_analytics_overview_buyer_agg``），
     这里断言两条 warning 日志都出现，证明两段都真的各自走了降级分支，不是
     只有一段被覆盖到。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     import MAPstore.services.shop_erp.api as erp_api
 
     monkeypatch.setattr(settings, "ANALYTICS_VIA_DORIS_ENABLED", True)
@@ -398,7 +398,7 @@ async def test_analytics_overview_erp_tenant_isolation_survives_flag_toggle(
     租户 A 看不到租户 B 的 page_views（买家段本就是平台全量口径、天然跨
     租户，不适用"隔离"这个概念，见端点文档字符串，故本用例只测 ERP 段；
     真实 Doris 路径的隔离在下面的 integration 用例里对真机断言）。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     import MAPstore.services.shop_erp.api as erp_api
 
     monkeypatch.setattr(settings, "ANALYTICS_VIA_DORIS_ENABLED", True)
@@ -443,8 +443,8 @@ _SKIP_REASON = (
 
 
 def _stack_reachable() -> bool:
-    from analytics import doris_client
-    from analytics.ingest import pg_sync
+    from thor.analytics import doris_client
+    from thor.analytics.ingest import pg_sync
     try:
         conn = pg_sync.pg_connect()
         conn.close()
@@ -476,7 +476,7 @@ def seed(_require_stack):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
 
-    from analytics.ingest import pg_sync
+    from thor.analytics.ingest import pg_sync
 
     engine = create_engine(
         "postgresql+psycopg2://agent_admin:agent_admin@127.0.0.1:5433/"
@@ -569,7 +569,7 @@ def _pg_stats_trend_reference(tenant_id: str, since: datetime, days: int):
     """"旧实现"的对照基准——镜像原 MAPstore/services/shop_erp/api.py::stats_trend
     在 PG 分支里的查询语义（Product.tenant_id 过滤 + is_test=false +
     PAID_STATUSES + 按日期分组），直接对本机 PG 跑 SQL。"""
-    from analytics.ingest import pg_sync
+    from thor.analytics.ingest import pg_sync
 
     placeholders = ", ".join(["%s"] * len(_STATUS_TUPLE))
     conn = pg_sync.pg_connect()
@@ -594,7 +594,7 @@ def _pg_stats_trend_reference(tenant_id: str, since: datetime, days: int):
 def _pg_stats_overview_reference(tenant_id: str, since: datetime):
     """"旧实现"对照基准，镜像 stats_overview 的 PG 分支（OrderItem.tenant_id
     直接过滤、不筛 is_test、按 product_id 分组）。"""
-    from analytics.ingest import pg_sync
+    from thor.analytics.ingest import pg_sync
 
     placeholders = ", ".join(["%s"] * len(_STATUS_TUPLE))
     conn = pg_sync.pg_connect()
@@ -757,7 +757,7 @@ def seed_analytics_events(_require_stack):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
 
-    from analytics.ingest import pg_sync
+    from thor.analytics.ingest import pg_sync
 
     engine = create_engine(
         "postgresql+psycopg2://agent_admin:agent_admin@127.0.0.1:5433/"
@@ -777,7 +777,7 @@ def seed_analytics_events(_require_stack):
         db.flush()
 
         # 平台自营租户：同 PlatformClient.platform_tenant_id() 的惰性创建
-        # 语义（见 backend/app/infra/service_client.py），不存在则建一个。
+        # 语义（见 thor/platform/infra/service_client.py），不存在则建一个。
         ptid_row = db.scalar(select(Tenant).where(Tenant.slug == "platform"))
         if ptid_row is None:
             ptid_row = Tenant(name="平台自营", slug="platform", plan="enterprise")
@@ -842,7 +842,7 @@ def seed_analytics_events(_require_stack):
         "now": now, "marker": marker,
     }
 
-    from analytics import doris_client
+    from thor.analytics import doris_client
     with Session(engine) as db:
         db.execute(AnalyticsEvent.__table__.delete().where(
             AnalyticsEvent.id.in_(buyer_ids)))
@@ -862,7 +862,7 @@ def seed_analytics_events(_require_stack):
 def _pg_analytics_overview_erp_reference(tenant_id: str, since: datetime) -> dict:
     """"旧实现"对照基准，镜像 analytics_overview 迁移前 ERP 段的 PG 查询
     语义（source='erp' + tenant_id 过滤 + since），直接对本机 PG 跑 SQL。"""
-    from analytics.ingest import pg_sync
+    from thor.analytics.ingest import pg_sync
 
     conn = pg_sync.pg_connect()
     try:
@@ -905,7 +905,7 @@ def _pg_analytics_overview_buyer_reference(tenant_id: str,
     """"旧实现"对照基准，买家段——本函数额外传 tenant_id 过滤（原 PG 端点
     不筛 tenant_id，但 source='shopfront' 的行只会写平台自营租户这一个
     值，见 seed_analytics_events fixture 文档字符串，两者结果集等价）。"""
-    from analytics.ingest import pg_sync
+    from thor.analytics.ingest import pg_sync
 
     conn = pg_sync.pg_connect()
     try:

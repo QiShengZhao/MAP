@@ -22,8 +22,8 @@ from thor.engine.registry import ToolRegistry
 from MAPstore.packs.commerce import cart_recovery as cr
 from MAPstore.packs.commerce.sim import CartRecoverySim
 from MAPstore.packs.commerce.sim import build_handlers as build_commerce_handlers
-from app.packs.seo import pack as seo
-from app.packs.seo.sim import SeoSim, build_handlers, evaluate_effect
+from thor.packs.seo import pack as seo
+from thor.packs.seo.sim import SeoSim, build_handlers, evaluate_effect
 
 
 def _sim(scenario: str = "decayed", seed: int = 7) -> SeoSim:

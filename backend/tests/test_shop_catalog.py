@@ -5,7 +5,7 @@ from sqlalchemy import select
 from MAPstore.backend.domain.c4_product_model import ProductBundleItem
 from MAPstore.backend.domain.c6_ugc_models import ProductAnswer
 from MAPstore.backend.domain.e4_apac import PaymentMethod
-from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
+from thor.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
 from MAPstore.backend.domain.catalog_models import Product, ProductReview, ShopCategory
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, ShippingZone
 

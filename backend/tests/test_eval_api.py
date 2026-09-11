@@ -26,7 +26,7 @@ async def _register(client, email, tenant_name):
 
 async def _make_admin(client, db_session, email="eval-admin@x.com"):
     from sqlalchemy import select
-    from app.domain.models import User
+    from thor.domain.models import User
 
     cred = {"email": email, "password": "Str0ng!Passw0rd"}
     await client.post("/v1/auth/register",

@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import select
 
 from thor.runtime.tools import ToolDef, ToolRegistry
-from app.domain.models import WorkflowNodeRun, WorkflowRun
+from thor.domain.models import WorkflowNodeRun, WorkflowRun
 from thor.execution.workflow import (WorkflowEngine, WorkflowGraph,
                                     WorkflowValidationError)
 

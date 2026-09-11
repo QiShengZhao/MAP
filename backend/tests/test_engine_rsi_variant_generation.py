@@ -259,7 +259,7 @@ def test_outcome_rejects_duplicate_slot_ids():
 def test_engine_modules_do_not_import_packs_or_llm_runtime(module_path):
     src = Path(module_path).read_text(encoding="utf-8")
     tree = ast.parse(src)
-    banned = ("app.packs", "app.runtime", "openai", "anthropic")
+    banned = ("thor.packs", "thor.runtime", "openai", "anthropic")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

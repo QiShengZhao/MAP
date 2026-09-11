@@ -6,7 +6,7 @@
 """
 from sqlalchemy import select
 
-from app.config import settings
+from thor_platform.config import settings
 from MAPstore.backend.domain.commerce_order_models import ShopSearchQuery
 
 _UNKNOWN_COUNT = -1

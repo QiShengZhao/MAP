@@ -182,7 +182,7 @@ async def test_yunexpress_saga_refuses_mismatched_receipt_before_stock(
 @pytest.mark.asyncio
 async def test_two_workers_claim_a_saga_only_once(db_engines):
     """Concurrent polling cannot hand the same intent to two workers."""
-    from app.infra.db_bindings import ERP
+    from thor_platform.db_bindings import ERP
     maker = async_sessionmaker(db_engines[ERP], expire_on_commit=False)
     async with maker() as writer:
         saga = ErpFulfillmentSaga(

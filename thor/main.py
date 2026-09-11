@@ -1,9 +1,9 @@
-"""Agent 微服务：Agent 定义、执行、四引擎与三期智能闭环的运行边界。
+"""Thor Agent 微服务：Agent 定义、执行、四引擎与三期智能闭环的运行边界。
 
-业务实现统一位于 ``agent`` 包；鉴权、领域模型与基础设施仍复用平台层。
+业务实现统一位于 ``thor`` 包；鉴权、领域模型与基础设施仍复用平台层。
 平台 API 暂保留同路由聚合以兼容既有单体部署。
 
-启动：uvicorn agent.main:app --port 8030
+启动：uvicorn thor.main:app --port 8030
 """
 from contextlib import asynccontextmanager
 import asyncio
@@ -41,10 +41,10 @@ from thor import internal_api
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    setup_tracing("agent-service")
+    setup_tracing("thor-agent")
     # Nacos 注册中心（NACOS_ENABLED=true 时生效）
     from thor_platform.nacos_registry import deregister_app, register_app
-    nacos_handle = register_app(app, "agent", port=8030)
+    nacos_handle = register_app(app, "thor-agent", port=8030)
     from thor.intelligence.trajectory_archive import trajectory_archive_loop
     archive_worker = asyncio.create_task(trajectory_archive_loop())
     try:
@@ -55,14 +55,14 @@ async def lifespan(app: FastAPI):
         deregister_app(nacos_handle)
 
 
-app = FastAPI(title="MAP Agent Service", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Thor Agent Service", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BodySizeLimitMiddleware)
 if settings.ENV == "production":
     app.add_middleware(
         TrustedHostMiddleware,
-        allowed_hosts=[*settings.TRUSTED_HOSTS, "agent"],
+        allowed_hosts=[*settings.TRUSTED_HOSTS, "thor-agent"],
     )
 app.add_middleware(
     CORSMiddleware,

@@ -24,11 +24,11 @@ from sqlalchemy import func, select
 # 顶层显式导入——保证 Base.metadata 在 conftest.db_engine 的 create_all
 # 跑之前已经收到 preference_pairs/eval_registry_*/annotation_tasks 三张表
 # 定义，与 test_reward_registry.py/test_annotation_api.py 同一写法。
-from app.domain.annotation_models import AnnotationTask  # noqa: F401
-from app.domain.eval_models import EvalRegistryCase  # noqa: F401
-from app.domain.preference_models import (PreferencePair, PreferencePairError,
+from thor.domain.annotation_models import AnnotationTask  # noqa: F401
+from thor.domain.eval_models import EvalRegistryCase  # noqa: F401
+from thor.domain.preference_models import (PreferencePair, PreferencePairError,
                                           validate_pair_shape)
-from app.infra import annotation_repo
+from thor.governance import annotation_repo
 from thor.intelligence.eval_registry.capture import capture_rejection_case
 from thor.intelligence.preference.ingest import (annotation_pair_key,
                                                 ingest_annotation_pair,

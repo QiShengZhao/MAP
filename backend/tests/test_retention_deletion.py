@@ -19,7 +19,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.domain.models import MemoryItem, Message, RunEvent, uid
+from thor.domain.models import MemoryItem, Message, RunEvent, uid
 from thor.intelligence.governance import deletion as del_mod
 from thor.intelligence.governance import retention as ret_mod
 
@@ -52,7 +52,7 @@ requires_minio = pytest.mark.skipif(
 
 @pytest.fixture
 def minio_endpoint(monkeypatch):
-    from app.config import settings
+    from thor_platform.config import settings
     monkeypatch.setattr(settings, "S3_ENDPOINT", MINIO_TEST_ENDPOINT)
     monkeypatch.setattr(settings, "S3_ACCESS_KEY", MINIO_TEST_ACCESS_KEY)
     monkeypatch.setattr(settings, "S3_SECRET_KEY", MINIO_TEST_SECRET_KEY)
@@ -69,7 +69,7 @@ async def db(db_engine, monkeypatch):
     环境下回落到这个 sqlite 引擎（与 test_lineage_edges.py 同款套路，见
     app.infra.db.session_maker：PLATFORM 的 url 恒等于 settings.DATABASE_URL
     时直接返回 SessionLocal 本尊）。"""
-    from app.infra import db as db_mod
+    from thor_platform import db as db_mod
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     monkeypatch.setattr(db_mod, "SessionLocal", factory)
     return factory
@@ -207,7 +207,7 @@ class TestSweeperFlagGating:
 
     async def test_flag_disabled_skips_entirely_and_touches_nothing(
             self, db, monkeypatch):
-        from app.config import settings
+        from thor_platform.config import settings
         monkeypatch.setattr(settings, "RETENTION_SWEEPER_ENABLED", False)
 
         async with db() as s:
@@ -223,7 +223,7 @@ class TestSweeperFlagGating:
 
     async def test_flag_enabled_sweeps_via_run_retention_sweep(
             self, db, monkeypatch):
-        from app.config import settings
+        from thor_platform.config import settings
         monkeypatch.setattr(settings, "RETENTION_SWEEPER_ENABLED", True)
 
         async with db() as s:
@@ -463,7 +463,7 @@ class TestDeletionExecution:
             calls.append(("delete", bucket, prefix))
             return 2
 
-        from app.infra import lake as lake_mod
+        from thor.data import lake as lake_mod
         monkeypatch.setattr(lake_mod, "list_prefix", fake_list_prefix)
         monkeypatch.setattr(lake_mod, "delete_prefix", fake_delete_prefix)
 
@@ -524,9 +524,9 @@ class TestDeletionLakeIntegration:
         有归档事件"——不经过真实 Kafka，只测 Lake 层的对象存在性。"""
         from datetime import datetime as _dt
 
-        from app.eventbus.event_archiver import event_archive_key
-        from app.infra import lake
-        from app.infra.object_storage import object_storage
+        from thor.data.eventbus.event_archiver import event_archive_key
+        from thor.data import lake
+        from thor_platform.object_storage import object_storage
 
         await lake.ensure_buckets((lake.RAW_BUCKET,))
         when = _dt(2026, 8, 17, 12)
@@ -541,8 +541,8 @@ class TestDeletionLakeIntegration:
                                     env: str = "prod") -> str:
         from datetime import datetime as _dt
 
-        from app.infra import lake
-        from app.infra.object_storage import object_storage
+        from thor.data import lake
+        from thor_platform.object_storage import object_storage
         from thor.intelligence.trajectory_archive import trajectory_key
 
         await lake.ensure_buckets((lake.RAW_BUCKET,))
@@ -560,7 +560,7 @@ class TestDeletionLakeIntegration:
         """造两个租户各自的 events + trajectories 对象 → 对租户 A 执行真删
         → 断言 A 的对象全部消失、B 的对象一个不少。这是本任务最关键的验收
         点，直接对着真实 MinIO 断言对象列举结果，不 mock 任何一层。"""
-        from app.infra import lake
+        from thor.data import lake
 
         tenant_a = f"t-cross-a-{uuid.uuid4().hex[:8]}"
         tenant_b = f"t-cross-b-{uuid.uuid4().hex[:8]}"
@@ -612,7 +612,7 @@ class TestDeletionLakeIntegration:
     @pytest.mark.asyncio
     async def test_dry_run_lists_but_does_not_delete(self, minio_endpoint,
                                                       session):
-        from app.infra import lake
+        from thor.data import lake
 
         tenant = f"t-dryrun-lake-{uuid.uuid4().hex[:8]}"
         await self._seed_lake_events(minio_endpoint, tenant)
@@ -634,8 +634,8 @@ class TestDeletionLakeIntegration:
 # =================================================== job registration ==
 
 def test_retention_sweeper_registered_as_background_job():
-    from app.scheduling import job_modules  # noqa: F401 触发全部 job 注册
-    from app.scheduling import registry
+    from thor.scheduling import job_modules  # noqa: F401 触发全部 job 注册
+    from thor.scheduling import registry
     assert "retention_sweeper_timer" in registry.background_job_names()
 
 
@@ -657,12 +657,12 @@ class TestDorisRetentionLive:
         backend_dir = Path(__file__).resolve().parent.parent
         if str(backend_dir) not in sys.path:
             sys.path.insert(0, str(backend_dir))
-        from analytics import doris_client
+        from thor.analytics import doris_client
         if not doris_client.ping():
             pytest.skip("Doris 不可达——需要真实 docker-compose 栈在跑")
 
     def _show_create(self, table: str) -> str:
-        from analytics import doris_client
+        from thor.analytics import doris_client
         conn = doris_client.connect()
         try:
             with conn.cursor() as cur:
@@ -713,7 +713,7 @@ class TestDorisRetentionLive:
         assert '"dynamic_partition.storage_policy" = ""' in ddl
 
     def test_cold_storage_resource_and_policy_exist(self):
-        from analytics import doris_client
+        from thor.analytics import doris_client
         conn = doris_client.connect()
         try:
             with conn.cursor() as cur:

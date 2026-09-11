@@ -12,9 +12,9 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.domain import version_models  # noqa: F401  激活 before_flush 监听器
-from app.domain.models import AgentDef, Base, Skill, WorkflowDef
-from app.domain.version_models import (AgentVersion, PlaybookVersion,
+from thor.domain import version_models  # noqa: F401  激活 before_flush 监听器
+from thor.domain.models import AgentDef, Base, Skill, WorkflowDef
+from thor.domain.version_models import (AgentVersion, PlaybookVersion,
                                        SkillVersion, WorkflowVersion,
                                        write_playbook_version)
 

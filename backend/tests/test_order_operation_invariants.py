@@ -7,7 +7,7 @@ from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, Orde
 from MAPstore.services.shop_order.order_operations import (
     merge_orders, replace_order_item, reship_order_item, split_order_item,
 )
-from app.infra.service_client import catalog_client, product_snapshot
+from thor.platform.infra.service_client import catalog_client, product_snapshot
 from MAPstore.services.shop_catalog.stock_operations import atomic_stock_swap
 
 pytestmark = pytest.mark.asyncio

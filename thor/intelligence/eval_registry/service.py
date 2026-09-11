@@ -235,7 +235,7 @@ def register_live_decider(domain: str, decider: Decider) -> None:
 
 def _register_known_deciders() -> None:
     try:
-        from MAPstore.packs.commerce.cart_recovery import \
+        from thor.packs.commerce.cart_recovery import \
             default_decider as commerce_decider
         _LIVE_DECIDERS.setdefault("commerce", commerce_decider)
     except Exception:  # noqa: BLE001 —— commerce pack 不可用不该拖垮整个
@@ -271,7 +271,7 @@ def register_live_registry(domain: str, registry: ToolRegistry) -> None:
 
 def _register_known_registries() -> None:
     try:
-        from MAPstore.packs.commerce.rsi_round import cart_recovery_eval_registry
+        from thor.packs.commerce.rsi_round import cart_recovery_eval_registry
         _LIVE_REGISTRIES.setdefault("commerce", cart_recovery_eval_registry())
     except Exception:  # noqa: BLE001 —— 同 _register_known_deciders 的防守
         # 理由：commerce pack 不可用不该拖垮整个 eval API 模块的加载。

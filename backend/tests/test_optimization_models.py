@@ -18,7 +18,7 @@ from datetime import datetime
 
 from sqlalchemy import func, select
 
-from app.domain.optimization_models import (OptimizationCandidateRecord,
+from thor.domain.optimization_models import (OptimizationCandidateRecord,
                                             OptimizationJobRecord)
 from thor.engine.contracts import (CandidateAction, EvalCase, EvalSuite,
                                   ExpectedEffect, Expr, Playbook, Snapshot,
@@ -32,7 +32,7 @@ from thor.engine.rsi.optimization_adapters import (run_prompt_variant_job,
 from thor.engine.rsi.optimization_job import HumanConfirmation, JobStatus
 from thor.engine.rsi.pacing import PacingContext, PacingPolicy
 from thor.engine.rsi.text_path import PromptVariant
-from app.infra.optimization_repo import persist_job
+from thor.governance.optimization_repo import persist_job
 
 TENANT = "tenant-3c0"
 
@@ -211,6 +211,6 @@ async def test_persist_job_is_idempotent(db_session):
 
 
 def test_tables_registered_in_platform_db():
-    from app.infra import db_bindings as bind
+    from thor_platform import db_bindings as bind
     assert bind.TABLE_DB["optimization_jobs"] == bind.PLATFORM
     assert bind.TABLE_DB["optimization_candidates"] == bind.PLATFORM

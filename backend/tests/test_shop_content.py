@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
+from thor.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
 from MAPstore.backend.domain.catalog_models import Product, ProductReview, ProductVariant, ShopBlogPost, ShopNewsletterSubscriber, ShopReferral, ShopWishlistItem
 from MAPstore.backend.domain.content_product_models import ShopBlogProductLink
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, ShippingZone

@@ -17,7 +17,7 @@ from thor.control_plane import api as agent_control
 from thor.control_plane.registry import (
     RegistryCompatibilityError, RegistryValidationError,
 )
-from app.api.deps import AuthContext, get_auth
+from thor.api.deps import AuthContext, get_auth
 
 
 def _manifest(tenant_id="tenant-1", env="sim"):

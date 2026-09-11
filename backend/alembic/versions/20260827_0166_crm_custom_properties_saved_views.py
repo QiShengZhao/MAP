@@ -4,7 +4,7 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-from app.infra.db import RLS_SQL
+from thor_platform.db import RLS_SQL
 
 
 revision: str = "0166"

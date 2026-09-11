@@ -81,7 +81,7 @@ class CommerceOutcomeResolver:
     def __init__(self, feed=None):
         # 延迟 import + 延迟解析单例：resolvers.py 不应该在 import 期就
         # 绑死 event_signal_feed 的全局单例，测试要能注入独立实例。
-        from MAPstore.packs.commerce.event_signal_feed import (build_event_signals,
+        from thor.packs.commerce.event_signal_feed import (build_event_signals,
                                                            get_event_signal_feed)
         self._feed = feed if feed is not None else get_event_signal_feed()
         self._specs: dict[str, SignalSpec] = {

@@ -14,8 +14,8 @@ from thor.intelligence.governance.deletion_ledger import (
     DeletionRequest,
     DeletionRequestLedger,
 )
-from app.domain.deletion_ledger_models import DeletionLayerRecord, DeletionRequestRecord
-from app.infra.db_bindings import PLATFORM
+from thor.domain.deletion_ledger_models import DeletionLayerRecord, DeletionRequestRecord
+from thor_platform.db_bindings import PLATFORM
 
 
 def _request(**overrides):

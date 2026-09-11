@@ -11,7 +11,7 @@ from thor.control_plane.registry import (
     ControlPlaneRegistry, RegistryCompatibilityError, RegistryScopeError,
     RegistryValidationError,
 )
-from app.domain.agent_control_models import AccessPolicy
+from thor.domain.agent_control_models import AccessPolicy
 
 
 def test_access_policy_contract_is_exported_from_control_plane_package():

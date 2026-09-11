@@ -1,12 +1,12 @@
 import pytest
 
-from app.runtime.budget import BudgetExceeded, BudgetGuard
-from app.platform_services.usage import UsageMeter
+from thor.llm_runtime.budget import BudgetExceeded, BudgetGuard
+from thor.platform_services.usage import UsageMeter
 
 
 @pytest.fixture
 async def budget_redis(redis, monkeypatch):
-    from app.runtime import budget as budget_mod
+    from thor.llm_runtime import budget as budget_mod
     monkeypatch.setattr(budget_mod, "redis_client", redis)
     return redis
 
@@ -36,7 +36,7 @@ async def test_run_limit_hard_stop(budget_redis):
 
 
 async def test_token_quota_reservation_is_atomic(redis, monkeypatch):
-    from app.platform_services import usage as usage_mod
+    from thor.platform_services import usage as usage_mod
 
     monkeypatch.setattr(usage_mod, "redis_client", redis)
     policy = type("Policy", (), {"max_tokens_per_day": 100})()
@@ -49,7 +49,7 @@ async def test_token_quota_reservation_is_atomic(redis, monkeypatch):
 
 
 async def test_token_reservation_survives_usage_snapshot(redis, monkeypatch):
-    from app.platform_services import usage as usage_mod
+    from thor.platform_services import usage as usage_mod
 
     monkeypatch.setattr(usage_mod, "redis_client", redis)
     policy = type("Policy", (), {"max_tokens_per_day": 100})()

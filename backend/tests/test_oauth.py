@@ -4,8 +4,8 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from app.config import settings
-from app.security.jwt_keys import verify
+from thor_platform.config import settings
+from thor.security.jwt_keys import verify
 
 
 class _Resp:
@@ -58,7 +58,7 @@ def github_cfg(monkeypatch):
 
 @pytest.fixture
 def fake_httpx(monkeypatch):
-    from app.api import routes_auth
+    from thor.platform.api import routes_auth
     monkeypatch.setattr(routes_auth.httpx, "AsyncClient", _FakeHttpxClient)
 
 

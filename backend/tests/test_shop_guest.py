@@ -2,7 +2,7 @@
 import pytest
 from sqlalchemy import select
 
-from app.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
+from thor.domain.models import Tenant, User, PLATFORM_TENANT_SLUG
 from MAPstore.backend.domain.catalog_models import Product
 from MAPstore.backend.domain.commerce_order_models import Order, OrderItem, ShippingZone
 from MAPstore.backend.domain.order_models import CheckoutSaga
@@ -192,7 +192,7 @@ async def test_waffo_preflight_failure_leaves_no_saga_or_stock_hold(
     product.payment_provider = "waffo"
     product.waffo_product_id = "PROD_missing"
     await db_session.commit()
-    from app.infra import waffo
+    from thor.platform.infra import waffo
 
     class MissingWaffo:
         def __init__(self, *args, **kwargs):
@@ -222,7 +222,7 @@ async def test_payment_methods_follow_waffo_cart_not_stripe(
     product.payment_provider = "waffo"
     product.waffo_product_id = "PROD_ready"
     await db_session.commit()
-    from app.infra import waffo
+    from thor.platform.infra import waffo
 
     class ReadyWaffo:
         def __init__(self, *args, **kwargs):
@@ -281,7 +281,7 @@ async def test_waffo_checkout_uses_stable_attempt_external_reference(
     product.payment_provider = "waffo"
     product.waffo_product_id = "PROD_attempt"
     await db_session.commit()
-    from app.infra import waffo
+    from thor.platform.infra import waffo
 
     captured = {}
     monkeypatch.setattr(waffo.PancakeClient, "__init__", lambda self: None)
