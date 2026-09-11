@@ -5,7 +5,17 @@ import { ApiClientError, Button } from "@map/shared";
 import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi } from "../api";
 import { Badge, Field, Modal, inputCls, useToast } from "../components/ui";
+import { OpeningReadinessChecklist } from "../components/OpeningReadinessChecklist";
+import { OpeningPolicySetup } from "../components/OpeningPolicySetup";
 export function ShopProfilePage() {
+  const { session } = useAuth();
+  if (session?.accountType !== "merchant" && session?.accountType !== "self_operated") {
+    return <p className="p-4 text-dim">请使用当前租户的商家或自营经营会话访问店铺。</p>;
+  }
+  return <div className="space-y-4"><OpeningReadinessChecklist key={session.tenantId} /><OpeningPolicySetup key={`policy-${session.tenantId}`} /><ShopProfileDetails /></div>;
+}
+
+function ShopProfileDetails() {
   const { api } = useAuth();
   const qc = useQueryClient();
   const toast = useToast();

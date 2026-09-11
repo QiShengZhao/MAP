@@ -169,6 +169,12 @@ class ErpOrderClient(ServiceClient):
             params["since"] = self._time(since)
         return await self._call("GET", "/internal/orders/analytics/overview",
                                 params=params)
+
+    async def merchant_funnel(self, tenant_id: str, *, days: int = 7,
+                              db=None) -> dict:
+        return await self._call(
+            "GET", "/internal/orders/analytics/merchant-funnel",
+            params={"tenant_id": tenant_id, "days": days})
     async def sales(self, tenant_id: str, *, since=None, until=None,
                     limit: int = 500, db=None) -> dict:
         params = {"tenant_id": tenant_id, "limit": limit}

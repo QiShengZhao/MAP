@@ -14,7 +14,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
@@ -23,16 +23,16 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
-from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, Order, OrderItem, RefundRequest, SellerLedgerEntry, SellerPayout, Shipment, ShipmentItem, ShopCoupon, TrackingEvent, tracking_event_fingerprint
+from MAPstore.backend.domain.commerce_order_models import AnalyticsEvent, Order, OrderItem, PaymentRefundReceipt, RefundRequest, SellerLedgerEntry, SellerPayout, Shipment, ShipmentItem, ShopCoupon, ShopSession, TrackingEvent, tracking_event_fingerprint
 from MAPstore.backend.domain.order_event_models import OrderDomainEvent
 from MAPstore.backend.domain.order_models import B2bOrderHandoff, SubscriptionOrderHandoff
-from app.infra.db import get_db_for
+from app.infra.db import get_db_for, set_tenant_context
 from app.infra.db_bindings import ORDER
-from app.infra.service_client import catalog_client
+from app.infra.service_client import catalog_client, platform_client
 from MAPstore.services.shop_order import order_statemachine as osm
 from MAPstore.backend.platform_services.shop_settlement import (
     apply_payout_webhook, income_report, request_payout, seller_balance,
@@ -1416,6 +1416,165 @@ async def analytics_overview(source: str = Query(..., max_length=32),
                              for p, c in top_product_rows if p],
             "top_searches": [{"query": q, "cnt": int(c or 0)}
                              for q, c in top_query_rows if q]}
+
+
+@router.get("/analytics/merchant-funnel", dependencies=[Depends(verify_internal)])
+async def merchant_funnel(
+        tenant_id: str = Query(..., min_length=1, max_length=36),
+        days: int = Query(7, ge=1, le=90), db=Depends(get_db)):
+    """Return the merchant-safe portion of the storefront conversion funnel.
+
+    Only v2 browser events with a Catalog/Platform verified seller identity
+    participate. They are physically platform-tenant rows for consent and RLS,
+    so this internal-only RPC binds that platform tenant before exact seller
+    filtering. Money remains sourced only from Order and refund receipts.
+    """
+    tenant_id = _require_scoped_tenant(tenant_id)
+    end = datetime.now(timezone.utc).replace(tzinfo=None)
+    start = end - timedelta(days=days)
+    owned = _tenant_order_filter(tenant_id)
+    production = Order.is_test.is_(False)
+
+    async def count_orders(*where) -> int:
+        value = await db.scalar(select(func.count()).select_from(Order).where(
+            owned, production, *where))
+        return int(value or 0)
+
+    order_created = await count_orders(
+        Order.created_at >= start, Order.created_at < end)
+    payment_session_created = await count_orders(
+        Order.created_at >= start, Order.created_at < end,
+        Order.checkout_url != "")
+
+    paid_where = (owned, production, Order.paid_at.is_not(None),
+                  Order.paid_at >= start, Order.paid_at < end)
+    paid_rows = (await db.execute(
+        select(Order.currency, func.count(), func.coalesce(func.sum(Order.total_cents), 0))
+        .where(*paid_where).group_by(Order.currency).order_by(Order.currency))).all()
+    paid_by_currency = [{"currency": str(currency or "UNKNOWN"),
+                         "count": int(count or 0),
+                         "amount_cents": int(amount or 0)}
+                        for currency, count, amount in paid_rows]
+    paid_count = sum(row["count"] for row in paid_by_currency)
+
+    refund_rows = (await db.execute(
+        select(PaymentRefundReceipt.currency, func.count(),
+               func.coalesce(func.sum(PaymentRefundReceipt.amount_cents), 0))
+        .join(Order, Order.id == PaymentRefundReceipt.order_id)
+        .where(owned, production,
+               PaymentRefundReceipt.provider_verified_at >= start,
+               PaymentRefundReceipt.provider_verified_at < end)
+        .group_by(PaymentRefundReceipt.currency)
+        .order_by(PaymentRefundReceipt.currency))).all()
+    refunds_by_currency = [{"currency": str(currency or "UNKNOWN"),
+                            "count": int(count or 0),
+                            "amount_cents": int(amount or 0)}
+                           for currency, count, amount in refund_rows]
+
+    # Source is attribution only, never a money authority. It is exposed for
+    # this seller's already-paid orders and empty values remain explicitly
+    # unknown instead of being guessed from a referrer.
+    platform_tenant = await platform_client.platform_tenant_id(db)
+    source_expr = func.coalesce(
+        func.nullif(ShopSession.last_utm_source, ""), "unknown")
+    source_rows = (await db.execute(
+        select(source_expr, func.count())
+        .select_from(Order)
+        .outerjoin(ShopSession, and_(
+            ShopSession.tenant_id == platform_tenant,
+            ShopSession.session_id == Order.marketing_session_id))
+        .where(*paid_where)
+        .group_by(source_expr).order_by(source_expr))).all()
+
+    # Buyer analytics is RLS-owned by the platform tenant. Bind that authority
+    # only around this aggregate, then restore the entry context before return.
+    # SQL retains both platform and seller predicates; the ERP facade supplies
+    # the latter from its authenticated tenant, never a browser payload.
+    postgres = bool(db.bind and db.bind.dialect.name == "postgresql")
+    previous_tenant = ""
+    if postgres:
+        previous_tenant = str(await db.scalar(
+            text("SELECT current_setting('app.tenant_id', true)")) or "")
+    try:
+        await set_tenant_context(db, platform_tenant)
+        trusted_browser_where = (
+            AnalyticsEvent.tenant_id == platform_tenant,
+            AnalyticsEvent.seller_tenant_id == tenant_id,
+            AnalyticsEvent.source == "shopfront",
+            AnalyticsEvent.source_version == "shopfront:merchant-consent-v2",
+            AnalyticsEvent.consent == "granted",
+            AnalyticsEvent.env == getattr(settings, "ENV", "prod"),
+            AnalyticsEvent.event.in_(
+                ("product_view", "add_to_cart", "begin_checkout", "payment_redirect")),
+            AnalyticsEvent.occurred_at >= start,
+            AnalyticsEvent.occurred_at < end,
+        )
+        browser_rows = (await db.execute(
+            select(AnalyticsEvent.event, func.count()).where(*trusted_browser_where)
+            .group_by(AnalyticsEvent.event))).all()
+    finally:
+        if postgres:
+            await set_tenant_context(db, previous_tenant)
+    browser_counts = {str(event): int(count or 0) for event, count in browser_rows}
+
+    browser_fact = (
+        "仅计 0198 后经 Catalog 商品权属、在售状态及 Platform 营业店铺校验的"
+        "同意事件；count 为事件次数，不是去重访客数。")
+    redirect_fact = (
+        "仅计 Order 签发的短期 payment_redirect proof 已验签、绑定真实 order.id "
+        "及卖家归属的同意事件；count 为事件次数，不是支付成功。")
+    return {
+        "tenant_id": tenant_id,
+        "window": {"days": days, "start": _iso(start), "end": _iso(end),
+                   "timezone": "UTC", "end_exclusive": True},
+        "stages": [
+            {"key": "product_view", "label": "浏览",
+             "count": browser_counts.get("product_view", 0),
+             "status": "available", "fact_source": "analytics_events.catalog_verified",
+             "metric": "events", "reason": browser_fact},
+            {"key": "add_to_cart", "label": "加购",
+             "count": browser_counts.get("add_to_cart", 0),
+             "status": "available", "fact_source": "analytics_events.catalog_verified",
+             "metric": "events", "reason": browser_fact},
+            {"key": "begin_checkout", "label": "开始结账（浏览器）",
+             "count": browser_counts.get("begin_checkout", 0),
+             "status": "available", "fact_source": "analytics_events.catalog_verified_checkout",
+             "metric": "events", "reason": browser_fact},
+            {"key": "order_created", "label": "订单已创建", "count": order_created,
+             "status": "available", "fact_source": "order.created_at"},
+            {"key": "payment_redirect", "label": "支付跳转（浏览器）",
+             "count": browser_counts.get("payment_redirect", 0),
+             "status": "available", "fact_source": "analytics_events.order_redirect_proof",
+             "metric": "events", "reason": redirect_fact},
+            {"key": "payment_session_created", "label": "支付会话已创建",
+             "count": payment_session_created, "status": "available",
+             "fact_source": "order.checkout_url",
+             "reason": "仅表示服务端已生成托管支付会话，不表示买家已跳转或支付成功。"},
+            {"key": "paid", "label": "支付已确认", "count": paid_count,
+             "status": "available", "fact_source": "order.paid_at"},
+        ],
+        "money": {
+            "payment_fact": "Order.paid_at（支付提供方确认后由服务端写入）",
+            "gmv_by_currency": paid_by_currency,
+            "refund_fact": "PaymentRefundReceipt.provider_verified_at（支付提供方退款确认）",
+            "refunds_by_currency": refunds_by_currency,
+            "currency_note": "金额按币种分别汇总，未做跨币种相加。",
+        },
+        "attribution": {
+            "basis": "已支付订单关联的 ShopSession.last_utm_source",
+            "unknown_label": "unknown",
+            "paid_orders_by_source": [
+                {"source": str(source or "unknown"), "count": int(count or 0)}
+                for source, count in source_rows],
+        },
+        "limitations": [
+            browser_fact,
+            "历史 seller_tenant_id 为空的事件不会回填或猜测商家，并被商家漏斗排除。",
+            redirect_fact,
+            "支付确认、GMV 与退款只使用 Order 和 PaymentRefundReceipt；浏览器事件不参与钱款计算。",
+            "缺少 paid_at 的历史已支付订单不计入本时间窗口，避免以订单创建时间伪造支付时间。",
+        ],
+    }
 
 
 @router.get("/analytics/signals", dependencies=[Depends(verify_internal)])

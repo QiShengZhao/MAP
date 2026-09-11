@@ -63,6 +63,8 @@ export function ShopPage() {
         )}
         <h1 className="font-sans text-3xl font-semibold text-ink">{shop.store_name}</h1>
         {shop.description && <p className="max-w-xl text-sm text-ink-dim">{shop.description}</p>}
+        <Link className="link-action text-sm" to={`/shop/${encodeURIComponent(slug)}/policy/returns`}>{t("policy.returns")}</Link>
+        <Link className="link-action text-sm" to={`/shop/${encodeURIComponent(slug)}/journal`}>{t("blog.title")}</Link>
         <span className="rounded-full bg-action-50 px-3 py-1 text-xs text-action-700">
           {t("shop.productCount", { n: String(shop.product_count) })}
         </span>

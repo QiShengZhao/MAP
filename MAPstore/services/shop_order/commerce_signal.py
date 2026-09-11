@@ -32,7 +32,7 @@ SENSITIVE_KEYS = frozenset({
 SAFE_PAYLOAD_KEYS = frozenset({
     "query", "results_count", "product_id", "product_ids",
     "compare_product_ids", "order_id", "reason_code", "category_id",
-    "variant_id", "placement",
+    "variant_id", "placement", "checkout_items",
 })
 SAFE_CONTEXT_KEYS = frozenset({"page", "device", "country", "placement", "experiment"})
 SINGLE_VALUE_LIMITS = {
@@ -114,9 +114,25 @@ def _payload(meta: Any, event: str) -> dict[str, Any]:
         if key not in SAFE_PAYLOAD_KEYS:
             raise CommerceSignalError(f"payload field not in allowlist: {key}")
         if key in {"product_ids", "compare_product_ids"}:
-            if not isinstance(value, list) or len(value) > 3:
-                raise CommerceSignalError(f"{key} must contain at most 3 ids")
+            limit = 50 if key == "product_ids" and event == "begin_checkout" else 3
+            if not isinstance(value, list) or len(value) > limit:
+                raise CommerceSignalError(f"{key} must contain at most {limit} ids")
             result[key] = [_bounded_scalar(item, 36, key) for item in value]
+        elif key == "checkout_items":
+            if event != "begin_checkout":
+                raise CommerceSignalError("checkout_items only applies to begin_checkout")
+            if not isinstance(value, list) or not value or len(value) > 50:
+                raise CommerceSignalError("checkout_items must contain 1 to 50 items")
+            items = []
+            for item in value:
+                if not isinstance(item, dict) or set(item) - {"product_id", "variant_id"}:
+                    raise CommerceSignalError("checkout_items must contain product/variant pairs")
+                product_id = _bounded_scalar(item.get("product_id"), 36, "product_id")
+                variant_id = _bounded_scalar(item.get("variant_id", ""), 64, "variant_id")
+                if not product_id:
+                    raise CommerceSignalError("checkout item product_id is required")
+                items.append({"product_id": product_id, "variant_id": variant_id})
+            result[key] = items
         elif key == "results_count":
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 1_000_000:
                 raise CommerceSignalError("results_count must be a bounded integer")

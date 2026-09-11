@@ -118,6 +118,19 @@ async def _releases(page_id: str, auth: AuthContext, offset: int = 0, limit: int
         tenant_id=auth.tenant_id, page_id=page_id, offset=offset, limit=limit)
 
 
+async def _release_diff(page_id: str, release_revision: int, auth: AuthContext,
+                        base_release_revision: int | None = None) -> dict:
+    return await erp_storefront_client.storefront_release_diff(
+        tenant_id=auth.tenant_id, page_id=page_id, release_revision=release_revision,
+        base_release_revision=base_release_revision)
+
+
+async def _publication_log(page_id: str, auth: AuthContext, offset: int = 0,
+                           limit: int = 100) -> dict:
+    return await erp_storefront_client.storefront_publication_log(
+        tenant_id=auth.tenant_id, page_id=page_id, offset=offset, limit=limit)
+
+
 async def _restore(page_id: str, req: RestoreIn, auth: AuthContext) -> dict:
     return await erp_storefront_client.restore_storefront_release(
         tenant_id=auth.tenant_id, page_id=page_id, actor_id=auth.user_id,
@@ -319,6 +332,36 @@ async def erp_storefront_releases(page_id: str, offset: int = Query(0, ge=0),
     return await _releases(page_id, auth, offset, limit)
 
 
+@erp_router.get("/pages/{page_id}/releases/{release_revision}/diff")
+async def erp_storefront_release_diff(page_id: str, release_revision: int,
+                                      base_release_revision: int | None = Query(None, ge=1),
+                                      auth: AuthContext = Depends(_admin)):
+    return await _release_diff(page_id, release_revision, auth, base_release_revision)
+
+
+@erp_router.get("/pages/{page_id}/publication-log")
+async def erp_storefront_publication_log(page_id: str, offset: int = Query(0, ge=0),
+                                         limit: int = Query(100, ge=1, le=100),
+                                         auth: AuthContext = Depends(_admin)):
+    return await _publication_log(page_id, auth, offset, limit)
+
+
+@erp_router.get("/pages/{page_id}/schedules")
+async def erp_storefront_schedules(page_id: str, offset: int = Query(0, ge=0),
+                                   limit: int = Query(50, ge=1, le=100),
+                                   status: str = Query("", max_length=24),
+                                   auth: AuthContext = Depends(_admin)):
+    return await erp_storefront_client.storefront_schedules(
+        tenant_id=auth.tenant_id, page_id=page_id, offset=offset, limit=limit, status=status)
+
+
+@erp_router.post("/pages/{page_id}/schedules/{schedule_id}/cancel")
+async def erp_storefront_cancel_schedule(page_id: str, schedule_id: str,
+                                         auth: AuthContext = Depends(_admin)):
+    return await erp_storefront_client.cancel_storefront_schedule(
+        tenant_id=auth.tenant_id, page_id=page_id, schedule_id=schedule_id, actor_id=auth.user_id)
+
+
 @erp_router.post("/pages/{page_id}/restore")
 async def erp_storefront_restore(page_id: str, req: RestoreIn,
                                   auth: AuthContext = Depends(_admin)):
@@ -383,6 +426,36 @@ async def platform_storefront_releases(page_id: str, offset: int = Query(0, ge=0
                                        limit: int = Query(50, ge=1, le=100),
                                        auth: AuthContext = Depends(_platform_editor)):
     return await _releases(page_id, auth, offset, limit)
+
+
+@platform_router.get("/pages/{page_id}/releases/{release_revision}/diff")
+async def platform_storefront_release_diff(page_id: str, release_revision: int,
+                                           base_release_revision: int | None = Query(None, ge=1),
+                                           auth: AuthContext = Depends(_platform_editor)):
+    return await _release_diff(page_id, release_revision, auth, base_release_revision)
+
+
+@platform_router.get("/pages/{page_id}/publication-log")
+async def platform_storefront_publication_log(page_id: str, offset: int = Query(0, ge=0),
+                                              limit: int = Query(100, ge=1, le=100),
+                                              auth: AuthContext = Depends(_platform_editor)):
+    return await _publication_log(page_id, auth, offset, limit)
+
+
+@platform_router.get("/pages/{page_id}/schedules")
+async def platform_storefront_schedules(page_id: str, offset: int = Query(0, ge=0),
+                                        limit: int = Query(50, ge=1, le=100),
+                                        status: str = Query("", max_length=24),
+                                        auth: AuthContext = Depends(_platform_editor)):
+    return await erp_storefront_client.storefront_schedules(
+        tenant_id=auth.tenant_id, page_id=page_id, offset=offset, limit=limit, status=status)
+
+
+@platform_router.post("/pages/{page_id}/schedules/{schedule_id}/cancel")
+async def platform_storefront_cancel_schedule(page_id: str, schedule_id: str,
+                                              auth: AuthContext = Depends(_platform_editor)):
+    return await erp_storefront_client.cancel_storefront_schedule(
+        tenant_id=auth.tenant_id, page_id=page_id, schedule_id=schedule_id, actor_id=auth.user_id)
 
 
 @platform_router.post("/pages/{page_id}/restore")

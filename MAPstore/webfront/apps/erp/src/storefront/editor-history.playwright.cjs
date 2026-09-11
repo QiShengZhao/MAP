@@ -1,0 +1,98 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { chromium } = require('/Users/feifei/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright');
+const origin = 'http://127.0.0.1:5175';
+const evidence = { assertions: [], saves: [] };
+const check = (text) => { evidence.assertions.push(text); console.log('PASS', text); };
+async function login(page) {
+  await page.goto(origin + '/login');
+  await page.locator('input[type=email]').fill('storefront-merchant@example.com');
+  await page.locator('input[type=password]').fill('Str0ng!Passw0rd');
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await page.waitForURL(url => url.pathname !== '/login');
+  await page.goto(origin + '/store/design');
+  await page.getByRole('button', { name: '主视觉', exact: true }).first().waitFor();
+  await page.locator('ol[aria-label="模块排序"] li').first().getByRole('button').first().click();
+}
+async function saved(page, action) {
+  const response = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/draft'), { timeout: 15000 });
+  await action(); const r = await response; assert.equal(r.status(), 200, await r.text());
+  const body = await r.json(); evidence.saves.push(body.draft.revision);
+  await page.getByRole('status').filter({ hasText: '草稿已保存' }).waitFor();
+  return body.draft;
+}
+(async () => {
+ const browser = await chromium.launch({ channel: 'chrome', headless: true });
+ try {
+  const p = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const errors = []; p.on('pageerror', e => errors.push(e.message));
+  await login(p);
+  const undo = p.getByRole('button', { name: '撤销', exact: true });
+  const redo = p.getByRole('button', { name: '重做', exact: true });
+  assert.ok(await undo.isDisabled()); assert.ok(await redo.isDisabled());
+  const rows = p.locator('ol[aria-label="模块排序"] li');
+  const count = await rows.count();
+  await saved(p, () => p.getByRole('button', { name: '主视觉', exact: true }).first().click());
+  assert.equal(await rows.count(), count + 1);
+  await saved(p, () => undo.click()); assert.equal(await rows.count(), count);
+  await saved(p, () => redo.click()); assert.equal(await rows.count(), count + 1);
+  check('add/undo/redo persist with increasing revisions');
+  await saved(p, () => p.getByRole('button', { name: '复制', exact: true }).click());
+  await saved(p, () => undo.click()); assert.equal(await rows.count(), count + 1);
+  await saved(p, () => redo.click()); assert.equal(await rows.count(), count + 2);
+  await saved(p, () => p.getByRole('button', { name: '隐藏', exact: true }).click());
+  await saved(p, () => undo.click()); assert.ok(await p.getByRole('button', { name: '隐藏', exact: true }).isVisible());
+  await saved(p, () => redo.click()); assert.ok(await p.getByRole('button', { name: '显示', exact: true }).isVisible());
+  await saved(p, () => rows.last().getByRole('button', { name: '上移', exact: true }).click());
+  await saved(p, () => undo.click());
+  await saved(p, () => redo.click());
+  await saved(p, () => p.getByRole('button', { name: '删除', exact: true }).click());
+  await saved(p, () => undo.click()); assert.equal(await rows.count(), count + 2);
+  await saved(p, () => redo.click()); assert.equal(await rows.count(), count + 1);
+  check('copy/visibility/order/delete undo and redo save real drafts');
+  const template = p.locator('aside select').first();
+  const original = await template.inputValue(); const next = original === 'brand' ? 'campaign' : 'brand';
+  await saved(p, () => template.selectOption(next));
+  await saved(p, () => undo.click()); assert.equal(await template.inputValue(), original);
+  await saved(p, () => redo.click()); assert.equal(await template.inputValue(), next);
+  check('template undo and redo retain latest server revision');
+  await rows.first().getByRole('button').first().click();
+  const title = p.locator('input').first();
+  const before = await title.inputValue();
+  let release, observed; const gate = new Promise(r => release = r); const seen = new Promise(r => observed = r);
+  let requests = 0;
+  await p.route('**/v1/erp/storefront/pages/*/draft', async route => { if (++requests === 1) { observed(); await gate; } await route.continue(); });
+  await title.fill('history flight ' + Date.now()); await seen;
+  await undo.click(); assert.equal(await title.inputValue(), before);
+  const finalTitle = 'history final ' + Date.now();
+  await title.fill(finalTitle); assert.ok(await redo.isDisabled());
+  const secondSave = p.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/draft') && r.request().postDataJSON().modules[0]?.config.title === finalTitle);
+  release(); assert.equal((await secondSave).status(), 200);
+  await p.getByRole('status').filter({ hasText: '草稿已保存' }).waitFor();
+  assert.equal(await title.inputValue(), finalTitle); assert.equal(requests, 2);
+  await p.unroute('**/v1/erp/storefront/pages/*/draft');
+  check('in-flight undo then new input survives two real saves; redo branch cleared');
+  await title.focus();
+  const prevented = await title.evaluate(el => { const e = new KeyboardEvent('keydown', { key: 'z', metaKey: true, bubbles: true, cancelable: true }); el.dispatchEvent(e); return e.defaultPrevented; });
+  assert.equal(prevented, false);
+  check('input Ctrl/Cmd-Z is not intercepted');
+  await p.reload(); await rows.first().getByRole('button').first().click();
+  assert.equal(await title.inputValue(), finalTitle); assert.ok(await undo.isDisabled());
+  check('reload persists final text and begins with empty history');
+  const stale = await browser.newPage(); await login(stale);
+  await saved(p, () => title.fill('conflict winner ' + Date.now()));
+  await stale.locator('input').first().fill('conflict loser ' + Date.now());
+  await stale.getByText('检测到其他编辑者的改动', { exact: true }).waitFor({ timeout: 15000 });
+  await stale.getByRole('button', { name: '加载服务端版本', exact: true }).click();
+  assert.ok(await stale.getByRole('button', { name: '撤销', exact: true }).isDisabled());
+  assert.ok(await stale.getByRole('button', { name: '重做', exact: true }).isDisabled());
+  check('real 409 server-version load clears undo and redo');
+  assert.equal(errors.length, 0, JSON.stringify(errors));
+  assert.ok(evidence.saves.every((revision, i) => i === 0 || revision > evidence.saves[i - 1]));
+  await p.screenshot({ path: '/private/tmp/map-editor-history.png', fullPage: true });
+  evidence.ok = true;
+ } finally {
+  fs.writeFileSync('/private/tmp/map-editor-history-evidence.json', JSON.stringify(evidence, null, 2));
+  await browser.close();
+ }
+})().catch(error => { console.error(error); process.exitCode = 1; });

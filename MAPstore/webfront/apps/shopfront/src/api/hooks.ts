@@ -21,6 +21,27 @@ export const useProducts = (params?: Record<string, any>, enabled = true) =>
     retry: false,
   });
 
+/** Bound storefront modules are tenant-specific published content.  These
+ * hooks deliberately bypass the development-only mock fallback used by broad
+ * shopping pages so an unavailable catalog remains an explicit error. */
+export const useStorefrontCategories = (shop: string, enabled = true) =>
+  useQuery({
+    queryKey: ["storefront-categories", currentLang(), shop],
+    queryFn: () => shopApi.getStorefrontCategories(shop),
+    enabled: enabled && !!shop,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+
+export const useStorefrontProducts = (params: Record<string, string | number | undefined>, enabled = true) =>
+  useQuery({
+    queryKey: ["storefront-products", currentLang(), params],
+    queryFn: () => shopApi.getStorefrontProducts(params),
+    enabled,
+    staleTime: 60_000,
+    retry: false,
+  });
+
 export const useProduct = (idOrSlug?: string, shop?: string) =>
   useQuery({
     queryKey: ["product", idOrSlug, shop, currentLang()],

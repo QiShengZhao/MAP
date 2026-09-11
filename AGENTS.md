@@ -6,6 +6,13 @@
 - Prioritize product search, category navigation, comparable offers, destination-aware availability, merchant identity, and order/fulfillment clarity. AI assistance is an optional shopping aid.
 - The current reconstruction proposal is `docs/shop-marketplace-reconstruction.md`; its target capabilities are proposals, not claims of implemented or deployed behavior. This direction supersedes conflicting older branding plans.
 
+## ERP product boundary (2026-09-10, mandatory)
+
+- ERP is a web-only product for desktop browsers. Do not add a separate mobile ERP product, phone-specific navigation, or mobile ERP acceptance requirements unless the user explicitly changes this scope.
+- Preserve existing desktop ERP business functionality when correcting out-of-scope mobile changes. Do not roll back entire files or unrelated work.
+- Buyer-facing Shopfront still supports mobile browsers. The ERP storefront editor's mobile preview represents the buyer storefront and must remain available.
+- Development plans, delegated prompts, and acceptance reports must distinguish desktop ERP from desktop/mobile Shopfront. Historical mobile ERP checks do not establish a supported product capability.
+
 ## README synchronization (mandatory)
 
 - Every change to code, tests, migrations, configuration, build files, deployment files, or infrastructure must update `README.md` in the same change.

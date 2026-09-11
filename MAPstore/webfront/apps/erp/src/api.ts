@@ -55,6 +55,37 @@ export interface AnalyticsOverview {
     top_searches: Array<{ query: string; count: number }>;
   };
 }
+export interface MerchantFunnelStage {
+  key: string;
+  label: string;
+  count: number | null;
+  status: "available" | "unavailable";
+  fact_source: string;
+  reason?: string;
+}
+export interface MerchantFunnelAmount {
+  currency: string;
+  count: number;
+  amount_cents: number;
+}
+export interface MerchantFunnel {
+  tenant_id: string;
+  window: { days: number; start: string; end: string; timezone: "UTC"; end_exclusive: boolean };
+  stages: MerchantFunnelStage[];
+  money: {
+    payment_fact: string;
+    gmv_by_currency: MerchantFunnelAmount[];
+    refund_fact: string;
+    refunds_by_currency: MerchantFunnelAmount[];
+    currency_note: string;
+  };
+  attribution: {
+    basis: string;
+    unknown_label: "unknown";
+    paid_orders_by_source: Array<{ source: string; count: number }>;
+  };
+  limitations: string[];
+}
 export interface CarrierRow { id: string; code: string; name: string; type: string; api_type: string; tracking_url: string; is_active: boolean; sort_order: number; config: string | Record<string, unknown>; provider_code: number | null }
 export interface CarrierAvailability {
   id: string; code: string; name: string; api_type: string; booking_mode: "api" | "tracking_only" | "manual" | string;
@@ -761,6 +792,7 @@ export function erpApi(api: ApiClient) {
       api.get<{ total: number; page: number; page_size: number; events: ErpAuditRecord[] }>("/v1/erp/audit", q(p)),
     statsTrend: (days = 7) => api.get<{ trend: TrendPoint[] }>("/v1/erp/stats/trend", q({ days })),
     analyticsOverview: (days = 7) => api.get<AnalyticsOverview>("/v1/erp/analytics/overview", q({ days })),
+    merchantFunnel: (days = 7) => api.get<MerchantFunnel>("/v1/erp/analytics/merchant-funnel", q({ days })),
     statsAsk: (question: string) => api.post<{ question: string; answer: string; insights: string[] }>("/v1/erp/stats/ask", { question }),
     commerceOverview: () => api.get<CommerceOverview>("/v1/erp/commerce/overview"),
     // 3I 数据中台：目录、DQ 与标准商家报表统一走 Data API

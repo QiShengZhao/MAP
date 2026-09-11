@@ -19,7 +19,10 @@ import { HomePage } from "@/components/home";
 import { AnnouncementBar, CmsPage } from "@/components/content";
 import { StorefrontPreviewFrame } from "@/storefront/content";
 import { trackShopEvent } from "@/lib/analytics";
+import { pageViewNavigationId, shouldTrackPageView } from "@/lib/page-view-tracker";
+import { useAnalyticsConsent } from "@/state/analytics-consent";
 import { SupportWidget } from "@/components/SupportWidget";
+import { AnalyticsConsentPreferences } from "@/components/AnalyticsConsentPreferences";
 import { ShopApiError } from "@/api/client";
 import { useStorefrontTheme } from "@/api/hooks";
 
@@ -28,6 +31,8 @@ const ShopPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.Sho
 const CatalogAdminPage = lazy(() => import("@/pages/CatalogAdminPage").then(m=>({default:m.CatalogAdminPage})));
 const MerchantsPage = lazy(() => import("@/pages/MerchantsPage").then(m => ({ default: m.MerchantsPage })));
 const MerchantShopPage = lazy(() => import("@/pages/ShopPage").then((m) => ({ default: m.ShopPage })));
+const ShopPolicyPage = lazy(() => import("@/pages/ShopPolicyPage").then((m) => ({ default: m.ShopPolicyPage })));
+const ShopJournalPage = lazy(() => import("@/pages/ShopJournalPage").then((m) => ({ default: m.ShopJournalPage })));
 const CategoryPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.CategoryPage })));
 const ProductPage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.ProductPage })));
 const ComparePage = lazy(() => import("@/pages/shop").then((m) => ({ default: m.ComparePage })));
@@ -66,11 +71,17 @@ function ScrollToTop() {
   return null;
 }
 
+const sentPageViewNavigations = new Set<string>();
+
 function PageViewTracker() {
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { consent } = useAnalyticsConsent();
   useEffect(() => {
+    const navigationId = pageViewNavigationId(location.key, location.pathname);
+    if (!shouldTrackPageView(consent, navigationId, sentPageViewNavigations)) return;
+    sentPageViewNavigations.add(navigationId);
     trackShopEvent("page_view");
-  }, [pathname]);
+  }, [consent, location.key, location.pathname]);
   return null;
 }
 
@@ -155,6 +166,7 @@ function Layout() {
       </main>
       <Footer />
       <SupportWidget />
+      <AnalyticsConsentPreferences />
     </div>
   );
 }
@@ -179,6 +191,9 @@ export default function App() {
                   <Route path="/shop" element={<ShopPage />} />
                   <Route path="/shops" element={<MerchantsPage />} />
                   <Route path="/shop/:slug" element={<MerchantShopPage />} />
+                  <Route path="/shop/:slug/policy/returns" element={<ShopPolicyPage />} />
+                  <Route path="/shop/:slug/journal" element={<ShopJournalPage />} />
+                  <Route path="/shop/:slug/journal/:article" element={<ShopJournalPage />} />
                   <Route path="/c/:slug" element={<CategoryPage />} />
                   <Route path="/product/:slug" element={<ProductPage />} />
                   <Route path="/compare" element={<ComparePage />} />

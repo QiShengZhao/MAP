@@ -312,6 +312,43 @@ async def storefront_releases(page_id: str, tenant_id: str = Query(..., min_leng
         db, tenant_id=tenant_id, page_id=page_id, offset=offset, limit=limit)
 
 
+@router.get("/pages/{page_id}/releases/{release_revision}/diff", dependencies=[Depends(verify_internal)])
+async def storefront_release_diff(page_id: str, release_revision: int,
+                                  tenant_id: str = Query(..., min_length=1),
+                                  base_release_revision: int | None = Query(None, ge=1),
+                                  db=Depends(get_db)):
+    return await storefront_publishing.release_diff(
+        db, tenant_id=tenant_id, page_id=page_id, release_revision=release_revision,
+        base_release_revision=base_release_revision)
+
+
+@router.get("/pages/{page_id}/publication-log", dependencies=[Depends(verify_internal)])
+async def storefront_publication_log(page_id: str, tenant_id: str = Query(..., min_length=1),
+                                     offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=100),
+                                     db=Depends(get_db)):
+    return await storefront_publishing.list_publication_log(
+        db, tenant_id=tenant_id, page_id=page_id, offset=offset, limit=limit)
+
+
+@router.get("/pages/{page_id}/schedules", dependencies=[Depends(verify_internal)])
+async def storefront_schedules(page_id: str, tenant_id: str = Query(..., min_length=1),
+                                offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100),
+                                status: str = Query("", max_length=24), db=Depends(get_db)):
+    return await storefront_publishing.list_schedules(
+        db, tenant_id=tenant_id, page_id=page_id, offset=offset, limit=limit, status=status)
+
+
+@router.post("/pages/{page_id}/schedules/{schedule_id}/cancel", dependencies=[Depends(verify_internal)])
+async def storefront_cancel_schedule(page_id: str, schedule_id: str,
+                                       tenant_id: str = Query(..., min_length=1),
+                                       actor_id: str = Query(..., min_length=1, max_length=36),
+                                       db=Depends(get_db)):
+    result = await storefront_publishing.cancel_schedule(
+        db, tenant_id=tenant_id, page_id=page_id, schedule_id=schedule_id, actor_id=actor_id)
+    await db.commit()
+    return result
+
+
 @router.post("/pages/{page_id}/restore", dependencies=[Depends(verify_internal)])
 async def storefront_restore(page_id: str, req: StorefrontRestoreIn,
                               tenant_id: str = Query(..., min_length=1),

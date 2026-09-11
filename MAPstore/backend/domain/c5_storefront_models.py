@@ -87,6 +87,9 @@ class ErpStorefrontPublicationSchedule(Base):
     created_by: Mapped[str] = mapped_column(String(36), default="")
     executed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     conflict_reason: Mapped[str] = mapped_column(String(255), default="")
+    parent_schedule_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    cancelled_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 

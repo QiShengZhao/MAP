@@ -1,9 +1,9 @@
+import { analyticsConsentStore, type AnalyticsConsent } from "../state/analytics-consent";
+
 const SID_KEY = "mapshop.analytics.sid";
 const ATTR_KEY = "sf_funnel_attr";
 
-export type AnalyticsConsent = "unknown" | "granted" | "not_required" | "denied";
-
-/** No consent authority is wired into shopfront yet; this set is intentionally empty. */
+/** Consent is read from the same-origin, HttpOnly-cookie authority. */
 export const ANALYTICS_OPERATIONAL_EVENTS = new Set<string>();
 const ANALYTICS_CONTEXT_KEYS = new Set(["page", "device", "country", "placement", "experiment"]);
 const ANALYTICS_META_KEYS = new Set([
@@ -12,6 +12,10 @@ const ANALYTICS_META_KEYS = new Set([
 ]);
 
 export function analyticsSessionId(): string {
+  if (analyticsConsentStore.getSnapshot().consent !== "granted") {
+    try { localStorage.removeItem(SID_KEY); } catch { /* storage is not required for shopping */ }
+    return "";
+  }
   try {
     let sid = localStorage.getItem(SID_KEY);
     if (!sid) {
@@ -25,9 +29,9 @@ export function analyticsSessionId(): string {
   }
 }
 
-/** No implicit granted/default state: unknown is the only current result. */
+/** This does not infer consent from localStorage, URL state, or caller input. */
 export function consentForAnalyticsEvent(_event: string): AnalyticsConsent {
-  return "unknown";
+  return analyticsConsentStore.getSnapshot().consent;
 }
 
 /** A future authority-backed retry key is namespaced so event types cannot collide. */
@@ -38,6 +42,20 @@ export function makeAnalyticsIdempotencyKey(event: string, logicalId?: string): 
 
 function bounded(value: unknown, max = 512): string {
   return String(value ?? "").trim().slice(0, max);
+}
+
+/** URL query/hash data can contain search text, tokens or checkout information. */
+export function sanitizeAnalyticsPath(input: string): string {
+  try { return new URL(input, "https://storefront.invalid").pathname.slice(0, 255); }
+  catch { return ""; }
+}
+
+export function sanitizeAnalyticsReferrer(input: unknown): string {
+  if (typeof input !== "string" || !input) return "";
+  try {
+    const url = new URL(input);
+    return ["https:", "http:"].includes(url.protocol) ? `${url.origin}${url.pathname}`.slice(0, 512) : "";
+  } catch { return ""; }
 }
 
 function safeMetaValue(key: string, value: unknown): unknown {
@@ -81,17 +99,64 @@ export function analyticsDevice(): "mobile" | "tablet" | "desktop" {
 export interface ShopfrontSignalOptions {
   consent?: AnalyticsConsent;
   product_id?: string;
+  product_ids?: string[];
   order_id?: string;
   variant_id?: string;
+  checkoutItems?: Array<{ product_id: string; variant_id?: string }>;
   placement?: string;
   meta?: Record<string, unknown>;
   context?: Record<string, unknown>;
-  idempotencyKey?: string;
+  /** Opaque server capability for payment_redirect; never persisted or nested. */
+  analyticsRedirectToken?: string | null;
+  /** Opaque Hume-issued request key; accepted only for payment_redirect. */
+  analyticsRedirectIdempotencyKey?: string | null;
+}
+
+function boundedIdentifier(value: unknown, max = 128): string {
+  if (typeof value !== "string") return "";
+  const identifier = value.trim();
+  return identifier && identifier.length <= max ? identifier : "";
+}
+
+function checkoutProductReferences(options: ShopfrontSignalOptions) {
+  const checkout_items = (options.checkoutItems ?? []).flatMap((item) => {
+    const product_id = boundedIdentifier(item?.product_id, 128);
+    const variant_id = boundedIdentifier(item?.variant_id, 128);
+    return product_id ? [{ product_id, ...(variant_id ? { variant_id } : {}) }] : [];
+  }).slice(0, 50);
+  // Checkout lines establish the authoritative client-side collection. This
+  // prevents a caller from pairing a product_ids set with unrelated variants.
+  const product_ids = checkout_items.length
+    ? Array.from(new Set(checkout_items.map((item) => item.product_id)))
+    : Array.from(new Set((options.product_ids ?? [])
+      .map((productId) => boundedIdentifier(productId, 128))
+      .filter(Boolean))).slice(0, 50);
+  return { product_ids, checkout_items };
+}
+
+function analyticsRedirectToken(value: unknown): string {
+  // Tokens are opaque bearer capabilities. Truncating or normalizing them can
+  // accidentally change their authorization meaning, so invalid values drop.
+  return typeof value === "string"
+    && value.length > 0
+    && value.length <= 4096
+    && value === value.trim()
+    ? value
+    : "";
+}
+
+function analyticsRedirectIdempotencyKey(value: unknown): string {
+  // Like the capability, this value is an exact server proof binding. Do not
+  // normalize, truncate, store, or reuse it for any other event type.
+  return typeof value === "string"
+    && value.length > 0
+    && value.length <= 512
+    && value === value.trim()
+    ? value
+    : "";
 }
 
 export function shouldSendV1Signal(event: string, consent: AnalyticsConsent): boolean {
-  // not_required is not client-assertable: only an external authority may
-  // produce granted, including for an event with no free-text fields.
   return Boolean(event) && consent === "granted";
 }
 
@@ -100,20 +165,35 @@ export function shouldSendV1Signal(event: string, consent: AnalyticsConsent): bo
  * granted, so this returns before fetch; denied/unknown/not_required never send.
  */
 export function sendShopfrontSignal(event: string, options: ShopfrontSignalOptions = {}): void {
-  const consent = options.consent || consentForAnalyticsEvent(event);
+  const consent = consentForAnalyticsEvent(event);
   if (!shouldSendV1Signal(event, consent)) return;
   const path = window.location.pathname;
+  const product_id = options.product_id ? bounded(options.product_id, 36) : "";
+  const variant_id = options.variant_id ? bounded(options.variant_id, 36) : "";
+  const order_id = boundedIdentifier(options.order_id, 128);
+  const { product_ids, checkout_items } = checkoutProductReferences(options);
+  const redirectToken = analyticsRedirectToken(options.analyticsRedirectToken);
+  const redirectIdempotencyKey = analyticsRedirectIdempotencyKey(options.analyticsRedirectIdempotencyKey);
+  // Hume issues this capability only after creating the Order. Do not emit an
+  // unauthenticated redirect assertion, and never downgrade to order_no. Its
+  // proof is bound server-side to Order id, seller, purpose and a 300s TTL.
+  if (event === "payment_redirect" && (!order_id || !redirectToken || !redirectIdempotencyKey)) return;
   const meta = sanitizeAnalyticsMeta({
     ...options.meta,
-    ...(options.product_id ? { product_id: options.product_id } : {}),
-    ...(options.order_id ? { order_id: options.order_id } : {}),
-    ...(options.variant_id ? { variant_id: options.variant_id } : {}),
     ...(options.placement ? { placement: options.placement } : {}),
   }, consent === "granted");
   const context = sanitizeAnalyticsContext({ page: path, device: analyticsDevice(), ...options.context });
-  const idempotency_key = makeAnalyticsIdempotencyKey(event, options.idempotencyKey);
+  const idempotency_key = event === "payment_redirect"
+    ? redirectIdempotencyKey
+    : makeAnalyticsIdempotencyKey(event);
   const body = JSON.stringify({
     event, session_id: analyticsSessionId(), path, meta, consent, idempotency_key, context,
+    ...(product_id ? { product_id } : {}),
+    ...(product_ids.length ? { product_ids } : {}),
+    ...(variant_id ? { variant_id } : {}),
+    ...(checkout_items.length ? { checkout_items } : {}),
+    ...(order_id ? { order_id } : {}),
+    ...(redirectToken ? { analytics_redirect_token: redirectToken } : {}),
   });
   try {
     fetch("/v1/shop/track", {
@@ -134,6 +214,7 @@ function safeSet(store: Storage, key: string, value: string): void {
 }
 
 function legacyAttribution() {
+  if (consentForAnalyticsEvent("legacy_attribution") !== "granted") return {};
   const cached = safeGet(sessionStorage, ATTR_KEY);
   if (cached) {
     try { return JSON.parse(cached) as Record<string, string>; } catch { /* recapture */ }
@@ -151,9 +232,12 @@ function legacyAttribution() {
 
 /** Explicit legacy compatibility path. It is not a v1 consent assertion. */
 export function sendLegacyShopEvent(event: string, meta: Record<string, unknown> = {}, extra: Record<string, unknown> = {}): void {
+  if (!shouldSendV1Signal(event, consentForAnalyticsEvent(event))) return;
   const body = JSON.stringify({
-    event, session_id: analyticsSessionId(), path: window.location.pathname + window.location.search,
-    meta, ...extra,
+    ...extra,
+    event, session_id: analyticsSessionId(), path: sanitizeAnalyticsPath(window.location.href),
+    referrer: sanitizeAnalyticsReferrer(extra.referrer),
+    meta: sanitizeAnalyticsMeta(meta, false),
   });
   try {
     fetch("/v1/shop/track", {
@@ -165,8 +249,12 @@ export function sendLegacyShopEvent(event: string, meta: Record<string, unknown>
 
 /** Legacy search events are blocked because they contain free text without consent. */
 export function trackShopEvent(event: string, meta: Record<string, unknown> = {}): void {
-  if (event === "search" || event === "search_click" || event === "return_reason") return;
   sendLegacyShopEvent(event, meta);
+}
+
+if (typeof window !== "undefined") {
+  if (analyticsConsentStore.getSnapshot().consent !== "granted") analyticsSessionId();
+  analyticsConsentStore.subscribe(() => { if (analyticsConsentStore.getSnapshot().consent !== "granted") analyticsSessionId(); });
 }
 
 export { legacyAttribution };

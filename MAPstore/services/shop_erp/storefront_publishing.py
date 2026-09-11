@@ -9,7 +9,7 @@ import re
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update, func
 
 from app.infra.db import session_for, set_service_context
 from app.infra.db_bindings import ERP
@@ -146,7 +146,81 @@ def release_dto(row: ErpStorefrontPageRelease) -> dict:
             "source_release_revision": row.source_release_revision,
             "schema_version": row.schema_version, "template": row.template,
             "modules": row.modules or [], "kind": row.kind,
+            # A release is immutable.  This is the authenticated ERP user who
+            # created this snapshot, not the scheduler that may later point a
+            # page at it.
+            "published_by": row.published_by,
             "published_at": row.created_at.isoformat() if row.created_at else None}
+
+
+def _change_value(value: object) -> str:
+    """Small, deterministic display value for an audited immutable snapshot."""
+    import json
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"))
+    return text if len(text) <= 180 else text[:177] + "..."
+
+
+def summarize_release_diff(base: dict, target: dict) -> dict:
+    """Explain layout changes using release JSON only; draft state is never read."""
+    changes: list[dict] = []
+    if base.get("template") != target.get("template"):
+        changes.append({"kind": "template_changed", "message": "模板从 %s 变为 %s" % (
+            base.get("template") or "空白", target.get("template") or "空白")})
+
+    base_modules = base.get("modules") or []
+    target_modules = target.get("modules") or []
+    before = {str(module.get("id")): (index, module) for index, module in enumerate(base_modules)
+              if isinstance(module, dict) and module.get("id")}
+    after = {str(module.get("id")): (index, module) for index, module in enumerate(target_modules)
+             if isinstance(module, dict) and module.get("id")}
+    added = removed = changed = moved = 0
+
+    for module_id, (index, module) in after.items():
+        if module_id not in before:
+            added += 1
+            changes.append({"kind": "module_added", "module_id": module_id,
+                            "module_type": module.get("type"), "position": index + 1,
+                            "message": "新增 %s 模块" % (module.get("type") or "未知")})
+    for module_id, (index, module) in before.items():
+        if module_id not in after:
+            removed += 1
+            changes.append({"kind": "module_removed", "module_id": module_id,
+                            "module_type": module.get("type"), "position": index + 1,
+                            "message": "移除 %s 模块" % (module.get("type") or "未知")})
+    for module_id in sorted(set(before) & set(after)):
+        before_index, before_module = before[module_id]
+        after_index, after_module = after[module_id]
+        module_changed = False
+        if before_module.get("type") != after_module.get("type"):
+            changes.append({"kind": "module_type_changed", "module_id": module_id,
+                            "message": "模块类型从 %s 变为 %s" % (
+                                before_module.get("type") or "未知", after_module.get("type") or "未知")})
+            module_changed = True
+        before_config = before_module.get("config") if isinstance(before_module.get("config"), dict) else {}
+        after_config = after_module.get("config") if isinstance(after_module.get("config"), dict) else {}
+        for field in sorted(set(before_config) | set(after_config)):
+            if before_config.get(field) != after_config.get(field):
+                changes.append({"kind": "module_config_changed", "module_id": module_id,
+                                "field": field, "before": _change_value(before_config.get(field)),
+                                "after": _change_value(after_config.get(field)),
+                                "message": "模块配置 %s 已修改" % field})
+                module_changed = True
+        if before_module.get("visibility") != after_module.get("visibility"):
+            changes.append({"kind": "module_visibility_changed", "module_id": module_id,
+                            "message": "模块可见范围已修改"})
+            module_changed = True
+        if before_index != after_index:
+            moved += 1
+            changes.append({"kind": "module_moved", "module_id": module_id,
+                            "from_position": before_index + 1, "to_position": after_index + 1,
+                            "message": "模块从位置 %s 移至 %s" % (before_index + 1, after_index + 1)})
+        if module_changed:
+            changed += 1
+    return {"summary": {"template_changed": base.get("template") != target.get("template"),
+                         "modules_added": added, "modules_removed": removed,
+                         "modules_changed": changed, "modules_reordered": moved},
+            "changes": changes}
 
 
 def _draft_dto(row: ErpStorefrontPageDraft | None, page: ErpWebsitePage) -> dict:
@@ -267,6 +341,75 @@ async def list_releases(db, *, tenant_id: str, page_id: str,
             "limit": limit, "total": int(total or 0)}
 
 
+async def release_diff(db, *, tenant_id: str, page_id: str,
+                       release_revision: int, base_release_revision: int | None = None) -> dict:
+    """Compare two immutable releases within exactly one tenant-owned page."""
+    await _locked_page(db, tenant_id=tenant_id, page_id=page_id)
+    target = await db.scalar(select(ErpStorefrontPageRelease).where(
+        ErpStorefrontPageRelease.tenant_id == tenant_id,
+        ErpStorefrontPageRelease.page_id == page_id,
+        ErpStorefrontPageRelease.release_revision == release_revision))
+    if target is None:
+        raise HTTPException(404, "storefront release not found")
+    if base_release_revision is not None:
+        if base_release_revision == release_revision:
+            raise HTTPException(422, "base release must differ from target release")
+        base = await db.scalar(select(ErpStorefrontPageRelease).where(
+            ErpStorefrontPageRelease.tenant_id == tenant_id,
+            ErpStorefrontPageRelease.page_id == page_id,
+            ErpStorefrontPageRelease.release_revision == base_release_revision))
+        if base is None:
+            raise HTTPException(404, "base storefront release not found")
+    else:
+        base = await db.scalar(select(ErpStorefrontPageRelease).where(
+            ErpStorefrontPageRelease.tenant_id == tenant_id,
+            ErpStorefrontPageRelease.page_id == page_id,
+            ErpStorefrontPageRelease.release_revision < release_revision).order_by(
+            ErpStorefrontPageRelease.release_revision.desc()).limit(1))
+    base_dto = release_dto(base) if base else {"revision": 0, "template": None, "modules": []}
+    target_dto = release_dto(target)
+    return {"base_release": base_dto, "release": target_dto,
+            **summarize_release_diff(base_dto, target_dto)}
+
+
+async def list_publication_log(db, *, tenant_id: str, page_id: str,
+                               offset: int = 0, limit: int = 100) -> dict:
+    """Timeline of persisted publication facts, including actual user actors."""
+    await _locked_page(db, tenant_id=tenant_id, page_id=page_id)
+    releases = (await db.scalars(select(ErpStorefrontPageRelease).where(
+        ErpStorefrontPageRelease.tenant_id == tenant_id,
+        ErpStorefrontPageRelease.page_id == page_id))).all()
+    schedules = (await db.scalars(select(ErpStorefrontPublicationSchedule).where(
+        ErpStorefrontPublicationSchedule.tenant_id == tenant_id,
+        ErpStorefrontPublicationSchedule.page_id == page_id))).all()
+    events: list[dict] = []
+    for release in releases:
+        events.append({"event_type": "release_created", "occurred_at": release.created_at.isoformat() if release.created_at else None,
+                       "actor_id": release.published_by, "actor_type": "user",
+                       "release_revision": release.release_revision, "release_kind": release.kind,
+                       "message": "%s版本 %s" % ("恢复" if release.kind == "restore" else "创建发布", release.release_revision)})
+    for schedule in schedules:
+        events.append({"event_type": "schedule_created", "occurred_at": schedule.created_at.isoformat() if schedule.created_at else None,
+                       "actor_id": schedule.created_by, "actor_type": "user",
+                       "schedule_id": schedule.id, "release_revision": schedule.release_revision,
+                       "message": "创建版本 %s 的发布排期" % schedule.release_revision})
+        if schedule.cancelled_at:
+            events.append({"event_type": "schedule_cancelled", "occurred_at": schedule.cancelled_at.isoformat(),
+                           "actor_id": schedule.cancelled_by, "actor_type": "user",
+                           "schedule_id": schedule.id, "release_revision": schedule.release_revision,
+                           "message": "取消版本 %s 的发布排期" % schedule.release_revision})
+        elif schedule.executed_at:
+            events.append({"event_type": "schedule_executed" if schedule.status == "executed" else "schedule_conflict",
+                           "occurred_at": schedule.executed_at.isoformat(), "actor_id": None,
+                           "actor_type": "system", "schedule_id": schedule.id,
+                           "release_revision": schedule.release_revision,
+                           "message": "系统已发布版本 %s" % schedule.release_revision if schedule.status == "executed" else (schedule.conflict_reason or "排期未执行")})
+    events.sort(key=lambda event: event["occurred_at"] or "", reverse=True)
+    offset, limit = max(offset, 0), min(max(limit, 1), 100)
+    return {"events": events[offset:offset + limit], "offset": offset, "limit": limit,
+            "total": len(events)}
+
+
 async def restore_release(db, *, tenant_id: str, page_id: str, release_revision: int,
                           expected_published_revision: int, actor_id: str) -> dict:
     page = await _locked_page(db, tenant_id=tenant_id, page_id=page_id)
@@ -343,11 +486,109 @@ async def schedule_release(db, *, tenant_id: str, page_id: str, release_revision
         end_schedule = ErpStorefrontPublicationSchedule(
             tenant_id=tenant_id, page_id=page_id, release_revision=restore_release_revision,
             expected_published_revision=release.release_revision, publish_at=restore_at,
-            created_by=actor_id)
+            created_by=actor_id, parent_schedule_id=schedule.id)
         db.add(end_schedule)
         await db.flush()
         result["restore_schedule_id"] = end_schedule.id
     return result
+
+
+SCHEDULE_STATUSES = frozenset({"scheduled", "executed", "conflict", "cancelled"})
+
+
+def _schedule_dto(row, *, linked_children=()) -> dict:
+    def stamp(value):
+        return value.isoformat() + "Z" if value else None
+
+    return {"schedule_id": row.id, "page_id": row.page_id,
+            "release_revision": row.release_revision,
+            "expected_published_revision": row.expected_published_revision,
+            "publish_at": stamp(row.publish_at), "status": row.status,
+            "created_by": row.created_by, "created_at": stamp(row.created_at),
+            "executed_at": stamp(row.executed_at), "conflict_reason": row.conflict_reason,
+            "cancelled_by": row.cancelled_by, "cancelled_at": stamp(row.cancelled_at),
+            "parent_schedule_id": row.parent_schedule_id,
+            "restore_schedule_ids": list(linked_children),
+            # A standalone legacy row cannot safely be distinguished from a
+            # pre-0196 unlinked restore; never infer links from revisions.
+            "relationship": ("restore" if row.parent_schedule_id else
+                             "publication_with_restore" if linked_children else "unlinked"),
+            "relationship_note": (None if row.parent_schedule_id or linked_children else
+                                  "Standalone or legacy unlinked task; no restoration inferred"),
+            "can_cancel": row.status == "scheduled",
+            "status_reason": {"scheduled": "Waiting for scheduled time and published revision check",
+                              "executed": "Published pointer switched; later publications may supersede it",
+                              "conflict": row.conflict_reason,
+                              "cancelled": "Cancelled without changing the published page"}.get(row.status, row.status)}
+
+
+async def list_schedules(db, *, tenant_id: str, page_id: str, offset: int = 0,
+                         limit: int = 50, status: str = "") -> dict:
+    if status and status not in SCHEDULE_STATUSES:
+        raise HTTPException(422, "invalid schedule status")
+    page = await db.scalar(select(ErpWebsitePage.id).where(
+        ErpWebsitePage.id == page_id, ErpWebsitePage.tenant_id == tenant_id))
+    if page is None:
+        raise HTTPException(404, "storefront page not found")
+    offset, limit = max(offset, 0), min(max(limit, 1), 100)
+    scoped = select(ErpStorefrontPublicationSchedule).where(
+        ErpStorefrontPublicationSchedule.tenant_id == tenant_id,
+        ErpStorefrontPublicationSchedule.page_id == page_id)
+    if status:
+        scoped = scoped.where(ErpStorefrontPublicationSchedule.status == status)
+    total = await db.scalar(select(func.count()).select_from(scoped.subquery()))
+    rows = (await db.scalars(scoped.order_by(
+        ErpStorefrontPublicationSchedule.publish_at.desc(),
+        ErpStorefrontPublicationSchedule.id.desc()).offset(offset).limit(limit))).all()
+    children = {}
+    if rows:
+        links = await db.execute(select(ErpStorefrontPublicationSchedule.parent_schedule_id,
+                                        ErpStorefrontPublicationSchedule.id).where(
+            ErpStorefrontPublicationSchedule.tenant_id == tenant_id,
+            ErpStorefrontPublicationSchedule.page_id == page_id,
+            ErpStorefrontPublicationSchedule.parent_schedule_id.in_([row.id for row in rows])))
+        for parent, child in links:
+            children.setdefault(parent, []).append(child)
+    return {"schedules": [_schedule_dto(row, linked_children=children.get(row.id, ())) for row in rows],
+            "offset": offset, "limit": limit, "total": int(total or 0)}
+
+
+async def cancel_schedule(db, *, tenant_id: str, page_id: str,
+                           schedule_id: str, actor_id: str) -> dict:
+    # All mutation paths acquire page before schedule; a worker never holds
+    # a schedule lock while waiting for a canceller's page lock.
+    await _locked_page(db, tenant_id=tenant_id, page_id=page_id)
+    row = await db.scalar(select(ErpStorefrontPublicationSchedule).where(
+        ErpStorefrontPublicationSchedule.tenant_id == tenant_id,
+        ErpStorefrontPublicationSchedule.page_id == page_id,
+        ErpStorefrontPublicationSchedule.id == schedule_id).with_for_update()
+        .execution_options(populate_existing=True))
+    if row is None:
+        raise HTTPException(404, "storefront schedule not found")
+    if row.status != "scheduled":
+        raise HTTPException(409, detail={"message": "schedule is no longer queued",
+                                         "schedule_id": row.id, "status": row.status})
+    at = _utcnow()
+    changed = await db.execute(update(ErpStorefrontPublicationSchedule).where(
+        ErpStorefrontPublicationSchedule.id == schedule_id,
+        ErpStorefrontPublicationSchedule.tenant_id == tenant_id,
+        ErpStorefrontPublicationSchedule.page_id == page_id,
+        ErpStorefrontPublicationSchedule.status == "scheduled").values(
+            status="cancelled", cancelled_at=at, cancelled_by=actor_id))
+    if changed.rowcount != 1:
+        raise HTTPException(409, "schedule changed concurrently")
+    children = (await db.execute(update(ErpStorefrontPublicationSchedule).where(
+        ErpStorefrontPublicationSchedule.parent_schedule_id == schedule_id,
+        ErpStorefrontPublicationSchedule.tenant_id == tenant_id,
+        ErpStorefrontPublicationSchedule.page_id == page_id,
+        ErpStorefrontPublicationSchedule.status == "scheduled").values(
+            status="cancelled", cancelled_at=at, cancelled_by=actor_id)
+        .returning(ErpStorefrontPublicationSchedule.id))).scalars().all()
+    await db.flush()
+    return {"schedule_id": schedule_id, "status": "cancelled",
+            "cancelled_schedule_ids": [schedule_id, *children],
+            "cancelled_by": actor_id, "cancelled_at": at.isoformat() + "Z",
+            "published_unchanged": True}
 
 
 _CODE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
@@ -450,22 +691,57 @@ async def revoke_preview(db, *, tenant_id: str, page_id: str, preview_id: str) -
 
 async def run_due_publications(db, *, now: datetime | None = None, limit: int = 100) -> dict:
     now = now or _utcnow()
-    ids = (await db.scalars(select(ErpStorefrontPublicationSchedule.id).where(
+    candidates = (await db.execute(select(ErpStorefrontPublicationSchedule.id,
+                                         ErpStorefrontPublicationSchedule.tenant_id,
+                                         ErpStorefrontPublicationSchedule.page_id).where(
         ErpStorefrontPublicationSchedule.status == "scheduled",
         ErpStorefrontPublicationSchedule.publish_at <= now).order_by(
         ErpStorefrontPublicationSchedule.publish_at).limit(min(max(limit, 1), 500)))).all()
     executed = conflicted = 0
-    for schedule_id in ids:
-        schedule = await db.scalar(select(ErpStorefrontPublicationSchedule).where(
-            ErpStorefrontPublicationSchedule.id == schedule_id).with_for_update(skip_locked=True))
-        if schedule is None or schedule.status != "scheduled":
+    for schedule_id, tenant_id, page_id in candidates:
+        page = await db.scalar(select(ErpWebsitePage).where(
+            ErpWebsitePage.id == page_id, ErpWebsitePage.tenant_id == tenant_id)
+            .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if page is None:
             continue
-        page = await _locked_page(db, tenant_id=schedule.tenant_id, page_id=schedule.page_id)
+        schedule = await db.scalar(select(ErpStorefrontPublicationSchedule).where(
+            ErpStorefrontPublicationSchedule.id == schedule_id,
+            ErpStorefrontPublicationSchedule.tenant_id == tenant_id,
+            ErpStorefrontPublicationSchedule.page_id == page_id).with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True))
+        if schedule is None or schedule.status != "scheduled":
+            await db.commit()
+            continue
+        # Conditional write also serializes with cancellation on SQLite,
+        # where SELECT FOR UPDATE is not implemented.  A losing tick cannot
+        # turn a committed cancellation back into an executed task.
+        claimed = await db.execute(update(ErpStorefrontPublicationSchedule).where(
+            ErpStorefrontPublicationSchedule.id == schedule_id,
+            ErpStorefrontPublicationSchedule.tenant_id == tenant_id,
+            ErpStorefrontPublicationSchedule.page_id == page_id,
+            ErpStorefrontPublicationSchedule.status == "scheduled").values(status="scheduled"))
+        if claimed.rowcount != 1:
+            await db.commit()
+            continue
+        await db.refresh(page)
+        if schedule.parent_schedule_id:
+            parent = await db.scalar(select(ErpStorefrontPublicationSchedule).where(
+                ErpStorefrontPublicationSchedule.id == schedule.parent_schedule_id,
+                ErpStorefrontPublicationSchedule.tenant_id == tenant_id,
+                ErpStorefrontPublicationSchedule.page_id == page_id))
+            if parent is None or parent.status != "executed":
+                schedule.status = "conflict"
+                schedule.conflict_reason = "linked publication did not execute"
+                schedule.executed_at = now
+                conflicted += 1
+                await db.commit()
+                continue
         if int(page.storefront_published_revision or 0) != schedule.expected_published_revision:
             schedule.status = "conflict"
             schedule.conflict_reason = "published revision changed after scheduling"
             schedule.executed_at = now
             conflicted += 1
+            await db.commit()
             continue
         release = await db.scalar(select(ErpStorefrontPageRelease).where(
             ErpStorefrontPageRelease.tenant_id == schedule.tenant_id,
@@ -476,6 +752,7 @@ async def run_due_publications(db, *, now: datetime | None = None, limit: int = 
             schedule.conflict_reason = "scheduled release no longer exists"
             schedule.executed_at = now
             conflicted += 1
+            await db.commit()
             continue
         page.storefront_published_revision = release.release_revision
         page.status = "published"
@@ -483,9 +760,8 @@ async def run_due_publications(db, *, now: datetime | None = None, limit: int = 
         schedule.status = "executed"
         schedule.executed_at = now
         executed += 1
-    if ids:
         await db.commit()
-    return {"scanned": len(ids), "executed": executed, "conflicted": conflicted}
+    return {"scanned": len(candidates), "executed": executed, "conflicted": conflicted}
 
 
 async def storefront_publication_loop() -> None:

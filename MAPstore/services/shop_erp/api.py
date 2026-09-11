@@ -5356,6 +5356,15 @@ async def analytics_overview(days: int = Query(7, ge=3, le=90),
     return _analytics_overview_shape(days, erp_agg, buyer_agg)
 
 
+@router.get("/analytics/merchant-funnel")
+async def merchant_funnel(days: int = Query(7, ge=1, le=90),
+                          auth: AuthContext = Depends(get_auth),
+                          db=Depends(get_db_erp)):
+    """Merchant-scoped storefront funnel backed by Order-owned facts only."""
+    return await erp_order_client.merchant_funnel(
+        auth.tenant_id, days=days, db=db)
+
+
 # ============================================================
 # 商城运营补充能力：订单、售后、优惠券（已有 ERP 商品/采购不重复实现）
 # ============================================================
