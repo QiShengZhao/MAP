@@ -18,7 +18,7 @@
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: shop-catalog, namespace: agent-platform }
+metadata: { name: shop-catalog, namespace: shop }
 spec:
   replicas: 2
   selector: { matchLabels: { app: shop-catalog } }
@@ -27,7 +27,7 @@ spec:
     spec:
       containers:
         - name: shop-catalog
-          image: ghcr.io/qishengzhao/map-shop-catalog:latest
+          image: ghcr.io/qishengzhao/shop-catalog:latest
           command: ["uvicorn", "MAPstore.services.shop_catalog.main:app",
                     "--host", "0.0.0.0", "--port", "8000"]
           # Never use platform-env here: it contains DATABASE_URL and other
@@ -63,14 +63,14 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: shop-catalog, namespace: agent-platform }
+metadata: { name: shop-catalog, namespace: shop }
 spec:
   selector: { app: shop-catalog }
   ports: [{ port: 8000, targetPort: 8000 }]
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
-metadata: { name: shop-catalog, namespace: agent-platform }
+metadata: { name: shop-catalog, namespace: shop }
 spec:
   scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: shop-catalog }
   minReplicas: 2
@@ -81,7 +81,7 @@ spec:
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: shop-order, namespace: agent-platform }
+metadata: { name: shop-order, namespace: shop }
 spec:
   replicas: 2
   selector: { matchLabels: { app: shop-order } }
@@ -90,7 +90,7 @@ spec:
     spec:
       containers:
         - name: shop-order
-          image: ghcr.io/qishengzhao/map-shop-order:latest
+          image: ghcr.io/qishengzhao/shop-order:latest
           command: ["uvicorn", "MAPstore.services.shop_order.main:app",
                     "--host", "0.0.0.0", "--port", "8000"]
           # Never use platform-env: it would inject platform and other-domain
@@ -147,14 +147,14 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: shop-order, namespace: agent-platform }
+metadata: { name: shop-order, namespace: shop }
 spec:
   selector: { app: shop-order }
   ports: [{ port: 8000, targetPort: 8000 }]
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
-metadata: { name: shop-order, namespace: agent-platform }
+metadata: { name: shop-order, namespace: shop }
 spec:
   scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: shop-order }
   minReplicas: 2
@@ -165,7 +165,7 @@ spec:
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: shop-support, namespace: agent-platform }
+metadata: { name: shop-support, namespace: shop }
 spec:
   replicas: 2
   selector: { matchLabels: { app: shop-support } }
@@ -174,7 +174,7 @@ spec:
     spec:
       containers:
         - name: shop-support
-          image: ghcr.io/qishengzhao/map-shop-support:latest
+          image: ghcr.io/qishengzhao/shop-support:latest
           command: ["uvicorn", "MAPstore.services.shop_support.main:app",
                     "--host", "0.0.0.0", "--port", "8000"]
           # Never use platform-env: it would inject platform and other-domain
@@ -208,14 +208,14 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: shop-support, namespace: agent-platform }
+metadata: { name: shop-support, namespace: shop }
 spec:
   selector: { app: shop-support }
   ports: [{ port: 8000, targetPort: 8000 }]
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
-metadata: { name: shop-support, namespace: agent-platform }
+metadata: { name: shop-support, namespace: shop }
 spec:
   scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: shop-support }
   minReplicas: 2
@@ -231,7 +231,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: commerce-schema-release
-  namespace: agent-platform
+  namespace: shop
   labels: { app: commerce-schema-release }
 spec:
   ttlSecondsAfterFinished: 3600
@@ -241,7 +241,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: commerce-schema-release
-          image: ghcr.io/qishengzhao/map-shop-order:latest
+          image: ghcr.io/qishengzhao/shop-order:latest
           workingDir: /srv/backend
           command: ["python", "scripts/commerce_schema_release.py", "apply-and-verify"]
           env:
@@ -268,7 +268,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: map-gateway
-  namespace: agent-platform
+  namespace: shop
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: "20m"
     # The root catch-all below serves the platform API.  Keep the platform's
@@ -361,7 +361,7 @@ spec:
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: shop-erp, namespace: agent-platform }
+metadata: { name: shop-erp, namespace: shop }
 spec:
   replicas: 2
   selector: { matchLabels: { app: shop-erp } }
@@ -370,7 +370,7 @@ spec:
     spec:
       containers:
         - name: shop-erp
-          image: ghcr.io/qishengzhao/map-shop-erp:latest
+          image: ghcr.io/qishengzhao/shop-erp:latest
           command: ["uvicorn", "MAPstore.services.shop_erp.main:app", "--host", "0.0.0.0", "--port", "8000"]
           # Never use platform-env: it would inject platform and other-domain
           # database credentials into this service.
@@ -405,5 +405,5 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: shop-erp, namespace: agent-platform }
+metadata: { name: shop-erp, namespace: shop }
 spec: { selector: { app: shop-erp }, ports: [{ port: 8000, targetPort: 8000 }] }

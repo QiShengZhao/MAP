@@ -1,6 +1,6 @@
 services:
   api:
-    build: .
+    build: { context: ., dockerfile: thor/Dockerfile.platform }
     restart: unless-stopped
     env_file: .env
     # API runs inside the compose network; localhost would point back to the
@@ -242,7 +242,7 @@ services:
       timeout: 5s
       retries: 12
   worker:
-    build: .
+    build: { context: ., dockerfile: thor/Dockerfile.platform }
     restart: unless-stopped
     env_file: .env
     environment:
@@ -265,7 +265,7 @@ services:
       retries: 6
       start_period: 20s
   scheduler:
-    build: .
+    build: { context: ., dockerfile: thor/Dockerfile.platform }
     restart: unless-stopped
     env_file: .env
     # pg_sync 的宿主开发默认是 127.0.0.1:5433；容器内必须走
@@ -298,7 +298,7 @@ services:
   # profiled separately from the commerce release runner below: do not point
   # `thor/scripts/init_db.py` / `alembic upgrade head` at an ORDER or ERP database.
   platform-db-migrate:
-    build: .
+    build: { context: ., dockerfile: thor/Dockerfile.platform }
     # Use exactly the same production connection as api.  A hard-coded local
     # postgres URL can report a successful migration while the live API keeps
     # serving an older schema.
@@ -340,7 +340,7 @@ services:
       shop-erp-db: { condition: service_healthy }
     command: ["python", "scripts/commerce_schema_release.py", "apply-and-verify"]
   nacos-init:
-    build: .
+    build: { context: ., dockerfile: thor/Dockerfile.platform }
     env_file: .env
     depends_on:
       nacos:
@@ -348,15 +348,15 @@ services:
     command: python thor/scripts/init_nacos_config.py
     profiles: [tools]
   sandbox-reaper:
-    build: .
+    build: { context: ., dockerfile: thor/Dockerfile.platform }
     env_file: .env
     command: python -m thor.llm_runtime.sandbox_reaper
   billing-reporter:
-    build: .
+    build: { context: ., dockerfile: thor/Dockerfile.platform }
     env_file: .env
     command: python -m thor.platform_services.billing_reporter
   burn-monitor:
-    build: .
+    build: { context: ., dockerfile: thor/Dockerfile.platform }
     env_file: .env
     command: python -m thor.platform_services.burn_monitor
   new-api:
@@ -369,7 +369,7 @@ services:
       CRYPTO_SECRET: ${NEWAPI_CRYPTO_SECRET:-thor-newapi-crypto-secret-0x7c}
     volumes: ["newapidata:/data"]
   newapi-sync:
-    build: .
+    build: { context: ., dockerfile: thor/Dockerfile.platform }
     restart: unless-stopped
     env_file: .env
     volumes: ["newapidata:/newapi-data:ro"]
@@ -596,7 +596,7 @@ services:
       timeout: 5s
       retries: 12
   event-relay:
-    build: .
+    build: { context: ., dockerfile: thor/Dockerfile.platform }
     restart: unless-stopped
     env_file: .env
     environment:
@@ -615,7 +615,7 @@ services:
       retries: 3
       start_period: 40s
   audit-writer:
-    build: .
+    build: { context: ., dockerfile: thor/Dockerfile.platform }
     restart: unless-stopped
     env_file: .env
     environment:
@@ -632,7 +632,7 @@ services:
       retries: 3
       start_period: 40s
   risk-consumer:
-    build: .
+    build: { context: ., dockerfile: thor/Dockerfile.platform }
     restart: unless-stopped
     env_file: .env
     environment:
@@ -757,7 +757,7 @@ services:
         echo "risk job submitted (target=$${TARGET})"
     restart: "no"
   tests:
-    build: .
+    build: { context: ., dockerfile: thor/Dockerfile.platform }
     command: pytest
     profiles: [test]
     environment:

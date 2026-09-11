@@ -942,7 +942,8 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   ├── control_plane/                 # 控制面：contracts · registry · policy · runtime · api · transport · adapter
 │   ├── intelligence/                  # 三期 Eval Registry · Outcome · Reward · Experiment · Governance
 │   ├── scripts/ (init_db.py · commerce_schema_release.py · split_databases.py · seed_shop.py · check_rls.py · …)
-│   ├── deploy/ (k8s.yaml · k8s-shop.yaml · gvisor-runtimeclass.yaml · postgres-init.sql · …)
+│   ├── deploy/ (k8s.yaml · k8s-local.yaml · gvisor-runtimeclass.yaml · postgres-init.sql · …)
+│   ├── Dockerfile.platform · Dockerfile   # Platform API 镜像 · Agent 镜像
 │   ├── browser/Dockerfile · sandbox/Dockerfile · sidecar/ · flink/
 │   ├── alembic/ (env.py · versions/)    # 数据库迁移（188 文件，单线性链，当前 head: 0198）
 │   ├── alembic.ini · pytest.ini
@@ -954,8 +955,10 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   ├── domain/                    # 纯电商 ORM 模型（ERP / 商品 / 店面 / UGC / 亚太等）
 │   │   └── platform_services/         # tax / FX / RMA / 结算 / 支付 / 物流等电商适配
 │   ├── webfront/apps/
-│   │   ├── shopfront/                 # 买家商城 React 源码
-│   │   └── erp/                       # 商家后台 React 源码（LogisticsPage + FulfillmentRulesPage）
+│   │   ├── shopfront/                 # 买家商城 React 源码（@shop/* workspace）
+│   │   └── erp/                       # 商家后台 React 源码（@shop/* workspace）
+│   ├── deploy/ (k8s-shop.yaml · k8s-shop-databases.yaml)
+│   ├── .env.example                   # Commerce 环境变量模板
 │   └── static/ (store/ · erp/)        # 两个 X 应用的生产构建产物
 │
 ├── thor/webfront/                 # 🌐 Thor Web 前端（npm workspaces · Vite + React + TS + Tailwind）
@@ -972,9 +975,12 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   └── microservices/
 │
 ├── .cursor/rules/                 # AI 强制约定（含 readme-structure-sync.mdc）
-├── .github/workflows/ (ci.yml · desktop.yml)
-├── docker-compose.yml · Dockerfile · llms.example.txt
-├── .env.example · .env.production.example
+├── .github/workflows/ (ci.yml · webfront.yml)
+├── docker-compose.yml             # 完整栈（Thor + Commerce + 共享基础设施）
+├── docker-compose.thor.yml        # 仅 Thor 服务 + 共享基础设施
+├── docker-compose.shop.yml        # 仅 Commerce 服务 + 共享基础设施
+├── .env.example                   # 完整环境变量模板（含路径指引）
+├── .env.production.example
 └── README.md                      # ← 本节为权威文件说明，结构变更必须同步更新
 ```
 

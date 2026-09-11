@@ -5,7 +5,7 @@ kind: List
 items:
   - apiVersion: v1
     kind: ConfigMap
-    metadata: { name: shop-db-runtime-roles, namespace: agent-platform }
+    metadata: { name: shop-db-runtime-roles, namespace: shop }
     data:
       init.sql: |
         -- Fresh-database bootstrap. Runtime accounts are never owners.
@@ -33,23 +33,23 @@ items:
         END $$;
   - apiVersion: v1
     kind: Service
-    metadata: { name: shop-catalog-db, namespace: agent-platform }
+    metadata: { name: shop-catalog-db, namespace: shop }
     spec: { selector: { app: shop-catalog-db }, ports: [{ port: 5432 }] }
   - apiVersion: v1
     kind: Service
-    metadata: { name: shop-order-db, namespace: agent-platform }
+    metadata: { name: shop-order-db, namespace: shop }
     spec: { selector: { app: shop-order-db }, ports: [{ port: 5432 }] }
   - apiVersion: v1
     kind: Service
-    metadata: { name: shop-support-db, namespace: agent-platform }
+    metadata: { name: shop-support-db, namespace: shop }
     spec: { selector: { app: shop-support-db }, ports: [{ port: 5432 }] }
   - apiVersion: v1
     kind: Service
-    metadata: { name: shop-erp-db, namespace: agent-platform }
+    metadata: { name: shop-erp-db, namespace: shop }
     spec: { selector: { app: shop-erp-db }, ports: [{ port: 5432 }] }
   - apiVersion: apps/v1
     kind: StatefulSet
-    metadata: { name: shop-catalog-db, namespace: agent-platform }
+    metadata: { name: shop-catalog-db, namespace: shop }
     spec:
       serviceName: shop-catalog-db
       replicas: 1
@@ -68,7 +68,7 @@ items:
       volumeClaimTemplates: [{ metadata: { name: data }, spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } } }]
   - apiVersion: apps/v1
     kind: StatefulSet
-    metadata: { name: shop-order-db, namespace: agent-platform }
+    metadata: { name: shop-order-db, namespace: shop }
     spec:
       serviceName: shop-order-db
       replicas: 1
@@ -87,7 +87,7 @@ items:
       volumeClaimTemplates: [{ metadata: { name: data }, spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } } }]
   - apiVersion: apps/v1
     kind: StatefulSet
-    metadata: { name: shop-support-db, namespace: agent-platform }
+    metadata: { name: shop-support-db, namespace: shop }
     spec:
       serviceName: shop-support-db
       replicas: 1
@@ -106,7 +106,7 @@ items:
       volumeClaimTemplates: [{ metadata: { name: data }, spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } } }]
   - apiVersion: apps/v1
     kind: StatefulSet
-    metadata: { name: shop-erp-db, namespace: agent-platform }
+    metadata: { name: shop-erp-db, namespace: shop }
     spec:
       serviceName: shop-erp-db
       replicas: 1

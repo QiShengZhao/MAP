@@ -2,7 +2,7 @@
 #
 #   kubectl config use-context docker-desktop
 #   kubectl apply -f <ingress-nginx cloud manifest>   # LoadBalancer 绑到宿主 80
-#   kubectl -n agent-platform create secret platform-env ...（见部署记录）
+#   kubectl -n thor create secret platform-env ...（见部署记录）
 #   kubectl apply -f backend/deploy/k8s-local.yaml
 #
 # 差异 vs 生产：单副本、无 HPA、镜像用 GHCR 公开镜像（CI publish 产物）、
@@ -16,7 +16,7 @@ metadata: { name: agent-platform }
 # postgres 首次初始化即建 agent_runtime 角色 + 默认权限（与 CI/compose 同源）
 apiVersion: v1
 kind: ConfigMap
-metadata: { name: postgres-init, namespace: agent-platform }
+metadata: { name: postgres-init, namespace: thor }
 data:
   10-init.sql: |
     CREATE ROLE agent_runtime LOGIN PASSWORD 'agent_runtime';
@@ -29,14 +29,14 @@ data:
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
-metadata: { name: pgdata, namespace: agent-platform }
+metadata: { name: pgdata, namespace: thor }
 spec:
   accessModes: [ReadWriteOnce]
   resources: { requests: { storage: 5Gi } }
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: postgres, namespace: agent-platform }
+metadata: { name: postgres, namespace: thor }
 spec:
   replicas: 1
   strategy: { type: Recreate }        # 单 PVC，滚动会双挂
@@ -68,14 +68,14 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: postgres, namespace: agent-platform }
+metadata: { name: postgres, namespace: thor }
 spec:
   selector: { app: postgres }
   ports: [{ port: 5432 }]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: redis, namespace: agent-platform }
+metadata: { name: redis, namespace: thor }
 spec:
   replicas: 1
   selector: { matchLabels: { app: redis } }
@@ -94,14 +94,14 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: redis, namespace: agent-platform }
+metadata: { name: redis, namespace: thor }
 spec:
   selector: { app: redis }
   ports: [{ port: 6379 }]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: minio, namespace: agent-platform }
+metadata: { name: minio, namespace: thor }
 spec:
   replicas: 1
   selector: { matchLabels: { app: minio } }
@@ -120,7 +120,7 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: minio, namespace: agent-platform }
+metadata: { name: minio, namespace: thor }
 spec:
   selector: { app: minio }
   ports: [{ port: 9000 }]
@@ -128,7 +128,7 @@ spec:
 # 迁移 Job：以 admin 身份跑 alembic（应用运行时走 agent_runtime + RLS）
 apiVersion: batch/v1
 kind: Job
-metadata: { name: db-migrate, namespace: agent-platform }
+metadata: { name: db-migrate, namespace: thor }
 spec:
   ttlSecondsAfterFinished: 3600
   backoffLimit: 6                      # postgres 就绪前的重试
@@ -148,7 +148,7 @@ spec:
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: api, namespace: agent-platform }
+metadata: { name: api, namespace: thor }
 spec:
   replicas: 1
   selector: { matchLabels: { app: api } }
@@ -179,14 +179,14 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: api, namespace: agent-platform }
+metadata: { name: api, namespace: thor }
 spec:
   selector: { app: api }
   ports: [{ port: 8000 }]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: worker, namespace: agent-platform }
+metadata: { name: worker, namespace: thor }
 spec:
   replicas: 1
   selector: { matchLabels: { app: worker } }
@@ -202,7 +202,7 @@ spec:
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: scheduler, namespace: agent-platform }
+metadata: { name: scheduler, namespace: thor }
 spec:
   replicas: 1
   selector: { matchLabels: { app: scheduler } }
@@ -226,7 +226,7 @@ spec:
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: shop-catalog, namespace: agent-platform }
+metadata: { name: shop-catalog, namespace: thor }
 spec:
   replicas: 1
   selector: { matchLabels: { app: shop-catalog } }
@@ -251,14 +251,14 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: shop-catalog, namespace: agent-platform }
+metadata: { name: shop-catalog, namespace: thor }
 spec:
   selector: { app: shop-catalog }
   ports: [{ port: 8000 }]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: shop-order, namespace: agent-platform }
+metadata: { name: shop-order, namespace: thor }
 spec:
   replicas: 1
   selector: { matchLabels: { app: shop-order } }
@@ -283,14 +283,14 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: shop-order, namespace: agent-platform }
+metadata: { name: shop-order, namespace: thor }
 spec:
   selector: { app: shop-order }
   ports: [{ port: 8000 }]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: shop-support, namespace: agent-platform }
+metadata: { name: shop-support, namespace: thor }
 spec:
   replicas: 1
   selector: { matchLabels: { app: shop-support } }
@@ -315,14 +315,14 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: shop-support, namespace: agent-platform }
+metadata: { name: shop-support, namespace: thor }
 spec:
   selector: { app: shop-support }
   ports: [{ port: 8000 }]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: shop-erp, namespace: agent-platform }
+metadata: { name: shop-erp, namespace: thor }
 spec:
   replicas: 1
   selector: { matchLabels: { app: shop-erp } }
@@ -349,7 +349,7 @@ spec:
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: shop-erp, namespace: agent-platform }
+metadata: { name: shop-erp, namespace: thor }
 spec:
   selector: { app: shop-erp }
   ports: [{ port: 8000 }]
@@ -359,7 +359,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: map-gateway
-  namespace: agent-platform
+  namespace: thor
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: "20m"
     # The root catch-all below serves the platform API.  Keep the platform's
