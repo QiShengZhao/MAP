@@ -16,8 +16,8 @@ from typing import Any
 
 from sqlalchemy import select
 
-from app.domain.dataset_models import DatasetVersion
-from app.domain.training_models import (
+from agent.domain.dataset_models import DatasetVersion
+from agent.domain.training_models import (
     TrainingConfig,
     TrainingJob,
     TrainingRequest,

@@ -26,14 +26,14 @@ from agent.intelligence.continuous.eval import (
     EvaluationOutput,
     TriggerEvent,
 )
-from app.domain.eval_models import (
+from agent.domain.eval_models import (
     EvalRegistryCase,
     EvalRegistryEvaluator,
     EvalRegistryResult,
     EvalRegistryRun,
     EvalRegistrySuite,
 )
-from app.infra import eval_registry_repo as registry_repo
+from agent.governance import eval_registry_repo as registry_repo
 
 
 class ContinuousEvalRegistryError(ValueError):

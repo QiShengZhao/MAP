@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from map_platform.config import settings
-from app.domain.models import RunState
+from agent.domain.models import RunState
 from map_platform.object_storage import object_storage
 
 log = logging.getLogger("runtime.state")

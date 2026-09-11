@@ -5,7 +5,7 @@ from typing import Iterable
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.models import MemoryItem, SessionSummary
+from agent.domain.models import MemoryItem, SessionSummary
 
 VALID_SCOPES = {"user", "workspace", "session", "run"}
 VALID_KINDS = {"fact", "preference", "decision", "task", "summary", "note"}

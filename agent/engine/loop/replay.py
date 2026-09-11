@@ -107,7 +107,7 @@ async def load_run_history(db, run_id: str) -> list[dict] | None:
 
     只读查询，不在本模块内做任何写操作——保持这个模块对生产数据零副作用。
     """
-    from app.domain.models import RunState
+    from agent.domain.models import RunState
     state = await db.get(RunState, run_id)
     if state is None:
         return None

@@ -16,14 +16,14 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.intelligence_models import (Assignment, Experiment,
+from agent.domain.intelligence_models import (Assignment, Experiment,
                                              GuardrailMetric, HoldoutMember,
                                              StopCondition, Variant)
-from app.domain.models import now
-from app.domain.optimization_models import OptimizationCandidateRecord
+from agent.domain.models import now
+from agent.domain.optimization_models import OptimizationCandidateRecord
 from agent.engine.rsi.guard_metrics import (GuardMetric, GuardVerdict,
                                             evaluate_guard_metrics)
-from app.infra import experiment_repo as repo
+from agent.governance import experiment_repo as repo
 from agent.data.analytics.metrics.registry import registry as metric_registry
 
 

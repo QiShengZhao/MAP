@@ -180,7 +180,7 @@ class ModelRouter:
                 # Import lazily so the default JSON-only startup path does not
                 # construct a database dependency or alter existing boot order.
                 from map_platform.db import session_factory
-                from app.infra.model_registry_adapter import RegistryModelResolver
+                from agent.governance.model_registry_adapter import RegistryModelResolver
                 registry = RegistryModelResolver(
                     session_factory,
                     tenant_id=getattr(settings, "MODEL_REGISTRY_TENANT_ID", ""),
@@ -256,7 +256,7 @@ class ModelRouter:
                         extra={"model": model, "source": "MODEL_PROVIDERS_JSON"})
             return fallback
         try:
-            from app.infra.model_registry_adapter import ModelNotAdmittedError
+            from agent.governance.model_registry_adapter import ModelNotAdmittedError
 
             resolved = self.registry.resolve(
                 model,
@@ -294,7 +294,7 @@ class ModelRouter:
         """Read governed provider weights; an enabled broken authority fails closed."""
         if not getattr(settings, "MODEL_ROUTE_POLICY_ENABLED", False):
             return None
-        from app.infra.model_registry_adapter import ModelRoutePolicyUnavailable
+        from agent.governance.model_registry_adapter import ModelRoutePolicyUnavailable
 
         if self.registry is None:
             raise ModelRoutePolicyUnavailable(
@@ -390,7 +390,7 @@ class ModelRouter:
         model = await self._resolve_model(model, tenant_id=tenant_id)
         if tenant_id:
             # 租户模型白名单兜底（管理端策略；配置为空时不限制）
-            from app.api.deps import get_tenant_allowed_models
+            from agent.api.deps import get_tenant_allowed_models
             allowed = await get_tenant_allowed_models(tenant_id)
             if allowed and model not in allowed:
                 raise AllProvidersFailed(

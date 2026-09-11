@@ -16,7 +16,7 @@ from typing import Any, Mapping, Protocol
 
 from sqlalchemy import select
 
-from app.domain.dataset_models import Dataset, DatasetVersion
+from agent.domain.dataset_models import Dataset, DatasetVersion
 
 
 class DatasetDeletionEligibilityError(ValueError):

@@ -40,8 +40,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from app.domain.preference_models import PreferencePair
-from app.domain.version_models import PlaybookVersion, write_playbook_version
+from agent.domain.preference_models import PreferencePair
+from agent.domain.version_models import PlaybookVersion, write_playbook_version
 from agent.engine.contracts import ContractError, EvalSuite, Playbook
 from agent.engine.eval.e2e import PerturbationCheck
 from agent.engine.eval.runner import Decider

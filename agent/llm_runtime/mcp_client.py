@@ -41,8 +41,8 @@ async def _runtime_headers(db, tenant_id: str, server) -> dict:
     account_id = str(headers.pop(_AGENT_ACCOUNT_HEADER, "") or "").strip()
     if not account_id:
         return headers
-    from app.domain.d5_roles import AgentServiceAccount
-    from app.security.jwt_keys import issue_mcp_agent
+    from agent.domain.d5_roles import AgentServiceAccount
+    from agent.security.jwt_keys import issue_mcp_agent
     account = await db.scalar(select(AgentServiceAccount).where(
         AgentServiceAccount.id == account_id,
         AgentServiceAccount.tenant_id == tenant_id,
@@ -164,7 +164,7 @@ async def load_tools(db, tenant_id: str) -> dict:
 
     单个 server 故障不影响其他 server（记录日志后跳过）。
     """
-    from app.domain.models import McpServerDef
+    from agent.domain.models import McpServerDef
     servers = (await db.execute(select(McpServerDef).where(
         McpServerDef.tenant_id == tenant_id,
         McpServerDef.enabled == True))).scalars().all()  # noqa: E712
@@ -220,7 +220,7 @@ async def call_tool(db, tenant_id: str, full_name: str, args: dict) -> str:
     if len(parts) < 3 or parts[0] != "mcp":
         raise McpError(f"not an mcp tool: {full_name}")
     server_name, tool_name = parts[1], ".".join(parts[2:])
-    from app.domain.models import McpServerDef
+    from agent.domain.models import McpServerDef
     server = await db.scalar(select(McpServerDef).where(
         McpServerDef.tenant_id == tenant_id,
         McpServerDef.name == server_name,

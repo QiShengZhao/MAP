@@ -20,7 +20,7 @@ from typing import Any, Iterable
 
 from sqlalchemy import select
 
-from app.domain.model_registry_models import ModelArtifact, ModelVersion
+from agent.domain.model_registry_models import ModelArtifact, ModelVersion
 from agent.intelligence.training.artifact_checksum import ArtifactChecksumDeclaration
 from agent.intelligence.training.artifact_verification import (
     ArtifactObjectStoreVerificationService, ArtifactVerificationReport,

@@ -488,7 +488,7 @@ class DatabaseMetricRegistry:
     async def _load(self, name: str, version: int | None = None,
                     session: Any | None = None) -> MetricDefinition | None:
         from agent.data.analytics.metrics.registry import canonical_metric_name
-        from app.infra import metric_repo
+        from agent.governance import metric_repo
 
         db = session or self._session
         if db is not None:
@@ -510,7 +510,7 @@ class DatabaseMetricRegistry:
 
     async def refresh(self, session: Any | None = None) -> None:
         from agent.data.analytics.metrics.registry import canonical_metric_name
-        from app.infra import metric_repo
+        from agent.governance import metric_repo
 
         db = session or self._session
         if db is None:

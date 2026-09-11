@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal, Protocol, runtime_checkable
 
-from app.risk.expression import ExpressionError, SafeExpression
+from agent.risk.expression import ExpressionError, SafeExpression
 
 # ---------------------------------------------------------------- 基础类型
 

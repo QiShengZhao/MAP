@@ -74,7 +74,7 @@ async def _record_variant_usage(tenant_id: str, model: str, result, *,
     假 id 只会让按 run 归集的报表出现孤儿引用。落库失败不抛——计量是
     旁路，不能把已经成功的生成调用变成失败。
     """
-    from app.domain.models import UsageRecord
+    from agent.domain.models import UsageRecord
     from map_platform.db import session_for
     from map_platform.db_bindings import PLATFORM
 

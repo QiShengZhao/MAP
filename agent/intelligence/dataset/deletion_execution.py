@@ -21,10 +21,10 @@ from agent.intelligence.dataset.deletion_eligibility import DatasetDeletionEligi
 from agent.intelligence.dataset.deletion_governance import DatasetDeletionGovernanceAuthority
 from agent.intelligence.dataset.parquet import DATASET_PUBLISHED_BUCKET
 from map_platform.object_storage import object_storage
-from app.domain.dataset_deletion_governance_models import (
+from agent.domain.dataset_deletion_governance_models import (
     DatasetPublishedObjectInventory, DatasetVersionDeletionGovernance,
 )
-from app.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
+from agent.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
 
 
 _HEX = re.compile(r"^[0-9a-f]{64}$")

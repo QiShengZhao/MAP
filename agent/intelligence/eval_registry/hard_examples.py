@@ -123,7 +123,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.eval_models import EvalRegistryCase
+from agent.domain.eval_models import EvalRegistryCase
 from agent.engine.failure.cluster import FailureCluster
 from agent.engine.failure.taxonomy import FailureClass
 

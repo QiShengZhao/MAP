@@ -3,7 +3,7 @@ from datetime import datetime
 import stripe
 from sqlalchemy import select
 from map_platform.config import settings
-from app.domain.models import BillingAccount, Tenant, TenantPolicy
+from agent.domain.models import BillingAccount, Tenant, TenantPolicy
 
 log = logging.getLogger("billing")
 

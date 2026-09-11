@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from map_platform.db import SessionLocal
 from map_platform.redis_client import redis_client
-from app.domain.models import TenantPolicy
+from agent.domain.models import TenantPolicy
 from agent.platform_services.cost_timeseries import CostTimeseries
 
 log = logging.getLogger("burn-monitor")

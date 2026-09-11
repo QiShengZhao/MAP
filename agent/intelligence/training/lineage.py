@@ -14,10 +14,10 @@ from typing import Any, Iterable, Mapping
 
 from sqlalchemy import select
 
-from app.domain.dataset_models import DatasetVersion, Sample
-from app.domain.lineage_models import EdgeType, LineageEdge
-from app.domain.model_registry_models import ModelVersion
-from app.domain.training_models import TrainingRun
+from agent.domain.dataset_models import DatasetVersion, Sample
+from agent.domain.lineage_models import EdgeType, LineageEdge
+from agent.domain.model_registry_models import ModelVersion
+from agent.domain.training_models import TrainingRun
 from agent.domain.models import AgentTrajectory
 from agent.intelligence.lineage import edges_from, edges_to, record_edge
 

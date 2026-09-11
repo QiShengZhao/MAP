@@ -21,9 +21,10 @@ Mapping summary:
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from typing import Any, Callable, Awaitable
 
-from app.domain.agent_control_models import (
+from agent.domain.agent_control_models import (
     AgentBinding, Capability, Connector,
 )
 from .contracts import (
@@ -71,6 +72,13 @@ def connector_row_to_contract(row: Connector) -> ConnectorContract:
 
 
 def binding_row_to_contract(row: AgentBinding) -> AgentBindingContract:
+    # ``expires_at`` is stored as ``DateTime`` (without timezone) in both
+    # SQLite and PostgreSQL migrations.  SQLAlchemy returns a naive datetime
+    # on read-back, but ``AgentBindingContract`` requires an explicit
+    # timezone.  Re-attach UTC — the value was written as UTC.
+    expiry = row.expires_at
+    if expiry is not None and expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
     return AgentBindingContract(
         binding_id=row.binding_id,
         version=row.version,
@@ -81,7 +89,7 @@ def binding_row_to_contract(row: AgentBinding) -> AgentBindingContract:
         capability_version=row.capability_version,
         data_source_id=row.data_source_id,
         operation_scope=tuple(row.operation_scope or []),
-        expires_at=row.expires_at,
+        expires_at=expiry,
         approval_ref=(row.approval_ref or None) or None,
         revoked=row.revoked,
     )

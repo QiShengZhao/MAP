@@ -10,9 +10,9 @@ from typing import Any
 from sqlalchemy import select
 
 from agent.data.analytics.data_quality import DQRule, run_quality_checks
-from app.domain.models import Tenant
+from agent.domain.models import Tenant
 from map_platform import db as db_mod
-from app.infra.data_quality_repo import list_rules, persist_result, seed_core_rules
+from agent.governance.data_quality_repo import list_rules, persist_result, seed_core_rules
 from map_platform.db_bindings import PLATFORM
 from agent.scheduling import registry
 
@@ -37,7 +37,11 @@ async def _observe(tenant_id: str, table: str) -> dict[str, Any] | None:
 async def _notify(tenant_id: str, run_id: str, alerts: tuple[dict[str, Any], ...]) -> None:
     if not tenant_id or not alerts:
         return
-    from app.infra.erp_notification_client import erp_notification_client
+    try:
+        from app.infra.erp_notification_client import erp_notification_client
+    except ImportError:
+        log.warning("erp_notification_client unavailable; skipping DQ alert dispatch")
+        return
     for alert in alerts:
         await erp_notification_client.enqueue(
             tenant_id=tenant_id,

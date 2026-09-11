@@ -288,9 +288,21 @@ async def test_health_route_requires_explicit_connector_scope_and_uses_authority
 
     app.dependency_overrides[agent_control.get_connector_test_authority] = (
         lambda: authority)
+
+    # The aggregate health path calls registry.list_connectors / list_data_sources
+    # / list_bindings.  Override with a mock that returns empty tuples so the
+    # aggregate summary returns 200 without a real database.
+    class _EmptyRegistry:
+        async def list_connectors(self, **kw): return ()
+        async def list_data_sources(self, **kw): return ()
+        async def list_bindings(self, **kw): return ()
+
+    app.dependency_overrides[agent_control.get_control_registry] = (
+        lambda: _EmptyRegistry())
+
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://test") as client:
-        unavailable = await client.get(
+        aggregate = await client.get(
             "/v1/agent-control/health",
             params={"tenant_id": "tenant-1", "env": "sim"})
         healthy = await client.get(
@@ -301,7 +313,9 @@ async def test_health_route_requires_explicit_connector_scope_and_uses_authority
                 "application_version": "1.0.0",
                 "operation_scope": "orders:read",
             })
-    assert unavailable.status_code == 501
+    # Aggregate mode (no connector_id) returns a summary, not 501.
+    assert aggregate.status_code == 200
+    assert aggregate.json()["status"] == "degraded"
     assert healthy.status_code == 200
     assert healthy.json()["status"] == "healthy"
     assert calls[0]["operation_scope"] == ("orders:read",)

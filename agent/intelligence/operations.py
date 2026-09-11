@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Mapping, Protocol
 
-from app.domain.models import uid
+from agent.domain.models import uid
 
 
 VALID_ENVS = frozenset({"prod", "sim"})
@@ -437,7 +437,7 @@ class OperationsService:
             return
         try:
             from agent.intelligence.lineage import record_edge
-            from app.domain.lineage_models import EdgeType
+            from agent.domain.lineage_models import EdgeType
             await record_edge(session, tenant_id=tenant_id,
                               src_type="candidate", src_id=candidate_id,
                               dst_type="experiment", dst_id=experiment_id,
@@ -489,7 +489,7 @@ def _append_deployment_history(session: Any, record: OperationRecord,
     authority.  Active state stays in the caller-provided VersionStore; the
     existing ``rsi_deployment_records`` table supplies pacing/audit history.
     """
-    from app.domain.rsi_models import RsiDeploymentRecord
+    from agent.domain.rsi_models import RsiDeploymentRecord
     session.add(RsiDeploymentRecord(
         tenant_id=record.tenant_id, env=record.env,
         resource_key=record.target, level=row.level,

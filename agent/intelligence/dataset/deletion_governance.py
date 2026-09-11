@@ -11,10 +11,10 @@ from datetime import datetime, timezone
 from typing import Any
 from sqlalchemy import select
 
-from app.domain.dataset_deletion_governance_models import (
+from agent.domain.dataset_deletion_governance_models import (
     DatasetPublishedObjectInventory, DatasetVersionDeletionGovernance,
 )
-from app.domain.dataset_models import Dataset, DatasetVersion
+from agent.domain.dataset_models import Dataset, DatasetVersion
 from agent.intelligence.dataset.parquet import DATASET_PUBLISHED_BUCKET
 from agent.intelligence.dataset.deletion_eligibility import (
     DatasetDeletionEligibilityError, DatasetDeletionEligibilityRequest,

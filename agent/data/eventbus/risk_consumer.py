@@ -9,7 +9,7 @@ from aiokafka import AIOKafkaConsumer
 from map_platform.config import settings
 from agent.data.eventbus.dlq import send_to_dlq
 from agent.data.eventbus.kafka_client import _security_kwargs
-from app.risk.engine import RiskEngine
+from agent.risk.engine import RiskEngine
 
 log = logging.getLogger("eventbus.risk")
 

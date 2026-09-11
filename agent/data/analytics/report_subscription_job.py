@@ -8,7 +8,7 @@ from datetime import datetime
 from sqlalchemy import select
 
 from agent.data.analytics.reports import report_service
-from app.domain.report_models import ReportSubscription
+from agent.domain.report_models import ReportSubscription
 from map_platform import db as db_mod
 from map_platform.db_bindings import SUPPORT
 from agent.scheduling import registry
@@ -30,7 +30,11 @@ async def dispatch_report_subscriptions(db=None) -> int:
         ).order_by(ReportSubscription.created_at).limit(100))).all()
         if not rows:
             return 0
-        from app.infra.erp_notification_client import erp_notification_client
+        try:
+            from app.infra.erp_notification_client import erp_notification_client
+        except ImportError:
+            log.warning("erp_notification_client unavailable; skipping report subscription dispatch")
+            return 0
         sent = 0
         for sub in rows:
             try:

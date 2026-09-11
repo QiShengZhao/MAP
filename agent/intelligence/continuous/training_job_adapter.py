@@ -16,8 +16,8 @@ from typing import Any
 from sqlalchemy import select
 
 from agent.intelligence.continuous.training import TriggerEvent
-from app.domain.dataset_models import DatasetVersion
-from app.domain.training_models import TrainingConfig, TrainingJob, TrainingRun
+from agent.domain.dataset_models import DatasetVersion
+from agent.domain.training_models import TrainingConfig, TrainingJob, TrainingRun
 
 
 class TrainingJobStageAdapterError(ValueError):

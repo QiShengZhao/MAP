@@ -23,7 +23,7 @@ from datetime import datetime
 from sqlalchemy import select
 
 from map_platform.config import settings
-from app.domain.models import (ApprovalRequest, ApprovalStatus, RunEvent,
+from agent.domain.models import (ApprovalRequest, ApprovalStatus, RunEvent,
                                Skill, WorkflowDef, WorkflowNodeRun,
                                WorkflowRun)
 from agent.engine.loop import critic as loop_critic
@@ -909,7 +909,7 @@ class WorkflowEngine:
         for nid in body:
             key = inst_key(nid, path)
             if key not in rows or rows.get(key) is None:
-                from app.domain.models import WorkflowNodeRun
+                from agent.domain.models import WorkflowNodeRun
                 node = graph.node_defs[nid]
                 rows[key] = WorkflowNodeRun(
                     tenant_id=self.tenant_id, run_id=self.run_id,
@@ -2046,7 +2046,7 @@ class WorkflowEngine:
         ——Saga 补偿账本用它判定 map 子实例是否真的 completed，见
         _saga_lookup）：这是本函数唯一的 map 子实例行入口，新建/复用两条
         路径都要登记，否则本进程内新创建的行永远进不了补偿账本。"""
-        from app.domain.models import WorkflowNodeRun
+        from agent.domain.models import WorkflowNodeRun
         async with self._db_lock:
             existing = (await db.execute(select(WorkflowNodeRun).where(
                 WorkflowNodeRun.run_id == self.run_id,
@@ -2071,7 +2071,7 @@ class WorkflowEngine:
 
         timeout_sec 超时后自动拒绝（approved=False, reason=timeout）。
         """
-        from app.domain.models import (ApprovalRequest, ApprovalStatus)
+        from agent.domain.models import (ApprovalRequest, ApprovalStatus)
         node_id = str(node.get("id"))
         title = render_template(str(node.get("title") or "请审批"), ctx)
         desc = render_template(str(node.get("description") or ""), ctx)
@@ -2116,7 +2116,7 @@ class WorkflowEngine:
     async def _wait_approval(self, db, approval, timeout_sec=3600) -> tuple:
         """双通道等待：redis 通知（ApprovalService.notify）或 DB 状态变更。
         超时返回 (False, 'timeout')。"""
-        from app.domain.models import ApprovalStatus
+        from agent.domain.models import ApprovalStatus
         from agent.llm_runtime.approval import ApprovalService
         key = ApprovalService._key(
             self.tenant_id, self.run_id, approval.tool_call_id)
@@ -2144,7 +2144,7 @@ class WorkflowEngine:
         （{run_id, status, outputs, count}），子流程失败/超时则节点失败
         （可走 on_error 容错分支）；wait=False 仅入队异步触发。
         """
-        from app.domain.models import WorkflowNodeRun
+        from agent.domain.models import WorkflowNodeRun
         target_id = str(node.get("workflow_id") or "")
         if not target_id:
             raise WorkflowValidationError(

@@ -94,7 +94,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from agent.scheduling import registry
-from scripts.sim_90day_run import DomainRunResult, run_all
+try:
+    from scripts.sim_90day_run import DomainRunResult, run_all
+except ImportError:
+    DomainRunResult = None  # type: ignore[assignment,misc]
+    run_all = None  # type: ignore[assignment]
 
 log = logging.getLogger("sim-regression")
 

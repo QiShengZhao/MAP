@@ -2,7 +2,7 @@ import logging
 import stripe
 from sqlalchemy import select, func
 from map_platform.config import settings
-from app.domain.models import TenantMember, BillingAccount
+from agent.domain.models import TenantMember, BillingAccount
 
 log = logging.getLogger("seats")
 

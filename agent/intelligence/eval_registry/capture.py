@@ -21,8 +21,8 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.eval_models import EvalRegistryCase
-from app.domain.models import EvalCaseRecord
+from agent.domain.eval_models import EvalRegistryCase
+from agent.domain.models import EvalCaseRecord
 
 # eval-harness.md §5 的四个来源之一：② 生产捕获（被驳回的决策自动入库为
 # 负样本）。dataset_key 是这批样本的分组标签（EvalRegistryCase 文档字符串：

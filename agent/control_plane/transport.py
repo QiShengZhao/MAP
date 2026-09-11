@@ -6,7 +6,15 @@ ConnectorRuntime requires three injected ports:
 * **transport** — an object with a ``request`` method that makes the actual
   HTTP call to the application's connector endpoint.
 * **secret_resolver** — an object with a ``resolve`` method that turns an
-  opaque ``secret_ref`` URI into the real credential string.
+  opaque ``secret_ref`` URI into the real credential string.  Two resolvers
+  are available via ``make_secret_resolver()``:
+
+  - ``EnvSecretResolver`` (default) — reads the credential from an
+    environment variable named by the ``secret_ref``.
+  - ``FileSecretResolver`` — reads the credential from a file on disk,
+    selected by ``MAP_SECRET_RESOLVER_TYPE=file``.  This is the standard
+    Docker/Kubernetes secret-mount pattern (``/run/secrets/<NAME>``).
+
 * **policy_checker** — a callable that receives a ``RuntimeAuthorizationRequest``
   and returns ``True`` to allow the call.  For the MVP we use an always-True
   checker; the pure-function ``assert_binding_allowed`` in contracts.py still
@@ -100,6 +108,60 @@ class EnvSecretResolver:
             raise SecretResolutionError(
                 f"environment variable {var_name!r} is not set")
         return value
+
+
+class FileSecretResolver:
+    """Resolves ``secret_ref`` URIs by reading files from a base directory.
+
+    Expected format: ``file://VAR_NAME`` — reads the file at
+    ``{base_dir}/VAR_NAME`` and returns its stripped content.
+
+    This is the standard Docker/Kubernetes secrets pattern: each secret
+    is mounted as a separate file, keeping credentials out of environment
+    variables and configuration files.  The ORM stores only the opaque
+    ``file://VAR_NAME`` reference.
+    """
+
+    def __init__(self, base_dir: str = "/run/secrets") -> None:
+        self._base_dir = base_dir
+
+    def resolve(self, secret_ref: str) -> str:
+        if not secret_ref:
+            raise SecretResolutionError("secret_ref is empty")
+        parsed = urlsplit(secret_ref)
+        if parsed.scheme != "file":
+            raise SecretResolutionError(
+                f"unsupported secret_ref scheme: {parsed.scheme!r}")
+        var_name = parsed.netloc or parsed.path.lstrip("/")
+        if not var_name:
+            raise SecretResolutionError("secret_ref has no variable name")
+        file_path = os.path.join(self._base_dir, var_name)
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                value = f.read().strip()
+        except FileNotFoundError:
+            raise SecretResolutionError(
+                f"secret file not found: {var_name!r}")
+        except OSError as exc:
+            raise SecretResolutionError(
+                f"failed to read secret file {var_name!r}: {exc}")
+        if not value:
+            raise SecretResolutionError(
+                f"secret file {var_name!r} is empty")
+        return value
+
+
+def make_secret_resolver() -> EnvSecretResolver | FileSecretResolver:
+    """Build the configured secret resolver from Settings.
+
+    ``MAP_SECRET_RESOLVER_TYPE=file`` selects ``FileSecretResolver`` with
+    ``MAP_SECRET_FILE_DIR`` as the base directory; any other value
+    (including the default ``env``) selects ``EnvSecretResolver``.
+    """
+    from map_platform.config import settings
+    if settings.MAP_SECRET_RESOLVER_TYPE.strip().lower() == "file":
+        return FileSecretResolver(base_dir=settings.MAP_SECRET_FILE_DIR)
+    return EnvSecretResolver()
 
 
 class AllowAllPolicyChecker:

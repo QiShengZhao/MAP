@@ -1,14 +1,18 @@
-# Agent 微服务独立镜像。
+# Agent 微服务独立镜像（彻底分割后）。
 #
-# 架构（迁移后）：
+# 架构：
 #   - map_platform/  共享平台内核（config/db/redis/storage/nacos/tracing）
-#   - agent/         Agent 实现（runtime · engine · execution · control_plane ·
-#                    llm_runtime · platform_services · data · scheduling · packs ·
-#                    intelligence）
-#   - backend/app/   仅保留 domain ORM 模型 + infra 治理仓库（待后续迁移）
-#   - MAPstore/      Commerce Pack（assembly.py 引用，独立部署时可裁剪）
+#   - agent/         Agent 完整实现（domain · governance · security · risk ·
+#                    api · runtime · engine · execution · control_plane ·
+#                    llm_runtime · platform_services · data · scheduling ·
+#                    packs · intelligence）
 #
-# PYTHONPATH=/srv/backend:/srv 使得 app.* / map_platform.* / agent.* 均可导入。
+# Agent 通过控制面（application_id → bindings → connectors）与 X 应用建立
+# 联系，不直接导入电商客户端或 MAPstore packs。电商客户端为条件导入
+# （try/except），独立运行时自动降级。
+#
+# PYTHONPATH=/srv 使得 map_platform.* / agent.* 均可导入。
+# 不包含 backend/app/、MAPstore/、backend/alembic/ — Agent 独立运行不需要。
 FROM python:3.12-slim
 
 WORKDIR /srv
@@ -17,16 +21,11 @@ COPY agent/requirements.txt agent/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt -r agent/requirements.txt
 
 COPY map_platform map_platform
-COPY backend/app backend/app
-COPY backend/alembic backend/alembic
-COPY backend/alembic.ini backend/alembic.ini
 COPY agent agent
-COPY MAPstore/__init__.py MAPstore/__init__.py
-COPY MAPstore/packs MAPstore/packs
 
-ENV PYTHONPATH=/srv/backend:/srv
+ENV PYTHONPATH=/srv
 ENV PYTHONUNBUFFERED=1
 
-WORKDIR /srv/backend
+WORKDIR /srv
 EXPOSE 8000
 CMD ["uvicorn", "agent.main:app", "--host", "0.0.0.0", "--port", "8000"]

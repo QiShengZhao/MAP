@@ -9,7 +9,11 @@ when ``application_id`` is set.  It:
    ORM rows directly because the registry's *views* omit runtime fields
    (``input_schema``, ``secret_ref``, etc.).
 3. Constructs a ``ConnectorRuntime`` with the HTTP transport, env-var secret
-   resolver, and MVP always-True policy checker.
+   resolver, and a policy checker.  When ``MAP_CONTROL_PLANE_POLICY_ENABLED``
+   is true the real ``AccessPolicyRuntimeChecker`` is wired (per-call
+   allow/deny/approval evaluation against AccessPolicy rows); otherwise the
+   ``AllowAllPolicyChecker`` stub is used and only ``assert_binding_allowed``
+   pure-function checks apply.
 4. For each capability with a valid binding+connector chain, creates a
    ``ToolSpec`` and a handler closure that calls ``ConnectorRuntime.invoke``.
 5. Returns an ``ApplicationRegistryView`` that merges platform tools (from the
@@ -28,9 +32,10 @@ from typing import Any, Callable, Awaitable
 
 from sqlalchemy import select
 
-from app.domain.agent_control_models import (
+from agent.domain.agent_control_models import (
     AgentBinding, Application, Capability, Connector, DataSource,
 )
+from map_platform.config import settings
 from map_platform.db import session_for
 from map_platform.db_bindings import AGENT_CONTROL
 
@@ -40,9 +45,31 @@ from .adapter import (
     make_connector_handler,
 )
 from .runtime import ConnectorRuntime
-from .transport import AllowAllPolicyChecker, EnvSecretResolver, HttpConnectorTransport
+from .transport import AllowAllPolicyChecker, HttpConnectorTransport, make_secret_resolver
 
 log = logging.getLogger("control_plane.runtime_factory")
+
+
+class _SessionPerCheckPolicyLoader:
+    """Open a fresh AGENT_CONTROL session for each AccessPolicy check.
+
+    ``build_application_registry_view`` opens and closes a session to load
+    capabilities/bindings/connectors, but ``ConnectorRuntime.invoke`` may be
+    called long afterward when the LLM uses a tool.  This loader ensures each
+    policy check has a live session without holding one open for the entire
+    tool-registry lifetime.
+    """
+
+    async def __call__(self, tenant_id: str, env: str,
+                       application_id: str) -> tuple:
+        from .registry import ControlPlaneRegistry
+        async with session_for(AGENT_CONTROL) as session:
+            registry = ControlPlaneRegistry(session)
+            values = await registry.list_access_policies(
+                tenant_id=tenant_id, env=env)
+        if type(values) is not tuple:
+            return ()
+        return tuple(v for v in values if v.application_id == application_id)
 
 
 @dataclass
@@ -183,8 +210,16 @@ async def build_application_registry_view(
 
             # Build the ConnectorRuntime (shared across all capabilities).
             transport = HttpConnectorTransport()
-            secret_resolver = EnvSecretResolver()
-            policy_checker = AllowAllPolicyChecker()
+            secret_resolver = make_secret_resolver()
+            if settings.MAP_CONTROL_PLANE_POLICY_ENABLED:
+                from .access_policy_runtime import make_access_policy_checker
+                policy_checker = make_access_policy_checker(
+                    _SessionPerCheckPolicyLoader())
+                log.info(
+                    "application %s: AccessPolicyRuntimeChecker enabled "
+                    "(per-call policy enforcement active)", application_id)
+            else:
+                policy_checker = AllowAllPolicyChecker()
             runtime = ConnectorRuntime(
                 transport=transport,
                 secret_resolver=secret_resolver,

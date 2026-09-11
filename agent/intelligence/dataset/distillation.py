@@ -20,8 +20,8 @@ from sqlalchemy import select
 from agent.intelligence.dataset.factory import DatasetFactory, DatasetRepository, FactoryResult, RawSample
 from agent.intelligence.dataset.types import validate_dataset_payload
 from agent.intelligence.training.submission_service import TrainingSubmissionService
-from app.domain.dataset_models import Dataset, DatasetVersion
-from app.domain.training_models import TrainingConfig, TrainingJob, TrainingRequest, TrainingRun
+from agent.domain.dataset_models import Dataset, DatasetVersion
+from agent.domain.training_models import TrainingConfig, TrainingJob, TrainingRequest, TrainingRun
 
 
 class DistillationError(ValueError):

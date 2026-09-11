@@ -103,9 +103,9 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from map_platform.config import settings
-from app.domain import guard_models
-from app.domain.lineage_models import EdgeType
-from app.domain.metric_models import MetricSpec
+from agent.domain import guard_models
+from agent.domain.lineage_models import EdgeType
+from agent.domain.metric_models import MetricSpec
 from agent.data.analytics.metrics.registry import canonical_metric_name
 from agent.domain.models import (
     AgentDecision, AgentTrajectory, DecisionOutcome,
@@ -113,7 +113,10 @@ from agent.domain.models import (
 )
 from map_platform import db as db_mod
 from map_platform.db_bindings import PLATFORM
-from app.infra.erp_events_client import erp_events_client
+try:
+    from app.infra.erp_events_client import erp_events_client
+except ImportError:
+    erp_events_client = None
 from agent.intelligence.lineage import record_edge
 from agent.intelligence.outcome.resolvers import (OutcomeResolver, ResolverError,
                                                 default_resolvers)
@@ -502,6 +505,9 @@ class OutcomeSettler:
                                      limit: int = 100) -> int:
         """Deliver claimed outcome events through the DTO-only ERP client."""
         now = now or datetime.utcnow()
+        if self.event_client is None:
+            log.debug("erp_events_client unavailable; skipping outcome event delivery")
+            return 0
         claims = await self._claim_due_events(now=now, limit=limit)
         delivered = 0
         for claim in claims:

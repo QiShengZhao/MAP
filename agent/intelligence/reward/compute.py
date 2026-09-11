@@ -61,8 +61,8 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.models import now
-from app.domain.reward_models import RewardRecord, RewardSpec
+from agent.domain.models import now
+from agent.domain.reward_models import RewardRecord, RewardSpec
 
 # terms[i]["sign"] 的合法取值 → 符号乘子；非这两个值之一视为结构损坏
 # （RewardSpec 落库时 reward_repo 不校验 term 内部结构,详见

@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from app.domain.models import uid
+from agent.domain.models import uid
 
 
 class DriftKind(StrEnum):

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 from urllib.parse import urlsplit
 
-from app.domain.model_registry_models import DEPLOYMENT_TRANSITIONS
+from agent.domain.model_registry_models import DEPLOYMENT_TRANSITIONS
 
 
 class ModelAdmissionError(ValueError):

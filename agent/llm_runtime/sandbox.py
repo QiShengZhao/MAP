@@ -176,7 +176,7 @@ class SandboxManager:
         await cls._ensure_namespace(api, ns, tenant_id)
 
         from map_platform.db import SessionLocal
-        from app.domain.models import SandboxSession
+        from agent.domain.models import SandboxSession
         from sqlalchemy import select
         async with SessionLocal() as db:
             existing = (await db.execute(select(SandboxSession).where(
@@ -226,7 +226,7 @@ class SandboxManager:
         await load_kube()
         api = client.CoreV1Api()
         from map_platform.db import SessionLocal
-        from app.domain.models import SandboxSession
+        from agent.domain.models import SandboxSession
         from sqlalchemy import select
         async with SessionLocal() as db:
             row = (await db.execute(select(SandboxSession).where(

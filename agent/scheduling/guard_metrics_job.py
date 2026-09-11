@@ -40,7 +40,7 @@ from datetime import datetime
 from typing import Callable
 
 from map_platform.config import settings
-from app.domain import guard_models
+from agent.domain import guard_models
 from agent.engine.contracts import ContractError
 from agent.engine.rsi.guard_metrics import GuardMetric
 from agent.engine.rsi.rollback import (ActiveStateStore, AnyApplyResult,

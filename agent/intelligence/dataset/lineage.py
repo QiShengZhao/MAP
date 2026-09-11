@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from app.domain.lineage_models import EdgeType, LineageEdge
+from agent.domain.lineage_models import EdgeType, LineageEdge
 from agent.intelligence.lineage import record_edge
 
 

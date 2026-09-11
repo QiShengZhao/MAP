@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from app.domain.dataset_models import DATASET_TYPES
+from agent.domain.dataset_models import DATASET_TYPES
 
 
 class DatasetSchemaError(ValueError):

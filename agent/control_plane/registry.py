@@ -24,7 +24,7 @@ from agent.control_plane.contracts import (
     validate_secret_ref,
 )
 from agent.control_plane.policy import redact_event_payload
-from app.domain.agent_control_models import (
+from agent.domain.agent_control_models import (
     AccessPolicy, AgentBinding, Application, Capability, Connector,
     ControlPlaneAuditEvent, DataSource,
 )
@@ -1584,6 +1584,59 @@ class ControlPlaneRegistry:
             populate_existing=True)
         rows = (await self.session.scalars(statement)).all()
         return tuple(_access_policy_view(row) for row in rows)
+
+    async def register_approval(
+        self, *, approval_ref: str, role: str, tenant_id: str, env: str,
+        actor_id: str = "", idempotency_key: str = "",
+    ) -> dict[str, Any]:
+        """Record an approval issuance as a durable, secret-free audit event.
+
+        The approval reference is an opaque string the caller supplies.  The
+        registry stores only the reference, role, and granted state in a
+        control-plane audit receipt — no secret material is persisted.
+        """
+        tenant_id, env = _scope(tenant_id, env)
+        if not approval_ref.strip():
+            raise RegistryValidationError("approval_ref is required")
+        if role not in {"platform_admin", "tenant_admin"}:
+            raise RegistryValidationError(
+                "approval role must be platform_admin or tenant_admin")
+        if not idempotency_key.strip():
+            raise RegistryValidationError("idempotency_key is required")
+        self._emit(
+            action="authorization", entity_type="approval",
+            entity_id=approval_ref, tenant_id=tenant_id, env=env,
+            version="1", actor_id=actor_id,
+            idempotency_key=idempotency_key,
+            details={"role": role, "granted": True, "outcome": "allowed"})
+        await self.session.flush()
+        return {"approval_ref": approval_ref, "role": role, "granted": True,
+                "tenant_id": tenant_id, "env": env}
+
+    async def resolve_approval(
+        self, approval_ref: str, *, tenant_id: str, env: str,
+    ) -> Any:
+        """Resolve an approval reference to verifiable ``ApprovalEvidence``.
+
+        Queries durable audit receipts for an approval issuance matching the
+        exact reference, tenant, and environment.  Returns ``None`` if no
+        matching receipt exists.
+        """
+        from .policy import ApprovalEvidence
+        tenant_id, env = _scope(tenant_id, env)
+        events = await self.list_audit_events(
+            tenant_id=tenant_id, env=env, entity_type="approval",
+            entity_id=approval_ref, limit=1)
+        if not events:
+            return None
+        event = events[0]
+        details = event.details or {}
+        return ApprovalEvidence(
+            approval_ref=approval_ref,
+            approver_id=event.actor_id,
+            role=details.get("role", "tenant_admin"),
+            tenant_id=tenant_id, env=env,
+            granted=details.get("granted", True))
 
     async def revoke_access_policy(self, policy_id: str, *, tenant_id: str,
                                    env: str, actor_id: str = "",

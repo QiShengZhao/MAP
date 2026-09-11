@@ -21,8 +21,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.dataset_deletion_governance_models import DatasetPublishedObjectInventory
-from app.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
+from agent.domain.dataset_deletion_governance_models import DatasetPublishedObjectInventory
+from agent.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
 from .factory import _canonical as _factory_canonical
 
 

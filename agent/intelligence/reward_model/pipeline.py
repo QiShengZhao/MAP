@@ -14,8 +14,8 @@ import math
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
-from app.domain.model_registry_models import MODEL_TYPES
-from app.domain.training_models import TrainingRequest
+from agent.domain.model_registry_models import MODEL_TYPES
+from agent.domain.training_models import TrainingRequest
 
 
 VALID_CONSENTS = frozenset({"own_models", "shared_models"})

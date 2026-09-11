@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from sqlalchemy import select
-from app.domain.models import AgentDef
+from agent.domain.models import AgentDef
 
 HANDOFF_PREFIX = "transfer_to_"
 AGENT_TOOL_PREFIX = "ask_agent_"

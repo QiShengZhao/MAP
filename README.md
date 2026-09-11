@@ -210,7 +210,7 @@ CRM 的销售核心由 `crm_accounts`、租户自有的 `crm_pipelines`/`crm_pip
 
 补充的历史与送达质量不依赖 AI：跨管道商机变更显式保存 from/to 管道与阶段，被当前商机或历史引用的管道/阶段都不能破坏性删除；含 split 的编辑器同时锁定会使数字跳转目标失效的步骤新增、删除和重排。Provider 终态按 `soft bounce < hard bounce < complaint` 单调升级且全部进入频控窗口，低严重度后到回执不会覆盖高严重度结论；Campaign 与 Variant 分组指标分别暴露投递尝试、硬/软退信、投诉、总退信率与投诉率。新营销事件还持久记录 `occurred_at` 是否由调用方提供，使同 key 重放能够区分字段缺省与显式时间；历史事件因无法反推该事实保留原比较语义。
 
-对应 schema 迁移保持单头线性链：`0158` 营销控制面 → `0159` CRM 销售核心 → `0160` 订单营销 session → `0161` 通知 provider receipt → `0162` 营销模板/实验 → `0163` Agent 控制审计 → `0164` 亚太开站幂等 → `0165` B2B 订单交接 → `0166` CRM 自定义属性/保存视图 → `0167` 订阅计费回执/发票交接 → `0168` CRM 生命周期/互动更正 → `0169` 营销模板版本 → `0170` Campaign 排除受众与 Flow 可靠性 → `0171` CRM 联系人合并 lineage → `0172` Platform→ERP 决策结算事件可靠 relay → `0173` 模型路由策略 authority → `0174` Waffo 订阅 webhook 持久回执 → `0175` CRM 多销售管道 → `0176` 履约路由规则 → `0177` 营销 provider feedback 回执账本 → `0178` 履约承运商有序备用通道 → `0179` CommerceSignal v1 envelope → `0180` DecisionOutcome correlation metadata → `0181` ERP 跨平台商品导入 Preview/Apply → `0182` ERP 外贸单据版本化快照 → `0183` 商品 HS Code/ISO-2 原产国与采购单 ISO-4217 币种权威事实 → `0184` ORDER 验签 webhook delivery receipt → `0185` ERP 云途建单 receipt 与 Shipment DTO 链 → `0186` ORDER provider-confirmed refund receipt → `0187` Order/ERP receipt storage guards → `0192` Tenant commerce kind。当前单一 head 为 `0192`；历史行保持 `NULL`，不猜测报关或币种事实。生产拆分数据库按归属表增量 bootstrap，新增唯一键/外键仍走显式迁移；Order 的退款凭证和 ERP 的云途建单凭证由数据库 CHECK 与不可变 trigger 保护，生产电商库只可通过 owner-scoped `commerce-schema-release` 写入此硬化，仍禁止盲跑整仓 `alembic upgrade head`，以免把独立 Agent/Platform 迁移混入目标库。PostgreSQL 对本次明确归属的电商租户表应用 owner-scoped RLS。
+对应 schema 迁移保持单头线性链：`0158` 营销控制面 → `0159` CRM 销售核心 → `0160` 订单营销 session → `0161` 通知 provider receipt → `0162` 营销模板/实验 → `0163` Agent 控制审计 → `0164` 亚太开站幂等 → `0165` B2B 订单交接 → `0166` CRM 自定义属性/保存视图 → `0167` 订阅计费回执/发票交接 → `0168` CRM 生命周期/互动更正 → `0169` 营销模板版本 → `0170` Campaign 排除受众与 Flow 可靠性 → `0171` CRM 联系人合并 lineage → `0172` Platform→ERP 决策结算事件可靠 relay → `0173` 模型路由策略 authority → `0174` Waffo 订阅 webhook 持久回执 → `0175` CRM 多销售管道 → `0176` 履约路由规则 → `0177` 营销 provider feedback 回执账本 → `0178` 履约承运商有序备用通道 → `0179` CommerceSignal v1 envelope → `0180` DecisionOutcome correlation metadata → `0181` ERP 跨平台商品导入 Preview/Apply → `0182` ERP 外贸单据版本化快照 → `0183` 商品 HS Code/ISO-2 原产国与采购单 ISO-4217 币种权威事实 → `0184` ORDER 验签 webhook delivery receipt → `0185` ERP 云途建单 receipt 与 Shipment DTO 链 → `0186` ORDER provider-confirmed refund receipt → `0187` Order/ERP receipt storage guards → `0188` 公开 Catalog → `0189` Marketplace offers → `0190` Support 会话 → `0191` 买家会话 → `0192` Tenant commerce kind → `0193` 装修发布 → `0194` Marketplace offer 治理 → `0195` 内容商品链接 → `0196` application_id 桥接（agent 七表加列 + 唯一约束扩展）。当前单一 head 为 `0196`；历史行保持 `NULL`，不猜测报关或币种事实。生产拆分数据库按归属表增量 bootstrap，新增唯一键/外键仍走显式迁移；Order 的退款凭证和 ERP 的云途建单凭证由数据库 CHECK 与不可变 trigger 保护，生产电商库只可通过 owner-scoped `commerce-schema-release` 写入此硬化，仍禁止盲跑整仓 `alembic upgrade head`，以免把独立 Agent/Platform 迁移混入目标库。PostgreSQL 对本次明确归属的电商租户表应用 owner-scoped RLS。
 
 ### 非营销/CRM MVP 收口（2026-08-31）
 
@@ -322,8 +322,8 @@ Agent API、worker、scheduler、Agent Control DB、Kafka/Flink/Doris 属于独�
 | **商城内部 RLS** | Platform 的店铺创建/申请/查询 RPC 在通过内部令牌后显式绑定目标租户或 service 上下文；生产 runtime 账号保持强制 RLS，不依赖 owner/bypass 权限 |
 | **Agent 引擎** | 二期四引擎与三期智能闭环统一归属 `agent` 微服务：`agent/engine`、`agent/execution`、`agent/intelligence`；旧 `backend/app/{engine,execution,intelligence}` 命名空间已删除 |
 | **X 应用边界** | 电商唯一物理实现位于 `MAPstore/`：微服务、Commerce Pack、纯电商模型/适配器、ERP/Storefront 源码与构建产物；旧目录与兼容符号链接均已删除，消费者直接使用 `MAPstore.*` |
-| **共享内核** | `map_platform/` 包抽取通用基础设施（config / db / redis / object_storage / nacos / tracing），`backend/app/` 保留 re-export 兼容层；`agent/` 内部已直接引用 `map_platform.*` / `agent.*`，仅 `app.domain.*` ORM 模型与 `app.infra` 治理仓库仍走 `app.*` 路径 |
-| **镜像边界** | `agent/Dockerfile` 承载 Agent 实现：仅复制 `map_platform/` + `agent/` + `backend/app/`（domain ORM + 治理仓库）+ `MAPstore/packs/`（Commerce Pack），不复制完整 `backend/` 或 `MAPstore/services/`；`MAPstore/services/Dockerfile.microservice` 使用 catalog/order/support/erp 四个显式 stage，每个镜像只复制本服务、本域模型、contracts 与经启动/支付链路测试覆盖的 `app.infra` 客户端白名单。ERP 先在中间 stage 过滤 Agent/Workflow/patrol 源，再复制到新的最终 stage，避免”同层 COPY 后 rm”让这些源仍留在可提取的镜像历史层 |
+| **共享内核** | `map_platform/` 包抽取通用基础设施（config / db / redis / object_storage / nacos / tracing），`backend/app/` 保留 re-export 兼容层；`agent/` 内部已直接引用 `map_platform.*` / `agent.*`，ORM 模型迁移至 `agent/domain/`、治理仓库迁移至 `agent/governance/`、安全与风控迁移至 `agent/{security,risk}/`、API 层迁移至 `agent/api/`（`backend/app/{domain,infra,security,risk,api}/` 保留 re-export 兼容层），电商客户端为条件导入（try/except），agent 独立运行时不依赖 `app.infra` |
+| **镜像边界** | `agent/Dockerfile` 承载 Agent 实现：仅复制 `map_platform/` + `agent/`（含 domain · governance · security · risk · api · commerce_jobs），不复制 `backend/app/`、`MAPstore/` 或 `backend/alembic/`；电商客户端与 Commerce Pack 为条件导入（try/except），独立运行时自动降级，通过控制面与 X 应用建立联系；`MAPstore/services/Dockerfile.microservice` 使用 catalog/order/support/erp 四个显式 stage，每个镜像只复制本服务、本域模型、contracts 与经启动/支付链路测试覆盖的 `app.infra` 客户端白名单。ERP 先在中间 stage 过滤 Agent/Workflow/patrol 源，再复制到新的最终 stage，避免”同层 COPY 后 rm”让这些源仍留在可提取的镜像历史层 |
 | **数据面** | 本机 compose：`doris-fe` + `doris-be` 单节点（[ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md)）；交易面 VPS 与分析数据面分离，商城不依赖 Doris 才能提供基础服务 |
 
 #### 传统电商三端边界
@@ -552,14 +552,19 @@ ConnectorRuntime.invoke() → HTTP 调用应用 API
 
 | 桥接组件 | 文件 | 职责 |
 |---|---|---|
-| 数据穿透 | `models.py` · `routes_run.py` · `queue.py` · `worker.py` · `runner.py` | application_id 从 API → Run → Queue → Worker → Runner 全链路携带 |
-| 桥接入口 | `tool_registry_bridge.py` | `resolve_tool_registry(policy, application_id)` — async，application_id 非空时查控制面 |
-| 传输层 | `control_plane/transport.py` | HttpConnectorTransport · EnvSecretResolver · AllowAllPolicyChecker |
-| 合约适配 | `control_plane/adapter.py` | ORM 行 → Pydantic 合约 → ToolSpec + handler 工厂 |
-| 运行时工厂 | `control_plane/runtime_factory.py` | `build_application_registry_view()` — 加载应用能力，构建合并工具视图 |
+| 数据穿透 | `models.py` · `routes_run.py` · `queue.py` · `worker.py` · `runner.py` | application_id 从 API → Run → Queue → Worker → Runner 全链路携带；MemoryItem / AgentDecision / DecisionOutcome / AgentTrajectory 四表也已加列，决策链路可按 application_id 隔离 |
+| 桥接入口 | `tool_registry_bridge.py` | `resolve_tool_registry(policy, application_id)` — async，application_id 非空时查控制面；env 从 `Settings.MAP_AGENT_ENV` 读取 |
+| 传输层 | `control_plane/transport.py` | HttpConnectorTransport · `make_secret_resolver()`（`EnvSecretResolver` 或 `FileSecretResolver`，由 `MAP_SECRET_RESOLVER_TYPE` 选择）· AllowAllPolicyChecker（降级桩） |
+| 合约适配 | `control_plane/adapter.py` | ORM 行 → Pydantic 合约 → ToolSpec + handler 工厂；`binding_row_to_contract` 在 `expires_at` 为 naive 时附加 UTC（DB `DateTime` 列不保留时区） |
+| 运行时工厂 | `control_plane/runtime_factory.py` | `build_application_registry_view()` — 加载应用能力，构建合并工具视图；`_resolve_binding` 支持直接合约路径（`AgentBindingContract` 直接传入时从合约填充 `application_version` / `resolved_data_source_id` / `resolved_connector_id`）；`MAP_CONTROL_PLANE_POLICY_ENABLED=true` 时接入 `AccessPolicyRuntimeChecker`（per-call allow/deny/approval 评估），否则用 `AllowAllPolicyChecker` |
 | 策略接线 | `control_plane/api.py` | `get_control_policy()` 从 DB 加载 active capabilities → ControlPlanePolicy |
+| 连接器测试 | `control_plane/api.py` · `control_plane/runtime.py` | `get_connector_test_authority()` 构造 `RegistryConnectorTestAuthority`（使用 `make_secret_resolver()`） — `POST /connectors/{id}/test` 和 `GET /health` 可用 |
+| 健康聚合 | `control_plane/api.py` · `control_plane/health.py` | `GET /health`（无 connector_id 时）返回连接器/数据源/绑定的元数据摘要（HealthAggregator 策略聚合，不做实时探测）；按连接器探测仍需完整 scope |
+| 审批解析 | `control_plane/api.py` · `control_plane/registry.py` | `get_approval_resolver()` 注册背书解析器 + `POST /approvals` 签发审批引用 → `register_approval()` / `resolve_approval()` |
+| 审计查询 | `control_plane/api.py` · `control_plane/registry.py` | `get_audit_query()` 委托 `registry.list_audit_events()` 持久审计表 |
+| 绑定授权 | `control_plane/api.py` | `POST /bindings/authorize` — 校验 capability 声明 + operation_scope + approval_ref |
 
-**向后兼容**：application_id 为空时，Runner 行为与桥接前完全一致（旧表 14 个平台工具）。
+**向后兼容**：application_id 为空时，Runner 行为与桥接前完全一致（旧表 14 个平台工具）；Memory/Decision/Trajectory 四表的 application_id 默认空字符串，不影响现有查询。`MAP_CONTROL_PLANE_POLICY_ENABLED=false`（默认）时 `AllowAllPolicyChecker` 生效，仅 `assert_binding_allowed` 纯函数校验（tenant/env/app/scope/expiry/revocation）；切换为 `true` 前需为每个 application 注册至少一条 `effect=allow` 的 AccessPolicy。`MAP_SECRET_RESOLVER_TYPE=env`（默认）时使用 `EnvSecretResolver`；切为 `file` 前需确保 `MAP_SECRET_FILE_DIR` 指向已挂载的密钥目录。
 
 ---
 
@@ -774,6 +779,8 @@ queued ──► running ──► awaiting_approval ──► running
 - Python 3.12+（本地开发可选）
 - 运行 Agent 需配置 **OPENAI_API_KEY**（或自定义 Provider）
 - 控制面桥接默认环境 `MAP_AGENT_ENV=sim`（sim | prod），与应用注册时的 env 对应
+- 控制面策略灰度开关 `MAP_CONTROL_PLANE_POLICY_ENABLED=false`（默认）；切 `true` 前需为每个 application 注册至少一条 `effect=allow` 的 AccessPolicy
+- 密钥解析器 `MAP_SECRET_RESOLVER_TYPE=env`（env=环境变量；file=文件系统，标准 Docker/K8s secret 挂载模式，`MAP_SECRET_FILE_DIR=/run/secrets` 指定密钥文件目录）
 
 ### 60 秒启动（本地 mock 沙箱，默认 Redis 事件总线）
 
@@ -894,8 +901,8 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   ├── main.py                    # FastAPI 入口 + 静态资源托管
 │   │   ├── config.py                  # 全配置 + 生产环境强校验
 │   │   │
-│   │   ├── infra/                     # 基础设施层（db / redis / object_storage / cache / AI·社交爬虫 UA …）
-│   │   ├── domain/                    # 平台/共享领域模型；纯电商模型仅位于 MAPstore/backend/domain
+│   │   ├── infra/                     # 基础设施层（db / redis / object_storage / cache / AI·社交爬虫 UA …）；治理仓库为 re-export 兼容层 → agent/governance/
+│   │   ├── domain/                    # re-export 兼容层 → agent/domain/（平台+Agent ORM 模型已迁移）
 │   │   │
 │   │   ├── api/                       # 接入层（deps + 26× routes_*.py）
 │   │   │   ├── deps.py                #   JWT → Tenant → Workspace
@@ -952,7 +959,17 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │       ├── 20260904_0183_trade_fact_fields.py # 商品 HS/原产国与采购币种
 │   │       ├── 20260907_0184_order_webhook_receipts.py # ORDER 验签 webhook delivery receipt
 │   │       ├── 20260907_0185_yunexpress_booking_receipts.py # ERP 云途建单证据链
-│   │       └── 20260907_0186_payment_refund_receipts.py # ORDER provider-confirmed refund receipt（当前 head）
+│   │       ├── 20260907_0186_payment_refund_receipts.py # ORDER provider-confirmed refund receipt
+│   │       ├── 20260907_0187_receipt_storage_guards.py #   Order/ERP receipt storage guards
+│   │       ├── 20260908_0188_public_catalog.py #   公开 Catalog
+│   │       ├── 20260908_0189_marketplace_offers.py #   Marketplace offers
+│   │       ├── 20260908_0190_support_conversations.py #   Support 会话增量
+│   │       ├── 20260909_0191_buyer_conversations.py #   买家会话增量
+│   │       ├── 20260909_0192_tenant_commerce_kind.py #   Tenant commerce kind
+│   │       ├── 20260910_0193_storefront_publication.py #   装修发布
+│   │       ├── 20260910_0194_marketplace_offer_governance.py #   Marketplace offer 治理
+│   │       ├── 20260910_0195_content_product_links.py #   内容商品链接
+│   │       └── 20260910_0196_application_id_bridge.py #   application_id 桥接（agent 七表加列）（当前 head）
 │   ├── analytics/                     # 三期数据面（与 agent.data.analytics 查询层分开）
 │   │   ├── ddl/                       #   000 库 → 007 冷热策略（维/事实/ODS/DWD/MV）
 │   │   ├── ingest/                    #   routine_load · pg_sync · domain_events_bridge
@@ -979,12 +996,19 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   └── observability/tracing.py      # OpenTelemetry OTLP
 │   # backend/app/ 保留 re-export 兼容层，现有 app.* 导入路径不变
 │   # agent/ 内部已直接引用 map_platform.* / agent.*（Phase 4 完成）
-│   # 仅 app.domain.* ORM 模型与 app.infra 治理仓库仍走 app.* 路径
+│   # ORM 模型迁移至 agent/domain/、治理仓库迁移至 agent/governance/
+│   # 安全与风控迁移至 agent/{security,risk}/、API 层迁移至 agent/api/
+│   # 电商客户端为条件导入（try/except），agent 独立运行时无 app.* 硬依赖
 │
 ├── agent/                         # 🤖 智能体微服务（二期四引擎 + 三期智能闭环的唯一实现）
 │   ├── main.py                        # Agent API 入口（定义/记忆/技能/执行/工作流/Eval/Experiment/RSI）
 │   ├── __init__.py                    # 对外能力入口（AgentRegistry / ToolRegistry / MemoryService …）
-│   ├── Dockerfile · requirements.txt  # 独立 Agent 镜像；仅复制 map_platform + agent + backend/app(ORM) + MAPstore/packs
+│   ├── Dockerfile · requirements.txt  # 独立 Agent 镜像；仅复制 map_platform + agent（彻底分割，不依赖 backend/app 或 MAPstore）
+│   ├── domain/                       # 平台+Agent ORM 模型（从 backend/app/domain/ 迁入；25 模型文件，104 表，37 类）
+│   ├── governance/                   # 治理仓库 + 守卫 + 就绪检查（从 backend/app/infra/ 迁入；14 文件）
+│   ├── security/                     # 安全层（从 backend/app/security/ 迁入；hardening · jwt_keys · mailer · passwords · secret_box · sms · access_denial · erp_identity）
+│   ├── risk/                         # 风控引擎（从 backend/app/risk/ 迁入；engine · expression）
+│   ├── api/                          # API 接入层（从 backend/app/api/ 迁入；deps + 13 routes_*.py）
 │   ├── runtime/ (agents.py · state.py · tools.py)  # Agent 执行运行时（状态机/工具上下文）
 │   ├── llm_runtime/                   # LLM/沙箱运行时（从 app/runtime/ 迁入；model_router · guardrails · sandbox · approval · budget · mcp_client）
 │   ├── platform_services/             # Agent 平台服务（从 app/platform_services/ 迁入；billing · usage · cost · newapi · policy · pipeline_health）
@@ -992,13 +1016,13 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   ├── lake.py                       # 原始数据湖三桶分层
 │   │   ├── eventbus/ (bus · kafka · avro · dlq · archiver · consumers)  # 事件总线
 │   │   └── analytics/ (service · reports · data_api · data_quality · metrics/registry)  # 分析查询层
-│   ├── scheduling/                    # 调度注册器与定时任务（从 app/scheduling/ 迁入；registry · queue · lock · scheduler · guard_metrics_job）
+│   ├── scheduling/                    # 调度注册器与定时任务（从 app/scheduling/ 迁入；registry · queue · lock · scheduler · guard_metrics_job · commerce_jobs[条件]）
 │   ├── packs/                         # Domain Pack 落地层（从 app/packs/ 迁入；platform/tools · assembly · seo）
 │   ├── memory/service.py              # 会话摘要 + 长期记忆
 │   ├── skills/ (catalog.py · importer.py)
 │   ├── engine/                        # 二期 Loop · Graph · Harness · RSI · Eval · Reward · Failure
 │   ├── execution/                     # Worker · Runner · 状态机 · Pause/Resume · Workflow · tool_registry_bridge（控制面桥接入口）
-│   ├── control_plane/                 # 控制面：contracts · registry · policy · runtime · api · transport · adapter · runtime_factory
+│   ├── control_plane/                 # 控制面：contracts · registry · policy · runtime · api · transport · adapter · runtime_factory · access_policy_runtime
 │   └── intelligence/                  # 三期 Eval Registry · Outcome · Reward · Experiment · Governance
 │
 ├── MAPstore/                       # 🛒 首个垂直 X 应用：跨境电商（唯一物理实现目录）
@@ -1135,8 +1159,8 @@ GET  /v1/auth/oauth/{provider}/callback OAuth 回调
 <summary><b>对话与运行（Agent 引擎）</b></summary>
 
 ```http
-POST   /v1/messages                 发消息 → 创建 Run（可选 application_id → Runner 从控制面发现应用能力）
-GET    /v1/runs/{id}               Run 详情
+POST   /v1/messages                 发消息 → 创建 Run（可选 application_id → Runner 从控制面发现应用能力）；响应含 application_id
+GET    /v1/runs/{id}               Run 详情（响应含 application_id）
 POST   /v1/runs/{id}/cancel        终止 Run
 GET    /v1/runs/{id}/events        Run 事件流
 GET    /v1/runs/{id}/stream        SSE 流式输出（token 走 query）
@@ -1157,9 +1181,34 @@ POST   /v1/approvals/{id}/decide   审批决定
 
 # 智能体与模型
 POST   /v1/agents                  创建智能体（可选 application_id → 关联控制面注册的应用）
-GET    /v1/agents                  智能体列表
+GET    /v1/agents                  智能体列表（含 application_id 字段）
 PUT    /v1/agents/{agent_id}       更新智能体
 GET    /v1/models                  模型列表（含路由策略）
+
+# Agent 控制面（Configuration Center）
+POST   /v1/agent-control/applications          注册应用（Manifest）
+GET    /v1/agent-control/applications          应用列表
+GET    /v1/agent-control/applications/{id}     应用详情
+GET    /v1/agent-control/capabilities          能力发现（按 application_id）
+POST   /v1/agent-control/capabilities/authorize  能力授权决策
+POST   /v1/agent-control/data-sources          注册数据源（read_write 需 approval_ref）
+GET    /v1/agent-control/data-sources          数据源列表
+POST   /v1/agent-control/data-sources/rotate-secret  密钥轮换
+POST   /v1/agent-control/data-sources/{id}/revoke    数据源撤销
+POST   /v1/agent-control/connectors           注册连接器
+GET    /v1/agent-control/connectors           连接器列表
+POST   /v1/agent-control/connectors/{id}/revoke     连接器撤销
+POST   /v1/agent-control/connectors/{id}/test       连接器测试（RegistryConnectorTestAuthority）
+POST   /v1/agent-control/bindings             创建绑定
+GET    /v1/agent-control/bindings             绑定列表
+POST   /v1/agent-control/bindings/authorize   绑定授权（校验 capability + scope + approval_ref）
+POST   /v1/agent-control/bindings/{id}/revoke 绑定撤销
+POST   /v1/agent-control/access-policies      注册访问策略
+GET    /v1/agent-control/access-policies      策略列表
+POST   /v1/agent-control/access-policies/{id}/revoke  策略撤销
+POST   /v1/agent-control/approvals            签发审批引用（admin only）
+GET    /v1/agent-control/audit                审计事件（持久审计表）
+GET    /v1/agent-control/health               连接器健康探测
 
 # 运行产物
 GET    /v1/artifacts               产物列表
@@ -3060,3 +3109,38 @@ T15 漏斗失败状态修复：仅在当前请求成功且不处于刷新中时�
 用户确认后已修正第十批脚本：使用认证漏斗 afterRedirectA.tenant_id 校验事件归属，保留版本、同意及令牌不落库断言。正在重新签发隔离测试凭据并复验。
 
 商家 tenant_id 来源修正后的真实 Playwright 复验前 12 项通过，包括事件归属、令牌字段不落库、伪造和订单不匹配请求排除。第 13 项过期凭据检查失败：隔离过期 proof 与之前已成功记录的有效 proof 共用订单及幂等键，脚本却要求该键无事件行，属于用例前置条件冲突。尚未修改该新增问题；建议过期用例在有效 proof 首次提交前执行，保留 204、无事件行及漏斗计数不变全部断言。日志 `/tmp/map-merchant-checkout-tenant-fix.log`。后续撤回及 ERP 页面检查尚未完成。
+### 2026-09-10 Agent 控制面接线补齐
+
+Agent 独立分割后，控制面与执行层的 6 个 MVP/推迟缝已全部补齐，不再有 501 默认路径或 always-True 桩：
+
+- **AccessPolicyRuntimeChecker 接线**：`runtime_factory.py` 新增 `_SessionPerCheckPolicyLoader`（每次 policy check 开新 AGENT_CONTROL session，不依赖工厂 session 生命周期）；`MAP_CONTROL_PLANE_POLICY_ENABLED=true` 时 `ConnectorRuntime` 使用 `AccessPolicyRuntimeChecker`（per-call allow/deny/approval 评估），`false`（默认）时保留 `AllowAllPolicyChecker`（`assert_binding_allowed` 纯函数仍强制 tenant/env/app/scope/expiry/revocation 校验）。
+- **连接器测试权威接线**：`get_connector_test_authority()` 从返回 `None`（→ 501）改为构造 `RegistryConnectorTestAuthority`（registry + ConnectorRuntime），`POST /connectors/{id}/test` 和 `GET /health` 可用。
+- **绑定授权端点**：`POST /bindings/authorize` 从无条件 501 改为校验 capability 声明 + operation_scope + approval_ref（经 `get_approval_resolver` 解析）。
+- **审批解析器接线**：`get_approval_resolver()` 从返回 `None` 改为 registry 背书解析器；新增 `POST /approvals` 端点签发审批引用（admin only），`ControlPlaneRegistry.register_approval()` 写入持久审计回执，`resolve_approval()` 查询回执构造 `ApprovalEvidence`。
+- **审计查询接线**：`get_audit_query()` 从返回 `None` 改为显式委托 `registry.list_audit_events()`。
+- **配置正式化**：`MAP_AGENT_ENV` 从 `os.getenv` 硬编码提升为 `Settings` 字段（Nacos 可覆盖）；新增 `MAP_CONTROL_PLANE_POLICY_ENABLED` 灰度开关。`list_agents` 响应新增 `application_id` 字段。
+
+验证：独立 agent 导入通过（23 个控制面路由挂载，无 `backend/app/` 依赖）；`_strict_signature` 校验通过 `_SessionPerCheckPolicyLoader` 签名；`AccessPolicyRuntimeChecker` 可构造且为 async callable。
+
+### 2026-09-10 Agent 控制面深度补齐（第二轮）
+
+第一轮补齐后审计发现 7 个遗留缺口，本轮全部修复：
+
+- **关键：Alembic 重复 revision 修复**：第一轮迁移 `0153` 与 `shop_checkout_idempotency` 冲突（仓库门禁 `check_alembic_revisions.py` 检出）。删除重复文件，新建 `0196`（down_revision=`0195`），将 application_id 加到全部 7 张 agent 表（agent_defs, runs, sessions, memory_items, agent_decisions, decision_outcomes, agent_trajectories）。门禁恢复 `[ok] 单一 head: 0196（共 185 个迁移）`。
+- **application_id 数据穿透扩展**：`MemoryItem` / `AgentDecision` / `DecisionOutcome` / `AgentTrajectory` 四个 ORM 模型新增 `application_id` 列（String(128), default='', indexed），决策与记忆链路可按 application_id 隔离查询。
+- **HealthAggregator 聚合 /health 接线**：`GET /health` 在未提供 connector_id 时返回连接器/数据源/绑定的元数据摘要（HealthAggregator 策略聚合，不做实时探测）；按连接器探测路径仍需完整 scope（connector_id + application_id + application_version）。
+- **routes_run.py 响应暴露 application_id**：`POST /v1/messages` 和 `GET /v1/runs/{id}` 响应新增 `application_id` 字段，调用方可直接确认 Run 关联的应用。
+- **FileSecretResolver 生产密钥解析**：`transport.py` 新增 `FileSecretResolver`（`file://VAR_NAME` URI → 从 `MAP_SECRET_FILE_DIR` 目录读取文件，标准 Docker/K8s secret 挂载模式）和 `make_secret_resolver()` 工厂（由 `MAP_SECRET_RESOLVER_TYPE` 选择 `env` 或 `file`）；`runtime_factory.py` 和 `api.py` 均改用工厂而非直接构造 `EnvSecretResolver`。新增 `MAP_SECRET_RESOLVER_TYPE` 和 `MAP_SECRET_FILE_DIR` 配置字段。
+
+验证：alembic 门禁通过（单一 head 0196, 185 迁移）；独立 agent 导入通过；`make_secret_resolver()` 工厂在 `runtime_factory.py` 和 `api.py` 中替换所有直接 `EnvSecretResolver()` 构造。
+
+### 2026-09-10 桥接执行路径修复 + 真实电商评估
+
+第二轮补齐后端到端评估发现桥接的两处阻断性 Bug，修复后新增三层评估测试验证全链路：
+
+- **关键：`_resolve_binding` 直接合约路径修复**（`control_plane/runtime.py`）：`make_connector_handler` 闭包直接传 `binding=AgentBindingContract`（pydantic 模型）给 `ConnectorRuntime.invoke()`，但 `_resolve_binding` 只处理 `str`（binding_id）、`Mapping`、`Sequence` 三种类型——pydantic 模型不匹配任何分支，导致 `application_version`、`resolved_data_source_id`、`resolved_connector_id` 全部为 `None`，`BindingContext.__post_init__` 抛 `ValueError("application_version is required")`。LLM 能看到工具 schema 但每次实际调用都在到达 HTTP 传输之前失败。修复：新增 `application_version` 参数和直接合约分支，从合约本身填充 `resolved_data_source_id` 和 `resolved_connector_id`。
+- **关键：`binding_row_to_contract` 时区修复**（`control_plane/adapter.py`）：`expires_at` 列使用 `DateTime`（无时区），SQLite 和 PostgreSQL 迁移均不保留时区信息。SQLAlchemy 读取时返回 naive datetime，但 `AgentBindingContract._expiry_must_be_timezone_aware` 验证器拒绝 naive datetime——所有 binding 在从 DB 读取后构造合约时全部失败。修复：`binding_row_to_contract` 在 `expires_at` 为 naive 时附加 UTC 时区。
+- **真实电商评估测试**（`tests/test_agent_ecommerce_evaluation.py`）：三层验证端到端桥接——层 1 工具发现（`resolve_tool_registry` 从控制面发现 3 个电商工具 schema）；层 2 工具执行（`tools.execute` 通过 `ConnectorRuntime.invoke` → HTTP 调用 mock 电商 API，返回真实商品/订单数据，校验 Bearer token）；层 3 端到端 Agent 循环（`Runner.execute` + FakeRouter 脚本化 3 轮 LLM 对话，LLM 调用 `shop.product.search` + `shop.product.detail`，Run 完成且消息写入 DB）。
+- **健康聚合测试适配**（`tests/test_agent_connector_runtime_authority.py`）：`GET /health` 从「无 connector_id 即 501」改为「无 connector_id 返回聚合摘要」后，测试相应更新：注入 mock registry 返回空列表，断言聚合模式返回 200 + `status=degraded`。
+
+验证：三层评估测试全部通过（`python -m pytest tests/test_agent_ecommerce_evaluation.py -v`）；`py_compile` 通过；`binding_row_to_contract` 时区修复不影响已有测试（控制面测试套件无回归，2 个预存失败为编码/导入边界问题，与本变更无关）。

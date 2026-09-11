@@ -73,15 +73,15 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.eval_models import (EvalRegistryCase, EvalRegistryResult,
+from agent.domain.eval_models import (EvalRegistryCase, EvalRegistryResult,
                                     EvalRegistryRun, EvalRegistrySuite,
                                     EvalRegistryThreshold)
-from app.domain.models import TenantPolicy, now
+from agent.domain.models import TenantPolicy, now
 from agent.engine.contracts import ContractError, EvalCase, EvalSuite, Expr, Snapshot
 from agent.engine.eval import scoring as scoring_registry
 from agent.engine.eval.runner import Decider, DecisionRecord, run_suite
 from agent.engine.registry import ToolRegistry
-from app.infra import eval_registry_repo as repo
+from agent.governance import eval_registry_repo as repo
 
 
 class EvalServiceError(Exception):

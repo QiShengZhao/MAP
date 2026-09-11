@@ -8,7 +8,7 @@ from aiokafka import AIOKafkaConsumer
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from map_platform.config import settings
-from app.domain.models import RunEvent
+from agent.domain.models import RunEvent
 from agent.data.eventbus.bus import decode_value
 from agent.data.eventbus.dlq import send_to_dlq
 from agent.data.eventbus.kafka_client import _security_kwargs

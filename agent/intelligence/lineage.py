@@ -76,7 +76,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.lineage_models import EdgeType, LineageEdge
+from agent.domain.lineage_models import EdgeType, LineageEdge
 
 log = logging.getLogger("lineage")
 

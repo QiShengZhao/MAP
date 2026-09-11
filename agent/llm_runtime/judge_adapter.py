@@ -98,7 +98,7 @@ async def _record_judge_usage(tenant_id: str, model: str, result, *,
     不落库失败不抛:计量是旁路,不能把已经成功的 Judge 调用变成失败
     ——``JudgeCallError`` 只应该在模型调用本身失败时抛出。
     """
-    from app.domain.models import UsageRecord
+    from agent.domain.models import UsageRecord
     from map_platform.db import session_for
     from map_platform.db_bindings import PLATFORM
 

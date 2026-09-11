@@ -1,5 +1,5 @@
 from map_platform.object_storage import object_storage
-from app.domain.models import Artifact
+from agent.domain.models import Artifact
 
 class ArtifactService:
     @staticmethod

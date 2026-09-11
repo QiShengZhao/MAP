@@ -122,10 +122,10 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.eval_models import EvalRegistryRun, EvalRegistrySuite
+from agent.domain.eval_models import EvalRegistryRun, EvalRegistrySuite
 from agent.domain.models import AgentDecision, DecisionOutcome
 from map_platform import db as db_mod
-from app.infra import eval_registry_repo as repo
+from agent.governance import eval_registry_repo as repo
 from map_platform.db_bindings import PLATFORM
 from map_platform.redis_client import redis_client
 
@@ -501,7 +501,7 @@ async def _get_or_create_threshold(session: AsyncSession, *, suite_key: str,
     service``——避免仅为复用四行 select-or-insert 逻辑而在两个本可以
     互不依赖的编排模块之间建立 import 关系（``regression.py`` 同样不
     依赖 ``service.py``，是这个包内已经确立的先例）。"""
-    from app.domain.eval_models import EvalRegistryThreshold
+    from agent.domain.eval_models import EvalRegistryThreshold
     row = await session.scalar(select(EvalRegistryThreshold).where(
         EvalRegistryThreshold.tenant_id == tenant_id,
         EvalRegistryThreshold.suite_key == suite_key))
@@ -518,7 +518,7 @@ async def latest_report(session: AsyncSession, *, suite_key: str,
                         tenant_id: str = ""):
     """最近一次已落库的周报行——``GET /v1/eval/suites/{suite_key}/
     divergence`` 的数据源，只读，不触发新的判定/告警/冻结。"""
-    from app.domain.eval_models import EvalRegistryDivergenceReport
+    from agent.domain.eval_models import EvalRegistryDivergenceReport
     return await session.scalar(
         select(EvalRegistryDivergenceReport)
         .where(EvalRegistryDivergenceReport.tenant_id == tenant_id,

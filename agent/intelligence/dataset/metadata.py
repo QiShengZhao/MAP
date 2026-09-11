@@ -19,7 +19,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
+from agent.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
 
 
 class DatasetMetadataError(ValueError):

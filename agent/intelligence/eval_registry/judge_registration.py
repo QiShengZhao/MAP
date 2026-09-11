@@ -22,9 +22,9 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.eval_models import EvalRegistryEvaluator, EvalRegistryError
+from agent.domain.eval_models import EvalRegistryEvaluator, EvalRegistryError
 from agent.engine.eval.judge import JudgeRubric, ModelIdentity
-from app.infra import eval_registry_repo as repo
+from agent.governance import eval_registry_repo as repo
 
 _LLM_JUDGE = "llm_judge"
 _PAIRWISE_JUDGE = "pairwise_judge"

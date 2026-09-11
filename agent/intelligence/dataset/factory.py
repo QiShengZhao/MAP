@@ -631,7 +631,7 @@ class DatasetRepository:
         if self.session.in_transaction():
             raise DatasetFactoryResultConflict("factory result transaction is active")
         from sqlalchemy import select
-        from app.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
+        from agent.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
         async with self.session.begin():
             dataset = await self.session.scalar(select(Dataset).where(
                 Dataset.tenant_id == tenant_id, Dataset.name == dataset_name))
@@ -704,7 +704,7 @@ class DatasetRepository:
 
     async def create_dataset(self, *, tenant_id: str, name: str,
                              dataset_type: str, **kwargs: Any) -> Any:
-        from app.domain.dataset_models import Dataset
+        from agent.domain.dataset_models import Dataset
         row = Dataset(tenant_id=tenant_id, name=name, dataset_type=dataset_type, **kwargs)
         self.session.add(row)
         await self.session.flush()
@@ -713,7 +713,7 @@ class DatasetRepository:
     async def create_version(self, *, dataset_id: str, tenant_id: str, env: str,
                              manifest_uri: str, manifest_hash: str,
                              version: int = 1, **kwargs: Any) -> Any:
-        from app.domain.dataset_models import DatasetVersion
+        from agent.domain.dataset_models import DatasetVersion
         row = DatasetVersion(
             dataset_id=dataset_id, tenant_id=tenant_id, env=env,
             version=version, manifest_uri=manifest_uri,
@@ -724,7 +724,7 @@ class DatasetRepository:
 
     async def _version(self, version_id: str) -> Any:
         from sqlalchemy import select
-        from app.domain.dataset_models import DatasetVersion
+        from agent.domain.dataset_models import DatasetVersion
         return (await self.session.execute(
             select(DatasetVersion).where(DatasetVersion.id == version_id)
         )).scalar_one()

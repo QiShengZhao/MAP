@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from map_platform.config import settings
 from map_platform.db import SessionLocal
-from app.domain.models import BillingAccount
+from agent.domain.models import BillingAccount
 from agent.platform_services.newapi import get_client
 
 log = logging.getLogger("newapi-sync")

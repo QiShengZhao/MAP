@@ -685,6 +685,7 @@ class ConnectorRuntime:
         tenant_id: str, env: str,
         capability: CapabilityContract | None,
         connector: ConnectorContract | None,
+        application_version: str | None = None,
     ) -> BindingContext:
         resolved: Any = binding
         if isinstance(binding, str):
@@ -704,7 +705,7 @@ class ConnectorRuntime:
                 raise
             except Exception as exc:
                 raise BindingResolutionError("binding resolver failed", cause=exc) from exc
-        application_version = None
+        resolved_application_version = None
         resolved_data_source_id = None
         resolved_connector_id = None
         if isinstance(resolved, BindingContext):
@@ -712,7 +713,7 @@ class ConnectorRuntime:
         if isinstance(resolved, Mapping):
             capability = resolved.get("capability", capability)
             connector = resolved.get("connector", connector)
-            application_version = resolved.get("application_version")
+            resolved_application_version = resolved.get("application_version")
             resolved_data_source_id = resolved.get("resolved_data_source_id")
             resolved_connector_id = resolved.get("resolved_connector_id")
             resolved = resolved.get("binding", resolved)
@@ -720,7 +721,18 @@ class ConnectorRuntime:
             if len(resolved) != 3:
                 raise BindingResolutionError("binding resolver must return binding context")
             capability, resolved, connector = resolved
+        else:
+            # Direct-contract path: binding was passed as an AgentBindingContract
+            # (or coerced to one) without a binding_resolver.  Populate the
+            # BindingContext fields from the contracts and the caller-supplied
+            # application_version so _authorize can verify consistency.
+            resolved_application_version = application_version
         binding_contract = _as_contract(resolved, AgentBindingContract, "binding")
+        if resolved_data_source_id is None:
+            resolved_data_source_id = binding_contract.data_source_id
+        if resolved_connector_id is None and connector is not None:
+            resolved_connector_id = _as_contract(
+                connector, ConnectorContract, "connector").connector_id
         if capability is None or connector is None:
             raise BindingResolutionError(
                 "resolved binding must include capability and connector")
@@ -729,7 +741,7 @@ class ConnectorRuntime:
                 capability=_as_contract(capability, CapabilityContract, "capability"),
                 binding=binding_contract,
                 connector=_as_contract(connector, ConnectorContract, "connector"),
-                application_version=application_version,
+                application_version=resolved_application_version,
                 resolved_data_source_id=resolved_data_source_id,
                 resolved_connector_id=resolved_connector_id,
             )
@@ -905,7 +917,8 @@ class ConnectorRuntime:
         application_version = application_version or app_version
         context = await self._resolve_binding(
             binding, tenant_id=tenant_id, env=env,
-            capability=capability, connector=connector)
+            capability=capability, connector=connector,
+            application_version=application_version)
         capability, binding_contract, connector = await self._authorize(
             context, tenant_id=tenant_id, env=env,
             operation=operation, operation_scope=operation_scope,
@@ -970,7 +983,8 @@ class ConnectorRuntime:
     ) -> TransportResult:
         context = await self._resolve_binding(
             binding, tenant_id=tenant_id, env=env,
-            capability=capability, connector=connector)
+            capability=capability, connector=connector,
+            application_version=application_version)
         requested_scopes = (operation_scope,) if isinstance(operation_scope, str) else tuple(operation_scope)
         if not requested_scopes:
             raise AuthorizationRuntimeError("operation scope is required")

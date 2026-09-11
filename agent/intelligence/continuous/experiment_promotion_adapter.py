@@ -19,7 +19,7 @@ from typing import Any, Mapping
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.infra import experiment_repo
+from agent.governance import experiment_repo
 
 from .promotion import PromotionRequest
 

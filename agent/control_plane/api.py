@@ -34,10 +34,11 @@ from agent.control_plane.runtime import (
     AuthorizationRuntimeError, BindingResolutionError, ConnectorEndpointError,
     ConnectorTestAuthority, ConnectorTestView, ConnectorTimeoutError,
     ControlPlaneRuntimeError, NetworkTransportError, ProviderResponseError,
-    SecretResolutionError, TransportResult, TransportRuntimeError,
-    UnsupportedConnectorError,
+    RegistryConnectorTestAuthority, SecretResolutionError, TransportResult,
+    TransportRuntimeError, UnsupportedConnectorError,
 )
-from app.api.deps import AuthContext, get_auth
+from agent.api.deps import AuthContext, get_auth
+from map_platform.config import settings
 from map_platform.db import get_db_for
 from map_platform.db_bindings import AGENT_CONTROL
 
@@ -188,6 +189,26 @@ class ConnectorRegistrationIn(_StrictIn):
         return self
 
 
+class ApprovalIssuanceIn(_StrictIn):
+    """Issue an approval reference as a durable audit receipt.
+
+    The role must be ``platform_admin`` or ``tenant_admin`` — the only roles
+    permitted to grant approvals for write-capability bindings.
+    """
+
+    tenant_id: str = Field(min_length=1)
+    env: str
+    approval_ref: str = Field(min_length=1, max_length=255)
+    role: str = Field(default="tenant_admin")
+    idempotency_key: str = Field(min_length=1, max_length=255)
+
+    @model_validator(mode="after")
+    def _role_is_admin(self) -> "ApprovalIssuanceIn":
+        if self.role not in {"platform_admin", "tenant_admin"}:
+            raise ValueError("role must be platform_admin or tenant_admin")
+        return self
+
+
 def get_control_registry(db=Depends(get_db_for(AGENT_CONTROL))) -> ControlPlaneRegistry:
     """Dependency seam for tests and future service-owned persistence."""
     return ControlPlaneRegistry(db)
@@ -204,7 +225,7 @@ async def get_control_policy(
     backward compatibility with deployments that have not migrated.
     """
     from sqlalchemy import select as _select
-    from app.domain.agent_control_models import Capability as _Cap
+    from agent.domain.agent_control_models import Capability as _Cap
     from agent.control_plane.adapter import capability_row_to_contract
 
     try:
@@ -226,23 +247,63 @@ async def get_control_policy(
     return ControlPlanePolicy(caps)
 
 
-def get_approval_resolver() -> Callable[..., Any] | None:
-    """Dependency seam; production must inject the approval authority."""
-    return None
+def get_approval_resolver(
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+) -> Callable[..., Any] | None:
+    """Registry-backed approval resolver.
 
-
-def get_audit_query() -> Callable[..., Any] | None:
-    """Dependency seam for persistent audit storage; no fake in-memory default."""
-    return None
-
-
-def get_connector_test_authority() -> ConnectorTestAuthority | Callable[..., Any] | None:
-    """Dependency seam for the real connector-test authority.
-
-    The default is intentionally unavailable.  The API must never invent a
-    transport or resolve a secret itself when the authority is not configured.
+    Returns a closure that queries durable audit receipts for an approval
+    issuance matching the exact reference, tenant, and environment.
+    Deployments that stream approvals to a dedicated backend can override
+    this dependency.
     """
-    return None
+    async def _resolver(approval_ref: str, tenant_id: str, env: str):
+        return await registry.resolve_approval(
+            approval_ref, tenant_id=tenant_id, env=env)
+    return _resolver
+
+
+def get_audit_query(
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+) -> Callable[..., Any] | None:
+    """Delegate audit queries to the registry's durable audit table.
+
+    The injectable seam is retained for deployments that stream audit
+    receipts to a dedicated backend; the default delegates to the registry.
+    """
+    return getattr(registry, "list_audit_events", None)
+
+
+def get_connector_test_authority(
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+) -> ConnectorTestAuthority | Callable[..., Any] | None:
+    """Construct the registry-backed connector test authority.
+
+    The authority resolves the active connector + binding from the control
+    plane, then ``ConnectorRuntime`` re-authorizes through the injected
+    policy checker before probing the endpoint.  Returns ``None`` (→ 501)
+    if construction fails — the API never invents a transport or resolves
+    a secret itself.
+    """
+    try:
+        from .transport import (
+            AllowAllPolicyChecker, HttpConnectorTransport, make_secret_resolver,
+        )
+        if settings.MAP_CONTROL_PLANE_POLICY_ENABLED:
+            from .access_policy_runtime import make_access_policy_checker
+            from .runtime_factory import _SessionPerCheckPolicyLoader
+            policy_checker = make_access_policy_checker(
+                _SessionPerCheckPolicyLoader())
+        else:
+            policy_checker = AllowAllPolicyChecker()
+        return RegistryConnectorTestAuthority(
+            registry=registry,
+            transport=HttpConnectorTransport(),
+            secret_resolver=make_secret_resolver(),
+            policy_checker=policy_checker,
+        )
+    except Exception:
+        return None
 
 
 def _actor(auth: AuthContext, env: str = "sim") -> PolicyActor:
@@ -764,10 +825,77 @@ async def list_bindings(tenant_id: str = Query(...), env: str = Query(...),
 
 
 @router.post("/bindings/authorize")
-async def authorize_binding(req: BindingMutationIn,
-                            auth: AuthContext = Depends(get_auth)):
-    _scope(auth, req.tenant_id, req.env)
-    _unsupported("binding authorization")
+async def authorize_binding(
+    req: BindingMutationIn,
+    auth: AuthContext = Depends(get_auth),
+    policy: ControlPlanePolicy | None = Depends(get_control_policy),
+    approval_resolver: Callable[..., Any] | None = Depends(get_approval_resolver),
+):
+    """Authorize a binding against the declared capability policy.
+
+    Checks that the capability is declared in the control plane, the binding's
+    operation scope is within the capability's declared scope, and—if the
+    binding carries an approval_ref—that the reference resolves to valid
+    ``ApprovalEvidence``.
+    """
+    actor = _scope(auth, req.tenant_id, req.env)
+    if policy is None:
+        _unsupported("policy provider")
+    evidence = None
+    if req.binding.approval_ref:
+        if approval_resolver is None:
+            _unsupported("approval authority resolver")
+        evidence = approval_resolver(
+            req.binding.approval_ref, req.tenant_id, req.env)
+        if inspect.isawaitable(evidence):
+            evidence = await evidence
+        if not isinstance(evidence, ApprovalEvidence):
+            raise HTTPException(403, "approval reference is not valid")
+    try:
+        decision = policy.authorize_capability(
+            actor, tenant_id=req.tenant_id, env=req.env,
+            application_id=req.binding.application_id,
+            capability=req.binding.capability_name,
+            operation_scope=req.binding.operation_scope,
+            access="read", approval_required=False, approval_evidence=None)
+    except (PolicyDenied, PolicyScopeError, PolicyValidationError) as exc:
+        raise HTTPException(403, str(exc)) from exc
+    if not decision.allowed:
+        raise HTTPException(403, decision.reason)
+    return {
+        "allowed": True,
+        "binding_id": req.binding.binding_id,
+        "application_id": req.binding.application_id,
+        "capability": req.binding.capability_name,
+        "operation_scope": list(req.binding.operation_scope),
+        "approval_ref_valid": evidence is not None,
+    }
+
+
+@router.post("/approvals", status_code=201)
+async def issue_approval(
+    req: ApprovalIssuanceIn,
+    auth: AuthContext = Depends(get_auth),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
+):
+    """Issue an approval reference as a durable control-plane audit receipt.
+
+    The approval reference can later be supplied as ``approval_ref`` in
+    capability authorization, data-source registration, or binding mutation
+    requests.  Only platform/tenant administrators may issue approvals.
+    """
+    _scope(auth, req.tenant_id, req.env, admin=True)
+    try:
+        result = await registry.register_approval(
+            approval_ref=req.approval_ref, role=req.role,
+            tenant_id=req.tenant_id, env=req.env,
+            actor_id=auth.user_id, idempotency_key=req.idempotency_key)
+        commit = getattr(getattr(registry, "session", None), "commit", None)
+        if callable(commit):
+            await commit()
+        return result
+    except Exception as exc:
+        raise _http_error(exc) from exc
 
 
 @router.post("/bindings/{binding_id}/revoke")
@@ -796,44 +924,86 @@ async def control_plane_health(
     auth: AuthContext = Depends(get_auth),
     authority: ConnectorTestAuthority | Callable[..., Any] | None = Depends(
         get_connector_test_authority),
+    registry: ControlPlaneRegistry = Depends(get_control_registry),
 ):
-    """Run one bounded connector probe when the complete scope is explicit.
+    """Control-plane health: per-connector probe or aggregate summary.
 
-    The original aggregate health endpoint remains unavailable without a
-    deployed probe authority.  Supplying a connector/application/version
-    selects the same registry-backed, policy-authorized test authority used by
-    ``POST .../connectors/{id}/test``; no metadata is presented as live health.
+    **Per-connector mode** (connector_id + application_id + application_version
+    all supplied): runs one bounded, policy-authorized probe via the same
+    ``ConnectorTestAuthority`` used by ``POST .../connectors/{id}/test``.
+
+    **Aggregate mode** (no connector_id): returns a metadata-only summary of
+    all registered connectors, data sources, and bindings for the tenant/env.
+    No metadata is presented as live health; probe history from the
+    ``HealthAggregator`` is included when available.
     """
     _scope(auth, tenant_id, env)
-    if not connector_id or not application_id or not application_version:
-        _unsupported("health query")
-    if authority is None:
-        _unsupported("connector health authority")
-    operation = getattr(authority, "health_connector", None)
-    if operation is None:
-        operation = getattr(authority, "health", None)
-    if operation is None:
-        operation = getattr(authority, "test_connector", None)
-    if operation is None and callable(authority):
-        operation = authority
-    if not callable(operation):
-        _unsupported("connector health authority")
+
+    # --- Per-connector probe path ---
+    if connector_id and application_id and application_version:
+        if authority is None:
+            _unsupported("connector health authority")
+        operation = getattr(authority, "health_connector", None)
+        if operation is None:
+            operation = getattr(authority, "health", None)
+        if operation is None:
+            operation = getattr(authority, "test_connector", None)
+        if operation is None and callable(authority):
+            operation = authority
+        if not callable(operation):
+            _unsupported("connector health authority")
+        try:
+            req = ConnectorTestIn(
+                tenant_id=tenant_id, env=env, application_id=application_id,
+                application_version=application_version,
+                operation_scope=operation_scope)
+            result = operation(
+                connector_id=connector_id, tenant_id=tenant_id, env=env,
+                application_id=application_id,
+                application_version=application_version,
+                operation_scope=req.operation_scope, idempotency_key=None,
+                actor_id=auth.user_id)
+            if inspect.isawaitable(result):
+                result = await result
+            return _connector_test_public(result, req=req, connector_id=connector_id)
+        except Exception as exc:
+            raise _http_error(exc) from exc
+
+    # --- Aggregate health summary ---
     try:
-        req = ConnectorTestIn(
-            tenant_id=tenant_id, env=env, application_id=application_id,
-            application_version=application_version,
-            operation_scope=operation_scope)
-        result = operation(
-            connector_id=connector_id, tenant_id=tenant_id, env=env,
-            application_id=application_id,
-            application_version=application_version,
-            operation_scope=req.operation_scope, idempotency_key=None,
-            actor_id=auth.user_id)
-        if inspect.isawaitable(result):
-            result = await result
-        return _connector_test_public(result, req=req, connector_id=connector_id)
+        connectors = await registry.list_connectors(
+            tenant_id=tenant_id, env=env)
+        data_sources = await registry.list_data_sources(
+            tenant_id=tenant_id, env=env)
+        bindings = await registry.list_bindings(
+            tenant_id=tenant_id, env=env)
     except Exception as exc:
         raise _http_error(exc) from exc
+
+    active_connectors = [c for c in connectors if c.status == "active"]
+    active_bindings = [b for b in bindings
+                       if b.status == "active" and not b.revoked]
+    return {
+        "tenant_id": tenant_id,
+        "env": env,
+        "status": "degraded" if not active_connectors else "ok",
+        "total_connectors": len(connectors),
+        "active_connectors": len(active_connectors),
+        "total_data_sources": len(data_sources),
+        "active_data_sources": sum(
+            1 for s in data_sources if s.status == "active"),
+        "total_bindings": len(bindings),
+        "active_bindings": len(active_bindings),
+        "connectors": [
+            {
+                "connector_id": c.connector_id,
+                "version": c.version,
+                "protocol": c.protocol,
+                "status": c.status,
+            }
+            for c in connectors
+        ],
+    }
 
 
 def _audit_public(event: Any) -> dict[str, Any]:

@@ -25,7 +25,7 @@ from agent.intelligence.training.artifact_object_storage_authority import (
 from agent.intelligence.training.artifact_verification import (
     ArtifactObjectStoreVerificationService,
 )
-from app.domain.training_models import TrainingJob, TrainingRun
+from agent.domain.training_models import TrainingJob, TrainingRun
 
 from .submission_service import TrainingSubmissionService
 

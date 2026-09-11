@@ -12,8 +12,8 @@ from typing import Iterable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.metric_models import MetricSpec, MetricVersion
-from app.infra import metric_repo as repo
+from agent.domain.metric_models import MetricSpec, MetricVersion
+from agent.governance import metric_repo as repo
 
 
 @dataclass(frozen=True)

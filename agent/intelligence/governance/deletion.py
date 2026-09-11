@@ -93,7 +93,7 @@ from enum import Enum
 
 from sqlalchemy import delete, func, select
 
-from app.domain.models import MemoryItem, Message, RunEvent, uid
+from agent.domain.models import MemoryItem, Message, RunEvent, uid
 from agent.data.eventbus.schemas import ENV_VALUES
 from map_platform import db as db_mod
 from agent.data import lake

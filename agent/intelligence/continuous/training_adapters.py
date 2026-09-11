@@ -28,7 +28,7 @@ from agent.intelligence.dataset.publication import (
     DatasetBuildPublicationRequest,
 )
 from agent.intelligence.dataset.parquet import DATASET_PUBLISHED_BUCKET
-from app.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
+from agent.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
 
 
 class ContinuousDatasetAdapterError(ValueError):

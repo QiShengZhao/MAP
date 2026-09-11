@@ -1,5 +1,5 @@
 from sqlalchemy import select
-from app.domain.models import TenantPolicy
+from agent.domain.models import TenantPolicy
 from agent.llm_runtime.guardrails import GuardrailBlocked
 
 class PolicyService:

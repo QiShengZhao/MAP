@@ -114,7 +114,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.eval_models import EvalRegistryRun, EvalRegistrySuite
+from agent.domain.eval_models import EvalRegistryRun, EvalRegistrySuite
 
 # ---------------------------------------------------------------- 常量
 

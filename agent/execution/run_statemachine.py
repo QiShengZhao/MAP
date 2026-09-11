@@ -5,7 +5,7 @@ from datetime import datetime
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.models import Run, RunStatus
+from agent.domain.models import Run, RunStatus
 
 log = logging.getLogger("execution.statemachine")
 

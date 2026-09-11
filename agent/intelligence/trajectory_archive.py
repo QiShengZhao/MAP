@@ -69,7 +69,7 @@ from datetime import datetime
 from sqlalchemy import select
 
 from map_platform.config import settings
-from app.domain.models import Run, RunEvent, RunStatus
+from agent.domain.models import Run, RunEvent, RunStatus
 from agent.domain.models import AgentTrajectory
 
 log = logging.getLogger("trajectory-archive")

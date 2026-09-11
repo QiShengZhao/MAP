@@ -50,10 +50,10 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.annotation_models import AnnotationTask
-from app.domain.eval_models import EvalRegistryCase
-from app.domain.models import now
-from app.domain.preference_models import (PAIR_SOURCE_AUTO_REJECTION,
+from agent.domain.annotation_models import AnnotationTask
+from agent.domain.eval_models import EvalRegistryCase
+from agent.domain.models import now
+from agent.domain.preference_models import (PAIR_SOURCE_AUTO_REJECTION,
                                           PAIR_SOURCE_HUMAN_ANNOTATION,
                                           PreferencePair, PreferencePairError,
                                           validate_pair_shape)

@@ -399,7 +399,7 @@ class ExperimentServiceShadowAuthority:
         # process.  The database-backed implementation is loaded only when a
         # caller explicitly chooses the existing 3D authority.
         from sqlalchemy import select
-        from app.domain.intelligence_models import Experiment
+        from agent.domain.intelligence_models import Experiment
         from agent.intelligence.experiment.service import create_experiment
 
         name = self._name(request)

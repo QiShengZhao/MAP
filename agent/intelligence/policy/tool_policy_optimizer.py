@@ -382,10 +382,10 @@ class _ToolPolicyGate:
         """
         try:
             from sqlalchemy import select
-            from app.domain.optimization_models import (
+            from agent.domain.optimization_models import (
                 OptimizationCandidateRecord, OptimizationJobRecord,
             )
-            from app.infra.optimization_repo import persist_job
+            from agent.governance.optimization_repo import persist_job
 
             envelope = self._governance_envelope(report)
             if envelope is None:

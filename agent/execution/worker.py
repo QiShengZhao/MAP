@@ -4,7 +4,7 @@ import os
 import socket
 
 from map_platform.config import settings
-from app.domain import version_models as _version_models  # noqa: F401
+from agent.domain import version_models as _version_models  # noqa: F401
 from agent.execution.runner import RunOutcome, Runner
 from map_platform.observability.tracing import setup_tracing
 from agent.scheduling.lock import DistributedLock

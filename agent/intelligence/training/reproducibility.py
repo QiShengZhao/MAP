@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from numbers import Real
 from typing import Any, Mapping
 
-from app.domain.training_models import TrainingRequest, TrainingRun
+from agent.domain.training_models import TrainingRequest, TrainingRun
 
 
 class ReproducibilityError(ValueError):

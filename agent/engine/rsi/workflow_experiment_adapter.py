@@ -484,7 +484,7 @@ class ExperimentServiceWorkflowDraftAuthority:
                        evidence: WorkflowDraftEvidenceReceipt, gate: WorkflowGateReceipt,
                        review: WorkflowHumanReviewReceipt) -> WorkflowExperimentDraftReceipt:
         from sqlalchemy import select
-        from app.domain.intelligence_models import Variant
+        from agent.domain.intelligence_models import Variant
 
         expected = self._metadata(request, evidence, gate, review)
         if (getattr(experiment, "tenant_id", None) != request.tenant_id
@@ -525,7 +525,7 @@ class ExperimentServiceWorkflowDraftAuthority:
         # Lazy imports preserve the engine-only import boundary until a caller
         # explicitly selects the existing 3D persistence authority.
         from sqlalchemy import select
-        from app.domain.intelligence_models import Experiment
+        from agent.domain.intelligence_models import Experiment
         from agent.intelligence.experiment.service import create_experiment
 
         name = self._name(request)
@@ -680,7 +680,7 @@ class WorkflowOptimizationDraftService:
                                         objective_description: str) -> None:
         # Import persistence only at the real application-service boundary.
         from sqlalchemy import select
-        from app.domain.optimization_models import (OptimizationCandidateRecord,
+        from agent.domain.optimization_models import (OptimizationCandidateRecord,
                                                     OptimizationJobRecord)
 
         existing = await self.session.get(OptimizationJobRecord, job_id)
@@ -783,7 +783,7 @@ class WorkflowOptimizationDraftService:
                                                 draft_receipt=receipt)
 
     async def _persist(self, job: OptimizationJob, tenant_id: str) -> None:
-        from app.infra.optimization_repo import persist_job
+        from agent.governance.optimization_repo import persist_job
         await persist_job(self.session, job, tenant_id=tenant_id)
 
 

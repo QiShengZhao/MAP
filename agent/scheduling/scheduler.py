@@ -5,11 +5,10 @@ from datetime import datetime, timedelta
 from sqlalchemy import select, update
 
 from map_platform.config import settings
-from app.domain.models import (ApprovalRequest, ApprovalStatus, Run, RunStatus)
+from agent.domain.models import (ApprovalRequest, ApprovalStatus, Run, RunStatus)
 from agent.execution.run_statemachine import InvalidTransition, StaleTransition, transition
 from map_platform import db as db_mod
 from map_platform.redis_client import get_redis, redis_client
-from app.infra.service_client import order_client, support_client
 from agent.platform_services.notifications import send_webhook
 from agent.scheduling import registry
 # import 本行触发各泳道 job 模块的顶层注册副作用（parallel-plan §3-4）；
@@ -19,7 +18,6 @@ from agent.scheduling.queue import RunQueue
 
 log = logging.getLogger("scheduler")
 STUCK_RUN_MINUTES, APPROVAL_EXPIRE_HOURS = 30, 24
-SHOP_PAYMENT_TIMEOUT_MINUTES = 30  # 商城订单未支付超时
 
 
 async def recover_stuck_runs():
@@ -123,72 +121,6 @@ async def stale_paused_scanner_loop():
         await asyncio.sleep(3600)
 
 
-# ==================== 跨境商城 ====================
-
-async def scan_support_sla_breaches() -> int:
-    """扫描首响超时的工单：未回复且已过 sla_due_at → sla_breached。
-
-    只标记，不自动关单；告警靠邮件通知运营，避免误伤还在跟进的单。
-    """
-    now = datetime.utcnow()
-    if support_client.remote:
-        marked = await support_client.scan_sla_breaches(now=now.isoformat())
-    else:
-        # Explicit compatibility mode for the monolith/test harness only.
-        # Production with a missing SUPPORT_SERVICE_URL fails closed in the
-        # client and never opens the platform session here.
-        async with db_mod.session_factory() as db:
-            marked = await support_client.scan_sla_breaches(
-                now=now.isoformat(), db=db)
-    if marked:
-        log.warning("marked %d support tickets as SLA breached", marked)
-    return marked
-
-
-async def run_shop_ops_automations() -> int:
-    """定时触发商城运营自动化（低库存巡检 + 汇率登记）。
-
-    用 Redis 节流：低库存每 30 分钟、汇率每 6 小时最多跑一次，避免刷屏。
-    """
-    r = await get_redis()
-    kinds = []
-    if await r.set("ops:throttle:low_stock", "1", nx=True, ex=1800):
-        kinds.append("low_stock")
-    if await r.set("ops:throttle:fx", "1", nx=True, ex=21600):
-        kinds.append("fx")
-    if not kinds:
-        return 0
-    from app.infra.commerce_admin_client import catalog_admin_client
-    from app.infra.service_client import platform_client
-    ptid = await platform_client.platform_tenant_id(None)
-    result = await catalog_admin_client.request_json(
-        "POST", "/internal/platform-admin/automation/run",
-        json={"tenant_id": ptid, "kinds": kinds})
-    log.info("shop ops automation finished kinds=%s actions=%s",
-             kinds, result.get("actions", 0))
-    return int(result.get("runs", 0))
-
-async def cancel_unpaid_shop_orders() -> int:
-    """超时未支付的商城订单自动取消并回补库存。
-
-    资损防护：Stripe 会话有效期（~24h）长于订单超时（30min），
-    取消前先查会话真实状态；已支付则确认收款，查询失败则下轮重试。
-    """
-    cutoff = datetime.utcnow() - timedelta(minutes=SHOP_PAYMENT_TIMEOUT_MINUTES)
-    if order_client.remote:
-        result = await order_client.cancel_unpaid(cutoff=cutoff.isoformat())
-    else:
-        async with db_mod.session_factory() as db:
-            result = await order_client.cancel_unpaid(
-                cutoff=cutoff.isoformat(), db=db)
-    cancelled = int(result.get("cancelled", 0))
-    confirmed = int(result.get("confirmed", 0))
-    if cancelled or confirmed:
-        log.info("cancelled %d unpaid shop orders (pre-check confirmed %d)",
-                 cancelled, confirmed)
-    return cancelled
-
-
 
 
 async def resume_scanner_loop():
@@ -233,14 +165,20 @@ async def _recover_unqueued_and_log() -> None:
 
 registry.register(registry.Job("recover_stuck_runs", recover_stuck_runs, kind="tick"))
 registry.register(registry.Job("expire_stale_approvals", expire_stale_approvals, kind="tick"))
-registry.register(registry.Job("cancel_unpaid_shop_orders", cancel_unpaid_shop_orders, kind="tick"))
-registry.register(registry.Job("scan_support_sla_breaches", scan_support_sla_breaches, kind="tick"))
-registry.register(registry.Job("run_shop_ops_automations", run_shop_ops_automations, kind="tick"))
 registry.register(registry.Job("beat_scheduler", _beat_scheduler, kind="tick"))
 registry.register(registry.Job("recover_unqueued_runs", _recover_unqueued_and_log, kind="tick"))
 
 registry.register(registry.Job("resume_scanner_loop", resume_scanner_loop, kind="background"))
 registry.register(registry.Job("stale_paused_scanner_loop", stale_paused_scanner_loop, kind="background"))
+
+# Commerce jobs are registered conditionally — only when X-application clients
+# are available (monolith/backend). The standalone agent skips them; X apps
+# connect via the control plane instead.
+try:
+    from agent.scheduling.commerce_jobs import register_commerce_jobs
+    register_commerce_jobs(registry)
+except ImportError:
+    pass
 
 
 async def main():

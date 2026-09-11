@@ -27,9 +27,19 @@ registry()`` 自此可以真正 ``seal()`` 成功。**当前不变量**：默认
 from __future__ import annotations
 
 from agent.engine.registry import Handler, ToolRegistry
-from MAPstore.packs.commerce import cart_recovery, pricing
-from MAPstore.packs.commerce import erp_handlers, erp_tools
 from agent.packs.platform import tools as platform_tools
+
+# Commerce packs are optional: the standalone agent connects to X applications
+# via the control plane (application_id → bindings → connectors). When MAPstore
+# is present (monolith/test harness), commerce tools are bundled directly; when
+# absent, only platform tools are assembled and application tools come from the
+# control-plane connector runtime.
+try:
+    from MAPstore.packs.commerce import cart_recovery, pricing
+    from MAPstore.packs.commerce import erp_handlers, erp_tools
+    _HAS_COMMERCE_PACK = True
+except ImportError:
+    _HAS_COMMERCE_PACK = False
 
 
 def _platform_handlers() -> dict[str, Handler]:
@@ -60,11 +70,12 @@ def build_unified_registry(*, bind_platform_handlers: bool = False,
     """
     registry = ToolRegistry()
     platform_handlers = _platform_handlers() if bind_platform_handlers else {}
-    erp_bound = erp_handlers.build_erp_handlers() if bind_erp_handlers else {}
     registry.register_pack(platform_tools.build_pack(), platform_handlers)
-    registry.register_pack(erp_tools.build_pack(), erp_bound)
-    registry.register_pack(cart_recovery.build_pack())
-    registry.register_pack(pricing.build_pack())
+    if _HAS_COMMERCE_PACK:
+        erp_bound = erp_handlers.build_erp_handlers() if bind_erp_handlers else {}
+        registry.register_pack(erp_tools.build_pack(), erp_bound)
+        registry.register_pack(cart_recovery.build_pack())
+        registry.register_pack(pricing.build_pack())
     return registry
 
 
@@ -89,11 +100,15 @@ def build_production_registry() -> ToolRegistry:
     """
     registry = ToolRegistry()
     registry.register_pack(platform_tools.build_pack(), _platform_handlers())
-    registry.register_pack(erp_tools.build_pack(),
-                           erp_handlers.build_erp_handlers())
+    if _HAS_COMMERCE_PACK:
+        registry.register_pack(erp_tools.build_pack(),
+                               erp_handlers.build_erp_handlers())
     return registry.seal()
 
 
 def legacy_name_map() -> dict[str, str]:
     """全量旧名 → 统一名映射（平台 + ERP），切流兼容层与测试共用。"""
-    return {**platform_tools.LEGACY_NAME_MAP, **erp_tools.LEGACY_NAME_MAP}
+    base = dict(platform_tools.LEGACY_NAME_MAP)
+    if _HAS_COMMERCE_PACK:
+        base.update(erp_tools.LEGACY_NAME_MAP)
+    return base

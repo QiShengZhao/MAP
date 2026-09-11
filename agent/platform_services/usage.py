@@ -1,6 +1,6 @@
 from datetime import datetime
 from map_platform.redis_client import redis_client
-from app.domain.models import UsageRecord
+from agent.domain.models import UsageRecord
 from agent.llm_runtime.guardrails import GuardrailBlocked
 
 TOKEN_RESERVE_LUA = """

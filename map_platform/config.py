@@ -169,6 +169,20 @@ class Settings(BaseSettings):
     # operators or injected strategies may opt into an explicit budget.
     CONTEXT_MAX_TOKENS: int = 0
 
+    # ---- Agent 控制面 → 执行层桥接 ----
+    # Agent 运行环境（控制面 capability 发现用）。sim=沙箱/预发，prod=生产。
+    # resolve_tool_registry 按此值从 AGENT_CONTROL 库筛选 active capabilities。
+    MAP_AGENT_ENV: str = "sim"
+    # 灰度开关：false 时 ConnectorRuntime 使用 AllowAllPolicyChecker（assert_binding_allowed
+    # 纯函数仍强制 tenant/env/app/scope/expiry/revocation 校验）；true 时切换到
+    # AccessPolicyRuntimeChecker，按 AccessPolicy 行做 per-call allow/deny/approval 评估。
+    # 切换前需为每个 application 注册至少一条 effect=allow 的 AccessPolicy。
+    MAP_CONTROL_PLANE_POLICY_ENABLED: bool = False
+    # 密钥解析器：env=环境变量（EnvSecretResolver），file=文件系统（FileSecretResolver，
+    # Docker/K8s secrets 标准模式，每个密钥一个文件）。
+    MAP_SECRET_RESOLVER_TYPE: str = "env"
+    MAP_SECRET_FILE_DIR: str = "/run/secrets"
+
     # New-API 模型网关：大模型接入 + 按令牌计费，管理端 iframe 嵌入后台
     NEWAPI_BASE_URL: str = ""               # 容器内地址，如 http://new-api:3000
     NEWAPI_PUBLIC_URL: str = ""             # 公网地址（管理端 iframe 嵌入），如 https://newapi.metaflowing.com

@@ -59,8 +59,8 @@ def backfill_eval_registry_cases(bind: Connection) -> int:
     fallback case_key（见 ``capture.rejection_case_key`` 的兜底分支），
     这个键仍然能一眼查出这行新记录具体来自旧表哪一行。
     """
-    from app.domain.eval_models import EvalRegistryCase
-    from app.domain.models import EvalCaseRecord
+    from agent.domain.eval_models import EvalRegistryCase
+    from agent.domain.models import EvalCaseRecord
 
     old_table = EvalCaseRecord.__table__
     new_table = EvalRegistryCase.__table__

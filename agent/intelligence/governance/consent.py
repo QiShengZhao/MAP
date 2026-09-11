@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
-from app.domain.models import TenantPolicy
+from agent.domain.models import TenantPolicy
 
 # TenantPolicy.training_consent 的合法取值（domain/models.py 列默认 "none"）。
 CONSENT_NONE = "none"

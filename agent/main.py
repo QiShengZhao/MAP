@@ -14,13 +14,13 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from map_platform.config import settings
 from map_platform.db_bindings import PLATFORM
-from app.infra.readiness import check_readiness
+from agent.governance.readiness import check_readiness
 # 激活 AgentDef/WorkflowDef/Skill 的版本快照监听器。该副作用属于 Agent
 # 运行边界，不能放在共享 app.domain 初始化中，否则 X 应用会反向依赖 Agent。
-from app.domain import version_models as _version_models  # noqa: F401
+from agent.domain import version_models as _version_models  # noqa: F401
 from map_platform.observability.tracing import setup_tracing
-from app.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
-from app.api import (
+from agent.security.hardening import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from agent.api import (
     routes_agent,
     routes_annotation,
     routes_approval,

@@ -22,7 +22,7 @@ from agent.engine.loop.debate import DebateStrategy
 from agent.engine.loop.plan_execute import PlanExecuteStrategy
 from agent.engine.loop.reflexion import ReflexionStrategy
 from agent.engine.loop.strategy import LoopParadigm
-from app.domain.models import (ApprovalRequest, ApprovalStatus, Message, Run,
+from agent.domain.models import (ApprovalRequest, ApprovalStatus, Message, Run,
                                RunEvent, RunStatus, Skill)
 from agent.execution.pause import PauseController
 from agent.execution.run_statemachine import (StaleTransition, TERMINAL,

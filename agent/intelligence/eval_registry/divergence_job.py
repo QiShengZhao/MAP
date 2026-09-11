@@ -55,7 +55,7 @@ import logging
 
 from sqlalchemy import select
 
-from app.domain.eval_models import EvalRegistrySuite
+from agent.domain.eval_models import EvalRegistrySuite
 from map_platform import db as db_mod
 from map_platform.db_bindings import PLATFORM
 from agent.intelligence.eval_registry import divergence as div

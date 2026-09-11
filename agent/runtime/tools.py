@@ -292,7 +292,7 @@ _TRIGGER_TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
      "required": ["workflow_id"]},
     high_risk=True)
 async def trigger_workflow(ctx, workflow_id, inputs=None, wait=False):
-    from app.domain.models import WorkflowDef
+    from agent.domain.models import WorkflowDef
     from agent.execution.workflow import WorkflowEngine
 
     inputs = dict(inputs or {})
@@ -343,7 +343,7 @@ async def trigger_workflow(ctx, workflow_id, inputs=None, wait=False):
     {"type": "object", "properties": {"workflow_id": {"type": "string"}},
      "required": ["workflow_id"]})
 async def workflow_preview(ctx, workflow_id):
-    from app.domain.models import WorkflowDef
+    from agent.domain.models import WorkflowDef
 
     wf = await ctx.db.get(WorkflowDef, workflow_id)
     if not wf or wf.tenant_id != ctx.tenant_id:
