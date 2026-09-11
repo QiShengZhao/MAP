@@ -21,7 +21,7 @@ down_revision: Union[str, None] = "0093"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
-from thor_platform.catalog_search_schema import apply_upgrade, apply_downgrade
+from thor.platform.infra.catalog_search_schema import apply_upgrade, apply_downgrade
 
 def upgrade() -> None:
     from alembic import op

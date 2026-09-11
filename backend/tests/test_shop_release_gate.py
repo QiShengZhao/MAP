@@ -347,7 +347,7 @@ def test_gate_rejects_empty_zones_before_quote(tmp_path):
     python_wrapper.write_text(
         "#!/bin/sh\n"
         "case \"$1\" in\n"
-        "  backend/scripts/check_alembic_revisions.py) exit 0 ;;\n"
+        "  thor/scripts/check_alembic_revisions.py) exit 0 ;;\n"
         "  -m) exit 0 ;;\n"
         f"  *) exec {real_python} \"$@\" ;;\n"
         "esac\n")
@@ -400,7 +400,7 @@ def test_gate_rejects_quote_without_online_payment_method(tmp_path):
     python_wrapper.write_text(
         "#!/bin/sh\n"
         "case \"$1\" in\n"
-        "  backend/scripts/check_alembic_revisions.py) exit 0 ;;\n"
+        "  thor/scripts/check_alembic_revisions.py) exit 0 ;;\n"
         "  -m) exit 0 ;;\n"
         f"  *) exec {real_python} \"$@\" ;;\n"
         "esac\n")
@@ -447,7 +447,7 @@ def test_gate_rejects_missing_approved_launch_markets(tmp_path):
     python_wrapper.write_text(
         "#!/bin/sh\n"
         "case \"$1\" in\n"
-        "  backend/scripts/check_alembic_revisions.py) exit 0 ;;\n"
+        "  thor/scripts/check_alembic_revisions.py) exit 0 ;;\n"
         "  -m) exit 0 ;;\n"
         f"  *) exec {real_python} \"$@\" ;;\n"
         "esac\n")

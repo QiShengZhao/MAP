@@ -210,7 +210,7 @@ CRM 的销售核心由 `crm_accounts`、租户自有的 `crm_pipelines`/`crm_pip
 
 补充的历史与送达质量不依赖 AI：跨管道商机变更显式保存 from/to 管道与阶段，被当前商机或历史引用的管道/阶段都不能破坏性删除；含 split 的编辑器同时锁定会使数字跳转目标失效的步骤新增、删除和重排。Provider 终态按 `soft bounce < hard bounce < complaint` 单调升级且全部进入频控窗口，低严重度后到回执不会覆盖高严重度结论；Campaign 与 Variant 分组指标分别暴露投递尝试、硬/软退信、投诉、总退信率与投诉率。新营销事件还持久记录 `occurred_at` 是否由调用方提供，使同 key 重放能够区分字段缺省与显式时间；历史事件因无法反推该事实保留原比较语义。
 
-对应 schema 迁移保持单头线性链：`0158` 营销控制面 → `0159` CRM 销售核心 → `0160` 订单营销 session → `0161` 通知 provider receipt → `0162` 营销模板/实验 → `0163` Agent 控制审计 → `0164` 亚太开站幂等 → `0165` B2B 订单交接 → `0166` CRM 自定义属性/保存视图 → `0167` 订阅计费回执/发票交接 → `0168` CRM 生命周期/互动更正 → `0169` 营销模板版本 → `0170` Campaign 排除受众与 Flow 可靠性 → `0171` CRM 联系人合并 lineage → `0172` Platform→ERP 决策结算事件可靠 relay → `0173` 模型路由策略 authority → `0174` Waffo 订阅 webhook 持久回执 → `0175` CRM 多销售管道 → `0176` 履约路由规则 → `0177` 营销 provider feedback 回执账本 → `0178` 履约承运商有序备用通道 → `0179` CommerceSignal v1 envelope → `0180` DecisionOutcome correlation metadata → `0181` ERP 跨平台商品导入 Preview/Apply → `0182` ERP 外贸单据版本化快照 → `0183` 商品 HS Code/ISO-2 原产国与采购单 ISO-4217 币种权威事实 → `0184` ORDER 验签 webhook delivery receipt → `0185` ERP 云途建单 receipt 与 Shipment DTO 链 → `0186` ORDER provider-confirmed refund receipt → `0187` Order/ERP receipt storage guards → `0188` 公开 Catalog → `0189` Marketplace offers → `0190` Support 会话 → `0191` 买家会话 → `0192` Tenant commerce kind → `0193` 装修发布 → `0194` Marketplace offer 治理 → `0195` 内容商品链接 → `0196` application_id 桥接（agent 七表加列 + 唯一约束扩展）。当前单一 head 为 `0196`；历史行保持 `NULL`，不猜测报关或币种事实。生产拆分数据库按归属表增量 bootstrap，新增唯一键/外键仍走显式迁移；Order 的退款凭证和 ERP 的云途建单凭证由数据库 CHECK 与不可变 trigger 保护，生产电商库只可通过 owner-scoped `commerce-schema-release` 写入此硬化，仍禁止盲跑整仓 `alembic upgrade head`，以免把独立 Agent/Platform 迁移混入目标库。PostgreSQL 对本次明确归属的电商租户表应用 owner-scoped RLS。
+对应 schema 迁移保持单头线性链：`0158` 营销控制面 → `0159` CRM 销售核心 → `0160` 订单营销 session → `0161` 通知 provider receipt → `0162` 营销模板/实验 → `0163` Agent 控制审计 → `0164` 亚太开站幂等 → `0165` B2B 订单交接 → `0166` CRM 自定义属性/保存视图 → `0167` 订阅计费回执/发票交接 → `0168` CRM 生命周期/互动更正 → `0169` 营销模板版本 → `0170` Campaign 排除受众与 Flow 可靠性 → `0171` CRM 联系人合并 lineage → `0172` Platform→ERP 决策结算事件可靠 relay → `0173` 模型路由策略 authority → `0174` Waffo 订阅 webhook 持久回执 → `0175` CRM 多销售管道 → `0176` 履约路由规则 → `0177` 营销 provider feedback 回执账本 → `0178` 履约承运商有序备用通道 → `0179` CommerceSignal v1 envelope → `0180` DecisionOutcome correlation metadata → `0181` ERP 跨平台商品导入 Preview/Apply → `0182` ERP 外贸单据版本化快照 → `0183` 商品 HS Code/ISO-2 原产国与采购单 ISO-4217 币种权威事实 → `0184` ORDER 验签 webhook delivery receipt → `0185` ERP 云途建单 receipt 与 Shipment DTO 链 → `0186` ORDER provider-confirmed refund receipt → `0187` Order/ERP receipt storage guards → `0188` 公开 Catalog → `0189` Marketplace offers → `0190` Support 会话 → `0191` 买家会话 → `0192` Tenant commerce kind → `0193` 装修发布 → `0194` Marketplace offer 治理 → `0195` 内容商品链接 → `0196` application_id 桥接（agent 七表加列 + 唯一约束扩展）→ `0196b` 店面定时发布取消审计 → `0197` 店面分析同意回执 → `0198` 商家分析归因。当前单一 head 为 `0198`；历史行保持 `NULL`，不猜测报关或币种事实。生产拆分数据库按归属表增量 bootstrap，新增唯一键/外键仍走显式迁移；Order 的退款凭证和 ERP 的云途建单凭证由数据库 CHECK 与不可变 trigger 保护，生产电商库只可通过 owner-scoped `commerce-schema-release` 写入此硬化，仍禁止盲跑整仓 `alembic upgrade head`，以免把独立 Agent/Platform 迁移混入目标库。PostgreSQL 对本次明确归属的电商租户表应用 owner-scoped RLS。
 
 ### 非营销/CRM MVP 收口（2026-08-31）
 
@@ -323,7 +323,7 @@ Agent API、worker、scheduler、Agent Control DB、Kafka/Flink/Doris 属于独�
 | **Agent 引擎** | 二期四引擎与三期智能闭环统一归属 `thor` 微服务：`thor/engine`、`thor/execution`、`thor/intelligence`；旧 `backend/app/{engine,execution,intelligence}` 命名空间已删除 |
 | **X 应用边界** | 电商唯一物理实现位于 `MAPstore/`：微服务、纯电商模型/适配器、ERP/Storefront 源码与构建产物；旧目录与兼容符号链接均已删除，消费者直接使用 `MAPstore.*` |
 | **共享内核** | `thor_platform/` 包抽取通用基础设施（config / db / redis / object_storage / nacos / tracing），`backend/app/` 兼容层已删除；`thor/` 内部直接引用 `thor_platform.*` / `thor.*`，ORM 模型位于 `thor/domain/`、治理仓库位于 `thor/governance/`、安全与风控位于 `thor/{security,risk}/`、API 层位于 `thor/api/`、平台基础设施位于 `thor/platform/infra/`，电商客户端为条件导入（try/except），thor 独立运行时不依赖 MAPstore |
-| **镜像边界** | `thor/Dockerfile` 承载 Agent 实现：仅复制 `thor_platform/` + `thor/`（含 domain · governance · security · risk · api · commerce_jobs），不复制 `MAPstore/` 或 `backend/alembic/`；电商客户端与 Commerce Pack 为条件导入（try/except），独立运行时自动降级，通过控制面与 X 应用建立联系；`MAPstore/services/Dockerfile.microservice` 使用 catalog/order/support/erp 四个显式 stage，每个镜像只复制本服务、本域模型、contracts 与经启动/支付链路测试覆盖的 `thor.platform.infra` 客户端白名单（使用 stub `thor/__init__.py` 避免拉入 agent runtime）。ERP 先在中间 stage 过滤 Agent/Workflow/patrol 源，再复制到新的最终 stage，避免”同层 COPY 后 rm”让这些源仍留在可提取的镜像历史层 |
+| **镜像边界** | `thor/Dockerfile` 承载 Agent 实现：仅复制 `thor_platform/` + `thor/`（含 domain · governance · security · risk · api · commerce_jobs），不复制 `MAPstore/`；电商客户端与 Commerce Pack 为条件导入（try/except），独立运行时自动降级，通过控制面与 X 应用建立联系；`MAPstore/services/Dockerfile.microservice` 使用 catalog/order/support/erp 四个显式 stage，每个镜像只复制本服务、本域模型、contracts 与经启动/支付链路测试覆盖的 `thor.platform.infra` 客户端白名单（使用 stub `thor/__init__.py` 避免拉入 agent runtime）。ERP 先在中间 stage 过滤 Agent/Workflow/patrol 源，再复制到新的最终 stage，避免”同层 COPY 后 rm”让这些源仍留在可提取的镜像历史层 |
 | **数据面** | 本机 compose：`doris-fe` + `doris-be` 单节点（[ADR-01](docs/phase3/adr/ADR-01-doris-architecture.md)）；交易面 VPS 与分析数据面分离，商城不依赖 Doris 才能提供基础服务 |
 
 #### 传统电商三端边界
@@ -840,14 +840,14 @@ docker compose --profile platform-tools run --rm platform-db-migrate
 
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate
-pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+pip install -r thor/requirements.txt -r thor/requirements-dev.txt
 cp .env.example .env
 
 # 改 DATABASE_URL / REDIS_URL / S3_ENDPOINT 为 localhost（宿主端口，不是容器内端口）
 docker compose up -d postgres redis minio
-cd backend
+cd thor
 DATABASE_URL=postgresql+asyncpg://agent_admin:agent_admin@localhost:5433/agent_platform \
-  python thor/scripts/init_db.py
+  python scripts/init_db.py
 
 # 后端代码在 thor/ 下运行，thor_platform 包通过 PYTHONPATH 注入
 PYTHONPATH=.. uvicorn thor.platform.main:app --host 0.0.0.0 --port 8000 --reload   # 终端 1
@@ -858,17 +858,17 @@ PYTHONPATH=.. python -m thor.scheduling.scheduler                           # �
 ### 数据库迁移
 
 ```bash
-cd backend
+cd thor
 alembic current                    # 以目标数据库实际状态为准
-alembic heads                      # 当前仓库应为单头：0186
-alembic history                    # 0001 初始 schema → … → 0186 payment refund receipts
-../.venv-test/bin/python thor/scripts/check_alembic_revisions.py  # 检查单头与实际 revision 数
+alembic heads                      # 当前仓库应为单头：0198
+alembic history                    # 0001 初始 schema → … → 0198 merchant analytics attribution
+../.venv-test/bin/python scripts/check_alembic_revisions.py  # 检查单头与实际 revision 数
 alembic revision --autogenerate -m "describe change"
 alembic upgrade head
 ```
 
-> 迁移使用同步 `psycopg2`；应用运行时仍用 `asyncpg`，`DATABASE_URL` 在 `alembic/env.py` 中自动转换。
-> `alembic/env.py` 会显式注册仓库根目录与 `backend/` 导入根，因此从仓库根、`backend/`、CI 或迁移容器执行时都能一致加载 `MAPstore`、`thor` 与 `thor_platform` 模型，不依赖调用终端预设 `PYTHONPATH`。
+> 迁移使用同步 `psycopg2`；应用运行时仍用 `asyncpg`，`DATABASE_URL` 在 `thor/alembic/env.py` 中自动转换。
+> `thor/alembic/env.py` 会显式注册仓库根目录与 `thor/` 导入根，因此从仓库根、`thor/`、CI 或迁移容器执行时都能一致加载 `MAPstore`、`thor` 与 `thor_platform` 模型，不依赖调用终端预设 `PYTHONPATH`。
 > PostgreSQL 按 revision 分事务执行迁移，避免多次全表重放 RLS 时把整条迁移链的 relation locks 一直持有到 `head`、耗尽默认 `max_locks_per_transaction`；每个已完成 revision 都以 Alembic 版本号作为可审计前滚边界。
 > 上述 `init_db` / Alembic 命令只适用于 Platform / Agent authority 数据库，**绝不能**指向已拆分的 Order 或 ERP 物理库。已有电商库的唯一发布路径是 `python thor/scripts/commerce_schema_release.py apply-and-verify [--target order|erp]`（Compose 见下文）：它要求且只读取 `ORDER_DATABASE_ADMIN_URL` / `ERP_DATABASE_ADMIN_URL`，在单个 owner 事务中做增量 schema bootstrap、receipt hardening、owner-scoped RLS/grant 与验证。它不执行全局 `RLS_SQL`、不读写其他域表、更不运行 `schema-prune`；ERP 的 legacy `erp_agent_*` 表只会作为 unmanaged 对象报告。`thor/scripts/split_databases.py migrate` 仍用于新的受控拆库/开发路径；对已有生产 Order/ERP 库不作为发布入口。
 > Platform / Agent 生产库需为运行时角色执行 `thor/deploy/postgres-init.sql`（CI 与 compose 已包含），可用 `python thor/scripts/check_rls.py` 验证 RLS 不可绕过；Order/ERP 的发布时 RLS 验证必须由 `thor/scripts/commerce_schema_release.py verify` 完成，不能把通用扫描器作为电商库发布入口。
@@ -896,12 +896,9 @@ alembic upgrade head
 
 ```
 MAP/                                # Monorepo 根（部署编排与文档）
-├── backend/                        # 🖥 测试与迁移（Phase 2 后仅保留 alembic + tests）
-│   ├── alembic/                       # 数据库迁移（Phase 3 将拆分为 thor/alembic + MAPstore/alembic）
-│   │   ├── env.py
-│   │   └── versions/                  # 188 个迁移文件（单线性链，当前 head: 0196）
+├── backend/                        # 🖥 测试（Phase 3 后仅保留 tests）
 │   ├── tests/                         # pytest + fakeredis + aiosqlite（Phase 4 将拆分为 thor/tests + MAPstore/tests）
-│   └── alembic.ini · pytest.ini
+│   └── pytest.ini
 │
 ├── thor_platform/                 # 📦 共享平台内核（原 thor_platform/，Phase 1 重命名）
 │   ├── config.py                     # Settings 全局配置（Nacos 覆盖 + 生产硬化校验）
@@ -947,6 +944,8 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   ├── scripts/ (init_db.py · commerce_schema_release.py · split_databases.py · seed_shop.py · check_rls.py · …)
 │   ├── deploy/ (k8s.yaml · k8s-shop.yaml · gvisor-runtimeclass.yaml · postgres-init.sql · …)
 │   ├── browser/Dockerfile · sandbox/Dockerfile · sidecar/ · flink/
+│   ├── alembic/ (env.py · versions/)    # 数据库迁移（188 文件，单线性链，当前 head: 0198）
+│   ├── alembic.ini · pytest.ini
 │   └── requirements-platform.txt
 │
 ├── MAPstore/                       # 🛒 首个垂直 X 应用：跨境电商（唯一物理实现目录）
@@ -2329,7 +2328,7 @@ cd ../../../..
 cd backend
 ../.venv-test/bin/pytest -q tests/test_commerce_signals.py tests/test_outcome_correlation.py tests/test_outcome_settler.py tests/test_shop_funnel.py tests/test_analytics_events.py tests/test_search_queries.py  # PASS
 ../.venv-test/bin/pytest -q tests/test_data_transfer.py tests/test_connector_product_import.py  # PASS（跨平台导入契约/连接器）
-../.venv-test/bin/python thor/scripts/check_alembic_revisions.py  # PASS: head 0186, 175 revisions
+../.venv-test/bin/python thor/scripts/check_alembic_revisions.py  # PASS: head 0198, 188 revisions
 
 cd ../MAPstore/webfront/apps/erp
 node src/lib/phase4d-verify.mjs   # PASS: 46 checks

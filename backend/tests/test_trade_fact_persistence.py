@@ -181,7 +181,7 @@ def test_0183_trade_fact_migration_round_trip(tmp_path, monkeypatch):
     finally:
         engine.dispose()
 
-    backend_root = Path(__file__).resolve().parents[1]
+    backend_root = Path(__file__).resolve().parents[2] / "thor"
     config = Config(str(backend_root / "alembic.ini"))
     config.set_main_option("script_location", str(backend_root / "alembic"))
     config.set_main_option("sqlalchemy.url", url)

@@ -296,7 +296,7 @@ services:
       start_period: 40s
   # Platform/Agent authority migration only.  It is intentionally named and
   # profiled separately from the commerce release runner below: do not point
-  # `scripts/init_db.py` / `alembic upgrade head` at an ORDER or ERP database.
+  # `thor/scripts/init_db.py` / `alembic upgrade head` at an ORDER or ERP database.
   platform-db-migrate:
     build: .
     # Use exactly the same production connection as api.  A hard-coded local

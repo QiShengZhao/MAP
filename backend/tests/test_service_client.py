@@ -37,7 +37,7 @@ def test_0156_stock_idempotency_migration_runs_on_sqlite(tmp_path, monkeypatch):
     from sqlalchemy import create_engine, inspect
 
     db_path = tmp_path / "catalog-stock-idempotency.db"
-    backend_root = Path(__file__).resolve().parents[1]
+    backend_root = Path(__file__).resolve().parents[2] / "thor"
     cfg = Config(str(backend_root / "alembic.ini"))
     cfg.set_main_option("script_location", str(backend_root / "alembic"))
     cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path.as_posix()}")

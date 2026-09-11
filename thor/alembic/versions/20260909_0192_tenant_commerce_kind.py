@@ -16,6 +16,11 @@ depends_on = None
 
 
 def upgrade():
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    existing_columns = {c["name"] for c in inspector.get_columns("tenants")}
+    if "commerce_kind" in existing_columns:
+        return
     op.add_column(
         "tenants",
         sa.Column("commerce_kind", sa.String(length=24),

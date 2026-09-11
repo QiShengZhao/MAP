@@ -70,7 +70,7 @@ require_value COMMERCE_DELIVERY_E2E_EVIDENCE
   fail "COMMERCE_DELIVERY_E2E_EVIDENCE must name an existing evidence file"
 
 docker compose config --quiet
-"$PYTHON_BIN" backend/scripts/check_alembic_revisions.py
+"$PYTHON_BIN" thor/scripts/check_alembic_revisions.py
 "$PYTHON_BIN" -m pytest -q --no-cov \
   backend/tests/test_mapstore_boundary.py \
   backend/tests/test_platform_commerce_contract.py \
@@ -90,7 +90,7 @@ fi
 # actually completed the same order.  Validate the immutable bundle captured
 # by the authorized end-to-end runner; this also proves the selected
 # YunExpress service product is bound and covers that exact destination.
-"$PYTHON_BIN" backend/scripts/verify_commerce_delivery_e2e.py \
+"$PYTHON_BIN" thor/scripts/verify_commerce_delivery_e2e.py \
   "$COMMERCE_DELIVERY_E2E_EVIDENCE"
 
 base="${SHOP_BASE_URL%/}"
@@ -102,7 +102,7 @@ if ! "${CURL[@]}" "$base/readyz" >/dev/null; then
   fail "public readyz failed (dependencies or smtp_configuration release blocker)"
 fi
 store_html="$("${CURL[@]}" "$base/store/")"
-"$PYTHON_BIN" backend/scripts/verify_shop_discovery_contract.py \
+"$PYTHON_BIN" thor/scripts/verify_shop_discovery_contract.py \
   --base-url "$base" --timeout "${SHOP_REQUEST_TIMEOUT_SECONDS:-30}"
 grep -q 'id="root"' <<<"$store_html" || \
   fail "shopfront did not return the application root"

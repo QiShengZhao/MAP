@@ -3,7 +3,7 @@
 Revision ID: 0188
 Revises: 0187
 """
-from thor_platform.public_catalog import apply_upgrade, apply_downgrade
+from thor.platform.infra.public_catalog import apply_upgrade, apply_downgrade
 
 revision = '0188'
 down_revision = '0187'

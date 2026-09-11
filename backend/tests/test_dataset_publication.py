@@ -53,7 +53,7 @@ def test_publication_request_migration_is_reachable_and_platform_owned():
     from alembic.script import ScriptDirectory
     from thor_platform.db_bindings import PLATFORM, TABLE_DB
 
-    backend = Path(__file__).resolve().parents[1]
+    backend = Path(__file__).resolve().parents[2] / "thor"
     config = Config(str(backend / "alembic.ini"))
     config.set_main_option("script_location", str(backend / "alembic"))
     scripts = ScriptDirectory.from_config(config)

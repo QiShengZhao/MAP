@@ -34,6 +34,13 @@ def _col_exists(bind, table: str, col: str) -> bool:
     return col in {c["name"] for c in insp.get_columns(table)}
 
 
+def _idx_exists(bind, table: str, index_name: str) -> bool:
+    insp = sa.inspect(bind)
+    if not insp.has_table(table):
+        return False
+    return index_name in {i["name"] for i in insp.get_indexes(table)}
+
+
 _SIMPLE_TABLES = [
     ("runs", "ix_runs_application_id"),
     ("sessions", "ix_sessions_application_id"),
@@ -52,8 +59,9 @@ def upgrade() -> None:
         op.add_column("agent_defs",
                       sa.Column("application_id", sa.String(128),
                                 nullable=False, server_default=""))
-    op.create_index("ix_agent_defs_application_id", "agent_defs",
-                    ["application_id"], unique=False)
+    if not _idx_exists(bind, "agent_defs", "ix_agent_defs_application_id"):
+        op.create_index("ix_agent_defs_application_id", "agent_defs",
+                        ["application_id"], unique=False)
     for old_name in ("uq_agent_defs_tenant_name",
                      "agent_defs_tenant_id_name_key"):
         try:
@@ -73,7 +81,8 @@ def upgrade() -> None:
             op.add_column(table,
                           sa.Column("application_id", sa.String(128),
                                     nullable=False, server_default=""))
-        op.create_index(index_name, table, ["application_id"], unique=False)
+        if not _idx_exists(bind, table, index_name):
+            op.create_index(index_name, table, ["application_id"], unique=False)
 
 
 def downgrade() -> None:
