@@ -1,7 +1,7 @@
 -- 4F rollout for already-created Doris ODS tables.
 -- 008_ods_analytics_events.sql contains these columns for new installs; this
 -- idempotent ALTER is the upgrade path before pg_sync starts selecting them.
-USE map_analytics;
+USE thor_analytics;
 
 ALTER TABLE ods_analytics_events ADD COLUMN IF NOT EXISTS actor_scope VARCHAR(24);
 ALTER TABLE ods_analytics_events ADD COLUMN IF NOT EXISTS locale VARCHAR(16);

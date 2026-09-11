@@ -8,7 +8,7 @@
 -- 依赖：002_fact_tables.sql 必须先执行（fact_model_calls/fact_outcomes 已
 -- 建表）。
 
-USE map_analytics;
+USE thor_analytics;
 
 -- ① 租户 × 日成本
 CREATE MATERIALIZED VIEW IF NOT EXISTS mv_tenant_daily_cost

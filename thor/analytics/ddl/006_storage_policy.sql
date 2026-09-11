@@ -15,7 +15,7 @@
 -- 本机验证：`docker exec map-minio-1 mc alias set local http://localhost:9000
 -- minioadmin minioadmin && docker exec map-minio-1 mc mb local/map-doris-cold`。
 
-USE map_analytics;
+USE thor_analytics;
 
 -- use_path_style=true 是实测踩出来的：不加这个，Doris 按 AWS 默认的
 -- virtual-hosted 寻址把 bucket 名拼进主机名（请求

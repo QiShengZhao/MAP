@@ -1,4 +1,4 @@
-"""发布初始配置到 Nacos 配置中心（map-config）。
+"""发布初始配置到 Nacos 配置中心（thor-config）。
 
 从 .env 读取基础配置，连同默认配置一起以 JSON 发布到 Nacos。
 NACOS_ENABLED=true 时各微服务启动即从 Nacos 拉取此配置。
@@ -66,7 +66,7 @@ def main() -> int:
     server = os.getenv("NACOS_SERVER", "http://localhost:8848")
     namespace = os.getenv("NACOS_NAMESPACE", "")
     group = os.getenv("NACOS_GROUP", "DEFAULT_GROUP")
-    data_id = os.getenv("NACOS_DATA_ID", "map-config")
+    data_id = os.getenv("NACOS_DATA_ID", "thor-config")
     username = os.getenv("NACOS_USERNAME", "nacos")
     password = os.getenv("NACOS_PASSWORD", "nacos")
 

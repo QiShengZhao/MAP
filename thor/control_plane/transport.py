@@ -12,7 +12,7 @@ ConnectorRuntime requires three injected ports:
   - ``EnvSecretResolver`` (default) — reads the credential from an
     environment variable named by the ``secret_ref``.
   - ``FileSecretResolver`` — reads the credential from a file on disk,
-    selected by ``MAP_SECRET_RESOLVER_TYPE=file``.  This is the standard
+    selected by ``THOR_SECRET_RESOLVER_TYPE=file``.  This is the standard
     Docker/Kubernetes secret-mount pattern (``/run/secrets/<NAME>``).
 
 * **policy_checker** — a callable that receives a ``RuntimeAuthorizationRequest``
@@ -154,13 +154,13 @@ class FileSecretResolver:
 def make_secret_resolver() -> EnvSecretResolver | FileSecretResolver:
     """Build the configured secret resolver from Settings.
 
-    ``MAP_SECRET_RESOLVER_TYPE=file`` selects ``FileSecretResolver`` with
-    ``MAP_SECRET_FILE_DIR`` as the base directory; any other value
+    ``THOR_SECRET_RESOLVER_TYPE=file`` selects ``FileSecretResolver`` with
+    ``THOR_SECRET_FILE_DIR`` as the base directory; any other value
     (including the default ``env``) selects ``EnvSecretResolver``.
     """
     from thor_platform.config import settings
-    if settings.MAP_SECRET_RESOLVER_TYPE.strip().lower() == "file":
-        return FileSecretResolver(base_dir=settings.MAP_SECRET_FILE_DIR)
+    if settings.THOR_SECRET_RESOLVER_TYPE.strip().lower() == "file":
+        return FileSecretResolver(base_dir=settings.THOR_SECRET_FILE_DIR)
     return EnvSecretResolver()
 
 

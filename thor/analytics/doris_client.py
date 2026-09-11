@@ -10,7 +10,7 @@ host/port/database 默认值然后互相漂移（同 app.config 的既有教训�
     DORIS_QUERY_PORT 默认 9030（FE query_port，见 docker-compose.yml doris-fe）
     DORIS_USER      默认 root（镜像首次启动的默认账号，无密码）
     DORIS_PASSWORD  默认空串
-    DORIS_DATABASE  默认 map_analytics（见 ddl/000_database.sql）
+    DORIS_DATABASE  默认 thor_analytics（见 ddl/000_database.sql）
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ DORIS_HOST = os.environ.get("DORIS_HOST", "127.0.0.1")
 DORIS_QUERY_PORT = int(os.environ.get("DORIS_QUERY_PORT", "9030"))
 DORIS_USER = os.environ.get("DORIS_USER", "root")
 DORIS_PASSWORD = os.environ.get("DORIS_PASSWORD", "")
-DORIS_DATABASE = os.environ.get("DORIS_DATABASE", "map_analytics")
+DORIS_DATABASE = os.environ.get("DORIS_DATABASE", "thor_analytics")
 
 # 容器内网地址（analytics 摄取任务如果本身跑在 compose 网络里的容器中，
 # 应该用这个而不是 DORIS_HOST）——本仓摄取脚本目前设计为从宿主

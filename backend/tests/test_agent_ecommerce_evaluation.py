@@ -163,8 +163,8 @@ async def eval_env(monkeypatch):
     from thor_platform.config import settings
     monkeypatch.setattr(settings, "DATABASE_URL", "sqlite+aiosqlite:///:memory:")
     monkeypatch.setattr(settings, "DB_ALLOW_SHARED_FALLBACK", True)
-    monkeypatch.setattr(settings, "MAP_AGENT_ENV", "sim")
-    monkeypatch.setattr(settings, "MAP_CONTROL_PLANE_POLICY_ENABLED", False)
+    monkeypatch.setattr(settings, "THOR_AGENT_ENV", "sim")
+    monkeypatch.setattr(settings, "THOR_CONTROL_PLANE_POLICY_ENABLED", False)
 
     # Secret resolver must find SHOP_API_TOKEN in the environment.
     os.environ["SHOP_API_TOKEN"] = "mock-token"

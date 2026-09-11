@@ -30,7 +30,7 @@ class NacosClient:
     用法：
         nc = NacosClient(server="http://nacos:8848", namespace="",
                          username="nacos", password="nacos")
-        cfg = nc.get_config("map-config", "DEFAULT_GROUP")   # 拉取配置
+        cfg = nc.get_config("thor-config", "DEFAULT_GROUP")   # 拉取配置
         nc.register_service("shop-catalog", "127.0.0.1", 8010)  # 注册 + 自动心跳
         nc.deregister_service("shop-catalog", "127.0.0.1", 8010)
     """

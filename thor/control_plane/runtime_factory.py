@@ -9,7 +9,7 @@ when ``application_id`` is set.  It:
    ORM rows directly because the registry's *views* omit runtime fields
    (``input_schema``, ``secret_ref``, etc.).
 3. Constructs a ``ConnectorRuntime`` with the HTTP transport, env-var secret
-   resolver, and a policy checker.  When ``MAP_CONTROL_PLANE_POLICY_ENABLED``
+   resolver, and a policy checker.  When ``THOR_CONTROL_PLANE_POLICY_ENABLED``
    is true the real ``AccessPolicyRuntimeChecker`` is wired (per-call
    allow/deny/approval evaluation against AccessPolicy rows); otherwise the
    ``AllowAllPolicyChecker`` stub is used and only ``assert_binding_allowed``
@@ -211,7 +211,7 @@ async def build_application_registry_view(
             # Build the ConnectorRuntime (shared across all capabilities).
             transport = HttpConnectorTransport()
             secret_resolver = make_secret_resolver()
-            if settings.MAP_CONTROL_PLANE_POLICY_ENABLED:
+            if settings.THOR_CONTROL_PLANE_POLICY_ENABLED:
                 from .access_policy_runtime import make_access_policy_checker
                 policy_checker = make_access_policy_checker(
                     _SessionPerCheckPolicyLoader())

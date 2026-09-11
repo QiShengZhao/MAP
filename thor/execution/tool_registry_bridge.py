@@ -132,7 +132,7 @@ async def resolve_tool_registry(policy, application_id="", env=None):
        ``ToolRegistry.for_tenant(policy)`` 视图——生产零行为变化。
     3. **``MAP_TOOL_REGISTRY_UNIFIED=1``** → 统一注册表适配视图。
 
-    ``env`` 默认从 ``Settings.MAP_AGENT_ENV`` 读取（``"sim"``），仅在
+    ``env`` 默认从 ``Settings.THOR_AGENT_ENV`` 读取（``"sim"``），仅在
     application_id 非空时用于控制面查询。
     """
     if application_id:
@@ -140,7 +140,7 @@ async def resolve_tool_registry(policy, application_id="", env=None):
             build_application_registry_view,
         )
         from thor_platform.config import settings
-        resolved_env = env or settings.MAP_AGENT_ENV.strip().lower()
+        resolved_env = env or settings.THOR_AGENT_ENV.strip().lower()
         if os.getenv(_ENV_FLAG, "").strip().lower() in _TRUTHY:
             platform_view = UnifiedRegistryRuntimeView(policy)
         else:

@@ -51,7 +51,7 @@
 --   给它们也接冷热分层，一样会撞同一个 MoW 限制，是结构性不兼容，不是本
 --   任务的范围遗漏。
 
-USE map_analytics;
+USE thor_analytics;
 
 ALTER TABLE fact_trajectory_steps SET ("dynamic_partition.storage_policy" = "map_cold_90d");
 ALTER TABLE fact_model_calls      SET ("dynamic_partition.storage_policy" = "map_cold_90d");

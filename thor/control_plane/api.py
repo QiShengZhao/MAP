@@ -289,7 +289,7 @@ def get_connector_test_authority(
         from .transport import (
             AllowAllPolicyChecker, HttpConnectorTransport, make_secret_resolver,
         )
-        if settings.MAP_CONTROL_PLANE_POLICY_ENABLED:
+        if settings.THOR_CONTROL_PLANE_POLICY_ENABLED:
             from .access_policy_runtime import make_access_policy_checker
             from .runtime_factory import _SessionPerCheckPolicyLoader
             policy_checker = make_access_policy_checker(

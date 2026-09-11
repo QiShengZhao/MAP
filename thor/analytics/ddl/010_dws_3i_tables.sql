@@ -1,5 +1,5 @@
 -- 3I1-2 · DWS 日聚合层（只从 DWD/fact 计算，不跳层读 ODS）。
-USE map_analytics;
+USE thor_analytics;
 
 CREATE TABLE IF NOT EXISTS dws_sku_daily (
   tenant_id           VARCHAR(36) NOT NULL,

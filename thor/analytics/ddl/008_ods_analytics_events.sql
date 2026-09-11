@@ -31,7 +31,7 @@
 -- ddl/003_ods_tables.sql 头部「3A6-3 · dynamic_partition.create_history_
 -- partition 约定」一节，本表照抄同一套参数，不另发明）。
 
-USE map_analytics;
+USE thor_analytics;
 
 -- ods_analytics_events ← PG analytics_events（ORDER 库）
 CREATE TABLE IF NOT EXISTS ods_analytics_events (

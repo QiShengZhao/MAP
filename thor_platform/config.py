@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     NACOS_SERVER: str = "http://nacos:8848"
     NACOS_NAMESPACE: str = ""              # 默认 public
     NACOS_GROUP: str = "DEFAULT_GROUP"
-    NACOS_DATA_ID: str = "map-config"      # 配置中心 dataId（JSON 格式）
+    NACOS_DATA_ID: str = "thor-config"      # 配置中心 dataId（JSON 格式）
     NACOS_USERNAME: str = "nacos"
     NACOS_PASSWORD: str = "nacos"
     # 注册中心服务名；留空则按部署环境推导（api/agent/shop-catalog/...）
@@ -172,16 +172,16 @@ class Settings(BaseSettings):
     # ---- Agent 控制面 → 执行层桥接 ----
     # Agent 运行环境（控制面 capability 发现用）。sim=沙箱/预发，prod=生产。
     # resolve_tool_registry 按此值从 AGENT_CONTROL 库筛选 active capabilities。
-    MAP_AGENT_ENV: str = "sim"
+    THOR_AGENT_ENV: str = "sim"
     # 灰度开关：false 时 ConnectorRuntime 使用 AllowAllPolicyChecker（assert_binding_allowed
     # 纯函数仍强制 tenant/env/app/scope/expiry/revocation 校验）；true 时切换到
     # AccessPolicyRuntimeChecker，按 AccessPolicy 行做 per-call allow/deny/approval 评估。
     # 切换前需为每个 application 注册至少一条 effect=allow 的 AccessPolicy。
-    MAP_CONTROL_PLANE_POLICY_ENABLED: bool = False
+    THOR_CONTROL_PLANE_POLICY_ENABLED: bool = False
     # 密钥解析器：env=环境变量（EnvSecretResolver），file=文件系统（FileSecretResolver，
     # Docker/K8s secrets 标准模式，每个密钥一个文件）。
-    MAP_SECRET_RESOLVER_TYPE: str = "env"
-    MAP_SECRET_FILE_DIR: str = "/run/secrets"
+    THOR_SECRET_RESOLVER_TYPE: str = "env"
+    THOR_SECRET_FILE_DIR: str = "/run/secrets"
 
     # New-API 模型网关：大模型接入 + 按令牌计费，管理端 iframe 嵌入后台
     NEWAPI_BASE_URL: str = ""               # 容器内地址，如 http://new-api:3000
@@ -460,18 +460,18 @@ class Settings(BaseSettings):
     # `agent-artifacts`（S3_BUCKET）桶不动——artifact/checkpoint/商品图仍
     # 原地；这三个是新桶，见 app/infra/lake.py 模块 docstring 的分层与不可
     # 变前缀约定。
-    LAKE_RAW_BUCKET: str = "map-raw"
-    LAKE_DATASETS_BUCKET: str = "map-datasets"
-    LAKE_MODELS_BUCKET: str = "map-models"
+    LAKE_RAW_BUCKET: str = "thor-raw"
+    LAKE_DATASETS_BUCKET: str = "thor-datasets"
+    LAKE_MODELS_BUCKET: str = "thor-models"
 
-    # 3A3-2：轨迹归档 NDJSON 之外追加同分区布局的 Parquet 双写（map-raw/
+    # 3A3-2：轨迹归档 NDJSON 之外追加同分区布局的 Parquet 双写（thor-raw/
     # trajectories/...），见 app/platform_services/trajectory_archive.py。
     # 默认开——本机 compose 栈验证期（ADR-01），失败不影响 NDJSON 主路径
     # （best-effort 惯例，同 S3 put 失败仍落库的既有纪律）。
     TRAJECTORY_PARQUET_ENABLED: bool = True
 
     # 3A3-3：事件归档 job（app/eventbus/event_archiver.py）——消费
-    # run-events + domain-events 两 topic，攒批落 map-raw/events/。默认
+    # run-events + domain-events 两 topic，攒批落 thor-raw/events/。默认
     # 关闭：等 3A2 会话的本机 kafka 栈验证通过后再开（与该会话在 compose/
     # kafka 拓扑上的协作点，见任务报告）。
     EVENT_ARCHIVER_ENABLED: bool = False

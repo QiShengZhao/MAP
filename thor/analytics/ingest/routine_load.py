@@ -115,7 +115,7 @@ def _run_events_job(name: str, table: str, where: str, extra_columns: str,
     # "mismatched input 'PROPERTIES' expecting {{<EOF>, ';'}}"）。完整顺序：
     # COLUMNS(...), WHERE ... PROPERTIES (...) FROM KAFKA (...)。
     return f"""
-CREATE ROUTINE LOAD map_analytics.{name} ON {table}
+CREATE ROUTINE LOAD thor_analytics.{name} ON {table}
 COLUMNS({columns}, {extra_columns}),
 WHERE {where}
 PROPERTIES (
@@ -216,7 +216,7 @@ JOBS: dict[str, str] = {
     # avro_decode() 解出来的 dict key（= DOMAIN_EVENT_V1 record 字段名，
     # eventbus/schemas.py），JSON 序列化后字段名不变。
     "rl_fact_domain_events": f"""
-CREATE ROUTINE LOAD map_analytics.rl_fact_domain_events ON fact_domain_events
+CREATE ROUTINE LOAD thor_analytics.rl_fact_domain_events ON fact_domain_events
 COLUMNS(event_id, schema_version, trace_id, aggregate_type, aggregate_id,
         tenant_id, event_type, occurred_at_raw, payload_json, env,
         occurred_at = str_to_date(occurred_at_raw, '%Y-%m-%dT%H:%i:%s'),
@@ -247,7 +247,7 @@ FROM KAFKA (
     # 转换（同 run-events 系 ts_ms→event_ts 的既有处理手法）。tenant_id/
     # metric/value 三列源列/目标列同名、无需转换，直接原样列在 COLUMNS 里。
     "rl_fact_risk_metrics": f"""
-CREATE ROUTINE LOAD map_analytics.rl_fact_risk_metrics ON fact_risk_metrics
+CREATE ROUTINE LOAD thor_analytics.rl_fact_risk_metrics ON fact_risk_metrics
 COLUMNS(tenant_id, window_start_ms, window_end_ms, metric, value, dims_raw,
         dt = from_unixtime(window_start_ms/1000, '%Y-%m-%d'),
         window_start = from_unixtime(window_start_ms/1000),
@@ -362,7 +362,7 @@ def stop_job(name: str) -> None:
     conn = doris_client.connect()
     try:
         with conn.cursor() as cur:
-            cur.execute(f"STOP ROUTINE LOAD FOR map_analytics.{name}")
+            cur.execute(f"STOP ROUTINE LOAD FOR thor_analytics.{name}")
         conn.commit()
     finally:
         conn.close()

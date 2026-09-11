@@ -49,8 +49,8 @@ def fake_nacos(monkeypatch):
 def test_get_and_publish_config(fake_nacos):
     from thor_platform.nacos_client import NacosClient
     nc = NacosClient(server="http://fake:8848")
-    assert nc.publish_config("map-config", '{"ENV":"prod"}') is True
-    assert nc.get_config_json("map-config") == {"ENV": "prod"}
+    assert nc.publish_config("thor-config", '{"ENV":"prod"}') is True
+    assert nc.get_config_json("thor-config") == {"ENV": "prod"}
     assert nc.get_config("missing") is None
 
 
@@ -108,7 +108,7 @@ def test_nacos_overrides_applied_only_known_keys(monkeypatch):
     from thor_platform import nacos_client as nc_mod
 
     stored = {
-        ("map-config", "DEFAULT_GROUP"): json.dumps({
+        ("thor-config", "DEFAULT_GROUP"): json.dumps({
             "DATABASE_URL": "postgresql+asyncpg://override:xx@db:5432/x",
             "REDIS_URL": "redis://override:6379/0",
             "UNKNOWN_KEY": "should-be-ignored",

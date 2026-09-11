@@ -2,7 +2,7 @@
 --
 -- 业务域数仓使用 ods_/dwd_/dws_/ads_ 命名空间；智能层 dim_/fact_ 保持
 -- ADR-25 的既有命名。所有表都带 tenant_id + env，避免 sim/prod 混算。
-USE map_analytics;
+USE thor_analytics;
 
 CREATE TABLE IF NOT EXISTS dwd_funnel_event_detail (
   event_id       VARCHAR(36) NOT NULL,

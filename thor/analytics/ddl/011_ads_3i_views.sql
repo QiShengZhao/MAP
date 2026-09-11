@@ -1,5 +1,5 @@
 -- 3I1-2 · ADS 应用视图。ADS 是 Data API 的只读出口，不允许直接从 ODS 取数。
-USE map_analytics;
+USE thor_analytics;
 
 CREATE VIEW IF NOT EXISTS ads_daily_operations AS
 SELECT tenant_id, env, dt, gmv_cents, gross_margin_cents, refunded_cents,

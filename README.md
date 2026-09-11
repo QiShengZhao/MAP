@@ -489,7 +489,7 @@ USD 19.99 基础运费、首 500g 后 USD 8/kg、满 USD 199 且不超过 2kg �
 | **worker** | Agent 服务的执行进程，从 `thor.execution.worker` 消费 Run 队列（compose replicas=3） |
 | **scheduler** | 卡住 Run 恢复、审批过期、paused Run 自动 requeue（实现位于 `thor/scheduling/`） |
 | **event-relay / audit-writer / risk-consumer** | Kafka 事件分流、审计落库、风控评估 |
-| **Flink** | 1 分钟窗口 7 指标聚合 → `risk-metrics`（JSON）；`flink-submit` 自动提交；默认 checkpoint 写 MinIO（`s3://map-flink-checkpoints/`） |
+| **Flink** | 1 分钟窗口 7 指标聚合 → `risk-metrics`（JSON）；`flink-submit` 自动提交；默认 checkpoint 写 MinIO（`s3://thor-flink-checkpoints/`） |
 | **Doris** | 分析仓（事实 / ODS / DWD / MV）；routine load 消费 JSON topic；查询走 `thor.data.analytics`（强制 tenant/env 谓词） |
 | **sandbox-reaper** | 清理过期沙箱 |
 | **burn-monitor / billing-reporter** | 预算燃烧率、Stripe 用量上报 |
@@ -553,10 +553,10 @@ ConnectorRuntime.invoke() → HTTP 调用应用 API
 | 桥接组件 | 文件 | 职责 |
 |---|---|---|
 | 数据穿透 | `models.py` · `routes_run.py` · `queue.py` · `worker.py` · `runner.py` | application_id 从 API → Run → Queue → Worker → Runner 全链路携带；MemoryItem / AgentDecision / DecisionOutcome / AgentTrajectory 四表也已加列，决策链路可按 application_id 隔离 |
-| 桥接入口 | `tool_registry_bridge.py` | `resolve_tool_registry(policy, application_id)` — async，application_id 非空时查控制面；env 从 `Settings.MAP_AGENT_ENV` 读取 |
-| 传输层 | `control_plane/transport.py` | HttpConnectorTransport · `make_secret_resolver()`（`EnvSecretResolver` 或 `FileSecretResolver`，由 `MAP_SECRET_RESOLVER_TYPE` 选择）· AllowAllPolicyChecker（降级桩） |
+| 桥接入口 | `tool_registry_bridge.py` | `resolve_tool_registry(policy, application_id)` — async，application_id 非空时查控制面；env 从 `Settings.THOR_AGENT_ENV` 读取 |
+| 传输层 | `control_plane/transport.py` | HttpConnectorTransport · `make_secret_resolver()`（`EnvSecretResolver` 或 `FileSecretResolver`，由 `THOR_SECRET_RESOLVER_TYPE` 选择）· AllowAllPolicyChecker（降级桩） |
 | 合约适配 | `control_plane/adapter.py` | ORM 行 → Pydantic 合约 → ToolSpec + handler 工厂；`binding_row_to_contract` 在 `expires_at` 为 naive 时附加 UTC（DB `DateTime` 列不保留时区） |
-| 运行时工厂 | `control_plane/runtime_factory.py` | `build_application_registry_view()` — 加载应用能力，构建合并工具视图；`_resolve_binding` 支持直接合约路径（`AgentBindingContract` 直接传入时从合约填充 `application_version` / `resolved_data_source_id` / `resolved_connector_id`）；`MAP_CONTROL_PLANE_POLICY_ENABLED=true` 时接入 `AccessPolicyRuntimeChecker`（per-call allow/deny/approval 评估），否则用 `AllowAllPolicyChecker` |
+| 运行时工厂 | `control_plane/runtime_factory.py` | `build_application_registry_view()` — 加载应用能力，构建合并工具视图；`_resolve_binding` 支持直接合约路径（`AgentBindingContract` 直接传入时从合约填充 `application_version` / `resolved_data_source_id` / `resolved_connector_id`）；`THOR_CONTROL_PLANE_POLICY_ENABLED=true` 时接入 `AccessPolicyRuntimeChecker`（per-call allow/deny/approval 评估），否则用 `AllowAllPolicyChecker` |
 | 策略接线 | `control_plane/api.py` | `get_control_policy()` 从 DB 加载 active capabilities → ControlPlanePolicy |
 | 连接器测试 | `control_plane/api.py` · `control_plane/runtime.py` | `get_connector_test_authority()` 构造 `RegistryConnectorTestAuthority`（使用 `make_secret_resolver()`） — `POST /connectors/{id}/test` 和 `GET /health` 可用 |
 | 健康聚合 | `control_plane/api.py` · `control_plane/health.py` | `GET /health`（无 connector_id 时）返回连接器/数据源/绑定的元数据摘要（HealthAggregator 策略聚合，不做实时探测）；按连接器探测仍需完整 scope |
@@ -564,7 +564,7 @@ ConnectorRuntime.invoke() → HTTP 调用应用 API
 | 审计查询 | `control_plane/api.py` · `control_plane/registry.py` | `get_audit_query()` 委托 `registry.list_audit_events()` 持久审计表 |
 | 绑定授权 | `control_plane/api.py` | `POST /bindings/authorize` — 校验 capability 声明 + operation_scope + approval_ref |
 
-**向后兼容**：application_id 为空时，Runner 行为与桥接前完全一致（旧表 14 个平台工具）；Memory/Decision/Trajectory 四表的 application_id 默认空字符串，不影响现有查询。`MAP_CONTROL_PLANE_POLICY_ENABLED=false`（默认）时 `AllowAllPolicyChecker` 生效，仅 `assert_binding_allowed` 纯函数校验（tenant/env/app/scope/expiry/revocation）；切换为 `true` 前需为每个 application 注册至少一条 `effect=allow` 的 AccessPolicy。`MAP_SECRET_RESOLVER_TYPE=env`（默认）时使用 `EnvSecretResolver`；切为 `file` 前需确保 `MAP_SECRET_FILE_DIR` 指向已挂载的密钥目录。
+**向后兼容**：application_id 为空时，Runner 行为与桥接前完全一致（旧表 14 个平台工具）；Memory/Decision/Trajectory 四表的 application_id 默认空字符串，不影响现有查询。`THOR_CONTROL_PLANE_POLICY_ENABLED=false`（默认）时 `AllowAllPolicyChecker` 生效，仅 `assert_binding_allowed` 纯函数校验（tenant/env/app/scope/expiry/revocation）；切换为 `true` 前需为每个 application 注册至少一条 `effect=allow` 的 AccessPolicy。`THOR_SECRET_RESOLVER_TYPE=env`（默认）时使用 `EnvSecretResolver`；切为 `file` 前需确保 `THOR_SECRET_FILE_DIR` 指向已挂载的密钥目录。
 
 ---
 
@@ -778,9 +778,9 @@ queued ──► running ──► awaiting_approval ──► running
 - Docker & Docker Compose v2
 - Python 3.12+（本地开发可选）
 - 运行 Agent 需配置 **OPENAI_API_KEY**（或自定义 Provider）
-- 控制面桥接默认环境 `MAP_AGENT_ENV=sim`（sim | prod），与应用注册时的 env 对应
-- 控制面策略灰度开关 `MAP_CONTROL_PLANE_POLICY_ENABLED=false`（默认）；切 `true` 前需为每个 application 注册至少一条 `effect=allow` 的 AccessPolicy
-- 密钥解析器 `MAP_SECRET_RESOLVER_TYPE=env`（env=环境变量；file=文件系统，标准 Docker/K8s secret 挂载模式，`MAP_SECRET_FILE_DIR=/run/secrets` 指定密钥文件目录）
+- 控制面桥接默认环境 `THOR_AGENT_ENV=sim`（sim | prod），与应用注册时的 env 对应
+- 控制面策略灰度开关 `THOR_CONTROL_PLANE_POLICY_ENABLED=false`（默认）；切 `true` 前需为每个 application 注册至少一条 `effect=allow` 的 AccessPolicy
+- 密钥解析器 `THOR_SECRET_RESOLVER_TYPE=env`（env=环境变量；file=文件系统，标准 Docker/K8s secret 挂载模式，`THOR_SECRET_FILE_DIR=/run/secrets` 指定密钥文件目录）
 
 ### 60 秒启动（本地 mock 沙箱，默认 Redis 事件总线）
 
@@ -1002,7 +1002,7 @@ MAP/                                # Monorepo 根（部署编排与文档）
 
 `NACOS_ENABLED=true` 时启用：
 
-1. **配置中心**：启动时从 `NACOS_DATA_ID`（默认 `map-config`，JSON 格式）拉取配置覆盖本地 `.env`——所有配置项统一在 Nacos 管理，`.env` 只保留 Nacos 连接信息与 `NACOS_ENABLED`。
+1. **配置中心**：启动时从 `NACOS_DATA_ID`（默认 `thor-config`，JSON 格式）拉取配置覆盖本地 `.env`——所有配置项统一在 Nacos 管理，`.env` 只保留 Nacos 连接信息与 `NACOS_ENABLED`。
 2. **注册中心**：电商核心的五个应用容器（`api` / `shop-catalog` / `shop-erp` / `shop-order` / `shop-support`）启动时自动注册到 Nacos 并维护心跳（5s），支持服务发现。独立 Agent 若启用，使用自己的启动与注册流程，不纳入电商启动示例或依赖。
 
 ```bash
@@ -2228,7 +2228,7 @@ dataset/version、actor、operation、规范 object key、row count 与由 Regis
 序列化。完成前会回读实际持久化 Parquet bytes，核对最终 body SHA-256 和 row count，再写
 inventory；最终 body hash 不会被伪装为预授权承诺。quality gate 仅接受绑定
 `continuous-publication-{event_id}`、tenant/env/dataset/version/manifest、精确行数、
-固定 `map-datasets` bucket 与规范 object key 的 completed receipt。缺少 authority、
+固定 `thor-datasets` bucket 与规范 object key 的 completed receipt。缺少 authority、
 发布失败或 receipt 任一 scope/identity 不匹配均 fail-closed 并返回可重试 gate 失败；
 冻结版本会在相同 context 的后续调用中再次尝试发布，成功后才允许进入 TrainingJob。
 成功路径会清除内存中携带样本的 FactoryResult 缓存，gate 输出和 lineage 不携带样本
@@ -3033,12 +3033,12 @@ T15 漏斗失败状态修复：仅在当前请求成功且不处于刷新中时�
 
 Agent 独立分割后，控制面与执行层的 6 个 MVP/推迟缝已全部补齐，不再有 501 默认路径或 always-True 桩：
 
-- **AccessPolicyRuntimeChecker 接线**：`runtime_factory.py` 新增 `_SessionPerCheckPolicyLoader`（每次 policy check 开新 AGENT_CONTROL session，不依赖工厂 session 生命周期）；`MAP_CONTROL_PLANE_POLICY_ENABLED=true` 时 `ConnectorRuntime` 使用 `AccessPolicyRuntimeChecker`（per-call allow/deny/approval 评估），`false`（默认）时保留 `AllowAllPolicyChecker`（`assert_binding_allowed` 纯函数仍强制 tenant/env/app/scope/expiry/revocation 校验）。
+- **AccessPolicyRuntimeChecker 接线**：`runtime_factory.py` 新增 `_SessionPerCheckPolicyLoader`（每次 policy check 开新 AGENT_CONTROL session，不依赖工厂 session 生命周期）；`THOR_CONTROL_PLANE_POLICY_ENABLED=true` 时 `ConnectorRuntime` 使用 `AccessPolicyRuntimeChecker`（per-call allow/deny/approval 评估），`false`（默认）时保留 `AllowAllPolicyChecker`（`assert_binding_allowed` 纯函数仍强制 tenant/env/app/scope/expiry/revocation 校验）。
 - **连接器测试权威接线**：`get_connector_test_authority()` 从返回 `None`（→ 501）改为构造 `RegistryConnectorTestAuthority`（registry + ConnectorRuntime），`POST /connectors/{id}/test` 和 `GET /health` 可用。
 - **绑定授权端点**：`POST /bindings/authorize` 从无条件 501 改为校验 capability 声明 + operation_scope + approval_ref（经 `get_approval_resolver` 解析）。
 - **审批解析器接线**：`get_approval_resolver()` 从返回 `None` 改为 registry 背书解析器；新增 `POST /approvals` 端点签发审批引用（admin only），`ControlPlaneRegistry.register_approval()` 写入持久审计回执，`resolve_approval()` 查询回执构造 `ApprovalEvidence`。
 - **审计查询接线**：`get_audit_query()` 从返回 `None` 改为显式委托 `registry.list_audit_events()`。
-- **配置正式化**：`MAP_AGENT_ENV` 从 `os.getenv` 硬编码提升为 `Settings` 字段（Nacos 可覆盖）；新增 `MAP_CONTROL_PLANE_POLICY_ENABLED` 灰度开关。`list_agents` 响应新增 `application_id` 字段。
+- **配置正式化**：`THOR_AGENT_ENV` 从 `os.getenv` 硬编码提升为 `Settings` 字段（Nacos 可覆盖）；新增 `THOR_CONTROL_PLANE_POLICY_ENABLED` 灰度开关。`list_agents` 响应新增 `application_id` 字段。
 
 验证：独立 agent 导入通过（23 个控制面路由挂载，无 `backend/app/` 依赖）；`_strict_signature` 校验通过 `_SessionPerCheckPolicyLoader` 签名；`AccessPolicyRuntimeChecker` 可构造且为 async callable。
 
@@ -3050,7 +3050,7 @@ Agent 独立分割后，控制面与执行层的 6 个 MVP/推迟缝已全部补
 - **application_id 数据穿透扩展**：`MemoryItem` / `AgentDecision` / `DecisionOutcome` / `AgentTrajectory` 四个 ORM 模型新增 `application_id` 列（String(128), default='', indexed），决策与记忆链路可按 application_id 隔离查询。
 - **HealthAggregator 聚合 /health 接线**：`GET /health` 在未提供 connector_id 时返回连接器/数据源/绑定的元数据摘要（HealthAggregator 策略聚合，不做实时探测）；按连接器探测路径仍需完整 scope（connector_id + application_id + application_version）。
 - **routes_run.py 响应暴露 application_id**：`POST /v1/messages` 和 `GET /v1/runs/{id}` 响应新增 `application_id` 字段，调用方可直接确认 Run 关联的应用。
-- **FileSecretResolver 生产密钥解析**：`transport.py` 新增 `FileSecretResolver`（`file://VAR_NAME` URI → 从 `MAP_SECRET_FILE_DIR` 目录读取文件，标准 Docker/K8s secret 挂载模式）和 `make_secret_resolver()` 工厂（由 `MAP_SECRET_RESOLVER_TYPE` 选择 `env` 或 `file`）；`runtime_factory.py` 和 `api.py` 均改用工厂而非直接构造 `EnvSecretResolver`。新增 `MAP_SECRET_RESOLVER_TYPE` 和 `MAP_SECRET_FILE_DIR` 配置字段。
+- **FileSecretResolver 生产密钥解析**：`transport.py` 新增 `FileSecretResolver`（`file://VAR_NAME` URI → 从 `THOR_SECRET_FILE_DIR` 目录读取文件，标准 Docker/K8s secret 挂载模式）和 `make_secret_resolver()` 工厂（由 `THOR_SECRET_RESOLVER_TYPE` 选择 `env` 或 `file`）；`runtime_factory.py` 和 `api.py` 均改用工厂而非直接构造 `EnvSecretResolver`。新增 `THOR_SECRET_RESOLVER_TYPE` 和 `THOR_SECRET_FILE_DIR` 配置字段。
 
 验证：alembic 门禁通过（单一 head 0196, 185 迁移）；独立 agent 导入通过；`make_secret_resolver()` 工厂在 `runtime_factory.py` 和 `api.py` 中替换所有直接 `EnvSecretResolver()` 构造。
 

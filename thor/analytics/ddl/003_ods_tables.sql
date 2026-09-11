@@ -61,7 +61,7 @@
 --      路径真机补挂过一轮（不是空谈，SHOW PARTITIONS 逐张复核过分区数）。
 -- ============================================================
 
-USE map_analytics;
+USE thor_analytics;
 
 -- ods_orders ← PG orders（ORDER 库）
 CREATE TABLE IF NOT EXISTS ods_orders (

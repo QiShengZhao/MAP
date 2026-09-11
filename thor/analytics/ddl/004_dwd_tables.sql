@@ -11,7 +11,7 @@
 -- create_history_partition/history_partition_num 约定（3A6-3）：见
 -- ddl/003_ods_tables.sql 顶部「3A6-3」一节。
 
-USE map_analytics;
+USE thor_analytics;
 
 CREATE TABLE IF NOT EXISTS dwd_order_item_detail (
   order_item_id      VARCHAR(36)  NOT NULL,

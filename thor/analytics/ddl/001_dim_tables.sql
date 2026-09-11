@@ -16,7 +16,7 @@
 --     dim_model / dim_model_version / dim_prompt_version / dim_tool /
 --     dim_application / dim_experiment
 
-USE map_analytics;
+USE thor_analytics;
 
 -- dim_tenant ← PG tenants（PLATFORM 库）
 CREATE TABLE IF NOT EXISTS dim_tenant (

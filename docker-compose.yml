@@ -26,7 +26,7 @@ services:
       ERP_SERVICE_URL: http://shop-erp:8000
       DORIS_HOST: doris-fe
       DORIS_QUERY_PORT: "9030"
-      DORIS_DATABASE: map_analytics
+      DORIS_DATABASE: thor_analytics
       ANALYTICS_DATA_API_ENABLED: ${ANALYTICS_DATA_API_ENABLED:-true}
       ANALYTICS_PG_FALLBACK_ENABLED: ${ANALYTICS_PG_FALLBACK_ENABLED:-false}
     ports: ["127.0.0.1:8000:8000"]
@@ -46,7 +46,7 @@ services:
   # ---- 电商微服务（每个服务只连接自己的业务库）----
   shop-catalog:
     build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, target: shop_catalog, args: { SERVICE: shop_catalog } }
-    image: map-shop-catalog:local
+    image: shop-catalog:local
     restart: unless-stopped
     # .env carries shared runtime settings; these explicit values override
     # any shared DB URLs so each service can only use its own database.
@@ -78,7 +78,7 @@ services:
       retries: 12
   shop-order:
     build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, target: shop_order, args: { SERVICE: shop_order } }
-    image: map-shop-order:local
+    image: shop-order:local
     restart: unless-stopped
     environment:
       ENV: ${ENV:-dev}
@@ -142,7 +142,7 @@ services:
       retries: 12
   shop-support:
     build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, target: shop_support, args: { SERVICE: shop_support } }
-    image: map-shop-support:local
+    image: shop-support:local
     restart: unless-stopped
     environment:
       ENV: ${ENV:-dev}
@@ -174,7 +174,7 @@ services:
   # 该服务不注入 Agent 控制面连接，也不依赖 Agent/Worker/Workflow 启动。
   shop-erp:
     build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, target: shop_erp, args: { SERVICE: shop_erp } }
-    image: map-shop-erp:local
+    image: shop-erp:local
     restart: unless-stopped
     # The ERP service runs inside the compose network; localhost would point
     # back to the service container and make the Registry-backed Data API miss
@@ -215,7 +215,7 @@ services:
       YUNEXPRESS_API_BASE: ${YUNEXPRESS_API_BASE:-https://openapi-sbx.yunexpress.cn}
       DORIS_HOST: doris-fe
       DORIS_QUERY_PORT: "9030"
-      DORIS_DATABASE: map_analytics
+      DORIS_DATABASE: thor_analytics
       ANALYTICS_DATA_API_ENABLED: ${ANALYTICS_DATA_API_ENABLED:-true}
       ANALYTICS_PG_FALLBACK_ENABLED: ${ANALYTICS_PG_FALLBACK_ENABLED:-false}
     depends_on:
@@ -314,7 +314,7 @@ services:
   # owner-scoped SQLAlchemy bootstrap + RLS verification, never global Alembic.
   commerce-schema-release:
     build: { context: ., dockerfile: MAPstore/services/Dockerfile.microservice, target: shop_order, args: { SERVICE: shop_order } }
-    image: map-commerce-schema-release:local
+    image: shop-schema-release:local
     profiles: [commerce-release]
     environment:
       ENV: ${ENV:-dev}
@@ -365,8 +365,8 @@ services:
     ports: ["127.0.0.1:3000:3000"]
     environment:
       INITIAL_ROOT_PASSWORD: ${NEWAPI_ADMIN_PASSWORD:-MapNewApi@2026}
-      SESSION_SECRET: ${NEWAPI_SESSION_SECRET:-map-newapi-session-secret-0x9f}
-      CRYPTO_SECRET: ${NEWAPI_CRYPTO_SECRET:-map-newapi-crypto-secret-0x7c}
+      SESSION_SECRET: ${NEWAPI_SESSION_SECRET:-thor-newapi-session-secret-0x9f}
+      CRYPTO_SECRET: ${NEWAPI_CRYPTO_SECRET:-thor-newapi-crypto-secret-0x7c}
     volumes: ["newapidata:/data"]
   newapi-sync:
     build: .
@@ -498,7 +498,7 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command: >
       "mc alias set local http://minio:9000 minioadmin minioadmin &&
-       for b in map-flink-checkpoints map-doris-cold map-raw map-datasets map-models agent-artifacts; do
+       for b in thor-flink-checkpoints thor-doris-cold thor-raw thor-datasets thor-models agent-artifacts; do
          mc mb --ignore-existing local/$$b;
        done &&
        mc ls local/"
@@ -661,7 +661,7 @@ services:
       # 「checkpoint 已迁 S3」这个已验证状态只活在运行中容器的内存里，任何一
       # 次 `docker compose up -d` 重建都会静默退回本地盘，且不报任何错。
       # 要回退到本地盘：在 .env 里显式设 FLINK_CHECKPOINT_URI=file://...。
-      FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-s3://map-flink-checkpoints/checkpoints/}
+      FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-s3://thor-flink-checkpoints/checkpoints/}
       FLINK_DEPLOYMENT_TARGET: ${FLINK_DEPLOYMENT_TARGET:-local}
       # 3A4-2：checkpoint 迁 S3（MinIO）——只在 FLINK_CHECKPOINT_URI 是 s3://
       # 时才被 configure-flink.sh 用到（见该脚本）；默认值对齐仓库其余服务
@@ -676,7 +676,7 @@ services:
         restart-strategy.exponential-delay.max-backoff: 60s
     volumes:
       - flink-checkpoints:/opt/flink/checkpoints
-    # minio-init 必须先跑完：s3:// checkpoint 要求 map-flink-checkpoints 桶
+    # minio-init 必须先跑完：s3:// checkpoint 要求 thor-flink-checkpoints 桶
     # 预先存在，桶不在时 Flink 是静默失败而不是启动报错。
     depends_on:
       kafka: { condition: service_started }
@@ -695,7 +695,7 @@ services:
     command: taskmanager
     environment:
       # 默认值同 flink-jobmanager（见那边的漂移说明），两边必须一致。
-      FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-s3://map-flink-checkpoints/checkpoints/}
+      FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-s3://thor-flink-checkpoints/checkpoints/}
       # 同 flink-jobmanager：TaskManager 才是真正把 state 写进 S3 的一侧
       # （JobManager 只协调 checkpoint 元数据），两边都需要这三个变量。
       FLINK_S3_ENDPOINT: ${FLINK_S3_ENDPOINT:-http://minio:9000}
@@ -726,7 +726,7 @@ services:
     # 容器没有共享 checkpoint 卷，提交会在 JobMaster 初始化阶段失败。
     entrypoint: ["/opt/flink/configure-flink.sh"]
     environment:
-      FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-s3://map-flink-checkpoints/checkpoints/}
+      FLINK_CHECKPOINT_URI: ${FLINK_CHECKPOINT_URI:-s3://thor-flink-checkpoints/checkpoints/}
       FLINK_S3_ENDPOINT: ${FLINK_S3_ENDPOINT:-http://minio:9000}
       FLINK_S3_ACCESS_KEY: ${FLINK_S3_ACCESS_KEY:-minioadmin}
       FLINK_S3_SECRET_KEY: ${FLINK_S3_SECRET_KEY:-minioadmin}

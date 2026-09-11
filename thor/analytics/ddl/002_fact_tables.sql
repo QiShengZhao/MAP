@@ -22,7 +22,7 @@
 -- max_dynamic_partition_num 的关系、已有表的补挂路径），本文件下面每张
 -- 表照抄同一套两行属性，不重复展开。
 
-USE map_analytics;
+USE thor_analytics;
 
 -- fact_agent_runs：run 级汇总。Unique(run_id)，来自 run-events 里的
 -- run.completed/run.failed 聚合（routine load 侧按 event_type 过滤 +
