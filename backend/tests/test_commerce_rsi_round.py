@@ -6,12 +6,12 @@
 """
 from thor.engine.eval.runner import DecisionRecord
 from thor.engine.rsi.guard import RSIChangeKind
-from MAPstore.packs.commerce import cart_recovery as cr
-from MAPstore.packs.commerce.pilot import run_cart_recovery_pilot
-from MAPstore.packs.commerce.rsi_round import (TIGHTEN_STEP, apply_round,
+from thor.packs.commerce import cart_recovery as cr
+from thor.packs.commerce.pilot import run_cart_recovery_pilot
+from thor.packs.commerce.rsi_round import (TIGHTEN_STEP, apply_round,
                                           cart_recovery_eval_registry,
                                           run_first_rsi_round)
-from MAPstore.packs.commerce.sim import CartRecoverySim
+from thor.packs.commerce.sim import CartRecoverySim
 
 
 async def test_adverse_round_produces_gated_tighten_proposal():

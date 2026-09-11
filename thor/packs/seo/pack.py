@@ -6,7 +6,7 @@
 在旧 URL 上，一旦重写结构，那些信号不会跟过来，构造期强制人审 + 预览
 （``contracts.ToolSpec`` 不变量 3），这里没有第四种选择。
 
-本文件与 ``MAPstore.packs.commerce.cart_recovery`` 是同构对照：凡是这里需要
+本文件与 ``thor.packs.commerce.cart_recovery`` 是同构对照：凡是这里需要
 而对方没有的字段/概念，就是 §1.3 五维差异表要打的洞：
 
 - ``activation_lag="14d"``：内容发布到搜索引擎重新收录、排名开始挪动，

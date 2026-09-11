@@ -19,9 +19,9 @@ import pytest
 from thor.engine.contracts import ContractError, Expr, NoiseModel, SignalSpec
 from thor.engine.eval.runner import run_suite
 from thor.engine.registry import ToolRegistry
-from MAPstore.packs.commerce import cart_recovery as cr
-from MAPstore.packs.commerce.sim import CartRecoverySim
-from MAPstore.packs.commerce.sim import build_handlers as build_commerce_handlers
+from thor.packs.commerce import cart_recovery as cr
+from thor.packs.commerce.sim import CartRecoverySim
+from thor.packs.commerce.sim import build_handlers as build_commerce_handlers
 from thor.packs.seo import pack as seo
 from thor.packs.seo.sim import SeoSim, build_handlers, evaluate_effect
 

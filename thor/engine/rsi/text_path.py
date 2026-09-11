@@ -3,7 +3,7 @@
 批次 F 的雏形范围明确写死：「生成 1 个 prompt 变体 → Eval 打分 → 人点
 确认上线」的最小闭环——**不做自动 prompt 优化器**。这里只提供把这条
 闭环跑起来所需的域无关编排；「怎么生成变体」「变体文本怎么写」是
-domain pack 的事（见 ``MAPstore.packs.commerce.prompt_variants``），不在本
+domain pack 的事（见 ``thor.packs.commerce.prompt_variants``），不在本
 模块范围内。
 
 流程与 ``apply.py``（L-A 参数级 apply）同形状但不同闸：

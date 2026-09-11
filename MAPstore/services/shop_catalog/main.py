@@ -34,7 +34,7 @@ async def lifespan(app: FastAPI):
     if settings.EVENT_SIGNAL_FEED_ENABLED:
         # Signals are Catalog-owned; their consumer must run with the Catalog
         # lifecycle, never inside the platform process.
-        from MAPstore.packs.commerce.event_signal_feed import event_signal_feed_loop
+        from thor.packs.commerce.event_signal_feed import event_signal_feed_loop
         signal_worker = asyncio.create_task(event_signal_feed_loop())
     try:
         yield

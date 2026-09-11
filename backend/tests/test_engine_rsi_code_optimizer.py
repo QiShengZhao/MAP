@@ -17,8 +17,8 @@ from thor.engine.rsi.optimization_job import HumanConfirmation
 from thor.engine.rsi.sandbox_bridge import run_pytest_in_sandbox
 from thor.engine.rsi.pacing import PacingContext, PacingPolicy
 from thor.engine.contracts import ApprovalRule, ToolSpec
-from MAPstore.packs.commerce import cart_recovery
-from MAPstore.packs.commerce.sandbox_bridge_round import _READINESS_TEST_SOURCE
+from thor.packs.commerce import cart_recovery
+from thor.packs.commerce.sandbox_bridge_round import _READINESS_TEST_SOURCE
 from thor.platform.infra.rsi_fact_source import AnalyticsFactToolCallSource
 from thor.data.analytics.data_api import TenantContextRequired
 from thor.engine.registry import ToolRegistry

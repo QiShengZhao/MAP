@@ -21,7 +21,7 @@ agent.md §1.2 点名的病灶：ERP agent 表面像 agent，实际是过程式 
 **双写对齐**：``legacy_tool`` 是 ``MAPstore.services.shop_erp.agent_tools.TOOL_SPECS``
 里的旧目录名（落库 ``ErpAgentAction.tool_name`` 仍写旧名，产线行为不变）；
 ``tool`` 属性是统一注册表名（``commerce.*``），必须能在
-``MAPstore.packs.commerce.erp_tools.LEGACY_NAME_MAP`` 里查到——
+``thor.packs.commerce.erp_tools.LEGACY_NAME_MAP`` 里查到——
 ``test_erp_event_triggers.py`` 校验它确实存在于
 ``app.packs.assembly.build_unified_registry()``。
 

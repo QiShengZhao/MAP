@@ -26,7 +26,7 @@ import pytest
 from thor.engine.rsi.apply import ApplyResult
 from thor.engine.rsi.rollback import InMemoryActiveStateStore
 from thor_platform.redis_client import redis_client as real_redis_client
-from MAPstore.packs.commerce import cart_recovery as cr
+from thor.packs.commerce import cart_recovery as cr
 from thor.scheduling import guard_metrics_job as job
 from thor.scheduling import registry
 from thor.scheduling import scheduler  # noqa: F401 — import 触发既有 job 注册

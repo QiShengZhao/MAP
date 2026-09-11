@@ -225,7 +225,7 @@ def test_engine_module_does_not_import_packs():
 
 
 async def test_commerce_run_lb_round_end_to_end_applied():
-    from MAPstore.packs.commerce.prompt_variants import run_lb_round
+    from thor.packs.commerce.prompt_variants import run_lb_round
 
     result = await run_lb_round(human_confirmed=True)
     assert result.applied is True
@@ -235,7 +235,7 @@ async def test_commerce_run_lb_round_end_to_end_applied():
 
 
 async def test_commerce_run_lb_round_without_confirmation_raises():
-    from MAPstore.packs.commerce.prompt_variants import run_lb_round
+    from thor.packs.commerce.prompt_variants import run_lb_round
 
     with pytest.raises(RSIPermissionError, match="human"):
         await run_lb_round(human_confirmed=False)

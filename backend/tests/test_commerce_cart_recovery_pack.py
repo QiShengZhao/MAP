@@ -8,10 +8,10 @@ import pytest
 
 from thor.engine.registry import ToolRegistry
 from thor.engine.eval.runner import run_suite
-from MAPstore.packs.commerce import cart_recovery as cr
-from MAPstore.packs.commerce.pilot import (ScriptedRecoveryCaller,
+from thor.packs.commerce import cart_recovery as cr
+from thor.packs.commerce.pilot import (ScriptedRecoveryCaller,
                                       run_cart_recovery_pilot)
-from MAPstore.packs.commerce.sim import CartRecoverySim, build_handlers
+from thor.packs.commerce.sim import CartRecoverySim, build_handlers
 
 
 def _sim(scenario: str = "high_abandonment", seed: int = 7) -> CartRecoverySim:

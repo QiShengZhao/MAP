@@ -19,7 +19,7 @@ from thor.engine.rsi.rollback import (InMemoryActiveStateStore,
                                      execute_rollback)
 from thor.engine.rsi.structure_path import StructureApplyResult
 from thor.engine.rsi.text_path import TextApplyResult
-from MAPstore.packs.commerce import cart_recovery as cr
+from thor.packs.commerce import cart_recovery as cr
 
 PLAYBOOK_V1 = cr.build_playbook(version=1)
 PLAYBOOK_V2 = cr.build_playbook(threshold=0.35, version=2)

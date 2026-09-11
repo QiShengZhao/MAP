@@ -6,7 +6,7 @@ batch3B-plan.md §8 场景库扩充「SEO 域场景接入 C 层」）。
 ``engine/eval/e2e.py`` 的 C 层通路（``run_case_layer_c``/
 ``run_perturbation_gate``）——``tests/test_engine_eval_e2e.py`` 只用
 ``FakeEnv`` 覆盖引擎逻辑本身；真正实例化 C 层扰动准入的全仓唯一先例是
-``MAPstore.packs.commerce.rsi_round.build_perturbation_check``（cart_recovery
+``thor.packs.commerce.rsi_round.build_perturbation_check``（cart_recovery
 域），SEO 缺这一环，场景库里"能仿真"和"能被 C 层评测/扰动准入"是两件事，
 后者此前从未被验证过。
 

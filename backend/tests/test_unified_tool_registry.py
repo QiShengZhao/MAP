@@ -19,7 +19,7 @@ import pytest
 from MAPstore.backend.domain import erp_models  # noqa: F401
 from thor.engine.registry import RegistryError
 from thor.packs import assembly
-from MAPstore.packs.commerce import cart_recovery, erp_handlers, erp_tools, pricing
+from thor.packs.commerce import cart_recovery, erp_handlers, erp_tools, pricing
 from thor.packs.platform import tools as platform_tools
 
 RISK_ORDER = ("low", "medium", "high", "critical")

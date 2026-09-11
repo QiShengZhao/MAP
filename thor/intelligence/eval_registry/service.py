@@ -22,7 +22,7 @@ Registry 行的列），不重新计算任何「过 / 不过」的判断，也�
 ``runner.run_suite`` 需要一个 ``Decider``（``Snapshot -> DecisionRecord``
 的可调用对象）才能真的跑起来。全仓目前只有 ``commerce`` 一个 domain 有
 经过测试验证、可安全复用的 live Decider
-（``MAPstore.packs.commerce.cart_recovery.default_decider``，见 ``rsi_round.
+（``thor.packs.commerce.cart_recovery.default_decider``，见 ``rsi_round.
 run_first_rsi_round``/``apply_round`` 的既有用法）——把「给任意 domain
 接一个真实策略/模型」纳入本任务范围，既超出 3B0-3（持久化 + API）的边界，
 也没有可复用的先例可循（SEO pack 目前没有 default_decider）。
@@ -253,7 +253,7 @@ _register_known_deciders()
 # 拿不出一份——这不是"这个动作查不到"（那是 facts.py 缺失语义场景 1，
 # 显式判 False），是"这次 eval 调用还没接线到统一注册表"（场景 2，退回
 # 过渡期默认值）。目前只有 commerce 域有一份可安全复用的真实注册表：
-# ``MAPstore.packs.commerce.rsi_round.cart_recovery_eval_registry``，装配自
+# ``thor.packs.commerce.rsi_round.cart_recovery_eval_registry``，装配自
 # cart_recovery pack 的工具/信号声明，与该域的 live Decider（同样在
 # cart_recovery.py）是同一条剧本谱系，两者一起注册是自然的。
 

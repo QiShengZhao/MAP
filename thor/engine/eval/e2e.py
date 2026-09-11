@@ -213,7 +213,7 @@ class PerturbationCheck:
     suite 判定），这是给尚未接上仿真 Environment 的改动类型（多数
     L-B/L-C/L-D 场景）留的兼容口，不代表扰动门本身是可选的：真正跑到
     生产的域（如 commerce cart_recovery）必须默认提供它，见
-    ``MAPstore.packs.commerce.rsi_round``。
+    ``thor.packs.commerce.rsi_round``。
 
     字段与 ``run_perturbation_gate`` 的形参一一对应，此处不重复解释。
     """

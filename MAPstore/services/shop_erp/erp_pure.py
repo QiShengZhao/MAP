@@ -161,7 +161,7 @@ def build_purchase_track_output(milestone: str, existing_milestones: list,
 
     旧执行体：``MAPstore/services/shop_erp/agent_dispatch.py`` 的 ``dispatch_event``
     里 ``purchase_order.*`` 前缀分支（未收编进
-    ``MAPstore.packs.commerce.erp_triggers.TRIGGER_TABLE``——见该模块
+    ``thor.packs.commerce.erp_triggers.TRIGGER_TABLE``——见该模块
     ``UNCOLLECTED_EVENT_TYPES`` 的理由：这是有状态多事件累加器，与
     TRIGGER_TABLE『按 event_type 精确查表、单次派发』的模型不匹配，本次
     任务不动 TRIGGER_TABLE 结构）里 ``milestones.append(...)`` +

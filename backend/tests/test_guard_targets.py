@@ -30,8 +30,8 @@ from thor.domain import guard_models
 from thor.domain.models import AgentDecision, DecisionOutcome
 from thor.engine.rsi.apply import ApplyResult
 from thor_platform.redis_client import redis_client as real_redis_client
-from MAPstore.packs.commerce import cart_recovery as cr
-from MAPstore.packs.commerce.rsi_round import apply_round, run_first_rsi_round
+from thor.packs.commerce import cart_recovery as cr
+from thor.packs.commerce.rsi_round import apply_round, run_first_rsi_round
 from thor.scheduling import guard_metrics_job as job
 
 PLAYBOOK_V1 = cr.build_playbook(version=1)

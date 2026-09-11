@@ -17,10 +17,10 @@ from unittest.mock import AsyncMock
 
 from thor.engine.rsi.rollback import InMemoryActiveStateStore
 from thor.execution.guard_rollback_hook import sample_evaluate_and_maybe_rollback
-from MAPstore.packs.commerce import cart_recovery as cr
-from MAPstore.packs.commerce.pilot import run_cart_recovery_pilot
-from MAPstore.packs.commerce.rsi_round import apply_round, run_first_rsi_round
-from MAPstore.packs.commerce.sim import CartRecoverySim
+from thor.packs.commerce import cart_recovery as cr
+from thor.packs.commerce.pilot import run_cart_recovery_pilot
+from thor.packs.commerce.rsi_round import apply_round, run_first_rsi_round
+from thor.packs.commerce.sim import CartRecoverySim
 
 
 async def _deploy_v2():

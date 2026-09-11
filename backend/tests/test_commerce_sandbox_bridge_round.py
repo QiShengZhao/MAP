@@ -24,8 +24,8 @@ from thor.engine.rsi.code_path import ToolCodeChange, apply_tool_code_change
 from thor.engine.rsi.guard import RSIChangeKind, RSIPermissionError, RSIProposal
 from thor.engine.rsi.levels import SelfImproveLevel
 from thor.engine.rsi.sandbox_bridge import run_pytest_in_sandbox
-from MAPstore.packs.commerce import cart_recovery as cr
-from MAPstore.packs.commerce.rsi_round import sim_pacing
+from thor.packs.commerce import cart_recovery as cr
+from thor.packs.commerce.rsi_round import sim_pacing
 
 _RECOGNIZED_BACKENDS = {"subprocess", "local", "docker"}
 

@@ -3,7 +3,7 @@
 沙箱侧跑的是这份逻辑的独立副本，见
 ``tests/test_commerce_sandbox_bridge_round.py`` 里内嵌的候选测试源码）。
 """
-from MAPstore.packs.commerce.composite_tools import (TOOL_NAME,
+from thor.packs.commerce.composite_tools import (TOOL_NAME,
                                                  check_recovery_readiness)
 
 

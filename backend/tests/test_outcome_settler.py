@@ -420,7 +420,7 @@ async def test_real_commerce_resolver_tenant_isolation(db):
     只给 tenant-a 灌一条 order.refunded 事件，tenant-b 应该读到 0——证明
     EventSignalFeed 的按租户滚动窗聚合确实隔离，settler 没有另开旁路。
     """
-    from MAPstore.packs.commerce.event_signal_feed import (SIGNAL_REFUNDED_CENTS,
+    from thor.packs.commerce.event_signal_feed import (SIGNAL_REFUNDED_CENTS,
                                                        EventSignalFeed)
 
     async with db() as s:

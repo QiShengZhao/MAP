@@ -83,7 +83,7 @@ CI：既守「domain pack 接入引擎代码改动 = 0 行」这句契约设计�
 - ``kind="grandfathered_doc"``（文档/注释里的真实领域词提及，非误伤）：
   这些行确实在讨论电商/SEO 域作为设计动机的例子（如 contracts.py 顶部
   「本文件字段经过电商与 SEO 双域校验」），或引用了真实存在的 domain pack
-  模块路径作为例证（如 ``MAPstore.packs.commerce.rsi_round``）。它们**不是**
+  模块路径作为例证（如 ``thor.packs.commerce.rsi_round``）。它们**不是**
   变量名巧合，是有意的领域词使用——但都是纯文档性质，不构成引擎运行时对
   具体领域的代码依赖。由于任务边界不允许改动 ``agent/engine/``
   任何文件，这些暂时进 allowlist 放行，但在此明确标注为「真污染候选，
@@ -246,7 +246,7 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
     AllowlistEntry(
         path="eval/e2e.py", line=216, literal=("commerce",),
         kind="grandfathered_doc",
-        snippet="``MAPstore.packs.commerce.rsi_round``。",
+        snippet="``thor.packs.commerce.rsi_round``。",
         reason=(
             "上一行例子的模块路径延续，指向真实存在的"
             " thor/packs/commerce/rsi_round.py，同 e2e.py:215 性质"
@@ -346,7 +346,7 @@ ALLOWLIST: tuple[AllowlistEntry, ...] = (
     AllowlistEntry(
         path="rsi/text_path.py", line=6, literal=("commerce",),
         kind="grandfathered_doc",
-        snippet="domain pack 的事（见 ``MAPstore.packs.commerce.prompt_variants``），不在本",
+        snippet="domain pack 的事（见 ``thor.packs.commerce.prompt_variants``），不在本",
         reason=(
             "模块 docstring 举例说明『变体文本怎么写』是 domain pack 的事，"
             "引用真实存在的 thor/packs/commerce/prompt_variants.py"
@@ -523,7 +523,7 @@ def test_engine_does_not_import_packs():
     """不变量#1 的另一种拦法（任务书给的例子）：引擎不许倒着依赖 domain pack。
 
     AST 级检查，比字符串 grep 更抗花样写法（``import thor.packs``、
-    ``from thor.packs import x``、``from MAPstore.packs.commerce import y`` 等
+    ``from thor.packs import x``、``from thor.packs.commerce import y`` 等
     变体都能抓到）。
     """
     offenders: list[str] = []
