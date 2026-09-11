@@ -5,11 +5,11 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import func, select
 
-from agent.control_plane.contracts import (
+from thor.control_plane.contracts import (
     ApplicationManifest, CapabilityContract, ConnectorContract,
     DataSourceContract, HealthSummary,
 )
-from agent.control_plane.registry import (
+from thor.control_plane.registry import (
     ControlPlaneRegistry, RegistryCompatibilityError, RegistryEndpointError,
     RegistryScopeError, RegistryValidationError,
 )

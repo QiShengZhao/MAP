@@ -3,8 +3,8 @@
 import pytest
 
 from app.domain.lineage_models import EdgeType
-from agent.intelligence.lineage import record_edge
-from agent.intelligence.training.lineage import (
+from thor.intelligence.lineage import record_edge
+from thor.intelligence.training.lineage import (
     FullLineageError,
     model_datasets,
     model_samples,

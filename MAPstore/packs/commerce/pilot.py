@@ -20,12 +20,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from agent.engine.harness.context import (ContextBudget, ContextMaterial,
+from thor.engine.harness.context import (ContextBudget, ContextMaterial,
                                         DefaultContextStrategy)
-from agent.engine.loop.enforcement import BlockedCall, GuardedToolExecutor
-from agent.engine.loop.react import (ModelTurn, ReActStrategy, ToolCallRequest)
-from agent.engine.loop.termination import TerminationPolicy
-from agent.engine.registry import ToolRegistry
+from thor.engine.loop.enforcement import BlockedCall, GuardedToolExecutor
+from thor.engine.loop.react import (ModelTurn, ReActStrategy, ToolCallRequest)
+from thor.engine.loop.termination import TerminationPolicy
+from thor.engine.registry import ToolRegistry
 from MAPstore.packs.commerce import cart_recovery as cr
 from MAPstore.packs.commerce.sim import CartRecoverySim, build_handlers
 

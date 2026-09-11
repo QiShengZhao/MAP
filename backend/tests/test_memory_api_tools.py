@@ -50,7 +50,7 @@ async def test_memory_api_create_search_and_forget(client):
 async def test_memory_tools_share_workspace_memory(client):
     from app.infra import db as db_mod
     from app.runtime.model_provider import ToolCall
-    from agent.runtime.tools import ToolContext, ToolRegistry
+    from thor.runtime.tools import ToolContext, ToolRegistry
 
     reg, _, workspace_id = await _login_workspace(client)
     async with db_mod.tenant_session(reg["tenant_id"]) as db:

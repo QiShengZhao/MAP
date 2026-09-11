@@ -4,8 +4,8 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from agent.control_plane import api as agent_control
-from agent.control_plane.runtime import ConnectorTestView
+from thor.control_plane import api as agent_control
+from thor.control_plane.runtime import ConnectorTestView
 from app.api.deps import AuthContext, get_auth
 
 

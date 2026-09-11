@@ -4,7 +4,7 @@
 → apply_structure_change → 回滚位真实」全链路的端到端测试，commerce 领域
 实例（参照 ``test_commerce_rsi_round.py`` 对 L-A 的端到端手法）。
 """
-from agent.engine.rsi.guard import RSIChangeKind, RSIPermissionError
+from thor.engine.rsi.guard import RSIChangeKind, RSIPermissionError
 from MAPstore.packs.commerce import cart_recovery as cr
 from MAPstore.packs.commerce import structure_rsi_round as sr
 

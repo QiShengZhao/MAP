@@ -4,14 +4,14 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import select
 
-from agent.control_plane.contracts import (
+from thor.control_plane.contracts import (
     AgentBindingContract,
     ApplicationManifest,
     CapabilityContract,
     ConnectorContract,
     DataSourceContract,
 )
-from agent.control_plane.registry import (
+from thor.control_plane.registry import (
     ControlPlaneRegistry,
     RegistryValidationError,
 )

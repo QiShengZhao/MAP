@@ -6,8 +6,8 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from agent.intelligence.dataset.factory import DatasetFactory, DatasetRepository, RawSample
-from agent.intelligence.dataset.metadata import (
+from thor.intelligence.dataset.factory import DatasetFactory, DatasetRepository, RawSample
+from thor.intelligence.dataset.metadata import (
     DatasetMetadataAuthorizationError, DatasetMetadataError,
     DatasetMetadataExportError, DatasetMetadataScopeError,
     DatasetMetadataService,

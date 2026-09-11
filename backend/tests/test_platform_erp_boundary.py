@@ -251,8 +251,8 @@ async def test_erp_replay_rpc_cannot_cross_tenants(db_session):
 
 
 async def test_agent_decision_rpc_filters_tenant_and_returns_dto(db_session):
-    from agent.domain.models import AgentDecision
-    from agent.internal_api import decision_context
+    from thor.domain.models import AgentDecision
+    from thor.internal_api import decision_context
 
     db_session.add_all([
         AgentDecision(id="d-a", tenant_id="tenant-a", run_id="run-1",

@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.config import settings
 from app.domain.models import Run, RunStatus
-from agent.runtime.state import Checkpoint, load_checkpoint, save_checkpoint
+from thor.runtime.state import Checkpoint, load_checkpoint, save_checkpoint
 from app.scheduling.scheduler import cancel_stale_paused_runs
 
 

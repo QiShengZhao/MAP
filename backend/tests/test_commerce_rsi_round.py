@@ -4,8 +4,8 @@
 剧本持续不及预期 → 生成收紧提案且 Eval Gate 绿 → ready_to_apply；
 正常世界线表现良好 → 零提案（RSI 不为改而改）。
 """
-from agent.engine.eval.runner import DecisionRecord
-from agent.engine.rsi.guard import RSIChangeKind
+from thor.engine.eval.runner import DecisionRecord
+from thor.engine.rsi.guard import RSIChangeKind
 from MAPstore.packs.commerce import cart_recovery as cr
 from MAPstore.packs.commerce.pilot import run_cart_recovery_pilot
 from MAPstore.packs.commerce.rsi_round import (TIGHTEN_STEP, apply_round,

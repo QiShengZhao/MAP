@@ -5,13 +5,13 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from agent.engine.eval.change_gate import (
+from thor.engine.eval.change_gate import (
     ChangeDescriptor,
     ChangeGateReport,
     ChangeType,
 )
-from agent.engine.rsi.levels import SelfImproveLevel
-from agent.engine.rsi.optimization_job import (
+from thor.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.optimization_job import (
     CandidateEvaluation,
     HumanConfirmation,
     OptimizationCandidate,

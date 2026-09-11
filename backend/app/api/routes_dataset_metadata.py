@@ -17,7 +17,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from agent.intelligence.dataset.metadata import (
+from thor.intelligence.dataset.metadata import (
     DatasetMetadataAuthorizationError,
     DatasetMetadataDiff,
     DatasetMetadataError,
@@ -28,7 +28,7 @@ from agent.intelligence.dataset.metadata import (
     DatasetMetadataView,
     ExportAuthorizer,
 )
-from agent.intelligence.dataset.metadata_access import (
+from thor.intelligence.dataset.metadata_access import (
     DatasetMetadataAccessAuthorizationReceipt,
     DatasetMetadataAccessError,
     DatasetMetadataAccessRequest,

@@ -3,7 +3,7 @@
 import pytest
 from sqlalchemy import select
 
-from agent.intelligence.training.reproducibility import (
+from thor.intelligence.training.reproducibility import (
     ReproducibilityError,
     ReproducibleTrainingRun,
     TrainingOrchestrator,

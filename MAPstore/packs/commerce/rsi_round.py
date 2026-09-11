@@ -23,19 +23,19 @@ from datetime import datetime
 import logging
 
 from app.domain import guard_models
-from agent.engine.eval import scoring as scoring_registry
-from agent.engine.eval.e2e import EpisodeResult, PerturbationCheck
-from agent.engine.eval.runner import SuiteReport, run_suite
-from agent.engine.registry import ToolRegistry
-from agent.engine.rsi.apply import ApplyResult, apply_threshold_proposal
-from agent.engine.rsi.deployment_history import (DeploymentHistoryRepo,
+from thor.engine.eval import scoring as scoring_registry
+from thor.engine.eval.e2e import EpisodeResult, PerturbationCheck
+from thor.engine.eval.runner import SuiteReport, run_suite
+from thor.engine.registry import ToolRegistry
+from thor.engine.rsi.apply import ApplyResult, apply_threshold_proposal
+from thor.engine.rsi.deployment_history import (DeploymentHistoryRepo,
                                                 load_pacing_context)
-from agent.engine.rsi.guard import RSIProposal
-from agent.engine.rsi.guard_metrics import GuardMetric
-from agent.engine.rsi.pacing import PacingContext, PacingPolicy
-from agent.engine.rsi.outcomes import OutcomeRecord, summarize
-from agent.engine.rsi.propose import OutcomeSummary, generate_proposals
-from agent.engine.contracts import EvalCase, Expr, Playbook, Snapshot
+from thor.engine.rsi.guard import RSIProposal
+from thor.engine.rsi.guard_metrics import GuardMetric
+from thor.engine.rsi.pacing import PacingContext, PacingPolicy
+from thor.engine.rsi.outcomes import OutcomeRecord, summarize
+from thor.engine.rsi.propose import OutcomeSummary, generate_proposals
+from thor.engine.contracts import EvalCase, Expr, Playbook, Snapshot
 from MAPstore.packs.commerce import cart_recovery as cr
 from MAPstore.packs.commerce.event_signal_feed import (SIGNAL_CANCEL_COUNT,
                                                    SIGNAL_REFUNDED_CENTS,

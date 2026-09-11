@@ -5,26 +5,26 @@ from datetime import datetime, timezone
 import pytest
 from sqlalchemy import func, select
 
-from agent.intelligence.continuous.training import (
+from thor.intelligence.continuous.training import (
     ApprovalEvidence,
     ContinuousTrainingService,
     TriggerEvent,
 )
-from agent.intelligence.continuous.training_adapters import (
+from thor.intelligence.continuous.training_adapters import (
     ContinuousDatasetAdapterError,
     DatasetRegistryTrainingAdapters,
 )
-from agent.intelligence.dataset.factory import RawSample
-from agent.intelligence.dataset.parquet import (
+from thor.intelligence.dataset.factory import RawSample
+from thor.intelligence.dataset.parquet import (
     GovernedParquetPublisher,
     ParquetAuthorizationReceipt,
     SampleContentResolver,
 )
-from agent.intelligence.dataset.publication import (
+from thor.intelligence.dataset.publication import (
     DatasetBuildPublicationReceipt, DatasetBuildPublicationService,
 )
 from app.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
-from agent.intelligence.dataset.factory import DatasetRepository, DatasetFrozenError
+from thor.intelligence.dataset.factory import DatasetRepository, DatasetFrozenError
 
 
 pytestmark = pytest.mark.asyncio

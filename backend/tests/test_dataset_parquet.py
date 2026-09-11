@@ -10,7 +10,7 @@ import pyarrow.parquet as pq
 import pytest
 from sqlalchemy import select
 
-from agent.intelligence.dataset.parquet import (
+from thor.intelligence.dataset.parquet import (
     GovernedParquetPublisher,
     ObjectStorageSampleContentResolver,
     SampleContentResolver,

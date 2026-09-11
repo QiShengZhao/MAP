@@ -58,7 +58,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
-from agent.engine.registry import Handler
+from thor.engine.registry import Handler
 
 
 @dataclass(frozen=True)

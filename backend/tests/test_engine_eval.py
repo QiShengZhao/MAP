@@ -5,10 +5,10 @@ held-out 划分的稳定性与不可见性。
 """
 import pytest
 
-from agent.engine.contracts import EvalCase, EvalSuite, Expr, Score, Snapshot
-from agent.engine.eval import scoring
-from agent.engine.eval.held_out import is_held_out, split_cases
-from agent.engine.eval.runner import (CaseResult, DecisionRecord, SuiteReport,
+from thor.engine.contracts import EvalCase, EvalSuite, Expr, Score, Snapshot
+from thor.engine.eval import scoring
+from thor.engine.eval.held_out import is_held_out, split_cases
+from thor.engine.eval.runner import (CaseResult, DecisionRecord, SuiteReport,
                                     run_case, run_suite)
 
 pytestmark = pytest.mark.asyncio

@@ -3,15 +3,15 @@
 """
 import pytest
 
-from agent.engine.contracts import (ContractError, EvalCase, EvalSuite, Expr,
+from thor.engine.contracts import (ContractError, EvalCase, EvalSuite, Expr,
                                   Score, Snapshot)
-from agent.engine.eval import scoring
-from agent.engine.eval.change_gate import (ALLOWED_LEVELS, ChangeDescriptor,
+from thor.engine.eval import scoring
+from thor.engine.eval.change_gate import (ALLOWED_LEVELS, ChangeDescriptor,
                                           ChangeGateReport, ChangeType,
                                           gate_change)
-from agent.engine.eval.e2e import EpisodeResult, PerturbationCheck
-from agent.engine.eval.runner import CaseResult, DecisionRecord, SuiteReport
-from agent.engine.rsi.levels import SelfImproveLevel
+from thor.engine.eval.e2e import EpisodeResult, PerturbationCheck
+from thor.engine.eval.runner import CaseResult, DecisionRecord, SuiteReport
+from thor.engine.rsi.levels import SelfImproveLevel
 
 pytestmark = pytest.mark.asyncio
 
@@ -198,7 +198,7 @@ async def test_gate_change_forces_include_held_out(monkeypatch):
                            results=(_passing_result(False),
                                     _passing_result(True)))
 
-    import agent.engine.eval.change_gate as change_gate_mod
+    import thor.engine.eval.change_gate as change_gate_mod
     monkeypatch.setattr(change_gate_mod, "run_suite", _fake_run_suite)
 
     descriptor = ChangeDescriptor(change_type=ChangeType.MODEL,
@@ -217,7 +217,7 @@ async def test_gate_change_fails_closed_on_empty_eval_results(monkeypatch):
                               soft_score_fn=None):
         return SuiteReport(suite_id=suite.id, results=())
 
-    import agent.engine.eval.change_gate as change_gate_mod
+    import thor.engine.eval.change_gate as change_gate_mod
     monkeypatch.setattr(change_gate_mod, "run_suite", _fake_run_suite)
 
     descriptor = ChangeDescriptor(change_type=ChangeType.MODEL,
@@ -261,7 +261,7 @@ async def test_gate_change_skips_perturbation_when_not_provided(monkeypatch):
         raise AssertionError(
             "run_perturbation_gate 不该在未提供 perturbation 时被调用")
 
-    import agent.engine.eval.change_gate as change_gate_mod
+    import thor.engine.eval.change_gate as change_gate_mod
     monkeypatch.setattr(change_gate_mod, "run_perturbation_gate",
                         _fake_run_perturbation_gate)
 
@@ -288,7 +288,7 @@ async def test_gate_change_requires_perturbation_to_pass(monkeypatch):
                          suite is not None)
         return _FakePerturbationReport()
 
-    import agent.engine.eval.change_gate as change_gate_mod
+    import thor.engine.eval.change_gate as change_gate_mod
     monkeypatch.setattr(change_gate_mod, "run_perturbation_gate",
                         _fake_run_perturbation_gate)
 
@@ -315,7 +315,7 @@ async def test_gate_change_approves_when_perturbation_passes(monkeypatch):
     async def _fake_run_perturbation_gate(*args, **kwargs):
         return _FakePerturbationReport()
 
-    import agent.engine.eval.change_gate as change_gate_mod
+    import thor.engine.eval.change_gate as change_gate_mod
     monkeypatch.setattr(change_gate_mod, "run_perturbation_gate",
                         _fake_run_perturbation_gate)
 
@@ -338,7 +338,7 @@ async def test_gate_change_perturbation_not_run_when_b_layer_already_red(
         calls["n"] += 1
         raise AssertionError("B 层未过时不该再跑扰动门")
 
-    import agent.engine.eval.change_gate as change_gate_mod
+    import thor.engine.eval.change_gate as change_gate_mod
     monkeypatch.setattr(change_gate_mod, "run_perturbation_gate",
                         _fake_run_perturbation_gate)
 

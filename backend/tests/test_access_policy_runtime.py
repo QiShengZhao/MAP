@@ -5,22 +5,22 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from agent.control_plane import (
+from thor.control_plane import (
     AccessPolicyReceipt,
     AccessPolicyRuntimeChecker,
     ApprovalReceipt,
     ApprovalVerificationRequest,
     make_registry_access_policy_loader,
 )
-from agent.control_plane.contracts import (
+from thor.control_plane.contracts import (
     AccessPolicyContract,
     AgentBindingContract,
     ApplicationManifest,
     CapabilityContract,
     ConnectorContract,
 )
-from agent.control_plane.registry import AccessPolicyView, ControlPlaneRegistry
-from agent.control_plane.runtime import (
+from thor.control_plane.registry import AccessPolicyView, ControlPlaneRegistry
+from thor.control_plane.runtime import (
     AuthorizationRuntimeError,
     BindingContext,
     ConnectorRuntime,
@@ -303,7 +303,7 @@ async def test_deny_precedence_cross_scope_and_resource_mismatch_fail_closed():
 
     checker = AccessPolicyRuntimeChecker(policy_loader=policy_loader)
     request_context = _context()
-    from agent.control_plane.runtime import RuntimeAuthorizationRequest
+    from thor.control_plane.runtime import RuntimeAuthorizationRequest
     request = RuntimeAuthorizationRequest(
         context=request_context, tenant_id=TENANT, env="sim",
         application_version="1.0.0", operation="catalog:read",
@@ -369,7 +369,7 @@ async def test_approval_authority_must_return_full_scope_receipt():
     checker = AccessPolicyRuntimeChecker(
         policy_loader=policy_loader, approval_authority=approval_authority,
     )
-    from agent.control_plane.runtime import RuntimeAuthorizationRequest
+    from thor.control_plane.runtime import RuntimeAuthorizationRequest
     request = RuntimeAuthorizationRequest(
         context=_context(), tenant_id=TENANT, env="sim",
         application_version="1.0.0", operation="catalog:read",
@@ -403,7 +403,7 @@ async def test_approval_receipt_binds_policy_and_exact_request_resource_context(
     async def policy_loader(tenant_id, env, application_id):
         return (policy,)
 
-    from agent.control_plane.runtime import RuntimeAuthorizationRequest
+    from thor.control_plane.runtime import RuntimeAuthorizationRequest
     request = RuntimeAuthorizationRequest(
         context=_context(), tenant_id=TENANT, env="sim",
         application_version="1.0.0", operation="catalog:read",

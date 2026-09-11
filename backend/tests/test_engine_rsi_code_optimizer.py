@@ -1,27 +1,27 @@
 import pytest
 from pathlib import Path
 
-from agent.engine.contracts import ContractError
-from agent.engine.rsi.code_optimizer import (
+from thor.engine.contracts import ContractError
+from thor.engine.rsi.code_optimizer import (
     ToolCallFact,
     build_composite_proposal,
     find_repeated_from_fact_source,
     find_repeated_tool_sequences,
     register_composite_tool,
 )
-from agent.engine.rsi.code_path import ToolCodeChange
-from agent.engine.rsi.guard import RSIChangeKind, RSIProposal
-from agent.engine.rsi.levels import SelfImproveLevel
-from agent.engine.rsi.optimization_adapters import run_code_job
-from agent.engine.rsi.optimization_job import HumanConfirmation
-from agent.engine.rsi.sandbox_bridge import run_pytest_in_sandbox
-from agent.engine.rsi.pacing import PacingContext, PacingPolicy
-from agent.engine.contracts import ApprovalRule, ToolSpec
+from thor.engine.rsi.code_path import ToolCodeChange
+from thor.engine.rsi.guard import RSIChangeKind, RSIProposal
+from thor.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.optimization_adapters import run_code_job
+from thor.engine.rsi.optimization_job import HumanConfirmation
+from thor.engine.rsi.sandbox_bridge import run_pytest_in_sandbox
+from thor.engine.rsi.pacing import PacingContext, PacingPolicy
+from thor.engine.contracts import ApprovalRule, ToolSpec
 from MAPstore.packs.commerce import cart_recovery
 from MAPstore.packs.commerce.sandbox_bridge_round import _READINESS_TEST_SOURCE
 from app.infra.rsi_fact_source import AnalyticsFactToolCallSource
 from app.analytics.data_api import TenantContextRequired
-from agent.engine.registry import ToolRegistry
+from thor.engine.registry import ToolRegistry
 
 
 def test_repeated_sequences_are_contiguous_and_run_scoped():

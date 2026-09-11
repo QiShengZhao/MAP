@@ -22,11 +22,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from agent.engine.contracts import CandidateAction, Playbook
-from agent.engine.rsi.pacing import PacingContext
-from agent.engine.rsi.propose import (StructureProposal, StructureSignal,
+from thor.engine.contracts import CandidateAction, Playbook
+from thor.engine.rsi.pacing import PacingContext
+from thor.engine.rsi.propose import (StructureProposal, StructureSignal,
                                     default_structure_proposer)
-from agent.engine.rsi.structure_path import (PlaybookStructureChange,
+from thor.engine.rsi.structure_path import (PlaybookStructureChange,
                                            StructureApplyResult,
                                            apply_structure_change)
 from MAPstore.packs.commerce import cart_recovery as cr

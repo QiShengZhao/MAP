@@ -22,15 +22,15 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 # ERP-published events，但 outcome 的投递意图现在属于 PLATFORM。
 from MAPstore.backend.domain import erp_models  # noqa: F401
 from MAPstore.backend.domain.erp_models import ErpOutboxEvent
-from agent.domain.models import (
+from thor.domain.models import (
     AgentDecision, AgentTrajectory, DecisionOutcome,
     DecisionOutcomeEventOutbox,
 )
-from agent.engine.contracts import NoiseModel, SignalSpec
-from agent.intelligence.outcome import settler as settler_mod
-from agent.intelligence.outcome.resolvers import (CommerceOutcomeResolver,
+from thor.engine.contracts import NoiseModel, SignalSpec
+from thor.intelligence.outcome import settler as settler_mod
+from thor.intelligence.outcome.resolvers import (CommerceOutcomeResolver,
                                                 ResolvedSignal, ResolverError)
-from agent.intelligence.outcome.settler import (ExogenousShock, OutcomeSettler,
+from thor.intelligence.outcome.settler import (ExogenousShock, OutcomeSettler,
                                               WINDOW_PRIMARY,
                                               register_exogenous_shock)
 from MAPstore.services.shop_erp.events_internal_api import (
@@ -635,7 +635,7 @@ async def test_erp_receiver_materializes_retried_relay_once(db):
 @pytest.mark.asyncio
 async def test_tick_is_noop_when_flag_disabled(db, monkeypatch):
     from app.config import settings
-    from agent.intelligence.outcome.settler import run_outcome_settler_tick
+    from thor.intelligence.outcome.settler import run_outcome_settler_tick
 
     monkeypatch.setattr(settings, "OUTCOME_SETTLER_ENABLED", False)
     result = await run_outcome_settler_tick()

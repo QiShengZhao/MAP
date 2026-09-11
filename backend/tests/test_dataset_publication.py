@@ -13,11 +13,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.domain.dataset_deletion_governance_models import DatasetPublishedObjectInventory
 from app.domain.dataset_publication_request_models import DatasetPublicationRequestRecord
 from app.domain.dataset_models import Dataset, DatasetVersion, Sample, Split
-from agent.intelligence.dataset.factory import DatasetFactory, RawSample
-from agent.intelligence.dataset.parquet import (
+from thor.intelligence.dataset.factory import DatasetFactory, RawSample
+from thor.intelligence.dataset.parquet import (
     GovernedParquetPublisher, ParquetAuthorizationReceipt, SampleContentResolver,
 )
-from agent.intelligence.dataset.publication import (
+from thor.intelligence.dataset.publication import (
     DatasetBuildPublicationError, DatasetBuildPublicationRequest,
     DatasetBuildPublicationService,
 )

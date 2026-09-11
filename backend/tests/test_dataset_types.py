@@ -2,7 +2,7 @@
 import pytest
 
 from app.domain.dataset_models import DATASET_TYPES
-from agent.intelligence.dataset.types import (
+from thor.intelligence.dataset.types import (
     DATASET_SCHEMA_REGISTRY, DatasetSchemaError, get_dataset_schema,
     validate_dataset_payload,
 )

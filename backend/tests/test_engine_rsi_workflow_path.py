@@ -12,14 +12,14 @@ from pathlib import Path
 
 import pytest
 
-from agent.engine.contracts import ContractError
-from agent.engine.harness.evidence import CriticObjection
-from agent.engine.loop.critic import CriticVerdict
-from agent.engine.rsi.guard import RSIPermissionError
-from agent.engine.rsi.optimization_job import HumanConfirmation
-from agent.engine.rsi.structure_optimizer import (FailureClusterEvidence,
+from thor.engine.contracts import ContractError
+from thor.engine.harness.evidence import CriticObjection
+from thor.engine.loop.critic import CriticVerdict
+from thor.engine.rsi.guard import RSIPermissionError
+from thor.engine.rsi.optimization_job import HumanConfirmation
+from thor.engine.rsi.structure_optimizer import (FailureClusterEvidence,
                                                 OutcomeStatsEvidence)
-from agent.engine.rsi.workflow_path import (WorkflowProposal,
+from thor.engine.rsi.workflow_path import (WorkflowProposal,
                                           WorkflowReviewRecord,
                                           WorkflowStructure,
                                           WorkflowStructureChange,

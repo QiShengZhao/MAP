@@ -5,7 +5,7 @@
 这个 if 分支里），这里单独验证被调用时的行为：正常产出对比日志、
 异常被完全吞掉不外抛。
 """
-from agent.execution.shadow_eval import shadow_evaluate_run
+from thor.execution.shadow_eval import shadow_evaluate_run
 
 
 class _FakeChatResult:

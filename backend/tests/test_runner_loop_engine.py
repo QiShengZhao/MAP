@@ -23,9 +23,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.domain.models import Run, RunStatus
-from agent.execution import runner as runner_mod
-from agent.execution.runner import Runner, RunOutcome
-from agent.engine.loop import termination as loop_termination
+from thor.execution import runner as runner_mod
+from thor.execution.runner import Runner, RunOutcome
+from thor.engine.loop import termination as loop_termination
 from app.runtime.model_provider import ModelResult, ToolCall
 
 

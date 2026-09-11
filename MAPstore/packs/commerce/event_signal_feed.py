@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 
 from MAPstore.backend.domain.erp_models import ErpOutboxEvent
-from agent.engine.contracts import SignalSpec
+from thor.engine.contracts import SignalSpec
 
 log = logging.getLogger("event-signal-feed")
 

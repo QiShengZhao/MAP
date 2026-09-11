@@ -6,7 +6,7 @@ import pytest
 from app.analytics.outcome_correlation import (
     OutcomeCorrelationError, explain_outcome,
 )
-from agent.intelligence.outcome.settler import (
+from thor.intelligence.outcome.settler import (
     _registry_metric_identity, _settled_event_payload,
 )
 

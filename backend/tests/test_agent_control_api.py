@@ -9,12 +9,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
-from agent.control_plane.contracts import (
+from thor.control_plane.contracts import (
     AccessPolicyContract, ApplicationManifest, CapabilityContract, HealthSummary,
 )
-from agent.control_plane.policy import ApprovalEvidence, ControlPlanePolicy
-from agent.control_plane import api as agent_control
-from agent.control_plane.registry import (
+from thor.control_plane.policy import ApprovalEvidence, ControlPlanePolicy
+from thor.control_plane import api as agent_control
+from thor.control_plane.registry import (
     RegistryCompatibilityError, RegistryValidationError,
 )
 from app.api.deps import AuthContext, get_auth

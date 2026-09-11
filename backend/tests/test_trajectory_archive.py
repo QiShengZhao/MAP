@@ -15,11 +15,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.domain.models import Run, RunEvent, RunStatus, Session, Tenant
-from agent.domain.models import AgentDecision, AgentTrajectory, DecisionOutcome
-from agent.intelligence.outcome import settler as settler_mod
-from agent.intelligence.outcome.resolvers import ResolvedSignal
-from agent.intelligence.outcome.settler import OutcomeSettler
-from agent.intelligence.trajectory_archive import (archive_finished_runs,
+from thor.domain.models import AgentDecision, AgentTrajectory, DecisionOutcome
+from thor.intelligence.outcome import settler as settler_mod
+from thor.intelligence.outcome.resolvers import ResolvedSignal
+from thor.intelligence.outcome.settler import OutcomeSettler
+from thor.intelligence.trajectory_archive import (archive_finished_runs,
                                                       archive_run, build_steps,
                                                       trajectory_key)
 

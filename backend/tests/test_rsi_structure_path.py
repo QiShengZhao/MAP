@@ -12,18 +12,18 @@ from pathlib import Path
 
 import pytest
 
-from agent.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
+from thor.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
                                   EvalCase, EvalSuite, ExpectedEffect, Expr,
                                   Playbook, Snapshot, ToolSpec, Trigger)
-from agent.engine.eval import scoring as scoring_registry
-from agent.engine.eval.change_gate import ChangeGateReport
-from agent.engine.eval.runner import DecisionRecord
-from agent.engine.registry import ToolRegistry
-from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from thor.engine.eval import scoring as scoring_registry
+from thor.engine.eval.change_gate import ChangeGateReport
+from thor.engine.eval.runner import DecisionRecord
+from thor.engine.registry import ToolRegistry
+from thor.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from agent.engine.rsi.levels import SelfImproveLevel
-from agent.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
-from agent.engine.rsi.structure_path import (PlaybookStructureChange,
+from thor.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
+from thor.engine.rsi.structure_path import (PlaybookStructureChange,
                                            StructureApplyResult, StructureDiff,
                                            apply_structure_change)
 
@@ -350,7 +350,7 @@ async def test_gate_precheck_divergence_raises_contract_error(monkeypatch):
     满足；若 gate_change 仍给出前置拒绝，说明两处判定分歧了，必须响，
     不能包装成一次普通的「门禁未过」（同 apply.py 步骤 5 / code_path.py
     步骤 4）。"""
-    from agent.engine.rsi import structure_path
+    from thor.engine.rsi import structure_path
 
     async def _fake_gate_change(descriptor, suite, decider, *,
                                 human_approved=False, sandbox_passed=None,

@@ -11,10 +11,10 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from agent.runtime.tools import ToolDef, ToolRegistry
+from thor.runtime.tools import ToolDef, ToolRegistry
 from app.domain.models import (AgentDef, Skill, TenantMember, User,
                                WorkflowDef, WorkflowNodeRun, WorkflowRun)
-from agent.execution.workflow import (WorkflowEngine, WorkflowGraph,
+from thor.execution.workflow import (WorkflowEngine, WorkflowGraph,
                                     WorkflowValidationError, eval_expression,
                                     render_template)
 from app.runtime.model_provider import ModelResult
@@ -78,7 +78,7 @@ class FakeRouter:
 
 @pytest.fixture
 async def wf_env(db_engine, redis, monkeypatch):
-    from agent.execution import workflow as wf_mod
+    from thor.execution import workflow as wf_mod
     from app.infra import db as db_mod
     from app.infra import redis_client as rc
     from app.platform_services.billing import BillingService
@@ -1026,7 +1026,7 @@ async def test_engine_loop_parallel_mode(wf_env):
 def test_engine_loop_timeout_interrupt(wf_env):
     """循环超时中断：不再启动新轮，未启动轮次标记 skipped，total 截断。"""
     import time
-    from agent.execution import workflow as wf_mod
+    from thor.execution import workflow as wf_mod
     engine = wf_mod.WorkflowEngine(TENANT, "run-x")
     engine._loop_bodies = {"lp": ["b1"]}
     st = engine._new_loop_state()
@@ -1046,7 +1046,7 @@ def test_engine_loop_timeout_interrupt(wf_env):
 
 async def test_engine_approval_timeout_reject(wf_env, monkeypatch):
     """审批超时自动拒绝：approved=False/reason=timeout，审批单落库 rejected。"""
-    from agent.execution import workflow as wf_mod
+    from thor.execution import workflow as wf_mod
 
     async def _fast_sleep(_s):
         return None
@@ -1127,7 +1127,7 @@ async def _auto_exec_enqueue(monkeypatch, wf_mod):
 
 async def test_engine_workflow_node_sync_subflow(wf_env, monkeypatch):
     """workflow 节点同步调用：A→B 子流程等待完成并聚合输出。"""
-    from agent.execution import workflow as wf_mod
+    from thor.execution import workflow as wf_mod
     env = wf_env
     monkeypatch.setattr(wf_mod.asyncio, "sleep", _fast_sleep)
     await _auto_exec_enqueue(monkeypatch, wf_mod)
@@ -1198,7 +1198,7 @@ async def test_engine_workflow_node_async_trigger(wf_env):
 
 async def test_engine_subflow_failure_propagates(wf_env, monkeypatch):
     """子流程失败 → workflow 节点失败 → 父流程失败。"""
-    from agent.execution import workflow as wf_mod
+    from thor.execution import workflow as wf_mod
     env = wf_env
     monkeypatch.setattr(wf_mod.asyncio, "sleep", _fast_sleep)
     await _auto_exec_enqueue(monkeypatch, wf_mod)
@@ -1283,7 +1283,7 @@ async def test_engine_on_complete_trigger(wf_env):
 
 async def test_engine_workflow_depth_limit(wf_env, monkeypatch):
     """workflow 嵌套深度超限：拒绝执行并向上传播失败。"""
-    from agent.execution import workflow as wf_mod
+    from thor.execution import workflow as wf_mod
     env = wf_env
     monkeypatch.setattr(WorkflowEngine, "MAX_WORKFLOW_DEPTH", 2)
     monkeypatch.setattr(wf_mod.asyncio, "sleep", _fast_sleep)

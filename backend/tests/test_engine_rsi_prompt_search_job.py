@@ -14,20 +14,20 @@ from datetime import datetime
 
 import pytest
 
-from agent.engine.contracts import (CandidateAction, ContractError, EvalCase,
+from thor.engine.contracts import (CandidateAction, ContractError, EvalCase,
                                   EvalSuite, ExpectedEffect, Expr, Playbook,
                                   Snapshot, Trigger)
-from agent.engine.eval import scoring as scoring_registry
-from agent.engine.eval.runner import DecisionRecord
-from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from thor.engine.eval import scoring as scoring_registry
+from thor.engine.eval.runner import DecisionRecord
+from thor.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from agent.engine.rsi.levels import SelfImproveLevel
-from agent.engine.rsi.optimization_job import HumanConfirmation, JobStatus
-from agent.engine.rsi.pacing import PacingContext, PacingPolicy
-from agent.engine.rsi.prompt_search_job import (PROMPT_SEARCH_JOB_KIND,
+from thor.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.optimization_job import HumanConfirmation, JobStatus
+from thor.engine.rsi.pacing import PacingContext, PacingPolicy
+from thor.engine.rsi.prompt_search_job import (PROMPT_SEARCH_JOB_KIND,
                                               run_prompt_search_job)
-from agent.engine.rsi.text_path import PromptVariant
-from agent.engine.rsi.variant_generation import (LLMVariantGenerator,
+from thor.engine.rsi.text_path import PromptVariant
+from thor.engine.rsi.variant_generation import (LLMVariantGenerator,
                                                MetaPrompt, VariantBudget,
                                                VariantBudgetExceeded,
                                                VariantModelTurn)
@@ -271,7 +271,7 @@ async def test_red_gate_at_apply_is_a_result_not_an_exception():
 async def test_generator_lineage_mismatch_is_rejected():
     class _RogueGenerator:
         async def generate(self, base, n):
-            from agent.engine.rsi.variant_generation import (
+            from thor.engine.rsi.variant_generation import (
                 GeneratedVariant, VariantGenerationOutcome, VariantProvenance)
             stranger = PromptVariant(prompt_id="alpha.prompt.other",
                                      version=2, parent_version=1, text="x")

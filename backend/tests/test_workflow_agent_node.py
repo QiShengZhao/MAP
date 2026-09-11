@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from agent.runtime.tools import ToolDef, ToolRegistry
+from thor.runtime.tools import ToolDef, ToolRegistry
 from app.config import settings
 from app.domain.models import AgentDef, Skill, WorkflowDef
 from app.runtime.model_provider import ModelResult, ToolCall
@@ -80,7 +80,7 @@ class FakeRouter:
 
 @pytest.fixture
 async def wf_env(db_engine, redis, monkeypatch):
-    from agent.execution import workflow as wf_mod
+    from thor.execution import workflow as wf_mod
     from app.infra import db as db_mod
     from app.infra import redis_client as rc
     from app.platform_services.billing import BillingService
@@ -128,7 +128,7 @@ async def wf_env(db_engine, redis, monkeypatch):
 
 async def run_workflow(env, wf, payload=None):
     from sqlalchemy import select
-    from agent.execution.workflow import WorkflowEngine
+    from thor.execution.workflow import WorkflowEngine
     from app.domain.models import WorkflowNodeRun, WorkflowRun
 
     async with env.factory() as db:
@@ -326,7 +326,7 @@ async def test_critic_blocks_high_risk_tool_call(wf_env, monkeypatch):
     """Critic 否决：高风险工具调用需要审批 + Critic 开启，模型给出高置信
     度反对时，这次调用不执行（handler 不应被调用），emit critic.blocked，
     审批流程完全不会被触发。"""
-    import agent.execution.workflow as wf_mod
+    import thor.execution.workflow as wf_mod
     env = wf_env
     settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER = True
     settings.LOOP_ENGINE_CRITIC_ENABLED = True
@@ -377,7 +377,7 @@ async def test_critic_blocks_high_risk_tool_call(wf_env, monkeypatch):
 async def test_critic_passes_high_risk_tool_call(wf_env, monkeypatch):
     """Critic 放行：无反对意见时不拦下，仍然要走既有审批流程（放行不是
     审批的替代），审批通过后工具正常执行，emit critic.passed。"""
-    import agent.execution.workflow as wf_mod
+    import thor.execution.workflow as wf_mod
     env = wf_env
     settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER = True
     settings.LOOP_ENGINE_CRITIC_ENABLED = True
@@ -427,7 +427,7 @@ async def test_critic_unavailable_degrades_to_approval_flow(wf_env,
     """Critic 模型故障（这里用响应不是合法 JSON 模拟解析失败）：降级放行，
     emit critic.unavailable（不能悄悄冒充"Critic 说 OK"），仍然正常走审批
     流程执行工具。"""
-    import agent.execution.workflow as wf_mod
+    import thor.execution.workflow as wf_mod
     env = wf_env
     settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER = True
     settings.LOOP_ENGINE_CRITIC_ENABLED = True
@@ -649,9 +649,9 @@ async def test_shadow_eval_fires_when_enabled_without_affecting_output(
     async def _fake_shadow(**kw):
         shadow_calls.append(kw)
     # shadow_evaluate_run 是 _run_agent_unified 函数体内的 lazy import
-    # （`from agent.execution.shadow_eval import shadow_evaluate_run`）——
+    # （`from thor.execution.shadow_eval import shadow_evaluate_run`）——
     # patch 目标模块本身的属性，调用时刻的 from-import 才会取到桩函数。
-    import agent.execution.shadow_eval as shadow_mod
+    import thor.execution.shadow_eval as shadow_mod
     monkeypatch.setattr(shadow_mod, "shadow_evaluate_run", _fake_shadow)
     await make_agent(env.factory, "shadow1", "闲聊助手")
     wf = await make_workflow(env.factory, "shadow-on", nodes=[
@@ -678,7 +678,7 @@ async def test_shadow_eval_off_by_default_not_called(wf_env, monkeypatch):
 
     async def _fake_shadow(**kw):
         shadow_calls.append(kw)
-    import agent.execution.shadow_eval as shadow_mod
+    import thor.execution.shadow_eval as shadow_mod
     monkeypatch.setattr(shadow_mod, "shadow_evaluate_run", _fake_shadow)
     await make_agent(env.factory, "shadow2", "闲聊助手")
     wf = await make_workflow(env.factory, "shadow-off", nodes=[
@@ -710,9 +710,9 @@ async def test_flag_on_really_delegates_to_runner_run_agent_turns(
        与节点配置吻合。"""
     import contextlib
 
-    import agent.execution.workflow as wf_mod
-    from agent.execution.runner import Runner as RealRunner
-    from agent.execution.session_discipline import (
+    import thor.execution.workflow as wf_mod
+    from thor.execution.runner import Runner as RealRunner
+    from thor.execution.session_discipline import (
         _default_commit as real_default_commit)
 
     env = wf_env
@@ -766,7 +766,7 @@ async def test_flag_off_never_touches_runner(wf_env, monkeypatch):
     """旗标关闭（默认）：_run_agent 走原路径，完全不构造 Runner、不调用
     run_agent_turns——关闭态与 Runner 模块零接触，不只是"行为看起来一样"。
     """
-    from agent.execution.runner import Runner as RealRunner
+    from thor.execution.runner import Runner as RealRunner
 
     env = wf_env
     assert settings.WORKFLOW_AGENT_NODE_UNIFIED_RUNNER is False

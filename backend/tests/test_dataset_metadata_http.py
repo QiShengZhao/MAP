@@ -3,13 +3,13 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from agent.intelligence.dataset.metadata import (
+from thor.intelligence.dataset.metadata import (
     DatasetMetadataDiff,
     DatasetMetadataExport,
     DatasetMetadataService,
     DatasetMetadataView,
 )
-from agent.intelligence.dataset.metadata_access import (
+from thor.intelligence.dataset.metadata_access import (
     DatasetMetadataAccessAuditAck,
     DatasetMetadataAccessAuthorizationReceipt,
     DatasetMetadataAccessService,

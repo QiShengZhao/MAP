@@ -22,10 +22,10 @@ from app.domain.reward_models import (DEFAULT_COMPOSITE_OBJECTIVE_EXPR,
                                       RewardRegistryError, RewardSpec,
                                       VALID_REWARD_KINDS,
                                       build_default_composite_template)
-from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from thor.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal,
                                   assert_rsi_may_apply)
-from agent.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.levels import SelfImproveLevel
 from app.infra import reward_repo as repo
 
 pytestmark = pytest.mark.asyncio

@@ -19,11 +19,11 @@ apply_tool_code_change（沙箱证据+人审+改动准入闸）→ ToolRollback 
 """
 from pathlib import Path
 
-from agent.engine.contracts import ApprovalRule, ToolSpec
-from agent.engine.rsi.code_path import ToolCodeChange, apply_tool_code_change
-from agent.engine.rsi.guard import RSIChangeKind, RSIPermissionError, RSIProposal
-from agent.engine.rsi.levels import SelfImproveLevel
-from agent.engine.rsi.sandbox_bridge import run_pytest_in_sandbox
+from thor.engine.contracts import ApprovalRule, ToolSpec
+from thor.engine.rsi.code_path import ToolCodeChange, apply_tool_code_change
+from thor.engine.rsi.guard import RSIChangeKind, RSIPermissionError, RSIProposal
+from thor.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.sandbox_bridge import run_pytest_in_sandbox
 from MAPstore.packs.commerce import cart_recovery as cr
 from MAPstore.packs.commerce.rsi_round import sim_pacing
 

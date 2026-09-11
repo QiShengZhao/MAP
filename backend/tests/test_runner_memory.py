@@ -28,9 +28,9 @@ async def _seed_run(client):
 
 
 async def test_build_history_injects_summary_and_relevant_memory(client):
-    from agent.execution.runner import Runner
+    from thor.execution.runner import Runner
     from app.infra import db as db_mod
-    from agent.memory.service import MemoryService
+    from thor.memory.service import MemoryService
 
     reg, workspace_id, run_id, _ = await _seed_run(client)
     async with db_mod.tenant_session(reg["tenant_id"]) as db:
@@ -71,9 +71,9 @@ async def test_build_history_injects_summary_and_relevant_memory(client):
 
 async def test_finish_updates_summary_and_captures_memory(client, monkeypatch):
     from app.domain.models import Run
-    from agent.execution.runner import Runner
+    from thor.execution.runner import Runner
     from app.infra import db as db_mod
-    from agent.memory.service import MemoryService
+    from thor.memory.service import MemoryService
 
     reg, workspace_id, run_id, _ = await _seed_run(client)
     async with db_mod.tenant_session(reg["tenant_id"]) as db:

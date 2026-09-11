@@ -11,14 +11,14 @@ F-23 的 ``guard_metrics_hook.check_guard_metrics`` 只评估 + 告警，刻意�
 """
 import pytest
 
-from agent.engine.contracts import ContractError
-from agent.engine.rsi.apply import ApplyResult
-from agent.engine.rsi.code_path import ToolCodeApplyResult, ToolRollback
-from agent.engine.rsi.guard_metrics import GuardBreach, GuardVerdict
-from agent.engine.rsi.rollback import (InMemoryActiveStateStore,
+from thor.engine.contracts import ContractError
+from thor.engine.rsi.apply import ApplyResult
+from thor.engine.rsi.code_path import ToolCodeApplyResult, ToolRollback
+from thor.engine.rsi.guard_metrics import GuardBreach, GuardVerdict
+from thor.engine.rsi.rollback import (InMemoryActiveStateStore,
                                      execute_rollback)
-from agent.engine.rsi.structure_path import StructureApplyResult
-from agent.engine.rsi.text_path import TextApplyResult
+from thor.engine.rsi.structure_path import StructureApplyResult
+from thor.engine.rsi.text_path import TextApplyResult
 from MAPstore.packs.commerce import cart_recovery as cr
 
 PLAYBOOK_V1 = cr.build_playbook(version=1)

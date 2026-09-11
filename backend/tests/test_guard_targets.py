@@ -27,8 +27,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 # 同一先例）。
 from MAPstore.backend.domain import erp_models  # noqa: F401
 from app.domain import guard_models
-from agent.domain.models import AgentDecision, DecisionOutcome
-from agent.engine.rsi.apply import ApplyResult
+from thor.domain.models import AgentDecision, DecisionOutcome
+from thor.engine.rsi.apply import ApplyResult
 from app.infra.redis_client import redis_client as real_redis_client
 from MAPstore.packs.commerce import cart_recovery as cr
 from MAPstore.packs.commerce.rsi_round import apply_round, run_first_rsi_round
@@ -256,7 +256,7 @@ async def test_apply_round_registers_guard_target_end_to_end(db, _redis_patches)
 # ------------------------------------------- 6. settler 读表判 confounded
 
 async def test_settler_reads_exogenous_shock_table_and_marks_confounded(db):
-    from agent.intelligence.outcome.settler import OutcomeSettler
+    from thor.intelligence.outcome.settler import OutcomeSettler
 
     acted = datetime.utcnow() - timedelta(days=1)
     async with db() as s:

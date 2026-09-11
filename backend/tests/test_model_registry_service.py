@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.intelligence.model_registry.service import (
+from thor.intelligence.model_registry.service import (
     BenchmarkEvidence,
     ModelAdmissionError,
     ModelAdmissionService,

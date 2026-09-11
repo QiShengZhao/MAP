@@ -6,16 +6,16 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from agent.control_plane.contracts import (
+from thor.control_plane.contracts import (
     AgentBindingContract, CapabilityContract, ConnectorContract,
 )
-from agent.control_plane.runtime import (
+from thor.control_plane.runtime import (
     BindingContext, ConnectorEndpointError, ConnectorRuntime,
     ConnectorTimeoutError,
     HTTPSConnectorTransport, ProviderResponseError,
     RegistryConnectorTestAuthority,
 )
-from agent.control_plane import api as agent_control
+from thor.control_plane import api as agent_control
 from app.api.deps import AuthContext, get_auth
 
 

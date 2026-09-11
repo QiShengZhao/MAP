@@ -8,18 +8,18 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.domain.intelligence_models import Experiment
 from app.domain.optimization_models import OptimizationCandidateRecord, OptimizationJobRecord
-from agent.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
-from agent.engine.eval import scoring
-from agent.engine.eval.held_out import is_held_out
-from agent.engine.eval.runner import DecisionRecord
-from agent.intelligence.dataset.publication import DatasetBuildPublicationReceipt
-from agent.intelligence.policy.bandit import ContextualBandit
-from agent.intelligence.policy.pipeline import PolicyPipeline
-from agent.intelligence.policy.shadow_adapter import (
+from thor.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
+from thor.engine.eval import scoring
+from thor.engine.eval.held_out import is_held_out
+from thor.engine.eval.runner import DecisionRecord
+from thor.intelligence.dataset.publication import DatasetBuildPublicationReceipt
+from thor.intelligence.policy.bandit import ContextualBandit
+from thor.intelligence.policy.pipeline import PolicyPipeline
+from thor.intelligence.policy.shadow_adapter import (
     ExperimentServiceShadowAuthority,
     PolicyShadowAdapter,
 )
-from agent.intelligence.policy.tool_policy_optimizer import (
+from thor.intelligence.policy.tool_policy_optimizer import (
     ToolPolicyDatasetVerificationReceipt,
     ToolPolicyOptimizationConflict,
     ToolPolicyOptimizationError,

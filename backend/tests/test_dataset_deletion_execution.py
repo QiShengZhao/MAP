@@ -6,13 +6,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import select
 
-from agent.intelligence.dataset.deletion_execution import (
+from thor.intelligence.dataset.deletion_execution import (
     DatasetDeletionExecutionAuthority,
     DatasetDeletionExecutionError,
     DatasetDeletionExecutionRequest,
     DatasetObjectStorageAdapter,
 )
-from agent.intelligence.governance.deletion_ledger import DeletionRequest
+from thor.intelligence.governance.deletion_ledger import DeletionRequest
 from app.domain.dataset_deletion_governance_models import (
     DatasetPublishedObjectInventory, DatasetVersionDeletionGovernance,
 )
@@ -194,7 +194,7 @@ async def test_concrete_storage_adapter_disabled_zero_calls_and_exact_scope(monk
     calls = []
     async def forbidden(*args, **kwargs):
         calls.append((args, kwargs)); raise AssertionError("no endpoint call")
-    from agent.intelligence.dataset import deletion_execution as execution
+    from thor.intelligence.dataset import deletion_execution as execution
     monkeypatch.setattr(execution.object_storage, "delete", forbidden)
     monkeypatch.setattr(execution.object_storage, "exists", forbidden)
     scope = dict(bucket="map-datasets", object_key="datasets/tenant-data/sim/dataset-a/v1.parquet",
@@ -212,7 +212,7 @@ async def test_concrete_storage_adapter_disabled_zero_calls_and_exact_scope(monk
 @pytest.mark.parametrize("present, expected_deleted", [(False, 0), (True, 1)])
 async def test_concrete_storage_adapter_exact_presence_controls_delete_count(
         monkeypatch, present, expected_deleted):
-    from agent.intelligence.dataset import deletion_execution as execution
+    from thor.intelligence.dataset import deletion_execution as execution
     calls = []
     async def exists(key, *, bucket):
         calls.append(("head", key, bucket)); return present if len(calls) == 1 else False
@@ -234,7 +234,7 @@ async def test_concrete_storage_adapter_exact_presence_controls_delete_count(
 
 @pytest.mark.asyncio
 async def test_concrete_storage_adapter_permission_error_never_means_absent(monkeypatch):
-    from agent.intelligence.dataset import deletion_execution as execution
+    from thor.intelligence.dataset import deletion_execution as execution
     async def denied(key, *, bucket):
         raise PermissionError("access-key=not-leaked")
     monkeypatch.setattr(execution.object_storage, "exists", denied)

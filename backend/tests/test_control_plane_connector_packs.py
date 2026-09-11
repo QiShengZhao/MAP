@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from agent.control_plane.contracts import ConnectorContract
-from agent.control_plane.packs import PackLoadError, available_pack_ids, load_pack
+from thor.control_plane.contracts import ConnectorContract
+from thor.control_plane.packs import PackLoadError, available_pack_ids, load_pack
 
 
 def test_mapstore_pack_covers_commerce_domains_and_explicit_write_controls():

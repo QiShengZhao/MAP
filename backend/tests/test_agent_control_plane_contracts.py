@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from agent.control_plane.contracts import (
+from thor.control_plane.contracts import (
     AgentBindingContract,
     ApplicationManifest,
     CapabilityContract,

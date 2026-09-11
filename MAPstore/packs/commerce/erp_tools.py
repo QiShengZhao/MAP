@@ -30,7 +30,7 @@ handler 时一并做——现在细化没有执行体验证，等于写了没人
 """
 from __future__ import annotations
 
-from agent.engine.contracts import (ApprovalRule, Compensation, DomainPack,
+from thor.engine.contracts import (ApprovalRule, Compensation, DomainPack,
                                   ToolSpec)
 
 DOMAIN = "commerce"

@@ -5,14 +5,14 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import func, select
 
-from agent.intelligence.continuous.eval import (
+from thor.intelligence.continuous.eval import (
     BaselineDecision,
     ContinuousEvalService,
     EvaluationOutput,
     EvalRun,
     TriggerEvent,
 )
-from agent.intelligence.continuous.eval_registry import (
+from thor.intelligence.continuous.eval_registry import (
     ContinuousEvalRegistryAdapter,
     ContinuousEvalRegistryError,
 )

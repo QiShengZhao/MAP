@@ -105,10 +105,10 @@ from dataclasses import dataclass
 
 import pytest
 
-from agent.engine.contracts import (
+from thor.engine.contracts import (
     ApprovalRule, ContractError, Playbook, SignalSpec, ToolSpec,
 )
-from agent.engine.rsi.guard import ProtectedResource
+from thor.engine.rsi.guard import ProtectedResource
 
 _TESTS_DIR = pathlib.Path(__file__).resolve().parent
 ENGINE_ROOT = _TESTS_DIR.parent.parent / "agent" / "engine"

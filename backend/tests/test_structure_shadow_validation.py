@@ -21,23 +21,23 @@ from sqlalchemy import func, select
 # test_preference_pool.py 同一写法）。
 from app.domain.preference_models import PreferencePair  # noqa: F401
 from app.domain.version_models import PlaybookVersion  # noqa: F401
-from agent.engine.contracts import (CandidateAction, ContractError, EvalCase,
+from thor.engine.contracts import (CandidateAction, ContractError, EvalCase,
                                   EvalSuite, Expr, ExpectedEffect, Playbook,
                                   Snapshot, Trigger)
-from agent.engine.eval import scoring as scoring_registry
-from agent.engine.eval.runner import DecisionRecord
-from agent.engine.harness.evidence import CriticObjection
-from agent.engine.loop.critic import CriticVerdict
-from agent.engine.rsi.guard import RSIProposal
-from agent.engine.rsi.levels import ROLLOUT_STAGES, SelfImproveLevel
-from agent.engine.rsi.optimization_job import HumanConfirmation, JobStatus
-from agent.engine.rsi.pacing import PacingContext, PacingPolicy
-from agent.engine.rsi.structure_optimizer import (FailureClusterEvidence,
+from thor.engine.eval import scoring as scoring_registry
+from thor.engine.eval.runner import DecisionRecord
+from thor.engine.harness.evidence import CriticObjection
+from thor.engine.loop.critic import CriticVerdict
+from thor.engine.rsi.guard import RSIProposal
+from thor.engine.rsi.levels import ROLLOUT_STAGES, SelfImproveLevel
+from thor.engine.rsi.optimization_job import HumanConfirmation, JobStatus
+from thor.engine.rsi.pacing import PacingContext, PacingPolicy
+from thor.engine.rsi.structure_optimizer import (FailureClusterEvidence,
                                                 OutcomeStatsEvidence,
                                                 propose_structure_change)
-from agent.engine.rsi.structure_path import PlaybookStructureChange
-from agent.intelligence.preference.ingest import rejection_pair_key
-from agent.intelligence.structure_shadow import (STAGE_PROD_SHADOW,
+from thor.engine.rsi.structure_path import PlaybookStructureChange
+from thor.intelligence.preference.ingest import rejection_pair_key
+from thor.intelligence.structure_shadow import (STAGE_PROD_SHADOW,
                                                STAGE_REJECTED_GATE,
                                                STAGE_REJECTED_HUMAN,
                                                HumanReviewDecision,

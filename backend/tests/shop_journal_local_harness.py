@@ -59,7 +59,7 @@ async def main() -> None:
     from MAPstore.services.shop_order.main import app as order_app
     from MAPstore.services.shop_support.main import app as support_app
     from MAPstore.services.shop_erp.main import app as erp_app
-    from agent.main import app as agent_app
+    from thor.main import app as agent_app
     from MAPstore.services.shop_erp import storefront_internal_api
 
     existing_root = None  # Always seed a new disposable journal fixture.

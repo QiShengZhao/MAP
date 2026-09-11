@@ -29,8 +29,8 @@ from app.domain.eval_models import EvalRegistryCase  # noqa: F401
 from app.domain.preference_models import (PreferencePair, PreferencePairError,
                                           validate_pair_shape)
 from app.infra import annotation_repo
-from agent.intelligence.eval_registry.capture import capture_rejection_case
-from agent.intelligence.preference.ingest import (annotation_pair_key,
+from thor.intelligence.eval_registry.capture import capture_rejection_case
+from thor.intelligence.preference.ingest import (annotation_pair_key,
                                                 ingest_annotation_pair,
                                                 ingest_rejection,
                                                 rejection_pair_key)

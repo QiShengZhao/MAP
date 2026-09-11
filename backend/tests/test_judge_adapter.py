@@ -16,10 +16,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.domain.eval_models import EvalRegistryEvaluator
 from app.domain.models import UsageRecord
-from agent.engine.eval.judge import (JudgeRubric, LLMJudge, ModelIdentity,
+from thor.engine.eval.judge import (JudgeRubric, LLMJudge, ModelIdentity,
                                    RubricDimension)
 from app.infra import db as db_mod
-from agent.intelligence.eval_registry import judge_registration as jreg
+from thor.intelligence.eval_registry import judge_registration as jreg
 from app.runtime.judge_adapter import (JudgeCallError, ModelRouterJudgeCaller,
                                        judge_enabled_for_suite,
                                        parse_allowed_suites,

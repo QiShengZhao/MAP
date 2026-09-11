@@ -30,9 +30,9 @@ from app.domain.eval_models import (EvalRegistryCase,
                                     EvalRegistryThreshold,
                                     ThresholdApprovalCredential,
                                     ThresholdApprovalError)
-from agent.domain.models import AgentDecision, DecisionOutcome
+from thor.domain.models import AgentDecision, DecisionOutcome
 from app.infra import eval_registry_repo as repo
-from agent.intelligence.eval_registry import divergence as div
+from thor.intelligence.eval_registry import divergence as div
 
 # 本文件混有同步测试（``test_job_registered_in_scheduler_registry``）——
 # 不用模块级 ``pytestmark = pytest.mark.asyncio``（``pytest.ini`` 已
@@ -433,7 +433,7 @@ async def test_unfreeze_still_requires_credential_after_divergence_freeze(
 
 def test_job_registered_in_scheduler_registry():
     from app.scheduling import registry
-    import agent.intelligence.eval_registry.divergence_job  # noqa: F401
+    import thor.intelligence.eval_registry.divergence_job  # noqa: F401
 
     assert "eval_divergence_report_timer" in registry.background_job_names()
 

@@ -1,6 +1,6 @@
 """Compatibility re-export - implementation moved to agent.domain.training_models."""
-from agent.domain.training_models import *  # noqa: F401, F403
-from agent.domain.training_models import (  # noqa: F401
+from thor.domain.training_models import *  # noqa: F401, F403
+from thor.domain.training_models import (  # noqa: F401
     _SAFE_TOKEN,
     _RAW_SECRET_TAG,
     _SENSITIVE_REF_KEY,

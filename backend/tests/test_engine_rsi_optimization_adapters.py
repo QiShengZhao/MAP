@@ -17,24 +17,24 @@ from pathlib import Path
 
 import pytest
 
-from agent.engine.contracts import (CandidateAction, ContractError, EvalCase,
+from thor.engine.contracts import (CandidateAction, ContractError, EvalCase,
                                   EvalSuite, ExpectedEffect, Expr, Playbook,
                                   Snapshot, Trigger)
-from agent.engine.eval import scoring as scoring_registry
-from agent.engine.eval.change_gate import ChangeType
-from agent.engine.eval.runner import DecisionRecord
-from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from thor.engine.eval import scoring as scoring_registry
+from thor.engine.eval.change_gate import ChangeType
+from thor.engine.eval.runner import DecisionRecord
+from thor.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from agent.engine.rsi.levels import SelfImproveLevel
-from agent.engine.rsi.optimization_adapters import (PROMPT_VARIANT_JOB_KIND,
+from thor.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.optimization_adapters import (PROMPT_VARIANT_JOB_KIND,
                                                   THRESHOLD_JOB_KIND,
                                                   run_prompt_variant_job,
                                                   run_threshold_job)
-from agent.engine.rsi.optimization_job import (HumanConfirmation, JobStatus,
+from thor.engine.rsi.optimization_job import (HumanConfirmation, JobStatus,
                                              SearchSpace)
-from agent.engine.rsi.pacing import (DeploymentRecord, PacingContext,
+from thor.engine.rsi.pacing import (DeploymentRecord, PacingContext,
                                    PacingPolicy)
-from agent.engine.rsi.text_path import PromptVariant
+from thor.engine.rsi.text_path import PromptVariant
 
 
 def _pacing() -> PacingContext:

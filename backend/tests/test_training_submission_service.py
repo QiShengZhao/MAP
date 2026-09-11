@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import pytest
 from sqlalchemy import func, select
 
-from agent.intelligence.training.submission_service import (
+from thor.intelligence.training.submission_service import (
     TrainingSubmissionService,
 )
 from app.domain.dataset_models import Dataset, DatasetVersion

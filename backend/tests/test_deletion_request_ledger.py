@@ -8,7 +8,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from agent.intelligence.governance.deletion_ledger import (
+from thor.intelligence.governance.deletion_ledger import (
     DeletionLayerReceipt,
     DeletionLedgerError,
     DeletionRequest,

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from agent.intelligence.model_registry.service import (
+from thor.intelligence.model_registry.service import (
     BenchmarkEvidence,
     ModelAdmissionService,
     ModelDeploymentService,

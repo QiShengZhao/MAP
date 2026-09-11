@@ -16,10 +16,10 @@ from pathlib import Path
 
 import pytest
 
-from agent.engine.contracts import ContractError
-from agent.engine.rsi.guard import RSIPermissionError
-from agent.engine.rsi.text_path import PromptVariant
-from agent.engine.rsi.variant_generation import (GeneratedVariant,
+from thor.engine.contracts import ContractError
+from thor.engine.rsi.guard import RSIPermissionError
+from thor.engine.rsi.text_path import PromptVariant
+from thor.engine.rsi.variant_generation import (GeneratedVariant,
                                                LLMVariantGenerator,
                                                MetaPrompt,
                                                StaticVariantGenerator,

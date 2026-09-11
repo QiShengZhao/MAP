@@ -120,23 +120,23 @@ from app.domain.eval_models import (EvalRegistryCase, EvalRegistryDivergenceRepo
                                     EvalRegistryResult, EvalRegistryRun,
                                     EvalRegistrySuite)
 from app.domain.models import Base
-from agent.domain.models import AgentDecision, DecisionOutcome
+from thor.domain.models import AgentDecision, DecisionOutcome
 from app.domain.reward_models import (RewardApprovalCredential, RewardRecord,  # noqa: E402
                                       RewardSpec)
-from agent.engine.eval.change_gate import ChangeDescriptor, ChangeType, gate_change  # noqa: E402
-from agent.engine.failure.adapters import from_tool_blocked  # noqa: E402
-from agent.engine.failure.cluster import cluster_signals  # noqa: E402
-from agent.engine.rsi.levels import SelfImproveLevel  # noqa: E402
+from thor.engine.eval.change_gate import ChangeDescriptor, ChangeType, gate_change  # noqa: E402
+from thor.engine.failure.adapters import from_tool_blocked  # noqa: E402
+from thor.engine.failure.cluster import cluster_signals  # noqa: E402
+from thor.engine.rsi.levels import SelfImproveLevel  # noqa: E402
 from app.infra import db as db_mod  # noqa: E402
 from app.infra import eval_registry_repo as eval_repo  # noqa: E402
 from app.infra import reward_repo  # noqa: E402
-from agent.intelligence.eval_registry import divergence as divergence_mod  # noqa: E402
-from agent.intelligence.eval_registry import service as eval_service  # noqa: E402
-from agent.intelligence.eval_registry.hard_examples import (DEFAULT_MIN_CLUSTER_COUNT,  # noqa: E402
+from thor.intelligence.eval_registry import divergence as divergence_mod  # noqa: E402
+from thor.intelligence.eval_registry import service as eval_service  # noqa: E402
+from thor.intelligence.eval_registry.hard_examples import (DEFAULT_MIN_CLUSTER_COUNT,  # noqa: E402
                                                            promote_cluster_to_case)
-from agent.intelligence.outcome.resolvers import ResolvedSignal  # noqa: E402
-from agent.intelligence.outcome.settler import OutcomeSettler  # noqa: E402
-from agent.intelligence.reward.compute import compute_reward, persist_reward  # noqa: E402
+from thor.intelligence.outcome.resolvers import ResolvedSignal  # noqa: E402
+from thor.intelligence.outcome.settler import OutcomeSettler  # noqa: E402
+from thor.intelligence.reward.compute import compute_reward, persist_reward  # noqa: E402
 from MAPstore.packs.commerce.cart_recovery import default_decider as commerce_decider  # noqa: E402
 
 TENANT = "tenant-accept-3b-exit"

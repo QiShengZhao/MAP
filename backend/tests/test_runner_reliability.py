@@ -1,5 +1,5 @@
 from app.domain.models import RunEvent
-from agent.execution.runner import Runner
+from thor.execution.runner import Runner
 
 
 async def test_runner_loads_existing_event_sequence(db_session):

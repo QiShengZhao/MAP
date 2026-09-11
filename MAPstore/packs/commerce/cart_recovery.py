@@ -12,13 +12,13 @@
 """
 from __future__ import annotations
 
-from agent.engine.contracts import (ApprovalRule, CandidateAction, Compensation,
+from thor.engine.contracts import (ApprovalRule, CandidateAction, Compensation,
                                   Constraint, CostHint, DomainPack, EvalCase,
                                   EvalSuite, ExpectedEffect, Expr, Kpi,
                                   Objective, Playbook, Rollback, SignalSpec,
                                   Snapshot, ToolSpec, Trigger)
-from agent.engine.eval import scoring as scoring_registry
-from agent.engine.eval.runner import DecisionRecord
+from thor.engine.eval import scoring as scoring_registry
+from thor.engine.eval.runner import DecisionRecord
 
 DOMAIN = "commerce"
 

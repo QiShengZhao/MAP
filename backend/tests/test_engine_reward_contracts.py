@@ -20,8 +20,8 @@ import pathlib
 
 import pytest
 
-from agent.engine.contracts import ContractError
-from agent.engine.reward.contracts import ProcessRewardSignal, ProcessRewardProvider
+from thor.engine.contracts import ContractError
+from thor.engine.reward.contracts import ProcessRewardSignal, ProcessRewardProvider
 
 _REWARD_PKG_DIR = (pathlib.Path(__file__).resolve().parents[2]
                    / "agent" / "engine" / "reward")
@@ -215,7 +215,7 @@ def test_reward_package_only_depends_on_engine_contracts_and_stdlib():
                     for p in allowed_app_prefixes):
                 offenders.append(f"from {mod} import ...")
     assert not offenders, (
-        "engine/reward/contracts.py 只应 import agent.engine.contracts（引擎"
+        "engine/reward/contracts.py 只应 import thor.engine.contracts（引擎"
         f"内部）与标准库,发现越界 import：{offenders}")
 
 

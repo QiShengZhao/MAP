@@ -23,8 +23,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from agent.engine.rsi.apply import ApplyResult
-from agent.engine.rsi.rollback import InMemoryActiveStateStore
+from thor.engine.rsi.apply import ApplyResult
+from thor.engine.rsi.rollback import InMemoryActiveStateStore
 from app.infra.redis_client import redis_client as real_redis_client
 from MAPstore.packs.commerce import cart_recovery as cr
 from app.scheduling import guard_metrics_job as job

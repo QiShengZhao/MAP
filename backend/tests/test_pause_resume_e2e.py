@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.domain.models import Run, RunStatus
-from agent.execution.runner import Runner
+from thor.execution.runner import Runner
 from app.scheduling import queue as queue_mod
 
 
@@ -54,7 +54,7 @@ async def test_pause_checkpoint_and_restore_roundtrip(pause_resume_ctx, db_sessi
         assert refreshed.status == RunStatus.paused
 
     async with db_mod.tenant_session(reg["tenant_id"]) as db:
-        from agent.runtime.agents import AgentRegistry
+        from thor.runtime.agents import AgentRegistry
 
         agents = await AgentRegistry.load(db, reg["tenant_id"])
         usage2 = SimpleNamespace(snapshot=lambda: {}, restore=lambda x: None)

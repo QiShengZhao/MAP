@@ -4,8 +4,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from agent.intelligence.governance.deletion_ledger import DeletionRequest
-from agent.intelligence.governance.pg_deletion_authority import (
+from thor.intelligence.governance.deletion_ledger import DeletionRequest
+from thor.intelligence.governance.pg_deletion_authority import (
     PgDeletionReceipt,
     PgTenantEnvDeletionAuthority,
     ScopedPgTarget,

@@ -6,11 +6,11 @@ from datetime import datetime, timezone
 
 import pytest
 
-from agent.intelligence.training.artifact_checksum import ArtifactChecksumDeclaration
-from agent.intelligence.training.artifact_object_storage_authority import (
+from thor.intelligence.training.artifact_checksum import ArtifactChecksumDeclaration
+from thor.intelligence.training.artifact_object_storage_authority import (
     ArtifactObjectStorageVerificationAuthority,
 )
-from agent.intelligence.training.artifact_verification import (
+from thor.intelligence.training.artifact_verification import (
     ArtifactObjectStoreVerificationService,
 )
 

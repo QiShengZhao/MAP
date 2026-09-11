@@ -35,7 +35,7 @@ from MAPstore.backend.domain import (  # noqa: E402,F401
     erp_models, fulfillment_saga_models, order_event_models, order_models,
     support_models,
 )
-from agent.domain import models as agent_models  # noqa: E402,F401
+from thor.domain import models as agent_models  # noqa: E402,F401
 # Agent 版本表不在共享 ``app.domain`` 初始化时自动加载，以免
 # MAPstore 微服务反向激活 Agent 副作用。测试套件同时覆盖平台与
 # Agent，必须在 create_all 之前显式登记这些表，否则测试顺序会导致
@@ -158,7 +158,7 @@ async def client(redis, db_engines, monkeypatch):
     from MAPstore.services.shop_order.main import app as order_app
     from MAPstore.services.shop_support.main import app as support_app
     from MAPstore.services.shop_erp.main import app as erp_app
-    from agent.main import app as agent_app
+    from thor.main import app as agent_app
     from app.analytics.data_api import data_api as analytics_data_api
     from app.analytics.metrics.registry import registry as metric_registry
     from app.config import settings

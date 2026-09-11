@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.domain.models import Run, RunStatus
-from agent.execution import worker
+from thor.execution import worker
 from app.scheduling import queue as queue_mod
 from app.scheduling import scheduler
 from app.scheduling.lock import DistributedLock

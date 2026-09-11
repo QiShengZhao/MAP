@@ -59,7 +59,7 @@ from MAPstore.backend.domain import (catalog_models, content_product_models, com
                                      marketing_models,
                                      order_event_models,
                                      order_models)  # noqa: F401,E402
-from agent.domain import models as agent_models  # noqa: F401,E402
+from thor.domain import models as agent_models  # noqa: F401,E402
 
 BATCH = 1000
 

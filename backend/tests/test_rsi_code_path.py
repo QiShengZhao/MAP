@@ -11,20 +11,20 @@ from pathlib import Path
 
 import pytest
 
-from agent.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
+from thor.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
                                   EvalCase, EvalSuite, ExpectedEffect, Expr,
                                   Playbook, Snapshot, ToolSpec, Trigger)
-from agent.engine.eval import scoring as scoring_registry
-from agent.engine.eval.change_gate import ChangeGateReport
-from agent.engine.eval.runner import DecisionRecord
-from agent.engine.registry import ToolRegistry
-from agent.engine.rsi.code_path import (SandboxReport, ToolCodeApplyResult,
+from thor.engine.eval import scoring as scoring_registry
+from thor.engine.eval.change_gate import ChangeGateReport
+from thor.engine.eval.runner import DecisionRecord
+from thor.engine.registry import ToolRegistry
+from thor.engine.rsi.code_path import (SandboxReport, ToolCodeApplyResult,
                                       ToolCodeChange, ToolRollback,
                                       apply_tool_code_change)
-from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from thor.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from agent.engine.rsi.levels import SelfImproveLevel
-from agent.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
+from thor.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
 
 
 def _pacing() -> PacingContext:
@@ -301,7 +301,7 @@ async def test_gate_precheck_divergence_raises_contract_error(monkeypatch):
     """本模块自己的沙箱/人审硬检查已经保证到达 gate_change 时两个前置
     条件必然满足；若 gate_change 仍给出前置拒绝，说明两处判定分歧了，
     必须响，不能包装成一次普通的「门禁未过」（同 apply.py 步骤 5）。"""
-    from agent.engine.rsi import code_path
+    from thor.engine.rsi import code_path
 
     async def _fake_gate_change(descriptor, suite, decider, *,
                                 human_approved=False, sandbox_passed=None,

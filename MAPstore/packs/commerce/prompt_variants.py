@@ -11,11 +11,11 @@ sim 上端到端跑通，供批次 F 的最小闭环演示/测试使用。
 """
 from __future__ import annotations
 
-from agent.engine.contracts import Snapshot
-from agent.engine.eval.runner import DecisionRecord
-from agent.engine.rsi.guard import RSIChangeKind, RSIProposal
-from agent.engine.rsi.levels import SelfImproveLevel
-from agent.engine.rsi.text_path import (PromptVariant, TextApplyResult,
+from thor.engine.contracts import Snapshot
+from thor.engine.eval.runner import DecisionRecord
+from thor.engine.rsi.guard import RSIChangeKind, RSIProposal
+from thor.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.text_path import (PromptVariant, TextApplyResult,
                                       apply_prompt_variant)
 from MAPstore.packs.commerce import cart_recovery as cr
 from MAPstore.packs.commerce import rsi_round

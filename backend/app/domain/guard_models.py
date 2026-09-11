@@ -1,6 +1,6 @@
 """Compatibility re-export - implementation moved to agent.domain.guard_models."""
-from agent.domain.guard_models import *  # noqa: F401, F403
-from agent.domain.guard_models import (  # noqa: F401
+from thor.domain.guard_models import *  # noqa: F401, F403
+from thor.domain.guard_models import (  # noqa: F401
     _expr_source,
     _expr_from_source,
     _playbook_to_json,

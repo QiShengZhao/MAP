@@ -6,7 +6,7 @@ import importlib
 
 
 def test_agent_service_exposes_execution_and_intelligence_apis() -> None:
-    from agent.main import app
+    from thor.main import app
 
     paths = {route.path for route in app.routes}
     assert "/v1/runs/{run_id}" in paths

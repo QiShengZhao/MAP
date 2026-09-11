@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import fakeredis.aioredis
 import pytest
 
-from agent.intelligence.continuous.training import (
+from thor.intelligence.continuous.training import (
     ApprovalEvidence,
     ContinuousTrainingReport,
     ContinuousTrainingService,

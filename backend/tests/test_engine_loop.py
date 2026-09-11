@@ -1,6 +1,6 @@
 """engine/loop/：三重终止条件 + LoopStrategy 接口契约。"""
-from agent.engine.loop.strategy import LoopParadigm, LoopStrategy
-from agent.engine.loop.termination import (TerminationPolicy, TerminationState,
+from thor.engine.loop.strategy import LoopParadigm, LoopStrategy
+from thor.engine.loop.termination import (TerminationPolicy, TerminationState,
                                          evaluate)
 
 POLICY = TerminationPolicy(max_turns=10, confidence_threshold=0.85,

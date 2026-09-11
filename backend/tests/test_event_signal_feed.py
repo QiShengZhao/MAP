@@ -9,7 +9,7 @@ import pytest
 
 from MAPstore.backend.domain import erp_models  # noqa: F401 —— 建表
 from MAPstore.backend.domain.erp_models import ErpOutboxEvent
-from agent.engine.contracts import DomainPack
+from thor.engine.contracts import DomainPack
 from MAPstore.packs.commerce.event_signal_feed import (SIGNAL_CANCEL_COUNT,
                                                   SIGNAL_PRICE_CHANGES,
                                                   SIGNAL_REFUNDED_CENTS,

@@ -10,8 +10,8 @@ import asyncio
 
 import pytest
 
-from agent.intelligence.policy.bandit import FeatureAdapterError
-from agent.intelligence.policy.signal_adapter import (
+from thor.intelligence.policy.bandit import FeatureAdapterError
+from thor.intelligence.policy.signal_adapter import (
     RedisDataAPISignalFeatureAdapter,
 )
 

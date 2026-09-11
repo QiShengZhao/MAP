@@ -6,8 +6,8 @@
 """
 import pytest
 
-from agent.engine.registry import ToolRegistry
-from agent.engine.eval.runner import run_suite
+from thor.engine.registry import ToolRegistry
+from thor.engine.eval.runner import run_suite
 from MAPstore.packs.commerce import cart_recovery as cr
 from MAPstore.packs.commerce.pilot import (ScriptedRecoveryCaller,
                                       run_cart_recovery_pilot)

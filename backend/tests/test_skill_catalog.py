@@ -15,7 +15,7 @@ async def _admin_headers(client):
 
 
 def test_parse_skill_markdown_reads_frontmatter():
-    from agent.skills.importer import parse_skill_markdown
+    from thor.skills.importer import parse_skill_markdown
 
     parsed = parse_skill_markdown(
         "---\n"
@@ -32,7 +32,7 @@ def test_parse_skill_markdown_reads_frontmatter():
 
 @pytest.mark.asyncio
 async def test_fetch_skill_rejects_non_https_urls():
-    from agent.skills.importer import SkillImportError, fetch_skill
+    from thor.skills.importer import SkillImportError, fetch_skill
 
     with pytest.raises(SkillImportError, match="HTTPS"):
         await fetch_skill("http://example.com/SKILL.md")
@@ -51,7 +51,7 @@ async def test_catalog_lists_official_skills(client):
 
 
 async def test_preview_and_install_catalog_skill(client, monkeypatch):
-    from agent.skills.importer import ImportedSkill
+    from thor.skills.importer import ImportedSkill
     from app.api import routes_skill
 
     headers = await _admin_headers(client)

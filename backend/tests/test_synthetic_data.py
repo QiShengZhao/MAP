@@ -3,8 +3,8 @@ from datetime import datetime
 
 import pytest
 
-from agent.intelligence.dataset.factory import RawSample
-from agent.intelligence.dataset.synthetic import (
+from thor.intelligence.dataset.factory import RawSample
+from thor.intelligence.dataset.synthetic import (
     AdversarialGenerator,
     EnvironmentSimulator,
     FailureGenerator,

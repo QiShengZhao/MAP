@@ -8,8 +8,8 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from agent.intelligence.model_registry.service import BenchmarkEvidence
-from agent.intelligence.training.local_vertical import (
+from thor.intelligence.model_registry.service import BenchmarkEvidence
+from thor.intelligence.training.local_vertical import (
     LocalTrainingArtifactOrchestrator, LocalTrainingVerticalError,
 )
 from app.domain.dataset_models import Dataset, DatasetVersion

@@ -41,7 +41,7 @@ async def make_workflow(factory, tenant_id, name="wf", enabled=True):
 @pytest.fixture
 async def wf_tool_env(db_engine, redis, monkeypatch):
     """最小化 workflow 触发环境：只做 start()，不真的跑 worker。"""
-    from agent.execution import workflow as wf_mod
+    from thor.execution import workflow as wf_mod
     from app.infra import db as db_mod
 
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
@@ -65,7 +65,7 @@ async def wf_tool_env(db_engine, redis, monkeypatch):
 
 
 def _ctx(db, tenant_id, user_id="u-1"):
-    from agent.runtime.tools import ToolContext
+    from thor.runtime.tools import ToolContext
 
     async def _emit(*a, **kw):
         return None
@@ -78,7 +78,7 @@ def _ctx(db, tenant_id, user_id="u-1"):
 # ---------------------------------------------------------------- 触发成功
 
 async def test_trigger_workflow_returns_run_id(wf_tool_env):
-    import agent.runtime.tools as tools_mod
+    import thor.runtime.tools as tools_mod
 
     wf = await make_workflow(wf_tool_env.factory, TENANT_A)
     async with wf_tool_env.factory() as db:
@@ -101,7 +101,7 @@ async def test_trigger_workflow_returns_run_id(wf_tool_env):
 # ---------------------------------------------------------------- 跨租户拒绝
 
 async def test_trigger_workflow_rejects_cross_tenant(wf_tool_env):
-    import agent.runtime.tools as tools_mod
+    import thor.runtime.tools as tools_mod
 
     wf = await make_workflow(wf_tool_env.factory, TENANT_A)
     async with wf_tool_env.factory() as db:
@@ -119,7 +119,7 @@ async def test_trigger_workflow_rejects_cross_tenant(wf_tool_env):
 # ---------------------------------------------------------------- 深度护栏
 
 async def test_trigger_workflow_rejects_recursion_depth(wf_tool_env):
-    import agent.runtime.tools as tools_mod
+    import thor.runtime.tools as tools_mod
 
     wf = await make_workflow(wf_tool_env.factory, TENANT_A)
     async with wf_tool_env.factory() as db:
@@ -138,7 +138,7 @@ async def test_trigger_workflow_rejects_recursion_depth(wf_tool_env):
 # ---------------------------------------------------------------- wait=True
 
 async def test_trigger_workflow_wait_completes(wf_tool_env, monkeypatch):
-    import agent.runtime.tools as tools_mod
+    import thor.runtime.tools as tools_mod
 
     wf = await make_workflow(wf_tool_env.factory, TENANT_A)
 
@@ -165,7 +165,7 @@ async def test_trigger_workflow_wait_completes(wf_tool_env, monkeypatch):
 
 async def test_trigger_workflow_wait_timeout_returns_current_status(
         wf_tool_env, monkeypatch):
-    import agent.runtime.tools as tools_mod
+    import thor.runtime.tools as tools_mod
 
     wf = await make_workflow(wf_tool_env.factory, TENANT_A)
 
@@ -186,7 +186,7 @@ async def test_trigger_workflow_wait_timeout_returns_current_status(
 # ---------------------------------------------------------------- preview
 
 async def test_workflow_preview_returns_graph_summary(wf_tool_env):
-    import agent.runtime.tools as tools_mod
+    import thor.runtime.tools as tools_mod
 
     wf = await make_workflow(wf_tool_env.factory, TENANT_A)
     async with wf_tool_env.factory() as db:
@@ -199,7 +199,7 @@ async def test_workflow_preview_returns_graph_summary(wf_tool_env):
 
 
 async def test_workflow_preview_rejects_cross_tenant(wf_tool_env):
-    import agent.runtime.tools as tools_mod
+    import thor.runtime.tools as tools_mod
 
     wf = await make_workflow(wf_tool_env.factory, TENANT_A)
     async with wf_tool_env.factory() as db:

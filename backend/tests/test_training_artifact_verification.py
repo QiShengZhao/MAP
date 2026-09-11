@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from agent.intelligence.training.artifact_checksum import ArtifactChecksumDeclaration
-from agent.intelligence.training.artifact_verification import (
+from thor.intelligence.training.artifact_checksum import ArtifactChecksumDeclaration
+from thor.intelligence.training.artifact_verification import (
     ArtifactObjectStoreVerificationService, ArtifactVerificationReport,
 )
 

@@ -12,21 +12,21 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from agent.control_plane import api as control_api
-from agent.control_plane.contracts import (
+from thor.control_plane import api as control_api
+from thor.control_plane.contracts import (
     AgentBindingContract,
     CapabilityContract,
     ConnectorContract,
 )
-from agent.control_plane.policy import PolicyEvent, redact_event_payload
-from agent.control_plane.registry import (
+from thor.control_plane.policy import PolicyEvent, redact_event_payload
+from thor.control_plane.registry import (
     ApplicationView,
     BindingView,
     ConnectorView,
     DataSourceView,
     RegistryAuditEvent,
 )
-from agent.control_plane.runtime import (
+from thor.control_plane.runtime import (
     AuthorizationRuntimeError,
     BindingContext,
     ConnectorRuntime,

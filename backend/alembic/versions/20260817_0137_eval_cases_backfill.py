@@ -57,7 +57,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    from agent.intelligence.eval_registry.backfill import (
+    from thor.intelligence.eval_registry.backfill import (
         backfill_eval_registry_cases)
 
     bind = op.get_bind()

@@ -3,10 +3,10 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from agent.engine.contracts import (CandidateAction, ContractError,
+from thor.engine.contracts import (CandidateAction, ContractError,
                                   ExpectedEffect, Playbook, Trigger)
-from agent.engine.rsi.guard import RSIPermissionError
-from agent.engine.rsi.pacing import (DeploymentRecord, PacingContext,
+from thor.engine.rsi.guard import RSIPermissionError
+from thor.engine.rsi.pacing import (DeploymentRecord, PacingContext,
                                    PacingPolicy, PacingViolation,
                                    assert_pacing_allows,
                                    min_redeploy_interval_seconds)
@@ -120,11 +120,11 @@ def test_violation_is_a_permission_error():
 
 async def test_apply_refuses_paced_out_deployment_before_running_eval():
     """apply 必须在跑 Eval 之前撞限速闸——decider 一次都不该被调。"""
-    from agent.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
-    from agent.engine.eval import scoring as scoring_registry
-    from agent.engine.eval.runner import DecisionRecord
-    from agent.engine.rsi.apply import apply_threshold_proposal
-    from agent.engine.rsi.guard import RSIChangeKind, RSIProposal
+    from thor.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
+    from thor.engine.eval import scoring as scoring_registry
+    from thor.engine.eval.runner import DecisionRecord
+    from thor.engine.rsi.apply import apply_threshold_proposal
+    from thor.engine.rsi.guard import RSIChangeKind, RSIProposal
 
     scoring_registry.register(
         "alpha.pacing.scoring", lambda case, d: {"self_consistency": 1.0,
@@ -170,13 +170,13 @@ async def test_second_apply_is_blocked_by_recorded_deployment_history():
     必须在 ``assert_pacing_allows`` 就被拦下——decider 一次都不该被调用，
     这是限速「先撞闸再谈 eval」纪律的延伸：限速本身要先看得见真实历史，
     不能永远读到一份空列表。"""
-    from agent.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
-    from agent.engine.eval import scoring as scoring_registry
-    from agent.engine.eval.runner import DecisionRecord
-    from agent.engine.rsi.apply import apply_threshold_proposal
-    from agent.engine.rsi.deployment_history import (InMemoryDeploymentHistoryRepo,
+    from thor.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
+    from thor.engine.eval import scoring as scoring_registry
+    from thor.engine.eval.runner import DecisionRecord
+    from thor.engine.rsi.apply import apply_threshold_proposal
+    from thor.engine.rsi.deployment_history import (InMemoryDeploymentHistoryRepo,
                                                     load_pacing_context)
-    from agent.engine.rsi.guard import RSIChangeKind, RSIProposal
+    from thor.engine.rsi.guard import RSIChangeKind, RSIProposal
 
     scoring_registry.register(
         "alpha.pacing2.scoring", lambda case, d: {"self_consistency": 1.0,

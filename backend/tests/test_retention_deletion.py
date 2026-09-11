@@ -20,8 +20,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.domain.models import MemoryItem, Message, RunEvent, uid
-from agent.intelligence.governance import deletion as del_mod
-from agent.intelligence.governance import retention as ret_mod
+from thor.intelligence.governance import deletion as del_mod
+from thor.intelligence.governance import retention as ret_mod
 
 # 真机验证用 MinIO——与 test_lake.py 同一份判断依据：默认指向 docker-compose
 # 的 minio 服务宿主映射端口（``map-minio-1``，持久卷 map_miniodata），不是
@@ -543,7 +543,7 @@ class TestDeletionLakeIntegration:
 
         from app.infra import lake
         from app.infra.object_storage import object_storage
-        from agent.intelligence.trajectory_archive import trajectory_key
+        from thor.intelligence.trajectory_archive import trajectory_key
 
         await lake.ensure_buckets((lake.RAW_BUCKET,))
         when = _dt(2026, 8, 17, 12)

@@ -5,11 +5,11 @@ from dataclasses import replace
 import pytest
 from sqlalchemy import func, select
 
-from agent.intelligence.policy.eval_registry import (
+from thor.intelligence.policy.eval_registry import (
     OPEEvalRegistryAdapter,
     OPEEvalRegistryError,
 )
-from agent.intelligence.policy.ope import OPEError, OffPolicyEvaluator
+from thor.intelligence.policy.ope import OPEError, OffPolicyEvaluator
 from app.domain.eval_models import (
     EvalRegistryCase,
     EvalRegistryEvaluator,

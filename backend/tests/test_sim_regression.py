@@ -10,7 +10,7 @@
 """
 import pytest
 
-from agent.intelligence.eval_registry import sim_regression as sr
+from thor.intelligence.eval_registry import sim_regression as sr
 from scripts.sim_90day_run import DayRecord, DomainRunResult
 
 pytestmark = pytest.mark.asyncio
@@ -151,7 +151,7 @@ def test_compare_variant_structural_drift_flags_mismatch_without_regressing():
 
 
 def test_aggregate_regressed_wins_over_not_comparable():
-    from agent.intelligence.eval_registry.sim_regression import SimMetricVerdict
+    from thor.intelligence.eval_registry.sim_regression import SimMetricVerdict
     verdicts = [
         SimMetricVerdict("v", "m1", sr.STATUS_NOT_COMPARABLE, None, None, ""),
         SimMetricVerdict("v", "m2", sr.STATUS_REGRESSED, 1.0, 0.0, ""),
@@ -163,7 +163,7 @@ def test_aggregate_regressed_wins_over_not_comparable():
 
 def test_sim_regression_job_registered_in_scheduler_registry():
     from app.scheduling import registry
-    import agent.intelligence.eval_registry.sim_regression  # noqa: F401
+    import thor.intelligence.eval_registry.sim_regression  # noqa: F401
 
     assert "sim_regression_timer" in registry.background_job_names()
 

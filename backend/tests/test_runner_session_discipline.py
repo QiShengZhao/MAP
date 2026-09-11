@@ -27,9 +27,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.domain.models import Run, RunStatus
-from agent.execution import runner as runner_mod
-from agent.execution.runner import Runner, RunOutcome
-from agent.execution.session_discipline import SessionDiscipline
+from thor.execution import runner as runner_mod
+from thor.execution.runner import Runner, RunOutcome
+from thor.execution.session_discipline import SessionDiscipline
 from app.runtime.model_provider import ModelResult, ToolCall
 
 

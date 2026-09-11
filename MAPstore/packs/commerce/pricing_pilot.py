@@ -7,12 +7,12 @@ Context Assembly → ReAct → 推进时钟 → 结算判 hit/miss）与执法�
 """
 from __future__ import annotations
 
-from agent.engine.harness.context import (ContextBudget, ContextMaterial,
+from thor.engine.harness.context import (ContextBudget, ContextMaterial,
                                         DefaultContextStrategy)
-from agent.engine.loop.enforcement import GuardedToolExecutor
-from agent.engine.loop.react import ModelTurn, ReActStrategy, ToolCallRequest
-from agent.engine.loop.termination import TerminationPolicy
-from agent.engine.registry import ToolRegistry
+from thor.engine.loop.enforcement import GuardedToolExecutor
+from thor.engine.loop.react import ModelTurn, ReActStrategy, ToolCallRequest
+from thor.engine.loop.termination import TerminationPolicy
+from thor.engine.registry import ToolRegistry
 from MAPstore.packs.commerce import pricing as pr
 from MAPstore.packs.commerce.pilot import PilotReport
 from MAPstore.packs.commerce.pricing_sim import PricingSim, build_pricing_handlers

@@ -16,9 +16,9 @@ exogenous_shocks 字段从「声明」变成「真的改变判定」的证据。
 """
 import pytest
 
-from agent.engine.contracts import ContractError, Expr, NoiseModel, SignalSpec
-from agent.engine.eval.runner import run_suite
-from agent.engine.registry import ToolRegistry
+from thor.engine.contracts import ContractError, Expr, NoiseModel, SignalSpec
+from thor.engine.eval.runner import run_suite
+from thor.engine.registry import ToolRegistry
 from MAPstore.packs.commerce import cart_recovery as cr
 from MAPstore.packs.commerce.sim import CartRecoverySim
 from MAPstore.packs.commerce.sim import build_handlers as build_commerce_handlers

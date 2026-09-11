@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from agent.intelligence.policy.datasets import (
+from thor.intelligence.policy.datasets import (
     HeldOutLeakageError,
     PolicyDatasetError,
     factory_samples,

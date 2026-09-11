@@ -7,17 +7,17 @@ from pathlib import Path
 
 import pytest
 
-from agent.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
+from thor.engine.contracts import (ApprovalRule, CandidateAction, ContractError,
                                   EvalCase, EvalSuite, ExpectedEffect, Expr,
                                   Playbook, Snapshot, ToolSpec, Trigger)
-from agent.engine.eval import scoring as scoring_registry
-from agent.engine.eval.runner import DecisionRecord
-from agent.engine.registry import ToolRegistry
-from agent.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
+from thor.engine.eval import scoring as scoring_registry
+from thor.engine.eval.runner import DecisionRecord
+from thor.engine.registry import ToolRegistry
+from thor.engine.rsi.guard import (ProtectedResource, RSIChangeKind,
                                   RSIPermissionError, RSIProposal)
-from agent.engine.rsi.levels import SelfImproveLevel
-from agent.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
-from agent.engine.rsi.text_path import PromptVariant, apply_prompt_variant
+from thor.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.pacing import DeploymentRecord, PacingContext, PacingPolicy
+from thor.engine.rsi.text_path import PromptVariant, apply_prompt_variant
 
 
 def _pacing() -> PacingContext:

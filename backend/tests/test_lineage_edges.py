@@ -20,12 +20,12 @@ from app.domain import version_models  # noqa: F401  激活 before_flush 监听�
 from app.domain.lineage_models import (EdgeType, FULL_LINEAGE_CHAIN,
                                        FULL_LINEAGE_EDGE_TYPES, LineageEdge)
 from app.domain.models import AgentDef
-from agent.domain.models import AgentDecision, DecisionOutcome
+from thor.domain.models import AgentDecision, DecisionOutcome
 from app.domain.version_models import AgentVersion
-from agent.intelligence.lineage import (LineageError, edges_from, edges_to,
+from thor.intelligence.lineage import (LineageError, edges_from, edges_to,
                                       record_edge, record_edge_sync)
-from agent.intelligence.outcome.resolvers import ResolvedSignal
-from agent.intelligence.outcome.settler import OutcomeSettler
+from thor.intelligence.outcome.resolvers import ResolvedSignal
+from thor.intelligence.outcome.settler import OutcomeSettler
 
 # 不设置模块级 pytestmark：pytest.ini 的 asyncio_mode=auto 已经会自动把
 # ``async def test_*`` 识别为异步用例（本文件混有结构性同步用例，比如

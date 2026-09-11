@@ -21,13 +21,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent.engine.contracts import ApprovalRule, ToolSpec
-from agent.engine.rsi.code_path import (ToolCodeApplyResult, ToolCodeChange,
+from thor.engine.contracts import ApprovalRule, ToolSpec
+from thor.engine.rsi.code_path import (ToolCodeApplyResult, ToolCodeChange,
                                       apply_tool_code_change)
-from agent.engine.rsi.guard import RSIChangeKind, RSIProposal
-from agent.engine.rsi.levels import SelfImproveLevel
-from agent.engine.rsi.pacing import PacingContext
-from agent.engine.rsi.sandbox_bridge import run_pytest_in_sandbox
+from thor.engine.rsi.guard import RSIChangeKind, RSIProposal
+from thor.engine.rsi.levels import SelfImproveLevel
+from thor.engine.rsi.pacing import PacingContext
+from thor.engine.rsi.sandbox_bridge import run_pytest_in_sandbox
 from MAPstore.packs.commerce import cart_recovery as cr
 from MAPstore.packs.commerce.rsi_round import (cart_recovery_eval_registry,
                                           register_guard_target_for_round,

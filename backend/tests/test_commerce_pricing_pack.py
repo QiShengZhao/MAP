@@ -6,8 +6,8 @@ gated 审批（幅度超线才要人审）、facts 注入的守卫（成本价�
 """
 import pytest
 
-from agent.engine.registry import ToolRegistry
-from agent.engine.eval.runner import run_suite
+from thor.engine.registry import ToolRegistry
+from thor.engine.eval.runner import run_suite
 from MAPstore.packs.commerce import pricing as pr
 from MAPstore.packs.commerce.pricing_pilot import (ScriptedPricingCaller,
                                               run_pricing_pilot)

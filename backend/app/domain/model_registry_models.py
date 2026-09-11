@@ -1,6 +1,6 @@
 """Compatibility re-export - implementation moved to agent.domain.model_registry_models."""
-from agent.domain.model_registry_models import *  # noqa: F401, F403
-from agent.domain.model_registry_models import (  # noqa: F401
+from thor.domain.model_registry_models import *  # noqa: F401, F403
+from thor.domain.model_registry_models import (  # noqa: F401
     _nonempty,
     _FORBIDDEN_PROVIDER_CONFIG_KEYS,
     _assert_provider_config_safe,

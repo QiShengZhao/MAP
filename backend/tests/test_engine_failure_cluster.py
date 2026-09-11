@@ -18,9 +18,9 @@ from datetime import datetime
 
 import pytest
 
-from agent.engine.contracts import ContractError
-from agent.engine.failure import adapters
-from agent.engine.failure.cluster import (
+from thor.engine.contracts import ContractError
+from thor.engine.failure import adapters
+from thor.engine.failure.cluster import (
     ClassifierModelTurn,
     ClassifierResponseError,
     ClassifierUnavailableError,
@@ -28,8 +28,8 @@ from agent.engine.failure.cluster import (
     classify_unknown_clusters,
     cluster_signals,
 )
-from agent.engine.failure.contracts import FailureSignal, FailureSource, VersionQuadruple
-from agent.engine.failure.taxonomy import FailureClass
+from thor.engine.failure.contracts import FailureSignal, FailureSource, VersionQuadruple
+from thor.engine.failure.taxonomy import FailureClass
 
 # ``asyncio_mode = auto``（backend/pytest.ini）自动识别 async 测试，不加
 # ``pytestmark``（同 test_engine_failure_taxonomy.py 的既有做法，理由见

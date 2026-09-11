@@ -10,13 +10,13 @@ import json
 
 import pytest
 
-from agent.engine.contracts import ContractError, EvalCase, Expr, Score, Snapshot
-from agent.engine.eval.judge import (
+from thor.engine.contracts import ContractError, EvalCase, Expr, Score, Snapshot
+from thor.engine.eval.judge import (
     JudgeModelTurn, JudgeRepeatedScore, JudgeResponseError, JudgeRubric,
     JudgeScore, LLMJudge, ModelIdentity, PairwiseJudge, PairwiseVerdict,
     RubricDimension, merge_soft_score,
 )
-from agent.engine.eval.runner import DecisionRecord
+from thor.engine.eval.runner import DecisionRecord
 
 pytestmark = pytest.mark.asyncio
 

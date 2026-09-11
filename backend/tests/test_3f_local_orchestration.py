@@ -4,21 +4,21 @@ from datetime import datetime, timezone
 
 import pytest
 
-from agent.engine.contracts import EvalSuite
-from agent.intelligence.dataset.publication import DatasetBuildPublicationReceipt
-from agent.intelligence.policy.local_orchestration import (
+from thor.engine.contracts import EvalSuite
+from thor.intelligence.dataset.publication import DatasetBuildPublicationReceipt
+from thor.intelligence.policy.local_orchestration import (
     LocalPolicyLearningOrchestrator,
     LocalPolicyOrchestrationConflict,
     LocalPolicyPipelineFactory,
     PolicyLearningPacingReceipt,
     RewardSignalInjection,
 )
-from agent.intelligence.policy.shadow_adapter import (
+from thor.intelligence.policy.shadow_adapter import (
     ExperimentServiceShadowAuthority,
     PolicyShadowAdapter,
 )
-from agent.intelligence.policy.signal_adapter import RedisDataAPISignalFeatureAdapter
-from agent.intelligence.policy.tool_policy_optimizer import (
+from thor.intelligence.policy.signal_adapter import RedisDataAPISignalFeatureAdapter
+from thor.intelligence.policy.tool_policy_optimizer import (
     ToolPolicyOptimizationReport,
     ToolPolicyOptimizationRequest,
     ToolPolicyOptimizer,

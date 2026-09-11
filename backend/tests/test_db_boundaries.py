@@ -21,7 +21,7 @@ from MAPstore.backend.domain import support_models  # noqa: F401
 from MAPstore.backend.domain import order_models  # noqa: F401
 from MAPstore.backend.domain import order_event_models  # noqa: F401
 from MAPstore.backend.domain import marketing_models  # noqa: F401
-from agent.domain import models as agent_models  # noqa: F401
+from thor.domain import models as agent_models  # noqa: F401
 from MAPstore.backend.domain import c4_product_model  # noqa: F401
 from MAPstore.backend.domain import c5_storefront_models  # noqa: F401
 from MAPstore.backend.domain import c6_ugc_models  # noqa: F401

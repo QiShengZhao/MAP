@@ -5,18 +5,18 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import select
 
-from agent.intelligence.governance.deletion_ledger import (
+from thor.intelligence.governance.deletion_ledger import (
     DeletionLedgerError, DeletionRequest, DeletionRequestLedger,
 )
-from agent.intelligence.governance.deletion_ledger_bridge import (
+from thor.intelligence.governance.deletion_ledger_bridge import (
     DeletionLedgerBridge, DeletionLedgerBridgeError,
 )
-from agent.intelligence.governance import doris_deletion as doris
-from agent.intelligence.governance import raw_lake_deletion as raw
-from agent.intelligence.governance.pg_deletion_authority import (
+from thor.intelligence.governance import doris_deletion as doris
+from thor.intelligence.governance import raw_lake_deletion as raw
+from thor.intelligence.governance.pg_deletion_authority import (
     PgDeletionReceipt, PgTenantEnvDeletionAuthority, ScopedPgTarget,
 )
-from agent.intelligence.dataset.deletion_execution import (
+from thor.intelligence.dataset.deletion_execution import (
     DatasetDeletionExecutionAuthority, DatasetDeletionExecutionRequest,
 )
 from app.domain.dataset_deletion_governance_models import (

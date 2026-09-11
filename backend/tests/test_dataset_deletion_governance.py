@@ -15,11 +15,11 @@ from app.domain.dataset_deletion_governance_models import (
 )
 from app.domain.dataset_models import Dataset, DatasetVersion
 from app.infra.db_bindings import PLATFORM, TABLE_DB
-from agent.intelligence.dataset.deletion_eligibility import (
+from thor.intelligence.dataset.deletion_eligibility import (
     DatasetDeletionEligibilityRequest, DatasetDeletionEligibilityService,
 )
-from agent.intelligence.dataset.deletion_governance import DatasetDeletionGovernanceAuthority
-from agent.intelligence.dataset.parquet import (
+from thor.intelligence.dataset.deletion_governance import DatasetDeletionGovernanceAuthority
+from thor.intelligence.dataset.parquet import (
     GovernedParquetPublisher,
     ParquetAuthorizationReceipt,
     SampleContentResolver,

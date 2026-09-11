@@ -3,8 +3,8 @@ from datetime import datetime
 
 import pytest
 
-from agent.intelligence.dataset.metadata import DatasetMetadataService
-from agent.intelligence.dataset.metadata_access import (
+from thor.intelligence.dataset.metadata import DatasetMetadataService
+from thor.intelligence.dataset.metadata_access import (
     DatasetMetadataAccessAuditAck,
     DatasetMetadataAccessAuthorizationReceipt,
     DatasetMetadataAccessError,

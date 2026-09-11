@@ -1,6 +1,6 @@
 """Compatibility re-export — implementation moved to agent.packs.seo.pack."""
-from agent.packs.seo.pack import *  # noqa: F401, F403
-from agent.packs.seo.pack import (  # noqa: F401
+from thor.packs.seo.pack import *  # noqa: F401, F403
+from thor.packs.seo.pack import (  # noqa: F401
     DOMAIN,
     SIGNAL_RANK_POSITION,
     SIGNAL_ORGANIC_SESSIONS,

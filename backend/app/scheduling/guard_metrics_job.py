@@ -1,6 +1,6 @@
 """Compatibility re-export — implementation moved to agent.scheduling.guard_metrics_job."""
-from agent.scheduling.guard_metrics_job import *  # noqa: F401, F403
-from agent.scheduling.guard_metrics_job import (  # noqa: F401
+from thor.scheduling.guard_metrics_job import *  # noqa: F401, F403
+from thor.scheduling.guard_metrics_job import (  # noqa: F401
     _MISSING_DATA_DEDUP_TTL_SEC,
     _reset_for_tests,
     _build_metric_source,

@@ -1,7 +1,7 @@
 """DomainPack.environment：六件套的第五件回到契约内（批次 F · TOP#9）。"""
 import pytest
 
-from agent.engine.contracts import ContractError, DomainPack, Environment
+from thor.engine.contracts import ContractError, DomainPack, Environment
 
 
 def test_non_callable_environment_rejected():

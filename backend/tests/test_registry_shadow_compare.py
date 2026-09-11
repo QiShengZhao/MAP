@@ -41,12 +41,12 @@ class _Policy:
 
 
 def _legacy_view(policy):
-    from agent.runtime.tools import ToolRegistry
+    from thor.runtime.tools import ToolRegistry
     return ToolRegistry.for_tenant(policy)
 
 
 def _unified_view(policy):
-    from agent.execution.tool_registry_bridge import UnifiedRegistryRuntimeView
+    from thor.execution.tool_registry_bridge import UnifiedRegistryRuntimeView
     return UnifiedRegistryRuntimeView(policy)
 
 
@@ -54,7 +54,7 @@ def _unified_view(policy):
 
 def test_every_platform_tool_handler_is_the_same_function_object():
     """全平台名单逐一比对：统一注册表执行体 is 旧表 handler 本体。"""
-    from agent.runtime.tools import ToolRegistry as LegacyRegistry
+    from thor.runtime.tools import ToolRegistry as LegacyRegistry
     from app.packs import assembly
     from app.packs.platform.tools import LEGACY_NAME_MAP
 
@@ -98,7 +98,7 @@ def test_schemas_identical_between_tables(policy_kwargs, only):
     {"allowed_tools": ["run_command"], "approval_required_tools": ["run_command"]},
 ])
 def test_requires_approval_identical_between_tables(policy_kwargs):
-    from agent.runtime.tools import ToolRegistry as LegacyRegistry
+    from thor.runtime.tools import ToolRegistry as LegacyRegistry
 
     policy = _Policy(**policy_kwargs)
     legacy_view = _legacy_view(policy)
@@ -123,7 +123,7 @@ async def test_dispatch_reaches_same_function_and_wraps_errors_identically(
     """
     import json
 
-    from agent.runtime.tools import ToolRegistry as LegacyRegistry
+    from thor.runtime.tools import ToolRegistry as LegacyRegistry
 
     calls: list[tuple] = []
 
@@ -171,8 +171,8 @@ async def test_dispatch_reaches_same_function_and_wraps_errors_identically(
 async def test_resolver_default_is_legacy_and_flag_switches(monkeypatch):
     """``resolve_tool_registry``：默认（未设/假值）= 旧表视图——生产零行为
     变化的根据；显式真值 = 统一视图。这是「接线完成但不切换」的钉子。"""
-    from agent.runtime.tools import ToolRegistry as LegacyRegistry
-    from agent.execution import tool_registry_bridge as bridge
+    from thor.runtime.tools import ToolRegistry as LegacyRegistry
+    from thor.execution import tool_registry_bridge as bridge
 
     policy = _Policy()
 

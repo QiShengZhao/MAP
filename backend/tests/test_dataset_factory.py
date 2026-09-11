@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from agent.intelligence.dataset.factory import (
+from thor.intelligence.dataset.factory import (
     DatasetApprovalError,
     DatasetFactory,
     DatasetFrozenError,
@@ -15,7 +15,7 @@ from agent.intelligence.dataset.factory import (
     UnknownPIIType,
     assert_no_dataset_leakage,
 )
-from agent.intelligence.governance.consent import ConsentViolation
+from thor.intelligence.governance.consent import ConsentViolation
 from app.domain.dataset_models import Dataset, DatasetSample, DatasetSplit, DatasetVersion
 
 

@@ -19,9 +19,9 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from agent.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
-from agent.engine.eval import scoring
-from agent.engine.eval.e2e import (EpisodeResult, run_case_layer_c,
+from thor.engine.contracts import EvalCase, EvalSuite, Expr, Snapshot
+from thor.engine.eval import scoring
+from thor.engine.eval.e2e import (EpisodeResult, run_case_layer_c,
                                  run_perturbation_gate)
 
 pytestmark = pytest.mark.asyncio
