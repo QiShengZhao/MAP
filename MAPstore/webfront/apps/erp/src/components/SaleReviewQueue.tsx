@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Button } from '@map/shared';
+import { Button } from '@shop/shared';
 import { useCommerceAuth } from '../commerceAuth';
 import { Card, inputCls } from './ui';
 

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useAuth } from "@map/shared";
+import { useAuth } from "@shop/shared";
 import { Card } from "../../components/ui";
 import { Link } from "react-router-dom";
 import type { AgentMemory } from "../../api";

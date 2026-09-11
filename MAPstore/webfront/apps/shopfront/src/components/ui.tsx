@@ -9,7 +9,7 @@ import { useCart } from "@/state/cart";
 import { useUI } from "@/state/ui";
 import { usePrefersReducedMotion } from "./experience/Reveal";
 import type { Category, Product } from "@/api/types";
-import { StatusPanel } from "@map/shared";
+import { StatusPanel } from "@shop/shared";
 import { ShoppingCart, Star } from "lucide-react";
 
 export function Container({ children, className }: { children: ReactNode; className?: string }) {

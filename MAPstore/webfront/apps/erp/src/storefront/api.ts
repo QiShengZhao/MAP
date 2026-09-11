@@ -1,4 +1,4 @@
-import { ApiClientError } from "@map/shared";
+import { ApiClientError } from "@shop/shared";
 import type { ModuleDefinition, StorefrontModule } from "./editor-state";
 
 export type ErpClient = {

@@ -30,7 +30,7 @@ export default defineConfig(({ command }) => ({
     dedupe: ["react", "react-dom"],
     alias: {
       "@": path.resolve(__dirname, "src"),
-      "@map/shared": path.resolve(__dirname, "../../../../webfront/packages/shared/src"),
+      "@shop/shared": path.resolve(__dirname, "../../../../webfront/packages/shared/src"),
     },
   },
   server: {

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, Button, EmptyState, Spinner, useAuth } from "@map/shared";
+import { ApiClientError, Button, EmptyState, Spinner, useAuth } from "@shop/shared";
 import { useState } from "react";
 
 export function WorkflowGovernancePage() {

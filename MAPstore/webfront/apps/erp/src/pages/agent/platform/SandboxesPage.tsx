@@ -7,7 +7,7 @@ import {
   EmptyState,
   Spinner,
   useAuth,
-} from "@map/shared";
+} from "@shop/shared";
 
 interface ExecResult {
   stdout: string;

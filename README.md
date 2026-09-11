@@ -4,9 +4,9 @@
 
 > **2026-09-09 自营测试商品**：用户明确仅用于测试后，保温杯、负重背心、阻力带已上架，共 12 个可切换 SKU（3 个容量、3 个负重、5 个单条阻力带及 1 个整套）。SKU 分别配置测试售价与库存，含低库存和缺货场景，标题标注“测试”。主图与 SKU 图使用 `/v1/shop/images/{id}` 同源接口；图片为系列 AI 示意图，规格、价格、库存为测试数据。详见 [记录](docs/phase4/releases/20260909-three-product-correction.md)。
 
-> **2026-09-09 Admin / ERP 大屏一期（已上线）**：Admin 新增 `/admin/screen` 全商城经营指挥中心，最终镜像 `map-api:screens-phase1-20260909`；26 项后端回归、42 项公网门禁、真实浏览器与全平台店铺集合核对通过，[交付与回滚记录](docs/phase4/releases/screens-phase1-20260909.md)。覆盖交易趋势、店铺状态与库存、购物事件、退款/入驻/提现待办及支付通道配置；ERP `/erp/screen` 保持当前店铺经营视角。两端均为桌面端，支持全屏、60 秒自动刷新、暂停、重试和业务入口。验证脚本：`webfront/scripts/verify-marketplace-screen.mjs` 与 `MAPstore/webfront/scripts/verify-operations-screen.mjs`，覆盖桌面/全屏、筛选、故障恢复与权限；发布脚本及公网资源哈希门禁见 `docs/phase4/releases/screens-phase1-20260909/`。平台总览与店铺列表在平台管理员授权后显式设置跨租户只读查询上下文，避免管理员所属租户影响全商城可见范围。平台数据仅使用现有平台管理员接口，金额明确为未换汇合计，事件不冒充转化率，店铺列表不误用买家租户归属做卖家销售排名。
+> **2026-09-09 Admin / ERP 大屏一期（已上线）**：Admin 新增 `/admin/screen` 全商城经营指挥中心，最终镜像 `map-api:screens-phase1-20260909`；26 项后端回归、42 项公网门禁、真实浏览器与全平台店铺集合核对通过，[交付与回滚记录](docs/phase4/releases/screens-phase1-20260909.md)。覆盖交易趋势、店铺状态与库存、购物事件、退款/入驻/提现待办及支付通道配置；ERP `/erp/screen` 保持当前店铺经营视角。两端均为桌面端，支持全屏、60 秒自动刷新、暂停、重试和业务入口。验证脚本：`thor/webfront/scripts/verify-marketplace-screen.mjs` 与 `MAPstore/webfront/scripts/verify-operations-screen.mjs`，覆盖桌面/全屏、筛选、故障恢复与权限；发布脚本及公网资源哈希门禁见 `docs/phase4/releases/screens-phase1-20260909/`。平台总览与店铺列表在平台管理员授权后显式设置跨租户只读查询上下文，避免管理员所属租户影响全商城可见范围。平台数据仅使用现有平台管理员接口，金额明确为未换汇合计，事件不冒充转化率，店铺列表不误用买家租户归属做卖家销售排名。
 
-> **2026-09-09 ERP 经营大屏（已随一期上线）**：新增 `/erp/screen`，入口位于工作台及「管理与分析」。ERP 与 Admin 均为桌面端产品，不提供手机版；大屏沿用 ERP 1024px 最小宽度。深色桌面指挥中心展示 30 日经营指标、7/14/30 日趋势、履约状态、库存、风险待办、畅销商品与渠道连接；支持全屏、每分钟自动刷新、暂停、手动重试、每日明细及权限内业务下钻。复用现有五个 ERP 只读接口，缓存按店铺隔离；未知/失败不显示为零。趋势 `orders` 实为销售件数；金额接口未返回币种，页面不声明币种或汇兑结果；利润为扣采购成本的预估值。 验证：`cd MAPstore/webfront && npm run typecheck --workspace @map/erp`、`npm exec --workspace @map/erp -- vite build --outDir /tmp/map-erp-screen-build`；本地运行 `node MAPstore/webfront/scripts/verify-operations-screen.mjs`（需 Playwright，可通过 `MAP_PLAYWRIGHT_MODULE` / `SCREEN_UI_CHROME` 指定运行时），覆盖趋势、全屏、桌面窗口溢出、故障与零值区分、恢复及账号权限；测试使用拦截夹具，不代表生产数据验收。
+> **2026-09-09 ERP 经营大屏（已随一期上线）**：新增 `/erp/screen`，入口位于工作台及「管理与分析」。ERP 与 Admin 均为桌面端产品，不提供手机版；大屏沿用 ERP 1024px 最小宽度。深色桌面指挥中心展示 30 日经营指标、7/14/30 日趋势、履约状态、库存、风险待办、畅销商品与渠道连接；支持全屏、每分钟自动刷新、暂停、手动重试、每日明细及权限内业务下钻。复用现有五个 ERP 只读接口，缓存按店铺隔离；未知/失败不显示为零。趋势 `orders` 实为销售件数；金额接口未返回币种，页面不声明币种或汇兑结果；利润为扣采购成本的预估值。 验证：`cd MAPstore/webfront && npm run typecheck --workspace @shop/erp`、`npm exec --workspace @shop/erp -- vite build --outDir /tmp/map-erp-screen-build`；本地运行 `node MAPstore/webfront/scripts/verify-operations-screen.mjs`（需 Playwright，可通过 `MAP_PLAYWRIGHT_MODULE` / `SCREEN_UI_CHROME` 指定运行时），覆盖趋势、全屏、桌面窗口溢出、故障与零值区分、恢复及账号权限；测试使用拦截夹具，不代表生产数据验收。
 
 > **2026-09-09 多自营商城发布**：发布前修复会话刷新错误回到第一家商城，新增保持目标商城的回归测试。生产发布采用现网 API 镜像固定基底和符号级补丁；只应用 Platform 的 `0192` 字段/回填，不推进其他服务版本。当前发布与验收进度见 [交付记录](docs/phase4/releases/erp-multistore-20260909.md)。
 
@@ -80,7 +80,7 @@
 
 ## 🛒 MAP Shop 商城前台（Storefront）
 
-面向跨境买家的**游客免登录也可下单**的商品商城，由后端当作静态资源统一托管。源码是 **React SPA**（`MAPstore/webfront/apps/shopfront`），vite `base=/store/`，构建产物落入 `MAPstore/static/store/`；原 `webfront/apps/shopfront` 与 `backend/app/static/store` 目录已经删除。旧 URL `/shopfront/` 仍 **301** 到 `/store/`。
+面向跨境买家的**游客免登录也可下单**的商品商城，由后端当作静态资源统一托管。源码是 **React SPA**（`MAPstore/webfront/apps/shopfront`），vite `base=/store/`，构建产物落入 `MAPstore/static/store/`；原 `thor/webfront/apps/shopfront` 与 `backend/app/static/store` 目录已经删除。旧 URL `/shopfront/` 仍 **301** 到 `/store/`。
 
 **产品方向更新（2026-09-07）**：Shop 定位为跨境综合零售、多商家平台，原品类主题精品店定位及其视觉叙事已废止；旧设计文档不再作为品牌要求。见[商城平台化重构建议](docs/shop-marketplace-reconstruction.md)。已发布能力包括：移除 Shop 旧品牌文案与主题命名，改用 `marketplace.css`；首页采用分类侧栏和真实商品货架，导航以搜索、分类、优惠、比较、收藏和订单为主。商品/搜索/分类页支持服务端分类、排序与分页，商品页新增目的国运费及工作日时效试算，结账初始带入本机选定国家。保存搜索与最近浏览仅保存在本机，最近浏览保留商家上下文；比较页增加后端已有结构化属性逐项比较。后续本地阶段已补齐商家目录及带卖家身份的全商城商品搜索、币种筛选和数据库统一排序。分组购物车、商品核验、库存/评分筛选和平台审核主档与精确 SKU 报价关联均已部署；结账仍按卖家/币种分别进行，不提供跨店合并支付。
 
@@ -98,7 +98,7 @@
 - **语言与国家**：22 种界面语言与 29 个主要语言市场在 `i18n/markets.ts` 显式对齐；可结账国家仍须与服务端 `/v1/shop/zones` 实时取交集。覆盖英语、简繁中文、日语、韩语、德语、法语、西语、葡语、意大利语、荷兰语、俄语、波兰语、瑞典语、土耳其语、阿语、泰语、越南语、印尼语、印地语、马来语和希伯来语的主要国家/地区。结账使用受控国家下拉，服务端配送分区不可用时禁止继续报价；语言支持不等于未经验证的承运线路或支付方式承诺。
 - **真实数据**：商品/分类来自电商微服务 `GET /v1/shop/products`、`/v1/shop/categories`；支付用 Stripe + Waffo；履约由 `shop-order` 与 `shop-erp` 持有并接入云途/17TRACK，工单归 `shop-support`
 - **商品优先买家路径**：首页围绕搜索、分类侧栏、营业商家入口以及新品/特惠/评价商品货架组织，不再把官网式视频/编辑/社交长页放在进店首屏；无效分类明确显示空状态。商品详情的价格、库存、图片、规格和吸底加购统一绑定当前 SKU，购物车按卖家和币种分组，结账在无有效运费报价时禁止提交并保留真实错误。
-- **支付方式读取与下单门禁**：`GET /v1/shop/payment-methods` 按精确国家/币种以及结账购物车的实际商品提供方返回真实可受理方式：实体商品仅展示 PaymentChannel 实际选中的收单方（例如 Stripe card）；数字商品的 Waffo 路径必须通过本地凭据与具体远端商品的只读预检，绝不把它伪装为 Stripe card。商城提交订单前必须等待该 Order-owned 查询成功且至少返回一个有 code 的方式。Order API 也会在创建 `CheckoutSaga` 或占用库存之前，重复校验同一目的地的真实收单方和至少一个受支持方式，或预检具体 Waffo 商品；直接调用 API、收单方读取异常、空方式或不可读 Waffo 商品都以 `502` 失败关闭，不留下订单、Saga 或库存占用。Waffo 后续建收银台的网络错误会统一转为可补偿的 `WaffoError`，与 Stripe 失败一样释放已占库存，而不会遗留不可识别的传输异常。加载、错误或空结果都会显示可重试的本地化不可用状态并禁用提交，不会由界面语言、配送分区或旧 Provider 猜测可支付性；当前可配送国家与可支付国家独立治理。`npm run verify:payment-availability --workspace @map/shopfront --prefix MAPstore/webfront` 会检查提交守卫、空结果提示与 22 语种关键购买路径词条。
+- **支付方式读取与下单门禁**：`GET /v1/shop/payment-methods` 按精确国家/币种以及结账购物车的实际商品提供方返回真实可受理方式：实体商品仅展示 PaymentChannel 实际选中的收单方（例如 Stripe card）；数字商品的 Waffo 路径必须通过本地凭据与具体远端商品的只读预检，绝不把它伪装为 Stripe card。商城提交订单前必须等待该 Order-owned 查询成功且至少返回一个有 code 的方式。Order API 也会在创建 `CheckoutSaga` 或占用库存之前，重复校验同一目的地的真实收单方和至少一个受支持方式，或预检具体 Waffo 商品；直接调用 API、收单方读取异常、空方式或不可读 Waffo 商品都以 `502` 失败关闭，不留下订单、Saga 或库存占用。Waffo 后续建收银台的网络错误会统一转为可补偿的 `WaffoError`，与 Stripe 失败一样释放已占库存，而不会遗留不可识别的传输异常。加载、错误或空结果都会显示可重试的本地化不可用状态并禁用提交，不会由界面语言、配送分区或旧 Provider 猜测可支付性；当前可配送国家与可支付国家独立治理。`npm run verify:payment-availability --workspace @shop/shopfront --prefix MAPstore/webfront` 会检查提交守卫、空结果提示与 22 语种关键购买路径词条。
 - **问答身份真实性**：买家可对目标店铺的商品提问和回答，店铺租户从商品/问题事实解析而不误用买家账号租户；公开回答端点始终写入 `buyer` 身份，忽略客户端伪造的商家角色。
 - **配送 SLA 与计价**：运费分区由 Order 服务持有并可在 Admin 的“运费分区”中配置；写入契约会规范化并校验 ISO-2 国家码、ISO-4217 币种、金额/重量和 SLA 区间。每个分区返回 tracked standard、处理/运输工作日 ETA 区间、计重费率、满额免邮门槛及可选的免邮最大重量。当前可重复执行的 `thor/scripts/seed_shop.py` 默认配置为 `United States · Tracked Standard`、US/USD、$14.99 首件（500g 内）、$6.00/kg、满 $125 且不超过 2kg 免邮、处理 2 天 + 运输 11–20 天（买家 ETA 13–22 天）。经营参数参考 Shopify 的分区/固定费率/免邮门槛模型与 eBay 的跨境标准时效、≤2 天处理建议；美国进口披露按 CBP 已取消全球 de minimis 免税的现行口径，因此不伪造 $800 豁免。
 - **垂直库约束演进**：`thor/scripts/split_databases.py migrate` 是开发/受控切库工具，可幂等补齐归属表、列和索引，并为 PostgreSQL 既有表补齐模型中命名的 `CHECK` 约束；新增唯一键/外键仍走显式迁移，避免自动清洗或误改生产数据。已存在的 Order/ERP 电商库发布则只能使用 [`thor/scripts/commerce_schema_release.py`](thor/scripts/commerce_schema_release.py)：它只接受两条 owner 专用 admin URL，只对其显式 commerce 表集做增量 bootstrap、receipt guard、RLS、最小 runtime grant 与 verify，拒绝 `DATABASE_URL`/共享回退/Platform 或 Agent URL，绝不调用 `init_db`、全仓 `alembic upgrade head` 或 `schema-prune`。ERP 物理库遗留的 `erp_agent_*` 表会被报告为 unmanaged，既不建表、改表、授予权限，也不重写 RLS。Order 库因此与 `0154` 的运费非负及 SLA 区间约束保持一致。ERP 营销控制面的 11 张 Segment/Template/Campaign/Flow/Delivery/Event/Consent/Provider 回执表已全部显式登记为 ERP owner，并由拆库脚本导入模型元数据；支付成功事件不会再因目标物理库缺表返回 `500`，边界测试会同时阻止漏登记与 bootstrap 元数据遗漏。
@@ -128,7 +128,7 @@
 - **电商工作台实时性与首屏负载**：React Query 在窗口重新聚焦和网络恢复时自动刷新；商品中心可见期间每 10 秒同步 Catalog，并显示最近同步时间和“立即同步”按钮。商城订单、库存/低库存、履约批次与售后申请等外部状态页每 15 秒刷新，标签页进入后台后停止轮询，兼顾运营时效与服务负载。ERP 入口仅保留认证、权限、导航壳和重定向，业务页以路由级 `React.lazy`/`Suspense` 按需加载；加载时保留已挂载的工作台壳，不改变既有路由、角色门禁或旧链接重定向语义。
 - **库存一致性与未分仓投影**：商品列表、CSV 导出、Catalog 统计、低库存筛选/预警、补货紧急度和商品详情统一按实际销售单元计算；有 active SKU 时不再把 `SPU.stock=0` 误判为缺货。历史导入但尚未建立 ERP 仓位台账的商城库存会在库存页显示为“未分仓（商城库存）”，包含 SKU、可用、占用和安全库存；它是只读投影，不会伪造默认仓分配。支付后的订单库存 outbox 不允许以“无仓库”空结果伪装为 `sent`：首笔订单 RPC 会建立中性默认履约仓，按已提交的 Catalog 当前库存初始化 ERP 镜像并记录一条幂等流水，后续重试只读回同一流水，避免二次扣减。订单行的完整引用继续参与幂等 UUID 计算，但写入 `erp_stock_movements.ref_id` 前会对超长引用保存完整 SHA-256（不截断、不碰撞，严格适配 PostgreSQL `varchar(64)`）。商品详情在 ERP 图册为空时会回退显示 Catalog 主图，渠道分发状态与自有商城可售状态分栏表达。
 - **目录导航**：公开分类树在客户端保留一级/二级关系；首页只展示一级部门，桌面端商城菜单使用“全部部门 + 当前部门二级类目”的双栏导航，分类页继续展示所属二级入口，避免 135 个节点被错误平铺
-- **多端复用**：`MAPstore/webfront/apps/erp` 与平台侧 `webfront/apps/console` 共享设计令牌；Console 属于平台管理面，不迁入 X 应用目录
+- **多端复用**：`MAPstore/webfront/apps/erp` 与平台侧 `thor/webfront/apps/console` 共享设计令牌；Console 属于平台管理面，不迁入 X 应用目录
 
 **首页模块**（`MAPstore/webfront/apps/shopfront/src/components/home.tsx`）：
 
@@ -238,9 +238,9 @@ Waffo 订阅 webhook 不再依赖进程内 LRU 去重。每个签名通过的 de
 
 ### Admin 平台管理端（`/admin/`）
 
-Admin 只保留平台级职责，导航见 `webfront/apps/console/src/navigation.tsx`：
+Admin 只保留平台级职责，导航见 `thor/webfront/apps/console/src/navigation.tsx`：
 
-商城运维页增加资源使用趋势（5/15/60 分钟窗口、实际采样点、均值/峰值）、内存与磁盘容量环图、服务探针耗时排行、Catalog 规模条形图与数据质量明细；服务表包含 HTTP 状态，告警显示检查来源。趋势仅保存本页打开后的最多 240 个采样，离开或刷新重置，超过 45 秒的间隔断线，不伪造历史数据。资源/服务每 15 秒、数据每 30 秒刷新，失败保留旧值并提示。资源口径为 Platform API 可见的系统 `/proc` 与根文件系统，运行时长不是容器启动时长；探针耗时不是业务请求延迟。Admin 与 ERP 按桌面端使用，不要求手机适配；Admin 主内容区支持纵向滚动以查看完整运维明细。此项已随 `admin-erp-commerce-20260908` 统一部署：公网 `/admin/ops` 与 JS/CSS 均返回 200，哈希与本地制品一致；登录态真实图表仍待验收。详见 [运维发布记录](docs/phase4/releases/20260908-admin-ops.md)。验证：`cd webfront && npm run typecheck --workspace @map/console`，隔离构建使用 `npm exec --workspace @map/console -- vite build --outDir /tmp/map-ops-admin-build`。 本地类型检查与隔离构建通过；无头 Chrome 使用隔离 API 测试数据验证了桌面滚动、采样累积、时间窗口切换、零商品与刷新失败提示，未发现浏览器运行错误；该验证不代表生产服务健康。
+商城运维页增加资源使用趋势（5/15/60 分钟窗口、实际采样点、均值/峰值）、内存与磁盘容量环图、服务探针耗时排行、Catalog 规模条形图与数据质量明细；服务表包含 HTTP 状态，告警显示检查来源。趋势仅保存本页打开后的最多 240 个采样，离开或刷新重置，超过 45 秒的间隔断线，不伪造历史数据。资源/服务每 15 秒、数据每 30 秒刷新，失败保留旧值并提示。资源口径为 Platform API 可见的系统 `/proc` 与根文件系统，运行时长不是容器启动时长；探针耗时不是业务请求延迟。Admin 与 ERP 按桌面端使用，不要求手机适配；Admin 主内容区支持纵向滚动以查看完整运维明细。此项已随 `admin-erp-commerce-20260908` 统一部署：公网 `/admin/ops` 与 JS/CSS 均返回 200，哈希与本地制品一致；登录态真实图表仍待验收。详见 [运维发布记录](docs/phase4/releases/20260908-admin-ops.md)。验证：`cd thor/webfront && npm run typecheck --workspace @thor/console`，隔离构建使用 `npm exec --workspace @thor/console -- vite build --outDir /tmp/map-ops-admin-build`。 本地类型检查与隔离构建通过；无头 Chrome 使用隔离 API 测试数据验证了桌面滚动、采样累积、时间窗口切换、零商品与刷新失败提示，未发现浏览器运行错误；该验证不代表生产服务健康。
 
 
 | 模块 | 说明 |
@@ -437,7 +437,7 @@ RMA 验收入库按订单的卖家租户回补 Catalog，只回补实际收到�
 两个 workspace 的所有应用统一使用 `react-router-dom` 7.18.2（与 React 18
 兼容），锁文件必须同步更新；发布前分别执行 `npm audit --omit=dev`，生产依赖审计
 必须为零漏洞。
-`webfront/package-lock.json` 同步纳入 `apps/agent-console` workspace，发布门禁使用 `npm ci` 验证锁文件与 workspace 清单一致。
+`thor/webfront/package-lock.json` 同步纳入 `apps/agent-console` workspace，发布门禁使用 `npm ci` 验证锁文件与 workspace 清单一致。
 Admin 与电商工作台总览默认继续以 Registry/ADS 为主路径；微服务镜像显式打包 Metric Registry 运行时。如生产 ADS/DWS 未备齐，只能显式设置 `ANALYTICS_DATA_API_ENABLED=false` 且 `ANALYTICS_PG_FALLBACK_ENABLED=true` 进入迁移期 PG 直读，避先等待必然失败的 Doris 查询；不允许静默降级。
 迁移期 `/v1/platform/overview` 的租户、用户、禁用用户、运行和 token 计数在一次
 平台库 `SELECT` 中完成（标量子查询保持原统计口径），避免跨区 Neon 的多次顺序往返；
@@ -766,7 +766,7 @@ queued ──► running ──► awaiting_approval ──► running
 | **模型** | 多 Provider（OpenAI / Anthropic / vLLM）+ 成本选路 + 熔断 |
 | **计费** | Stripe |
 | **可观测** | OpenTelemetry + RunEvent 审计 + Doris 分析仓 |
-| **前端（平台端 + X 应用）** | Vite + React + TypeScript + Tailwind；平台 Admin 仅提供跨租户治理、电商监管与系统运维，不承载 Agent 配置/运行/工作流/MCP/评测；平台端源码在 `webfront/`，电商 ERP/Storefront 源码在 `MAPstore/webfront/`，构建产物分别由后端以绝对静态目录托管 `thor/platform/static/admin/` 与 `MAPstore/static/{erp,store}/`，不依赖启动 cwd。|
+| **前端（平台端 + X 应用）** | Vite + React + TypeScript + Tailwind；平台 Admin 仅提供跨租户治理、电商监管与系统运维，不承载 Agent 配置/运行/工作流/MCP/评测；平台端源码在 `thor/webfront/`，电商 ERP/Storefront 源码在 `MAPstore/webfront/`，构建产物分别由后端以绝对静态目录托管 `thor/platform/static/admin/` 与 `MAPstore/static/{erp,store}/`，不依赖启动 cwd。|
 | **前端（官网/条款/desktop）** | 静态 HTML，后端 `StaticFiles` 托管；官网 `/site/` 提供多语言产品叙事、Agent 工作流示意、跨产品入口、canonical / Open Graph / JSON-LD 与同源 SVG 产品图标 |
 
 ---
@@ -958,11 +958,11 @@ MAP/                                # Monorepo 根（部署编排与文档）
 │   │   └── erp/                       # 商家后台 React 源码（LogisticsPage + FulfillmentRulesPage）
 │   └── static/ (store/ · erp/)        # 两个 X 应用的生产构建产物
 │
-├── webfront/                      # 🌐 Web 前端（npm workspaces · Vite + React + TS + Tailwind）
+├── thor/webfront/                 # 🌐 Thor Web 前端（npm workspaces · Vite + React + TS + Tailwind）
 │   ├── apps/
 │   │   ├── client/                    #   智能体工作台
 │   │   ├── console/                   #   管理员控制台
-│   │   └── source-extension/          #   浏览器扩展壳
+│   │   └── agent-console/             #   Agent 控制台
 │   └── packages/shared/               #   共享包（api / auth / i18n / ui / types / 设计令牌）
 │
 ├── docs/                          # 设计与阶段文档
@@ -1495,9 +1495,9 @@ SKU 矩阵本地验证（2026-09-05）：
 
 - `python -m pytest backend/tests/test_erp_api.py -k 'variant_matrix or variant_crud' -q`：15 个定向用例通过，覆盖整批创建、输入校验、跨租户拒绝、重复编码/组合、维度保护，以及实际插入后注入数据库异常时 SKU 和 SPU 维度全部回滚。使用 Python 3.12、分域 SQLite 与测试 RPC 路由；没有验证真实 PostgreSQL 并发压力或生产环境。
 - `python -m pytest backend/tests/test_sku_inventory.py --no-cov -o addopts='' -q`：2 个库存回归通过，包括一个 SKU 售罄不阻断其他规格购买。定向运行产生既有弃用提示；第一条命令的默认覆盖率配置未收集到目标数据，因此不报告覆盖率达标。
-- `npm run verify:sku-matrix --workspace @map/erp --prefix MAPstore/webfront`：直接执行页面的纯函数，验证规格解析、重复维度/选项、100 行展开前限额和资料完整度提示。`verify:product-trade-fields` 与 `build` 同 workspace 命令用于相邻字段契约、类型检查及生产静态构建。
+- `npm run verify:sku-matrix --workspace @shop/erp --prefix MAPstore/webfront`：直接执行页面的纯函数，验证规格解析、重复维度/选项、100 行展开前限额和资料完整度提示。`verify:product-trade-fields` 与 `build` 同 workspace 命令用于相邻字段契约、类型检查及生产静态构建。
 - `node MAPstore/webfront/scripts/verify-sku-browser.mjs`：先启动本地 ERP Vite（默认 `127.0.0.1:5186`），并提供 Playwright 与 Chromium。可用 `MAP_PLAYWRIGHT_MODULE` 指定已有 Playwright 包、`SKU_UI_CHROME` 指定浏览器，`SKU_UI_BASE` 仅允许本机地址；`SKU_UI_SCREENSHOT` / `SKU_UI_MOBILE_SCREENSHOT` 可保存截图。浏览器测试显式拦截 API 使用夹具，覆盖工作页分区、切区/刷新数据不丢草稿、返回放弃确认、列表筛选保留、浏览器历史/刷新/直接链接编辑、详情 404 与重试，以及可见管理入口、SKU 预览零写入、重复/负库存禁用、失败草稿保留、单请求批量提交、SKU 搜索及 390px 页面溢出检查，不替代后端集成或真实买家链路验证。
-- 零售工作页本轮执行 `npm run build --workspace @map/erp -- --outDir /private/tmp/map-retail-erp-build-20260905`（在 `MAPstore/webfront`）通过类型检查与生产模式构建，产物仅写临时目录，未覆盖现有部署产物。Vite 仍提示现有 `__dirname` 配置的未来兼容性，以及主包超过 500 kB；未降低告警阈值或据此宣称生产性能已达标。
+- 零售工作页本轮执行 `npm run build --workspace @shop/erp -- --outDir /private/tmp/map-retail-erp-build-20260905`（在 `MAPstore/webfront`）通过类型检查与生产模式构建，产物仅写临时目录，未覆盖现有部署产物。Vite 仍提示现有 `__dirname` 配置的未来兼容性，以及主包超过 500 kB；未降低告警阈值或据此宣称生产性能已达标。
 
 ```http
 # 商品与库存
@@ -2744,7 +2744,7 @@ Admin 保留平台总览、用户、商家审核、支付通道、结算提现�
 这些页面继续调用原 `/v1/platform/*` API，服务端 `require_platform_admin` 权限保持不变；ERP 菜单、命令搜索和直接路由均限制为平台管理员，商家原有租户内工作流继续使用原页面。
 Admin `/admin/commerce/*` 旧地址跳至 ERP；可用 `VITE_ERP_URL` 配置 ERP 基址（含路径，开发示例 `http://localhost:5175/`）。默认同源 `/erp/`，`admin.*` 域名自动映射至 `erp.*`。不跨应用传递令牌，ERP 重新登录后保留目标页面。
 商城 API 独立于完整 Admin API，以免 ERP 加载 Agent 等无关能力。此变更需构建 Admin 与 ERP 两个前端；本地构建不代表生产部署。
-验证已通过：`cd webfront && npm run build --workspace @map/console`、`cd MAPstore/webfront && npm run build --workspace @map/erp`、`node MAPstore/webfront/apps/erp/src/lib/platform-commerce.contract.mjs`、`npm run verify:ecommerce-boundary --workspace @map/erp --prefix MAPstore/webfront` 及 `git diff --check`。尚未部署或完成线上浏览器验收。
+验证已通过：`cd thor/webfront && npm run build --workspace @thor/console`、`cd MAPstore/webfront && npm run build --workspace @shop/erp`、`node MAPstore/webfront/apps/erp/src/lib/platform-commerce.contract.mjs`、`npm run verify:ecommerce-boundary --workspace @shop/erp --prefix MAPstore/webfront` 及 `git diff --check`。尚未部署或完成线上浏览器验收。
 
 ### ERP 工作区去重与商城能力合并（2026-09-08）
 
@@ -2785,7 +2785,7 @@ Support 专属增量迁移 `0190` 添加会话店铺/订单号/客户称呼、�
 
 平台日志页增加时间分布、级别占比、来源排名和匹配指标；统一按时间、级别、来源和关键词筛选最近最多 1,000 条进程内样本。统计不声称覆盖持久化日志、整个时间窗口或各商城服务；进程重启仍清空。日志列表分页、长消息详情与 JSONL 导出使用同一筛选范围；打开详情或翻页暂停定时刷新，详情支持键盘关闭和焦点恢复。请求失败显示错误并将指标标为未知，保留旧快照供阅读。仅修改 Admin 桌面前端，接口和生产数据不变。
 
-验证命令：`npm --prefix webfront run build --workspace @map/console`、`node webfront/apps/console/src/lib/logs.contract.mjs`。隔离 Chrome 组合筛选、分页、JSONL 导出、长日志键盘详情、503 与空状态及 1280 桌面验收通过。浏览器证据和发布结果见 `docs/phase4/admin-logs/README.md`；用户直接确认上线后，Admin 日志已随 `admin-logs-20260909` 发布，公网资源、日志入口、健康与匿名鉴权通过；ERP/Shop 挂载版本保持不变。
+验证命令：`npm --prefix thor/webfront run build --workspace @thor/console`、`node thor/webfront/apps/console/src/lib/logs.contract.mjs`。隔离 Chrome 组合筛选、分页、JSONL 导出、长日志键盘详情、503 与空状态及 1280 桌面验收通过。浏览器证据和发布结果见 `docs/phase4/admin-logs/README.md`；用户直接确认上线后，Admin 日志已随 `admin-logs-20260909` 发布，公网资源、日志入口、健康与匿名鉴权通过；ERP/Shop 挂载版本保持不变。
 
 Admin 日志页发布准备（2026-09-09）：已上传 `/opt/map/releases/admin-logs-20260909` 并保存 manifest、发布/验证脚本；`logs.contract` 与 `git diff --check` 通过。用户随后直接确认“上线”，已完成生产 Admin 挂载切换和 API 重建。3 个 Admin 文件（JS/CSS SHA-256 + HTML 对照）、`/admin/logs` 深链接、2 个健康入口与匿名 `/v1/platform/logs` 拒绝检查通过；ERP/Shop 挂载保持原版本，其他服务容器 ID 未变。旧版本及 `compose-before.yml` 保留在 VPS 发布目录，证据见 `docs/phase4/releases/evidence/20260909-admin-logs/`。
 
@@ -2875,10 +2875,10 @@ T10 后端分批验证了新排期测试 `11` 项、既有发布测试 `5` 项�
 - 店铺资料页新增政策配置入口，复用正式 `/v1/erp/storefront/sites`、`/pages` 及现有装修编辑器的草稿/发布 API。用户显式创建空白草稿并填写真实政策，不生成业务条款，不增加镜像或数据库表。政策配置操作与只读清单分开，写入仍由现有 owner/admin 门禁保护。
 - 边界：Shop `/policy/returns` 当前是前端 i18n 静态文案，不是租户政策数据库；Order-owned `return_requests.return_address` 是单笔 RMA 地址，不是商家默认退货地址。上述 CMS 发布检查不代表这两者已同步，不覆盖退货地址、SLA、法律审核、完整结账或生产上线；不将整项 T14 或 T00–T17 全部标为完成。
 - 正式入口回归：`PYTHONPATH=backend:. /tmp/map-shop-delivery-20260910-venv/bin/python -m pytest backend/tests/test_opening_readiness.py -q --no-cov -o addopts=''`：**6 passed**。测试经平台 gateway → 正式 ERP router → owner RPC，使用隔离 SQLite 分库，覆盖商家/自营、平台管理/成员拒绝、租户隔离、空店快照、缺失上游、统计契约异常、政策真实创建/保存/发布、国家范围和读取故障。未临时 append 路由。
-- ERP `npm run typecheck --workspace=@map/erp` 通过。`backend/tests/opening_readiness_playwright.cjs` 使用本地 ERP Vite → 平台 gateway → 正式服务挂载通过真实登录、指定范围读取、刷新失败隐藏旧事实、配置深链，以及政策创建/正文保存/发布 200/清单读回 ready。仅测试网络失败场景使用浏览器请求中断，无伪造 API 数据。截图：`/tmp/map-opening-readiness-mobile.png`、`/tmp/map-opening-policy-published.png`。
+- ERP `npm run typecheck --workspace=@shop/erp` 通过。`backend/tests/opening_readiness_playwright.cjs` 使用本地 ERP Vite → 平台 gateway → 正式服务挂载通过真实登录、指定范围读取、刷新失败隐藏旧事实、配置深链，以及政策创建/正文保存/发布 200/清单读回 ready。仅测试网络失败场景使用浏览器请求中断，无伪造 API 数据。截图：`/tmp/map-opening-readiness-mobile.png`、`/tmp/map-opening-policy-published.png`。
 - 本批临时 harness、ERP dev 服务已停止，临时 SQLite 数据库已清理；无生产写入。本批未新增 PostgreSQL 专项验收，不替代此前其他范围的本地 PostgreSQL 证据。
 - 验收环境限制：隔离浏览器 harness 登录后主页 analytics 请求记录了 SQLite `metric_specs` 缺表错误；该错误不属于所验清单/CMS 路径，未据此宣称整站无错误。清单与政策创建/保存/发布/读回请求由 Playwright 单独断言通过。
-- T14 最终政策改动后的补验收：在 `MAPstore/webfront` 运行 `npm run typecheck --workspace=@map/erp && npm run build --workspace=@map/erp`，两项均退出 0；仅生成本地 `MAPstore/static/erp/` 构建产物，无部署。最终文件、入口和分项证据见 `docs/shop-development-batch-02-20260910.md` 的 T14 章节。
+- T14 最终政策改动后的补验收：在 `MAPstore/webfront` 运行 `npm run typecheck --workspace=@shop/erp && npm run build --workspace=@shop/erp`，两项均退出 0；仅生成本地 `MAPstore/static/erp/` 构建产物，无部署。最终文件、入口和分项证据见 `docs/shop-development-batch-02-20260910.md` 的 T14 章节。
 - T14 范围纠正：ERP 只有网页版，按桌面浏览器开发与验收。此前追加的手机导航、手机专用布局属于越界工作，其移动适配交付结论撤销；既有桌面业务能力和装修器中的买家商城移动预览保留。
 - 历史 390px ERP 截图和移动操作检查不作为受支持产品能力或本轮完成度依据；ERP 验收以桌面浏览器为准。商城买家端仍保留移动浏览器适配。范围回撤的实际文件与桌面验证结果另行记录，不代表已部署。
 

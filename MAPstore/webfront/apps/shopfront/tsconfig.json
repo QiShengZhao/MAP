@@ -9,7 +9,7 @@
     "noUnusedParameters": false,
     "paths": {
       "@/*": ["./src/*"],
-      "@map/shared": ["../../../../webfront/packages/shared/src/index.ts"]
+      "@shop/shared": ["../../../../webfront/packages/shared/src/index.ts"]
     }
   },
   "include": ["src", "vite.config.ts"]

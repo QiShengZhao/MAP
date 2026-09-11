@@ -2,7 +2,7 @@
 // Modal / Toast / Loading / Empty / ErrorBox —— 统一产品级交互，消除"架子感"。
 import { cloneElement, isValidElement, useId, createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { Button, StatusPanel } from "@map/shared";
+import { Button, StatusPanel } from "@shop/shared";
 
 /* ---------------- Toast ---------------- */
 interface ToastItem { id: number; kind: "ok" | "err"; text: string }

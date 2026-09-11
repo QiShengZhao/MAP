@@ -3,7 +3,7 @@ import { WorkspaceTabs } from "../components/WorkspaceTabs";
 import { TradeDocumentsPage } from "./TradeDocumentsPage";
 import { WarehouseRoutingPage } from "./WarehouseRoutingPage";
 import { useQuery } from "@tanstack/react-query";
-import { ApiClientError, Button } from "@map/shared";
+import { ApiClientError, Button } from "@shop/shared";
 import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { erpApi, type LogisticsShipment } from "../api";
 import { Badge, Card, Empty, ErrorBox, Modal, PageHeader, Stat, fmtTime, inputCls, selectCls, statusTone } from "../components/ui";

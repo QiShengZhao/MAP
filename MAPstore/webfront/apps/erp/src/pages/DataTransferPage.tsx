@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ApiClientError, Button } from "@map/shared";
+import { ApiClientError, Button } from "@shop/shared";
 import { useCommerceAuth as useAuth } from "../commerceAuth";
 import { Link } from "react-router-dom";
 import { erpApi, type DataTransferBatchStatus, type DataTransferInputMode, type DataTransferPreview, type DataTransferPreviewRow, type DataTransferSource } from "../api";

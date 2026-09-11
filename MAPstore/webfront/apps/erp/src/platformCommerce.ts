@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { platformCommerceApi } from "@map/shared";
+import { platformCommerceApi } from "@shop/shared";
 import { useCommerceAuth } from "./commerceAuth";
 
 export function usePlatformCommerce() {

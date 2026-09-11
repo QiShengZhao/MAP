@@ -80,9 +80,9 @@ docker compose config --quiet
   backend/tests/test_shop_release_gate.py
 
 if [[ "${SKIP_WEBFRONT_BUILD:-0}" != "1" ]]; then
-  npm --prefix webfront ci
+  npm --prefix thor/webfront install --ignore-scripts
   npm --prefix MAPstore/webfront install --ignore-scripts
-  npm --prefix webfront run typecheck
+  npm --prefix thor/webfront run typecheck
   npm --prefix MAPstore/webfront run build
 fi
 
