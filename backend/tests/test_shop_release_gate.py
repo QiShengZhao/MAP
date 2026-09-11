@@ -282,7 +282,7 @@ def test_gate_rejects_missing_payment_configuration():
     env.pop("STRIPE_SHOP_KEY", None)
     env.pop("STRIPE_SHOP_WEBHOOK_SECRET", None)
     result = subprocess.run(
-        ["bash", "backend/scripts/shop_release_gate.sh"],
+        ["bash", "thor/scripts/shop_release_gate.sh"],
         cwd=Path(__file__).parents[2], env=env,
         text=True, capture_output=True, check=False)
     assert result.returncode != 0
@@ -299,7 +299,7 @@ def test_gate_rejects_missing_transactional_mail_configuration():
     for key in ("SMTP_HOST", "SMTP_FROM", "PLATFORM_ADMIN_EMAILS"):
         env.pop(key, None)
     result = subprocess.run(
-        ["bash", "backend/scripts/shop_release_gate.sh"],
+        ["bash", "thor/scripts/shop_release_gate.sh"],
         cwd=Path(__file__).parents[2], env=env,
         text=True, capture_output=True, check=False)
     assert result.returncode != 0
@@ -318,7 +318,7 @@ def test_gate_rejects_localhost_public_checkout_url():
         PLATFORM_ADMIN_EMAILS="ops@test",
     )
     result = subprocess.run(
-        ["bash", "backend/scripts/shop_release_gate.sh"],
+        ["bash", "thor/scripts/shop_release_gate.sh"],
         cwd=Path(__file__).parents[2], env=env,
         text=True, capture_output=True, check=False)
     assert result.returncode != 0
@@ -368,7 +368,7 @@ def test_gate_rejects_empty_zones_before_quote(tmp_path):
         SKIP_WEBFRONT_BUILD="1",
     )
     result = subprocess.run(
-        ["bash", "backend/scripts/shop_release_gate.sh"],
+        ["bash", "thor/scripts/shop_release_gate.sh"],
         cwd=root, env=env, text=True, capture_output=True, check=False)
     assert result.returncode != 0
     assert "YUNEXPRESS_APP_ID is required" in result.stderr
@@ -420,7 +420,7 @@ def test_gate_rejects_quote_without_online_payment_method(tmp_path):
         SKIP_WEBFRONT_BUILD="1",
     )
     result = subprocess.run(
-        ["bash", "backend/scripts/shop_release_gate.sh"],
+        ["bash", "thor/scripts/shop_release_gate.sh"],
         cwd=root, env=env, text=True, capture_output=True, check=False)
     assert result.returncode != 0
     assert "YUNEXPRESS_APP_ID is required" in result.stderr
@@ -464,7 +464,7 @@ def test_gate_rejects_missing_approved_launch_markets(tmp_path):
         PLATFORM_ADMIN_EMAILS="ops@test", SKIP_WEBFRONT_BUILD="1",
     )
     result = subprocess.run(
-        ["bash", "backend/scripts/shop_release_gate.sh"], cwd=root, env=env,
+        ["bash", "thor/scripts/shop_release_gate.sh"], cwd=root, env=env,
         text=True, capture_output=True, check=False)
     assert result.returncode != 0
     assert "YUNEXPRESS_APP_ID is required" in result.stderr

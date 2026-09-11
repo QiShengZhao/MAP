@@ -1,4 +1,10 @@
-# MAP · 多租户 AI Agent 基座 + 垂直 X 应用
+# MAP · Thor（数据中台 + AI Agent）+ Commerce（跨境电商）
+
+> **本仓库包含两个独立应用：**
+> - **Thor** (`thor/`) — 可嵌入的 AI Agent 平台 + 数据中台，通过 `application_id` 实现数据隔离。详见 [`thor/README.md`](thor/README.md)。
+> - **Commerce** (`MAPstore/`) — 跨境电商零售市场（商品目录 / 订单 / 履约 / ERP / 买家商城）。详见 [`MAPstore/README.md`](MAPstore/README.md)。
+>
+> 两个应用共享基础设施（PostgreSQL / Redis / MinIO / Nacos / Kafka），但代码、前端、部署和迁移链完全独立。
 
 > **2026-09-10 商城规划并行实施中（本地）**：按 [开发任务与 Codex 提示词](docs/shop-development-plan-with-codex-prompts.md) 推进装修发布、编辑器、真实数据边界及目录治理。首页新增实际生成并纳入项目的纸艺跨境装饰素材，沿用真实商品货架和现有本地化导航；图片不代表在售商品或履约承诺，来源与提示词见 [视觉资产记录](docs/shop-visual-assets.md)。本条仅记录开发状态，不表示本轮改动已验证或部署；原有上线能力以下方发布记录为准。
 

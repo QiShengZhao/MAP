@@ -210,7 +210,7 @@ def test_k8s_commerce_release_job_has_no_platform_or_agent_secret():
                if item.get("kind") == "Job"
                and item["metadata"]["name"] == "commerce-schema-release")
     container = job["spec"]["template"]["spec"]["containers"][0]
-    assert container["image"].endswith("map-shop-order:latest")
+    assert container["image"].endswith("shop-order:latest")
     assert container["command"] == [
         "python", "scripts/commerce_schema_release.py", "apply-and-verify"]
     assert "envFrom" not in container
