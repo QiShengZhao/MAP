@@ -424,6 +424,14 @@ class Settings(BaseSettings):
     # 显式重做以保证与关闭态语义等价。见
     # agent/execution/workflow.py::_run_agent_unified 的详细说明。
     WORKFLOW_AGENT_NODE_UNIFIED_RUNNER: bool = False
+    # Semantica 集成 Phase 3：开启后 worker 与 workflow agent 节点都经
+    # SemanticaContextStrategy 装配上下文——以最近消息为 query 经 MCP
+    # 调 Semantica find_precedents 取语义决策先例，映射成 MemoryItem 后
+    # 走与 DefaultContextStrategy 同款 budget 装箱。Semantica 不可达时
+    # 静默回落预取的词法 memory_items（见 semantica_strategy.py）。默认关：
+    # 部署层在 docker-compose.semantica 服务就绪 + seed_semantica_mcp.py
+    # 注册 McpServerDef 后再开。Nacos thor-config 可覆盖。
+    SEMANTICA_CONTEXT_ENABLED: bool = False
     # B8 收尾：领域事件 → agent Signals 的消费循环（outbox 表轮询）。
     # 默认关闭；开启后 main.py 起常驻任务。见 app/packs/commerce/event_signal_feed.py。
     EVENT_SIGNAL_FEED_ENABLED: bool = False

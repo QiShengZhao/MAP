@@ -57,6 +57,8 @@ async def disable_workflow(workflow_id: str, auth: AuthContext = padm,
                            db=Depends(get_db)):
     wf = await _get_workflow(db, workflow_id)
     wf.enabled = False
+    db.info["version_created_by"] = auth.user_id
+    db.info["version_change_reason"] = "platform-admin disable"
     await db.commit()
     return {"ok": True, "enabled": False}
 
@@ -66,5 +68,7 @@ async def enable_workflow(workflow_id: str, auth: AuthContext = padm,
                           db=Depends(get_db)):
     wf = await _get_workflow(db, workflow_id)
     wf.enabled = True
+    db.info["version_created_by"] = auth.user_id
+    db.info["version_change_reason"] = "platform-admin enable"
     await db.commit()
     return {"ok": True, "enabled": True}

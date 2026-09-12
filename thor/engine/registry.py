@@ -26,7 +26,8 @@ import string
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Iterable
 
-from thor.engine.contracts import ContractError, DomainPack, SignalSpec, ToolSpec
+from thor.engine.contracts import (ContractError, DomainPack, Playbook,
+                                    SignalSpec, ToolSpec)
 
 Handler = Callable[..., Awaitable[Any]]
 
@@ -58,6 +59,11 @@ class ToolRegistry:
         self._tools: dict[tuple[str, int], RegisteredTool] = {}
         self._latest: dict[str, int] = {}
         self._signals: dict[str, SignalSpec] = {}
+        # Playbooks are carried on DomainPack but were previously dropped at
+        # registration (only tools/signals were kept).  Retaining them here lets
+        # an authority-seeding step persist each Playbook to the ``playbooks``
+        # table via ``version_models.write_playbook_version``.
+        self._playbooks: list[Playbook] = []
         self._sealed = False
 
     # -------------------------------------------------------------- 注册
@@ -87,6 +93,15 @@ class ToolRegistry:
             self.register_signal(signal)
         for spec in pack.tools:
             self.register(spec, handlers.get(spec.name))
+        self._playbooks.extend(pack.playbooks)
+
+    def playbooks(self) -> tuple[Playbook, ...]:
+        """已注册全部 domain pack 携带的 Playbook 列表。
+
+        注册阶段原本只保留工具与信号、丢弃 Playbook；保留后，权威播种
+        步骤可据此把每个 Playbook 持久化到 ``playbooks`` 版本表。
+        """
+        return tuple(self._playbooks)
 
     def seal(self) -> "ToolRegistry":
         """封口并做跨引用校验。封口后不可再注册。"""

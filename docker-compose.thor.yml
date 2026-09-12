@@ -550,6 +550,27 @@ services:
       \ kafka:29092 --source-topic run-events-json\nfi\necho \"risk job submitted\
       \ (target=$${TARGET})\"\n"
     restart: 'no'
+  semantica:
+    build:
+      context: .
+      dockerfile: thor/semantica_bridge/Dockerfile
+    restart: unless-stopped
+    environment:
+      SEMANTICA_KG_PATH: /data/graph.json
+      SEMANTICA_API_KEY: ${SEMANTICA_API_KEY:-}
+      SEMANTICA_LOG_LEVEL: ${SEMANTICA_LOG_LEVEL:-INFO}
+    volumes:
+    - semantica-data:/data
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
   tests:
     build:
       context: .
@@ -655,3 +676,4 @@ volumes:
   doris-fe-log: {}
   doris-be-storage: {}
   doris-be-log: {}
+  semantica-data: {}

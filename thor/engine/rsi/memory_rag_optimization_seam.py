@@ -34,6 +34,18 @@ class MemoryRAGOptimizationError(ValueError):
 
 
 _RANKING = "pinned_confidence_recency_v1"
+# Phase 4: relax the single ranking constant to a whitelist so the gate
+# can govern a strategy swap (lexical → semantica).  The lexical ranking
+# sorts by pinned/confidence/recency; the semantica ranking sorts by
+# embedding similarity score descending.
+_RANKING_WHITELIST = frozenset({
+    "pinned_confidence_recency_v1",
+    "semantica_similarity_v1",
+})
+_STRATEGY_WHITELIST = frozenset({
+    "lexical_v1",
+    "semantica_v1",
+})
 _ROLES = frozenset({"memory_rag_reviewer"})
 _IDENTITY_LIMIT = 128
 _HEX = frozenset("0123456789abcdef")
@@ -94,6 +106,7 @@ class RetrievalPolicy:
     threshold: float
     context_budget_tokens: int
     ranking: str = _RANKING
+    strategy: str = "lexical_v1"
 
     def __post_init__(self) -> None:
         if type(self.k) is not int or not 1 <= self.k <= 64:
@@ -101,8 +114,10 @@ class RetrievalPolicy:
         object.__setattr__(self, "threshold", _finite(self.threshold, "retrieval threshold", low=0, high=1))
         if type(self.context_budget_tokens) is not int or not 128 <= self.context_budget_tokens <= 32768:
             raise MemoryRAGOptimizationError("context budget is invalid")
-        if self.ranking != _RANKING:
+        if self.ranking not in _RANKING_WHITELIST:
             raise MemoryRAGOptimizationError("retrieval ranking is invalid")
+        if self.strategy not in _STRATEGY_WHITELIST:
+            raise MemoryRAGOptimizationError("retrieval strategy is invalid")
 
 
 @dataclass(frozen=True)
@@ -545,8 +560,11 @@ class MemoryRAGOptimizationService:
             raise MemoryRAGOptimizationError("baseline is invalid")
         selected_retrieval, selected_context = retrieval[0], context[0]
         candidate = RetrievalPolicy(k=selected_retrieval.k, threshold=selected_retrieval.threshold,
-                                    context_budget_tokens=selected_context.max_tokens)
-        lineage = _digest({"request": fingerprint, "ranking": _RANKING,
+                                    context_budget_tokens=selected_context.max_tokens,
+                                    strategy=request.baseline.strategy,
+                                    ranking=request.baseline.ranking)
+        lineage = _digest({"request": fingerprint, "ranking": candidate.ranking,
+                           "strategy": candidate.strategy,
                            "retrieval_replays": len(retrieval_rows),
                            "context_replays": len(context_rows)})
         candidate_fingerprint = _digest({"scope": [request.tenant_id, request.env],
@@ -577,16 +595,17 @@ class MemoryRAGOptimizationService:
     def _report_fingerprint(report: ChangeGateReport) -> str:
         """Secret-free projection of the *actual* canonical report.
 
-        A Memory/RAG retrieval/context composition change uses existing
-        ``PLAYBOOK L-C``: no retrieval-specific ChangeType exists, and this is
-        structural selection/composition rather than a model or prompt edit.
-        L-C deliberately makes the independent human review mandatory.
+        A Memory/RAG retrieval/context composition change uses ``PLAYBOOK L-C``
+        for k/threshold/budget tuning, or ``RETRIEVAL_STRATEGY L-C`` for a
+        strategy swap (lexical → semantica).  Both require L-C's mandatory
+        independent human review.
         """
         if type(report) is not ChangeGateReport or type(report.approved) is not bool:
             raise MemoryRAGOptimizationError("canonical gate is invalid")
         descriptor = report.descriptor
         if (type(descriptor) is not ChangeDescriptor or
-                descriptor.change_type is not ChangeType.PLAYBOOK or
+                descriptor.change_type not in (
+                    ChangeType.PLAYBOOK, ChangeType.RETRIEVAL_STRATEGY) or
                 descriptor.rsi_level is not SelfImproveLevel.L_C):
             raise MemoryRAGOptimizationError("canonical gate is invalid")
         eval_report = report.eval_report
@@ -645,8 +664,14 @@ class MemoryRAGOptimizationService:
             if prior.binding_fingerprint != binding or prior.draft is not draft:
                 raise MemoryRAGOptimizationError("gate conflicts")
             return prior.receipt
+        # Phase 4: a strategy swap (lexical → semantica) is a structurally
+        # different change from k/threshold/budget tuning — use a distinct
+        # ChangeType so the audit trail can distinguish them.
+        _change_type = (ChangeType.RETRIEVAL_STRATEGY
+                        if draft.candidate.strategy != draft.baseline.strategy
+                        else ChangeType.PLAYBOOK)
         descriptor = ChangeDescriptor(
-            change_type=ChangeType.PLAYBOOK, rsi_level=SelfImproveLevel.L_C,
+            change_type=_change_type, rsi_level=SelfImproveLevel.L_C,
             target=f"memory-rag:{draft.candidate_fingerprint}",
             description="Memory/RAG retrieval and context composition candidate")
         try:

@@ -29,10 +29,17 @@ async def handle(entry_id, task, sem):
                     task["tenant_id"], task["run_id"]).execute(
                         resume=bool(task.get("resume")))
             else:
+                context_strategy = None
+                if settings.SEMANTICA_CONTEXT_ENABLED:
+                    from thor.engine.harness.semantica_strategy import (
+                        SemanticaContextStrategy)
+                    context_strategy = SemanticaContextStrategy(
+                        task["tenant_id"])
                 outcome = await Runner(
                     task["tenant_id"], task["run_id"],
                     task.get("workspace_id", ""),
-                    application_id=task.get("application_id", "")).execute(
+                    application_id=task.get("application_id", ""),
+                    context_strategy=context_strategy).execute(
                         resume=bool(task.get("resume")))
             handled = outcome in {
                 RunOutcome.COMPLETED, RunOutcome.FAILED,

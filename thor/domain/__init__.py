@@ -4,9 +4,12 @@ Registration point: importing ``agent.domain`` (or any submodule) triggers
 this file, which registers all platform/agent authority tables with
 ``Base.metadata`` so ``create_all`` and migration autogeneration see them.
 
-Agent-specific ``version_models`` listener is loaded here because agent is
-the owning runtime.  X applications that only reuse platform models import
-``thor_platform`` and register selectively.
+Agent-specific ``version_models`` before_flush listener is intentionally NOT
+imported here.  It is activated only by the Agent runtime entrypoints
+(``thor.main`` and ``thor.execution.worker``) so that X applications (e.g.
+Commerce) which only reuse platform models do not reverse-activate the Agent
+version-snapshot side effect.  The test suite imports it explicitly (see
+``backend/tests/conftest.py``).
 """
 # Metric Registry (3I0) is a platform authority.
 from thor.domain import metric_models  # noqa: F401

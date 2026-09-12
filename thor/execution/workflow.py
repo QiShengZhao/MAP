@@ -1670,8 +1670,24 @@ class WorkflowEngine:
                     Skill.enabled == True,  # noqa: E712
                     Skill.name.in_(skill_names)))).scalars().all()
             system = inject_skill_instructions(system, skills)
-        history = [{"role": "system", "content": system},
-                   {"role": "user", "content": prompt}]
+        # Assemble through ContextStrategy (same seam as Runner._build_history)
+        # so SemanticaContextStrategy covers workflow agent nodes too. When
+        # SEMANTICA_CONTEXT_ENABLED is off, DefaultContextStrategy produces
+        # exactly [system, user] — byte-identical to the old inline history.
+        from thor.engine.harness.context import (
+            ContextBudget, ContextMaterial, DefaultContextStrategy)
+        context_strategy = None
+        if settings.SEMANTICA_CONTEXT_ENABLED:
+            from thor.engine.harness.semantica_strategy import (
+                SemanticaContextStrategy)
+            context_strategy = SemanticaContextStrategy(self.tenant_id)
+            await context_strategy.prefetch(db, prompt)
+        assembled = (context_strategy or DefaultContextStrategy()).assemble(
+            ContextMaterial(system_prompt=system, user_message=prompt),
+            ContextBudget(max_tokens=getattr(
+                settings, "CONTEXT_MAX_TOKENS", 1_000_000)),
+        )
+        history = list(assembled.messages)
         router = ModelRouter.get()
         tenant_token = await BillingService.get_tenant_newapi_token(
             db, self.tenant_id)
@@ -1721,7 +1737,8 @@ class WorkflowEngine:
         turn_runner = Runner(
             self.tenant_id, self.run_id,
             discipline=SessionDiscipline(
-                lock_factory=lambda: self._db_lock, commit_fn=_no_commit))
+                lock_factory=lambda: self._db_lock, commit_fn=_no_commit),
+            context_strategy=context_strategy)
         try:
             content = await turn_runner.run_agent_turns(
                 model=agent.model, history=history, schemas=schemas,

@@ -56,6 +56,113 @@ Thor 通过 `application_id` 实现与垂直应用（如 Commerce）的数据隔
 - 控制面根据 `application_id` 查询 bindings → connectors → 工具注册表
 - 每个 application 可独立注册 AccessPolicy（allow/deny/approval）
 
+## 版本与可追溯
+
+`AgentDef`/`WorkflowDef`/`Skill` 的内容更新自动落版本行（旧值快照），
+无需调用方干预——`before_flush` 钩子（`domain/version_models.py`）挂在
+`Session` 类本身，任何 ORM 更新都经过它，无旁路。
+
+- **审计元数据**：更新路由在 `commit` 前设
+  `db.info["version_created_by"]=auth.user_id`、
+  `db.info["version_change_reason"]=req.change_reason`（请求体可选字段
+  `change_reason`）；钩子读它填进版本行。不填则两列为空，版本快照仍正常写入。
+  覆盖路由：`PUT /v1/agents/{id}`、`PUT /v1/workflows/{id}`、
+  `PUT /v1/skills/{id}`、平台 `POST /v1/platform/agent/workflows/{id}/disable|enable`。
+- **Playbook 持久化**：Playbook 此前只活在内存态（commerce pack 在 Python
+  里 `build_playbook()` 构造），重启即丢。`register_pack` 现在保留
+  `pack.playbooks`（`registry.playbooks()` 取出）；运维级种子脚本
+  `python -m thor.scripts.seed_playbooks --tenant-id <tid>` 用
+  `write_playbook_version`（幂等、拒绝静默覆盖）把它们落库到 `playbooks`
+  表，使其成为可查询的持久 Authority。Commerce pack 缺席时如实报告 0 条。
+- 监听器**故意不**在 `thor.domain.__init__` 激活，以免 Commerce（X 应用）
+  反向依赖 Agent 副作用；仅 `thor.main`/`thor.execution.worker` 入口激活。
+
+## Semantica 集成（进行中）
+
+Thor 正在集成 [Semantica](https://github.com/semantica-agi/semantica) 作为
+语义检索层，补齐记忆模块的向量检索能力（此前为纯词法 Jaccard 基线）。
+分阶段进行：Phase 2 立 Semantica 为受治理 MCP 服务（env 硬隔离：sim/prod
+独立实例）；Phase 3 实现 `SemanticaContextStrategy` 经 `ContextStrategy`
+缝注入 Runner（worker 与 workflow agent 节点），旗标
+`SEMANTICA_CONTEXT_ENABLED` 默认关、部署层开；Phase 4 扩展 RAG 治理闸
+（`ChangeType.RETRIEVAL_STRATEGY`）让策略替换走 propose→人审→rollback。
+密钥经 `McpServerDef` + secret_ref，不落明文。
+
+### Phase 2 — Semantica MCP 服务（已完成）
+
+Semantica 的原生 MCP server 只支持 stdio（JSON-RPC over stdin/stdout），
+而 Thor 的 `McpClient` 只支持 HTTP。`thor/semantica_bridge/` 是一层薄
+ASGI 适配器：导入 `semantica.mcp_server._handle` 并在工作线程内调度
+每个 HTTP POST 请求（handler 是同步的，可能执行 spaCy/embedding 运算）。
+
+- **镜像**：`thor/semantica_bridge/Dockerfile`（基于 python:3.12-slim，
+  安装 semantica==0.6.8 + fastapi + uvicorn，单 worker — graph 是进程内单例）。
+- **部署**：`docker-compose.thor.yml` 的 `semantica` 服务。graph 文件持久化
+  到 `semantica-data` 卷（`SEMANTICA_KG_PATH=/data/graph.json`）。env 硬隔离：
+  sim/prod 各一容器、各一 graph 文件、不共享进程状态。
+- **种子脚本**：`thor/scripts/seed_semantica_mcp.py` — 仿
+  `seed_commerce_operator_mcp.py`：建 least-privilege `AgentServiceAccount`
+  （name=`semantica-retrieval`，scope=`memory:read`），注册 `McpServerDef`
+  （name=`semantica`，url=`http://semantica:8000`），header
+  `X-MAP-MCP-Agent-ID` 指向 account ID（非密钥 — runtime 每次调用时签发
+  短期 JWT，不落明文）。`--verify` 可调 `tools/list` 确认 15 个工具可用。
+- **可用工具**：`find_precedents`（混合相似度搜索）、`query_decisions`、
+  `query_graph`、`record_decision`、`run_reasoning`、`get_graph_summary` 等 15 个。
+  `find_precedents` 返回 `{precedents: [{decision: {id, scenario, reasoning,
+  outcome, confidence, ...}, similarity: float, ...}]}`，Phase 3 的策略将其
+  映射为 `ContextMemoryItem`。
+
+### Phase 3 — SemanticaContextStrategy + 注入（已完成）
+
+`thor/engine/harness/semantica_strategy.py` 中的 `SemanticaContextStrategy`
+继承 `DefaultContextStrategy`，只换数据来源（词法 → 语义），不改 bin-packing
+/ 预算裁剪逻辑。
+
+- **协议缝**：`ContextStrategy.assemble` 是同步方法（Protocol 约束），
+  MCP 调用是异步（httpx）。解法是鸭子类型的 `prefetch` 方法：Runner 在
+  `assemble` 前调 `if hasattr(strategy, 'prefetch'): await strategy.prefetch(...)`
+  。`DefaultContextStrategy` 无此属性 → 默认路径零改动。
+- **降级**：`prefetch` 失败/返回空 → `assemble` 用调用方预取的词法
+  `memory_items`（非静默，记 warning）。Semantica 可用时 → 语义先例替换
+  词法条目（swap，不合并）。
+- **注入点**：
+  - `worker.py`：`SEMANTICA_CONTEXT_ENABLED` 开时构造 `SemanticaContextStrategy`
+    传入 `Runner(...)`。关时传 `None`（Runner 落回 `DefaultContextStrategy`）。
+  - `runner._build_history`：调 `query`（最近 4 条消息拼接）为参数执行 `prefetch`，
+    再走 `assemble`。
+  - `workflow._run_agent_unified`：将内联 `history = [system, user]` 替换为
+    `ContextMaterial` + `assemble`，关旗时输出与旧路径逐字节等价
+    （`DefaultContextStrategy` 产 `[system, user]` 无 memory 段）。
+- **配置旗**：`thor_platform/config.py` → `SEMANTICA_CONTEXT_ENABLED: bool = False`
+  （默认关，部署层开；Nacos `thor-config` 可覆盖）。
+- **测试**：`backend/tests/test_semantica_strategy.py`（11 项：映射/降级/
+  bin-packing/鸭子类型/MCP mock）。
+
+### Phase 4 — 检索证据 + 治理闸扩展（已完成）
+
+让 Semantica 策略替换可观测、可治理。
+
+- **装配期检索事件**：`runner._build_history` 在 Semantica prefetch 成功后
+  发射 `retrieval.result` 事件，payload 严格匹配
+  `_RUNNER_RETRIEVAL_FIELDS = {tool_call_id, query, scope, cached, count,
+  memory_ids, scores}`（7 key 等值强校验）。合成 `tool_call_id=
+  "semantica:{run_id}:{seq}"`，`scores` 为 [0,1] 浮点。使
+  `RetrievalEvidenceReceipt.from_runner_event` 可直接消费。
+- **治理闸扩展**：
+  - `change_gate.py`：`ChangeType` 加 `RETRIEVAL_STRATEGY`（映射 L-C，
+    独立人审必选）。`ALLOWED_LEVELS` 覆盖全部 5 种 change_type。
+  - `memory_rag_optimization_seam.py`：`RetrievalPolicy` 加 `strategy` 字段
+    （`"lexical_v1"`/`"semantica_v1"`，白名单校验）；`ranking` 从单常量
+    放宽为白名单（`"pinned_confidence_recency_v1"`/
+    `"semantica_similarity_v1"`）。`_report_fingerprint` 接受 PLAYBOOK 和
+    RETRIEVAL_STRATEGY 两种 ChangeType。`gate()` 中当 candidate.strategy
+    ≠ baseline.strategy 时自动切用 `ChangeType.RETRIEVAL_STRATEGY`。
+  - 走完整 propose→gate(人审)→approve→rollback 流程；shadow 不 apply
+    到 live Runner（与现状一致）。
+- **测试**：`backend/tests/test_retrieval_strategy_governance.py`（7 项：
+  ChangeType 存在性/映射/ALLOWED_LEVELS 覆盖、strategy 白名单、
+  ranking 白名单、装配期事件 payload 可消费、extra key 拒绝）。
+
 ## 测试
 
 ```bash

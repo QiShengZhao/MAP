@@ -84,9 +84,10 @@ class ChangeType(str, Enum):
     MODEL = "model"
     PLAYBOOK = "playbook"
     TOOL = "tool"
+    RETRIEVAL_STRATEGY = "retrieval_strategy"
 
 
-# 四类改动 → 允许的 RSI 层级集合。见模块 docstring 的映射依据。
+# 五类改动 → 允许的 RSI 层级集合。见模块 docstring 的映射依据。
 # ``ALLOWED_LEVELS`` 本身覆盖 ``ChangeType`` 的全部成员——测试用
 # ``set(ChangeType) == set(ALLOWED_LEVELS)`` 断言这一点，防止新增
 # change_type 时漏配映射,导致该类型悄悄绕过层级校验。
@@ -95,6 +96,11 @@ ALLOWED_LEVELS: dict[ChangeType, frozenset[SelfImproveLevel]] = {
     ChangeType.MODEL: frozenset({SelfImproveLevel.L_A}),
     ChangeType.PLAYBOOK: frozenset({SelfImproveLevel.L_A, SelfImproveLevel.L_C}),
     ChangeType.TOOL: frozenset({SelfImproveLevel.L_D}),
+    # Semantica 集成 Phase 4：检索策略替换（lexical→semantica）走 L-C
+    # （独立人审必选），与 k/阈值/budget 调参的 PLAYBOOK L-C 同级别
+    # 但不同 change_type——策略替换的影响面更大（换了数据来源，
+    # 不只是调参数），因此单独归类以便审计区分。
+    ChangeType.RETRIEVAL_STRATEGY: frozenset({SelfImproveLevel.L_C}),
 }
 
 

@@ -14,6 +14,7 @@ class SkillReq(BaseModel):
     description: str = ""
     instructions: str = ""
     enabled: bool = True
+    change_reason: str = ""  # 审计：落 SkillVersion.change_reason
 
 
 class SkillImportReq(BaseModel):
@@ -40,7 +41,8 @@ async def _load_import(req: SkillImportReq):
 
 @router.post("")
 async def create_skill(req: SkillReq, auth=Depends(require_admin), db=Depends(get_db)):
-    s = Skill(tenant_id=auth.tenant_id, **req.model_dump())
+    s = Skill(tenant_id=auth.tenant_id,
+              **req.model_dump(exclude={"change_reason"}))
     db.add(s)
     await db.commit()
     return {"id": s.id}
@@ -103,8 +105,10 @@ async def update_skill(skill_id: str, req: SkillReq,
     s = await db.get(Skill, skill_id)
     if not s or s.tenant_id != auth.tenant_id:
         raise HTTPException(404)
-    for k, v in req.model_dump().items():
+    for k, v in req.model_dump(exclude={"change_reason"}).items():
         setattr(s, k, v)
+    db.info["version_created_by"] = auth.user_id
+    db.info["version_change_reason"] = req.change_reason
     await db.commit()
     return {"ok": True}
 

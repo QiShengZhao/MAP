@@ -1567,6 +1567,11 @@ class Runner:
             )
             for index, memory in enumerate(memories)
         )
+        # SemanticaContextStrategy (if injected) prefetches semantic decision
+        # precedents here — duck-typed: DefaultContextStrategy has no
+        # ``prefetch`` attribute, so this is a no-op for the default path.
+        if hasattr(self._context_strategy, 'prefetch'):
+            await self._context_strategy.prefetch(db, query)
         assembled = self._context_strategy.assemble(
             ContextMaterial(system_prompt=system,
                             memory_items=context_memories,
@@ -1576,4 +1581,19 @@ class Runner:
             ContextBudget(max_tokens=self._context_budget_tokens),
         )
         self._loop_ctx["assembled_context"] = assembled
+        # Phase 4: emit a retrieval.result event for assemble-time Semantica
+        # retrieval so the RAG governance seam can observe/audit strategy-swap
+        # evidence.  Payload must match _RUNNER_RETRIEVAL_FIELDS exactly (7 keys).
+        sem_items = getattr(self._context_strategy, '_semantic_items', ())
+        if sem_items:
+            await self.emit(db, "retrieval.result", {
+                "tool_call_id": f"semantica:{self.run_id}:{self.seq}",
+                "query": query,
+                "scope": {"tenant_id": self.tenant_id,
+                          "source": "semantica"},
+                "cached": False,
+                "count": len(sem_items),
+                "memory_ids": [m.id for m in sem_items],
+                "scores": [m.confidence for m in sem_items],
+            })
         return [assembled.messages[0]] + msgs

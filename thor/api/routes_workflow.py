@@ -68,6 +68,7 @@ class WorkflowReq(BaseModel):
     enabled: bool = True
     # 完成时联动：[{workflow_id, payload}]，本流程 completed 后异步触发
     on_complete: list[dict] = []
+    change_reason: str = ""  # 审计：落 WorkflowVersion.change_reason
 
 
 class WorkflowTriggerReq(BaseModel):
@@ -238,6 +239,8 @@ async def update_workflow(workflow_id: str, req: WorkflowReq,
         await _validate_nodes(wf, db)
     except WorkflowValidationError as exc:
         raise HTTPException(422, str(exc)) from None
+    db.info["version_created_by"] = auth.user_id
+    db.info["version_change_reason"] = req.change_reason
     await db.commit()
     return {"ok": True}
 

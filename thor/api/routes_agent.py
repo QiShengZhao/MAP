@@ -27,6 +27,7 @@ class AgentReq(BaseModel):
     is_default: bool = False
     enabled: bool = True
     application_id: str = ""
+    change_reason: str = ""  # 审计：落 AgentVersion.change_reason
 
 @router.post("")
 async def create_agent(req: AgentReq, auth=Depends(require_admin), db=Depends(get_db)):
@@ -34,7 +35,8 @@ async def create_agent(req: AgentReq, auth=Depends(require_admin), db=Depends(ge
     if req.is_default:
         await db.execute(update(AgentDef).where(
             AgentDef.tenant_id == auth.tenant_id).values(is_default=False))
-    a = AgentDef(tenant_id=auth.tenant_id, **req.model_dump())
+    a = AgentDef(tenant_id=auth.tenant_id,
+                 **req.model_dump(exclude={"change_reason"}))
     db.add(a)
     await db.commit()
     return {"id": a.id}
@@ -58,8 +60,12 @@ async def update_agent(agent_id: str, req: AgentReq,
     if req.is_default:
         await db.execute(update(AgentDef).where(
             AgentDef.tenant_id == auth.tenant_id).values(is_default=False))
-    for k, v in req.model_dump().items():
+    for k, v in req.model_dump(exclude={"change_reason"}).items():
         setattr(a, k, v)
+    # 版本审计元数据：before_flush 钩子(version_models.py)读 session.info
+    # 填充 AgentVersion.created_by / change_reason；不填则该两列为空。
+    db.info["version_created_by"] = auth.user_id
+    db.info["version_change_reason"] = req.change_reason
     await db.commit()
     return {"ok": True}
 
